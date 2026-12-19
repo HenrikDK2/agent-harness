@@ -21,7 +21,7 @@
 - Never weaken a check, raise a limit, or loosen a test. If a test conflicts with the task, report it.
 - Never hide an error behind a default or ignored result, and never invent unverified numbers or rates (mark unlisted values `unknown`/`n/a`).
 - Protected files require explicit approval: `.github/`, `.opencode/`, `.claude/`, `AGENTS.md`, lint, toolchain, CI, and dependency-policy files (`<protected-paths>`).
-- Branches and CI: work in isolated branches/worktrees from `origin/<base-branch>`; **`lead` always pushes** committed branches to `origin` before ending a turn/handoff (never leave commits local-only; other roles return `<sha>`). Integrate to `<base-branch>` by fast-forward after CI/approval (never force-push). Never publish, spend money, remove a feature, or delete work without approval.
+- Branches and CI: work in isolated branches/worktrees from `origin/<base-branch>`; **`lead` always pushes** committed branches to `origin` immediately without asking (never leave commits local-only; other roles return `<sha>`). Fast-forward and push `<base-branch>` without asking once accepted and required checks/CI pass (or no CI exists); never force-push. Never publish, spend money, remove a feature, or delete work without approval.
 - Keep personal details, project names, secrets, and internals out of web queries.
 - Batch independent calls (never parallel-edit the same file). Run checks in one command. Never poll or sleep. Link a page instead of restating it.
 
