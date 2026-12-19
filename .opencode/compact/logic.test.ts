@@ -1,19 +1,25 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import {
+  FAILURE_STREAK_LIMIT,
+  HAIKU_THRESHOLD,
   KEEP_RECENT_TOOLS,
   MASK_MIN_CHARS,
   MASK_QUANTUM,
   THRESHOLD,
   buildStepMetric,
   contextOf,
+  detectFailureStreak,
   detectStuck,
+  extractReadKey,
   extractToolOutput,
+  isMutatingTool,
   isToolFailure,
   maskMessages,
   maskWatermark,
   setBounded,
   shouldCompact,
+  thresholdForModel,
   type ChatMessage,
 } from "./logic.ts"
 
@@ -37,7 +43,7 @@ test("watermark quantizes masking to preserve prompt-cache prefix", () => {
   assert.equal(maskWatermark(KEEP_RECENT_TOOLS + MASK_QUANTUM * 2), MASK_QUANTUM * 2)
 })
 
-test("masks only old bulky tool outputs and preserves recent or short outputs", () => {
+test("masks only old bulky tool outputs, emits full path once, and preserves recent or short outputs", () => {
   const big = "x".repeat(MASK_MIN_CHARS + 50)
   const small = "ok"
   const total = KEEP_RECENT_TOOLS + MASK_QUANTUM
@@ -49,9 +55,44 @@ test("masks only old bulky tool outputs and preserves recent or short outputs", 
   assert.equal(stats.watermark, MASK_QUANTUM)
   assert.equal(stats.maskedCount, MASK_QUANTUM - 1)
   assert.ok(stats.savedChars > 0)
-  assert.match(msgs[0].parts![0].output as string, /^\[masked tool #0 \(shell, .*\/repo\/target\/agent-records\/sess1\.jsonl/)
+  assert.match(msgs[0].parts![0].output as string, /^\[masked #0 shell 650c — full: \/repo\/target\/agent-records\/sess1\.jsonl\]$/)
   assert.equal(msgs[1].parts![0].output, small)
+  assert.equal(msgs[2].parts![0].output, "[masked #2 shell 650c]")
   assert.equal(msgs[MASK_QUANTUM].parts![0].output, big)
+
+  // Advancing watermark must keep earlier stubs unchanged and omit repeating the path.
+  for (let i = 0; i < MASK_QUANTUM; i++) {
+    msgs.push({ role: "tool", parts: [{ type: "tool-result", tool: "shell", output: big }] })
+  }
+  const pass2 = maskMessages(msgs, "sess1", KEEP_RECENT_TOOLS, MASK_QUANTUM, MASK_MIN_CHARS, "/repo/target/agent-records")
+  assert.equal(pass2.maskedCount, MASK_QUANTUM)
+  assert.equal(msgs[MASK_QUANTUM].parts![0].output, `[masked #${MASK_QUANTUM} shell 650c]`)
+  assert.match(msgs[0].parts![0].output as string, /— full: \/repo\/target\/agent-records\/sess1\.jsonl\]$/)
+
+  // Changing recordsDir representation mid-session (e.g. symlink vs realpath) must not re-emit the path.
+  for (let i = 0; i < MASK_QUANTUM; i++) {
+    msgs.push({ role: "tool", parts: [{ type: "tool-result", tool: "shell", output: big }] })
+  }
+  const pass3 = maskMessages(msgs, "sess1", KEEP_RECENT_TOOLS, MASK_QUANTUM, MASK_MIN_CHARS, "/real/target/agent-records")
+  assert.equal(pass3.maskedCount, MASK_QUANTUM)
+  assert.equal(msgs[MASK_QUANTUM * 2].parts![0].output, `[masked #${MASK_QUANTUM * 2} shell 650c]`)
+})
+
+test("legacy masked stubs stay skipped without re-emitting the path", () => {
+  const big = "z".repeat(MASK_MIN_CHARS + 10)
+  const legacy = "[masked tool #0 (shell, 900 chars) — read /repo/target/agent-records/leg.jsonl if needed]"
+  const total = KEEP_RECENT_TOOLS + MASK_QUANTUM
+  const msgs: ChatMessage[] = [
+    { role: "tool", parts: [{ type: "tool-result", tool: "shell", output: legacy }] },
+    ...Array.from({ length: total - 1 }, () => ({
+      role: "tool",
+      parts: [{ type: "tool-result", tool: "shell", output: big }],
+    })),
+  ]
+  const stats = maskMessages(msgs, "leg", KEEP_RECENT_TOOLS, MASK_QUANTUM, MASK_MIN_CHARS, "/repo/target/agent-records")
+  assert.equal(stats.maskedCount, MASK_QUANTUM - 1)
+  assert.equal(msgs[0].parts![0].output, legacy)
+  assert.equal(msgs[1].parts![0].output, `[masked #1 shell ${big.length}c]`)
 })
 
 test("masks all OpenCode V2 nested tool-result part shapes", () => {
@@ -70,13 +111,13 @@ test("masks all OpenCode V2 nested tool-result part shapes", () => {
   ]
   const stats = maskMessages(msgs, "v2sess")
   assert.equal(stats.maskedCount, 5)
-  assert.match((msgs[0].parts![0].output as { value: string }).value, /^\[masked tool #0/)
-  assert.match(msgs[1].parts![0].state!.output as string, /^\[masked tool #1/)
+  assert.match((msgs[0].parts![0].output as { value: string }).value, /^\[masked #0 shell .* — full: target\/agent-records\/v2sess\.jsonl\]$/)
+  assert.equal(msgs[1].parts![0].state!.output as string, `[masked #1 read ${big.length}c]`)
   const blocks = msgs[2].parts![0].content as Array<{ text: string }>
   assert.equal(blocks.length, 1)
-  assert.match(blocks[0].text, /^\[masked tool #2/)
-  assert.match((msgs[3].parts![0].output as { text: string }).text, /^\[masked tool #3/)
-  assert.match((msgs[4].parts![0].state!.output as { value: string }).value, /^\[masked tool #4/)
+  assert.equal(blocks[0].text, `[masked #2 grep ${big.length}c]`)
+  assert.equal((msgs[3].parts![0].output as { text: string }).text, `[masked #3 shell ${big.length}c]`)
+  assert.equal((msgs[4].parts![0].state!.output as { value: string }).value, `[masked #4 shell ${big.length}c]`)
 })
 
 test("extracts OpenCode V2 execute.after outputs and detects failures without leading space", () => {
@@ -117,6 +158,33 @@ test("detects three consecutive identical failing tool calls", () => {
   assert.equal(detectStuck([sig, sig]), null)
   assert.deepEqual(detectStuck([sig, sig, sig]), sig)
   assert.equal(detectStuck([sig, { ...sig, failed: false }, sig]), null)
+})
+
+test("lowers compaction threshold for Haiku pricing cliff", () => {
+  assert.equal(thresholdForModel("anthropic/claude-haiku-5-5"), HAIKU_THRESHOLD)
+  assert.equal(thresholdForModel("claude-agent/haiku"), HAIKU_THRESHOLD)
+  assert.equal(thresholdForModel("anthropic/claude-sonnet-5-5"), THRESHOLD)
+  assert.equal(thresholdForModel(null), THRESHOLD)
+  assert.equal(shouldCompact(t(HAIKU_THRESHOLD - 1), new Set(), "h", HAIKU_THRESHOLD), false)
+  assert.equal(shouldCompact(t(HAIKU_THRESHOLD), new Set(), "h", HAIKU_THRESHOLD), true)
+})
+
+test("detects varying-command failure streak and normalized read keys", () => {
+  const fails = Array.from({ length: FAILURE_STREAK_LIMIT }, (_, i) => ({
+    tool: "shell",
+    argsKey: `cmd-${i}`,
+    failed: true,
+  }))
+  assert.equal(detectFailureStreak(fails.slice(0, -1)), null)
+  assert.equal(detectFailureStreak(fails)?.argsKey, `cmd-${FAILURE_STREAK_LIMIT - 1}`)
+  assert.equal(detectFailureStreak([...fails.slice(0, -1), { tool: "shell", argsKey: "ok", failed: false }]), null)
+
+  assert.equal(extractReadKey("read", { filePath: "src/a.ts", offset: 10, limit: 30 }), "src/a.ts:10-30")
+  assert.equal(extractReadKey("view_file", { AbsolutePath: "/x/b.md", StartLine: 1, EndLine: 20 }), "/x/b.md:1-20")
+  assert.equal(extractReadKey("shell", { command: "ls" }), null)
+  assert.equal(isMutatingTool("edit"), true)
+  assert.equal(isMutatingTool("shell"), true)
+  assert.equal(isMutatingTool("read"), false)
 })
 
 test("builds structured step metric with honest null output and optional model/branch", () => {

@@ -1,20 +1,20 @@
 # Token and quality rules
 
-Save tokens and cut review rounds via routing, early design checks, masking, and deterministic verification.
+Save tokens and cut review rounds via grouping, post-grouping routing, early design checks, masking, and deterministic verification.
 
 ## 1. Three-band cascade routing
-- **Band 1 (`runner`, `scout`, `reviewer-docs`):** mechanical low-risk fixes (bounds/terminators/`EINTR`), post-ACCEPT rebases, clean merges, gate reruns, docs-only work (escalate to `worker` on non-trivial conflicts or failures).
-- **Band 2 (`worker`, `worker-big`, `researcher`, `reviewer-light`):** standard bugs, performance, scoped cap/validation security fixes (paired with Band 3 `reviewer`), small reviews, non-security delta re-reviews (`reviewer-light`). Keep middle-model effort step-down rule.
-- **Band 3 (`worker-top`, `reviewer`, `lead`):** complex security boundaries (`unsafe`/memory, auth/lock/firewall/privilege), concurrency/crafted-input/flaky-timing, security `reviewer` passes, takeovers after heavy findings or 2nd reject (after two top-tier rejects, rethink with `researcher`).
+Group and sequence work via [planning](planning.md) first, then pick role and `band` (`1`/`2`/`3`):
+- **Band 1 (`runner`, `scout`, Band 1 `reviewer`):** mechanical low-risk fixes (bounds/terminators/`EINTR`), batched routine docs/config edits, post-ACCEPT rebases, clean merges, gate reruns, lookups, docs-only reviews.
+- **Band 2 (`worker`, Band 2 `scout`/`reviewer`):** standard bugs, perf, scoped validation security fixes (with Band 3 `reviewer`), claim-disproof research, small/delta re-reviews.
+- **Band 3 (`lead`, Band 3 `worker`/`reviewer`):** complex security boundaries (`unsafe`/auth/lock/firewall/privilege), concurrency/crafted-input/flaky-timing, security reviews, takeovers (after two Band 3 rejects, rethink with Band 2 `scout`).
 
-## 2. Two-step design gate & JSON ledger
-For `worker-big`, `worker-top`, or multi-module/stateful branches, record a <=15-line contract via `bin/branch contract`. Code only after `lead` approves (or immediately if the brief embeds a pre-approved contract). Track per-branch state via `bin/branch` (`target/agent/branches/<branch>.json`).
+## 2. Design gate & JSON ledger
+For Band 3, `#xhigh`, or multi-module/stateful branches, record a <=15-line contract via `bin/branch contract`. Code only after approval (or with an embedded pre-approved contract). Track state, optional deps, and exclusive resources in `bin/branch`.
 
 ## 3. Cache, masking & telemetry
-- Keep static prompts (`shared.md`, `shared-shell.md`, role) first; never inject dates or hashes into system prompts.
-- `.opencode/compact/` masks old bulky outputs in 5-turn cache-safe chunks, breaks 3x failing loops, routes subagents by Band profile with quota failover, and logs metrics (`bin/branch metrics`).
+- Keep static prompts first; never inject dates or hashes into system prompts.
+- `.opencode/compact/` masks bulky old outputs in 5-turn cache-safe chunks (full path emitted once), breaks 3x failing loops, routes subagents by Band with quota failover, and logs `bin/branch metrics`.
 
 ## 4. Cheap verifiers & batch hygiene
-- Pass `<project-gate>` (lint/format/targeted tests + timing) and mutation checks before `reviewer`. Full suites run in CI.
-- **Multi-branch hygiene:** warm one base build or share `sccache`/reflink-seeded `target/` across parallel worktrees. Verify the base gate once per batch, list known env skips in briefs, and rebase onto `<base-branch>` via `git merge <base-branch>` or `git rebase --onto <base-branch> <base>`.
-- Escalate repeat rejects via the Rule of Two ([rejects](../checklists/rejects.md)).
+- Pass `<project-gate>` and mutation checks before `reviewer`; full suites run in CI.
+- Reuse one warm build (`sccache`/reflink `target/`) across worktrees. Verify the base gate once per batch, list env skips in briefs, and apply the Rule of Two ([rejects](../checklists/rejects.md)).

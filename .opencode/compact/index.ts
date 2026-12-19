@@ -5,15 +5,18 @@ import path from "node:path"
 import { Plugin } from "@opencode/plugin"
 import {
   MAX_SESSION_ENTRIES,
-  THRESHOLD,
   buildStepMetric,
   contextOf,
+  detectFailureStreak,
   detectStuck,
+  extractReadKey,
   extractToolOutput,
+  isMutatingTool,
   isToolFailure,
   maskMessages,
   setBounded,
   shouldCompact,
+  thresholdForModel,
   type ChatMessage,
   type ToolSignature,
 } from "./logic.ts"
@@ -177,7 +180,9 @@ export default Plugin.define({
     }
 
     const recordsDir = path.join(commonRoot, "target", "agent-records")
-    const metricsFile = path.join(commonRoot, "target", "agent-metrics", "steps.jsonl")
+    const metricsDir = path.join(commonRoot, "target", "agent-metrics")
+    const metricsFile = path.join(metricsDir, "steps.jsonl")
+    const routesFile = path.join(metricsDir, "routes.jsonl")
 
     const pluginOpts = (ctx as { options?: { provider?: string; fallbackOrder?: string[] | string } }).options
     const router = createRouterState({
@@ -200,6 +205,8 @@ export default Plugin.define({
 
     const pending = new Set<string>()
     const history = new Map<string, ToolSignature[]>()
+    const recentReads = new Map<string, Set<string>>()
+    const repeatedRead = new Map<string, string | null>()
     const lastSavedChars = new Map<string, number>()
     const lastStuck = new Map<string, boolean>()
 
@@ -216,7 +223,27 @@ export default Plugin.define({
       }
 
       if ((tool === "subagent" || tool === "task") && input) {
+        const requestedBand = input.band ?? null
+        const requestedVariant = typeof input.variant === "string" ? input.variant : null
+        const requestedModel = typeof input.model === "string" ? input.model : null
         const routed = routeSubagentInput(router, input)
+        if (routed.role || routed.blocked || routed.preserved || routed.pinnedSession) {
+          void appendJsonl(routesFile, {
+            ts: new Date().toISOString(),
+            branch: currentBranch,
+            role: routed.role ?? (input.agent ?? input.subagent ?? input.subagent_type ?? null),
+            band: routed.band ?? null,
+            model: routed.model ?? requestedModel,
+            profile: routed.profile ?? router.activeProfile,
+            requestedBand,
+            requestedVariant,
+            preserved: Boolean(routed.preserved),
+            pinnedSession: Boolean(routed.pinnedSession),
+            blocked: Boolean(routed.blocked),
+          }).catch(() => {
+            // Fail-open: never break subagent dispatch on telemetry errors.
+          })
+        }
         if (routed.blocked) {
           throw new Error(
             routed.reason ??
@@ -225,29 +252,51 @@ export default Plugin.define({
         }
         if (routed.mutated) {
           console.log(
-            `[agent-compact] routed subagent ${routed.role} -> ${routed.model} (profile=${routed.profile})`,
+            `[agent-compact] routed subagent ${routed.role} (band=${routed.band}) -> ${routed.model} (profile=${routed.profile})`,
           )
         }
       }
     })
 
     // 1. Archive full tool outputs on disk so masked turns stay 100% recoverable,
-    //    detect quota/rate-limit errors for failover, and track recent tool signatures.
+    //    detect quota/rate-limit errors for failover, track repeated reads, and record tool signatures.
     await ctx.tool.hook("execute.after", async (event: any) => {
       const sessionID = String(event.sessionID ?? "unknown")
       const tool = String(event.tool ?? "tool")
-      const argsKey = JSON.stringify(event.input ?? event.args ?? "").slice(0, 240)
+      const input = (event.input ?? event.args) as Record<string, unknown> | undefined
+      const argsKey = JSON.stringify(input ?? "").slice(0, 240)
       const output = extractToolOutput(event)
       const failed = isToolFailure(event, output)
 
       const isSubagentTool = tool === "subagent" || tool === "task"
       if (isSubagentTool && failed && isQuotaOrRateLimitError(output)) {
-        const modelHint = event.input?.model ?? event.args?.model ?? null
+        const modelHint = input?.model ?? null
         const failedProvider = inferProviderFromError(output, router.activeProfile, modelHint)
         const nextProfile = markDegraded(router, failedProvider)
         console.warn(
           `[agent-compact] quota/rate-limit detected for ${failedProvider}; active profile -> ${nextProfile ?? "none"}`,
         )
+      }
+
+      if (isMutatingTool(tool)) {
+        recentReads.delete(sessionID)
+        repeatedRead.delete(sessionID)
+      } else if (!failed) {
+        const readKey = extractReadKey(tool, input)
+        if (readKey) {
+          const seen = recentReads.get(sessionID) ?? new Set<string>()
+          if (seen.has(readKey)) {
+            setBounded(repeatedRead, sessionID, readKey, MAX_SESSION_ENTRIES)
+          } else {
+            seen.add(readKey)
+            if (seen.size > 60) {
+              const first = seen.values().next()
+              if (!first.done) seen.delete(first.value)
+            }
+            setBounded(recentReads, sessionID, seen, MAX_SESSION_ENTRIES)
+            repeatedRead.delete(sessionID)
+          }
+        }
       }
 
       const list = history.get(sessionID) ?? []
@@ -270,7 +319,7 @@ export default Plugin.define({
     })
 
     // 2. Mask old bulky tool outputs on outgoing model requests (cache-quantized)
-    //    and inject a stop-loss nudge when a stuck loop is detected.
+    //    and inject stop-loss nudges for stuck loops, failure streaks, or repeated unchanged reads.
     await ctx.session.hook("context", (event: any) => {
       const sessionID = String(event.sessionID ?? "unknown")
       if (Array.isArray(event.messages)) {
@@ -284,17 +333,34 @@ export default Plugin.define({
         )
         setBounded(lastSavedChars, sessionID, stats.savedChars, MAX_SESSION_ENTRIES)
       }
-      const stuck = detectStuck(history.get(sessionID) ?? [])
-      setBounded(lastStuck, sessionID, stuck !== null, MAX_SESSION_ENTRIES)
-      if (stuck && Array.isArray(event.system)) {
-        event.system.push({
-          type: "text",
-          text: `[loop-guard] Repeated failing call (${stuck.tool}) detected 3x. Stop retrying the same command; inspect root cause or report BLOCKED.`,
-        })
+      const recent = history.get(sessionID) ?? []
+      const stuck = detectStuck(recent)
+      const streak = stuck ? null : detectFailureStreak(recent)
+      setBounded(lastStuck, sessionID, stuck !== null || streak !== null, MAX_SESSION_ENTRIES)
+      if (Array.isArray(event.system)) {
+        if (stuck) {
+          event.system.push({
+            type: "text",
+            text: `[loop-guard] Repeated failing call (${stuck.tool}) detected 3x. Stop retrying the same command; inspect root cause or report BLOCKED.`,
+          })
+        } else if (streak) {
+          event.system.push({
+            type: "text",
+            text: `[loop-guard] 5 consecutive tool failures detected. Pause retrying; inspect root cause or report BLOCKED.`,
+          })
+        }
+        const dupRead = repeatedRead.get(sessionID)
+        if (dupRead) {
+          repeatedRead.delete(sessionID)
+          event.system.push({
+            type: "text",
+            text: `[read-guard] Unchanged range (${dupRead}) already read this session. Reuse earlier context or read only needed lines.`,
+          })
+        }
       }
     })
 
-    // 3. Log per-step telemetry, enforce the 200k safety compaction ceiling,
+    // 3. Log per-step telemetry, enforce model-aware compaction ceilings (90k Haiku / 200k default),
     //    and failover on session quota/spend-limit errors.
     const controller = new AbortController()
     void (async () => {
@@ -323,7 +389,9 @@ export default Plugin.define({
             continue
           }
           if (!data.tokens) continue
-          const compactNow = shouldCompact(data.tokens, pending, sessionID)
+          const modelName = extractModelName(data.model)
+          const compactLimit = thresholdForModel(modelName)
+          const compactNow = shouldCompact(data.tokens, pending, sessionID, compactLimit)
           const metric = buildStepMetric(
             sessionID,
             data.tokens,
@@ -331,7 +399,7 @@ export default Plugin.define({
             compactNow,
             lastStuck.get(sessionID) ?? false,
             undefined,
-            { model: extractModelName(data.model), branch: currentBranch },
+            { model: modelName, branch: currentBranch },
           )
           try {
             await appendJsonl(metricsFile, metric)
@@ -341,7 +409,7 @@ export default Plugin.define({
           if (!compactNow) continue
           pending.add(sessionID)
           console.log(
-            `[agent-compact] ${sessionID} context ${contextOf(data.tokens)} >= ${THRESHOLD}, compacting`,
+            `[agent-compact] ${sessionID} context ${contextOf(data.tokens)} >= ${compactLimit} (${modelName ?? "default"}), compacting`,
           )
           try {
             await ctx.session.compact({ sessionID })

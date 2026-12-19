@@ -1,8 +1,10 @@
 export const THRESHOLD = 200_000
+export const HAIKU_THRESHOLD = 90_000
 export const KEEP_RECENT_TOOLS = 10
 export const MASK_QUANTUM = 5
 export const MASK_MIN_CHARS = 600
 export const STUCK_REPEAT_LIMIT = 3
+export const FAILURE_STREAK_LIMIT = 5
 export const MAX_SESSION_ENTRIES = 200
 
 export type StepTokens = {
@@ -71,13 +73,18 @@ export type ToolAfterEvent = {
 export const contextOf = (t: StepTokens): number =>
   t.input + t.cache.read + t.cache.write
 
+// Lower soft compaction ceiling for cheap-tier models with steep input pricing cliffs (e.g. Haiku >100k).
+export const thresholdForModel = (model?: string | null): number =>
+  typeof model === "string" && /haiku/i.test(model) ? HAIKU_THRESHOLD : THRESHOLD
+
 // Decides whether a finished step should trigger compaction. `pending` holds
 // sessions with a compaction already requested and not yet ended.
 export const shouldCompact = (
   t: StepTokens,
   pending: ReadonlySet<string>,
   sessionID: string,
-): boolean => !pending.has(sessionID) && contextOf(t) >= THRESHOLD
+  threshold = THRESHOLD,
+): boolean => !pending.has(sessionID) && contextOf(t) >= threshold
 
 // Bounded Map helper (LRU/FIFO eviction) to prevent unbounded memory growth across sessions.
 export const setBounded = <K, V>(
@@ -267,13 +274,21 @@ export const maskMessages = (
   const recordPath = `${recordsDir.replace(/\/+$/, "")}/${sessionID}.jsonl`
   let maskedCount = 0
   let savedChars = 0
+  let emittedPath = false
   for (const { part, index } of targets) {
     if (index >= watermark) break
     const found = readPartText(part)
-    if (!found || found.text.length < minChars) continue
-    if (found.text.startsWith("[masked tool #")) continue
+    if (!found) continue
+    if (found.text.startsWith("[masked #") || found.text.startsWith("[masked tool #")) {
+      if (found.text.includes(" — full: ") || found.text.includes(recordPath)) emittedPath = true
+      continue
+    }
+    if (found.text.length < minChars) continue
     const toolName = part.tool ?? part.name ?? "tool"
-    const stub = `[masked tool #${index} (${toolName}, ${found.text.length} chars) — read ${recordPath} if needed]`
+    const stub = emittedPath
+      ? `[masked #${index} ${toolName} ${found.text.length}c]`
+      : `[masked #${index} ${toolName} ${found.text.length}c — full: ${recordPath}]`
+    emittedPath = true
     savedChars += Math.max(0, found.text.length - stub.length)
     writePartText(part, found, stub)
     maskedCount += 1
@@ -295,6 +310,34 @@ export const detectStuck = (
   )
   return allMatch ? last : null
 }
+
+// Broader loop guard: flags consecutive failing calls even when commands vary slightly.
+export const detectFailureStreak = (
+  history: readonly ToolSignature[],
+  limit = FAILURE_STREAK_LIMIT,
+): ToolSignature | null => {
+  if (limit <= 1 || history.length < limit) return null
+  const tail = history.slice(-limit)
+  return tail.every((entry) => entry.failed) ? tail[tail.length - 1] : null
+}
+
+const READ_TOOLS = new Set(["read", "view_file", "read_file"])
+const MUTATING_TOOLS = new Set(["edit", "write", "patch", "replace", "shell", "bash", "apply_patch"])
+
+// Returns a normalized file+range key for read calls so repeated unchanged reads can be flagged.
+export const extractReadKey = (
+  tool: string,
+  input: Record<string, unknown> | null | undefined,
+): string | null => {
+  if (!READ_TOOLS.has(tool) || !input || typeof input !== "object") return null
+  const rawPath = input.filePath ?? input.file_path ?? input.path ?? input.AbsolutePath
+  if (typeof rawPath !== "string" || rawPath.trim().length === 0) return null
+  const start = input.offset ?? input.start ?? input.StartLine ?? ""
+  const end = input.limit ?? input.end ?? input.EndLine ?? ""
+  return `${rawPath.trim()}:${String(start)}-${String(end)}`
+}
+
+export const isMutatingTool = (tool: string): boolean => MUTATING_TOOLS.has(tool)
 
 export const buildStepMetric = (
   sessionID: string,

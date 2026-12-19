@@ -30,15 +30,18 @@ Customize placeholders in `AGENTS.md` (`<project>`, `<verify-cmd>`, `<base-branc
 | `AGENTS.md.template` | Starter root instructions |
 | `bin/branch` | Per-branch JSON ledger and metrics CLI |
 | `bin/peek` | Bounded file read, search, and outline CLI |
+| `bin/check-harness` | Zero-token audit for docs, links, parity, shell syntax, and tests |
 | `bin/sync-harness` | Fail-open `SessionStart` harness updater |
 | `.opencode/` | OpenCode agents, permissions, and compaction plugin |
 | `docs/agents/` | Rules, roles, provider mappings, and checklists |
 
 ## Three-band routing
 
-- **Band 1** (`runner`, `scout`, `reviewer-docs`): mechanical edits, rebases, reruns, lookups, docs-only work.
-- **Band 2** (`worker`, `worker-big`, `researcher`, `reviewer-light`): standard fixes, performance work, scoped validation, small reviews.
-- **Band 3** (`worker-top`, `reviewer`, `lead`): security boundaries, concurrency/timing fixes, security reviews, escalated takeovers.
+- **Band 1** (`runner`, `scout`, Band 1 `reviewer`): mechanical/config/docs batches, rebases, reruns, lookups, docs-only reviews.
+- **Band 2** (`worker`, Band 2 `scout`/`reviewer`): standard fixes, performance work, scoped validation, research, small reviews.
+- **Band 3** (`lead`, Band 3 `worker`/`reviewer`): security boundaries, concurrency/timing fixes, security reviews, escalated takeovers.
+
+Work is inventoried, grouped, sequenced, and assigned to a model band last ([docs/agents/rules/planning.md](docs/agents/rules/planning.md)).
 
 See [docs/agents/README.md](docs/agents/README.md) and [docs/agents/rules/token-quality.md](docs/agents/rules/token-quality.md).
 

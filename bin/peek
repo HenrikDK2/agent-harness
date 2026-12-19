@@ -128,18 +128,44 @@ case $cmd in
         fi
         errf=$(mktemp "${TMPDIR:-/tmp}/peek.XXXXXX")
         trap 'rm -f "$errf"' EXIT HUP INT TERM
+        usage_find_cap() {
+            LC_ALL=C awk -v max="$MAX_MATCHES" -v max_bytes="$MAX_BYTES" '
+                BEGIN {
+                    bytes = 0; printed = 0; trunc_bytes = 0; trunc_matches = 0
+                    trailer_b = sprintf("... [truncated: capped at %d bytes; narrow pattern or path]\n", max_bytes)
+                    trailer_m = sprintf("... [truncated: capped at %d matches]\n", max)
+                    limit = max_bytes - length(trailer_b)
+                    if (limit < 1) limit = 1
+                }
+                {
+                    if (NR > max) { trunc_matches = 1; exit }
+                    len = length($0) + 1
+                    if (bytes + len > limit) {
+                        if (printed == 0) {
+                            room = limit - 1
+                            if (room < 1) room = 1
+                            print substr($0, 1, room)
+                            printed = 1
+                        }
+                        trunc_bytes = 1
+                        exit
+                    }
+                    print
+                    bytes += len
+                    printed++
+                }
+                END {
+                    if (trunc_bytes) {
+                        printf "%s", trailer_b
+                    } else if (trunc_matches) {
+                        printf "%s", trailer_m
+                    }
+                }'
+        }
         if command -v rg >/dev/null 2>&1; then
-            rg -n -H --no-heading --color=never -- "$pattern" "$target" 2>"$errf" | LC_ALL=C awk -v max="$MAX_MATCHES" '
-                NR <= max { print; next }
-                NR == max + 1 { printf "... [truncated: capped at %d matches]\n", max; next }
-                { next }
-            '
+            rg -n -H --no-heading --color=never -- "$pattern" "$target" 2>"$errf" | usage_find_cap
         else
-            grep -rnEH --color=never --exclude-dir=.git -- "$pattern" "$target" 2>"$errf" | LC_ALL=C awk -v max="$MAX_MATCHES" '
-                NR <= max { print; next }
-                NR == max + 1 { printf "... [truncated: capped at %d matches]\n", max; next }
-                { next }
-            '
+            grep -rnEH --color=never --exclude-dir=.git -- "$pattern" "$target" 2>"$errf" | usage_find_cap
         fi
         if [ -s "$errf" ]; then
             awk '{ print }' "$errf" >&2

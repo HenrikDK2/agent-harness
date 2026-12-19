@@ -1,0 +1,313 @@
+#!/bin/sh
+# check-harness: zero-token audit for docs, links, word caps, config/number parity, shell syntax, plugin tests, and CLI smoke tests.
+set -eu
+
+case $0 in */*) here=${0%/*} ;; *) here=. ;; esac
+root=$(cd "$here/.." && pwd)
+cd "$root"
+
+echo "check-harness: $root"
+
+# 1. Shell syntax checks
+for f in bin/branch bin/peek bin/harness-doctor bin/sync-harness bin/check-harness install.sh; do
+    [ -f "$f" ] && sh -n "$f"
+done
+echo "ok: shell syntax"
+
+# 2. Compact plugin unit tests
+if command -v node >/dev/null 2>&1; then
+    if test_out=$(node --test .opencode/compact/*.test.ts 2>&1); then
+        echo "ok: compact plugin tests"
+    else
+        echo "$test_out" >&2
+        exit 1
+    fi
+else
+    echo "skip: node unavailable for compact tests"
+fi
+
+# 3. Docs, links, reachability, word budgets, stale roles, config/number parity, and CLI smoke tests
+python3 - <<'PY'
+import json, pathlib, re, subprocess, sys, tempfile
+from collections import deque
+
+root = pathlib.Path(".")
+errors = []
+warnings = []
+expected_roles = ["lead", "worker", "reviewer", "runner", "scout"]
+
+def strip_jsonc_comments(text):
+    out = []
+    i, n = 0, len(text)
+    in_str = False
+    while i < n:
+        c = text[i]
+        if in_str:
+            out.append(c)
+            if c == "\\" and i + 1 < n:
+                out.append(text[i + 1])
+                i += 2
+                continue
+            if c == '"':
+                in_str = False
+            i += 1
+            continue
+        if c == '"':
+            in_str = True
+            out.append(c)
+            i += 1
+            continue
+        if c == "/" and i + 1 < n and text[i + 1] == "/":
+            while i < n and text[i] != "\n":
+                i += 1
+            continue
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+# Word caps (doc-audit.md: warn >=340, fail >400)
+md_agent = sorted((root / "docs/agents").rglob("*.md"))
+for f in md_agent:
+    words = len(f.read_text(encoding="utf-8").split())
+    if words > 400:
+        errors.append(f"word cap >400: {f} ({words} words)")
+    elif words >= 340:
+        warnings.append(f"word cap >=340: {f} ({words} words)")
+
+# Links + reachability from docs/agents/README.md
+md_all = md_agent + [root / "README.md"]
+graph = {}
+for f in md_all:
+    rf = f.resolve()
+    graph[rf] = set()
+    text = f.read_text(encoding="utf-8")
+    for m in re.finditer(r'\[[^\]]*\]\(([^)#]+)(?:#[^)]*)?\)', text):
+        href = m.group(1).strip()
+        if href.startswith(("http://", "https://", "mailto:")):
+            continue
+        target = (f.parent / href).resolve()
+        if not target.exists():
+            errors.append(f"broken link: {f} -> {href}")
+        else:
+            graph[rf].add(target)
+
+start = (root / "docs/agents/README.md").resolve()
+visited = {start}
+q = deque([start])
+while q:
+    cur = q.popleft()
+    for nxt in graph.get(cur, ()):
+        if nxt not in visited:
+            visited.add(nxt)
+            q.append(nxt)
+for f in md_agent:
+    if f.resolve() not in visited:
+        errors.append(f"unreachable from docs/agents/README.md: {f}")
+
+# Stale removed roles across docs, configs, plugin TS, tests, and scripts (excluding check-harness itself)
+removed = [
+    "worker-" + "big",
+    "worker-" + "top",
+    "reviewer-" + "light",
+    "reviewer-" + "docs",
+    "re" + "searcher",
+]
+stale_re = re.compile(r'\b(' + '|'.join(re.escape(r) for r in removed) + r')\b')
+scan_paths = (
+    list(md_all)
+    + sorted((root / ".opencode/compact").glob("*.ts"))
+    + [
+        root / "AGENTS.md.template",
+        root / ".opencode/opencode.jsonc",
+        root / "bin/branch",
+        root / "bin/peek",
+        root / "bin/harness-doctor",
+        root / "bin/sync-harness",
+        root / "install.sh",
+    ]
+)
+for f in scan_paths:
+    if not f.is_file():
+        continue
+    for lineno, line in enumerate(f.read_text(encoding="utf-8").splitlines(), 1):
+        m = stale_re.search(line)
+        if m:
+            errors.append(f"stale role '{m.group(1)}': {f}:{lineno}")
+
+# OpenCode config parity + {file:...} resolution
+oc_raw = (root / ".opencode/opencode.jsonc").read_text(encoding="utf-8")
+cfg = json.loads(strip_jsonc_comments(oc_raw))
+agents = cfg.get("agents", {})
+if sorted(agents.keys()) != sorted(expected_roles):
+    errors.append(f"opencode.jsonc roles mismatch: got {sorted(agents.keys())}, expected {sorted(expected_roles)}")
+for name, spec in agents.items():
+    for m in re.finditer(r"\{file:([^}]+)\}", spec.get("system", "")):
+        target = (root / ".opencode" / m.group(1)).resolve()
+        if not target.exists():
+            errors.append(f"opencode.jsonc missing system file for {name}: {m.group(1)}")
+
+# Provider tables parity
+for prov in ("anthropic.md", "google.md", "openai.md"):
+    p = root / "docs/agents/providers" / prov
+    text = p.read_text(encoding="utf-8")
+    for role in expected_roles:
+        if not re.search(rf'(?m)^\|\s*{re.escape(role)}\s*\|', text):
+            errors.append(f"provider table missing role '{role}': {p}")
+
+# Number parity (200k compact, 90k Haiku cliff, 400 lines / 8,000 bytes tool caps)
+logic_text = (root / ".opencode/compact/logic.ts").read_text(encoding="utf-8")
+peek_text = (root / "bin/peek").read_text(encoding="utf-8")
+shared_text = (root / "docs/agents/rules/shared.md").read_text(encoding="utf-8")
+opencode_doc = (root / "docs/agents/providers/opencode.md").read_text(encoding="utf-8")
+branch_text = (root / "bin/branch").read_text(encoding="utf-8")
+if "THRESHOLD = 200_000" not in logic_text or "200k" not in shared_text:
+    errors.append("number parity mismatch: 200k compaction threshold")
+if "HAIKU_THRESHOLD = 90_000" not in logic_text or "90_000" not in opencode_doc or "90_000" not in branch_text:
+    errors.append("number parity mismatch: 90k Haiku cliff threshold")
+if cfg.get("tool_output", {}).get("max_lines") != 400 or "MAX_LINES=400" not in peek_text:
+    errors.append("number parity mismatch: 400 max lines")
+if cfg.get("tool_output", {}).get("max_bytes") != 8000 or "MAX_BYTES=8000" not in peek_text:
+    errors.append("number parity mismatch: 8000 max bytes")
+
+# CLI smoke checks (isolated tempdir)
+branch_bin = str((root / "bin/branch").resolve())
+peek_bin = str((root / "bin/peek").resolve())
+with tempfile.TemporaryDirectory() as td:
+    tmp = pathlib.Path(td)
+    subprocess.run(["git", "-C", td, "init", "-q", "-b", "main"], check=True)
+
+    # bin/branch python + awkward newline fallback + trailing flags + --sha cursors
+    subprocess.run([branch_bin, "--branch", "a", "init", "c1", "t1", "--depends-on", "x,y", "--resource", "r1"], cwd=td, check=True, stdout=subprocess.DEVNULL)
+    subprocess.run([branch_bin, "--branch", "a", "contract", "s", "m", "sib"], cwd=td, check=True, stdout=subprocess.DEVNULL)
+    subprocess.run([branch_bin, "--branch", "a", "round", "--sha", "111aaaa", "worker", "CHECKPOINT", "w1"], cwd=td, check=True, stdout=subprocess.DEVNULL)
+    subprocess.run([branch_bin, "--branch", "a", "round", "--sha", "222bbbb", "worker", "ESCALATE", "stuck"], cwd=td, check=True, stdout=subprocess.DEVNULL)
+    subprocess.run([branch_bin, "--branch", "a", "round", "--sha", "333cccc", "reviewer", "REJECT", "fix"], cwd=td, check=True, stdout=subprocess.DEVNULL)
+    da = json.loads(subprocess.check_output([branch_bin, "--branch", "a", "status"], cwd=td, text=True))
+    if da.get("checkpoint_sha") != "111aaaa" or da.get("reviewed_sha") != "333cccc" or "accepted_sha" in da:
+        errors.append(f"bin/branch cursor mismatch after REJECT: {da}")
+    subprocess.run([branch_bin, "--branch", "a", "round", "--sha", "444dddd", "reviewer", "ACCEPT", "ok"], cwd=td, check=True, stdout=subprocess.DEVNULL)
+    list_out = subprocess.check_output([branch_bin, "list"], cwd=td, text=True)
+    for needle in ("acc=444dddd", "rev=444dddd", "chk=111aaaa", "deps=x,y\tres=r1"):
+        if needle not in list_out:
+            errors.append(f"bin/branch list missing '{needle}': {list_out!r}")
+
+    for bad_cmd in (
+        [branch_bin, "--branch", "a", "init", "--force", "c", "t", "--bogus"],
+        [branch_bin, "--branch", "a", "round", "--sha", "", "worker", "CHECKPOINT", "m"],
+        [branch_bin, "--branch", "a", "round", "--sha", "-foo", "worker", "CHECKPOINT", "m"],
+        [branch_bin, "--branch", "a", "round", "--sha", 'abc"def', "worker", "CHECKPOINT", "m"],
+        [branch_bin, "--branch", "a", "round", "--sha", "a..b", "worker", "CHECKPOINT", "m"],
+        [branch_bin, "--branch", "a", "round", "--", "worker", "CHECKPOINT", "m", "extra"],
+    ):
+        br = subprocess.run(bad_cmd, cwd=td, capture_output=True, text=True)
+        if br.returncode != 2:
+            errors.append(f"bin/branch expected rc=2 for {bad_cmd[3:]}, got {br.returncode}")
+
+    nopy = tmp / "branch-nopy"
+    nopy.write_text(branch_text.replace("command -v python3 >/dev/null 2>&1", "false"))
+    nopy.chmod(0o755)
+    subprocess.run([str(nopy), "--branch", "c", "init", "--depends-on", "p,\nq", "--resource", "db\nport", "c2", "t2"], cwd=td, check=True, stdout=subprocess.DEVNULL)
+    subprocess.run([str(nopy), "--branch", "c", "contract", "s2", "m2", "sib2"], cwd=td, check=True, stdout=subprocess.DEVNULL)
+    subprocess.run([str(nopy), "--branch", "c", "round", "--sha", "aaa1111", "worker", "CHECKPOINT", "ok"], cwd=td, check=True, stdout=subprocess.DEVNULL)
+    subprocess.run([str(nopy), "--branch", "c", "round", "--sha", "bbb2222", "reviewer", "REJECT", "fix"], cwd=td, check=True, stdout=subprocess.DEVNULL)
+    subprocess.run([str(nopy), "--branch", "c", "round", "--sha", "ccc3333", "reviewer", "ACCEPT", "ok"], cwd=td, check=True, stdout=subprocess.DEVNULL)
+    raw_c = subprocess.check_output([str(nopy), "--branch", "c", "status"], cwd=td, text=True)
+    if len(raw_c.splitlines()) != 1:
+        errors.append("bin/branch awk fallback emitted multi-line JSON")
+    dc = json.loads(raw_c)
+    if (
+        dc.get("depends_on") != ["p", "q"]
+        or dc.get("resource") != "db port"
+        or dc.get("checkpoint_sha") != "aaa1111"
+        or dc.get("reviewed_sha") != "ccc3333"
+        or dc.get("accepted_sha") != "ccc3333"
+    ):
+        errors.append(f"bin/branch awk fallback mismatch: {dc}")
+
+    # bin/branch metrics hostile JSONL + alerts + unpriced Haiku >100k + cw_approx
+    mdir = tmp / "target" / "agent-metrics"
+    mdir.mkdir(parents=True, exist_ok=True)
+    (mdir / "steps.jsonl").write_text(
+        json.dumps({"input": 1000, "output": 100, "cacheRead": 500, "cacheWrite": 200, "context": 1700, "model": "anthropic/claude-sonnet-5-5", "branch": "a", "compacted": False, "stuck": True}) + "\n"
+        + json.dumps({"input": -5, "output": "12", "cacheRead": 0, "cacheWrite": 0, "context": 105000.5, "model": "anthropic/claude-haiku-5-5", "branch": "a", "compacted": True, "stuck": "false"}) + "\n"
+        + json.dumps({"input": 60000, "output": None, "cacheRead": 45000, "cacheWrite": 0, "context": 0, "model": "anthropic/claude-haiku-5-5", "branch": "a", "compacted": "false", "stuck": False}) + "\n"
+        + "{not valid json\n"
+    )
+    (mdir / "routes.jsonl").write_text(
+        json.dumps({"role": "worker", "band": 3, "blocked": True}) + "\n"
+        + json.dumps({"role": "worker", "band": 2, "blocked": "false"}) + "\n"
+    )
+    mout = subprocess.check_output([branch_bin, "metrics"], cwd=td, text=True)
+    for needle in ("skipped_lines=1", "bad_fields=5", "bad_route_fields=1", "compactions=1", "stuck=1", "haiku_context=105000", "routes=2 blocked=1", "blocked_routes=1", "~$"):
+        if needle not in mout:
+            errors.append(f"bin/branch metrics missing '{needle}': {mout}")
+    haiku_lines = [ln for ln in mout.splitlines() if "claude-haiku-5-5" in ln and "\tsteps=" in ln]
+    if not haiku_lines or "est=n/a" not in haiku_lines[0]:
+        errors.append(f"bin/branch metrics billed Haiku >100k instead of n/a: {haiku_lines}")
+
+    # bin/peek find strict <=8000 byte cap & invalid regex error
+    minified = tmp / "min.js"
+    minified.write_text("NEEDLE" + "x" * 12000 + "\n")
+    pout = subprocess.check_output([peek_bin, "find", "NEEDLE", str(minified)], text=True)
+    if len(pout.encode("utf-8")) > 8000 or "capped at 8000 bytes" not in pout:
+        errors.append(f"bin/peek find exceeded 8000 bytes: {len(pout.encode('utf-8'))}")
+    bad_re = subprocess.run([peek_bin, "find", "[unclosed", str(minified)], capture_output=True, text=True)
+    if bad_re.returncode != 2:
+        errors.append(f"bin/peek find invalid regex expected rc=2, got {bad_re.returncode}")
+
+# Diff guard: warn on newly added silent-swallow patterns in tracked diffs and untracked files
+silent_re = re.compile(
+    r"(>\s*/dev/null(?!\s*\|)|2>\s*/dev/null|\|\|\s*true\b|except\b[^:]*:\s*(?:continue|pass)\b|catch\s*(?:\([^)]*\))?\s*\{\s*\})"
+)
+diff_res = subprocess.run(
+    ["git", "diff", "HEAD", "--unified=0", "--", ".", ":!bin/check-harness", ":!docs/"],
+    capture_output=True,
+    text=True,
+)
+if diff_res.returncode == 0:
+    cur_file = None
+    cur_line = 0
+    for line in diff_res.stdout.splitlines():
+        if line.startswith("+++ b/"):
+            cur_file = line[6:]
+            continue
+        if line.startswith("@@ "):
+            m_hunk = re.search(r"\+(\d+)", line)
+            cur_line = int(m_hunk.group(1)) if m_hunk else 0
+            continue
+        if line.startswith("+") and not line.startswith("+++"):
+            added = line[1:]
+            stripped = added.lstrip()
+            if not stripped.startswith(("//", "#")) and silent_re.search(added):
+                warnings.append(f"silent-swallow pattern: {cur_file}:{cur_line}: {stripped[:90]}")
+            cur_line += 1
+else:
+    warnings.append(f"diff guard skipped: git diff HEAD exited {diff_res.returncode}")
+
+untracked_res = subprocess.run(
+    ["git", "ls-files", "--others", "--exclude-standard", "--", ".", ":!bin/check-harness", ":!docs/"],
+    capture_output=True,
+    text=True,
+)
+if untracked_res.returncode == 0:
+    for rel in untracked_res.stdout.splitlines():
+        p = root / rel
+        if not p.is_file():
+            continue
+        try:
+            content = p.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        for lineno, line in enumerate(content.splitlines(), 1):
+            stripped = line.lstrip()
+            if not stripped.startswith(("//", "#")) and silent_re.search(line):
+                warnings.append(f"silent-swallow pattern (untracked): {rel}:{lineno}: {stripped[:90]}")
+
+for w in warnings:
+    print(f"warn: {w}")
+if errors:
+    for e in errors:
+        print(f"fail: {e}", file=sys.stderr)
+    sys.exit(1)
+print(f"ok: {len(md_agent)} agent docs, 0 broken links, 100% reachable, {len(expected_roles)} roles in parity, CLI smoke checks passed")
+PY

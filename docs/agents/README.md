@@ -4,29 +4,24 @@ For `lead`; other roles skip this page. All agent instructions live inside `.age
 
 ## Roles (`roles/`)
 
-| Role | Use for |
-| --- | --- |
-| [lead](roles/lead.md) | Planning, briefs, acceptance, final reporting |
-| [runner](roles/runner.md) | Mechanical edits, reruns, collecting results, docs-only writing |
-| [scout](roles/scout.md) | Web, docs and code lookups |
-| [worker](roles/worker.md) | Fixes, features, tests, docs inside a code change |
-| [worker-big](roles/worker.md) | Multi-module features, design-heavy changes, rejected-branch takeovers |
-| [worker-top](roles/worker.md) | Takeovers after repeated rejects; concurrency, crafted-input, flaky-timing |
-| [researcher](roles/researcher.md) | Claims that could change a decision |
-| [reviewer](roles/reviewer.md) | Breaking risky changes |
-| [reviewer-light](roles/reviewer-light.md) | Small code branches |
-| [reviewer-docs](roles/reviewer-docs.md) | Docs-only review and doc-health audits |
+| Role | Default | Use for |
+| --- | --- | --- |
+| [lead](roles/lead.md) | Band 3 | Planning, grouping, briefs, acceptance, final reporting |
+| [runner](roles/runner.md) | Band 1 | Mechanical/config/docs batches, rebases, reruns, collecting results |
+| [scout](roles/scout.md) | Band 1 | Read-only web/docs/code lookups; Band 2 claim-disproof research |
+| [worker](roles/worker.md) | Band 2 | Fixes, features, tests, docs; `#xhigh` or Band 3 for ambiguous/concurrency/takeover groups |
+| [reviewer](roles/reviewer.md) | Band 3 | Breaking risky changes; Band 2 small deltas; Band 1 docs-only/audits |
 
-Effort follows the agent: `worker` high, `worker-big` extra high; else medium; low for trivial tasks. **Security work always runs at high** (auth, privilege escalation, sandboxing, IPC/protocol parsing, path traversal/share guards, cache trust, `unsafe`/memory safety, service units).
+Effort follows the role and chosen Band (`lead.md` sets defaults); **security work always runs at high**.
 
 ## Structure
 
-- **Rules:** [shared](rules/shared.md), [shared-shell](rules/shared-shell.md), [token-quality](rules/token-quality.md), [doc-audit](rules/doc-audit.md).
+- **Rules:** [shared](rules/shared.md), [shared-shell](rules/shared-shell.md), [planning](rules/planning.md), [token-quality](rules/token-quality.md), [doc-audit](rules/doc-audit.md).
 - **Checklists:** [failure checklists](checklists/README.md), [common rejects](checklists/rejects.md).
 - **Providers:** [OpenCode](providers/opencode.md), [Anthropic](providers/anthropic.md), [OpenAI](providers/openai.md), [Google](providers/google.md).
 
 ## Flow & limits
 
-Investigate -> brief -> `DONE` or `BLOCKED` -> review -> integrate to `<base-branch>` -> CI. Parallel agents use separate Git worktrees from `origin/<base-branch>`. After a fix, a scout searches for the same mistake elsewhere.
+Investigate -> group & sequence -> assign model -> brief -> `CHECKPOINT <sha>`/`DONE`/`BLOCKED` -> review -> integrate to `<base-branch>` -> CI. Continuous tracks pipeline parallel reviews of immutable `<reviewed>..<sha>` ranges while workers append fixes as new commits. Parallel agents use separate Git worktrees from `origin/<base-branch>`. After a fix, check siblings via targeted grep (use `scout` only for wide/cross-repo scans).
 
-Tool results cut at 400 lines or 8,000 bytes (see [shared](rules/shared.md) for context limits). Roles are guard rails; CI, review, and explicit approval protect the repository.
+Tool results cut at 400 lines or 8,000 bytes (context limits in [shared](rules/shared.md)). Roles are guard rails; CI, review, and explicit approval protect the repository.

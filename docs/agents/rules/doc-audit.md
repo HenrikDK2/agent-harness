@@ -1,6 +1,6 @@
 # Self-auditing docs
 
-Run with `runner` + `reviewer-docs` after workflow changes, when any page hits 340 words, or at milestones.
+Run `bin/check-harness` first inside the harness repo (or `<project-gate>` in consuming repos); use `runner` + Band 1 `reviewer` only for judgment calls (duplicates, wording, compression) after workflow changes, at 340 words, or at milestones.
 
 ## Standards
 - **Single source of truth:** each rule, threshold, rate, or checklist item has one home; link instead of repeating.

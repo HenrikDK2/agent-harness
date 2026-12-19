@@ -49,9 +49,9 @@ esc() {
 usage() {
     cat <<'TEXT'
 usage:
-  bin/branch [--branch NAME] init [--force] "<claim>" "<verify_cmd>" [checklist]
+  bin/branch [--branch NAME] init [--force] [--depends-on a,b] [--resource name] "<claim>" "<verify_cmd>" [checklist]
   bin/branch [--branch NAME] contract "<signatures>" "<3_failure_modes>" "<siblings>"
-  bin/branch [--branch NAME] round <agent> <verdict> "<summary>"
+  bin/branch [--branch NAME] round [--sha <commit>] <agent> <verdict> "<summary>"
   bin/branch [--branch NAME] status
   bin/branch list
   bin/branch metrics
@@ -80,7 +80,7 @@ cmd=${1:-}
 [ -n "$cmd" ] || { usage >&2; exit 2; }
 shift
 
-# Also allow trailing --branch NAME after subcommand for convenience
+# Also allow --branch NAME immediately after the subcommand for convenience
 if [ "$#" -ge 2 ] && [ "$1" = "--branch" ]; then
     branch_override=$2
     shift 2
@@ -113,20 +113,54 @@ case $cmd in
         ;;
     init)
         force=0
+        depends_on=""
+        resource=""
+        pos_args=0
+        claim=""; verify=""; checklist="none"
         while [ $# -gt 0 ]; do
             case $1 in
                 --force) force=1; shift ;;
-                *) break ;;
+                --depends-on)
+                    [ $# -ge 2 ] || { echo "branch: --depends-on needs a value" >&2; exit 2; }
+                    depends_on=$2
+                    shift 2
+                    ;;
+                --resource)
+                    [ $# -ge 2 ] || { echo "branch: --resource needs a value" >&2; exit 2; }
+                    resource=$2
+                    shift 2
+                    ;;
+                --)
+                    shift
+                    while [ $# -gt 0 ]; do
+                        pos_args=$((pos_args + 1))
+                        case $pos_args in
+                            1) claim=$1 ;;
+                            2) verify=$1 ;;
+                            3) checklist=$1 ;;
+                            *) echo "branch: unexpected argument '$1'" >&2; usage >&2; exit 2 ;;
+                        esac
+                        shift
+                    done
+                    ;;
+                --*)
+                    echo "branch: unknown option '$1'" >&2
+                    usage >&2
+                    exit 2
+                    ;;
+                *)
+                    pos_args=$((pos_args + 1))
+                    case $pos_args in
+                        1) claim=$1 ;;
+                        2) verify=$1 ;;
+                        3) checklist=$1 ;;
+                        *) echo "branch: unexpected argument '$1'" >&2; usage >&2; exit 2 ;;
+                    esac
+                    shift
+                    ;;
             esac
         done
-        [ $# -ge 2 ] || { usage >&2; exit 2; }
-        claim=$1; verify=$2; checklist=${3:-none}
-        if [ "$checklist" = "--force" ]; then
-            force=1
-            checklist=none
-        elif [ $# -ge 4 ] && [ "$4" = "--force" ]; then
-            force=1
-        fi
+        [ "$pos_args" -ge 2 ] || { usage >&2; exit 2; }
         if [ -f "$ledger" ] && [ "$force" -ne 1 ]; then
             echo "branch: ledger already exists at $ledger; pass --force to overwrite" >&2
             exit 1
@@ -135,23 +169,46 @@ case $cmd in
         ts=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
         tmp=$(mktemp "$ledger.XXXXXX")
         if has_python; then
-            python3 - "$branch" "$ts" "$claim" "$verify" "$checklist" > "$tmp" <<'PY'
+            python3 - "$branch" "$ts" "$claim" "$verify" "$checklist" "$depends_on" "$resource" > "$tmp" <<'PY'
 import json, sys
-branch, ts, claim, verify, checklist = sys.argv[1:6]
+branch, ts, claim, verify, checklist, depends_on, resource = sys.argv[1:8]
 obj = {
     "branch": branch,
     "created": ts,
     "claim": claim,
     "verify": verify,
     "checklist": checklist,
-    "contract": None,
-    "rounds": [],
 }
+deps = [d.strip() for d in depends_on.split(",") if d.strip()]
+if deps:
+    obj["depends_on"] = deps
+res = resource.strip()
+if res:
+    obj["resource"] = res
+obj["contract"] = None
+obj["rounds"] = []
 print(json.dumps(obj, ensure_ascii=False, separators=(",", ":")))
 PY
         else
-            printf '{"branch":"%s","created":"%s","claim":"%s","verify":"%s","checklist":"%s","contract":null,"rounds":[]}\n' \
-                "$(esc "$branch")" "$ts" "$(esc "$claim")" "$(esc "$verify")" "$(esc "$checklist")" > "$tmp"
+            extra=""
+            if [ -n "$depends_on" ]; then
+                deps_json=$(printf '%s' "$depends_on" | awk -v RS=',' '{
+                    gsub(/\r|\n/, " ")
+                    gsub(/^[[:space:]]+|[[:space:]]+$/, "")
+                    gsub(/\\/,"\\\\"); gsub(/"/,"\\\""); gsub(/\t/,"\\t")
+                    if (length($0) > 0) {
+                        if (n++ > 0) printf ","
+                        printf "\"%s\"", $0
+                    }
+                }')
+                [ -n "$deps_json" ] && extra="${extra}\"depends_on\":[${deps_json}],"
+            fi
+            res_trimmed=$(printf '%s' "$resource" | awk 'BEGIN{ORS=""} { gsub(/\r/, ""); buf = (NR>1 ? buf " " : "") $0 } END{ gsub(/^[[:space:]]+|[[:space:]]+$/, "", buf); print buf }')
+            if [ -n "$res_trimmed" ]; then
+                extra="${extra}\"resource\":\"$(esc "$res_trimmed")\","
+            fi
+            printf '{"branch":"%s","created":"%s","claim":"%s","verify":"%s","checklist":"%s",%s"contract":null,"rounds":[]}\n' \
+                "$(esc "$branch")" "$ts" "$(esc "$claim")" "$(esc "$verify")" "$(esc "$checklist")" "$extra" > "$tmp"
         fi
         mv "$tmp" "$ledger"
         echo "branch: initialized $ledger"
@@ -202,57 +259,149 @@ PY
         echo "branch: saved contract"
         ;;
     round)
-        [ $# -ge 3 ] || { usage >&2; exit 2; }
+        sha=""
+        pos_args=0
+        a1=""; a2=""; a3=""
+        while [ $# -gt 0 ]; do
+            case $1 in
+                --sha)
+                    [ $# -ge 2 ] || { echo "branch: --sha needs a commit" >&2; exit 2; }
+                    sha=$2
+                    case $sha in
+                        '' | -* | *..* | *[!A-Za-z0-9._:/-]*)
+                            echo "branch: --sha must be a single commit/ref matching [A-Za-z0-9._:/-]+ (no leading '-' or '..')" >&2
+                            exit 2
+                            ;;
+                    esac
+                    shift 2
+                    ;;
+                --)
+                    shift
+                    while [ $# -gt 0 ]; do
+                        pos_args=$((pos_args + 1))
+                        case $pos_args in
+                            1) a1=$1 ;;
+                            2) a2=$1 ;;
+                            3) a3=$1 ;;
+                            *) echo "branch: unexpected argument '$1'" >&2; usage >&2; exit 2 ;;
+                        esac
+                        shift
+                    done
+                    ;;
+                *)
+                    pos_args=$((pos_args + 1))
+                    case $pos_args in
+                        1) a1=$1 ;;
+                        2) a2=$1 ;;
+                        3) a3=$1 ;;
+                        *) echo "branch: unexpected argument '$1'" >&2; usage >&2; exit 2 ;;
+                    esac
+                    shift
+                    ;;
+            esac
+        done
+        [ "$pos_args" -ge 3 ] || { usage >&2; exit 2; }
         [ -f "$ledger" ] || { echo "branch: run bin/branch init first (missing $ledger)" >&2; exit 1; }
-        agent=$1; verdict=$2; summary=$3
+        agent=$a1; verdict=$a2; summary=$a3
         ts=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
         tmp=$(mktemp "$ledger.XXXXXX")
         if has_python; then
-            python3 - "$ledger" "$ts" "$agent" "$verdict" "$summary" > "$tmp" <<'PY'
+            python3 - "$ledger" "$ts" "$agent" "$verdict" "$summary" "$sha" > "$tmp" <<'PY'
 import json, sys
-ledger, ts, agent, verdict, summary = sys.argv[1:6]
+ledger, ts, agent, verdict, summary, sha = sys.argv[1:7]
 with open(ledger, "r", encoding="utf-8") as f:
     obj = json.load(f)
 rounds = obj.get("rounds")
 if not isinstance(rounds, list):
     rounds = []
-rounds.append({"ts": ts, "agent": agent, "verdict": verdict, "summary": summary})
+entry = {"ts": ts, "agent": agent, "verdict": verdict, "summary": summary}
+if sha:
+    entry["sha"] = sha
+    if verdict == "CHECKPOINT":
+        obj["checkpoint_sha"] = sha
+    elif agent == "reviewer" and verdict in ("ACCEPT", "REJECT"):
+        obj["reviewed_sha"] = sha
+        if verdict == "ACCEPT":
+            obj["accepted_sha"] = sha
+rounds.append(entry)
 obj["rounds"] = rounds
 print(json.dumps(obj, ensure_ascii=False, separators=(",", ":")))
 PY
         else
-            entry=$(printf '{"ts":"%s","agent":"%s","verdict":"%s","summary":"%s"}' \
-                "$ts" "$(esc "$agent")" "$(esc "$verdict")" "$(esc "$summary")")
-            ENTRY_JSON="$entry" awk '
-            BEGIN { rep = ENVIRON["ENTRY_JSON"] }
+            sha_field=""
+            cursor_keys=""
+            if [ -n "$sha" ]; then
+                sha_field=",\"sha\":\"$(esc "$sha")\""
+                if [ "$verdict" = "CHECKPOINT" ]; then
+                    cursor_keys="checkpoint_sha"
+                elif [ "$agent" = "reviewer" ] && [ "$verdict" = "ACCEPT" ]; then
+                    cursor_keys="reviewed_sha,accepted_sha"
+                elif [ "$agent" = "reviewer" ] && [ "$verdict" = "REJECT" ]; then
+                    cursor_keys="reviewed_sha"
+                fi
+            fi
+            entry=$(printf '{"ts":"%s","agent":"%s","verdict":"%s","summary":"%s"%s}' \
+                "$ts" "$(esc "$agent")" "$(esc "$verdict")" "$(esc "$summary")" "$sha_field")
+            ENTRY_JSON="$entry" CURSOR_KEYS="$cursor_keys" CURSOR_VAL="$sha" awk '
+            function set_cursor(ln, ckey, cval,    kpat, kpos, before, rest, qpos, cpos) {
+                kpat = "\"" ckey "\":\""
+                kpos = index(ln, kpat)
+                if (kpos > 0) {
+                    before = substr(ln, 1, kpos + length(kpat) - 1)
+                    rest = substr(ln, kpos + length(kpat))
+                    qpos = index(rest, "\"")
+                    if (qpos > 0) {
+                        return before cval substr(rest, qpos)
+                    }
+                } else {
+                    cpos = index(ln, "\"contract\":")
+                    if (cpos > 0) {
+                        return substr(ln, 1, cpos - 1) "\"" ckey "\":\"" cval "\"," substr(ln, cpos)
+                    }
+                }
+                return ln
+            }
+            BEGIN { rep = ENVIRON["ENTRY_JSON"]; ckeys = ENVIRON["CURSOR_KEYS"]; cval = ENVIRON["CURSOR_VAL"] }
             {
+                line = $0
+                if (ckeys != "") {
+                    n = split(ckeys, arr, ",")
+                    for (i = 1; i <= n; i++) {
+                        line = set_cursor(line, arr[i], cval)
+                    }
+                }
                 empty = "\"rounds\":[]"
-                pos = index($0, empty)
+                pos = index(line, empty)
                 if (pos > 0) {
-                    print substr($0, 1, pos - 1) "\"rounds\":[" rep "]" substr($0, pos + length(empty))
+                    print substr(line, 1, pos - 1) "\"rounds\":[" rep "]" substr(line, pos + length(empty))
                     next
                 }
-                endlen = length($0)
-                if (endlen >= 2 && substr($0, endlen - 1) == "]}") {
-                    print substr($0, 1, endlen - 2) "," rep "]}"
+                endlen = length(line)
+                if (endlen >= 2 && substr(line, endlen - 1) == "]}") {
+                    print substr(line, 1, endlen - 2) "," rep "]}"
                     next
                 }
-                print
+                print line
             }' "$ledger" > "$tmp"
         fi
         mv "$tmp" "$ledger"
         mkdir -p "$metrics_dir"
         if has_python; then
-            python3 - "$ts" "$branch" "$agent" "$verdict" >> "$metrics_dir/rounds.jsonl" <<'PY'
+            python3 - "$ts" "$branch" "$agent" "$verdict" "$sha" >> "$metrics_dir/rounds.jsonl" <<'PY'
 import json, sys
-ts, branch, agent, verdict = sys.argv[1:5]
-print(json.dumps({"ts": ts, "branch": branch, "agent": agent, "verdict": verdict}, ensure_ascii=False, separators=(",", ":")))
+ts, branch, agent, verdict, sha = sys.argv[1:6]
+row = {"ts": ts, "branch": branch, "agent": agent, "verdict": verdict}
+if sha:
+    row["sha"] = sha
+print(json.dumps(row, ensure_ascii=False, separators=(",", ":")))
 PY
         else
-            printf '{"ts":"%s","branch":"%s","agent":"%s","verdict":"%s"}\n' \
-                "$ts" "$(esc "$branch")" "$(esc "$agent")" "$(esc "$verdict")" >> "$metrics_dir/rounds.jsonl"
+            sha_json=""
+            [ -n "$sha" ] && sha_json=",\"sha\":\"$(esc "$sha")\""
+            printf '{"ts":"%s","branch":"%s","agent":"%s","verdict":"%s"%s}\n' \
+                "$ts" "$(esc "$branch")" "$(esc "$agent")" "$(esc "$verdict")" "$sha_json" >> "$metrics_dir/rounds.jsonl"
         fi
-        echo "branch: logged round ($agent -> $verdict)"
+        echo "branch: logged round ($agent -> $verdict${sha:+ @ $sha})"
         ;;
     status)
         [ -f "$ledger" ] || { echo "branch: no ledger at $ledger" >&2; exit 1; }
@@ -274,7 +423,28 @@ with open(sys.argv[1], "r", encoding="utf-8") as fp:
     d = json.load(fp)
 rounds = d.get("rounds") or []
 last = rounds[-1].get("verdict", "-") if rounds else "-"
-print(f"{d.get('branch', '?')}\trounds={len(rounds)}\tlast={last}\tclaim={d.get('claim', '')}")
+parts = [
+    str(d.get("branch", "?")),
+    f"rounds={len(rounds)}",
+    f"last={last}",
+]
+acc = d.get("accepted_sha")
+if acc:
+    parts.append(f"acc={acc}")
+rev = d.get("reviewed_sha")
+if rev:
+    parts.append(f"rev={rev}")
+chk = d.get("checkpoint_sha")
+if chk:
+    parts.append(f"chk={chk}")
+deps = d.get("depends_on") or []
+if isinstance(deps, list) and deps:
+    parts.append(f"deps={','.join(str(x) for x in deps)}")
+res = d.get("resource")
+if res:
+    parts.append(f"res={res}")
+parts.append(f"claim={d.get('claim', '')}")
+print("\t".join(parts))
 PY
             else
                 printf '%s\n' "$(basename "$f" .json)"
@@ -287,43 +457,250 @@ PY
     metrics)
         steps="$metrics_dir/steps.jsonl"
         rounds="$metrics_dir/rounds.jsonl"
-        if [ -f "$steps" ]; then
-            awk -F'[:,}]' '
-            {
-                steps++
-                for (i=1; i<=NF; i++) {
-                    if ($i ~ /"input"$/) inp += $(i+1)
-                    if ($i ~ /"output"$/) {
-                        if ($(i+1) ~ /^[[:space:]]*null[[:space:]]*$/) unk_out++
-                        else out += $(i+1)
+        routes="$metrics_dir/routes.jsonl"
+        if has_python; then
+            python3 - "$steps" "$rounds" "$routes" <<'PY'
+import json, os, sys
+from collections import defaultdict
+
+steps_path, rounds_path, routes_path = sys.argv[1:4]
+
+# API rates (in / out / cache_read per 1M tokens) matching docs/agents/providers/*.md.
+# Plan-only models (e.g. gemini-4-neon) and Haiku >100k cache_read have no listed rate -> unpriced.
+def rates_for(model, ctx):
+    if not model:
+        return None
+    m = model.lower()
+    if "opus" in m:
+        return (4.0, 20.0, 0.20)
+    if "sonnet" in m:
+        return (2.0, 10.0, 0.10)
+    if "haiku" in m:
+        return None if ctx > 100_000 else (0.10, 0.50, 0.01)
+    if "gemini-helium" in m:
+        return (1.50, 7.50, 0.075)
+    if "gemini-3.8-flash" in m:
+        return (0.75, 3.75, 0.075)
+    if "gemini-3.5-flash-lite" in m:
+        return (0.30, 2.50, 0.03)
+    if "gpt-6.3-astra" in m:
+        return (8.0, 40.0, 0.40)
+    if "gpt-6.2-sol" in m:
+        return (2.0, 10.0, 0.10)
+    if "gpt-6.1-terra" in m:
+        return (1.0, 5.0, 0.05)
+    if "gpt-6-luna" in m:
+        return (0.10, 0.50, 0.01)
+    return None
+
+def as_int(val):
+    if val is None:
+        return 0, False
+    if type(val) is int and val >= 0:
+        return val, False
+    return 0, True
+
+def load_jsonl(path):
+    if not os.path.isfile(path):
+        return [], 0
+    rows = []
+    skipped = 0
+    with open(path, "r", encoding="utf-8", errors="replace") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                obj = json.loads(line)
+                if isinstance(obj, dict):
+                    rows.append(obj)
+                else:
+                    skipped += 1
+            except json.JSONDecodeError:
+                skipped += 1
+    return rows, skipped
+
+def new_bucket():
+    return {
+        "steps": 0, "inp": 0, "out": 0, "unk_out": 0,
+        "cr": 0, "cw": 0, "mc": 0, "comp": 0, "stuck": 0,
+        "max_ctx": 0, "cost": 0.0, "has_unpriced": False, "cw_approx": False, "bad_fields": 0,
+    }
+
+def add_row(b, r):
+    inp, e1 = as_int(r.get("input"))
+    cr, e2 = as_int(r.get("cacheRead"))
+    cw, e3 = as_int(r.get("cacheWrite"))
+    mc, e4 = as_int(r.get("maskedChars"))
+    raw_out = r.get("output")
+    out, e5 = (0, False) if raw_out is None else as_int(raw_out)
+    ctx_raw = r.get("context")
+    ctx, e6 = (inp + cr + cw, False) if ctx_raw is None else as_int(ctx_raw)
+    ctx = max(ctx, inp + cr + cw)
+    b["bad_fields"] += int(e1) + int(e2) + int(e3) + int(e4) + int(e5) + int(e6)
+    b["steps"] += 1
+    b["inp"] += inp
+    b["cr"] += cr
+    b["cw"] += cw
+    if raw_out is None or e5:
+        b["unk_out"] += 1
+    else:
+        b["out"] += out
+    b["mc"] += mc
+    if r.get("compacted") is True:
+        b["comp"] += 1
+    elif r.get("compacted") not in (None, False):
+        b["bad_fields"] += 1
+    if r.get("stuck") is True:
+        b["stuck"] += 1
+    elif r.get("stuck") not in (None, False):
+        b["bad_fields"] += 1
+    if ctx > b["max_ctx"]:
+        b["max_ctx"] = ctx
+    rate = rates_for(r.get("model"), ctx)
+    if rate is None:
+        b["has_unpriced"] = True
+    else:
+        ri, ro, rc = rate
+        if cw > 0:
+            b["cw_approx"] = True
+        b["cost"] += (inp * ri + cw * ri + out * ro + cr * rc) / 1_000_000.0
+
+def hit_pct(b):
+    tot = b["inp"] + b["cr"]
+    return (b["cr"] * 100.0 / tot) if tot > 0 else 0.0
+
+def fmt_cost(b):
+    if b["has_unpriced"] and b["cost"] == 0.0:
+        return "n/a"
+    prefix = "~$" if b["cw_approx"] else "$"
+    return f"{prefix}{b['cost']:.4f}{'+' if b['has_unpriced'] else ''}"
+
+step_rows, step_skip = load_jsonl(steps_path)
+round_rows, round_skip = load_jsonl(rounds_path)
+route_rows, route_skip = load_jsonl(routes_path)
+skipped_total = step_skip + round_skip + route_skip
+
+alerts = []
+if skipped_total > 0:
+    alerts.append(f"skipped_lines={skipped_total} (steps={step_skip} rounds={round_skip} routes={route_skip})")
+
+bad_route_flags = 0
+
+if step_rows:
+    tot = new_bucket()
+    by_branch = defaultdict(new_bucket)
+    by_model = defaultdict(new_bucket)
+    for r in step_rows:
+        add_row(tot, r)
+        add_row(by_branch[r.get("branch") or "unknown"], r)
+        add_row(by_model[r.get("model") or "unknown"], r)
+    print(
+        f"steps={tot['steps']} input={tot['inp']} cache_read={tot['cr']} "
+        f"({hit_pct(tot):.1f}% hit) cache_write={tot['cw']} output={tot['out']} "
+        f"unknown_output={tot['unk_out']} masked_kb={tot['mc']/1024.0:.1f} "
+        f"compactions={tot['comp']} stuck={tot['stuck']} est={fmt_cost(tot)}"
+    )
+    if tot["bad_fields"] > 0:
+        alerts.append(f"bad_fields={tot['bad_fields']} (non-numeric/non-bool telemetry values)")
+    if tot["steps"] >= 5 and hit_pct(tot) < 80.0:
+        alerts.append(f"cache_hit={hit_pct(tot):.1f}% (<80% target)")
+    if tot["comp"] > 0:
+        alerts.append(f"compactions={tot['comp']} (consider splitting large groups earlier)")
+    if tot["stuck"] > 0:
+        alerts.append(f"stuck={tot['stuck']} (loop guard triggered)")
+    for model, b in sorted(by_model.items()):
+        if "haiku" in model.lower() and b["max_ctx"] >= 90_000:
+            alerts.append(f"haiku_context={b['max_ctx']} on {model} (>=90k cliff guard)")
+
+    print("by_branch:")
+    for name, b in sorted(by_branch.items()):
+        print(
+            f"  {name}\tsteps={b['steps']}\thit={hit_pct(b):.1f}%\t"
+            f"max_ctx={b['max_ctx']}\tcomp={b['comp']}\tstuck={b['stuck']}\test={fmt_cost(b)}"
+        )
+    print("by_model:")
+    for name, b in sorted(by_model.items()):
+        print(
+            f"  {name}\tsteps={b['steps']}\tinp={b['inp']}\thit={hit_pct(b):.1f}%\t"
+            f"max_ctx={b['max_ctx']}\test={fmt_cost(b)}"
+        )
+else:
+    print(f"steps=0 (no {steps_path} yet)")
+
+if round_rows:
+    acc = sum(1 for r in round_rows if r.get("verdict") == "ACCEPT")
+    rej = sum(1 for r in round_rows if r.get("verdict") == "REJECT")
+    esc = sum(1 for r in round_rows if r.get("verdict") == "ESCALATE")
+    tot_r = acc + rej + esc
+    rate = (acc * 100.0 / (acc + rej)) if (acc + rej) > 0 else 0.0
+    print(f"reviews={tot_r} accept={acc} reject={rej} escalate={esc} accept_rate={rate:.1f}%")
+    if (acc + rej) >= 2 and rate < 75.0:
+        alerts.append(f"accept_rate={rate:.1f}% (<75% target)")
+else:
+    print(f"reviews=0 (no {rounds_path} yet)")
+
+if route_rows:
+    counts = defaultdict(int)
+    blocked = 0
+    for r in route_rows:
+        blk = r.get("blocked")
+        if blk is True:
+            blocked += 1
+        elif blk not in (None, False):
+            bad_route_flags += 1
+        key = f"{r.get('role') or '?'}:b{r.get('band') if r.get('band') is not None else '?'}"
+        counts[key] += 1
+    summary = " ".join(f"{k}={v}" for k, v in sorted(counts.items()))
+    print(f"routes={len(route_rows)} blocked={blocked} {summary}".rstrip())
+    if bad_route_flags > 0:
+        alerts.append(f"bad_route_fields={bad_route_flags} (non-bool blocked values)")
+    if blocked > 0:
+        alerts.append(f"blocked_routes={blocked} (provider exhausted or invalid band)")
+
+if alerts:
+    for a in alerts:
+        print(f"alert: {a}")
+PY
+        else
+            if [ -f "$steps" ]; then
+                awk -F'[:,}]' '
+                {
+                    steps++
+                    for (i=1; i<=NF; i++) {
+                        if ($i ~ /"input"$/) inp += $(i+1)
+                        if ($i ~ /"output"$/) {
+                            if ($(i+1) ~ /^[[:space:]]*null[[:space:]]*$/) unk_out++
+                            else out += $(i+1)
+                        }
+                        if ($i ~ /"cacheRead"$/) cr += $(i+1)
+                        if ($i ~ /"cacheWrite"$/) cw += $(i+1)
+                        if ($i ~ /"maskedChars"$/) mc += $(i+1)
+                        if ($i ~ /"compacted"$/ && $(i+1) ~ /true/) comp++
+                        if ($i ~ /"stuck"$/ && $(i+1) ~ /true/) stuck++
                     }
-                    if ($i ~ /"cacheRead"$/) cr += $(i+1)
-                    if ($i ~ /"cacheWrite"$/) cw += $(i+1)
-                    if ($i ~ /"maskedChars"$/) mc += $(i+1)
-                    if ($i ~ /"compacted"$/ && $(i+1) ~ /true/) comp++
-                    if ($i ~ /"stuck"$/ && $(i+1) ~ /true/) stuck++
                 }
-            }
-            END {
-                tot_in = inp + cr
-                hit = (tot_in > 0) ? (cr * 100.0 / tot_in) : 0
-                printf "steps=%d input=%d cache_read=%d (%.1f%% hit) cache_write=%d output=%d unknown_output=%d masked_kb=%.1f compactions=%d stuck=%d\n", steps, inp, cr, hit, cw, out, unk_out, mc/1024.0, comp, stuck
-            }' "$steps"
-        else
-            echo "steps=0 (no $steps yet)"
-        fi
-        if [ -f "$rounds" ]; then
-            awk '
-            /"verdict":"ACCEPT"/ { acc++ }
-            /"verdict":"REJECT"/ { rej++ }
-            /"verdict":"ESCALATE"/ { esc++ }
-            END {
-                tot = acc + rej + esc
-                rate = (acc + rej > 0) ? (acc * 100.0 / (acc + rej)) : 0
-                printf "reviews=%d accept=%d reject=%d escalate=%d accept_rate=%.1f%%\n", tot, acc, rej, esc, rate
-            }' "$rounds"
-        else
-            echo "reviews=0 (no $rounds yet)"
+                END {
+                    tot_in = inp + cr
+                    hit = (tot_in > 0) ? (cr * 100.0 / tot_in) : 0
+                    printf "steps=%d input=%d cache_read=%d (%.1f%% hit) cache_write=%d output=%d unknown_output=%d masked_kb=%.1f compactions=%d stuck=%d\n", steps, inp, cr, hit, cw, out, unk_out, mc/1024.0, comp, stuck
+                }' "$steps"
+            else
+                echo "steps=0 (no $steps yet)"
+            fi
+            if [ -f "$rounds" ]; then
+                awk '
+                /"verdict":[[:space:]]*"ACCEPT"/ { acc++ }
+                /"verdict":[[:space:]]*"REJECT"/ { rej++ }
+                /"verdict":[[:space:]]*"ESCALATE"/ { esc++ }
+                END {
+                    tot = acc + rej + esc
+                    rate = (acc + rej > 0) ? (acc * 100.0 / (acc + rej)) : 0
+                    printf "reviews=%d accept=%d reject=%d escalate=%d accept_rate=%.1f%%\n", tot, acc, rej, esc, rate
+                }' "$rounds"
+            else
+                echo "reviews=0 (no $rounds yet)"
+            fi
         fi
         ;;
     *)

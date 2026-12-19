@@ -22,27 +22,23 @@
       "description": "Plans, assigns and accepts work. Handles final reporting. Never edits files.",
       "mode": "primary",
       "model": "claude-agent/opus#medium",
-      "system": "{file:../docs/agents/rules/shared.md}\n{file:../docs/agents/rules/shared-shell.md}\n{file:../docs/agents/roles/lead.md}\n{file:../docs/agents/providers/opencode.md}",
+      "system": "{file:../docs/agents/rules/shared.md}\n{file:../docs/agents/rules/shared-shell.md}\n{file:../docs/agents/rules/planning.md}\n{file:../docs/agents/roles/lead.md}\n{file:../docs/agents/providers/opencode.md}",
       "permissions": [
         { "action": "edit", "resource": "*", "effect": "deny" },
         { "action": "webfetch", "resource": "*", "effect": "deny" },
         { "action": "websearch", "resource": "*", "effect": "deny" },
         { "action": "subagent", "resource": "*", "effect": "deny" },
         { "action": "subagent", "resource": "scout", "effect": "allow" },
-        { "action": "subagent", "resource": "researcher", "effect": "allow" },
         { "action": "subagent", "resource": "runner", "effect": "allow" },
         { "action": "subagent", "resource": "worker", "effect": "allow" },
-        { "action": "subagent", "resource": "reviewer", "effect": "allow" },
-        { "action": "subagent", "resource": "reviewer-light", "effect": "allow" },
-        { "action": "subagent", "resource": "worker-big", "effect": "allow" },
-        { "action": "subagent", "resource": "worker-top", "effect": "allow" },
-        { "action": "subagent", "resource": "reviewer-docs", "effect": "allow" }
+        { "action": "subagent", "resource": "reviewer", "effect": "allow" }
       ]
     },
     "worker": {
-      "description": "Writes code, tests and docs for one bounded assignment.",
+      "description": "Writes code, tests, and docs for one grouped assignment. Band/effort chosen per group.",
       "mode": "subagent",
       "model": "claude-agent/sonnet#high",
+      "steps": 80,
       "system": "{file:../docs/agents/rules/shared.md}\n{file:../docs/agents/rules/shared-shell.md}\n{file:../docs/agents/roles/worker.md}",
       "permissions": [
         { "action": "webfetch", "resource": "*", "effect": "deny" },
@@ -55,38 +51,11 @@
         // { "action": "shell", "resource": "git push origin HEAD:<base-branch>", "effect": "allow" }
       ]
     },
-    "worker-top": {
-      "description": "Top tier: concurrency, crafted-input, flaky-timing fixes; takeover after a second reject.",
-      "mode": "subagent",
-      "model": "claude-agent/opus#medium",
-      "system": "{file:../docs/agents/rules/shared.md}\n{file:../docs/agents/rules/shared-shell.md}\n{file:../docs/agents/roles/worker.md}",
-      "permissions": [
-        { "action": "webfetch", "resource": "*", "effect": "deny" },
-        { "action": "websearch", "resource": "*", "effect": "deny" },
-        { "action": "execute", "resource": "*", "effect": "deny" },
-        { "action": "subagent", "resource": "*", "effect": "deny" },
-        { "action": "question", "resource": "*", "effect": "deny" },
-        { "action": "shell", "resource": "git push *", "effect": "deny" }
-      ]
-    },
-    "worker-big": {
-      "description": "Bigger tasks: multi-module features, design-heavy changes, takeovers.",
-      "mode": "subagent",
-      "model": "claude-agent/sonnet#xhigh",
-      "system": "{file:../docs/agents/rules/shared.md}\n{file:../docs/agents/rules/shared-shell.md}\n{file:../docs/agents/roles/worker.md}",
-      "permissions": [
-        { "action": "webfetch", "resource": "*", "effect": "deny" },
-        { "action": "websearch", "resource": "*", "effect": "deny" },
-        { "action": "execute", "resource": "*", "effect": "deny" },
-        { "action": "subagent", "resource": "*", "effect": "deny" },
-        { "action": "question", "resource": "*", "effect": "deny" },
-        { "action": "shell", "resource": "git push *", "effect": "deny" }
-      ]
-    },
     "reviewer": {
-      "description": "Tries to break risky changes. Reads and runs, never edits.",
+      "description": "Tries to break code changes, small deltas, or docs. Reads and runs, never edits.",
       "mode": "subagent",
       "model": "claude-agent/opus#medium",
+      "steps": 50,
       "system": "{file:../docs/agents/rules/shared.md}\n{file:../docs/agents/rules/shared-shell.md}\n{file:../docs/agents/roles/reviewer.md}",
       "permissions": [
         { "action": "edit", "resource": "*", "effect": "deny" },
@@ -98,52 +67,8 @@
         { "action": "shell", "resource": "git push *", "effect": "deny" }
       ]
     },
-    "reviewer-light": {
-      "description": "Cheap review of small code branches. Reads and runs, never edits.",
-      "mode": "subagent",
-      "model": "claude-agent/sonnet#medium",
-      "system": "{file:../docs/agents/rules/shared.md}\n{file:../docs/agents/rules/shared-shell.md}\n{file:../docs/agents/roles/reviewer-light.md}",
-      "permissions": [
-        { "action": "edit", "resource": "*", "effect": "deny" },
-        { "action": "webfetch", "resource": "*", "effect": "deny" },
-        { "action": "websearch", "resource": "*", "effect": "deny" },
-        { "action": "execute", "resource": "*", "effect": "deny" },
-        { "action": "subagent", "resource": "*", "effect": "deny" },
-        { "action": "question", "resource": "*", "effect": "deny" },
-        { "action": "shell", "resource": "git push *", "effect": "deny" }
-      ]
-    },
-    "reviewer-docs": {
-      "description": "Review of docs-only changes and doc-health audits.",
-      "mode": "subagent",
-      "model": "claude-agent/haiku#medium",
-      "system": "{file:../docs/agents/rules/shared.md}\n{file:../docs/agents/rules/shared-shell.md}\n{file:../docs/agents/roles/reviewer-docs.md}",
-      "permissions": [
-        { "action": "edit", "resource": "*", "effect": "deny" },
-        { "action": "webfetch", "resource": "*", "effect": "deny" },
-        { "action": "websearch", "resource": "*", "effect": "deny" },
-        { "action": "execute", "resource": "*", "effect": "deny" },
-        { "action": "subagent", "resource": "*", "effect": "deny" },
-        { "action": "question", "resource": "*", "effect": "deny" },
-        { "action": "shell", "resource": "git push *", "effect": "deny" }
-      ]
-    },
-    "researcher": {
-      "description": "Compares sources and tests claims that could change a design decision.",
-      "mode": "subagent",
-      "model": "claude-agent/sonnet#medium",
-      "steps": 45,
-      "system": "{file:../docs/agents/rules/shared.md}\n{file:../docs/agents/roles/researcher.md}",
-      "permissions": [
-        { "action": "edit", "resource": "*", "effect": "deny" },
-        { "action": "shell", "resource": "*", "effect": "deny" },
-        { "action": "execute", "resource": "*", "effect": "deny" },
-        { "action": "subagent", "resource": "*", "effect": "deny" },
-        { "action": "question", "resource": "*", "effect": "deny" }
-      ]
-    },
     "runner": {
-      "description": "Mechanical edits, reruns and collecting results. The brief spells out every step.",
+      "description": "Mechanical/config/docs batches, rebases, reruns, and collecting results.",
       "mode": "subagent",
       "model": "claude-agent/haiku#medium",
       "steps": 30,
@@ -158,7 +83,7 @@
       ]
     },
     "scout": {
-      "description": "Cheap, fast lookups on the web, in docs or in code. Returns facts with sources.",
+      "description": "Read-only web, docs, and code lookups or claim-disproof research.",
       "mode": "subagent",
       "model": "claude-agent/haiku#medium",
       "steps": 30,

@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import {
   BAND_PROFILES,
+  BAND_TIERS,
   ROLE_NAMES,
   createRouterState,
   formatModelSpec,
@@ -9,12 +10,13 @@ import {
   isQuotaOrRateLimitError,
   markDegraded,
   nextHealthyProfile,
+  resolveBandModel,
   resolveRoleModel,
   routeSubagentInput,
   type ProfileName,
 } from "./router.ts"
 
-test("all 6 profiles define all 10 roles with valid providerID and id", () => {
+test("all 6 profiles define all 5 roles and 3 bands with valid providerID and id", () => {
   const profiles: ProfileName[] = [
     "claude-agent",
     "google-ai-plan",
@@ -23,8 +25,15 @@ test("all 6 profiles define all 10 roles with valid providerID and id", () => {
     "anthropic",
     "openai",
   ]
+  assert.deepEqual(ROLE_NAMES, ["lead", "worker", "reviewer", "runner", "scout"])
   for (const profile of profiles) {
     assert.ok(BAND_PROFILES[profile], `missing profile ${profile}`)
+    assert.ok(BAND_TIERS[profile], `missing tiers ${profile}`)
+    for (const band of [1, 2, 3] as const) {
+      const tier = BAND_TIERS[profile][band]
+      assert.ok(tier?.providerID.length > 0)
+      assert.ok(tier?.id.length > 0)
+    }
     for (const role of ROLE_NAMES) {
       const spec = BAND_PROFILES[profile][role]
       assert.ok(spec, `missing role ${role} in ${profile}`)
@@ -44,10 +53,57 @@ test("google profiles never reference non-existent google/gemini-4-neon", () => 
         `${profile}.${role} must not use google/gemini-4-neon`,
       )
     }
+    for (const band of [1, 2, 3] as const) {
+      const tier = BAND_TIERS[profile][band]
+      assert.notEqual(`${tier.providerID}/${tier.id}`, "google/gemini-4-neon")
+    }
   }
   assert.equal(BAND_PROFILES["google-ai-plan"].runner.id, "gemini-3.5-flash-lite")
   assert.equal(BAND_PROFILES["google-hybrid"].worker.id, "gemini-helium")
-  assert.equal(BAND_PROFILES.google.researcher.id, "gemini-3.8-flash")
+  assert.equal(BAND_TIERS.google[1].id, "gemini-3.5-flash-lite")
+})
+
+test("honors explicit band and variant overrides when routing a core role", () => {
+  const state = createRouterState({ provider: "claude-agent" })
+
+  const topWorker: Record<string, unknown> = { agent: "worker", band: 3, prompt: "takeover" }
+  const r1 = routeSubagentInput(state, topWorker)
+  assert.equal(r1.mutated, true)
+  assert.equal(r1.band, 3)
+  assert.equal(topWorker.model, "claude-agent/opus#medium")
+
+  const xhighWorker: Record<string, unknown> = { agent: "worker", variant: "xhigh", prompt: "big change" }
+  const r2 = routeSubagentInput(state, xhighWorker)
+  assert.equal(r2.mutated, true)
+  assert.equal(r2.band, 2)
+  assert.equal(xhighWorker.model, "claude-agent/sonnet#xhigh")
+
+  const docsReviewer: Record<string, unknown> = { agent: "reviewer", band: "1", prompt: "docs audit" }
+  const r3 = routeSubagentInput(state, docsReviewer)
+  assert.equal(r3.mutated, true)
+  assert.equal(r3.band, 1)
+  assert.equal(docsReviewer.model, "claude-agent/haiku#medium")
+
+  const deepScout: Record<string, unknown> = { agent: "scout", band: 2, prompt: "disprove claim" }
+  routeSubagentInput(state, deepScout)
+  assert.equal(deepScout.model, "claude-agent/sonnet#high")
+  assert.equal(formatModelSpec(resolveBandModel(state, 3, "high")!), "claude-agent/opus#high")
+
+  const paddedBand: Record<string, unknown> = { agent: "reviewer", band: " 1 ", prompt: "docs" }
+  const r4 = routeSubagentInput(state, paddedBand)
+  assert.equal(r4.mutated, true)
+  assert.equal(r4.band, 1)
+  assert.equal(paddedBand.model, "claude-agent/haiku#medium")
+
+  for (const bad of ["", 0, 4, 1.5, "high", "2x", true]) {
+    const inp: Record<string, unknown> = { agent: "reviewer", band: bad, prompt: "docs" }
+    const rb = routeSubagentInput(state, inp)
+    assert.equal(rb.mutated, false)
+    assert.equal(rb.blocked, true)
+    assert.equal(rb.role, "reviewer")
+    assert.match(rb.reason ?? "", /invalid band/)
+    assert.equal(inp.model, undefined)
+  }
 })
 
 test("preserves default behavior when no provider is configured and healthy", () => {
@@ -118,6 +174,7 @@ test("preserves explicit input.model without overwriting", () => {
   const res = routeSubagentInput(state, input)
   assert.equal(res.mutated, false)
   assert.equal(res.preserved, true)
+  assert.equal(res.role, "worker")
   assert.equal(input.model, "claude-agent/opus#high")
 })
 
@@ -131,6 +188,7 @@ test("never mutates model for an existing sessionID (pins worker mid-patch)", ()
   const res = routeSubagentInput(state, input)
   assert.equal(res.mutated, false)
   assert.equal(res.pinnedSession, true)
+  assert.equal(res.role, "worker")
   assert.equal(input.model, undefined)
 })
 
