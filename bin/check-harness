@@ -65,9 +65,16 @@ def strip_jsonc_comments(text):
         i += 1
     return "".join(out)
 
+# Structured docs/ layout: disallow flat docs/*.md other than docs/README.md
+for f in sorted((root / "docs").glob("*.md")):
+    if f.name != "README.md":
+        errors.append(f"flat doc in docs/: {f} (move into a structured docs/<topic>/ subfolder)")
+
 # Word caps (doc-audit.md: warn >=340, fail >400)
 md_agent = sorted((root / "docs/agents").rglob("*.md"))
-for f in md_agent:
+docs_index = root / "docs/README.md"
+md_docs = list(md_agent) + ([docs_index] if docs_index.is_file() else [])
+for f in md_docs:
     words = len(f.read_text(encoding="utf-8").split())
     if words > 400:
         errors.append(f"word cap >400: {f} ({words} words)")
@@ -75,7 +82,7 @@ for f in md_agent:
         warnings.append(f"word cap >=340: {f} ({words} words)")
 
 # Links + reachability from docs/agents/README.md
-md_all = md_agent + [root / "README.md"]
+md_all = md_docs + [root / "README.md"]
 graph = {}
 for f in md_all:
     rf = f.resolve()

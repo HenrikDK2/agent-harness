@@ -36,7 +36,7 @@
       ]
     },
     "worker": {
-      "description": "Default for code: bounded 1-3 file bug fixes, small features, localized refactors, and scoped tests/docs with a clear spec.",
+      "description": "Default for code: bounded fixes and large cohesive multi-item batches, small features, localized refactors, and scoped tests/docs with a clear spec.",
       "mode": "subagent",
       "model": "claude-agent/sonnet#high",
       "steps": 80,
@@ -70,7 +70,7 @@
       ]
     },
     "reviewer": {
-      "description": "Tries to break code changes, small deltas, or docs. Reads and runs, never edits.",
+      "description": "One-pass deep diff review for code changes, small deltas, or docs. Never cold-builds or edits.",
       "mode": "subagent",
       "model": "claude-agent/opus#medium",
       "steps": 50,
@@ -86,7 +86,7 @@
       ]
     },
     "runner": {
-      "description": "Mechanical/config/docs batches, rebases, reruns, and collecting results.",
+      "description": "Warm-workspace verification, compiled tests, benchmarks, mechanical/config/docs batches, rebases/merges, and collecting results.",
       "mode": "subagent",
       "model": "claude-agent/haiku#medium",
       "steps": 30,
