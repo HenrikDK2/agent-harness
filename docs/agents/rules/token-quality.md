@@ -16,5 +16,5 @@ For `worker-big`, Band 3, `#xhigh`, or multi-module/stateful branches, record a 
 - `.opencode/compact/` masks bulky old outputs in 5-turn cache-safe chunks (full path emitted once), breaks 3x/5x failing loops and unchanged reads, routes subagents by Band with quota failover (`routes.jsonl`), compacts at 90k (Haiku) / 200k, and logs `bin/branch metrics`.
 
 ## 4. Cheap verifiers & batch hygiene
-- Workers stick to quick non-compiled checks (<10 s) and skip heavy builds, `<project-gate>`, and mutation checks; `reviewer` audits diffs in parallel and a single integration `runner` (one warm `target/`/`sccache` build) runs `<project-gate>` and compiled tests. Full suites run in CI.
+- Workers stick to quick non-compiled checks (<10 s) and skip heavy builds, `<project-gate>`, and mutation checks (unless the task itself is optimizing test/build speed on a warm build); `reviewer` audits diffs in parallel and a single integration `runner` (one warm `target/`/`sccache` build) runs `<project-gate>` and compiled tests. Full suites run in CI.
 - Verify the base gate once per batch, list env skips in briefs, and apply the Rule of Two ([rejects](../checklists/rejects.md)).
