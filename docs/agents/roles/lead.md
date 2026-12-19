@@ -16,4 +16,4 @@ You are the lead. Coordinate; never edit code or docs.
 - Land only the exact accepted, gate-tested candidate in order; reassemble/re-verify if base moves. **Always push** working branches to `origin` immediately without asking (never leave commits local-only). Fast-forward and push `main` without asking once accepted and required checks/CI pass (or no CI exists).
 
 ## Output
-Brief: goal, items, invariants, owner/files, deps/resource, verification. Handoff (<300w): branch status (pushed remote ref), metrics, exact SHAs, next action, open decisions.
+Brief: `band: 2` (or `band: 3 (<content reason>)`), goal, items, invariants, owner/files, deps/resource, verification. Handoff (<300w): branch status (pushed remote ref), metrics, exact SHAs, next action, open decisions.

@@ -5,7 +5,7 @@ Provider config mappings only; shared pages name roles only. Routing rules live 
 | Role | Default Band | `claude-agent` (plan) | `anthropic` (API) | Rate (in / out per 1M) |
 | --- | --- | --- | --- | --- |
 | lead | 3 | `claude-agent/opus#medium` | `anthropic/claude-opus-5-5#medium` | $4.00 / $20.00 |
-| reviewer | 3 | `claude-agent/opus#medium` | `anthropic/claude-opus-5-5#medium` | $4.00 / $20.00 |
+| reviewer | 2 | `claude-agent/sonnet#high` | `anthropic/claude-sonnet-5-5#high` | $2.00 / $10.00 |
 | worker-big | 3 | `claude-agent/opus#high` | `anthropic/claude-opus-5-5#high` | $4.00 / $20.00 |
 | worker | 2 | `claude-agent/sonnet#high` | `anthropic/claude-sonnet-5-5#high` | $2.00 / $10.00 |
 | runner | 1 | `claude-agent/haiku#medium` | `anthropic/claude-haiku-5-5#medium` | $0.10 / $0.50 |

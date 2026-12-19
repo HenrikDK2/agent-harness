@@ -52,8 +52,8 @@ Never edit `.agent-harness/` in a consumer repo (it breaks auto-sync). Put proje
 Inventory, group into cohesive batches with minimal writers, sequence, and assign a band last ([planning](docs/agents/rules/planning.md)):
 
 - **Band 1** (`runner`, `scout`, Band 1 `reviewer`): warm-workspace verification, compiled tests, benchmarks, mechanical/config/docs batches, rebases/merges, lookups, docs reviews.
-- **Band 2** (`worker`, Band 2 `scout`/`reviewer`): **default for code** (bounded fixes and multi-item batches; `<10 s` non-compiling checks, ~5–8 item checkpoints), disconfirming research, small/delta reviews.
-- **Band 3** (`lead`, `worker-big`, Band 3 `reviewer`): coordination/integration, **trigger-only** heavy workers (redesigns, ambiguous root cause, security, concurrency, read-only SOTA audits at `#xhigh`, takeovers), one-pass deep diff reviews.
+- **Band 2** (`worker`, `reviewer`, Band 2 `scout`): **default for code and reviews** whenever guidelines are clear and the scope is cohesive enough not to get lost in the sauce (bounded fixes, multi-file features, `<10 s` non-compiling checks, ~5–8 item checkpoints, standard/delta diff reviews, disconfirming research).
+- **Band 3** (`lead`, `worker-big`, Band 3 `reviewer`): coordination/integration, **content-gated only** when guidelines are too ambiguous, scope is too sprawling/coupled to hold together cleanly, or a hard trigger applies (security, concurrency, read-only SOTA audits at `#xhigh`, takeovers, or `ESCALATE BAND`).
 
 Workers skip heavy builds; independent `reviewer`s audit immutable `<accepted>..<sha>` diffs in parallel, and one warm-build `runner` batches `<project-gate>`, compiled tests, and benchmarks before landing exact accepted SHAs.
 

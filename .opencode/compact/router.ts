@@ -80,7 +80,7 @@ export const BAND_TIERS: Record<ProfileName, Record<BandLevel, ModelSpec>> = {
 
 export const ROLE_DEFAULT_BAND: Record<RoleName, BandLevel> = {
   lead: 3,
-  reviewer: 3,
+  reviewer: 2,
   "worker-big": 3,
   worker: 2,
   runner: 1,
@@ -90,7 +90,7 @@ export const ROLE_DEFAULT_BAND: Record<RoleName, BandLevel> = {
 export const BAND_PROFILES: Record<ProfileName, Record<RoleName, ModelSpec>> = {
   "claude-agent": {
     lead: m("claude-agent", "opus", "medium"),
-    reviewer: m("claude-agent", "opus", "medium"),
+    reviewer: m("claude-agent", "sonnet", "high"),
     "worker-big": m("claude-agent", "opus", "high"),
     worker: m("claude-agent", "sonnet", "high"),
     runner: m("claude-agent", "haiku", "medium"),
@@ -98,7 +98,7 @@ export const BAND_PROFILES: Record<ProfileName, Record<RoleName, ModelSpec>> = {
   },
   "google-ai-plan": {
     lead: m("google-ai-plan", "gemini-4-neon", "medium"),
-    reviewer: m("google-ai-plan", "gemini-4-neon", "high"),
+    reviewer: m("google-ai-plan", "gemini-4-neon", "medium"),
     "worker-big": m("google-ai-plan", "gemini-4-neon", "high"),
     worker: m("google-ai-plan", "gemini-4-neon", "medium"),
     runner: m("google-ai-plan", "gemini-3.5-flash-lite", "medium"),
@@ -106,7 +106,7 @@ export const BAND_PROFILES: Record<ProfileName, Record<RoleName, ModelSpec>> = {
   },
   "google-hybrid": {
     lead: m("google-ai-plan", "gemini-4-neon", "medium"),
-    reviewer: m("google-ai-plan", "gemini-4-neon", "high"),
+    reviewer: m("google", "gemini-helium", "high"),
     "worker-big": m("google-ai-plan", "gemini-4-neon", "high"),
     worker: m("google", "gemini-helium", "high"),
     runner: m("google", "gemini-3.5-flash-lite", "medium"),
@@ -122,7 +122,7 @@ export const BAND_PROFILES: Record<ProfileName, Record<RoleName, ModelSpec>> = {
   },
   anthropic: {
     lead: m("anthropic", "claude-opus-5-5", "medium"),
-    reviewer: m("anthropic", "claude-opus-5-5", "medium"),
+    reviewer: m("anthropic", "claude-sonnet-5-5", "high"),
     "worker-big": m("anthropic", "claude-opus-5-5", "high"),
     worker: m("anthropic", "claude-sonnet-5-5", "high"),
     runner: m("anthropic", "claude-haiku-5-5", "medium"),
@@ -130,7 +130,7 @@ export const BAND_PROFILES: Record<ProfileName, Record<RoleName, ModelSpec>> = {
   },
   openai: {
     lead: m("openai", "gpt-6.3-astra", "medium"),
-    reviewer: m("openai", "gpt-6.3-astra", "medium"),
+    reviewer: m("openai", "gpt-6.2-sol", "high"),
     "worker-big": m("openai", "gpt-6.3-astra", "high"),
     worker: m("openai", "gpt-6.2-sol", "high"),
     runner: m("openai", "gpt-6-luna", "medium"),

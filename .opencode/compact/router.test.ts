@@ -60,6 +60,13 @@ test("google profiles never reference non-existent google/gemini-4-neon and work
   }
   assert.equal(BAND_PROFILES["google-ai-plan"].runner.id, "gemini-3.5-flash-lite")
   assert.equal(BAND_PROFILES["google-hybrid"].worker.id, "gemini-helium")
+  assert.equal(BAND_PROFILES["google-hybrid"].reviewer.id, "gemini-helium")
+  assert.equal(formatModelSpec(BAND_PROFILES["google-hybrid"].reviewer), "google/gemini-helium#high")
+  assert.equal(formatModelSpec(BAND_PROFILES["google-ai-plan"].reviewer), "google-ai-plan/gemini-4-neon#medium")
+  assert.equal(formatModelSpec(BAND_PROFILES.google.reviewer), "google/gemini-helium#high")
+  assert.equal(formatModelSpec(BAND_PROFILES["claude-agent"].reviewer), "claude-agent/sonnet#high")
+  assert.equal(formatModelSpec(BAND_PROFILES.anthropic.reviewer), "anthropic/claude-sonnet-5-5#high")
+  assert.equal(formatModelSpec(BAND_PROFILES.openai.reviewer), "openai/gpt-6.2-sol#high")
   assert.equal(formatModelSpec(BAND_PROFILES["google-hybrid"]["worker-big"]), "google-ai-plan/gemini-4-neon#high")
   assert.equal(formatModelSpec(BAND_PROFILES["google-ai-plan"]["worker-big"]), "google-ai-plan/gemini-4-neon#high")
   assert.equal(formatModelSpec(BAND_PROFILES.google["worker-big"]), "google/gemini-helium#high")
@@ -86,6 +93,14 @@ test("honors explicit band and variant overrides when routing a core role", () =
   const hybridSmall: Record<string, unknown> = { agent: "worker", prompt: "bug fix" }
   routeSubagentInput(hybridState, hybridSmall)
   assert.equal(hybridSmall.model, "google/gemini-helium#high")
+  const hybridReviewer: Record<string, unknown> = { agent: "reviewer", prompt: "standard diff review" }
+  const hr = routeSubagentInput(hybridState, hybridReviewer)
+  assert.equal(hr.band, 2)
+  assert.equal(hybridReviewer.model, "google/gemini-helium#high")
+  const hybridEscalatedReviewer: Record<string, unknown> = { agent: "reviewer", band: 3, prompt: "security review" }
+  const hre = routeSubagentInput(hybridState, hybridEscalatedReviewer)
+  assert.equal(hre.band, 3)
+  assert.equal(hybridEscalatedReviewer.model, "google-ai-plan/gemini-4-neon#high")
   const hybridBig: Record<string, unknown> = { agent: "worker-big", prompt: "multi-module feature" }
   routeSubagentInput(hybridState, hybridBig)
   assert.equal(hybridBig.model, "google-ai-plan/gemini-4-neon#high")

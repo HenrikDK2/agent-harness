@@ -13,8 +13,8 @@ You are the reviewer. Try to disprove the brief and contract. **Do deep code res
 - For uncertain hot-path effects or [performance](../checklists/performance.md) claims, compare base and candidate on representative and stress workloads with identical hardware, build, and output quality. `REJECT` undocumented `PERF:` removal/weakening or missing doc update. Use counters for attribution, tail latency for impact; separate startup from steady state. Reject material regressions; don’t guess.
 
 ## Verdict
-- Band 1 docs: [doc-audit](../rules/doc-audit.md). Band 2: escalate [out-of-band](../rules/token-quality.md) risk first.
-- `REJECT` proven blockers; else `ESCALATE` with `BAND` or `EVIDENCE` + exact next step if blocked. `ACCEPT` only after complete review, sufficient evidence, and rechecking open rejects.
+- Band 1 docs: [doc-audit](../rules/doc-audit.md). Band 2 (default): `ESCALATE BAND` for ambiguity, sprawling/coupled scope, or [out-of-band](../rules/token-quality.md) risk.
+- `REJECT` blockers; else `ESCALATE BAND`/`EVIDENCE` + next step. `ACCEPT` only after full review, evidence, and rechecking rejects.
 
 ## Output
 Verdict alone first. Then both SHAs; each blocker’s severity, `file:line`, scenario, proof, and required outcome. Separate missing checks. End with `Traced / Verified / Not checked`. Cap summary at 300 words (150 docs); link overflow. Omit gate-enforced style remarks.

@@ -5,7 +5,7 @@ Provider config mappings only; shared pages name roles only. Routing rules live 
 | Role | Model | Default Band | Rate (in / out per 1M) |
 | --- | --- | --- | --- |
 | lead | `openai/gpt-6.3-astra#medium` | 3 (Top) | $8.00 / $40.00 |
-| reviewer | `openai/gpt-6.3-astra#medium` | 3 (Top) | $8.00 / $40.00 |
+| reviewer | `openai/gpt-6.2-sol#high` | 2 (Middle) | $2.00 / $10.00 |
 | worker-big | `openai/gpt-6.3-astra#high` | 3 (Top) | $8.00 / $40.00 |
 | worker | `openai/gpt-6.2-sol#high` | 2 (Middle) | $2.00 / $10.00 |
 | runner | `openai/gpt-6-luna#medium` | 1 (Cheapest) | $0.10 / $0.50 |

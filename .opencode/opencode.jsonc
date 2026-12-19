@@ -36,7 +36,7 @@
       ]
     },
     "worker": {
-      "description": "Default for code: bounded fixes and large cohesive multi-item batches, small features, localized refactors, and scoped tests/docs with a clear spec.",
+      "description": "Default for code: clear guidelines and cohesive scope (bounded fixes, multi-file features, batches, localized refactors, scoped tests/docs).",
       "mode": "subagent",
       "model": "claude-agent/sonnet#high",
       "steps": 80,
@@ -53,7 +53,7 @@
       ]
     },
     "worker-big": {
-      "description": "Triggers only: multi-module/state-machine redesign, ambiguous root cause, concurrency, security boundaries, read-only SOTA audits (#xhigh by default), or escalated takeovers.",
+      "description": "Content-gated only: ambiguous guidelines, sprawling/coupled scope, concurrency, security boundaries, read-only SOTA audits (#xhigh by default), or escalated takeovers.",
       "mode": "subagent",
       "model": "claude-agent/opus#high",
       "steps": 80,
@@ -70,9 +70,9 @@
       ]
     },
     "reviewer": {
-      "description": "One-pass deep diff review for code changes, small deltas, or docs. Never cold-builds or edits.",
+      "description": "Default Band 2 one-pass diff review for code changes, deltas, or docs; Band 3 only when ambiguous/sprawling/security/concurrency/ESCALATE BAND. Never cold-builds or edits.",
       "mode": "subagent",
-      "model": "claude-agent/opus#medium",
+      "model": "claude-agent/sonnet#high",
       "steps": 50,
       "system": "{file:../docs/agents/rules/shared.md}\n{file:../docs/agents/rules/shared-shell.md}\n{file:../docs/agents/roles/reviewer.md}",
       "permissions": [
