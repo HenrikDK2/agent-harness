@@ -34,7 +34,7 @@ from collections import deque
 root = pathlib.Path(".")
 errors = []
 warnings = []
-expected_roles = ["lead", "worker", "reviewer", "runner", "scout"]
+expected_roles = ["lead", "worker", "worker-big", "reviewer", "runner", "scout"]
 
 def strip_jsonc_comments(text):
     out = []
@@ -106,7 +106,6 @@ for f in md_agent:
 
 # Stale removed roles across docs, configs, plugin TS, tests, and scripts (excluding check-harness itself)
 removed = [
-    "worker-" + "big",
     "worker-" + "top",
     "reviewer-" + "light",
     "reviewer-" + "docs",

@@ -16,7 +16,7 @@ import {
   type ProfileName,
 } from "./router.ts"
 
-test("all 6 profiles define all 5 roles and 3 bands with valid providerID and id", () => {
+test("all 6 profiles define all 6 roles and 3 bands with valid providerID and id", () => {
   const profiles: ProfileName[] = [
     "claude-agent",
     "google-ai-plan",
@@ -25,7 +25,7 @@ test("all 6 profiles define all 5 roles and 3 bands with valid providerID and id
     "anthropic",
     "openai",
   ]
-  assert.deepEqual(ROLE_NAMES, ["lead", "worker", "reviewer", "runner", "scout"])
+  assert.deepEqual(ROLE_NAMES, ["lead", "worker", "worker-big", "reviewer", "runner", "scout"])
   for (const profile of profiles) {
     assert.ok(BAND_PROFILES[profile], `missing profile ${profile}`)
     assert.ok(BAND_TIERS[profile], `missing tiers ${profile}`)
@@ -43,7 +43,7 @@ test("all 6 profiles define all 5 roles and 3 bands with valid providerID and id
   }
 })
 
-test("google profiles never reference non-existent google/gemini-4-neon", () => {
+test("google profiles never reference non-existent google/gemini-4-neon and worker-big uses top tier", () => {
   for (const profile of ["google-ai-plan", "google-hybrid", "google"] as const) {
     for (const role of ROLE_NAMES) {
       const spec = BAND_PROFILES[profile][role]
@@ -60,11 +60,35 @@ test("google profiles never reference non-existent google/gemini-4-neon", () => 
   }
   assert.equal(BAND_PROFILES["google-ai-plan"].runner.id, "gemini-3.5-flash-lite")
   assert.equal(BAND_PROFILES["google-hybrid"].worker.id, "gemini-helium")
+  assert.equal(formatModelSpec(BAND_PROFILES["google-hybrid"]["worker-big"]), "google-ai-plan/gemini-4-neon#high")
+  assert.equal(formatModelSpec(BAND_PROFILES["google-ai-plan"]["worker-big"]), "google-ai-plan/gemini-4-neon#high")
+  assert.equal(formatModelSpec(BAND_PROFILES.google["worker-big"]), "google/gemini-helium#high")
+  assert.equal(formatModelSpec(BAND_PROFILES["claude-agent"]["worker-big"]), "claude-agent/opus#high")
+  assert.equal(formatModelSpec(BAND_PROFILES.anthropic["worker-big"]), "anthropic/claude-opus-5-5#high")
+  assert.equal(formatModelSpec(BAND_PROFILES.openai["worker-big"]), "openai/gpt-6.3-astra#high")
   assert.equal(BAND_TIERS.google[1].id, "gemini-3.5-flash-lite")
 })
 
 test("honors explicit band and variant overrides when routing a core role", () => {
   const state = createRouterState({ provider: "claude-agent" })
+
+  const bigWorker: Record<string, unknown> = { agent: "worker-big", prompt: "large refactor" }
+  const rb0 = routeSubagentInput(state, bigWorker)
+  assert.equal(rb0.mutated, true)
+  assert.equal(rb0.band, 3)
+  assert.equal(bigWorker.model, "claude-agent/opus#high")
+
+  const xhighBigWorker: Record<string, unknown> = { agent: "worker-big", variant: "xhigh", prompt: "hardest refactor" }
+  routeSubagentInput(state, xhighBigWorker)
+  assert.equal(xhighBigWorker.model, "claude-agent/opus#xhigh")
+
+  const hybridState = createRouterState({ provider: "google-hybrid" })
+  const hybridSmall: Record<string, unknown> = { agent: "worker", prompt: "bug fix" }
+  routeSubagentInput(hybridState, hybridSmall)
+  assert.equal(hybridSmall.model, "google/gemini-helium#high")
+  const hybridBig: Record<string, unknown> = { agent: "worker-big", prompt: "multi-module feature" }
+  routeSubagentInput(hybridState, hybridBig)
+  assert.equal(hybridBig.model, "google-ai-plan/gemini-4-neon#high")
 
   const topWorker: Record<string, unknown> = { agent: "worker", band: 3, prompt: "takeover" }
   const r1 = routeSubagentInput(state, topWorker)

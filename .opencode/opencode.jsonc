@@ -31,13 +31,31 @@
         { "action": "subagent", "resource": "scout", "effect": "allow" },
         { "action": "subagent", "resource": "runner", "effect": "allow" },
         { "action": "subagent", "resource": "worker", "effect": "allow" },
+        { "action": "subagent", "resource": "worker-big", "effect": "allow" },
         { "action": "subagent", "resource": "reviewer", "effect": "allow" }
       ]
     },
     "worker": {
-      "description": "Writes code, tests, and docs for one grouped assignment. Band/effort chosen per group.",
+      "description": "Default for code: bounded 1-3 file bug fixes, small features, localized refactors, and scoped tests/docs with a clear spec.",
       "mode": "subagent",
       "model": "claude-agent/sonnet#high",
+      "steps": 80,
+      "system": "{file:../docs/agents/rules/shared.md}\n{file:../docs/agents/rules/shared-shell.md}\n{file:../docs/agents/roles/worker.md}",
+      "permissions": [
+        { "action": "webfetch", "resource": "*", "effect": "deny" },
+        { "action": "websearch", "resource": "*", "effect": "deny" },
+        { "action": "execute", "resource": "*", "effect": "deny" },
+        { "action": "subagent", "resource": "*", "effect": "deny" },
+        { "action": "question", "resource": "*", "effect": "deny" },
+        { "action": "shell", "resource": "git push *", "effect": "deny" }
+        // Optional: allow pushing to an integration branch, or route builds through a wrapper:
+        // { "action": "shell", "resource": "git push origin HEAD:<base-branch>", "effect": "allow" }
+      ]
+    },
+    "worker-big": {
+      "description": "Triggers only: multi-module/state-machine redesign, ambiguous root cause, concurrency, security boundaries, or escalated takeovers.",
+      "mode": "subagent",
+      "model": "claude-agent/opus#high",
       "steps": 80,
       "system": "{file:../docs/agents/rules/shared.md}\n{file:../docs/agents/rules/shared-shell.md}\n{file:../docs/agents/roles/worker.md}",
       "permissions": [

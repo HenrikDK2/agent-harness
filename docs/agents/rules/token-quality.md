@@ -5,11 +5,11 @@ Save tokens and cut review rounds via grouping, post-grouping routing, early des
 ## 1. Three-band cascade routing
 Group and sequence work via [planning](planning.md) first, then pick role and `band` (`1`/`2`/`3`):
 - **Band 1 (`runner`, `scout`, Band 1 `reviewer`):** mechanical low-risk fixes (bounds/terminators/`EINTR`), batched routine docs/config edits, post-ACCEPT rebases, clean merges, gate reruns, lookups, docs-only reviews.
-- **Band 2 (`worker`, Band 2 `scout`/`reviewer`):** standard bugs, perf, scoped validation security fixes (with Band 3 `reviewer`), claim-disproof research, small/delta re-reviews.
-- **Band 3 (`lead`, Band 3 `worker`/`reviewer`):** complex security boundaries (`unsafe`/auth/lock/firewall/privilege), concurrency/crafted-input/flaky-timing, security reviews, takeovers (after two Band 3 rejects, rethink with Band 2 `scout`).
+- **Band 2 (`worker`, Band 2 `scout`/`reviewer`):** **default for code.** Single-module or 1–3 file changes with a clear spec/root cause: bug fixes, small features, flags/options, localized refactors, perf tuning, scoped validation fixes (with Band 3 `reviewer`), claim-disproof research, small/delta re-reviews.
+- **Band 3 (`lead`, `worker-big`, Band 3 `reviewer`):** pick `worker-big` **only** when a trigger applies: multi-module/state-machine or interface redesign, ambiguous root cause/design tradeoffs, complex security boundaries (`unsafe`/auth/lock/firewall/privilege), concurrency/crafted-input/flaky-timing, or escalated takeover (wider scope, heavy findings, 2nd `REJECT`). After two `worker-big` rejects, rethink with Band 2 `scout`.
 
 ## 2. Design gate & JSON ledger
-For Band 3, `#xhigh`, or multi-module/stateful branches, record a <=15-line contract via `bin/branch contract`. Code only after approval (or with an embedded pre-approved contract). Track state, optional deps, and exclusive resources in `bin/branch`.
+For `worker-big`, Band 3, `#xhigh`, or multi-module/stateful branches, record a <=15-line contract via `bin/branch contract`. Code only after approval (or with an embedded pre-approved contract). Track state, optional deps, and exclusive resources in `bin/branch`.
 
 ## 3. Cache, masking & telemetry
 - Keep static prompts first; never inject dates or hashes into system prompts.

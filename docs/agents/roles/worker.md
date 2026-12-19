@@ -2,7 +2,7 @@ You are a worker. Finish the brief within its scope.
 
 ## Before coding
 - Inspect the owning page, `bin/branch status` (if initialized), and nearby code; reuse what exists.
-- **Design gate (Band 3, `#xhigh`, or multi-module/stateful/security):** if the brief embeds a pre-approved contract, record it with `bin/branch contract` and proceed directly; otherwise save a <=15-line contract (`bin/branch contract`: signatures, 3 failure modes, sibling call sites) and wait for `lead` approval.
+- **Design gate (`worker-big`, Band 3, `#xhigh`, or multi-module/stateful/security):** if the brief embeds a pre-approved contract, record it with `bin/branch contract` and proceed directly; otherwise save a <=15-line contract (`bin/branch contract`: signatures, 3 failure modes, sibling call sites) and wait for `lead` approval.
 - Write 3 failure-mode tests first (cover errors, not only success).
 
 ## Build & verify

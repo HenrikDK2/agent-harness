@@ -38,8 +38,8 @@ Customize placeholders in `AGENTS.md` (`<project>`, `<verify-cmd>`, `<base-branc
 ## Three-band routing
 
 - **Band 1** (`runner`, `scout`, Band 1 `reviewer`): mechanical/config/docs batches, rebases, reruns, lookups, docs-only reviews.
-- **Band 2** (`worker`, Band 2 `scout`/`reviewer`): standard fixes, performance work, scoped validation, research, small reviews.
-- **Band 3** (`lead`, Band 3 `worker`/`reviewer`): security boundaries, concurrency/timing fixes, security reviews, escalated takeovers.
+- **Band 2** (`worker`, Band 2 `scout`/`reviewer`): small features, bug fixes, performance work, scoped validation, research, small reviews.
+- **Band 3** (`lead`, `worker-big`, Band 3 `reviewer`): larger tasks, security boundaries, concurrency/timing fixes, security reviews, escalated takeovers.
 
 Work is inventoried, grouped, sequenced, and assigned to a model band last ([docs/agents/rules/planning.md](docs/agents/rules/planning.md)).
 
