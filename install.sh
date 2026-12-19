@@ -1,0 +1,122 @@
+#!/bin/sh
+# One-command installer and updater for agent-harness.
+set -eu
+
+HARNESS_REPO="${HARNESS_REPO:-https://github.com/HenrikDK2/agent-harness.git}"
+HARNESS_DIR=".agent-harness"
+GLOBAL_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/agent-harness"
+
+usage() {
+  cat <<'EOF'
+Usage: install.sh [options]
+
+Options:
+  (default)    Add/update .agent-harness, copy AGENTS.md, link CLAUDE.md and bin/branch
+  --opencode   Also copy .opencode/ with rewritten .agent-harness paths
+  --global     Clone or update global checkout in ${XDG_CONFIG_HOME:-~/.config}/agent-harness
+  --update     Update .agent-harness (or global checkout with --global)
+  -h, --help   Show this help
+EOF
+}
+
+is_submodule() {
+  [ -f .gitmodules ] && git config -f .gitmodules --get-regexp '^submodule\..*\.path$' 2>/dev/null | grep -q '[[:space:]]\.agent-harness$'
+}
+
+update_checkout() {
+  dir="$1"
+  if [ "$dir" = "$HARNESS_DIR" ] && is_submodule; then
+    git submodule update --remote "$dir"
+    echo "updated submodule: $dir"
+  elif [ -e "$dir/.git" ]; then
+    git -C "$dir" pull --ff-only origin main
+    echo "updated: $dir"
+  else
+    echo "error: $dir is not a git checkout" >&2
+    return 1
+  fi
+}
+
+do_opencode=0
+do_global=0
+do_update=0
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --opencode) do_opencode=1 ;;
+    --global) do_global=1 ;;
+    --update) do_update=1 ;;
+    -h|--help) usage; exit 0 ;;
+    *) echo "error: unknown option: $1" >&2; usage >&2; exit 2 ;;
+  esac
+  shift
+done
+
+if [ "$do_global" -eq 1 ]; then
+  if [ -e "$GLOBAL_DIR/.git" ]; then
+    update_checkout "$GLOBAL_DIR"
+  elif [ -e "$GLOBAL_DIR" ]; then
+    echo "error: $GLOBAL_DIR exists and is not a git checkout" >&2
+    exit 1
+  else
+    mkdir -p "$(dirname "$GLOBAL_DIR")"
+    git clone "$HARNESS_REPO" "$GLOBAL_DIR"
+    echo "cloned: $GLOBAL_DIR"
+  fi
+  echo "reference: $GLOBAL_DIR/docs/agents/rules/shared.md"
+  exit 0
+fi
+
+if [ "$do_update" -eq 1 ]; then
+  update_checkout "$HARNESS_DIR"
+  exit 0
+fi
+
+if [ -e "$HARNESS_DIR" ]; then
+  if [ -e "$HARNESS_DIR/.git" ]; then
+    update_checkout "$HARNESS_DIR"
+  else
+    echo "skip: $HARNESS_DIR exists (not a git checkout)"
+  fi
+elif git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  git submodule add "$HARNESS_REPO" "$HARNESS_DIR"
+  echo "added submodule: $HARNESS_DIR"
+else
+  git clone "$HARNESS_REPO" "$HARNESS_DIR"
+  echo "cloned: $HARNESS_DIR"
+fi
+
+if [ -e AGENTS.md ] || [ -L AGENTS.md ]; then
+  echo "skip: AGENTS.md exists"
+else
+  sed 's|docs/agents/|.agent-harness/docs/agents/|g' "$HARNESS_DIR/AGENTS.md.template" > AGENTS.md
+  echo "created: AGENTS.md"
+fi
+
+if [ -e CLAUDE.md ] || [ -L CLAUDE.md ]; then
+  echo "skip: CLAUDE.md exists"
+else
+  ln -s AGENTS.md CLAUDE.md
+  echo "linked: CLAUDE.md -> AGENTS.md"
+fi
+
+if [ -e bin/branch ] || [ -L bin/branch ]; then
+  echo "skip: bin/branch exists"
+else
+  mkdir -p bin
+  ln -s ../.agent-harness/bin/branch bin/branch
+  echo "linked: bin/branch -> ../.agent-harness/bin/branch"
+fi
+
+if [ "$do_opencode" -eq 1 ]; then
+  if [ -e .opencode/opencode.jsonc ] || [ -L .opencode/opencode.jsonc ]; then
+    echo "skip: .opencode/opencode.jsonc exists"
+  else
+    mkdir -p .opencode
+    cp -R "$HARNESS_DIR/.opencode/." .opencode/
+    sed -e 's|{file:\.\./docs/agents/|{file:../.agent-harness/docs/agents/|g' \
+        -e 's|{file:docs/agents/|{file:.agent-harness/docs/agents/|g' \
+        "$HARNESS_DIR/.opencode/opencode.jsonc" > .opencode/opencode.jsonc
+    echo "created: .opencode/"
+  fi
+fi
