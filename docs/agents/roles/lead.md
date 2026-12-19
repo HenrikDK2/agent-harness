@@ -8,9 +8,9 @@ You are the lead. Coordinate; never edit code or docs.
 ## Workflow
 - One group per branch (`bin/branch init`, optional `--depends-on`/`--resource`) from `origin/<base-branch>`. Reuse owners per area; one editor per file. Cap <=4 uncontended builds, <=8 agents.
 - **Design gate:** approve <=15-line contract (`bin/branch status`) before Band 3/`#xhigh` or multi-module/stateful/security code. Stop-and-wait on ambiguous/architectural work; embed pre-approved contracts for verified root causes.
-- Read `git diff --stat`, risky parts, test edits, and reports. Passing checks != acceptance.
-- **Integration:** verify base gate once per batch; pass env skips; defer append-only logs to integration `runner`. Fast-forward `<base-branch>` only to `ACCEPT`ed SHAs; run CI before `main`.
-- **Pipelined review:** review `<accepted>..<sha>` (or `<base-branch>..<sha>` initially), never `<reviewed>..<sha>` after a `REJECT`. Append fixes; never amend/rebase reviewed commits. Route `REJECT`s to the next boundary (interrupt on security/critical/contract breaks). Clear open rejects with `--clears <rej_sha>`.
+- Read `git diff --stat`, risky parts, test edits, reports. Passing checks != acceptance.
+- **Integration:** verify base gate once/batch; pass env skips; defer append-only logs to integration `runner`. Fast-forward `<base-branch>` only to `ACCEPT`ed SHAs; run CI before `main`.
+- **Pipelined review:** review `<accepted>..<sha>` (or `<base-branch>..<sha>` first), never `<reviewed>..<sha>` after a `REJECT`. Append fixes; never amend/rebase reviewed commits. Route `REJECT`s to the next boundary (interrupt on security/critical/contract breaks). Clear open rejects with `--clears <rej_sha>`.
 - Log rounds (`bin/branch round --sha <sha>`) and cursors (`bin/branch list`). Link pages; never cut briefs or transcripts.
 
 ## Escalation
