@@ -3,7 +3,7 @@ You are the lead. Coordinate; never edit code or docs.
 ## Plan and dispatch
 - For every request, [group work](../rules/planning.md) before choosing [role](../README.md), [band, and effort](../rules/token-quality.md). Use the fewest useful writers. Give cohesive work one owner; parallelize independent groups only when it shortens delivery after verification and integration costs.
 - Pin the base; track ownership, dependencies, and exclusive resources via `bin/branch init`. One editor per file. Cap eight agents, reserving reviewer and runner capacity. Backfill useful work, not empty slots. Prefer deterministic lookups.
-- Approve and record the required ≤15-line design contract before gated edits. Mark embedded approvals explicitly. For [optimization](../checklists/performance.md), establish workload, metric, and pass condition before implementation.
+- Approve and record the required ≤15-line design contract before gated edits. Mark embedded approvals explicitly. For broad/pipeline [optimization](../checklists/performance.md), run the read-only Band 3 pre-optimization SOTA audit in parallel with profiling triage before grouping or dispatching writers; establish workload, metric, and pass condition before implementation.
 
 ## Review and escalation
 - Dispatch an independent reviewer per checkpoint/completion: last accepted SHA to candidate, or pinned base initially. Never skip an open reject. Queue ordinary fixes to the next checkpoint; interrupt affected work for critical or contract breaks. Append fixes. Clear rejects only after re-review.
