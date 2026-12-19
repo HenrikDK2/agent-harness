@@ -16,7 +16,7 @@
 ## Work
 
 - Investigate before editing. Check APIs against source, never memory.
-- Keep `docs/` structured by topic (`architecture/`, `development/`, `reference/<sdk>/`, `guides/`, `agents/`) with a `docs/README.md` index; never dump files flat in `docs/`. Provider folders (`.opencode/`, `.claude/`) hold only tool settings; all agent rules and role prompts live under `docs/agents/`.
+- Keep `docs/` structured by topic (`architecture/`, `development/`, `reference/<sdk>/`, `guides/`, `agents/`) with a `docs/README.md` index; never dump files flat in `docs/`. Write docs to be easy to scan for humans and minimal in tokens (short headings, tight bullets, tables, code examples; no prose walls). Provider folders (`.opencode/`, `.claude/`) hold only tool settings; all agent rules and role prompts live under `docs/agents/`.
 - Put code in the owning layer; see `<architecture-doc>`. Update the owning page in the same change.
 - Never weaken a check, raise a limit, or loosen a test. If a test conflicts with the task, report it.
 - Never hide an error behind a default or ignored result, and never invent unverified numbers or rates (mark unlisted values `unknown`/`n/a`).

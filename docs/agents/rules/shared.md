@@ -8,3 +8,4 @@ Applies to every agent.
 - **Scope & honesty:** stay inside the brief; workers do not spawn sub-helpers unless authorized. Mark missing facts `BLOCKED <question>` and unlisted numbers/rates `unknown`/`n/a` (never invent them).
 - **No stale mentions:** when a rule, decision, name, or number changes, search the whole repo and update every mention in the same change. Escalate protected files to `lead`.
 - **Agent-first SDKs:** for project SDKs, follow [agent-api](../checklists/agent-api.md) (read Overview + domain signature cards first; keep facade, cards, and `api_card_sync` in sync).
+- **Docs style:** write scannable, human-friendly, token-lean docs (headings, tight bullets, tables, code blocks; no prose walls) inside structured `docs/` folders ([doc-audit](doc-audit.md)).
