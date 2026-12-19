@@ -27,10 +27,10 @@ Customize placeholders in `AGENTS.md` (`<project>`, `<verify-cmd>`, `<project-ga
 Never edit `.agent-harness/` in a consumer repo (it breaks auto-sync). Put project-specific instructions in:
 
 - Root `AGENTS.md` under `## Project extensions` for short inline rules.
-- Optional overlay files: `docs/agents/rules/project.md`, `docs/agents/roles/<role>.md`, and `docs/agents/checklists/<name>.md` (loaded if present).
+- Optional overlay files (loaded *after* base harness files if present): `docs/agents/rules/project.md`, `docs/agents/roles/<role>.md`, and `docs/agents/checklists/<name>.md`.
 - OpenCode: opt in `{file:../docs/agents/...}` lines in your project's `.opencode/opencode.jsonc`.
 
-**Project rules always win** on conflict for everything in that repo.
+**Overlays extend, never replace** base harness rules (write project-specific deltas only). Project rules win only on the specific rule they explicitly contradict; all other base rules stay active.
 
 ## Layout
 

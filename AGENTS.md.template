@@ -27,11 +27,11 @@
 
 ## Project extensions
 
-Keep all project-specific instructions in this repo—never edit `.agent-harness/`. **Project rules always win** on conflict for everything in this repo.
+Keep all project-specific instructions in this repo—never edit `.agent-harness/`. Always load base harness docs **first**, then layer project overlays on top: **overlays extend, never replace** base rules (only write project-specific deltas). Project rules win only on the specific rule they explicitly contradict; all other base rules stay active.
 
 - Add short inline rules below this line.
-- Optional overlay files (loaded if present):
-  - `docs/agents/rules/project.md` — project-wide rules
-  - `docs/agents/roles/<role>.md` — per-role additions/overrides (`lead`, `worker`, `worker-big`, `reviewer`, `runner`, `scout`)
+- Optional overlay files (loaded *after* base harness files if present):
+  - `docs/agents/rules/project.md` — project-wide rule additions
+  - `docs/agents/roles/<role>.md` — per-role rule additions (`lead`, `worker`, `worker-big`, `reviewer`, `runner`, `scout`)
   - `docs/agents/checklists/<name>.md` — domain checklists
 - For OpenCode, opt in specific `{file:../docs/agents/...}` lines in this repo's `.opencode/opencode.jsonc`.
