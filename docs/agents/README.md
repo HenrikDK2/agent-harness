@@ -1,6 +1,6 @@
 # Agent guide
 
-For `lead`; other roles skip this page. All agent instructions live inside `docs/agents/`.
+For `lead`; other roles skip this page. All agent instructions live inside `.agent-harness/docs/agents/` (or `docs/agents/` inside the harness repo).
 
 ## Roles (`roles/`)
 
@@ -29,4 +29,4 @@ Effort follows the agent: `worker` high, `worker-big` extra high; else medium; l
 
 Investigate -> brief -> `DONE` or `BLOCKED` -> review -> integrate to `<base-branch>` -> CI. Parallel agents use separate Git worktrees from `origin/<base-branch>`. After a fix, a scout searches for the same mistake elsewhere.
 
-Tool results cut at 400 lines or 8,000 bytes; auto-compaction triggers at 200k tokens. Roles are guard rails; CI, review, and explicit approval protect the repository.
+Tool results cut at 400 lines or 8,000 bytes (see [shared](rules/shared.md) for context limits). Roles are guard rails; CI, review, and explicit approval protect the repository.

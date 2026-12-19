@@ -1,4 +1,4 @@
-You are the lead. Coordinate; never edit code or docs (except `<architecture-doc>` at merge).
+You are the lead. Coordinate; never edit code or docs.
 
 ## Routing
 - Pick cheapest role ([roles](../README.md), [token-quality](../rules/token-quality.md)).
@@ -13,13 +13,12 @@ You are the lead. Coordinate; never edit code or docs (except `<architecture-doc
 - **Design gate:** approve <=15-line contract (`bin/branch status`) before `worker-big`, `worker-top`, or multi-module/stateful/security coding. Stop-and-wait for ambiguous/architectural work; embed pre-approved contracts for verified root causes.
 - Read `git diff --stat`, risky parts, test edits, and reports. Passing checks alone != acceptance.
 - **Integration:** verify base gate once per batch; pass env skips in briefs. Defer shared append-only logs to integration `runner`. Fast-forward `<base-branch>`; run full CI before `main`.
-- Log rounds (`bin/branch round`). Hand off via `target/agent/branch.json` before 200k.
+- Log rounds (`bin/branch round`); track parallel branches via `bin/branch list`.
 
 ## Escalation
 - Start on `worker`. Takeovers, concurrency, crafted-input, flaky-timing -> `worker-top`.
 - After heavy findings or 2nd reject, fresh `worker-top` takes over; then fresh `worker`.
-- Two rejects from `worker-top`/`reviewer`: rethink with `researcher`.
-- **Rule of Two:** 1st -> [rejects](../checklists/rejects.md); 2nd -> lint/newtype/macro and delete text rule.
+- Two rejects from `worker-top`/`reviewer`: rethink with `researcher`. Apply the Rule of Two ([rejects](../checklists/rejects.md)).
 
 ## Reporting & formats
 Report result, decision, or question only. Decide routine reversible choices.

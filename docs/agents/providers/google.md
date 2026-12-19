@@ -2,19 +2,20 @@
 
 Provider config mappings only; shared pages name roles only. Routing rules live in [lead.md](../roles/lead.md) and [agent guide](../README.md).
 
-| Role | Model | Tier | Rate (in / out per 1M) |
-| --- | --- | --- | --- |
-| lead | `google/gemini-4-neon#medium` | Middle-Top | $3.00 / $15.00 |
-| worker-top | `google/gemini-4-neon#medium` | Middle-Top | $3.00 / $15.00 |
-| reviewer | `google/gemini-4-neon#high` | Middle-Top | $3.00 / $15.00 |
-| worker-big | `google/gemini-4-neon#xhigh` | Middle-Top | $3.00 / $15.00 |
-| worker | `google/gemini-4-helium#high` | Middle | $1.50 / $7.50 |
-| researcher | `google/gemini-4-helium#medium` | Middle | $1.50 / $7.50 |
-| reviewer-light | `google/gemini-4-helium#medium` | Middle | $1.50 / $7.50 |
-| runner | `google/gemini-3.5-flash-lite#medium`* | Cheapest | $0.30 / $2.50 |
-| scout | `google/gemini-3.5-flash-lite#low`* | Cheapest | $0.30 / $2.50 |
-| reviewer-docs | `google/gemini-3.5-flash-lite#medium`* | Cheapest | $0.30 / $2.50 |
+`gemini-4-neon` is only available under `google-ai-plan` (not `google` API). `google/gemini-helium` and `google/gemini-3.8-flash` are GA on the `google` API.
 
-- `*` Swap flash-lite roles to `gemini-4-helium` once API ID is GA.
-- **Variants & cache reads:** `neon` (`low`–`xhigh`, $0.15); `helium` (`low`–`xhigh`, $0.075); `flash-lite` (`minimal`–`high`, $0.03).
-- **google-ai-plan:** Has `gemini-4-neon` + `gemini-3.5-flash-lite` (no `helium`); keep Band 1 on `flash-lite`, step Band 2 down to `neon#medium`, and reserve `#high`/`#xhigh` for security/`reviewer`/`worker-top`/`worker-big`.
+| Role | Band | `google-ai-plan` | `google-hybrid` (plan + API) | `google` (API only) |
+| --- | --- | --- | --- | --- |
+| lead | 3 | `google-ai-plan/gemini-4-neon#medium` | `google-ai-plan/gemini-4-neon#medium` | `google/gemini-helium#medium` |
+| worker-top | 3 | `google-ai-plan/gemini-4-neon#high` | `google-ai-plan/gemini-4-neon#high` | `google/gemini-helium#high` |
+| reviewer | 3 | `google-ai-plan/gemini-4-neon#high` | `google-ai-plan/gemini-4-neon#high` | `google/gemini-helium#high` |
+| worker-big | 2 | `google-ai-plan/gemini-4-neon#xhigh` | `google/gemini-helium#xhigh` | `google/gemini-helium#xhigh` |
+| worker | 2 | `google-ai-plan/gemini-4-neon#medium` | `google/gemini-helium#high` | `google/gemini-helium#high` |
+| researcher | 2 | `google-ai-plan/gemini-4-neon#medium` | `google/gemini-helium#medium` | `google/gemini-3.8-flash#medium` |
+| reviewer-light | 2 | `google-ai-plan/gemini-4-neon#medium` | `google/gemini-helium#medium` | `google/gemini-3.8-flash#medium` |
+| runner | 1 | `google-ai-plan/gemini-3.5-flash-lite#medium` | `google/gemini-3.5-flash-lite#medium` | `google/gemini-3.5-flash-lite#medium` |
+| scout | 1 | `google-ai-plan/gemini-3.5-flash-lite#low` | `google/gemini-3.5-flash-lite#low` | `google/gemini-3.5-flash-lite#low` |
+| reviewer-docs | 1 | `google-ai-plan/gemini-3.5-flash-lite#medium` | `google/gemini-3.5-flash-lite#medium` | `google/gemini-3.5-flash-lite#medium` |
+
+- **API rates (in / out / cache read per 1M):** `google/gemini-helium` $1.50 / $7.50 / $0.075 (`minimal`–`xhigh`); `google/gemini-3.8-flash` $0.75 / $3.75 / $0.075 (`low`–`high`); `google/gemini-3.5-flash-lite` $0.30 / $2.50 / $0.03 (`minimal`–`high`).
+- **Plan variants:** `google-ai-plan/gemini-4-neon` (`low`–`xhigh`); keep Band 1 on `flash-lite`, step Band 2 down to `neon#medium` (or `helium` in `google-hybrid`), and reserve `#high`/`#xhigh` for `reviewer`, `worker-top`, and `worker-big`.

@@ -2,7 +2,7 @@
 
 Cross-cutting rejects; check every item before `DONE`. Keep <=15 items:
 - Domain rejects belong in [hostile-input](hostile-input.md), [performance](performance.md), or your project's domain checklists.
-- **Rule of Two:** on the 2nd reject of the same class, enforce it via lint, newtype, or test macro (`<quality-gates>`) and delete the text bullet.
+- **Rule of Two:** on the 1st reject of a class, log it here; on the 2nd reject of the same class, enforce it via lint, newtype, or test macro (`<quality-gates>`) and delete the text bullet.
 
 ## Correctness & state
 - Errors hidden behind defaults or ignored results.

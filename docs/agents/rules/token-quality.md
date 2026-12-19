@@ -8,13 +8,13 @@ Save tokens and cut review rounds via routing, early design checks, masking, and
 - **Band 3 (`worker-top`, `reviewer`, `lead`):** complex security boundaries (`unsafe`/memory, auth/lock/firewall/privilege), concurrency/crafted-input/flaky-timing, security `reviewer` passes, takeovers after heavy findings or 2nd reject (after two top-tier rejects, rethink with `researcher`).
 
 ## 2. Two-step design gate & JSON ledger
-For `worker-big`, `worker-top`, or multi-module/stateful branches, record a <=15-line contract via `bin/branch contract`. Code only after `lead` approves. Keep stop-and-wait gates for ambiguous or architectural changes; embed pre-approved contracts in briefs for verified root causes. Track state in `target/agent/branch.json` (`bin/branch`).
+For `worker-big`, `worker-top`, or multi-module/stateful branches, record a <=15-line contract via `bin/branch contract`. Code only after `lead` approves (or immediately if the brief embeds a pre-approved contract). Track per-branch state via `bin/branch` (`target/agent/branches/<branch>.json`).
 
 ## 3. Cache, masking & telemetry
 - Keep static prompts (`shared.md`, `shared-shell.md`, role) first; never inject dates or hashes into system prompts.
-- `.opencode/compact/` masks old bulky outputs in 5-turn cache-safe chunks (full text in `target/agent-records/`), breaks 3x failing loops, and logs metrics (`bin/branch metrics`).
+- `.opencode/compact/` masks old bulky outputs in 5-turn cache-safe chunks, breaks 3x failing loops, routes subagents by Band profile with quota failover, and logs metrics (`bin/branch metrics`).
 
-## 4. Cheap verifiers & Rule of Two
+## 4. Cheap verifiers & batch hygiene
 - Pass `<project-gate>` (lint/format/targeted tests + timing) and mutation checks before `reviewer`. Full suites run in CI.
 - **Multi-branch hygiene:** warm one base build or share `sccache`/reflink-seeded `target/` across parallel worktrees. Verify the base gate once per batch, list known env skips in briefs, and rebase onto `<base-branch>` via `git merge <base-branch>` or `git rebase --onto <base-branch> <base>`.
-- **Rule of Two:** 1st reject -> log in [rejects](../checklists/rejects.md); 2nd -> enforce via lint, newtype, or test macro (`<quality-gates>`) and delete text rule.
+- Escalate repeat rejects via the Rule of Two ([rejects](../checklists/rejects.md)).

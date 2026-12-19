@@ -11,16 +11,57 @@ usage() {
 Usage: install.sh [options]
 
 Options:
-  (default)    Add/update .agent-harness, copy AGENTS.md, link CLAUDE.md, bin/branch, bin/peek, and wire hooks
+  (default)    Add/update .agent-harness, copy AGENTS.md, link CLAUDE.md, install bin/branch & bin/peek shims, and wire hooks
   --opencode   Also copy .opencode/ with rewritten .agent-harness paths
   --global     Clone or update global checkout in ${XDG_CONFIG_HOME:-~/.config}/agent-harness
-  --update     Update .agent-harness (or global checkout with --global)
+  --update     Update .agent-harness (or global checkout with --global) and refresh .opencode/compact/ if present
   -h, --help   Show this help
 EOF
 }
 
 is_submodule() {
   [ -f .gitmodules ] && git config -f .gitmodules --get-regexp '^submodule\..*\.path$' 2>/dev/null | grep -q '[[:space:]]\.agent-harness$'
+}
+
+sync_opencode_compact() {
+  if [ -d .opencode/compact ] && [ -d "$HARNESS_DIR/.opencode/compact" ]; then
+    cp -R "$HARNESS_DIR/.opencode/compact/." .opencode/compact/
+    echo "updated: .opencode/compact/"
+  fi
+}
+
+install_shim() {
+  tool="$1"
+  dest="bin/$tool"
+  if [ -e "$dest" ] || [ -L "$dest" ]; then
+    echo "skip: $dest exists"
+    return 0
+  fi
+  mkdir -p bin
+  cat > "$dest" <<EOF
+#!/bin/sh
+# Worktree-safe shim for .agent-harness/bin/$tool
+set -eu
+case \$0 in */*) here=\${0%/*} ;; *) here=. ;; esac
+repo_root=\$(cd "\$here/.." && pwd)
+if [ -x "\$repo_root/.agent-harness/bin/$tool" ]; then
+  exec "\$repo_root/.agent-harness/bin/$tool" "\$@"
+fi
+if cdir=\$(git -C "\$repo_root" rev-parse --git-common-dir 2>/dev/null) && [ -n "\$cdir" ]; then
+  case \$cdir in /*) abs=\$cdir ;; *) abs=\$repo_root/\$cdir ;; esac
+  if [ -x "\$abs/../.agent-harness/bin/$tool" ]; then
+    exec "\$abs/../.agent-harness/bin/$tool" "\$@"
+  fi
+fi
+global_bin="\${XDG_CONFIG_HOME:-\$HOME/.config}/agent-harness/bin/$tool"
+if [ -x "\$global_bin" ]; then
+  exec "\$global_bin" "\$@"
+fi
+echo "$tool: could not locate .agent-harness/bin/$tool" >&2
+exit 127
+EOF
+  chmod +x "$dest"
+  echo "installed shim: $dest"
 }
 
 update_checkout() {
@@ -89,6 +130,7 @@ fi
 
 if [ "$do_update" -eq 1 ]; then
   update_checkout "$HARNESS_DIR"
+  sync_opencode_compact
   exit 0
 fi
 
@@ -120,21 +162,8 @@ else
   echo "linked: CLAUDE.md -> AGENTS.md"
 fi
 
-if [ -e bin/branch ] || [ -L bin/branch ]; then
-  echo "skip: bin/branch exists"
-else
-  mkdir -p bin
-  ln -s ../.agent-harness/bin/branch bin/branch
-  echo "linked: bin/branch -> ../.agent-harness/bin/branch"
-fi
-
-if [ -e bin/peek ] || [ -L bin/peek ]; then
-  echo "skip: bin/peek exists"
-else
-  mkdir -p bin
-  ln -s ../.agent-harness/bin/peek bin/peek
-  echo "linked: bin/peek -> ../.agent-harness/bin/peek"
-fi
+install_shim branch
+install_shim peek
 
 if [ -e .agents/hooks.json ] || [ -L .agents/hooks.json ]; then
   echo "skip: .agents/hooks.json exists"
@@ -146,7 +175,7 @@ else
     "SessionStart": [
       {
         "type": "command",
-        "command": "../.agent-harness/bin/sync-harness --json",
+        "command": ".agent-harness/bin/sync-harness --json",
         "timeout": 10
       }
     ]
@@ -183,6 +212,7 @@ fi
 if [ "$do_opencode" -eq 1 ]; then
   if [ -e .opencode/opencode.jsonc ] || [ -L .opencode/opencode.jsonc ]; then
     echo "skip: .opencode/opencode.jsonc exists"
+    sync_opencode_compact
   else
     mkdir -p .opencode
     cp -R "$HARNESS_DIR/.opencode/." .opencode/

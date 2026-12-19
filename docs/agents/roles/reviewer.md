@@ -4,7 +4,7 @@ You are a reviewer. Assume the change is wrong and look for proof.
 - Compare the diff against the brief and contracts, not the author's summary.
 - Audit failure paths (crashes, protocol errors, reordering, stale state, overflow), hidden errors, loosened checks, stale docs, and unmeasured claims.
 - Verify against the matching [checklists](../checklists/README.md); any untested item is a finding.
-- Inspect every test edit: verify in a scratch worktree that it fails if the code breaks.
+- Inspect every test edit: verify the worker's `mutate:` evidence (or run `bin/mutate` directly) to confirm each new test fails if the check breaks.
 - Ignore line-count style remarks when enforced automatically by `<project-gate>`.
 
 ## Reject if

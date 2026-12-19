@@ -1,0 +1,138 @@
+import assert from "node:assert/strict"
+import { test } from "node:test"
+import {
+  BAND_PROFILES,
+  ROLE_NAMES,
+  createRouterState,
+  formatModelSpec,
+  inferProviderFromError,
+  isQuotaOrRateLimitError,
+  markDegraded,
+  resolveRoleModel,
+  routeSubagentInput,
+  type ProfileName,
+} from "./router.ts"
+
+test("all 6 profiles define all 10 roles with valid providerID and id", () => {
+  const profiles: ProfileName[] = [
+    "claude-agent",
+    "google-ai-plan",
+    "google-hybrid",
+    "google",
+    "anthropic",
+    "openai",
+  ]
+  for (const profile of profiles) {
+    assert.ok(BAND_PROFILES[profile], `missing profile ${profile}`)
+    for (const role of ROLE_NAMES) {
+      const spec = BAND_PROFILES[profile][role]
+      assert.ok(spec, `missing role ${role} in ${profile}`)
+      assert.ok(spec.providerID.length > 0)
+      assert.ok(spec.id.length > 0)
+    }
+  }
+})
+
+test("google profiles never reference non-existent google/gemini-4-neon", () => {
+  for (const profile of ["google-ai-plan", "google-hybrid", "google"] as const) {
+    for (const role of ROLE_NAMES) {
+      const spec = BAND_PROFILES[profile][role]
+      assert.notEqual(
+        `${spec.providerID}/${spec.id}`,
+        "google/gemini-4-neon",
+        `${profile}.${role} must not use google/gemini-4-neon`,
+      )
+    }
+  }
+  assert.equal(BAND_PROFILES["google-ai-plan"].runner.id, "gemini-3.5-flash-lite")
+  assert.equal(BAND_PROFILES["google-hybrid"].worker.id, "gemini-helium")
+  assert.equal(BAND_PROFILES.google.researcher.id, "gemini-3.8-flash")
+})
+
+test("preserves default behavior when no provider is configured and healthy", () => {
+  const state = createRouterState()
+  assert.equal(state.activeProfile, null)
+  assert.equal(resolveRoleModel(state, "runner"), null)
+  const input: Record<string, unknown> = { agent: "runner", prompt: "test" }
+  const res = routeSubagentInput(state, input)
+  assert.equal(res.mutated, false)
+  assert.equal(input.model, undefined)
+})
+
+test("applies configured profile and preserves Band 1/2/3 separation", () => {
+  const state = createRouterState({ provider: "google-ai-plan" })
+  assert.equal(state.activeProfile, "google-ai-plan")
+
+  const leadSpec = resolveRoleModel(state, "lead")!
+  const workerSpec = resolveRoleModel(state, "worker")!
+  const runnerSpec = resolveRoleModel(state, "runner")!
+
+  assert.equal(formatModelSpec(leadSpec), "google-ai-plan/gemini-4-neon#medium")
+  assert.equal(formatModelSpec(workerSpec), "google-ai-plan/gemini-4-neon#medium")
+  assert.equal(formatModelSpec(runnerSpec), "google-ai-plan/gemini-3.5-flash-lite#medium")
+
+  // Subagent input gets Band-1 flash-lite, never lead's neon model
+  const subInput: Record<string, unknown> = { agent: "scout", prompt: "find foo" }
+  const res = routeSubagentInput(state, subInput)
+  assert.equal(res.mutated, true)
+  assert.equal(subInput.model, "google-ai-plan/gemini-3.5-flash-lite#low")
+})
+
+test("failover marks provider degraded and advances to next healthy profile with Band routing", () => {
+  const now = 1_000_000
+  const state = createRouterState({
+    provider: "claude-agent",
+    fallbackOrder: ["claude-agent", "google-ai-plan", "google", "openai"],
+    cooldownMs: 60_000,
+  })
+
+  const next = markDegraded(state, "claude-agent", now)
+  assert.equal(next, "google-ai-plan")
+  assert.equal(state.activeProfile, "google-ai-plan")
+
+  const runnerInput: Record<string, unknown> = { agent: "runner", prompt: "run gate" }
+  const routed = routeSubagentInput(state, runnerInput, now + 1000)
+  assert.equal(routed.mutated, true)
+  assert.equal(runnerInput.model, "google-ai-plan/gemini-3.5-flash-lite#medium")
+
+  // Degrading google-ai-plan also skips google-hybrid (which depends on google-ai-plan) and lands on google
+  const state2 = createRouterState({
+    provider: "google-ai-plan",
+    fallbackOrder: ["google-ai-plan", "google-hybrid", "google"],
+    cooldownMs: 60_000,
+  })
+  const next2 = markDegraded(state2, "google-ai-plan", now)
+  assert.equal(next2, "google")
+  assert.equal(formatModelSpec(resolveRoleModel(state2, "worker", now + 1)!), "google/gemini-helium#high")
+  assert.equal(formatModelSpec(resolveRoleModel(state2, "scout", now + 1)!), "google/gemini-3.5-flash-lite#low")
+
+  // After cooldown expires, degraded provider recovers
+  const recovered = resolveRoleModel(state, "lead", now + 60_001)
+  assert.ok(recovered)
+})
+
+test("detects quota, spend-limit, and 429 rate-limit errors", () => {
+  assert.equal(isQuotaOrRateLimitError("HTTP 429 Too Many Requests"), true)
+  assert.equal(isQuotaOrRateLimitError("You have reached your spend limit for this month"), true)
+  assert.equal(isQuotaOrRateLimitError("RESOURCE_EXHAUSTED: quota exceeded"), true)
+  assert.equal(isQuotaOrRateLimitError("rate_limit_error: retry after 30s"), true)
+  assert.equal(isQuotaOrRateLimitError("error[E0308]: mismatched types"), false)
+  assert.equal(isQuotaOrRateLimitError("command failed with exit code 1"), false)
+})
+
+test("infers provider from error or model hint (string, object, or non-string)", () => {
+  assert.equal(inferProviderFromError("429", null, "google-ai-plan/gemini-4-neon"), "google-ai-plan")
+  assert.equal(
+    inferProviderFromError("429", null, { providerID: "google", modelID: "gemini-helium" }),
+    "google",
+  )
+  assert.equal(
+    inferProviderFromError("429", null, { provider: "openai", id: "gpt-6.2-sol" }),
+    "openai",
+  )
+  assert.equal(inferProviderFromError("429", "anthropic", 12345), "anthropic")
+  assert.equal(inferProviderFromError("429", "claude-agent", {}), "claude-agent")
+  assert.equal(inferProviderFromError("Anthropic spend limit reached", "claude-agent"), "claude-agent")
+  assert.equal(inferProviderFromError("Gemini quota exceeded", "google"), "google")
+  assert.equal(inferProviderFromError("OpenAI rate limit", null), "openai")
+})

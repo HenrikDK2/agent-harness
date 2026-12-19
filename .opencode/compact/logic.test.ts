@@ -8,8 +8,11 @@ import {
   buildStepMetric,
   contextOf,
   detectStuck,
+  extractToolOutput,
+  isToolFailure,
   maskMessages,
   maskWatermark,
+  setBounded,
   shouldCompact,
   type ChatMessage,
 } from "./logic.ts"
@@ -42,13 +45,71 @@ test("masks only old bulky tool outputs and preserves recent or short outputs", 
     role: "tool",
     parts: [{ type: "tool-result", tool: "shell", output: i === 1 ? small : big }],
   }))
-  const stats = maskMessages(msgs, "sess1")
+  const stats = maskMessages(msgs, "sess1", KEEP_RECENT_TOOLS, MASK_QUANTUM, MASK_MIN_CHARS, "/repo/target/agent-records")
   assert.equal(stats.watermark, MASK_QUANTUM)
   assert.equal(stats.maskedCount, MASK_QUANTUM - 1)
   assert.ok(stats.savedChars > 0)
-  assert.match(msgs[0].parts![0].output!, /^\[masked tool #0 \(shell, /)
+  assert.match(msgs[0].parts![0].output as string, /^\[masked tool #0 \(shell, .*\/repo\/target\/agent-records\/sess1\.jsonl/)
   assert.equal(msgs[1].parts![0].output, small)
   assert.equal(msgs[MASK_QUANTUM].parts![0].output, big)
+})
+
+test("masks all OpenCode V2 nested tool-result part shapes", () => {
+  const big = "y".repeat(MASK_MIN_CHARS + 20)
+  const total = KEEP_RECENT_TOOLS + MASK_QUANTUM
+  const msgs: ChatMessage[] = [
+    { role: "tool", parts: [{ type: "tool-result", tool: "shell", output: { value: big } }] },
+    { role: "tool", parts: [{ type: "tool", tool: "read", state: { output: big } }] },
+    { role: "tool", parts: [{ type: "tool_result", name: "grep", content: [{ type: "text", text: big }] }] },
+    { role: "tool", parts: [{ type: "tool-result", tool: "shell", output: { text: big } }] },
+    { role: "tool", parts: [{ type: "tool", tool: "shell", state: { output: { value: big } } }] },
+    ...Array.from({ length: total - 5 }, () => ({
+      role: "tool",
+      parts: [{ type: "tool-result", tool: "shell", output: big }],
+    })),
+  ]
+  const stats = maskMessages(msgs, "v2sess")
+  assert.equal(stats.maskedCount, 5)
+  assert.match((msgs[0].parts![0].output as { value: string }).value, /^\[masked tool #0/)
+  assert.match(msgs[1].parts![0].state!.output as string, /^\[masked tool #1/)
+  const blocks = msgs[2].parts![0].content as Array<{ text: string }>
+  assert.equal(blocks.length, 1)
+  assert.match(blocks[0].text, /^\[masked tool #2/)
+  assert.match((msgs[3].parts![0].output as { text: string }).text, /^\[masked tool #3/)
+  assert.match((msgs[4].parts![0].state!.output as { value: string }).value, /^\[masked tool #4/)
+})
+
+test("extracts OpenCode V2 execute.after outputs and detects failures without leading space", () => {
+  assert.equal(extractToolOutput({ status: "completed", result: { output: "hello" } }), "hello")
+  assert.equal(extractToolOutput({ status: "completed", result: { value: "val" } }), "val")
+  assert.equal(
+    extractToolOutput({ status: "completed", result: { content: [{ type: "text", text: "a" }, { type: "text", text: "b" }] } }),
+    "a\nb",
+  )
+  assert.equal(extractToolOutput({ status: "error", error: { message: "boom" } }), "boom")
+  assert.equal(extractToolOutput({ output: "legacy" }), "legacy")
+
+  assert.equal(isToolFailure({ status: "error" }, ""), true)
+  assert.equal(isToolFailure({ status: "completed" }, "error[E0308]: mismatched types"), true)
+  assert.equal(isToolFailure({ status: "completed" }, "FAIL test_foo"), true)
+  assert.equal(isToolFailure({ status: "completed" }, "command failed"), true)
+  assert.equal(isToolFailure({ status: "completed" }, "exit code 2"), true)
+  assert.equal(isToolFailure({ status: "completed" }, "ok: 10 passed; 0 failed"), false)
+})
+
+test("setBounded caps map size and evicts oldest entry", () => {
+  const m = new Map<string, number>()
+  setBounded(m, "a", 1, 3)
+  setBounded(m, "b", 2, 3)
+  setBounded(m, "c", 3, 3)
+  // Touch "a" so "b" becomes oldest
+  setBounded(m, "a", 10, 3)
+  setBounded(m, "d", 4, 3)
+  assert.equal(m.size, 3)
+  assert.equal(m.has("b"), false)
+  assert.equal(m.get("a"), 10)
+  assert.equal(m.get("c"), 3)
+  assert.equal(m.get("d"), 4)
 })
 
 test("detects three consecutive identical failing tool calls", () => {

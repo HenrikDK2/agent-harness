@@ -1,30 +1,100 @@
 #!/bin/sh
-# branch init|contract|round|status|metrics: structured per-worktree JSON ledger & harness telemetry.
+# branch [--branch NAME] init|contract|round|status|list|metrics:
+# structured per-branch JSON ledger & harness telemetry (git-worktree safe).
 set -eu
 
 case $0 in */*) here=${0%/*} ;; *) here=. ;; esac
-root=$(cd "$here/.." && pwd)
-ledger="$root/target/agent/branch.json"
-metrics_dir="$root/target/agent-metrics"
 
+resolve_work_root() {
+    if top=$(git rev-parse --show-toplevel 2>/dev/null) && [ -n "$top" ]; then
+        printf '%s\n' "$top"
+    else
+        (cd "$here/.." && pwd)
+    fi
+}
+
+resolve_common_root() {
+    wr=$1
+    if cdir=$(git -C "$wr" rev-parse --git-common-dir 2>/dev/null) && [ -n "$cdir" ]; then
+        case $cdir in
+            /*) abs_cdir=$cdir ;;
+            *) abs_cdir=$wr/$cdir ;;
+        esac
+        if parent=$(cd "$abs_cdir/.." 2>/dev/null && pwd); then
+            printf '%s\n' "$parent"
+            return 0
+        fi
+    fi
+    printf '%s\n' "$wr"
+}
+
+sanitize_branch() {
+    printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '_' | sed 's/^_*\(.*[^_]\)_*$/\1/'
+}
+
+# Pure awk string escaper (used only if python3 is unavailable)
 esc() {
-    printf '%s' "$1" | awk 'BEGIN{ORS=""} {gsub(/\\/,"\\\\"); gsub(/"/,"\\\""); gsub(/\t/,"\\t"); printf "%s%s", (NR>1?"\\n":""), $0}'
+    printf '%s' "$1" | awk 'BEGIN{ORS=""} {gsub(/\\/,"\\\\"); gsub(/"/,"\\\""); gsub(/\t/,"\\t"); gsub(/\r/,"\\r"); printf "%s%s", (NR>1?"\\n":""), $0}'
 }
 
 usage() {
     cat <<'TEXT'
 usage:
-  bin/branch init "<claim>" "<verify_cmd>" [checklist]
-  bin/branch contract "<signatures>" "<3_failure_modes>" "<siblings>"
-  bin/branch round <agent> <verdict> "<summary>"
-  bin/branch status
+  bin/branch [--branch NAME] init "<claim>" "<verify_cmd>" [checklist]
+  bin/branch [--branch NAME] contract "<signatures>" "<3_failure_modes>" "<siblings>"
+  bin/branch [--branch NAME] round <agent> <verdict> "<summary>"
+  bin/branch [--branch NAME] status
+  bin/branch list
   bin/branch metrics
 TEXT
 }
 
+branch_override=""
+while [ $# -gt 0 ]; do
+    case $1 in
+        --branch)
+            [ $# -ge 2 ] || { echo "branch: --branch needs a name" >&2; exit 2; }
+            branch_override=$2
+            shift 2
+            ;;
+        -h | --help)
+            usage
+            exit 0
+            ;;
+        *)
+            break
+            ;;
+    esac
+done
+
 cmd=${1:-}
 [ -n "$cmd" ] || { usage >&2; exit 2; }
 shift
+
+# Also allow trailing --branch NAME after subcommand for convenience
+if [ "$#" -ge 2 ] && [ "$1" = "--branch" ]; then
+    branch_override=$2
+    shift 2
+fi
+
+work_root=$(resolve_work_root)
+common_root=$(resolve_common_root "$work_root")
+branches_dir="$common_root/target/agent/branches"
+metrics_dir="$common_root/target/agent-metrics"
+
+if [ -n "$branch_override" ]; then
+    branch=$branch_override
+else
+    branch=$(git -C "$work_root" rev-parse --abbrev-ref HEAD 2>/dev/null) || branch="unknown"
+fi
+
+safe_branch=$(printf '%s' "$branch" | tr -c 'A-Za-z0-9._-' '_')
+[ -n "$safe_branch" ] || safe_branch="unknown"
+ledger="$branches_dir/$safe_branch.json"
+
+has_python() {
+    command -v python3 >/dev/null 2>&1
+}
 
 case $cmd in
     -h | --help)
@@ -34,51 +104,158 @@ case $cmd in
     init)
         [ $# -ge 2 ] || { usage >&2; exit 2; }
         claim=$1; verify=$2; checklist=${3:-none}
-        mkdir -p "$(dirname "$ledger")"
-        branch=$(git -C "$root" rev-parse --abbrev-ref HEAD 2>/dev/null) || branch="unknown"
+        mkdir -p "$branches_dir"
         ts=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
-        printf '{"branch":"%s","created":"%s","claim":"%s","verify":"%s","checklist":"%s","contract":null,"rounds":[]}\n' \
-            "$(esc "$branch")" "$ts" "$(esc "$claim")" "$(esc "$verify")" "$(esc "$checklist")" > "$ledger"
+        tmp=$(mktemp "$ledger.XXXXXX")
+        if has_python; then
+            python3 - "$branch" "$ts" "$claim" "$verify" "$checklist" > "$tmp" <<'PY'
+import json, sys
+branch, ts, claim, verify, checklist = sys.argv[1:6]
+obj = {
+    "branch": branch,
+    "created": ts,
+    "claim": claim,
+    "verify": verify,
+    "checklist": checklist,
+    "contract": None,
+    "rounds": [],
+}
+print(json.dumps(obj, ensure_ascii=False, separators=(",", ":")))
+PY
+        else
+            printf '{"branch":"%s","created":"%s","claim":"%s","verify":"%s","checklist":"%s","contract":null,"rounds":[]}\n' \
+                "$(esc "$branch")" "$ts" "$(esc "$claim")" "$(esc "$verify")" "$(esc "$checklist")" > "$tmp"
+        fi
+        mv "$tmp" "$ledger"
         echo "branch: initialized $ledger"
         ;;
     contract)
         [ $# -ge 3 ] || { usage >&2; exit 2; }
-        [ -f "$ledger" ] || { echo "branch: run bin/branch init first" >&2; exit 1; }
+        [ -f "$ledger" ] || { echo "branch: run bin/branch init first (missing $ledger)" >&2; exit 1; }
         sigs=$1; modes=$2; sibs=$3
         ts=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
-        contract_json=$(printf '{"ts":"%s","signatures":"%s","failure_modes":"%s","siblings":"%s"}' \
-            "$ts" "$(esc "$sigs")" "$(esc "$modes")" "$(esc "$sibs")")
         tmp=$(mktemp "$ledger.XXXXXX")
-        awk -v c="$contract_json" '{ sub(/"contract":null|"contract":\{[^}]*\}/, "\"contract\":" c); print }' "$ledger" > "$tmp"
+        if has_python; then
+            python3 - "$ledger" "$ts" "$sigs" "$modes" "$sibs" > "$tmp" <<'PY'
+import json, sys
+ledger, ts, sigs, modes, sibs = sys.argv[1:6]
+with open(ledger, "r", encoding="utf-8") as f:
+    obj = json.load(f)
+obj["contract"] = {
+    "ts": ts,
+    "signatures": sigs,
+    "failure_modes": modes,
+    "siblings": sibs,
+}
+print(json.dumps(obj, ensure_ascii=False, separators=(",", ":")))
+PY
+        else
+            contract_json=$(printf '{"ts":"%s","signatures":"%s","failure_modes":"%s","siblings":"%s"}' \
+                "$ts" "$(esc "$sigs")" "$(esc "$modes")" "$(esc "$sibs")")
+            # Safe literal splice using index() + substr() — never interprets '&' or '\n'
+            CONTRACT_JSON="$contract_json" awk '
+            BEGIN { rep = ENVIRON["CONTRACT_JSON"] }
+            {
+                key = "\"contract\":"
+                pos = index($0, key)
+                if (pos > 0) {
+                    before = substr($0, 1, pos + length(key) - 1)
+                    rest = substr($0, pos + length(key))
+                    rpos = index(rest, ",\"rounds\":")
+                    if (rpos > 0) {
+                        after = substr(rest, rpos)
+                        print before rep after
+                        next
+                    }
+                }
+                print
+            }' "$ledger" > "$tmp"
+        fi
         mv "$tmp" "$ledger"
         echo "branch: saved contract"
         ;;
     round)
         [ $# -ge 3 ] || { usage >&2; exit 2; }
-        [ -f "$ledger" ] || { echo "branch: run bin/branch init first" >&2; exit 1; }
+        [ -f "$ledger" ] || { echo "branch: run bin/branch init first (missing $ledger)" >&2; exit 1; }
         agent=$1; verdict=$2; summary=$3
         ts=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
-        entry=$(printf '{"ts":"%s","agent":"%s","verdict":"%s","summary":"%s"}' \
-            "$ts" "$(esc "$agent")" "$(esc "$verdict")" "$(esc "$summary")")
         tmp=$(mktemp "$ledger.XXXXXX")
-        awk -v e="$entry" '{
-            if (index($0, "\"rounds\":[]") > 0) {
-                sub(/"rounds":\[\]/, "\"rounds\":[" e "]")
-            } else {
-                sub(/\]\}$/, "," e "]}")
-            }
-            print
-        }' "$ledger" > "$tmp"
+        if has_python; then
+            python3 - "$ledger" "$ts" "$agent" "$verdict" "$summary" > "$tmp" <<'PY'
+import json, sys
+ledger, ts, agent, verdict, summary = sys.argv[1:6]
+with open(ledger, "r", encoding="utf-8") as f:
+    obj = json.load(f)
+rounds = obj.get("rounds")
+if not isinstance(rounds, list):
+    rounds = []
+rounds.append({"ts": ts, "agent": agent, "verdict": verdict, "summary": summary})
+obj["rounds"] = rounds
+print(json.dumps(obj, ensure_ascii=False, separators=(",", ":")))
+PY
+        else
+            entry=$(printf '{"ts":"%s","agent":"%s","verdict":"%s","summary":"%s"}' \
+                "$ts" "$(esc "$agent")" "$(esc "$verdict")" "$(esc "$summary")")
+            ENTRY_JSON="$entry" awk '
+            BEGIN { rep = ENVIRON["ENTRY_JSON"] }
+            {
+                empty = "\"rounds\":[]"
+                pos = index($0, empty)
+                if (pos > 0) {
+                    print substr($0, 1, pos - 1) "\"rounds\":[" rep "]" substr($0, pos + length(empty))
+                    next
+                }
+                endlen = length($0)
+                if (endlen >= 2 && substr($0, endlen - 1) == "]}") {
+                    print substr($0, 1, endlen - 2) "," rep "]}"
+                    next
+                }
+                print
+            }' "$ledger" > "$tmp"
+        fi
         mv "$tmp" "$ledger"
         mkdir -p "$metrics_dir"
-        branch=$(git -C "$root" rev-parse --abbrev-ref HEAD 2>/dev/null) || branch="unknown"
-        printf '{"ts":"%s","branch":"%s","agent":"%s","verdict":"%s"}\n' \
-            "$ts" "$(esc "$branch")" "$(esc "$agent")" "$(esc "$verdict")" >> "$metrics_dir/rounds.jsonl"
+        if has_python; then
+            python3 - "$ts" "$branch" "$agent" "$verdict" >> "$metrics_dir/rounds.jsonl" <<'PY'
+import json, sys
+ts, branch, agent, verdict = sys.argv[1:5]
+print(json.dumps({"ts": ts, "branch": branch, "agent": agent, "verdict": verdict}, ensure_ascii=False, separators=(",", ":")))
+PY
+        else
+            printf '{"ts":"%s","branch":"%s","agent":"%s","verdict":"%s"}\n' \
+                "$ts" "$(esc "$branch")" "$(esc "$agent")" "$(esc "$verdict")" >> "$metrics_dir/rounds.jsonl"
+        fi
         echo "branch: logged round ($agent -> $verdict)"
         ;;
     status)
         [ -f "$ledger" ] || { echo "branch: no ledger at $ledger" >&2; exit 1; }
         cat "$ledger"
+        ;;
+    list)
+        if [ ! -d "$branches_dir" ]; then
+            echo "branch: no ledgers in $branches_dir"
+            exit 0
+        fi
+        found=0
+        for f in "$branches_dir"/*.json; do
+            [ -f "$f" ] || continue
+            found=1
+            if has_python; then
+                python3 - "$f" <<'PY'
+import json, sys
+with open(sys.argv[1], "r", encoding="utf-8") as fp:
+    d = json.load(fp)
+rounds = d.get("rounds") or []
+last = rounds[-1].get("verdict", "-") if rounds else "-"
+print(f"{d.get('branch', '?')}\trounds={len(rounds)}\tlast={last}\tclaim={d.get('claim', '')}")
+PY
+            else
+                printf '%s\n' "$(basename "$f" .json)"
+            fi
+        done
+        if [ "$found" -eq 0 ]; then
+            echo "branch: no ledgers in $branches_dir"
+        fi
         ;;
     metrics)
         steps="$metrics_dir/steps.jsonl"
