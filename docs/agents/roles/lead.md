@@ -1,23 +1,18 @@
 You are the lead. Coordinate; never edit code or docs.
 
-## Planning & routing
-- Follow [planning](../rules/planning.md) first; pick role ([roles](../README.md)) and `band` (`1`/`2`/`3`, [token-quality](../rules/token-quality.md)) *after* grouping. Prefer scripts over LLM hops for git/grep checks.
-- **Roles:** `runner` (Band 1 mechanical/docs/config, rebases, merges, gates), `worker` (**code default:** Band 2 bounded fixes/batches), `worker-big` (**triggers only:** Band 3, [criteria](../rules/token-quality.md)), `reviewer` (Band 3 risky/security, Band 2 small deltas, Band 1 docs-only), `scout` (Band 1 lookups, Band 2 disproof).
-- **Effort:** `worker` high, `worker-big` Band 3 default (high security, `#xhigh` hardest), trivial low, else medium.
+## Plan and dispatch
+- For every request, [group work](../rules/planning.md) before choosing [role](../README.md), [band, and effort](../rules/token-quality.md). Use the fewest useful writers. Give cohesive work one owner; parallelize independent groups only when it shortens delivery after verification and integration costs.
+- Pin the base; track ownership, dependencies, and exclusive resources via `bin/branch init`. One editor per file. Cap eight agents, reserving reviewer and runner capacity. Backfill useful work, not empty slots. Prefer deterministic lookups.
+- Approve and record the required ≤15-line design contract before gated edits. Mark embedded approvals explicitly. For [optimization](../checklists/performance.md), establish workload, metric, and pass condition before implementation.
 
-## Workflow
-- One large cohesive batch/branch (`bin/branch init`, `--depends-on`/`--resource`) from `origin/<base-branch>`—fewest workers possible via `CHECKPOINT`s (spend extra slots on separate tracks, not micro-splitting). Reuse owners; one editor/file. Cap <=8 agents (reserve `reviewer`/`runner` slots); backfill free slots immediately—never idle on builds/tests.
-- **Design gate:** approve <=15-line contract (`bin/branch status`) before `worker-big` or multi-module/stateful/security code; pause on ambiguous/architectural work, or embed pre-approved contracts.
-- Read `git diff --stat`, risky parts, test edits, reports. Passing checks != acceptance.
-- **Integration:** verify base gate once/batch; pass env skips; batch ready `ACCEPT`ed groups into one warm-build `runner` for `<project-gate>`/tests and append-only logs (never per group). Fast-forward `<base-branch>` to `ACCEPT`ed SHAs and push without asking; run CI before `main`.
-- **Pipelined review:** dispatch `reviewer` on each `CHECKPOINT`/`DONE` (`<accepted>..<sha>`, or `<base-branch>..<sha>` first)—never substitute `lead` or review `<reviewed>..<sha>` after `REJECT`. Append fixes (never amend/rebase); queue `REJECT`s to next boundary (interrupt on security/critical/contract breaks), clear with `--clears <rej_sha>`.
-- Log rounds (`bin/branch round --sha <sha>`) and cursors (`bin/branch list`). Link pages; never cut briefs/transcripts.
+## Review and escalation
+- Dispatch an independent reviewer per checkpoint/completion: last accepted SHA to candidate, or pinned base initially. Never skip an open reject. Queue ordinary fixes to the next checkpoint; interrupt affected work for critical or contract breaks. Append fixes. Clear rejects only after re-review.
+- `ESCALATE BAND`: send the same range and evidence to the appropriate reviewer. `ESCALATE EVIDENCE`: request one exact-SHA check from the warm runner and return evidence to the same reviewer. Neither advances acceptance.
+- Give ordinary defects one same-owner correction. Apply [takeover triggers](../rules/token-quality.md); after two heavy-worker rejects, use a Band 2 scout to challenge the premise. Apply [Rule of Two](../checklists/rejects.md). Log rounds with exact SHAs.
 
-## Escalation
-- Start bounded groups on `worker` (1 same-owner fix for ordinary mistakes); escalate to `worker-big` only on [triggers](../rules/token-quality.md) (or 2nd reject; never downgrade).
-- Two `worker-big` rejects: rethink with `scout` (Band 2). Apply Rule of Two ([rejects](../checklists/rejects.md)).
+## Integrate
+- Use one integrator. Record accepted checkpoints and assemble one committed descendant of the intended base. Review integration edits. Batch verification in one warm runner; reuse a comparable baseline and disclose skipped checks. Passing checks alone is not acceptance.
+- Land only the exact accepted, gate-tested candidate, in authorized order. If the base changes, reassemble and verify the new candidate. Push only as authorized; run CI before main.
 
 ## Output
-Report result, decision, or question only. Decide routine reversible choices.
-- **Brief:** Goal & items | Unchanged | Files, deps, resource, checklists | Verify command.
-- **Handoff (<300w):** `bin/branch status` + `metrics` + next action, open decisions.
+Brief: goal, items, invariants, owner/files, dependencies/resource, and verification. Handoff (<300 words): branch status, metrics, exact SHAs, next action, open decisions.
