@@ -310,10 +310,16 @@ with tempfile.TemporaryDirectory() as td:
         errors.append(f"bin/peek find invalid regex expected rc=2, got {bad_re.returncode}")
 
     # install.sh AGENTS.md.template rewrite must rewrite only ](docs/agents/ links, preserving project-local overlays
-    rendered_agents = subprocess.check_output(
-        ["sed", r"s|](docs/agents/|](.agent-harness/docs/agents/|g", str((root / "AGENTS.md.template").resolve())],
-        text=True,
-    )
+    install_text = (root / "install.sh").read_text(encoding="utf-8")
+    m_sed = re.search(r"sed\s+'([^']+)'\s+\"\$HARNESS_DIR/AGENTS\.md\.template\"\s*>\s*AGENTS\.md", install_text)
+    if not m_sed:
+        errors.append("install.sh missing expected sed AGENTS.md.template rewrite")
+        rendered_agents = ""
+    else:
+        rendered_agents = subprocess.check_output(
+            ["sed", m_sed.group(1), str((root / "AGENTS.md.template").resolve())],
+            text=True,
+        )
     for expected in (
         "](.agent-harness/docs/agents/rules/shared.md)",
         "`docs/agents/rules/project.md`",
