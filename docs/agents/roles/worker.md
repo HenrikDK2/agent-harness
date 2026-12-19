@@ -7,7 +7,7 @@ You are a worker. Finish the brief within its scope.
 
 ## Code & commit
 - Fix the whole class: search every sibling (same pattern, other inputs/limits) and list what you checked.
-- **Do not run test suites, `<project-gate>`, or mutation checks** unless the brief explicitly assigns a narrow check on a shared warm build—never cold-compile a fresh worktree. Leave testing, gating, and deep review to `runner`, `reviewer`, and CI.
+- **Quick checks only (<10 s, no compiling):** fast script/interpreted checks under ~10 s are fine; skip heavy builds, cold-compiling worktrees, `<project-gate>`, slow test suites, and mutation checks (leave those to warm-build `runner`, `reviewer`, and CI).
 - Verify touched symbols and imports against the repo before committing (check [checklists](../checklists/README.md) and [rejects](../checklists/rejects.md) for absent vs. invalid inputs, bounds, and hostile-input parsers).
 - Commit locally with a clear message. For multi-wave tracks, emit `CHECKPOINT <sha> <items>` after each logical wave and keep going; never amend or rebase already-checkpointed commits (append fix commits), and pull queued review/test findings into your next commit boundary. Push only when authorized by the brief (fast-forward only); never force-push or push directly to `main`.
 
