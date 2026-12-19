@@ -152,7 +152,7 @@ export const formatModelSpec = (spec: ModelSpec): string =>
   spec.variant ? `${spec.providerID}/${spec.id}#${spec.variant}` : `${spec.providerID}/${spec.id}`
 
 const QUOTA_ERROR_RE =
-  /(?:\b429\b|rate[_\s-]*limit|quota[_\s-]*(?:exceeded|exhausted|limit)|spend[_\s-]*limit|usage[_\s-]*limit|credit[_\s-]*(?:exhausted|limit|balance)|billing[_\s-]*(?:limit|hard)|insufficient[_\s-]*quota|too many requests|resource_exhausted|overloaded_error)/i
+  /(?:(?:http[/\s]*\d(?:\.\d)?\s+|status[\s:=]+|code[\s:=]+|error[\s:=]+)429\b|\b429\s+(?:too many|rate|quota|resource|error)|rate[_\s-]*limit|quota[_\s-]*(?:exceeded|exhausted|limit)|spend[_\s-]*limit|usage[_\s-]*limit|credit[_\s-]*(?:exhausted|limit|balance)|billing[_\s-]*(?:limit|hard)|insufficient[_\s-]*quota|too many requests|resource_exhausted|overloaded_error)/i
 
 export const isQuotaOrRateLimitError = (message: string): boolean =>
   typeof message === "string" && QUOTA_ERROR_RE.test(message)
@@ -203,8 +203,9 @@ export const createRouterState = (opts: RouterOptions = {}): RouterState => {
 
 const profileUsesProvider = (profile: ProfileName, providerID: string): boolean => {
   if (profile === providerID) return true
-  const roles = BAND_PROFILES[profile]
-  return Object.values(roles).some((spec) => spec.providerID === providerID)
+  const roles = Object.values(BAND_PROFILES[profile])
+  const tiers = Object.values(BAND_TIERS[profile])
+  return roles.some((spec) => spec.providerID === providerID) || tiers.some((spec) => spec.providerID === providerID)
 }
 
 export const isProfileHealthy = (

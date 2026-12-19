@@ -54,9 +54,16 @@ test("allows cat, sed, head, tail when used as arguments, commit messages, or te
     "env -u FOO echo cat",
     "< file grep tail",
     "2>/dev/null echo sed",
+    "command -v cat",
+    "command -V head",
   ]
   for (const cmd of allowed) {
     const res = checkShellCommand(cmd)
     assert.equal(res.blocked, false, `expected allowed: ${cmd}`)
   }
+})
+
+test("blocks command wrapper executing denied tools", () => {
+  assert.equal(checkShellCommand("command cat README.md").blocked, true)
+  assert.equal(checkShellCommand("command -p head -n 5 README.md").blocked, true)
 })

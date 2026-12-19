@@ -268,9 +268,13 @@ test("failover marks provider degraded and advances to next healthy profile with
 
 test("detects quota, spend-limit, and 429 rate-limit errors", () => {
   assert.equal(isQuotaOrRateLimitError("HTTP 429 Too Many Requests"), true)
+  assert.equal(isQuotaOrRateLimitError("status: 429"), true)
+  assert.equal(isQuotaOrRateLimitError("429 rate limit reached"), true)
   assert.equal(isQuotaOrRateLimitError("You have reached your spend limit for this month"), true)
   assert.equal(isQuotaOrRateLimitError("RESOURCE_EXHAUSTED: quota exceeded"), true)
   assert.equal(isQuotaOrRateLimitError("rate_limit_error: retry after 30s"), true)
+  assert.equal(isQuotaOrRateLimitError("error at src/foo.rs:429"), false)
+  assert.equal(isQuotaOrRateLimitError("429 tests failed"), false)
   assert.equal(isQuotaOrRateLimitError("error[E0308]: mismatched types"), false)
   assert.equal(isQuotaOrRateLimitError("command failed with exit code 1"), false)
 })

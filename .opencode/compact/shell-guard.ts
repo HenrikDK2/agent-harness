@@ -284,6 +284,12 @@ export const checkShellCommand = (command: string): ShellGuardResult => {
           skipNextWord = true
           continue
         }
+        if (activeWrapper === "command" && (token === "-v" || token === "-V")) {
+          atCommandPos = false
+          activeWrapper = null
+          wrapperPositionalToSkip = 0
+          continue
+        }
         if (token.startsWith("-")) {
           continue
         }

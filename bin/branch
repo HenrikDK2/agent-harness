@@ -64,6 +64,9 @@ while [ $# -gt 0 ]; do
         --branch)
             [ $# -ge 2 ] || { echo "branch: --branch needs a name" >&2; exit 2; }
             branch_override=$2
+            case $branch_override in
+                '' | *[[:space:]]*) echo "branch: --branch must be non-empty without whitespace" >&2; exit 2 ;;
+            esac
             shift 2
             ;;
         -h | --help)
@@ -83,6 +86,9 @@ shift
 # Also allow --branch NAME immediately after the subcommand for convenience
 if [ "$#" -ge 2 ] && [ "$1" = "--branch" ]; then
     branch_override=$2
+    case $branch_override in
+        '' | *[[:space:]]*) echo "branch: --branch must be non-empty without whitespace" >&2; exit 2 ;;
+    esac
     shift 2
 fi
 
@@ -637,6 +643,13 @@ def new_bucket():
         "max_ctx": 0, "cost": 0.0, "has_unpriced": False, "cw_approx": False, "bad_fields": 0,
     }
 
+def as_label(val, default="unknown"):
+    if isinstance(val, str):
+        s = val.strip()
+        if s:
+            return s
+    return default
+
 def add_row(b, r):
     inp, e1 = as_int(r.get("input"))
     cr, e2 = as_int(r.get("cacheRead"))
@@ -667,7 +680,9 @@ def add_row(b, r):
         b["bad_fields"] += 1
     if ctx > b["max_ctx"]:
         b["max_ctx"] = ctx
-    rate = rates_for(r.get("model"), ctx)
+    raw_model = r.get("model")
+    model_str = raw_model if isinstance(raw_model, str) else None
+    rate = rates_for(model_str, ctx)
     if rate is None:
         b["has_unpriced"] = True
     else:
@@ -703,8 +718,8 @@ if step_rows:
     by_model = defaultdict(new_bucket)
     for r in step_rows:
         add_row(tot, r)
-        add_row(by_branch[r.get("branch") or "unknown"], r)
-        add_row(by_model[r.get("model") or "unknown"], r)
+        add_row(by_branch[as_label(r.get("branch"))], r)
+        add_row(by_model[as_label(r.get("model"))], r)
     print(
         f"steps={tot['steps']} input={tot['inp']} cache_read={tot['cr']} "
         f"({hit_pct(tot):.1f}% hit) cache_write={tot['cw']} output={tot['out']} "
@@ -759,7 +774,10 @@ if route_rows:
             blocked += 1
         elif blk not in (None, False):
             bad_route_flags += 1
-        key = f"{r.get('role') or '?'}:b{r.get('band') if r.get('band') is not None else '?'}"
+        role_lbl = as_label(r.get("role"), "?")
+        raw_band = r.get("band")
+        band_lbl = str(raw_band) if type(raw_band) is int and raw_band in (1, 2, 3) else "?"
+        key = f"{role_lbl}:b{band_lbl}"
         counts[key] += 1
     summary = " ".join(f"{k}={v}" for k, v in sorted(counts.items()))
     print(f"routes={len(route_rows)} blocked={blocked} {summary}".rstrip())
@@ -786,8 +804,8 @@ PY
                         if ($i ~ /"cacheRead"$/) cr += $(i+1)
                         if ($i ~ /"cacheWrite"$/) cw += $(i+1)
                         if ($i ~ /"maskedChars"$/) mc += $(i+1)
-                        if ($i ~ /"compacted"$/ && $(i+1) ~ /true/) comp++
-                        if ($i ~ /"stuck"$/ && $(i+1) ~ /true/) stuck++
+                        if ($i ~ /"compacted"$/ && $(i+1) ~ /^[[:space:]]*true[[:space:]]*$/) comp++
+                        if ($i ~ /"stuck"$/ && $(i+1) ~ /^[[:space:]]*true[[:space:]]*$/) stuck++
                     }
                 }
                 END {

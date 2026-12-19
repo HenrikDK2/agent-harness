@@ -11,6 +11,7 @@ import {
   detectStuck,
   extractReadKey,
   extractToolOutput,
+  isExecTool,
   isMutatingTool,
   isToolFailure,
   maskMessages,
@@ -30,6 +31,14 @@ import {
 import { checkShellCommand } from "./shell-guard.ts"
 
 const safeId = (id: string): string => id.replace(/[^a-zA-Z0-9._-]/g, "_")
+
+const safeArgsKey = (raw: unknown): string => {
+  try {
+    return (JSON.stringify(raw ?? "") ?? "").slice(0, 240)
+  } catch {
+    return String(raw ?? "").slice(0, 240)
+  }
+}
 
 const appendJsonl = async (filePath: string, row: unknown): Promise<void> => {
   await mkdir(path.dirname(filePath), { recursive: true })
@@ -98,10 +107,15 @@ const checkCompactDrift = (
   if (!existsSync(harnessCompactDir)) return { status: "harness-compact-missing", drifted: [] }
   if (!existsSync(localDir)) return { status: "local-compact-missing", drifted: [] }
 
-  const names = new Set<string>([
-    ...readdirSync(harnessCompactDir),
-    ...readdirSync(localDir),
-  ])
+  let names: Set<string>
+  try {
+    names = new Set<string>([
+      ...readdirSync(harnessCompactDir),
+      ...readdirSync(localDir),
+    ])
+  } catch {
+    return { status: "check-error", drifted: [] }
+  }
   const drifted: string[] = []
   for (const name of [...names].sort()) {
     const a = path.join(harnessCompactDir, name)
@@ -264,9 +278,9 @@ export default Plugin.define({
       const sessionID = String(event.sessionID ?? "unknown")
       const tool = String(event.tool ?? "tool")
       const input = (event.input ?? event.args) as Record<string, unknown> | undefined
-      const argsKey = JSON.stringify(input ?? "").slice(0, 240)
+      const argsKey = safeArgsKey(input)
       const output = extractToolOutput(event)
-      const failed = isToolFailure(event, output)
+      const failed = isToolFailure(event, output, isExecTool(tool))
 
       const isSubagentTool = tool === "subagent" || tool === "task"
       if (isSubagentTool && failed && isQuotaOrRateLimitError(output)) {

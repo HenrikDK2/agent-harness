@@ -13,6 +13,7 @@ import {
   detectStuck,
   extractReadKey,
   extractToolOutput,
+  isExecTool,
   isMutatingTool,
   isToolFailure,
   maskMessages,
@@ -136,6 +137,11 @@ test("extracts OpenCode V2 execute.after outputs and detects failures without le
   assert.equal(isToolFailure({ status: "completed" }, "command failed"), true)
   assert.equal(isToolFailure({ status: "completed" }, "exit code 2"), true)
   assert.equal(isToolFailure({ status: "completed" }, "ok: 10 passed; 0 failed"), false)
+  assert.equal(isToolFailure({ status: "completed" }, "tests will fail when broken"), false)
+  assert.equal(isToolFailure({ status: "completed" }, "FAIL test_foo", false), false)
+  assert.equal(isExecTool("shell"), true)
+  assert.equal(isExecTool("subagent"), true)
+  assert.equal(isExecTool("read"), false)
 })
 
 test("setBounded caps map size and evicts oldest entry", () => {
@@ -180,6 +186,9 @@ test("detects varying-command failure streak and normalized read keys", () => {
   assert.equal(detectFailureStreak([...fails.slice(0, -1), { tool: "shell", argsKey: "ok", failed: false }]), null)
 
   assert.equal(extractReadKey("read", { filePath: "src/a.ts", offset: 10, limit: 30 }), "src/a.ts:10-30")
+  assert.equal(extractReadKey("read", { filePath: "./src/a.ts" }), extractReadKey("read", { filePath: "src/a.ts" }))
+  assert.equal(extractReadKey("read", { filePath: "././src/a.ts" }), "src/a.ts:-")
+  assert.equal(extractReadKey("read", { filePath: "./" }), null)
   assert.equal(extractReadKey("view_file", { AbsolutePath: "/x/b.md", StartLine: 1, EndLine: 20 }), "/x/b.md:1-20")
   assert.equal(extractReadKey("shell", { command: "ls" }), null)
   assert.equal(isMutatingTool("edit"), true)

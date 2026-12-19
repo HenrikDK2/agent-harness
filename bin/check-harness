@@ -223,6 +223,8 @@ with tempfile.TemporaryDirectory() as td:
         [branch_bin, "--branch", "a", "round", "--sha", "a..b", "worker", "CHECKPOINT", "m"],
         [branch_bin, "--branch", "a", "round", "--clears", "a..b", "reviewer", "ACCEPT", "m"],
         [branch_bin, "--branch", "a", "round", "--", "worker", "CHECKPOINT", "m", "extra"],
+        [branch_bin, "--branch", "", "init", "c", "t"],
+        [branch_bin, "init", "--branch", "a b", "c", "t"],
     ):
         br = subprocess.run(bad_cmd, cwd=td, capture_output=True, text=True)
         if br.returncode != 2:
@@ -261,19 +263,27 @@ with tempfile.TemporaryDirectory() as td:
         json.dumps({"input": 1000, "output": 100, "cacheRead": 500, "cacheWrite": 200, "context": 1700, "model": "anthropic/claude-sonnet-5-5", "branch": "a", "compacted": False, "stuck": True}) + "\n"
         + json.dumps({"input": -5, "output": "12", "cacheRead": 0, "cacheWrite": 0, "context": 105000.5, "model": "anthropic/claude-haiku-5-5", "branch": "a", "compacted": True, "stuck": "false"}) + "\n"
         + json.dumps({"input": 60000, "output": None, "cacheRead": 45000, "cacheWrite": 0, "context": 0, "model": "anthropic/claude-haiku-5-5", "branch": "a", "compacted": "false", "stuck": False}) + "\n"
+        + json.dumps({"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "context": 0, "model": 123, "branch": ["bad"], "compacted": False, "stuck": False}) + "\n"
         + "{not valid json\n"
     )
     (mdir / "routes.jsonl").write_text(
         json.dumps({"role": "worker", "band": 3, "blocked": True}) + "\n"
         + json.dumps({"role": "worker", "band": 2, "blocked": "false"}) + "\n"
+        + json.dumps({"role": {"x": 1}, "band": [2], "blocked": False}) + "\n"
     )
     mout = subprocess.check_output([branch_bin, "metrics"], cwd=td, text=True)
-    for needle in ("skipped_lines=1", "bad_fields=5", "bad_route_fields=1", "compactions=1", "stuck=1", "haiku_context=105000", "routes=2 blocked=1", "blocked_routes=1", "~$"):
+    for needle in ("skipped_lines=1", "bad_fields=5", "bad_route_fields=1", "compactions=1", "stuck=1", "haiku_context=105000", "routes=3 blocked=1", "?:b?=1", "unknown\tsteps=1", "blocked_routes=1", "~$"):
         if needle not in mout:
             errors.append(f"bin/branch metrics missing '{needle}': {mout}")
     haiku_lines = [ln for ln in mout.splitlines() if "claude-haiku-5-5" in ln and "\tsteps=" in ln]
     if not haiku_lines or "est=n/a" not in haiku_lines[0]:
         errors.append(f"bin/branch metrics billed Haiku >100k instead of n/a: {haiku_lines}")
+
+    # bin/branch pure-awk metrics rejects non-exact true strings
+    (mdir / "steps.jsonl").write_text('{"input":10,"output":2,"cacheRead":0,"cacheWrite":0,"compacted":"trueish","stuck":"true_x"}\n')
+    mout_awk = subprocess.check_output([str(nopy), "metrics"], cwd=td, text=True)
+    if "compactions=0 stuck=0" not in mout_awk:
+        errors.append(f"bin/branch awk metrics matched non-exact trueish bool: {mout_awk}")
 
     # bin/peek read/find/outline strict <=8000 byte cap & invalid regex error
     minified = tmp / "min.js"

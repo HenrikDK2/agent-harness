@@ -13,7 +13,7 @@ For Band 3, `#xhigh`, or multi-module/stateful branches, record a <=15-line cont
 
 ## 3. Cache, masking & telemetry
 - Keep static prompts first; never inject dates or hashes into system prompts.
-- `.opencode/compact/` masks bulky old outputs in 5-turn cache-safe chunks (full path emitted once), breaks 3x failing loops, routes subagents by Band with quota failover, and logs `bin/branch metrics`.
+- `.opencode/compact/` masks bulky old outputs in 5-turn cache-safe chunks (full path emitted once), breaks 3x/5x failing loops and unchanged reads, routes subagents by Band with quota failover (`routes.jsonl`), compacts at 90k (Haiku) / 200k, and logs `bin/branch metrics`.
 
 ## 4. Cheap verifiers & batch hygiene
 - Pass `<project-gate>` and mutation checks before `reviewer`; full suites run in CI.

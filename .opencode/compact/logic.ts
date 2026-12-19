@@ -148,14 +148,20 @@ export const extractToolOutput = (event: ToolAfterEvent | null | undefined): str
   return ""
 }
 
-const FAILURE_OUTPUT_RE = /(?:^|[\s:])(error\[E|FAIL\s+|exit code [1-9]|command failed)/i
+const EXEC_FAILURE_RE = /(?:^|[\s:])(?:error\[E\d+\]|exit code [1-9]\d*|command failed)/i
+const UPPER_FAIL_RE = /(?:^|[\s:])FAIL(?:\s+|$)/
+const EXEC_TOOLS = new Set(["shell", "bash", "execute", "subagent", "task"])
+
+export const isExecTool = (tool: string): boolean => EXEC_TOOLS.has(tool)
 
 export const isToolFailure = (
   event: ToolAfterEvent | null | undefined,
   output: string,
+  inspectOutput = true,
 ): boolean => {
   if (event?.status === "error" || Boolean(event?.error)) return true
-  return FAILURE_OUTPUT_RE.test(output)
+  if (!inspectOutput) return false
+  return EXEC_FAILURE_RE.test(output) || UPPER_FAIL_RE.test(output)
 }
 
 const isToolResultPart = (part: ToolPart): boolean =>
@@ -334,7 +340,9 @@ export const extractReadKey = (
   if (typeof rawPath !== "string" || rawPath.trim().length === 0) return null
   const start = input.offset ?? input.start ?? input.StartLine ?? ""
   const end = input.limit ?? input.end ?? input.EndLine ?? ""
-  return `${rawPath.trim()}:${String(start)}-${String(end)}`
+  const normalizedPath = rawPath.trim().replace(/^(?:\.\/)+/, "")
+  if (normalizedPath.length === 0) return null
+  return `${normalizedPath}:${String(start)}-${String(end)}`
 }
 
 export const isMutatingTool = (tool: string): boolean => MUTATING_TOOLS.has(tool)
