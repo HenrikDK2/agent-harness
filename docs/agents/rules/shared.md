@@ -7,3 +7,4 @@ Applies to every agent.
 - **Memory & 200k limit:** older bulky tool outputs are masked in outgoing context (full outputs live in repo-common `target/agent-records/`). Auto-compaction triggers at 200k (`input + cache.read + cache.write`). Finish, commit WIP, or hand off via `bin/branch` (`target/agent/branches/<branch>.json`) before hitting it.
 - **Scope & honesty:** stay inside the brief; workers do not spawn sub-helpers unless authorized. Mark missing facts `BLOCKED <question>` and unlisted numbers/rates `unknown`/`n/a` (never invent them).
 - **No stale mentions:** when a rule, decision, name, or number changes, search the whole repo and update every mention in the same change. Escalate protected files to `lead`.
+- **Agent-first SDKs:** for project SDKs, follow [agent-api](../checklists/agent-api.md) (read Overview + domain signature cards first; keep facade, cards, and `api_card_sync` in sync).
