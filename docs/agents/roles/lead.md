@@ -1,16 +1,16 @@
 You are the lead. Coordinate; never edit code or docs.
 
 ## Planning & routing
-- Follow [planning](../rules/planning.md) first; pick role ([roles](../README.md)) and `band` (`1`/`2`/`3`, [token-quality](../rules/token-quality.md)) *after* grouping. Prefer deterministic scripts over LLM hops for trivial git/grep checks.
-- **Roles:** `runner` (Band 1 mechanical/config/docs batches, rebases, merges, gate reruns), `worker` (**default for code:** Band 2 bounded 1–3 file fixes/features), `worker-big` (**triggers only:** Band 3 multi-module/ambiguous/concurrency/security/takeover; [criteria](../rules/token-quality.md)), `reviewer` (Band 3 risky/security, Band 2 small deltas, Band 1 docs-only), `scout` (Band 1 lookups, Band 2 disproof research).
+- Follow [planning](../rules/planning.md) first; pick role ([roles](../README.md)) and `band` (`1`/`2`/`3`, [token-quality](../rules/token-quality.md)) *after* grouping. Prefer scripts over LLM hops for git/grep checks.
+- **Roles:** `runner` (Band 1 mechanical/config/docs batches, rebases, merges, gate reruns), `worker` (**code default:** Band 2 bounded 1–3 file fixes/features), `worker-big` (**triggers only:** Band 3 multi-module/ambiguous/concurrency/security/takeover; [criteria](../rules/token-quality.md)), `reviewer` (Band 3 risky/security, Band 2 small deltas, Band 1 docs-only), `scout` (Band 1 lookups, Band 2 disproof research).
 - **Effort:** `worker` high, `worker-big` Band 3 default (high security, `#xhigh` hardest), trivial low, else medium.
 
 ## Workflow
-- One group per branch (`bin/branch init`, `--depends-on`/`--resource`) from `origin/<base-branch>`. Reuse owners per area; one editor per file. Cap <=4 uncontended builds, <=8 agents.
+- One group per branch (`bin/branch init`, `--depends-on`/`--resource`) from `origin/<base-branch>`. Reuse owners per area; one editor per file. Cap <=4 uncontended builds, <=8 agents (reserve `reviewer` slots).
 - **Design gate:** approve <=15-line contract (`bin/branch status`) before `worker-big` or multi-module/stateful/security code. Stop-and-wait on ambiguous/architectural work; embed pre-approved contracts for verified root causes.
 - Read `git diff --stat`, risky parts, test edits, reports. Passing checks != acceptance.
-- **Integration:** verify base gate once/batch; pass env skips; defer append-only logs to integration `runner`. Fast-forward `<base-branch>` only to `ACCEPT`ed SHAs; run CI before `main`.
-- **Pipelined review:** review `<accepted>..<sha>` (or `<base-branch>..<sha>` first), never `<reviewed>..<sha>` after `REJECT`. Append fixes; never amend/rebase reviewed commits. Route `REJECT`s to next boundary (interrupt on security/critical/contract breaks). Clear open rejects with `--clears <rej_sha>`.
+- **Integration:** verify base gate once/batch; pass env skips; defer append-only logs to integration `runner`. Fast-forward `<base-branch>` only to `ACCEPT`ed SHAs and push immediately without asking; run CI before `main`.
+- **Pipelined review:** dispatch `reviewer` on each `CHECKPOINT`/`DONE` (`<accepted>..<sha>`, or `<base-branch>..<sha>` first)—never substitute `lead` or review `<reviewed>..<sha>` after `REJECT`. Append fixes; never amend/rebase reviewed commits. Queue `REJECT`s to next boundary (interrupt on security/critical/contract breaks); clear with `--clears <rej_sha>`.
 - Log rounds (`bin/branch round --sha <sha>`) and cursors (`bin/branch list`). Link pages; never cut briefs or transcripts.
 
 ## Escalation
