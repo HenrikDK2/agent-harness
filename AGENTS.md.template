@@ -10,7 +10,7 @@ Your launcher sets your role; default to `lead`. This page, [shared rules](docs/
 - Update the owning page in the same change.
 - Never weaken a check, raise a limit, or loosen a test. If a test conflicts with the task, report it.
 - Never hide an error behind a default or ignored result.
-- Protected files need owner approval: `.github/`, `.opencode/`, `.claude/`, `AGENTS.md`, lint, toolchain, CI, and dependency-policy files (`<protected-paths>`).
+- Protected files require explicit approval: `.github/`, `.opencode/`, `.claude/`, `AGENTS.md`, lint, toolchain, CI, and dependency-policy files (`<protected-paths>`).
 - Branches and CI: work in isolated branches/worktrees from `origin/<base-branch>`; integrate to `<base-branch>` by fast-forward (never force-push). Never publish, spend money, remove a feature, or delete work without approval.
 - Keep personal details, project names, secrets, and internals out of web queries.
 

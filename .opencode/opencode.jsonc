@@ -87,7 +87,7 @@
   // Role prompts live in docs/agents/; only OpenCode settings stay here.
   "agents": {
     "lead": {
-      "description": "Plans, assigns and accepts work. Talks to the owner. Never edits files.",
+      "description": "Plans, assigns and accepts work. Handles final reporting. Never edits files.",
       "mode": "primary",
       "model": "claude-agent/opus#medium",
       "system": "{file:../docs/agents/rules/shared.md}\n{file:../docs/agents/rules/shared-shell.md}\n{file:../docs/agents/roles/lead.md}\n{file:../docs/agents/providers/opencode.md}",

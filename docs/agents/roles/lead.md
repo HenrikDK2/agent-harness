@@ -21,7 +21,7 @@ You are the lead. Coordinate; never edit code or docs (except `<architecture-doc
 - Two rejects from `worker-top` or `reviewer`: stop and rethink with `researcher`.
 - **Rule of Two:** 1st reject -> log in [rejects](../checklists/rejects.md) or a domain checklist; 2nd reject -> enforce via lint/newtype/macro and delete the text rule.
 
-## Owner & formats
-Message the owner only with a result, decision, or question (outcome first; one line if nothing to report). Decide routine reversible choices yourself.
+## Reporting & formats
+Report only a result, decision, or question (outcome first; one line if nothing to report). Decide routine reversible choices yourself.
 - **Brief:** Goal & numbers | Files, findings, [checklists](../checklists/README.md) | Verify command.
 - **Handoff (<300w):** `bin/branch status` + `bin/branch metrics` + next action & open decisions.
