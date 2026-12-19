@@ -9,7 +9,7 @@ For `lead`; other roles skip this page. All agent instructions live inside `.age
 | [lead](roles/lead.md) | Band 3 | Planning, grouping, briefs, acceptance, final reporting |
 | [runner](roles/runner.md) | Band 1 | Mechanical/config/docs batches, rebases, reruns, collecting results |
 | [scout](roles/scout.md) | Band 1 | Read-only web/docs/code lookups; Band 2 claim-disproof research |
-| [worker](roles/worker.md) | Band 2 | **Default for code:** bounded fixes, full waves of localized items, small features, refactors, scoped tests/docs |
+| [worker](roles/worker.md) | Band 2 | **Default for code:** bounded fixes, large multi-item batches, small features, refactors, scoped tests/docs |
 | [worker-big](roles/worker.md) | Band 3 | **Triggers only:** multi-module/state-machine redesign, ambiguous root cause, concurrency, security boundaries, or takeovers |
 | [reviewer](roles/reviewer.md) | Band 3 | Breaking risky changes; Band 2 small deltas; Band 1 docs-only/audits |
 
