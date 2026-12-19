@@ -1,0 +1,99 @@
+#!/bin/sh
+# Fast, fail-open harness updater for fresh lead sessions.
+set -eu
+
+json_out=0
+target_dir=""
+
+exit_ok() {
+  if [ "$json_out" -eq 1 ]; then
+    printf '{}\n'
+  fi
+  exit 0
+}
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --json) json_out=1 ;;
+    -h|--help)
+      echo "usage: sync-harness [--json] [dir]"
+      exit 0
+      ;;
+    --)
+      shift
+      if [ "$#" -gt 0 ] && [ -z "$target_dir" ]; then
+        target_dir="$1"
+      fi
+      break
+      ;;
+    -*)
+      echo "sync-harness: unknown option: $1" >&2
+      exit 2
+      ;;
+    *)
+      if [ -z "$target_dir" ]; then
+        target_dir="$1"
+      fi
+      ;;
+  esac
+  shift
+done
+
+# Fresh lead-session guard.
+if [ "${AGENT_HARNESS_NO_SYNC:-}" = "1" ]; then
+  exit_ok
+fi
+if [ -n "${AGENT_ROLE:-}" ] && [ "${AGENT_ROLE}" != "lead" ]; then
+  exit_ok
+fi
+if [ "${CLAUDE_SUBAGENT:-}" = "1" ] || [ "${OPENCODE_SUBAGENT:-}" = "1" ]; then
+  exit_ok
+fi
+
+resolve_script_parent() {
+  script_path="$0"
+  while [ -L "$script_path" ]; do
+    script_dir=$(CDPATH= cd -- "$(dirname -- "$script_path")" 2>/dev/null && pwd) || break
+    link_target=$(readlink "$script_path" 2>/dev/null) || break
+    case "$link_target" in
+      /*) script_path="$link_target" ;;
+      *) script_path="$script_dir/$link_target" ;;
+    esac
+  done
+  CDPATH= cd -- "$(dirname -- "$script_path")/.." 2>/dev/null && pwd || true
+}
+
+if [ -n "$target_dir" ]; then
+  dir="$target_dir"
+elif repo_root=$(git rev-parse --show-toplevel 2>/dev/null) && [ -d "$repo_root/.agent-harness" ]; then
+  dir="$repo_root/.agent-harness"
+elif [ -d .agent-harness ]; then
+  dir=".agent-harness"
+else
+  script_parent=$(resolve_script_parent)
+  if [ -n "$script_parent" ] && [ -e "$script_parent/.git" ]; then
+    dir="$script_parent"
+  elif [ -d "${XDG_CONFIG_HOME:-$HOME/.config}/agent-harness" ]; then
+    dir="${XDG_CONFIG_HOME:-$HOME/.config}/agent-harness"
+  else
+    exit_ok
+  fi
+fi
+
+# Require a dedicated git checkout with a clean working tree.
+if [ ! -e "$dir/.git" ]; then
+  exit_ok
+fi
+status=$(git -C "$dir" status --porcelain 2>/dev/null) || exit_ok
+if [ -n "$status" ]; then
+  exit_ok
+fi
+
+# Fast, non-interactive, fail-open fast-forward pull.
+if command -v timeout >/dev/null 2>&1; then
+  GIT_TERMINAL_PROMPT=0 timeout 5 git -C "$dir" pull --ff-only --quiet origin main >/dev/null 2>&1 || true
+else
+  GIT_TERMINAL_PROMPT=0 git -C "$dir" pull --ff-only --quiet origin main >/dev/null 2>&1 || true
+fi
+
+exit_ok

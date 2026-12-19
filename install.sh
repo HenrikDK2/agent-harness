@@ -11,7 +11,7 @@ usage() {
 Usage: install.sh [options]
 
 Options:
-  (default)    Add/update .agent-harness, copy AGENTS.md, link CLAUDE.md, bin/branch, and bin/peek
+  (default)    Add/update .agent-harness, copy AGENTS.md, link CLAUDE.md, bin/branch, bin/peek, and wire hooks
   --opencode   Also copy .opencode/ with rewritten .agent-harness paths
   --global     Clone or update global checkout in ${XDG_CONFIG_HOME:-~/.config}/agent-harness
   --update     Update .agent-harness (or global checkout with --global)
@@ -62,6 +62,26 @@ if [ "$do_global" -eq 1 ]; then
     mkdir -p "$(dirname "$GLOBAL_DIR")"
     git clone "$HARNESS_REPO" "$GLOBAL_DIR"
     echo "cloned: $GLOBAL_DIR"
+  fi
+  global_hooks="${HOME}/.gemini/config/hooks.json"
+  if [ -e "$global_hooks" ] || [ -L "$global_hooks" ]; then
+    echo "skip: $global_hooks exists"
+  else
+    mkdir -p "$(dirname "$global_hooks")"
+    cat > "$global_hooks" <<EOF
+{
+  "agent-harness-sync": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "${GLOBAL_DIR}/bin/sync-harness --json",
+        "timeout": 10
+      }
+    ]
+  }
+}
+EOF
+    echo "created: $global_hooks"
   fi
   echo "reference: $GLOBAL_DIR/docs/agents/rules/shared.md"
   exit 0
@@ -114,6 +134,50 @@ else
   mkdir -p bin
   ln -s ../.agent-harness/bin/peek bin/peek
   echo "linked: bin/peek -> ../.agent-harness/bin/peek"
+fi
+
+if [ -e .agents/hooks.json ] || [ -L .agents/hooks.json ]; then
+  echo "skip: .agents/hooks.json exists"
+else
+  mkdir -p .agents
+  cat > .agents/hooks.json <<'EOF'
+{
+  "agent-harness-sync": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "../.agent-harness/bin/sync-harness --json",
+        "timeout": 10
+      }
+    ]
+  }
+}
+EOF
+  echo "created: .agents/hooks.json"
+fi
+
+if [ -e .claude/settings.json ] || [ -L .claude/settings.json ]; then
+  echo "skip: .claude/settings.json exists"
+else
+  mkdir -p .claude
+  cat > .claude/settings.json <<'EOF'
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": ".agent-harness/bin/sync-harness",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}
+EOF
+  echo "created: .claude/settings.json"
 fi
 
 if [ "$do_opencode" -eq 1 ]; then

@@ -1,3 +1,5 @@
+import { execFile } from "node:child_process"
+import { existsSync } from "node:fs"
 import { appendFile, mkdir } from "node:fs/promises"
 import path from "node:path"
 import { Plugin } from "@opencode/plugin"
@@ -26,6 +28,23 @@ export default Plugin.define({
   id: "agent-compact",
   async setup(ctx) {
     const root = ctx.location?.directory ?? process.cwd()
+    const syncScript = path.join(root, ".agent-harness", "bin", "sync-harness")
+    if (process.env.AGENT_HARNESS_NO_SYNC !== "1" && existsSync(syncScript)) {
+      try {
+        const child = execFile(
+          syncScript,
+          [],
+          { cwd: root, timeout: 5000, windowsHide: true },
+          () => {
+            // Fail-open: ignore sync errors so offline sessions never break.
+          },
+        )
+        child.unref()
+      } catch {
+        // Fail-open: ignore spawn errors.
+      }
+    }
+
     const recordsDir = path.join(root, "target", "agent-records")
     const metricsFile = path.join(root, "target", "agent-metrics", "steps.jsonl")
 

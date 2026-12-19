@@ -20,6 +20,8 @@ curl -fsSL https://raw.githubusercontent.com/HenrikDK2/agent-harness/main/instal
 
 Customize placeholders in `AGENTS.md` (`<project>`, `<verify-cmd>`, `<base-branch>`, `<architecture-doc>`, `<docs-index>`, `<protected-paths>`).
 
+`install.sh` wires a `SessionStart` auto-sync hook (`.agents/hooks.json`, `.claude/settings.json`, OpenCode plugin) so fresh lead sessions pull updates automatically; set `AGENT_HARNESS_NO_SYNC=1` to disable.
+
 ## Layout
 
 | Path | Purpose |
@@ -28,6 +30,7 @@ Customize placeholders in `AGENTS.md` (`<project>`, `<verify-cmd>`, `<base-branc
 | `AGENTS.md.template` | Starter root instructions |
 | `bin/branch` | Per-branch JSON ledger and metrics CLI |
 | `bin/peek` | Bounded file read, search, and outline CLI |
+| `bin/sync-harness` | Fail-open `SessionStart` harness updater |
 | `.opencode/` | OpenCode agents, permissions, and compaction plugin |
 | `docs/agents/` | Rules, roles, provider mappings, and checklists |
 
