@@ -1,6 +1,6 @@
 # Pre-optimization SOTA audit
 
-Mandatory for broad or pipeline/multi-subsystem optimization (skip only for single-function micro-fixes with an already-proven bottleneck).
+Mandatory before implementing or optimizing any feature touching a hot path (`per-frame`, `per-tick`, `per-entity`, `per-request`, shader, solver, or I/O/cache) or any broad/pipeline/multi-subsystem optimization. Skip only for cold paths or single-function micro-fixes with an already-proven bottleneck.
 
 - **Dispatch first:** spawn one read-only Band 3 auditor (`worker-big` tier, `#xhigh` effort by default) in parallel with profiling analysis before grouping or launching writers.
 - **Phase 1 — Online research (before reading repo code):** search current primary sources, kernel/driver/runtime docs, and leading peer implementations for unused techniques across RAM, CPU, GPU/VRAM, I/O, and latency. Keep queries strictly generic (zero project names, capture numbers, personal details, or internal paths).

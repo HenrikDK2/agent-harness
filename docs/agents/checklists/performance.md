@@ -13,7 +13,7 @@ Claims require measured numbers from your project's profiler or benchmark suite.
 
 **Siblings:** list every other per-request, per-frame, or per-event hot path checked.
 
-For broad or pipeline/multi-subsystem optimization, run the [Pre-optimization SOTA audit](sota-audit.md) first.
+Run the [SOTA audit](sota-audit.md) first for any feature/change on a per-frame/tick/entity/request, shader, solver, or I/O/cache hot path (or broad/pipeline optimization).
 
 ## Lock-in & regression protection
 
