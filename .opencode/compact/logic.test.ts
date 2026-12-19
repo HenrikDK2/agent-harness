@@ -119,9 +119,41 @@ test("detects three consecutive identical failing tool calls", () => {
   assert.equal(detectStuck([sig, { ...sig, failed: false }, sig]), null)
 })
 
-test("builds structured step metric", () => {
-  const m = buildStepMetric("s1", { input: 10, output: 5, cache: { read: 20, write: 3 } }, 900, false, false, "2026-12-18T00:00:00Z")
+test("builds structured step metric with honest null output and optional model/branch", () => {
+  const m = buildStepMetric(
+    "s1",
+    { input: 10, output: 5, cache: { read: 20, write: 3 } },
+    900,
+    false,
+    false,
+    "2026-12-18T00:00:00Z",
+    { model: "google-ai-plan/gemini-4-neon", branch: "harness-hardening" },
+  )
   assert.equal(m.context, 33)
   assert.equal(m.maskedChars, 900)
   assert.equal(m.output, 5)
+  assert.equal(m.model, "google-ai-plan/gemini-4-neon")
+  assert.equal(m.branch, "harness-hardening")
+
+  const missingOut = buildStepMetric(
+    "s2",
+    { input: 100, cache: { read: 50, write: 10 } },
+    0,
+    false,
+    false,
+    "2026-12-18T00:00:00Z",
+  )
+  assert.equal(missingOut.output, null)
+  assert.equal("model" in missingOut, false)
+  assert.equal("branch" in missingOut, false)
+
+  const zeroOut = buildStepMetric(
+    "s3",
+    { input: 10, output: 0, cache: { read: 0, write: 0 } },
+    0,
+    false,
+    false,
+    "2026-12-18T00:00:00Z",
+  )
+  assert.equal(zeroOut.output, 0)
 })

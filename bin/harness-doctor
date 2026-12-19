@@ -1,0 +1,104 @@
+#!/bin/sh
+# harness-doctor: verify .agent-harness checkout, .opencode/compact sync, and bin/branch shim.
+set -eu
+
+case $0 in */*) here=${0%/*} ;; *) here=. ;; esac
+
+resolve_work_root() {
+    if top=$(git rev-parse --show-toplevel 2>/dev/null) && [ -n "$top" ]; then
+        printf '%s\n' "$top"
+    else
+        pwd
+    fi
+}
+
+resolve_common_root() {
+    wr=$1
+    if cdir=$(git -C "$wr" rev-parse --git-common-dir 2>/dev/null) && [ -n "$cdir" ]; then
+        case $cdir in
+            /*) abs_cdir=$cdir ;;
+            *) abs_cdir=$wr/$cdir ;;
+        esac
+        if parent=$(cd "$abs_cdir/.." 2>/dev/null && pwd); then
+            printf '%s\n' "$parent"
+            return 0
+        fi
+    fi
+    printf '%s\n' "$wr"
+}
+
+work_root=$(resolve_work_root)
+common_root=$(resolve_common_root "$work_root")
+script_root=$(cd "$here/.." 2>/dev/null && pwd || printf '%s' "$work_root")
+
+if [ -d "$work_root/.agent-harness/.opencode/compact" ]; then
+    harness_dir="$work_root/.agent-harness"
+elif [ -d "$common_root/.agent-harness/.opencode/compact" ]; then
+    harness_dir="$common_root/.agent-harness"
+elif [ -d "$script_root/.opencode/compact" ]; then
+    harness_dir="$script_root"
+else
+    echo "harness-doctor: could not locate .agent-harness" >&2
+    exit 1
+fi
+
+sha=$(git -C "$harness_dir" rev-parse --short HEAD 2>/dev/null || echo "unknown")
+echo "harness_head: $sha ($harness_dir)"
+
+exit_code=0
+
+# 1. Check .opencode/compact/ parity
+local_compact="$work_root/.opencode/compact"
+harness_compact="$harness_dir/.opencode/compact"
+drifted=""
+
+if [ ! -d "$local_compact" ]; then
+    echo "opencode_compact: DRIFT (missing $local_compact)"
+    exit_code=1
+else
+    for f in "$harness_compact"/*; do
+        [ -f "$f" ] || continue
+        base=$(basename "$f")
+        if [ ! -f "$local_compact/$base" ]; then
+            drifted="${drifted}${drifted:+ }missing:$base"
+        elif ! cmp -s "$f" "$local_compact/$base"; then
+            drifted="${drifted}${drifted:+ }diff:$base"
+        fi
+    done
+    for f in "$local_compact"/*; do
+        [ -f "$f" ] || continue
+        base=$(basename "$f")
+        if [ ! -f "$harness_compact/$base" ]; then
+            drifted="${drifted}${drifted:+ }extra:$base"
+        fi
+    done
+    if [ -z "$drifted" ]; then
+        echo "opencode_compact: in-sync"
+    else
+        echo "opencode_compact: DRIFT ($drifted)"
+        exit_code=1
+    fi
+fi
+
+# 2. Check bin/branch shim vs stale copy
+local_branch="$work_root/bin/branch"
+harness_branch="$harness_dir/bin/branch"
+
+if [ "$work_root" = "$harness_dir" ]; then
+    echo "bin_branch: canonical"
+elif [ ! -f "$local_branch" ]; then
+    echo "bin_branch: DRIFT (missing $local_branch)"
+    exit_code=1
+else
+    lines=$(wc -l < "$local_branch" | tr -d ' ')
+    if [ "$lines" -le 40 ] && grep -q 'exec ' "$local_branch" && grep -q '\.agent-harness/bin/branch' "$local_branch"; then
+        echo "bin_branch: thin-shim"
+    elif cmp -s "$local_branch" "$harness_branch"; then
+        echo "bin_branch: copy (in-sync, consider replacing with thin shim)"
+    else
+        echo "bin_branch: DRIFT (stale copy of bin/branch)"
+        exit_code=1
+    fi
+fi
+
+exit "$exit_code"

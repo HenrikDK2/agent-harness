@@ -28,8 +28,17 @@ resolve_common_root() {
     printf '%s\n' "$wr"
 }
 
-sanitize_branch() {
-    printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '_' | sed 's/^_*\(.*[^_]\)_*$/\1/'
+branch_hash() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        printf '%s' "$1" | sha256sum | cut -c1-8
+    elif command -v shasum >/dev/null 2>&1; then
+        printf '%s' "$1" | shasum -a 256 | cut -c1-8
+    elif command -v python3 >/dev/null 2>&1; then
+        python3 -c 'import hashlib,sys; print(hashlib.sha256(sys.argv[1].encode("utf-8")).hexdigest()[:8])' "$1"
+    else
+        echo "branch: need sha256sum, shasum, or python3 to hash branch name" >&2
+        exit 1
+    fi
 }
 
 # Pure awk string escaper (used only if python3 is unavailable)
@@ -40,7 +49,7 @@ esc() {
 usage() {
     cat <<'TEXT'
 usage:
-  bin/branch [--branch NAME] init "<claim>" "<verify_cmd>" [checklist]
+  bin/branch [--branch NAME] init [--force] "<claim>" "<verify_cmd>" [checklist]
   bin/branch [--branch NAME] contract "<signatures>" "<3_failure_modes>" "<siblings>"
   bin/branch [--branch NAME] round <agent> <verdict> "<summary>"
   bin/branch [--branch NAME] status
@@ -88,9 +97,10 @@ else
     branch=$(git -C "$work_root" rev-parse --abbrev-ref HEAD 2>/dev/null) || branch="unknown"
 fi
 
-safe_branch=$(printf '%s' "$branch" | tr -c 'A-Za-z0-9._-' '_')
-[ -n "$safe_branch" ] || safe_branch="unknown"
-ledger="$branches_dir/$safe_branch.json"
+safe_prefix=$(printf '%s' "$branch" | tr -c 'A-Za-z0-9._-' '_')
+[ -n "$safe_prefix" ] || safe_prefix="unknown"
+short_hash=$(branch_hash "$branch")
+ledger="$branches_dir/${safe_prefix}-${short_hash}.json"
 
 has_python() {
     command -v python3 >/dev/null 2>&1
@@ -102,8 +112,25 @@ case $cmd in
         exit 0
         ;;
     init)
+        force=0
+        while [ $# -gt 0 ]; do
+            case $1 in
+                --force) force=1; shift ;;
+                *) break ;;
+            esac
+        done
         [ $# -ge 2 ] || { usage >&2; exit 2; }
         claim=$1; verify=$2; checklist=${3:-none}
+        if [ "$checklist" = "--force" ]; then
+            force=1
+            checklist=none
+        elif [ $# -ge 4 ] && [ "$4" = "--force" ]; then
+            force=1
+        fi
+        if [ -f "$ledger" ] && [ "$force" -ne 1 ]; then
+            echo "branch: ledger already exists at $ledger; pass --force to overwrite" >&2
+            exit 1
+        fi
         mkdir -p "$branches_dir"
         ts=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
         tmp=$(mktemp "$ledger.XXXXXX")
@@ -266,8 +293,12 @@ PY
                 steps++
                 for (i=1; i<=NF; i++) {
                     if ($i ~ /"input"$/) inp += $(i+1)
-                    if ($i ~ /"output"$/) out += $(i+1)
+                    if ($i ~ /"output"$/) {
+                        if ($(i+1) ~ /^[[:space:]]*null[[:space:]]*$/) unk_out++
+                        else out += $(i+1)
+                    }
                     if ($i ~ /"cacheRead"$/) cr += $(i+1)
+                    if ($i ~ /"cacheWrite"$/) cw += $(i+1)
                     if ($i ~ /"maskedChars"$/) mc += $(i+1)
                     if ($i ~ /"compacted"$/ && $(i+1) ~ /true/) comp++
                     if ($i ~ /"stuck"$/ && $(i+1) ~ /true/) stuck++
@@ -276,7 +307,7 @@ PY
             END {
                 tot_in = inp + cr
                 hit = (tot_in > 0) ? (cr * 100.0 / tot_in) : 0
-                printf "steps=%d input=%d cache_read=%d (%.1f%% hit) output=%d masked_kb=%.1f compactions=%d stuck=%d\n", steps, inp, cr, hit, out, mc/1024.0, comp, stuck
+                printf "steps=%d input=%d cache_read=%d (%.1f%% hit) cache_write=%d output=%d unknown_output=%d masked_kb=%.1f compactions=%d stuck=%d\n", steps, inp, cr, hit, cw, out, unk_out, mc/1024.0, comp, stuck
             }' "$steps"
         else
             echo "steps=0 (no $steps yet)"

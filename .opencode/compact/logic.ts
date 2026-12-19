@@ -50,13 +50,15 @@ export type StepMetric = {
   ts: string
   sessionID: string
   input: number
-  output: number
+  output: number | null
   cacheRead: number
   cacheWrite: number
   context: number
   maskedChars: number
   compacted: boolean
   stuck: boolean
+  model?: string | null
+  branch?: string | null
 }
 
 export type ToolAfterEvent = {
@@ -301,15 +303,18 @@ export const buildStepMetric = (
   compacted: boolean,
   stuck: boolean,
   ts = new Date().toISOString(),
+  extra?: { model?: string | null; branch?: string | null },
 ): StepMetric => ({
   ts,
   sessionID,
   input: tokens.input,
-  output: tokens.output ?? 0,
+  output: tokens.output ?? null,
   cacheRead: tokens.cache.read,
   cacheWrite: tokens.cache.write,
   context: contextOf(tokens),
   maskedChars,
   compacted,
   stuck,
+  ...(extra?.model !== undefined ? { model: extra.model } : {}),
+  ...(extra?.branch !== undefined ? { branch: extra.branch } : {}),
 })

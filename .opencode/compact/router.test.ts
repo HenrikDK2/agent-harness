@@ -8,6 +8,7 @@ import {
   inferProviderFromError,
   isQuotaOrRateLimitError,
   markDegraded,
+  nextHealthyProfile,
   resolveRoleModel,
   routeSubagentInput,
   type ProfileName,
@@ -52,11 +53,107 @@ test("google profiles never reference non-existent google/gemini-4-neon", () => 
 test("preserves default behavior when no provider is configured and healthy", () => {
   const state = createRouterState()
   assert.equal(state.activeProfile, null)
+  assert.deepEqual(state.fallbackOrder, [])
   assert.equal(resolveRoleModel(state, "runner"), null)
   const input: Record<string, unknown> = { agent: "runner", prompt: "test" }
   const res = routeSubagentInput(state, input)
   assert.equal(res.mutated, false)
+  assert.equal(res.blocked, undefined)
   assert.equal(input.model, undefined)
+})
+
+test("hard allowlist never auto-appends unapproved profiles", () => {
+  const onlyGooglePlan = createRouterState({ provider: "google-ai-plan" })
+  assert.deepEqual(onlyGooglePlan.fallbackOrder, ["google-ai-plan"])
+
+  const explicitList = createRouterState({
+    provider: "claude-agent",
+    fallbackOrder: "google-ai-plan, claude-agent, bogus-provider",
+  })
+  assert.deepEqual(explicitList.fallbackOrder, ["claude-agent", "google-ai-plan"])
+
+  const fallbackOnly = createRouterState({ fallbackOrder: ["google-ai-plan"] })
+  assert.equal(fallbackOnly.configuredProfile, null)
+  assert.deepEqual(fallbackOnly.fallbackOrder, ["google-ai-plan"])
+})
+
+test("blocks subagent routing when all approved profiles are degraded", () => {
+  const now = 500_000
+  const state = createRouterState({
+    provider: "claude-agent",
+    fallbackOrder: ["claude-agent", "google-ai-plan"],
+    cooldownMs: 60_000,
+  })
+  markDegraded(state, "claude-agent", now)
+  assert.equal(state.activeProfile, "google-ai-plan")
+
+  const next = markDegraded(state, "google-ai-plan", now + 10)
+  assert.equal(next, null)
+  assert.equal(state.activeProfile, null)
+  assert.equal(nextHealthyProfile(state, now + 20), null)
+  assert.equal(resolveRoleModel(state, "worker", now + 20), null)
+
+  const input: Record<string, unknown> = { agent: "worker", prompt: "fix bug" }
+  const routed = routeSubagentInput(state, input, now + 20)
+  assert.equal(routed.mutated, false)
+  assert.equal(routed.blocked, true)
+  assert.match(routed.reason ?? "", /BLOCKED: no healthy approved provider in allowlist \[claude-agent, google-ai-plan\]/)
+  assert.equal(input.model, undefined)
+
+  // After cooldown expires, preferred profile recovers cleanly
+  const recovered = routeSubagentInput(state, input, now + 60_011)
+  assert.equal(recovered.mutated, true)
+  assert.equal(recovered.profile, "claude-agent")
+  assert.equal(state.activeProfile, "claude-agent")
+  assert.equal(input.model, "claude-agent/sonnet#high")
+})
+
+test("preserves explicit input.model without overwriting", () => {
+  const state = createRouterState({ provider: "google-ai-plan" })
+  const input: Record<string, unknown> = {
+    agent: "worker",
+    model: "claude-agent/opus#high",
+    prompt: "do work",
+  }
+  const res = routeSubagentInput(state, input)
+  assert.equal(res.mutated, false)
+  assert.equal(res.preserved, true)
+  assert.equal(input.model, "claude-agent/opus#high")
+})
+
+test("never mutates model for an existing sessionID (pins worker mid-patch)", () => {
+  const state = createRouterState({ provider: "google-ai-plan" })
+  const input: Record<string, unknown> = {
+    agent: "worker",
+    sessionID: "ses_abc123",
+    prompt: "continue patch",
+  }
+  const res = routeSubagentInput(state, input)
+  assert.equal(res.mutated, false)
+  assert.equal(res.pinnedSession, true)
+  assert.equal(input.model, undefined)
+})
+
+test("preferred profile recovers after cooldown instead of staying stuck on lower-priority fallback", () => {
+  const now = 2_000_000
+  const state = createRouterState({
+    provider: "claude-agent",
+    fallbackOrder: ["claude-agent", "google-ai-plan"],
+    cooldownMs: 30_000,
+  })
+
+  markDegraded(state, "claude-agent", now)
+  assert.equal(state.activeProfile, "google-ai-plan")
+  assert.equal(
+    formatModelSpec(resolveRoleModel(state, "worker", now + 1000)!),
+    "google-ai-plan/gemini-4-neon#medium",
+  )
+
+  // Cooldown expires: resolveRoleModel must recover to claude-agent
+  const spec = resolveRoleModel(state, "worker", now + 30_001)
+  assert.ok(spec)
+  assert.equal(formatModelSpec(spec), "claude-agent/sonnet#high")
+  assert.equal(state.activeProfile, "claude-agent")
 })
 
 test("applies configured profile and preserves Band 1/2/3 separation", () => {

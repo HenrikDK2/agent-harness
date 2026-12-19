@@ -170,7 +170,6 @@ const parseFallbackOrder = (
   } else if (Array.isArray(raw)) {
     for (const item of raw) if (typeof item === "string") push(item)
   }
-  for (const item of DEFAULT_FALLBACK_ORDER) push(item)
   return list
 }
 
@@ -231,8 +230,9 @@ export const markDegraded = (
   return next
 }
 
-// Resolves the Band-appropriate model for a role under the active profile.
-// Returns null when no profile override or failover is active (preserving opencode.jsonc defaults).
+// Resolves the Band-appropriate model for a role under the highest-priority healthy profile
+// in the configured allowlist, recovering to preferred profiles once cooldown expires.
+// Returns null when no profile override/failover is active or when all approved profiles are degraded.
 export const resolveRoleModel = (
   state: RouterState,
   role: string,
@@ -240,25 +240,41 @@ export const resolveRoleModel = (
 ): ModelSpec | null => {
   if (!isRoleName(role)) return null
   const hasDegraded = Object.values(state.degradedUntil).some((expiry) => expiry > nowMs)
-  if (!state.activeProfile && !hasDegraded) return null
+  if (!state.configuredProfile && !state.activeProfile && !hasDegraded) return null
+  if (state.fallbackOrder.length === 0) return null
 
-  const profile =
-    state.activeProfile && isProfileHealthy(state, state.activeProfile, nowMs)
-      ? state.activeProfile
-      : nextHealthyProfile(state, nowMs)
-  if (!profile) return null
+  const profile = nextHealthyProfile(state, nowMs)
   state.activeProfile = profile
+  if (!profile) return null
   return BAND_PROFILES[profile][role]
 }
 
+export type RouteSubagentResult = {
+  mutated: boolean
+  model?: string
+  role?: RoleName
+  profile?: ProfileName
+  preserved?: boolean
+  pinnedSession?: boolean
+  blocked?: boolean
+  reason?: string
+}
+
 // Routes subagent tool inputs to the active healthy profile's Band-appropriate model.
-// Never forwards a Band-3 lead model to Band-1/2 roles.
+// Never overwrites an explicit input.model, never switches an existing session mid-patch,
+// and blocks instead of falling back to an unapproved provider when all allowlisted profiles are degraded.
 export const routeSubagentInput = (
   state: RouterState,
   input: Record<string, unknown> | null | undefined,
   nowMs = Date.now(),
-): { mutated: boolean; model?: string; role?: RoleName; profile?: ProfileName } => {
+): RouteSubagentResult => {
   if (!input || typeof input !== "object") return { mutated: false }
+  if (typeof input.sessionID === "string" && input.sessionID.trim().length > 0) {
+    return { mutated: false, pinnedSession: true }
+  }
+  if (typeof input.model === "string" && input.model.trim().length > 0) {
+    return { mutated: false, preserved: true }
+  }
   const rawRole =
     typeof input.agent === "string"
       ? input.agent
@@ -270,7 +286,18 @@ export const routeSubagentInput = (
   if (!rawRole || !isRoleName(rawRole)) return { mutated: false }
 
   const spec = resolveRoleModel(state, rawRole, nowMs)
-  if (!spec || !state.activeProfile) return { mutated: false }
+  if (!spec || !state.activeProfile) {
+    const hasDegraded = Object.values(state.degradedUntil).some((expiry) => expiry > nowMs)
+    if (state.fallbackOrder.length > 0 && (state.configuredProfile !== null || hasDegraded)) {
+      return {
+        mutated: false,
+        blocked: true,
+        reason: `BLOCKED: no healthy approved provider in allowlist [${state.fallbackOrder.join(", ")}]`,
+        role: rawRole,
+      }
+    }
+    return { mutated: false }
+  }
 
   const formatted = formatModelSpec(spec)
   input.model = formatted

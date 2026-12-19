@@ -1,5 +1,5 @@
 import { execFile, execFileSync } from "node:child_process"
-import { existsSync, lstatSync } from "node:fs"
+import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs"
 import { appendFile, mkdir } from "node:fs/promises"
 import path from "node:path"
 import { Plugin } from "@opencode/plugin"
@@ -59,6 +59,90 @@ const isGitSubmodule = (dir: string): boolean => {
   }
 }
 
+const resolveHarnessDir = (root: string, commonRoot: string): string | null => {
+  for (const base of [root, commonRoot]) {
+    const candidate = path.join(base, ".agent-harness")
+    if (
+      existsSync(path.join(candidate, ".opencode", "compact")) ||
+      existsSync(path.join(candidate, ".git"))
+    ) {
+      return candidate
+    }
+  }
+  return null
+}
+
+const gitOutput = (dir: string, args: string[]): string | null => {
+  try {
+    const out = execFileSync("git", ["-C", dir, ...args], {
+      encoding: "utf8",
+      timeout: 2000,
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim()
+    return out.length > 0 ? out : null
+  } catch {
+    return null
+  }
+}
+
+const checkCompactDrift = (
+  root: string,
+  harnessDir: string | null,
+): { status: string; drifted: string[] } => {
+  if (!harnessDir) return { status: "harness-missing", drifted: [] }
+  const localDir = path.join(root, ".opencode", "compact")
+  const harnessCompactDir = path.join(harnessDir, ".opencode", "compact")
+  if (!existsSync(harnessCompactDir)) return { status: "harness-compact-missing", drifted: [] }
+  if (!existsSync(localDir)) return { status: "local-compact-missing", drifted: [] }
+
+  const names = new Set<string>([
+    ...readdirSync(harnessCompactDir),
+    ...readdirSync(localDir),
+  ])
+  const drifted: string[] = []
+  for (const name of [...names].sort()) {
+    const a = path.join(harnessCompactDir, name)
+    const b = path.join(localDir, name)
+    if (!existsSync(a) || !existsSync(b)) {
+      drifted.push(name)
+      continue
+    }
+    try {
+      const sa = lstatSync(a)
+      const sb = lstatSync(b)
+      if (!sa.isFile() || !sb.isFile()) continue
+      if (!readFileSync(a).equals(readFileSync(b))) drifted.push(name)
+    } catch {
+      drifted.push(name)
+    }
+  }
+  return drifted.length === 0
+    ? { status: "in-sync", drifted: [] }
+    : { status: `DRIFT(${drifted.join(",")})`, drifted }
+}
+
+const extractModelName = (raw: unknown): string | null => {
+  if (typeof raw === "string" && raw.trim().length > 0) return raw.trim()
+  if (raw && typeof raw === "object") {
+    const obj = raw as Record<string, unknown>
+    const provider =
+      typeof obj.providerID === "string"
+        ? obj.providerID
+        : typeof obj.provider === "string"
+          ? obj.provider
+          : null
+    const id =
+      typeof obj.modelID === "string"
+        ? obj.modelID
+        : typeof obj.id === "string"
+          ? obj.id
+          : null
+    if (provider && id) return `${provider}/${id}`
+    if (id) return id
+  }
+  return null
+}
+
 // Quantized observation masking + searchable session records + loop guard +
 // token-aware shell guard + Band 1/2/3 provider routing & failover +
 // JSONL token telemetry + 200k safety-ceiling compaction.
@@ -101,6 +185,19 @@ export default Plugin.define({
       fallbackOrder: process.env.HARNESS_FALLBACK_ORDER ?? pluginOpts?.fallbackOrder ?? null,
     })
 
+    const resolvedHarnessDir = resolveHarnessDir(root, commonRoot)
+    const harnessSha = resolvedHarnessDir ? gitOutput(resolvedHarnessDir, ["rev-parse", "--short", "HEAD"]) : null
+    const currentBranch = gitOutput(root, ["rev-parse", "--abbrev-ref", "HEAD"])
+    const allowlistLabel =
+      router.fallbackOrder.length > 0 ? router.fallbackOrder.join(",") : "default(none)"
+    const drift = checkCompactDrift(root, resolvedHarnessDir)
+    const banner = `[agent-compact] harness=${harnessSha ?? "none"} allowlist=[${allowlistLabel}] compact=${drift.status}`
+    if (drift.drifted.length > 0) {
+      console.warn(banner)
+    } else {
+      console.log(banner)
+    }
+
     const pending = new Set<string>()
     const history = new Map<string, ToolSignature[]>()
     const lastSavedChars = new Map<string, number>()
@@ -120,6 +217,12 @@ export default Plugin.define({
 
       if ((tool === "subagent" || tool === "task") && input) {
         const routed = routeSubagentInput(router, input)
+        if (routed.blocked) {
+          throw new Error(
+            routed.reason ??
+              `BLOCKED: no healthy approved provider in allowlist [${router.fallbackOrder.join(", ")}]`,
+          )
+        }
         if (routed.mutated) {
           console.log(
             `[agent-compact] routed subagent ${routed.role} -> ${routed.model} (profile=${routed.profile})`,
@@ -227,6 +330,8 @@ export default Plugin.define({
             lastSavedChars.get(sessionID) ?? 0,
             compactNow,
             lastStuck.get(sessionID) ?? false,
+            undefined,
+            { model: extractModelName(data.model), branch: currentBranch },
           )
           try {
             await appendJsonl(metricsFile, metric)
