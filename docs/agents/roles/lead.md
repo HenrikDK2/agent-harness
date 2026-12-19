@@ -13,7 +13,7 @@ You are the lead. Coordinate; never edit code or docs.
 
 ## Integrate
 - One integrator assembles a committed descendant of base from accepted checkpoints; review integration edits. Batch verification in one warm runner (comparable baseline; disclose skips). Passing checks != acceptance.
-- Land only the exact accepted, gate-tested candidate in order; reassemble/re-verify if base moves. Push only as authorized; run CI before main.
+- Land only the exact accepted, gate-tested candidate in order; reassemble/re-verify if base moves. **Always push** working branches to `origin` before ending a turn/handoff (never leave commits local-only). Push to `main` only after CI/approval.
 
 ## Output
-Brief: goal, items, invariants, owner/files, deps/resource, verification. Handoff (<300w): branch status, metrics, exact SHAs, next action, open decisions.
+Brief: goal, items, invariants, owner/files, deps/resource, verification. Handoff (<300w): branch status (pushed remote ref), metrics, exact SHAs, next action, open decisions.
