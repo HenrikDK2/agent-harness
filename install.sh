@@ -11,7 +11,7 @@ usage() {
 Usage: install.sh [options]
 
 Options:
-  (default)    Add/update .agent-harness, copy AGENTS.md, link CLAUDE.md and bin/branch
+  (default)    Add/update .agent-harness, copy AGENTS.md, link CLAUDE.md, bin/branch, and bin/peek
   --opencode   Also copy .opencode/ with rewritten .agent-harness paths
   --global     Clone or update global checkout in ${XDG_CONFIG_HOME:-~/.config}/agent-harness
   --update     Update .agent-harness (or global checkout with --global)
@@ -106,6 +106,14 @@ else
   mkdir -p bin
   ln -s ../.agent-harness/bin/branch bin/branch
   echo "linked: bin/branch -> ../.agent-harness/bin/branch"
+fi
+
+if [ -e bin/peek ] || [ -L bin/peek ]; then
+  echo "skip: bin/peek exists"
+else
+  mkdir -p bin
+  ln -s ../.agent-harness/bin/peek bin/peek
+  echo "linked: bin/peek -> ../.agent-harness/bin/peek"
 fi
 
 if [ "$do_opencode" -eq 1 ]; then

@@ -16,7 +16,7 @@ Your launcher sets your role; default to `lead`. This page, [shared rules](docs/
 
 ## Tokens & state
 
-- Run build/test checks via `<verify-cmd>` (keep failures bounded). Inspect code with targeted search/outline tools before reading full line ranges.
+- Run build/test checks via `<verify-cmd>` (keep failures bounded). Inspect code with `bin/peek` (`find`, `outline`, `read`) before reading full line ranges.
 - Track branch state in `target/agent/branch.json` (`bin/branch`), not raw transcripts. Masked tool outputs stay searchable in `target/agent-records/`.
 - Search first, then read tight line ranges. Never read a file >400 lines whole or reread an unchanged file.
 - Batch independent calls. Run checks in one command. Never poll or sleep.

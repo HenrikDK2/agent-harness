@@ -5,7 +5,7 @@ Reusable multi-agent coding harness with three-band routing, role prompts, check
 ## Quickstart
 
 ```sh
-# Install in any repo (submodule + AGENTS.md + CLAUDE.md + bin/branch)
+# Install in any repo (submodule + AGENTS.md + CLAUDE.md + bin/branch + bin/peek)
 curl -fsSL https://raw.githubusercontent.com/HenrikDK2/agent-harness/main/install.sh | sh
 
 # With OpenCode config
@@ -18,7 +18,7 @@ curl -fsSL https://raw.githubusercontent.com/HenrikDK2/agent-harness/main/instal
 curl -fsSL https://raw.githubusercontent.com/HenrikDK2/agent-harness/main/install.sh | sh -s -- --global
 ```
 
-Customize placeholders in `AGENTS.md` (`<project>`, `<verify-cmd>`, `<base-branch>`, `<architecture-doc>`).
+Customize placeholders in `AGENTS.md` (`<project>`, `<verify-cmd>`, `<base-branch>`, `<architecture-doc>`, `<docs-index>`, `<protected-paths>`).
 
 ## Layout
 
@@ -27,6 +27,7 @@ Customize placeholders in `AGENTS.md` (`<project>`, `<verify-cmd>`, `<base-branc
 | `install.sh` | Idempotent installer and updater |
 | `AGENTS.md.template` | Starter root instructions |
 | `bin/branch` | Per-branch JSON ledger and metrics CLI |
+| `bin/peek` | Bounded file read, search, and outline CLI |
 | `.opencode/` | OpenCode agents, permissions, and compaction plugin |
 | `docs/agents/` | Rules, roles, provider mappings, and checklists |
 

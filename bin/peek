@@ -1,0 +1,254 @@
+#!/bin/sh
+# peek read|find|outline: bounded file inspection with zero project-specific dependencies.
+set -eu
+
+MAX_LINES=400
+MAX_BYTES=8000
+MAX_MATCHES=100
+
+usage() {
+    awk 'BEGIN {
+        print "usage:"
+        print "  bin/peek read <file> <start> <end>   1-indexed inclusive range (cap: 400 lines / 8,000 bytes)"
+        print "  bin/peek find <pattern> [path]       targeted rg/grep search (cap: 100 matches)"
+        print "  bin/peek outline <file>              top-level declarations or headings with line numbers"
+        print "  bin/peek -h | --help                 show this help"
+    }'
+}
+
+is_pos_int() {
+    case $1 in
+        '' | *[!0-9]* | 0) return 1 ;;
+        *) return 0 ;;
+    esac
+}
+
+require_file() {
+    if [ ! -e "$1" ]; then
+        echo "peek: file not found: $1" >&2
+        exit 1
+    fi
+    if [ ! -f "$1" ]; then
+        echo "peek: not a regular file: $1" >&2
+        exit 1
+    fi
+    if [ ! -r "$1" ]; then
+        echo "peek: file not readable: $1" >&2
+        exit 1
+    fi
+}
+
+cmd=${1:-}
+[ -n "$cmd" ] || { usage >&2; exit 2; }
+shift
+
+case $cmd in
+    -h | --help)
+        usage
+        exit 0
+        ;;
+    read)
+        [ $# -eq 3 ] || { usage >&2; exit 2; }
+        file=$1
+        start=$2
+        end=$3
+        require_file "$file"
+        if ! is_pos_int "$start" || ! is_pos_int "$end"; then
+            echo "peek: start and end must be positive integers" >&2
+            exit 2
+        fi
+        if [ "$end" -lt "$start" ]; then
+            echo "peek: end ($end) must be >= start ($start)" >&2
+            exit 2
+        fi
+        cap_end=$((start + MAX_LINES - 1))
+        capped_lines=0
+        if [ "$end" -gt "$cap_end" ]; then
+            end=$cap_end
+            capped_lines=1
+        fi
+        LC_ALL=C awk \
+            -v s="$start" \
+            -v e="$end" \
+            -v max_bytes="$MAX_BYTES" \
+            -v max_lines="$MAX_LINES" \
+            -v capped_lines="$capped_lines" \
+            -v fname="$file" '
+        BEGIN {
+            bytes = 0
+            printed = 0
+            truncated_bytes = 0
+            more_lines = 0
+        }
+        NR < s { next }
+        NR > e {
+            more_lines = 1
+            exit
+        }
+        {
+            out = NR ": " $0
+            len = length(out) + 1
+            if (bytes + len > max_bytes) {
+                if (printed == 0) {
+                    room = max_bytes - 1
+                    if (room < 1) room = 1
+                    print substr(out, 1, room)
+                    printed = 1
+                    truncated_bytes = 1
+                } else {
+                    truncated_bytes = 1
+                }
+                exit
+            }
+            print out
+            bytes += len
+            printed++
+        }
+        END {
+            if (truncated_bytes) {
+                printf "... [truncated: capped at %d bytes; pass next range to continue]\n", max_bytes
+            } else if (more_lines && capped_lines) {
+                printf "... [truncated: capped at %d lines; pass %d as next start]\n", max_lines, e + 1
+            } else if (printed == 0) {
+                printf "peek: %s has %d line(s) (requested %d-%d)\n", fname, NR, s, e
+            }
+        }' "$file"
+        ;;
+    find)
+        [ $# -ge 1 ] && [ $# -le 2 ] || { usage >&2; exit 2; }
+        pattern=$1
+        target=${2:-.}
+        if [ -z "$pattern" ]; then
+            echo "peek: pattern must not be empty" >&2
+            exit 2
+        fi
+        if [ ! -e "$target" ]; then
+            echo "peek: path not found: $target" >&2
+            exit 1
+        fi
+        errf=$(mktemp "${TMPDIR:-/tmp}/peek.XXXXXX")
+        trap 'rm -f "$errf"' EXIT HUP INT TERM
+        if command -v rg >/dev/null 2>&1; then
+            rg -n -H --no-heading --color=never -- "$pattern" "$target" 2>"$errf" | LC_ALL=C awk -v max="$MAX_MATCHES" '
+                NR <= max { print; next }
+                NR == max + 1 { printf "... [truncated: capped at %d matches]\n", max; next }
+                { next }
+            '
+        else
+            grep -rnEH --color=never --exclude-dir=.git -- "$pattern" "$target" 2>"$errf" | LC_ALL=C awk -v max="$MAX_MATCHES" '
+                NR <= max { print; next }
+                NR == max + 1 { printf "... [truncated: capped at %d matches]\n", max; next }
+                { next }
+            '
+        fi
+        if [ -s "$errf" ]; then
+            awk '{ print }' "$errf" >&2
+            rm -f "$errf"
+            exit 2
+        fi
+        rm -f "$errf"
+        ;;
+    outline)
+        [ $# -eq 1 ] || { usage >&2; exit 2; }
+        file=$1
+        require_file "$file"
+        case $file in
+            *.md | *.markdown | *.mdx) mode=md ;;
+            *.rs) mode=rs ;;
+            *.py) mode=py ;;
+            *.go) mode=go ;;
+            *.js | *.jsx | *.ts | *.tsx | *.mjs | *.cjs) mode=js ;;
+            *.sh | *.bash | *.zsh) mode=sh ;;
+            *)
+                first=$(awk 'NR == 1 { print; exit }' "$file")
+                case $first in
+                    '#!'*sh* | '#!'*bash* | '#!'*zsh*) mode=sh ;;
+                    *) mode=generic ;;
+                esac
+                ;;
+        esac
+        LC_ALL=C awk \
+            -v mode="$mode" \
+            -v max_lines="$MAX_LINES" \
+            -v max_bytes="$MAX_BYTES" '
+        BEGIN {
+            in_fence = 0
+            count = 0
+            bytes = 0
+            truncated = 0
+        }
+        function emit(line_no, text,    out, len) {
+            if (count >= max_lines) {
+                truncated = 1
+                exit
+            }
+            out = line_no ": " text
+            len = length(out) + 1
+            if (bytes + len > max_bytes) {
+                truncated = 1
+                exit
+            }
+            print out
+            bytes += len
+            count++
+        }
+        mode == "md" {
+            if ($0 ~ /^[[:space:]]*(```|~~~)/) {
+                in_fence = !in_fence
+                next
+            }
+            if (!in_fence && $0 ~ /^#{1,6}[[:space:]]+/) {
+                emit(NR, $0)
+            }
+            next
+        }
+        mode == "rs" {
+            if ($0 ~ /^(pub(\([^)]*\))?[[:space:]]+)?(async[[:space:]]+|const[[:space:]]+|unsafe[[:space:]]+|extern[[:space:]]+("[^"]*"[[:space:]]+)?)?(fn|struct|enum|trait|impl|mod|type|const|static|macro_rules!)[[:space:]]/) {
+                emit(NR, $0)
+            }
+            next
+        }
+        mode == "py" {
+            if ($0 ~ /^(async[[:space:]]+)?(def|class)[[:space:]]+[A-Za-z_]/) {
+                emit(NR, $0)
+            }
+            next
+        }
+        mode == "go" {
+            if ($0 ~ /^(package|func|type|const|var)[[:space:]]+/) {
+                emit(NR, $0)
+            }
+            next
+        }
+        mode == "js" {
+            if ($0 ~ /^(export[[:space:]]+)?(default[[:space:]]+)?(async[[:space:]]+)?(function|class|interface|type|enum)[[:space:]]+/ ||
+                $0 ~ /^(export[[:space:]]+)?const[[:space:]]+[A-Za-z_$][A-Za-z0-9_$]*[[:space:]]*=[[:space:]]*(async[[:space:]]*)?(\(|function([[:space:]]|\())/) {
+                emit(NR, $0)
+            }
+            next
+        }
+        mode == "sh" {
+            if ($0 ~ /^[A-Za-z_][A-Za-z0-9_]*[[:space:]]*\(\)[[:space:]]*\{?/ ||
+                $0 ~ /^function[[:space:]]+[A-Za-z_][A-Za-z0-9_]*/) {
+                emit(NR, $0)
+            }
+            next
+        }
+        {
+            if ($0 ~ /^#{1,6}[[:space:]]+/ ||
+                $0 ~ /^(pub(\([^)]*\))?[[:space:]]+)?(async[[:space:]]+)?(fn|func|def|class|struct|enum|trait|impl|interface|type|mod|export)[[:space:]]+/ ||
+                $0 ~ /^[A-Za-z_][A-Za-z0-9_]*[[:space:]]*\(\)[[:space:]]*\{/) {
+                emit(NR, $0)
+            }
+        }
+        END {
+            if (truncated) {
+                printf "... [truncated: outline capped at %d lines / %d bytes]\n", max_lines, max_bytes
+            }
+        }' "$file"
+        ;;
+    *)
+        usage >&2
+        exit 2
+        ;;
+esac

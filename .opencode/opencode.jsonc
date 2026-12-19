@@ -5,7 +5,7 @@
   // Swap to openai.md or google.md mappings as needed.
   // Shared shell guardrails load first; per-agent rules refine them.
   "permissions": [
-    // Reading and trimming go through the read tool (or search/outline helpers), wherever they sit in a command.
+    // Reading and trimming go through the read tool or bin/peek (read, find, outline), wherever they sit in a command.
     { "action": "shell", "resource": "cat", "effect": "deny" },
     { "action": "shell", "resource": "cat *", "effect": "deny" },
     { "action": "shell", "resource": "* cat", "effect": "deny" },
@@ -82,7 +82,7 @@
     { "action": "shell", "resource": "git push * main*", "effect": "deny" },
     { "action": "shell", "resource": "git push * *:main*", "effect": "deny" }
     // Optional: protect custom runner/gate wrapper scripts from edits, e.g.:
-    // { "action": "edit", "resource": "bin/run", "effect": "deny" }
+    // { "action": "edit", "resource": "<verify-script>", "effect": "deny" }
   ],
   // Role prompts live in docs/agents/; only OpenCode settings stay here.
   "agents": {
