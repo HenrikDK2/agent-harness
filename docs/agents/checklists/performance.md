@@ -13,7 +13,7 @@ Claims require measured numbers from your project's profiler or benchmark suite.
 
 **Siblings:** list every other per-request, per-frame, or per-event hot path checked.
 
-Run the [SOTA audit](sota-audit.md) first for any feature/change on a per-frame/tick/entity/request, shader, solver, or I/O/cache hot path (or broad/pipeline optimization).
+On any per-frame/tick/entity/request, shader, solver, or I/O/cache hot path, workers run [SOTA audit](sota-audit.md) research automatically first.
 
 ## Lock-in & regression protection
 
