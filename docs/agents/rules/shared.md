@@ -9,3 +9,4 @@ Applies to every agent.
 - **No stale mentions:** when a rule, decision, name, or number changes, search the whole repo and update every mention in the same change. Escalate protected files to `lead`.
 - **Agent-first SDKs:** for project SDKs, follow [agent-api](../checklists/agent-api.md) (read Overview + domain signature cards first; keep facade, cards, and `api_card_sync` in sync).
 - **Docs style:** write scannable, human-friendly, token-lean docs (headings, tight bullets, tables, code blocks; no prose walls) inside structured `docs/` folders ([doc-audit](doc-audit.md)).
+- **Project extensions:** never edit `.agent-harness/` in a consumer repo. Put project-specific rules in root `AGENTS.md` and optional overlays (`docs/agents/rules/project.md`, `docs/agents/roles/<role>.md`, `docs/agents/checklists/<name>.md`); load them if present. **Project rules always win** on conflict.

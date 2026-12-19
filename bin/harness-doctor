@@ -101,4 +101,37 @@ else
     fi
 fi
 
+# 3. Warn on local modifications inside .agent-harness/ and report project overlays
+if [ "$work_root" != "$harness_dir" ]; then
+    if [ -e "$harness_dir/.git" ]; then
+        if dirty_out=$(git -C "$harness_dir" status --porcelain); then
+            if [ -n "$dirty_out" ]; then
+                echo "warn: harness_dirty: local modifications in $harness_dir (move project rules to AGENTS.md or docs/agents/)"
+            else
+                echo "harness_dirty: clean"
+            fi
+        else
+            echo "warn: harness_dirty: unable to check git status in $harness_dir"
+        fi
+    fi
+
+    overlays=""
+    if [ -f "$work_root/docs/agents/rules/project.md" ]; then
+        overlays="${overlays}${overlays:+ }docs/agents/rules/project.md"
+    fi
+    for dir in roles checklists; do
+        if [ -d "$work_root/docs/agents/$dir" ]; then
+            for f in "$work_root/docs/agents/$dir"/*.md; do
+                [ -f "$f" ] || continue
+                overlays="${overlays}${overlays:+ }docs/agents/$dir/$(basename "$f")"
+            done
+        fi
+    done
+    if [ -n "$overlays" ]; then
+        echo "project_overlays: $overlays"
+    else
+        echo "project_overlays: none"
+    fi
+fi
+
 exit "$exit_code"

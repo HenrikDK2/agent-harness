@@ -14,4 +14,4 @@ Provider config mappings only; shared pages name roles only. Routing rules live 
 | scout | 1 | `google-ai-plan/gemini-3.5-flash-lite#low` | `google/gemini-3.5-flash-lite#low` | `google/gemini-3.5-flash-lite#low` |
 
 - **API rates (in / out / cache read per 1M):** `google/gemini-helium` $1.50 / $7.50 / $0.075 (`minimal`–`xhigh`); `google/gemini-3.8-flash` $0.75 / $3.75 / $0.075 (`low`–`high`, optional cheap Band 2); `google/gemini-3.5-flash-lite` $0.30 / $2.50 / $0.03 (`minimal`–`high`).
-- **Plan vs. hybrid:** `google-ai-plan` has `gemini-4-neon` (`low`–`xhigh`) and `gemini-3.5-flash-lite` (no `helium`). Prefer `google-hybrid` to use `google/gemini-helium#high` for `worker` (small features/bug fixes) and `google-ai-plan/gemini-4-neon#high` for `worker-big` (larger tasks).
+- **Plan vs. hybrid:** `google-ai-plan` has `gemini-4-neon` (`low`–`xhigh`) and `gemini-3.5-flash-lite` (no `helium`). Prefer `google-hybrid` to use `google/gemini-helium#high` for `worker` (small features/bug fixes) and `google-ai-plan/gemini-4-neon#high` for `worker-big` (larger tasks; `#xhigh` by default for [SOTA audits](../checklists/sota-audit.md)).

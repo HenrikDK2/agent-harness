@@ -22,6 +22,16 @@ Customize placeholders in `AGENTS.md` (`<project>`, `<verify-cmd>`, `<project-ga
 
 `install.sh` wires a `SessionStart` auto-sync hook (`.agents/hooks.json`, `.claude/settings.json`, OpenCode plugin) so fresh lead sessions auto-update; set `AGENT_HARNESS_NO_SYNC=1` to disable.
 
+## Extending per project
+
+Never edit `.agent-harness/` in a consumer repo (it breaks auto-sync). Put project-specific instructions in:
+
+- Root `AGENTS.md` under `## Project extensions` for short inline rules.
+- Optional overlay files: `docs/agents/rules/project.md`, `docs/agents/roles/<role>.md`, and `docs/agents/checklists/<name>.md` (loaded if present).
+- OpenCode: opt in `{file:../docs/agents/...}` lines in your project's `.opencode/opencode.jsonc`.
+
+**Project rules always win** on conflict for everything in that repo.
+
 ## Layout
 
 | Path | Purpose |

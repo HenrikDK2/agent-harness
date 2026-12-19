@@ -24,3 +24,14 @@
 - Branches and CI: work in isolated branches/worktrees from `origin/<base-branch>`; integrate to `<base-branch>` by fast-forward (never force-push). Never publish, spend money, remove a feature, or delete work without approval.
 - Keep personal details, project names, secrets, and internals out of web queries.
 - Batch independent calls (never parallel-edit the same file). Run checks in one command. Never poll or sleep. Link a page instead of restating it.
+
+## Project extensions
+
+Keep all project-specific instructions in this repo—never edit `.agent-harness/`. **Project rules always win** on conflict for everything in this repo.
+
+- Add short inline rules below this line.
+- Optional overlay files (loaded if present):
+  - `docs/agents/rules/project.md` — project-wide rules
+  - `docs/agents/roles/<role>.md` — per-role additions/overrides (`lead`, `worker`, `worker-big`, `reviewer`, `runner`, `scout`)
+  - `docs/agents/checklists/<name>.md` — domain checklists
+- For OpenCode, opt in specific `{file:../docs/agents/...}` lines in this repo's `.opencode/opencode.jsonc`.
