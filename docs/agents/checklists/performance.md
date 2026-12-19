@@ -14,3 +14,13 @@ Claims require measured numbers from your project's profiler or benchmark suite.
 **Siblings:** list every other per-request, per-frame, or per-event hot path checked.
 
 For broad or pipeline/multi-subsystem optimization, run the [Pre-optimization SOTA audit](sota-audit.md) first.
+
+## Lock-in & regression protection
+
+Prevent later edits from silently undoing accepted optimizations with three layers:
+
+1. **Executable guards:** deterministic counter/structural tests in CI (allocations, I/O/syscall/work/copy counts, flat scaling, lock-free path) plus warm-runner A/B benchmarks (`base` vs. `candidate`) when a locked hot path changes.
+2. **Invariants doc (`docs/architecture/performance-invariants.md`):** table with columns `ID / file:line | Technique & why | Measured gain | Guard test / baseline`.
+3. **Inline `PERF:` comment:** short greppable marker at the optimized code pointing to the invariant ID and guard test (e.g. `// PERF: P-01 — zero-alloc scratch reuse; see guard test ...`).
+
+**Change rule:** preserve locked optimizations by default. Modifying or removing one requires flagging it in the brief/`bin/branch contract`, keeping guard tests green (or explicit `lead`/user approval with a measured equal-or-better replacement), and updating `docs/architecture/performance-invariants.md` in the same change.

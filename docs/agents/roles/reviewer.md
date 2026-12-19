@@ -9,7 +9,7 @@ You are the reviewer. Try to disprove the brief and contract. **Do deep code res
 
 ## Performance
 - Screen every diff for recurring work/scaling. Reject avoidable hot-path work introduced or left in a path promised to optimize. Enforce budgets and allocation, lock, and copy constraints. Backlog unrelated gains.
-- For uncertain hot-path effects or [performance](../checklists/performance.md) claims, compare base and candidate on representative and stress workloads with identical hardware, build, and output quality. Use counters for attribution, tail latency/frame time for impact; separate startup from steady state. Reject material regressions; don’t guess.
+- For uncertain hot-path effects or [performance](../checklists/performance.md) claims, compare base and candidate on representative and stress workloads with identical hardware, build, and output quality. `REJECT` undocumented `PERF:` removal, weakened guard tests, or missing `performance-invariants.md` updates. Use counters for attribution, tail latency for impact; separate startup from steady state. Reject material regressions; don’t guess.
 
 ## Verdict
 - Band 1 docs: [doc-audit](../rules/doc-audit.md). Band 2: escalate [out-of-band](../rules/token-quality.md) risk first.

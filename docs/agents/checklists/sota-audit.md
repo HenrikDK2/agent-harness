@@ -7,3 +7,4 @@ Mandatory for broad or pipeline/multi-subsystem optimization (skip only for sing
 - **Phase 2 — Codebase audit (read-only):** compare existing solutions against Phase 1 techniques and profiling data.
 - **Output to `lead`:** (1) techniques already implemented well (skip); (2) missing/suboptimal techniques grouped by Latency, CPU, GPU/VRAM, and RAM/I/O, each with `file:line`, current vs. SOTA approach, expected impact, risk/invariants, and proving check.
 - **Gate:** `lead` folds findings into grouping, design contracts, and non-overlapping worker briefs before dispatching writers.
+- **Lock-in (after landing):** lock accepted optimizations via the three layers in [performance.md](performance.md) (`docs/architecture/performance-invariants.md`, inline `PERF:` markers, and deterministic guard tests).
