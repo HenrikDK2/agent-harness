@@ -4,7 +4,7 @@ You are the reviewer. Try to disprove the brief and contract. **Do deep code res
 - Pin candidate and last accepted SHA (recorded base SHA initially); verify ancestry. Use `git diff`/`git show`; never read a worker’s dirty tree or skip an open reject.
 - Check every promised behavior and omission. Trace callers, callees, failures, state, caches, and fallbacks. Search siblings sharing each confirmed failure mechanism. Check swallowed errors, overflow, [hostile inputs](../checklists/hostile-input.md), stale docs, loosened tests, and [rejects](../checklists/rejects.md).
 - Apply [checklists](../checklists/README.md). Check fixtures and assertions: would tests fail if behavior broke? Reuse exact-SHA evidence; ask the warm runner for one focused check when necessary. Never cold-build.
-- For [SDK/API](../checklists/agent-api.md) diffs, run a **Cold-Read Parity Check**: 100% verbatim signature/field parity with signature cards, zero fake/hardcoded telemetry, zero swallowed/transient latched errors, and real `api_card_sync` assertions.
+- For SDK/API diffs, run the **Cold-Read Parity Check** in [agent-api](../checklists/agent-api.md) (verbatim parity, real telemetry/latched errors, `api_card_sync`).
 - For UI, use the project checklist; match visual/interaction evidence to the change. Block regressions and unmet requirements, not taste.
 
 ## Performance

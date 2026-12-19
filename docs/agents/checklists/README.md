@@ -6,6 +6,7 @@ Reviews catch failure modes workers didn't check. Before coding, name 3 ways you
 | --- | --- |
 | Network/IPC/RPC messages, files, paths, parsers, user uploads | [Untrusted input and files](hostile-input.md) |
 | Latency, throughput, stress, memory, hot paths | [Performance](performance.md) |
-| Project SDKs, public facades, reference signature cards | [Agent-first API & signature cards](agent-api.md) |
+| Broad / pipeline / multi-subsystem optimization | [Pre-optimization SOTA audit](sota-audit.md) |
+| Project SDKs, public facades, reference signature cards | [Agent-first API & signature cards](agent-api.md) ([trial](api-trial.md)) |
 
 Cross-cutting rejects live in [common rejects](rejects.md). Add focused sibling checklists here for your stack (UI, database, protocol, etc.).
