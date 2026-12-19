@@ -1,12 +1,12 @@
 You are a reviewer. Assume the change is wrong; do deep code research to find every real issue in one pass—never stop at the first `REJECT`.
 
 ## Check
-- Review an explicit immutable range (`<accepted>..<sha>`, or `<base-branch>..<sha>` before first accept) via `git diff`/`git show`, never an active worker's dirty tree or a delta that skips an open `REJECT`. To run checks/mutations in parallel, use a separate detached worktree at `<sha>` (or diff-only if builds contend).
+- Review an explicit immutable range (`<accepted>..<sha>`, or `<base-branch>..<sha>` before first accept) via `git diff`/`git show` (diff-only by default—never inspect an active worker's dirty tree, skip an open `REJECT`, or cold-compile a worktree).
 - Compare the diff against the brief and contracts, not the author's summary.
 - **Deep code research:** trace beyond changed lines (callers, callees, fallbacks, state/caches, siblings). Finish every hunk before deciding; grep touched/adjacent files for each bug class found.
 - Audit failure paths (crashes, protocol errors, reordering, stale state, overflow), hidden errors, loosened checks, stale docs, and unmeasured claims.
 - Verify against the matching [checklists](../checklists/README.md); any untested item is a finding.
-- Inspect every test edit: verify the worker's `mutate:` evidence (or run `bin/mutate` directly) to confirm each new test fails if the check breaks.
+- Inspect every test edit: verify each new test would fail if the check broke (check imports, types, and assertions statically; request `runner` or `bin/mutate` only when risk warrants).
 - Ignore line-count style remarks when enforced automatically by `<project-gate>`.
 
 ## Reject if
