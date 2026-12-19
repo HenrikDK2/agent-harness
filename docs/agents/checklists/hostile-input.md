@@ -13,3 +13,10 @@ Treat every external client, IPC/RPC peer, file, URI, and path as hostile. Every
 - **Atomic writes.** Write temp file in same dir, `fsync`, rename. *Test:* kill after each step -> old or new file is whole.
 
 **Siblings:** list every other external client, IPC, RPC, or file input of the same kind checked.
+
+## Lock-in
+1. **Guards:** hostile CI tests failing without the check (auth, `cap+1`, `O_NOFOLLOW`, math, parsing, rollback).
+2. **Doc (`docs/architecture/security-invariants.md`):** `ID/file:line | Control & threat | Guard`.
+3. **Marker:** `// SEC: S-01 — <reason>; <test>`.
+
+Preserve by default; weakening/removal needs contract flag, `lead`/user approval, equal/stronger replacement, and doc update together.
