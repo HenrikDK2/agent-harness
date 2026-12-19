@@ -1,0 +1,23 @@
+# <project> agent rules
+
+Your launcher sets your role; default to `lead`. This page, [shared rules](docs/agents/rules/shared.md), and your role prompt are the startup path. Open other pages only as needed through your `<docs-index>`.
+
+## Work
+
+- Investigate before editing. Check APIs against source, never memory.
+- Provider folders (`.opencode/`, `.claude/`) hold only tool settings; all agent rules and role prompts live under `docs/agents/`.
+- Put code in the owning layer; see `<architecture-doc>`.
+- Update the owning page in the same change.
+- Never weaken a check, raise a limit, or loosen a test. If a test conflicts with the task, report it.
+- Never hide an error behind a default or ignored result.
+- Protected files need owner approval: `.github/`, `.opencode/`, `.claude/`, `AGENTS.md`, lint, toolchain, CI, and dependency-policy files (`<protected-paths>`).
+- Branches and CI: work in isolated branches/worktrees from `origin/<base-branch>`; integrate to `<base-branch>` by fast-forward (never force-push). Never publish, spend money, remove a feature, or delete work without approval.
+- Keep personal details, project names, secrets, and internals out of web queries.
+
+## Tokens & state
+
+- Run build/test checks via `<verify-cmd>` (keep failures bounded). Inspect code with targeted search/outline tools before reading full line ranges.
+- Track branch state in `target/agent/branch.json` (`bin/branch`), not raw transcripts. Masked tool outputs stay searchable in `target/agent-records/`.
+- Search first, then read tight line ranges. Never read a file >400 lines whole or reread an unchanged file.
+- Batch independent calls. Run checks in one command. Never poll or sleep.
+- No progress messages. Link a page instead of restating it.
