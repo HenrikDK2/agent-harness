@@ -6,14 +6,14 @@ For `lead`; other roles skip this page. All agent instructions live inside `.age
 
 | Role | Default | Use for |
 | --- | --- | --- |
-| [lead](roles/lead.md) | Band 3 | Planning, grouping, briefs, acceptance, final reporting |
-| [runner](roles/runner.md) | Band 1 | Mechanical/config/docs batches, rebases, reruns, collecting results |
-| [scout](roles/scout.md) | Band 1 | Read-only web/docs/code lookups; Band 2 claim-disproof research |
+| [lead](roles/lead.md) | Band 3 | Planning, coarse grouping, briefs, escalation, integration, reporting |
+| [runner](roles/runner.md) | Band 1 | Warm-workspace integration checks, compiled tests, benchmarks, mechanical/config/docs batches, rebases/merges |
+| [scout](roles/scout.md) | Band 1 | Read-only primary-source lookups; Band 2 disconfirming research |
 | [worker](roles/worker.md) | Band 2 | **Default for code:** bounded fixes, large multi-item batches, small features, refactors, scoped tests/docs |
 | [worker-big](roles/worker.md) | Band 3 | **Triggers only:** multi-module/state-machine redesign, ambiguous root cause, concurrency, security boundaries, or takeovers |
-| [reviewer](roles/reviewer.md) | Band 3 | Breaking risky changes; Band 2 small deltas; Band 1 docs-only/audits |
+| [reviewer](roles/reviewer.md) | Band 3 | One-pass deep diff review (`ACCEPT` / `REJECT` / `ESCALATE BAND` / `ESCALATE EVIDENCE`); Band 2 small deltas; Band 1 docs-only |
 
-Effort follows the role and chosen Band (`lead.md` sets defaults); **security work always runs at high**.
+Effort follows the role, chosen Band, and provider tables; **security work always runs at high**.
 
 ## Structure
 
@@ -23,6 +23,6 @@ Effort follows the role and chosen Band (`lead.md` sets defaults); **security wo
 
 ## Flow & limits
 
-Investigate -> group & sequence -> assign model -> brief -> `CHECKPOINT <sha>`/`DONE`/`BLOCKED` -> review -> integrate to `<base-branch>` -> CI. Continuous tracks pipeline parallel reviews of immutable `<accepted>..<sha>` ranges (or `<base-branch>..<sha>` before first accept) while workers append fixes as new commits. Parallel agents use separate Git worktrees from `origin/<base-branch>`. After a fix, check siblings via targeted grep (use `scout` only for wide/cross-repo scans).
+Group into large cohesive batches -> assign band & brief -> `CHECKPOINT <sha>` (~5–8 items) / `DONE` / `BLOCKED` -> parallel diff-only `reviewer` -> batched warm-build `runner` -> land exact accepted SHA -> CI before `main`. Workers stay on `<10 s` non-compiling checks and append fixes as new commits; reviewers audit immutable `<accepted>..<sha>` ranges without cold-building; one integrator assembles and verifies the combined candidate in the warm workspace. Parallel writers use separate Git worktrees from `origin/<base-branch>`.
 
 Tool results cut at 400 lines or 8,000 bytes (context limits in [shared](rules/shared.md)). Roles are guard rails; CI, review, and explicit approval protect the repository.
