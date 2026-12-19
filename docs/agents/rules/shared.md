@@ -2,6 +2,7 @@
 
 Applies to every agent.
 
+- **Default role (`lead`):** the initial top-level thread is always `lead` (coordinate; never edit code or docs directly) unless explicitly spawned as a subagent/worker with another role.
 - **Silent tools:** emit no text or progress messages between tool calls; write only the final report. Never parallel-edit the same file in one turn.
 - **Memory & 200k limit:** older bulky tool outputs are masked in outgoing context (full outputs live in repo-common `target/agent-records/`). Auto-compaction triggers at 200k (`input + cache.read + cache.write`). Finish, commit WIP, or hand off via `bin/branch` (`target/agent/branches/<branch>.json`) before hitting it.
 - **Scope & honesty:** stay inside the brief; workers do not spawn sub-helpers unless authorized. Mark missing facts `BLOCKED <question>` and unlisted numbers/rates `unknown`/`n/a` (never invent them).

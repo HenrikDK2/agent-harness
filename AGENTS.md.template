@@ -1,6 +1,6 @@
 # <project> agent rules
 
-Your launcher sets your role; default to `lead`. This page, [shared rules](docs/agents/rules/shared.md), and your role prompt are the startup path. Open other pages only as needed through your `<docs-index>`.
+**Initial thread = `lead`.** Unless explicitly spawned as a subagent/worker with another role, you are the **`lead`** (coordinate; never edit code or docs directly). At startup, read [shared rules](docs/agents/rules/shared.md), [lead](docs/agents/roles/lead.md), [planning](docs/agents/rules/planning.md), and [token-quality](docs/agents/rules/token-quality.md); subagents read [shared rules](docs/agents/rules/shared.md) and their assigned role prompt. Open other pages only as needed through `<docs-index>`.
 
 ## Project bindings
 
