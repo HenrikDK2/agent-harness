@@ -53,7 +53,7 @@
       ]
     },
     "worker-big": {
-      "description": "Triggers only: multi-module/state-machine redesign, ambiguous root cause, concurrency, security boundaries, or escalated takeovers.",
+      "description": "Triggers only: multi-module/state-machine redesign, ambiguous root cause, concurrency, security boundaries, read-only SOTA audits (#xhigh by default), or escalated takeovers.",
       "mode": "subagent",
       "model": "claude-agent/opus#high",
       "steps": 80,

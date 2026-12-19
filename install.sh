@@ -151,7 +151,7 @@ fi
 if [ -e AGENTS.md ] || [ -L AGENTS.md ]; then
   echo "skip: AGENTS.md exists"
 else
-  sed 's|docs/agents/|.agent-harness/docs/agents/|g' "$HARNESS_DIR/AGENTS.md.template" > AGENTS.md
+  sed 's|](docs/agents/|](.agent-harness/docs/agents/|g' "$HARNESS_DIR/AGENTS.md.template" > AGENTS.md
   echo "created: AGENTS.md"
 fi
 

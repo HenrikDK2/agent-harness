@@ -113,6 +113,8 @@ if [ "$work_root" != "$harness_dir" ]; then
         else
             echo "warn: harness_dirty: unable to check git status in $harness_dir"
         fi
+    else
+        echo "harness_dirty: unknown (not a git checkout)"
     fi
 
     overlays=""

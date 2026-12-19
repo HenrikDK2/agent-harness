@@ -53,7 +53,7 @@ Inventory, group into cohesive batches with minimal writers, sequence, and assig
 
 - **Band 1** (`runner`, `scout`, Band 1 `reviewer`): warm-workspace verification, compiled tests, benchmarks, mechanical/config/docs batches, rebases/merges, lookups, docs reviews.
 - **Band 2** (`worker`, Band 2 `scout`/`reviewer`): **default for code** (bounded fixes and multi-item batches; `<10 s` non-compiling checks, ~5–8 item checkpoints), disconfirming research, small/delta reviews.
-- **Band 3** (`lead`, `worker-big`, Band 3 `reviewer`): coordination/integration, **trigger-only** heavy workers (redesigns, ambiguous root cause, security, concurrency, takeovers), one-pass deep diff reviews.
+- **Band 3** (`lead`, `worker-big`, Band 3 `reviewer`): coordination/integration, **trigger-only** heavy workers (redesigns, ambiguous root cause, security, concurrency, read-only SOTA audits at `#xhigh`, takeovers), one-pass deep diff reviews.
 
 Workers skip heavy builds; independent `reviewer`s audit immutable `<accepted>..<sha>` diffs in parallel, and one warm-build `runner` batches `<project-gate>`, compiled tests, and benchmarks before landing exact accepted SHAs.
 

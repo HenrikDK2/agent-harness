@@ -309,6 +309,29 @@ with tempfile.TemporaryDirectory() as td:
     if bad_re.returncode != 2:
         errors.append(f"bin/peek find invalid regex expected rc=2, got {bad_re.returncode}")
 
+    # install.sh AGENTS.md.template rewrite must rewrite only ](docs/agents/ links, preserving project-local overlays
+    rendered_agents = subprocess.check_output(
+        ["sed", r"s|](docs/agents/|](.agent-harness/docs/agents/|g", str((root / "AGENTS.md.template").resolve())],
+        text=True,
+    )
+    for expected in (
+        "](.agent-harness/docs/agents/rules/shared.md)",
+        "`docs/agents/rules/project.md`",
+        "`docs/agents/roles/<role>.md`",
+        "`docs/agents/checklists/<name>.md`",
+        "`{file:../docs/agents/...}`",
+    ):
+        if expected not in rendered_agents:
+            errors.append(f"install.sh AGENTS.md rewrite missing '{expected}'")
+    for forbidden in (
+        "`.agent-harness/docs/agents/rules/project.md`",
+        "`.agent-harness/docs/agents/roles/<role>.md`",
+        "`.agent-harness/docs/agents/checklists/<name>.md`",
+        "{file:../.agent-harness/docs/agents/...}",
+    ):
+        if forbidden in rendered_agents:
+            errors.append(f"install.sh AGENTS.md rewrite corrupted local path '{forbidden}'")
+
 # Diff guard: warn on newly added silent-swallow patterns in tracked diffs and untracked files
 silent_re = re.compile(
     r"(>\s*/dev/null(?!\s*\|)|2>\s*/dev/null|\|\|\s*true\b|except\b[^:]*:\s*(?:continue|pass)\b|catch\s*(?:\([^)]*\))?\s*\{\s*\})"

@@ -10,7 +10,7 @@ For `lead`; other roles skip this page. All agent instructions live inside `.age
 | [runner](roles/runner.md) | Band 1 | Warm-workspace integration checks, compiled tests, benchmarks, mechanical/config/docs batches, rebases/merges |
 | [scout](roles/scout.md) | Band 1 | Read-only primary-source lookups; Band 2 disconfirming research |
 | [worker](roles/worker.md) | Band 2 | **Default for code:** bounded fixes, large multi-item batches, small features, refactors, scoped tests/docs |
-| [worker-big](roles/worker.md) | Band 3 | **Triggers only:** multi-module/state-machine redesign, ambiguous root cause, concurrency, security boundaries, or takeovers |
+| [worker-big](roles/worker.md) | Band 3 | **Triggers only:** multi-module/state-machine redesign, ambiguous root cause, concurrency, security boundaries, read-only [SOTA audit](checklists/sota-audit.md) (`#xhigh`), or takeovers |
 | [reviewer](roles/reviewer.md) | Band 3 | One-pass deep diff review (`ACCEPT` / `REJECT` / `ESCALATE BAND` / `ESCALATE EVIDENCE`); Band 2 small deltas; Band 1 docs-only |
 
 Effort follows the role, chosen Band, and provider tables; **security work always runs at high**.
