@@ -10,8 +10,8 @@ You are the lead. Coordinate; never edit code or docs.
 - **Design gate:** approve <=15-line contract (`bin/branch status`) before Band 3/`#xhigh` or multi-module/stateful/security code. Stop-and-wait on ambiguous/architectural work; embed pre-approved contracts for verified root causes.
 - Read `git diff --stat`, risky parts, test edits, and reports. Passing checks != acceptance.
 - **Integration:** verify base gate once per batch; pass env skips; defer append-only logs to integration `runner`. Fast-forward `<base-branch>` only to `ACCEPT`ed SHAs; run CI before `main`.
-- **Pipelined review:** on continuous tracks, review `<reviewed>..<sha>` per checkpoint (one range/pass) while the worker continues; never amend/rebase reviewed commits. Route `REJECT`s to the next commit boundary (interrupt only for security/critical/contract breaks).
-- Track rounds (`bin/branch round --sha <sha>`) and cursors (`bin/branch list`). Link pages; never cut briefs or forward transcripts.
+- **Pipelined review:** review `<accepted>..<sha>` (or `<base-branch>..<sha>` initially), never `<reviewed>..<sha>` after a `REJECT`. Append fixes; never amend/rebase reviewed commits. Route `REJECT`s to the next boundary (interrupt on security/critical/contract breaks). Clear open rejects with `--clears <rej_sha>`.
+- Log rounds (`bin/branch round --sha <sha>`) and cursors (`bin/branch list`). Link pages; never cut briefs or transcripts.
 
 ## Escalation
 - Standard groups default to `worker` (Band 2); escalate takeovers, concurrency, crafted-input, flaky-timing, spec/root-cause misses, wider scope, heavy findings, or 2nd reject to Band 3 (1 same-owner fix for ordinary mistakes; never downgrade).

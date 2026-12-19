@@ -51,7 +51,7 @@ usage() {
 usage:
   bin/branch [--branch NAME] init [--force] [--depends-on a,b] [--resource name] "<claim>" "<verify_cmd>" [checklist]
   bin/branch [--branch NAME] contract "<signatures>" "<3_failure_modes>" "<siblings>"
-  bin/branch [--branch NAME] round [--sha <commit>] <agent> <verdict> "<summary>"
+  bin/branch [--branch NAME] round [--sha <commit>] [--clears <sha>] <agent> <verdict> "<summary>"
   bin/branch [--branch NAME] status
   bin/branch list
   bin/branch metrics
@@ -260,6 +260,7 @@ PY
         ;;
     round)
         sha=""
+        clears=""
         pos_args=0
         a1=""; a2=""; a3=""
         while [ $# -gt 0 ]; do
@@ -270,6 +271,17 @@ PY
                     case $sha in
                         '' | -* | *..* | *[!A-Za-z0-9._:/-]*)
                             echo "branch: --sha must be a single commit/ref matching [A-Za-z0-9._:/-]+ (no leading '-' or '..')" >&2
+                            exit 2
+                            ;;
+                    esac
+                    shift 2
+                    ;;
+                --clears)
+                    [ $# -ge 2 ] || { echo "branch: --clears needs a commit" >&2; exit 2; }
+                    clears=$2
+                    case $clears in
+                        '' | -* | *..* | *[!A-Za-z0-9._:/-]*)
+                            echo "branch: --clears must be a single commit/ref matching [A-Za-z0-9._:/-]+ (no leading '-' or '..')" >&2
                             exit 2
                             ;;
                     esac
@@ -306,11 +318,30 @@ PY
         ts=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
         tmp=$(mktemp "$ledger.XXXXXX")
         if has_python; then
-            python3 - "$ledger" "$ts" "$agent" "$verdict" "$summary" "$sha" > "$tmp" <<'PY'
+            if python3 - "$ledger" "$ts" "$agent" "$verdict" "$summary" "$sha" "$clears" > "$tmp" <<'PY'
 import json, sys
-ledger, ts, agent, verdict, summary, sha = sys.argv[1:7]
+ledger, ts, agent, verdict, summary, sha, clears = sys.argv[1:8]
 with open(ledger, "r", encoding="utf-8") as f:
     obj = json.load(f)
+open_rej = obj.get("open_reject_sha")
+if agent == "reviewer" and verdict == "ACCEPT" and open_rej:
+    if not clears or clears != open_rej:
+        print(
+            f"branch: open reject at {open_rej}; review from <accepted>..<sha> and pass --clears {open_rej}",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    obj.pop("open_reject_sha", None)
+elif clears:
+    if not open_rej:
+        print("branch: --clears passed but no open reject exists", file=sys.stderr)
+        sys.exit(1)
+    if clears != open_rej:
+        print(f"branch: --clears {clears} does not match open reject {open_rej}", file=sys.stderr)
+        sys.exit(1)
+    print("branch: --clears is only valid on reviewer ACCEPT", file=sys.stderr)
+    sys.exit(2)
+
 rounds = obj.get("rounds")
 if not isinstance(rounds, list):
     rounds = []
@@ -323,13 +354,56 @@ if sha:
         obj["reviewed_sha"] = sha
         if verdict == "ACCEPT":
             obj["accepted_sha"] = sha
+        elif verdict == "REJECT" and not obj.get("open_reject_sha"):
+            obj["open_reject_sha"] = sha
+if clears:
+    entry["clears"] = clears
 rounds.append(entry)
 obj["rounds"] = rounds
 print(json.dumps(obj, ensure_ascii=False, separators=(",", ":")))
 PY
+            then
+                :
+            else
+                rc=$?
+                rm -f "$tmp"
+                exit "$rc"
+            fi
         else
+            cur_open=$(awk '{
+                kpat = "\"open_reject_sha\":\""
+                p = index($0, kpat)
+                if (p > 0) {
+                    rest = substr($0, p + length(kpat))
+                    q = index(rest, "\"")
+                    if (q > 0) print substr(rest, 1, q - 1)
+                }
+            }' "$ledger")
+            clear_open=0
+            if [ "$agent" = "reviewer" ] && [ "$verdict" = "ACCEPT" ] && [ -n "$cur_open" ]; then
+                if [ -z "$clears" ] || [ "$clears" != "$cur_open" ]; then
+                    rm -f "$tmp"
+                    echo "branch: open reject at $cur_open; review from <accepted>..<sha> and pass --clears $cur_open" >&2
+                    exit 1
+                fi
+                clear_open=1
+            elif [ -n "$clears" ]; then
+                rm -f "$tmp"
+                if [ -z "$cur_open" ]; then
+                    echo "branch: --clears passed but no open reject exists" >&2
+                    exit 1
+                fi
+                if [ "$clears" != "$cur_open" ]; then
+                    echo "branch: --clears $clears does not match open reject $cur_open" >&2
+                    exit 1
+                fi
+                echo "branch: --clears is only valid on reviewer ACCEPT" >&2
+                exit 2
+            fi
             sha_field=""
+            clears_field=""
             cursor_keys=""
+            set_open_val=""
             if [ -n "$sha" ]; then
                 sha_field=",\"sha\":\"$(esc "$sha")\""
                 if [ "$verdict" = "CHECKPOINT" ]; then
@@ -338,11 +412,15 @@ PY
                     cursor_keys="reviewed_sha,accepted_sha"
                 elif [ "$agent" = "reviewer" ] && [ "$verdict" = "REJECT" ]; then
                     cursor_keys="reviewed_sha"
+                    if [ -z "$cur_open" ]; then
+                        set_open_val="$sha"
+                    fi
                 fi
             fi
-            entry=$(printf '{"ts":"%s","agent":"%s","verdict":"%s","summary":"%s"%s}' \
-                "$ts" "$(esc "$agent")" "$(esc "$verdict")" "$(esc "$summary")" "$sha_field")
-            ENTRY_JSON="$entry" CURSOR_KEYS="$cursor_keys" CURSOR_VAL="$sha" awk '
+            [ -n "$clears" ] && clears_field=",\"clears\":\"$(esc "$clears")\""
+            entry=$(printf '{"ts":"%s","agent":"%s","verdict":"%s","summary":"%s"%s%s}' \
+                "$ts" "$(esc "$agent")" "$(esc "$verdict")" "$(esc "$summary")" "$sha_field" "$clears_field")
+            ENTRY_JSON="$entry" CURSOR_KEYS="$cursor_keys" CURSOR_VAL="$sha" SET_OPEN="$set_open_val" CLEAR_OPEN="$clear_open" awk '
             function set_cursor(ln, ckey, cval,    kpat, kpos, before, rest, qpos, cpos) {
                 kpat = "\"" ckey "\":\""
                 kpos = index(ln, kpat)
@@ -361,14 +439,39 @@ PY
                 }
                 return ln
             }
-            BEGIN { rep = ENVIRON["ENTRY_JSON"]; ckeys = ENVIRON["CURSOR_KEYS"]; cval = ENVIRON["CURSOR_VAL"] }
+            function del_cursor(ln, ckey,    kpat, kpos, before, rest, qpos) {
+                kpat = "\"" ckey "\":\""
+                kpos = index(ln, kpat)
+                if (kpos > 0) {
+                    before = substr(ln, 1, kpos - 1)
+                    rest = substr(ln, kpos + length(kpat))
+                    qpos = index(rest, "\",")
+                    if (qpos > 0) {
+                        return before substr(rest, qpos + 2)
+                    }
+                }
+                return ln
+            }
+            BEGIN {
+                rep = ENVIRON["ENTRY_JSON"]
+                ckeys = ENVIRON["CURSOR_KEYS"]
+                cval = ENVIRON["CURSOR_VAL"]
+                sopen = ENVIRON["SET_OPEN"]
+                copen = ENVIRON["CLEAR_OPEN"]
+            }
             {
                 line = $0
+                if (copen == "1") {
+                    line = del_cursor(line, "open_reject_sha")
+                }
                 if (ckeys != "") {
                     n = split(ckeys, arr, ",")
                     for (i = 1; i <= n; i++) {
                         line = set_cursor(line, arr[i], cval)
                     }
+                }
+                if (sopen != "") {
+                    line = set_cursor(line, "open_reject_sha", sopen)
                 }
                 empty = "\"rounds\":[]"
                 pos = index(line, empty)
@@ -387,21 +490,25 @@ PY
         mv "$tmp" "$ledger"
         mkdir -p "$metrics_dir"
         if has_python; then
-            python3 - "$ts" "$branch" "$agent" "$verdict" "$sha" >> "$metrics_dir/rounds.jsonl" <<'PY'
+            python3 - "$ts" "$branch" "$agent" "$verdict" "$sha" "$clears" >> "$metrics_dir/rounds.jsonl" <<'PY'
 import json, sys
-ts, branch, agent, verdict, sha = sys.argv[1:6]
+ts, branch, agent, verdict, sha, clears = sys.argv[1:7]
 row = {"ts": ts, "branch": branch, "agent": agent, "verdict": verdict}
 if sha:
     row["sha"] = sha
+if clears:
+    row["clears"] = clears
 print(json.dumps(row, ensure_ascii=False, separators=(",", ":")))
 PY
         else
             sha_json=""
+            clears_json=""
             [ -n "$sha" ] && sha_json=",\"sha\":\"$(esc "$sha")\""
-            printf '{"ts":"%s","branch":"%s","agent":"%s","verdict":"%s"%s}\n' \
-                "$ts" "$(esc "$branch")" "$(esc "$agent")" "$(esc "$verdict")" "$sha_json" >> "$metrics_dir/rounds.jsonl"
+            [ -n "$clears" ] && clears_json=",\"clears\":\"$(esc "$clears")\""
+            printf '{"ts":"%s","branch":"%s","agent":"%s","verdict":"%s"%s%s}\n' \
+                "$ts" "$(esc "$branch")" "$(esc "$agent")" "$(esc "$verdict")" "$sha_json" "$clears_json" >> "$metrics_dir/rounds.jsonl"
         fi
-        echo "branch: logged round ($agent -> $verdict${sha:+ @ $sha})"
+        echo "branch: logged round ($agent -> $verdict${sha:+ @ $sha}${clears:+ clears $clears})"
         ;;
     status)
         [ -f "$ledger" ] || { echo "branch: no ledger at $ledger" >&2; exit 1; }
@@ -431,6 +538,9 @@ parts = [
 acc = d.get("accepted_sha")
 if acc:
     parts.append(f"acc={acc}")
+rej = d.get("open_reject_sha")
+if rej:
+    parts.append(f"REJ={rej}")
 rev = d.get("reviewed_sha")
 if rev:
     parts.append(f"rev={rev}")

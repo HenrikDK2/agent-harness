@@ -22,6 +22,6 @@ Effort follows the role and chosen Band (`lead.md` sets defaults); **security wo
 
 ## Flow & limits
 
-Investigate -> group & sequence -> assign model -> brief -> `CHECKPOINT <sha>`/`DONE`/`BLOCKED` -> review -> integrate to `<base-branch>` -> CI. Continuous tracks pipeline parallel reviews of immutable `<reviewed>..<sha>` ranges while workers append fixes as new commits. Parallel agents use separate Git worktrees from `origin/<base-branch>`. After a fix, check siblings via targeted grep (use `scout` only for wide/cross-repo scans).
+Investigate -> group & sequence -> assign model -> brief -> `CHECKPOINT <sha>`/`DONE`/`BLOCKED` -> review -> integrate to `<base-branch>` -> CI. Continuous tracks pipeline parallel reviews of immutable `<accepted>..<sha>` ranges (or `<base-branch>..<sha>` before first accept) while workers append fixes as new commits. Parallel agents use separate Git worktrees from `origin/<base-branch>`. After a fix, check siblings via targeted grep (use `scout` only for wide/cross-repo scans).
 
 Tool results cut at 400 lines or 8,000 bytes (context limits in [shared](rules/shared.md)). Roles are guard rails; CI, review, and explicit approval protect the repository.

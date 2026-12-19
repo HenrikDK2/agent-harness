@@ -176,20 +176,44 @@ with tempfile.TemporaryDirectory() as td:
     tmp = pathlib.Path(td)
     subprocess.run(["git", "-C", td, "init", "-q", "-b", "main"], check=True)
 
-    # bin/branch python + awkward newline fallback + trailing flags + --sha cursors
+    # bin/branch python + awk fallback + open_reject_sha gate + --clears + trailing flags + --sha cursors
     subprocess.run([branch_bin, "--branch", "a", "init", "c1", "t1", "--depends-on", "x,y", "--resource", "r1"], cwd=td, check=True, stdout=subprocess.DEVNULL)
     subprocess.run([branch_bin, "--branch", "a", "contract", "s", "m", "sib"], cwd=td, check=True, stdout=subprocess.DEVNULL)
     subprocess.run([branch_bin, "--branch", "a", "round", "--sha", "111aaaa", "worker", "CHECKPOINT", "w1"], cwd=td, check=True, stdout=subprocess.DEVNULL)
     subprocess.run([branch_bin, "--branch", "a", "round", "--sha", "222bbbb", "worker", "ESCALATE", "stuck"], cwd=td, check=True, stdout=subprocess.DEVNULL)
     subprocess.run([branch_bin, "--branch", "a", "round", "--sha", "333cccc", "reviewer", "REJECT", "fix"], cwd=td, check=True, stdout=subprocess.DEVNULL)
+    # Second REJECT must preserve earliest un-cleared open_reject_sha (333cccc)
+    subprocess.run([branch_bin, "--branch", "a", "round", "--sha", "355cccc", "reviewer", "REJECT", "still broken"], cwd=td, check=True, stdout=subprocess.DEVNULL)
     da = json.loads(subprocess.check_output([branch_bin, "--branch", "a", "status"], cwd=td, text=True))
-    if da.get("checkpoint_sha") != "111aaaa" or da.get("reviewed_sha") != "333cccc" or "accepted_sha" in da:
+    if (
+        da.get("checkpoint_sha") != "111aaaa"
+        or da.get("reviewed_sha") != "355cccc"
+        or da.get("open_reject_sha") != "333cccc"
+        or "accepted_sha" in da
+    ):
         errors.append(f"bin/branch cursor mismatch after REJECT: {da}")
-    subprocess.run([branch_bin, "--branch", "a", "round", "--sha", "444dddd", "reviewer", "ACCEPT", "ok"], cwd=td, check=True, stdout=subprocess.DEVNULL)
+    # ACCEPT without --clears, without --sha, or with wrong --clears must fail
+    for blocked_acc in (
+        [branch_bin, "--branch", "a", "round", "--sha", "444dddd", "reviewer", "ACCEPT", "skip"],
+        [branch_bin, "--branch", "a", "round", "reviewer", "ACCEPT", "skip-no-sha"],
+        [branch_bin, "--branch", "a", "round", "--sha", "444dddd", "--clears", "355cccc", "reviewer", "ACCEPT", "wrong"],
+    ):
+        r_blk = subprocess.run(blocked_acc, cwd=td, capture_output=True, text=True)
+        if r_blk.returncode != 1:
+            errors.append(f"bin/branch expected rc=1 for un-cleared ACCEPT {blocked_acc[3:]}, got {r_blk.returncode}")
+    list_rej = subprocess.check_output([branch_bin, "list"], cwd=td, text=True)
+    if "REJ=333cccc" not in list_rej:
+        errors.append(f"bin/branch list missing REJ=333cccc: {list_rej!r}")
+    subprocess.run([branch_bin, "--branch", "a", "round", "--sha", "444dddd", "--clears", "333cccc", "reviewer", "ACCEPT", "ok"], cwd=td, check=True, stdout=subprocess.DEVNULL)
+    da2 = json.loads(subprocess.check_output([branch_bin, "--branch", "a", "status"], cwd=td, text=True))
+    if "open_reject_sha" in da2 or da2.get("accepted_sha") != "444dddd":
+        errors.append(f"bin/branch did not clear open_reject_sha on ACCEPT: {da2}")
     list_out = subprocess.check_output([branch_bin, "list"], cwd=td, text=True)
     for needle in ("acc=444dddd", "rev=444dddd", "chk=111aaaa", "deps=x,y\tres=r1"):
         if needle not in list_out:
             errors.append(f"bin/branch list missing '{needle}': {list_out!r}")
+    if "REJ=" in list_out:
+        errors.append(f"bin/branch list kept stale REJ=: {list_out!r}")
 
     for bad_cmd in (
         [branch_bin, "--branch", "a", "init", "--force", "c", "t", "--bogus"],
@@ -197,6 +221,7 @@ with tempfile.TemporaryDirectory() as td:
         [branch_bin, "--branch", "a", "round", "--sha", "-foo", "worker", "CHECKPOINT", "m"],
         [branch_bin, "--branch", "a", "round", "--sha", 'abc"def', "worker", "CHECKPOINT", "m"],
         [branch_bin, "--branch", "a", "round", "--sha", "a..b", "worker", "CHECKPOINT", "m"],
+        [branch_bin, "--branch", "a", "round", "--clears", "a..b", "reviewer", "ACCEPT", "m"],
         [branch_bin, "--branch", "a", "round", "--", "worker", "CHECKPOINT", "m", "extra"],
     ):
         br = subprocess.run(bad_cmd, cwd=td, capture_output=True, text=True)
@@ -210,7 +235,11 @@ with tempfile.TemporaryDirectory() as td:
     subprocess.run([str(nopy), "--branch", "c", "contract", "s2", "m2", "sib2"], cwd=td, check=True, stdout=subprocess.DEVNULL)
     subprocess.run([str(nopy), "--branch", "c", "round", "--sha", "aaa1111", "worker", "CHECKPOINT", "ok"], cwd=td, check=True, stdout=subprocess.DEVNULL)
     subprocess.run([str(nopy), "--branch", "c", "round", "--sha", "bbb2222", "reviewer", "REJECT", "fix"], cwd=td, check=True, stdout=subprocess.DEVNULL)
-    subprocess.run([str(nopy), "--branch", "c", "round", "--sha", "ccc3333", "reviewer", "ACCEPT", "ok"], cwd=td, check=True, stdout=subprocess.DEVNULL)
+    subprocess.run([str(nopy), "--branch", "c", "round", "--sha", "bbb3333", "reviewer", "REJECT", "still bad"], cwd=td, check=True, stdout=subprocess.DEVNULL)
+    r_nopy_blk = subprocess.run([str(nopy), "--branch", "c", "round", "--sha", "ccc3333", "reviewer", "ACCEPT", "skip"], cwd=td, capture_output=True, text=True)
+    if r_nopy_blk.returncode != 1:
+        errors.append(f"bin/branch awk fallback allowed un-cleared ACCEPT: rc={r_nopy_blk.returncode}")
+    subprocess.run([str(nopy), "--branch", "c", "round", "--sha", "ccc3333", "--clears", "bbb2222", "reviewer", "ACCEPT", "ok"], cwd=td, check=True, stdout=subprocess.DEVNULL)
     raw_c = subprocess.check_output([str(nopy), "--branch", "c", "status"], cwd=td, text=True)
     if len(raw_c.splitlines()) != 1:
         errors.append("bin/branch awk fallback emitted multi-line JSON")
@@ -221,6 +250,7 @@ with tempfile.TemporaryDirectory() as td:
         or dc.get("checkpoint_sha") != "aaa1111"
         or dc.get("reviewed_sha") != "ccc3333"
         or dc.get("accepted_sha") != "ccc3333"
+        or "open_reject_sha" in dc
     ):
         errors.append(f"bin/branch awk fallback mismatch: {dc}")
 
@@ -245,12 +275,20 @@ with tempfile.TemporaryDirectory() as td:
     if not haiku_lines or "est=n/a" not in haiku_lines[0]:
         errors.append(f"bin/branch metrics billed Haiku >100k instead of n/a: {haiku_lines}")
 
-    # bin/peek find strict <=8000 byte cap & invalid regex error
+    # bin/peek read/find/outline strict <=8000 byte cap & invalid regex error
     minified = tmp / "min.js"
     minified.write_text("NEEDLE" + "x" * 12000 + "\n")
     pout = subprocess.check_output([peek_bin, "find", "NEEDLE", str(minified)], text=True)
     if len(pout.encode("utf-8")) > 8000 or "capped at 8000 bytes" not in pout:
         errors.append(f"bin/peek find exceeded 8000 bytes: {len(pout.encode('utf-8'))}")
+    rout = subprocess.check_output([peek_bin, "read", str(minified), "1", "10"], text=True)
+    if len(rout.encode("utf-8")) > 8000 or "capped at 8000 bytes" not in rout:
+        errors.append(f"bin/peek read exceeded 8000 bytes: {len(rout.encode('utf-8'))}")
+    big_md = tmp / "big.md"
+    big_md.write_text("# " + "H" * 12000 + "\n")
+    oout = subprocess.check_output([peek_bin, "outline", str(big_md)], text=True)
+    if len(oout.encode("utf-8")) > 8000 or "outline capped at" not in oout:
+        errors.append(f"bin/peek outline exceeded 8000 bytes: {len(oout.encode('utf-8'))}")
     bad_re = subprocess.run([peek_bin, "find", "[unclosed", str(minified)], capture_output=True, text=True)
     if bad_re.returncode != 2:
         errors.append(f"bin/peek find invalid regex expected rc=2, got {bad_re.returncode}")

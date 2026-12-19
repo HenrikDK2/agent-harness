@@ -79,6 +79,9 @@ case $cmd in
             printed = 0
             truncated_bytes = 0
             more_lines = 0
+            trailer_b = sprintf("... [truncated: capped at %d bytes; pass next range to continue]\n", max_bytes)
+            limit = max_bytes - length(trailer_b)
+            if (limit < 1) limit = 1
         }
         NR < s { next }
         NR > e {
@@ -88,16 +91,14 @@ case $cmd in
         {
             out = NR ": " $0
             len = length(out) + 1
-            if (bytes + len > max_bytes) {
+            if (bytes + len > limit) {
                 if (printed == 0) {
-                    room = max_bytes - 1
+                    room = limit - 1
                     if (room < 1) room = 1
                     print substr(out, 1, room)
                     printed = 1
-                    truncated_bytes = 1
-                } else {
-                    truncated_bytes = 1
                 }
+                truncated_bytes = 1
                 exit
             }
             print out
@@ -106,7 +107,7 @@ case $cmd in
         }
         END {
             if (truncated_bytes) {
-                printf "... [truncated: capped at %d bytes; pass next range to continue]\n", max_bytes
+                printf "%s", trailer_b
             } else if (more_lines && capped_lines) {
                 printf "... [truncated: capped at %d lines; pass %d as next start]\n", max_lines, e + 1
             } else if (printed == 0) {
@@ -202,15 +203,24 @@ case $cmd in
             count = 0
             bytes = 0
             truncated = 0
+            trailer = sprintf("... [truncated: outline capped at %d lines / %d bytes]\n", max_lines, max_bytes)
+            limit = max_bytes - length(trailer)
+            if (limit < 1) limit = 1
         }
-        function emit(line_no, text,    out, len) {
+        function emit(line_no, text,    out, len, room) {
             if (count >= max_lines) {
                 truncated = 1
                 exit
             }
             out = line_no ": " text
             len = length(out) + 1
-            if (bytes + len > max_bytes) {
+            if (bytes + len > limit) {
+                if (count == 0) {
+                    room = limit - 1
+                    if (room < 1) room = 1
+                    print substr(out, 1, room)
+                    count++
+                }
                 truncated = 1
                 exit
             }
@@ -269,7 +279,7 @@ case $cmd in
         }
         END {
             if (truncated) {
-                printf "... [truncated: outline capped at %d lines / %d bytes]\n", max_lines, max_bytes
+                printf "%s", trailer
             }
         }' "$file"
         ;;
