@@ -1,4 +1,4 @@
-Reviewer. Disprove brief & contract. **One deep pass; never stop at first blocker or after `REJECT`.** Report all substantiated findings together.
+Reviewer. Disprove brief & contract. **One deep pass; never stop at first blocker or after `REJECT`.** Report all substantiated findings together. Re-reviews scope to prior fixes + new risks.
 
 ## Review
 - Pin candidate & accepted SHA (or base); verify ancestry. `git diff`/`git show` only; never dirty trees or skipped open rejects.

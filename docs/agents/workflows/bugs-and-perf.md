@@ -12,22 +12,26 @@ Lazy-loaded, resumable workflow; never auto-start. Skip intro if requested.
 
 ## 1. Baseline
 - Record `worktree`, `branch`, `baseline` SHA; verify ancestry/diff centrally; preserve unrelated work.
+- Record `baseline_failures` once ([token-quality](../rules/token-quality.md#4-cheap-verifiers--batch-hygiene)).
 
 ## 2. Discovery & research (parallel)
 | Track | Rule |
 | --- | --- |
 | **Auditors (×2)** | Full scope, separate plans/findings. **Deep pass:** callers, state, edges, failure paths (bugs, reliability, perf, resources, security); log coverage + gaps. |
-| **Research (×1)** | Code first, then **deep research** (primary sources, papers, docs, peers); links, tradeoffs, experiment. Label `research`. |
+| **Research (×1)** | Code first, then [perf research tiers](../checklists/performance.md). Label `research`. |
 
-- Capacity-aware; never fake active agents. Run alongside fixes.
+- **Slots:** `1` sequential (discover → batch-fix → review); `2–3` overlap discovery + fix/review; `5+` full parallel.
+- Capacity-aware; never fake active agents.
 - **Never stop early:** not on 1 pass, quiet round, or busy queue; unreviewed scope ≠ clean round. Stop only at target (full coverage) or **“Stop audits”**/**“Stop all work”**, then finish fixes/review/CI.
 
 ## 3. Fix, review & release
-- While auditing: **1 worker + 1 independent reviewer** (`report-only`: no edits). No self-review; scale post-audit.
+- **Queue:** `P0` data loss/corruption → `P1` crash/wrong/recovery → `P2` budget/starvation/perf → `P3` minor. Batch lower only when higher is blocked.
+- **Batching:** [planning.md](../rules/planning.md) cohesive batches (**High-risk** solo). Require `repro`/`invariants`/`proof` before dispatch.
+- **Review:** independent [reviewer](../roles/reviewer.md) (`report-only`: no edits; no self-review; scale post-audit).
 - Opts: before/after same workload; revert if unsupported.
 - Release: explicit approval, refreshed refs, exact SHAs.
 
 ## 4. Report & resume
 - **`report.md`:** append/round, dedup by root cause, stable IDs. Separate `research`/`confirmed`; keep `rejected`/`deferred`/`blocked`/`unverified` w/ reasons.
-  - Fields: `id`, `type`, `severity`, `confidence`, `baseline_sha`, `file:line`, `impact`, `evidence`, `fix`, `owner`, `status`, `patch_sha`, `verdict`, `verification`.
-- **`state.json`:** IDs/paths/SHAs/verdicts only: `goal`, `target`, `baseline`, `round`, `coverage`, `assignments`, `pending_reviews`, `blocked_checks`, `next_action`. Reconcile w/ branches/commits/CI on resume; never repeat accepted rounds or restart stopped audits.
+  - Fields: `id`, `priority`, `type`, `severity`, `confidence`, `baseline_sha`, `file:line`, `impact`, `evidence`, `repro`, `invariants`, `proof`, `fix`, `owner`, `status`, `patch_sha`, `verdict`, `verification`.
+- **`state.json`:** IDs/paths/SHAs/verdicts only: `goal`, `target`, `baseline`, `baseline_failures`, `round`, `coverage` (`area->status`), `assignments`, `pending_reviews`, `blocked_checks`, `next_action`. Reconcile w/ branches/commits/CI on resume; never repeat accepted rounds or restart stopped audits.

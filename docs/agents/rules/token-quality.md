@@ -17,4 +17,4 @@ Group via [planning](planning.md) first, then pick role + `band` (`1`/`2`/`3`). 
 
 ## 4. Cheap verifiers & batch hygiene
 - Workers run non-compiling checks (<10s), skip heavy builds/`<project-gate>`/mutation checks (except warm-build tuning); `reviewer` audits diffs in parallel while workers start next independent phase.
-- Batch `ACCEPT`ed groups in one warm `runner` (shared cache) for `<project-gate>` + compiled tests; full suites in CI. Verify base gate once/batch, list env skips, apply Rule of Two ([rejects](../checklists/rejects.md)).
+- Batch `ACCEPT`ed groups in one warm `runner` (shared cache) for `<project-gate>` + compiled tests; full suites in CI. Verify base gate once/batch (record known baseline failures by rule/file/summary; block only new/regressed failures during fixes; full gate still required before landing), list env skips, apply Rule of Two ([rejects](../checklists/rejects.md)).

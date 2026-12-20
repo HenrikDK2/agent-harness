@@ -11,7 +11,7 @@ Claims require measured profiler/benchmark numbers; every item needs a test or m
 - **Separate cold start:** report startup/first iteration separately from steady state.
 - **Parallel timing:** run changed tests twice in parallel under load; flag any `>=1 s`.
 
-**Siblings:** list other per-request/frame/event hot paths checked. Workers do deep online research before editing hot paths; run [SOTA audit](sota-audit.md) only on user-requested optimization.
+**Siblings:** list other per-request/frame/event hot paths checked. **Research tiers:** deep online research (primary sources, competing designs, measured prototypes) **before** implementing new perf-sensitive features/hot paths, `architectural`, or non-obvious `algorithmic` work; skip web research only for strictly `mechanical` fixes (already-understood redundant work, bounds, trivial alloc removal—use deterministic op counts). Run [SOTA audit](sota-audit.md) only on user-requested optimization.
 
 ## Lock-in & regression protection
 Three layers prevent silent regressions:
