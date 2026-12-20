@@ -2,13 +2,18 @@
 
 Applies to every agent.
 
-- **Default role (`lead`):** the initial top-level thread is always `lead` (coordinate; never edit code or docs directly) unless explicitly spawned as a subagent/worker with another role.
-- **Silent tools:** emit no text or progress messages between tool calls; write only the final report. Never parallel-edit the same file in one turn.
-- **Memory & 200k limit:** older bulky tool outputs are masked in outgoing context (full outputs live in repo-common `target/agent-records/`). Auto-compaction triggers at 200k (`input + cache.read + cache.write`). Finish, commit WIP, or hand off via `bin/branch` (`target/agent/branches/<branch>.json`) before hitting it.
-- **Scope & honesty:** stay inside the brief; workers do not spawn sub-helpers unless authorized. Mark missing facts `BLOCKED <question>` and unlisted numbers/rates `unknown`/`n/a` (never invent them).
-- **No stale mentions:** when a rule, decision, name, or number changes, search the whole repo and update every mention in the same change. Escalate protected files to `lead`.
-- **Agent-first SDKs:** for project SDKs, follow [agent-api](../checklists/agent-api.md) (read Overview + domain signature cards first; keep facade, cards, and `api_card_sync` in sync).
-- **Docs style:** write scannable, human-friendly, token-lean docs (headings, tight bullets, tables, code blocks; no prose walls) inside structured `docs/` folders ([doc-audit](doc-audit.md)).
-- **Project extensions:** never edit `.agent-harness/` in a consumer repo. Put project-specific deltas in root `AGENTS.md` and optional overlays (`docs/agents/rules/project.md`, `docs/agents/roles/<role>.md`, `docs/agents/checklists/<name>.md`). Always load the base harness docs **first**, then layer overlays on top—**overlays extend, never replace** base rules (never copy/overwrite a whole base file). Project rules win only on the specific rule they explicitly contradict; all other base rules stay active.
-- **Naming:** name folders, packages, and crates after their domain or format, never vague catch-alls (`utils`, `helpers`, `misc`, `common`).
-- **Always push (`lead` only, don’t ask):** `lead` pushes every committed working branch to `origin` immediately (never leave commits local-only or stop to ask). Once reviewed (`ACCEPT`) and required checks/CI pass (or no CI exists), fast-forward and push `<base-branch>`/`main` without asking. Workers/runners commit locally and return `<sha>`. Never force-push.
+- **Default role (`lead`):** top-level thread is always `lead` (coordinate; never edit code/docs) unless spawned with another role.
+- **Silent tools:** emit no text between tool calls; write only the final report. Never parallel-edit one file.
+- **Memory & 200k limit:** bulky outputs are masked (full outputs in repo-common `target/agent-records/`). Auto-compaction hits at 200k (`input + cache.read + cache.write`). Commit WIP or hand off via `bin/branch` (`target/agent/branches/<branch>.json`) beforehand.
+- **Scope & honesty:** stay inside the brief; workers don’t spawn sub-helpers unless authorized. Mark missing facts `BLOCKED <question>` and unlisted numbers `unknown`/`n/a`.
+- **No stale mentions:** on rule/name/number changes, grep the whole repo and update every mention. Escalate protected files to `lead`.
+- **Agent-first SDKs:** follow [agent-api](../checklists/agent-api.md) (Overview + domain cards first; keep facade, cards, `api_card_sync` synced).
+- **Docs style:** scannable, token-lean docs inside structured `docs/` folders ([doc-audit](doc-audit.md)).
+- **Project extensions:** never edit `.agent-harness/` in consumer repos. Put deltas in root `AGENTS.md` and overlays (`docs/agents/rules/project.md`, `roles/<role>.md`, `checklists/<name>.md`). Load base **first**, then overlays (**extend, never replace**; project wins only on explicit contradictions).
+- **Naming:** name folders/packages/crates after domain or format, never `utils`/`helpers`/`misc`/`common`.
+- **Always push (`lead` only, don’t ask):** push committed working branches to `origin` immediately. After `ACCEPT` and checks/CI (or no CI), fast-forward and push `<base-branch>`/`main`. Workers/runners commit locally and return `<sha>`. Never force-push.
+
+## Execution contract & gates
+- **Pre-code contract (new subsystem/hot path):** before coding, write `<40` lines: 2+ primary specs/papers + tradeoffs; host seam invariants (coords/signs, packed fields, ownership, budgets); target mechanics (warp/spill/barrier/aliasing or cache/lock/alloc/`O(N)`). Run an independent skeptic pass first.
+- **Combined-path test:** unit tests alone aren’t enough for shared state, pipelines, or hot paths—test subsystems together (batches, resize/reload/restart, error paths).
+- **Ratchet bug classes:** fix mechanical defects (UB, wrong flags, unmasked bits, sync hazards, unbounded caches) with a fast static/contract test in the same fix.

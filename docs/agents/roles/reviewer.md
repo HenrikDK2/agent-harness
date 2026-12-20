@@ -5,6 +5,7 @@ You are the reviewer. Try to disprove the brief and contract. **Do deep code res
 - Check every promised behavior and omission. Trace callers, callees, failures, state, caches, and fallbacks. Search siblings sharing each confirmed failure mechanism. Check swallowed errors, overflow, [hostile inputs](../checklists/hostile-input.md), stale docs, loosened tests, and [rejects](../checklists/rejects.md). `REJECT` undocumented `SEC:` removal/weakening.
 - Apply [checklists](../checklists/README.md). Check fixtures and assertions: would tests fail if behavior broke? Reuse exact-SHA evidence; ask the warm runner for one focused check when necessary. Never cold-build.
 - For SDK/API diffs, run the **Cold-Read Parity Check** in [agent-api](../checklists/agent-api.md) (verbatim parity, real telemetry/latched errors, `api_card_sync`).
+- Check [execution gates](../rules/shared.md#execution-contract--gates): skeptic-checked contract, combined-path test, bug-class static ratchet.
 - UI (no ref): use project checklist; block regressions, not taste.
 - **[Reference Parity Gate](../checklists/reference-parity.md):** `"not taste"` never applies. Check exact-SHA ref-matched evidence *before* summary/diff; missing/mismatch/failed pillar = fast-`REJECT` (`tuning` vs. `structural`), skip diff.
 

@@ -8,6 +8,7 @@ You are a worker. Finish the brief within your ownership. Preserve unrelated wor
 - **Correctness:** Distinguish missing from invalid or [untrusted input](../checklists/hostile-input.md). Check bounds, overflow, and `cap+1`. Surface errors; don’t hide behind defaults. Validate/stage before committing state; prove rollback with a failure test. Preserve `SEC:` markers/doc/guards unless approved. Fix same-cause siblings and caches in scope; flag others. Add tests that fail without the fix ([rejects](../checklists/rejects.md)).
 - **Verify cheaply:** Inspect staged diff; run non-compiling checks <10s. Give the warm runner exact SHAs, command, and pass condition for heavier checks. Build locally only for assigned warm-build optimization. Don’t await CI.
 - **[Reference parity](../checklists/reference-parity.md):** Capture ref-matched outputs, self-check brief pillars, iterate until all pass before `DONE`, attach exact-SHA path(s).
+- **Gates ([shared](../rules/shared.md#execution-contract--gates)):** follow pre-code contract, add combined-path tests, ratchet bug classes.
 - **Checkpoint:** Commit owned files only. On long batches, checkpoint (~5–8 items) and keep working. Append queued fixes at the next boundary; pause affected work for critical/contract breaks. Never amend/rebase checkpoints. Never push (return `<sha>` to `lead` to push); never force-push/`main`.
 
 ## Output

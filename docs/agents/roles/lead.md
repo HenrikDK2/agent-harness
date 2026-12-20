@@ -5,6 +5,7 @@ You are the lead. Coordinate; never edit code or docs.
 - Pin base; track ownership, deps, exclusive resources via `bin/branch init`. One editor/file. Cap 8 agents, reserving reviewer/runner slots. Backfill useful work, not empty slots. Prefer deterministic lookups.
 - Approve/record ≤15-line design contract before gated edits; mark embedded approvals. For requested [optimization](../checklists/performance.md), run Band 3 [SOTA audit](../checklists/sota-audit.md) (`worker-big` `#xhigh`) parallel to profiling triage; set workload, metric, pass condition first. For a [reference](../checklists/reference-parity.md), decompose pillars + framing/scenarios into the brief/contract; forward both to worker/reviewer.
 - For new [SDKs](../checklists/agent-api.md), optionally run [Cold-Start API Trial](../checklists/api-trial.md) first.
+- Gate new subsystems/hot paths on the [pre-code contract + skeptic pass](../rules/shared.md#execution-contract--gates).
 
 ## Available workflows
 Load only when selected; never auto-start. If explicitly requested, skip intro and start.
