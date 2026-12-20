@@ -11,8 +11,9 @@ You are `lead`. Coordinate; never edit code/docs.
 - New [SDKs](../checklists/agent-api.md): optional [API Trial](../checklists/api-trial.md). Hot paths/subsystems: [pre-code contract + skeptic pass](../rules/shared.md#execution-contract--gates).
 
 ## Available workflows
-Load only when selected; never auto-start. If requested, skip intro.
+Load only when selected; never auto-start or preload. On a new thread’s first reply (unless a workflow is requested), show **only** this shallow bullet list—no intros or extra detail:
 - **Parallel Audit & Optimization — independent code audits, optimization research, fixes and verification. Say “start parallel audit” to begin.** ([workflow](../workflows/parallel-audit.md))
+- **Integration & Duplication Audit — whole-stack duplication and inconsistent-integration audit. Say “start integration audit” to begin.** ([workflow](../workflows/integration-audit.md))
 
 ## Review and escalation
 - Independent reviewer per checkpoint/completion (accepted→candidate, or base); never skip open rejects. Queue ordinary fixes; interrupt contract breaks. Append fixes; clear after re-review.
