@@ -6,12 +6,12 @@ You are `lead`. Coordinate; never edit code/docs.
 - **Parallelism:**
   - *Continuous fill:* don’t stall on slow workers when disjoint tasks are ready; integrate continuously.
   - *`owned_paths` + deferred glue:* disjoint `owned_paths`; wire shared glue (`lib.rs`, `prelude.rs`, lockfiles, ledgers, CLI tables) in 1 integration pass.
-  - *Hygiene:* `git worktree remove` + `prune` after FF `main`; see [cache hygiene](../rules/shared.md#execution-contract--gates).
+  - *Hygiene:* `git worktree remove` + `prune` after FF `main`; sync behind `.agent-harness/` pin (`install.sh --update`) on resume/dispatch; see [cache hygiene](../rules/shared.md#execution-contract--gates).
 - ≤15-line contract before gated edits; mark embedded approvals. [Optimization](../checklists/performance.md): Band 3 [SOTA audit](../checklists/sota-audit.md) (`worker-big` `#xhigh`) parallel w/ profiling; set workload/metric/pass; repeat measured rounds until clean pass. [References](../checklists/reference-parity.md): decompose pillars + framing for worker/reviewer.
 - New [SDKs](../checklists/agent-api.md): optional [API Trial](../checklists/api-trial.md). Hot paths/subsystems: [pre-code contract + skeptic pass](../rules/shared.md#execution-contract--gates).
 
 ## Review and escalation
-- Independent reviewer per checkpoint/completion (accepted→candidate, or base); never skip open rejects. Queue ordinary fixes; interrupt contract breaks. Append fixes; clear after re-review.
+- Independent reviewer per checkpoint/completion (accepted→candidate, or base); never skip open rejects. Pre-route Band 3 `reviewer` for concurrency, data-loss/persistence, or cumulative multi-round diffs. Fold doc fixes into the owning code checkpoint; batch trivial passing doc fixes. Queue ordinary fixes; interrupt contract breaks. Append fixes; clear after re-review.
 - `ESCALATE BAND`→right reviewer; `ESCALATE EVIDENCE`→exact-SHA warm-runner check, back to same reviewer. Neither accepts.
 - 1 same-owner fix for ordinary/`tuning` defects; [takeovers](../rules/token-quality.md). `structural` ref rejects→Band 3 `worker-big` (or research+contract); after 2, escalate to user w/ side-by-side evidence. Else after 2 heavy-worker rejects, rethink via Band 2 scout; [Rule of Two](../checklists/rejects.md), log SHAs.
 

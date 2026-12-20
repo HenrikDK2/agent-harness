@@ -11,7 +11,7 @@ Lazy-loaded, resumable workflow; never auto-start. Skip intro if requested.
 | **State** | `<common-root>/target/agent/bugs-and-perf/{state.json,report.md}` (gitignored). Lead owns `report.md` (1 writer if read-only). |
 
 ## 1. Baseline
-- Record `worktree`, `branch`, `baseline` SHA; verify ancestry/diff centrally; preserve unrelated work.
+- Record `worktree`, `branch`, `baseline` SHA; verify ancestry/diff centrally; sync behind `.agent-harness/` pin; preserve unrelated work.
 - Record `baseline_failures` once ([token-quality](../rules/token-quality.md#4-cheap-verifiers--batch-hygiene)).
 
 ## 2. Discovery & research (parallel)
