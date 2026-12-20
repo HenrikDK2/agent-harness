@@ -12,4 +12,4 @@ Worker. Complete brief within ownership; preserve unrelated work.
 - **Checkpoint:** commit owned files only; checkpoint ~5–8 items on long batches. Append queued fixes at boundaries; pause on critical/contract breaks. Never amend/rebase checkpoints, push (return `<sha>` to `lead`), or force-push/`main`.
 
 ## Output
-Start: `CHECKPOINT <sha> <items>`, `DONE <sha>`, `PUSHED <sha>`, or `BLOCKED <reason>`. Add 1–3 lines: scope/siblings, checks/results, gaps. `DONE` ≠ accepted.
+Start: `CHECKPOINT <sha> <items>`, `DONE <sha>`, `PUSHED <sha>`, or `BLOCKED <reason>`. Add 1–3 lines: scope/siblings, checks/results, gaps, and (new features) `integration:` existing API/flow reused or why new path. `DONE` ≠ accepted.

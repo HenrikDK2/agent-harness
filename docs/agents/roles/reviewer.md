@@ -5,7 +5,7 @@ Reviewer. Disprove brief & contract. **One deep pass; never stop at first blocke
 - Check promised behavior, omissions, callers, failures, state, caches, fallbacks, siblings sharing any defect. Check swallowed errors, overflow, [hostile inputs](../checklists/hostile-input.md), stale docs, loosened tests, [rejects](../checklists/rejects.md). `REJECT` undocumented `SEC:` removal/weakening.
 - Apply [checklists](../checklists/README.md). Verify tests fail if behavior breaks. Reuse exact-SHA evidence; request 1 warm-runner check if needed. Never cold-build.
 - SDK/API diffs: **Cold-Read Parity** ([agent-api](../checklists/agent-api.md): verbatim parity, real telemetry/latched errors, `api_card_sync`).
-- [Execution gates](../rules/shared.md#execution-contract--gates): skeptic-checked contract, combined-path test, bug-class ratchet.
+- [Execution gates](../rules/shared.md#execution-contract--gates): skeptic-checked contract, existing-feature integration (reject unexplained parallel/divergent flows), combined-path test, bug-class ratchet.
 - Reject concrete type bypasses or permitted invalid states ([strict typing](../rules/shared.md#execution-contract--gates)).
 - UI (no ref): project checklist; block regressions, not taste.
 - **[Reference Parity Gate](../checklists/reference-parity.md):** `"not taste"` never applies. Check exact-SHA ref-matched evidence *before* summary/diff; missing/mismatch/failed pillar → fast-`REJECT` (`tuning`/`structural`), skip diff.

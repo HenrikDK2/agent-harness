@@ -14,6 +14,7 @@ All agents.
 - **Always push (`lead` only, don’t ask):** push branches to `origin` immediately; FF/push `<base-branch>`/`main` after `ACCEPT` + checks/CI (or no CI). Others return `<sha>`. Never force-push.
 
 ## Execution contract & gates
+- **Integrate with existing:** extend/reuse existing features, state, APIs, and flows before adding new ones; justify any new parallel path.
 - **Pre-code contract (new subsystem/hot path):** `<40` lines: 2+ primary specs/papers + tradeoffs; host invariants (coords/signs, packed fields, ownership, budgets); runtime mechanics (warp/spill/barrier/aliasing or cache/lock/alloc/`O(N)`). Skeptic pass first.
 - **Combined-path test:** test shared state, pipelines, hot paths together (batches, resize/reload/restart, errors)—not units alone.
 - **Ratchet bug classes:** pair mechanical fixes (UB, flags, unmasked bits, sync hazards, unbounded caches) with fast static/contract tests.
