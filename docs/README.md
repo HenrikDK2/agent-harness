@@ -7,8 +7,8 @@ Top-level index (`<docs-index>`) for `agent-harness` documentation.
 - **[Agent guide](agents/README.md):** role matrix, workflow, and hard limits.
 - **Rules (`agents/rules/`):** [shared](agents/rules/shared.md), [shared-shell](agents/rules/shared-shell.md), [planning](agents/rules/planning.md), [token-quality](agents/rules/token-quality.md), [doc-audit](agents/rules/doc-audit.md).
 - **Roles (`agents/roles/`):** [lead](agents/roles/lead.md), [worker](agents/roles/worker.md), [reviewer](agents/roles/reviewer.md), [runner](agents/roles/runner.md), [scout](agents/roles/scout.md).
-- **Checklists (`agents/checklists/`):** [index](agents/checklists/README.md), [rejects](agents/checklists/rejects.md), [performance](agents/checklists/performance.md), [hostile-input](agents/checklists/hostile-input.md), [agent-api](agents/checklists/agent-api.md), [api-trial](agents/checklists/api-trial.md), [sota-audit](agents/checklists/sota-audit.md).
-- **Workflows (`agents/workflows/`):** [parallel-audit](agents/workflows/parallel-audit.md).
+- **Checklists (`agents/checklists/`):** [index](agents/checklists/README.md), [rejects](agents/checklists/rejects.md), [performance](agents/checklists/performance.md), [hostile-input](agents/checklists/hostile-input.md), [agent-api](agents/checklists/agent-api.md), [api-trial](agents/checklists/api-trial.md), [sota-audit](agents/checklists/sota-audit.md), [reference-parity](agents/checklists/reference-parity.md).
+- **Workflows (`agents/workflows/`):** [parallel-audit](agents/workflows/parallel-audit.md), [integration-audit](agents/workflows/integration-audit.md).
 - **Providers (`agents/providers/`):** [OpenCode](agents/providers/opencode.md), [Anthropic](agents/providers/anthropic.md), [OpenAI](agents/providers/openai.md), [Google](agents/providers/google.md).
 
 See [README.md](../README.md) for installation, CLI tools, and quickstart.

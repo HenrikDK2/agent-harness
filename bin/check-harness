@@ -162,18 +162,28 @@ if "workflows/" in lead_md_text or "workflows/" in lead_sys or "workflows/" in a
 if "roles/lead.md" not in lead_sys or "docs/agents/roles/lead.md" not in agents_tpl_text:
     errors.append("lead startup path must load docs/agents/roles/lead.md in both opencode.jsonc and AGENTS.md.template")
 sync_bin = str((root / "bin/sync-harness").resolve())
-sync_env = {"AGENT_HARNESS_NO_SYNC": "0", "PATH": "/usr/bin:/bin", "HOME": str(root)}
-sync_plain = subprocess.run([sync_bin, str(root)], capture_output=True, text=True, env=sync_env)
-if sync_plain.returncode != 0:
-    errors.append(f"bin/sync-harness plain mode failed: rc={sync_plain.returncode}")
-else:
-    for wf in sorted((root / "docs/agents/workflows").glob("*.md")):
-        first = wf.read_text(encoding="utf-8").splitlines()[0].lstrip("# ").strip()
-        if first not in sync_plain.stdout:
-            errors.append(f"bin/sync-harness missing workflow title '{first}' from {wf}")
-sync_json = subprocess.run([sync_bin, "--json", str(root)], capture_output=True, text=True, env=sync_env)
-if sync_json.returncode != 0 or sync_json.stdout.strip() != "{}":
-    errors.append(f"bin/sync-harness --json must emit '{{}}', got rc={sync_json.returncode} out={sync_json.stdout!r}")
+with tempfile.TemporaryDirectory() as sync_td:
+    wf_copy_dir = pathlib.Path(sync_td) / ".agent-harness" / "docs" / "agents" / "workflows"
+    wf_copy_dir.mkdir(parents=True, exist_ok=True)
+    wf_files = sorted((root / "docs/agents/workflows").glob("*.md"))
+    for wf in wf_files:
+        (wf_copy_dir / wf.name).write_text(wf.read_text(encoding="utf-8"), encoding="utf-8")
+    sync_env_base = {"PATH": "/usr/bin:/bin", "HOME": sync_td}
+    sync_plain = subprocess.run([sync_bin, ".agent-harness"], cwd=sync_td, capture_output=True, text=True, env={**sync_env_base, "AGENT_HARNESS_NO_SYNC": "1"})
+    if sync_plain.returncode != 0:
+        errors.append(f"bin/sync-harness plain mode failed: rc={sync_plain.returncode}")
+    else:
+        for wf in wf_files:
+            first = wf.read_text(encoding="utf-8").splitlines()[0].lstrip("# ").strip()
+            expected_path = f".agent-harness/docs/agents/workflows/{wf.name}"
+            if first not in sync_plain.stdout or expected_path not in sync_plain.stdout:
+                errors.append(f"bin/sync-harness missing '{first}' ({expected_path}) in: {sync_plain.stdout!r}")
+    sync_sub = subprocess.run([sync_bin, ".agent-harness"], cwd=sync_td, capture_output=True, text=True, env={**sync_env_base, "AGENT_ROLE": "worker"})
+    if sync_sub.returncode != 0 or sync_sub.stdout.strip() != "":
+        errors.append(f"bin/sync-harness must stay silent for subagents, got rc={sync_sub.returncode} out={sync_sub.stdout!r}")
+    sync_json = subprocess.run([sync_bin, "--json", ".agent-harness"], cwd=sync_td, capture_output=True, text=True, env={**sync_env_base, "AGENT_HARNESS_NO_SYNC": "1"})
+    if sync_json.returncode != 0 or sync_json.stdout.strip() != "{}":
+        errors.append(f"bin/sync-harness --json must emit '{{}}', got rc={sync_json.returncode} out={sync_json.stdout!r}")
 
 # Provider tables parity
 for prov in ("anthropic.md", "google.md", "openai.md"):

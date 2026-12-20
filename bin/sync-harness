@@ -39,10 +39,7 @@ while [ "$#" -gt 0 ]; do
   shift
 done
 
-# Fresh lead-session guard.
-if [ "${AGENT_HARNESS_NO_SYNC:-}" = "1" ]; then
-  exit_ok
-fi
+# Fresh lead-session guard (subagents never pull or print workflows).
 if [ -n "${AGENT_ROLE:-}" ] && [ "${AGENT_ROLE}" != "lead" ]; then
   exit_ok
 fi
@@ -81,7 +78,8 @@ else
 fi
 
 print_workflows() {
-  wf_dir="$1/docs/agents/workflows"
+  base="${1%/}"
+  wf_dir="$base/docs/agents/workflows"
   [ -d "$wf_dir" ] || return 0
   found=0
   for wf in "$wf_dir"/*.md; do
@@ -90,14 +88,26 @@ print_workflows() {
       printf 'Workflows (lazy-loaded):\n'
       found=1
     fi
-    title=$(sed -n '1s/^# *//p' "$wf")
+    title=""
+    if IFS= read -r first_line < "$wf"; then
+      cr=$(printf '\r')
+      first_line=${first_line%"$cr"}
+      case "$first_line" in
+        '#'*)
+          title=${first_line#\#}
+          while [ "${title#\#}" != "$title" ]; do title=${title#\#}; done
+          while [ "${title# }" != "$title" ]; do title=${title# }; done
+          ;;
+      esac
+    fi
     [ -n "$title" ] || title=$(basename "$wf" .md)
-    printf -- '- %s (%s)\n' "$title" "docs/agents/workflows/$(basename "$wf")"
+    display_path=${wf#./}
+    printf -- '- %s (%s)\n' "$title" "$display_path"
   done
 }
 
 # Require a dedicated git checkout with a clean working tree to auto-pull.
-if [ -e "$dir/.git" ]; then
+if [ "${AGENT_HARNESS_NO_SYNC:-}" != "1" ] && [ -e "$dir/.git" ]; then
   status=$(git -C "$dir" status --porcelain 2>/dev/null) || status="dirty"
   if [ -z "$status" ]; then
     # Fast, non-interactive, fail-open fast-forward pull.
