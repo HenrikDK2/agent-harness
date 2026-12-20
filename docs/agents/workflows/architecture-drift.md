@@ -27,6 +27,6 @@ Split along mapped seams (*core ↔ facade*, *facade ↔ UI/CLI/apps*, *config/s
 - **`state.json`:** `goal`, `mode`, `baseline`, `seam_coverage`, `approved_ids`, `assignments`, `pending_reviews`, `next_action`.
 
 ## 4. Approved fixes & ratchet (`fix+verify` only)
-- 1 worker/cluster + independent reviewer (existing-feature integration + combined-path tests; reject unexplained parallel paths).
+- No workers until **round 1 seam audits finish**, dedup, and group into batches. 1 worker/cluster + independent reviewer (existing-feature integration + combined-path tests; reject unexplained parallel paths).
 - Ratchet fixed classes with fast static/contract tests (import/layer boundary or facade sync check).
 - Verify combined candidate on warm runner; `lead` pushes branches.

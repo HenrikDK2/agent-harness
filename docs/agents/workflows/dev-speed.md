@@ -24,7 +24,7 @@ Pin `worktree`, `branch`, `baseline` SHA; match HW/toolchain/env. Record wall ti
 - **Targeted audit:** read only flagged configs/scripts/slowest items (`bin/peek`/`rg`; no blind whole-repo reads). Rank by `seconds_saved / risk`.
 
 ## 3. Fix, equivalence gate & lock-in
-- 1 worker + 1 independent reviewer/round (warm runner cold+warm A/B, same HW/workload).
+- No workers until **round 1 discovery + ranking finishes** and wins are batched. 1 worker + 1 independent reviewer/round (warm runner cold+warm A/B, same HW/workload).
 - **Equivalence proof:** identical test/lint/CI verdicts **and** unchanged release profile/flags/output. Never weaken checks, skip tests, or raise limits.
 - Lock in wins (timing budget/guard test); revert noisy or regressing edits.
 
