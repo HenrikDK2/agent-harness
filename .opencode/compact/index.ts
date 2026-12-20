@@ -99,6 +99,30 @@ const gitOutput = (dir: string, args: string[]): string | null => {
   }
 }
 
+// Reads a repo or submodule HEAD SHA directly from disk (no subprocess per turn).
+const readGitHeadQuick = (dir: string): string | null => {
+  try {
+    const dotGit = path.join(dir, ".git")
+    const stat = lstatSync(dotGit)
+    let gitDir = dotGit
+    if (stat.isFile()) {
+      const ptr = readFileSync(dotGit, "utf8").trim()
+      if (!ptr.startsWith("gitdir:")) return null
+      gitDir = path.resolve(dir, ptr.slice("gitdir:".length).trim())
+    }
+    const head = readFileSync(path.join(gitDir, "HEAD"), "utf8").trim()
+    if (head.startsWith("ref:")) {
+      const refPath = head.slice("ref:".length).trim()
+      const fullRef = path.join(gitDir, refPath)
+      if (!existsSync(fullRef)) return null
+      return readFileSync(fullRef, "utf8").trim() || null
+    }
+    return head || null
+  } catch {
+    return null
+  }
+}
+
 const checkCompactDrift = (
   root: string,
   harnessDir: string | null,
@@ -225,6 +249,7 @@ export default Plugin.define({
     const repeatedRead = new Map<string, string | null>()
     const lastSavedChars = new Map<string, number>()
     const lastStuck = new Map<string, boolean>()
+    const sessionHarnessSha = new Map<string, string>()
 
     const maybeBindDetectedProfile = (rawModel: unknown, source: string): void => {
       const detected = inferProfileFromModel(rawModel)
@@ -388,6 +413,34 @@ export default Plugin.define({
             type: "text",
             text: `[read-guard] Unchanged range (${dupRead}) already read this session. Reuse earlier context or read only needed lines.`,
           })
+        }
+        if (resolvedHarnessDir) {
+          const currentSha = readGitHeadQuick(resolvedHarnessDir)
+          if (currentSha) {
+            const prevSha = sessionHarnessSha.get(sessionID)
+            if (!prevSha) {
+              setBounded(sessionHarnessSha, sessionID, currentSha, MAX_SESSION_ENTRIES)
+            } else if (prevSha !== currentSha) {
+              setBounded(sessionHarnessSha, sessionID, currentSha, MAX_SESSION_ENTRIES)
+              const changedRaw = gitOutput(resolvedHarnessDir, [
+                "diff",
+                "--name-only",
+                prevSha,
+                currentSha,
+                "--",
+                "docs/agents/",
+              ])
+              if (changedRaw) {
+                const allFiles = changedRaw.split("\n").map((s) => s.trim()).filter(Boolean)
+                const shown = allFiles.slice(0, 8).map((f) => `.agent-harness/${f}`)
+                const extra = allFiles.length > 8 ? ` (+${allFiles.length - 8} more)` : ""
+                event.system.push({
+                  type: "text",
+                  text: `[harness-updated] ${prevSha.slice(0, 7)}->${currentSha.slice(0, 7)}: re-read ${shown.join(", ")}${extra}.`,
+                })
+              }
+            }
+          }
         }
       }
     })

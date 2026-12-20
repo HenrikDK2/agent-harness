@@ -390,6 +390,40 @@ with tempfile.TemporaryDirectory() as td:
         if forbidden in rendered_agents:
             errors.append(f"install.sh AGENTS.md rewrite corrupted local path '{forbidden}'")
 
+    # install.sh --update self-verification & RE-READ smoke test (local bare-like upstream repo, no network)
+    upd_root = tmp / "upd-harness"
+    upd_up = tmp / "upd-origin"
+    upd_consumer = tmp / "upd-consumer"
+    upd_up.mkdir()
+    subprocess.run(["git", "-C", str(upd_up), "init", "-q", "-b", "main"], check=True)
+    subprocess.run(["git", "-C", str(upd_up), "config", "user.email", "t@example.com"], check=True)
+    subprocess.run(["git", "-C", str(upd_up), "config", "user.name", "T"], check=True)
+    (upd_up / "docs/agents/rules").mkdir(parents=True)
+    (upd_up / ".opencode/compact").mkdir(parents=True)
+    (upd_up / "docs/agents/rules/shared.md").write_text("# Shared\nv1\n", encoding="utf-8")
+    (upd_up / ".opencode/compact/sample.txt").write_text("v1\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(upd_up), "add", "-A"], check=True)
+    subprocess.run(["git", "-C", str(upd_up), "commit", "-q", "-m", "v1"], check=True)
+    upd_consumer.mkdir()
+    subprocess.run(["git", "-C", str(upd_consumer), "init", "-q", "-b", "main"], check=True)
+    subprocess.run(["git", "-C", str(upd_consumer), "clone", "-q", str(upd_up), ".agent-harness"], check=True)
+    (upd_consumer / ".opencode/compact").mkdir(parents=True)
+    (upd_consumer / ".opencode/compact/sample.txt").write_text("v0\n", encoding="utf-8")
+    # Advance upstream with a rule doc change
+    (upd_up / "docs/agents/rules/shared.md").write_text("# Shared\nv2\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(upd_up), "add", "-A"], check=True)
+    subprocess.run(["git", "-C", str(upd_up), "commit", "-q", "-m", "v2"], check=True)
+    upd_res = subprocess.run([str((root / "install.sh").resolve()), "--update"], cwd=str(upd_consumer), capture_output=True, text=True)
+    if upd_res.returncode != 0:
+        errors.append(f"install.sh --update failed: rc={upd_res.returncode} out={upd_res.stdout!r} err={upd_res.stderr!r}")
+    else:
+        for needle in ("compact_parity: ok", "diff_check: ok", "RE-READ: .agent-harness/docs/agents/rules/shared.md"):
+            if needle not in upd_res.stdout:
+                errors.append(f"install.sh --update missing '{needle}': {upd_res.stdout!r}")
+    upd_res2 = subprocess.run([str((root / "install.sh").resolve()), "--update"], cwd=str(upd_consumer), capture_output=True, text=True)
+    if upd_res2.returncode != 0 or "RE-READ: none" not in upd_res2.stdout or "(up-to-date)" not in upd_res2.stdout:
+        errors.append(f"install.sh --update up-to-date mismatch: rc={upd_res2.returncode} out={upd_res2.stdout!r}")
+
 # Diff guard: warn on newly added silent-swallow patterns in tracked diffs and untracked files
 silent_re = re.compile(
     r"(>\s*/dev/null(?!\s*\|)|2>\s*/dev/null|\|\|\s*true\b|except\b[^:]*:\s*(?:continue|pass)\b|catch\s*(?:\([^)]*\))?\s*\{\s*\})"

@@ -9,7 +9,7 @@ All agents.
 - **No stale mentions:** on rule/name/number changes, grep & update every mention. Escalate protected files to `lead`.
 - **Agent-first SDKs:** [agent-api](../checklists/agent-api.md) (Overview + cards first; sync facade, cards, `api_card_sync`).
 - **Docs:** scannable, token-lean, structured `docs/` ([doc-audit](doc-audit.md)).
-- **Extensions:** never edit `.agent-harness/`; update via `.agent-harness/install.sh --update` (`bin/sync-harness`). Put deltas in `AGENTS.md` + overlays (`docs/agents/rules/project.md`, `roles/<role>.md`, `checklists/<name>.md`); load base first (extend, never replace; project wins only on explicit contradiction).
+- **Extensions:** never edit `.agent-harness/`; update via `.agent-harness/install.sh --update` (self-verifies; mid-session agents re-read `RE-READ:` files). Put deltas in `AGENTS.md` + overlays (`docs/agents/rules/project.md`, `roles/<role>.md`, `checklists/<name>.md`); load base first (extend, never replace; project wins only on explicit contradiction).
 - **Naming:** domain/format only—never `utils`/`helpers`/`misc`/`common`.
 - **Always push (`lead` only, don’t ask):** push branches to `origin` immediately; FF/push `<base-branch>`/`main` after `ACCEPT` + checks/CI (or no CI). Others return `<sha>`. Never force-push.
 

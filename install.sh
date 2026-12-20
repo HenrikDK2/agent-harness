@@ -64,6 +64,69 @@ EOF
   echo "installed shim: $dest"
 }
 
+verify_compact_parity() {
+  if [ ! -d .opencode/compact ] || [ ! -d "$HARNESS_DIR/.opencode/compact" ]; then
+    echo "compact_parity: skip (not installed)"
+    return 0
+  fi
+  drift=""
+  for f in "$HARNESS_DIR/.opencode/compact"/*; do
+    [ -f "$f" ] || continue
+    base=$(basename "$f")
+    if [ ! -f ".opencode/compact/$base" ]; then
+      drift="${drift}${drift:+ }missing:$base"
+    elif ! cmp -s "$f" ".opencode/compact/$base"; then
+      drift="${drift}${drift:+ }diff:$base"
+    fi
+  done
+  for f in .opencode/compact/*; do
+    [ -f "$f" ] || continue
+    base=$(basename "$f")
+    if [ ! -f "$HARNESS_DIR/.opencode/compact/$base" ]; then
+      drift="${drift}${drift:+ }extra:$base"
+    fi
+  done
+  if [ -n "$drift" ]; then
+    echo "compact_parity: FAIL ($drift)" >&2
+    return 1
+  fi
+  echo "compact_parity: ok"
+}
+
+run_compact_tests() {
+  if [ ! -d .opencode/compact ]; then
+    echo "compact_tests: skip (not installed)"
+    return 0
+  fi
+  if ! command -v node >/dev/null 2>&1; then
+    echo "compact_tests: skip (node unavailable)"
+    return 0
+  fi
+  if out=$(node --test .opencode/compact/*.test.ts 2>&1); then
+    pass_count=$(printf '%s\n' "$out" | awk '/^# pass / { print $3 }')
+    echo "compact_tests: ok (${pass_count:-?} passed)"
+  else
+    echo "compact_tests: FAIL" >&2
+    printf '%s\n' "$out" >&2
+    return 1
+  fi
+}
+
+print_reread() {
+  old_s="$1"
+  new_s="$2"
+  if [ -z "$old_s" ] || [ -z "$new_s" ] || [ "$old_s" = "$new_s" ]; then
+    echo "RE-READ: none"
+    return 0
+  fi
+  changed=$(git -C "$HARNESS_DIR" diff --name-only "$old_s" "$new_s" -- docs/agents/ 2>/dev/null | awk -v p="$HARNESS_DIR/" 'NR<=12 { printf "%s%s%s", (NR>1?", ":""), p, $0 } END { if (NR>12) printf " (+%d more)", NR-12 }')
+  if [ -n "$changed" ]; then
+    echo "RE-READ: $changed"
+  else
+    echo "RE-READ: none"
+  fi
+}
+
 update_checkout() {
   dir="$1"
   if [ "$dir" = "$HARNESS_DIR" ] && is_submodule; then
@@ -129,8 +192,28 @@ EOF
 fi
 
 if [ "$do_update" -eq 1 ]; then
+  old_sha=$(git -C "$HARNESS_DIR" rev-parse --short HEAD 2>/dev/null || true)
   update_checkout "$HARNESS_DIR"
+  new_sha=$(git -C "$HARNESS_DIR" rev-parse --short HEAD 2>/dev/null || true)
+  if [ -n "$old_sha" ] && [ -n "$new_sha" ]; then
+    if [ "$old_sha" = "$new_sha" ]; then
+      echo "harness: $new_sha (up-to-date)"
+    else
+      echo "harness: $old_sha -> $new_sha"
+    fi
+  fi
   sync_opencode_compact
+  verify_compact_parity
+  run_compact_tests
+  if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    if git diff --check; then
+      echo "diff_check: ok"
+    else
+      echo "diff_check: FAIL" >&2
+      exit 1
+    fi
+  fi
+  print_reread "$old_sha" "$new_sha"
   exit 0
 fi
 
