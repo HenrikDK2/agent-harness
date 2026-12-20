@@ -22,6 +22,7 @@ Load only when selected; never auto-start. If requested, skip intro.
 ## Integrate
 - One integrator merges accepted checkpoints; review integration edits. Batch checks in one warm runner (disclose skips). Passing checks ≠ acceptance.
 - Land exact accepted, gate-tested candidate; re-verify if base moves. **Always push** branches to `origin`; fast-forward/push `main` once accepted + checks/CI pass (or no CI).
+- **Roadmap (if used):** remove done entries via worker/runner and push to `main` on every change.
 
 ## Output
 Brief: `band: 2|3 (<reason>)`, goal, items, invariants, `owned_paths`, deps/resource, verification. Handoff (<300w): pushed ref, metrics, SHAs, next action, open decisions.
