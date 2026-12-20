@@ -1,4 +1,4 @@
-# Parallel Audit & Optimization
+# Bugs & Performance
 
 Lazy-loaded, resumable workflow; never auto-start. Skip intro if requested.
 
@@ -8,7 +8,7 @@ Lazy-loaded, resumable workflow; never auto-start. Skip intro if requested.
 | **Target & goal** | Before starting, **ask how many rounds** (default: **unlimited**). Ask target if unset (e.g., N clean rounds). Dupes/rejects/unmeasured research don’t count. Host goal tool or `state.json`. |
 | **Modes** | Default: full repo, `audit+research+fix+verify`. Support `report-only`. Release needs **explicit approval**. |
 | **Controls** | **“Stop audits”:** end discovery; keep fixing. **“Report only”:** no edits. **“Stop all work”:** stop safely. |
-| **State** | `<common-root>/target/agent/parallel-audit/{state.json,report.md}` (gitignored). Lead owns `report.md` (1 writer if read-only). |
+| **State** | `<common-root>/target/agent/bugs-and-perf/{state.json,report.md}` (gitignored). Lead owns `report.md` (1 writer if read-only). |
 
 ## 1. Baseline
 - Record baseline SHA; compare checkout/diff base; preserve unrelated work.

@@ -1,4 +1,4 @@
-# Iteration Speed Audit
+# Dev Loop Speed
 
 Lazy-loaded, resumable workflow; never auto-start. Skip intro if requested.
 
@@ -9,7 +9,7 @@ Lazy-loaded, resumable workflow; never auto-start. Skip intro if requested.
 | **Modes** | Default: **`optimize+verify`** (autonomous; honor protected-path approvals). Support **`report-only`**. |
 | **Invariants** | **Zero outcome change.** Dev/test/check profiles may trade runtime opt level for compile speed **only** when isolated from release; **release stays fully optimized**. Revert regressions, changed verdicts, or altered release flags/output. |
 | **Controls** | **“Stop audits”:** end discovery; finish fixes. **“Report only”:** no edits. **“Stop all work”:** stop safely. |
-| **State** | `<common-root>/target/agent/iteration-speed-audit/{state.json,report.md}` (gitignored). Lead owns `report.md`. |
+| **State** | `<common-root>/target/agent/dev-speed/{state.json,report.md}` (gitignored). Lead owns `report.md`. |
 
 ## 1. Baseline timing (warm runner, cold + warm)
 Pin `worktree`, `branch`, `baseline` SHA; match HW/toolchain/env. Record wall time + slowest items:
