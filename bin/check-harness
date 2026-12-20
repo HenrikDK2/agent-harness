@@ -152,6 +152,18 @@ for name, spec in agents.items():
         if not target.exists():
             errors.append(f"opencode.jsonc missing system file for {name}: {m.group(1)}")
 
+# Workflow launch entry & lazy-load guard (never preload workflow files at lead startup)
+lead_md_text = (root / "docs/agents/roles/lead.md").read_text(encoding="utf-8")
+lead_sys = agents.get("lead", {}).get("system", "")
+agents_tpl_text = (root / "AGENTS.md.template").read_text(encoding="utf-8")
+launch_entry = "**Parallel Audit & Optimization — independent code audits, optimization research, fixes and verification. Say “start parallel audit” to begin.**"
+if launch_entry not in lead_md_text:
+    errors.append("docs/agents/roles/lead.md missing exact Parallel Audit & Optimization launch entry")
+if "roles/lead.md" not in lead_sys or "docs/agents/roles/lead.md" not in agents_tpl_text:
+    errors.append("lead startup path must load docs/agents/roles/lead.md in both opencode.jsonc and AGENTS.md.template")
+if "workflows/" in lead_sys or "workflows/" in agents_tpl_text.split("## Work")[0]:
+    errors.append("startup path must not preload docs/agents/workflows/ before user selects a workflow")
+
 # Provider tables parity
 for prov in ("anthropic.md", "google.md", "openai.md"):
     p = root / "docs/agents/providers" / prov
