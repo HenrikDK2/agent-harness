@@ -17,3 +17,4 @@ Applies to every agent.
 - **Pre-code contract (new subsystem/hot path):** before coding, write `<40` lines: 2+ primary specs/papers + tradeoffs; host seam invariants (coords/signs, packed fields, ownership, budgets); target mechanics (warp/spill/barrier/aliasing or cache/lock/alloc/`O(N)`). Run an independent skeptic pass first.
 - **Combined-path test:** unit tests alone aren’t enough for shared state, pipelines, or hot paths—test subsystems together (batches, resize/reload/restart, error paths).
 - **Ratchet bug classes:** fix mechanical defects (UB, wrong flags, unmasked bits, sync hazards, unbounded caches) with a fast static/contract test in the same fix.
+- **Worktree hygiene:** disable incremental build caches (`CARGO_INCREMENTAL=0` or equivalent) in ephemeral worker worktrees.
