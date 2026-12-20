@@ -76,11 +76,10 @@ docs_index = root / "docs/README.md"
 md_docs = list(md_agent) + ([docs_index] if docs_index.is_file() else [])
 for f in md_docs:
     words = len(f.read_text(encoding="utf-8").split())
-    warn_cap = 400 if f == root / "docs/agents/roles/lead.md" else 340
     if words > 400:
         errors.append(f"word cap >400: {f} ({words} words)")
-    elif words >= warn_cap:
-        warnings.append(f"word cap >={warn_cap}: {f} ({words} words)")
+    elif words >= 340:
+        warnings.append(f"word cap >=340: {f} ({words} words)")
 
 # Links + reachability from docs/agents/README.md
 md_all = md_docs + [root / "README.md"]
