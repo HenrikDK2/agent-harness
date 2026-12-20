@@ -5,10 +5,10 @@ Lazy-loaded, resumable workflow; never auto-start. Skip intro if requested.
 ## Contract
 | Item | Rule |
 | --- | --- |
-| **Target & goal** | Ask for measurable target if unset (e.g., N clean rounds). Duplicates, rejects, unmeasured research never count. Use host goal tool, else `state.json`. |
-| **Modes** | Default: full repo, `audit+research+fix+verify`. Support `report-only`. Release needs **explicit authorization**. |
-| **Controls** | **“Stop audits”:** end discovery/research; keep fixing. **“Report only”:** no edits. **“Stop all work”:** stop safely. |
-| **Shared state** | `<common-root>/target/agent/parallel-audit/{state.json,report.md}` (gitignored, git common dir). Lead owns `report.md` (or 1 writer if read-only). |
+| **Target & goal** | Before starting, **ask how many rounds** (default: **unlimited**). Ask target if unset (e.g., N clean rounds). Dupes/rejects/unmeasured research don’t count. Host goal tool or `state.json`. |
+| **Modes** | Default: full repo, `audit+research+fix+verify`. Support `report-only`. Release needs **explicit approval**. |
+| **Controls** | **“Stop audits”:** end discovery; keep fixing. **“Report only”:** no edits. **“Stop all work”:** stop safely. |
+| **State** | `<common-root>/target/agent/parallel-audit/{state.json,report.md}` (gitignored). Lead owns `report.md` (1 writer if read-only). |
 
 ## 1. Baseline
 - Record baseline SHA; compare checkout/diff base; preserve unrelated work.

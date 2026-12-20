@@ -5,7 +5,7 @@ Lazy-loaded, resumable whole-stack audit; never auto-start. Skip intro if reques
 ## Contract
 | Item | Rule |
 | --- | --- |
-| **Goal** | Map all layers/seams, dedup findings by root cause, emit ranked consolidation plan. Unmapped seams ≠ clean. |
+| **Goal** | Before starting, **ask how many rounds** (default: **unlimited** until stop). Map all layers/seams, dedup by root cause, emit ranked consolidation plan. Unmapped seams ≠ clean. |
 | **Modes** | Default: **`report-only`** (no edits; name canonical owners first). **`fix+verify`**: after user approves IDs (confirm breaking APIs). |
 | **Controls** | **“Stop audits”:** finish seam, finalize report. **“Fix approved”:** start fixes. **“Stop all work”:** stop safely. |
 | **State** | `<common-root>/target/agent/integration-audit/{state.json,report.md}` (gitignored). Lead owns `report.md`. |

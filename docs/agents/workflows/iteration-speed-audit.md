@@ -5,7 +5,7 @@ Lazy-loaded, resumable workflow; never auto-start. Skip intro if requested.
 ## Contract
 | Item | Rule |
 | --- | --- |
-| **Goal** | Measured rounds across CI, tests, compile, tools, checks/lint until a full scoped pass finds no safe speedup above noise. |
+| **Goal** | Before starting, **ask how many rounds** (default: **unlimited**). Measured rounds across CI, tests, compile, tools, checks/lint until a full pass finds no safe speedup above noise. |
 | **Modes** | Default: **`optimize+verify`** (autonomous; honor protected-path approvals). Support **`report-only`**. |
 | **Invariants** | **Zero outcome change.** Dev/test/check profiles may trade runtime opt level for compile speed **only** when isolated from release; **release stays fully optimized**. Revert regressions, changed verdicts, or altered release flags/output. |
 | **Controls** | **“Stop audits”:** end discovery; finish fixes. **“Report only”:** no edits. **“Stop all work”:** stop safely. |
