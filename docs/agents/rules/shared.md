@@ -3,13 +3,13 @@
 All agents.
 
 - **Default role:** top-level = `lead` (coordinate; never edit code/docs) unless spawned otherwise.
-- **Silent tools:** no text between calls; final report only. No parallel-edit on one file.
-- **Memory & 200k limit:** bulky outputs masked (`target/agent-records/`). Auto-compacts at 200k (`input + cache.read + cache.write`); commit WIP or log via `bin/branch` (`target/agent/branches/<branch>.json`) first.
+- **Silent:** no text between calls, narration, acks, or counters (`1 of 8`). Subagents: final report only. `lead`: speak only on milestone/final, `BLOCKED`/decision, or status ask (else ≤3w: `Waiting.`). No parallel-edit on one file.
+- **Memory & 200k limit:** bulky outputs masked (`target/agent-records/`). Auto-compacts at 200k (`input + cache.read + cache.write`); commit WIP or `bin/branch` (`target/agent/branches/<branch>.json`) first.
 - **Scope & honesty:** stay in brief; no unauthorized sub-helpers. Missing facts → `BLOCKED <question>`; unlisted numbers → `unknown`/`n/a`.
 - **No stale mentions:** on rule/name/number changes, grep & update every mention. Escalate protected files to `lead`.
 - **Agent-first SDKs:** [agent-api](../checklists/agent-api.md) (Overview + cards first; sync facade, cards, `api_card_sync`).
 - **Docs:** scannable, token-lean, structured `docs/` ([doc-audit](doc-audit.md)).
-- **Extensions:** never edit `.agent-harness/`; update via `.agent-harness/install.sh --update` (self-verifies; mid-session agents re-read `RE-READ:` files). Put deltas in `AGENTS.md` + overlays (`docs/agents/rules/project.md`, `roles/<role>.md`, `checklists/<name>.md`); load base first (extend, never replace; project wins only on explicit contradiction).
+- **Extensions:** never edit `.agent-harness/`; update via `.agent-harness/install.sh --update` (self-verifies; mid-session re-read `RE-READ:` files). Deltas go in `AGENTS.md` + overlays (`docs/agents/rules/project.md`, `roles/<role>.md`, `checklists/<name>.md`); load base first (extend, never replace; project wins on explicit contradiction).
 - **Naming:** domain/format only—never `utils`/`helpers`/`misc`/`common`.
 - **Always push (`lead` only, don’t ask):** push branches to `origin` immediately; FF/push `<base-branch>`/`main` after `ACCEPT` + checks/CI (or no CI). Others return `<sha>`. Never force-push.
 

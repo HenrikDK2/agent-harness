@@ -23,13 +23,11 @@ import {
   type ToolSignature,
 } from "./logic.ts"
 import {
-  createRouterState,
-  inferProfileFromModel,
+  createSessionRouterRegistry,
   inferProviderFromError,
   isQuotaOrRateLimitError,
   markDegraded,
   routeSubagentInput,
-  setDetectedProfile,
 } from "./router.ts"
 import { checkShellCommand } from "./shell-guard.ts"
 
@@ -202,7 +200,7 @@ export default Plugin.define({
     const routesFile = path.join(metricsDir, "routes.jsonl")
 
     const pluginOpts = (ctx as { options?: { provider?: string; fallbackOrder?: string[] | string } }).options
-    const router = createRouterState({
+    const routers = createSessionRouterRegistry({
       provider: process.env.HARNESS_PROVIDER ?? pluginOpts?.provider ?? null,
       fallbackOrder: process.env.HARNESS_FALLBACK_ORDER ?? pluginOpts?.fallbackOrder ?? null,
     })
@@ -211,7 +209,7 @@ export default Plugin.define({
     const harnessSha = resolvedHarnessDir ? gitOutput(resolvedHarnessDir, ["rev-parse", "--short", "HEAD"]) : null
     const currentBranch = gitOutput(root, ["rev-parse", "--abbrev-ref", "HEAD"])
     const allowlistLabel =
-      router.fallbackOrder.length > 0 ? router.fallbackOrder.join(",") : "default(none)"
+      routers.shared.fallbackOrder.length > 0 ? routers.shared.fallbackOrder.join(",") : "default(none)"
     const drift = checkCompactDrift(root, resolvedHarnessDir)
     const banner = `[agent-compact] harness=${harnessSha ?? "none"} allowlist=[${allowlistLabel}] compact=${drift.status}`
     if (drift.drifted.length > 0) {
@@ -228,22 +226,22 @@ export default Plugin.define({
     const lastStuck = new Map<string, boolean>()
     const sessionHarnessSha = new Map<string, string>()
 
-    const maybeBindDetectedProfile = (rawModel: unknown, source: string): void => {
-      const detected = inferProfileFromModel(rawModel)
-      if (!detected) return
-      if (setDetectedProfile(router, detected)) {
+    const maybeBindDetectedProfile = (sessionID: string, rawModel: unknown, source: string): void => {
+      const detected = routers.bindSessionModel(sessionID, rawModel)
+      if (detected) {
         console.log(
-          `[agent-compact] detected active provider=${detected} (from ${source}); allowlist=[${detected}]`,
+          `[agent-compact] session=${sessionID} detected active provider=${detected} (from ${source}); allowlist=[${detected}]`,
         )
       }
     }
 
     // 0. Token-aware shell guard + Band 1/2/3 subagent routing before tool execution.
     await ctx.tool.hook("execute.before", (event: any) => {
+      const sessionID = String(event.sessionID ?? "unknown")
       const tool = String(event.tool ?? "")
       const input = (event.input ?? event.args) as Record<string, unknown> | undefined
       if (event.model !== undefined) {
-        maybeBindDetectedProfile(event.model, "execute.before")
+        maybeBindDetectedProfile(sessionID, event.model, "execute.before")
       }
 
       if ((tool === "shell" || tool === "bash") && input && typeof input.command === "string") {
@@ -254,10 +252,11 @@ export default Plugin.define({
       }
 
       if ((tool === "subagent" || tool === "task") && input) {
+        const sessionRouter = routers.forSession(sessionID)
         const requestedBand = input.band ?? null
         const requestedVariant = typeof input.variant === "string" ? input.variant : null
         const requestedModel = typeof input.model === "string" ? input.model : null
-        const routed = routeSubagentInput(router, input)
+        const routed = routeSubagentInput(sessionRouter, input)
         if (routed.role || routed.blocked || routed.preserved || routed.pinnedSession) {
           void appendJsonl(routesFile, {
             ts: new Date().toISOString(),
@@ -265,7 +264,7 @@ export default Plugin.define({
             role: routed.role ?? (input.agent ?? input.subagent ?? input.subagent_type ?? null),
             band: routed.band ?? null,
             model: routed.model ?? requestedModel,
-            profile: routed.profile ?? router.activeProfile,
+            profile: routed.profile ?? sessionRouter.activeProfile,
             requestedBand,
             requestedVariant,
             preserved: Boolean(routed.preserved),
@@ -278,7 +277,7 @@ export default Plugin.define({
         if (routed.blocked) {
           throw new Error(
             routed.reason ??
-              `BLOCKED: no healthy approved provider in allowlist [${router.fallbackOrder.join(", ")}]`,
+              `BLOCKED: no healthy approved provider in allowlist [${sessionRouter.fallbackOrder.join(", ")}]`,
           )
         }
         if (routed.mutated) {
@@ -301,11 +300,12 @@ export default Plugin.define({
 
       const isSubagentTool = tool === "subagent" || tool === "task"
       if (isSubagentTool && failed && isQuotaOrRateLimitError(output)) {
+        const sessionRouter = routers.forSession(sessionID)
         const modelHint = input?.model ?? null
-        const failedProvider = inferProviderFromError(output, router.activeProfile, modelHint)
-        const nextProfile = markDegraded(router, failedProvider)
+        const failedProvider = inferProviderFromError(output, sessionRouter.activeProfile, modelHint)
+        const nextProfile = markDegraded(sessionRouter, failedProvider)
         console.warn(
-          `[agent-compact] quota/rate-limit detected for ${failedProvider}; active profile -> ${nextProfile ?? "none"}`,
+          `[agent-compact] session=${sessionID} quota/rate-limit detected for ${failedProvider}; active profile -> ${nextProfile ?? "none"}`,
         )
       }
 
@@ -354,7 +354,7 @@ export default Plugin.define({
     await ctx.session.hook("context", (event: any) => {
       const sessionID = String(event.sessionID ?? "unknown")
       if (event.model !== undefined) {
-        maybeBindDetectedProfile(event.model, "context")
+        maybeBindDetectedProfile(sessionID, event.model, "context")
       }
       if (Array.isArray(event.messages)) {
         const stats = maskMessages(
@@ -437,10 +437,11 @@ export default Plugin.define({
           if (event.type === "session.error" || event.type === "session.retry") {
             const errMsg = extractToolOutput({ status: "error", error: data.error ?? data.message ?? data })
             if (isQuotaOrRateLimitError(errMsg)) {
-              const failedProvider = inferProviderFromError(errMsg, router.activeProfile, data.model ?? null)
-              const nextProfile = markDegraded(router, failedProvider)
+              const sessionRouter = routers.forSession(sessionID)
+              const failedProvider = inferProviderFromError(errMsg, sessionRouter.activeProfile, data.model ?? null)
+              const nextProfile = markDegraded(sessionRouter, failedProvider)
               console.warn(
-                `[agent-compact] ${event.type} quota/spend-limit for ${failedProvider}; active profile -> ${nextProfile ?? "none"}`,
+                `[agent-compact] session=${sessionID} ${event.type} quota/spend-limit for ${failedProvider}; active profile -> ${nextProfile ?? "none"}`,
               )
             }
             continue
@@ -452,7 +453,7 @@ export default Plugin.define({
           }
           if (!data.tokens) continue
           if (data.model !== undefined) {
-            maybeBindDetectedProfile(data.model, "session.step.ended")
+            maybeBindDetectedProfile(sessionID, data.model, "session.step.ended")
           }
           const modelName = extractModelName(data.model)
           const compactLimit = thresholdForModel(modelName)

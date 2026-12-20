@@ -5,6 +5,7 @@ import {
   BAND_TIERS,
   ROLE_NAMES,
   createRouterState,
+  createSessionRouterRegistry,
   formatModelSpec,
   inferProfileFromModel,
   inferProviderFromError,
@@ -377,4 +378,45 @@ test("setDetectedProfile binds strict own-provider allowlist without overriding 
   assert.equal(setDetectedProfile(explicit, "openai"), false)
   assert.equal(explicit.activeProfile, "anthropic")
   assert.deepEqual(explicit.fallbackOrder, ["anthropic"])
+})
+
+test("createSessionRouterRegistry isolates auto-detected providers and degradation across sessions", () => {
+  const reg = createSessionRouterRegistry()
+  assert.equal(reg.hasExplicitConfig, false)
+
+  // Session A binds OpenAI; Session B binds claude-agent independently
+  assert.equal(reg.bindSessionModel("ses_A", "openai/gpt-6.3-astra#medium"), "openai")
+  assert.equal(reg.bindSessionModel("ses_B", "claude-agent/opus#medium"), "claude-agent")
+
+  const subA: Record<string, unknown> = { agent: "worker", prompt: "a" }
+  const subB: Record<string, unknown> = { agent: "worker", prompt: "b" }
+  routeSubagentInput(reg.forSession("ses_A"), subA)
+  routeSubagentInput(reg.forSession("ses_B"), subB)
+  assert.equal(subA.model, "openai/gpt-6.2-sol#high")
+  assert.equal(subB.model, "claude-agent/sonnet#high")
+
+  // Degrading Session A does not affect Session B
+  markDegraded(reg.forSession("ses_A"), "openai", 1000)
+  const blockedA = routeSubagentInput(reg.forSession("ses_A"), { agent: "scout", prompt: "x" }, 1001)
+  const okB: Record<string, unknown> = { agent: "scout", prompt: "y" }
+  const resB = routeSubagentInput(reg.forSession("ses_B"), okB, 1001)
+  assert.equal(blockedA.blocked, true)
+  assert.equal(resB.mutated, true)
+  assert.equal(okB.model, "claude-agent/haiku#medium")
+
+  // Missing / empty / "unknown" sessionID never binds or leaks into later sessions
+  assert.equal(reg.bindSessionModel(undefined, "openai/gpt-6.3-astra"), null)
+  assert.equal(reg.bindSessionModel("", "openai/gpt-6.3-astra"), null)
+  assert.equal(reg.bindSessionModel("unknown", "openai/gpt-6.3-astra"), null)
+  const freshC: Record<string, unknown> = { agent: "worker", prompt: "c" }
+  assert.equal(routeSubagentInput(reg.forSession("unknown"), freshC).mutated, false)
+  assert.equal(freshC.model, undefined)
+
+  // Explicit config is shared across sessions and ignores auto-detection
+  const explicitReg = createSessionRouterRegistry({ provider: "google-ai-plan" })
+  assert.equal(explicitReg.hasExplicitConfig, true)
+  assert.equal(explicitReg.bindSessionModel("ses_X", "openai/gpt-6.3-astra"), null)
+  const subX: Record<string, unknown> = { agent: "runner", prompt: "x" }
+  routeSubagentInput(explicitReg.forSession("ses_X"), subX)
+  assert.equal(subX.model, "google-ai-plan/gemini-3.5-flash-lite#medium")
 })

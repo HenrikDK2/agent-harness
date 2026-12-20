@@ -247,6 +247,68 @@ export const setDetectedProfile = (
   return true
 }
 
+export type SessionRouterRegistry = {
+  readonly shared: RouterState
+  readonly hasExplicitConfig: boolean
+  forSession: (sessionID?: string | null) => RouterState
+  bindSessionModel: (sessionID: string | null | undefined, rawModel: unknown) => ProfileName | null
+}
+
+const normalizeSessionId = (raw: string | null | undefined): string | null => {
+  if (typeof raw !== "string") return null
+  const trimmed = raw.trim()
+  if (trimmed.length === 0 || trimmed === "unknown") return null
+  return trimmed
+}
+
+// Isolates auto-detected provider state per sessionID when no explicit HARNESS_PROVIDER
+// or HARNESS_FALLBACK_ORDER is configured, preventing the first session from binding later ones.
+export const createSessionRouterRegistry = (
+  opts: RouterOptions = {},
+  maxSessions = 200,
+): SessionRouterRegistry => {
+  const shared = createRouterState(opts)
+  const hasExplicitConfig = shared.configuredProfile !== null || shared.fallbackOrder.length > 0
+  const bySession = new Map<string, RouterState>()
+
+  const getOrCreate = (id: string): RouterState => {
+    const existing = bySession.get(id)
+    if (existing) {
+      // Refresh LRU position
+      bySession.delete(id)
+      bySession.set(id, existing)
+      return existing
+    }
+    if (bySession.size >= maxSessions && maxSessions > 0) {
+      const oldest = bySession.keys().next()
+      if (!oldest.done) bySession.delete(oldest.value)
+    }
+    const created = createRouterState(opts)
+    if (maxSessions > 0) bySession.set(id, created)
+    return created
+  }
+
+  return {
+    shared,
+    hasExplicitConfig,
+    forSession(sessionID) {
+      if (hasExplicitConfig) return shared
+      const id = normalizeSessionId(sessionID)
+      if (!id) return createRouterState(opts)
+      return getOrCreate(id)
+    },
+    bindSessionModel(sessionID, rawModel) {
+      if (hasExplicitConfig) return null
+      const id = normalizeSessionId(sessionID)
+      if (!id) return null
+      const detected = inferProfileFromModel(rawModel)
+      if (!detected) return null
+      const state = getOrCreate(id)
+      return setDetectedProfile(state, detected) ? detected : null
+    },
+  }
+}
+
 const profileUsesProvider = (profile: ProfileName, providerID: string): boolean => {
   if (profile === providerID) return true
   const roles = Object.values(BAND_PROFILES[profile])
