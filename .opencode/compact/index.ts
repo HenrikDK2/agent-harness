@@ -3,6 +3,7 @@ import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs"
 import { appendFile, mkdir } from "node:fs/promises"
 import path from "node:path"
 import { Plugin } from "@opencode/plugin"
+import { readGitHeadQuick } from "./harness-head.ts"
 import {
   MAX_SESSION_ENTRIES,
   buildStepMetric,
@@ -94,30 +95,6 @@ const gitOutput = (dir: string, args: string[]): string | null => {
       stdio: ["ignore", "pipe", "ignore"],
     }).trim()
     return out.length > 0 ? out : null
-  } catch {
-    return null
-  }
-}
-
-// Reads a repo or submodule HEAD SHA directly from disk (no subprocess per turn).
-const readGitHeadQuick = (dir: string): string | null => {
-  try {
-    const dotGit = path.join(dir, ".git")
-    const stat = lstatSync(dotGit)
-    let gitDir = dotGit
-    if (stat.isFile()) {
-      const ptr = readFileSync(dotGit, "utf8").trim()
-      if (!ptr.startsWith("gitdir:")) return null
-      gitDir = path.resolve(dir, ptr.slice("gitdir:".length).trim())
-    }
-    const head = readFileSync(path.join(gitDir, "HEAD"), "utf8").trim()
-    if (head.startsWith("ref:")) {
-      const refPath = head.slice("ref:".length).trim()
-      const fullRef = path.join(gitDir, refPath)
-      if (!existsSync(fullRef)) return null
-      return readFileSync(fullRef, "utf8").trim() || null
-    }
-    return head || null
   } catch {
     return null
   }

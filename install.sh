@@ -26,6 +26,13 @@ is_submodule() {
 sync_opencode_compact() {
   if [ -d .opencode/compact ] && [ -d "$HARNESS_DIR/.opencode/compact" ]; then
     cp -R "$HARNESS_DIR/.opencode/compact/." .opencode/compact/
+    for f in .opencode/compact/*; do
+      [ -f "$f" ] || continue
+      base=$(basename "$f")
+      if [ ! -f "$HARNESS_DIR/.opencode/compact/$base" ]; then
+        rm -f "$f"
+      fi
+    done
     echo "updated: .opencode/compact/"
   fi
 }
@@ -98,6 +105,17 @@ run_compact_tests() {
     echo "compact_tests: skip (not installed)"
     return 0
   fi
+  has_tests=0
+  for tf in .opencode/compact/*.test.ts; do
+    if [ -f "$tf" ]; then
+      has_tests=1
+      break
+    fi
+  done
+  if [ "$has_tests" -eq 0 ]; then
+    echo "compact_tests: skip (no *.test.ts)"
+    return 0
+  fi
   if ! command -v node >/dev/null 2>&1; then
     echo "compact_tests: skip (node unavailable)"
     return 0
@@ -119,7 +137,12 @@ print_reread() {
     echo "RE-READ: none"
     return 0
   fi
-  changed=$(git -C "$HARNESS_DIR" diff --name-only "$old_s" "$new_s" -- docs/agents/ 2>/dev/null | awk -v p="$HARNESS_DIR/" 'NR<=12 { printf "%s%s%s", (NR>1?", ":""), p, $0 } END { if (NR>12) printf " (+%d more)", NR-12 }')
+  if ! diff_out=$(git -C "$HARNESS_DIR" diff --name-only "$old_s" "$new_s" -- docs/agents/ 2>&1); then
+    echo "RE-READ: unknown (git diff failed)" >&2
+    printf '%s\n' "$diff_out" >&2
+    return 1
+  fi
+  changed=$(printf '%s\n' "$diff_out" | awk -v p="$HARNESS_DIR/" 'NF { n++; if (n<=12) printf "%s%s%s", (n>1?", ":""), p, $0 } END { if (n>12) printf " (+%d more)", n-12 }')
   if [ -n "$changed" ]; then
     echo "RE-READ: $changed"
   else
@@ -205,15 +228,15 @@ if [ "$do_update" -eq 1 ]; then
   sync_opencode_compact
   verify_compact_parity
   run_compact_tests
+  print_reread "$old_sha" "$new_sha"
   if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-    if git diff --check; then
+    if git diff --check HEAD; then
       echo "diff_check: ok"
     else
       echo "diff_check: FAIL" >&2
       exit 1
     fi
   fi
-  print_reread "$old_sha" "$new_sha"
   exit 0
 fi
 
