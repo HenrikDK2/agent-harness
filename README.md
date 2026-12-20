@@ -1,20 +1,6 @@
 # agent-harness
 
-A reusable multi-agent coding harness for repositories that use AI coding assistants (OpenCode, Claude Code, Antigravity/Gemini, Codex, etc.). It gives your repo shared rules, specialized agent roles, bounded CLI tools, and optional workflows so agents stay disciplined, review each other's work, and don't burn expensive model tokens on routine tasks.
-
-## Why use it?
-
-Without structure, coding agents tend to:
-- Use expensive frontier models for trivial lookups, doc edits, and test runs
-- Reimplement existing features instead of reusing what is already in the repo
-- Skip reading project rules or stop early during reviews
-- Waste context on giant command outputs
-
-`agent-harness` solves this with:
-- **Right-sized models (3 bands):** cheap models handle lookups, builds, and routine docs; mid-tier models are the default for coding and review; top-tier models are reserved for coordination, ambiguous/coupled work, security, concurrency, and takeovers.
-- **Separation of roles:** the top-level **lead** plans and coordinates, **workers** write code, **reviewers** audit diffs without editing, **runners** run builds/tests in a warm workspace, and **scouts** do read-only research.
-- **Token hygiene:** bounded file inspection (`bin/peek`), tool-output masking, automatic compaction before context gets too expensive, and lazy-loaded workflows that only cost tokens when you invoke them.
-- **Strict provider routing:** subagents stay on your active provider by default instead of silently falling back to another vendor's quota.
+Shared rules, agent roles, bounded CLI tools, and optional workflows for repositories using AI coding assistants (OpenCode, Claude Code, Antigravity/Gemini, Codex).
 
 ## Quickstart
 
