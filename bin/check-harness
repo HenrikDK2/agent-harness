@@ -153,17 +153,27 @@ for name, spec in agents.items():
         if not target.exists():
             errors.append(f"opencode.jsonc missing system file for {name}: {m.group(1)}")
 
-# Workflow launch entry & lazy-load guard (never preload workflow files at lead startup)
+# Workflow lazy-load guard: keep workflows out of lead.md/startup prompts; emit shallow list via bin/sync-harness
 lead_md_text = (root / "docs/agents/roles/lead.md").read_text(encoding="utf-8")
 lead_sys = agents.get("lead", {}).get("system", "")
 agents_tpl_text = (root / "AGENTS.md.template").read_text(encoding="utf-8")
-launch_entry = "**Parallel Audit & Optimization — independent code audits, optimization research, fixes and verification. Say “start parallel audit” to begin.**"
-if launch_entry not in lead_md_text:
-    errors.append("docs/agents/roles/lead.md missing exact Parallel Audit & Optimization launch entry")
+if "workflows/" in lead_md_text or "workflows/" in lead_sys or "workflows/" in agents_tpl_text.split("## Work")[0]:
+    errors.append("startup path (lead.md, opencode.jsonc, AGENTS.md.template) must not list or preload docs/agents/workflows/")
 if "roles/lead.md" not in lead_sys or "docs/agents/roles/lead.md" not in agents_tpl_text:
     errors.append("lead startup path must load docs/agents/roles/lead.md in both opencode.jsonc and AGENTS.md.template")
-if "workflows/" in lead_sys or "workflows/" in agents_tpl_text.split("## Work")[0]:
-    errors.append("startup path must not preload docs/agents/workflows/ before user selects a workflow")
+sync_bin = str((root / "bin/sync-harness").resolve())
+sync_env = {"AGENT_HARNESS_NO_SYNC": "0", "PATH": "/usr/bin:/bin", "HOME": str(root)}
+sync_plain = subprocess.run([sync_bin, str(root)], capture_output=True, text=True, env=sync_env)
+if sync_plain.returncode != 0:
+    errors.append(f"bin/sync-harness plain mode failed: rc={sync_plain.returncode}")
+else:
+    for wf in sorted((root / "docs/agents/workflows").glob("*.md")):
+        first = wf.read_text(encoding="utf-8").splitlines()[0].lstrip("# ").strip()
+        if first not in sync_plain.stdout:
+            errors.append(f"bin/sync-harness missing workflow title '{first}' from {wf}")
+sync_json = subprocess.run([sync_bin, "--json", str(root)], capture_output=True, text=True, env=sync_env)
+if sync_json.returncode != 0 or sync_json.stdout.strip() != "{}":
+    errors.append(f"bin/sync-harness --json must emit '{{}}', got rc={sync_json.returncode} out={sync_json.stdout!r}")
 
 # Provider tables parity
 for prov in ("anthropic.md", "google.md", "openai.md"):

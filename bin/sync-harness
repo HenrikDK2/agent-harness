@@ -80,20 +80,37 @@ else
   fi
 fi
 
-# Require a dedicated git checkout with a clean working tree.
-if [ ! -e "$dir/.git" ]; then
-  exit_ok
-fi
-status=$(git -C "$dir" status --porcelain 2>/dev/null) || exit_ok
-if [ -n "$status" ]; then
-  exit_ok
+print_workflows() {
+  wf_dir="$1/docs/agents/workflows"
+  [ -d "$wf_dir" ] || return 0
+  found=0
+  for wf in "$wf_dir"/*.md; do
+    [ -f "$wf" ] || continue
+    if [ "$found" -eq 0 ]; then
+      printf 'Workflows (lazy-loaded):\n'
+      found=1
+    fi
+    title=$(sed -n '1s/^# *//p' "$wf")
+    [ -n "$title" ] || title=$(basename "$wf" .md)
+    printf -- '- %s (%s)\n' "$title" "docs/agents/workflows/$(basename "$wf")"
+  done
+}
+
+# Require a dedicated git checkout with a clean working tree to auto-pull.
+if [ -e "$dir/.git" ]; then
+  status=$(git -C "$dir" status --porcelain 2>/dev/null) || status="dirty"
+  if [ -z "$status" ]; then
+    # Fast, non-interactive, fail-open fast-forward pull.
+    if command -v timeout >/dev/null 2>&1; then
+      GIT_TERMINAL_PROMPT=0 timeout 5 git -C "$dir" pull --ff-only --quiet origin main >/dev/null 2>&1 || true
+    else
+      GIT_TERMINAL_PROMPT=0 git -C "$dir" pull --ff-only --quiet origin main >/dev/null 2>&1 || true
+    fi
+  fi
 fi
 
-# Fast, non-interactive, fail-open fast-forward pull.
-if command -v timeout >/dev/null 2>&1; then
-  GIT_TERMINAL_PROMPT=0 timeout 5 git -C "$dir" pull --ff-only --quiet origin main >/dev/null 2>&1 || true
-else
-  GIT_TERMINAL_PROMPT=0 git -C "$dir" pull --ff-only --quiet origin main >/dev/null 2>&1 || true
+if [ "$json_out" -eq 0 ]; then
+  print_workflows "$dir"
 fi
 
 exit_ok
