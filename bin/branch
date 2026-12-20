@@ -49,7 +49,7 @@ esc() {
 usage() {
     cat <<'TEXT'
 usage:
-  bin/branch [--branch NAME] init [--force] [--depends-on a,b] [--resource name] "<claim>" "<verify_cmd>" [checklist]
+  bin/branch [--branch NAME] init [--force] [--depends-on a,b] [--resource name] [--items N] [--owner name] [--solo-reason "<why>"] [--paths p1,p2] "<claim>" "<verify_cmd>" [checklist]
   bin/branch [--branch NAME] contract "<signatures>" "<3_failure_modes>" "<siblings>"
   bin/branch [--branch NAME] round [--sha <commit>] [--clears <sha>] <agent> <verdict> "<summary>"
   bin/branch [--branch NAME] status
@@ -121,6 +121,11 @@ case $cmd in
         force=0
         depends_on=""
         resource=""
+        items=""
+        items_set=0
+        owner=""
+        solo_reason=""
+        paths=""
         pos_args=0
         claim=""; verify=""; checklist="none"
         while [ $# -gt 0 ]; do
@@ -134,6 +139,27 @@ case $cmd in
                 --resource)
                     [ $# -ge 2 ] || { echo "branch: --resource needs a value" >&2; exit 2; }
                     resource=$2
+                    shift 2
+                    ;;
+                --items)
+                    [ $# -ge 2 ] || { echo "branch: --items needs a positive integer" >&2; exit 2; }
+                    items=$2
+                    items_set=1
+                    shift 2
+                    ;;
+                --owner)
+                    [ $# -ge 2 ] || { echo "branch: --owner needs a value" >&2; exit 2; }
+                    owner=$2
+                    shift 2
+                    ;;
+                --solo-reason)
+                    [ $# -ge 2 ] || { echo "branch: --solo-reason needs a value" >&2; exit 2; }
+                    solo_reason=$2
+                    shift 2
+                    ;;
+                --paths)
+                    [ $# -ge 2 ] || { echo "branch: --paths needs a value" >&2; exit 2; }
+                    paths=$2
                     shift 2
                     ;;
                 -h | --help)
@@ -171,17 +197,84 @@ case $cmd in
             esac
         done
         [ "$pos_args" -ge 2 ] || { usage >&2; exit 2; }
+        owner_trimmed=$(printf '%s' "$owner" | awk 'BEGIN{ORS=""} { gsub(/\r/, ""); buf = (NR>1 ? buf " " : "") $0 } END{ gsub(/^[[:space:]]+|[[:space:]]+$/, "", buf); print buf }')
+        solo_trimmed=$(printf '%s' "$solo_reason" | awk 'BEGIN{ORS=""} { gsub(/\r/, ""); buf = (NR>1 ? buf " " : "") $0 } END{ gsub(/^[[:space:]]+|[[:space:]]+$/, "", buf); print buf }')
+        if [ "$items_set" -eq 1 ]; then
+            case $items in
+                ''|*[!0-9]*|0*) echo "branch: --items must be a positive integer (got '$items')" >&2; exit 2 ;;
+            esac
+            if [ "${#items}" -gt 9 ]; then
+                echo "branch: --items must be <= 999999999 (got '$items')" >&2
+                exit 2
+            fi
+            case $items in
+                1|2|3|4)
+                    if [ -z "$solo_trimmed" ]; then
+                        echo "branch: --items $items (<5) requires --solo-reason \"<why>\"" >&2
+                        exit 2
+                    fi
+                    ;;
+            esac
+        else
+            echo "branch: warning: --items omitted (pass --items N; <5 requires --solo-reason)" >&2
+        fi
+        if [ -z "$owner_trimmed" ]; then
+            echo "branch: warning: --owner omitted (assign a persistent subsystem owner)" >&2
+        fi
         if [ -f "$ledger" ] && [ "$force" -ne 1 ]; then
             echo "branch: ledger already exists at $ledger; pass --force to overwrite" >&2
             exit 1
         fi
         mkdir -p "$branches_dir"
+        if [ -n "$paths" ] && [ "$force" -ne 1 ] && has_python; then
+            python3 - "$branches_dir" "$ledger" "$paths" <<'PY' >&2
+import glob, json, os, sys
+branches_dir, self_ledger, raw_paths = sys.argv[1:4]
+def norm(p):
+    p = p.replace("\r", " ").replace("\n", " ").strip()
+    while p.startswith("./") or p.startswith("/"):
+        p = p[2:] if p.startswith("./") else p[1:]
+    p = p.rstrip("/")
+    return "" if p in ("", ".") else p
+mine = [norm(p) for p in raw_paths.split(",") if norm(p)]
+if not mine:
+    sys.exit(0)
+self_abs = os.path.abspath(self_ledger)
+for fp in sorted(glob.glob(os.path.join(branches_dir, "*.json"))):
+    if os.path.abspath(fp) == self_abs:
+        continue
+    try:
+        with open(fp, "r", encoding="utf-8") as fh:
+            d = json.load(fh)
+    except Exception:
+        continue
+    if not isinstance(d, dict):
+        continue
+    raw_theirs = d.get("paths")
+    if not isinstance(raw_theirs, list):
+        continue
+    theirs = [norm(str(p)) for p in raw_theirs if isinstance(p, str) and norm(p)]
+    hits = []
+    for a in mine:
+        for b in theirs:
+            if a == b or a.startswith(b + "/") or b.startswith(a + "/"):
+                hits.append(f"{a}~{b}" if a != b else a)
+    if hits:
+        print(f"branch: warning: path overlap with {d.get('branch', '?')} ({', '.join(sorted(set(hits)))})")
+PY
+        fi
         ts=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
         tmp=$(mktemp "$ledger.XXXXXX")
         if has_python; then
-            python3 - "$branch" "$ts" "$claim" "$verify" "$checklist" "$depends_on" "$resource" > "$tmp" <<'PY'
+            python3 - "$branch" "$ts" "$claim" "$verify" "$checklist" "$depends_on" "$resource" "$items" "$owner_trimmed" "$solo_trimmed" "$paths" > "$tmp" <<'PY'
 import json, sys
-branch, ts, claim, verify, checklist, depends_on, resource = sys.argv[1:8]
+branch, ts, claim, verify, checklist, depends_on, resource, items, owner, solo_reason, paths = sys.argv[1:12]
+def norm(p):
+    p = p.replace("\r", " ").replace("\n", " ").strip()
+    while p.startswith("./") or p.startswith("/"):
+        p = p[2:] if p.startswith("./") else p[1:]
+    p = p.rstrip("/")
+    return "" if p in ("", ".") else p
 obj = {
     "branch": branch,
     "created": ts,
@@ -195,6 +288,15 @@ if deps:
 res = resource.strip()
 if res:
     obj["resource"] = res
+if items:
+    obj["items"] = int(items)
+if owner:
+    obj["owner"] = owner
+if solo_reason:
+    obj["solo_reason"] = solo_reason
+plist = [norm(p) for p in paths.split(",") if norm(p)]
+if plist:
+    obj["paths"] = plist
 obj["contract"] = None
 obj["rounds"] = []
 print(json.dumps(obj, ensure_ascii=False, separators=(",", ":")))
@@ -216,6 +318,33 @@ PY
             res_trimmed=$(printf '%s' "$resource" | awk 'BEGIN{ORS=""} { gsub(/\r/, ""); buf = (NR>1 ? buf " " : "") $0 } END{ gsub(/^[[:space:]]+|[[:space:]]+$/, "", buf); print buf }')
             if [ -n "$res_trimmed" ]; then
                 extra="${extra}\"resource\":\"$(esc "$res_trimmed")\","
+            fi
+            if [ -n "$items" ]; then
+                extra="${extra}\"items\":${items},"
+            fi
+            if [ -n "$owner_trimmed" ]; then
+                extra="${extra}\"owner\":\"$(esc "$owner_trimmed")\","
+            fi
+            if [ -n "$solo_trimmed" ]; then
+                extra="${extra}\"solo_reason\":\"$(esc "$solo_trimmed")\","
+            fi
+            if [ -n "$paths" ]; then
+                paths_json=$(printf '%s' "$paths" | awk -v RS=',' '{
+                    gsub(/\r|\n/, " ")
+                    gsub(/^[[:space:]]+|[[:space:]]+$/, "")
+                    while (substr($0, 1, 2) == "./" || substr($0, 1, 1) == "/") {
+                        if (substr($0, 1, 2) == "./") $0 = substr($0, 3)
+                        else $0 = substr($0, 2)
+                    }
+                    sub(/\/+$/, "")
+                    if ($0 == "" || $0 == ".") next
+                    gsub(/\\/,"\\\\"); gsub(/"/,"\\\""); gsub(/\t/,"\\t")
+                    if (length($0) > 0) {
+                        if (n++ > 0) printf ","
+                        printf "\"%s\"", $0
+                    }
+                }')
+                [ -n "$paths_json" ] && extra="${extra}\"paths\":[${paths_json}],"
             fi
             printf '{"branch":"%s","created":"%s","claim":"%s","verify":"%s","checklist":"%s",%s"contract":null,"rounds":[]}\n' \
                 "$(esc "$branch")" "$ts" "$(esc "$claim")" "$(esc "$verify")" "$(esc "$checklist")" "$extra" > "$tmp"
@@ -563,6 +692,15 @@ if isinstance(deps, list) and deps:
 res = d.get("resource")
 if res:
     parts.append(f"res={res}")
+items = d.get("items")
+if type(items) is int and items > 0:
+    parts.append(f"items={items}")
+owner = d.get("owner")
+if owner:
+    parts.append(f"owner={owner}")
+paths = d.get("paths") or []
+if isinstance(paths, list) and paths:
+    parts.append(f"paths={','.join(str(x) for x in paths)}")
 parts.append(f"claim={d.get('claim', '')}")
 print("\t".join(parts))
 PY
@@ -579,11 +717,11 @@ PY
         rounds="$metrics_dir/rounds.jsonl"
         routes="$metrics_dir/routes.jsonl"
         if has_python; then
-            python3 - "$steps" "$rounds" "$routes" <<'PY'
-import json, os, sys
+            python3 - "$steps" "$rounds" "$routes" "$branches_dir" <<'PY'
+import glob, json, os, sys
 from collections import defaultdict
 
-steps_path, rounds_path, routes_path = sys.argv[1:4]
+steps_path, rounds_path, routes_path, branches_dir = sys.argv[1:5]
 
 # API rates (in / out / cache_read per 1M tokens) matching docs/agents/providers/*.md.
 # Plan-only models (e.g. gemini-4-neon) and Haiku >100k cache_read have no listed rate -> unpriced.
@@ -763,11 +901,34 @@ if round_rows:
     esc = sum(1 for r in round_rows if r.get("verdict") == "ESCALATE")
     tot_r = acc + rej + esc
     rate = (acc * 100.0 / (acc + rej)) if (acc + rej) > 0 else 0.0
-    print(f"reviews={tot_r} accept={acc} reject={rej} escalate={esc} accept_rate={rate:.1f}%")
+    rpa = f" rounds_per_accept={tot_r / acc:.2f}" if acc > 0 else ""
+    print(f"reviews={tot_r} accept={acc} reject={rej} escalate={esc} accept_rate={rate:.1f}%{rpa}")
     if (acc + rej) >= 2 and rate < 75.0:
         alerts.append(f"accept_rate={rate:.1f}% (<75% target)")
 else:
     print(f"reviews=0 (no {rounds_path} yet)")
+
+item_counts = []
+if os.path.isdir(branches_dir):
+    for fp in sorted(glob.glob(os.path.join(branches_dir, "*.json"))):
+        try:
+            with open(fp, "r", encoding="utf-8") as fh:
+                d = json.load(fh)
+        except Exception:
+            continue
+        if not isinstance(d, dict):
+            continue
+        it = d.get("items")
+        if type(it) is int and it > 0:
+            item_counts.append(it)
+if item_counts:
+    avg_items = sum(item_counts) / len(item_counts)
+    solo = sum(1 for it in item_counts if it < 5)
+    print(f"batches={len(item_counts)} avg_items={avg_items:.1f} solo_branches={solo}")
+    if solo > 0:
+        alerts.append(f"solo_branches={solo} (<5 items)")
+    if avg_items < 5.0:
+        alerts.append(f"avg_items={avg_items:.1f} (<5.0 target)")
 
 if route_rows:
     counts = defaultdict(int)
