@@ -19,7 +19,7 @@ Effort follows the role, chosen Band, and provider tables; **security work alway
 
 - **Rules:** [shared](rules/shared.md), [shared-shell](rules/shared-shell.md), [planning](rules/planning.md), [token-quality](rules/token-quality.md), [doc-audit](rules/doc-audit.md).
 - **Checklists:** [failure checklists](checklists/README.md), [common rejects](checklists/rejects.md).
-- **Workflows:** [Parallel Audit & Optimization](workflows/parallel-audit.md), [Integration & Duplication Audit](workflows/integration-audit.md).
+- **Workflows:** [Parallel Audit & Optimization](workflows/parallel-audit.md), [Integration & Duplication Audit](workflows/integration-audit.md), [Iteration Speed Audit](workflows/iteration-speed-audit.md).
 - **Providers:** [OpenCode](providers/opencode.md), [Anthropic](providers/anthropic.md), [OpenAI](providers/openai.md), [Google](providers/google.md).
 
 ## Flow & limits
