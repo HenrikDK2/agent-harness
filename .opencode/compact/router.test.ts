@@ -6,6 +6,7 @@ import {
   ROLE_NAMES,
   createRouterState,
   formatModelSpec,
+  inferProfileFromModel,
   inferProviderFromError,
   isQuotaOrRateLimitError,
   markDegraded,
@@ -13,6 +14,7 @@ import {
   resolveBandModel,
   resolveRoleModel,
   routeSubagentInput,
+  setDetectedProfile,
   type ProfileName,
 } from "./router.ts"
 
@@ -334,3 +336,46 @@ test("infers provider from error or model hint (string, object, or non-string)",
   assert.equal(inferProviderFromError("Gemini quota exceeded", "google"), "google")
   assert.equal(inferProviderFromError("OpenAI rate limit", null), "openai")
 })
+
+test("inferProfileFromModel extracts known profiles from string and object hints", () => {
+  assert.equal(inferProfileFromModel("openai/gpt-6.3-astra#medium"), "openai")
+  assert.equal(inferProfileFromModel("claude-agent/opus"), "claude-agent")
+  assert.equal(inferProfileFromModel("google-ai-plan/gemini-4-neon#high"), "google-ai-plan")
+  assert.equal(inferProfileFromModel({ providerID: "openai", modelID: "gpt-6.2-sol" }), "openai")
+  assert.equal(inferProfileFromModel({ provider: "anthropic", id: "claude-sonnet-5-5" }), "anthropic")
+  assert.equal(inferProfileFromModel({ modelID: "google/gemini-helium" }), "google")
+  assert.equal(inferProfileFromModel("unknown-vendor/model"), null)
+  assert.equal(inferProfileFromModel(null), null)
+})
+
+test("setDetectedProfile binds strict own-provider allowlist without overriding explicit config", () => {
+  const auto = createRouterState()
+  assert.equal(setDetectedProfile(auto, "openai"), true)
+  assert.equal(auto.activeProfile, "openai")
+  assert.deepEqual(auto.fallbackOrder, ["openai"])
+
+  const workerInput: Record<string, unknown> = { agent: "worker", prompt: "implement" }
+  const res = routeSubagentInput(auto, workerInput)
+  assert.equal(res.mutated, true)
+  assert.equal(res.profile, "openai")
+  assert.equal(workerInput.model, "openai/gpt-6.2-sol#high")
+
+  // Second detection does not overwrite once allowlist is bound
+  assert.equal(setDetectedProfile(auto, "claude-agent"), false)
+  assert.deepEqual(auto.fallbackOrder, ["openai"])
+
+  // Degrading the auto-detected provider blocks instead of falling back to claude-agent
+  markDegraded(auto, "openai", 1000)
+  const blockedInput: Record<string, unknown> = { agent: "scout", prompt: "search" }
+  const blocked = routeSubagentInput(auto, blockedInput, 1001)
+  assert.equal(blocked.blocked, true)
+  assert.match(blocked.reason ?? "", /allowlist \[openai\]/)
+  assert.equal(blockedInput.model, undefined)
+
+  // Explicit HARNESS_PROVIDER or HARNESS_FALLBACK_ORDER always wins over auto-detection
+  const explicit = createRouterState({ provider: "anthropic" })
+  assert.equal(setDetectedProfile(explicit, "openai"), false)
+  assert.equal(explicit.activeProfile, "anthropic")
+  assert.deepEqual(explicit.fallbackOrder, ["anthropic"])
+})
+

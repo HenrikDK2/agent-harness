@@ -210,6 +210,43 @@ export const createRouterState = (opts: RouterOptions = {}): RouterState => {
   }
 }
 
+// Extracts a known harness profile from a session model hint (string or object).
+export const inferProfileFromModel = (rawModel: unknown): ProfileName | null => {
+  let provider = ""
+  if (typeof rawModel === "string") {
+    const trimmed = rawModel.trim()
+    if (trimmed.includes("/")) {
+      provider = trimmed.split("/")[0].trim()
+    } else {
+      provider = trimmed
+    }
+  } else if (rawModel && typeof rawModel === "object") {
+    const obj = rawModel as Record<string, unknown>
+    if (typeof obj.providerID === "string" && obj.providerID.trim().length > 0) {
+      provider = obj.providerID.trim()
+    } else if (typeof obj.provider === "string" && obj.provider.trim().length > 0) {
+      provider = obj.provider.trim()
+    } else if (typeof obj.modelID === "string" && obj.modelID.includes("/")) {
+      provider = obj.modelID.split("/")[0].trim()
+    } else if (typeof obj.id === "string" && obj.id.includes("/")) {
+      provider = obj.id.split("/")[0].trim()
+    }
+  }
+  return isProfileName(provider) ? provider : null
+}
+
+// Binds the lead session's detected provider as a strict own-provider allowlist
+// only when neither HARNESS_PROVIDER nor HARNESS_FALLBACK_ORDER was configured.
+export const setDetectedProfile = (
+  state: RouterState,
+  profile: ProfileName,
+): boolean => {
+  if (state.configuredProfile !== null || state.fallbackOrder.length > 0) return false
+  state.activeProfile = profile
+  state.fallbackOrder = [profile]
+  return true
+}
+
 const profileUsesProvider = (profile: ProfileName, providerID: string): boolean => {
   if (profile === providerID) return true
   const roles = Object.values(BAND_PROFILES[profile])

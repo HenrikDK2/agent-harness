@@ -23,10 +23,12 @@ import {
 } from "./logic.ts"
 import {
   createRouterState,
+  inferProfileFromModel,
   inferProviderFromError,
   isQuotaOrRateLimitError,
   markDegraded,
   routeSubagentInput,
+  setDetectedProfile,
 } from "./router.ts"
 import { checkShellCommand } from "./shell-guard.ts"
 
@@ -224,10 +226,23 @@ export default Plugin.define({
     const lastSavedChars = new Map<string, number>()
     const lastStuck = new Map<string, boolean>()
 
+    const maybeBindDetectedProfile = (rawModel: unknown, source: string): void => {
+      const detected = inferProfileFromModel(rawModel)
+      if (!detected) return
+      if (setDetectedProfile(router, detected)) {
+        console.log(
+          `[agent-compact] detected active provider=${detected} (from ${source}); allowlist=[${detected}]`,
+        )
+      }
+    }
+
     // 0. Token-aware shell guard + Band 1/2/3 subagent routing before tool execution.
     await ctx.tool.hook("execute.before", (event: any) => {
       const tool = String(event.tool ?? "")
       const input = (event.input ?? event.args) as Record<string, unknown> | undefined
+      if (event.model !== undefined) {
+        maybeBindDetectedProfile(event.model, "execute.before")
+      }
 
       if ((tool === "shell" || tool === "bash") && input && typeof input.command === "string") {
         const verdict = checkShellCommand(input.command)
@@ -336,6 +351,9 @@ export default Plugin.define({
     //    and inject stop-loss nudges for stuck loops, failure streaks, or repeated unchanged reads.
     await ctx.session.hook("context", (event: any) => {
       const sessionID = String(event.sessionID ?? "unknown")
+      if (event.model !== undefined) {
+        maybeBindDetectedProfile(event.model, "context")
+      }
       if (Array.isArray(event.messages)) {
         const stats = maskMessages(
           event.messages as ChatMessage[],
@@ -403,6 +421,9 @@ export default Plugin.define({
             continue
           }
           if (!data.tokens) continue
+          if (data.model !== undefined) {
+            maybeBindDetectedProfile(data.model, "session.step.ended")
+          }
           const modelName = extractModelName(data.model)
           const compactLimit = thresholdForModel(modelName)
           const compactNow = shouldCompact(data.tokens, pending, sessionID, compactLimit)

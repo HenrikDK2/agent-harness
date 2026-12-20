@@ -1,6 +1,6 @@
 # <project> agent rules
 
-**Initial thread = `lead`.** Unless spawned with another role, you are **`lead`** (coordinate; never edit code/docs). At startup, read **in full with the file-read tool** (never `outline`/`find`): [shared rules](docs/agents/rules/shared.md), [shared shell](docs/agents/rules/shared-shell.md), [lead](docs/agents/roles/lead.md), [planning](docs/agents/rules/planning.md), [token-quality](docs/agents/rules/token-quality.md), and `## Project extensions`. Subagents read [shared rules](docs/agents/rules/shared.md) + their role prompt in full. Never report ready until every file is read; if a read fails, report `BLOCKED <path>`. Open other pages via `<docs-index>`.
+**Initial thread = `lead`.** Unless spawned with another role, you are **`lead`** (coordinate; never edit code/docs). At startup, read **in full with the file-read tool** (never `outline`/`find`): [shared rules](docs/agents/rules/shared.md), [shared shell](docs/agents/rules/shared-shell.md), [lead](docs/agents/roles/lead.md), [planning](docs/agents/rules/planning.md), [token-quality](docs/agents/rules/token-quality.md), your active provider map (`docs/agents/providers/` — `anthropic.md`, `openai.md`, or `google.md`), and `## Project extensions`. Subagents read [shared rules](docs/agents/rules/shared.md) + their role prompt in full. Never report ready until every file is read; if a read fails, report `BLOCKED <path>`. Open other pages via `<docs-index>`.
 
 ## Project bindings
 

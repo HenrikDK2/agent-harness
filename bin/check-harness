@@ -196,6 +196,9 @@ with tempfile.TemporaryDirectory() as td:
     subprocess.run(["git", "-C", td, "init", "-q", "-b", "main"], check=True)
 
     # bin/branch python + awk fallback + open_reject_sha gate + --clears + trailing flags + --sha cursors
+    r_help = subprocess.run([branch_bin, "init", "--help"], cwd=td, capture_output=True, text=True)
+    if r_help.returncode != 0 or "usage:" not in r_help.stdout:
+        errors.append(f"bin/branch init --help expected rc=0 with usage, got rc={r_help.returncode}")
     subprocess.run([branch_bin, "--branch", "a", "init", "c1", "t1", "--depends-on", "x,y", "--resource", "r1"], cwd=td, check=True, stdout=subprocess.DEVNULL)
     subprocess.run([branch_bin, "--branch", "a", "contract", "s", "m", "sib"], cwd=td, check=True, stdout=subprocess.DEVNULL)
     subprocess.run([branch_bin, "--branch", "a", "round", "--sha", "111aaaa", "worker", "CHECKPOINT", "w1"], cwd=td, check=True, stdout=subprocess.DEVNULL)
