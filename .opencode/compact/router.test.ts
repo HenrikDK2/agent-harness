@@ -378,4 +378,3 @@ test("setDetectedProfile binds strict own-provider allowlist without overriding 
   assert.equal(explicit.activeProfile, "anthropic")
   assert.deepEqual(explicit.fallbackOrder, ["anthropic"])
 })
-
