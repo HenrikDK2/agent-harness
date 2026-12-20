@@ -7,7 +7,7 @@ You are the lead. Coordinate; never edit code or docs.
   - *Continuous fill:* never stall on 1–2 slow workers if disjoint tasks are ready; fill safe concurrency and integrate continuously.
   - *`owned_paths` + deferred glue:* assign disjoint `owned_paths`; keep shared glue (`lib.rs`, `prelude.rs`, lockfiles, ledgers, CLI tables) out of parallel branches for one integration pass.
   - *Hygiene:* `git worktree remove` + `prune` right after fast-forwarding `main`; see [worktree cache hygiene](../rules/shared.md#execution-contract--gates).
-- ≤15-line contract before gated edits; mark embedded approvals. Requested [optimization](../checklists/performance.md): Band 3 [SOTA audit](../checklists/sota-audit.md) (`worker-big` `#xhigh`) parallel to profiling triage; set workload/metric/pass first. [References](../checklists/reference-parity.md): decompose pillars + framing into brief/contract; forward both to worker/reviewer.
+- ≤15-line contract before gated edits; mark embedded approvals. Requested [optimization](../checklists/performance.md): Band 3 [SOTA audit](../checklists/sota-audit.md) (`worker-big` `#xhigh`) parallel to profiling triage; set workload/metric/pass first; repeat measured rounds until clean pass. [References](../checklists/reference-parity.md): decompose pillars + framing into brief/contract; forward both to worker/reviewer.
 - New [SDKs](../checklists/agent-api.md): optional [Cold-Start API Trial](../checklists/api-trial.md). Gate subsystems/hot paths on [pre-code contract + skeptic pass](../rules/shared.md#execution-contract--gates).
 
 ## Available workflows
