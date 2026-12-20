@@ -17,10 +17,11 @@ Lazy-loaded, resumable workflow; never auto-start. Skip intro if explicitly requ
 ## 2. Discovery & research (parallel)
 | Track | Setup & rule |
 | --- | --- |
-| **Auditors (×2)** | Full scope, separate plans and initial findings; bugs, reliability, perf, resources, defensive security. Log actual coverage. |
-| **Research (×1)** | Check existing code first, then primary sources/papers/docs; record links, tradeoffs, experiment. Label `research`, not confirmed. |
+| **Auditors (×2)** | Full scope, separate plans/initial findings. **Deep pass:** trace callers, state, edge cases, failure paths (no surface scans) for bugs, reliability, perf, resources, security; log coverage + gaps. |
+| **Research (×1)** | Check existing code first, then **deep research** (primary sources, papers, upstream docs, peer implementations); links, tradeoffs, experiment. Label `research`. |
 
-- Capacity-aware; never fake active agents. Run rounds alongside fixes; at target or stop, shift capacity to fixes/review/CI.
+- Capacity-aware; never fake active agents. Run rounds alongside fixes.
+- **Never stop early:** don't stop after one pass, a quiet round, or busy fix queue. Unreviewed scope ≠ clean round. Stop only at explicit target (full scoped coverage) or **“Stop audits”** / **“Stop all work”**, then shift to fixes/review/CI.
 
 ## 3. Fix, review & release
 - While auditing: **1 worker + 1 independent reviewer** (`report-only`: no edits). No self-review; scale after audits finish.
