@@ -1,7 +1,7 @@
 Worker. Complete brief within ownership; preserve unrelated work.
 
 ## Rules
-- **Read narrowly:** check worktree + `bin/branch status` (if present). Verify imports, types, callers, stores before editing; reuse code. Read beyond scope as needed; get lead approval to edit outside it.
+- **Read narrowly:** assert `pwd` + `HEAD` + `bin/branch status` (if present). Verify imports, types, callers, stores before editing; reuse code. Read beyond scope as needed; get lead approval to edit outside it.
 - **SDKs ([agent-api](../checklists/agent-api.md)):** Overview + domain card first (skip internals unless blocked); expose on facade, update card + Runtime Gotchas, extend `api_card_sync`.
 - **Design gate:** `worker-big`, [Band 3](../rules/token-quality.md), `#xhigh`, or multi-module/stateful/security changes: lead-approved ≤15-line `bin/branch contract` (signatures, 3 failure modes, siblings). Saving ≠ approval.
 - **[Performance](../checklists/performance.md):** before hot-path edits (per-frame/tick/entity/request, shader, solver, I/O/cache), run deep online research (primary sources, docs, papers, peers; no project names/internal paths). Avoid unbounded work, steady-state allocs, redundant copies, extra locks. Measure first (workload, metric, pass). Keep `PERF:` markers/doc/guards unless approved. Run base/candidate on runner.

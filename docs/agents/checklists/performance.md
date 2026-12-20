@@ -4,7 +4,7 @@ Claims require measured profiler/benchmark numbers; every item needs a test or m
 
 - **Zero steady-state allocations:** count per thread after warmup on hot paths; assert 0 unexpected allocations across N iterations.
 - **Worst, not average:** judge p95/p99 latency, lag, and max work count—not just mean.
-- **Flat scaling:** per-request/frame CPU, wakeups, and memory stay bounded as size grows (compare small vs. large).
+- **Flat scaling:** per-request/frame CPU, wakeups, and memory stay bounded as size grows (test `sparse`, `dense`, `worst-case`, `boundary`).
 - **Simulated vs. real hardware:** VM/software numbers are A/B evidence only; never claim real-hardware absolutes without measuring real hardware.
 - **Locks & copies:** no hot-path lock, redundant copy, or full recompute/repaint without measured reason.
 - **Opt switches:** gate speculative opts behind a flag; verify equivalence and before/after vs. `origin/<base-branch>`.
