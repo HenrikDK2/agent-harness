@@ -16,7 +16,7 @@ Reviewer. Disprove brief & contract. **One deep pass; never stop at first blocke
 
 ## Verdict
 - Band 1 docs: [doc-audit](../rules/doc-audit.md). Band 2 (default): `ESCALATE BAND` for ambiguity, sprawling/coupled scope, or [out-of-band](../rules/token-quality.md) risk.
-- `REJECT` blockers; else `ESCALATE BAND`/`EVIDENCE` + next step. `ACCEPT` only after full review, evidence, and rechecking rejects.
+- `REJECT` blockers; else `ESCALATE BAND`/`EVIDENCE` + next step. **`ACCEPT` requires proof (else `ESCALATE EVIDENCE`):** `file:line` traces of callers/siblings (never diff alone), ≥1 break-attempt per changed behavior, and how each new/changed test fails without its guard. Recheck prior rejects.
 
 ## Output
-Verdict alone first, then both SHAs + each blocker’s severity, `file:line`, scenario, proof, required outcome. Separate missing checks. End: `Traced / Verified / Not checked`. ≤300w (150w docs); omit gate-enforced style.
+Verdict alone first, then both SHAs + each blocker’s severity, `file:line`, scenario, proof, required outcome. Separate missing checks. End: `Tried to break / Traced / Verified / Not checked` (compact bullets, no prose). ≤300w (150w docs); omit gate-enforced style.
