@@ -419,11 +419,40 @@ if untracked_res.returncode == 0:
             if not stripped.startswith(("//", "#")) and silent_re.search(line):
                 warnings.append(f"silent-swallow pattern (untracked): {rel}:{lineno}: {stripped[:90]}")
 
+# Tracked-file whitespace & EOF hygiene (ratchets blank lines at EOF, missing final newline, trailing whitespace)
+tracked_res = subprocess.run(["git", "ls-files"], capture_output=True, text=True)
+if tracked_res.returncode == 0:
+    for rel in tracked_res.stdout.splitlines():
+        p = root / rel
+        if not p.is_file() or p.is_symlink():
+            continue
+        try:
+            raw = p.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        if not raw:
+            continue
+        if not raw.endswith("\n"):
+            errors.append(f"missing final newline: {rel}")
+        elif raw.endswith("\n\n"):
+            eof_line = raw.count("\n")
+            errors.append(f"blank line at EOF: {rel}:{eof_line}")
+        for lineno, line in enumerate(raw.splitlines(), 1):
+            if line.endswith((" ", "\t")):
+                errors.append(f"trailing whitespace: {rel}:{lineno}")
+else:
+    warnings.append(f"whitespace check skipped: git ls-files exited {tracked_res.returncode}")
+
+diff_check = subprocess.run(["git", "diff", "--check", "HEAD"], capture_output=True, text=True)
+if diff_check.returncode != 0:
+    out = (diff_check.stdout or diff_check.stderr).strip()
+    errors.append(f"git diff --check HEAD failed:\n{out}")
+
 for w in warnings:
     print(f"warn: {w}")
 if errors:
     for e in errors:
         print(f"fail: {e}", file=sys.stderr)
     sys.exit(1)
-print(f"ok: {len(md_agent)} agent docs, 0 broken links, 100% reachable, {len(expected_roles)} roles in parity, CLI smoke checks passed")
+print(f"ok: {len(md_agent)} agent docs, 0 broken links, 100% reachable, {len(expected_roles)} roles in parity, whitespace/EOF clean, CLI smoke checks passed")
 PY
