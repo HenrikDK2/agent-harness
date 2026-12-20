@@ -473,3 +473,36 @@ test("overrides same-provider explicit model drift while preserving cross-provid
   assert.equal(rCross.preserved, true)
   assert.equal(cross.model, "claude-agent/opus#high")
 })
+
+test("enforces same-provider overrides across cooldown recovery, google-hybrid, and all-degraded states", () => {
+  // Cooldown expiry: stale activeProfile (google-ai-plan) must not let claude-agent/opus bypass runner default
+  const now = 1_000
+  const fb = createRouterState({
+    provider: "claude-agent",
+    fallbackOrder: ["claude-agent", "google-ai-plan"],
+    cooldownMs: 60_000,
+  })
+  markDegraded(fb, "claude-agent", now)
+  assert.equal(fb.activeProfile, "google-ai-plan")
+  const recovered: Record<string, unknown> = { agent: "runner", model: "claude-agent/opus#high", prompt: "after cooldown" }
+  const rRec = routeSubagentInput(fb, recovered, now + 61_000)
+  assert.equal(rRec.mutated, true)
+  assert.equal(rRec.overriddenFrom, "claude-agent/opus#high")
+  assert.equal(rRec.profile, "claude-agent")
+  assert.equal(recovered.model, "claude-agent/haiku#medium")
+
+  // google-hybrid: google-ai-plan/gemini-4-neon on runner is overridden to google/gemini-3.5-flash-lite
+  const hybrid = createRouterState({ provider: "google-hybrid" })
+  const hRun: Record<string, unknown> = { agent: "runner", model: "google-ai-plan/gemini-4-neon#high", prompt: "gate" }
+  const rHyb = routeSubagentInput(hybrid, hRun)
+  assert.equal(rHyb.mutated, true)
+  assert.equal(rHyb.overriddenFrom, "google-ai-plan/gemini-4-neon#high")
+  assert.equal(hRun.model, "google/gemini-3.5-flash-lite#medium")
+
+  // All-degraded: same-provider explicit model is blocked instead of bypassing quota limit
+  const deg = createRouterState({ provider: "openai", cooldownMs: 60_000 })
+  markDegraded(deg, "openai", now)
+  assert.equal(deg.activeProfile, null)
+  const blocked = routeSubagentInput(deg, { agent: "runner", model: "openai/gpt-6.2-sol#high", prompt: "x" }, now + 10)
+  assert.equal(blocked.blocked, true)
+})

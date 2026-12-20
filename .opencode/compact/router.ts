@@ -442,7 +442,12 @@ export const routeSubagentInput = (
   let overriddenFrom: string | undefined
   if (explicitModel.length > 0) {
     const requestedProvider = explicitModel.includes("/") ? explicitModel.split("/")[0].trim() : ""
-    const targetProfile = state.activeProfile ?? state.configuredProfile ?? state.fallbackOrder[0] ?? null
+    const targetProfile =
+      nextHealthyProfile(state, nowMs) ??
+      state.activeProfile ??
+      state.configuredProfile ??
+      state.fallbackOrder[0] ??
+      null
     const isSameProvider =
       requestedProvider.length > 0 &&
       targetProfile !== null &&
