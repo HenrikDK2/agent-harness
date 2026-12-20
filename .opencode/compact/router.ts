@@ -396,6 +396,7 @@ export const resolveBandModel = (
 export type RouteSubagentResult = {
   mutated: boolean
   model?: string
+  overriddenFrom?: string
   role?: RoleName
   band?: BandLevel
   profile?: ProfileName
@@ -407,8 +408,10 @@ export type RouteSubagentResult = {
 
 // Routes subagent tool inputs to the active healthy profile's Band-appropriate model.
 // Honors explicit input.band (1|2|3) and input.variant when choosing tier after grouping.
-// Never overwrites an explicit input.model, never switches an existing session mid-patch,
-// and blocks instead of falling back to an unapproved provider when all allowlisted profiles are degraded.
+// Overrides same-provider explicit input.model to prevent +1 tier drift (e.g., sol for runner/scout,
+// astra for worker/reviewer), while preserving explicit cross-provider input.model overrides.
+// Never switches an existing session mid-patch, and blocks instead of falling back to an
+// unapproved provider when all allowlisted profiles are degraded.
 export const routeSubagentInput = (
   state: RouterState,
   input: Record<string, unknown> | null | undefined,
@@ -428,10 +431,27 @@ export const routeSubagentInput = (
   if (typeof input.sessionID === "string" && input.sessionID.trim().length > 0) {
     return { mutated: false, pinnedSession: true, ...(validRole ? { role: validRole } : {}) }
   }
-  if (typeof input.model === "string" && input.model.trim().length > 0) {
-    return { mutated: false, preserved: true, ...(validRole ? { role: validRole } : {}) }
+  const explicitModel = typeof input.model === "string" ? input.model.trim() : ""
+  if (!validRole) {
+    if (explicitModel.length > 0) {
+      return { mutated: false, preserved: true }
+    }
+    return { mutated: false }
   }
-  if (!validRole) return { mutated: false }
+
+  let overriddenFrom: string | undefined
+  if (explicitModel.length > 0) {
+    const requestedProvider = explicitModel.includes("/") ? explicitModel.split("/")[0].trim() : ""
+    const targetProfile = state.activeProfile ?? state.configuredProfile ?? state.fallbackOrder[0] ?? null
+    const isSameProvider =
+      requestedProvider.length > 0 &&
+      targetProfile !== null &&
+      profileUsesProvider(targetProfile, requestedProvider)
+    if (!isSameProvider) {
+      return { mutated: false, preserved: true, role: validRole }
+    }
+    overriddenFrom = explicitModel
+  }
 
   const hasBandField = input.band !== undefined && input.band !== null
   const explicitBand = parseBandLevel(input.band)
@@ -467,12 +487,24 @@ export const routeSubagentInput = (
   }
 
   const formatted = formatModelSpec(spec)
+  const resolvedBand = explicitBand ?? ROLE_DEFAULT_BAND[validRole]
+  if (overriddenFrom && overriddenFrom === formatted) {
+    return {
+      mutated: false,
+      preserved: true,
+      model: formatted,
+      role: validRole,
+      band: resolvedBand,
+      profile: state.activeProfile,
+    }
+  }
   input.model = formatted
   return {
     mutated: true,
     model: formatted,
+    ...(overriddenFrom ? { overriddenFrom } : {}),
     role: validRole,
-    band: explicitBand ?? ROLE_DEFAULT_BAND[validRole],
+    band: resolvedBand,
     profile: state.activeProfile,
   }
 }

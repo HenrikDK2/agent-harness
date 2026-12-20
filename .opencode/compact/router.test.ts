@@ -420,3 +420,56 @@ test("createSessionRouterRegistry isolates auto-detected providers and degradati
   routeSubagentInput(explicitReg.forSession("ses_X"), subX)
   assert.equal(subX.model, "google-ai-plan/gemini-3.5-flash-lite#medium")
 })
+
+test("overrides same-provider explicit model drift while preserving cross-provider and band/variant escalations", () => {
+  const state = createRouterState({ provider: "openai" })
+
+  // runner/scout bumped to sol -> forced back to luna
+  const runner: Record<string, unknown> = { agent: "runner", model: "openai/gpt-6.2-sol#high", prompt: "gate" }
+  const rRun = routeSubagentInput(state, runner)
+  assert.equal(rRun.mutated, true)
+  assert.equal(rRun.overriddenFrom, "openai/gpt-6.2-sol#high")
+  assert.equal(runner.model, "openai/gpt-6-luna#medium")
+
+  const scout: Record<string, unknown> = { agent: "scout", model: "openai/gpt-6.2-sol#high", prompt: "lookup" }
+  const rScout = routeSubagentInput(state, scout)
+  assert.equal(rScout.mutated, true)
+  assert.equal(rScout.overriddenFrom, "openai/gpt-6.2-sol#high")
+  assert.equal(scout.model, "openai/gpt-6-luna#low")
+
+  // worker/reviewer bumped to astra -> forced back to sol
+  const worker: Record<string, unknown> = { agent: "worker", model: "openai/gpt-6.3-astra#high", prompt: "fix" }
+  const rWork = routeSubagentInput(state, worker)
+  assert.equal(rWork.mutated, true)
+  assert.equal(rWork.overriddenFrom, "openai/gpt-6.3-astra#high")
+  assert.equal(worker.model, "openai/gpt-6.2-sol#high")
+
+  const reviewer: Record<string, unknown> = { agent: "reviewer", model: "openai/gpt-6.3-astra#medium", prompt: "diff" }
+  const rRev = routeSubagentInput(state, reviewer)
+  assert.equal(rRev.mutated, true)
+  assert.equal(rRev.overriddenFrom, "openai/gpt-6.3-astra#medium")
+  assert.equal(reviewer.model, "openai/gpt-6.2-sol#high")
+
+  // Exact matching same-provider model reports preserved (no spurious override)
+  const exact: Record<string, unknown> = { agent: "runner", model: "openai/gpt-6-luna#medium", prompt: "ok" }
+  const rExact = routeSubagentInput(state, exact)
+  assert.equal(rExact.mutated, false)
+  assert.equal(rExact.preserved, true)
+  assert.equal(rExact.overriddenFrom, undefined)
+
+  // Legitimate escalation via band + variant works cleanly
+  const escScout: Record<string, unknown> = { agent: "scout", band: 2, prompt: "disprove" }
+  routeSubagentInput(state, escScout)
+  assert.equal(escScout.model, "openai/gpt-6.2-sol#high")
+
+  const escBig: Record<string, unknown> = { agent: "worker-big", variant: "xhigh", prompt: "sota" }
+  routeSubagentInput(state, escBig)
+  assert.equal(escBig.model, "openai/gpt-6.3-astra#xhigh")
+
+  // Cross-provider explicit model is still preserved
+  const cross: Record<string, unknown> = { agent: "worker", model: "claude-agent/opus#high", prompt: "explicit" }
+  const rCross = routeSubagentInput(state, cross)
+  assert.equal(rCross.mutated, false)
+  assert.equal(rCross.preserved, true)
+  assert.equal(cross.model, "claude-agent/opus#high")
+})

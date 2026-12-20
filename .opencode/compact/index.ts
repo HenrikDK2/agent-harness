@@ -264,6 +264,7 @@ export default Plugin.define({
             role: routed.role ?? (input.agent ?? input.subagent ?? input.subagent_type ?? null),
             band: routed.band ?? null,
             model: routed.model ?? requestedModel,
+            overriddenFrom: routed.overriddenFrom ?? null,
             profile: routed.profile ?? sessionRouter.activeProfile,
             requestedBand,
             requestedVariant,
@@ -280,7 +281,11 @@ export default Plugin.define({
               `BLOCKED: no healthy approved provider in allowlist [${sessionRouter.fallbackOrder.join(", ")}]`,
           )
         }
-        if (routed.mutated) {
+        if (routed.overriddenFrom) {
+          console.warn(
+            `[agent-compact] overrode subagent ${routed.role} (band=${routed.band}): ${routed.overriddenFrom} -> ${routed.model} (profile=${routed.profile})`,
+          )
+        } else if (routed.mutated) {
           console.log(
             `[agent-compact] routed subagent ${routed.role} (band=${routed.band}) -> ${routed.model} (profile=${routed.profile})`,
           )
