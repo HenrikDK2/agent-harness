@@ -321,6 +321,23 @@ with tempfile.TemporaryDirectory() as td:
     bad_re = subprocess.run([peek_bin, "find", "[unclosed", str(minified)], capture_output=True, text=True)
     if bad_re.returncode != 2:
         errors.append(f"bin/peek find invalid regex expected rc=2, got {bad_re.returncode}")
+    # bin/peek read shorthand (start-end), default bounded read, multi-path find, and no-match rc=1
+    f1 = tmp / "f1.md"
+    f2 = tmp / "f2.md"
+    f1.write_text("# One\nline2\nline3\n")
+    f2.write_text("# Two\nline2\n")
+    r_dash = subprocess.check_output([peek_bin, "read", str(f1), "1-2"], text=True)
+    if "1: # One" not in r_dash or "2: line2" not in r_dash or "line3" in r_dash:
+        errors.append(f"bin/peek read start-end mismatch: {r_dash!r}")
+    r_all = subprocess.check_output([peek_bin, "read", str(f1)], text=True)
+    if "3: line3" not in r_all:
+        errors.append(f"bin/peek read default range mismatch: {r_all!r}")
+    f_multi = subprocess.check_output([peek_bin, "find", "^#", str(f1), str(f2)], text=True)
+    if "# One" not in f_multi or "# Two" not in f_multi:
+        errors.append(f"bin/peek find multi-path mismatch: {f_multi!r}")
+    f_miss = subprocess.run([peek_bin, "find", "NO_SUCH_TOKEN_XYZ", str(f1), str(f2)], capture_output=True, text=True)
+    if f_miss.returncode != 1:
+        errors.append(f"bin/peek find no-match expected rc=1, got {f_miss.returncode}")
 
     # install.sh AGENTS.md.template rewrite must rewrite only ](docs/agents/ links, preserving project-local overlays
     install_text = (root / "install.sh").read_text(encoding="utf-8")

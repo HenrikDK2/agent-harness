@@ -9,10 +9,10 @@ MAX_MATCHES=100
 usage() {
     awk 'BEGIN {
         print "usage:"
-        print "  bin/peek read <file> <start> <end>   1-indexed inclusive range (cap: 400 lines / 8,000 bytes)"
-        print "  bin/peek find <pattern> [path]       targeted rg/grep search (cap: 100 matches)"
-        print "  bin/peek outline <file>              top-level declarations or headings with line numbers"
-        print "  bin/peek -h | --help                 show this help"
+        print "  bin/peek read <file> [start end | start-end]  1-indexed inclusive range (cap: 400 lines / 8,000 bytes)"
+        print "  bin/peek find <pattern> [path ...]            targeted rg/grep search (cap: 100 matches)"
+        print "  bin/peek outline <file>                       top-level declarations or headings with line numbers"
+        print "  bin/peek -h | --help                          show this help"
     }'
 }
 
@@ -48,10 +48,29 @@ case $cmd in
         exit 0
         ;;
     read)
-        [ $# -eq 3 ] || { usage >&2; exit 2; }
+        [ $# -ge 1 ] && [ $# -le 3 ] || { usage >&2; exit 2; }
         file=$1
-        start=$2
-        end=$3
+        if [ $# -eq 1 ]; then
+            start=1
+            end=$MAX_LINES
+        elif [ $# -eq 2 ]; then
+            case $2 in
+                *-*)
+                    start=${2%%-*}
+                    end=${2#*-}
+                    case $end in *-*) echo "peek: invalid range: $2" >&2; exit 2 ;; esac
+                    [ -n "$end" ] || end=$((start + MAX_LINES - 1))
+                    ;;
+                *)
+                    echo "peek: expected start end or start-end range, got: $2" >&2
+                    usage >&2
+                    exit 2
+                    ;;
+            esac
+        else
+            start=$2
+            end=$3
+        fi
         require_file "$file"
         if ! is_pos_int "$start" || ! is_pos_int "$end"; then
             echo "peek: start and end must be positive integers" >&2
@@ -116,17 +135,22 @@ case $cmd in
         }' "$file"
         ;;
     find)
-        [ $# -ge 1 ] && [ $# -le 2 ] || { usage >&2; exit 2; }
+        [ $# -ge 1 ] || { usage >&2; exit 2; }
         pattern=$1
-        target=${2:-.}
+        shift
         if [ -z "$pattern" ]; then
             echo "peek: pattern must not be empty" >&2
             exit 2
         fi
-        if [ ! -e "$target" ]; then
-            echo "peek: path not found: $target" >&2
-            exit 1
+        if [ $# -eq 0 ]; then
+            set -- .
         fi
+        for target in "$@"; do
+            if [ ! -e "$target" ]; then
+                echo "peek: path not found: $target" >&2
+                exit 1
+            fi
+        done
         errf=$(mktemp "${TMPDIR:-/tmp}/peek.XXXXXX")
         trap 'rm -f "$errf"' EXIT HUP INT TERM
         usage_find_cap() {
@@ -161,12 +185,16 @@ case $cmd in
                     } else if (trunc_matches) {
                         printf "%s", trailer_m
                     }
+                    if (printed == 0) {
+                        exit 1
+                    }
                 }'
         }
+        find_rc=0
         if command -v rg >/dev/null 2>&1; then
-            rg -n -H --no-heading --color=never -- "$pattern" "$target" 2>"$errf" | usage_find_cap
+            rg -n -H --no-heading --color=never -- "$pattern" "$@" 2>"$errf" | usage_find_cap || find_rc=$?
         else
-            grep -rnEH --color=never --exclude-dir=.git -- "$pattern" "$target" 2>"$errf" | usage_find_cap
+            grep -rnEH --color=never --exclude-dir=.git -- "$pattern" "$@" 2>"$errf" | usage_find_cap || find_rc=$?
         fi
         if [ -s "$errf" ]; then
             awk '{ print }' "$errf" >&2
@@ -174,6 +202,9 @@ case $cmd in
             exit 2
         fi
         rm -f "$errf"
+        if [ "$find_rc" -ne 0 ]; then
+            exit "$find_rc"
+        fi
         ;;
     outline)
         [ $# -eq 1 ] || { usage >&2; exit 2; }
