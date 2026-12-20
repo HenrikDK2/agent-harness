@@ -439,25 +439,6 @@ export const routeSubagentInput = (
     return { mutated: false }
   }
 
-  let overriddenFrom: string | undefined
-  if (explicitModel.length > 0) {
-    const requestedProvider = explicitModel.includes("/") ? explicitModel.split("/")[0].trim() : ""
-    const targetProfile =
-      nextHealthyProfile(state, nowMs) ??
-      state.activeProfile ??
-      state.configuredProfile ??
-      state.fallbackOrder[0] ??
-      null
-    const isSameProvider =
-      requestedProvider.length > 0 &&
-      targetProfile !== null &&
-      profileUsesProvider(targetProfile, requestedProvider)
-    if (!isSameProvider) {
-      return { mutated: false, preserved: true, role: validRole }
-    }
-    overriddenFrom = explicitModel
-  }
-
   const hasBandField = input.band !== undefined && input.band !== null
   const explicitBand = parseBandLevel(input.band)
   if (hasBandField && explicitBand === null) {
@@ -467,6 +448,18 @@ export const routeSubagentInput = (
       role: validRole,
       reason: `BLOCKED: invalid band '${String(input.band)}' (expected 1, 2, or 3)`,
     }
+  }
+
+  let overriddenFrom: string | undefined
+  if (explicitModel.length > 0) {
+    const requestedProvider = explicitModel.includes("/") ? explicitModel.split("/")[0].trim() : ""
+    const inAllowlist =
+      requestedProvider.length > 0 &&
+      state.fallbackOrder.some((profile) => profileUsesProvider(profile, requestedProvider))
+    if (!inAllowlist) {
+      return { mutated: false, preserved: true, role: validRole }
+    }
+    overriddenFrom = explicitModel
   }
   const variant =
     typeof input.variant === "string" && input.variant.trim().length > 0

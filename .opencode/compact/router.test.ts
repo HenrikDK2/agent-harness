@@ -505,4 +505,43 @@ test("enforces same-provider overrides across cooldown recovery, google-hybrid, 
   assert.equal(deg.activeProfile, null)
   const blocked = routeSubagentInput(deg, { agent: "runner", model: "openai/gpt-6.2-sol#high", prompt: "x" }, now + 10)
   assert.equal(blocked.blocked, true)
+
+  // During failover: explicit model from DEGRADED primary is overridden to healthy fallback's Band 1 model
+  const duringFb = createRouterState({
+    provider: "claude-agent",
+    fallbackOrder: ["claude-agent", "google-ai-plan"],
+    cooldownMs: 60_000,
+  })
+  markDegraded(duringFb, "claude-agent", now)
+  const degradedPrimary: Record<string, unknown> = { agent: "runner", model: "claude-agent/opus#high", prompt: "failover" }
+  const rDuring = routeSubagentInput(duringFb, degradedPrimary, now + 10)
+  assert.equal(rDuring.mutated, true)
+  assert.equal(rDuring.overriddenFrom, "claude-agent/opus#high")
+  assert.equal(rDuring.profile, "google-ai-plan")
+  assert.equal(degradedPrimary.model, "google-ai-plan/gemini-3.5-flash-lite#medium")
+
+  // While primary is healthy (or post-cooldown): explicit model from fallback profile is overridden to primary's Band 1
+  const fallbackModel: Record<string, unknown> = { agent: "scout", model: "google-ai-plan/gemini-4-neon#high", prompt: "after" }
+  const rFallback = routeSubagentInput(duringFb, fallbackModel, now + 61_000)
+  assert.equal(rFallback.mutated, true)
+  assert.equal(rFallback.overriddenFrom, "google-ai-plan/gemini-4-neon#high")
+  assert.equal(rFallback.profile, "claude-agent")
+  assert.equal(fallbackModel.model, "claude-agent/haiku#medium")
+
+  // All-degraded across multiple profiles: explicit model from SECONDARY allowlisted profile is still blocked
+  markDegraded(duringFb, "claude-agent", now + 70_000)
+  markDegraded(duringFb, "google-ai-plan", now + 70_010)
+  const blockedSecondary = routeSubagentInput(
+    duringFb,
+    { agent: "runner", model: "google-ai-plan/gemini-4-neon#high", prompt: "both down" },
+    now + 70_020,
+  )
+  assert.equal(blockedSecondary.blocked, true)
+
+  // Invalid band is rejected even with a cross-provider explicit model
+  const badBand = routeSubagentInput(
+    createRouterState({ provider: "openai" }),
+    { agent: "worker", model: "claude-agent/opus#high", band: 99, prompt: "bad" },
+  )
+  assert.equal(badBand.blocked, true)
 })
