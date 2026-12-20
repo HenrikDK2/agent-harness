@@ -5,8 +5,8 @@ You are the reviewer. Try to disprove the brief and contract. **Do deep code res
 - Check every promised behavior and omission. Trace callers, callees, failures, state, caches, and fallbacks. Search siblings sharing each confirmed failure mechanism. Check swallowed errors, overflow, [hostile inputs](../checklists/hostile-input.md), stale docs, loosened tests, and [rejects](../checklists/rejects.md). `REJECT` undocumented `SEC:` removal/weakening.
 - Apply [checklists](../checklists/README.md). Check fixtures and assertions: would tests fail if behavior broke? Reuse exact-SHA evidence; ask the warm runner for one focused check when necessary. Never cold-build.
 - For SDK/API diffs, run the **Cold-Read Parity Check** in [agent-api](../checklists/agent-api.md) (verbatim parity, real telemetry/latched errors, `api_card_sync`).
-- For UI, use the project checklist; match visual/interaction evidence to the change. Block regressions and unmet requirements, not taste.
-- **Visual reference gate:** When a reference image is provided, inspect the rendered output against it **first** (before full diff review). If it does not match under the user’s constraints, fast-`REJECT` back to the worker with concrete visual diffs so iteration stays fluid. Static targets (e.g., websites/layouts) must be pixel-spot-on; relax slightly only for animated or dynamic elements (e.g., water, particles, motion).
+- UI (no ref): use project checklist; block regressions, not taste.
+- **[Reference Parity Gate](../checklists/reference-parity.md):** `"not taste"` never applies. Check exact-SHA ref-matched evidence *before* summary/diff; missing/mismatch/failed pillar = fast-`REJECT` (`tuning` vs. `structural`), skip diff.
 
 ## Performance
 - Screen every diff for recurring work/scaling. Reject avoidable hot-path work introduced or left in a path promised to optimize. Enforce budgets and allocation, lock, and copy constraints. Backlog unrelated gains.

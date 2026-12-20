@@ -5,8 +5,8 @@ Cut tokens and review rounds via grouping, post-grouping routing, design gates, 
 ## 1. Three-band cascade routing
 Group and sequence via [planning](planning.md) first, then pick role and `band` (`1`/`2`/`3`):
 - **Band 1 (`runner`, `scout`, Band 1 `reviewer`):** mechanical fixes (bounds/terminators/`EINTR`), batched docs/config edits, post-ACCEPT rebases, clean merges, gate reruns, lookups, docs-only reviews.
-- **Band 2 (`worker`, `reviewer`, Band 2 `scout`):** **default for code and reviews** with clear guidelines and cohesive scope (fixes, multi-file features, wiring, facades, batches, refactors, perf tuning, claim-disproof, standard/delta reviews).
-- **Band 3 (`lead`, `worker-big`, Band 3 `reviewer`):** **content-gated:** ambiguous/open-ended guidelines, sprawling/coupled scope, complex security (memory-safety/auth/lock/firewall/privilege), concurrency/crafted-input/flaky-timing, [SOTA audit](../checklists/sota-audit.md) (`#xhigh`), takeover (2nd `REJECT`/heavy findings), or `ESCALATE BAND`. After two `worker-big` rejects, rethink with Band 2 `scout`.
+- **Band 2 (`worker`, `reviewer`, Band 2 `scout`):** **default for code and reviews** with clear guidelines and cohesive scope (fixes, multi-file features, wiring, facades, batches, refactors, perf tuning, claim-disproof, standard/delta reviews, deterministic [ref](../checklists/reference-parity.md) reviews).
+- **Band 3 (`lead`, `worker-big`, Band 3 `reviewer`):** **content-gated:** ambiguous/open-ended guidelines, sprawling/coupled scope, complex security (memory-safety/auth/lock/firewall/privilege), concurrency/crafted-input/flaky-timing, [SOTA audit](../checklists/sota-audit.md) (`#xhigh`), perceptual [ref](../checklists/reference-parity.md) reviews (visual/UI/audio/motion), takeover (2nd `REJECT`/heavy findings), or `ESCALATE BAND`. After two `worker-big` rejects, rethink with Band 2 `scout`.
 
 ## 2. Design gate & JSON ledger
 For `worker-big`, Band 3, `#xhigh`, or multi-module/stateful branches, record a <=15-line `bin/branch contract`; code only after approval (or embedded contract). Track state, deps, and exclusive resources in `bin/branch`.

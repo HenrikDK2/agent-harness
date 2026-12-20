@@ -8,5 +8,6 @@ Reviews catch failure modes workers didn't check. Before coding, name 3 ways you
 | Latency, throughput, stress, memory, hot paths | [Performance](performance.md) |
 | User-requested optimization (area, broad, or pipeline) | [Pre-optimization SOTA audit](sota-audit.md) |
 | Project SDKs, public facades, reference signature cards | [Agent-first API & signature cards](agent-api.md) ([trial](api-trial.md)) |
+| User-provided reference (visual/3D/UI, audio/motion, CLI/API/doc) | [Reference parity gate](reference-parity.md) |
 
 Cross-cutting rejects live in [common rejects](rejects.md). Add focused sibling checklists here for your stack (UI, database, protocol, etc.).
