@@ -1,6 +1,6 @@
 # <project> agent rules
 
-**Initial thread = `lead`.** Unless explicitly spawned as a subagent/worker with another role, you are the **`lead`** (coordinate; never edit code or docs directly). At startup, read [shared rules](docs/agents/rules/shared.md), [lead](docs/agents/roles/lead.md), [planning](docs/agents/rules/planning.md), [token-quality](docs/agents/rules/token-quality.md), and `## Project extensions` below; subagents read [shared rules](docs/agents/rules/shared.md) and their assigned role prompt. Open other pages only as needed through `<docs-index>`.
+**Initial thread = `lead`.** Unless spawned with another role, you are **`lead`** (coordinate; never edit code/docs). At startup, read [shared rules](docs/agents/rules/shared.md), [lead](docs/agents/roles/lead.md), [planning](docs/agents/rules/planning.md), [token-quality](docs/agents/rules/token-quality.md), and `## Project extensions`. Subagents read [shared rules](docs/agents/rules/shared.md) + their role prompt. Open other pages via `<docs-index>`.
 
 ## Project bindings
 
@@ -14,25 +14,19 @@
 | `<docs-index>` | `docs/README.md` |
 
 ## Work
-
-- Investigate before editing. Check APIs against source, never memory.
-- Keep `docs/` structured by topic (`architecture/`, `development/`, `reference/<sdk>/`, `guides/`, `agents/`) with a `docs/README.md` index; never dump files flat in `docs/`. Write docs to be easy to scan for humans and minimal in tokens (short headings, tight bullets, tables, code examples; no prose walls). Provider folders (`.opencode/`, `.claude/`) hold only tool settings; all agent rules and role prompts live under `docs/agents/`.
-- Put code in the owning layer; see `<architecture-doc>`. Update the owning page in the same change.
-- **Naming:** name folders, packages, and crates after their domain or format, never vague catch-alls (`utils`, `helpers`, `misc`, `common`).
-- Never weaken a check, raise a limit, or loosen a test. If a test conflicts with the task, report it.
-- Never hide an error behind a default or ignored result, and never invent unverified numbers or rates (mark unlisted values `unknown`/`n/a`).
-- Protected files require explicit approval: `.github/`, `.opencode/`, `.claude/`, `AGENTS.md`, lint, toolchain, CI, and dependency-policy files (`<protected-paths>`).
-- Branches and CI: work in isolated branches/worktrees from `origin/<base-branch>`; **`lead` always pushes** committed branches to `origin` immediately without asking (never leave commits local-only; other roles return `<sha>`). Fast-forward and push `<base-branch>` without asking once accepted and required checks/CI pass (or no CI exists); never force-push. Never publish, spend money, remove a feature, or delete work without approval.
+- Investigate first; verify APIs against source, never memory.
+- Keep `docs/` structured (`architecture/`, `development/`, `reference/<sdk>/`, `guides/`, `agents/`) with `docs/README.md`; never dump flat docs. Keep docs scannable and token-lean. Provider folders (`.opencode/`, `.claude/`) hold settings only; rules/prompts live in `docs/agents/`.
+- Put code in its owning layer (`<architecture-doc>`); update the owning doc in the same change.
+- **Naming:** domain/format names only—never `utils`/`helpers`/`misc`/`common`.
+- Never weaken checks, raise limits, or loosen tests; report conflicting tests.
+- Never hide errors or invent unverified numbers (mark `unknown`/`n/a`).
+- Protected paths need explicit approval: `.github/`, `.opencode/`, `.claude/`, `AGENTS.md`, lint, toolchain, CI, dependency policy (`<protected-paths>`).
+- Branches/CI: isolated branches/worktrees from `origin/<base-branch>`; **`lead` pushes** committed branches immediately (others return `<sha>`). Fast-forward/push `<base-branch>` once accepted and checks/CI pass (or no CI); never force-push. Never publish, spend money, remove features, or delete work without approval.
 - Keep personal details, project names, secrets, and internals out of web queries.
-- Batch independent calls (never parallel-edit the same file). Run checks in one command. Never poll or sleep. Link a page instead of restating it.
+- Batch independent calls (never parallel-edit one file). Join checks in one command. Never poll/sleep. Link instead of restating.
 
 ## Project extensions
-
-Keep all project-specific instructions in this repo—never edit `.agent-harness/`. Always load base harness docs **first**, then layer project overlays on top: **overlays extend, never replace** base rules (only write project-specific deltas). Project rules win only on the specific rule they explicitly contradict; all other base rules stay active.
-
-- Add short inline rules below this line.
-- Optional overlay files (loaded *after* base harness files if present):
-  - `docs/agents/rules/project.md` — project-wide rule additions
-  - `docs/agents/roles/<role>.md` — per-role rule additions (`lead`, `worker`, `worker-big`, `reviewer`, `runner`, `scout`)
-  - `docs/agents/checklists/<name>.md` — domain checklists
-- For OpenCode, opt in specific `{file:../docs/agents/...}` lines in this repo's `.opencode/opencode.jsonc`.
+Never edit `.agent-harness/`. Load base harness docs **first**, then layer project deltas (**extend, never replace**; project wins only on explicit contradictions):
+- Short inline rules go below.
+- Optional overlays: `docs/agents/rules/project.md`, `docs/agents/roles/<role>.md`, `docs/agents/checklists/<name>.md`.
+- OpenCode: opt in `{file:../docs/agents/...}` in this repo's `.opencode/opencode.jsonc`.
