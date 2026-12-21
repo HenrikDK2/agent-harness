@@ -2,7 +2,7 @@
 
 ## Tool use
 
-Required: [bin/agent](../../guides/agent/README.md) first for discovery (`find/read/outline`; indexed `get` batches names/IDs). Native reads for required full files or no shell; pinned Git review. Runners: capture authorized Cargo tests with `run`; unsupported checks verbatim. Check `log` before retries. Reads never authorize execution.
+Required: [bin/agent](../../guides/agent/README.md) first (`find/read/outline`; indexed `get` batches names/IDs). Native reads for required full files or no shell; pinned Git review. Runners: capture authorized supported checks with `run`; unsupported checks verbatim. Record `--receipt ID` on PASS. Check `log` before retries. Reads never authorize execution.
 
 ## All agents
 

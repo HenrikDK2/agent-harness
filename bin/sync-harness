@@ -1,5 +1,5 @@
 #!/bin/sh
-# Fast, fail-open harness updater for fresh lead sessions.
+# Fail-open update discovery for fresh lead sessions.
 set -eu
 
 json_out=0
@@ -106,15 +106,15 @@ print_workflows() {
   done
 }
 
-# Require a dedicated git checkout with a clean working tree to auto-pull.
+# Fetch only in a dedicated clean checkout.
 if [ "${AGENT_HARNESS_NO_SYNC:-}" != "1" ] && [ -e "$dir/.git" ]; then
   status=$(git -C "$dir" status --porcelain 2>/dev/null) || status="dirty"
   if [ -z "$status" ]; then
-    # Fast, non-interactive, fail-open fast-forward pull.
+    # Startup cannot migrate installed files. Leave HEAD to install.sh.
     if command -v timeout >/dev/null 2>&1; then
-      GIT_TERMINAL_PROMPT=0 timeout 5 git -C "$dir" pull --ff-only --quiet origin main >/dev/null 2>&1 || true
+      GIT_TERMINAL_PROMPT=0 timeout 5 git -C "$dir" fetch --quiet origin main >/dev/null 2>&1 || true
     else
-      GIT_TERMINAL_PROMPT=0 git -C "$dir" pull --ff-only --quiet origin main >/dev/null 2>&1 || true
+      GIT_TERMINAL_PROMPT=0 git -C "$dir" fetch --quiet origin main >/dev/null 2>&1 || true
     fi
   fi
 fi

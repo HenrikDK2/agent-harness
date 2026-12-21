@@ -20,11 +20,20 @@ def links(db,items,op,target):
     for r in sections:
         anchors[r["path"],slug(r["name"])].append(r)
     inbound = set()
+    reverse = defaultdict(set)
+    references = {}
+    for path in paths:
+        references[path] = {m[1].casefold():m[2] for line in db.source(path)
+                            if (m:=re.match(r"^\s*\[([^]]+)\]:\s*<?([^ >]+)",line))}
     yield "heuristic Markdown links; missing links do not rule out impact"
     for r in sections:
         path = r["path"]
         for i,line in enumerate(db.source(path)[r["start"]-1:r["body"]],r["start"]):
-            for dest in re.findall(r"\]\(([^ )]+)",line):
+            destinations = re.findall(r"\]\(([^ )]+)",line)
+            for label,ref in re.findall(r"\[([^]]+)\]\[([^]]*)\]",line):
+                key = (ref or label).casefold()
+                destinations.append(references[path].get(key,"[undefined:"+key+"]"))
+            for dest in destinations:
                 if re.match(r"\w+:|//",dest):
                     continue
                 relative,_,fragment = unquote(dest).partition("#")
@@ -32,6 +41,8 @@ def links(db,items,op,target):
                 candidates = anchors[file,fragment] if fragment else []
                 if fragment:
                     inbound.update(s["id"] for s in candidates)
+                    for s in candidates:
+                        reverse[s["id"]].add(r["id"])
                 state = ("outside or missing" if file not in db.files else
                          "missing anchor" if fragment and not candidates else
                          "ambiguous" if len(candidates)>1 else "linked")
@@ -39,8 +50,16 @@ def links(db,items,op,target):
                     continue
                 if op=="backlinks" and target not in (file,fragment,*[s["id"] for s in candidates]):
                     continue
-                if op!="orphans":
+                if op not in ("orphans","doc-impact"):
                     yield f"{state} {path}:{i} -> {file}#{fragment}"
+    if op=="doc-impact":
+        if not any(r["id"]==target for r in sections):
+            raise ValueError("use Markdown section ID")
+        seen,front = {target},{target}
+        while front:
+            front = {parent for child in front for parent in reverse[child]}-seen
+            seen.update(front)
+            yield from sorted(front)
     if op=="orphans":
         for r in sections:
             if r["id"] not in inbound:

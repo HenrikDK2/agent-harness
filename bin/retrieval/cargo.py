@@ -46,6 +46,8 @@ def summarize(path,meta):
                 failed += int(result[3])
                 ignored += int(result[4])
                 bad |= result[1]!="ok"
+            elif line.startswith("test result:"):
+                mismatch = True
             panic = "panicked at" in line
             # Keep a slot per failure signal even when warning locations filled the excerpt.
             if panic and "panic" not in priority:

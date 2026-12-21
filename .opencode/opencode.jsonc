@@ -94,6 +94,7 @@
       "system": "{file:../docs/agents/rules/shared.md}\n{file:../docs/agents/rules/shared-shell.md}\n{file:../docs/agents/roles/runner.md}",
       "permissions": [
         { "action": "shell", "resource": "*bin/agent run --format cargo-test *", "effect": "ask" },
+        { "action": "shell", "resource": "*bin/agent run --format check *", "effect": "ask" },
         { "action": "webfetch", "resource": "*", "effect": "deny" },
         { "action": "websearch", "resource": "*", "effect": "deny" },
         { "action": "execute", "resource": "*", "effect": "deny" },

@@ -179,8 +179,7 @@ export default Plugin.define({
     const harnessDir = path.join(root, ".agent-harness")
     const syncScript = path.join(harnessDir, "bin", "sync-harness")
 
-    // Skip auto-pull when .agent-harness is a git submodule (.git is a file)
-    // so the superproject working tree is never dirtied unexpectedly.
+    // Skip background update discovery for pinned submodules.
     if (
       process.env.AGENT_HARNESS_NO_SYNC !== "1" &&
       existsSync(syncScript) &&
@@ -312,6 +311,16 @@ export default Plugin.define({
     const activeRoles = new Map<string,string>()
     const surfaces = new Map<string,{role:string; provider:string; beforeBytes:number; schemaBytes:number; systemBytes:number}>()
     const resume = new Set<string>()
+    // Only offer tools present in this request after role filtering. Never cache a schema.
+    const available = new Map<string,string[]>()
+    const selected = new Map<string,string>()
+    const optional = /^opencode_(models|list_mcp_events|list_mcp_resources|read_mcp_resource)$/
+    await ctx.session.hook("compaction", event => {
+      // Summary generation needs no tool definitions.
+      event.tools = {}
+      if (resume.size >= MAX_SESSION_ENTRIES) resume.clear()
+      resume.add(event.sessionID)
+    })
     const archive = new Archive()
     // 0. Token-aware shell guard + Band 1/2/3 subagent routing before tool execution.
     await ctx.tool.hook("execute.before", (event: any) => {
@@ -322,6 +331,25 @@ export default Plugin.define({
         maybeBindDetectedProfile(sessionID, event.model, "execute.before")
       }
 
+      const discovery = typeof input?.command === "string" && tool==="shell"
+        ? /^bin\/agent tools (search|load|regex) ([\w.^$-]+)$/.exec(input.command) : null
+      if (discovery && input) {
+        const role = event.agent ?? activeRoles.get(sessionID)
+        const key = `${sessionID}:${role}`
+        const names = available.get(key)
+        if (!names || !role || !ctx.permission?.assert) throw new Error("Tool discovery unsupported")
+        const [,action,name] = discovery
+        if (action!=="load") {
+          input.command = `AGENT_AVAILABLE=${names.join(",")} bin/agent tools ${action} '${name}'`
+          return
+        }
+        if (!names.includes(name)) throw new Error("Tool unavailable or denied")
+        return ctx.permission.assert({sessionID,agent:role,action:name,resources:["*"],save:[]}).then((decision: unknown)=>{
+          if (decision === false || decision === "deny") throw new Error("Tool denied")
+          setBounded(selected,key,name,MAX_SESSION_ENTRIES)
+          input.command = `AGENT_AVAILABLE=${name} bin/agent tools load ${name}`
+        })
+      }
       const verdict = checkInspection(tool, input)
       if (verdict.blocked) {
         const wrapped = verdict.command === "agent run" && typeof input?.command === "string"
@@ -461,14 +489,34 @@ export default Plugin.define({
                 && /^(automation_|generate_|opencode_session_|opencode_worktree_|classify$)/.test(name)))
               Reflect.deleteProperty(event.tools,name)
           }
+          const key = `${sessionID}:${event.agent}`
+          const choices = Object.keys(event.tools).filter(name=>optional.test(name))
+          if (choices.length && event.tools.shell && typeof ctx.permission?.assert==="function" && Array.isArray(event.system)) {
+            setBounded(available,key,choices,MAX_SESSION_ENTRIES)
+            for (const name of choices) if (selected.get(key)!==name) Reflect.deleteProperty(event.tools,name)
+            event.system.push({type:"text",text:"Optional host tools: bin/agent tools search WORD, then bin/agent tools load NAME."})
+          } else available.delete(key)
         }
         if (measure) setBounded(surfaces,sessionID,{
           role: event.agent, provider: event.model?.providerID, beforeBytes,
           schemaBytes: bytes(event.tools), systemBytes: bytes(event.system),
         },MAX_SESSION_ENTRIES)
       }
-      if (Array.isArray(event.system) && resume.delete(sessionID) && event.agent !== "scout")
-        event.system.push({type:"text",text:"After compaction check bin/agent log resume [ID] against HEAD before reusing verification."})
+      if (Array.isArray(event.system) && resume.delete(sessionID) && event.agent !== "scout") {
+        let text = "After compaction check bin/agent log resume against HEAD before reusing verification."
+        if (resolvedHarnessDir) {
+          try {
+            const packet = execFileSync(path.join(resolvedHarnessDir,"bin/agent"),["log","resume","--budget","1200"],
+              {cwd:root,timeout:2500,encoding:"utf8",stdio:["ignore","pipe","pipe"]})
+            // Do not promote user-controlled claims or log contents into system instructions.
+            const head = /^candidate ([a-f0-9]{40,64})\n/.exec(packet)?.[1]
+            const receipt = /^candidate [a-f0-9]{40,64}\nblockers: none recorded\nverified: [^\n]+\nlog: ([a-f0-9]{32}) /.exec(packet)?.[1]
+            if (head) text += ` Ledger HEAD=${head}; `+
+              (receipt ? `receipt=${receipt}` : "verification unavailable")
+          } catch { text += " Ledger unavailable." }
+        }
+        event.system.push({type:"text",text})
+      }
       if (event.model !== undefined) {
         maybeBindDetectedProfile(sessionID, event.model, "context")
       }
@@ -517,7 +565,7 @@ export default Plugin.define({
               setBounded(staleNotified, sessionID, remoteHarnessSha, MAX_SESSION_ENTRIES)
               event.system.push({
                 type: "text",
-                text: `[harness-stale] local=${currentSha.slice(0, 7)} origin=${remoteHarnessSha.slice(0, 7)}: run .agent-harness/install.sh --update`,
+                text: `[harness-stale] local=${currentSha.slice(0, 7)} origin=${remoteHarnessSha.slice(0, 7)}: use current installer --update (README)`,
               })
             }
             const prevSha = sessionHarnessSha.get(sessionID)

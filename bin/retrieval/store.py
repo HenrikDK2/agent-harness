@@ -49,7 +49,7 @@ def safe(path):
     return path
 
 
-def workfile(path):
+def workfile(path,limit=LIMIT):
     fd = os.open(".", os.O_DIRECTORY)
     try:
         parts = safe(path).split("/")
@@ -60,7 +60,7 @@ def workfile(path):
         with os.fdopen(os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd), "rb") as f:
             if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
                 raise ValueError("not a file")
-            return f.read(LIMIT+1)
+            return f.read(limit+1)
     finally:
         os.close(fd)
 
@@ -117,6 +117,7 @@ class Store:
             CREATE TABLE IF NOT EXISTS cache(id TEXT PRIMARY KEY, payload TEXT);
             CREATE TABLE IF NOT EXISTS manifests(id TEXT PRIMARY KEY, files TEXT);
             CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, state TEXT);
+            CREATE TABLE IF NOT EXISTS renditions(id TEXT PRIMARY KEY, body TEXT);
         """)
         row = self.db.execute("SELECT files FROM manifests WHERE id=?", (self.key,)).fetchone()
         self.exists = bool(row)
@@ -163,13 +164,15 @@ class Store:
         return changed
 
     def add(self, files, path, raw, oid, check):
-        from structure import VERSION, language, parse
-        if len(raw) > LIMIT or b"\0" in raw:
+        from structure import VERSION, language, parse, BINARY
+        lang = language(path)
+        if len(raw) > LIMIT or b"\0" in raw and lang not in BINARY:
             files[path] = {"issue": "binary or oversize"}
             return
-        lang = language(path)
         h = digest(raw)
         key = f"{VERSION}:{lang}:{h}"
+        if lang in BINARY:
+            key += ":checked"
         old = self.files.get(path, {})
         if old.get("key") == key:
             files[path] = old
@@ -182,7 +185,14 @@ class Store:
             info["issue"] = json.loads(cached[0])[2]
             return
         try:
-            payload = parse(raw.decode(), lang)
+            if lang in BINARY:
+                from extract import extract
+                text,issue = extract(raw,lang)
+                rows,edges,warning = parse(text,"markdown")
+                payload = rows,edges,issue+("; "+warning if warning else "")
+                self.db.execute("INSERT OR REPLACE INTO renditions VALUES (?,?)",(key,digest(text)+"\n"+text))
+            else:
+                payload = parse(raw.decode(), lang)
         except UnicodeDecodeError:
             payload = [], [], "encoding"
         info["issue"] = payload[2]
@@ -202,8 +212,22 @@ class Store:
                 raw = dict(blobs([(path, info["oid"])]))[path]
             if digest(raw) != info["hash"]:
                 raise ValueError("stale: "+path)
-            self.data[path] = physical(raw.decode())
+            self.decode(path,raw)
         return self.data[path]
+
+    def decode(self,path,raw):
+        from structure import BINARY
+        info = self.files[path]
+        if info["lang"] in BINARY:
+            row = self.db.execute("SELECT body FROM renditions WHERE id=?",(info["key"],)).fetchone()
+            if not row or not isinstance(row[0],str):
+                raise ValueError("missing rendition; invalidate and refresh")
+            checksum,sep,text = row[0].partition("\n")
+            if not sep or checksum!=digest(text):
+                raise ValueError("changed rendition; invalidate and refresh")
+            self.data[path] = physical(text)
+        else:
+            self.data[path] = physical(raw.decode())
 
     @contextmanager
     def source_batch(self):
@@ -246,7 +270,7 @@ class Store:
             for path,raw in blobs(batch):
                 if digest(raw)!=self.files[path]["hash"]:
                     raise ValueError("stale: "+path)
-                self.data[path] = physical(raw.decode())
+                self.decode(path,raw)
 
     def records(self, prefix="", *, include=None):
         for path, info in sorted(self.files.items()):

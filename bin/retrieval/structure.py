@@ -6,15 +6,20 @@ from pathlib import Path
 import rust
 from pages import physical
 
-VERSION = "6-ts0.25.2-rs0.24.0" if rust.parser else "6-lexical"
+VERSION = "7-ts0.25.2-rs0.24.0" if rust.parser else "7-lexical"
+BINARY = {"docx","pptx","epub","pdf"}
 LANGS = {ext: lang for lang, exts in {
     "python": "py pyi", "markdown": "md mdx markdown", "rust": "rs",
     "ts": "ts tsx", "js": "js jsx mjs cjs", "go": "go", "sql": "sql",
     "rst": "rst", "asciidoc": "adoc asciidoc", "org": "org", "html": "html htm",
     "text": "txt", "shader": "wgsl", "shell": "sh bash zsh",
-    "notebook": "ipynb", "json": "json", "yaml": "yaml yml"
+    "notebook": "ipynb", "json": "json", "yaml": "yaml yml",
+    "xml":"xml svg xhtml", "jsonc":"jsonc", "godot":"tscn tres godot",
+    "c":"c h", "cpp":"cc cpp cxx hpp", "java":"java", "kotlin":"kt kts",
+    "csharp":"cs", "swift":"swift", "ruby":"rb", "php":"php", "scala":"scala"
 }.items() for ext in exts.split()}
-DOCS = {"markdown", "rst", "asciidoc", "org", "html", "text","notebook","json","yaml"}
+LANGS.update({lang:lang for lang in BINARY})
+DOCS = {"markdown", "rst", "asciidoc", "org", "html", "text","notebook","json","yaml","xml","jsonc","godot"} | BINARY
 
 
 def language(path):
@@ -41,6 +46,8 @@ def sections(lines, lang):
             m = re.match(r" {0,3}(#{1,6})[ \t]+(.+)", line)
         elif lang == "html":
             m = re.search(r"<h([1-6])\b[^>]*>(.*?)</h\1>", line, re.I)
+        elif lang=="godot":
+            m = re.match(r"^(\[)([^]]+)\]",line)
         else:
             m = re.match({"org": r"^(\*+) (.+)", "asciidoc": r"^(=+) (.+)"}.get(lang, r"(?!)"), line)
         if m:
@@ -179,6 +186,8 @@ def lexical(lines, lang):
         if imp:
             edges.append((owner, "import", imp[1].strip(" ;"), i))
         m = DECL.match(code)
+        if not m and lang in ("c","cpp","java","csharp","kotlin","swift","php","scala"):
+            m = re.match(r"^\s*(?:(?:public|private|protected|static|final|open|inline|internal|virtual)\s+)*(class|interface|enum|struct|fun|func|function|def|[\w:<>*]+)\s+(\w+)\s*(?=\(|[:{])",code)
         if m and m[1] in ("let", "var", "const") and (depth>0 or stack):
             m = None
         if m:
@@ -223,6 +232,31 @@ def parse(text, lang):
         if lang == "rust" and rust.parser:
             del lines
             return rust.extract(text,item)
+        if lang=="jsonc":
+            cleaned = re.sub(r'("(?:\\.|[^"\\])*")|//[^\n]*|/\*.*?\*/',
+                             lambda m:m[1] or re.sub("[^\n]"," ",m[0]),text,flags=re.S)
+            return structured(re.sub(r",(?=\s*[}\]])"," ",cleaned),"json",lines)
+        if lang=="xml":
+            from xml.parsers import expat
+            parser = expat.ParserCreate()
+            rows,stack = [],[]
+            def start(name,attrs):
+                parent = stack[-1]["q"] if stack else ""
+                label = attrs.get("id") or attrs.get("name") or name
+                row = item(label,(parent+" > " if parent else "")+label,"section",
+                           parser.CurrentLineNumber,len(lines),name,parent=parent)
+                stack.append(row)
+                rows.append(row)
+            def end(name):
+                stack.pop()["end"] = min(parser.CurrentLineNumber,len(lines))
+            if "<!ENTITY" in text:
+                return [],[],"unsupported entities"
+            parser.StartElementHandler,parser.EndElementHandler = start,end
+            try:
+                parser.Parse(text,True)
+            except expat.ExpatError:
+                return [],[],"parse-error"
+            return rows,[],"element ranges; shared lines possible"
         if lang in ("notebook","json","yaml"):
             return structured(text,lang,lines)
         if lang in DOCS:

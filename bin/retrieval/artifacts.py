@@ -33,7 +33,8 @@ def publish(raw, meta):
     folder = raw.parent
     if checksum(raw)!=meta["hash"]:
         raise ValueError("capture checksum mismatch")
-    key = uuid.uuid4().hex
+    meta["nonce"] = uuid.uuid4().hex
+    key = digest(json.dumps(meta,sort_keys=True))[:32]
     meta["id"] = key
     temporary = raw.with_suffix(".pending")
     with (folder/".lock").open("a") as lock:
@@ -63,13 +64,17 @@ def staging():
     return tempfile.NamedTemporaryFile(dir=folder,delete=False)
 
 
-def load(folder,key):
+def load(folder,key,*,sealed=False):
     if not re.fullmatch("[a-f0-9]{32}",key):
         raise ValueError("invalid log ID")
     meta = json.loads((folder/(key+".json")).read_text())
     raw = folder/(key+".raw")
-    if meta["id"]!=key or not meta["complete"] or checksum(raw)!=meta["hash"]:
+    if not isinstance(meta,dict) or meta.get("id")!=key or meta.get("complete") is not True or checksum(raw)!=meta["hash"]:
         raise ValueError("incomplete or changed artifact")
+    if sealed or "nonce" in meta:
+        data = {k:v for k,v in meta.items() if k!="id"}
+        if digest(json.dumps(data,sort_keys=True))[:32]!=key:
+            raise ValueError("changed receipt")
     return meta,raw
 
 
@@ -146,6 +151,43 @@ def rows(a):
     if not a.args:
         raise ValueError("log list | find QUERY [ID] | read ID [A-B...]")
     op,*args = a.args
+    if op=="batch" and args:
+        from copy import copy
+        if len(args)>32:
+            raise ValueError("at most 32 IDs")
+        for key in args:
+            part = copy(a)
+            part.args = ["read",*key.split(":")]
+            yield "@ "+key
+            yield from rows(part)
+        return
+    if op=="import" and len(args)==1:
+        if a.handoff or a.kind not in ("log","profile","json","jsonl"):
+            raise ValueError("import into current session; specify --kind log|profile|json|jsonl")
+        from store import workfile
+        data = workfile(args[0],MAX_BYTES)
+        if len(data)>MAX_BYTES:
+            raise ValueError("oversize import")
+        text = data.decode()
+        if a.kind=="json":
+            json.loads(text)
+        if a.kind in ("profile","jsonl"):
+            for line in text.split("\n"):
+                if line:
+                    json.loads(line)
+        with staging() as out:
+            raw = Path(out.name)
+            try:
+                out.write(data)
+                out.flush()
+                key = publish(raw,dict(complete=True,hash=digest(data),status="IMPORTED",format=a.kind,
+                                      sha=git("rev-parse","HEAD").decode().strip(),argv=[args[0]],
+                                      lines=data.count(b"\n")+int(bool(data and not data.endswith(b"\n"))),
+                                      bytes=len(data)))
+            finally:
+                raw.unlink(missing_ok=True)
+        yield "IMPORTED log="+key
+        return
     # PERF: CAP1 — archived lookup resolves the worktree without a run-artifact directory; tests/capture_perf.py.
     if a.kind in ("record","profile"):
         yield from archived(a,op,args)
@@ -177,14 +219,18 @@ def rows(a):
                 if i==last:
                     break
         return
-    if not (op=="list" and not args or op=="find" and 1<=len(args)<=2 and args[0]):
+    if not (op=="list" and not args or op=="find" and 1<=len(args)<=33 and args[0]):
         raise ValueError("log list | find QUERY [ID] | read ID [A-B...]")
-    keys = [args[1]] if len(args)==2 else [
+    keys = args[1:] if len(args)>=2 else [
         p.stem for p in sorted(folder.glob("*.json"),key=lambda p:(p.stat().st_mtime_ns,p.name),reverse=True)]
     needle = args[0].casefold() if op=="find" else ""
     found = 0
     for key in keys:
         meta,raw = load(folder,key)
+        if getattr(a,"sha","") and meta["sha"]!=a.sha or getattr(a,"path","") and meta["argv"][0]!=a.path:
+            continue
+        if getattr(a,"scope","") and meta["format"]!=a.scope:
+            continue
         if op=="list":
             yield f'{key} {meta["sha"]} {meta["status"]} lines={meta["lines"]} {meta["argv"]}'
             found += 1

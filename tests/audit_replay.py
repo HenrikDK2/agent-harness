@@ -41,6 +41,9 @@ def replay(root: Path, work: Path) -> None:
     for _ in 0..800 { println!("  --> warning.rs:21:3"); }
     panic!("expected 17 overlays");
 }
+#[test] fn clean() {
+    for _ in 0..800 { println!("  --> warning.rs:21:3"); }
+}
 ''')
     for n in (8,512):
         folder = repo/str(n)
@@ -81,6 +84,11 @@ def replay(root: Path, work: Path) -> None:
         meta = json.loads(call(agent,"log","read",key))
         assert meta["argv"]==["cargo","test","--lib","--offline"] and meta["exit"]==101
         assert meta["bytes"]>8000
+    start = time.perf_counter()
+    success = call(agent,"run","--format","cargo-test","--","cargo","test","--lib","--offline","clean","--","--nocapture")
+    report("noisy pass",start,success)
+    key = success.split(b"log=")[1].split()[0].decode()
+    assert b"PASS log=" in success and json.loads(call(agent,"log","read",key))["bytes"]>8000
     module = repo/"node_modules/@opencode/plugin"
     module.mkdir(parents=True)
     (module/"index.js").write_text("exports.Plugin = {define: x => x};\n")

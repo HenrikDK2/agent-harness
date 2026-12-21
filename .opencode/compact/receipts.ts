@@ -44,6 +44,7 @@ export class Archive {
     let offset: number
     try {
       offset = (await fd.stat()).size
+      if (offset+data.length>64*1024*1024) throw Error("session archive full; retaining original output")
       if ((await fd.write(data)).bytesWritten !== data.length) throw Error("short archive write")
     } finally {
       await fd.close()

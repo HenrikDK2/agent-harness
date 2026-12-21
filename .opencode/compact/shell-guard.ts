@@ -343,7 +343,7 @@ export const checkShellCommand = (command: string): ShellGuardResult => {
 
 const denyInspection = (command: string): ShellGuardResult => {
   if (command === "agent run")
-    return { blocked: true, command, reason: "Runner only: use a standalone bin/agent run --format cargo-test -- cargo test … with authorized literal arguments." }
+    return { blocked: true, command, reason: "Runner only: use standalone bin/agent run --format cargo-test or check with authorized literal arguments." }
   const replacement = SEARCH.has(command) ? "find PATTERN [PATH]" :
     TREE.has(command) ? "tree [--path PATH] (after bin/agent index refresh)" : "read FILE START-END"
   return {
@@ -356,8 +356,8 @@ const denyInspection = (command: string): ShellGuardResult => {
 // Keep authorization and execution unambiguous: no shell expansion, chains,
 // quoting, redirects or wrapper options in host-mediated capture.
 const supportedCargo = (command: string): boolean => {
-  if (!/^cargo test(?: [A-Za-z0-9_:.,=+-]+)*$/.test(command)) return false
-  for (const arg of command.split(" ").slice(2)) {
+  if (!/^(?:bin\/run )?cargo test(?: [A-Za-z0-9_:.,=+-]+)*$/.test(command)) return false
+  for (const arg of command.replace(/^bin\/run /,"").split(" ").slice(2)) {
     if (arg === "--") break
     if (/^(?:--config|--manifest|--target-dir|--lockfile|--no-run|--help|--version|-h$|-Z|-C|\+|@)/.test(arg)) return false
   }
@@ -365,14 +365,26 @@ const supportedCargo = (command: string): boolean => {
 }
 
 export const wrappedCargo = (command: string): string | undefined => {
+  const check = /^bin\/agent run --format check(?: --timeout \d+(?:\.\d+)?)? -- (.+)$/.exec(command)?.[1]
+  if (check && supportedCheck(check)) return check
   const inner = /^bin\/agent run --format cargo-test(?: --timeout \d+(?:\.\d+)?)? -- (.+)$/.exec(command)?.[1]
   return inner && supportedCargo(inner) ? inner : undefined
+}
+
+const supportedCheck = (command: string): boolean => {
+  if (!/^[A-Za-z0-9_:.,=+/-]+(?: [A-Za-z0-9_:.,=+/-]+)*$/.test(command)) return false
+  if (/^git diff (?:--cached --check|--check(?: HEAD)?)$/.test(command)) return true
+  if (/^(?:node --test|python3 -m unittest)(?: |$)/.test(command)) return true
+  if (command==="cargo fmt --check") return true
+  if (!/^(?:bin\/run )?cargo (?:build|check|clippy|nextest run|metadata(?=.* --no-deps(?: |$)))(?: |$)/.test(command)) return false
+  return !/ (?:--config|--manifest|--target-dir|--lockfile|--no-run|--help|--version|-h|-Z|-C|\+)/.test(command)
 }
 
 export const checkInspection = (tool: string, input?: Record<string, unknown>): ShellGuardResult => {
   if (tool === "grep" || tool === "glob") return denyInspection(tool === "grep" ? tool : "find")
   if ((tool === "shell" || tool === "bash") && typeof input?.command === "string") {
-    if (supportedCargo(input.command.trim().replace(/[ \t]+/g," ")))
+    const plain = input.command.trim().replace(/[ \t]+/g," ")
+    if (supportedCargo(plain) || supportedCheck(plain))
       return denyInspection("agent run")
     return checkShellCommand(input.command)
   }

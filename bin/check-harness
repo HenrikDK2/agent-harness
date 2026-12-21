@@ -405,6 +405,7 @@ with tempfile.TemporaryDirectory() as td:
     subprocess.run(["git", "-C", str(upd_up), "config", "user.name", "T"], check=True)
     (upd_up / "docs/agents/rules").mkdir(parents=True)
     (upd_up / ".opencode/compact").mkdir(parents=True)
+    (upd_up / ".opencode/compact/stale.ts").write_text("old\n", encoding="utf-8")
     (upd_up / "docs/agents/rules/shared.md").write_text("# Shared\nv1\n", encoding="utf-8")
     (upd_up / ".opencode/compact/smoke.test.ts").write_text('import { test } from "node:test"; test("ok", () => {});\n', encoding="utf-8")
     subprocess.run(["git", "-C", str(upd_up), "add", "-A"], check=True)
@@ -420,6 +421,7 @@ with tempfile.TemporaryDirectory() as td:
     (upd_consumer / ".opencode/compact").mkdir(parents=True)
     (upd_consumer / ".opencode/compact/stale.ts").write_text("old\n", encoding="utf-8")
     # Advance upstream with a rule doc change
+    (upd_up / ".opencode/compact/stale.ts").unlink()
     shutil.copytree(root / "bin", upd_up / "bin")
     legacy = upd_consumer / "bin/peek"
     legacy.parent.mkdir()
@@ -464,7 +466,7 @@ with tempfile.TemporaryDirectory() as td:
     assert obsolete.read_bytes() == original and replacement.read_bytes() == custom
     replacement.unlink()
     rerun()
-    assert not obsolete.exists()
+    assert obsolete.read_bytes()==original  # unverified archive; tests/upgrade.py covers verified retirement
     assert subprocess.check_output(["bin/agent","read","AGENTS.md","1-1"], cwd=fresh).startswith(b"1: ")
 
     # Direct operations through the installed shim, with only awk on PATH.
@@ -504,6 +506,8 @@ with tempfile.TemporaryDirectory() as td:
     subprocess.run(["git", "-C", str(fresh), "init", "-q", "-b", "main"], check=True)
     shutil.copytree(root / ".opencode/compact", fresh / ".agent-harness/.opencode/compact")
     shutil.copytree(root / ".opencode/compact", fresh / ".opencode/compact")
+    for git_args in (["init","-q"],["add","."],["-c","user.name=T","-c","user.email=t@example.org","commit","-qm","fixture"]):
+        subprocess.run(["git",*git_args],cwd=fresh/".agent-harness",check=True)
     doctor = fresh / ".agent-harness/bin/harness-doctor"
     def doctor_state(rc, branch, agent):
         result = subprocess.run([doctor], cwd=fresh, capture_output=True, text=True)

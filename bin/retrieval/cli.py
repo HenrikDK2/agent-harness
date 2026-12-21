@@ -19,7 +19,12 @@ def arguments():
         "search/plan/pack QUERY, text/refs WORD, bundle ID..., entries, imports/importers, "
         "callers/callees, hierarchy/implementations, related, deps/cycles/coupling, impact, "
         "dead/importance, churn/hotspots, endpoints/columns, diff BASE --sha HEAD, "
-        "backlinks ID, broken, orphans, audit, resolve, note/stats/snapshot --session NAME"))
+        "backlinks ID, broken, orphans, audit, resolve, note/stats/snapshot --session NAME, "
+        "overview, coverage, complexity, ast NODE, taxonomy, provenance ID, cite ID, layers, cross DIR, doc-impact ID, purge --session NAME, "
+        "refs ID --evidence FILE, runtime --evidence FILE, index watch/watch-status, "
+        "log import/batch/list/read/find/resume, tools search/regex/load"))
+    p.add_argument("--evidence",default="")
+    p.add_argument("--interval",type=float,default=1.0)
     p.add_argument("op", help="index refresh|status|resolve|invalidate [scope], symbol QUERY SCOPE, section QUERY [SCOPE], context QUERY SCOPE --budget BYTES, list, tree, docs, toc, symbols, get ID..., range FILE A-B")
     p.add_argument("args", nargs="*")
     p.add_argument("--handoff",default="",help="log: explicitly read another session in this worktree")
@@ -36,7 +41,7 @@ def arguments():
         sys.exit()
     a = p.parse_intermixed_args()
     a.public = a.op
-    if a.op=="index" and a.args and a.args[0] in ("refresh","status","invalidate","resolve","list"):
+    if a.op=="index" and a.args and a.args[0] in ("refresh","status","invalidate","resolve","list","watch","watch-status"):
         a.op = a.args.pop(0)
         if a.args:
             if a.scope or len(a.args)!=1:
@@ -164,6 +169,18 @@ def retrieve(db, a):
     from structure import DOCS
     files = {p:v for p,v in db.files.items() if within(p,a.path) and (not a.lang or v.get("lang")==a.lang)}
     if a.op in ("docs", "tree"):
+        if a.op=="tree" and a.nested:
+            seen = set()
+            entries = []
+            for path in sorted(files):
+                parts = path.split("/")
+                for i,part in enumerate(parts):
+                    key = tuple(parts[:i+1])
+                    if key not in seen:
+                        entries.append("  "*i+part+("/" if i<len(parts)-1 else ""))
+                        seen.add(key)
+            yield from page(entries,a)
+            return
         yield from page([p for p,v in sorted(files.items()) if a.op=="tree" or v.get("lang") in DOCS], a)
         return
     if a.op == "range":
@@ -180,9 +197,9 @@ def retrieve(db, a):
     def include(path, lang):
         if a.op=="diff":
             return a.callers
-        if path not in files or a.op in ("text","refs","columns","endpoints","churn","hotspots"):
+        if path not in files or a.op in ("text","columns","endpoints","churn","hotspots") or a.op=="refs" and not a.evidence:
             return False
-        if a.op in ("backlinks","broken","orphans"):
+        if a.op in ("backlinks","broken","orphans","doc-impact"):
             return lang=="markdown"
         docs = lang in DOCS
         if a.public in ("symbol","symbols") and docs or a.public in ("section","toc") and not docs:
@@ -193,6 +210,27 @@ def retrieve(db, a):
 
     records = list(db.records("" if a.op=="diff" else a.path, include=include))
     items = [r for p,rows,_ in records if p in files for r in rows if not a.kind or r["kind"] == a.kind]
+    if a.op=="cite":
+        from structure import BINARY
+        if not db.sha or not a.args or a.evidence:
+            raise ValueError("cite ID... --sha SHA")
+        matches = exact_matches(items,a.args)
+        citations = []
+        for key in a.args:
+            row = one(matches,key)
+            if key!=row["id"] or row["lang"] in BINARY:
+                raise ValueError("use exact IDs with physical source lines")
+            path = row["path"]
+            citations.append(json.dumps(dict(id=key,path=path,sha=db.sha,hash=files[path]["hash"],
+                                             start=row["start"],end=row["end"]),ensure_ascii=False))
+        yield from page(citations,a)
+        return
+    if a.evidence or a.op in ("runtime","overview","coverage","complexity","ast","layers","cross","taxonomy","provenance"):
+        from analysis import analyze
+        results = analyze(db,a,items,records)
+        yield next(results)
+        yield from page(list(results),a)
+        return
     if a.public in ("symbol","section"):
         docs = a.public=="section"
         items = [r for r in items if (r["kind"]=="section")==docs]
@@ -226,7 +264,7 @@ def retrieve(db, a):
                 issues = {v.get("lang") or "" for v in files.values() if v["issue"]}
             if "" in issues or row["lang"] in issues:
                 raise ValueError("incomplete coverage; choose explicit ID")
-    if a.op in ("backlinks","broken","orphans"):
+    if a.op in ("backlinks","broken","orphans","doc-impact"):
         from links import links
         results = links(db,items,a.op," ".join(a.args))
         yield next(results)
@@ -301,6 +339,19 @@ def retrieve(db, a):
 
 
 def run(a):
+    if a.op=="tools":
+        from discovery import search
+        if "AGENT_AVAILABLE" not in os.environ:
+            raise ValueError("unsupported host or command; use bin/agent tools search WORD")
+        action,word = a.args
+        choices = os.environ["AGENT_AVAILABLE"].split(",")
+        if action=="load" and word in choices:
+            yield "selected "+word
+        elif action in ("search","regex"):
+            yield from page(search(choices,word,action=="regex"),a)
+        else:
+            raise ValueError("unsupported discovery request")
+        return
     if a.op=="log":
         from artifacts import lookup
         if a.repo or a.session or not 32<=a.budget<=8000 or not 1<=a.limit<=400 or not 0<=a.offset<=sys.maxsize-401:
@@ -319,12 +370,51 @@ def run(a):
     if a.args and a.op in ("list","resolve","invalidate","status","docs","toc","symbols","tree","entries","snapshot","note","audit"):
         raise ValueError("use --path or --scope instead of positional paths")
     db = Store(a.sha, a.args[0] if a.op=="index" and a.args else a.scope)
+    if a.op=="purge":
+        from session import Session
+        if a.args or a.handoff:
+            raise ValueError("purge --session NAME clears indexed reading history only")
+        session = Session(db,a.session)
+        count = db.db.execute("DELETE FROM sessions WHERE id=?",(session.key,)).rowcount
+        db.db.commit()
+        yield f"reading sessions removed={count}; logs and branch evidence retained"
+        return
+    if a.op in ("watch","watch-status"):
+        import fcntl
+        import time
+        from store import digest
+        if db.sha or not .1<=a.interval<=3600:
+            raise ValueError("watch worktree only; interval 0.1..3600")
+        cache = Path(db.db.execute("PRAGMA database_list").fetchone()[2]).parent
+        with (cache/(digest(db.key)+".watch")).open("a") as lock:
+            try:
+                fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            except BlockingIOError:
+                if a.op=="watch-status":
+                    yield "watching"
+                    return
+                raise ValueError("watch already active")
+            if a.op=="watch-status":
+                yield "stopped"
+                return
+            if a.json:
+                raise ValueError("watch streams text")
+            first = True
+            while True:
+                changes = db.refresh()
+                if changes or first:
+                    print(f"watching changed={len(changes)} parsed={db.parsed}",flush=True)
+                first = False
+                time.sleep(a.interval)
+                db.db.close()
+                db = Store("",a.scope)
     if a.op == "list":
         yield from page([row[0] for row in db.db.execute("SELECT id FROM manifests ORDER BY id")], a)
         return
     if a.op == "invalidate":
         db.db.execute("DELETE FROM manifests WHERE id=?", (db.key,))
         db.db.execute("DELETE FROM cache WHERE id NOT IN (SELECT json_extract(value,'$.key') FROM manifests,json_each(files) WHERE json_extract(value,'$.key') IS NOT NULL)")
+        db.db.execute("DELETE FROM renditions WHERE id NOT IN (SELECT id FROM cache)")
         db.db.commit()
         yield "invalidated"
         return
@@ -373,13 +463,13 @@ if __name__ == "__main__":
         if sys.argv[1:2]==["run"]:
             from capture import capture
             p = Parser(prog="bin/agent run",allow_abbrev=False)
-            p.add_argument("--format",choices=["cargo-test"],required=True)
+            p.add_argument("--format",choices=["cargo-test","check"],required=True)
             p.add_argument("--timeout",type=float,default=900)
             if "--" not in sys.argv:
                 raise ValueError("expected -- cargo test [ARGS...]")
             split = sys.argv.index("--")
             opts = p.parse_args(sys.argv[2:split])
-            rc,rows = capture(sys.argv[split+1:],opts.timeout)
+            rc,rows = capture(sys.argv[split+1:],opts.timeout,opts.format)
             sys.stdout.write(render(rows,budget))
             sys.exit(rc)
         for i,arg in enumerate(sys.argv[1:],1):
@@ -390,6 +480,6 @@ if __name__ == "__main__":
         args = arguments()
         budget = min(8000,max(32,args.budget))
         sys.stdout.write(present(run(args),budget,args.json))
-    except (ValueError, OSError, sqlite3.Error, OverflowError, KeyError, TypeError) as error:
+    except (ValueError, OSError, sqlite3.Error, OverflowError, KeyError, TypeError, RecursionError) as error:
         sys.stderr.write(present(["agent: "+str(error)],budget,"--json" in sys.argv,True))
         sys.exit(2)
