@@ -8,6 +8,9 @@ uses the installed OpenAI Responses adapter and synthetic usage. The first item
 after a full prefix is an append. A schema hash marked * is new or changed.
 Settings include cache and continuation controls; per-session keys are compared
 within each run and left to the host. No request bodies or headers are logged.
+--cache reopen [reopen-clean reopen-compact reopen-fork compact-warm compact-auto compact-fail]
+continues one session in new processes against ab9769e and compares tools and
+input, including the summary request. Run one or more by name; "reopen" is one case.
 --cache host-limit isolates max_output_tokens with plugins and auto-compaction off.
 --cache --paired --batch pins Phase 4, checks unchanged calls and compares planned reads.
 
@@ -46,6 +49,7 @@ BASE = "34a16f73a9a71d95f500768188f277b90a1597f4"
 PRE_CACHE = "528af47a1b09a1a77032dbf393df804b313af3bc"
 WARM_BASE = "0029f266db81c41c7358ff80f8841d104586bd5f"
 PHASE4 = "65ba5a1792571638ab58fb9f6806c2c0e6121008"
+PHASE5 = "ab9769e2522de907f5573c66125a9ba2781fa0c1"
 INSTALL = ("bin","docs","AGENTS.md.template",".opencode","install.sh")
 ASTRA = "gpt-6.3-astra"
 SUMMARY = """## Objective
@@ -224,7 +228,7 @@ class Fixture(BaseHTTPRequestHandler):
             output.append(dict(type="function_call",id=f"fc_{n+i}",call_id=f"call_{n+i}",name=name,
                                arguments=compact_json(args),status="completed"))
         if not call:
-            text = SUMMARY if summary else "ok"
+            text = ("unusable" if s.bad_summary else SUMMARY) if summary else "ok"
             output.append(dict(type="message",id=f"msg_{n}",role="assistant",status="completed",
                                content=[dict(type="output_text",text=text,annotations=[])]))
         tokens = 200001 if s.large and (summary or n in s.large) else 100
@@ -343,7 +347,7 @@ fi
         if task and task.name=="discovery":
             config["agents"][role]["permissions"].append(dict(action="opencode_read_mcp_resource",resource="*",effect="deny"))
         if getattr(server,"replay",None):
-            if server.case in ("threshold","host-limit"):
+            if server.case in ("threshold","host-limit","compact-warm","compact-fail"):
                 config["compaction"] = {"auto":False}
             if server.case=="host-limit":
                 config["plugins"] = []
@@ -355,8 +359,11 @@ fi
             server.captures = []
             server.calls = 0
             server.queue = list(server.replay)
-            call(shutil.which("opencode"),"--standalone","run","--auto","--agent",role,"-m",model,
-                 "--title","fixture","fixture")
+            run = (shutil.which("opencode"),"--standalone","run","--auto","--agent",role,"-m",model)
+            call(*run,"--title","fixture","fixture")
+            if server.runs is not None:
+                verify_reopen(server,lambda *flags: call(*run,*flags,"next"))
+                return
             verify_cache(server,repo,call,receipt if server.compact else None)
             return
         cfg.write_text(json.dumps(config))
@@ -431,7 +438,8 @@ def instrument(plugin,arm):
         replace("if (selected.get(key)!==name) Reflect.deleteProperty(event.tools,name)","void name")
     if arm=="host-only":
         replace("if (!compactNow) continue","if (true) continue")
-    replace('event.tools = {}','trace("summary"); event.tools = {}')
+    hook = "event.tools = {}" if "event.tools = {}" in source else "// The host sends this history plus one prompt"
+    replace(hook,'trace("summary"); '+hook)
     replace("await ctx.session.compact(", 'trace("threshold"); await ctx.session.compact(')
     replace("if (legacyFailure(event.type))",
             'if(event.type.startsWith("session.compaction.")) trace(event.type+":"+data.reason); if (legacyFailure(event.type))')
@@ -489,7 +497,8 @@ def policy_sections(message,summary):
                ("model","# Your Model"),("skills","Skills provide"),("source","Instructions from:"),
                ("startup","# <project> agent rules"),("bindings","## Project bindings"),("work","## Work\n"),
                ("extensions","## Project extensions\n"),("environment","Today's date:")]
-    if not summary:
+    # Older plugins stripped tools, and this line with them, from summaries.
+    if not summary or "Optional host tools:" in text:
         markers.append(("discovery","Optional host tools:"))
     offsets = [text.index(m) for _,m in markers]+[len(text)]
     assert offsets[0]==0 and offsets==sorted(offsets)
@@ -735,6 +744,71 @@ def verify_cache(s,repo,call,receipt):
         assert not any(t["name"]=="opencode_read_mcp_resource" for d in normal for t in d["tools"])
 
 
+def prompt_items(data):
+    """Tools, then input: what a prefix cache can match. Limits are not prompt text."""
+    return [(f"schema[{i}]",v) for i,v in enumerate(data.get("tools",[]))]+[
+        (f"input[{i}]:{v.get('role',v.get('type'))}",v) for i,v in enumerate(data["input"])]
+
+
+def verify_reopen(s,resume):
+    """Compare each request with the previous one, across processes and into the summary."""
+    starts = []
+    for flags,queue in s.runs:
+        starts.append(len(s.captures))
+        s.queue = list(queue)
+        resume(*flags)
+    assert not s.queue
+    previous,breaks,notices = [],[],0
+    for n,(data,raw,summary,_) in enumerate(s.captures):
+        items = prompt_items(data)
+        common = next((i for i,(a,b) in enumerate(zip(previous,items)) if canonical(a)!=canonical(b)),
+                      min(len(previous),len(items)))
+        kept = sum(len(canonical(v)) for _,v in items[:common])
+        first = items[common][0] if common<len(items) else "end"
+        # Only a completed summary may replace history. A failed one must leave it alone.
+        reset = not summary and n and s.captures[n-1][2] and not s.bad_summary
+        if common<len(previous) and not reset:
+            breaks.append(("summary" if summary else "restart" if n in starts else "warm",first))
+        notices = compact_json(data["input"]).count("[agent-compact notice]")
+        print(f"{s.case}/{s.arm} #{n+1} bytes={len(raw)} prefix={common}/{len(previous)}:{kept}B first={first}"
+              f"{' summary' if summary else ''}{' restart' if n in starts else ''}{' reset' if reset else ''}"
+              f" notices={notices}",flush=True)
+        if not summary or not s.bad_summary:
+            previous = items
+        # The host replays history after a failed summary, without its appended prompt.
+    s.breaks = breaks
+    print(f"{s.case}/{s.arm} breaks={breaks} summaries={sum(c[2] for c in s.captures)} notices={notices}",flush=True)
+
+
+def reopen_suite(server,cases):
+    def shell(command):
+        return ("shell",{"command":command})
+    fail,ok = shell("echo FAIL diagnostic; exit 1"),shell("echo ok")
+    again = [(("--continue",),[ok])]
+    # Expected (kind of request, item prefix) of the breaks before this change.
+    scripts = {
+        "reopen-clean": ([ok,("read",{"path":"src/data"}),shell("git ls-files src")],again,set(),[]),
+        "reopen": ([fail]*3+[ok],again,set(),["restart"]),
+        "reopen-fork": ([fail]*3+[ok],[(("--continue","--fork"),[ok])],set(),["restart"]),
+        "reopen-compact": ([ok,ok],again,{1},["summary","restart"]),
+        "compact-warm": ([fail]*3+[ok,ok],[],{4},["summary"]),
+        "compact-auto": ([fail]*3+[ok,ok],[],{4},["summary"]),
+        "compact-fail": ([fail]*3+[ok,ok,ok],[],{4},["summary","summary","warm"]),
+    }
+    server.base = PHASE5
+    for case in cases:
+        server.case = case
+        server.replay,server.runs,server.large,expected = scripts[case]
+        server.bad_summary = case=="compact-fail"
+        # A manual request comes from the plugin threshold; otherwise the host compacts first.
+        for server.arm in ("base","after"):
+            with tempfile.TemporaryDirectory() as server.work:
+                probe("runner",server,server.arm=="base",TASKS[4] if server.large else TASKS[6])
+            kinds = [kind for kind,_ in server.breaks]
+            assert kinds==([] if server.arm=="after" else expected),(case,server.arm,server.breaks)
+    server.runs,server.bad_summary = None,False
+
+
 def check_plan(s,repo,final,records):
     """Require every requested byte in the final context, before offline verification."""
     out = [i["output"] for i in final["input"] if i.get("type")=="function_call_output"]
@@ -770,7 +844,8 @@ def check_plan(s,repo,final,records):
 
 
 def paired_shape(server):
-    """Compare every request, including summaries, across fresh installs."""
+    """Compare every request across fresh installs. Summaries compare history only:
+    this plugin deliberately keeps the tools, policy and notices older ones dropped."""
     shape = []
     for data,_,summary,_ in server.captures:
         settings = {k:v for k,v in data.items() if k not in ("tools","input","prompt_cache_key")}
@@ -795,8 +870,19 @@ def paired_shape(server):
         # Receipts and session IDs vary. Check exact calls and evidence;
         # verify_cache validates the actual output and recovery in each arm.
         items = [re.sub(r"\b[a-f0-9]{32}\b","<receipt>",compact_json(v)) for v in history]
+        if summary:
+            items = [i for i in items if "[agent-compact notice]" not in i]
+            tools,policy = None,None
         shape.append((summary,settings,tools,policy,items))
     return shape
+
+
+def check_summaries(server):
+    """A summary request must extend the request the provider cached just before it."""
+    for before,(data,_,summary,_) in zip(server.captures,server.captures[1:]):
+        if summary:
+            old,new = prompt_items(before[0]),prompt_items(data)
+            assert canonical(new[:len(old)])==canonical(old)
 
 
 def compare_plan(case,original,current):
@@ -890,7 +976,9 @@ def cache_suite(server,cases):
                     fixed["shape"] = paired_shape(server)
                     fixed["input"] = initial["input"][1:]
                     size = len(canonical(initial["tools"]))
-                    total = sum(len(raw) for _,raw,_,_ in server.captures)
+                    total = sum(len(raw) for _,raw,summary,_ in server.captures if not summary)
+                    if arm=="after":
+                        check_summaries(server)
                     if arm=="base":
                         base_size = size
                         base_total = total
@@ -955,7 +1043,14 @@ if __name__=="__main__":
                     if subprocess.check_output(["git","status","--porcelain","--",*INSTALL],cwd=ROOT):
                         server.revision += "-dirty"
                     server.manifest.touch(exist_ok=False)
-                cache_suite(server,args.roles)
+                server.runs,server.bad_summary = None,False
+                reopened = [c for c in args.roles if c.startswith("reopen") or c in ("compact-warm","compact-auto","compact-fail")]
+                if reopened:
+                    reopen_suite(server,reopened)
+                rest = [c for c in args.roles if c not in reopened]
+                if rest or not args.roles:
+                    server.base = PHASE4 if args.batch else WARM_BASE
+                    cache_suite(server,rest)
             elif args.tasks:
                 for task in TASKS + ((BATCH,) if args.batch else ()):
                     probe("runner",server,False,task,counter,args.max_system_bytes)

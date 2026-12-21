@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto"
+
 export const THRESHOLD = 200_000
 export const HAIKU_THRESHOLD = 90_000
 export const MASK_MIN_CHARS = 600
@@ -150,6 +152,33 @@ export const isToolFailure = (
   if (typeof exit === "number" && exit !== 0) return true
   return EXEC_FAILURE_RE.test(output) || UPPER_FAIL_RE.test(output)
 }
+
+export type Notice = { hash: string; texts: string[] }
+// Message index to the notices replayed after it.
+export type Notices = ReadonlyMap<number, Notice>
+type Message = { role?: unknown; content?: unknown }
+
+// Message IDs differ in a fork and are not sent, so identify a message by what is.
+export const noticeHash = (message: Message): string =>
+  createHash("sha256").update(JSON.stringify([message.role, message.content])).digest("hex")
+
+// Forget anchors whose message is gone, then anchor new texts to the last message.
+// A retry of the same history keeps the notice it already sent.
+export const anchorNotices = (messages: readonly Message[], anchors: Notices, texts: string[]): Notices => {
+  const next = new Map([...anchors].filter(([index, notice]) =>
+    index < messages.length && notice.hash === noticeHash(messages[index])))
+  const last = messages.length - 1
+  if (texts.length && last >= 0 && !next.has(last)) next.set(last, { hash: noticeHash(messages[last]), texts })
+  return next
+}
+
+export const placeNotices = <M extends Message>(messages: readonly M[], anchors: Notices): (M | Message)[] =>
+  messages.flatMap((message, index) => {
+    const notice = anchors.get(index)
+    if (!notice || notice.hash !== noticeHash(message)) return [message]
+    return [message, ...notice.texts.map((text) => (
+      { role: "user", content: [{ type: "text", text: `[agent-compact notice] ${text}` }] }))]
+  })
 
 const DIAGNOSTIC = /\b(?:error|warn(?:ing)?|fail(?:ed|ure)?|panic(?:ked)?|exception|traceback|denied|receipt)\b|log=|exit[=:]/i
 
