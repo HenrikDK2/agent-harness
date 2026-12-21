@@ -40,11 +40,15 @@ class Session:
         current = digest(json.dumps(db.files,sort_keys=True))
         if self.state.get("version")!=current:
             self.state = dict(version=current,reads={},failed=[],edits=self.state.get("edits",[]),
-                              focus=self.state.get("focus",""),next=self.state.get("next",""),facts=[])
+                              focus=self.state.get("focus",""),next=self.state.get("next",""),facts=[],
+                              calls=0,suppressed=0)
 
     def update(self,a,result):
         s = self.state
-        if a.op=="note":
+        if a.op=="stats":
+            result = (f'query calls={s.get("calls",0)} suppressed={s.get("suppressed",0)} '
+                      f'recent misses={len(s["failed"])} cached reads={len(s["reads"])}\n')
+        elif a.op=="note":
             if not (a.focus or a.fact or a.next or a.edit):
                 raise ValueError("note --focus/--fact/--next/--edit VALUE")
             for name in ("focus","next"):
@@ -62,6 +66,7 @@ class Session:
             result += "\nreads: "+", ".join(list(s["reads"].values())[-6:])+"\n"
             s["reads"].clear()  # Compaction may discard previously delivered bodies.
         elif a.op in ("get","range","context","pack","search","text","plan","refs"):
+            s["calls"] = s.get("calls",0)+1
             label = (a.op+" "+" ".join(a.args))[:120]
             if "absent" in result.splitlines():
                 s["failed"] = (s["failed"]+[label])[-6:]
@@ -69,6 +74,7 @@ class Session:
                 key = digest(label+"\0"+result)
                 if key in s["reads"] and not a.repeat:
                     result = "unchanged; --repeat to reread\n"
+                    s["suppressed"] = s.get("suppressed",0)+1
                 s["reads"][key] = label
                 if len(s["reads"])>60:
                     del s["reads"][next(iter(s["reads"]))]

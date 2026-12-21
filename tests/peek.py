@@ -1,5 +1,6 @@
 """Exercise the installed consumer shim with an isolated cache and no remote."""
 import os
+import hashlib
 import shutil
 from pathlib import Path
 import subprocess
@@ -7,6 +8,23 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+class Inventory(unittest.TestCase):
+    def test_pinned_names(self):
+        for pages,expected in [
+            (("code","analysis"),"538a8f226d751ef736990655479f9b800c3202f5f7da3cc1822dfa6f1d76b0cf"),
+            (("documents","doc-analysis"),"bbf677b6cc0a176678c01f42319128c8ce5616827fea11864a70286f5ab14f66"),
+        ]:
+            names = []
+            for page in pages:
+                for row in (ROOT/f"docs/guides/peek/{page}.md").read_text().splitlines():
+                    if row.startswith("| ") and not row.startswith("| Upstream"):
+                        cells = row.split("|")[1:-1]
+                        self.assertEqual(len(cells),4)
+                        self.assertTrue(all(c.strip() for c in cells))
+                        names.extend(w for w in cells[0].split() if "_" in w or w=="digest")
+            self.assertEqual(hashlib.sha256("\n".join(sorted(names)).encode()).hexdigest(),expected)
 
 
 class Consumer(unittest.TestCase):
@@ -53,6 +71,7 @@ class Consumer(unittest.TestCase):
         self.peek("range","lib.py","5-5","--hash","wrong",fail=True)
         for span in ("0-1","1-999","bad"):
             self.peek("range","lib.py",span,fail=True)
+        self.assertLessEqual(len(self.peek("get","Cat","--budget","32","--oops","X"*200,fail=True).encode()),32)
         for cap in range(32,100,3):
             self.assertLessEqual(len(self.peek("get","Pet","--subtree","--budget",str(cap)).encode()),cap)
         (self.repo/"long.md").write_text("# Long\n"+"padding "*100+"needle answer\n")
@@ -113,6 +132,14 @@ class Consumer(unittest.TestCase):
                         ("churn","lib.py"),("entries","main")]:
             self.assertIn(want,self.peek(op))
         self.assertIn("purr",self.peek("search","happy animal","--field","doc","--preview"))
+        self.assertIn("purr",self.peek("callees","main","--depth","2"))
+        self.assertIn("use.py",self.peek("importers","lib.py"))
+        self.assertIn("lib.py",self.peek("hotspots"))
+        self.assertIn("lib.py",self.peek("tree","--repo",str(self.repo)))
+        self.assertIn("README.md",self.peek("docs"))
+        self.assertIn("Pet",self.peek("toc","--nested"))
+        self.assertIn("project",self.peek("list"))
+        self.assertIn("lib.py:5",self.peek("text","happy animal"))
         self.assertIn("Cat.purr",self.peek("plan","purr","--lang","python","--limit","1"))
         self.assertIn("low-confidence",self.peek("search","purrx","--fuzzy"))
         self.assertIn("absent",self.peek("search","absentword"))
@@ -145,6 +172,7 @@ class Consumer(unittest.TestCase):
             return self.peek(*args,"--session","demo")
         self.assertIn("42",q("get","purr"))
         self.assertIn("unchanged",q("get","purr"))
+        self.assertIn("calls=2 suppressed=1",q("stats"))
         self.assertIn("42",q("get","purr","--repeat"))
         self.assertIn("42",self.peek("get","purr","--session","other"))
         q("search","missed")
@@ -162,6 +190,27 @@ class Consumer(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"),"Node unavailable")
     def test_installed_guard(self):
         self.call("node","--test",".opencode/compact/shell-guard.test.ts")
+        # Load the installed plugin entry point with only the host registration API stubbed.
+        module = self.repo/"node_modules/@opencode/plugin"
+        module.mkdir(parents=True)
+        (module/"index.js").write_text("exports.Plugin = {define: x => x};\n")
+        self.env["AGENT_HARNESS_NO_SYNC"] = "1"
+        self.call("node","--input-type=module","-e","""
+            import assert from "node:assert/strict"
+            import plugin from "./.opencode/compact/index.ts"
+            const hooks = {}
+            const hook = (key,handler) => { hooks[key] = handler }
+            const close = await plugin.setup({
+              tool:{hook}, session:{hook}, event:{subscribe:()=>[]}
+            })
+            const check = (tool,command) => hooks["execute.before"]({tool,input:{command}})
+            assert.throws(()=>check("shell","true && git grep word | wc"),/bin\\/peek find/)
+            assert.throws(()=>check("grep","word"),/bin\\/peek find/)
+            check("shell","bin/peek find word")
+            check("shell","git diff 1234abcd..abcd1234")
+            check("read","AGENTS.md")
+            close()
+        """)
 
     def test_formats(self):
         examples = {"rst":"Title\n=====\n", "adoc":"= Title\n", "org":"* Title\n",

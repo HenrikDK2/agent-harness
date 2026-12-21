@@ -1,6 +1,5 @@
 """One bounded CLI for local retrieval."""
 import argparse
-import json
 import os
 from pathlib import Path
 import sqlite3
@@ -25,13 +24,13 @@ def arguments():
         "search/plan/pack QUERY, text/refs WORD, context ID..., entries, imports/importers, "
         "callers/callees, hierarchy/implementations, related, deps/cycles/coupling, impact, "
         "dead/importance, churn/hotspots, endpoints/columns, diff BASE --sha HEAD, "
-        "backlinks ID, broken, orphans, audit, resolve, note/snapshot --session NAME"))
+        "backlinks ID, broken, orphans, audit, resolve, note/stats/snapshot --session NAME"))
     p.add_argument("op", help="index [scope], refresh [file], list, status, invalidate, tree, docs, toc, symbols, get ID..., range FILE A-B")
     p.add_argument("args", nargs="*")
     for opt in ("repo","sha", "scope", "path", "lang", "kind", "hash", "session","focus","fact","next","edit"):
         p.add_argument("--"+opt, default="")
     p.add_argument("--field",choices=["all","name","qualified","signature","doc"],default="all")
-    for opt, default in (("offset",0), ("limit",30), ("budget",4000),("depth",2)):
+    for opt, default in (("offset",0), ("limit",30), ("budget",4000),("depth",None)):
         p.add_argument("--"+opt, type=int, default=default)
     for opt in ("nested", "subtree", "preview","fuzzy","source","callers","repeat"):
         p.add_argument("--"+opt, action="store_true")
@@ -168,11 +167,12 @@ def retrieve(db, a):
         yield "last 100 commits touching scope; file frequency"
         yield from page(list(history(db,files,a.op=="hotspots")),a)
     elif a.op in ("imports","importers","callers","callees","hierarchy","implementations","related","impact","deps","cycles","coupling","dead","importance"):
-        if not 1<=a.depth<=5:
+        depth = a.depth if a.depth is not None else (2 if a.op=="impact" else 1)
+        if not 1<=depth<=5:
             raise ValueError("depth 1..5")
         target = " ".join(a.args)
         target = next((r["name"] for r in items if r["id"]==target),target)
-        results = graph_query(a.op,[rec for rec in records if rec[0] in files],items,target,a.depth)
+        results = graph_query(a.op,[rec for rec in records if rec[0] in files],items,target,depth)
         yield next(results)
         yield from page(list(results),a)
     elif a.op in ("toc","symbols"):
@@ -187,7 +187,7 @@ def retrieve(db, a):
 def run(a):
     if a.repo:
         os.chdir(a.repo)
-    if not 32 <= a.budget <= 8000 or not 1 <= a.limit <= 400 or a.offset < 0:
+    if not 32 <= a.budget <= 8000 or not 1 <= a.limit <= 400 or not 0 <= a.offset <= sys.maxsize-401:
         raise ValueError("budget 32..8000, limit 1..400, offset >=0")
     if a.path:
         safe(a.path)
@@ -207,15 +207,15 @@ def run(a):
         return
     if not db.exists and a.op != "index":
         raise ValueError("absent index: run bin/peek index with matching scope and SHA")
-    if a.op=="resolve":
-        yield db.key
-        return
     indexing = a.op in ("index","refresh")
     changed = [] if db.sha and db.exists and not indexing and all(
         v.get("key",str(VERSION)+":").startswith(str(VERSION)+":") for v in db.files.values()
     ) else db.refresh(not indexing, a.args[0] if a.op=="refresh" and a.args else "")
     if changed and not indexing:
         raise ValueError(f"stale ({len(changed)}): {changed[0]}; refresh")
+    if a.op=="resolve":
+        yield db.key
+        return
     issues = [p+" "+v["issue"] for p,v in db.files.items() if v["issue"]]
     if issues:
         yield f"incomplete: {len(issues)} heuristic/skipped"
@@ -228,9 +228,9 @@ def run(a):
         return
     if a.op=="audit":
         yield from page(list(audit(db)),a)
-    elif a.session or a.op in ("note","snapshot"):
+    elif a.session or a.op in ("note","snapshot","stats"):
         ledger = Session(db,a.session)
-        result = "saved\n" if a.op in ("note","snapshot") else render(retrieve(db,a),a.budget)
+        result = "saved\n" if a.op in ("note","snapshot","stats") else render(retrieve(db,a),a.budget)
         yield from ledger.update(a,result).rstrip("\n").split("\n")
     else:
         yield from retrieve(db,a)
@@ -240,6 +240,11 @@ if __name__ == "__main__":
     os.umask(0o077)
     budget = 4000
     try:
+        for i,arg in enumerate(sys.argv[1:],1):
+            if arg=="--budget" and i+1<len(sys.argv) or arg.startswith("--budget="):
+                raw = sys.argv[i+1] if arg=="--budget" else arg.split("=",1)[1]
+                if raw.isdigit():
+                    budget = min(8000,max(32,int(raw)))
         args = arguments()
         budget = min(8000,max(32,args.budget))
         sys.stdout.write(render(run(args),budget))

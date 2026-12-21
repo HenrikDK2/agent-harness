@@ -75,7 +75,7 @@ for f in sorted((root / "docs").glob("*.md")):
 # Word caps (doc-audit.md: warn >=340, fail >400)
 md_agent = sorted((root / "docs/agents").rglob("*.md"))
 docs_index = root / "docs/README.md"
-md_docs = list(md_agent) + ([docs_index] if docs_index.is_file() else [])
+md_docs = list(md_agent) + sorted((root / "docs/guides/peek").glob("*.md")) + ([docs_index] if docs_index.is_file() else [])
 for f in md_docs:
     words = len(f.read_text(encoding="utf-8").split())
     if words > 400:

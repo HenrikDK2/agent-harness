@@ -151,6 +151,8 @@ def graph_query(op, records, items, target, depth):
     if not target and op!="imports":
         raise ValueError("provide a target")
     frontier = {target}
+    if op in ("importers","impact") and any(p==target for p,_,_ in records):
+        frontier.add(Path(target).stem)
     seen = set()
     previous_path = ""
     for step in range(1,depth+1):
@@ -175,8 +177,15 @@ def graph_query(op, records, items, target, depth):
                     yield "@ "+path
                     previous_path = path
                 yield f"{step} {proof} :{i} {owner or '<module>'} {kind} {t}"
-                following.update((src|dst|{Path(path).stem})-{""})
-        if op!="impact":
+                if op in ("impact","callers","implementations"):
+                    following.update(src-{""})
+                    if op=="impact":
+                        following.add(Path(path).stem)
+                elif op=="callees":
+                    following.update(dst)
+                elif op=="hierarchy":
+                    following.update((src|dst)-{""})
+        if op not in ("impact","callers","callees","hierarchy","implementations"):
             return
         frontier = following-frontier
         if not frontier:

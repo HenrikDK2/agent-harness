@@ -12,7 +12,7 @@ Lazy-loaded, resumable whole-stack audit; never auto-start. Skip intro if reques
 
 ## 1. Stack map (Band 1, deterministic)
 - Record `worktree`, `branch`, `baseline` SHA; preserve unrelated work.
-- Run cheap inventory (`git ls-files`, `bin/peek outline`/`find`, `rg`; no blind whole-repo reads): core/domain, facades/SDKs, UI/CLI/API, app/consumers, config/constants/presets, tests/gates.
+- Run cheap inventory (`git ls-files`, `bin/peek outline`/`find`; no blind whole-repo reads): core/domain, facades/SDKs, UI/CLI/API, app/consumers, config/constants/presets, tests/gates.
 - Emit compact seam matrix + duplicate-cluster shortlist (repeated names, constants, helpers, bypassed facade imports).
 
 ## 2. Seam audits (Band 2, parallel, read-only)
