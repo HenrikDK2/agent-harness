@@ -73,9 +73,39 @@ def elsewhere(files, code, named, where):
             (f"; not searched (binary, too large or unreadable): {first(unread,3)}" if unread else ""))
 
 
-def uses(db, files, records, row, room, limit=0, offset=0, more="", where=""):
+# Imports and comments: the listed line already says everything.
+PLAIN = re.compile(r"(import|from|use)\b|export\s*[{*]|#|//|/?\*\s")
+
+
+def surroundings(source, name, hits, owners, room):
+    """The function around each use, or a few lines of a long one, while whole pieces fit in room bytes."""
+    parts, covered, shown = [], defaultdict(set), 0
+    for path,i,line in hits:
+        inside = [r for r in owners.get(path,()) if r["start"]<=i<=r["end"]]
+        # A bare name outside any symbol is one row of a longer import.
+        if i in covered[path] or PLAIN.match(line.strip()) or not inside and line.strip(" \t,")==name:
+            shown += 1
+            continue
+        text = source(path)
+        owner = min(inside,key=lambda r:r["end"]-r["start"]) if inside else {"start":i-2,"end":i+3}
+        start, end = owner["start"], owner["end"]
+        if end-start>40:
+            start, end = max(start,i-8), min(end,i+8)
+        start, end = max(1,start), min(len(text),end)
+        size = sum(len(text[n-1].encode())+1 for n in range(start,end+1) if n not in covered[path])+len(path)+10
+        if size>room:
+            break
+        room -= size
+        covered[path].update(range(start,end+1))
+        parts.append((path,start,end))
+        shown += 1
+    return parts, shown
+
+
+def uses(db, files, records, row, room, limit=0, offset=0, more="", where="", spare=0):
     """Every line that names a symbol, outside its definition. Tests come last, other files are counted.
-    A page has 20 lines, or 40 if that shows them all, and never more than room bytes."""
+    A page has 20 lines, or 40 if that shows them all, and never more than room bytes.
+    With spare bytes, a complete list of at most 12 also returns the code around each use."""
     from structure import DOCS
     name = row["name"]
     owners = {path:rows for path,rows,_ in records}
@@ -115,7 +145,13 @@ def uses(db, files, records, row, room, limit=0, offset=0, more="", where=""):
     end = offset+len(page)
     if end<len(found):
         shown.append(f"+{len(found)-end} more: bin/agent around {name}{more} --offset {end}")
-    return shown
+    parts = []
+    if spare and not offset and end==len(found) and 0<end<=12:
+        with db.scan() as source:
+            parts, count = surroundings(source,name,[hit[1:] for hit in found],owners,spare)
+        if parts:
+            shown.append("code around these uses:" if count==len(found) else f"code around the first {count} uses:")
+    return shown, parts
 
 
 def entry_score(r):

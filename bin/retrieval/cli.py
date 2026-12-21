@@ -60,6 +60,10 @@ def arguments():
         sys.exit()
     a = p.parse_intermixed_args()
     a.public = a.op
+    # One name leaves room for the code around its uses, still within the 8,000 bytes the host shows.
+    a.roomy = a.op=="around" and len(a.args)==1 and not any(x.split("=")[0]=="--budget" for x in sys.argv)
+    if a.roomy:
+        a.budget = 7800
     a.stretch = a.limit==30 and not any(x.split("=")[0]=="--limit" for x in sys.argv)
     if a.op in NAMED and len(a.args)>1 and not a.path and not a.evidence and (
             a.args[-1]=="." or "/" in a.args[-1] and os.path.exists(a.args[-1])):
@@ -374,19 +378,21 @@ def retrieve(db, a):
     elif a.op=="around" and a.args:
         from query import uses
         yield "name-based: other symbols may share the name; aliases and dynamic calls do not show"
-        share = max(400,(a.budget-300)//len(a.args))
+        share = max(400,(min(a.budget,4000 if a.roomy else a.budget)-300)//len(a.args))
         for name in a.args:
             row = one(matches,name)
             body = "\n".join(db.source(row["path"])[row["start"]-1:row.get("body",row["end"])])
             more = "".join(f" --{k} {v}" for k,v in (("scope",db.scope),("path",a.path),("sha",db.sha)) if v)
             room = share-(0 if a.offset else min(share//2,len(body.encode())+len(row["path"])+20))-len(more)-80
-            found = uses(db,files,records,row,room,0 if a.stretch else a.limit,a.offset,more,f" in {a.path or db.scope}" if a.path or db.scope else "")
+            found, parts = uses(db,files,records,row,room,0 if a.stretch else a.limit,a.offset,more,
+                                f" in {a.path or db.scope}" if a.path or db.scope else "",3600 if a.roomy else 0)
             used = len("\n".join(found).encode())
             if a.offset:
                 yield from found
                 continue
             yield from ranges(db,[(row["path"],row["start"],row.get("body",row["end"]))],max(share//2,share-used))
             yield from found
+            yield from ranges(db,parts)
     elif a.op in ("text","refs","columns","endpoints"):
         import re
         from itertools import islice

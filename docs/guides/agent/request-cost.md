@@ -15,9 +15,11 @@ System text grew by at most 162 bytes per role.
 
 **Blind trials: no proven saving.** Agents batch calls, so replays overstate it. [Test A](paid-test.md), 48 agents: median cost 0% on Sonnet, +6% on Haiku.
 
-**Separate reads.** Sonnet joined reads with `;`, so 25% of its calls passed the host's 8,000-byte cut. `shared-shell.md` now asks for separate calls in one turn. In 36 runs, all correct, cut calls fell from 1.17 to 0.33 per task (p < 0.001). Estimated cost fell 1.3–4%: within noise.
+**Separate reads.** Joined with `;`, 25% of Sonnet's calls passed the host's 8,000-byte cut. `shared-shell.md` now asks for separate calls: cut calls fell from 1.17 to 0.33 per task (36 runs, p < 0.001).
 
-**`around` settles the question.** It now searches every indexed file as text and says so. Agents who then searched for the name again: 15 of 16 before, 3 of 6 after. Estimated cost fell 2.6% over 16 correct runs: within noise.
+**`around` answers in one call.** It says which files it searched: agents who searched again fell from 15 of 16 to 3 of 6. Up to 12 uses come with their code: later reads fell from 2.9 to 1.4 per run (24 runs, p = 0.001).
+
+All answers were correct. Estimated cost fell 1–4%: within noise.
 
 **Slower.** `find` in a tree of 2,000 files: 14 → 28 ms. It sorts, so equal calls match. No other command lost over 5% and 2 ms.
 

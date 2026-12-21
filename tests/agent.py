@@ -338,6 +338,26 @@ const list = [
         order = [out.index("@ "+p+"\n") for p in ("core.py","use.py","a_note.py","tests/test_core.py")]
         self.assertEqual(order,sorted(order))
         self.assertNotIn("Call fetch",out)
+        # Few uses come with the code around them, so nobody has to read each caller next.
+        self.assertIn("    return fetch(total)\n@ use.py:3\ndef load():\n    return fetch(1)  # prefetch\n",out)
+        self.assertIn("@ tests/test_core.py:3\ndef test_fetch():\n    assert fetch(0)==42\n",out)
+        around = out.split("code around these uses:\n")[1]
+        self.assertFalse("import" in around or "only mentioned" in around)
+        # A long function shows the lines near the use; the rest stays one read away.
+        self.assertIn("    total += 399\n    return fetch(total)\n",around)
+        self.assertNotIn("total += 380\n",around)
+        # A budget, a page, several names or many uses keep the plain list.
+        for args in (("fetch","--budget","4000"),("fetch","--offset","1"),("fetch","load"),("big",)):
+            self.assertNotIn("code around",self.agent("around",*args))
+        # Whole pieces only, never past what the host shows, and it says where it stopped.
+        filler = "".join(f"    x{i} = '{'y'*50}'\n" for i in range(30))
+        (self.repo/"wide.py").write_text("from core import (\n    fetch,\n)\n"+"".join(f"def w{n}():\n{filler}    fetch({n})\n\n" for n in range(5)))
+        out = self.agent("around","fetch","--path",".")
+        self.assertRegex(out,r"code around the first \d+ uses:\n")
+        self.assertTrue(len(out.encode())<8000 and "truncated" not in out)
+        self.assertEqual(out.count("x0 = "),out.count("x29 = "))
+        self.assertNotIn("\n    fetch,\n)",out)
+        (self.repo/"wide.py").unlink()
         # One call settles where a name occurs: it says what was searched and what was not.
         (self.repo/"photo.bin").write_bytes(b"\0fetch")
         self.assertIn("outside code: guide.md:2; not searched (binary, too large or unreadable): photo.bin\n",self.agent("around","fetch"))
