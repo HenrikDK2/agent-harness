@@ -465,6 +465,59 @@ with tempfile.TemporaryDirectory() as td:
     rerun()
     assert not obsolete.exists()
     assert subprocess.check_output(["bin/agent","read","AGENTS.md","1-1"], cwd=fresh).startswith(b"1: ")
+
+    # Direct operations through the installed shim, with only awk on PATH.
+    tools = tmp / "awk-only"
+    tools.mkdir()
+    awk_trace = tools / "trace"
+    (tools / "awk").write_text('#!/bin/sh\nprintf "awk\\n" >> "$AWK_TRACE"\nexec "$REAL_AWK" "$@"\n')
+    (tools / "awk").chmod(0o755)
+    direct_env = dict(os.environ, PATH=str(tools), REAL_AWK=shutil.which("awk"), AWK_TRACE=str(awk_trace))
+    def direct(args, expected, *, rc=0, calls=1):
+        awk_trace.write_text("")
+        result = subprocess.run(["bin/agent", *args], cwd=fresh, env=direct_env,
+                                input="class Stdin\n", capture_output=True, text=True, timeout=5)
+        want = (rc, "" if rc else expected, expected if rc else "", "awk\n" * calls)
+        if (result.returncode, result.stdout, result.stderr, awk_trace.read_text()) != want:
+            errors.append(f"installed agent {args} mismatch: rc={result.returncode}, "
+                          f"out={result.stdout[:200]!r}, err={result.stderr[:200]!r}, awk={awk_trace.read_text()!r}")
+
+    for name in ("mode=bogus", "-", "--", "-input.py", r"literal\t.py"):
+        (fresh / name).write_text("class Literal\nbody\n")
+        direct(("read", name), "1: class Literal\n2: body\n")
+        direct(("outline", name), "1: class Literal\n")
+        direct(("read", name, "008-"), f"agent: {name} has 2 line(s) (requested 8-407)\n")
+    (fresh / "lines").write_text("x\n" * 410)
+    open_out = "".join(f"{line}: x\n" for line in range(8, 408))
+    direct(("read", "lines", "008-"), open_out)
+    direct(("read", "lines", "008", "010"), "8: x\n9: x\n10: x\n")
+    direct(("read", "lines", "008-999"), open_out + "... [truncated: capped at 400 lines; pass 408 as next start]\n")
+    direct(("read", "lines", "09-08"), "agent: end (08) must be >= start (09)\n", rc=2)
+    start = 10**30 - 1
+    direct(("read", "lines", f"{start}-"), f"agent: lines has 410 line(s) (requested {start}-{start+399})\n")
+    for args in (("oops-",), ("-",), ("0-",), ("00-",), ("001-000",), ("00", "01"), ("01", "00"), ("1", "")):
+        direct(("read", "lines", *args), "agent: start and end must be positive integers\n", rc=2, calls=0)
+    direct(("read", "lines", "1--2"), "agent: invalid range: 1--2\n", rc=2, calls=0)
+
+    # The doctor reports each installed shim independently, without executing it.
+    subprocess.run(["git", "-C", str(fresh), "init", "-q", "-b", "main"], check=True)
+    shutil.copytree(root / ".opencode/compact", fresh / ".agent-harness/.opencode/compact")
+    shutil.copytree(root / ".opencode/compact", fresh / ".opencode/compact")
+    doctor = fresh / ".agent-harness/bin/harness-doctor"
+    def doctor_state(rc, branch, agent):
+        result = subprocess.run([doctor], cwd=fresh, capture_output=True, text=True)
+        if (result.returncode != rc or f"bin_branch: {branch}" not in result.stdout.splitlines()
+                or f"bin_agent: {agent}" not in result.stdout.splitlines()):
+            errors.append(f"consumer harness-doctor expected {(rc, branch, agent)!r}, got: {result!r}")
+    doctor_state(0, "thin-shim", "thin-shim")
+    replacement.unlink()
+    doctor_state(1, "thin-shim", f"DRIFT (missing {replacement})")
+    shutil.copy2(root / "bin/agent", replacement)
+    doctor_state(0, "thin-shim", "copy (in-sync, consider replacing with thin shim)")
+    replacement.write_bytes(custom)
+    doctor_state(1, "thin-shim", "DRIFT (stale copy of bin/agent)")
+    replacement.unlink()
+
     legacy.write_bytes(original)
     legacy.chmod(0o755)
     (upd_up / "docs/agents/rules/shared.md").write_text("# Shared\nv2\n", encoding="utf-8")

@@ -1,5 +1,5 @@
 #!/bin/sh
-# harness-doctor: verify .agent-harness checkout, .opencode/compact sync, and bin/branch shim.
+# harness-doctor: verify .agent-harness checkout, .opencode/compact sync, and CLI shims.
 set -eu
 
 case $0 in */*) here=${0%/*} ;; *) here=. ;; esac
@@ -80,26 +80,27 @@ else
     fi
 fi
 
-# 2. Check bin/branch shim vs stale copy
-local_branch="$work_root/bin/branch"
-harness_branch="$harness_dir/bin/branch"
-
-if [ "$work_root" = "$harness_dir" ]; then
-    echo "bin_branch: canonical"
-elif [ ! -f "$local_branch" ]; then
-    echo "bin_branch: DRIFT (missing $local_branch)"
-    exit_code=1
-else
-    lines=$(wc -l < "$local_branch" | tr -d ' ')
-    if [ "$lines" -le 40 ] && grep -q 'exec ' "$local_branch" && grep -q '\.agent-harness/bin/branch' "$local_branch"; then
-        echo "bin_branch: thin-shim"
-    elif cmp -s "$local_branch" "$harness_branch"; then
-        echo "bin_branch: copy (in-sync, consider replacing with thin shim)"
-    else
-        echo "bin_branch: DRIFT (stale copy of bin/branch)"
+# 2. Check consumer shims vs stale copies
+for tool in branch agent; do
+    local_bin="$work_root/bin/$tool"
+    harness_bin="$harness_dir/bin/$tool"
+    if [ "$work_root" = "$harness_dir" ]; then
+        echo "bin_$tool: canonical"
+    elif [ ! -f "$local_bin" ]; then
+        echo "bin_$tool: DRIFT (missing $local_bin)"
         exit_code=1
+    else
+        lines=$(wc -l < "$local_bin" | tr -d ' ')
+        if [ "$lines" -le 40 ] && grep -q 'exec ' "$local_bin" && grep -Fq ".agent-harness/bin/$tool" "$local_bin"; then
+            echo "bin_$tool: thin-shim"
+        elif cmp -s "$local_bin" "$harness_bin"; then
+            echo "bin_$tool: copy (in-sync, consider replacing with thin shim)"
+        else
+            echo "bin_$tool: DRIFT (stale copy of bin/$tool)"
+            exit_code=1
+        fi
     fi
-fi
+done
 
 # 3. Warn on local modifications inside .agent-harness/ and report project overlays
 if [ "$work_root" != "$harness_dir" ]; then
