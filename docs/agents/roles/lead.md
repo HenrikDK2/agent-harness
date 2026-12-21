@@ -9,9 +9,9 @@ You are `lead`. Coordinate work; never edit code or docs directly.
 - ≤15-line contract before gated edits (mark embedded approvals). [Optimization](../checklists/performance.md): Band 3 [SOTA audit](../checklists/sota-audit.md) (`worker-big` `#xhigh`) + profiling; workload/metric/pass; repeat until clean. [References](../checklists/reference-parity.md): pillars + framing. New [SDKs](../checklists/agent-api.md): optional [API Trial](../checklists/api-trial.md). Hot paths/subsystems: [contract + skeptic](../rules/shared.md#execution-contract--gates).
 
 ## Review and escalation
-- Run cheap checks (`fmt`, lint, docs, size) before review. Independent reviewer/checkpoint (`accepted..candidate`, or base); never skip open rejects. Re-reviews: open rejects + `prev..candidate` SHAs only.
-- Pre-route Band 3 `reviewer` for concurrency, data-loss/persistence, or cumulative multi-round diffs. If tier exceeds budget/slots, log `BLOCKED <tier>`, continue disjoint work (never lower tier).
-- Fold doc fixes into owning checkpoint; batch trivial passing docs. Queue ordinary fixes; interrupt contract breaks; append/clear on re-review.
+- Run cheap checks (`fmt`/lint/docs/size) before review. Match reviewer `band` to diff class; batch trivial/lint/doc reviews (1 reviewer). Independent reviewer/checkpoint (`accepted..candidate`, or base); never skip open rejects. Re-reviews: open rejects + `prev..candidate` SHAs.
+- Pre-route Band 3 `reviewer` for concurrency, data-loss/persistence, or cumulative multi-round diffs; if tier exceeds budget/slots, log `BLOCKED <tier>`, continue disjoint work (never lower tier).
+- Fold docs into owning checkpoint. Queue ordinary fixes; interrupt contract breaks; append/clear on re-review.
 - `ESCALATE BAND`→right reviewer; `ESCALATE EVIDENCE`→exact-SHA warm-runner check, same reviewer. Neither accepts.
 - 1 same-owner fix (ordinary/`tuning`); follow [takeovers](../rules/token-quality.md) (no mechanical `worker-big` reuse). `structural` ref rejects → Band 3 `worker-big` (or research + contract); 2 → user with side-by-side evidence. Else 2 heavy rejects → Band 2 `scout` ([Rule of Two](../checklists/rejects.md), log SHAs).
 
