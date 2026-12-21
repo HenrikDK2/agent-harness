@@ -1,20 +1,34 @@
-# Anima retrieval replay
+# Local evidence replay
 
-The indexed commands returned fewer bytes overall and took longer on every task. End-to-end token savings and faster acceptance remain unproved.
+Baseline `34a16f73a9a71d95f500768188f277b90a1597f4` → `7c2d6ffbc7019fc5b0d3ed46e61abe524c469a65`. Smaller responses cost more local time. No paired model runs, live compaction, independent acceptance, token counts or reviewer rework measurements.
 
-Run `python3 tests/anima.py /path/to/Anima`. [Replay](../../../tests/anima.py) uses a temporary local clone. Harness `2844066e074f0d7cf6accaed8e016950b7101ebb`; Anima `a5aa15f0bf35f3070350fb05d1fdbf642601631d`; refactor `ff1d60433002d2940baccb1256afe8a874543528` → `0603b300f6fe541e85cee461c250c0a75ea7e3d8`.
+## Retrieval
 
-## One local run
+`python3 tests/anima.py ../Anima` with [Rust pins](../../../bin/retrieval/requirements.txt). Temporary clone of `a5aa15f0bf35f3070350fb05d1fdbf642601631d`; review `ff1d60433002d2940baccb1256afe8a874543528` → `0603b300f6fe541e85cee461c250c0a75ea7e3d8`.
 
-Each cell: CLI calls / output bytes / first milliseconds (repeat milliseconds). Index includes separate cold setup per task. Cold means empty peek cache; OS caches uncontrolled. No timings for clone or fixture preparation.
+Calls / output bytes / first milliseconds (repeat). Empty index per task, uncontrolled OS caches, setup excluded. Both paths passed scripted string checks using known scopes.
 
-| Evidence | Original commands | Index | Indexed queries | Cache bytes |
-|---|---|---|---|---:|
-| Smoke projection trace | 1 / 513 / 12.4 (12.2) | 1 / 120 / 121.8 | 1 / 458 / 80.8 (80.7) | 327680 |
-| Overlay refactor | 1 / 4862 / 2.6 (2.4) | 2 / 232 / 156.2 | 1 / 944 / 81.9 (83.6) | 40960 |
-| Draw ordering | 1 / 312 / 12.0 (11.6) | 1 / 91 / 78.8 | 1 / 218 / 71.7 (71.7) | 28672 |
-| Simulated resume | 2 / 1092 / 7.0 (7.5) | 1 / 120 / 109.7 | 3 / 753 / 218.0 (218.2) | 327680 |
+| Evidence | Baseline | Index | Agent query |
+|---|---|---|---|
+| Smoke projection sites | 1/513/12.2 (14.1) | 1/137/203.5 | 1/482/109.8 (108.4) |
+| Three overlay helpers | 1/4862/2.8 (2.4) | 2/218/218.9 | 1/919/108.3 (106.7) |
+| Draw ordering | 1/312/12.7 (13.0) | 1/109/100.3 | 1/218/104.7 (96.3) |
+| Supplied resume fact and stride | 2/1092/7.4 (7.6) | 1/137/183.4 | 3/796/294.2 (291.8) |
 
-Both paths passed the string checks: two `scan_line` sites and `prefixes` invocation; three extracted overlay helpers; renaming changes draws, reordering does not; accumulator initialization and stride. Resume uses a supplied fact and snapshot versus two reads.
+## Failure
 
-Rework: the first docs preview missed the answer (377 bytes, 68.1 ms); centered snippets fixed it. Final replay required no retries. Queries were scripted with known scopes. No blind feature discovery, full review, real host compaction or accepted edits. Model tokens, prompt/schema overhead and reviewer rework are unknown. No new registered tools.
+`python3 tests/cargo_replay.py`, Cargo 1.100.1, fixture `3ce760765ae697a976fe23c533efa53ad309db00`. Direct plus archive search: 2/6603/146.6 (29.5); captured: 1/441/197.7 (101.6). Both found the test and panic reason, exit 101. First adapter missed the line following the panic location; fixed and retested.
+
+## Tool exposure
+
+`python3 tests/surface.py`, OpenCode v2.5.1, loopback OpenAI-compatible scripted provider. Each installed role temporarily primary. Serialized tool array / system text UTF-8 bytes:
+
+| Role | Baseline | Candidate |
+|---|---|---|
+| lead | 10208/16470 | 8421/16229 |
+| runner | 25454/10300 | 8396/9858 |
+| worker, worker-big | 25454/11079 | 8396/10637 |
+| reviewer | 22790/11588 | 6281/11146 |
+| scout | 22457/8749 | 5948/8751 |
+
+Static removal verified on this transport only. No inference or native deferred discovery tested.
