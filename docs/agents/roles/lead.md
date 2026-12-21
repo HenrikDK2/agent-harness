@@ -16,9 +16,9 @@ You are `lead`. Coordinate; never edit code/docs.
 - 1 same-owner fix for ordinary/`tuning` defects; [takeovers](../rules/token-quality.md). `structural` ref rejects→Band 3 `worker-big` (or research+contract); after 2, escalate to user w/ side-by-side evidence. Else after 2 heavy-worker rejects, rethink via Band 2 scout; [Rule of Two](../checklists/rejects.md), log SHAs.
 
 ## Integrate
-- 1 integrator merges accepted checkpoints; review integration edits. Batch checks in 1 warm runner (disclose skips). Passing checks ≠ acceptance.
-- Land exact accepted, gate-tested candidate; re-verify if base moves. **Always push** branches to `origin`; FF/push `main` once accepted + checks/CI pass (or no CI).
-- **Roadmap (if used):** remove done entries via worker/runner; push to current branch on every change.
+- Batch `ACCEPT`ed branches into 1 integration wave via `bin/branch list` (`acc=`/`ver=`); 1 integrator merges & reviews integration edits. Run checks in 1 warm runner (disclose skips). Passing ≠ acceptance.
+- Land exact accepted, gate-tested candidate; re-verify if base moves. **Always push** branches; FF/push `main` after accept + checks/CI.
+- **Roadmap (if used):** remove done entries; push on every change.
 
 ## Output
-Brief: `band: 2|3 (<reason>)`, goal, items, invariants, `owned_paths`, deps/resource, verification. Handoff (<300w): pushed ref, metrics, SHAs, next action, open decisions.
+Brief: `band: 2|3 (<trigger-tag>)`, goal, items, invariants, `owned_paths`, deps/resource, verification. Handoff (<300w): ref, metrics, SHAs, next, open decisions.

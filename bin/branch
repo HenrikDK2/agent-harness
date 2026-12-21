@@ -493,8 +493,22 @@ if sha:
         obj["reviewed_sha"] = sha
         if verdict == "ACCEPT":
             obj["accepted_sha"] = sha
-        elif verdict == "REJECT" and not obj.get("open_reject_sha"):
-            obj["open_reject_sha"] = sha
+        elif verdict == "REJECT":
+            if not obj.get("open_reject_sha"):
+                obj["open_reject_sha"] = sha
+            if obj.get("verified_sha") == sha:
+                obj.pop("verified_sha", None)
+                obj.pop("verified_cmd", None)
+    elif agent == "runner":
+        if verdict in ("ACCEPT", "PASS", "DONE"):
+            obj["verified_sha"] = sha
+            if summary:
+                obj["verified_cmd"] = summary
+            else:
+                obj.pop("verified_cmd", None)
+        elif obj.get("verified_sha") == sha:
+            obj.pop("verified_sha", None)
+            obj.pop("verified_cmd", None)
 if clears:
     entry["clears"] = clears
 rounds.append(entry)
@@ -543,6 +557,19 @@ PY
             clears_field=""
             cursor_keys=""
             set_open_val=""
+            set_ver_val=""
+            set_vcmd_val=""
+            del_ver=0
+            del_vcmd=0
+            cur_ver=$(awk '{
+                kpat = "\"verified_sha\":\""
+                p = index($0, kpat)
+                if (p > 0) {
+                    rest = substr($0, p + length(kpat))
+                    q = index(rest, "\"")
+                    if (q > 0) print substr(rest, 1, q - 1)
+                }
+            }' "$ledger")
             if [ -n "$sha" ]; then
                 sha_field=",\"sha\":\"$(esc "$sha")\""
                 if [ "$verdict" = "CHECKPOINT" ]; then
@@ -554,19 +581,48 @@ PY
                     if [ -z "$cur_open" ]; then
                         set_open_val="$sha"
                     fi
+                    if [ "$cur_ver" = "$sha" ]; then
+                        del_ver=1
+                        del_vcmd=1
+                    fi
+                elif [ "$agent" = "runner" ]; then
+                    case $verdict in
+                        ACCEPT|PASS|DONE)
+                            set_ver_val="$sha"
+                            if [ -n "$summary" ]; then
+                                set_vcmd_val=$(esc "$summary")
+                            else
+                                del_vcmd=1
+                            fi
+                            ;;
+                        *)
+                            if [ "$cur_ver" = "$sha" ]; then
+                                del_ver=1
+                                del_vcmd=1
+                            fi
+                            ;;
+                    esac
                 fi
             fi
             [ -n "$clears" ] && clears_field=",\"clears\":\"$(esc "$clears")\""
             entry=$(printf '{"ts":"%s","agent":"%s","verdict":"%s","summary":"%s"%s%s}' \
                 "$ts" "$(esc "$agent")" "$(esc "$verdict")" "$(esc "$summary")" "$sha_field" "$clears_field")
-            ENTRY_JSON="$entry" CURSOR_KEYS="$cursor_keys" CURSOR_VAL="$sha" SET_OPEN="$set_open_val" CLEAR_OPEN="$clear_open" awk '
+            ENTRY_JSON="$entry" CURSOR_KEYS="$cursor_keys" CURSOR_VAL="$sha" SET_OPEN="$set_open_val" CLEAR_OPEN="$clear_open" SET_VER="$set_ver_val" SET_VCMD="$set_vcmd_val" DEL_VER="$del_ver" DEL_VCMD="$del_vcmd" awk '
+            function find_end_quote(s,    i, ch) {
+                for (i = 1; i <= length(s); i++) {
+                    ch = substr(s, i, 1)
+                    if (ch == "\\") { i++; continue }
+                    if (ch == "\"") return i
+                }
+                return 0
+            }
             function set_cursor(ln, ckey, cval,    kpat, kpos, before, rest, qpos, cpos) {
                 kpat = "\"" ckey "\":\""
                 kpos = index(ln, kpat)
                 if (kpos > 0) {
                     before = substr(ln, 1, kpos + length(kpat) - 1)
                     rest = substr(ln, kpos + length(kpat))
-                    qpos = index(rest, "\"")
+                    qpos = find_end_quote(rest)
                     if (qpos > 0) {
                         return before cval substr(rest, qpos)
                     }
@@ -584,8 +640,8 @@ PY
                 if (kpos > 0) {
                     before = substr(ln, 1, kpos - 1)
                     rest = substr(ln, kpos + length(kpat))
-                    qpos = index(rest, "\",")
-                    if (qpos > 0) {
+                    qpos = find_end_quote(rest)
+                    if (qpos > 0 && substr(rest, qpos, 2) == "\",") {
                         return before substr(rest, qpos + 2)
                     }
                 }
@@ -597,11 +653,21 @@ PY
                 cval = ENVIRON["CURSOR_VAL"]
                 sopen = ENVIRON["SET_OPEN"]
                 copen = ENVIRON["CLEAR_OPEN"]
+                sver = ENVIRON["SET_VER"]
+                svcmd = ENVIRON["SET_VCMD"]
+                dver = ENVIRON["DEL_VER"]
+                dvcmd = ENVIRON["DEL_VCMD"]
             }
             {
                 line = $0
                 if (copen == "1") {
                     line = del_cursor(line, "open_reject_sha")
+                }
+                if (dver == "1") {
+                    line = del_cursor(line, "verified_sha")
+                }
+                if (dvcmd == "1") {
+                    line = del_cursor(line, "verified_cmd")
                 }
                 if (ckeys != "") {
                     n = split(ckeys, arr, ",")
@@ -611,6 +677,12 @@ PY
                 }
                 if (sopen != "") {
                     line = set_cursor(line, "open_reject_sha", sopen)
+                }
+                if (sver != "") {
+                    line = set_cursor(line, "verified_sha", sver)
+                }
+                if (svcmd != "") {
+                    line = set_cursor(line, "verified_cmd", svcmd)
                 }
                 empty = "\"rounds\":[]"
                 pos = index(line, empty)
@@ -686,6 +758,9 @@ if rev:
 chk = d.get("checkpoint_sha")
 if chk:
     parts.append(f"chk={chk}")
+ver = d.get("verified_sha")
+if ver:
+    parts.append(f"ver={ver}")
 deps = d.get("depends_on") or []
 if isinstance(deps, list) and deps:
     parts.append(f"deps={','.join(str(x) for x in deps)}")
