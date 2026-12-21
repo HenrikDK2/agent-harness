@@ -20,7 +20,7 @@
 - **Naming:** domain/format only—never `utils`/`helpers`/`misc`/`common`.
 - Never weaken checks, raise limits, loosen tests (report conflicts), hide errors, or invent numbers (`unknown`/`n/a`).
 - Protected (explicit approval): `.github/`, `.opencode/`, `.claude/`, `AGENTS.md`, lint, toolchain, CI, dependency policy (`<protected-paths>`).
-- Branches/CI: isolated branches/worktrees from `origin/<base-branch>`; **`lead` pushes** committed branches immediately (others return `<sha>`); FF/push `<base-branch>` after accept + checks/CI (or no CI); never force-push. No publish, spend, feature removal, or deletion without approval.
+- Branches/CI: isolated branches/worktrees from `origin/<base-branch>`; no crash-safety branch pushes (keep local; push `<base-branch>` after accept+checks/CI or requested PR/handoff); others return `<sha>`; never force-push. No publish, spend, feature removal, or deletion without approval.
 - Keep personal data, project names, secrets, internals out of web queries.
 - Batch independent calls (no parallel-edit same file). Join checks. Never poll/sleep. Link, don’t restate.
 

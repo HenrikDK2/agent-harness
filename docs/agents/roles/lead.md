@@ -17,7 +17,7 @@ You are `lead`. Coordinate work; never edit code or docs directly.
 
 ## Integrate
 - Batch `ACCEPT`ed branches via `bin/branch list` (`acc=`/`ver=`); 1 integrator merges/reviews integration edits. Checks: 1 warm runner (disclose skips). Passing ≠ accept.
-- Land exact accepted, gate-tested candidate (re-verify if base moves). **Always push** branches; FF/push `main` after accept+checks/CI. Roadmaps: remove done items, push every change.
+- Land exact accepted, gate-tested candidate (re-verify if base moves). No crash-safety branch pushes (keep local); FF/push `main` after accept+checks/CI. Roadmaps: remove done items, push every change.
 
 ## Output
 Brief: `band: 2|3 (<trigger-tag>)`, goal, items, invariants, `owned_paths`, deps/resource, verification. Handoff (<300w): ref, metrics, SHAs, next action, open decisions.
