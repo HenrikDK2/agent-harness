@@ -115,32 +115,47 @@ def page(rows, a):
         yield "absent"
 
 
-def one(items, name):
-    for fields in (("id",), ("q","name")):
-        hits = [r for r in items if any(r[field]==name for field in fields)]
-        if len(hits) > 1:
-            raise ValueError("ambiguous: "+" ".join(r["id"] for r in hits[:10]))
-        if hits:
-            return hits[0]
+def exact_matches(items, names):
+    # PERF: BATCH2 index only requested keys and retain only the diagnostic prefix.
+    matches = {name: ([], []) for name in names}
+    for r in items:
+        key, qualified, name = r["id"], r["q"], r["name"]
+        if (hit := matches.get(key)) and len(hit[0]) < 10:
+            hit[0].append(r)
+        if (hit := matches.get(qualified)) and len(hit[1]) < 10:
+            hit[1].append(r)
+        if name != qualified and (hit := matches.get(name)) and len(hit[1]) < 10:
+            hit[1].append(r)
+    return matches
+
+
+def one(matches, name):
+    ids, aliases = matches[name]
+    hits = ids or aliases
+    if len(hits) > 1:
+        raise ValueError("ambiguous: "+" ".join(r["id"] for r in hits))
+    if hits:
+        return hits[0]
     raise ValueError("absent: "+name)
 
 
 def ranges(db, parts):
     seen = set()
-    for path, start, end in parts:
-        lines = db.source(path)
-        if start < 1 or end < start or end > len(lines):
-            raise ValueError("invalid range")
-        previous = False
-        for i in range(start, end+1):
-            if (path,i) in seen:
-                previous = False
-                continue
-            if not previous:
-                yield f"@ {path}:{i}"
-            yield lines[i-1]
-            seen.add((path,i))
-            previous = True
+    with db.source_batch() as source:
+        for path, start, end in parts:
+            lines = source(path)
+            if start < 1 or end < start or end > len(lines):
+                raise ValueError("invalid range")
+            previous = False
+            for i in range(start, end+1):
+                if (path,i) in seen:
+                    previous = False
+                    continue
+                if not previous:
+                    yield f"@ {path}:{i}"
+                yield lines[i-1]
+                seen.add((path,i))
+                previous = True
 
 
 def retrieve(db, a):
@@ -181,10 +196,11 @@ def retrieve(db, a):
         docs = a.public=="section"
         items = [r for r in items if (r["kind"]=="section")==docs]
         names = a.args[0].split(",")
-        ids = {r["id"] for r in items}
-        if a.source or a.neighbors or a.subtree or all(n in ids for n in names):
-            chosen = [one(items,n) for n in names]
-            if any(n not in ids for n in names) and any(
+        matches = exact_matches(items,names)
+        by_id = all(matches[n][0] for n in names)
+        if a.source or a.neighbors or a.subtree or by_id:
+            chosen = [one(matches,n) for n in names]
+            if not by_id and any(
                 v["issue"] and (not v.get("lang") or (v["lang"] in DOCS)==docs) for v in files.values()):
                 raise ValueError("incomplete coverage; choose explicit ID from candidates")
             if a.neighbors:
@@ -197,13 +213,17 @@ def retrieve(db, a):
                     return
             yield from ranges(db, [(r["path"],r["start"],r["end"] if a.subtree else r.get("body",r["end"])) for r in chosen])
             return
-    if a.op in ("get","context"):
-        ids = {r["id"] for r in items}
+    if a.op in ("get","context") and a.args:
+        matches = exact_matches(items,a.args)
+        issues = None
+        # Resolve aliases and coverage first, deferring ambiguous IDs as before.
         for name in a.args:
-            if name in ids:
+            if matches[name][0]:
                 continue
-            row = one(items,name)
-            if any(v["issue"] and (not v.get("lang") or v["lang"]==row["lang"]) for v in files.values()):
+            row = one(matches,name)
+            if issues is None:
+                issues = {v.get("lang") or "" for v in files.values() if v["issue"]}
+            if "" in issues or row["lang"] in issues:
                 raise ValueError("incomplete coverage; choose explicit ID")
     if a.op in ("search","plan","context","pack") and a.field in ("all","doc"):
         db.prefetch({r["path"] for r in items if r["kind"]=="section"})
@@ -242,7 +262,7 @@ def retrieve(db, a):
     elif a.op=="context" and a.args:
         from query import context
         yield "heuristic context"
-        yield from ranges(db,context(db,files,items,records,[one(items,name) for name in a.args]))
+        yield from ranges(db,context(db,files,items,records,[one(matches,name) for name in a.args]))
     elif a.op in ("text","refs","columns","endpoints"):
         import re
         from itertools import islice
@@ -279,7 +299,7 @@ def retrieve(db, a):
     elif a.op in ("toc","symbols"):
         yield from page([describe(r,a.nested) for r in items if (r["kind"]=="section")== (a.op=="toc")], a)
     elif a.op == "get" and a.args:
-        chosen = [one(items, name) for name in a.args]
+        chosen = [one(matches,name) for name in a.args]
         yield from ranges(db, [(r["path"],r["start"],r["end"] if a.subtree else r.get("body",r["end"])) for r in chosen])
     else:
         raise ValueError("unknown query or missing argument; bin/agent help")
@@ -293,7 +313,6 @@ def run(a):
         yield from lookup(a)
         return
     from store import Store, within, safe
-    from structure import VERSION
     if a.repo:
         os.chdir(a.repo)
     if not 32 <= a.budget <= 8000 or not 1 <= a.limit <= 400 or not 0 <= a.offset <= sys.maxsize-401:
@@ -316,6 +335,7 @@ def run(a):
         return
     if not db.exists and a.op != "index":
         raise ValueError("absent index: run bin/agent index refresh with matching scope and SHA")
+    from structure import VERSION
     indexing = a.op in ("index","refresh")
     changed = [] if db.sha and db.exists and not indexing and all(
         v.get("key",str(VERSION)+":").startswith(str(VERSION)+":") for v in db.files.values()

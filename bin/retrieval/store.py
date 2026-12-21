@@ -1,4 +1,5 @@
 """Local, content-addressed parse cache. No source verification by mtime."""
+from contextlib import closing, contextmanager
 import hashlib
 import json
 import os
@@ -88,9 +89,12 @@ def blobs(entries):
                 proc.stdin.write(oid.encode()+b"\n")
                 proc.stdin.flush()
                 header = proc.stdout.readline().split()
-                if len(header) != 3 or header[:2] != [oid.encode(), b"blob"] or int(header[2]) > LIMIT:
+                if len(header) != 3 or header[:2] != [oid.encode(), b"blob"]:
                     raise ValueError("unavailable blob")
-                content = proc.stdout.read(int(header[2]))
+                size = int(header[2])
+                if not 0 <= size <= LIMIT:
+                    raise ValueError("unavailable blob")
+                content = proc.stdout.read(size)
                 if proc.stdout.read(1) != b"\n":
                     raise ValueError("short Git read")
                 yield path, content
@@ -184,16 +188,39 @@ class Store:
         self.db.execute("INSERT OR IGNORE INTO cache VALUES (?,?)", (key, json.dumps(payload)))
         self.parsed += 1
 
-    def source(self, path):
+    def source(self, path, *, read_blob=None):
         if path not in self.data:
             info = self.files[path]
             if "hash" not in info or info["issue"] == "encoding":
                 raise ValueError("unavailable: "+path)
-            raw = dict(blobs([(path, info["oid"])]))[path] if self.sha else workfile(path)
+            if not self.sha:
+                raw = workfile(path)
+            elif read_blob is not None:
+                raw = read_blob(path, info["oid"])
+            else:
+                raw = dict(blobs([(path, info["oid"])]))[path]
             if digest(raw) != info["hash"]:
                 raise ValueError("stale: "+path)
             self.data[path] = raw.decode().splitlines()
         return self.data[path]
+
+    @contextmanager
+    def source_batch(self):
+        if not self.sha:
+            yield self.source
+            return
+        # PERF: BATCH2 feed one miss at a time; a capped range never queues later paths.
+        pending = []
+        def entries():
+            while pending:
+                yield pending.pop()
+
+        with closing(blobs(entries())) as batch:
+            def read_blob(path, oid):
+                pending.append((path, oid))
+                return next(batch)[1]
+
+            yield lambda path: self.source(path, read_blob=read_blob)
 
     def prefetch(self, paths):
         if self.sha:
