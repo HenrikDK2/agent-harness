@@ -12,6 +12,7 @@ within each run and left to the host. No request bodies or headers are logged.
 continues one session in new processes against ab9769e and compares tools and
 input, including the summary request. Run one or more by name; "reopen" is one case.
 --cache storm reports a cache-write storm and checks the alarm stays out of the prompt.
+--cache background checks our compaction request while the host prepares a summary early.
 --cache host-limit isolates max_output_tokens with plugins and auto-compaction off.
 --cache --paired --batch pins Phase 4, checks unchanged calls and compares planned reads.
 
@@ -40,6 +41,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import threading
 import tarfile
 import io
@@ -80,6 +82,9 @@ SUMMARY = """## Objective
 
 ## Important Context
 - (none)"""
+
+
+GROWTH = (100000,150000,195000,205000,30000)
 
 
 @dataclass(frozen=True)
@@ -236,6 +241,11 @@ class Fixture(BaseHTTPRequestHandler):
         response = dict(id=f"resp_{n}",object="response",model=ASTRA,created_at=1,
                          status="completed",output=output,usage=dict(input_tokens=tokens,
                         output_tokens=5,total_tokens=tokens+5))
+        if s.case=="background":
+            # Give a background summary time to start before the next step ends.
+            time.sleep(.4)
+            tokens = 20000 if summary else GROWTH[min(sum(not c[2] for c in s.captures),len(GROWTH))-1]
+            response["usage"].update(input_tokens=tokens,total_tokens=tokens+5)
         if s.case=="storm":
             # Synthetic: 150k context that reuses 8k from the second request on.
             response["usage"].update(input_tokens=150000,total_tokens=150005,
@@ -360,12 +370,17 @@ fi
             config["agents"][role]["model"] = model
             config["providers"]["fixture"].update(package="@opencode/ai/providers/openai/responses",
                 models={ASTRA:dict(name=ASTRA,variants=[dict(id="medium",settings=dict(reasoningEffort="medium"))])})
+            if server.case=="background":
+                config["providers"]["fixture"]["models"][ASTRA]["limit"] = dict(context=400000,input=272000,output=128000)
             cfg.write_text(json.dumps(config))
             server.captures = []
             server.calls = 0
             server.queue = list(server.replay)
             run = (shutil.which("opencode"),"--standalone","run","--auto","--agent",role,"-m",model)
             call(*run,"--title","fixture","fixture")
+            if server.case=="background":
+                verify_background(server,repo)
+                return
             if server.case=="storm":
                 verify_storm(server,repo)
                 return
@@ -834,6 +849,29 @@ def verify_storm(s,repo):
     print(f"storm/{s.arm} steps={len(steps)} alerts={len(alerts)} breaks=[]")
 
 
+def verify_background(s,repo):
+    """Past about 190k of a 272k input limit the host prepares a summary early and
+    publishes no event. Our 200k request must still fire, and must reuse that summary."""
+    folder = repo/"target/agent-metrics"
+    steps = [json.loads(line) for line in (folder/"steps.jsonl").read_text().splitlines()]
+    events = [json.loads(line) for line in (folder/"compactions.jsonl").read_text().splitlines()]
+    assert [(e["event"],e["reason"]) for e in events]==[("request","threshold"),
+        ("session.compaction.started","manual"),("session.compaction.ended","manual")],events
+    assert [row["context"] for row in steps[:4]]==list(GROWTH[:4])
+    assert not any(row["compactPending"] for row in steps[:4])
+    kinds = [summary for _,_,summary,_ in s.captures]
+    assert kinds.count(True)==1 and kinds.index(True)==4,kinds
+    history = [data["input"] for data,_,summary,_ in s.captures if not summary]
+    for old,new in zip(history,history[1:-1]):
+        assert canonical(new[:len(old)])==canonical(old)
+    assert SUMMARY.splitlines()[0] in compact_json(history[-1])
+    # The clipped output is not evidence of the full one.
+    records = [json.loads(line) for file in (repo/"target/agent-records").glob("*.jsonl")
+               for line in file.read_text().splitlines()]
+    assert [r["capture"] for r in records]==["host","partial","host","host","host"]
+    print(f"background/{s.arm} steps={len(steps)} summaries=1 request_at={steps[3]['context']} breaks=[]")
+
+
 def check_plan(s,repo,final,records):
     """Require every requested byte in the final context, before offline verification."""
     out = [i["output"] for i in final["input"] if i.get("type")=="function_call_output"]
@@ -974,6 +1012,11 @@ def cache_suite(server,cases):
         server.case = case
         if case=="storm":
             server.replay,server.large,server.arm = [shell(f"echo {i}") for i in range(5)],set(),"after"
+            with tempfile.TemporaryDirectory() as server.work:
+                probe("runner",server,False,TASKS[6])
+            continue
+        if case=="background":
+            server.replay,server.large,server.arm = [read,shell("seq 1 30000"),shell("echo 2"),shell("echo 3"),shell("echo 4")],set(),"after"
             with tempfile.TemporaryDirectory() as server.work:
                 probe("runner",server,False,TASKS[6])
             continue

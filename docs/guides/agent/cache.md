@@ -17,3 +17,11 @@ A spike is a warm step that sent at least 20,000 uncached tokens and read under 
 `api_est` uses published API rates, including cache writes and long-context tiers. `billing=unverified`: rows do not show plan logins or one-hour writes. Subscription providers show `n/a`; `+` marks unpriced steps.
 
 `.opencode/compact/storm-reconstruction.fixture.jsonl` is rebuilt from reported totals, not recorded.
+
+## Compaction ceiling
+
+The plugin asks for compaction at 200k tokens (Claude Haiku 90k). On models with about 272k of input the host prepares a summary earlier, near 190k, without an event. The plugin now ignores that preparation, so its request fires on time and reuses the prepared summary. Before, the session grew to the host's own limit.
+
+## Tried without gain
+
+- Clipped shell output needed no new check: its text already marks it partial.
