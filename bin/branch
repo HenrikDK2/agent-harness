@@ -771,7 +771,7 @@ PY
     status)
         [ -f "$ledger" ] || { echo "branch: no ledger at $ledger" >&2; exit 1; }
         if has_python; then
-            python3 -IB "$here/retrieval/resume.py" "$ledger"
+            python3 -IB "$here/retrieval/start.py" resume "$ledger"
         else
             if grep -q '"verified_sha":' "$ledger"; then
                 echo "branch: verification requires python3" >&2
@@ -785,61 +785,63 @@ PY
             echo "branch: no ledgers in $branches_dir"
             exit 0
         fi
-        found=0
-        for f in "$branches_dir"/*.json; do
-            [ -f "$f" ] || continue
-            found=1
-            if has_python; then
-                python3 - "$f" <<'PY'
-import json, sys
-with open(sys.argv[1], "r", encoding="utf-8") as fp:
-    d = json.load(fp)
-rounds = d.get("rounds") or []
-last = rounds[-1].get("verdict", "-") if rounds else "-"
-parts = [
-    str(d.get("branch", "?")),
-    f"rounds={len(rounds)}",
-    f"last={last}",
-]
-acc = d.get("accepted_sha")
-if acc:
-    parts.append(f"acc={acc}")
-rej = d.get("open_reject_sha")
-if rej:
-    parts.append(f"REJ={rej}")
-rev = d.get("reviewed_sha")
-if rev:
-    parts.append(f"rev={rev}")
-chk = d.get("checkpoint_sha")
-if chk:
-    parts.append(f"chk={chk}")
-ver = d.get("verified_sha")
-if ver:
-    parts.append(f"recorded={ver}")
-deps = d.get("depends_on") or []
-if isinstance(deps, list) and deps:
-    parts.append(f"deps={','.join(str(x) for x in deps)}")
-res = d.get("resource")
-if res:
-    parts.append(f"res={res}")
-items = d.get("items")
-if type(items) is int and items > 0:
-    parts.append(f"items={items}")
-owner = d.get("owner")
-if owner:
-    parts.append(f"owner={owner}")
-paths = d.get("paths") or []
-if isinstance(paths, list) and paths:
-    parts.append(f"paths={','.join(str(x) for x in paths)}")
-parts.append(f"claim={d.get('claim', '')}")
-print("\t".join(parts))
-PY
-            else
-                printf '%s\n' "$(basename "$f" .json)"
-            fi
-        done
-        if [ "$found" -eq 0 ]; then
+        set -- "$branches_dir"/*.json
+        if [ ! -f "$1" ] && [ $# -eq 1 ]; then
             echo "branch: no ledgers in $branches_dir"
+        elif has_python; then
+            # PERF: CLI2 — one Python for every ledger; tests/startup.py.
+            python3 - "$@" <<'PY'
+import json, os, sys
+for name in sys.argv[1:]:
+    if not os.path.isfile(name):
+        continue
+    with open(name, "r", encoding="utf-8") as fp:
+        d = json.load(fp)
+    rounds = d.get("rounds") or []
+    last = rounds[-1].get("verdict", "-") if rounds else "-"
+    parts = [
+        str(d.get("branch", "?")),
+        f"rounds={len(rounds)}",
+        f"last={last}",
+    ]
+    acc = d.get("accepted_sha")
+    if acc:
+        parts.append(f"acc={acc}")
+    rej = d.get("open_reject_sha")
+    if rej:
+        parts.append(f"REJ={rej}")
+    rev = d.get("reviewed_sha")
+    if rev:
+        parts.append(f"rev={rev}")
+    chk = d.get("checkpoint_sha")
+    if chk:
+        parts.append(f"chk={chk}")
+    ver = d.get("verified_sha")
+    if ver:
+        parts.append(f"recorded={ver}")
+    deps = d.get("depends_on") or []
+    if isinstance(deps, list) and deps:
+        parts.append(f"deps={','.join(str(x) for x in deps)}")
+    res = d.get("resource")
+    if res:
+        parts.append(f"res={res}")
+    items = d.get("items")
+    if type(items) is int and items > 0:
+        parts.append(f"items={items}")
+    owner = d.get("owner")
+    if owner:
+        parts.append(f"owner={owner}")
+    paths = d.get("paths") or []
+    if isinstance(paths, list) and paths:
+        parts.append(f"paths={','.join(str(x) for x in paths)}")
+    parts.append(f"claim={d.get('claim', '')}")
+    print("\t".join(parts))
+PY
+        else
+            for f in "$@"; do
+                [ -f "$f" ] || continue
+                printf '%s\n' "$(basename "$f" .json)"
+            done
         fi
         ;;
     metrics)

@@ -1,12 +1,9 @@
 """Private worktree/session artifacts. Publish only verified immutable pairs."""
-import fcntl
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
-import tempfile
-import uuid
 from store import digest, git
 from pages import page, physical
 
@@ -30,6 +27,8 @@ def checksum(path):
 
 
 def publish(raw, meta):
+    import fcntl
+    import uuid
     folder = raw.parent
     if checksum(raw)!=meta["hash"]:
         raise ValueError("capture checksum mismatch")
@@ -59,6 +58,7 @@ def publish(raw, meta):
 
 
 def staging():
+    import tempfile
     folder = directory()
     folder.mkdir(mode=0o700,parents=True,exist_ok=True)
     return tempfile.NamedTemporaryFile(dir=folder,delete=False)

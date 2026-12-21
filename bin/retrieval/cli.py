@@ -1,21 +1,22 @@
 """One bounded CLI for local retrieval."""
-import argparse
-import json
 import os
-from pathlib import Path
-import sqlite3
 import sys
+# PERF: CLI2 — import per command; argparse, json, sqlite3 and store are not needed by all; tests/startup.py.
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+def parser(**options):
+    import argparse
+    # Sizing each option's help loads shutil; only printed help needs the terminal width.
+    wide = {} if {"help","-h","--help"} & set(sys.argv) else dict(width=80)
 
-class Parser(argparse.ArgumentParser):
-    def error(self, message):
-        raise ValueError(message)
+    class Parser(argparse.ArgumentParser):
+        def error(self, message):
+            raise ValueError(message)
+    return Parser(allow_abbrev=False,formatter_class=lambda prog: argparse.HelpFormatter(prog,**wide),**options)
 
 
 def arguments():
-    p = Parser(prog="bin/agent",description=__doc__, allow_abbrev=False, epilog=(
+    p = parser(prog="bin/agent",description=__doc__, epilog=(
         "search/plan/pack QUERY, text/refs WORD, bundle ID..., entries, imports/importers, "
         "callers/callees, hierarchy/implementations, related, deps/cycles/coupling, impact, "
         "dead/importance, churn/hotspots, endpoints/columns, diff BASE --sha HEAD, "
@@ -90,6 +91,7 @@ def present(rows,budget,machine,error=False):
     text = render(rows,budget)
     if not machine:
         return text
+    import json
     def encode(value,cut):
         return json.dumps({"error" if error else "text":value,"truncated":cut},
                           ensure_ascii=False,separators=(",",":"))+"\n"
@@ -221,6 +223,7 @@ def retrieve(db, a):
             if key!=row["id"] or row["lang"] in BINARY:
                 raise ValueError("use exact IDs with physical source lines")
             path = row["path"]
+            import json
             citations.append(json.dumps(dict(id=key,path=path,sha=db.sha,hash=files[path]["hash"],
                                              start=row["start"],end=row["end"]),ensure_ascii=False))
         yield from page(citations,a)
@@ -381,6 +384,7 @@ def run(a):
         return
     if a.op in ("watch","watch-status"):
         import fcntl
+        from pathlib import Path
         import time
         from store import digest
         if db.sha or not .1<=a.interval<=3600:
@@ -450,19 +454,35 @@ def run(a):
         # Replay the outer framing before recording a read, including its header.
         headers = [f"incomplete: {len(issues)} heuristic/skipped"] if issues else (["scoped"] if db.scope else [])
         framed = present([*headers,result.rstrip("\n")],a.budget,a.json)
+        import json
         cut = json.loads(framed)["truncated"] if a.json else framed.endswith("… truncated\n")
         yield from ledger.update(a,result,complete=not cut).rstrip("\n").split("\n")
     else:
         yield from retrieve(db,a)
 
 
-if __name__ == "__main__":
+def failures():
+    """Evaluated only when something fails, so sqlite3 need not be loaded to be caught."""
+    database = sys.modules.get("sqlite3")
+    return (ValueError, OSError, OverflowError, KeyError, TypeError, RecursionError,
+            *([database.Error] if database else []))
+
+
+def plain(argv):
+    """Discovery takes two literal words, so it can skip building the option parser."""
+    if len(argv)!=3 or argv[0]!="tools" or argv[1] not in ("search","regex","load") or argv[2].startswith("-"):
+        return None
+    from types import SimpleNamespace
+    return SimpleNamespace(op="tools",args=argv[1:],offset=0,limit=30,budget=4000,json=False)
+
+
+def main():
     os.umask(0o077)
     budget = 4000
     try:
         if sys.argv[1:2]==["run"]:
             from capture import capture
-            p = Parser(prog="bin/agent run",allow_abbrev=False)
+            p = parser(prog="bin/agent run")
             p.add_argument("--format",choices=["cargo-test","check"],required=True)
             p.add_argument("--timeout",type=float,default=900)
             if "--" not in sys.argv:
@@ -477,9 +497,9 @@ if __name__ == "__main__":
                 raw = sys.argv[i+1] if arg=="--budget" else arg.split("=",1)[1]
                 if raw.isdigit():
                     budget = min(8000,max(32,int(raw)))
-        args = arguments()
+        args = plain(sys.argv[1:]) or arguments()
         budget = min(8000,max(32,args.budget))
         sys.stdout.write(present(run(args),budget,args.json))
-    except (ValueError, OSError, sqlite3.Error, OverflowError, KeyError, TypeError, RecursionError) as error:
+    except failures() as error:
         sys.stderr.write(present(["agent: "+str(error)],budget,"--json" in sys.argv,True))
         sys.exit(2)

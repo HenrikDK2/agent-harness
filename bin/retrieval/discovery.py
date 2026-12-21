@@ -1,6 +1,5 @@
 """Rank only the optional names supplied for this host request."""
 from collections import Counter
-from difflib import get_close_matches
 from math import log
 import re
 
@@ -25,6 +24,7 @@ def search(names: list[str], query: str, regex: bool) -> list[str]:
                 scores[name] = scores.get(name,0.)+weight*d[term]*2.2/(d[term]+1.2*(.25+.75*d.total()/mean))
     if scores:
         return sorted(scores,key=lambda n:(-scores[n],n))
+    from difflib import get_close_matches
     vocabulary = sorted({token for d in docs.values() for token in d})
     return ["suggestion: "+name for name in sorted(docs)
             if any(t in docs[name] for word in terms for t in get_close_matches(word,vocabulary,1,.8))]

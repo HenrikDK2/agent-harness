@@ -3,12 +3,11 @@ import json
 import os
 from pathlib import Path
 import shlex
-import subprocess
+import re
 import sys
-sys.path.insert(0,str(Path(__file__).resolve().parent))
 from artifacts import directory, load
 from checks import adapter
-from store import git
+from store import digest, git
 
 
 def clean():
@@ -16,10 +15,10 @@ def clean():
 
 
 def verify(ledger,sha,command,key,session=""):
-    root = git("rev-parse","--show-toplevel").decode().rstrip("\n")
-    if not sha or sha!=git("rev-parse","HEAD").decode().strip() or not clean():
+    root,head,branch = git("rev-parse","--show-toplevel","HEAD","--abbrev-ref","HEAD").decode().rstrip("\n").rsplit("\n",2)
+    if not sha or sha!=head or not clean():
         raise ValueError("stale SHA or dirty worktree")
-    if (ledger["branch"]!=git("rev-parse","--abbrev-ref","HEAD").decode().strip()
+    if (ledger["branch"]!=branch
             or root!=os.getcwd() or ledger.get("worktree")!=root):
         raise ValueError("wrong branch/worktree")
     if not command or command!=ledger["verify"]:
@@ -65,8 +64,9 @@ def recheck(ledger,sha):
         raise ValueError("ledger mismatch")
 
 
-if __name__=="__main__":
-    state = json.loads(Path(sys.argv[1]).read_text())
+def status(path):
+    """Read a ledger, dropping a recorded verification that no longer holds."""
+    state = json.loads(Path(path).read_text())
     if state.get("verified_sha"):
         try:
             recheck(state,state["verified_sha"])
@@ -74,15 +74,28 @@ if __name__=="__main__":
             state.pop("verified_sha",None)
             state.pop("verified_cmd",None)
             state["verification_error"] = str(error)
-    print(json.dumps(state,ensure_ascii=False,separators=(",",":")))
+    return state
+
+
+def current():
+    """The ledger bin/branch uses for this worktree and branch; tests/startup.py compares both."""
+    root,common = git("rev-parse","--show-toplevel","--git-common-dir").decode().rstrip("\n").rsplit("\n",1)
+    branch = git("rev-parse","--abbrev-ref","HEAD").decode().rstrip("\n")
+    name = re.sub(rb"[^A-Za-z0-9._-]",b"_",branch.encode()).decode()+"-"+digest(branch)[:8]+".json"
+    return Path(common).resolve().parent/"target"/"agent"/"branches"/name
+
+
+def main():
+    print(json.dumps(status(sys.argv[1]),ensure_ascii=False,separators=(",",":")))
 
 
 def packet(folder,key):
     head = git("rev-parse","--verify","HEAD").decode().strip()
-    result = subprocess.run([Path(__file__).resolve().parents[1]/"branch","status"],capture_output=True)
-    if result.returncode:
-        raise ValueError("missing branch ledger; use bin/branch status")
-    ledger = json.loads(result.stdout)
+    # PERF: CLI2 — read the ledger here instead of starting bin/branch and a second Python.
+    try:
+        ledger = status(current())
+    except (OSError,ValueError,AttributeError) as error:
+        raise ValueError("missing branch ledger; use bin/branch status") from error
     reject = ledger.get("open_reject_sha")
     blockers = []
     if not clean():
