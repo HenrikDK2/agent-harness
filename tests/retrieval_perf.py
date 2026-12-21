@@ -65,6 +65,19 @@ class Retrieval(unittest.TestCase):
                 self.query(cmd,0)
         self.assertEqual(self.query("symbols --path a.py",1),symbols)
 
+    def test_invalid_skipped_payload(self):
+        Path("a.py").write_text("def hit(): pass\n")
+        Path("b.md").write_text("# hit\n")
+        self.db.refresh()
+        key = self.db.files["b.md"]["key"]
+        for payload in (None, "{", '[[],[],""]\0junk', "null", "{}", "[]", '[[],[],"",0]',
+                        '[{},[],""]', '[[],null,""]', '[[],[],false]', '[[],[],"",]'):
+            with self.subTest(payload=payload):
+                self.db.db.execute("UPDATE cache SET payload=? WHERE id=?", (payload,key))
+                for cmd in ("text hit","symbol hit .","search hit --lang python"):
+                    with self.assertRaisesRegex(ValueError,"incomplete cache"):
+                        self.query(cmd,0)
+
     def test_manifest(self):
         db = self.db
         db.refresh()

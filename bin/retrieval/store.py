@@ -10,6 +10,18 @@ import subprocess
 
 LIMIT = 2_000_000
 
+# Validate the parse envelope without transferring skipped records to Python.
+# CASE short-circuits before JSON accessors that throw on malformed input.
+CHECK_PAYLOAD = """
+    SELECT 1 FROM cache WHERE id=? AND CASE
+        WHEN typeof(payload)='text' AND instr(payload,char(0))=0 AND json_valid(payload)
+        THEN json_type(payload)='array' AND json_array_length(payload)=3
+             AND json_type(payload,'$[0]')='array'
+             AND json_type(payload,'$[1]')='array'
+             AND json_type(payload,'$[2]')='text'
+        ELSE 0 END
+"""
+
 
 def digest(value):
     return hashlib.sha256(value if isinstance(value, bytes) else value.encode()).hexdigest()
@@ -198,7 +210,7 @@ class Store:
                 continue
             # PERF: RET1 skipped payloads still participate in coverage checks.
             load = include is None or include(path, info["lang"])
-            sql = "SELECT payload FROM cache WHERE id=?" if load else "SELECT 1 FROM cache WHERE id=?"
+            sql = "SELECT payload FROM cache WHERE id=?" if load else CHECK_PAYLOAD
             row = self.db.execute(sql, (info["key"],)).fetchone()
             if not row:
                 raise ValueError("incomplete cache; invalidate and index")
