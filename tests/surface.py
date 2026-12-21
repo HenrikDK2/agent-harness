@@ -969,6 +969,11 @@ REWORDED = (
     ("Load base first; `AGENTS.md` deltas and project overlays (rules/roles/checklists) extend it.",
      "`AGENTS.md` and project overlays (rules/roles/checklists) extend base."),
     ("Skip unchanged rereads.","Skip unchanged rereads and files already in this prompt."),
+    ("- [Tool use](shared.md#tool-use): read instructions","- Tool use: read instructions"),
+    ("lost to host caps.\nRunner:","lost to host caps.\n- Each call shows ≤8,000 bytes: "
+     "send independent reads as separate calls in one turn, not joined with `;`.\nRunner:"),
+    ("- Follow [Tool use](../rules/shared.md#tool-use). Assert `pwd`","- Assert `pwd`"),
+    ("([strict typing](../rules/shared.md#execution-contract--gates))","(strict typing)"),
 )
 
 
@@ -1177,7 +1182,9 @@ def cache_suite(server,cases):
                     elif server.base==PHASE4:
                         requests = sum(not c[2] for c in server.captures)
                         assert size==base_size and total==base_total+requests*sum(
-                            len(new.encode())-len(old.encode()) for old,new in reworded(server))
+                            # As sent: JSON writes a newline as two bytes.
+                            len(json.dumps(new,ensure_ascii=False).encode())-len(json.dumps(old,ensure_ascii=False).encode())
+                            for old,new in reworded(server))
                     else:
                         assert size<base_size and total<base_total
                 if arm not in ("planned","together"):

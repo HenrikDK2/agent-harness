@@ -754,6 +754,21 @@ esac
             self.assertEqual(self.agent("read","many.py",*form),want)
         self.assertEqual(self.agent("read","many.py","30"),self.agent("read","many.py","30-"))
         self.assertEqual(self.agent("read","many.py","1-2","9-9"),self.agent("read","many.py:1-2","many.py:9-9"))
+        # A range belongs to the file before it, however the other files are written.
+        for form,same in ((("many.py","1-2","lib.py:1-3"),("many.py:1-2","lib.py:1-3")),
+                          (("many.py","1-2","lib.py","1-3"),("many.py:1-2","lib.py:1-3")),
+                          (("many.py","1-2","4-5","lib.py"),("many.py:1-2","many.py:4-5","lib.py")),
+                          (("lib.py","many.py","1-2"),("lib.py","many.py:1-2")),
+                          (("lib.py:1-3","many.py","9-"),("lib.py:1-3","many.py:9-")),
+                          (("many.py:1-2","4-5","lib.py:1-3"),("many.py:1-2","many.py:4-5","lib.py:1-3"))):
+            self.assertEqual(self.agent("read",*form),self.agent("read",*same),form)
+        mixed = self.agent("read","nofile.py","1-2","lib.py","1-3",fail=True)
+        self.assertIn("nofile.py",mixed)
+        self.assertIn("class Base",mixed)
+        self.assertIn("did you mean pkg/deep.py",self.agent("read","deep.py","1-2","4-5",fail=True))
+        (self.repo/"3-4").write_text("a file named like a range\n")
+        self.assertIn("a file named like a range",self.agent("read","many.py","1-2","lib.py:1-3","3-4"))
+        (self.repo/"3-4").unlink()
         self.assertIn("deep.py\n",self.agent("read","pkg",fail=True))
         self.assertIn("did you mean pkg/deep.py",self.agent("read","deep.py",fail=True))
         # outline: several files at once.

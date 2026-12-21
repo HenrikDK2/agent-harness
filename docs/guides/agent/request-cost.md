@@ -6,19 +6,22 @@
 |---|---|---|
 | Six navigation questions, replayed | 13 steps, 19.2 kB | 6 steps, 17.9 kB |
 | 31 chosen slips, useful first answer | 3 (3 false `absent`) | 30 |
+| 111 `read` calls from 60 trial agents, failed | 8 | 0 |
 | Tool text per request, bytes: lead | 8,421 | 7,740 |
 | runner, workers | 8,396 | 5,741 |
 | reviewer / scout | 6,281 / 5,948 | 3,626 / 3,881 |
 
-System text grew 41–74 bytes per role.
+System text grew by at most 162 bytes per role.
 
-**Blind trial.** Twelve Haiku agents, five on the old version, each answered ten questions. Steps were equal (8.5), because models batch calls, so replayed steps overstate the gain. New text fell 13%. Estimated cost fell 3%, within noise: **no proven saving**. One old-version agent called an existing function absent, because `find` skipped hidden folders.
+**Blind trials: no proven saving.** Agents batch calls, so replays overstate the gain. [Test A](paid-test.md), 48 agents: median cost 0% on Sonnet, +6% on Haiku.
 
-**Slower.** `find` in a tree of 2,000 files: 14 → 28 ms. Sorting makes equal calls return equal text and names every matching file; a repeated search costs far more. No other command lost over 5% and 2 ms.
+**One line that helps.** Sonnet joined reads with `;`, and 25% of its calls returned over 8,000 bytes, which the host would cut. `shared-shell.md` now asks for separate calls in one turn. In 36 blind runs, 18 per arm, all correct, cut calls fell from 1.17 to 0.33 per task (p < 0.001). Estimated cost fell 4%, or 1.3% without one long run: within noise.
+
+**Slower.** `find` in a tree of 2,000 files: 14 → 28 ms. It sorts, so equal calls return equal text. No other command lost over 5% and 2 ms.
 
 ## What the plugin changes
 
-- **Compaction at 200k** (Haiku 90k). On models with about 272k of input the host prepares a summary near 190k without an event. The plugin ignores that preparation, so its request fires on time and reuses the summary.
+- **Compaction at 200k** (Haiku 90k). The plugin ignores the host's silent summary preparation near 190k, so its own request fires on time.
 - **Short tool descriptions** for Astra and Claude, when the host's text matches a known hash.
 - **MCP list and read tools** leave subagents if a session starts with no MCP server in the config, even a disabled one.
 - **`git ls-files`** is grouped by folder with every name kept, up to 2,000 bytes; longer lists keep the recoverable excerpt.
@@ -26,9 +29,9 @@ System text grew 41–74 bytes per role.
 
 ## Tried without gain
 
-- Listing `-F` in the help: models added it to regexes (13 of 197 calls; 0 of 76 once removed).
-- Clipped shell output already marks itself partial; no check needed.
-- Shortening `edit` was estimated, not built: 150 tokens save $0.001 per worker, less than one failed edit costs.
-- Outside studies, not repeated here: compressing or pruning old results raised total cost.
+- A larger multi-file `read` limit: the host cuts at 8,000 bytes anyway.
+- Listing `-F` in the help: models added it to regexes.
+- Shortening `edit`: 150 tokens would save $0.001 per worker, less than one failed edit costs.
+- Outside studies: compressing or pruning old results raised total cost.
 
-[Longer cache life](cache.md#optional-longer-cache-life) · [Paid test plan](paid-test.md)
+[Longer cache life](cache.md#optional-longer-cache-life)

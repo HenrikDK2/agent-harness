@@ -21,6 +21,7 @@ REQUIRED = {
         "read instructions and files ≤400 lines fully via native reads; if unavailable, `BLOCKED <path>`",
         "Preserve `<verify-cmd>` verbatim",
         "Record evidence lost to host caps",
+        "Each call shows ≤8,000 bytes: send independent reads as separate calls in one turn, not joined with `;`",
     ),
     "docs/agents/roles/runner.md": (
         "execute the brief verbatim; no design choices or unrequested edits",

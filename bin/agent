@@ -43,6 +43,14 @@ missing() {
     echo "agent: $1 not found: $2$near" >&2
 }
 
+is_span() {
+    case $1 in
+        *[!0123456789-]* | -* | *-*-*) return 1 ;;
+        *-*) [ ! -e "$1" ] ;;
+        *) return 1 ;;
+    esac
+}
+
 require_file() {
     if [ ! -e "$1" ]; then
         missing file "$1"
@@ -159,25 +167,35 @@ case $cmd in
                 if [ $# -eq 2 ]; then set -- "$1" "$span"
                 else file=$1; shift 2; set -- "$file" "$span" "$@"; fi
             fi
-            # FILE A-B C-D: several ranges of one file.
-            if [ $# -gt 2 ]; then
-                file=$1
-                spans=1
-                for span in "$@"; do
-                    if [ "$spans" -eq 1 ]; then spans=2; continue; fi
-                    case $span in
-                        *[!0123456789-]* | -* | *-*-*) spans=0; break ;;
-                        *-*) ;;
-                        *) spans=0; break ;;
-                    esac
-                done
-                if [ "$spans" -eq 2 ]; then
-                    require_file "$file"
+        fi
+        # A-B belongs to the file before it: FILE A-B C-D, FILE A-B OTHER C-D, FILE A-B OTHER:C-D.
+        if [ $# -gt 2 ]; then
+            spans=0
+            files=0
+            for operand in "$@"; do
+                case $operand in -*) spans=0; break ;; esac
+                if is_span "$operand"; then spans=1; else files=$((files + 1)); fi
+            done
+            if [ "$spans" -eq 1 ]; then
+                [ "$files" -ne 1 ] || require_file "$1"
+                file=
+                unread=
+                for operand in "$@"; do
                     shift
-                    for span in "$@"; do set -- "$@" "$file:$span"; shift; done
-                    read_many "$@"
-                    exit
-                fi
+                    if [ -n "$file" ] && is_span "$operand"; then
+                        [ -z "$unread" ] || [ "$unread" = "$file" ] || set -- "$@" "$unread"
+                        set -- "$@" "$file:$operand"
+                        unread=
+                        continue
+                    fi
+                    [ -z "$unread" ] || set -- "$@" "$unread"
+                    unread=$operand
+                    file=$operand
+                    [ -e "$file" ] || file=${file%:[0123456789]*}
+                done
+                [ -z "$unread" ] || set -- "$@" "$unread"
+                read_many "$@"
+                exit
             fi
         fi
         if [ $# -gt 1 ]; then
