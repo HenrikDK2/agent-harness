@@ -9,6 +9,7 @@ after a full prefix is an append. A schema hash marked * is new or changed.
 Settings include cache and continuation controls; per-session keys are compared
 within each run and left to the host. No request bodies or headers are logged.
 --cache host-limit isolates max_output_tokens with plugins and auto-compaction off.
+--cache --paired --batch pins Phase 3, checks unchanged calls and compares planned reads.
 
 Separate provider protocol (approval required; no live mode here): one fresh
 session per arm, PRE_CACHE plugin vs working plugin, same host, runner, startup
@@ -44,6 +45,7 @@ ROOT = Path(__file__).resolve().parents[1]
 BASE = "34a16f73a9a71d95f500768188f277b90a1597f4"
 PRE_CACHE = "528af47a1b09a1a77032dbf393df804b313af3bc"
 WARM_BASE = "0029f266db81c41c7358ff80f8841d104586bd5f"
+PHASE3 = "dd1d44b995982e142f0e7d3845ef6466aabda0f3"
 INSTALL = ("bin","docs","AGENTS.md.template",".opencode","install.sh")
 ASTRA = "gpt-6.3-astra"
 SUMMARY = """## Objective
@@ -210,17 +212,24 @@ class Fixture(BaseHTTPRequestHandler):
         s.captures.append((data,raw,summary,s.trace.read_text().splitlines()))
         n = len(s.captures)
         call = normal and not summary and bool(s.queue)
-        if call:
+        output = []
+        width = 2 if s.arm=="together" and n==2 else 1
+        for i in range(width if call else 0):
             name,args = s.queue.pop(0)
-            item = dict(type="function_call",id=f"fc_{n}",call_id=f"call_{n}",name=name,
-                        arguments=compact_json(args),status="completed")
-        else:
+            if s.case=="excerpts" and "$RECEIPT" in args["command"]:
+                # Only the completed check supplies the ID. No extra discovery call.
+                key, = re.findall(r"FAILED log=([a-f0-9]{32})",compact_json(data["input"]))
+                args = dict(command=args["command"].replace("$RECEIPT",key))
+            s.calls += 1
+            output.append(dict(type="function_call",id=f"fc_{n+i}",call_id=f"call_{n+i}",name=name,
+                               arguments=compact_json(args),status="completed"))
+        if not call:
             text = SUMMARY if summary else "ok"
-            item = dict(type="message",id=f"msg_{n}",role="assistant",status="completed",
-                        content=[dict(type="output_text",text=text,annotations=[])])
+            output.append(dict(type="message",id=f"msg_{n}",role="assistant",status="completed",
+                               content=[dict(type="output_text",text=text,annotations=[])]))
         tokens = 200001 if s.large and (summary or n in s.large) else 100
         response = dict(id=f"resp_{n}",object="response",model=ASTRA,created_at=1,
-                        status="completed",output=[item],usage=dict(input_tokens=tokens,
+                         status="completed",output=output,usage=dict(input_tokens=tokens,
                         output_tokens=5,total_tokens=tokens+5))
         self.send_response(200)
         self.send_header("Content-Type","text/event-stream")
@@ -230,12 +239,13 @@ class Fixture(BaseHTTPRequestHandler):
             self.wfile.write(f"event: response.{kind}\ndata: {compact_json(frame)}\n\n".encode())
         emit("created",response=dict(response,status="in_progress",output=[]))
         start = dict(arguments="") if call else dict(content=[])
-        emit("output_item.added",output_index=0,item=dict(item,status="in_progress",**start))
-        if call:
-            emit("function_call_arguments.delta",output_index=0,item_id=item["id"],delta=item["arguments"])
-        else:
-            emit("output_text.delta",output_index=0,item_id=item["id"],content_index=0,delta=text)
-        emit("output_item.done",output_index=0,item=item)
+        for i,item in enumerate(output):
+            emit("output_item.added",output_index=i,item=dict(item,status="in_progress",**start))
+            if call:
+                emit("function_call_arguments.delta",output_index=i,item_id=item["id"],delta=item["arguments"])
+            else:
+                emit("output_text.delta",output_index=i,item_id=item["id"],content_index=0,delta=text)
+            emit("output_item.done",output_index=i,item=item)
         emit("completed",response=response)
 
 
@@ -259,22 +269,23 @@ def probe(role,server,baseline,task: Task | None = None,
         harness = repo/".agent-harness"
         harness.mkdir()
         if getattr(server,"replay",None):
-            for name in (() if server.arm=="base" else INSTALL):
+            pinned = server.arm in ("base","together")
+            for name in (() if pinned else INSTALL):
                 src = ROOT/name
                 if src.is_dir():
                     shutil.copytree(src,harness/name)
                 else:
                     shutil.copy(src,harness/name)
             if baseline:
-                ref = WARM_BASE if server.arm=="base" else PRE_CACHE
-                paths = INSTALL if server.arm=="base" else (".opencode/compact",)
+                ref = server.base if pinned else PRE_CACHE
+                paths = INSTALL if pinned else (".opencode/compact",)
                 data = subprocess.check_output(["git","archive",ref,*paths],cwd=ROOT)
                 with tarfile.open(fileobj=io.BytesIO(data)) as tar:
                     tar.extractall(harness,filter="data")
             server.trace = Path(work)/"trace"
             server.trace.touch()
             if server.case!="host-limit":
-                instrument(harness/".opencode/compact/index.ts",server.arm)
+                instrument(harness/".opencode/compact/index.ts","base" if pinned else server.arm)
         elif baseline:
             data = subprocess.check_output(["git","archive",BASE],cwd=ROOT)
             with tarfile.open(fileobj=io.BytesIO(data)) as tar:
@@ -342,6 +353,7 @@ fi
                 models={ASTRA:dict(name=ASTRA,variants=[dict(id="medium",settings=dict(reasoningEffort="medium"))])})
             cfg.write_text(json.dumps(config))
             server.captures = []
+            server.calls = 0
             server.queue = list(server.replay)
             call(shutil.which("opencode"),"--standalone","run","--auto","--agent",role,"-m",model,
                  "--title","fixture","fixture")
@@ -423,7 +435,7 @@ def instrument(plugin,arm):
     replace("await ctx.session.compact(", 'trace("threshold"); await ctx.session.compact(')
     replace("if (legacyFailure(event.type))",
             'if(event.type.startsWith("session.compaction.")) trace(event.type+":"+data.reason); if (legacyFailure(event.type))')
-    if arm in ("base","after"):
+    if arm in ("base","after","planned"):
         replace('if (event.status !== "completed" || failed || !receipt) return',
                 '''trace((duplicate?"reuse":receipt?"hit":"miss")+":"+capture)
         if (event.status !== "completed" || failed || !receipt) {trace("retain");return}''')
@@ -558,19 +570,20 @@ def verify_cache(s,repo,call,receipt):
                                         if k not in settings or k not in old or settings[k]!=old[k]))
         if common<len(previous) and n not in resets:
             breaks.append((n,first))
-        if previous and n not in resets and s.arm in ("base","after"):
+        if previous and n not in resets and s.arm in ("base","after","planned","together"):
             assert len(items)>len(previous)
         prefix = sum(len(canonical(v)) for _,v in items[:common])
         parts = byte_categories(size,items,[] if n in resets else previous,summary)
         categories.update(parts)
         if s.manifest:
-            audit = {} if s.arm not in ("base","after") else dict(
+            audit = {} if s.arm not in ("base","after","planned","together") else dict(
                 sections=policy_sections(data["input"][0],summary),
                 schemas={t["name"]:len(canonical(t)) for t in tools})
             with s.manifest.open("a") as out:
                 print(compact_json(dict(case=s.case,arm=s.arm,request=n,summary=summary,
                     bytes=size,sha=fingerprint(data),prefix_bytes=prefix,common=common,first=first,parts=parts,
-                    plugin=WARM_BASE if s.arm=="base" else s.revision if s.arm=="after" else s.arm,
+                    plugin=s.base if s.arm in ("base","together") else s.revision if s.arm in ("after","planned") else s.arm,
+                    calls=s.calls,
                     host=s.version,role="runner",model=ASTRA,effort="medium",script=fingerprint(s.replay),
                     items=[(kind,len(canonical(v)),fingerprint(v)) for kind,v in items],**audit)),file=out)
         changed = schema!=fingerprint(tools)
@@ -596,8 +609,9 @@ def verify_cache(s,repo,call,receipt):
     recovered -= tails
     print(f"{s.case}/{s.arm} requests={len(s.captures)} input_bytes={total} result_bytes={results} "
           f"compactions={count} recovered={len(recovered)} tails={len(tails)} breaks={breaks} resets={resets} "
-          f"end={','.join(s.trace.read_text().splitlines()[cursor:])}",flush=True)
-    assert not s.queue and len(normal)==len(s.replay)+1
+          f"calls={s.calls} end={','.join(s.trace.read_text().splitlines()[cursor:])}",flush=True)
+    assert not s.queue and s.calls==len(s.replay)
+    assert len(normal)==s.calls+1-int(s.arm=="together")
     assert "prompt_cache_key" in normal[0]
     if s.case=="host-limit":
         a,b = normal
@@ -663,10 +677,12 @@ def verify_cache(s,repo,call,receipt):
     final = normal[-1]
     outputs = [compact_json(i["output"]) for i in final["input"] if i.get("type")=="function_call_output"]
     assert len(outputs)==len(s.replay)
+    if s.case in ("warm","late","mixed","excerpts") and s.base==PHASE3:
+        check_plan(s,repo,final,records)
     if s.case in ("boundary","warm"):
         if s.arm=="before":
             assert breaks[0]==(16,"input[3]:function_call_output")
-        elif s.arm in ("base","after"):
+        elif s.arm in ("base","after","planned"):
             assert len(recovered)==1 and "log read" in outputs[0] and len(outputs[0])<600
             assert "inventory-record-090" in records[next(iter(recovered))]["output"]
             if s.case=="warm":
@@ -701,20 +717,56 @@ def verify_cache(s,repo,call,receipt):
         if s.arm in ("base","after"):
             assert len(recovered)==1 and all("unchanged" in text for text in outputs[1:3])
     if s.case=="late":
-        assert all("fixture data" in text for text in outputs[:20])
-        assert "denied" in outputs[20] and "selected opencode_models" in outputs[21]
-        assert "exit=101" in outputs[22] and "src/lib.rs:22" in outputs[22]
-        key = re.search(r"log=([a-f0-9]{32})",outputs[22])[1]
+        reads = 1 if s.arm=="planned" else 20
+        assert all("fixture data" in text for text in outputs[:reads])
+        denied,selected,failed,unloaded,loaded,resources,replaced = outputs[reads:]
+        assert "denied" in denied and "selected opencode_models" in selected
+        assert "exit=101" in failed and "src/lib.rs:22" in failed
+        key = re.search(r"log=([a-f0-9]{32})",failed)[1]
         session = next(row["sessionID"] for row in records.values() if key in row["output"])
         failure = call("bin/agent","log","read",key,"5001-5003","--handoff",session).stdout
         assert "src/lib.rs:22" in failure and "FAILED" in failure
-        assert "load it first" in outputs[23]
-        assert "selected opencode_list_mcp_resources" in outputs[24]
+        assert "load it first" in unloaded
+        assert "selected opencode_list_mcp_resources" in loaded
         assert any(row["tool"]=="opencode_list_mcp_resources" and not row["failed"]
-                   and compact_json(row["output"])==outputs[25] for row in records.values())
-        assert "load it first" in outputs[26]
+                   and compact_json(row["output"])==resources for row in records.values())
+        assert "load it first" in replaced
         assert (Path(s.work)/"calls").read_text()=="test fail\n"
         assert not any(t["name"]=="opencode_read_mcp_resource" for d in normal for t in d["tools"])
+
+
+def check_plan(s,repo,final,records):
+    """Require every requested byte in the final context, before offline verification."""
+    out = [i["output"] for i in final["input"] if i.get("type")=="function_call_output"]
+    def archived(text):
+        assert any(r["output"]==text and not r["failed"] and r["capture"]=="host"
+                   for r in records.values())
+    if s.case in ("warm","late"):
+        lines = (repo/"src/data").read_text().splitlines()
+        numbered = [f"{i}: {line}" for i,line in enumerate(lines,1)]
+        full = f"Read file src/data, lines 1-{len(lines)}\n"+"\n".join(numbered)
+        assert out[2 if s.case=="warm" else 0]==full
+        archived(full)
+        # check_tail independently reconstructs every separate offset from this read.
+        return
+    for text in out[1:]:
+        archived(text)
+    if s.case=="mixed":
+        warning = "incomplete: 1 heuristic/skipped\n"
+        assert out[0].startswith(warning) and "source=worktree" in out[0]
+        excerpts = [f"@ {path}:1\n"+(repo/path).read_text() for path in ("src/x.py","src/x.md")]
+        assert out[1:]==([warning+"".join(excerpts)] if s.arm=="planned" else [warning+x for x in excerpts])
+    else:
+        assert (Path(s.work)/"calls").read_text()=="test fail\n"
+        failure = compact_json(out[0])
+        assert "exit=101" in failure and "src/lib.rs:22" in failure
+        key = re.search(r"FAILED log=([a-f0-9]{32})",failure)[1]
+        raw, = (Path(s.work)/"cache/agent-logs").glob(f"*/*/{key}.raw")
+        lines = raw.read_bytes().splitlines(keepends=True)
+        assert len(lines)==5003
+        excerpts = ["".join(f"{i}: "+lines[i-1].decode() for i in span)
+                    for span in (range(1,3),range(5001,5004))]
+        assert out[1:]==(["".join(excerpts)] if s.arm=="planned" else excerpts)
 
 
 def paired_shape(server):
@@ -729,12 +781,31 @@ def paired_shape(server):
         assert text.count(server.project)==1
         bindings = server.project.split("## Project bindings\n")[1].split("## Work\n")[0]
         policy = dict(developer,content=text.replace(server.project,bindings))
-        # Receipts and session IDs vary. Check exact calls and evidence sizes;
+        if server.base==PHASE3:
+            tools,policy = data.get("tools",[]),developer
+        # Receipts and session IDs vary. Check exact calls and evidence;
         # verify_cache validates the actual output and recovery in each arm.
-        items = [(len(canonical(v)),re.sub(r"\b[a-f0-9]{32}\b","<receipt>",compact_json(v)))
-                 for v in history]
+        items = [re.sub(r"\b[a-f0-9]{32}\b","<receipt>",compact_json(v)) for v in history]
         shape.append((summary,settings,tools,policy,items))
     return shape
+
+
+def compare_plan(case,original,current):
+    assert len(current)<len(original) and current[0]==original[0]
+    assert all(row[:4]==original[0][:4] for row in current)
+    old,new = original[-1][-1],current[-1][-1]
+    index = next((i for i,(x,y) in enumerate(zip(old,new)) if x!=y),len(new))
+    # History excludes developer. Two items per completed call.
+    assert index=={"warm":7,"late":3,"mixed":3,"excerpts":3}[case]
+    if case=="late":
+        # Removing 19 calls shifts fixture-generated IDs. Compare all remaining
+        # arguments, decisions, diagnostics and outputs, ignoring only those IDs.
+        def downstream(items):
+            return [{k:v for k,v in json.loads(item).items() if k not in ("id","call_id")}
+                    for item in items]
+        assert downstream(new[3:])==downstream(old[41:])
+    print(f"{case} first change: "+("end after request 4" if case=="warm" else
+          f"request 3 input[{index+1}]:function_call"))
 
 
 def cache_suite(server,cases):
@@ -764,6 +835,19 @@ def cache_suite(server,cases):
             ("opencode_list_mcp_resources",{}),shell("bin/agent tools load opencode_list_mcp_resources"),
             ("opencode_list_mcp_resources",{}),("opencode_models",{})],None),
     }
+    plans = {}
+    if server.base==PHASE3:
+        # The read coordinates are known before execution, with no intervening edits.
+        plans["warm"] = scripts["warm"][0][:3]
+        plans["late"] = scripts["late"][0][:1]+scripts["late"][0][20:]
+        refresh = shell("bin/agent index refresh src")
+        scripts["mixed"] = ([refresh]+[shell(f"bin/agent get {name} --scope src")
+                                       for name in ("fetch","Fetch")],None)
+        plans["mixed"] = [refresh,shell("bin/agent get fetch Fetch --scope src")]
+        fail = shell("bin/agent "+TASKS[2].steps[0][0])
+        log = "bin/agent log read $RECEIPT "
+        scripts["excerpts"] = ([fail,shell(log+"1-2"),shell(log+"5001-5003")],None)
+        plans["excerpts"] = [fail,shell(log+"1-2 5001-5003")]
     for case in cases or scripts:
         server.case = case
         if case=="host-limit":
@@ -780,12 +864,17 @@ def cache_suite(server,cases):
             server.work = str(Path(root)/"work")
             startup = None
             paired = server.paired or case in ("ranges","late","resume")
-            for arm in (("base","after") if paired else ("before",control,"after")):
+            arms = ["base","after"] if paired else ["before",control,"after"]
+            if case in plans:
+                arms = ["base","together","planned"] if case in ("mixed","excerpts") else [*arms,"planned"]
+            for arm in arms:
                 if not arm or case in ("dirty","later","threshold") and arm=="before":
                     continue
                 server.arm = arm
+                if arm=="planned":
+                    server.replay = plans[case]
                 Path(server.work).mkdir()
-                probe("runner",server,arm!="after",task)
+                probe("runner",server,arm not in ("after","planned"),task)
                 initial = server.captures[0][0]
                 fixed = {k:v for k,v in initial.items() if k not in ("tools","prompt_cache_key")}
                 if paired:
@@ -796,10 +885,24 @@ def cache_suite(server,cases):
                     if arm=="base":
                         base_size = size
                         base_total = total
+                        original = fixed["shape"]
+                    elif arm=="together":
+                        together = fixed["shape"]
+                        assert together[:2]==original[:2] and together[2][:4]==original[3][:4]
+                        # Same-turn calls precede both results on Responses.
+                        history = original[3][-1]
+                        assert together[2][-1]==history[:3]+history[3::2]+history[4::2]
+                        assert size==base_size and total<base_total
+                    elif arm=="planned":
+                        assert size==base_size and total<base_total
+                        compare_plan(case,original,fixed["shape"])
+                    elif server.base==PHASE3:
+                        assert size==base_size and total==base_total
                     else:
                         assert size<base_size and total<base_total
-                assert startup is None or canonical(fixed)==startup
-                startup = canonical(fixed)
+                if arm not in ("planned","together"):
+                    assert startup is None or canonical(fixed)==startup
+                    startup = canonical(fixed)
                 shutil.rmtree(server.work)
 
 
@@ -810,7 +913,7 @@ if __name__=="__main__":
     parser.add_argument("--cache",action="store_true",help="Responses loopback A/B; positional names select scripts")
     parser.add_argument("--paired",action="store_true",help="compare cache scripts against 0029f26")
     parser.add_argument("--manifest",type=Path,help="write ordered Responses item sizes and hashes as JSONL")
-    parser.add_argument("--batch",action="store_true",help="also run lookup with one mixed get (tasks only)")
+    parser.add_argument("--batch",action="store_true",help="mixed get with --tasks; Phase 3 + planned reads with --cache --paired")
     parser.add_argument("--o200k-cache",type=Path,help="prewarmed local o200k_base rank file (tasks only)")
     parser.add_argument("--max-system-bytes",type=int,help="system text ceiling for this OpenCode version (tasks only)")
     args = parser.parse_args()
@@ -820,8 +923,8 @@ if __name__=="__main__":
         parser.error("choose either --cache or --tasks")
     if args.tasks and args.roles:
         parser.error("--tasks runs the runner only; omit roles")
-    if args.batch and not args.tasks:
-        parser.error("--batch requires --tasks")
+    if args.batch and not (args.tasks or args.paired):
+        parser.error("--batch requires --tasks or --cache --paired")
     if not args.tasks and (args.o200k_cache is not None or args.max_system_bytes is not None):
         parser.error("--o200k-cache and --max-system-bytes require --tasks")
     if args.max_system_bytes is not None and args.max_system_bytes < 1:
@@ -835,6 +938,7 @@ if __name__=="__main__":
         try:
             if args.cache:
                 server.paired = args.paired
+                server.base = PHASE3 if args.batch else WARM_BASE
                 server.manifest = args.manifest
                 if server.manifest:
                     server.version = subprocess.check_output(["opencode","--version"],text=True).strip()

@@ -15,6 +15,9 @@ usage() {
         print "  bin/agent context QUERY SCOPE --budget BYTES"
         print "  bin/agent run --format cargo-test [--timeout SECONDS] -- cargo test [ARGS...]"
         print "  bin/agent log list | log find QUERY [ID] | log read ID [START-END...] | log resume [ID]"
+        print "  Plan independent reads together: merge touching ranges; keep distant excerpts exact."
+        print "  bin/agent get NAME_OR_ID... --scope SCOPE | log read ID A-B C-D | log batch ID:A-B OTHER:C-D"
+        print "  Check each result and continuation. Wait for evidence before choosing dependent reads."
         print "  Indexed queries and logs: --json --budget 32..8000. Use . for repo scope."
         print "  bin/agent help for indexed filters and analysis"
     }'

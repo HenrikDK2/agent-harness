@@ -8,7 +8,9 @@ bin/agent outline src/lib.rs
 bin/agent read src/lib.rs 12-36
 ```
 
-These need a POSIX shell, awk and rg or grep. Keep using full native reads for instructions.
+Requires POSIX shell, awk and rg/grep. Keep mandatory native reads.
+
+Plan independent reads together. Merge adjacent or overlapping ranges within budget. Batch distant [log excerpts](capture.md) or indexed names. Check every result for errors and truncation. Wait for results that determine later reads.
 
 ## Repeated questions
 
@@ -26,7 +28,7 @@ bin/agent index refresh . --file src/lib.rs
 Replace `.` with a directory to index less. Use the same scope on queries (`--scope src` for analysis). `index status`, `index resolve` and `index invalidate` take that scope too. After renames refresh the scope. `--path`, `--kind`, `--field`, `--limit` and `--offset` narrow results.
 
 - Browse `tree`, `symbols`, `docs`, `toc --nested`. Search bodies with `text PHRASE`.
-- Request `--source` for a unique exact name, or replace the query with comma-separated IDs. `section ID --neighbors` shows nearby headings; `--subtree` includes children. `get ID...` batches mixed excerpts.
+- Use `--source` for unique exact names or query comma-separated IDs. `section ID --neighbors` shows nearby headings; `--subtree` includes children. `get NAME_OR_ID... --scope src` batches mixed excerpts.
 - Index both commits with `index refresh . --sha FULL_SHA`. Run `diff BASE_SHA --sha HEAD_SHA --callers`. Confirm findings with pinned Git review.
 - `cite ID --sha SHA` returns physical source coordinates. Replay with `range PATH START-END --sha SHA --hash HASH` even after a move.
 - `bin/agent --help` covers entry points; `bin/agent help` lists indexed queries.

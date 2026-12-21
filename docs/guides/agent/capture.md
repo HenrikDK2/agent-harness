@@ -12,7 +12,7 @@ bin/agent log find 'panicked at'
 
 `--format check` covers Cargo build/check/clippy, nextest run, metadata --no-deps, fmt --check, Git diff --check, Node --test (TAP) and Python unittest. For `bin/run cargo` use the same format except fmt; capture needs its fresh child log. See [exact forms](../../../bin/retrieval/checks.py).
 
-`log read ID` shows metadata; `log batch ID:20-30:47-49 OTHER_ID` batches ranges or metadata. `--handoff SESSION` selects another session in this worktree (default outside OpenCode: `local`). `log import PATH --kind jsonl` accepts local UTF-8 log, json, jsonl or profile files. Search with `log find WORD ID... --scope jsonl`; imports cannot verify.
+`log read ID` shows metadata. Combine known excerpts: `log read ID 20-30 47-49` or `log batch ID:20-30 OTHER_ID:47-49`. Check all ranges within the shared budget. `--handoff SESSION` selects another session in this worktree (default outside OpenCode: `local`). `log import PATH --kind jsonl` accepts local UTF-8 log, json, jsonl or profile files. Search with `log find WORD ID... --scope jsonl`; imports cannot verify.
 
 Private merged logs: `$XDG_CACHE_HOME/agent-logs` (default `~/.cache/agent-logs`), per worktree/session. Keep 32 captures, 32 MiB each. Overflow stops execution; failed capture yields no receipt. Logs may contain secrets. Ranges decode UTF-8 with replacement.
 
