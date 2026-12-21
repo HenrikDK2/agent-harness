@@ -43,7 +43,7 @@ class Session:
                               focus=self.state.get("focus",""),next=self.state.get("next",""),facts=[],
                               calls=0,suppressed=0)
 
-    def update(self,a,result):
+    def update(self,a,result,*,complete):
         s = self.state
         if a.op=="stats":
             result = (f'query calls={s.get("calls",0)} suppressed={s.get("suppressed",0)} '
@@ -70,8 +70,9 @@ class Session:
             label = (a.op+" "+" ".join(a.args))[:120]
             if "absent" in result.splitlines():
                 s["failed"] = (s["failed"]+[label])[-6:]
-            else:
-                key = digest(label+"\0"+result)
+            elif complete:
+                # Legacy keys could represent evidence clipped by the outer frame.
+                key = digest("delivered\0"+label+"\0"+result)
                 if key in s["reads"] and not a.repeat:
                     result = "unchanged; --repeat to reread\n"
                     s["suppressed"] = s.get("suppressed",0)+1

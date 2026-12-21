@@ -362,7 +362,11 @@ def run(a):
         from session import Session
         ledger = Session(db,a.session)
         result = "saved\n" if a.op in ("note","snapshot","stats") else render(retrieve(db,a),a.budget)
-        yield from ledger.update(a,result).rstrip("\n").split("\n")
+        # Replay the outer framing before recording a read, including its header.
+        headers = [f"incomplete: {len(issues)} heuristic/skipped"] if issues else (["scoped"] if db.scope else [])
+        framed = present([*headers,result.rstrip("\n")],a.budget,a.json)
+        cut = json.loads(framed)["truncated"] if a.json else framed.endswith("… truncated\n")
+        yield from ledger.update(a,result,complete=not cut).rstrip("\n").split("\n")
     else:
         yield from retrieve(db,a)
 

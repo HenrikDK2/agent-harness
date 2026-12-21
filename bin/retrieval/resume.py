@@ -24,9 +24,10 @@ def packet(folder,key):
         blockers.append("dirty worktree")
     if reject:
         blockers.append("open reject "+reject)
-    if ledger.get("verified_sha")!=head or not ledger.get("verified_cmd"):
-        blockers.append("no matching verification")
     cmd = ledger.get("verified_cmd")
+    if (ledger.get("verified_sha")!=head or not isinstance(cmd,str) or not cmd.strip()
+            or cmd!=ledger.get("verify")):
+        blockers.append("no matching verification")
     if key:
         meta,_ = load(folder,key)
         if (meta["sha"]!=head or meta["status"]!="PASS" or not meta.get("clean")

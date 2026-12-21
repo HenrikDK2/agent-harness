@@ -266,6 +266,46 @@ class Retrieval(unittest.TestCase):
             self.assertEqual(parse(source,lang)[0][0]["name"],"key")
             self.assertEqual(source.splits,1)
 
+    def test_session_delivery(self):
+        import json
+        body = "x"*50+"tail"
+        Path("a.txt").write_text(body+"\n")
+
+        def call(command):
+            with patch.object(sys,"argv",["agent",*command.split(),"--scope","a.txt","--session","test"]):
+                a = cli["arguments"]()
+            return cli["present"](cli["run"](a),a.budget,a.json)
+
+        call("index")
+        read = "range a.txt 1-1"
+        self.assertTrue(json.loads(call(read+" --json --budget 80"))["truncated"])
+        self.assertIn(body,call(read+" --budget 80"))
+        call("snapshot")
+        self.assertIn("truncated",call(read+" --budget 48"))
+        self.assertIn("truncated",call(read+" --budget 68"))
+        self.assertIn("truncated",call(read+" --budget 68"))
+        self.assertIn("calls=5 suppressed=0 recent misses=0 cached reads=0",call("stats"))
+        self.assertIn(body,call(read))
+        self.assertIn("unchanged",call(read+" --json"))
+        self.assertIn("reads: "+read,call("snapshot"))
+        self.assertIn(body,call(read+" --json"))
+        self.assertIn("unchanged",call(read))
+        self.assertIn("calls=9 suppressed=2",call("stats"))
+
+    def test_resume_requires_planned_command(self):
+        import json
+        import resume
+        ledger = dict(verified_sha="tip",verified_cmd="cargo test --lib")
+        with patch.object(resume,"git",return_value=b"tip"), patch.object(resume,"clean",return_value=True), \
+                patch("resume.subprocess.run") as status:
+            status.return_value.returncode = 0
+            for planned in (None,"cargo test --bins",ledger["verified_cmd"]):
+                status.return_value.stdout = json.dumps(dict(ledger,verify=planned))
+                packet = list(resume.packet(None,None))
+                self.assertEqual("verified: cargo test --lib" in packet,planned==ledger["verified_cmd"])
+                if planned!=ledger["verified_cmd"]:
+                    self.assertIn("blockers: no matching verification",packet)
+
 
 if __name__=="__main__":
     unittest.main()
