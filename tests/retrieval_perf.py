@@ -267,6 +267,7 @@ class Retrieval(unittest.TestCase):
             self.assertEqual(source.splits,1)
 
     def test_session_delivery(self):
+        from contextlib import ExitStack
         import json
         body = "x"*50+"tail"
         Path("a.txt").write_text(body+"\n")
@@ -274,7 +275,12 @@ class Retrieval(unittest.TestCase):
         def call(command):
             with patch.object(sys,"argv",["agent",*command.split(),"--scope","a.txt","--session","test"]):
                 a = cli["arguments"]()
-            return cli["present"](cli["run"](a),a.budget,a.json)
+            def open_store(*args):
+                db = Store(*args)
+                stack.callback(db.db.close)
+                return db
+            with ExitStack() as stack, patch("store.Store",open_store):
+                return cli["present"](cli["run"](a),a.budget,a.json)
 
         call("index")
         read = "range a.txt 1-1"
