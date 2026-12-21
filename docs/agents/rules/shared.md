@@ -11,7 +11,7 @@ All agents.
 - **Docs:** scannable, token-lean, structured `docs/` ([doc-audit](doc-audit.md)).
 - **Extensions:** never edit `.agent-harness/`; update via `.agent-harness/install.sh --update` (self-verifies; mid-session re-read `RE-READ:` files). Deltas go in `AGENTS.md` + overlays (`docs/agents/rules/project.md`, `roles/<role>.md`, `checklists/<name>.md`); load base first (extend, never replace; project wins on explicit contradiction).
 - **Naming:** domain/format only—never `utils`/`helpers`/`misc`/`common`.
-- **Always push (`lead` only, don’t ask):** push branches to `origin` immediately; FF/push `<base-branch>`/`main` after `ACCEPT`+checks/CI (or no CI), then delete merged local (`branch -d`)/remote (`push origin --delete`) & sweep stale merged remotes (never unmerged or base/`main`). Others return `<sha>`. Never force-push.
+- **Always push (`lead` only, don’t ask):** push branches to `origin` immediately; FF/push `<base-branch>`/`main` after `ACCEPT`+checks/CI (or no CI), delete the landed local/remote branch, and run `bin/branch prune-remotes --apply` once/wave (never unmerged, protected, or base/`main`). Others return `<sha>`. Never force-push.
 
 ## Execution contract & gates
 - **Integrate with existing:** extend/reuse existing features, state, APIs, and flows before adding new ones; justify any new parallel path.

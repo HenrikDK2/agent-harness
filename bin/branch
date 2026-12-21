@@ -1,5 +1,5 @@
 #!/bin/sh
-# branch [--branch NAME] init|contract|round|status|list|metrics:
+# branch [--branch NAME] init|contract|round|status|list|metrics|prune-remotes:
 # structured per-branch JSON ledger & harness telemetry (git-worktree safe).
 set -eu
 
@@ -55,6 +55,7 @@ usage:
   bin/branch [--branch NAME] status
   bin/branch list
   bin/branch metrics
+  bin/branch prune-remotes [--base <branch>] [--keep <glob>]... [--prefix <p>]... [--all-merged] [--apply] [--verbose]
 TEXT
 }
 
@@ -1070,6 +1071,234 @@ PY
                 echo "reviews=0 (no $rounds yet)"
             fi
         fi
+        ;;
+    prune-remotes)
+        base="main"
+        apply=0
+        all_merged=0
+        verbose=0
+        tmp_dir=$(mktemp -d "${TMPDIR:-/tmp}/branch-prune.XXXXXX")
+        trap 'rm -rf "$tmp_dir"' EXIT
+        trap 'exit 130' INT
+        trap 'exit 143' TERM
+        keep_file="$tmp_dir/keep"
+        prefix_file="$tmp_dir/prefix"
+        wt_file="$tmp_dir/worktrees"
+        active_file="$tmp_dir/active"
+        merged_file="$tmp_dir/merged"
+        unmerged_file="$tmp_dir/unmerged"
+        cand_file="$tmp_dir/candidates"
+        err_file="$tmp_dir/err"
+        : > "$keep_file"
+        : > "$prefix_file"
+        : > "$active_file"
+        : > "$cand_file"
+        while [ $# -gt 0 ]; do
+            case $1 in
+                --base)
+                    [ $# -ge 2 ] || { echo "branch: --base needs a branch name" >&2; exit 2; }
+                    base=$2
+                    shift 2
+                    ;;
+                --keep)
+                    [ $# -ge 2 ] || { echo "branch: --keep needs a pattern" >&2; exit 2; }
+                    [ -n "$2" ] || { echo "branch: --keep pattern must be non-empty" >&2; exit 2; }
+                    printf '%s\n' "$2" >> "$keep_file"
+                    shift 2
+                    ;;
+                --prefix)
+                    [ $# -ge 2 ] || { echo "branch: --prefix needs a prefix" >&2; exit 2; }
+                    [ -n "$2" ] || { echo "branch: --prefix must be non-empty" >&2; exit 2; }
+                    printf '%s\n' "$2" >> "$prefix_file"
+                    shift 2
+                    ;;
+                --all-merged) all_merged=1; shift ;;
+                --apply) apply=1; shift ;;
+                --verbose) verbose=1; shift ;;
+                -h | --help) usage; exit 0 ;;
+                *) echo "branch: unknown option '$1'" >&2; usage >&2; exit 2 ;;
+            esac
+        done
+        case $base in
+            '' | -* | *..* | *[[:space:]]*)
+                echo "branch: invalid --base '$base'" >&2
+                exit 2
+                ;;
+        esac
+        if ! git -C "$work_root" remote get-url origin >/dev/null 2>"$err_file"; then
+            echo "branch: remote 'origin' not found" >&2
+            [ -s "$err_file" ] && cat "$err_file" >&2
+            exit 1
+        fi
+        if ! GIT_TERMINAL_PROMPT=0 git -C "$work_root" fetch --prune origin >/dev/null 2>"$err_file"; then
+            echo "branch: git fetch --prune origin failed" >&2
+            [ -s "$err_file" ] && cat "$err_file" >&2
+            exit 1
+        fi
+        if ! git -C "$work_root" rev-parse --verify "refs/remotes/origin/$base" >/dev/null 2>"$err_file"; then
+            echo "branch: remote base ref 'origin/$base' not found" >&2
+            [ -s "$err_file" ] && cat "$err_file" >&2
+            exit 1
+        fi
+        cfg_rc=0
+        git -C "$work_root" config --get-all harness.keepBranch >> "$keep_file" 2>"$err_file" || cfg_rc=$?
+        if [ "$cfg_rc" -gt 1 ]; then
+            echo "branch: failed reading git config harness.keepBranch (exit $cfg_rc)" >&2
+            [ -s "$err_file" ] && cat "$err_file" >&2
+            exit 1
+        fi
+        cfg_rc=0
+        git -C "$work_root" config --get-all harness.prunePrefix >> "$prefix_file" 2>"$err_file" || cfg_rc=$?
+        if [ "$cfg_rc" -gt 1 ]; then
+            echo "branch: failed reading git config harness.prunePrefix (exit $cfg_rc)" >&2
+            [ -s "$err_file" ] && cat "$err_file" >&2
+            exit 1
+        fi
+        if ! git -C "$work_root" worktree list --porcelain > "$wt_file" 2>"$err_file"; then
+            echo "branch: git worktree list failed" >&2
+            [ -s "$err_file" ] && cat "$err_file" >&2
+            exit 1
+        fi
+        while IFS= read -r line; do
+            case $line in
+                "branch refs/heads/"*) printf '%s\n' "${line#branch refs/heads/}" >> "$active_file" ;;
+            esac
+        done < "$wt_file"
+        if ! git -C "$work_root" for-each-ref --no-merged="refs/remotes/origin/$base" --format='%(refname:short)' refs/remotes/origin/ > "$unmerged_file" 2>"$err_file"; then
+            echo "branch: git for-each-ref --no-merged failed" >&2
+            [ -s "$err_file" ] && cat "$err_file" >&2
+            exit 1
+        fi
+        if ! git -C "$work_root" for-each-ref --merged="refs/remotes/origin/$base" --format='%(refname:short)' refs/remotes/origin/ > "$merged_file" 2>"$err_file"; then
+            echo "branch: git for-each-ref --merged failed" >&2
+            [ -s "$err_file" ] && cat "$err_file" >&2
+            exit 1
+        fi
+        has_prefix=0
+        [ -s "$prefix_file" ] && has_prefix=1
+        if [ "$apply" -eq 1 ] && [ "$has_prefix" -eq 0 ] && [ "$all_merged" -eq 0 ]; then
+            echo "branch: prune-remotes --apply requires --prefix <p> (or git config harness.prunePrefix) or --all-merged" >&2
+            exit 2
+        fi
+        unmerged=0
+        while IFS= read -r ref; do
+            [ -n "$ref" ] || continue
+            b=${ref#origin/}
+            [ "$b" = "origin" ] || [ "$b" = "HEAD" ] && continue
+            unmerged=$((unmerged + 1))
+        done < "$unmerged_file"
+        candidates=0
+        skipped_active=0
+        skipped_keep=0
+        skipped_prefix=0
+        while IFS= read -r ref; do
+            [ -n "$ref" ] || continue
+            b=${ref#origin/}
+            case $b in
+                origin|HEAD|"$base"|main|master|dev|develop|staging|prod|production|release/*)
+                    continue
+                    ;;
+            esac
+            is_active=0
+            while IFS= read -r act; do
+                if [ -n "$act" ] && [ "$b" = "$act" ]; then
+                    is_active=1
+                    break
+                fi
+            done < "$active_file"
+            if [ "$is_active" -eq 1 ]; then
+                skipped_active=$((skipped_active + 1))
+                continue
+            fi
+            is_kept=0
+            while IFS= read -r pat; do
+                [ -n "$pat" ] || continue
+                case $b in
+                    $pat) is_kept=1; break ;;
+                esac
+            done < "$keep_file"
+            if [ "$is_kept" -eq 1 ]; then
+                skipped_keep=$((skipped_keep + 1))
+                continue
+            fi
+            if [ "$has_prefix" -eq 1 ]; then
+                matched_pref=0
+                while IFS= read -r pref; do
+                    [ -n "$pref" ] || continue
+                    case $b in
+                        "$pref"*) matched_pref=1; break ;;
+                    esac
+                done < "$prefix_file"
+                if [ "$matched_pref" -eq 0 ]; then
+                    skipped_prefix=$((skipped_prefix + 1))
+                    continue
+                fi
+            fi
+            printf '%s\n' "$b" >> "$cand_file"
+            candidates=$((candidates + 1))
+            if [ "$verbose" -eq 1 ]; then
+                printf '%s\n' "$b"
+            fi
+        done < "$merged_file"
+        if [ "$apply" -eq 0 ]; then
+            echo "branch: prune-remotes dry-run base=$base candidates=$candidates skipped_active=$skipped_active skipped_keep=$skipped_keep skipped_prefix=$skipped_prefix unmerged=$unmerged"
+            exit 0
+        fi
+        deleted_remote=0
+        deleted_local=0
+        skipped_local=0
+        batch_failed=0
+        delete_batch() {
+            if GIT_TERMINAL_PROMPT=0 git -C "$work_root" push origin --delete -- "$@" >/dev/null 2>"$err_file"; then
+                if [ "$verbose" -eq 1 ] && [ -s "$err_file" ]; then
+                    cat "$err_file" >&2
+                fi
+                deleted_remote=$((deleted_remote + $#))
+                for db in "$@"; do
+                    if git -C "$work_root" show-ref --verify --quiet "refs/heads/$db"; then
+                        if git -C "$work_root" branch -d "$db" >/dev/null 2>"$err_file"; then
+                            deleted_local=$((deleted_local + 1))
+                        else
+                            skipped_local=$((skipped_local + 1))
+                            if [ "$verbose" -eq 1 ] && [ -s "$err_file" ]; then
+                                cat "$err_file" >&2
+                            fi
+                        fi
+                    fi
+                done
+                return 0
+            else
+                echo "branch: batched remote delete failed (deleted_remote=$deleted_remote deleted_local=$deleted_local skipped_local=$skipped_local)" >&2
+                [ -s "$err_file" ] && cat "$err_file" >&2
+                return 1
+            fi
+        }
+        if [ "$candidates" -gt 0 ]; then
+            set --
+            count=0
+            while IFS= read -r b; do
+                [ -n "$b" ] || continue
+                set -- "$@" "$b"
+                count=$((count + 1))
+                if [ "$count" -ge 50 ]; then
+                    if ! delete_batch "$@"; then
+                        batch_failed=1
+                        break
+                    fi
+                    set --
+                    count=0
+                fi
+            done < "$cand_file"
+            if [ "$batch_failed" -eq 0 ] && [ "$count" -gt 0 ]; then
+                if ! delete_batch "$@"; then
+                    batch_failed=1
+                fi
+            fi
+            if [ "$batch_failed" -ne 0 ]; then
+                exit 1
+            fi
+        fi
+        echo "branch: prune-remotes deleted_remote=$deleted_remote deleted_local=$deleted_local skipped_local=$skipped_local skipped_active=$skipped_active skipped_keep=$skipped_keep skipped_prefix=$skipped_prefix unmerged=$unmerged"
         ;;
     *)
         usage >&2
