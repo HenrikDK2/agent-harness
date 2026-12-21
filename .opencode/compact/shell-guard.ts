@@ -355,13 +355,27 @@ const denyInspection = (command: string): ShellGuardResult => {
 
 // Keep authorization and execution unambiguous: no shell expansion, chains,
 // quoting, redirects or wrapper options in host-mediated capture.
-export const wrappedCargo = (command: string): string | undefined =>
-  /^bin\/agent run --format cargo-test(?: --timeout \d+(?:\.\d+)?)? -- (cargo test(?: [A-Za-z0-9_:.,=+-]+)*)$/.exec(command)?.[1]
+const supportedCargo = (command: string): boolean => {
+  if (!/^cargo test(?: [A-Za-z0-9_:.,=+-]+)*$/.test(command)) return false
+  for (const arg of command.split(" ").slice(2)) {
+    if (arg === "--") break
+    if (/^(?:--config|--manifest|--target-dir|--lockfile|--no-run|--help|--version|-h$|-Z|-C|\+|@)/.test(arg)) return false
+  }
+  return true
+}
+
+export const wrappedCargo = (command: string): string | undefined => {
+  const inner = /^bin\/agent run --format cargo-test(?: --timeout \d+(?:\.\d+)?)? -- (.+)$/.exec(command)?.[1]
+  return inner && supportedCargo(inner) ? inner : undefined
+}
 
 export const checkInspection = (tool: string, input?: Record<string, unknown>): ShellGuardResult => {
   if (tool === "grep" || tool === "glob") return denyInspection(tool === "grep" ? tool : "find")
-  if ((tool === "shell" || tool === "bash") && typeof input?.command === "string")
+  if ((tool === "shell" || tool === "bash") && typeof input?.command === "string") {
+    if (supportedCargo(input.command.trim().replace(/[ \t]+/g," ")))
+      return denyInspection("agent run")
     return checkShellCommand(input.command)
+  }
   return { blocked: false }
 }
 

@@ -8,6 +8,7 @@ import re
 import sqlite3
 import stat
 import subprocess
+from pages import physical
 
 LIMIT = 2_000_000
 
@@ -201,7 +202,7 @@ class Store:
                 raw = dict(blobs([(path, info["oid"])]))[path]
             if digest(raw) != info["hash"]:
                 raise ValueError("stale: "+path)
-            self.data[path] = raw.decode().splitlines()
+            self.data[path] = physical(raw.decode())
         return self.data[path]
 
     @contextmanager
@@ -222,6 +223,22 @@ class Store:
 
             yield lambda path: self.source(path, read_blob=read_blob)
 
+    @contextmanager
+    def scan(self):
+        """Reuse one Git batch and release each scanned body after its last adjacent use."""
+        previous = None
+        with self.source_batch() as source:
+            def read(path):
+                nonlocal previous
+                if previous != path:
+                    self.data.pop(previous, None)
+                    previous = path if path not in self.data else None
+                return source(path)
+            try:
+                yield read
+            finally:
+                self.data.pop(previous, None)
+
     def prefetch(self, paths):
         if self.sha:
             batch = [(p,self.files[p]["oid"]) for p in paths if p not in self.data
@@ -229,7 +246,7 @@ class Store:
             for path,raw in blobs(batch):
                 if digest(raw)!=self.files[path]["hash"]:
                     raise ValueError("stale: "+path)
-                self.data[path] = raw.decode().splitlines()
+                self.data[path] = physical(raw.decode())
 
     def records(self, prefix="", *, include=None):
         for path, info in sorted(self.files.items()):

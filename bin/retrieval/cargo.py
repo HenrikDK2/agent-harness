@@ -14,11 +14,14 @@ def _label(i,line):
 
 def summarize(path,meta):
     passed = failed = ignored = warnings = suites = started = 0
-    evidence,tail = [],deque(maxlen=3)
+    evidence: dict[int,str] = {}
+    priority: dict[str,tuple[int,str]] = {}
+    tail = deque(maxlen=3)
     bad = False
     expected = None
     mismatch = False
     after_panic = False
+    after_error = False
     with path.open("rb") as stream:
         for i,raw in enumerate(stream,1):
             # PERF: CAP1 — skip ANSI regex on plain lines and format only emitted labels; tests/capture_perf.py.
@@ -44,11 +47,24 @@ def summarize(path,meta):
                 ignored += int(result[4])
                 bad |= result[1]!="ok"
             panic = "panicked at" in line
+            # Keep a slot per failure signal even when warning locations filled the excerpt.
+            if panic and "panic" not in priority:
+                priority["panic"] = (i,line[:240])
+            if after_panic and "message" not in priority:
+                priority["message"] = (i,line[:240])
+            if " ... FAILED" in line and line.startswith("test "):
+                priority.setdefault("test",(i,line[:240]))
+            if after_error and "-->" in line:
+                priority.setdefault("location",(i,line[:240]))
+            after_error = line.startswith(("error[","error:"))
+            if after_error:
+                priority.setdefault("error",(i,line[:240]))
+                bad = True
             if len(evidence)<10 and (after_panic or panic or "FAILED" in line or
                     "assertion" in line or "--> " in line or line.startswith("failures:") or
                     ((line.startswith("error") or "left:" in line or "right:" in line)
                      and EVIDENCE.match(line))):
-                evidence.append(_label(i,line))
+                evidence[i] = line[:240]
             after_panic = panic
             if line.startswith("error:") or " ... FAILED" in line:
                 bad = True
@@ -64,4 +80,11 @@ def summarize(path,meta):
     else:
         status = "PASS"
     meta.update(status=status,passed=passed,failed=failed,ignored=ignored,warnings=warnings,suites=suites)
-    return evidence or (["excerpt:",*(_label(i,line) for i,line in tail)] if status!="PASS" else [])
+    chosen = dict(priority.values())
+    for i,line in evidence.items():
+        if len(chosen)==10:
+            break
+        chosen[i] = line
+    ordered = sorted(chosen.items()) if chosen.keys()==evidence.keys() else chosen.items()
+    return [_label(i,line) for i,line in ordered] or (
+        ["excerpt:",*(_label(i,line) for i,line in tail)] if status!="PASS" else [])

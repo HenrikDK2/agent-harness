@@ -8,6 +8,7 @@ import re
 import tempfile
 import uuid
 from store import digest, git
+from pages import page, physical
 
 MAX_BYTES = 32*1024*1024
 KEEP = 32
@@ -77,7 +78,7 @@ def archived(a,op,args):
     session = a.handoff or os.environ.get("OPENCODE_SESSION_ID")
     if not session or not re.fullmatch(r"[a-zA-Z0-9._-]+",session):
         raise ValueError("use --handoff SESSION")
-    if not (op=="list" and not args or op=="find" and len(args) in (1,2)
+    if not (op=="list" and not args or op=="find" and len(args) in (1,2) and args[0]
             or op=="read" and args):
         raise ValueError("expected list, find QUERY [ID], or read ID [A-B...]")
     root = git("rev-parse","--show-toplevel").decode().strip()
@@ -85,35 +86,51 @@ def archived(a,op,args):
     profile = a.kind=="profile"
     path = common/"target"/("agent-metrics/steps.jsonl" if profile else f"agent-records/{session}.jsonl")
     wanted = args[0] if op=="read" else args[1] if len(args)==2 else ""
+    if (op=="read" or len(args)==2) and not re.fullmatch("[a-f0-9]{32}",wanted):
+        raise ValueError("invalid log ID")
     needle = args[0].casefold() if op=="find" else ""
     found = False
     with path.open("rb") as stream:
         for raw in stream:
+            # A torn unrelated row must not strand a later confirmed receipt.
+            if wanted and digest(raw)[:32]!=wanted:
+                continue
             row = json.loads(raw)
+            if not isinstance(row,dict):
+                raise ValueError("invalid archive row")
             if row.get("sessionID")!=session or row.get("worktree")!=root:
                 continue
-            key = digest(raw)[:32]
-            if wanted and wanted!=key:
-                continue
+            key = wanted or digest(raw)[:32]
             text = raw.decode().strip() if profile else row["output"]
-            lines = text.splitlines()
+            if not isinstance(text,str):
+                raise ValueError("invalid record output")
+            lines = physical(text)
+            partial = not profile and row.get("capture")=="partial"
+            capture = "" if profile else " capture=partial" if partial else " capture=host"
             if op=="list":
                 found = True
-                yield f'{key} {row["ts"]} {row.get("tool","step")} lines={len(lines)}'
+                yield f'{key} {row["ts"]} {row.get("tool","step")} lines={len(lines)}{capture}'
             elif op=="read":
-                spans = args[1:] or [f"1-{len(lines)}"]
-                for span in spans:
+                spans = []
+                for span in args[1:]:
                     start,end = map(int,span.split("-"))
                     if not 1<=start<=end<=len(lines):
                         raise ValueError("range outside record")
-                    for i in range(start,end+1):
-                        yield f"{i}: {lines[i-1]}"
+                    spans.append((start,end))
+                for i,line in enumerate(lines,1):
+                    if not spans or any(start<=i<=end for start,end in spans):
+                        prefix = "partial " if partial else ""
+                        yield f"{prefix}{i}: {line}"
                 return
             else:
                 for i,line in enumerate(lines,1):
                     if needle in line.casefold():
                         found = True
-                        yield f"{key}:{i} {line}"
+                        yield f"{key}:{i} "+("[partial] " if partial else "")+line
+                if wanted:
+                    if not found:
+                        yield "absent"
+                    return
     if not found:
         if wanted:
             raise ValueError("absent artifact")
@@ -121,6 +138,11 @@ def archived(a,op,args):
 
 
 def lookup(a):
+    yield from page(rows(a),a.offset,a.limit,getattr(a,"budget",8000),
+                    getattr(a,"json",False),getattr(a,"column",0))
+
+
+def rows(a):
     if not a.args:
         raise ValueError("log list | find QUERY [ID] | read ID [A-B...]")
     op,*args = a.args
@@ -158,7 +180,7 @@ def lookup(a):
     if not (op=="list" and not args or op=="find" and 1<=len(args)<=2 and args[0]):
         raise ValueError("log list | find QUERY [ID] | read ID [A-B...]")
     keys = [args[1]] if len(args)==2 else [
-        p.stem for p in sorted(folder.glob("*.json"),key=lambda p:p.stat().st_mtime_ns,reverse=True)]
+        p.stem for p in sorted(folder.glob("*.json"),key=lambda p:(p.stat().st_mtime_ns,p.name),reverse=True)]
     needle = args[0].casefold() if op=="find" else ""
     found = 0
     for key in keys:
@@ -172,10 +194,6 @@ def lookup(a):
                 text = line.removesuffix(b"\n").decode(errors="replace")
                 if needle in text.casefold():
                     found += 1
-                    if found>a.offset+a.limit:
-                        yield f"next --offset {a.offset+a.limit}"
-                        return
-                    if found>a.offset:
-                        yield f"{key}:{i} {text}"
+                    yield f"{key}:{i} {text}"
     if not found:
         yield "absent"

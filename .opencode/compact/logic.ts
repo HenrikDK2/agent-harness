@@ -19,12 +19,18 @@ export type TextBlock = {
 }
 
 export type ToolPart = {
+  id?: string
+  callID?: string
+  toolCallId?: string
+  toolCallID?: string
+  tool_use_id?: string
+  toolName?: string
   type?: string
   tool?: string
   name?: string
   content?: string | TextBlock[]
   output?: string | { value?: unknown; text?: unknown; output?: unknown }
-  result?: string | { value?: unknown; text?: unknown; output?: unknown }
+  result?: string | { type?: string; value?: unknown; text?: unknown; output?: unknown }
   state?: {
     output?: string | { value?: unknown; text?: unknown }
   }
@@ -171,6 +177,8 @@ type PartLocation =
   | { kind: "flat"; field: "output" | "content" | "result"; text: string }
   | { kind: "output.value"; text: string }
   | { kind: "output.text"; text: string }
+  | { kind: "result.value"; text: string }
+  | { kind: "result.content"; text: string }
   | { kind: "state.output"; text: string }
   | { kind: "state.output.value"; text: string }
   | { kind: "content.blocks"; text: string }
@@ -209,6 +217,16 @@ export const readPartText = (part: ToolPart): PartLocation | null => {
   if (typeof part.result === "string") {
     return { kind: "flat", field: "result", text: part.result }
   }
+  if (part.result && typeof part.result === "object") {
+    const {type,value} = part.result
+    if ((type === "text" || type === "error") && typeof value === "string")
+      return { kind: "result.value", text: value }
+    if (type === "content" && Array.isArray(value) &&
+        value.every((b: unknown): b is {type:"text";text:string} =>
+          !!b && typeof b === "object" && "type" in b && b.type === "text" &&
+          "text" in b && typeof b.text === "string"))
+      return { kind: "result.content", text: value.map(b => b.text).join("\n") }
+  }
   return null
 }
 
@@ -222,6 +240,11 @@ export const writePartText = (part: ToolPart, loc: PartLocation, stub: string): 
       return
     case "output.text":
       if (part.output && typeof part.output === "object") part.output.text = stub
+      return
+    case "result.value":
+    case "result.content":
+      if (part.result && typeof part.result === "object")
+        part.result.value = loc.kind === "result.value" ? stub : [{type:"text",text:stub}]
       return
     case "state.output":
       if (part.state) part.state.output = stub
@@ -248,14 +271,13 @@ export const maskWatermark = (
 }
 
 // Masks bulky tool outputs older than the quantized watermark on outgoing model
-// messages only. Full outputs remain searchable in <recordsDir>/<id>.jsonl.
+// messages only. Every replacement carries its own verified lookup key.
 export const maskMessages = (
   messages: ChatMessage[],
-  sessionID: string,
+  resolve: (part: ToolPart, text: string) => string | undefined,
   keepRecent = KEEP_RECENT_TOOLS,
   quantum = MASK_QUANTUM,
   minChars = MASK_MIN_CHARS,
-  recordsDir = "target/agent-records",
 ): MaskStats => {
   const targets: Array<{ part: ToolPart; index: number }> = []
   let idx = 0
@@ -277,24 +299,19 @@ export const maskMessages = (
   const watermark = maskWatermark(targets.length, keepRecent, quantum)
   if (watermark === 0) return { maskedCount: 0, savedChars: 0, watermark: 0 }
 
-  const recordPath = `${recordsDir.replace(/\/+$/, "")}/${sessionID}.jsonl`
   let maskedCount = 0
   let savedChars = 0
-  let emittedPath = false
   for (const { part, index } of targets) {
     if (index >= watermark) break
     const found = readPartText(part)
     if (!found) continue
-    if (found.text.startsWith("[masked #") || found.text.startsWith("[masked tool #")) {
-      if (found.text.includes(" — full: ") || found.text.includes(recordPath)) emittedPath = true
-      continue
-    }
+    if (found.text.startsWith("[masked ")) continue
+    if (found.kind === "content.blocks" && Array.isArray(part.content) &&
+        part.content.some(b => b?.type !== "text" || typeof b.text !== "string")) continue
     if (found.text.length < minChars) continue
-    const toolName = part.tool ?? part.name ?? "tool"
-    const stub = emittedPath
-      ? `[masked #${index} ${toolName} ${found.text.length}c]`
-      : `[masked #${index} ${toolName} ${found.text.length}c — full: ${recordPath}]`
-    emittedPath = true
+    const id = resolve(part,found.text)
+    if (!id || !/^[a-f0-9]{32}$/.test(id)) continue
+    const stub = `[masked host text; bin/agent log read ${id} --kind record]`
     savedChars += Math.max(0, found.text.length - stub.length)
     writePartText(part, found, stub)
     maskedCount += 1

@@ -17,10 +17,10 @@ Open `AGENTS.md` and fill in the project details, including how to build and tes
 To update:
 
 ```sh
-.agent-harness/install.sh --update
+curl -fsSL https://raw.githubusercontent.com/HenrikDK2/agent-harness/main/install.sh | sh -s -- --update
 ```
 
-After upgrading from the two-command installer, rerun the new installer with or without `--update` to retire the obsolete generated shim. Custom scripts are preserved.
+Use the command above even on ce10b20: its local updater keeps running old code after pulling. The current installer adds `bin/agent`, retires only the generated `bin/peek`, and migrates the stock OpenCode config. Review reported rules for custom configs, keep stricter denials, and restart OpenCode. Custom shims stay yours; use `.agent-harness/bin/agent` if needed.
 
 ## How it works
 

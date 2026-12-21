@@ -32,8 +32,12 @@ import {
   routeSubagentInput,
 } from "./router.ts"
 import { checkInspection, wrappedCargo } from "./shell-guard.ts"
+import { Archive, callID, captureKind } from "./receipts.ts"
 
 const safeId = (id: string): string => id.replace(/[^a-zA-Z0-9._-]/g, "_")
+
+// Older plugin hosts also emit these session events.
+const legacyFailure = (type: string): boolean => type === "session.error" || type === "session.retry"
 
 const safeArgsKey = (raw: unknown): string => {
   try {
@@ -169,7 +173,8 @@ const extractModelName = (raw: unknown): string | null => {
 export default Plugin.define({
   id: "agent-compact",
   async setup(ctx) {
-    const root = ctx.location?.directory ?? process.cwd()
+    const directory = ctx.location?.directory ?? process.cwd()
+    const root = gitOutput(directory, ["rev-parse", "--show-toplevel"]) ?? directory
     const commonRoot = resolveCommonRoot(root)
     const harnessDir = path.join(root, ".agent-harness")
     const syncScript = path.join(harnessDir, "bin", "sync-harness")
@@ -307,7 +312,7 @@ export default Plugin.define({
     const activeRoles = new Map<string,string>()
     const surfaces = new Map<string,{role:string; provider:string; beforeBytes:number; schemaBytes:number; systemBytes:number}>()
     const resume = new Set<string>()
-    const archiveFailed = new Set<string>()
+    const archive = new Archive()
     // 0. Token-aware shell guard + Band 1/2/3 subagent routing before tool execution.
     await ctx.tool.hook("execute.before", (event: any) => {
       const sessionID = String(event.sessionID ?? "unknown")
@@ -323,8 +328,12 @@ export default Plugin.define({
           ? wrappedCargo(input.command) : undefined
         const role = event.agent ?? activeRoles.get(sessionID)
         if (!wrapped || !input || role !== "runner" || !ctx.permission?.assert) throw new Error(verdict.reason)
-        input.command = "AGENT_ROLE=runner " + input.command
-        return ctx.permission.assert({sessionID, agent: role, action: "shell", resources: [wrapped], save: [wrapped]})
+        const command = input.command
+        const permission = ctx.permission.assert({sessionID, agent: role, action: "shell", resources: [wrapped], save: []})
+        return Promise.resolve(permission).then((decision: unknown) => {
+          if (decision === false || decision === "deny") throw new Error("command denied")
+          input.command = "AGENT_ROLE=runner " + command
+        })
       }
 
       if ((tool === "subagent" || tool === "task") && input) {
@@ -369,12 +378,13 @@ export default Plugin.define({
       }
     })
 
-    // 1. Archive full tool outputs on disk so masked turns stay 100% recoverable,
+    // 1. Archive the host-visible text (the host may already have clipped it),
     //    detect quota/rate-limit errors for failover, track repeated reads, and record tool signatures.
-    await ctx.tool.hook("execute.after", async (event: any) => {
+    await ctx.tool.hook("execute.after", async (event) => {
       const sessionID = String(event.sessionID ?? "unknown")
       const tool = String(event.tool ?? "tool")
-      const input = (event.input ?? event.args) as Record<string, unknown> | undefined
+      const raw = event.input ?? ("args" in event ? event.args : undefined)
+      const input = raw && typeof raw === "object" ? raw as Record<string, unknown> : undefined
       const argsKey = safeArgsKey(input)
       const output = extractToolOutput(event)
       const failed = isToolFailure(event, output, isExecTool(tool))
@@ -418,7 +428,9 @@ export default Plugin.define({
       setBounded(history, sessionID, list, MAX_SESSION_ENTRIES)
 
       try {
-        await appendJsonl(path.join(recordsDir, `${safeId(sessionID)}.jsonl`), {
+        await archive.append(path.join(recordsDir, `${safeId(sessionID)}.jsonl`), {
+          callID: callID(event),
+          capture: captureKind(event,output),
           ts: new Date().toISOString(),
           worktree: root,
           sessionID,
@@ -429,7 +441,6 @@ export default Plugin.define({
           output,
         })
       } catch (error) {
-        archiveFailed.add(sessionID)
         console.error(`[agent-compact] record write failed for ${sessionID}`, error)
       }
     })
@@ -461,15 +472,10 @@ export default Plugin.define({
       if (event.model !== undefined) {
         maybeBindDetectedProfile(sessionID, event.model, "context")
       }
-      if (Array.isArray(event.messages) && !archiveFailed.has(sessionID) &&
-          existsSync(path.join(recordsDir,`${safeId(sessionID)}.jsonl`))) {
+      if (Array.isArray(event.messages) && sessionID !== "unknown") {
         const stats = maskMessages(
           event.messages as ChatMessage[],
-          safeId(sessionID),
-          undefined,
-          undefined,
-          undefined,
-          recordsDir,
+          (part,text) => archive.resolve(sessionID,part,text),
         )
         setBounded(lastSavedChars, sessionID, stats.savedChars, MAX_SESSION_ENTRIES)
       }
@@ -554,7 +560,7 @@ export default Plugin.define({
           const data = (event as any).data ?? {}
           const sessionID = String(data.sessionID ?? "unknown")
 
-          if (event.type === "session.error" || event.type === "session.retry") {
+          if (legacyFailure(event.type)) {
             const errMsg = extractToolOutput({ status: "error", error: data.error ?? data.message ?? data })
             if (isQuotaOrRateLimitError(errMsg)) {
               const sessionRouter = routers.forSession(sessionID)

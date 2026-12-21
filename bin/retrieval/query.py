@@ -7,6 +7,12 @@ import rust
 
 
 def rank(db, items, query, fuzzy=False, field="all"):
+    # A later body can outrank an earlier hit. Scan all candidates, one file at a time.
+    with db.scan() as source:
+        return ranked(source,items,query,fuzzy,field)
+
+
+def ranked(source, items, query, fuzzy, field):
     if fuzzy:
         from difflib import SequenceMatcher
     needle = query.casefold()
@@ -16,15 +22,17 @@ def rank(db, items, query, fuzzy=False, field="all"):
     hits = []
     for r in items:
         name, qualified = r["name"].casefold(), r["q"].casefold()
+        if field=="all" and (needle in (name,qualified) or
+                             name in words and ("_" in name or len(name)>4)):
+            hits.append((100 if needle in (name,qualified) else 90,r))
+            continue
         fields = {"name": name, "qualified": qualified, "signature": r["sig"], "doc": r["doc"]}
         if r["kind"] == "section" and field in ("all","doc"):
-            fields["doc"] = section_text(db,r)
+            fields["doc"] = section_text(source,r)
         text = (" ".join(fields.values()) if field=="all" else fields[field]).casefold()
         exact = needle in (name, qualified) and needle in text
         if exact:
             score = 100
-        elif field=="all" and name in words and ("_" in name or len(name)>4):
-            score = 90
         elif needle in text:
             score = 85 if needle in name and field=="all" else 70
         elif fuzzy and len(name)<200 and (sim:=SequenceMatcher(None,needle,name).ratio())>=0.65:
@@ -38,16 +46,17 @@ def rank(db, items, query, fuzzy=False, field="all"):
     return sorted(hits,key=lambda pair: (-pair[0],pair[1]["path"],pair[1]["start"]))
 
 
-def lines(db, files, pattern, identifier=False):
-    if not pattern or len(pattern)>500:
+def lines(db, files, pattern, identifier=False, *, allow_empty=False):
+    if (not pattern and not allow_empty) or len(pattern)>500:
         raise ValueError("invalid query")
     rx = re.compile((r"(?<!\w)" if identifier else "")+re.escape(pattern)+(r"(?!\w)" if identifier else ""), re.I)
-    for path, info in sorted(files.items()):
-        if "hash" not in info or info["issue"]=="encoding":
-            continue
-        for i,line in enumerate(db.source(path),1):
-            if rx.search(line):
-                yield path,i,line
+    with db.scan() as source:
+        for path, info in sorted(files.items()):
+            if "hash" not in info or info["issue"]=="encoding":
+                continue
+            for i,line in enumerate(source(path),1):
+                if not pattern or rx.search(line):
+                    yield path,i,line
 
 
 def entry_score(r):
@@ -61,16 +70,16 @@ def block(r):
     return r["path"],r["start"],r.get("body",r["end"])
 
 
-def section_text(db,r):
+def section_text(source,r):
     path,start,end = block(r)
-    return "\n".join(db.source(path)[start-1:end])
+    return "\n".join(source(path)[start-1:end])
 
 
 def context(db, files, items, records, selected):
     parts = [block(r) for r in selected]
     paths = {r["path"] for r in selected}
     names = {r["name"] for r in selected}
-    imports, tests, callers, docs = [],[],[],[]
+    imports, tests, callers = [],[],[]
     for path,rows,edges in records:
         if path not in files:
             continue
@@ -87,18 +96,23 @@ def context(db, files, items, records, selected):
                 caller = next((r for r in owners.get(owner,()) if r["start"]<=i<=r["end"]),None)
                 (tests if "test" in path or "test" in owner else callers).append(block(caller) if caller else (path,i,i))
     for r in items:
-        if r["kind"]=="section":
+        if r["kind"]!="section" and "test" in r["name"] and any(name in r["name"] for name in names):
+            tests.append(block(r))
+    yield from parts+imports+tests+callers
+    if not names or not any(r["kind"]=="section" for r in items):
+        return
+    with db.scan() as source:
+        for r in items:
+            if r["kind"]!="section":
+                continue
             if any(r["path"]==s["path"] and (s["start"]<r["start"]<=s["end"] or
                    r["start"]<s["start"]<=r["end"]) for s in selected):
-                docs.append(block(r))
-            elif names:
+                yield block(r)
+            else:
                 # PERF: CTX2 — join once per section, regardless of selected name count.
-                text = section_text(db,r)
+                text = section_text(source,r)
                 if any(name in text for name in names):
-                    docs.append(block(r))
-        elif "test" in r["name"] and any(name in r["name"] for name in names):
-            tests.append(block(r))
-    return parts+imports+tests+callers+docs
+                    yield block(r)
 
 
 def leaf(target):

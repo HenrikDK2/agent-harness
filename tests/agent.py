@@ -35,7 +35,7 @@ class ContextWork(unittest.TestCase):
     def setUp(self):
         with patch.object(sys,"path",[str(ROOT/"bin/retrieval"),*sys.path]):
             from query import context
-        self.context = context
+        self.context = lambda *args: list(context(*args))
 
     def test_owner_index_work(self):
         # PERF: CTX2 — one owner-key read per declaration in a matched file.
@@ -75,6 +75,10 @@ class ContextWork(unittest.TestCase):
             reads = []
             slices = []
             joins = 0
+
+            def scan(self):
+                from contextlib import nullcontext
+                return nullcontext(self.source)
 
             def source(self, path):
                 self.reads.append(path)
@@ -248,6 +252,61 @@ esac
         self.assertNotIn("log=",bad.stdout)
         self.assertEqual(len((stub.parent/"invocations").read_text().splitlines()),7)
 
+        self.env.update(OPENCODE_SESSION_ID="session1",XDG_CACHE_HOME=str(stub.parent))
+        for cmd in [("list",),("find","noise",key),("read",key,"1-7")]:
+            first = self.agent("log",*cmd,"--limit","2").splitlines()
+            self.assertEqual(first[-1],"next --offset 2")
+            second = self.agent("log",*cmd,"--limit","2","--offset","2").splitlines()
+            self.assertEqual(first[:2]+second[:2],self.agent("log",*cmd,"--limit","4").splitlines()[:4])
+
+    def test_pinned_physical_lines(self):
+        self.src.write_bytes(b'def actual():\n    """a\vb"""\n    return 42\n')
+        self.call("git","-c","user.name=test","-c","user.email=test@example.com","commit","-qam","vertical tab")
+        sha = self.call("git","rev-parse","HEAD").strip()
+        blob = self.call("git","show",sha+":lib.py")
+        self.src.write_text("wrong revision\n")
+        pinned = ("--scope","lib.py","--sha",sha)
+        self.agent("index","refresh",*pinned)
+        for cmd in [("range","lib.py","1-3"),("symbol","actual","--source"),("get","actual")]:
+            self.assertEqual(self.agent(*cmd,*pinned),"scoped\n@ lib.py:1\n"+blob)
+        self.assertIn("lib.py:3 return 42",self.agent("text","return",*pinned))
+
+    def test_archive_pages(self):
+        self.env["OPENCODE_SESSION_ID"]="pages"
+        for kind,path in [("record","agent-records/pages.jsonl"),("profile","agent-metrics/steps.jsonl")]:
+            dest = self.repo/"target"/path
+            dest.parent.mkdir(parents=True)
+            rows = [dict(sessionID="pages",worktree=str(self.repo),ts=str(i),
+                         output=f"hit {i}\nhit again\nhit last") for i in range(4)]
+            dest.write_text("".join(json.dumps(row)+"\n" for row in rows))
+            def query(*args):
+                return self.agent("log",*args,"--kind",kind).splitlines()
+            for args in [("list",),("find","hit")]:
+                full = query(*args)
+                self.assertEqual(len(full),12 if kind=="record" and args[0]=="find" else 4)
+                for n,row in enumerate(full):
+                    more = [f"next --offset {n+1}"] if n+1<len(full) else []
+                    self.assertEqual(query(*args,"--offset",str(n),"--limit","1"),[row,*more])
+            key = query("list")[0].split()[0]
+            if kind=="record":
+                self.assertEqual(query("read",key,"2-3","1-2","--limit","1","--offset","1"),
+                                 ["2: hit again","next --offset 2"])
+            else:
+                self.assertEqual(query("read",key,"--offset","1"),[])
+            page = ()
+            restored = ""
+            for _ in range(30):
+                result = json.loads(self.agent("log","read",key,"--kind",kind,"--json","--budget","96",*page))
+                self.assertFalse(result["truncated"])
+                body,sep,cursor = result["text"].partition("\nnext ")
+                restored += body
+                if not sep:
+                    break
+                page = cursor.split()
+                if "--column" not in page:
+                    restored += "\n"
+            self.assertEqual(restored,self.agent("log","read",key,"--kind",kind))
+
     def test_structure(self):
         self.agent("index")
         toc = self.agent("toc")
@@ -392,14 +451,27 @@ esac
         module.mkdir(parents=True)
         (module/"index.js").write_text("exports.Plugin = {define: x => x};\n")
         self.env["AGENT_HARNESS_NO_SYNC"] = "1"
+        cargo = self.repo.parent/"cargo"
+        cargo.write_text('''#!/bin/sh
+printf '%s\\n' "$@" >> "$HOME/argv"
+echo 'running 1 test'
+echo 'test result: ok. 1 passed; 0 failed; 0 ignored;'
+''')
+        cargo.chmod(0o755)
+        self.env.update(PATH=str(cargo.parent)+":"+self.env["PATH"],OPENCODE_SESSION_ID="test")
+        self.env.pop("AGENT_ROLE",None)
         self.call("node","--input-type=module","-e","""
             import assert from "node:assert/strict"
+            import {execSync} from "node:child_process"
             import plugin from "./.opencode/compact/index.ts"
             const hooks = {}
             const hook = (key,handler) => { hooks[key] = handler }
             const close = await plugin.setup({
               tool:{hook}, session:{hook}, event:{subscribe:()=>[]},
-              permission:{assert:({resources})=>{
+              permission:{assert:({resources,save})=>{
+                assert.deepEqual(save,[])
+                if (resources[0]==="cargo test --bins") return Promise.resolve()
+                if (resources[0]==="cargo test --tests") return Promise.reject(Error("async denial"))
                 assert.equal(resources[0],"cargo test --lib")
                 throw Error("command denied")
               }}
@@ -408,18 +480,75 @@ esac
             assert.throws(()=>check("shell","true && git grep word | wc"),/bin\\/agent find/)
             assert.throws(()=>check("grep","word"),/bin\\/agent find/)
             const command="bin/agent run --format cargo-test -- cargo test --lib"
-            for(const agent of ["reviewer","lead","worker","scout",undefined])
+            for(const agent of ["reviewer","lead","worker","worker-big","scout",undefined])
               assert.throws(()=>hooks["execute.before"]({agent,tool:"shell",input:{command}}),/Runner only/)
-            assert.throws(()=>hooks["execute.before"]({agent:"runner",tool:"shell",input:{command}}),/command denied/)
+            for(const agent of ["reviewer","lead","worker","worker-big","runner","scout",undefined])
+              for(const tool of ["bash","shell"])
+                assert.throws(()=>hooks["execute.before"]({agent,tool,input:{command:"cargo test --lib"}}),/Runner only/)
+            for(const raw of ["cargo check","cargo +stable test","cargo test --no-run","cargo test --manifest-path other/Cargo.toml","cargo test --config=x"]) {
+              const input = {command:raw}
+              hooks["execute.before"]({agent:"runner",tool:"shell",input})
+              assert.equal(input.command,raw)
+            }
+            const input = {command}
+            const before = () => hooks["execute.before"]({agent:"runner",tool:"shell",input})
+            assert.throws(before,/command denied/)
+            assert.equal(input.command,command)
+            input.command=command.replace("--lib","--tests")
+            await assert.rejects(before(),/async denial/)
+            assert.equal(input.command,command.replace("--lib","--tests"))
+            input.command=command.replace("--lib","--bins")
+            await before()
+            assert.equal(input.command,"AGENT_ROLE=runner "+command.replace("--lib","--bins"))
+            assert.match(execSync(input.command,{encoding:"utf8"}),/PASS log=/)
             assert.throws(()=>check("shell","true && "+command),/Runner only/)
             check("shell","bin/agent find word")
             check("shell","git diff 1234abcd..abcd1234")
             check("read","AGENTS.md")
             await hooks["execute.after"]({sessionID:"test",tool:"read",status:"completed",result:{content:"archived evidence"}})
+            const fs = await import("node:fs")
+            const file = "target/agent-records/test.jsonl"
+            const output = "recover λ".repeat(120)
+            const after = (callID, truncated=false) => hooks["execute.after"]({
+              sessionID:"test",tool:"read",id:callID,status:"completed",result:{content:output,metadata:{truncated}}
+            })
+            await after("confirmed")
+            await after("partial",true)
+            fs.renameSync(file,file+".saved")
+            fs.mkdirSync(file)
+            await after("failed")
+            fs.rmdirSync(file)
+            fs.renameSync(file+".saved",file)
+            const parts = ["missing","partial","failed","confirmed","confirmed",...Array(10)].map(
+              (callID,i)=>({type:"tool-result",tool:"read",callID,output:i===3?output+"!":output}))
+            for (const result of [{type:"text",value:output},{type:"content",value:[{type:"text",text:output}]}]) {
+              const part = {type:"tool-result",name:"read",id:"confirmed",result}
+              await hooks.context({sessionID:"test",messages:[{role:"tool",content:[part,...parts.slice(1).map(p=>({...p}))]}]})
+              assert.match(JSON.stringify(part.result),/bin\\/agent log read [a-f0-9]{32} --kind record/)
+            }
+            await hooks.context({sessionID:"test",messages:[{parts}]})
+            assert.deepEqual(parts.slice(0,4).map(p=>p.output),[output,output,output,output+"!"])
+            assert.match(parts[4].output,/bin\\/agent log read [a-f0-9]{32} --kind record/)
+            fs.writeFileSync("stub",parts[4].output)
+            const data = fs.readFileSync(file)
+            fs.truncateSync(file)
+            parts[4].output = output
+            await hooks.context({sessionID:"test",messages:[{parts}]})
+            assert.equal(parts[4].output,output)
+            fs.writeFileSync(file,data)
             close()
         """)
+        self.assertEqual((cargo.parent/"argv").read_text(),"test\n--bins\n")
         logs = self.agent("log","list","--handoff","test","--kind","record")
         self.assertIn("archived evidence",self.agent("log","read",logs.split()[0],"--handoff","test","--kind","record"))
+        self.assertIn("partial",logs)
+        # Only the stub survives compaction. Replay its command in a fresh process.
+        cmd = (self.repo/"stub").read_text().split("; ")[1].rstrip("]").split()
+        self.env["OPENCODE_SESSION_ID"] = "test"
+        self.assertEqual(self.call(*cmd),"1: "+"recover λ"*120+"\n")
+        archive = self.repo/"target/agent-records/test.jsonl"
+        archive.write_bytes(b'{"broken":\n'+archive.read_bytes())
+        self.assertEqual(self.call(*cmd),"1: "+"recover λ"*120+"\n")
 
     def test_formats(self):
         examples = {"rst":"Title\n=====\n", "adoc":"= Title\n", "org":"* Title\n",

@@ -23,6 +23,7 @@ def arguments():
     p.add_argument("op", help="index refresh|status|resolve|invalidate [scope], symbol QUERY SCOPE, section QUERY [SCOPE], context QUERY SCOPE --budget BYTES, list, tree, docs, toc, symbols, get ID..., range FILE A-B")
     p.add_argument("args", nargs="*")
     p.add_argument("--handoff",default="",help="log: explicitly read another session in this worktree")
+    p.add_argument("--column",type=int,default=0,help="log: continue inside a long row")
     for opt in ("repo","sha", "scope", "path", "lang", "kind", "hash", "session","focus","fact","next","edit","file"):
         p.add_argument("--"+opt, default="")
     p.add_argument("--field",choices=["all","name","qualified","signature","doc"],default="all")
@@ -225,10 +226,6 @@ def retrieve(db, a):
                 issues = {v.get("lang") or "" for v in files.values() if v["issue"]}
             if "" in issues or row["lang"] in issues:
                 raise ValueError("incomplete coverage; choose explicit ID")
-    if a.op in ("search","plan","context","pack") and a.field in ("all","doc"):
-        db.prefetch({r["path"] for r in items if r["kind"]=="section"})
-    elif a.op in ("text","refs","columns","endpoints"):
-        db.prefetch(files)
     if a.op in ("backlinks","broken","orphans"):
         from links import links
         results = links(db,items,a.op," ".join(a.args))
@@ -274,9 +271,7 @@ def retrieve(db, a):
                     "columns":r"(?i)\b(table|column|select|schema|fields?|integer|varchar|text|boolean)\b"}.get(a.op)
         if shortcut or a.op=="refs":
             yield "heuristic matches; missing links do not rule out impact"
-        candidates = lines(db,files,query,a.op=="refs") if query or not shortcut else (
-            (p,i,line) for p,v in files.items() if "hash" in v and v["issue"]!="encoding"
-            for i,line in enumerate(db.source(p),1))
+        candidates = lines(db,files,query,a.op=="refs",allow_empty=bool(shortcut))
         matches = (f"{p}:{i} {line.strip()[:200]}" for p,i,line in candidates if not shortcut or re.search(shortcut,line))
         yield from page(list(islice(matches,a.offset+a.limit+1)),a)
     elif a.op=="diff":
@@ -308,7 +303,7 @@ def retrieve(db, a):
 def run(a):
     if a.op=="log":
         from artifacts import lookup
-        if a.repo or a.session or not 32<=a.budget<=8000 or not 1<=a.limit<=400 or a.offset<0:
+        if a.repo or a.session or not 32<=a.budget<=8000 or not 1<=a.limit<=400 or not 0<=a.offset<=sys.maxsize-401:
             raise ValueError("use current worktree, --handoff SESSION, valid budget and page")
         yield from lookup(a)
         return

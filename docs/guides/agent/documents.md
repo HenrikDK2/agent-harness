@@ -1,6 +1,6 @@
 # Document retrieval
 
-[Inventory](parity.md). Bodies are opt-in.
+[Inventory](parity.md). Ranking searches bodies by default. Use `--field name` for titles.
 
 | Upstream capability | Native equivalent | Enforcement | Test | Status |
 |---|---|---|---|---|
@@ -8,7 +8,7 @@
 | doc_list_repos doc_resolve_repo get_index_overview get_watch_status | list, resolve, status | explicit | session; watch edits | Partial: no watcher |
 | get_doc list_docs count_sections get_wiki_stats | docs, toc, range | page | compare corpus totals | Partial: no aggregates |
 | get_toc get_toc_tree get_document_outline get_section_path | toc --nested | occurrence IDs | structure; explicit anchors | Partial: generated paths |
-| search_sections search_titles | section --field name | scope | structure, Anima | Tested Markdown |
+| search_sections search_titles | section, section --field name | scope | structure, lazy_pinned_discovery | Tested Markdown |
 | get_section get_sections get_section_descendants | section, get --subtree | IDs | agent, structure | Tested Markdown |
 | describe_section get_section_context section_neighbors | section --neighbors | file order | agent; compare siblings | Partial: adjacent only |
 | get_section_excerpt get_section_excerpts get_section_summary get_section_summaries | section --preview, get | cap | structure; summaries by ID | Partial: literal |

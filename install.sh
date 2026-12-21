@@ -25,6 +25,25 @@ is_submodule() {
 
 sync_opencode_compact() {
   if [ -d .opencode/compact ] && [ -d "$HARNESS_DIR/.opencode/compact" ]; then
+    if [ -L .opencode ] || [ -L .opencode/compact ]; then
+      echo "error: refusing to overwrite linked compact directory" >&2
+      return 1
+    fi
+    # Compare installed files with the pre-update checkout before copying.
+    if [ -n "${old_sha:-}" ] && git -C "$HARNESS_DIR" cat-file -e "$old_sha:.opencode/opencode.jsonc"; then
+      for f in .opencode/compact/*; do
+        [ -e "$f" ] || [ -L "$f" ] || continue
+        if [ ! -L "$f" ] && [ -f "$f" ]; then
+          if cmp -s "$f" "$HARNESS_DIR/$f"; then continue; fi
+          # A session-start pull can advance the checkout before installer sync.
+          local_blob=$(git hash-object --no-filters "$f")
+          if git -C "$HARNESS_DIR" rev-list --objects "$old_sha" -- "$f" |
+             grep -Fxq "$local_blob $f"; then continue; fi
+        fi
+        echo "error: preserved custom $f; reconcile with $HARNESS_DIR/$f before syncing" >&2
+        return 1
+      done
+    fi
     cp -R "$HARNESS_DIR/.opencode/compact/." .opencode/compact/
     for f in .opencode/compact/*; do
       [ -f "$f" ] || continue
@@ -34,6 +53,25 @@ sync_opencode_compact() {
       fi
     done
     echo "updated: .opencode/compact/"
+  fi
+}
+
+migrate_permissions() {
+  cfg=.opencode/opencode.jsonc
+  [ -f "$cfg" ] && [ -f "$HARNESS_DIR/$cfg" ] || return 0
+  blob=$(git hash-object --no-filters "$cfg")
+  if [ ! -L .opencode ] && [ ! -L "$cfg" ] &&
+     { [ "$blob" = 360e5016e0a41f6dc00400df8842dad83d6a91ad ] ||
+       [ "$blob" = 46ac3301ee1d00ae2e3996eced0911ef720ea4c9 ]; }; then
+    # Only byte-exact ce10b20 and 34a16f7 consumer templates.
+    tmp=$(mktemp "$cfg.XXXXXX")
+    sed 's|{file:\.\./docs/agents/|{file:../.agent-harness/docs/agents/|g' "$HARNESS_DIR/$cfg" > "$tmp"
+    mv "$tmp" "$cfg"
+    echo "migrated: $cfg"
+  elif command -v python3 >/dev/null; then
+    python3 "$HARNESS_DIR/bin/check-permissions.py" "$cfg"
+  else
+    echo "check $cfg: global shell deny '*bin/agent run *'; runner shell ask '*bin/agent run --format cargo-test *'" >&2
   fi
 }
 
@@ -242,6 +280,7 @@ if [ "$do_update" -eq 1 ]; then
   old_sha=$(git -C "$HARNESS_DIR" rev-parse --short HEAD 2>/dev/null || true)
   update_checkout "$HARNESS_DIR"
   install_agent
+  migrate_permissions
   new_sha=$(git -C "$HARNESS_DIR" rev-parse --short HEAD 2>/dev/null || true)
   if [ -n "$old_sha" ] && [ -n "$new_sha" ]; then
     if [ "$old_sha" = "$new_sha" ]; then
@@ -267,6 +306,7 @@ fi
 
 if [ -e "$HARNESS_DIR" ]; then
   if [ -e "$HARNESS_DIR/.git" ]; then
+    old_sha=$(git -C "$HARNESS_DIR" rev-parse HEAD)
     update_checkout "$HARNESS_DIR"
   else
     echo "skip: $HARNESS_DIR exists (not a git checkout)"
@@ -343,6 +383,7 @@ fi
 if [ "$do_opencode" -eq 1 ]; then
   if [ -e .opencode/opencode.jsonc ] || [ -L .opencode/opencode.jsonc ]; then
     echo "skip: .opencode/opencode.jsonc exists"
+    migrate_permissions
     sync_opencode_compact
   else
     mkdir -p .opencode

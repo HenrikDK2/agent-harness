@@ -8,13 +8,13 @@
 
 | Capability | Native equivalent | Enforcement | Test | Status |
 |---|---|---|---|---|
-| RTK tests, raw recovery | run, log | argv, runner, checksum | capture, cargo_replay | Tested Cargo libtest |
+| RTK tests, raw recovery | run, log | argv, runner, checksum | capture, noisy_failure, installed_guard, cargo_replay | Tested Cargo libtest |
 | Builds, lint, other runners | direct | role | compare grouped diagnostics against raw | Open: no adapters |
 | Git, files, logs, containers | diff, read, log | guard | verify omitted failures per family | Partial: no general filters |
 | Hooks, pipelines, proxy, gain | guard, profile | plugin | compare accepted cost | Partial: no proxy or billing |
 | ctx_execute ctx_batch | run, batched reads | one authorized argv | test batch isolation | Partial: sandbox execution excluded |
 | ctx_index ctx_search | index, section, log | local | agent; imported URL | Partial: no fetch |
-| ctx_resume ctx_stats | resume, stats | ledger | capture; live compaction | Partial: manual recovery |
+| ctx_resume ctx_stats | resume, stats, record IDs | ledger, verified receipts | installed_guard, archive_pages; recover after live compaction | Partial: manual recovery |
 | ctx_doctor ctx_upgrade ctx_purge | check-harness, installer, invalidate | explicit | purge one session | Partial: no selective purge |
-| Tool Search deferred discovery | help, static role schemas | context hook | surface; verify optional activation | Partial: no native deferral proven |
+| Tool Search deferred discovery | static role pruning only | context hook | activate one deferred schema on demand; verify others stay absent | Open: no dynamic Tool Search |
 | BM25, regex, results/errors | CLI help | none | resolve typo, unknown tool, denied role | Open: no searchable schema registry |

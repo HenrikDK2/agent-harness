@@ -4,8 +4,9 @@ import re
 from pathlib import Path
 
 import rust
+from pages import physical
 
-VERSION = "5-ts0.25.2-rs0.24.0" if rust.parser else "5-lexical"
+VERSION = "6-ts0.25.2-rs0.24.0" if rust.parser else "6-lexical"
 LANGS = {ext: lang for lang, exts in {
     "python": "py pyi", "markdown": "md mdx markdown", "rust": "rs",
     "ts": "ts tsx", "js": "js jsx mjs cjs", "go": "go", "sql": "sql",
@@ -211,10 +212,12 @@ def lexical(lines, lang):
 
 def parse(text, lang):
     try:
-        lines = text.splitlines()
+        lines = physical(text)
         if any(len(line)>32_768 for line in lines):
             return [], [], "long lines; text only"
         if lang == "python":
+            if re.search(r"\r(?!\n)",text):
+                return [], [], "bare CR; text only"
             del lines
             return python(text)
         if lang == "rust" and rust.parser:

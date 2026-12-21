@@ -21,4 +21,4 @@ Each row names the equivalent, evidence or required acceptance test, and any blo
 | Evidence receipts | hashes, log | digest | replay cited source after rename | Partial: no source receipts |
 | Compiler evidence, SCIP | Python AST, Rust syntax | labels | compare dispatch to compiler | Open: no importer |
 | Release comparison | diff, status | parser version | compare parser releases | Partial: no release metadata |
-| End-to-end savings | [replays](anima.md) | none | paired accepted runs including retries | Open: no paired model traces |
+| End-to-end savings | [historical](anima.md), [matched replay](../../../tests/audit_replay.py) | none | paired accepted runs including retries | Open: no paired model traces |
