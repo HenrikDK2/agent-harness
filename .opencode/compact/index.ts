@@ -179,19 +179,18 @@ export default Plugin.define({
       existsSync(syncScript) &&
       !isGitSubmodule(harnessDir)
     ) {
-      try {
-        const child = execFile(
-          syncScript,
-          [],
-          { cwd: root, timeout: 5000, windowsHide: true },
-          () => {
-            // Fail-open: ignore sync errors so offline sessions never break.
-          },
-        )
-        child.unref()
-      } catch {
-        // Fail-open: ignore spawn errors.
-      }
+      await new Promise<void>((resolve) => {
+        try {
+          execFile(
+            syncScript,
+            [],
+            { cwd: root, timeout: 5000, windowsHide: true },
+            () => resolve(), // Fail-open: ignore sync errors so offline sessions never break.
+          )
+        } catch {
+          resolve()
+        }
+      })
     }
 
     const recordsDir = path.join(commonRoot, "target", "agent-records")
@@ -225,6 +224,74 @@ export default Plugin.define({
     const lastSavedChars = new Map<string, number>()
     const lastStuck = new Map<string, boolean>()
     const sessionHarnessSha = new Map<string, string>()
+    const staleNotified = new Map<string, string>()
+    const REMOTE_HEAD_TTL_MS = 60_000
+    let remoteHarnessSha: string | null = null
+    let remoteCheckedAt = 0
+    let remoteCheckInFlight = false
+
+    const refreshRemoteHarnessSha = (): void => {
+      if (
+        !resolvedHarnessDir ||
+        !existsSync(path.join(resolvedHarnessDir, ".git")) ||
+        process.env.AGENT_HARNESS_NO_SYNC === "1" ||
+        remoteCheckInFlight ||
+        Date.now() - remoteCheckedAt < REMOTE_HEAD_TTL_MS
+      ) {
+        return
+      }
+      remoteCheckInFlight = true
+      remoteCheckedAt = Date.now()
+      try {
+        const child = execFile(
+          "git",
+          ["-C", resolvedHarnessDir, "ls-remote", "origin", "refs/heads/main"],
+          {
+            timeout: 3000,
+            windowsHide: true,
+            env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+          },
+          (err, stdout) => {
+            if (err || !stdout) {
+              remoteCheckInFlight = false
+              return
+            }
+            const sha = (stdout.trim().split(/\s+/)[0] ?? "").toLowerCase()
+            if (!/^[0-9a-f]{40}$/.test(sha)) {
+              remoteCheckInFlight = false
+              return
+            }
+            const localHead = readGitHeadQuick(resolvedHarnessDir)?.toLowerCase()
+            if (localHead && (localHead.startsWith(sha) || sha.startsWith(localHead))) {
+              remoteHarnessSha = sha
+              remoteCheckInFlight = false
+              return
+            }
+            // Only flag stale if remote SHA is not already an ancestor of local HEAD
+            // (exit 0 => local is ahead / contains origin/main; exit 1 or missing object => stale).
+            try {
+              const anc = execFile(
+                "git",
+                ["-C", resolvedHarnessDir, "merge-base", "--is-ancestor", sha, "HEAD"],
+                { timeout: 2000, windowsHide: true },
+                (ancErr) => {
+                  remoteCheckInFlight = false
+                  remoteHarnessSha = ancErr ? sha : null
+                },
+              )
+              anc.unref()
+            } catch {
+              remoteCheckInFlight = false
+              remoteHarnessSha = sha
+            }
+          },
+        )
+        child.unref()
+      } catch {
+        remoteCheckInFlight = false
+      }
+    }
+    refreshRemoteHarnessSha()
 
     const maybeBindDetectedProfile = (sessionID: string, rawModel: unknown, source: string): void => {
       const detected = routers.bindSessionModel(sessionID, rawModel)
@@ -397,8 +464,22 @@ export default Plugin.define({
           })
         }
         if (resolvedHarnessDir) {
+          refreshRemoteHarnessSha()
           const currentSha = readGitHeadQuick(resolvedHarnessDir)
           if (currentSha) {
+            const normCurrent = currentSha.toLowerCase()
+            if (
+              remoteHarnessSha &&
+              !normCurrent.startsWith(remoteHarnessSha) &&
+              !remoteHarnessSha.startsWith(normCurrent) &&
+              staleNotified.get(sessionID) !== remoteHarnessSha
+            ) {
+              setBounded(staleNotified, sessionID, remoteHarnessSha, MAX_SESSION_ENTRIES)
+              event.system.push({
+                type: "text",
+                text: `[harness-stale] local=${currentSha.slice(0, 7)} origin=${remoteHarnessSha.slice(0, 7)}: run .agent-harness/install.sh --update`,
+              })
+            }
             const prevSha = sessionHarnessSha.get(sessionID)
             if (!prevSha) {
               setBounded(sessionHarnessSha, sessionID, currentSha, MAX_SESSION_ENTRIES)
