@@ -1,4 +1,12 @@
-"""Probe installed OpenCode through a loopback-only scripted provider; no inference."""
+"""Probe installed OpenCode through a loopback-only scripted provider; no inference.
+
+Tasks count compact JSON request objects and response deltas, not SSE framing or
+reported usage. Pass --o200k-cache an already cached rank file to also count tokens.
+"""
+import argparse
+from collections.abc import Callable
+from dataclasses import dataclass
+import hashlib
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 import json
 import os
@@ -11,9 +19,64 @@ import tempfile
 import threading
 import tarfile
 import io
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 BASE = "34a16f73a9a71d95f500768188f277b90a1597f4"
+
+
+@dataclass(frozen=True)
+class Task:
+    name: str
+    steps: tuple[tuple[str, tuple[str, ...]], ...]
+    cargo_call: str = ""
+
+
+TASKS = (
+    Task("lookup", (
+        ("index refresh src", ("parsed=2",)),
+        ("symbol fetch src --source", ("k+42",)),
+        ("section Fetch src --source", ("Adds 42",)),
+    )),
+    Task("pass", (("run --format cargo-test -- cargo test --bins", ("PASS log=",)),), "test --bins\n"),
+    Task("fail", (("run --format cargo-test -- cargo test fail", ("exit=101", "src/lib.rs:22")),), "test fail\n"),
+    Task("resume", (("log resume", ("goal: fetch key", "blockers: none recorded", "verified: cargo test --bins")),)),
+)
+
+
+def compact_json(value: object) -> str:
+    return json.dumps(value,ensure_ascii=False,separators=(",",":"))
+
+
+def local_counter(cache: Path | None) -> Callable[[str], int] | None:
+    if cache is None:
+        return None
+    try:
+        from tiktoken import Encoding
+        from tiktoken_ext.openai_public import o200k_base
+    except ImportError:
+        print("o200k_base unavailable: optional tiktoken not usable by this Python",file=sys.stderr)
+        return None
+
+    def read_ranks(_source: str, expected_hash: str | None = None) -> bytes:
+        ranks = cache.read_bytes()
+        if hashlib.sha256(ranks).hexdigest() != expected_hash:
+            raise ValueError(f"not the expected o200k_base rank file: {cache}")
+        return ranks
+
+    # Replace the cache reader itself: no URL is opened, even on a miss or bad hash.
+    with patch("tiktoken.load.read_file_cached",read_ranks):
+        encoding = Encoding(**o200k_base())
+    return lambda text: len(encoding.encode_ordinary(text))
+
+
+def report_task(task: Task, wire: list[tuple[str, str]], schema: int, system: int,
+                counter: Callable[[str], int] | None) -> None:
+    sizes = [sum(len(text.encode()) for text in side) for side in zip(*wire)]
+    tokens = [sum(map(counter,side)) for side in zip(*wire)] if counter else ["n/a","n/a"]
+    print(f"{task.name} PASS requests={len(wire)} schema_bytes={schema} system_bytes={system} "
+          f"serialized_input_bytes={sizes[0]} serialized_output_bytes={sizes[1]} "
+          f"o200k_base_input_tokens={tokens[0]} o200k_base_output_tokens={tokens[1]}",flush=True)
 
 
 class Fixture(BaseHTTPRequestHandler):
@@ -31,7 +94,7 @@ class Fixture(BaseHTTPRequestHandler):
             results = [m["content"] for m in messages if m["role"]=="tool"]
             n = len(results)
             if not n:
-                self.server.schema = (names,len(json.dumps(tools,ensure_ascii=False,separators=(",",":")).encode()))
+                self.server.schema = (names,len(compact_json(tools).encode()))
                 self.server.policy = sum(len(m["content"].encode()) for m in messages if m["role"]=="system" and isinstance(m["content"],str))
             else:
                 self.server.results = results
@@ -39,6 +102,8 @@ class Fixture(BaseHTTPRequestHandler):
                 fn = {"name":"shell","arguments":json.dumps({"command":self.server.commands[n]})}
                 delta = {"tool_calls":[dict(index=0,id=f"call_{n}",type="function",function=fn)]}
                 reason = "tool_calls"
+        if self.server.wire is not None:
+            self.server.wire.append((compact_json(data),compact_json(delta)))
         self.send_response(200)
         self.send_header("Content-Type","text/event-stream")
         self.end_headers()
@@ -49,13 +114,19 @@ class Fixture(BaseHTTPRequestHandler):
         self.wfile.write(b"data: [DONE]\n\n")
 
 
-def probe(role,server,baseline):
+def probe(role,server,baseline,task: Task | None = None,
+          counter: Callable[[str], int] | None = None,max_system_bytes: int | None = None) -> None:
     with tempfile.TemporaryDirectory() as work:
         repo = Path(work)/"consumer"
         repo.mkdir()
         env = dict(PATH=work+":"+os.environ["PATH"],HOME=work,PROBE_KEY="fixture",AGENT_HARNESS_NO_SYNC="1",
-                   AGENT_MEASURE_SCHEMAS="1",XDG_CONFIG_HOME=work+"/config",XDG_DATA_HOME=work+"/data",
-                   XDG_CACHE_HOME=work+"/cache",XDG_STATE_HOME=work+"/state")
+                   OPENCODE_DISABLE_MODELS_FETCH="1",OPENCODE_DISABLE_AUTOUPDATE="1",
+                   XDG_CONFIG_HOME=work+"/config",XDG_DATA_HOME=work+"/data",
+                   XDG_CACHE_HOME=work+"/cache",XDG_STATE_HOME=work+"/state",GIT_CONFIG_NOSYSTEM="1")
+        if task is None:
+            env["AGENT_MEASURE_SCHEMAS"] = "1"
+        else:
+            env.update(GIT_AUTHOR_DATE="2000-01-01T00:00:00Z",GIT_COMMITTER_DATE="2000-01-01T00:00:00Z")
         def call(*args):
             return subprocess.run(args,cwd=repo,env=env,capture_output=True,text=True,timeout=35,check=True)
         call("git","init","-q")
@@ -69,11 +140,29 @@ def probe(role,server,baseline):
             for name in ("bin","docs","AGENTS.md.template",".opencode","install.sh"):
                 (harness/name).symlink_to(ROOT/name)
         call("sh",harness/"install.sh","--opencode")
+        cargo_script = "#!/bin/sh\necho \"$*\" >> \"$HOME/calls\"\necho 'running 1 test'\n"
+        if task:
+            cargo_script += """awk 'BEGIN{for(i=0;i<5000;i++) print "noise"}'
+if [ "$2" = fail ]; then
+    echo 'thread x panicked at src/lib.rs:22'
+    echo 'test result: FAILED. 0 passed; 1 failed; 0 ignored;'
+    exit 101
+fi
+"""
+            (repo/"src").mkdir()
+            (repo/"src/x.py").write_text("def fetch(k):\n    return k+42\n")
+            (repo/"src/x.md").write_text("# Fetch\nAdds 42 to the supplied key.\n")
+            (repo/".gitignore").write_text("*\n!bin/\n!bin/*\n!src/\n!src/*\n")
         cargo = Path(work)/"cargo"
-        cargo.write_text("#!/bin/sh\necho \"$*\" >> \"$HOME/calls\"\necho 'running 1 test'\necho 'test result: ok. 1 passed; 0 failed; 0 ignored;'\n")
+        cargo.write_text(cargo_script+"echo 'test result: ok. 1 passed; 0 failed; 0 ignored;'\n")
         cargo.chmod(0o755)
-        call("git","add","bin")
+        call("git","add","bin",*(("src",) if task else ()))
         call("git","-c","user.email=test@example.com","-c","user.name=test","commit","-qm","fixture")
+        resume_head = None
+        if task and task.name == "resume":
+            resume_head = call("git","rev-parse","HEAD").stdout.strip()
+            call("bin/branch","init","--items","5","--owner","sample","--paths","src","fetch key","cargo test --bins")
+            call("bin/branch","round","--sha",resume_head,"runner","PASS","cargo test --bins")
         cfg = repo/".opencode/opencode.jsonc"
         config = json.loads(re.sub(r"(?m)^\s*//.*","",cfg.read_text()))
         config["agents"][role].update(mode="primary",model="fixture/probe")
@@ -84,15 +173,33 @@ def probe(role,server,baseline):
         config["agents"][role]["permissions"].append(dict(action="shell",resource="cargo test --lib",effect="deny"))
         cfg.write_text(json.dumps(config))
         server.schema,server.results = None,[]
-        server.commands = ["bin/agent read AGENTS.md 1-1","true && rg missing | wc",
-                           "bin/agent run --format cargo-test -- cargo test --lib",
-                           "bin/agent run --format cargo-test -- cargo test --bins"]
+        wire: list[tuple[str, str]] = []
+        server.wire = wire if task else None
         if baseline:
             server.commands = []
+        elif task:
+            server.commands = ["bin/agent "+command for command,_ in task.steps]
+        else:
+            server.commands = ["bin/agent read AGENTS.md 1-1","true && rg missing | wc",
+                               "bin/agent run --format cargo-test -- cargo test --lib",
+                               "bin/agent run --format cargo-test -- cargo test --bins"]
         run = call(shutil.which("opencode"),"--standalone","run","--auto","--agent",role,"-m","fixture/probe","fixture")
         if not server.schema:
             raise RuntimeError(run.stderr[-600:])
         names,size = server.schema
+        if task:
+            assert len(server.results) == len(task.steps), (task.name,server.results)
+            for result, (command,facts) in zip(server.results,task.steps):
+                assert all(fact in str(result) for fact in facts), (command,result)
+            calls = Path(work)/"calls"
+            assert (calls.read_text() if calls.exists() else "") == task.cargo_call
+            if resume_head is not None:
+                assert not call("git","status","--porcelain").stdout
+                assert f"candidate {resume_head}" in str(server.results[0])
+            if max_system_bytes is not None and not 0 < server.policy <= max_system_bytes:
+                raise AssertionError(f"{task.name}: system_bytes={server.policy}; expected 1..{max_system_bytes}")
+            report_task(task,wire,size,server.policy,counter)
+            return
         print(role,"base" if baseline else "agent",size,len(names),server.policy,flush=True)
         if baseline:
             return
@@ -108,12 +215,32 @@ def probe(role,server,baseline):
 
 
 if __name__=="__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("roles",nargs="*",help="roles for the original surface probe (default: all)")
+    parser.add_argument("--tasks",action="store_true",help="run the four installed runner workloads instead")
+    parser.add_argument("--o200k-cache",type=Path,help="prewarmed local o200k_base rank file (tasks only)")
+    parser.add_argument("--max-system-bytes",type=int,help="system text ceiling for this OpenCode version (tasks only)")
+    args = parser.parse_args()
+    if args.tasks and args.roles:
+        parser.error("--tasks runs the runner only; omit roles")
+    if not args.tasks and (args.o200k_cache is not None or args.max_system_bytes is not None):
+        parser.error("--o200k-cache and --max-system-bytes require --tasks")
+    if args.max_system_bytes is not None and args.max_system_bytes < 1:
+        parser.error("--max-system-bytes must be positive")
+    try:
+        counter = local_counter(args.o200k_cache)
+    except (OSError,ValueError) as e:
+        parser.error(str(e))
     with ThreadingHTTPServer(("127.0.0.1",0),Fixture) as server:
         threading.Thread(target=server.serve_forever,daemon=True).start()
         try:
-            for role in sys.argv[1:] or ["lead","runner","worker","worker-big","reviewer","scout"]:
-                for baseline in (True,False):
-                    probe(role,server,baseline)
+            if args.tasks:
+                for task in TASKS:
+                    probe("runner",server,False,task,counter,args.max_system_bytes)
+            else:
+                for role in args.roles or ["lead","runner","worker","worker-big","reviewer","scout"]:
+                    for baseline in (True,False):
+                        probe(role,server,baseline)
         except subprocess.CalledProcessError as e:
             print(e.stderr[-1000:])
             raise
