@@ -14,6 +14,7 @@ import {
   isExecTool,
   isMutatingTool,
   isToolFailure,
+  nativeReadRange,
   setBounded,
   shouldCompact,
   thresholdForModel,
@@ -147,6 +148,13 @@ test("detects varying-command failure streak and normalized read keys", () => {
   assert.equal(isMutatingTool("edit"), true)
   assert.equal(isMutatingTool("shell"), true)
   assert.equal(isMutatingTool("read"), false)
+})
+
+test("native read aliases keep exact ranges and extra options distinct", () => {
+  const range = nativeReadRange({path:"src/a",limit:20})
+  assert.deepEqual(range,nativeReadRange({offset:1,limit:20,path:"src/a"}))
+  for (const extra of [{offset:2},{limit:21},{path:"src/a "},{path:"a/../src/a"},{mode:"other"}])
+    assert.notDeepEqual(range,nativeReadRange({path:"src/a",limit:20,...extra}))
 })
 
 test("builds structured step metric with honest null output and optional model/branch", () => {

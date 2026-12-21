@@ -3,7 +3,7 @@
 Tasks count compact JSON request objects and response deltas, not SSE framing or
 reported usage. Pass --o200k-cache an already cached rank file to also count tokens.
 
---cache [boundary warm reads nudge tools guard compact threshold dirty later]
+--cache [boundary warm reads nudge tools guard compact threshold dirty later ranges late resume]
 uses the installed OpenAI Responses adapter and synthetic usage. The first item
 after a full prefix is an append. A schema hash marked * is new or changed.
 Settings include cache and continuation controls; per-session keys are compared
@@ -41,6 +41,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 BASE = "34a16f73a9a71d95f500768188f277b90a1597f4"
 PRE_CACHE = "528af47a1b09a1a77032dbf393df804b313af3bc"
+WARM_BASE = "3e21be92ec97131b44e89256c50d6b84ff52201c"
 ASTRA = "gpt-6.3-astra"
 SUMMARY = """## Objective
 - Check fetch
@@ -203,7 +204,7 @@ class Fixture(BaseHTTPRequestHandler):
         s = self.server
         normal = any(t.get("name")=="shell" for t in data.get("tools",[]))
         summary = "<template>" in str(data["input"])
-        s.captures.append((data,len(raw),summary,s.trace.read_text().splitlines()))
+        s.captures.append((data,raw,summary,s.trace.read_text().splitlines()))
         n = len(s.captures)
         call = normal and not summary and bool(s.queue)
         if call:
@@ -262,7 +263,8 @@ def probe(role,server,baseline,task: Task | None = None,
                 else:
                     shutil.copy(src,harness/name)
             if baseline:
-                data = subprocess.check_output(["git","archive",PRE_CACHE,".opencode/compact"],cwd=ROOT)
+                ref = WARM_BASE if server.arm=="base" else PRE_CACHE
+                data = subprocess.check_output(["git","archive",ref,".opencode/compact"],cwd=ROOT)
                 with tarfile.open(fileobj=io.BytesIO(data)) as tar:
                     tar.extractall(harness,filter="data")
             server.trace = Path(work)/"trace"
@@ -412,7 +414,7 @@ def instrument(plugin,arm):
     replace("await ctx.session.compact(", 'trace("threshold"); await ctx.session.compact(')
     replace("if (legacyFailure(event.type))",
             'if(event.type.startsWith("session.compaction.")) trace(event.type+":"+data.reason); if (legacyFailure(event.type))')
-    if arm=="after":
+    if arm in ("base","after"):
         replace('if (event.status !== "completed" || failed || !receipt) return',
                 '''trace((duplicate?"reuse":receipt?"hit":"miss")+":"+capture)
         if (event.status !== "completed" || failed || !receipt) {trace("retain");return}''')
@@ -427,7 +429,7 @@ const trace=(value:string)=>appendFileSync(process.env.HOME+"/trace",value+"\\n"
 
 
 def canonical(value):
-    return json.dumps(value,sort_keys=True,ensure_ascii=False,separators=(",",":")).encode()
+    return compact_json(value).encode()
 
 
 def fingerprint(value):
@@ -447,11 +449,18 @@ def verify_cache(s,repo,call,receipt):
     for file in (repo/"target/agent-records").glob("*.jsonl"):
         for line in file.read_bytes().splitlines(keepends=True):
             records[hashlib.sha256(line).hexdigest()[:32]] = json.loads(line)
-    for n,(data,size,summary,events) in enumerate(s.captures,1):
+    resets = []
+    for n,(data,raw,summary,events) in enumerate(s.captures,1):
+        size = len(raw)
+        assert canonical(data)==raw, "unexpected wire encoding"
+        if summary or (n>1 and s.captures[n-2][2]):
+            resets.append(n)
         assert data["model"]==ASTRA and data["reasoning"]["effort"]=="medium"
-        settings = {k:v for k,v in data.items() if k not in ("input","tools")}
+        settings = {k:v for k,v in data.items() if k not in ("input","tools","instructions")}
         tools = data.get("tools",[])
         items = [("settings",settings)] + [(f"schema[{i}]",v) for i,v in enumerate(tools)]
+        if "instructions" in data:
+            items.append(("instructions",data["instructions"]))
         for i,v in enumerate(data["input"]):
             kind = v.get("role",v.get("type"))
             items.append((f"input[{i}]:{kind}",v))
@@ -466,15 +475,23 @@ def verify_cache(s,repo,call,receipt):
                                "--limit","400","--budget","8000").stdout
                     assert [re.sub(r"^\d+: ","",line) for line in out.splitlines()]==row["output"].splitlines()
                     recovered.add(key)
-        common = next((i for i,(a,b) in enumerate(zip(previous,items)) if a!=b),min(len(previous),len(items)))
+        common = next((i for i,(a,b) in enumerate(zip(previous,items)) if canonical(a)!=canonical(b)),
+                      min(len(previous),len(items)))
         first = items[common][0] if common<len(items) else "end"
         if previous and not common:
             old = previous[0][1]
             first += ":"+",".join(sorted(k for k in settings.keys() | old.keys()
                                         if k not in settings or k not in old or settings[k]!=old[k]))
-        if common<len(previous):
+        if common<len(previous) and n not in resets:
             breaks.append((n,first))
+        if previous and n not in resets and s.arm in ("base","after"):
+            assert len(items)>len(previous)
         prefix = sum(len(canonical(v)) for _,v in items[:common])
+        if s.manifest:
+            with s.manifest.open("a") as out:
+                print(compact_json(dict(case=s.case,arm=s.arm,request=n,summary=summary,
+                    bytes=size,sha=fingerprint(data),prefix_bytes=prefix,common=common,first=first,
+                    items=[(kind,len(canonical(v)),fingerprint(v)) for kind,v in items])),file=out)
         changed = schema!=fingerprint(tools)
         schema = fingerprint(tools)
         total += size
@@ -483,13 +500,17 @@ def verify_cache(s,repo,call,receipt):
             normal.append(data)
         diff = "→".join(f"{fingerprint(seq[common][1])}/{len(canonical(seq[common][1]))}B"
                         if common<len(seq) else "-" for seq in (previous,items))
+        if n==1:
+            core = [t for t in tools if not t["name"].startswith("opencode_")]
+            print(f"{s.case}/{s.arm} schema_bytes={len(canonical(tools))} "
+                  f"optional_bytes={len(canonical(tools))-len(canonical(core))}")
         print(f"{s.case}/{s.arm} #{n} sha={fingerprint(data)} settings={fingerprint(settings)} "
               f"schema={schema}{'*' if changed else ''} bytes={size} prefix={common}/{len(previous)}:{prefix}B "
               f"first={first} {diff} events={','.join(events[cursor:])}",flush=True)
         cursor = len(events)
         previous = items
     print(f"{s.case}/{s.arm} requests={len(s.captures)} input_bytes={total} result_bytes={results} "
-          f"compactions={count} recovered={len(recovered)} breaks={breaks} "
+          f"compactions={count} recovered={len(recovered)} breaks={breaks} resets={resets} "
           f"end={','.join(s.trace.read_text().splitlines()[cursor:])}",flush=True)
     assert not s.queue and len(normal)==len(s.replay)+1
     assert "prompt_cache_key" in normal[0]
@@ -505,12 +526,35 @@ def verify_cache(s,repo,call,receipt):
         assert "After compaction" in resumed and SUMMARY.splitlines()[0] in resumed
         assert ("receipt="+receipt in resumed)==(s.case!="dirty")
         assert ("verification unavailable" in resumed)==(s.case=="dirty")
-        if s.arm=="after":
+        if s.arm in ("base","after"):
+            if s.case=="threshold":
+                assert breaks in ([],[(2,"settings:max_output_tokens")])
+                assert canonical(normal[1]["input"][:len(normal[0]["input"])])==canonical(normal[0]["input"])
+                assert canonical(normal[1]["tools"])==canonical(normal[0]["tools"])
+            else:
+                assert not breaks
             events = s.trace.read_text().splitlines()
             source = "manual" if s.case=="threshold" else "auto"
             assert events.count("threshold")==int(source=="manual")
             assert events.count("session.compaction.ended:"+source)==count
+            assert events.count("summary")==count
+            assert sum(e.startswith("session.compaction.started:") for e in events)==count
+            assert [i for i,c in enumerate(s.captures) if c[2]]==([2] if s.case=="threshold" else sorted(s.large))
+            for i,(_,_,summary,_) in enumerate(s.captures):
+                if summary:
+                    resume = compact_json(s.captures[i+1][0]["input"])
+                    assert resume.count("After compaction")==1
+                    assert ("receipt="+receipt in resume)==(s.case!="dirty")
+                    assert ("verification unavailable" in resume)==(s.case=="dirty")
             assert "fixture data" in resumed and resumed.count("After compaction")==1
+            assert any("fixture data" in str(v.get("output")) for v in normal[-1]["input"]
+                       if v.get("type")=="function_call_output")
+            if s.case=="resume":
+                results = [compact_json(v["output"]) for v in normal[-1]["input"]
+                           if v.get("type")=="function_call_output"]
+                assert len(results)==6 and "fixture data" in results[0]
+                assert "unchanged" in results[-1] and len(recovered)==1
+                assert compact_json(records[next(iter(recovered))]["output"])==results[0]
             assert "After compaction" not in compact_json(normal[-1]["input"][0])
             assert normal[-1]["input"][:len(normal[-2]["input"])]==normal[-2]["input"]
             if s.case!="dirty":
@@ -525,7 +569,7 @@ def verify_cache(s,repo,call,receipt):
     if s.case in ("boundary","warm"):
         if s.arm=="before":
             assert breaks[0]==(16,"input[3]:function_call_output")
-        elif s.arm=="after":
+        elif s.arm in ("base","after"):
             assert len(recovered)==1 and "log read" in outputs[0] and len(outputs[0])<600
             assert "inventory-record-090" in records[next(iter(recovered))]["output"]
             if s.case=="warm":
@@ -534,7 +578,7 @@ def verify_cache(s,repo,call,receipt):
     if s.case in ("reads","nudge"):
         if s.arm=="before" and s.case=="nudge":
             assert breaks[0]==(3,"input[0]:developer")
-        if s.arm=="after":
+        if s.arm in ("base","after"):
             assert "fixture data" in outputs[0] and "unchanged" in outputs[-3]
             assert len(outputs[-3])<len(outputs[0]) and len(recovered)==1
             assert len(records)==len(outputs)-1 and "changed" in outputs[-1]
@@ -545,9 +589,35 @@ def verify_cache(s,repo,call,receipt):
         assert "denied" in outputs[0] and "selected opencode_models" in outputs[1]
     if s.case=="guard":
         assert "[loop-guard]" in compact_json(normal[3])
-        if s.arm=="after":
+        if s.arm in ("base","after"):
             assert compact_json(final).count("[loop-guard]")==1
             assert "[loop-guard]" in compact_json(normal[3]["input"][-1])
+    if s.case=="ranges":
+        for text in outputs[1:3]:
+            if "unchanged" in text:
+                key = re.search(r"log read ([a-f0-9]{32})",text)[1]
+                assert key in recovered and compact_json(records[key]["output"])==outputs[0]
+            else:
+                assert text==outputs[0]
+        assert "fixture data" in outputs[0] and "fixture data" in outputs[3]
+        assert "changed" in outputs[-1] and "unchanged" not in outputs[-1]
+        if s.arm=="after":
+            assert len(recovered)==1 and all("unchanged" in text for text in outputs[1:3])
+    if s.case=="late":
+        assert all("fixture data" in text for text in outputs[:20])
+        assert "denied" in outputs[20] and "selected opencode_models" in outputs[21]
+        assert "exit=101" in outputs[22] and "src/lib.rs:22" in outputs[22]
+        key = re.search(r"log=([a-f0-9]{32})",outputs[22])[1]
+        session = next(row["sessionID"] for row in records.values() if key in row["output"])
+        failure = call("bin/agent","log","read",key,"5001-5003","--handoff",session).stdout
+        assert "src/lib.rs:22" in failure and "FAILED" in failure
+        assert "load it first" in outputs[23]
+        assert "selected opencode_list_mcp_resources" in outputs[24]
+        assert any(row["tool"]=="opencode_list_mcp_resources" and not row["failed"]
+                   and compact_json(row["output"])==outputs[25] for row in records.values())
+        assert "load it first" in outputs[26]
+        assert (Path(s.work)/"calls").read_text()=="test fail\n"
+        assert not any(t["name"]=="opencode_read_mcp_resource" for d in normal for t in d["tools"])
 
 
 def cache_suite(server,cases):
@@ -567,16 +637,26 @@ def cache_suite(server,cases):
         "threshold": ([read,read,read],None),
         "dirty": ([read,read],None),
         "later": ([read,read,read],None),
+        "resume": ([read,read]+[shell(f"echo {i}") for i in range(4)]+[read],None),
+        "ranges": ([read,("read",{"path":"src/data","offset":1}),
+                    ("read",{"offset":1,"path":"src/data"}),("read",{"path":"src/data","offset":2}),
+                    shell("echo changed >> src/data"),read],None),
+        "late": ([("read",{"path":"src/data","offset":i}) for i in range(1,21)]+[
+            shell("bin/agent tools load opencode_read_mcp_resource"),
+            shell("bin/agent tools load opencode_models"),shell("bin/agent "+TASKS[2].steps[0][0]),
+            ("opencode_list_mcp_resources",{}),shell("bin/agent tools load opencode_list_mcp_resources"),
+            ("opencode_list_mcp_resources",{}),("opencode_models",{})],None),
     }
     for case in cases or scripts:
         server.case = case
         server.replay,control = scripts[case]
-        server.large = {"compact":{1},"threshold":{1},"dirty":{1},"later":{1,3}}.get(case,set())
+        server.large = {"compact":{1},"threshold":{1},"dirty":{1},"later":{1,3},"resume":{1}}.get(case,set())
         task = TASKS[5] if case=="dirty" else TASKS[4] if server.large else TASKS[6]
         with tempfile.TemporaryDirectory() as root:
             server.work = str(Path(root)/"work")
             startup = None
-            for arm in ("before",control,"after"):
+            paired = server.paired or case in ("ranges","late","resume")
+            for arm in (("base","after") if paired else ("before",control,"after")):
                 if not arm or case in ("dirty","later","threshold") and arm=="before":
                     continue
                 server.arm = arm
@@ -584,8 +664,18 @@ def cache_suite(server,cases):
                 probe("runner",server,arm!="after",task)
                 initial = server.captures[0][0]
                 fixed = {k:v for k,v in initial.items() if k not in ("tools","prompt_cache_key")}
-                assert startup is None or fixed==startup
-                startup = fixed
+                if paired:
+                    fixed["tools"] = [{k:v for k,v in t.items() if k!="description" or
+                                       not t["name"].startswith("opencode_")} for t in initial["tools"]]
+                    size = len(canonical(initial["tools"]))
+                    total = sum(len(raw) for _,raw,_,_ in server.captures)
+                    if arm=="base":
+                        base_size = size
+                        base_total = total
+                    else:
+                        assert size < base_size and total < base_total
+                assert startup is None or canonical(fixed)==startup
+                startup = canonical(fixed)
                 shutil.rmtree(server.work)
 
 
@@ -594,10 +684,14 @@ if __name__=="__main__":
     parser.add_argument("roles",nargs="*",help="roles for the original surface probe (default: all)")
     parser.add_argument("--tasks",action="store_true",help="run the four installed runner workloads instead")
     parser.add_argument("--cache",action="store_true",help="Responses loopback A/B; positional names select scripts")
+    parser.add_argument("--paired",action="store_true",help="compare cache scripts against 3e21be92")
+    parser.add_argument("--manifest",type=Path,help="write ordered Responses item sizes and hashes as JSONL")
     parser.add_argument("--batch",action="store_true",help="also run lookup with one mixed get (tasks only)")
     parser.add_argument("--o200k-cache",type=Path,help="prewarmed local o200k_base rank file (tasks only)")
     parser.add_argument("--max-system-bytes",type=int,help="system text ceiling for this OpenCode version (tasks only)")
     args = parser.parse_args()
+    if (args.paired or args.manifest) and not args.cache:
+        parser.error("--paired and --manifest require --cache")
     if args.cache and args.tasks:
         parser.error("choose either --cache or --tasks")
     if args.tasks and args.roles:
@@ -616,6 +710,10 @@ if __name__=="__main__":
         threading.Thread(target=server.serve_forever,daemon=True).start()
         try:
             if args.cache:
+                server.paired = args.paired
+                server.manifest = args.manifest
+                if server.manifest:
+                    server.manifest.touch(exist_ok=False)
                 cache_suite(server,args.roles)
             elif args.tasks:
                 for task in TASKS + ((BATCH,) if args.batch else ()):
@@ -625,5 +723,6 @@ if __name__=="__main__":
                     for baseline in (True,False):
                         probe(role,server,baseline)
         except subprocess.CalledProcessError as e:
-            print(e.stderr[-1000:])
+            if not args.cache:
+                print(e.stderr[-1000:])
             raise

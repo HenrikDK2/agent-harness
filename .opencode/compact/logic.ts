@@ -193,6 +193,12 @@ export const detectFailureStreak = (
 }
 
 const READ_TOOLS = new Set(["read", "view_file", "read_file"])
+// The native read still runs. This only locates a candidate for exact output
+// and retained-history verification. Keep unknown options and literal spaces.
+export function nativeReadRange(input: Record<string, unknown>) {
+  const options = {offset:1,...input}
+  return Object.entries(options).sort(([a],[b])=>a<b?-1:a>b?1:0)
+}
 const MUTATING_TOOLS = new Set(["edit", "write", "patch", "replace", "shell", "bash", "apply_patch"])
 
 // Returns a normalized file+range key for read calls so repeated unchanged reads can be flagged.

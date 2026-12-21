@@ -332,6 +332,21 @@ with tempfile.TemporaryDirectory() as td:
     if "compactions=0 stuck=0" not in mout_awk:
         errors.append(f"bin/branch awk metrics matched non-exact trueish bool: {mout_awk}")
 
+    for inp, read, write, hit in ((3,118790,20107,"85.5%"), (3,8578,131702,"6.1%"),
+                                  (0,0,0,"n/a"), (0,42,None,"n/a")):
+        row = dict(input=inp, cacheRead=read, branch="test", model="astra")
+        if write is not None:
+            row["cacheWrite"] = write
+        zeros = dict(input=0,cacheRead=0,cacheWrite=0,branch="test",model="astra")
+        (mdir / "steps.jsonl").write_text(json.dumps(row)+"\n"+(json.dumps(zeros)+"\n")*4)
+        for cmd in (branch_bin, str(nopy)):
+            report = subprocess.check_output([cmd, "metrics"], cwd=td, text=True)
+            raw = f"input={inp} cache_read={read} ({hit} hit) cache_write={write or 0}"
+            if (raw not in report or ("alert: cache_hit=" in report) != (hit=="6.1%")
+                    or (hit=="6.1%" and "alert: cache_hit=6.1%" not in report)
+                    or (cmd==branch_bin and report.count(f"\thit={hit}\t")!=2)):
+                errors.append(f"{cmd} cache accounting: {report}")
+
     # bin/agent read/find/outline strict <=8000 byte cap & invalid regex error
     minified = tmp / "min.js"
     minified.write_text("NEEDLE" + "x" * 12000 + "\n")

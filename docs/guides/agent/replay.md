@@ -28,4 +28,8 @@
 
 The host compacted after synthetic usage and a scripted summary. Only the clean next request recovered verification. Scripted assertions cover evidence and wire shape. Model token usage, retry rates, accepted answers and reviewer effort remain unmeasured.
 
+## Astra Medium
+
+`python3 tests/surface.py --cache --paired --manifest NEW.jsonl` compares the `3e21be92` plugin with working code. Prefix bytes sum matching serialized items (settings, schemas, instructions, input). Summaries reset history. `bin/branch metrics` divides reads by ordinary input plus cache reads and writes; incomplete or zero totals show `n/a`.
+
 See the [historical comparison](anima.md) for earlier baselines.
