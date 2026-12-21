@@ -186,6 +186,25 @@ export const placeNotices = <M extends Message>(messages: readonly M[], anchors:
 
 const DIAGNOSTIC = /\b(?:error|warn(?:ing)?|fail(?:ed|ure)?|panic(?:ked)?|exception|traceback|denied|receipt)\b|log=|exit[=:]/i
 
+// List files by folder: "src/ a.ts b.ts". Every name is kept, or the caller gets null.
+export function groupPaths(text: string): string | null {
+  const paths = text.replace(/\n$/,"").split("\n")
+  if (new Set(paths).size !== paths.length) return null
+  const folders = new Map<string,string[]>()
+  for (const file of paths) {
+    // Git quotes unusual names. Spaces would make the short form ambiguous.
+    if (!file || /[\s"]/.test(file) || file.endsWith("/")) return null
+    const cut = file.lastIndexOf("/")+1
+    const folder = file.slice(0,cut) || "./"
+    const names = folders.get(folder)
+    if (names) names.push(file.slice(cut))
+    else folders.set(folder,[file.slice(cut)])
+  }
+  return `[${paths.length} files by folder]\n${Array.from(folders,([folder,names])=>`${folder} ${names.join(" ")}`).join("\n")}`
+}
+// About 500 tokens. A longer listing costs more than it is likely to save.
+const GROUPED_MAX = 2000
+
 // Only reduce simple, complete text. Never summarize explicit evidence retrieval,
 // mixed content, diagnostics or calls whose exit status is unknown.
 export function firstDelivery(tool: string, command: unknown, result: unknown, text: string,
@@ -196,6 +215,11 @@ export function firstDelivery(tool: string, command: unknown, result: unknown, t
       content[0].text !== text || metadata?.truncated !== false) return
   const recover = `bin/agent log read ${receipt} --kind record`
   if (tool === "read" && duplicate && text.length > 120) return `[unchanged; ${recover}]`
+  if (tool === "shell" && text.length >= MASK_MIN_CHARS && metadata.exit === 0 && typeof command === "string" &&
+      /^git (?:ls-files|ls-tree)(?: [\w./:@^~-]+)*$/.test(command)) {
+    const grouped = groupPaths(text)
+    if (grouped && grouped.length <= GROUPED_MAX) return grouped.length < text.length ? grouped : undefined
+  }
   if ((tool !== "shell" && !coveringRead) || text.length < MASK_MIN_CHARS || DIAGNOSTIC.test(text)) return
   if (tool === "read" && coveringRead) return retainedTail(text,coveringRead,recover)
   if (tool !== "shell" || metadata.exit !== 0 ||

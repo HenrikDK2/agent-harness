@@ -49,7 +49,7 @@ REQUIRED = {
 class RunnerPolicyTest(unittest.TestCase):
     def test_project_template_keeps_shared_rules_mandatory(self) -> None:
         template = (ROOT / "AGENTS.md.template").read_text()
-        for rule in ("read in full via `read`", "failure → `BLOCKED <path>`",
+        for rule in ("read in full via `read`","except text already in your system prompt", "failure → `BLOCKED <path>`",
                      "All: [shared](docs/agents/rules/shared.md) and role prompt",
                      "Never weaken checks/tests", "Protected (explicit approval)",
                      "No publish, spend, feature removal or deletion without approval",

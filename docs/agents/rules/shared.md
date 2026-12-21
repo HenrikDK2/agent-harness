@@ -13,7 +13,7 @@ Required: [bin/agent](../../guides/agent/README.md) first (`find/read/outline/da
 - Update all refs to changed rules/names/numbers; escalate protected files to `lead`.
 - **Agent-first SDKs:** [agent-api](../checklists/agent-api.md) (Overview + cards first; sync facade, cards, `api_card_sync`).
 - Scannable, token-lean, structured `docs/` ([doc-audit](doc-audit.md)).
-- Never edit `.agent-harness/`; [update](../../../README.md#install). Re-read `RE-READ:` files. Load base first; `AGENTS.md` deltas and project overlays (rules/roles/checklists) extend it. Project wins on explicit contradiction only.
+- Never edit `.agent-harness/`; [update](../../../README.md#install). Re-read `RE-READ:` files. `AGENTS.md` and project overlays (rules/roles/checklists) extend base. Project wins on explicit contradiction only.
 - Domain/format names only; never `utils`/`helpers`/`misc`/`common`.
 - **Push (`lead` only):** worktrees stay local. Push `<base-branch>`/`main` after `ACCEPT`+checks/CI or for requested PR/handoff. Delete landed branches locally/remotely; `bin/branch prune-remotes --apply` once/wave (never unmerged/protected/base). Others return `<sha>`. Never force-push.
 

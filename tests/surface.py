@@ -190,6 +190,7 @@ class Fixture(BaseHTTPRequestHandler):
             n = len(results)
             if not n and self.server.schema is None:
                 self.server.schema = (names,len(compact_json(tools).encode()))
+                self.server.described = {t["function"]["name"]:len(t["function"]["description"].encode()) for t in tools}
                 self.server.policy = sum(len(m["content"].encode()) for m in messages if m["role"]=="system" and isinstance(m["content"],str))
             else:
                 self.server.results = results
@@ -352,12 +353,17 @@ fi
                 (repo/"src/x.py").write_text("def fetch(k): return k+43\n")
         cfg = repo/".opencode/opencode.jsonc"
         config = json.loads(re.sub(r"(?m)^\s*//.*","",cfg.read_text()))
-        config["agents"][role].update(mode="primary",model="fixture/probe")
+        # The plugin shortens known tool text for Claude by model name. This is still the loopback.
+        model = "claude-sonnet-5-6" if task is None and not baseline else "probe"
+        config["agents"][role].update(mode="primary",model="fixture/"+model)
         config["default_agent"] = role
         config["providers"] = {"fixture":dict(name="loopback",env=["PROBE_KEY"],
             package="@opencode/ai/providers/openai-compatible",
-            settings=dict(baseURL=f"http://127.0.0.1:{server.server_port}/v1"),models={"probe":{"name":"probe"}})}
+            settings=dict(baseURL=f"http://127.0.0.1:{server.server_port}/v1"),models={model:{"name":model}})}
         config["agents"][role]["permissions"].append(dict(action="shell",resource="cargo test --lib",effect="deny"))
+        if task is not None and getattr(server,"case",None) not in ("syntax","background"):
+            # Any configured server, even a disabled one, keeps the MCP tools these cases use.
+            config["mcp"] = {"servers":{"fixture":dict(type="local",command=["true"],disabled=True)}}
         if server.compact:
             config["providers"]["fixture"]["models"]["probe"]["limit"] = {"context":65536,"output":8192}
         if task and task.name=="discovery":
@@ -405,12 +411,17 @@ fi
             server.commands = ["bin/agent read AGENTS.md 1-1","true && rg missing | wc",
                                "bin/agent run --format cargo-test -- cargo test --lib",
                                "bin/agent run --format cargo-test -- cargo test --bins"]
-        run = call(shutil.which("opencode"),"--standalone","run","--auto","--agent",role,"-m","fixture/probe","fixture")
+        run = call(shutil.which("opencode"),"--standalone","run","--auto","--agent",role,"-m","fixture/"+model,"fixture")
         if not server.schema:
             raise RuntimeError(run.stderr[-600:])
         names,size = server.schema
         if not baseline:
             check_surface(role,names)
+            if task is None:
+                # Reviewed short text, and no MCP tools without a configured server.
+                expected = {"read":191,"shell":305,"skill":81}
+                assert {n:server.described[n] for n in expected if n in names}=={n:v for n,v in expected.items() if n in names}
+                assert role=="lead" or not [n for n in names if "_mcp_" in n],names
         if task:
             if server.compact:
                 assert sum("<template>" in data for data,_ in wire)==1
@@ -887,6 +898,8 @@ def verify_syntax(s,repo):
     history = [data["input"] for data,_,_,_ in s.captures]
     for old,new in zip(history,history[1:]):
         assert canonical(new[:len(old)])==canonical(old)
+    tools = [data["tools"] for data,_,_,_ in s.captures]
+    assert all(t==tools[0] for t in tools) and not [t for t in tools[0] if "_mcp_" in t["name"]]
     print(f"syntax/{s.arm} reported=2 silent=2 breaks=[]")
 
 
@@ -929,12 +942,24 @@ REWORDED = (
     ("(`find/read/outline`; indexed `get` batches names/IDs)",
      "(`find/read/outline/data`; indexed `around` = definition+uses, `get` batches names/IDs)"),
     (" before 200k auto-compaction (`input + cache.read + cache.write`)"," before 200k auto-compaction"),
+    ("Load base first; `AGENTS.md` deltas and project overlays (rules/roles/checklists) extend it.",
+     "`AGENTS.md` and project overlays (rules/roles/checklists) extend base."),
+    ("Skip unchanged rereads.","Skip unchanged rereads and files already in this prompt."),
 )
 
 
-def current_wording(text,pinned):
+# Phase 4 cases also compare the project file, not only its bindings.
+TEMPLATE = (("(never `outline`/`find`); failure","(never `outline`/`find`), except text already in your system prompt; failure"),)
+
+
+def reworded(server):
+    return REWORDED+(TEMPLATE if server.base==PHASE4 else ())
+
+
+def current_wording(text,server):
     """The policy as sent now. Any other difference from the base still fails."""
-    for old,new in REWORDED:
+    pinned = server.arm in ("base","together")
+    for old,new in reworded(server):
         assert (text.count(old),text.count(new)-text.count(old)*old.count(new))==((1,0) if pinned else (0,1))
         text = text.replace(old,new)
     return text
@@ -950,11 +975,15 @@ def paired_shape(server):
                   t["name"] not in ("patch","read","shell","skill")} for t in data.get("tools",[])]
         developer,*history = data["input"]
         if not summary:
-            developer = dict(developer,content=current_wording(developer["content"],server.arm in ("base","together")))
+            developer = dict(developer,content=current_wording(developer["content"],server))
         text = developer["content"]
-        assert text.count(server.project)==1
-        bindings = server.project.split("## Project bindings\n")[1].split("## Work\n")[0]
-        policy = dict(developer,content=text.replace(server.project,bindings))
+        project = server.project
+        if server.base==PHASE4 and not summary:
+            for old,new in TEMPLATE:
+                project = project.replace(old,new)
+        assert text.count(project)==1
+        bindings = project.split("## Project bindings\n")[1].split("## Work\n")[0]
+        policy = dict(developer,content=text.replace(project,bindings))
         if server.base==PHASE4:
             policy = developer
             tools = [dict(t) for t in data.get("tools",[])]
@@ -1118,7 +1147,7 @@ def cache_suite(server,cases):
                     elif server.base==PHASE4:
                         requests = sum(not c[2] for c in server.captures)
                         assert size==base_size and total==base_total+requests*sum(
-                            len(new.encode())-len(old.encode()) for old,new in REWORDED)
+                            len(new.encode())-len(old.encode()) for old,new in reworded(server))
                     else:
                         assert size<base_size and total<base_total
                 if arm not in ("planned","together"):
