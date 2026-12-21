@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+import weakref
 
 BIN = Path(__file__).resolve().parents[1]/"bin"
 entry = re.search(r"retrieval/[\w]+\.py", (BIN/"agent").read_text())
@@ -86,6 +87,24 @@ class Retrieval(unittest.TestCase):
         self.assertEqual(other.refresh(check=True),["a.py"])
         with self.assertRaisesRegex(ValueError,"stale"):
             other.source("a.py")
+
+    def test_native_parse_releases_lines(self):
+        class Lines(list):
+            pass
+
+        class Text(str):
+            def splitlines(self):
+                lines = Lines(super().splitlines())
+                self.lines = weakref.ref(lines)
+                return lines
+
+        def backend(text, *args):
+            self.assertIsNone(text.lines())
+            return [], [], ""
+
+        with patch("structure.python",backend), patch("rust.parser",True), patch("rust.extract",backend):
+            for lang in ("python","rust"):
+                self.assertEqual(parse(Text("\n"*100),lang),([], [], ""))
 
     def test_split_once(self):
         class Text(str):

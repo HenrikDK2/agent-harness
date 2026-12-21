@@ -215,8 +215,10 @@ def parse(text, lang):
         if any(len(line)>32_768 for line in lines):
             return [], [], "long lines; text only"
         if lang == "python":
+            del lines
             return python(text)
         if lang == "rust" and rust.parser:
+            del lines
             return rust.extract(text,item)
         if lang in ("notebook","json","yaml"):
             return structured(text,lang,lines)
