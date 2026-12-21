@@ -32,16 +32,37 @@ class Task:
     cargo_call: str = ""
 
 
+REFRESH = ("index refresh src", ("scoped", "files=2 parsed=2"))
+LOOKUP = Task("lookup", (
+    REFRESH,
+    ("symbol fetch src --source", ("k+42",)),
+    ("section Fetch src --source", ("Adds 42",)),
+))
+BATCH = Task("lookup-batch", (
+    REFRESH,
+    ("get fetch Fetch --scope src", ("k+42", "Adds 42")),
+))
 TASKS = (
-    Task("lookup", (
-        ("index refresh src", ("parsed=2",)),
-        ("symbol fetch src --source", ("k+42",)),
-        ("section Fetch src --source", ("Adds 42",)),
-    )),
+    LOOKUP,
     Task("pass", (("run --format cargo-test -- cargo test --bins", ("PASS log=",)),), "test --bins\n"),
     Task("fail", (("run --format cargo-test -- cargo test fail", ("exit=101", "src/lib.rs:22")),), "test fail\n"),
     Task("resume", (("log resume", ("goal: fetch key", "blockers: none recorded", "verified: cargo test --bins")),)),
 )
+
+
+def check_surface(role: str, names: list[str]) -> None:
+    required = {"read", "webfetch", "websearch"} if role == "scout" else {"read", "shell"}
+    if role == "lead":
+        required.add("subagent")
+    if role in {"worker", "worker-big", "runner"}:
+        required.update(("edit", "write"))
+    removed = {"grep", "glob"}
+    if role != "lead":
+        removed.add("classify")
+        removed.update(name for name in names if name.startswith(
+            ("automation_", "generate_", "opencode_session_", "opencode_worktree_")))
+    assert required.issubset(names), (role, required.difference(names))
+    assert removed.isdisjoint(names), (role, removed.intersection(names))
 
 
 def compact_json(value: object) -> str:
@@ -187,6 +208,8 @@ fi
         if not server.schema:
             raise RuntimeError(run.stderr[-600:])
         names,size = server.schema
+        if not baseline:
+            check_surface(role,names)
         if task:
             assert len(server.results) == len(task.steps), (task.name,server.results)
             for result, (command,facts) in zip(server.results,task.steps):
@@ -203,7 +226,6 @@ fi
         print(role,"base" if baseline else "agent",size,len(names),server.policy,flush=True)
         if baseline:
             return
-        assert "read" in names and not {"grep","glob"}.intersection(names)
         if role!="scout":
             first,second,third,fourth = map(str,server.results)
             assert "agent rules" in first and "bin/agent find" in second
@@ -218,11 +240,14 @@ if __name__=="__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("roles",nargs="*",help="roles for the original surface probe (default: all)")
     parser.add_argument("--tasks",action="store_true",help="run the four installed runner workloads instead")
+    parser.add_argument("--batch",action="store_true",help="also run lookup with one mixed get (tasks only)")
     parser.add_argument("--o200k-cache",type=Path,help="prewarmed local o200k_base rank file (tasks only)")
     parser.add_argument("--max-system-bytes",type=int,help="system text ceiling for this OpenCode version (tasks only)")
     args = parser.parse_args()
     if args.tasks and args.roles:
         parser.error("--tasks runs the runner only; omit roles")
+    if args.batch and not args.tasks:
+        parser.error("--batch requires --tasks")
     if not args.tasks and (args.o200k_cache is not None or args.max_system_bytes is not None):
         parser.error("--o200k-cache and --max-system-bytes require --tasks")
     if args.max_system_bytes is not None and args.max_system_bytes < 1:
@@ -235,7 +260,7 @@ if __name__=="__main__":
         threading.Thread(target=server.serve_forever,daemon=True).start()
         try:
             if args.tasks:
-                for task in TASKS:
+                for task in TASKS + ((BATCH,) if args.batch else ()):
                     probe("runner",server,False,task,counter,args.max_system_bytes)
             else:
                 for role in args.roles or ["lead","runner","worker","worker-big","reviewer","scout"]:

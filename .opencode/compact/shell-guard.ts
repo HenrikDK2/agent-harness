@@ -281,7 +281,8 @@ export const checkShellCommand = (command: string): ShellGuardResult => {
 
       if (activeWrapper !== null) {
         if (token === "--") {
-          if (activeWrapper === "git") continue
+          // Ending options does not consume timeout's required duration.
+          if (activeWrapper === "git" || wrapperPositionalToSkip > 0) continue
           activeWrapper = null
           wrapperPositionalToSkip = 0
           continue
@@ -321,7 +322,7 @@ export const checkShellCommand = (command: string): ShellGuardResult => {
       }
       if (COMMAND_PREFIXES.has(cmdName)) {
         activeWrapper = cmdName
-        wrapperPositionalToSkip = token === "timeout" ? 1 : 0
+        wrapperPositionalToSkip = cmdName === "timeout" ? 1 : 0
         continue
       }
 

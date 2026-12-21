@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { checkShellCommand, checkInspection } from "./shell-guard.ts"
+import { checkShellCommand, checkInspection, wrappedCargo } from "./shell-guard.ts"
 
 test("blocks cat, sed, head, tail in command positions", () => {
   const blocked = [
@@ -83,4 +83,17 @@ test("consumer inspection hook redirects searches without blocking review, full 
 test("blocks command wrapper executing denied tools", () => {
   assert.equal(checkShellCommand("command cat README.md").blocked, true)
   assert.equal(checkShellCommand("command -p head -n 5 README.md").blocked, true)
+})
+
+test("absolute timeout keeps inspection and runner checks in command position", () => {
+  const literal = "bin/agent run --format cargo-test -- cargo test --bins"
+  assert.equal(wrappedCargo(literal), "cargo test --bins")
+  for (const prefix of ["/usr/bin/timeout 5", "/usr/bin/timeout -s TERM -- 5s"]) {
+    const command = `${prefix} ${literal}`
+    assert.equal(wrappedCargo(command), undefined)
+    const runner = checkInspection("shell", {command})
+    assert.ok(runner.blocked && runner.command === "agent run", command)
+    assert.ok(checkInspection("bash", {command: `${prefix} rg needle`}).blocked)
+    assert.equal(checkShellCommand(`${prefix} echo rg`).blocked, false)
+  }
 })
