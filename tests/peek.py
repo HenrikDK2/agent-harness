@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -87,6 +88,55 @@ class Consumer(unittest.TestCase):
         self.assertIn("ambiguous",self.peek("context","feed",".","--budget","500"))
         self.peek("index","refresh","--file","app.rs")
         self.peek("index","status",".")
+
+    def test_capture(self):
+        stub = self.repo.parent/"cargo"
+        stub.write_text("""#!/bin/sh
+echo "$@" >> "$HOME/invocations"
+echo 'running 1 test'
+case "$2" in
+ slow) sleep 5 ;;
+ signal) kill -TERM $$ ;;
+ zero) echo 'test result: ok. 0 passed; 0 failed; 0 ignored;' ;;
+ skip) echo 'test result: ok. 1 passed; 0 failed; 1 ignored;' ;;
+ weird) echo 'done?' ;;
+ fail) echo 'thread x panicked at src/lib.rs:22' >&2
+       awk 'BEGIN{for(i=0;i<5000;i++) print "noise"}'
+       echo 'test result: FAILED. 0 passed; 1 failed; 0 ignored;'
+       exit 101 ;;
+ *) echo 'warning: example' >&2
+    echo 'test result: ok. 1 passed; 0 failed; 0 ignored;' ;;
+esac
+""")
+        stub.chmod(0o755)
+        self.env.update(PATH=str(stub.parent)+":"+self.env["PATH"],OPENCODE_SESSION_ID="session1",AGENT_ROLE="runner")
+        def capture(name):
+            return subprocess.run(["bin/agent","run","--format","cargo-test","--timeout","0.3" if name=="slow" else "5",
+                                   "--","cargo","test",name],cwd=self.repo,env=self.env,text=True,capture_output=True)
+        with ThreadPoolExecutor(4) as pool:
+            results = list(pool.map(capture,["--lib","fail","zero","skip","weird","slow","signal"]))
+        self.assertEqual([r.returncode for r in results],[0,101,3,3,3,124,143],results)
+        self.assertIn("warnings=1",results[0].stdout)
+        self.assertIn("src/lib.rs:22",results[1].stdout)
+        self.assertIn("UNKNOWN",results[4].stdout)
+        self.assertIn("TIMEOUT",results[5].stdout)
+        key = results[1].stdout.split("log=")[1].split()[0]
+        self.assertEqual(len(self.peek("log","list").splitlines()),7)
+        self.assertIn(":5003 test result: FAILED",self.peek("log","find","FAILED",key))
+        self.assertIn("panicked",self.peek("log","read",key,"1-2","5003-5003"))
+        self.assertLessEqual(len(self.peek("log","read",key,"1-5000","--budget","80","--json").encode()),80)
+        self.env.update(OPENCODE_SESSION_ID="review",AGENT_ROLE="reviewer")
+        self.assertIn("absent",self.peek("log","list"))
+        self.assertIn("101",self.peek("log","read",key,"--handoff","session1"))
+        self.assertNotEqual(capture("--lib").returncode,0)
+        self.env["AGENT_ROLE"]="runner"
+        self.peek("run","--format","cargo-test","--","sh","-c","true",fail=True)
+        self.assertNotEqual(capture("--config=unsafe").returncode,0)
+        self.env["XDG_CACHE_HOME"]=str(stub)
+        bad = capture("--lib")
+        self.assertNotEqual(bad.returncode,0)
+        self.assertNotIn("log=",bad.stdout)
+        self.assertEqual(len((stub.parent/"invocations").read_text().splitlines()),7)
 
     def test_structure(self):
         self.peek("index")
@@ -232,11 +282,20 @@ class Consumer(unittest.TestCase):
             const hooks = {}
             const hook = (key,handler) => { hooks[key] = handler }
             const close = await plugin.setup({
-              tool:{hook}, session:{hook}, event:{subscribe:()=>[]}
+              tool:{hook}, session:{hook}, event:{subscribe:()=>[]},
+              permission:{assert:({resources})=>{
+                assert.equal(resources[0],"cargo test --lib")
+                throw Error("command denied")
+              }}
             })
             const check = (tool,command) => hooks["execute.before"]({tool,input:{command}})
-            assert.throws(()=>check("shell","true && git grep word | wc"),/bin\\/peek find/)
-            assert.throws(()=>check("grep","word"),/bin\\/peek find/)
+            assert.throws(()=>check("shell","true && git grep word | wc"),/bin\\/agent find/)
+            assert.throws(()=>check("grep","word"),/bin\\/agent find/)
+            const command="bin/agent run --format cargo-test -- cargo test --lib"
+            for(const agent of ["reviewer","lead","worker","scout",undefined])
+              assert.throws(()=>hooks["execute.before"]({agent,tool:"shell",input:{command}}),/Runner only/)
+            assert.throws(()=>hooks["execute.before"]({agent:"runner",tool:"shell",input:{command}}),/command denied/)
+            assert.throws(()=>check("shell","true && "+command),/Runner only/)
             check("shell","bin/peek find word")
             check("shell","git diff 1234abcd..abcd1234")
             check("read","AGENTS.md")

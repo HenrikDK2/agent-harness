@@ -28,6 +28,7 @@ def arguments():
         "backlinks ID, broken, orphans, audit, resolve, note/stats/snapshot --session NAME"))
     p.add_argument("op", help="index refresh|status|resolve|invalidate [scope], symbol QUERY SCOPE, section QUERY [SCOPE], context QUERY SCOPE --budget BYTES, list, tree, docs, toc, symbols, get ID..., range FILE A-B")
     p.add_argument("args", nargs="*")
+    p.add_argument("--handoff",default="",help="log: explicitly read another session in this worktree")
     for opt in ("repo","sha", "scope", "path", "lang", "kind", "hash", "session","focus","fact","next","edit","file"):
         p.add_argument("--"+opt, default="")
     p.add_argument("--field",choices=["all","name","qualified","signature","doc"],default="all")
@@ -258,6 +259,12 @@ def retrieve(db, a):
 
 
 def run(a):
+    if a.op=="log":
+        from artifacts import lookup
+        if a.repo or a.session or not 32<=a.budget<=8000 or not 1<=a.limit<=400 or a.offset<0:
+            raise ValueError("use current worktree, --handoff SESSION, valid budget and page")
+        yield from lookup(a)
+        return
     if a.repo:
         os.chdir(a.repo)
     if not 32 <= a.budget <= 8000 or not 1 <= a.limit <= 400 or not 0 <= a.offset <= sys.maxsize-401:
@@ -313,6 +320,18 @@ if __name__ == "__main__":
     os.umask(0o077)
     budget = 4000
     try:
+        if sys.argv[1:2]==["run"]:
+            from capture import capture
+            p = Parser(prog="bin/agent run",allow_abbrev=False)
+            p.add_argument("--format",choices=["cargo-test"],required=True)
+            p.add_argument("--timeout",type=float,default=900)
+            if "--" not in sys.argv:
+                raise ValueError("expected -- cargo test [ARGS...]")
+            split = sys.argv.index("--")
+            opts = p.parse_args(sys.argv[2:split])
+            rc,rows = capture(sys.argv[split+1:],opts.timeout)
+            sys.stdout.write(render(rows,budget))
+            sys.exit(rc)
         for i,arg in enumerate(sys.argv[1:],1):
             if arg=="--budget" and i+1<len(sys.argv) or arg.startswith("--budget="):
                 raw = sys.argv[i+1] if arg=="--budget" else arg.split("=",1)[1]

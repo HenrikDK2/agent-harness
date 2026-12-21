@@ -31,7 +31,7 @@ import {
   requestedSubagentBand,
   routeSubagentInput,
 } from "./router.ts"
-import { checkInspection } from "./shell-guard.ts"
+import { checkInspection, wrappedCargo } from "./shell-guard.ts"
 
 const safeId = (id: string): string => id.replace(/[^a-zA-Z0-9._-]/g, "_")
 
@@ -304,6 +304,7 @@ export default Plugin.define({
       }
     }
 
+    const activeRoles = new Map<string,string>()
     // 0. Token-aware shell guard + Band 1/2/3 subagent routing before tool execution.
     await ctx.tool.hook("execute.before", (event: any) => {
       const sessionID = String(event.sessionID ?? "unknown")
@@ -314,7 +315,14 @@ export default Plugin.define({
       }
 
       const verdict = checkInspection(tool, input)
-      if (verdict.blocked) throw new Error(verdict.reason)
+      if (verdict.blocked) {
+        const wrapped = verdict.command === "agent run" && typeof input?.command === "string"
+          ? wrappedCargo(input.command) : undefined
+        const role = event.agent ?? activeRoles.get(sessionID)
+        if (!wrapped || !input || role !== "runner" || !ctx.permission?.assert) throw new Error(verdict.reason)
+        input.command = "AGENT_ROLE=runner " + input.command
+        return ctx.permission.assert({sessionID, agent: role, action: "shell", resources: [wrapped], save: [wrapped]})
+      }
 
       if ((tool === "subagent" || tool === "task") && input) {
         const sessionRouter = routers.forSession(sessionID)
@@ -424,6 +432,7 @@ export default Plugin.define({
     //    and inject stop-loss nudges for stuck loops, failure streaks, or repeated unchanged reads.
     await ctx.session.hook("context", (event: any) => {
       const sessionID = String(event.sessionID ?? "unknown")
+      if (typeof event.agent === "string") setBounded(activeRoles,sessionID,event.agent,MAX_SESSION_ENTRIES)
       if (event.model !== undefined) {
         maybeBindDetectedProfile(sessionID, event.model, "context")
       }

@@ -1,7 +1,7 @@
-const SEARCH = new Set(["rg", "grep", "egrep", "fgrep", "ag", "ack", "git grep"])
+const SEARCH = new Set(["rg", "grep", "egrep", "fgrep", "ag", "ack", "git grep","zgrep","ripgrep"])
 const TREE = new Set(["find", "fd", "tree"])
 export const DENIED_SHELL_COMMANDS = new Set([
-  ...SEARCH, ...TREE, "cat", "sed", "head", "tail", "less", "more", "bat", "nl", "tac",
+  ...SEARCH, ...TREE, "cat", "sed", "head", "tail", "less", "more", "bat", "nl", "tac", "batcat", "zcat", "gsed",
 ])
 
 const COMMAND_PREFIXES = new Set([
@@ -314,6 +314,11 @@ export const checkShellCommand = (command: string): ShellGuardResult => {
       }
 
       const cmdName = baseCommandName(token)
+      if (cmdName === "agent") {
+        const rest = src.slice(i).trimStart()
+        if (/^run(?:\s|$)/.test(rest) || /^['"$`\\]/.test(rest) || /^r['"\\$`]/.test(rest))
+          return "agent run"
+      }
       if (COMMAND_PREFIXES.has(cmdName)) {
         activeWrapper = cmdName
         wrapperPositionalToSkip = token === "timeout" ? 1 : 0
@@ -336,14 +341,21 @@ export const checkShellCommand = (command: string): ShellGuardResult => {
 }
 
 const denyInspection = (command: string): ShellGuardResult => {
+  if (command === "agent run")
+    return { blocked: true, command, reason: "Runner only: use a standalone bin/agent run --format cargo-test -- cargo test … with authorized literal arguments." }
   const replacement = SEARCH.has(command) ? "find PATTERN [PATH]" :
-    TREE.has(command) ? "tree [--path PATH] (after bin/peek index)" : "read FILE START-END"
+    TREE.has(command) ? "tree [--path PATH] (after bin/agent index refresh)" : "read FILE START-END"
   return {
     blocked: true,
     command,
-    reason: `Use bin/peek ${replacement} instead of ${command}. Keep required full reads in the read tool.`,
+    reason: `Use bin/agent ${replacement} instead of ${command}. Keep required full reads in the read tool.`,
   }
 }
+
+// Keep authorization and execution unambiguous: no shell expansion, chains,
+// quoting, redirects or wrapper options in host-mediated capture.
+export const wrappedCargo = (command: string): string | undefined =>
+  /^bin\/agent run --format cargo-test(?: --timeout \d+(?:\.\d+)?)? -- (cargo test(?: [A-Za-z0-9_:.,=+-]+)*)$/.exec(command)?.[1]
 
 export const checkInspection = (tool: string, input?: Record<string, unknown>): ShellGuardResult => {
   if (tool === "grep" || tool === "glob") return denyInspection(tool === "grep" ? tool : "find")

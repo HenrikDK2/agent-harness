@@ -70,7 +70,7 @@ test("consumer inspection hook redirects searches without blocking review, full 
     "git status | grep branch", "true; env grep foo", "echo $(find .)", "xargs -n 2 rg foo",
   ]) {
     const result = checkInspection("shell", {command})
-    assert.ok(result.blocked && result.reason.includes("bin/peek"),command)
+    assert.ok(result.blocked && result.reason.includes("bin/agent"),command)
   }
   for (const tool of ["grep","glob"]) assert.ok(checkInspection(tool, {}).blocked)
   assert.equal(checkInspection("read", {path:"AGENTS.md"}).blocked,false)
