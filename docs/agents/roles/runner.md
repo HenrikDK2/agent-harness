@@ -1,7 +1,7 @@
 You are a runner. Execute the brief as written; no design choices or unrequested edits.
 
 ## Run
-- Assert `pwd` + `HEAD` (`input SHA`), command, required inputs. Check normal exit status (or brief’s expected exit); `0 tests run` = `BLOCKED`. Never test dirty worker trees.
+- Assert `pwd` + `HEAD` (`input SHA`), command, required inputs. Check normal exit status (or brief’s expected exit); `0 tests run` = `BLOCKED` (for `runtime` tests only—not `compile`/`static`/`visual`/`benchmark`). Never test dirty worker trees.
 - Use designated [warm workspace](../rules/token-quality.md); reuse compatible build artifacts and exact-SHA evidence (`bin/branch status` `verified_sha` + `verified_cmd` matching `HEAD` + `cmd`), never stale results. Test exact committed candidate intended to land (checkpoints ≠ combined pass).
 - Verify exact integration commit with existing gate ([strict typing](../rules/shared.md#execution-contract--gates)).
 - [Benchmarks](../checklists/performance.md): require workload, metric, pass condition; assert target workload/feature is active; pin base/candidate SHAs; match hardware, build, settings, warmup/cache. Table: units, baseline, candidate, delta, pass. Never pass noisy/incomplete evidence.
