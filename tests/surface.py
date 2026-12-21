@@ -9,7 +9,7 @@ after a full prefix is an append. A schema hash marked * is new or changed.
 Settings include cache and continuation controls; per-session keys are compared
 within each run and left to the host. No request bodies or headers are logged.
 --cache host-limit isolates max_output_tokens with plugins and auto-compaction off.
---cache --paired --batch pins Phase 3, checks unchanged calls and compares planned reads.
+--cache --paired --batch pins Phase 4, checks unchanged calls and compares planned reads.
 
 Separate provider protocol (approval required; no live mode here): one fresh
 session per arm, PRE_CACHE plugin vs working plugin, same host, runner, startup
@@ -45,7 +45,7 @@ ROOT = Path(__file__).resolve().parents[1]
 BASE = "34a16f73a9a71d95f500768188f277b90a1597f4"
 PRE_CACHE = "528af47a1b09a1a77032dbf393df804b313af3bc"
 WARM_BASE = "0029f266db81c41c7358ff80f8841d104586bd5f"
-PHASE3 = "dd1d44b995982e142f0e7d3845ef6466aabda0f3"
+PHASE4 = "65ba5a1792571638ab58fb9f6806c2c0e6121008"
 INSTALL = ("bin","docs","AGENTS.md.template",".opencode","install.sh")
 ASTRA = "gpt-6.3-astra"
 SUMMARY = """## Objective
@@ -677,7 +677,7 @@ def verify_cache(s,repo,call,receipt):
     final = normal[-1]
     outputs = [compact_json(i["output"]) for i in final["input"] if i.get("type")=="function_call_output"]
     assert len(outputs)==len(s.replay)
-    if s.case in ("warm","late","mixed","excerpts") and s.base==PHASE3:
+    if s.case in ("warm","late","mixed","excerpts") and s.base==PHASE4:
         check_plan(s,repo,final,records)
     if s.case in ("boundary","warm"):
         if s.arm=="before":
@@ -781,8 +781,17 @@ def paired_shape(server):
         assert text.count(server.project)==1
         bindings = server.project.split("## Project bindings\n")[1].split("## Work\n")[0]
         policy = dict(developer,content=text.replace(server.project,bindings))
-        if server.base==PHASE3:
-            tools,policy = data.get("tools",[]),developer
+        if server.base==PHASE4:
+            policy = developer
+            tools = [dict(t) for t in data.get("tools",[])]
+            if not summary:
+                # Check both exact descriptions before comparing all other schema fields.
+                shell, = [t for t in tools if t["name"]=="shell"]
+                description = shell.pop("description").encode()
+                expected = ("d437a005abc7d55cb6b89af2e57f8ad044f8354d7382ecfd5d82f9fd7981dc1c"
+                            if server.arm in ("base","together") else
+                            "2de6306b0965328f9f6d27fb86eb3ddbc7c004e1cfcda1fb570e9f2b35e641e8")
+                assert len(description)==305 and hashlib.sha256(description).hexdigest()==expected
         # Receipts and session IDs vary. Check exact calls and evidence;
         # verify_cache validates the actual output and recovery in each arm.
         items = [re.sub(r"\b[a-f0-9]{32}\b","<receipt>",compact_json(v)) for v in history]
@@ -836,7 +845,7 @@ def cache_suite(server,cases):
             ("opencode_list_mcp_resources",{}),("opencode_models",{})],None),
     }
     plans = {}
-    if server.base==PHASE3:
+    if server.base==PHASE4:
         # The read coordinates are known before execution, with no intervening edits.
         plans["warm"] = scripts["warm"][0][:3]
         plans["late"] = scripts["late"][0][:1]+scripts["late"][0][20:]
@@ -896,7 +905,7 @@ def cache_suite(server,cases):
                     elif arm=="planned":
                         assert size==base_size and total<base_total
                         compare_plan(case,original,fixed["shape"])
-                    elif server.base==PHASE3:
+                    elif server.base==PHASE4:
                         assert size==base_size and total==base_total
                     else:
                         assert size<base_size and total<base_total
@@ -913,7 +922,7 @@ if __name__=="__main__":
     parser.add_argument("--cache",action="store_true",help="Responses loopback A/B; positional names select scripts")
     parser.add_argument("--paired",action="store_true",help="compare cache scripts against 0029f26")
     parser.add_argument("--manifest",type=Path,help="write ordered Responses item sizes and hashes as JSONL")
-    parser.add_argument("--batch",action="store_true",help="mixed get with --tasks; Phase 3 + planned reads with --cache --paired")
+    parser.add_argument("--batch",action="store_true",help="mixed get with --tasks; Phase 4 + planned reads with --cache --paired")
     parser.add_argument("--o200k-cache",type=Path,help="prewarmed local o200k_base rank file (tasks only)")
     parser.add_argument("--max-system-bytes",type=int,help="system text ceiling for this OpenCode version (tasks only)")
     args = parser.parse_args()
@@ -938,7 +947,7 @@ if __name__=="__main__":
         try:
             if args.cache:
                 server.paired = args.paired
-                server.base = PHASE3 if args.batch else WARM_BASE
+                server.base = PHASE4 if args.batch else WARM_BASE
                 server.manifest = args.manifest
                 if server.manifest:
                     server.version = subprocess.check_output(["opencode","--version"],text=True).strip()
