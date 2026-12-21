@@ -2,8 +2,25 @@
 
 Tasks count compact JSON request objects and response deltas, not SSE framing or
 reported usage. Pass --o200k-cache an already cached rank file to also count tokens.
+
+--cache [boundary warm reads nudge tools guard compact threshold dirty later]
+uses the installed OpenAI Responses adapter and synthetic usage. The first item
+after a full prefix is an append. A schema hash marked * is new or changed.
+Settings include cache and continuation controls; per-session keys are compared
+within each run and left to the host. No request bodies or headers are logged.
+
+Separate provider protocol (approval required; no live mode here): one fresh
+session per arm, PRE_CACHE plugin vs working plugin, same host, runner, startup
+files, permissions, fixture inventory and openai/gpt-6.3-astra#medium. Request
+the boundary script in order, one tool per turn, then ask for the middle path
+and failing exit status. Allow one receipt lookup in either arm. Check all
+15 actions, evidence and permission decisions; flag divergent actions. Cap each
+arm at 18 requests including retries, 5 minutes and $2, stopping the pair on
+any cap. Compare ordinary input, cache reads/writes, output, actual cost, elapsed
+time and retries per request and in total. Report incomplete runs separately.
 """
 import argparse
+from contextlib import nullcontext
 from collections.abc import Callable
 from dataclasses import dataclass
 import hashlib
@@ -23,6 +40,35 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 BASE = "34a16f73a9a71d95f500768188f277b90a1597f4"
+PRE_CACHE = "528af47a1b09a1a77032dbf393df804b313af3bc"
+ASTRA = "gpt-6.3-astra"
+SUMMARY = """## Objective
+- Check fetch
+
+## Requirements
+- (none)
+
+## Decisions
+- (none)
+
+## Work State
+### Completed
+- Read file
+
+### Active
+- Verify
+
+### Blocked
+- (none)
+
+## Next Move
+1. Check ledger
+
+## Relevant Files
+- `src/x.py`: fetch
+
+## Important Context
+- (none)"""
 
 
 @dataclass(frozen=True)
@@ -113,7 +159,10 @@ class Fixture(BaseHTTPRequestHandler):
         pass
 
     def do_POST(self):
-        data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        raw = self.rfile.read(int(self.headers["Content-Length"]))
+        data = json.loads(raw)
+        if getattr(self.server,"replay",None):
+            return self.respond(data,raw)
         tools = data.get("tools",[])
         messages = data.get("messages",[])
         delta = {"content":"ok"}
@@ -137,7 +186,7 @@ class Fixture(BaseHTTPRequestHandler):
         if self.server.wire is not None:
             self.server.wire.append((compact_json(data),compact_json(delta)))
         if self.server.compact and any("<template>" in str(m.get("content")) for m in messages):
-            delta = {"content":"## Objective\n- Check fetch\n\n## Requirements\n- (none)\n\n## Decisions\n- (none)\n\n## Work State\n### Completed\n- Read file\n\n### Active\n- Verify\n\n### Blocked\n- (none)\n\n## Next Move\n1. Check ledger\n\n## Relevant Files\n- `src/x.py`: fetch\n\n## Important Context\n- (none)"}
+            delta = {"content":SUMMARY}
             self.server.wire[-1] = (compact_json(data),compact_json(delta))
         self.send_response(200)
         self.send_header("Content-Type","text/event-stream")
@@ -150,10 +199,46 @@ class Fixture(BaseHTTPRequestHandler):
             self.wfile.write(("data: "+json.dumps(frame)+"\n\n").encode())
         self.wfile.write(b"data: [DONE]\n\n")
 
+    def respond(self,data,raw):
+        s = self.server
+        normal = any(t.get("name")=="shell" for t in data.get("tools",[]))
+        summary = "<template>" in str(data["input"])
+        s.captures.append((data,len(raw),summary,s.trace.read_text().splitlines()))
+        n = len(s.captures)
+        call = normal and not summary and bool(s.queue)
+        if call:
+            name,args = s.queue.pop(0)
+            item = dict(type="function_call",id=f"fc_{n}",call_id=f"call_{n}",name=name,
+                        arguments=compact_json(args),status="completed")
+        else:
+            text = SUMMARY if summary else "ok"
+            item = dict(type="message",id=f"msg_{n}",role="assistant",status="completed",
+                        content=[dict(type="output_text",text=text,annotations=[])])
+        tokens = 200001 if s.large and (summary or n in s.large) else 100
+        response = dict(id=f"resp_{n}",object="response",model=ASTRA,created_at=1,
+                        status="completed",output=[item],usage=dict(input_tokens=tokens,
+                        output_tokens=5,total_tokens=tokens+5))
+        self.send_response(200)
+        self.send_header("Content-Type","text/event-stream")
+        self.end_headers()
+        def emit(kind,**kw):
+            frame = dict(type="response."+kind,**kw)
+            self.wfile.write(f"event: response.{kind}\ndata: {compact_json(frame)}\n\n".encode())
+        emit("created",response=dict(response,status="in_progress",output=[]))
+        start = dict(arguments="") if call else dict(content=[])
+        emit("output_item.added",output_index=0,item=dict(item,status="in_progress",**start))
+        if call:
+            emit("function_call_arguments.delta",output_index=0,item_id=item["id"],delta=item["arguments"])
+        else:
+            emit("output_text.delta",output_index=0,item_id=item["id"],content_index=0,delta=text)
+        emit("output_item.done",output_index=0,item=item)
+        emit("completed",response=response)
+
 
 def probe(role,server,baseline,task: Task | None = None,
           counter: Callable[[str], int] | None = None,max_system_bytes: int | None = None) -> None:
-    with tempfile.TemporaryDirectory() as work:
+    # Reuse the same absolute path in independent, fresh installs for cache A/B.
+    with (nullcontext(server.work) if hasattr(server,"work") else tempfile.TemporaryDirectory()) as work:
         repo = Path(work)/"consumer"
         repo.mkdir()
         env = dict(PATH=work+":"+os.environ["PATH"],HOME=work,PROBE_KEY="fixture",AGENT_HARNESS_NO_SYNC="1",
@@ -169,7 +254,21 @@ def probe(role,server,baseline,task: Task | None = None,
         call("git","init","-q")
         harness = repo/".agent-harness"
         harness.mkdir()
-        if baseline:
+        if getattr(server,"replay",None):
+            for name in ("bin","docs","AGENTS.md.template",".opencode","install.sh"):
+                src = ROOT/name
+                if src.is_dir():
+                    shutil.copytree(src,harness/name)
+                else:
+                    shutil.copy(src,harness/name)
+            if baseline:
+                data = subprocess.check_output(["git","archive",PRE_CACHE,".opencode/compact"],cwd=ROOT)
+                with tarfile.open(fileobj=io.BytesIO(data)) as tar:
+                    tar.extractall(harness,filter="data")
+            server.trace = Path(work)/"trace"
+            server.trace.touch()
+            instrument(harness/".opencode/compact/index.ts",server.arm)
+        elif baseline:
             data = subprocess.check_output(["git","archive",BASE],cwd=ROOT)
             with tarfile.open(fileobj=io.BytesIO(data)) as tar:
                 tar.extractall(harness,filter="data")
@@ -189,6 +288,10 @@ fi
             (repo/"src").mkdir()
             (repo/"src/x.py").write_text("def fetch(k):\n    return k+42\n")
             (repo/"src/x.md").write_text("# Fetch\nAdds 42 to the supplied key.\n")
+            if getattr(server,"replay",None):
+                (repo/"src/data").write_text("start\n"+"fixture data\n"*200+"end\n")
+                for i in range(180):
+                    (repo/f"src/inventory-record-{i:03d}.md").touch()
             (repo/".gitignore").write_text("*\n!bin/\n!bin/*\n!src/\n!src/*\n")
         cargo = Path(work)/"cargo"
         cargo.write_text(cargo_script+"echo 'test result: ok. 1 passed; 0 failed; 0 ignored;'\n")
@@ -219,6 +322,20 @@ fi
             config["providers"]["fixture"]["models"]["probe"]["limit"] = {"context":65536,"output":8192}
         if task and task.name=="discovery":
             config["agents"][role]["permissions"].append(dict(action="opencode_read_mcp_resource",resource="*",effect="deny"))
+        if getattr(server,"replay",None):
+            if server.case=="threshold":
+                config["compaction"] = {"auto":False}
+            model = f"fixture/{ASTRA}#medium"
+            config["agents"][role]["model"] = model
+            config["providers"]["fixture"].update(package="@opencode/ai/providers/openai/responses",
+                models={ASTRA:dict(name=ASTRA,variants=[dict(id="medium",settings=dict(reasoningEffort="medium"))])})
+            cfg.write_text(json.dumps(config))
+            server.captures = []
+            server.queue = list(server.replay)
+            call(shutil.which("opencode"),"--standalone","run","--auto","--agent",role,"-m",model,
+                 "--title","fixture","fixture")
+            verify_cache(server,repo,call,receipt if server.compact else None)
+            return
         cfg.write_text(json.dumps(config))
         server.schema,server.results = None,[]
         wire: list[tuple[str, str]] = []
@@ -239,18 +356,18 @@ fi
             check_surface(role,names)
         if task:
             if server.compact:
-                systems = [" ".join(str(m["content"]) for m in json.loads(data)["messages"] if m["role"]=="system") for data,_ in wire]
-                assert any("<template>" in data for data,_ in wire)
-                assert any("After compaction" in s for s in systems),run.stdout[-500:]
-                assert ("receipt="+receipt in " ".join(systems)) == (task.name=="compact")
-                assert ("verification unavailable" in " ".join(systems)) == (task.name=="compact-dirty")
+                assert sum("<template>" in data for data,_ in wire)==1
+                resumed = wire[-1][0]
+                assert "After compaction" in resumed
+                assert ("receipt="+receipt in resumed) == (task.name=="compact")
+                assert ("verification unavailable" in resumed) == (task.name=="compact-dirty")
                 report_task(task,wire,size,server.policy,counter)
                 return
             if task.name=="discovery":
                 sets = [{t["function"]["name"] for t in json.loads(data).get("tools",[])} for data,_ in wire]
                 sets = [names for names in sets if "shell" in names]
-                assert len(sets)==len(task.steps)+1 and all("opencode_models" not in names for names in sets[:-1]),sets
-                assert sets[-1]-sets[0]=={"opencode_models"} and not any("opencode_list_mcp_events" in s for s in sets),sets
+                assert len(sets)==len(task.steps)+1 and "opencode_models" in sets[0]
+                assert all(s==sets[0] for s in sets)
             assert len(server.results) == len(task.steps), (task.name,server.results)
             for result, (command,facts) in zip(server.results,task.steps):
                 assert all(fact in str(result) for fact in facts), (command,result)
@@ -276,14 +393,213 @@ fi
                 assert not (Path(work)/"calls").exists()
 
 
+def instrument(plugin,arm):
+    """Trace decisions in the disposable install only. Controls change one old hook."""
+    source = plugin.read_text()
+    def replace(old,new):
+        nonlocal source
+        assert source.count(old)==1,old
+        source = source.replace(old,new)
+    if arm=="no-mask":
+        replace("event.messages as ChatMessage[]","[] as ChatMessage[]")
+    if arm=="no-nudge":
+        replace("if (dupRead)","if (false)")
+    if arm=="fixed-tools":
+        replace("if (selected.get(key)!==name) Reflect.deleteProperty(event.tools,name)","void name")
+    if arm=="host-only":
+        replace("if (!compactNow) continue","if (true) continue")
+    replace('event.tools = {}','trace("summary"); event.tools = {}')
+    replace("await ctx.session.compact(", 'trace("threshold"); await ctx.session.compact(')
+    replace("if (legacyFailure(event.type))",
+            'if(event.type.startsWith("session.compaction.")) trace(event.type+":"+data.reason); if (legacyFailure(event.type))')
+    if arm=="after":
+        replace('if (event.status !== "completed" || failed || !receipt) return',
+                '''trace((duplicate?"reuse":receipt?"hit":"miss")+":"+capture)
+        if (event.status !== "completed" || failed || !receipt) {trace("retain");return}''')
+        replace("if (text) {",'trace(text?"reduce":"retain"); if (text) {')
+    else:
+        replace("(part,text) => archive.resolve(sessionID,part,text)",
+                '(part,text) => {const id=archive.resolve(sessionID,part,text); trace(id?"hit":"miss"); return id}')
+        replace("setBounded(lastSavedChars,", 'trace(`watermark=${stats.watermark},masked=${stats.maskedCount}`); setBounded(lastSavedChars,')
+    plugin.write_text('''import { appendFileSync } from "node:fs"
+const trace=(value:string)=>appendFileSync(process.env.HOME+"/trace",value+"\\n")
+''' + source)
+
+
+def canonical(value):
+    return json.dumps(value,sort_keys=True,ensure_ascii=False,separators=(",",":")).encode()
+
+
+def fingerprint(value):
+    return hashlib.sha256(canonical(value)).hexdigest()[:12]
+
+
+def verify_cache(s,repo,call,receipt):
+    # Logical prefix: settings, ordered schemas, then ordered Responses input.
+    # This does not infer the provider's internal tokenization or cache layout.
+    previous = []
+    schema = None
+    count = total = results = cursor = 0
+    breaks = []
+    recovered = set()
+    normal = []
+    records = {}
+    for file in (repo/"target/agent-records").glob("*.jsonl"):
+        for line in file.read_bytes().splitlines(keepends=True):
+            records[hashlib.sha256(line).hexdigest()[:32]] = json.loads(line)
+    for n,(data,size,summary,events) in enumerate(s.captures,1):
+        assert data["model"]==ASTRA and data["reasoning"]["effort"]=="medium"
+        settings = {k:v for k,v in data.items() if k not in ("input","tools")}
+        tools = data.get("tools",[])
+        items = [("settings",settings)] + [(f"schema[{i}]",v) for i,v in enumerate(tools)]
+        for i,v in enumerate(data["input"]):
+            kind = v.get("role",v.get("type"))
+            items.append((f"input[{i}]:{kind}",v))
+            if kind=="function_call_output":
+                results += len(canonical(v))
+                for key in re.findall(r"log read ([a-f0-9]{32}) --kind record",str(v)):
+                    if key in recovered:
+                        continue
+                    row = records[key]
+                    assert row["capture"]=="host" and not row["failed"]
+                    out = call("bin/agent","log","read",key,"--kind","record","--handoff",row["sessionID"],
+                               "--limit","400","--budget","8000").stdout
+                    assert [re.sub(r"^\d+: ","",line) for line in out.splitlines()]==row["output"].splitlines()
+                    recovered.add(key)
+        common = next((i for i,(a,b) in enumerate(zip(previous,items)) if a!=b),min(len(previous),len(items)))
+        first = items[common][0] if common<len(items) else "end"
+        if previous and not common:
+            old = previous[0][1]
+            first += ":"+",".join(sorted(k for k in settings.keys() | old.keys()
+                                        if k not in settings or k not in old or settings[k]!=old[k]))
+        if common<len(previous):
+            breaks.append((n,first))
+        prefix = sum(len(canonical(v)) for _,v in items[:common])
+        changed = schema!=fingerprint(tools)
+        schema = fingerprint(tools)
+        total += size
+        count += summary
+        if not summary:
+            normal.append(data)
+        diff = "→".join(f"{fingerprint(seq[common][1])}/{len(canonical(seq[common][1]))}B"
+                        if common<len(seq) else "-" for seq in (previous,items))
+        print(f"{s.case}/{s.arm} #{n} sha={fingerprint(data)} settings={fingerprint(settings)} "
+              f"schema={schema}{'*' if changed else ''} bytes={size} prefix={common}/{len(previous)}:{prefix}B "
+              f"first={first} {diff} events={','.join(events[cursor:])}",flush=True)
+        cursor = len(events)
+        previous = items
+    print(f"{s.case}/{s.arm} requests={len(s.captures)} input_bytes={total} result_bytes={results} "
+          f"compactions={count} recovered={len(recovered)} breaks={breaks} "
+          f"end={','.join(s.trace.read_text().splitlines()[cursor:])}",flush=True)
+    assert not s.queue and len(normal)==len(s.replay)+1
+    assert "prompt_cache_key" in normal[0]
+    if s.large:
+        if s.arm=="before":
+            assert count==2
+            trace = s.trace.read_text().splitlines()
+            assert "threshold" in trace and "session.compaction.ended:auto" in trace
+            assert "session.compaction.ended:manual" in trace
+        else:
+            assert count==len(s.large)
+        resumed = compact_json(normal[-1])
+        assert "After compaction" in resumed and SUMMARY.splitlines()[0] in resumed
+        assert ("receipt="+receipt in resumed)==(s.case!="dirty")
+        assert ("verification unavailable" in resumed)==(s.case=="dirty")
+        if s.arm=="after":
+            events = s.trace.read_text().splitlines()
+            source = "manual" if s.case=="threshold" else "auto"
+            assert events.count("threshold")==int(source=="manual")
+            assert events.count("session.compaction.ended:"+source)==count
+            assert "fixture data" in resumed and resumed.count("After compaction")==1
+            assert "After compaction" not in compact_json(normal[-1]["input"][0])
+            assert normal[-1]["input"][:len(normal[-2]["input"])]==normal[-2]["input"]
+            if s.case!="dirty":
+                assert receipt in call("bin/agent","log","resume").stdout
+        return
+    assert not count
+    if s.arm!="before":
+        assert not breaks
+    final = normal[-1]
+    outputs = [compact_json(i["output"]) for i in final["input"] if i.get("type")=="function_call_output"]
+    assert len(outputs)==len(s.replay)
+    if s.case in ("boundary","warm"):
+        if s.arm=="before":
+            assert breaks[0]==(16,"input[3]:function_call_output")
+        elif s.arm=="after":
+            assert len(recovered)==1 and "log read" in outputs[0] and len(outputs[0])<600
+            assert "inventory-record-090" in records[next(iter(recovered))]["output"]
+            if s.case=="warm":
+                assert all("fixture data" in text for text in outputs[2:])
+        assert "diagnostic" in outputs[1] and "exit" in outputs[1].lower()
+    if s.case in ("reads","nudge"):
+        if s.arm=="before" and s.case=="nudge":
+            assert breaks[0]==(3,"input[0]:developer")
+        if s.arm=="after":
+            assert "fixture data" in outputs[0] and "unchanged" in outputs[-3]
+            assert len(outputs[-3])<len(outputs[0]) and len(recovered)==1
+            assert len(records)==len(outputs)-1 and "changed" in outputs[-1]
+    if s.case=="tools":
+        assert not any(t["name"]=="opencode_read_mcp_resource" for d in normal for t in d["tools"])
+        if s.arm=="before":
+            assert breaks[0][1].startswith("schema")
+        assert "denied" in outputs[0] and "selected opencode_models" in outputs[1]
+    if s.case=="guard":
+        assert "[loop-guard]" in compact_json(normal[3])
+        if s.arm=="after":
+            assert compact_json(final).count("[loop-guard]")==1
+            assert "[loop-guard]" in compact_json(normal[3]["input"][-1])
+
+
+def cache_suite(server,cases):
+    read = ("read",{"path":"src/data"})
+    def shell(command):
+        return ("shell",{"command":command})
+    boundary = [shell("git ls-files src"),shell("echo diagnostic; exit 1")]
+    scripts = {
+        "boundary": (boundary+[shell(f"echo {i}") for i in range(13)],"no-mask"),
+        "warm": (boundary+[("read",{"path":"src/data","offset":i}) for i in range(1,20)],"no-mask"),
+        "reads": ([read,shell("echo ok"),read,shell("echo changed >> src/data"),read],None),
+        "nudge": ([read,read,shell("echo changed >> src/data"),read],"no-nudge"),
+        "tools": ([shell("bin/agent tools load opencode_read_mcp_resource"),
+                   shell("bin/agent tools load opencode_models")],"fixed-tools"),
+        "guard": ([shell("echo FAIL diagnostic; exit 1")]*3+[shell("echo ok")],None),
+        "compact": ([read,read],"host-only"),
+        "threshold": ([read,read,read],None),
+        "dirty": ([read,read],None),
+        "later": ([read,read,read],None),
+    }
+    for case in cases or scripts:
+        server.case = case
+        server.replay,control = scripts[case]
+        server.large = {"compact":{1},"threshold":{1},"dirty":{1},"later":{1,3}}.get(case,set())
+        task = TASKS[5] if case=="dirty" else TASKS[4] if server.large else TASKS[6]
+        with tempfile.TemporaryDirectory() as root:
+            server.work = str(Path(root)/"work")
+            startup = None
+            for arm in ("before",control,"after"):
+                if not arm or case in ("dirty","later","threshold") and arm=="before":
+                    continue
+                server.arm = arm
+                Path(server.work).mkdir()
+                probe("runner",server,arm!="after",task)
+                initial = server.captures[0][0]
+                fixed = {k:v for k,v in initial.items() if k not in ("tools","prompt_cache_key")}
+                assert startup is None or fixed==startup
+                startup = fixed
+                shutil.rmtree(server.work)
+
+
 if __name__=="__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("roles",nargs="*",help="roles for the original surface probe (default: all)")
     parser.add_argument("--tasks",action="store_true",help="run the four installed runner workloads instead")
+    parser.add_argument("--cache",action="store_true",help="Responses loopback A/B; positional names select scripts")
     parser.add_argument("--batch",action="store_true",help="also run lookup with one mixed get (tasks only)")
     parser.add_argument("--o200k-cache",type=Path,help="prewarmed local o200k_base rank file (tasks only)")
     parser.add_argument("--max-system-bytes",type=int,help="system text ceiling for this OpenCode version (tasks only)")
     args = parser.parse_args()
+    if args.cache and args.tasks:
+        parser.error("choose either --cache or --tasks")
     if args.tasks and args.roles:
         parser.error("--tasks runs the runner only; omit roles")
     if args.batch and not args.tasks:
@@ -299,7 +615,9 @@ if __name__=="__main__":
     with ThreadingHTTPServer(("127.0.0.1",0),Fixture) as server:
         threading.Thread(target=server.serve_forever,daemon=True).start()
         try:
-            if args.tasks:
+            if args.cache:
+                cache_suite(server,args.roles)
+            elif args.tasks:
                 for task in TASKS + ((BATCH,) if args.batch else ()):
                     probe("runner",server,False,task,counter,args.max_system_bytes)
             else:

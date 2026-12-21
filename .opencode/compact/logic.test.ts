@@ -3,9 +3,7 @@ import { test } from "node:test"
 import {
   FAILURE_STREAK_LIMIT,
   HAIKU_THRESHOLD,
-  KEEP_RECENT_TOOLS,
-  MASK_MIN_CHARS,
-  MASK_QUANTUM,
+  firstDelivery,
   THRESHOLD,
   buildStepMetric,
   contextOf,
@@ -16,13 +14,14 @@ import {
   isExecTool,
   isMutatingTool,
   isToolFailure,
-  maskMessages,
-  maskWatermark,
   setBounded,
   shouldCompact,
   thresholdForModel,
-  type ChatMessage,
 } from "./logic.ts"
+import { Archive, captureKind } from "./receipts.ts"
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import path from "node:path"
 
 const t = (input: number, read = 0, write = 0) => ({ input, cache: { read, write } })
 
@@ -37,90 +36,42 @@ test("pending session is skipped, others are not", () => {
   assert.equal(shouldCompact(t(THRESHOLD), pending, "b"), true)
 })
 
-test("watermark quantizes masking to preserve prompt-cache prefix", () => {
-  assert.equal(maskWatermark(KEEP_RECENT_TOOLS + MASK_QUANTUM - 1), 0)
-  assert.equal(maskWatermark(KEEP_RECENT_TOOLS + MASK_QUANTUM), MASK_QUANTUM)
-  assert.equal(maskWatermark(KEEP_RECENT_TOOLS + MASK_QUANTUM + 4), MASK_QUANTUM)
-  assert.equal(maskWatermark(KEEP_RECENT_TOOLS + MASK_QUANTUM * 2), MASK_QUANTUM * 2)
-})
-
-const receipt = () => "a".repeat(32)
-const stub = `[masked host text; bin/agent log read ${receipt()} --kind record]`
-test("masks only receipted old bulky tool outputs and preserves recent or short outputs", () => {
-  const big = "x".repeat(MASK_MIN_CHARS + 50)
-  const small = "ok"
-  const total = KEEP_RECENT_TOOLS + MASK_QUANTUM
-  const msgs: ChatMessage[] = Array.from({ length: total }, (_, i) => ({
-    role: "tool",
-    parts: [{ type: "tool-result", tool: "shell", output: i === 1 ? small : big }],
-  }))
-  assert.equal(maskMessages(msgs, () => undefined).maskedCount, 0)
-  const stats = maskMessages(msgs, receipt)
-  assert.equal(stats.watermark, MASK_QUANTUM)
-  assert.equal(stats.maskedCount, MASK_QUANTUM - 1)
-  assert.ok(stats.savedChars > 0)
-  assert.equal(msgs[0].parts![0].output, stub)
-  assert.equal(msgs[1].parts![0].output, small)
-  assert.equal(msgs[2].parts![0].output, stub)
-  assert.equal(msgs[MASK_QUANTUM].parts![0].output, big)
-
-  // Advancing the watermark must keep earlier stubs unchanged.
-  for (let i = 0; i < MASK_QUANTUM; i++) {
-    msgs.push({ role: "tool", parts: [{ type: "tool-result", tool: "shell", output: big }] })
-  }
-  const pass2 = maskMessages(msgs, receipt)
-  assert.equal(pass2.maskedCount, MASK_QUANTUM)
-  assert.equal(msgs[MASK_QUANTUM].parts![0].output, stub)
-  assert.equal(msgs[0].parts![0].output, stub)
-
-  for (let i = 0; i < MASK_QUANTUM; i++) {
-    msgs.push({ role: "tool", parts: [{ type: "tool-result", tool: "shell", output: big }] })
-  }
-  const pass3 = maskMessages(msgs, receipt)
-  assert.equal(pass3.maskedCount, MASK_QUANTUM)
-  assert.equal(msgs[MASK_QUANTUM * 2].parts![0].output, stub)
-})
-
-test("legacy masked stubs stay skipped without re-emitting the path", () => {
-  const big = "z".repeat(MASK_MIN_CHARS + 10)
-  const legacy = "[masked tool #0 (shell, 900 chars) — read /repo/target/agent-records/leg.jsonl if needed]"
-  const total = KEEP_RECENT_TOOLS + MASK_QUANTUM
-  const msgs: ChatMessage[] = [
-    { role: "tool", parts: [{ type: "tool-result", tool: "shell", output: legacy }] },
-    ...Array.from({ length: total - 1 }, () => ({
-      role: "tool",
-      parts: [{ type: "tool-result", tool: "shell", output: big }],
-    })),
-  ]
-  const stats = maskMessages(msgs, receipt)
-  assert.equal(stats.maskedCount, MASK_QUANTUM - 1)
-  assert.equal(msgs[0].parts![0].output, legacy)
-  assert.equal(msgs[1].parts![0].output, stub)
-})
-
-test("masks all OpenCode V2 nested tool-result part shapes", () => {
-  const big = "y".repeat(MASK_MIN_CHARS + 20)
-  const total = KEEP_RECENT_TOOLS + MASK_QUANTUM
-  const msgs: ChatMessage[] = [
-    { role: "tool", parts: [{ type: "tool-result", tool: "shell", output: { value: big } }] },
-    { role: "tool", parts: [{ type: "tool", tool: "read", state: { output: big } }] },
-    { role: "tool", parts: [{ type: "tool_result", name: "grep", content: [{ type: "text", text: big }] }] },
-    { role: "tool", parts: [{ type: "tool-result", tool: "shell", output: { text: big } }] },
-    { role: "tool", parts: [{ type: "tool", tool: "shell", state: { output: { value: big } } }] },
-    ...Array.from({ length: total - 5 }, () => ({
-      role: "tool",
-      parts: [{ type: "tool-result", tool: "shell", output: big }],
-    })),
-  ]
-  const stats = maskMessages(msgs, receipt)
-  assert.equal(stats.maskedCount, 5)
-  assert.equal((msgs[0].parts![0].output as { value: string }).value, stub)
-  assert.equal(msgs[1].parts![0].state!.output, stub)
-  const blocks = msgs[2].parts![0].content as Array<{ text: string }>
-  assert.equal(blocks.length, 1)
-  assert.equal(blocks[0].text, stub)
-  assert.equal((msgs[3].parts![0].output as { text: string }).text, stub)
-  assert.equal((msgs[4].parts![0].state!.output as { value: string }).value, stub)
+test("only verified complete text is eligible on first delivery", async t => {
+  const dir = mkdtempSync(path.join(tmpdir(),"records-"))
+  t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  const file = path.join(dir,"session.jsonl")
+  const archive = new Archive()
+  const output = "hello\n".repeat(200)
+  const row = {sessionID:"s",callID:"c",tool:"shell",args:"{}",ts:"now",worktree:dir,
+    output,chars:output.length,failed:false,capture:"host" as const}
+  const id = await archive.append(file,row)
+  assert.ok(id)
+  assert.equal(await archive.append(file,row),id)
+  assert.equal(readFileSync(file,"utf8").trim().split("\n").length,1)
+  const ids = await Promise.all(["a","b","a"].map(callID=>archive.append(file,{...row,callID})))
+  assert.ok(ids.every(Boolean))
+  assert.equal(ids[0],ids[2])
+  assert.notEqual(ids[0],ids[1])
+  assert.equal(readFileSync(file,"utf8").trim().split("\n").length,3)
+  const result = {content:[{type:"text",text:output}],metadata:{exit:0,truncated:false}}
+  assert.ok(firstDelivery("shell","git ls-files",result,output,id)?.includes(id))
+  assert.equal(firstDelivery("read",null,result,output,id),undefined)
+  assert.equal(firstDelivery("shell","bin/agent log read abc",result,output,id),undefined)
+  assert.equal(firstDelivery("shell","git ls-files",result,output),undefined)
+  for (const metadata of [{exit:1,truncated:false},{exit:0,truncated:true},{}])
+    assert.equal(firstDelivery("shell","git ls-files",{...result,metadata},output,id),undefined)
+  assert.equal(captureKind({result:{metadata:{outputPath:"x"}}},output),"partial")
+  assert.equal(captureKind({result:{metadata:{complete:false}}},output),"partial")
+  assert.equal(captureKind({result:{output:{partial:true}}},output),"partial")
+  assert.equal(firstDelivery("shell","git ls-files",{...result,content:[...result.content,{type:"image"}]},output,id),undefined)
+  assert.equal(isToolFailure({status:"completed",result:{metadata:{exit:1}}},output),true)
+  assert.equal(archive.resolve("s",row,output+"!"),undefined)
+  writeFileSync(file,"corrupt\n")
+  assert.equal(archive.resolve("s",row,output),undefined)
+  assert.equal(await archive.append(file,{...row,capture:"partial"}),undefined)
+  assert.equal(await archive.append(file,{...row,failed:true}),undefined)
+  assert.equal(await archive.append(file,{...row,callID:undefined}),undefined)
+  await assert.rejects(archive.append(dir,row))
 })
 
 test("extracts OpenCode V2 execute.after outputs and detects failures without leading space", () => {

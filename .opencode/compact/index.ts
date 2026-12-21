@@ -11,16 +11,14 @@ import {
   contextOf,
   detectFailureStreak,
   detectStuck,
-  extractReadKey,
+  firstDelivery,
   extractToolOutput,
   isExecTool,
   isMutatingTool,
   isToolFailure,
-  maskMessages,
   setBounded,
   shouldCompact,
   thresholdForModel,
-  type ChatMessage,
   type ToolSignature,
 } from "./logic.ts"
 import {
@@ -35,6 +33,8 @@ import { checkInspection, wrappedCargo } from "./shell-guard.ts"
 import { Archive, callID, captureKind } from "./receipts.ts"
 
 const safeId = (id: string): string => id.replace(/[^a-zA-Z0-9._-]/g, "_")
+type ReadEvidence = {id:string; hash:string; visible:boolean}
+type Notice = {hash:string; texts:string[]}
 
 // Older plugin hosts also emit these session events.
 const legacyFailure = (type: string): boolean => type === "session.error" || type === "session.retry"
@@ -167,7 +167,7 @@ const extractModelName = (raw: unknown): string | null => {
   return null
 }
 
-// Quantized observation masking + searchable session records + loop guard +
+// First-delivery summaries + searchable session records + loop guard +
 // token-aware shell guard + Band 1/2/3 provider routing & failover +
 // JSONL token telemetry + 200k safety-ceiling compaction.
 export default Plugin.define({
@@ -224,9 +224,12 @@ export default Plugin.define({
     }
 
     const pending = new Set<string>()
+    const handledSteps = new Map<string,string>()
     const history = new Map<string, ToolSignature[]>()
-    const recentReads = new Map<string, Set<string>>()
-    const repeatedRead = new Map<string, string | null>()
+    const recentReads = new Map<string, Map<string,ReadEvidence>>()
+    const modelNames = new Map<string,string | null>()
+    const notices = new Map<string,Map<number,Notice>>()
+    const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex")
     const lastSavedChars = new Map<string, number>()
     const lastStuck = new Map<string, boolean>()
     const sessionHarnessSha = new Map<string, string>()
@@ -315,9 +318,15 @@ export default Plugin.define({
     const available = new Map<string,string[]>()
     const selected = new Map<string,string>()
     const optional = /^opencode_(models|list_mcp_events|list_mcp_resources|read_mcp_resource)$/
+    await ctx.session.hook("prompt", event => { recentReads.delete(event.sessionID) })
     await ctx.session.hook("compaction", event => {
       // Summary generation needs no tool definitions.
       event.tools = {}
+      // The host can enter auto-compaction before the step event reaches us.
+      pending.add(event.sessionID)
+      recentReads.delete(event.sessionID)
+      notices.delete(event.sessionID)
+      history.delete(event.sessionID)
       if (resume.size >= MAX_SESSION_ENTRIES) resume.clear()
       resume.add(event.sessionID)
     })
@@ -327,6 +336,12 @@ export default Plugin.define({
       const sessionID = String(event.sessionID ?? "unknown")
       const tool = String(event.tool ?? "")
       const input = (event.input ?? event.args) as Record<string, unknown> | undefined
+      if (optional.test(tool)) {
+        const key = `${sessionID}:${event.agent ?? activeRoles.get(sessionID)}`
+        const choices = available.get(key)
+        if (choices && (!choices.includes(tool) || selected.get(key) !== tool))
+          throw new Error("Tool unavailable; load it first")
+      }
       if (event.model !== undefined) {
         maybeBindDetectedProfile(sessionID, event.model, "execute.before")
       }
@@ -428,27 +443,9 @@ export default Plugin.define({
         )
       }
 
-      if (isMutatingTool(tool)) {
-        recentReads.delete(sessionID)
-        repeatedRead.delete(sessionID)
-      } else if (!failed) {
-        const readKey = extractReadKey(tool, input)
-        if (readKey) {
-          const seen = recentReads.get(sessionID) ?? new Set<string>()
-          const fingerprint = readKey + ":" + createHash("sha256").update(output).digest("hex")
-          if (seen.has(fingerprint)) {
-            setBounded(repeatedRead, sessionID, readKey, MAX_SESSION_ENTRIES)
-          } else {
-            seen.add(fingerprint)
-            if (seen.size > 60) {
-              const first = seen.values().next()
-              if (!first.done) seen.delete(first.value)
-            }
-            setBounded(recentReads, sessionID, seen, MAX_SESSION_ENTRIES)
-            repeatedRead.delete(sessionID)
-          }
-        }
-      }
+      // Native reads still run after shell commands. Require byte-identical
+      // returned content; explicit editing tools always start a fresh read.
+      if (isMutatingTool(tool) && tool !== "shell" && tool !== "bash") recentReads.delete(sessionID)
 
       const list = history.get(sessionID) ?? []
       list.push({ tool, argsKey, failed })
@@ -456,9 +453,18 @@ export default Plugin.define({
       setBounded(history, sessionID, list, MAX_SESSION_ENTRIES)
 
       try {
-        await archive.append(path.join(recordsDir, `${safeId(sessionID)}.jsonl`), {
-          callID: callID(event),
-          capture: captureKind(event,output),
+        const id = callID(event)
+        const capture = captureKind(event,output)
+        // Required policy reads may be requested again verbatim after an update.
+        const key = tool === "read" && typeof input?.path === "string" && id && !failed && capture === "host" &&
+          !/(^|\/)(?:AGENTS\.md|CLAUDE\.md|docs\/agents\/.*)$/.test(input.path)
+          ? digest(input) : undefined
+        const seen = recentReads.get(sessionID) ?? new Map<string,ReadEvidence>()
+        const prior = key && seen.get(key)
+        const duplicate = prior && prior.visible ? archive.resolve(sessionID,{tool,callID:prior.id},output) : undefined
+        const receipt = duplicate ?? await archive.append(path.join(recordsDir, `${safeId(sessionID)}.jsonl`), {
+          callID: id,
+          capture,
           ts: new Date().toISOString(),
           worktree: root,
           sessionID,
@@ -468,13 +474,22 @@ export default Plugin.define({
           chars: output.length,
           output,
         })
+        if (event.status !== "completed" || failed || !receipt) return
+        const text = firstDelivery(tool,input?.command,event.result,output,receipt,Boolean(duplicate))
+        if (text) {
+          event.result = {...event.result,content:[{type:"text",text}]}
+          setBounded(lastSavedChars,sessionID,(lastSavedChars.get(sessionID) ?? 0)+output.length-text.length)
+        } else if (key && id && !duplicate) {
+          setBounded(seen,key,{id,hash:digest(output),visible:false},60)
+          setBounded(recentReads,sessionID,seen)
+        }
       } catch (error) {
         console.error(`[agent-compact] record write failed for ${sessionID}`, error)
       }
     })
 
-    // 2. Mask old bulky tool outputs on outgoing model requests (cache-quantized)
-    //    and inject stop-loss nudges for stuck loops, failure streaks, or repeated unchanged reads.
+    // 2. Keep policy and schemas stable. Anchor notices after the current history
+    // so subsequent turns replay them at the same location.
     await ctx.session.hook("context", (event: any) => {
       const sessionID = String(event.sessionID ?? "unknown")
       if (typeof event.agent === "string") setBounded(activeRoles,sessionID,event.agent,MAX_SESSION_ENTRIES)
@@ -493,7 +508,6 @@ export default Plugin.define({
           const choices = Object.keys(event.tools).filter(name=>optional.test(name))
           if (choices.length && event.tools.shell && typeof ctx.permission?.assert==="function" && Array.isArray(event.system)) {
             setBounded(available,key,choices,MAX_SESSION_ENTRIES)
-            for (const name of choices) if (selected.get(key)!==name) Reflect.deleteProperty(event.tools,name)
             event.system.push({type:"text",text:"Optional host tools: bin/agent tools search WORD, then bin/agent tools load NAME."})
           } else available.delete(key)
         }
@@ -502,7 +516,8 @@ export default Plugin.define({
           schemaBytes: bytes(event.tools), systemBytes: bytes(event.system),
         },MAX_SESSION_ENTRIES)
       }
-      if (Array.isArray(event.system) && resume.delete(sessionID) && event.agent !== "scout") {
+      const additions: string[] = []
+      if (resume.delete(sessionID) && event.agent !== "scout") {
         let text = "After compaction check bin/agent log resume against HEAD before reusing verification."
         if (resolvedHarnessDir) {
           try {
@@ -515,41 +530,21 @@ export default Plugin.define({
               (receipt ? `receipt=${receipt}` : "verification unavailable")
           } catch { text += " Ledger unavailable." }
         }
-        event.system.push({type:"text",text})
+        additions.push(text)
       }
       if (event.model !== undefined) {
+        setBounded(modelNames,sessionID,extractModelName(event.model))
         maybeBindDetectedProfile(sessionID, event.model, "context")
-      }
-      if (Array.isArray(event.messages) && sessionID !== "unknown") {
-        const stats = maskMessages(
-          event.messages as ChatMessage[],
-          (part,text) => archive.resolve(sessionID,part,text),
-        )
-        setBounded(lastSavedChars, sessionID, stats.savedChars, MAX_SESSION_ENTRIES)
       }
       const recent = history.get(sessionID) ?? []
       const stuck = detectStuck(recent)
       const streak = stuck ? null : detectFailureStreak(recent)
       setBounded(lastStuck, sessionID, stuck !== null || streak !== null, MAX_SESSION_ENTRIES)
-      if (Array.isArray(event.system)) {
+      if (Array.isArray(event.messages)) {
         if (stuck) {
-          event.system.push({
-            type: "text",
-            text: `[loop-guard] Repeated failing call (${stuck.tool}) detected 3x. Stop retrying the same command; inspect root cause or report BLOCKED.`,
-          })
+          additions.push(`[loop-guard] Repeated failing call (${stuck.tool}) detected 3x. Stop retrying the same command; inspect root cause or report BLOCKED.`)
         } else if (streak) {
-          event.system.push({
-            type: "text",
-            text: `[loop-guard] 5 consecutive tool failures detected. Pause retrying; inspect root cause or report BLOCKED.`,
-          })
-        }
-        const dupRead = repeatedRead.get(sessionID)
-        if (dupRead) {
-          repeatedRead.delete(sessionID)
-          event.system.push({
-            type: "text",
-            text: `[read-guard] Unchanged range (${dupRead}) already read this session. Reuse earlier context or read only needed lines.`,
-          })
+          additions.push("[loop-guard] 5 consecutive tool failures detected. Pause retrying; inspect root cause or report BLOCKED.")
         }
         if (resolvedHarnessDir) {
           refreshRemoteHarnessSha()
@@ -563,10 +558,7 @@ export default Plugin.define({
               staleNotified.get(sessionID) !== remoteHarnessSha
             ) {
               setBounded(staleNotified, sessionID, remoteHarnessSha, MAX_SESSION_ENTRIES)
-              event.system.push({
-                type: "text",
-                text: `[harness-stale] local=${currentSha.slice(0, 7)} origin=${remoteHarnessSha.slice(0, 7)}: use current installer --update (README)`,
-              })
+              additions.push(`[harness-stale] local=${currentSha.slice(0, 7)} origin=${remoteHarnessSha.slice(0, 7)}: use current installer --update (README)`)
             }
             const prevSha = sessionHarnessSha.get(sessionID)
             if (!prevSha) {
@@ -585,14 +577,39 @@ export default Plugin.define({
                 const allFiles = changedRaw.split("\n").map((s) => s.trim()).filter(Boolean)
                 const shown = allFiles.slice(0, 8).map((f) => `.agent-harness/${f}`)
                 const extra = allFiles.length > 8 ? ` (+${allFiles.length - 8} more)` : ""
-                event.system.push({
-                  type: "text",
-                  text: `[harness-updated] ${prevSha.slice(0, 7)}->${currentSha.slice(0, 7)}: re-read ${shown.join(", ")}${extra}.`,
-                })
+                additions.push(`[harness-updated] ${prevSha.slice(0, 7)}->${currentSha.slice(0, 7)}: re-read ${shown.join(", ")}${extra}.`)
               }
             }
           }
         }
+        const seen = recentReads.get(sessionID)
+        const byId = new Map(Array.from(seen?.values() ?? [],entry=>[entry.id,entry] as const))
+        for (const entry of byId.values()) entry.visible = false
+        const anchors = notices.get(sessionID) ?? new Map<number,Notice>()
+        const messages = []
+        for (const [index,message] of event.messages.entries()) {
+          messages.push(message)
+          if (message.role === "tool" && Array.isArray(message.content)) {
+            for (const part of message.content) {
+              const entry = byId.get(part.id)
+              if (entry && part.name === "read" && part.result?.type === "text")
+                entry.visible = entry.hash === digest(part.result.value)
+            }
+          }
+          if (index === event.messages.length-1 && additions.length && !anchors.has(index)) {
+            anchors.set(index,{hash:digest(message),texts:additions})
+            setBounded(notices,sessionID,anchors)
+          }
+          const anchor = anchors.get(index)
+          if (anchor && anchor.hash === digest(message)) {
+            for (const text of anchor.texts)
+              messages.push({role:"user",content:[{type:"text",text:`[agent-compact notice] ${text}`}]})
+          }
+        }
+        if (seen) for (const [key,entry] of seen) if (!entry.visible) seen.delete(key)
+        event.messages = messages
+      } else {
+        recentReads.delete(sessionID)
       }
     })
 
@@ -601,7 +618,8 @@ export default Plugin.define({
     const controller = new AbortController()
     void (async () => {
       for await (const event of ctx.event.subscribe({
-        types: ["session.step.ended", "session.compaction.ended", "session.error", "session.retry"] as any,
+        types: ["session.step.ended", "session.compaction.started", "session.compaction.ended",
+          "session.compaction.failed", "session.error", "session.retry"] as any,
         signal: controller.signal,
       })) {
         try {
@@ -621,19 +639,24 @@ export default Plugin.define({
             continue
           }
 
-          if (event.type === "session.compaction.ended") {
-            if (resume.size >= MAX_SESSION_ENTRIES) resume.clear()
-            resume.add(sessionID)
-            pending.delete(sessionID)
-            recentReads.delete(sessionID)
-            repeatedRead.delete(sessionID)
+          if (event.type.startsWith("session.compaction.")) {
+            if (event.type === "session.compaction.started") pending.add(sessionID)
+            else pending.delete(sessionID)
+            if (event.type === "session.compaction.failed") resume.delete(sessionID)
+            await appendJsonl(path.join(metricsDir,"compactions.jsonl"),{
+              ts:new Date().toISOString(), sessionID, event:event.type, reason:data.reason,
+            })
             continue
           }
-          if (!data.tokens) continue
+          if (event.type !== "session.step.ended" || !data.tokens) continue
+          if (typeof data.assistantMessageID === "string") {
+            if (handledSteps.get(sessionID) === data.assistantMessageID) continue
+            setBounded(handledSteps,sessionID,data.assistantMessageID)
+          }
           if (data.model !== undefined) {
             maybeBindDetectedProfile(sessionID, data.model, "session.step.ended")
           }
-          const modelName = extractModelName(data.model)
+          const modelName = extractModelName(data.model) ?? modelNames.get(sessionID) ?? null
           const compactLimit = thresholdForModel(modelName)
           const compactNow = shouldCompact(data.tokens, pending, sessionID, compactLimit)
           const metric = buildStepMetric(
@@ -645,13 +668,18 @@ export default Plugin.define({
             undefined,
             { model: modelName, branch: currentBranch },
           )
+          lastSavedChars.delete(sessionID)
           try {
-            await appendJsonl(metricsFile, {...metric, worktree:root, surface:surfaces.get(sessionID)})
+            await appendJsonl(metricsFile, {...metric, worktree:root, surface:surfaces.get(sessionID),
+              compactLimit, compactPending:pending.has(sessionID)})
           } catch (error) {
             console.error(`[agent-compact] metric write failed for ${sessionID}`, error)
           }
-          if (!compactNow) continue
+          if (!compactNow || pending.has(sessionID)) continue
           pending.add(sessionID)
+          void appendJsonl(path.join(metricsDir,"compactions.jsonl"),{
+            ts:new Date().toISOString(),sessionID,event:"request",reason:"threshold",compactLimit,
+          }).catch(error=>console.error("[agent-compact] compaction metric failed",error))
           console.log(
             `[agent-compact] ${sessionID} context ${contextOf(data.tokens)} >= ${compactLimit} (${modelName ?? "default"}), compacting`,
           )

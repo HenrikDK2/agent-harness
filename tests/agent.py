@@ -505,8 +505,10 @@ echo 'test result: ok. 1 passed; 0 failed; 0 ignored;'
             const hook = (key,handler) => { hooks[key] = handler }
             const close = await plugin.setup({
               tool:{hook}, session:{hook}, event:{subscribe:()=>[]},
-              permission:{assert:({resources,save})=>{
+              permission:{assert:({resources,save,action})=>{
                 assert.deepEqual(save,[])
+                if (action==="opencode_models") return Promise.resolve()
+                if (action==="opencode_read_mcp_resource") return Promise.resolve("deny")
                 if (resources[0]==="cargo test --bins") return Promise.resolve()
                 if (resources[0]==="cargo test --tests") return Promise.reject(Error("async denial"))
                 assert.equal(resources[0],"cargo test --lib")
@@ -547,14 +549,17 @@ echo 'test result: ok. 1 passed; 0 failed; 0 ignored;'
             const fs = await import("node:fs")
             const file = "target/agent-records/test.jsonl"
             const output = "recover λ".repeat(120)
-            const after = (callID, truncated=false) => hooks["execute.after"]({
-              sessionID:"test",tool:"read",id:callID,status:"completed",result:{content:output,metadata:{truncated}}
-            })
-            await after("confirmed")
-            await after("partial",true)
+            const after = async (callID, truncated=false, path="x") => {
+              const event = {sessionID:"test",tool:"read",id:callID,input:{path},status:"completed",
+                result:{content:[{type:"text",text:output}],metadata:{truncated}}}
+              await hooks["execute.after"](event)
+              return event.result.content[0].text
+            }
+            assert.equal(await after("confirmed"),output)
+            assert.equal(await after("partial",true),output)
             fs.renameSync(file,file+".saved")
             fs.mkdirSync(file)
-            await after("failed")
+            assert.equal(await after("failed"),output)
             fs.rmdirSync(file)
             fs.renameSync(file+".saved",file)
             const parts = ["missing","partial","failed","confirmed","confirmed",...Array(10)].map(
@@ -562,18 +567,46 @@ echo 'test result: ok. 1 passed; 0 failed; 0 ignored;'
             for (const result of [{type:"text",value:output},{type:"content",value:[{type:"text",text:output}]}]) {
               const part = {type:"tool-result",name:"read",id:"confirmed",result}
               await hooks.context({sessionID:"test",messages:[{role:"tool",content:[part,...parts.slice(1).map(p=>({...p}))]}]})
-              assert.match(JSON.stringify(part.result),/bin\\/agent log read [a-f0-9]{32} --kind record/)
+              assert.ok(JSON.stringify(part.result).includes(output))
             }
             await hooks.context({sessionID:"test",messages:[{parts}]})
             assert.deepEqual(parts.slice(0,4).map(p=>p.output),[output,output,output,output+"!"])
-            assert.match(parts[4].output,/bin\\/agent log read [a-f0-9]{32} --kind record/)
-            fs.writeFileSync("stub",parts[4].output)
+            assert.equal(parts[4].output,output)
+            assert.equal(await after("fresh"),output)
+            const visible = id=>hooks.context({sessionID:"test",messages:[{role:"tool",content:[
+              {type:"tool-result",name:"read",id,result:{type:"text",value:output}}]}]})
+            await visible("fresh")
+            const stub = await after("repeat")
+            assert.match(stub,/bin\\/agent log read [a-f0-9]{32} --kind record/)
+            fs.writeFileSync("stub",stub)
+            await hooks["execute.after"]({sessionID:"test",tool:"edit",status:"completed",result:{content:"edited"}})
+            assert.equal(await after("edited"),output)
+            await visible("edited")
+            await hooks.context({sessionID:"test",messages:[]})
+            assert.equal(await after("lost"),output)
+            await visible("lost")
             const data = fs.readFileSync(file)
             fs.truncateSync(file)
-            parts[4].output = output
+            assert.equal(await after("rotated"),output)
             await hooks.context({sessionID:"test",messages:[{parts}]})
             assert.equal(parts[4].output,output)
             fs.writeFileSync(file,data)
+            assert.equal(await after("required",false,"AGENTS.md"),output)
+            await visible("required")
+            assert.equal(await after("required-again",false,"AGENTS.md"),output)
+            const session = {sessionID:"test",agent:"runner"}
+            const tools = {shell:{},opencode_models:{},opencode_read_mcp_resource:{}}
+            await hooks.context({...session,tools,system:[],messages:[]})
+            const invoke = tool=>hooks["execute.before"]({...session,tool,input:{}})
+            assert.throws(()=>invoke("opencode_models"),/load it first/)
+            assert.throws(()=>invoke("opencode_read_mcp_resource"),/load it first/)
+            const select = name=>hooks["execute.before"]({...session,tool:"shell",
+              input:{command:"bin/agent tools load "+name}})
+            await select("opencode_models")
+            await invoke("opencode_models")
+            await assert.rejects(select("opencode_read_mcp_resource"),/denied/)
+            assert.throws(()=>invoke("opencode_read_mcp_resource"),/load it first/)
+            await invoke("opencode_models")
             close()
         """)
         self.assertEqual((cargo.parent/"argv").read_text(),"test\n--bins\n")

@@ -17,6 +17,6 @@ On ordinary rejection, sharpen the brief or use a fresh owner or scout. Change t
 
 ## 3. Cache, masking & telemetry
 - Static prompts first; no dates/hashes in system prompts.
-- `.opencode/compact/` masks archived text in 5-turn chunks with [recovery IDs](../../guides/agent/capture.md), breaks 3x/5x loops & dup reads, Band-routes w/ quota failover (`routes.jsonl`), compacts at 90k (Haiku)/200k, logs `bin/branch metrics`.
+- `.opencode/compact/` shortens verified output on first delivery with [recovery IDs](../../guides/agent/capture.md), breaks 3x/5x loops & dup reads, Band-routes w/ quota failover (`routes.jsonl`), compacts at 90k (Haiku)/200k, logs `bin/branch metrics`.
 
 See [verification](verification.md) for cheap checks and batch gates.

@@ -25,7 +25,8 @@ function partial(value: unknown): boolean {
 }
 
 export function captureKind(event: ToolAfterEvent, output: string): RecordRow["capture"] {
-  for (const value of [event,event.result,event.output,event.error]) {
+  const structured = event.result as {output?:unknown} | undefined
+  for (const value of [event,event.result,structured?.output,event.output,event.error]) {
     if (partial(value) || (value && typeof value === "object" && "metadata" in value && partial(value.metadata)))
       return "partial"
   }
@@ -34,9 +35,32 @@ export function captureKind(event: ToolAfterEvent, output: string): RecordRow["c
 
 export class Archive {
   private readonly receipts = new Map<string, Receipt>()
+  private readonly writes = new Map<string,Promise<void>>()
 
-  async append(file: string, row: RecordRow): Promise<void> {
+  async append(file: string, row: RecordRow): Promise<string | undefined> {
+    // Parallel tool results must not all choose the same pre-append offset.
+    const previous = this.writes.get(file) ?? Promise.resolve()
+    let done!: () => void
+    const current = new Promise<void>(resolve => { done = resolve })
+    this.writes.set(file,current)
+    try {
+      await previous
+      return await this.write(file,row)
+    } finally {
+      done()
+      if (this.writes.get(file) === current) this.writes.delete(file)
+    }
+  }
+
+  private async write(file: string, row: RecordRow): Promise<string | undefined> {
     const key = JSON.stringify([row.sessionID, row.callID])
+    const part = {tool:row.tool,callID:row.callID}
+    const eligible = row.callID && row.capture === "host" && !row.failed &&
+      row.sessionID !== "unknown" && /^[\w.-]+$/.test(row.sessionID)
+    if (eligible && this.receipts.has(key)) {
+      const existing = this.resolve(row.sessionID,part,row.output)
+      if (existing) return existing
+    }
     this.receipts.delete(key)
     const data = Buffer.from(JSON.stringify(row) + "\n")
     await mkdir(path.dirname(file), { recursive: true })
@@ -49,11 +73,12 @@ export class Archive {
     } finally {
       await fd.close()
     }
-    if (row.callID && row.capture === "host" && /^[\w.-]+$/.test(row.sessionID)) {
+    if (eligible) {
       setBounded(this.receipts, key, {
         file, offset, size: data.length, id: hash(data).slice(0,32),
         fingerprint: hash(JSON.stringify([row.tool,row.output])),
       }, 4096)
+      return this.resolve(row.sessionID,part,row.output)
     }
   }
 

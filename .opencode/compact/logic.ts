@@ -1,7 +1,5 @@
 export const THRESHOLD = 200_000
 export const HAIKU_THRESHOLD = 90_000
-export const KEEP_RECENT_TOOLS = 10
-export const MASK_QUANTUM = 5
 export const MASK_MIN_CHARS = 600
 export const STUCK_REPEAT_LIMIT = 3
 export const FAILURE_STREAK_LIMIT = 5
@@ -25,33 +23,14 @@ export type ToolPart = {
   toolCallID?: string
   tool_use_id?: string
   toolName?: string
-  type?: string
   tool?: string
   name?: string
-  content?: string | TextBlock[]
-  output?: string | { value?: unknown; text?: unknown; output?: unknown }
-  result?: string | { type?: string; value?: unknown; text?: unknown; output?: unknown }
-  state?: {
-    output?: string | { value?: unknown; text?: unknown }
-  }
-}
-
-export type ChatMessage = {
-  role?: string
-  parts?: ToolPart[]
-  content?: string | ToolPart[]
 }
 
 export type ToolSignature = {
   tool: string
   argsKey: string
   failed: boolean
-}
-
-export type MaskStats = {
-  maskedCount: number
-  savedChars: number
-  watermark: number
 }
 
 export type StepMetric = {
@@ -167,156 +146,25 @@ export const isToolFailure = (
 ): boolean => {
   if (event?.status === "error" || Boolean(event?.error)) return true
   if (!inspectOutput) return false
+  const exit = (event?.result as {metadata?:{exit?:unknown}})?.metadata?.exit
+  if (typeof exit === "number" && exit !== 0) return true
   return EXEC_FAILURE_RE.test(output) || UPPER_FAIL_RE.test(output)
 }
 
-const isToolResultPart = (part: ToolPart): boolean =>
-  part.type === "tool-result" || part.type === "tool_result" || part.type === "tool"
-
-type PartLocation =
-  | { kind: "flat"; field: "output" | "content" | "result"; text: string }
-  | { kind: "output.value"; text: string }
-  | { kind: "output.text"; text: string }
-  | { kind: "result.value"; text: string }
-  | { kind: "result.content"; text: string }
-  | { kind: "state.output"; text: string }
-  | { kind: "state.output.value"; text: string }
-  | { kind: "content.blocks"; text: string }
-
-export const readPartText = (part: ToolPart): PartLocation | null => {
-  if (typeof part.output === "string") {
-    return { kind: "flat", field: "output", text: part.output }
-  }
-  if (part.output && typeof part.output === "object") {
-    if (typeof part.output.value === "string") {
-      return { kind: "output.value", text: part.output.value }
-    }
-    if (typeof part.output.text === "string") {
-      return { kind: "output.text", text: part.output.text }
-    }
-  }
-  if (part.state && typeof part.state === "object") {
-    if (typeof part.state.output === "string") {
-      return { kind: "state.output", text: part.state.output }
-    }
-    if (part.state.output && typeof part.state.output === "object" && typeof part.state.output.value === "string") {
-      return { kind: "state.output.value", text: part.state.output.value }
-    }
-  }
-  if (typeof part.content === "string") {
-    return { kind: "flat", field: "content", text: part.content }
-  }
-  if (Array.isArray(part.content)) {
-    const texts = part.content
-      .filter((b): b is TextBlock => Boolean(b) && typeof b === "object" && typeof b.text === "string")
-      .map((b) => b.text as string)
-    if (texts.length > 0) {
-      return { kind: "content.blocks", text: texts.join("\n") }
-    }
-  }
-  if (typeof part.result === "string") {
-    return { kind: "flat", field: "result", text: part.result }
-  }
-  if (part.result && typeof part.result === "object") {
-    const {type,value} = part.result
-    if ((type === "text" || type === "error") && typeof value === "string")
-      return { kind: "result.value", text: value }
-    if (type === "content" && Array.isArray(value) &&
-        value.every((b: unknown): b is {type:"text";text:string} =>
-          !!b && typeof b === "object" && "type" in b && b.type === "text" &&
-          "text" in b && typeof b.text === "string"))
-      return { kind: "result.content", text: value.map(b => b.text).join("\n") }
-  }
-  return null
-}
-
-export const writePartText = (part: ToolPart, loc: PartLocation, stub: string): void => {
-  switch (loc.kind) {
-    case "flat":
-      part[loc.field] = stub
-      return
-    case "output.value":
-      if (part.output && typeof part.output === "object") part.output.value = stub
-      return
-    case "output.text":
-      if (part.output && typeof part.output === "object") part.output.text = stub
-      return
-    case "result.value":
-    case "result.content":
-      if (part.result && typeof part.result === "object")
-        part.result.value = loc.kind === "result.value" ? stub : [{type:"text",text:stub}]
-      return
-    case "state.output":
-      if (part.state) part.state.output = stub
-      return
-    case "state.output.value":
-      if (part.state?.output && typeof part.state.output === "object") part.state.output.value = stub
-      return
-    case "content.blocks":
-      part.content = [{ type: "text", text: stub }]
-      return
-  }
-}
-
-// Quantized watermark keeps the masked prefix byte-identical for `quantum` tool
-// turns at a time so provider prompt caches stay warm while bounding context size.
-export const maskWatermark = (
-  totalTools: number,
-  keepRecent = KEEP_RECENT_TOOLS,
-  quantum = MASK_QUANTUM,
-): number => {
-  const excess = totalTools - keepRecent
-  if (excess < quantum || quantum <= 0) return 0
-  return Math.floor(excess / quantum) * quantum
-}
-
-// Masks bulky tool outputs older than the quantized watermark on outgoing model
-// messages only. Every replacement carries its own verified lookup key.
-export const maskMessages = (
-  messages: ChatMessage[],
-  resolve: (part: ToolPart, text: string) => string | undefined,
-  keepRecent = KEEP_RECENT_TOOLS,
-  quantum = MASK_QUANTUM,
-  minChars = MASK_MIN_CHARS,
-): MaskStats => {
-  const targets: Array<{ part: ToolPart; index: number }> = []
-  let idx = 0
-  for (const msg of messages) {
-    const list = Array.isArray(msg.parts)
-      ? msg.parts
-      : Array.isArray(msg.content)
-        ? msg.content
-        : null
-    if (!list) continue
-    for (const part of list) {
-      if (isToolResultPart(part)) {
-        targets.push({ part, index: idx })
-        idx += 1
-      }
-    }
-  }
-
-  const watermark = maskWatermark(targets.length, keepRecent, quantum)
-  if (watermark === 0) return { maskedCount: 0, savedChars: 0, watermark: 0 }
-
-  let maskedCount = 0
-  let savedChars = 0
-  for (const { part, index } of targets) {
-    if (index >= watermark) break
-    const found = readPartText(part)
-    if (!found) continue
-    if (found.text.startsWith("[masked ")) continue
-    if (found.kind === "content.blocks" && Array.isArray(part.content) &&
-        part.content.some(b => b?.type !== "text" || typeof b.text !== "string")) continue
-    if (found.text.length < minChars) continue
-    const id = resolve(part,found.text)
-    if (!id || !/^[a-f0-9]{32}$/.test(id)) continue
-    const stub = `[masked host text; bin/agent log read ${id} --kind record]`
-    savedChars += Math.max(0, found.text.length - stub.length)
-    writePartText(part, found, stub)
-    maskedCount += 1
-  }
-  return { maskedCount, savedChars, watermark }
+// Only reduce simple, complete text. Never summarize explicit evidence retrieval,
+// mixed content, diagnostics or calls whose exit status is unknown.
+export function firstDelivery(tool: string, command: unknown, result: unknown, text: string,
+                              receipt?: string, duplicate = false): string | undefined {
+  if (!receipt || !/^[a-f0-9]{32}$/.test(receipt) || !result || typeof result !== "object") return
+  const {content,metadata} = result as {content?: TextBlock[]; metadata?: {exit?: number; truncated?: boolean}}
+  if (!Array.isArray(content) || content.length !== 1 || content[0]?.type !== "text" ||
+      content[0].text !== text || metadata?.truncated !== false) return
+  const recover = `bin/agent log read ${receipt} --kind record`
+  if (tool === "read" && duplicate && text.length > 120) return `[unchanged; ${recover}]`
+  if (tool !== "shell" || metadata.exit !== 0 || text.length < MASK_MIN_CHARS ||
+      typeof command !== "string" || !/^git (?:ls-files|ls-tree|shortlog|rev-list|log --oneline)(?: [\w./:@^~-]+)*$/.test(command) ||
+      /\b(?:error|warn(?:ing)?|fail(?:ed|ure)?|panic(?:ked)?|exception|traceback|denied|receipt)\b|log=|exit[=:]/i.test(text)) return
+  return `${text.slice(0,200)}\n[… ${text.length} chars total; ${recover} …]\n${text.slice(-160)}`
 }
 
 // Deterministic loop guard: flags repeated identical failing tool calls.
