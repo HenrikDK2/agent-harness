@@ -1,6 +1,5 @@
 """Ranked reading plans and evidence-backed context selection."""
 from collections import Counter, defaultdict
-from difflib import SequenceMatcher
 import re
 from pathlib import Path
 from store import git
@@ -8,6 +7,8 @@ import rust
 
 
 def rank(db, items, query, fuzzy=False, field="all"):
+    if fuzzy:
+        from difflib import SequenceMatcher
     needle = query.casefold()
     words = set(re.findall(r"\w+", needle))
     if not words or len(query)>500:

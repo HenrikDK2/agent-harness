@@ -146,9 +146,6 @@ def ranges(db, parts):
 def retrieve(db, a):
     from store import within
     from structure import DOCS
-    from query import rank, lines, entry_score, context, graph_query, history
-    from changes import changes
-    from links import links
     files = {p:v for p,v in db.files.items() if within(p,a.path) and (not a.lang or v.get("lang")==a.lang)}
     if a.op in ("docs", "tree"):
         yield from page([p for p,v in sorted(files.items()) if a.op=="tree" or v.get("lang") in DOCS], a)
@@ -162,7 +159,23 @@ def retrieve(db, a):
         start, end = map(int,span.split("-"))
         yield from ranges(db, [(path,start,end)])
         return
-    records = list(db.records("" if a.op=="diff" else a.path))
+    # PERF: RET1 filter before JSON decoding and occurrence-ID generation.
+    # Graph/context need edges even when --kind excludes their declarations.
+    def include(path, lang):
+        if a.op=="diff":
+            return a.callers
+        if path not in files or a.op in ("text","refs","columns","endpoints","churn","hotspots"):
+            return False
+        if a.op in ("backlinks","broken","orphans"):
+            return lang=="markdown"
+        docs = lang in DOCS
+        if a.public in ("symbol","symbols") and docs or a.public in ("section","toc") and not docs:
+            return False
+        if a.kind and a.op in ("search","plan","entries","get","toc","symbols"):
+            return docs == (a.kind=="section")
+        return True
+
+    records = list(db.records("" if a.op=="diff" else a.path, include=include))
     items = [r for p,rows,_ in records if p in files for r in rows if not a.kind or r["kind"] == a.kind]
     if a.public in ("symbol","section"):
         docs = a.public=="section"
@@ -197,10 +210,12 @@ def retrieve(db, a):
     elif a.op in ("text","refs","columns","endpoints"):
         db.prefetch(files)
     if a.op in ("backlinks","broken","orphans"):
+        from links import links
         results = links(db,items,a.op," ".join(a.args))
         yield next(results)
         yield from page(list(results),a)
     elif a.op in ("search","plan","pack","entries"):
+        from query import rank, entry_score, context
         hits = (sorted([(0,r) for r in items],key=lambda pair:-entry_score(pair[1])) if a.op=="entries"
                 else rank(db,items," ".join(a.args),a.fuzzy,a.field))
         if hits and a.op=="pack":
@@ -225,11 +240,13 @@ def retrieve(db, a):
         if len(hits)>a.offset+a.limit:
             yield f"next --offset {a.offset+a.limit}"
     elif a.op=="context" and a.args:
+        from query import context
         yield "heuristic context"
         yield from ranges(db,context(db,files,items,records,[one(items,name) for name in a.args]))
     elif a.op in ("text","refs","columns","endpoints"):
         import re
         from itertools import islice
+        from query import lines
         query = " ".join(a.args)
         if a.op=="refs" and not query:
             raise ValueError("provide identifier")
@@ -243,11 +260,14 @@ def retrieve(db, a):
         matches = (f"{p}:{i} {line.strip()[:200]}" for p,i,line in candidates if not shortcut or re.search(shortcut,line))
         yield from page(list(islice(matches,a.offset+a.limit+1)),a)
     elif a.op=="diff":
+        from changes import changes
         yield from changes(db,a,records)
     elif a.op in ("churn","hotspots"):
+        from query import history
         yield "last 100 commits touching scope; file frequency"
         yield from page(list(history(db,files,a.op=="hotspots")),a)
     elif a.op in ("imports","importers","callers","callees","hierarchy","implementations","related","impact","deps","cycles","coupling","dead","importance"):
+        from query import graph_query
         depth = a.depth if a.depth is not None else (2 if a.op=="impact" else 1)
         if not 1<=depth<=5:
             raise ValueError("depth 1..5")
@@ -274,7 +294,6 @@ def run(a):
         return
     from store import Store, within, safe
     from structure import VERSION
-    from session import Session, audit
     if a.repo:
         os.chdir(a.repo)
     if not 32 <= a.budget <= 8000 or not 1 <= a.limit <= 400 or not 0 <= a.offset <= sys.maxsize-401:
@@ -317,8 +336,10 @@ def run(a):
             yield from page([f'{p} {v.get("hash","-")} {v["issue"]}' for p,v in db.files.items() if within(p,a.path)],a)
         return
     if a.op=="audit":
+        from session import audit
         yield from page(list(audit(db)),a)
     elif a.session or a.op in ("note","snapshot","stats"):
+        from session import Session
         ledger = Session(db,a.session)
         result = "saved\n" if a.op in ("note","snapshot","stats") else render(retrieve(db,a),a.budget)
         yield from ledger.update(a,result).rstrip("\n").split("\n")

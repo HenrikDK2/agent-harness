@@ -136,8 +136,13 @@ class Store:
         changed = sorted(p for p in set(new) | set(self.files) if new.get(p) != self.files.get(p))
         if not check:
             self.files = new
-            self.db.execute("INSERT OR REPLACE INTO manifests VALUES (?,?)", (self.key, json.dumps(new)))
+            # PERF: RET1 compare ordered JSON against the live row, not the
+            # pre-scan snapshot. Empty first indexes still need a manifest.
+            self.db.execute("""INSERT INTO manifests VALUES (?,?)
+                ON CONFLICT(id) DO UPDATE SET files=excluded.files
+                WHERE manifests.files IS NOT excluded.files""", (self.key, json.dumps(new)))
             self.db.commit()
+            self.exists = True
         return changed
 
     def add(self, files, path, raw, oid, check):
@@ -187,13 +192,18 @@ class Store:
                     raise ValueError("stale: "+path)
                 self.data[path] = raw.decode().splitlines()
 
-    def records(self, prefix=""):
+    def records(self, prefix="", *, include=None):
         for path, info in sorted(self.files.items()):
             if "key" not in info or not within(path, prefix):
                 continue
-            row = self.db.execute("SELECT payload FROM cache WHERE id=?", (info["key"],)).fetchone()
+            # PERF: RET1 skipped payloads still participate in coverage checks.
+            load = include is None or include(path, info["lang"])
+            sql = "SELECT payload FROM cache WHERE id=?" if load else "SELECT 1 FROM cache WHERE id=?"
+            row = self.db.execute(sql, (info["key"],)).fetchone()
             if not row:
                 raise ValueError("incomplete cache; invalidate and index")
+            if not load:
+                continue
             items, edges, _ = json.loads(row[0])
             counts = {}
             for r in items:

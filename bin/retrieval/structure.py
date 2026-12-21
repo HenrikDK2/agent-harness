@@ -1,5 +1,4 @@
 """Extract relative, path-independent ranges. All line numbers are inclusive."""
-import ast
 import json
 import re
 from pathlib import Path
@@ -67,9 +66,8 @@ def sections(lines, lang):
     return rows, [], "unclosed fence" if fence else ("" if lang in ("markdown","text") else "heuristic")
 
 
-def structured(text,lang):
+def structured(text,lang,lines):
     """Keep physical ranges even when a JSON document is minified."""
-    lines = text.splitlines()
     if lang=="yaml":
         rows, stack = [], []
         for i,line in enumerate(lines,1):
@@ -123,6 +121,7 @@ def structured(text,lang):
 
 
 def python(text):
+    import ast
     rows, edges = [], []
 
     class Visitor(ast.NodeVisitor):
@@ -212,18 +211,19 @@ def lexical(lines, lang):
 
 def parse(text, lang):
     try:
-        if any(len(line)>32_768 for line in text.splitlines()):
+        lines = text.splitlines()
+        if any(len(line)>32_768 for line in lines):
             return [], [], "long lines; text only"
         if lang == "python":
             return python(text)
         if lang == "rust" and rust.parser:
             return rust.extract(text,item)
         if lang in ("notebook","json","yaml"):
-            return structured(text,lang)
+            return structured(text,lang,lines)
         if lang in DOCS:
-            return sections(text.splitlines(), lang)
+            return sections(lines, lang)
         if lang == "unknown":
             return [], [], "unparsed"
-        return lexical(text.splitlines(), lang)
+        return lexical(lines, lang)
     except (SyntaxError, ValueError, RecursionError):
         return [], [], "parse-error"
