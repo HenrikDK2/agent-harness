@@ -894,7 +894,9 @@ def paired_shape(server):
                 assert len(description)==305 and hashlib.sha256(description).hexdigest()==expected
         # Receipts and session IDs vary. Check exact calls and evidence;
         # verify_cache validates the actual output and recovery in each arm.
-        items = [re.sub(r"\b[a-f0-9]{32}\b","<receipt>",compact_json(v)) for v in history]
+        # The index parser's version number is the one intended text change since the base.
+        items = [re.sub(r"\bparser=\d+-","parser=N-",re.sub(r"\b[a-f0-9]{32}\b","<receipt>",compact_json(v)))
+                 for v in history]
         if summary:
             items = [i for i in items if "[agent-compact notice]" not in i]
             tools,policy = None,None

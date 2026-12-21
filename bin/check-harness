@@ -354,7 +354,7 @@ with tempfile.TemporaryDirectory() as td:
     minified = tmp / "min.js"
     minified.write_text("NEEDLE" + "x" * 12000 + "\n")
     pout = subprocess.check_output([agent_bin, "find", "NEEDLE", str(minified)], text=True)
-    if len(pout.encode("utf-8")) > 8000 or "capped at 8000 bytes" not in pout:
+    if len(pout.encode("utf-8")) > 8000 or "NEEDLE" not in pout or "[line of 12006 bytes]" not in pout:
         errors.append(f"bin/agent find exceeded 8000 bytes: {len(pout.encode('utf-8'))}")
     rout = subprocess.check_output([agent_bin, "read", str(minified), "1", "10"], text=True)
     if len(rout.encode("utf-8")) > 8000 or "capped at 8000 bytes" not in rout:

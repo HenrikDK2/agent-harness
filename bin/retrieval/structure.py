@@ -6,7 +6,7 @@ from pathlib import Path
 import rust
 from pages import physical
 
-VERSION = "7-ts0.25.2-rs0.24.0" if rust.parser else "7-lexical"
+VERSION = "8-ts0.25.2-rs0.24.0" if rust.parser else "8-lexical"
 BINARY = {"docx","pptx","epub","pdf"}
 LANGS = {ext: lang for lang, exts in {
     "python": "py pyi", "markdown": "md mdx markdown", "rust": "rs",
@@ -179,8 +179,13 @@ CALL = re.compile(r"(\b[\w.]+(?:::\w+)*)\s*!?\(")
 
 def lexical(lines, lang):
     rows, edges, stack, depth = [], [], [], 0
+    script = lang in ("ts","js")
+    strings = re.compile(r'"(?:\\.|[^"\\])*"'+(r"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`" if script else "")+"|//.*")
+    # Open ( and [ in the current declaration. Only JS and TS need them: their
+    # parameters and initializers span lines and often have no closing semicolon.
+    nest = 0
     for i, line in enumerate(lines, 1):
-        code = re.sub(r'"(?:\\.|[^"\\])*"|//.*', '', line)
+        code = strings.sub('', line)
         owner = stack[-1][1]["q"] if stack else ""
         imp = IMPORT.match(line)
         if imp:
@@ -190,6 +195,12 @@ def lexical(lines, lang):
             m = re.match(r"^\s*(?:(?:public|private|protected|static|final|open|inline|internal|virtual)\s+)*(class|interface|enum|struct|fun|func|function|def|[\w:<>*]+)\s+(\w+)\s*(?=\(|[:{])",code)
         if m and m[1] in ("let", "var", "const") and (depth>0 or stack):
             m = None
+        if m and script and not line[0].isspace() and depth==0:
+            # A new top-level declaration ends an unclosed one and any miscount in it.
+            nest = 0
+            while stack:
+                stack.pop()[1]["end"] = i-1
+            owner = ""
         if m:
             kind, name = m.groups()
             base = re.search(r"\b(?:for|extends|implements)\s+([\w.]+)", code)
@@ -207,13 +218,21 @@ def lexical(lines, lang):
             rows.append(row)
             if base:
                 edges.append((owner, "base", m[2] if kind == "impl" else base[1], i))
-            if "{" in code or kind not in ("var","let","const","static","type") and not code.rstrip().endswith((";", ",")):
+            if script and kind in ("var","let","const","type","function") or "{" in code or kind not in ("var","let","const","static","type") and not code.rstrip().endswith((";", ",")):
                 stack.append((depth, row))
         for call in CALL.finditer(code, m.end() if m else 0):
             if call[1] not in ("if", "for", "while", "match", "pub"):
                 edges.append((owner, "call", call[1], i))
         depth += code.count("{") - code.count("}")
-        if "}" in code or ";" in code:
+        if script:
+            nest = max(0,nest+code.count("(")+code.count("[")-code.count(")")-code.count("]"))
+            following = lines[i] if i<len(lines) else ""
+            # An indented next line continues an expression or a parameter list.
+            done = nest==0 and not (following[:1].isspace() and following.strip() and depth==0 and stack
+                                    and stack[-1][0]==0 and not code.rstrip().endswith(";"))
+        else:
+            done = "}" in code or ";" in code
+        if done:
             while stack and depth <= stack[-1][0]:
                 stack.pop()[1]["end"] = i
     return rows, edges, "heuristic" if depth == 0 and not stack else "unbalanced"

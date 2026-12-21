@@ -73,13 +73,31 @@ def arguments():
     return a
 
 
+class Line(str):
+    """A source line and the range still to come, starting with it."""
+    span = ("",0,0,"")
+
+    def resume(self):
+        path,start,end,pin = self.span
+        return f"next: bin/agent range {path} {start}-{end}{pin}\n".encode()
+
+
 def render(rows, budget):
     result = bytearray()
     count = 0
+    marks = []
     for row in rows:
+        if isinstance(row,Line):
+            marks.append((len(result),row))
         for part in row.split("\n"):
             line = (part+"\n").encode()
             if count>=399 or len(result)+len(line)>budget:
+                # Drop whole lines until the command for the rest fits, but show at least one.
+                while isinstance(row,Line) and len(marks)>1:
+                    size,first = marks.pop()
+                    resume = first.resume()
+                    if size+len(resume)+14<=budget:
+                        return (result[:size]+resume).decode()+"… truncated\n"
                 prefix = result if count>=399 else result+line
                 return prefix[:budget-14].decode(errors="ignore")+"… truncated\n"
             result.extend(line)
@@ -147,8 +165,13 @@ def one(matches, name):
     raise ValueError("absent: "+name)
 
 
+# One match was found, but some files of its kind were not fully parsed.
+PARTIAL = "partial coverage; another definition may exist"
+
+
 def ranges(db, parts):
     seen = set()
+    pin = (f" --scope {db.scope}" if db.scope else "")+(f" --sha {db.sha}" if db.sha else "")
     with db.source_batch() as source:
         for path, start, end in parts:
             lines = source(path)
@@ -161,7 +184,9 @@ def ranges(db, parts):
                     continue
                 if not previous:
                     yield f"@ {path}:{i}"
-                yield lines[i-1]
+                line = Line(lines[i-1])
+                line.span = path,i,end,pin
+                yield line
                 seen.add((path,i))
                 previous = True
 
@@ -244,7 +269,7 @@ def retrieve(db, a):
             chosen = [one(matches,n) for n in names]
             if not by_id and any(
                 v["issue"] and (not v.get("lang") or (v["lang"] in DOCS)==docs) for v in files.values()):
-                raise ValueError("incomplete coverage; choose explicit ID from candidates")
+                yield PARTIAL
             if a.neighbors:
                 for r in chosen:
                     same = [s for s in items if s["path"]==r["path"]]
@@ -258,6 +283,7 @@ def retrieve(db, a):
     if a.op in ("get","context") and a.args:
         matches = exact_matches(items,a.args)
         issues = None
+        partial = False
         # Resolve aliases and coverage first, deferring ambiguous IDs as before.
         for name in a.args:
             if matches[name][0]:
@@ -265,8 +291,9 @@ def retrieve(db, a):
             row = one(matches,name)
             if issues is None:
                 issues = {v.get("lang") or "" for v in files.values() if v["issue"]}
-            if "" in issues or row["lang"] in issues:
-                raise ValueError("incomplete coverage; choose explicit ID")
+            partial |= "" in issues or row["lang"] in issues
+        if partial:
+            yield PARTIAL
     if a.op in ("backlinks","broken","orphans","doc-impact"):
         from links import links
         results = links(db,items,a.op," ".join(a.args))
@@ -426,14 +453,18 @@ def run(a):
         raise ValueError("absent index: run bin/agent index refresh with matching scope and SHA")
     from structure import VERSION
     indexing = a.op in ("index","refresh")
+    # Pinned evidence and status report a changed tree. Other queries follow it.
+    strict = not indexing and bool(db.sha or a.hash or a.evidence or a.op=="status")
     changed = [] if db.sha and db.exists and not indexing and all(
         v.get("key",str(VERSION)+":").startswith(str(VERSION)+":") for v in db.files.values()
-    ) else db.refresh(not indexing, a.args[0] if a.op=="refresh" and a.args else "")
-    if changed and not indexing:
+    ) else db.refresh(strict, a.args[0] if a.op=="refresh" and a.args else "")
+    if changed and strict:
         raise ValueError(f"stale ({len(changed)}): {changed[0]}; refresh")
     if a.op=="resolve":
         yield db.key
         return
+    if changed and not indexing:
+        yield f"refreshed {len(changed)}: {changed[0]}"
     issues = [p+" "+v["issue"] for p,v in db.files.items() if v["issue"]]
     if issues:
         yield f"incomplete: {len(issues)} heuristic/skipped"

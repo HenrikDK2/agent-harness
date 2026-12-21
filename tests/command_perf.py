@@ -1,6 +1,7 @@
 """Compare command latency and output between a commit and the working tree.
 
-Runs both versions alternately in one disposable repository with one shared cache.
+Runs both versions alternately in one disposable repository. Each version has its own
+index and bytecode cache, so a parser change does not make one arm re-index the other's.
 Every command must return identical stdout, stderr and exit status. Medians are
 wall-clock and include process startup; run it on an otherwise idle machine.
 
@@ -68,21 +69,23 @@ def main():
         repo = tmp/"repo"
         repo.mkdir()
         extract(args.base, repo, "bin", "docs", "README.md")
-        env = dict(os.environ, HOME=str(tmp), XDG_CACHE_HOME=str(tmp/"cache"), GIT_CONFIG_NOSYSTEM="1",
+        env = dict(os.environ, HOME=str(tmp), GIT_CONFIG_NOSYSTEM="1",
                    AGENT_AVAILABLE="opencode_models")
         env.pop("OPENCODE_SESSION_ID", None)
         env.pop("PYTHONDONTWRITEBYTECODE", None)
 
         def run(which, command, check=False):
             name, *rest = command.split()
-            return subprocess.run([bins[which]/name, *rest], cwd=repo, env=env, capture_output=True, check=check)
+            return subprocess.run([bins[which]/name, *rest], cwd=repo, env=dict(env, XDG_CACHE_HOME=str(tmp/"cache"/which)), capture_output=True, check=check)
 
         for git in (["init", "-q"], ["add", "."],
                     ["-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-qm", "fixture"]):
             subprocess.run(["git", *git], cwd=repo, env=env, check=True)
-        for command in ("agent index refresh bin", "agent index refresh docs",
-                        "agent run --format check -- git diff --check"):
-            run("base", command, check=True)
+        run("base", "agent run --format check -- git diff --check", check=True)
+        shutil.copytree(tmp/"cache/base", tmp/"cache/new", dirs_exist_ok=True)
+        for which in bins:
+            for command in ("agent index refresh bin", "agent index refresh docs"):
+                run(which, command, check=True)
         for name in ("a", "b", "c", "d"):
             run("base", f"branch --branch {name} init --items 5 --owner t --paths {name} claim check", check=True)
         subprocess.run([bins["base"]/"branch", "init", "--items", "5", "--owner", "t", "--paths", "x", "claim",
@@ -100,7 +103,7 @@ def main():
                     break
                 for kind in times:
                     if kind == "cold":
-                        shutil.rmtree(tmp/"cache/agent-peek/pyc", ignore_errors=True)
+                        shutil.rmtree(tmp/"cache/new/agent-peek/pyc", ignore_errors=True)
                     start = time.perf_counter()
                     result = run("base" if kind == "base" else "new", command)
                     times[kind].append((time.perf_counter()-start)*1000)

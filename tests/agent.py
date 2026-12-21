@@ -152,7 +152,11 @@ class Consumer(unittest.TestCase):
             self.assertIn("syntax",self.agent("callers","eat"))
             self.assertIn("eat()",self.agent("symbol","a.feed",".","--lang","rust","--source"))
         else:
-            self.assertIn("incomplete",self.agent("symbol","a.feed",".","--source",fail=True))
+            # A unique match is returned with a warning, never silently and never refused.
+            body = self.agent("symbol","a.feed",".","--source")
+            self.assertIn("eat()",body)
+            self.assertIn("partial coverage",body)
+            self.assertIn("partial coverage",self.agent("get","a.feed"))
         self.assertIn("ambiguous",self.agent("section","Cat","--source",fail=True))
         cats = self.agent("section","Cat")
         first = next(r.split()[0] for r in cats.splitlines() if "Pet > Cat" in r)
@@ -192,6 +196,147 @@ class Consumer(unittest.TestCase):
                 self.assertEqual(output,"3: run() {\n")
         script.write_text("# Heading\n#!/bin/sh\n")
         self.assertEqual(self.agent("outline","script"),"1: # Heading\n")
+
+    def test_find(self):
+        for i in range(30):
+            (self.repo/f"f{i:02}.txt").write_text("".join(f"hit {i} {n}\n" for n in range(3)))
+        wide = "é"*60_000+"needle"+"é"*60_000
+        (self.repo/"wide.js").write_text(wide+"\nneedle here\n")
+        (self.repo/"a:7:b.txt").write_text("needle colon\n")
+        out = self.agent("find","needle",".")
+        self.assertEqual(len({self.agent("find","needle",".") for _ in range(10)}),1)
+        rows = out.splitlines()
+        self.assertEqual(rows[:2],["@ ./a:7:b.txt","1:needle colon"])
+        self.assertIn("needle",rows[3])
+        self.assertIn(f"[line of {len(wide.encode())} bytes]",rows[3])
+        self.assertEqual(rows[4],"2:needle here")
+        self.assertLess(len(out.encode()),1300)
+        self.assertNotIn("\ufffd",out)
+        # One named file keeps the flat form and still shows a match deep in a line.
+        out = self.agent("find","needle","wide.js")
+        self.assertTrue(out.startswith("wide.js:1:..."))
+        self.assertIn("needle",out.splitlines()[0])
+        self.assertEqual(self.agent("find","purr","lib.py"),"lib.py:3:    def purr(self):\n")
+        # A small result is complete. A capped one still names every file and counts the rest.
+        self.assertEqual(self.agent("find","hit","f00.txt","f01.txt").splitlines(),
+                         ["@ f00.txt",*(f"{n+1}:hit 0 {n}" for n in range(3)),
+                          "@ f01.txt",*(f"{n+1}:hit 1 {n}" for n in range(3))])
+        (self.repo/"many.txt").write_text("hit\n"*500)
+        out = self.agent("find","hit",".")
+        self.assertEqual(out.count("@ "),31)
+        self.assertIn("+490 more",out)
+        self.assertIn("matches, 31 of 31 files",out)
+        self.assertLessEqual(len(out.encode()),8000)
+        self.assertIn("capped at 100 matches; 100 of 500 shown",self.agent("find","hit","many.txt"))
+        for i in range(300):
+            (self.repo/f"{'d'*60}{i:03}.txt").write_text("spread\n")
+        out = self.agent("find","spread")
+        self.assertLessEqual(len(out.encode()),8000)
+        self.assertIn("of 300 matches",out)
+
+    def test_read_edges(self):
+        text = "x\n"+"é"*9_000+"end\nlast\n"
+        (self.repo/"wide.txt").write_text(text)
+        got, args = "", ["wide.txt","2-"]
+        for _ in range(5):
+            out = self.agent("read",*args)
+            self.assertLessEqual(len(out.encode()),8000)
+            body,_,rest = out.partition("\n... [truncated")
+            got += body.partition(": ")[2]
+            if not rest:
+                break
+            args = ["wide.txt",*rest.split("pass ")[1].split(" to continue")[0].split()]
+        self.assertEqual(got,"é"*9_000+"end\n3: last\n")
+        (self.repo/"rows.txt").write_text("y"*99+"\n"+("z"*99+"\n")*200)
+        self.assertRegex(self.agent("read","rows.txt","1-150"),r"pass 7\d-150 to continue")
+        (self.repo/"blob").write_bytes(b"\x7fELF\x00\x01"*10)
+        self.assertIn("binary file, 60 bytes",self.agent("read","blob",fail=True))
+        self.agent("read","wide.txt","1-1","--column","0",fail=True)
+        before = sorted(p.name for p in self.repo.iterdir())
+        self.assertIn("no outline",self.agent("outline","wide.txt"))
+        self.assertIn("longest has 18003 bytes",self.agent("outline","wide.txt"))
+        self.assertEqual(sorted(p.name for p in self.repo.iterdir()),before)
+        # Several files share one cap, and a bad operand does not hide the rest.
+        out = self.agent("read","lib.py:3-4","missing.py:1-2","README.md:1",fail=True)
+        self.assertEqual(out,"@ lib.py\n3:     def purr(self):\n4:         '''happy animal'''\n"
+                             "agent: not a readable file: missing.py:1-2\n@ README.md\n1: # Pet\n")
+        self.assertEqual(self.agent("read","lib.py:1-1","README.md:2-2"),
+                         "@ lib.py\n1: class Base: pass\n@ README.md\n2: ## Cat\n")
+        out = self.agent("read","rows.txt","lib.py:1-2")
+        self.assertLessEqual(len(out.encode()),8000)
+        self.assertRegex(out,r"next: read rows\.txt:\d+- lib\.py:1-2\]")
+        self.assertIn("binary data",self.agent("read","blob","lib.py",fail=True))
+        self.assertIn("invalid range",self.agent("read","lib.py:3-1","lib.py:1-1",fail=True))
+        (self.repo/"odd:12").write_text("literal\n")
+        self.assertIn("1: literal",self.agent("read","odd:12"))
+
+    def test_typescript_ranges(self):
+        source = """export const limit = 5
+export const should = (
+  tokens: {read: number},
+  name = 'a)b',
+): boolean =>
+  tokens.read > limit
+
+export type Result =
+  | { blocked: false }
+  | { blocked: true; reason: string }
+export function wide(
+  first: string,
+  options: {deep: boolean} = {deep: true},
+) {
+  return first
+}
+const list = [
+  1,
+]
+"""
+        (self.repo/"a.ts").write_text(source)
+        self.agent("index","refresh",".")
+        for name,start,end in (("limit",1,1),("should",2,6),("Result",8,10),("wide",11,16),("list",17,19)):
+            self.assertIn("\n".join([f"@ a.ts:{start}",*source.splitlines()[start-1:end]])+"\n",
+                          self.agent("get",name)+"\n",name)
+        out = self.agent("get","wide","--budget","185")
+        self.assertRegex(out,r"next: bin/agent range a\.ts \d+-16\n… truncated\n$")
+        self.assertIn("return first",self.agent(*out.split("next: bin/agent ")[1].split("\n")[0].split()))
+
+    def test_failure_details(self):
+        self.src.write_text("import unittest\nclass T(unittest.TestCase):\n def test_sum(self):\n  self.assertEqual(3,4)\n")
+        (self.repo/"test_sum.py").write_text(self.src.read_text())
+        out = self.agent("run","--format","check","--","python3","-m","unittest",fail=True)
+        self.assertRegex(out,r'File ".*test_sum\.py", line 4')
+        self.assertIn("AssertionError: 3 != 4",out)
+        stub = self.repo.parent/"cargo"
+        stub.write_text("#!/bin/sh\nprintf '%s\\n' 'error[E0308]: mismatched types' '  --> src/lib.rs:9:5' 'error: could not compile'\nexit 1\n")
+        stub.chmod(0o755)
+        node = self.repo.parent/"node"
+        node.write_text("""#!/bin/sh
+cat <<'END'
+not ok 1 - adds
+  ---
+  location: '/x/a.test.js:4:1'
+  error: |-
+    Expected values to be strictly equal:
+
+    3 !== 4
+
+  code: 'ERR_ASSERTION'
+  expected: 4
+  actual: 3
+  stack: |-
+    noise
+  ...
+# fail 1
+END
+exit 1
+""")
+        node.chmod(0o755)
+        self.env["PATH"] = str(self.repo.parent)+":"+self.env["PATH"]
+        self.assertIn("--> src/lib.rs:9:5",self.agent("run","--format","check","--","cargo","check",fail=True))
+        out = self.agent("run","--format","check","--","node","--test",fail=True)
+        for part in ("a.test.js:4:1","3 !== 4","expected: 4","actual: 3"):
+            self.assertIn(part,out)
+        self.assertNotIn("noise",out)
 
     def test_capture(self):
         stub = self.repo.parent/"cargo"
@@ -374,12 +519,18 @@ esac
         self.call("git","worktree","add","--detach",other,self.sha)
         (other/".agent-harness").symlink_to(self.repo/".agent-harness")
         self.src.write_text("def dirty(): pass\n")
-        self.assertIn("stale",self.agent("get","Cat.purr",fail=True))
-        self.agent("refresh","lib.py")
+        # Pinned and status queries report the change. Others follow it and say so.
+        self.assertIn("stale",self.agent("index","status",fail=True))
+        self.assertIn("stale",self.agent("range","lib.py","1-1","--hash","0"*64,fail=True))
+        result = self.agent("get","dirty")
+        self.assertIn("refreshed 1: lib.py",result)
+        self.assertIn("def dirty(): pass",result)
+        self.assertNotIn("refreshed",self.agent("get","dirty"))
+        self.assertIn("absent",self.agent("get","Cat.purr",fail=True))
         self.assertIn("42",self.agent("get","Cat.purr","--sha",self.sha))
         self.assertIn("dirty",self.agent("symbols"))
         self.src.rename(self.repo/"new.py")
-        self.agent("symbols",fail=True)
+        self.assertIn("stale",self.agent("index","status",fail=True))
         self.assertIn("parsed=0",self.agent("refresh"))
         self.assertIn("new.py",self.agent("symbols"))
         (self.repo/"new.py").unlink()

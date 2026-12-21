@@ -129,15 +129,17 @@ class Retrieval(unittest.TestCase):
                 self.query("get many",0)
             self.db.files["other.md"] = dict(lang="markdown", issue="heuristic")
             self.assertEqual(self.query("symbol solo . --source",0),["@ a.py:1","line 1"])
+            partial = "partial coverage; another definition may exist"
             self.db.files["opaque"] = dict(issue="unreadable")
             for op in ("get","bundle"):
-                for args,error in (("dup missing","absent: missing"),("solo missing","incomplete coverage"),
+                for args,error in (("dup missing","absent: missing"),("solo missing","absent: missing"),
                                    ("dup","ambiguous: dup dup")):
                     with self.assertRaisesRegex(ValueError,error):
                         self.query(f"{op} {args}",0)
             self.assertEqual(self.query("get solo-id",0),["@ a.py:1","line 1"])
-            for args,error in (("solo,missing","absent: missing"),("dup,missing","ambiguous: dup dup"),
-                               ("solo","incomplete coverage")):
+            for command in ("get solo","symbol solo . --source"):
+                self.assertEqual(self.query(command,0),[partial,"@ a.py:1","line 1"])
+            for args,error in (("solo,missing","absent: missing"),("dup,missing","ambiguous: dup dup")):
                 with self.assertRaisesRegex(ValueError,error):
                     self.query(f"symbol {args} . --source",0)
 

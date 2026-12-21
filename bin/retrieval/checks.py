@@ -35,10 +35,63 @@ def adapter(argv: list[str]) -> str:
     return ""
 
 
+def details(lines: list[str], at: int) -> list[int]:
+    """Rows after a failure headline that say where and why it failed."""
+    head = lines[at].lstrip()
+    found: list[int] = []
+    if head.startswith("not ok"):
+        # node:test YAML: location, the message block, then expected and actual.
+        block = False
+        for i in range(at+1,min(len(lines),at+40)):
+            text = lines[i].strip()
+            if text in ("...","# Subtest:") or text.startswith(("not ok","ok ","stack:")):
+                break
+            if text.startswith(("location:","expected:","actual:")):
+                found.append(i)
+                block = False
+            elif text.startswith("error:"):
+                block = text in ("error: |-","error: |","error: >-")
+                if not block:
+                    found.append(i)
+            elif re.match(r"\w+: ",text):
+                block = False
+            elif block and text:
+                found.append(i)
+        return found[:6]
+    if re.match(r"(?:FAIL|ERROR): ",head):
+        # unittest: the innermost frame and the exception line.
+        frame = None
+        for i in range(at+1,min(len(lines),at+200)):
+            if re.match(r"(?:FAIL|ERROR): |={20}",lines[i]):
+                break
+            if re.match(r'\s+File "',lines[i]):
+                frame = i
+            elif frame is not None and re.match(r"[\w.]+(?::|$)",lines[i]):
+                found = [frame,i]
+        return found
+    if head.startswith("error"):
+        return [i for i in range(at+1,min(len(lines),at+6)) if lines[i].lstrip().startswith("--> ")][:1]
+    return found
+
+
+def excerpt(lines: list[str], headlines: list[int]) -> list[str]:
+    """The first eight failures, each with its details, within 3,000 bytes."""
+    rows: dict[int,str] = {}
+    size = 0
+    for at in headlines[:8]:
+        for i in (at,*details(lines,at)):
+            row = f"{i+1}: {lines[i].rstrip()[:240]}"
+            if i in rows or i!=at and size+len(row.encode())>3000:
+                continue
+            rows[i] = row
+            size += len(row.encode())+1
+    return [rows[i] for i in sorted(rows)]
+
+
 def summary(path: Path, kind: str, meta: dict[str,object]) -> list[str]:
     text = path.read_bytes().decode(errors="replace")
     lines = re.sub(r"\x1b\[[\d;]*m","",text).splitlines()
-    failures = [f"{i}: {s[:240]}" for i,s in enumerate(lines,1)
+    failures = [i for i,s in enumerate(lines)
                 if re.search(r"(?i)^\s*(?:error\b|fail(?:ed|ure)?\b|not ok\b|fatal:)|\b[1-9]\d* failed\b",s)]
     count = 0
     if kind=="silent":
@@ -69,4 +122,4 @@ def summary(path: Path, kind: str, meta: dict[str,object]) -> list[str]:
     status = "TIMEOUT" if meta["timeout"] else "FAILED" if meta["exit"] or failures else "PASS" if count else "UNKNOWN"
     meta.update(status=status,passed=count,failed=len(failures),ignored=0,
                 warnings=sum(s.lstrip().startswith("warning") for s in lines))
-    return failures[:8] or ([s[:240] for s in lines[-3:]] if status!="PASS" else [])
+    return excerpt(lines,failures) or ([s[:240] for s in lines[-3:]] if status!="PASS" else [])

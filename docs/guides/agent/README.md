@@ -1,11 +1,12 @@
 # bin/agent
 
-Run from the checkout root. For one question, start without an index:
+Run from the checkout root. Start without an index:
 
 ```sh
 bin/agent find 'fn render' src
 bin/agent outline src/lib.rs
 bin/agent read src/lib.rs 12-36
+bin/agent read src/lib.rs:12-36 src/main.rs:1-20
 ```
 
 Requires POSIX shell, awk and rg/grep. Keep mandatory native reads.
