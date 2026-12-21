@@ -3,7 +3,7 @@
 Run from the checkout root. No index needed:
 
 ```sh
-bin/agent find 'fn render' src -i -g '*.rs'
+bin/agent find 'fn render' src -i -g '*.rs' -C 3
 bin/agent outline src/lib.rs src/main.rs
 bin/agent read src/lib.rs 12-36 80-95
 bin/agent read src/lib.rs:12-36 src/main.rs:1-20

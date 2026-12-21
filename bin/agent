@@ -9,7 +9,7 @@ MAX_MATCHES=100
 usage() {
     awk 'BEGIN {
         print "usage:"
-        print "  bin/agent read FILE [START-END] | read FILE:A-B OTHER:C-D | find REGEX [PATH...] [-i] [-F] [-g GLOB] | outline FILE..."
+        print "  bin/agent read FILE [START-END] | read FILE:A-B OTHER:C-D | find REGEX [PATH...] [-i] [-F] [-l] [-C N] [-g GLOB] | outline FILE..."
         print "  bin/agent index refresh|status|resolve|invalidate [SCOPE] [--file FILE (refresh only)] [--sha FULL]"
         print "  bin/agent symbol QUERY SCOPE [--source] | section QUERY [SCOPE] [--neighbors] [--subtree]"
         print "  bin/agent context QUERY SCOPE --budget BYTES"
@@ -337,6 +337,9 @@ case $cmd in
         glob=
         missed=
         named=0
+        before=0
+        after=0
+        counts=0
         left=$#
         # Options are the few that rg and grep share. Anything else first is the pattern.
         while [ "$left" -gt 0 ]; do
@@ -344,9 +347,29 @@ case $cmd in
             shift
             left=$((left - 1))
             case $arg in
-                -i | -F | -w) flags="$flags $arg"; continue ;;
-                -n | -r | -rn | -nr) continue ;;
-                -in | -ni | -rni | -rin) flags="$flags -i"; continue ;;
+                -[ABC] | -[ABC][0123456789]*)
+                    value=${arg#-?}
+                    if [ -z "$value" ]; then
+                        [ "$left" -gt 0 ] || { echo "agent: $arg needs a number" >&2; exit 2; }
+                        value=$1
+                        shift
+                        left=$((left - 1))
+                    fi
+                    case $value in "" | *[!0123456789]* | ????*) echo "agent: $arg needs a number up to 999" >&2; exit 2 ;; esac
+                    case $arg in -A*) after=$value ;; -B*) before=$value ;; *) after=$value; before=$value ;; esac
+                    continue
+                    ;;
+                -*[!EFHIRchilnrw]* | -) ;;
+                -*)
+                    # Grouped as in grep. Those not named here are what find does anyway.
+                    case $arg in *i*) flags="$flags -i" ;; esac
+                    case $arg in *F*) flags="$flags -F" ;; esac
+                    case $arg in *w*) flags="$flags -w" ;; esac
+                    case $arg in *[cl]*) counts=1 ;; esac
+                    continue
+                    ;;
+            esac
+            case $arg in
                 --*)
                     # A leading --word is more likely the text to look for.
                     [ -n "$pattern" ] || [ "$arg" = -- ] || { pattern=$arg; continue; }
@@ -385,7 +408,7 @@ case $cmd in
                 named=1
             else
                 case $arg in
-                    -*) echo "agent: unsupported option: $arg; find takes -i -F -w -g GLOB" >&2; exit 2 ;;
+                    -*) echo "agent: unsupported option: $arg; find takes -i -F -w -l -A N -B N -C N -g GLOB" >&2; exit 2 ;;
                     *[\*\?]*) glob=${arg#./} ;;
                     *) missed=1; missing path "$arg" ;;
                 esac
@@ -409,7 +432,8 @@ case $cmd in
         # Rows are held until the end so every matching file is represented when a cap applies.
         # Lines are cut to 1000 bytes around the match, or 240 if the result would not fit.
         show_matches() {
-            AGENT_FIND_FILE="$single" LC_ALL=C awk -v form="$1" -v max="$MAX_MATCHES" -v max_bytes="$MAX_BYTES" '
+            AGENT_FIND_FILE="$single" LC_ALL=C awk -v form="$1" -v max="$MAX_MATCHES" -v max_bytes="$MAX_BYTES" \
+                -v before="$before" -v after="$after" -v counts="$counts" '
                 function window(text, col, width,    size, from, part) {
                     size = length(text)
                     if (size <= width) return text
@@ -425,6 +449,54 @@ case $cmd in
                     nf++
                     name[nf] = path
                     held[nf] = count[nf] = 0
+                }
+                function put(text) { print text; bytes += length(text) + 1 }
+                # Matches with the lines around them, then plain rows once most of the room is used.
+                function around(    f, i, j, n, from, to, line, source, last, cut, short) {
+                    for (f = 1; f <= nf; f++) {
+                        if (bytes + length(name[f]) + 260 > limit || printed >= max) break
+                        put("@ " name[f])
+                        source = name[f] ~ /^\// ? name[f] : "./" name[f]
+                        n = last = 0
+                        for (i = 1; i <= held[f] && printed < max; i = j + 1) {
+                            j = i
+                            if (bytes > limit * 0.7) {
+                                if (bytes + length(thin[f, i]) + 12 > limit) break
+                                put(thin[f, i])
+                                printed++
+                                if (count[f] > i) put("+" (count[f] - i) " more")
+                                break
+                            }
+                            from = at[f, i] - before
+                            if (from <= last) from = last + 1
+                            to = at[f, i] + after
+                            if (last && from > last + 1) put("--")
+                            cut = 0
+                            while (n < to && (getline line < source) > 0) {
+                                n++
+                                if (n < from) continue
+                                # The lines above may not use up the room for the match itself.
+                                if (n < at[f, j] && bytes + length(line) > limit * 0.8) { short = 1; continue }
+                                if (bytes + length(line) + 260 > limit) line = window(line, 1, 240)
+                                if (n == at[f, j]) {
+                                    line = thin[f, j]
+                                    if (bytes + length(line) + 1 > limit) { cut = 1; break }
+                                    put(line)
+                                    printed++
+                                    if (j < held[f] && printed < max && at[f, j + 1] - before <= to + 1) { j++; to = at[f, j] + after }
+                                } else {
+                                    line = n "-" window(line, 1, 240)
+                                    if (bytes + length(line) + 1 > limit * 0.8) { short = 1; if (n > at[f, j]) break; continue }
+                                    put(line)
+                                }
+                            }
+                            last = n
+                            if (cut) break
+                        }
+                        close(source)
+                    }
+                    if (printed < total) printf "... [truncated: %d of %s matches; narrow pattern or path]\n", printed, (total > most ? most "+" : total)
+                    else if (short) print "... [some lines around matches left out: capped at " max_bytes " bytes]"
                 }
                 # Bytes used by wide or narrow rows with at most c rows per file.
                 function cost(text, c,    f, i, sum) {
@@ -446,6 +518,7 @@ case $cmd in
                     limit = max_bytes - 130    # room for the trailer
                     most = 20000
                     fresh = 1
+                    blocks = before + after > 0
                     if (single != "") start_file(single)
                 }
                 {
@@ -473,14 +546,21 @@ case $cmd in
                             $0 = substr($0, RLENGTH + 1)
                         }
                     }
-                    if (single != "") head = single ":" head
+                    if (single != "" && !blocks) head = single ":" head
                     rows++
                     i = ++held[nf]
+                    if (blocks) at[nf, i] = head + 0
                     wide[nf, i] = head window($0, col, 1000)
                     thin[nf, i] = head window($0, col, 240)
                 }
                 END {
                     if (!total) exit 1
+                    if (counts) {
+                        for (f = 1; f <= nf && bytes + length(name[f]) + 10 < limit; f++) put(count[f] " " name[f])
+                        if (f <= nf || total > most) printf "... [truncated: %d of %s files]\n", f - 1, (total > most ? nf "+" : nf)
+                        exit
+                    }
+                    if (blocks) { around(); exit }
                     c = max
                     narrow = 0
                     if (total > max || cost(wide, max) > limit) {

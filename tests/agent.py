@@ -682,7 +682,28 @@ esac
         self.assertIn("not a valid regex",self.agent("find","deep_call(1"))
         self.assertIn("\\| read as |",self.agent("find","zzz\\|deep_call"))
         self.assertIn("no matches",self.agent("find","deep_call","*.rs",fail=True))
-        self.assertIn("unsupported option: -C",self.agent("find","deep_call","-C","3",fail=True))
+        self.assertIn("unsupported option: -o",self.agent("find","deep_call","-o",fail=True))
+        # Lines around matches: blocks that touch merge, and nothing is repeated.
+        (self.repo/"ctx.txt").write_text("".join(f"row {i}{' hit' if i in (5,8,20) else ''}\n" for i in range(1,25)))
+        want = "@ ctx.txt\n"+"".join(f"{i}{':' if i in (5,8,20) else '-'}row {i}{' hit' if i in (5,8,20) else ''}\n"
+                                    if i else "--\n" for i in (4,5,6,7,8,9,10,0,19,20,21,22))
+        for form in (("-A","2","-B1"),("-rnE","-A2","-B","1")):
+            self.assertEqual(self.agent("find"," hit",*form,"ctx.txt"),want)
+            self.assertEqual(self.agent("find"," hit",*form,"-g","ctx.txt"),want.replace("@ ","@ ./"))
+        self.assertIn("needs a number",self.agent("find","hit","-C","x",fail=True))
+        self.assertEqual(self.agent("find"," hit","ctx.txt","-l"),"3 ctx.txt\n")
+        # Under the cap every match is still counted, and cut lines are reported.
+        (self.repo/"wide.txt").write_text("".join(("hit " if i%3==0 else "")+"x"*150+"\n" for i in range(300)))
+        result = self.agent("find","^hit ","wide.txt","-C","1")
+        self.assertLess(len(result.encode()),8001)
+        shown = result.count(":hit ")
+        self.assertGreater(shown,20)
+        self.assertTrue(result.endswith(f"... [truncated: {shown} of 100 matches; narrow pattern or path]\n"))
+        # A few long lines around one match: the match stays, the cut is reported.
+        (self.repo/"wide.txt").write_text("".join(("hit " if i==40 else "")+"x"*150+"\n" for i in range(80)))
+        result = self.agent("find","^hit ","wide.txt","-C","39")
+        self.assertIn("\n41:hit ",result)
+        self.assertTrue(result.endswith("... [some lines around matches left out: capped at 8000 bytes]\n"))
         found = self.agent("find","deep_call","deep.py",fail=True)
         self.assertIn("did you mean pkg/deep.py",found)
         self.assertNotIn(hit,found)
