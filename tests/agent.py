@@ -333,14 +333,27 @@ const list = [
         self.agent("index","refresh",".")
         out = self.agent("around","fetch")
         self.assertIn("name-based",out)
-        self.assertIn("@ core.py:1\ndef fetch(k):\n    return k+42\nuses of fetch: 6 lines, 2 in tests\n",out)
+        self.assertIn("@ core.py:1\ndef fetch(k):\n    return k+42\nuses of fetch: 6 lines, 2 in tests\noutside code: guide.md:2\n",out)
         self.assertIn("in load: return fetch(1)  # prefetch",out)
         order = [out.index("@ "+p+"\n") for p in ("core.py","use.py","a_note.py","tests/test_core.py")]
         self.assertEqual(order,sorted(order))
-        self.assertNotIn("guide.md",out)
+        self.assertNotIn("Call fetch",out)
+        # One call settles where a name occurs: it says what was searched and what was not.
+        (self.repo/"photo.bin").write_bytes(b"\0fetch")
+        self.assertIn("outside code: guide.md:2; not searched (binary, too large or unreadable): photo.bin\n",self.agent("around","fetch"))
+        (self.repo/"photo.bin").unlink()
+        self.assertRegex(self.agent("around","big"),r"\noutside code: no match in \d+ other text files\n")
+        self.assertIn("outside code in core.py: no match in 0 other text files",self.agent("around","fetch","--path","core.py"))
+        # A file the parser cannot follow is still searched, so it needs no coverage warning.
+        (self.repo/"odd.py").write_text("def broken(:\n    fetch(\n")
+        out = self.agent("around","fetch")
+        self.assertTrue("odd.py" in out and "fetch(" in out)
+        self.assertFalse("incomplete" in out or "partial coverage" in out)
+        self.assertIn("partial coverage",self.agent("get","fetch"))
+        (self.repo/"odd.py").unlink()
         # A long definition leaves room for its uses and names the rest of itself.
         out = self.agent("around","big")
-        self.assertRegex(out,r"next: bin/agent range core\.py \d+-405\nuses of big: 31 lines\n")
+        self.assertRegex(out,r"next: bin/agent range core\.py \d+-405\nuses of big: 31 lines\noutside code: ")
         # The rest fits, so it needs no second call.
         self.assertEqual((out.count(": big(1)"),"more:" in out),(30,False))
         # An explicit limit is exact, and the hint continues the same order without the definition.

@@ -339,7 +339,8 @@ def retrieve(db, a):
             if issues is None:
                 issues = {v.get("lang") or "" for v in files.values() if v["issue"]}
             partial |= "" in issues or row["lang"] in issues
-        if partial:
+        # around searches every file as text, so another definition shows up among the uses.
+        if partial and a.op!="around":
             yield PARTIAL
     if a.op in ("backlinks","broken","orphans","doc-impact"):
         from links import links
@@ -372,14 +373,14 @@ def retrieve(db, a):
         yield from ranges(db,context(db,files,items,records,[one(matches,name) for name in a.args]))
     elif a.op=="around" and a.args:
         from query import uses
-        yield "name-based: other symbols may share the name; missing uses do not rule out impact"
+        yield "name-based: other symbols may share the name; aliases and dynamic calls do not show"
         share = max(400,(a.budget-300)//len(a.args))
         for name in a.args:
             row = one(matches,name)
             body = "\n".join(db.source(row["path"])[row["start"]-1:row.get("body",row["end"])])
             more = "".join(f" --{k} {v}" for k,v in (("scope",db.scope),("path",a.path),("sha",db.sha)) if v)
             room = share-(0 if a.offset else min(share//2,len(body.encode())+len(row["path"])+20))-len(more)-80
-            found = uses(db,files,records,row,room,0 if a.stretch else a.limit,a.offset,more)
+            found = uses(db,files,records,row,room,0 if a.stretch else a.limit,a.offset,more,f" in {a.path or db.scope}" if a.path or db.scope else "")
             used = len("\n".join(found).encode())
             if a.offset:
                 yield from found
@@ -532,7 +533,8 @@ def run(a):
         return
     if changed and not indexing:
         yield f"refreshed {len(changed)}: {changed[0]}"
-    issues = [p+" "+v["issue"] for p,v in db.files.items() if v["issue"]]
+    # around names what it could not search; parsing gaps do not limit it.
+    issues = [p+" "+v["issue"] for p,v in db.files.items() if v["issue"]] if a.op!="around" else []
     if issues:
         yield f"incomplete: {len(issues)} heuristic/skipped"
     elif db.scope:

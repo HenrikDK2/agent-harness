@@ -59,8 +59,22 @@ def lines(db, files, pattern, identifier=False, *, allow_empty=False):
                     yield path,i,line
 
 
-def uses(db, files, records, row, room, limit=0, offset=0, more=""):
-    """Every code line that names a symbol, outside its definition. Tests come last.
+def elsewhere(files, code, named, where):
+    """Say what the text search covered, so nobody has to repeat it."""
+    def first(names, count):
+        return ", ".join(names[:count])+(f", +{len(names)-count} more" if len(names)>count else "")
+    unread = sorted(p for p,v in files.items() if "hash" not in v or v["issue"]=="encoding")
+    others = defaultdict(list)
+    for path,i,_ in named:
+        if path not in code:
+            others[path].append(str(i))
+    hits = first([f"{path}:{first(rows,3)}" for path,rows in others.items()],5)
+    return (f"outside code{where}: "+(hits or f"no match in {len(set(files)-set(code)-set(unread))} other text files") +
+            (f"; not searched (binary, too large or unreadable): {first(unread,3)}" if unread else ""))
+
+
+def uses(db, files, records, row, room, limit=0, offset=0, more="", where=""):
+    """Every line that names a symbol, outside its definition. Tests come last, other files are counted.
     A page has 20 lines, or 40 if that shows them all, and never more than room bytes."""
     from structure import DOCS
     name = row["name"]
@@ -69,15 +83,21 @@ def uses(db, files, records, row, room, limit=0, offset=0, more=""):
     code = {p:v for p,v in files.items() if v.get("lang") and v["lang"] not in DOCS}
     word = re.compile(r"(?<!\w)"+re.escape(name)+r"(?!\w)")
     end = row.get("body",row["end"])
+    with db.scan() as source:
+        named = [(path,i,line) for path,info in sorted(files.items()) if "hash" in info and info["issue"]!="encoding"
+                 for i,line in enumerate(source(path),1)
+                 # The plain test is far cheaper than the pattern and rejects nearly every line.
+                 if name in line and word.search(line) and not (path==row["path"] and row["start"]<=i<=end)]
     found = [(bool(re.search(r"(^|[/_.-])(tests?|specs?)([/_.-]|$)",path)),path,i,line)
-             for path,i,line in lines(db,code,name,True)
-             if word.search(line) and not (path==row["path"] and row["start"]<=i<=end)]
+             for path,i,line in named if path in code]
     found.sort(key=lambda hit:(hit[0],hit[1] not in calls,*hit[1:3]))
     tests = sum(hit[0] for hit in found)
     shown = [f"uses of {name}: {len(found)} lines"+(f", {tests} in tests" if tests else "")]
+    if not offset:
+        shown.append(elsewhere(files,code,named,where))
     page = []
     previous = ""
-    size = len(shown[0])
+    size = len("\n".join(shown).encode())
     for _,path,i,line in found[offset:offset+(limit or 40)]:
         inside = [r for r in owners.get(path,()) if r["start"]<=i<=r["end"]]
         owner = min(inside,key=lambda r:r["end"]-r["start"])["q"] if inside else ""
