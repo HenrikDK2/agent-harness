@@ -4,6 +4,8 @@ Baseline `34a16f73a9a71d95f500768188f277b90a1597f4` → `7c2d6ffbc7019fc5b0d3ed4
 
 ## Retrieval
 
+Current replay compares direct `bin/agent find` and `read` (Git diff for review) against indexed queries from the same checkout. The table below records the historical baseline and candidate above, not current timings.
+
 `python3 tests/anima.py ../Anima` with [Rust pins](../../../bin/retrieval/requirements.txt). Temporary clone of `a5aa15f0bf35f3070350fb05d1fdbf642601631d`; review `ff1d60433002d2940baccb1256afe8a874543528` → `0603b300f6fe541e85cee461c250c0a75ea7e3d8`.
 
 Calls / output bytes / first milliseconds (repeat). Empty index per task, uncontrolled OS caches, setup excluded. Both paths passed scripted string checks using known scopes.

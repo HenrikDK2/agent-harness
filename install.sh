@@ -76,9 +76,13 @@ install_shim() {
   echo "installed shim: $dest"
 }
 
-retire_legacy_shim() {
-  # Never follow a consumer link or delete a modified shim.
+install_agent() {
+  install_shim agent
+  # Verify the generated replacement and its local target without running consumer code.
   if [ ! -L bin ] && [ ! -L bin/peek ] && [ -f bin/peek ] &&
+     [ ! -L bin/agent ] && [ -f bin/agent ] && [ -x bin/agent ] &&
+     [ -f "$HARNESS_DIR/bin/agent" ] && [ -x "$HARNESS_DIR/bin/agent" ] &&
+     with_shim agent cmp -s - bin/agent &&
      with_shim peek cmp -s - bin/peek; then
     rm bin/peek
     echo "removed obsolete shim: bin/peek"
@@ -231,8 +235,7 @@ fi
 if [ "$do_update" -eq 1 ]; then
   old_sha=$(git -C "$HARNESS_DIR" rev-parse --short HEAD 2>/dev/null || true)
   update_checkout "$HARNESS_DIR"
-  install_shim agent
-  retire_legacy_shim
+  install_agent
   new_sha=$(git -C "$HARNESS_DIR" rev-parse --short HEAD 2>/dev/null || true)
   if [ -n "$old_sha" ] && [ -n "$new_sha" ]; then
     if [ "$old_sha" = "$new_sha" ]; then
@@ -285,7 +288,7 @@ else
 fi
 
 install_shim branch
-install_shim agent
+install_agent
 
 if [ -e .agents/hooks.json ] || [ -L .agents/hooks.json ]; then
   echo "skip: .agents/hooks.json exists"

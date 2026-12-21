@@ -20,7 +20,7 @@ To update:
 .agent-harness/install.sh --update
 ```
 
-If the checkout just upgraded from the two-command installer, run `--update` again with the new installer to remove the obsolete generated shim. Custom scripts are preserved.
+After upgrading from the two-command installer, rerun the new installer with or without `--update` to retire the obsolete generated shim. Custom scripts are preserved.
 
 ## How it works
 

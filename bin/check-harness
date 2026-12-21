@@ -27,8 +27,9 @@ else
 fi
 
 python3 tests/agent.py
-python3 tests/capture_perf.py
-python3 tests/retrieval_perf.py
+python3 -B tests/capture_perf.py
+python3 -B tests/retrieval_perf.py
+python3 -B tests/policy_perf.py
 
 # 3. Docs, links, reachability, word budgets, stale roles, config/number parity, and CLI smoke tests
 python3 - <<'PY'
@@ -428,6 +429,28 @@ with tempfile.TemporaryDirectory() as td:
     subprocess.run([(root / "install.sh").resolve()], cwd=fresh, capture_output=True, check=True)
     original = (fresh / "bin/agent").read_bytes().replace(b"bin/agent",b"bin/peek").replace(b"agent: could",b"peek: could")
     assert hashlib.sha256(original).hexdigest() == "c6eceaa99c493d4372034064b21fc30344333f46b626c36e465e25b73040c484"
+    # Default reruns must not retire the fallback until a generated replacement works.
+    replacement = fresh / "bin/agent"
+    obsolete = fresh / "bin/peek"
+    obsolete.write_bytes(original)
+    obsolete.chmod(0o755)
+    def rerun():
+        subprocess.run([(root / "install.sh").resolve()], cwd=fresh, capture_output=True, check=True)
+    rerun()  # missing local target
+    assert obsolete.read_bytes() == original
+    (fresh / ".agent-harness/bin").symlink_to((root / "bin").resolve())
+    replacement.chmod(0o644)
+    rerun()
+    assert obsolete.read_bytes() == original and not replacement.stat().st_mode & 0o111
+    custom = b"#!/bin/sh\nexit 0\n"
+    replacement.write_bytes(custom)
+    replacement.chmod(0o755)
+    rerun()
+    assert obsolete.read_bytes() == original and replacement.read_bytes() == custom
+    replacement.unlink()
+    rerun()
+    assert not obsolete.exists()
+    assert subprocess.check_output(["bin/agent","read","AGENTS.md","1-1"], cwd=fresh).startswith(b"1: ")
     legacy.write_bytes(original)
     legacy.chmod(0o755)
     (upd_up / "docs/agents/rules/shared.md").write_text("# Shared\nv2\n", encoding="utf-8")
