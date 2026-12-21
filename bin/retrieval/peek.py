@@ -11,6 +11,8 @@ from store import Store, VERSION, within, safe
 from structure import DOCS
 from query import rank, lines, entry_score, block, context, graph_query, history
 from changes import changes
+from session import Session, audit
+from links import links
 
 
 class Parser(argparse.ArgumentParser):
@@ -19,18 +21,19 @@ class Parser(argparse.ArgumentParser):
 
 
 def arguments():
-    p = Parser(description=__doc__, allow_abbrev=False, epilog=(
+    p = Parser(prog="bin/peek",description=__doc__, allow_abbrev=False, epilog=(
         "search/plan/pack QUERY, text/refs WORD, context ID..., entries, imports/importers, "
         "callers/callees, hierarchy/implementations, related, deps/cycles/coupling, impact, "
-        "dead/importance, churn/hotspots, endpoints/columns, diff BASE --sha HEAD"))
+        "dead/importance, churn/hotspots, endpoints/columns, diff BASE --sha HEAD, "
+        "backlinks ID, broken, orphans, audit, resolve, note/snapshot --session NAME"))
     p.add_argument("op", help="index [scope], refresh [file], list, status, invalidate, tree, docs, toc, symbols, get ID..., range FILE A-B")
     p.add_argument("args", nargs="*")
-    for opt in ("sha", "scope", "path", "lang", "kind", "hash"):
+    for opt in ("repo","sha", "scope", "path", "lang", "kind", "hash", "session","focus","fact","next","edit"):
         p.add_argument("--"+opt, default="")
     p.add_argument("--field",choices=["all","name","qualified","signature","doc"],default="all")
     for opt, default in (("offset",0), ("limit",30), ("budget",4000),("depth",2)):
         p.add_argument("--"+opt, type=int, default=default)
-    for opt in ("nested", "subtree", "preview","fuzzy","source","callers"):
+    for opt in ("nested", "subtree", "preview","fuzzy","source","callers","repeat"):
         p.add_argument("--"+opt, action="store_true")
     if sys.argv[1:] == ["help"]:
         p.print_help()
@@ -40,11 +43,15 @@ def arguments():
 
 def render(rows, budget):
     result = bytearray()
+    count = 0
     for row in rows:
-        line = (row+"\n").encode()
-        if len(result)+len(line) > budget:
-            return (result+line)[:budget-14].decode(errors="ignore")+"… truncated\n"
-        result.extend(line)
+        for part in row.split("\n"):
+            line = (part+"\n").encode()
+            if count>=399 or len(result)+len(line)>budget:
+                prefix = result if count>=399 else result+line
+                return prefix[:budget-14].decode(errors="ignore")+"… truncated\n"
+            result.extend(line)
+            count += 1
     return result.decode()
 
 
@@ -111,7 +118,11 @@ def retrieve(db, a):
         db.prefetch({r["path"] for r in items if r["kind"]=="section"})
     elif a.op in ("text","refs","columns","endpoints"):
         db.prefetch(files)
-    if a.op in ("search","plan","pack","entries"):
+    if a.op in ("backlinks","broken","orphans"):
+        results = links(db,items,a.op," ".join(a.args))
+        yield next(results)
+        yield from page(list(results),a)
+    elif a.op in ("search","plan","pack","entries"):
         hits = (sorted([(0,r) for r in items],key=lambda pair:-entry_score(pair[1])) if a.op=="entries"
                 else rank(db,items," ".join(a.args),a.fuzzy,a.field))
         if hits and a.op=="pack":
@@ -123,7 +134,9 @@ def retrieve(db, a):
             preview = ""
             if a.preview:
                 body = db.source(r["path"])[r["start"]-1:r.get("body",r["end"])]
-                preview = " | "+" ".join(body[:4])[:180]
+                text = " ".join(body)
+                start = max(0,text.casefold().find(" ".join(a.args).casefold())-45)
+                preview = " | "+text[start:start+128]
             return ("low-confidence " if score<50 and a.op!="entries" else "")+describe(r)+preview
         for score,r in hits[a.offset:a.offset+a.limit]:
             yield result(score,r)
@@ -153,7 +166,7 @@ def retrieve(db, a):
         yield from changes(db,a,records)
     elif a.op in ("churn","hotspots"):
         yield "last 100 commits touching scope; file frequency"
-        yield from page(list(history(db,files)),a)
+        yield from page(list(history(db,files,a.op=="hotspots")),a)
     elif a.op in ("imports","importers","callers","callees","hierarchy","implementations","related","impact","deps","cycles","coupling","dead","importance"):
         if not 1<=a.depth<=5:
             raise ValueError("depth 1..5")
@@ -172,23 +185,31 @@ def retrieve(db, a):
 
 
 def run(a):
+    if a.repo:
+        os.chdir(a.repo)
     if not 32 <= a.budget <= 8000 or not 1 <= a.limit <= 400 or a.offset < 0:
         raise ValueError("budget 32..8000, limit 1..400, offset >=0")
     if a.path:
         safe(a.path)
     if a.op in ("index","refresh") and len(a.args)>1:
         raise ValueError("one scope or file only")
+    if a.args and a.op in ("list","resolve","invalidate","status","docs","toc","symbols","tree","entries","snapshot","note","audit"):
+        raise ValueError("use --path or --scope instead of positional paths")
     db = Store(a.sha, a.args[0] if a.op=="index" and a.args else a.scope)
     if a.op == "list":
         yield from page([row[0] for row in db.db.execute("SELECT id FROM manifests ORDER BY id")], a)
         return
     if a.op == "invalidate":
         db.db.execute("DELETE FROM manifests WHERE id=?", (db.key,))
+        db.db.execute("DELETE FROM cache WHERE id NOT IN (SELECT json_extract(value,'$.key') FROM manifests,json_each(files) WHERE json_extract(value,'$.key') IS NOT NULL)")
         db.db.commit()
         yield "invalidated"
         return
     if not db.exists and a.op != "index":
         raise ValueError("absent index: run bin/peek index with matching scope and SHA")
+    if a.op=="resolve":
+        yield db.key
+        return
     indexing = a.op in ("index","refresh")
     changed = [] if db.sha and db.exists and not indexing and all(
         v.get("key",str(VERSION)+":").startswith(str(VERSION)+":") for v in db.files.values()
@@ -196,14 +217,23 @@ def run(a):
     if changed and not indexing:
         raise ValueError(f"stale ({len(changed)}): {changed[0]}; refresh")
     issues = [p+" "+v["issue"] for p,v in db.files.items() if v["issue"]]
-    if issues or db.scope:
-        yield f"incomplete: {len(issues)} heuristic/skipped; scope={db.scope or '.'}"
+    if issues:
+        yield f"incomplete: {len(issues)} heuristic/skipped"
+    elif db.scope:
+        yield "scoped"
     if indexing or a.op=="status":
         yield f"files={len(db.files)} parsed={db.parsed} changed={len(changed)} parser={VERSION} source={db.sha or 'worktree'}"
         if a.op=="status":
             yield from page([f'{p} {v.get("hash","-")} {v["issue"]}' for p,v in db.files.items() if within(p,a.path)],a)
         return
-    yield from retrieve(db,a)
+    if a.op=="audit":
+        yield from page(list(audit(db)),a)
+    elif a.session or a.op in ("note","snapshot"):
+        ledger = Session(db,a.session)
+        result = "saved\n" if a.op in ("note","snapshot") else render(retrieve(db,a),a.budget)
+        yield from ledger.update(a,result).rstrip("\n").split("\n")
+    else:
+        yield from retrieve(db,a)
 
 
 if __name__ == "__main__":

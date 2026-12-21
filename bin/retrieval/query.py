@@ -21,6 +21,8 @@ def rank(db, items, query, fuzzy=False, field="all"):
         exact = needle in (name, qualified) and needle in text
         if exact:
             score = 100
+        elif field=="all" and name in words and ("_" in name or len(name)>4):
+            score = 90
         elif needle in text:
             score = 85 if needle in name and field=="all" else 70
         elif fuzzy and len(name)<200 and (sim:=SequenceMatcher(None,needle,name).ratio())>=0.65:
@@ -150,6 +152,7 @@ def graph_query(op, records, items, target, depth):
         raise ValueError("provide a target")
     frontier = {target}
     seen = set()
+    previous_path = ""
     for step in range(1,depth+1):
         following = set()
         for path,owner,kind,t,i in edges:
@@ -168,7 +171,10 @@ def graph_query(op, records, items, target, depth):
             if match:
                 seen.add((path,i,owner,t))
                 proof = "AST" if path.endswith((".py",".pyi")) else "~"
-                yield f"{step} {proof} {path}:{i} {owner or '<module>'} {kind} {t}"
+                if path!=previous_path:
+                    yield "@ "+path
+                    previous_path = path
+                yield f"{step} {proof} :{i} {owner or '<module>'} {kind} {t}"
                 following.update((src|dst|{Path(path).stem})-{""})
         if op!="impact":
             return
@@ -177,8 +183,19 @@ def graph_query(op, records, items, target, depth):
             return
 
 
-def history(db, files):
+def history(db, files, hotspots=False):
     log = git("log","-100","--format=","--name-only","-z",db.sha or "HEAD","--",*([db.scope] if db.scope else []))
     counts = Counter(p for p in log.decode().split("\0") if p in files)
-    for path,count in counts.most_common():
-        yield f"{count} touches {path}"
+    if not hotspots:
+        for path,count in counts.most_common():
+            yield f"{count} touches {path}"
+        return
+    counts = {p:n for p,n in counts.items() if files[p].get("lang") in ("python","rust","go","ts","js")}
+    db.prefetch(counts)
+    ranked = []
+    for path,count in counts.items():
+        branches = sum(len(re.findall(r"\b(?:if|for|while|match|case|except|catch)\b",line))
+                       for line in db.source(path))
+        ranked.append((count*(branches+1),path,count,branches))
+    for score,path,count,branches in sorted(ranked,reverse=True):
+        yield f"~{score} {path} touches={count} branch-words={branches}"

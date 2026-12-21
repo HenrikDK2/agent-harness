@@ -1,4 +1,8 @@
-export const DENIED_SHELL_COMMANDS = new Set(["cat", "sed", "head", "tail"])
+const SEARCH = new Set(["rg", "grep", "egrep", "fgrep", "ag", "ack", "git grep"])
+const TREE = new Set(["find", "fd", "tree"])
+export const DENIED_SHELL_COMMANDS = new Set([
+  ...SEARCH, ...TREE, "cat", "sed", "head", "tail", "less", "more", "bat", "nl", "tac",
+])
 
 const COMMAND_PREFIXES = new Set([
   "env",
@@ -11,11 +15,13 @@ const COMMAND_PREFIXES = new Set([
   "sudo",
   "timeout",
   "xargs",
+  "git",
   "!",
 ])
 
 // Wrapper flags that consume the following shell word as their argument.
 const WRAPPER_VALUE_FLAGS: Record<string, ReadonlySet<string>> = {
+  git: new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env"]),
   nice: new Set(["-n", "--adjustment"]),
   env: new Set(["-u", "--unset", "-C", "--chdir", "-S", "--split-string", "-a"]),
   sudo: new Set(["-u", "-g", "-C", "-h", "-p", "-r", "-t", "-T", "-U"]),
@@ -73,7 +79,7 @@ const baseCommandName = (token: string): string => {
   return slash >= 0 ? token.slice(slash + 1) : token
 }
 
-// Token-aware shell command checker that catches denied commands (cat, sed, head, tail)
+// Token-aware shell command checker that catches interactive inspection
 // only in command positions (start of command, after |, ||, ;, &, &&, newline, (, $(, `),
 // avoiding false positives on quoted strings, commit messages, or arguments.
 export const checkShellCommand = (command: string): ShellGuardResult => {
@@ -275,6 +281,7 @@ export const checkShellCommand = (command: string): ShellGuardResult => {
 
       if (activeWrapper !== null) {
         if (token === "--") {
+          if (activeWrapper === "git") continue
           activeWrapper = null
           wrapperPositionalToSkip = 0
           continue
@@ -297,16 +304,22 @@ export const checkShellCommand = (command: string): ShellGuardResult => {
           wrapperPositionalToSkip -= 1
           continue
         }
+        if (activeWrapper === "git") {
+          if (token === "grep") return "git grep"
+          atCommandPos = false
+          activeWrapper = null
+          continue
+        }
         activeWrapper = null
       }
 
-      if (!quoted && COMMAND_PREFIXES.has(token)) {
-        activeWrapper = token
+      const cmdName = baseCommandName(token)
+      if (COMMAND_PREFIXES.has(cmdName)) {
+        activeWrapper = cmdName
         wrapperPositionalToSkip = token === "timeout" ? 1 : 0
         continue
       }
 
-      const cmdName = baseCommandName(token)
       if (DENIED_SHELL_COMMANDS.has(cmdName)) {
         return cmdName
       }
@@ -319,11 +332,24 @@ export const checkShellCommand = (command: string): ShellGuardResult => {
 
   const blockedCmd = scan(command)
   if (!blockedCmd) return { blocked: false }
+  return denyInspection(blockedCmd)
+}
+
+const denyInspection = (command: string): ShellGuardResult => {
+  const replacement = SEARCH.has(command) ? "find PATTERN [PATH]" :
+    TREE.has(command) ? "tree [--path PATH] (after bin/peek index)" : "read FILE START-END"
   return {
     blocked: true,
-    command: blockedCmd,
-    reason: `Shell command '${blockedCmd}' is denied. Use the read tool or bin/peek (find, outline, read) instead.`,
+    command,
+    reason: `Use bin/peek ${replacement} instead of ${command}. Keep required full reads in the read tool.`,
   }
+}
+
+export const checkInspection = (tool: string, input?: Record<string, unknown>): ShellGuardResult => {
+  if (tool === "grep" || tool === "glob") return denyInspection(tool === "grep" ? tool : "find")
+  if ((tool === "shell" || tool === "bash") && typeof input?.command === "string")
+    return checkShellCommand(input.command)
+  return { blocked: false }
 }
 
 const extractParenSub = (src: string, start: number): { inner: string; end: number } => {

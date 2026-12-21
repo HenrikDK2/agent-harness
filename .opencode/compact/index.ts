@@ -1,4 +1,5 @@
 import { execFile, execFileSync } from "node:child_process"
+import { createHash } from "node:crypto"
 import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs"
 import { appendFile, mkdir } from "node:fs/promises"
 import path from "node:path"
@@ -30,7 +31,7 @@ import {
   requestedSubagentBand,
   routeSubagentInput,
 } from "./router.ts"
-import { checkShellCommand } from "./shell-guard.ts"
+import { checkInspection } from "./shell-guard.ts"
 
 const safeId = (id: string): string => id.replace(/[^a-zA-Z0-9._-]/g, "_")
 
@@ -312,12 +313,8 @@ export default Plugin.define({
         maybeBindDetectedProfile(sessionID, event.model, "execute.before")
       }
 
-      if ((tool === "shell" || tool === "bash") && input && typeof input.command === "string") {
-        const verdict = checkShellCommand(input.command)
-        if (verdict.blocked) {
-          throw new Error(verdict.reason)
-        }
-      }
+      const verdict = checkInspection(tool, input)
+      if (verdict.blocked) throw new Error(verdict.reason)
 
       if ((tool === "subagent" || tool === "task") && input) {
         const sessionRouter = routers.forSession(sessionID)
@@ -389,10 +386,11 @@ export default Plugin.define({
         const readKey = extractReadKey(tool, input)
         if (readKey) {
           const seen = recentReads.get(sessionID) ?? new Set<string>()
-          if (seen.has(readKey)) {
+          const fingerprint = readKey + ":" + createHash("sha256").update(output).digest("hex")
+          if (seen.has(fingerprint)) {
             setBounded(repeatedRead, sessionID, readKey, MAX_SESSION_ENTRIES)
           } else {
-            seen.add(readKey)
+            seen.add(fingerprint)
             if (seen.size > 60) {
               const first = seen.values().next()
               if (!first.done) seen.delete(first.value)
@@ -536,6 +534,8 @@ export default Plugin.define({
 
           if (event.type === "session.compaction.ended") {
             pending.delete(sessionID)
+            recentReads.delete(sessionID)
+            repeatedRead.delete(sessionID)
             continue
           }
           if (!data.tokens) continue

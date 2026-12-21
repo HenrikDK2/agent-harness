@@ -316,6 +316,6 @@ case $cmd in
         }' "$file"
         ;;
     *)
-        exec python3 -IB "$(dirname "$0")/retrieval/peek.py" "$cmd" "$@"
+        exec python3 -IBS "$(dirname "$0")/retrieval/peek.py" "$cmd" "$@"
         ;;
 esac

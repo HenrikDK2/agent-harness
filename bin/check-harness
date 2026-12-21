@@ -26,6 +26,8 @@ else
     echo "skip: node unavailable for compact tests"
 fi
 
+python3 tests/peek.py
+
 # 3. Docs, links, reachability, word budgets, stale roles, config/number parity, and CLI smoke tests
 python3 - <<'PY'
 import json, pathlib, re, subprocess, sys, tempfile

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { checkShellCommand } from "./shell-guard.ts"
+import { checkShellCommand, checkInspection } from "./shell-guard.ts"
 
 test("blocks cat, sed, head, tail in command positions", () => {
   const blocked = [
@@ -44,7 +44,7 @@ test("allows cat, sed, head, tail when used as arguments, commit messages, or te
     'git commit -m "fix cat and head handling in shell guard"',
     "git commit -m 'replace sed/tail globs with token parser'",
     "cargo test test_head_and_tail_latency",
-    "rg 'cat|sed|head|tail' .opencode/",
+    "bin/peek find 'cat|sed|head|tail' .opencode/",
     "git rev-parse HEAD",
     "git diff --stat origin/main...HEAD",
     "echo 'do not run $(cat foo) in single quotes'",
@@ -52,7 +52,7 @@ test("allows cat, sed, head, tail when used as arguments, commit messages, or te
     "ls -la ./tail_dir/head_file",
     "nice -n 10 echo head",
     "env -u FOO echo cat",
-    "< file grep tail",
+    "< file printf tail",
     "2>/dev/null echo sed",
     "command -v cat",
     "command -V head",
@@ -61,6 +61,23 @@ test("allows cat, sed, head, tail when used as arguments, commit messages, or te
     const res = checkShellCommand(cmd)
     assert.equal(res.blocked, false, `expected allowed: ${cmd}`)
   }
+})
+
+test("consumer inspection hook redirects searches without blocking review, full reads or tests", () => {
+  for (const command of [
+    "rg 'cat|sed|head|tail' .opencode/", "< file grep tail", "git grep needle",
+    "git -C repo -c color.ui=false grep x", "echo ok && /usr/bin/rg x | wc",
+    "git status | grep branch", "true; env grep foo", "echo $(find .)", "xargs -n 2 rg foo",
+  ]) {
+    const result = checkInspection("shell", {command})
+    assert.ok(result.blocked && result.reason.includes("bin/peek"),command)
+  }
+  for (const tool of ["grep","glob"]) assert.ok(checkInspection(tool, {}).blocked)
+  assert.equal(checkInspection("read", {path:"AGENTS.md"}).blocked,false)
+  for (const command of [
+    "git show abcd1234:file", "git diff abcd1234..1234abcd", "bin/peek find grep",
+    "npm test -- --grep name", "sh scripts/test.sh", "git log --grep=foo", "command -v rg",
+  ]) assert.equal(checkInspection("bash", {command}).blocked,false,command)
 })
 
 test("blocks command wrapper executing denied tools", () => {

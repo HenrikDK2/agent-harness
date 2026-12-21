@@ -1,5 +1,6 @@
 """Exercise the installed consumer shim with an isolated cache and no remote."""
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import tempfile
@@ -54,6 +55,9 @@ class Consumer(unittest.TestCase):
             self.peek("range","lib.py",span,fail=True)
         for cap in range(32,100,3):
             self.assertLessEqual(len(self.peek("get","Pet","--subtree","--budget",str(cap)).encode()),cap)
+        (self.repo/"long.md").write_text("# Long\n"+"padding "*100+"needle answer\n")
+        self.peek("refresh","long.md")
+        self.assertIn("needle answer",self.peek("search","needle","--preview"))
 
     def test_freshness(self):
         self.peek("index")
@@ -134,6 +138,52 @@ class Consumer(unittest.TestCase):
         result = self.peek("diff",second,"--sha",third,"--source","--callers")
         for word in ("changed","added","removed","rename?","return 42","caller?"):
             self.assertIn(word,result)
+
+    def test_session(self):
+        self.peek("index")
+        def q(*args):
+            return self.peek(*args,"--session","demo")
+        self.assertIn("42",q("get","purr"))
+        self.assertIn("unchanged",q("get","purr"))
+        self.assertIn("42",q("get","purr","--repeat"))
+        self.assertIn("42",self.peek("get","purr","--session","other"))
+        q("search","missed")
+        q("note","--focus","pets","--fact","returns 42","--next","review","--edit","lib.py")
+        snap = q("snapshot")
+        for value in ("missed","pets","returns 42","review","lib.py","get purr"):
+            self.assertIn(value,snap)
+        self.assertIn("42",q("get","purr"))
+        self.src.write_text(self.src.read_text().replace("42","43"))
+        self.peek("refresh")
+        self.assertIn("43",q("get","purr"))
+        self.assertNotIn("returns 42",q("snapshot"))
+        self.assertIn("project",self.peek("resolve"))
+
+    @unittest.skipUnless(shutil.which("node"),"Node unavailable")
+    def test_installed_guard(self):
+        self.call("node","--test",".opencode/compact/shell-guard.test.ts")
+
+    def test_formats(self):
+        examples = {"rst":"Title\n=====\n", "adoc":"= Title\n", "org":"* Title\n",
+                    "html":"<h1>Title</h1>", "json":'{\n"Title": true\n}',
+                    "ipynb":'{"cells":[\n{"id":"Title","cell_type":"markdown","source":["hi"]}\n]}',
+                    "yaml":"paths:\n  /Title:\n    get:\n      tags: [demo]\n"}
+        for ext,source in examples.items():
+            (self.repo/("doc."+ext)).write_text(source)
+        (self.repo/"links.md").write_text("# Links\n[a](README.md#pet)\n[b](absent.md)\n[c](README.md#cat)")
+        (self.repo/"AGENTS.md").write_text("duplicate rule "*400)
+        (self.repo/"docs/agents").mkdir(parents=True)
+        for name in ("a.md","b.md"):
+            (self.repo/"docs/agents"/name).write_text("duplicate rule "*400)
+        self.peek("index")
+        for ext in examples:
+            self.assertIn("Title",self.peek("toc","--path","doc."+ext))
+        self.assertIn("paths > /Title > get",self.peek("toc","--path","doc.yaml"))
+        self.assertIn("links.md:2",self.peek("backlinks","pet"))
+        self.assertIn("ambiguous",self.peek("broken"))
+        self.assertIn("absent.md",self.peek("broken"))
+        self.assertIn("Cat",self.peek("orphans","--path","README.md"))
+        self.assertIn("duplicate",self.peek("audit"))
 
 
 if __name__ == "__main__":

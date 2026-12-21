@@ -120,7 +120,7 @@ run_compact_tests() {
     echo "compact_tests: skip (node unavailable)"
     return 0
   fi
-  if out=$(node --test .opencode/compact/*.test.ts 2>&1); then
+  if out=$(node --test --test-reporter=tap .opencode/compact/*.test.ts 2>&1); then
     pass_count=$(printf '%s\n' "$out" | awk '/^# pass / { print $3 }')
     echo "compact_tests: ok (${pass_count:-?} passed)"
   else

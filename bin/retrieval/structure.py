@@ -1,16 +1,18 @@
 """Extract relative, path-independent ranges. All line numbers are inclusive."""
 import ast
+import json
 import re
 from pathlib import Path
 
-VERSION = 1
+VERSION = 4
 LANGS = {ext: lang for lang, exts in {
     "python": "py pyi", "markdown": "md mdx markdown", "rust": "rs",
     "ts": "ts tsx", "js": "js jsx mjs cjs", "go": "go", "sql": "sql",
     "rst": "rst", "asciidoc": "adoc asciidoc", "org": "org", "html": "html htm",
-    "text": "txt", "shader": "wgsl", "shell": "sh bash zsh"
+    "text": "txt", "shader": "wgsl", "shell": "sh bash zsh",
+    "notebook": "ipynb", "json": "json", "yaml": "yaml yml"
 }.items() for ext in exts.split()}
-DOCS = {"markdown", "rst", "asciidoc", "org", "html", "text"}
+DOCS = {"markdown", "rst", "asciidoc", "org", "html", "text","notebook","json","yaml"}
 
 
 def language(path):
@@ -60,7 +62,62 @@ def sections(lines, lang):
         rows.insert(0, item("(intro)", "(intro)", "section", 1, rows[0]["start"]-1 if rows else len(lines)))
     for n, row in enumerate(rows):
         row["body"] = rows[n+1]["start"]-1 if n+1 < len(rows) else len(lines)
-    return rows, [], "unclosed fence" if fence else ""
+    return rows, [], "unclosed fence" if fence else ("" if lang in ("markdown","text") else "heuristic")
+
+
+def structured(text,lang):
+    """Keep physical ranges even when a JSON document is minified."""
+    lines = text.splitlines()
+    if lang=="yaml":
+        rows, stack = [], []
+        for i,line in enumerate(lines,1):
+            m = re.match(r"^( *)([^\s#:-][^:#]*):(?:\s|$)",line)
+            if not m:
+                continue
+            indent,name = len(m[1]),m[2].strip("'\" ")
+            while stack and stack[-1][0]>=indent:
+                stack.pop()[1]["end"] = i-1
+            parent = stack[-1][1]["q"] if stack else ""
+            row = item(name, (parent+" > " if parent else "")+name,"section",i,len(lines),parent=parent)
+            stack.append((indent,row))
+            rows.append(row)
+        for n,r in enumerate(rows):
+            r["body"] = rows[n+1]["start"]-1 if n+1<len(rows) else len(lines)
+        return rows,[],"heuristic"
+    obj = json.loads(text)
+    if not isinstance(obj,dict):
+        return [],[],"unparsed"
+    decoder = json.JSONDecoder()
+    from bisect import bisect_left
+    breaks = [m.start() for m in re.finditer("\n",text)]
+    def line_no(offset):
+        return bisect_left(breaks,offset)+1
+    pos = text.index("{")+1
+    rows = []
+    def skip(i):
+        while i<len(text) and text[i] in " \t\r\n,:":
+            i+=1
+        return i
+    for key in obj:
+        start = skip(pos)
+        _,pos = decoder.raw_decode(text,start)
+        pos = skip(pos)
+        if lang=="notebook" and key=="cells":
+            if not isinstance(obj[key],list):
+                raise ValueError("invalid cells")
+            pos+=1
+            for n in range(len(obj[key])):
+                cell_start = skip(pos)
+                cell,pos = decoder.raw_decode(text,cell_start)
+                if not isinstance(cell,dict):
+                    raise ValueError("invalid cell")
+                name = str(cell.get("id",n+1))+" "+str(cell.get("cell_type","cell"))
+                rows.append(item(name,name,"section",line_no(cell_start),line_no(pos)))
+            break
+        _,pos = decoder.raw_decode(text,pos)
+        if lang=="json":
+            rows.append(item(key,key,"section",line_no(start),line_no(pos)))
+    return rows,[], "shared lines" if any(r["end"]>=s["start"] for r,s in zip(rows,rows[1:])) else ""
 
 
 def python(text):
@@ -120,7 +177,7 @@ def lexical(lines, lang):
         if imp:
             edges.append((owner, "import", imp[1].strip(" ;"), i))
         m = DECL.match(code)
-        if m and m[1] in ("let", "var", "const") and stack and stack[-1][1]["kind"] in ("fn","function","func"):
+        if m and m[1] in ("let", "var", "const") and (depth>0 or stack):
             m = None
         if m:
             kind, name = m.groups()
@@ -128,12 +185,18 @@ def lexical(lines, lang):
             if kind == "impl" and base:
                 name = base[1]
             owner = (owner+"." if owner else "") + name
-            row = item(name, owner, kind, i, i, line.split("{")[0].strip(),
+            signature = line.strip()
+            if kind in ("fn","func","function"):
+                for extra in lines[i:i+16]:
+                    if "{" in signature or signature.endswith(";"):
+                        break
+                    signature += " "+extra.strip()
+            row = item(name, owner, kind, i, i, signature.split("{")[0].strip(),
                        lines[i-2].strip() if i > 1 and lines[i-2].lstrip().startswith("//") else "")
             rows.append(row)
             if base:
                 edges.append((owner, "base", m[2] if kind == "impl" else base[1], i))
-            if "{" in code or not code.rstrip().endswith((";", ",")):
+            if "{" in code or kind not in ("var","let","const","static","type") and not code.rstrip().endswith((";", ",")):
                 stack.append((depth, row))
         for call in CALL.finditer(code, m.end() if m else 0):
             if call[1] not in ("if", "for", "while", "match", "pub"):
@@ -147,8 +210,12 @@ def lexical(lines, lang):
 
 def parse(text, lang):
     try:
+        if any(len(line)>32_768 for line in text.splitlines()):
+            return [], [], "long lines; text only"
         if lang == "python":
             return python(text)
+        if lang in ("notebook","json","yaml"):
+            return structured(text,lang)
         if lang in DOCS:
             return sections(text.splitlines(), lang)
         if lang == "unknown":
