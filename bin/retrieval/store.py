@@ -178,6 +178,15 @@ class Store:
             self.data[path] = raw.decode().splitlines()
         return self.data[path]
 
+    def prefetch(self, paths):
+        if self.sha:
+            batch = [(p,self.files[p]["oid"]) for p in paths if p not in self.data
+                     and self.files[p].get("oid") and self.files[p]["issue"]!="encoding"]
+            for path,raw in blobs(batch):
+                if digest(raw)!=self.files[path]["hash"]:
+                    raise ValueError("stale: "+path)
+                self.data[path] = raw.decode().splitlines()
+
     def records(self, prefix=""):
         for path, info in sorted(self.files.items()):
             if "key" not in info or not within(path, prefix):

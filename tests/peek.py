@@ -1,7 +1,6 @@
 """Exercise the installed consumer shim with an isolated cache and no remote."""
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import tempfile
 import unittest
@@ -92,6 +91,49 @@ class Consumer(unittest.TestCase):
         self.peek("index")
         self.assertIn("parse-error",self.peek("status"))
         self.peek("range","link.py","1-1",fail=True)
+
+    def test_graph(self):
+        self.src.write_text("import use\n"+self.src.read_text())
+        (self.repo/"use.py").write_text("from lib import Cat\ndef test_purr():\n    cat.purr()\ndef main():\n    test_purr()\n")
+        (self.repo/"examples.sql").write_text("CREATE TABLE pets (id INTEGER);\n")
+        (self.repo/"web.ts").write_text('app.get("/pets", list);\n')
+        self.peek("index")
+        for op,target,want in [("callers","purr","test_purr"),("callees","main","test_purr"),
+                               ("impact","purr","main"),("implementations","Base","Cat"),
+                               ("hierarchy","Cat","Base"),("importers","lib","use.py"),
+                               ("refs","Cat","lib.py"),("endpoints","pets","app.get"),
+                               ("columns","id","INTEGER"),("related","main","test_purr")]:
+            self.assertIn(want,self.peek(op,target))
+        for op,want in [("deps","lib.py -> use.py"),("cycles","lib.py -> use.py -> lib.py"),
+                        ("dead","main"),("importance","1 call sites Cat.purr"),("coupling","in=1"),
+                        ("churn","lib.py"),("entries","main")]:
+            self.assertIn(want,self.peek(op))
+        self.assertIn("purr",self.peek("search","happy animal","--field","doc","--preview"))
+        self.assertIn("Cat.purr",self.peek("plan","purr","--lang","python","--limit","1"))
+        self.assertIn("low-confidence",self.peek("search","purrx","--fuzzy"))
+        self.assertIn("absent",self.peek("search","absentword"))
+        packed = self.peek("context","Cat.purr","Cat.purr")
+        self.assertEqual(packed.count("return 42"),1)
+        self.assertLess(packed.index("return 42"),packed.index("import use"))
+        self.assertIn("test_purr",packed)
+        self.assertLessEqual(len(self.peek("pack","purr","--budget","75").encode()),75)
+
+    def test_diff(self):
+        self.peek("index","--sha",self.sha)
+        self.src.rename(self.repo/"new.py")
+        self.call("git","add","-A")
+        self.call("git","-c","user.name=test","-c","user.email=test@example.com","commit","-qm","rename")
+        second = self.call("git","rev-parse","HEAD").strip()
+        self.peek("index","--sha",second)
+        self.assertIn("lib.py -> new.py",self.peek("diff",self.sha,"--sha",second))
+        (self.repo/"new.py").write_text("class Cat:\n    def meow(self):\n        '''happy animal'''\n        return 42\ndef hello(): Cat().meow()\n")
+        self.call("git","add","-A")
+        self.call("git","-c","user.name=test","-c","user.email=test@example.com","commit","-qm","change")
+        third = self.call("git","rev-parse","HEAD").strip()
+        self.peek("index","--sha",third)
+        result = self.peek("diff",second,"--sha",third,"--source","--callers")
+        for word in ("changed","added","removed","rename?","return 42","caller?"):
+            self.assertIn(word,result)
 
 
 if __name__ == "__main__":

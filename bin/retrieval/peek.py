@@ -9,6 +9,8 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from store import Store, VERSION, within, safe
 from structure import DOCS
+from query import rank, lines, entry_score, block, context, graph_query, history
+from changes import changes
 
 
 class Parser(argparse.ArgumentParser):
@@ -17,14 +19,18 @@ class Parser(argparse.ArgumentParser):
 
 
 def arguments():
-    p = Parser(description=__doc__, allow_abbrev=False)
+    p = Parser(description=__doc__, allow_abbrev=False, epilog=(
+        "search/plan/pack QUERY, text/refs WORD, context ID..., entries, imports/importers, "
+        "callers/callees, hierarchy/implementations, related, deps/cycles/coupling, impact, "
+        "dead/importance, churn/hotspots, endpoints/columns, diff BASE --sha HEAD"))
     p.add_argument("op", help="index [scope], refresh [file], list, status, invalidate, tree, docs, toc, symbols, get ID..., range FILE A-B")
     p.add_argument("args", nargs="*")
     for opt in ("sha", "scope", "path", "lang", "kind", "hash"):
         p.add_argument("--"+opt, default="")
-    for opt, default in (("offset",0), ("limit",30), ("budget",4000)):
+    p.add_argument("--field",choices=["all","name","qualified","signature","doc"],default="all")
+    for opt, default in (("offset",0), ("limit",30), ("budget",4000),("depth",2)):
         p.add_argument("--"+opt, type=int, default=default)
-    for opt in ("nested", "subtree", "preview"):
+    for opt in ("nested", "subtree", "preview","fuzzy","source","callers"):
         p.add_argument("--"+opt, action="store_true")
     if sys.argv[1:] == ["help"]:
         p.print_help()
@@ -99,9 +105,64 @@ def retrieve(db, a):
         start, end = map(int,span.split("-"))
         yield from ranges(db, [(path,start,end)])
         return
-    records = list(db.records(a.path))
+    records = list(db.records("" if a.op=="diff" else a.path))
     items = [r for p,rows,_ in records if p in files for r in rows if not a.kind or r["kind"] == a.kind]
-    if a.op in ("toc","symbols"):
+    if a.op in ("search","plan","context","pack") and a.field in ("all","doc"):
+        db.prefetch({r["path"] for r in items if r["kind"]=="section"})
+    elif a.op in ("text","refs","columns","endpoints"):
+        db.prefetch(files)
+    if a.op in ("search","plan","pack","entries"):
+        hits = (sorted([(0,r) for r in items],key=lambda pair:-entry_score(pair[1])) if a.op=="entries"
+                else rank(db,items," ".join(a.args),a.fuzzy,a.field))
+        if hits and a.op=="pack":
+            selected = [r for _,r in hits[a.offset:a.offset+min(3,a.limit)]]
+            yield "heuristic context"
+            yield from ranges(db, context(db,files,items,records,selected))
+            return
+        def result(score,r):
+            preview = ""
+            if a.preview:
+                body = db.source(r["path"])[r["start"]-1:r.get("body",r["end"])]
+                preview = " | "+" ".join(body[:4])[:180]
+            return ("low-confidence " if score<50 and a.op!="entries" else "")+describe(r)+preview
+        for score,r in hits[a.offset:a.offset+a.limit]:
+            yield result(score,r)
+        if not hits:
+            yield "absent"
+        if len(hits)>a.offset+a.limit:
+            yield f"next --offset {a.offset+a.limit}"
+    elif a.op=="context" and a.args:
+        yield "heuristic context"
+        yield from ranges(db,context(db,files,items,records,[one(items,name) for name in a.args]))
+    elif a.op in ("text","refs","columns","endpoints"):
+        import re
+        from itertools import islice
+        query = " ".join(a.args)
+        if a.op=="refs" and not query:
+            raise ValueError("provide identifier")
+        shortcut = {"endpoints":r"(?i)\b(get|post|put|delete|patch|route)\s*\(|^\s*/\S+:",
+                    "columns":r"(?i)\b(table|column|select|schema|fields?|integer|varchar|text|boolean)\b"}.get(a.op)
+        if shortcut or a.op=="refs":
+            yield "heuristic matches; missing links do not rule out impact"
+        candidates = lines(db,files,query,a.op=="refs") if query or not shortcut else (
+            (p,i,line) for p,v in files.items() if "hash" in v and v["issue"]!="encoding"
+            for i,line in enumerate(db.source(p),1))
+        matches = (f"{p}:{i} {line.strip()[:200]}" for p,i,line in candidates if not shortcut or re.search(shortcut,line))
+        yield from page(list(islice(matches,a.offset+a.limit+1)),a)
+    elif a.op=="diff":
+        yield from changes(db,a,records)
+    elif a.op in ("churn","hotspots"):
+        yield "last 100 commits touching scope; file frequency"
+        yield from page(list(history(db,files)),a)
+    elif a.op in ("imports","importers","callers","callees","hierarchy","implementations","related","impact","deps","cycles","coupling","dead","importance"):
+        if not 1<=a.depth<=5:
+            raise ValueError("depth 1..5")
+        target = " ".join(a.args)
+        target = next((r["name"] for r in items if r["id"]==target),target)
+        results = graph_query(a.op,[rec for rec in records if rec[0] in files],items,target,a.depth)
+        yield next(results)
+        yield from page(list(results),a)
+    elif a.op in ("toc","symbols"):
         yield from page([describe(r,a.nested) for r in items if (r["kind"]=="section")== (a.op=="toc")], a)
     elif a.op == "get" and a.args:
         chosen = [one(items, name) for name in a.args]

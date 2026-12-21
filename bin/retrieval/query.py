@@ -1,0 +1,184 @@
+"""Ranked reading plans and evidence-backed context selection."""
+from collections import Counter, defaultdict
+from difflib import SequenceMatcher
+import re
+from pathlib import Path
+from store import git
+
+
+def rank(db, items, query, fuzzy=False, field="all"):
+    needle = query.casefold()
+    words = set(re.findall(r"\w+", needle))
+    if not words or len(query)>500:
+        raise ValueError("use a nonempty query of at most 500 characters")
+    hits = []
+    for r in items:
+        name, qualified = r["name"].casefold(), r["q"].casefold()
+        fields = {"name": name, "qualified": qualified, "signature": r["sig"], "doc": r["doc"]}
+        if r["kind"] == "section" and field in ("all","doc"):
+            fields["doc"] = "\n".join(db.source(r["path"])[r["start"]-1:r["body"]])
+        text = (" ".join(fields.values()) if field=="all" else fields[field]).casefold()
+        exact = needle in (name, qualified) and needle in text
+        if exact:
+            score = 100
+        elif needle in text:
+            score = 85 if needle in name and field=="all" else 70
+        elif fuzzy and len(name)<200 and (sim:=SequenceMatcher(None,needle,name).ratio())>=0.65:
+            score = int(50*sim)
+        else:
+            count = sum(w in text for w in words)
+            if not count:
+                continue
+            score = int(60*count/len(words))
+        hits.append((score,r))
+    return sorted(hits,key=lambda pair: (-pair[0],pair[1]["path"],pair[1]["start"]))
+
+
+def lines(db, files, pattern, identifier=False):
+    if not pattern or len(pattern)>500:
+        raise ValueError("invalid query")
+    rx = re.compile((r"(?<!\w)" if identifier else "")+re.escape(pattern)+(r"(?!\w)" if identifier else ""), re.I)
+    for path, info in sorted(files.items()):
+        if "hash" not in info or info["issue"]=="encoding":
+            continue
+        for i,line in enumerate(db.source(path),1):
+            if rx.search(line):
+                yield path,i,line
+
+
+def entry_score(r):
+    path = Path(r["path"])
+    return (5*(r["name"] in ("main","run","start","setup","bootstrap")) +
+            3*(path.stem.lower() in ("main","index","lib","app","readme","__init__")) +
+            2*(r["kind"] in ("class","struct","interface","trait")) - len(path.parts))
+
+
+def block(r):
+    return r["path"],r["start"],r.get("body",r["end"])
+
+
+def context(db, files, items, records, selected):
+    parts = [block(r) for r in selected]
+    paths = {r["path"] for r in selected}
+    names = {r["name"] for r in selected}
+    imports, tests, callers, docs = [],[],[],[]
+    for path,rows,edges in records:
+        if path not in files:
+            continue
+        for owner,kind,target,i in edges:
+            if kind=="import" and path in paths:
+                imports.append((path,i,i))
+            if kind=="call" and leaf(target) in names:
+                caller = next((r for r in rows if r["q"]==owner and r["start"]<=i<=r["end"]),None)
+                (tests if "test" in path or "test" in owner else callers).append(block(caller) if caller else (path,i,i))
+    for r in items:
+        if r["kind"]=="section":
+            if any(r["path"]==s["path"] and (s["start"]<r["start"]<=s["end"] or
+                   r["start"]<s["start"]<=r["end"]) for s in selected):
+                docs.append(block(r))
+            elif any(name in "\n".join(db.source(r["path"])[r["start"]-1:r["body"]]) for name in names):
+                docs.append(block(r))
+        elif "test" in r["name"] and any(name in r["name"] for name in names):
+            tests.append(block(r))
+    return parts+imports+tests+callers+docs
+
+
+def leaf(target):
+    return target.replace("::",".").split(".")[-1]
+
+
+def imports(records):
+    modules = defaultdict(set)
+    for path,_,_ in records:
+        modules[Path(path).stem].add(path)
+    graph = defaultdict(set)
+    for path,_,edges in records:
+        for _,kind,target,_ in edges:
+            if kind=="import":
+                for word in re.findall(r"\w+",target):
+                    graph[path].update(modules.get(word,()))
+        graph[path].discard(path)
+    return graph
+
+
+def cycles(graph):
+    done, active = set(), {}
+    for root in graph:
+        if root in done:
+            continue
+        stack = [(root,iter(sorted(graph[root])))]
+        active[root] = 0
+        while stack:
+            dest = next(stack[-1][1],None)
+            if dest is None:
+                node,_ = stack.pop()
+                del active[node]
+                done.add(node)
+            elif dest in active:
+                yield " -> ".join([n for n,_ in stack[active[dest]:]]+[dest])
+            elif dest not in done:
+                active[dest] = len(stack)
+                stack.append((dest,iter(sorted(graph[dest]))))
+
+
+def graph_query(op, records, items, target, depth):
+    yield "heuristic resolution; missing links do not rule out impact"
+    if op in ("deps","cycles","coupling"):
+        graph = imports(records)
+        if op=="cycles":
+            yield from cycles(graph)
+            return
+        incoming = Counter(v for paths in graph.values() for v in paths)
+        for path,paths in graph.items():
+            if target and target not in path:
+                continue
+            if op=="coupling":
+                yield f"{path} in={incoming[path]} out={len(paths)}"
+            else:
+                for dep in sorted(paths):
+                    yield path+" -> "+dep
+        return
+    edges = [(p,owner,k,t,i) for p,_,links in records for owner,k,t,i in links]
+    if op in ("dead","importance"):
+        counts = Counter(leaf(t) for _,_,k,t,_ in edges if k=="call")
+        for r in sorted(items,key=lambda r:-counts[r["name"]]):
+            n = counts[r["name"]]
+            if r["kind"] in ("def","fn","func","function") and (op=="importance" or not n):
+                yield f'{n} call sites {r["q"]} {r["path"]}:{r["start"]}'
+        return
+    if not target and op!="imports":
+        raise ValueError("provide a target")
+    frontier = {target}
+    seen = set()
+    for step in range(1,depth+1):
+        following = set()
+        for path,owner,kind,t,i in edges:
+            if (path,i,owner,t) in seen:
+                continue
+            src = {owner,leaf(owner)}
+            dst = {t,leaf(t)}
+            if kind=="import":
+                match = (op=="imports" and (not target or target in path)) or (
+                    op in ("importers","impact") and frontier.intersection(re.findall(r"\w+",t)))
+            elif kind=="base":
+                match = op in ("implementations","hierarchy","impact") and (dst & frontier or op=="hierarchy" and src & frontier)
+            else:
+                match = (op in ("callers","impact","related") and dst & frontier or
+                         op in ("callees","related") and src & frontier)
+            if match:
+                seen.add((path,i,owner,t))
+                proof = "AST" if path.endswith((".py",".pyi")) else "~"
+                yield f"{step} {proof} {path}:{i} {owner or '<module>'} {kind} {t}"
+                following.update((src|dst|{Path(path).stem})-{""})
+        if op!="impact":
+            return
+        frontier = following-frontier
+        if not frontier:
+            return
+
+
+def history(db, files):
+    log = git("log","-100","--format=","--name-only","-z",db.sha or "HEAD","--",*([db.scope] if db.scope else []))
+    counts = Counter(p for p in log.decode().split("\0") if p in files)
+    for path,count in counts.most_common():
+        yield f"{count} touches {path}"
