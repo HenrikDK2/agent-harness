@@ -11,8 +11,8 @@ from unittest.mock import patch
 import weakref
 
 BIN = Path(__file__).resolve().parents[1]/"bin"
-entry = re.search(r"retrieval/[\w]+\.py", (BIN/"agent").read_text())
-cli = runpy.run_path(str(BIN/entry[0]))
+sys.path.insert(0,str(BIN/"retrieval"))
+cli = runpy.run_path(str(BIN/"retrieval/cli.py"))
 from store import Store, blobs, git
 from structure import parse
 
@@ -328,14 +328,12 @@ class Retrieval(unittest.TestCase):
         self.assertIn("calls=9 suppressed=2",call("stats"))
 
     def test_resume_requires_planned_command(self):
-        import json
         import resume
         ledger = dict(verified_sha="tip",verified_cmd="cargo test --lib")
         with patch.object(resume,"git",return_value=b"tip"), patch.object(resume,"clean",return_value=True), \
-                patch("resume.subprocess.run") as status:
-            status.return_value.returncode = 0
+                patch.object(resume,"current"), patch.object(resume,"status") as status:
             for planned in (None,"cargo test --bins",ledger["verified_cmd"]):
-                status.return_value.stdout = json.dumps(dict(ledger,verify=planned))
+                status.return_value = dict(ledger,verify=planned)
                 packet = list(resume.packet(None,None))
                 self.assertEqual("verified: cargo test --lib" in packet,planned==ledger["verified_cmd"])
                 if planned!=ledger["verified_cmd"]:
