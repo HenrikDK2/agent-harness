@@ -59,8 +59,9 @@ def lines(db, files, pattern, identifier=False, *, allow_empty=False):
                     yield path,i,line
 
 
-def uses(db, files, records, row, limit=20):
-    """Every code line that names a symbol, outside its definition. Tests come last."""
+def uses(db, files, records, row, room, limit=0, offset=0, more=""):
+    """Every code line that names a symbol, outside its definition. Tests come last.
+    A page has 20 lines, or 40 if that shows them all, and never more than room bytes."""
     from structure import DOCS
     name = row["name"]
     owners = {path:rows for path,rows,_ in records}
@@ -74,17 +75,26 @@ def uses(db, files, records, row, limit=20):
     found.sort(key=lambda hit:(hit[0],hit[1] not in calls,*hit[1:3]))
     tests = sum(hit[0] for hit in found)
     shown = [f"uses of {name}: {len(found)} lines"+(f", {tests} in tests" if tests else "")]
+    page = []
     previous = ""
-    for _,path,i,line in found[:limit]:
-        if path!=previous:
-            shown.append("@ "+path)
-            previous = path
+    size = len(shown[0])
+    for _,path,i,line in found[offset:offset+(limit or 40)]:
         inside = [r for r in owners.get(path,()) if r["start"]<=i<=r["end"]]
         owner = min(inside,key=lambda r:r["end"]-r["start"])["q"] if inside else ""
         text = line.strip()
-        shown.append(f"{i}{' in '+owner if owner else ''}: {text if len(text)<=160 else text[:160]+'…'}")
-    if len(found)>limit:
-        shown.append(f"+{len(found)-limit} more: bin/agent refs {name} --offset {limit}")
+        entry = ["@ "+path] if path!=previous else []
+        entry.append(f"{i}{' in '+owner if owner else ''}: {text if len(text)<=160 else text[:160]+'…'}")
+        previous = path
+        size += len("\n".join(entry).encode())+1
+        if size>room and page:
+            break
+        page.append(entry)
+    if not limit and offset+len(page)<len(found):
+        del page[20:]
+    shown += [line for entry in page for line in entry]
+    end = offset+len(page)
+    if end<len(found):
+        shown.append(f"+{len(found)-end} more: bin/agent around {name}{more} --offset {end}")
     return shown
 
 

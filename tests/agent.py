@@ -194,6 +194,10 @@ class Consumer(unittest.TestCase):
             self.assertEqual(trace.read_text().splitlines(),expected,args)
             if args[0]=="outline":
                 self.assertEqual(output,"3: run() {\n")
+        # Arms of a top-level case are a script's subcommands. Nested ones are not.
+        script.write_text("#!/bin/sh\ncase $1 in\n    go | run)\n        case $2 in\n            deep) ;;\n        esac\n"
+                          "        ;;\n    *) echo no ;;\nesac\nlast() {\n}\n")
+        self.assertEqual(self.agent("outline","script"),"3:     go | run)\n10: last() {\n")
         script.write_text("# Heading\n#!/bin/sh\n")
         self.assertEqual(self.agent("outline","script"),"1: # Heading\n")
 
@@ -332,7 +336,28 @@ const list = [
         # A long definition leaves room for its uses and names the rest of itself.
         out = self.agent("around","big")
         self.assertRegex(out,r"next: bin/agent range core\.py \d+-405\nuses of big: 31 lines\n")
-        self.assertIn("+11 more: bin/agent refs big --offset 20",out)
+        # The rest fits, so it needs no second call.
+        self.assertEqual((out.count(": big(1)"),"more:" in out),(30,False))
+        # An explicit limit is exact, and the hint continues the same order without the definition.
+        out = self.agent("around","big","--limit","20","--scope",".")
+        self.assertIn("+11 more: bin/agent around big --offset 20",out)
+        rest = self.agent("around","big","--limit","20","--offset","20")
+        self.assertNotIn("def big",rest)
+        rows = [line for text in (out,rest) for line in text.split("\n") if line.endswith(": big(1)")]
+        self.assertEqual(rows,[f"{i}: big(1)" for i in range(2,32)])
+        # Uses that do not fit are left for the next page, never cut silently.
+        (self.repo/"wide.py").write_text("from core import big\n"+f"big({'9'*150})\n"*38)
+        out = self.agent("around","big","--path","wide.py",fail=True)
+        self.assertIn("absent: big",out)
+        (self.repo/"many.py").write_text("from core import big\n"+f"big({'9'*150})\n"*30)
+        (self.repo/"wide.py").unlink()
+        out = self.agent("around","big")
+        self.assertNotIn("truncated",out)
+        shown = out.count("big(999")+1  # and the import
+        self.assertTrue(5<shown<20)
+        self.assertTrue(out.endswith(f"+{31-shown} more: bin/agent around big --offset {shown}\n"))
+        (self.repo/"many.py").write_text(files["many.py"])
+        out = self.agent("around","big","--limit","20")
         self.assertNotIn("truncated",out)
         rest = out.split("next: bin/agent ")[1].split("\n")[0].split()
         self.assertIn("return fetch(total)",self.agent(*rest,"--budget","8000"))
@@ -704,6 +729,11 @@ esac
         result = self.agent("find","^hit ","wide.txt","-C","39")
         self.assertIn("\n41:hit ",result)
         self.assertTrue(result.endswith("... [some lines around matches left out: capped at 8000 bytes]\n"))
+        # -F with a pattern that only makes sense as a regex.
+        for form in ("deep_call\\(1","zzz|deep_call"):
+            found = self.agent("find",form,"-F")
+            self.assertTrue(hit in found and "no such literal text; searched as a regex" in found,form)
+        self.assertNotIn("searched as",self.agent("find","deep_call(1","-F"))
         found = self.agent("find","deep_call","deep.py",fail=True)
         self.assertIn("did you mean pkg/deep.py",found)
         self.assertNotIn(hit,found)

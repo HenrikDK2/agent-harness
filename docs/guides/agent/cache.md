@@ -20,4 +20,4 @@ A spike is a warm step that sent at least 20,000 uncached tokens and read under 
 
 `bin/branch metrics --tools` shows, per tool: calls, bytes, failures, exact repeats and the price of carrying each result through later steps. It adds reads already visible, idle gaps that lost the cache, and a simulation of 150k, 200k and 250k ceilings. It prints totals only, at API rates even for plan logins; `unknown` means not recorded.
 
-[What the plugin changes and what did not help](request-cost.md)
+[What the plugin changes and what did not help](request-cost.md) · [Paid test plan, not approved](paid-test.md)

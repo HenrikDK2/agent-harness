@@ -638,6 +638,11 @@ case $cmd in
                 fi
             else
                 case "$flags $pattern" in
+                    *-F*[\\\|]*)
+                        cause=
+                        flags=$(printf '%s' "$flags" | sed 's/-F//g')
+                        retry='no such literal text; searched as a regex'
+                        ;;
                     *-F*) ;;
                     *\\\|*)
                         cause=
@@ -765,6 +770,16 @@ case $cmd in
                 $0 ~ /^(export[[:space:]]+)?const[[:space:]]+[A-Za-z_$][A-Za-z0-9_$]*[[:space:]]*=[[:space:]]*(async[[:space:]]*)?(\(|function([[:space:]]|\())/) {
                 emit(NR, $0)
             }
+            next
+        }
+        # A top-level case is how scripts name their subcommands.
+        mode == "sh" && /^case[[:space:]].*[[:space:]]in[[:space:]]*$/ { arms = 1; margin = ""; next }
+        mode == "sh" && /^esac/ { arms = 0; next }
+        mode == "sh" && arms && match($0, /^[[:space:]]*[A-Za-z_-][A-Za-z0-9_ |-]*\)/) {
+            text = $0
+            sub(/[^[:space:]].*/, "", text)
+            if (margin == "") margin = text "x"
+            if (text "x" == margin) emit(NR, substr($0, 1, RLENGTH))
             next
         }
         mode == "sh" {

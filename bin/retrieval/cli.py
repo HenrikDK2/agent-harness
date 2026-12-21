@@ -376,8 +376,14 @@ def retrieve(db, a):
         share = max(400,(a.budget-300)//len(a.args))
         for name in a.args:
             row = one(matches,name)
-            found = uses(db,files,records,row)
+            body = "\n".join(db.source(row["path"])[row["start"]-1:row.get("body",row["end"])])
+            more = "".join(f" --{k} {v}" for k,v in (("scope",db.scope),("path",a.path),("sha",db.sha)) if v)
+            room = share-(0 if a.offset else min(share//2,len(body.encode())+len(row["path"])+20))-len(more)-80
+            found = uses(db,files,records,row,room,0 if a.stretch else a.limit,a.offset,more)
             used = len("\n".join(found).encode())
+            if a.offset:
+                yield from found
+                continue
             yield from ranges(db,[(row["path"],row["start"],row.get("body",row["end"]))],max(share//2,share-used))
             yield from found
     elif a.op in ("text","refs","columns","endpoints"):
