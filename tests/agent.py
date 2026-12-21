@@ -5,9 +5,11 @@ import json
 import shutil
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -27,6 +29,75 @@ class Inventory(unittest.TestCase):
                         self.assertTrue(all(c.strip() for c in cells))
                         names.extend(w for w in cells[0].split() if "_" in w or w=="digest")
             self.assertEqual(hashlib.sha256("\n".join(sorted(names)).encode()).hexdigest(),expected)
+
+
+class ContextWork(unittest.TestCase):
+    def setUp(self):
+        with patch.object(sys,"path",[str(ROOT/"bin/retrieval"),*sys.path]):
+            from query import context
+        self.context = context
+
+    def test_owner_index_work(self):
+        # PERF: CTX2 — one owner-key read per declaration in a matched file.
+        class Row(dict):
+            reads = 0
+
+            def __getitem__(self, key):
+                if key=="q":
+                    Row.reads += 1
+                return super().__getitem__(key)
+
+        path = "callers.py"
+        selected = [dict(path="target.py",name="hit",start=1,end=1)]
+        idle = ("target.py",[Row(q="idle")], [("", "import", "lib", 1), ("idle", "call", "miss", 2)])
+        for size in (32,128):
+            rows = [Row(path=path,q=str(i),start=i,end=i) for i in range(1,size+1)]
+            edges = [(str(i),"call","pkg::hit",i) for i in range(1,size+1)]
+            Row.reads = 0
+            result = self.context(None, {path, idle[0]}, [], [idle, (path,rows,edges)], selected)
+            self.assertEqual(result,[("target.py",1,1)]*2+[(path,i,i) for i in range(1,size+1)])
+            self.assertEqual(Row.reads,size)
+
+    def test_duplicate_owner_containment_and_order(self):
+        path = "callers.py"
+        selected = [dict(path="target.py",name="hit",start=1,end=1)]
+        rows = [dict(path=path,q="duplicate",start=start,end=end)
+                for start,end in [(3,7),(1,5),(12,14)]]
+        edges = [("duplicate","call","hit",i) for i in (5,1,14,8)]
+        other = ("test_other.py",[dict(path="test_other.py",q="duplicate",start=2,end=6)], [edges[0]])
+        result = self.context(None,{path,other[0]},[],[(path,rows,edges),other],selected)
+        self.assertEqual(result,[("target.py",1,1),("test_other.py",2,6),
+                                 (path,3,7),(path,1,5),(path,12,14),(path,8,8)])
+
+    def test_section_body_work(self):
+        # PERF: CTX2 — one slice and join per section, not per selected name.
+        class Source:
+            reads = []
+            slices = []
+            joins = 0
+
+            def source(self, path):
+                self.reads.append(path)
+                return self
+
+            def __getitem__(self, span):
+                self.slices.append(span)
+                def lines():
+                    self.joins += 1
+                    yield from ("unrelated body","name1")[span]
+                return lines()
+
+        db = Source()
+        selected = [dict(path="target.py",name=f"name{i}",start=i+1,end=i+1) for i in range(8)]
+        section = dict(path="doc.md",kind="section",start=1,body=1,end=2)
+        nested = dict(section,path="target.py",start=2,end=3,body=3)
+        self.assertEqual(self.context(db,{},[section,nested],[],selected),
+                         [("target.py",i,i) for i in range(1,9)]+[("target.py",2,3)])
+        self.assertEqual(db.reads,["doc.md"])
+        self.assertEqual(db.slices,[slice(0,1)])
+        self.assertEqual(db.joins,1)
+        self.assertEqual(self.context(db,{},[section,nested],[],[]),[])
+        self.assertEqual(db.reads,["doc.md"])
 
 
 class Consumer(unittest.TestCase):
@@ -352,8 +423,8 @@ esac
 
     def test_formats(self):
         examples = {"rst":"Title\n=====\n", "adoc":"= Title\n", "org":"* Title\n",
-                    "html":"<h1>Title</h1>", "json":'{\n"Title": true\n}',
-                    "ipynb":'{"cells":[\n{"id":"Title","cell_type":"markdown","source":["hi"]}\n]}',
+                    "html":"<h1>Title</h1>", "json":'{\n"Title":\n "purr schema evidence"\n}',
+                    "ipynb":'{"cells":[\n{"id":"Title","cell_type":"markdown",\n "source":["purr notebook evidence"]}\n]}',
                     "yaml":"paths:\n  /Title:\n    get:\n      tags: [demo]\n"}
         for ext,source in examples.items():
             (self.repo/("doc."+ext)).write_text(source)
@@ -365,6 +436,12 @@ esac
         self.agent("index")
         for ext in examples:
             self.assertIn("Title",self.agent("toc","--path","doc."+ext))
+        for ext,body in (("json","purr schema evidence"),("ipynb","purr notebook evidence")):
+            self.assertIn(body,self.agent("search",body,"--field","doc","--path",f"doc.{ext}","--preview"))
+        for args in (("bundle","Cat.purr"),("context","purr",".","--budget","4000")):
+            packed = self.agent(*args)
+            self.assertIn("purr schema evidence",packed)
+            self.assertIn("purr notebook evidence",packed)
         self.assertIn("paths > /Title > get",self.agent("toc","--path","doc.yaml"))
         self.assertIn("links.md:2",self.agent("backlinks","pet"))
         self.assertIn("ambiguous",self.agent("broken"))

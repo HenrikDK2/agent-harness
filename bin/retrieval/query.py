@@ -18,7 +18,7 @@ def rank(db, items, query, fuzzy=False, field="all"):
         name, qualified = r["name"].casefold(), r["q"].casefold()
         fields = {"name": name, "qualified": qualified, "signature": r["sig"], "doc": r["doc"]}
         if r["kind"] == "section" and field in ("all","doc"):
-            fields["doc"] = "\n".join(db.source(r["path"])[r["start"]-1:r["body"]])
+            fields["doc"] = section_text(db,r)
         text = (" ".join(fields.values()) if field=="all" else fields[field]).casefold()
         exact = needle in (name, qualified) and needle in text
         if exact:
@@ -61,6 +61,11 @@ def block(r):
     return r["path"],r["start"],r.get("body",r["end"])
 
 
+def section_text(db,r):
+    path,start,end = block(r)
+    return "\n".join(db.source(path)[start-1:end])
+
+
 def context(db, files, items, records, selected):
     parts = [block(r) for r in selected]
     paths = {r["path"] for r in selected}
@@ -69,19 +74,28 @@ def context(db, files, items, records, selected):
     for path,rows,edges in records:
         if path not in files:
             continue
+        owners = None
         for owner,kind,target,i in edges:
             if kind=="import" and path in paths:
                 imports.append((path,i,i))
             if kind=="call" and leaf(target) in names:
-                caller = next((r for r in rows if r["q"]==owner and r["start"]<=i<=r["end"]),None)
+                # PERF: CTX2 — index only matched files; keep row order within each owner.
+                if owners is None:
+                    owners = defaultdict(list)
+                    for r in rows:
+                        owners[r["q"]].append(r)
+                caller = next((r for r in owners.get(owner,()) if r["start"]<=i<=r["end"]),None)
                 (tests if "test" in path or "test" in owner else callers).append(block(caller) if caller else (path,i,i))
     for r in items:
         if r["kind"]=="section":
             if any(r["path"]==s["path"] and (s["start"]<r["start"]<=s["end"] or
                    r["start"]<s["start"]<=r["end"]) for s in selected):
                 docs.append(block(r))
-            elif any(name in "\n".join(db.source(r["path"])[r["start"]-1:r["body"]]) for name in names):
-                docs.append(block(r))
+            elif names:
+                # PERF: CTX2 — join once per section, regardless of selected name count.
+                text = section_text(db,r)
+                if any(name in text for name in names):
+                    docs.append(block(r))
         elif "test" in r["name"] and any(name in r["name"] for name in names):
             tests.append(block(r))
     return parts+imports+tests+callers+docs
