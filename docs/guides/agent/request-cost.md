@@ -13,7 +13,7 @@
 
 System text grew by at most 162 bytes per role.
 
-**Blind trials: no proven saving.** Agents batch calls, so replays overstate it. [Test A](paid-test.md), 48 agents: median cost 0% on Sonnet, +6% on Haiku.
+**Blind trials: no proven saving.** Replays overstate it. [Test A](paid-test.md), 48 agents: median cost 0% on Sonnet, +6% on Haiku.
 
 **Separate reads.** Joined with `;`, 25% of Sonnet's calls passed the host's 8,000-byte cut. `shared-shell.md` now asks for separate calls: cut calls fell from 1.17 to 0.33 per task (36 runs, p < 0.001).
 
@@ -21,21 +21,22 @@ System text grew by at most 162 bytes per role.
 
 All answers were correct. Estimated cost fell 1–4%: within noise.
 
-**Slower.** `find` in a tree of 2,000 files: 14 → 28 ms. It sorts, so equal calls match. No other command lost over 5% and 2 ms.
+**Slower.** `find` in a tree of 2,000 files: 14 → 28 ms. It sorts, so equal calls match. Nothing else lost over 5% and 2 ms.
 
 ## What the plugin changes
 
-- **Compaction at 200k** (Haiku 90k). The plugin ignores the host's silent summary preparation near 190k, so its own request fires on time.
+- **Compaction at 200k** (Haiku 90k). The host's silent preparation near 190k no longer blocks it.
 - **Short tool descriptions** for Astra and Claude, when the host's text matches a known hash.
 - **MCP list and read tools** leave subagents if the config names no MCP server, even a disabled one.
 - **`git ls-files`** is grouped by folder with every name kept, up to 2,000 bytes.
-- **Broken edits.** A Python, shell, JavaScript or TypeScript edit that stops a file parsing adds `new syntax error: PATH:LINE MESSAGE`. Project code never runs.
+- **Broken edits** in Python, shell, JavaScript or TypeScript add `new syntax error: PATH:LINE MESSAGE`. Project code never runs.
 
 ## Tried without gain
 
 - A larger `read` limit: the host cuts at 8,000 bytes.
 - Listing `-F` in the help: models added it to regexes.
-- Shortening `edit`: saves $0.001 per worker, less than one failed edit costs.
-- Pruning old results: raised total cost in outside studies.
+- Shortening `edit`: saves $0.001 per worker; a failed edit costs more.
+- Pruning old results: raised cost in outside studies.
+- Naming the class around a `read` range (2 of 679 trial steps); smarter re-reads (0).
 
 [Longer cache life](cache.md#optional-longer-cache-life)
