@@ -75,6 +75,27 @@ test("only verified complete text is eligible on first delivery", async t => {
   await assert.rejects(archive.append(dir,row))
 })
 
+test("only complete, byte-identical numbered tails can point into a visible read", () => {
+  const id = "a".repeat(32)
+  const lines = Array.from({length:80},(_,i)=>`${i+1}: value ${i}  `)
+  const source = `Read file file.ts, lines 1-80\n${lines.join("\n")}`
+  const tail = `Read file file.ts, lines 8-80\n${lines.slice(7).join("\n")}`
+  const send = (text:string,prior?:string,truncated=false,receipt=id) =>
+    firstDelivery("read",null,{content:[{type:"text",text}],metadata:{truncated}},text,receipt,false,prior)
+  assert.equal(send(tail,source),
+    `Read file file.ts, lines 8-80\n${lines[7]}\n[lines 9-79: see latest retained read 1-80; bin/agent log read ${id} --kind record]\n${lines[79]}`)
+  assert.equal(send(tail),undefined)
+  assert.equal(send(tail,source,true),undefined)
+  assert.equal(send(tail,source,false,""),undefined)
+  assert.equal(send(tail,source.replace("2: value","3: value")),undefined)
+  for (const change of [tail.replace("file.ts","other.ts"),tail.replace("8-80","8-79"),
+    tail.replace("value 45  ","value 45 "),tail.replace("value 45","edited"),
+    tail.replace("8-80","9-80"),tail+"\nextra",source])
+    assert.equal(send(change,source),undefined)
+  for (const warning of ["FAIL","error","log=abc","receipt"])
+    assert.equal(send(tail.replace("value 45",warning),source.replace("value 45",warning)),undefined)
+})
+
 test("extracts OpenCode V2 execute.after outputs and detects failures without leading space", () => {
   assert.equal(extractToolOutput({ status: "completed", result: { output: "hello" } }), "hello")
   assert.equal(extractToolOutput({ status: "completed", result: { value: "val" } }), "val")

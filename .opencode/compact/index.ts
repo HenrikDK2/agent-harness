@@ -34,7 +34,7 @@ import { checkInspection, wrappedCargo } from "./shell-guard.ts"
 import { Archive, callID, captureKind } from "./receipts.ts"
 
 const safeId = (id: string): string => id.replace(/[^a-zA-Z0-9._-]/g, "_")
-type ReadEvidence = {id:string; hash:string; visible:boolean}
+type ReadEvidence = {id:string; hash:string; visible:boolean; pathHash?:string; cover?:string}
 type Notice = {hash:string; texts:string[]}
 
 // Older plugin hosts also emit these session events.
@@ -468,6 +468,11 @@ export default Plugin.define({
         const seen = recentReads.get(sessionID) ?? new Map<string,ReadEvidence>()
         const prior = key && seen.get(key)
         const duplicate = prior && prior.visible ? archive.resolve(sessionID,{tool,callID:prior.id},output) : undefined
+        // Open-ended native reads only. A different offset gets its own record;
+        // only the earlier unmodified, visible text may cover its numbered lines.
+        const pathHash = key && input && Object.keys(input).every(k=>k==="path" || k==="offset") &&
+          output.startsWith(`Read file ${input.path}, lines ${input.offset ?? 1}-`)
+          ? digest(input.path) : undefined
         const receipt = duplicate ?? await archive.append(path.join(recordsDir, `${safeId(sessionID)}.jsonl`), {
           callID: id,
           capture,
@@ -481,12 +486,15 @@ export default Plugin.define({
           output,
         })
         if (event.status !== "completed" || failed || !receipt) return
-        const text = firstDelivery(tool,input?.command,event.result,output,receipt,Boolean(duplicate))
+        const covering = pathHash && !prior
+          ? Array.from(seen.values()).find(entry=>entry.pathHash===pathHash && entry.cover)
+          : undefined
+        const text = firstDelivery(tool,input?.command,event.result,output,receipt,Boolean(duplicate),covering?.cover)
         if (text) {
           event.result = {...event.result,content:[{type:"text",text}]}
           setBounded(lastSavedChars,sessionID,(lastSavedChars.get(sessionID) ?? 0)+output.length-text.length)
         } else if (key && id && !duplicate) {
-          setBounded(seen,key,{id,hash:digest(output),visible:false},60)
+          setBounded(seen,key,{id,hash:digest(output),pathHash,visible:false},60)
           setBounded(recentReads,sessionID,seen)
         }
       } catch (error) {
@@ -600,7 +608,12 @@ export default Plugin.define({
         }
         const seen = recentReads.get(sessionID)
         const byId = new Map(Array.from(seen?.values() ?? [],entry=>[entry.id,entry] as const))
-        for (const entry of byId.values()) entry.visible = false
+        for (const entry of byId.values()) {
+          entry.visible = false
+          entry.cover = undefined
+        }
+        // Retain a reference to at most one complete read per session.
+        let latest: ReadEvidence | undefined
         const anchors = notices.get(sessionID) ?? new Map<number,Notice>()
         const messages = []
         for (const [index,message] of event.messages.entries()) {
@@ -608,8 +621,14 @@ export default Plugin.define({
           if (message.role === "tool" && Array.isArray(message.content)) {
             for (const part of message.content) {
               const entry = byId.get(part.id)
-              if (entry && part.name === "read" && part.result?.type === "text")
+              if (entry && part.name === "read" && part.result?.type === "text") {
                 entry.visible = entry.hash === digest(part.result.value)
+                if (entry.visible && entry.pathHash) {
+                  if (latest) latest.cover = undefined
+                  latest = entry
+                  entry.cover = part.result.value
+                }
+              }
             }
           }
           if (index === event.messages.length-1 && additions.length && !anchors.has(index)) {

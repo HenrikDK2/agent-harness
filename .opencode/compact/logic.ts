@@ -151,20 +151,41 @@ export const isToolFailure = (
   return EXEC_FAILURE_RE.test(output) || UPPER_FAIL_RE.test(output)
 }
 
+const DIAGNOSTIC = /\b(?:error|warn(?:ing)?|fail(?:ed|ure)?|panic(?:ked)?|exception|traceback|denied|receipt)\b|log=|exit[=:]/i
+
 // Only reduce simple, complete text. Never summarize explicit evidence retrieval,
 // mixed content, diagnostics or calls whose exit status is unknown.
 export function firstDelivery(tool: string, command: unknown, result: unknown, text: string,
-                              receipt?: string, duplicate = false): string | undefined {
+                              receipt?: string, duplicate = false, coveringRead?: string): string | undefined {
   if (!receipt || !/^[a-f0-9]{32}$/.test(receipt) || !result || typeof result !== "object") return
   const {content,metadata} = result as {content?: TextBlock[]; metadata?: {exit?: number; truncated?: boolean}}
   if (!Array.isArray(content) || content.length !== 1 || content[0]?.type !== "text" ||
       content[0].text !== text || metadata?.truncated !== false) return
   const recover = `bin/agent log read ${receipt} --kind record`
   if (tool === "read" && duplicate && text.length > 120) return `[unchanged; ${recover}]`
-  if (tool !== "shell" || metadata.exit !== 0 || text.length < MASK_MIN_CHARS ||
-      typeof command !== "string" || !/^git (?:ls-files|ls-tree|shortlog|rev-list|log --oneline)(?: [\w./:@^~-]+)*$/.test(command) ||
-      /\b(?:error|warn(?:ing)?|fail(?:ed|ure)?|panic(?:ked)?|exception|traceback|denied|receipt)\b|log=|exit[=:]/i.test(text)) return
+  if ((tool !== "shell" && !coveringRead) || text.length < MASK_MIN_CHARS || DIAGNOSTIC.test(text)) return
+  if (tool === "read" && coveringRead) return retainedTail(text,coveringRead,recover)
+  if (tool !== "shell" || metadata.exit !== 0 ||
+      typeof command !== "string" || !/^git (?:ls-files|ls-tree|shortlog|rev-list|log --oneline)(?: [\w./:@^~-]+)*$/.test(command)) return
   return `${text.slice(0,200)}\n[… ${text.length} chars total; ${recover} …]\n${text.slice(-160)}`
+}
+
+// Only complete native reads ending on the same line. Compare the entire
+// numbered suffix, including whitespace, before referring to an earlier span.
+function retainedTail(text: string, prior: string, recover: string): string | undefined {
+  const header = /^Read file (.+), lines ([1-9]\d*)-([1-9]\d*)\n/
+  const now = header.exec(text)
+  const old = header.exec(prior)
+  if (!now || !old || now[1] !== old[1] || now[3] !== old[3] || +now[2] <= +old[2]) return
+  const start = Number(now[2])
+  const end = Number(now[3])
+  const first = Number(old[2])
+  const lines = prior.slice(old[0].length).split("\n")
+  if (!Number.isSafeInteger(end) || end-start < 4 || lines.length !== end-first+1 ||
+      !lines.every((line,i)=>line.startsWith(`${first+i}: `)) ||
+      !prior.endsWith("\n"+text.slice(now[0].length)) || !text.startsWith(now[0]+`${start}: `)) return
+  const result = `${now[0]}${lines[start-first]}\n[lines ${start+1}-${end-1}: see latest retained read ${first}-${end}; ${recover}]\n${lines[lines.length-1]}`
+  if (result.length+MASK_MIN_CHARS/2 < text.length) return result
 }
 
 // Deterministic loop guard: flags repeated identical failing tool calls.

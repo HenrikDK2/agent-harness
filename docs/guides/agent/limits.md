@@ -18,4 +18,4 @@ OpenCode redirects supported standalone checks to [capture](capture.md). Only a 
 
 On supported hosts, optional schemas stay in host order. `bin/agent tools search models` lists candidates; `bin/agent tools load opencode_models` selects one callable tool per session and role after permission checks. The [surface tests](../../../tests/surface.py) exercise permission checks and compaction. Schema bytes exclude other prompt content.
 
-Astra shortens optional descriptions. Native reads still execute. Equivalent arguments (including default offset 1) share a receipt only for identical results still visible in context.
+Astra shortens optional descriptions. Native reads still execute. Identical visible rereads share a receipt. Overlapping open-ended reads may cite exact numbered lines in the latest visible read, with their own recovery ID.
