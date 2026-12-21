@@ -206,9 +206,10 @@ agent_text = (root / "bin/agent").read_text(encoding="utf-8")
 shared_text = (root / "docs/agents/rules/shared.md").read_text(encoding="utf-8")
 opencode_doc = (root / "docs/agents/providers/opencode.md").read_text(encoding="utf-8")
 branch_text = (root / "bin/branch").read_text(encoding="utf-8")
+metrics_text = (root / "bin/retrieval/metrics.py").read_text(encoding="utf-8")
 if "THRESHOLD = 200_000" not in logic_text or "200k" not in shared_text:
     errors.append("number parity mismatch: 200k compaction threshold")
-if "HAIKU_THRESHOLD = 90_000" not in logic_text or "90_000" not in opencode_doc or "90_000" not in branch_text:
+if "HAIKU_THRESHOLD = 90_000" not in logic_text or "90_000" not in opencode_doc or "90_000" not in metrics_text:
     errors.append("number parity mismatch: 90k Haiku cliff threshold")
 if cfg.get("tool_output", {}).get("max_lines") != 400 or "MAX_LINES=400" not in agent_text:
     errors.append("number parity mismatch: 400 max lines")
