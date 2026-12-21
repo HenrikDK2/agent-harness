@@ -1,0 +1,108 @@
+"""Step classes, storm alerts and prices, against the fixture the plugin also runs."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+FIXTURES = ROOT/".opencode/compact"
+sys.path.insert(0,str(ROOT/"bin/retrieval"))
+import usage
+
+
+class Storms(unittest.TestCase):
+    def report(self,rows,*args,compactions=(),rc=0,binary=ROOT/"bin/branch"):
+        with tempfile.TemporaryDirectory() as tmp:
+            subprocess.run(["git","init","-q",tmp],check=True)
+            folder = Path(tmp)/"target/agent-metrics"
+            folder.mkdir(parents=True)
+            for name,data in (("steps",rows),("compactions",compactions)):
+                (folder/(name+".jsonl")).write_text("".join(json.dumps(r)+"\n" for r in data))
+            run = subprocess.run([binary,"metrics",*args],cwd=tmp,capture_output=True,text=True,
+                                 env=dict(os.environ,XDG_CACHE_HOME=tmp+"/cache",HOME=tmp))
+            self.assertEqual(run.returncode,rc,run.stderr)
+            self.assertNotIn("Traceback",run.stderr)
+            return run.stdout+run.stderr
+
+    def test_shared_classes(self):
+        for case in json.loads((FIXTURES/"steps.fixture.json").read_text()):
+            with self.subTest(case["name"]):
+                steps = list(usage.walk(case["rows"]))
+                self.assertEqual([kind for _,kind,_ in steps],case["classes"])
+                before = [0]+[streak for _,_,streak in steps]
+                self.assertEqual([i for i,(_,_,streak) in enumerate(steps)
+                                  if streak==usage.STORM_STEPS and before[i]<streak],case["alerts"])
+
+    def test_reconstructed_trace(self):
+        """Built from reported totals, not recorded: replace it with the real rows when available."""
+        rows = [json.loads(line) for line in (FIXTURES/"storm-reconstruction.fixture.jsonl").read_text().splitlines()]
+        self.assertTrue(all(r["reconstructed"] for r in rows))
+        default,detail = self.report(rows),self.report(rows,"--sessions")
+        self.assertIn("(71.1% hit)",default)
+        self.assertEqual(default.count("write_storm="),1)
+        self.assertIn("alert: write_storm=10 warm steps in a row resent their context in reconstructed-session",default)
+        self.assertNotIn("by_session",default)
+        self.assertIn("spikes=10\tlongest_storm=10\t2026-01-01T00:20:00.000Z..2026-01-01T00:38:00.000Z",detail)
+        self.assertIn("    cold\tsteps=1\t",detail)
+        self.assertIn("    warm\tsteps=35\t",detail)
+        self.assertNotIn("reset",detail)
+        # The healthy average of the same session without its storm raises nothing.
+        self.assertNotIn("write_storm",self.report(rows[:10]+rows[20:]))
+
+    def test_sessions_do_not_mix_and_compactions_are_not_misses(self):
+        def row(minute,read,write,session,**extra):
+            return dict(ts=f"2026-01-01T00:{minute:02d}:00Z",input=3,cacheRead=read,cacheWrite=write,output=5,
+                        model="openai/gpt-6.3-astra",sessionID=session,**extra)
+        # Three cold subagents in a row look like a storm only when sessions are merged.
+        parallel = [row(i,0,90000,f"s{i}") for i in range(3)]+[row(3+i,90000,500,f"s{i}") for i in range(3)]
+        self.assertNotIn("write_storm",self.report(parallel))
+        rows = [row(0,0,90000,"a",run="x"),row(1,90000,500,"a",run="x"),row(5,0,30000,"a",run="y"),row(6,30000,500,"a",run="y")]
+        ended = [dict(ts="2026-01-01T00:04:00Z",sessionID="a",event="session.compaction.ended"),
+                 dict(ts="2026-01-01T00:04:00Z",sessionID="b",event="session.compaction.ended"),
+                 dict(ts="2026-01-01T00:05:30Z",sessionID="a",event="session.compaction.failed")]
+        detail = self.report(rows,"--sessions",compactions=ended)
+        self.assertIn("    reset\tsteps=1\t",detail)
+        self.assertIn("    warm\tsteps=2\t",detail)
+        self.assertIn("restarts=1",detail)
+
+    def test_prices(self):
+        million = 1_000_000
+        def price(model,fresh=0,out=0,read=0,write=0,context=1000):
+            return round(usage.cost(usage.rates(model,context),fresh,out,read,write),4)
+        self.assertEqual(price("openai/gpt-6.3-astra",write=million),10)
+        self.assertEqual(price("openai/gpt-6.3-astra#medium",write=million,context=272_000),10)
+        self.assertEqual(price("openai/gpt-6.3-astra",write=million,context=272_001),20)
+        self.assertEqual(price("anthropic/claude-opus-5-6",write=million),5)
+        self.assertEqual(price("anthropic/claude-haiku-5-5",fresh=million,context=100_001),.5)
+        for model in ("claude-agent/opus","google-ai-plan/gemini-3.5-flash-lite",None,123,"other/model"):
+            self.assertIsNone(usage.rates(model,1000),model)
+        row = dict(input=0,cacheRead=0,cacheWrite=million,output=0,context=1000,branch="b")
+        text = self.report([dict(row,model="openai/gpt-6.3-astra",context=million)])
+        self.assertIn("api_est=$20.0000 billing=unverified",text)
+        self.assertIn("api_est=n/a billing",self.report([dict(row,model="claude-agent/opus")]))
+        # Google lists no write price, so the total is marked as a lower bound.
+        self.assertIn("api_est=$1.5000+ billing",self.report([dict(row,input=million,model="google/gemini-helium")]))
+
+    def test_published_rates_match_the_provider_pages(self):
+        pages = "".join((ROOT/"docs/agents/providers"/n).read_text() for n in ("openai.md","anthropic.md","google.md"))
+        for key,_,(fresh,out,read,_),_ in usage.RATES:
+            line = next(l for l in pages.splitlines() if key in l and "$" in l)
+            for amount in (fresh,out):
+                self.assertIn(f"${amount:.2f}",line,key)
+            self.assertIn(f"${read:.2f}" if round(read,2)==read else f"${read:.3f}",pages,key)
+
+    def test_arguments_and_fallback(self):
+        self.assertIn("unexpected metrics argument",self.report([],"--bogus",rc=2))
+        with tempfile.TemporaryDirectory() as tmp:
+            plain = Path(tmp)/"branch"
+            plain.write_text((ROOT/"bin/branch").read_text().replace("command -v python3 >/dev/null 2>&1","false"))
+            plain.chmod(0o755)
+            self.assertIn("requires python3",self.report([],"--sessions",rc=1,binary=plain))
+            self.assertIn("require python3",self.report([dict(input=1,cacheRead=1,cacheWrite=1)],binary=plain))
+
+
+if __name__=="__main__":
+    unittest.main()

@@ -54,7 +54,7 @@ usage:
   bin/branch [--branch NAME] round [--sha <commit>] [--receipt ID] [--clears <sha>] <agent> <verdict> "<summary>"
   bin/branch [--branch NAME] status
   bin/branch list
-  bin/branch metrics
+  bin/branch metrics [--sessions]
   bin/branch prune-remotes [--base <branch>] [--keep <glob>]... [--prefix <p>]... [--all-merged] [--apply] [--verbose]
 TEXT
 }
@@ -847,257 +847,15 @@ PY
     metrics)
         steps="$metrics_dir/steps.jsonl"
         rounds="$metrics_dir/rounds.jsonl"
-        routes="$metrics_dir/routes.jsonl"
+        case $#:${1:-} in
+            0:) ;;
+            1:--sessions)
+                has_python || { echo "branch: metrics --sessions requires python3" >&2; exit 1; }
+                ;;
+            *) echo "branch: unexpected metrics argument '$1'" >&2; usage >&2; exit 2 ;;
+        esac
         if has_python; then
-            python3 - "$steps" "$rounds" "$routes" "$branches_dir" <<'PY'
-import glob, json, os, sys
-from collections import defaultdict
-
-steps_path, rounds_path, routes_path, branches_dir = sys.argv[1:5]
-
-# API rates (in / out / cache_read per 1M tokens) matching docs/agents/providers/*.md.
-# Plan-only models (e.g. gemini-4-neon) and Haiku >100k cache_read have no listed rate -> unpriced.
-def rates_for(model, ctx):
-    if not model:
-        return None
-    m = model.lower()
-    if "opus" in m:
-        return (4.0, 20.0, 0.20)
-    if "sonnet" in m:
-        return (2.0, 10.0, 0.10)
-    if "haiku" in m:
-        return None if ctx > 100_000 else (0.10, 0.50, 0.01)
-    if "gemini-helium" in m:
-        return (1.50, 7.50, 0.075)
-    if "gemini-3.8-flash" in m:
-        return (0.75, 3.75, 0.075)
-    if "gemini-3.5-flash-lite" in m:
-        return (0.30, 2.50, 0.03)
-    if "gpt-6.3-astra" in m:
-        return (8.0, 40.0, 0.40)
-    if "gpt-6.2-sol" in m:
-        return (2.0, 10.0, 0.10)
-    if "gpt-6.1-terra" in m:
-        return (1.0, 5.0, 0.05)
-    if "gpt-6-luna" in m:
-        return (0.10, 0.50, 0.01)
-    return None
-
-def as_int(val):
-    if val is None:
-        return 0, False
-    if type(val) is int and val >= 0:
-        return val, False
-    return 0, True
-
-def load_jsonl(path):
-    if not os.path.isfile(path):
-        return [], 0
-    rows = []
-    skipped = 0
-    with open(path, "r", encoding="utf-8", errors="replace") as f:
-        for line in f:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                obj = json.loads(line)
-                if isinstance(obj, dict):
-                    rows.append(obj)
-                else:
-                    skipped += 1
-            except json.JSONDecodeError:
-                skipped += 1
-    return rows, skipped
-
-def new_bucket():
-    return {
-        "steps": 0, "inp": 0, "out": 0, "unk_out": 0,
-        "cr": 0, "cw": 0, "mc": 0, "comp": 0, "stuck": 0,
-        "max_ctx": 0, "cost": 0.0, "has_unpriced": False, "cw_approx": False, "bad_fields": 0,
-        "incomplete": False,
-    }
-
-def as_label(val, default="unknown"):
-    if isinstance(val, str):
-        s = val.strip()
-        if s:
-            return s
-    return default
-
-def add_row(b, r):
-    inp, e1 = as_int(r.get("input"))
-    cr, e2 = as_int(r.get("cacheRead"))
-    cw, e3 = as_int(r.get("cacheWrite"))
-    if e1 or e2 or e3 or any(r.get(k) is None for k in ("input", "cacheRead", "cacheWrite")):
-        b["incomplete"] = True
-    mc, e4 = as_int(r.get("maskedChars"))
-    raw_out = r.get("output")
-    out, e5 = (0, False) if raw_out is None else as_int(raw_out)
-    ctx_raw = r.get("context")
-    ctx, e6 = (inp + cr + cw, False) if ctx_raw is None else as_int(ctx_raw)
-    ctx = max(ctx, inp + cr + cw)
-    b["bad_fields"] += int(e1) + int(e2) + int(e3) + int(e4) + int(e5) + int(e6)
-    b["steps"] += 1
-    b["inp"] += inp
-    b["cr"] += cr
-    b["cw"] += cw
-    if raw_out is None or e5:
-        b["unk_out"] += 1
-    else:
-        b["out"] += out
-    b["mc"] += mc
-    if r.get("compacted") is True:
-        b["comp"] += 1
-    elif r.get("compacted") not in (None, False):
-        b["bad_fields"] += 1
-    if r.get("stuck") is True:
-        b["stuck"] += 1
-    elif r.get("stuck") not in (None, False):
-        b["bad_fields"] += 1
-    if ctx > b["max_ctx"]:
-        b["max_ctx"] = ctx
-    raw_model = r.get("model")
-    model_str = raw_model if isinstance(raw_model, str) else None
-    rate = rates_for(model_str, ctx)
-    if rate is None:
-        b["has_unpriced"] = True
-    else:
-        ri, ro, rc = rate
-        if cw > 0:
-            b["cw_approx"] = True
-        b["cost"] += (inp * ri + cw * ri + out * ro + cr * rc) / 1_000_000.0
-
-def hit_pct(b):
-    tot = b["inp"] + b["cr"] + b["cw"]
-    return b["cr"] * 100.0 / tot if tot and not b["incomplete"] else None
-
-def fmt_hit(b):
-    pct = hit_pct(b)
-    return "n/a" if pct is None else f"{pct:.1f}%"
-
-def group_input(b):
-    return f"inp={b['inp']}\tcache_read={b['cr']}\tcache_write={b['cw']}\thit={fmt_hit(b)}"
-
-def fmt_cost(b):
-    if b["has_unpriced"] and b["cost"] == 0.0:
-        return "n/a"
-    prefix = "~$" if b["cw_approx"] else "$"
-    return f"{prefix}{b['cost']:.4f}{'+' if b['has_unpriced'] else ''}"
-
-step_rows, step_skip = load_jsonl(steps_path)
-round_rows, round_skip = load_jsonl(rounds_path)
-route_rows, route_skip = load_jsonl(routes_path)
-skipped_total = step_skip + round_skip + route_skip
-
-alerts = []
-if skipped_total > 0:
-    alerts.append(f"skipped_lines={skipped_total} (steps={step_skip} rounds={round_skip} routes={route_skip})")
-
-bad_route_flags = 0
-
-if step_rows:
-    tot = new_bucket()
-    by_branch = defaultdict(new_bucket)
-    by_model = defaultdict(new_bucket)
-    for r in step_rows:
-        add_row(tot, r)
-        add_row(by_branch[as_label(r.get("branch"))], r)
-        add_row(by_model[as_label(r.get("model"))], r)
-    print(
-        f"steps={tot['steps']} input={tot['inp']} cache_read={tot['cr']} "
-        f"({fmt_hit(tot)} hit) cache_write={tot['cw']} output={tot['out']} "
-        f"unknown_output={tot['unk_out']} masked_kb={tot['mc']/1024.0:.1f} "
-        f"compactions={tot['comp']} stuck={tot['stuck']} est={fmt_cost(tot)}"
-    )
-    if tot["bad_fields"] > 0:
-        alerts.append(f"bad_fields={tot['bad_fields']} (non-numeric/non-bool telemetry values)")
-    pct = hit_pct(tot)
-    if tot["steps"] >= 5 and pct is not None and pct < 80.0:
-        alerts.append(f"cache_hit={fmt_hit(tot)} (<80% target)")
-    if tot["comp"] > 0:
-        alerts.append(f"compactions={tot['comp']} (consider splitting large groups earlier)")
-    if tot["stuck"] > 0:
-        alerts.append(f"stuck={tot['stuck']} (loop guard triggered)")
-    for model, b in sorted(by_model.items()):
-        if "haiku" in model.lower() and b["max_ctx"] >= 90_000:
-            alerts.append(f"haiku_context={b['max_ctx']} on {model} (>=90k cliff guard)")
-
-    print("by_branch:")
-    for name, b in sorted(by_branch.items()):
-        print(
-            f"  {name}\tsteps={b['steps']}\t{group_input(b)}\t"
-            f"max_ctx={b['max_ctx']}\tcomp={b['comp']}\tstuck={b['stuck']}\test={fmt_cost(b)}"
-        )
-    print("by_model:")
-    for name, b in sorted(by_model.items()):
-        print(
-            f"  {name}\tsteps={b['steps']}\t{group_input(b)}\t"
-            f"max_ctx={b['max_ctx']}\test={fmt_cost(b)}"
-        )
-else:
-    print(f"steps=0 hit=n/a (no {steps_path} yet)")
-
-if round_rows:
-    acc = sum(1 for r in round_rows if r.get("verdict") == "ACCEPT")
-    rej = sum(1 for r in round_rows if r.get("verdict") == "REJECT")
-    esc = sum(1 for r in round_rows if r.get("verdict") == "ESCALATE")
-    tot_r = acc + rej + esc
-    rate = (acc * 100.0 / (acc + rej)) if (acc + rej) > 0 else 0.0
-    rpa = f" rounds_per_accept={tot_r / acc:.2f}" if acc > 0 else ""
-    print(f"reviews={tot_r} accept={acc} reject={rej} escalate={esc} accept_rate={rate:.1f}%{rpa}")
-    if (acc + rej) >= 2 and rate < 75.0:
-        alerts.append(f"accept_rate={rate:.1f}% (<75% target)")
-else:
-    print(f"reviews=0 (no {rounds_path} yet)")
-
-item_counts = []
-if os.path.isdir(branches_dir):
-    for fp in sorted(glob.glob(os.path.join(branches_dir, "*.json"))):
-        try:
-            with open(fp, "r", encoding="utf-8") as fh:
-                d = json.load(fh)
-        except Exception:
-            continue
-        if not isinstance(d, dict):
-            continue
-        it = d.get("items")
-        if type(it) is int and it > 0:
-            item_counts.append(it)
-if item_counts:
-    avg_items = sum(item_counts) / len(item_counts)
-    solo = sum(1 for it in item_counts if it < 5)
-    print(f"batches={len(item_counts)} avg_items={avg_items:.1f} solo_branches={solo}")
-    if solo > 0:
-        alerts.append(f"solo_branches={solo} (<5 items)")
-    if avg_items < 5.0:
-        alerts.append(f"avg_items={avg_items:.1f} (<5.0 target)")
-
-if route_rows:
-    counts = defaultdict(int)
-    blocked = 0
-    for r in route_rows:
-        blk = r.get("blocked")
-        if blk is True:
-            blocked += 1
-        elif blk not in (None, False):
-            bad_route_flags += 1
-        role_lbl = as_label(r.get("role"), "?")
-        raw_band = r.get("band")
-        band_lbl = str(raw_band) if type(raw_band) is int and raw_band in (1, 2, 3) else "?"
-        key = f"{role_lbl}:b{band_lbl}"
-        counts[key] += 1
-    summary = " ".join(f"{k}={v}" for k, v in sorted(counts.items()))
-    print(f"routes={len(route_rows)} blocked={blocked} {summary}".rstrip())
-    if bad_route_flags > 0:
-        alerts.append(f"bad_route_fields={bad_route_flags} (non-bool blocked values)")
-    if blocked > 0:
-        alerts.append(f"blocked_routes={blocked} (provider exhausted or invalid band)")
-
-if alerts:
-    for a in alerts:
-        print(f"alert: {a}")
-PY
+            python3 -IB "$here/retrieval/start.py" metrics "$metrics_dir" "$branches_dir" "$@"
         else
             if [ -f "$steps" ]; then
                 awk -F'[:,}]' '
@@ -1146,6 +904,7 @@ PY
             else
                 echo "reviews=0 (no $rounds yet)"
             fi
+            echo "note: cost, per-session storms and --sessions require python3"
         fi
         ;;
     prune-remotes)

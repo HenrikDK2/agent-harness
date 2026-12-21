@@ -32,6 +32,6 @@ The host compacted after synthetic usage and a scripted summary. Only the clean 
 
 `python3 tests/surface.py --cache --paired --manifest NEW.jsonl` compares `0029f26` with working code. Add `--batch` for `65ba5a1`, unchanged scripts and separate planned reads. `calls` totals tools per arm/workload; each row measures one request. Summaries reset history.
 
-`bin/branch metrics`: reads / (ordinary input + reads + writes); incomplete or zero totals show `n/a`.
+`bin/branch metrics`: reads / (ordinary input + reads + writes); see [cache reuse](cache.md).
 
 See the [historical comparison](anima.md) for earlier baselines.

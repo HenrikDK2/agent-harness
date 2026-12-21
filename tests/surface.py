@@ -11,6 +11,7 @@ within each run and left to the host. No request bodies or headers are logged.
 --cache reopen [reopen-clean reopen-compact reopen-fork compact-warm compact-auto compact-fail]
 continues one session in new processes against ab9769e and compares tools and
 input, including the summary request. Run one or more by name; "reopen" is one case.
+--cache storm reports a cache-write storm and checks the alarm stays out of the prompt.
 --cache host-limit isolates max_output_tokens with plugins and auto-compaction off.
 --cache --paired --batch pins Phase 4, checks unchanged calls and compares planned reads.
 
@@ -235,6 +236,10 @@ class Fixture(BaseHTTPRequestHandler):
         response = dict(id=f"resp_{n}",object="response",model=ASTRA,created_at=1,
                          status="completed",output=output,usage=dict(input_tokens=tokens,
                         output_tokens=5,total_tokens=tokens+5))
+        if s.case=="storm":
+            # Synthetic: 150k context that reuses 8k from the second request on.
+            response["usage"].update(input_tokens=150000,total_tokens=150005,
+                                     input_tokens_details=dict(cached_tokens=8000 if n>1 else 0))
         self.send_response(200)
         self.send_header("Content-Type","text/event-stream")
         self.end_headers()
@@ -361,6 +366,9 @@ fi
             server.queue = list(server.replay)
             run = (shutil.which("opencode"),"--standalone","run","--auto","--agent",role,"-m",model)
             call(*run,"--title","fixture","fixture")
+            if server.case=="storm":
+                verify_storm(server,repo)
+                return
             if server.runs is not None:
                 verify_reopen(server,lambda *flags: call(*run,*flags,"next"))
                 return
@@ -809,6 +817,23 @@ def reopen_suite(server,cases):
     server.runs,server.bad_summary = None,False
 
 
+def verify_storm(s,repo):
+    """The live alarm fires once, in files and logs, and leaves every request append-only."""
+    folder = repo/"target/agent-metrics"
+    steps = [json.loads(line) for line in (folder/"steps.jsonl").read_text().splitlines()]
+    alerts = [json.loads(line) for line in (folder/"alerts.jsonl").read_text().splitlines()]
+    assert len(steps)==len(s.replay)+1 and len({row["run"] for row in steps})==1
+    assert [(a["event"],a["steps"],a["tokens"],a["since"],a["ts"]) for a in alerts]==[
+        ("write_storm",3,3*142000,steps[1]["ts"],steps[3]["ts"])],alerts
+    previous = []
+    for data,raw,_,_ in s.captures:
+        items = prompt_items(data)
+        assert canonical(items[:len(previous)])==canonical(previous)
+        assert b"storm" not in raw
+        previous = items
+    print(f"storm/{s.arm} steps={len(steps)} alerts={len(alerts)} breaks=[]")
+
+
 def check_plan(s,repo,final,records):
     """Require every requested byte in the final context, before offline verification."""
     out = [i["output"] for i in final["input"] if i.get("type")=="function_call_output"]
@@ -945,6 +970,11 @@ def cache_suite(server,cases):
         plans["excerpts"] = [fail,shell(log+"1-2 5001-5003")]
     for case in cases or scripts:
         server.case = case
+        if case=="storm":
+            server.replay,server.large,server.arm = [shell(f"echo {i}") for i in range(5)],set(),"after"
+            with tempfile.TemporaryDirectory() as server.work:
+                probe("runner",server,False,TASKS[6])
+            continue
         if case=="host-limit":
             server.replay = [read]
             for server.large in (set(),{1}):

@@ -28,6 +28,7 @@ fi
 
 python3 tests/agent.py
 python3 -B tests/startup.py
+python3 -B tests/storms.py
 python3 tests/upgrade.py
 python3 -B tests/capture_perf.py
 python3 -B tests/retrieval_perf.py
@@ -304,7 +305,7 @@ with tempfile.TemporaryDirectory() as td:
     ):
         errors.append(f"bin/branch awk fallback mismatch: {dc}")
 
-    # bin/branch metrics hostile JSONL + alerts + unpriced Haiku >100k + cw_approx
+    # bin/branch metrics hostile JSONL + alerts + Haiku >100k tier
     mdir = tmp / "target" / "agent-metrics"
     mdir.mkdir(parents=True, exist_ok=True)
     (mdir / "steps.jsonl").write_text(
@@ -320,12 +321,12 @@ with tempfile.TemporaryDirectory() as td:
         + json.dumps({"role": {"x": 1}, "band": [2], "blocked": False}) + "\n"
     )
     mout = subprocess.check_output([branch_bin, "metrics"], cwd=td, text=True)
-    for needle in ("skipped_lines=1", "bad_fields=5", "bad_route_fields=1", "compactions=1", "stuck=1", "haiku_context=105000", "routes=3 blocked=1", "?:b?=1", "unknown\tsteps=1", "blocked_routes=1", "~$"):
+    for needle in ("skipped_lines=1", "bad_fields=5", "bad_route_fields=1", "compactions=1", "stuck=1", "haiku_context=105000", "routes=3 blocked=1", "?:b?=1", "unknown\tsteps=1", "blocked_routes=1", "api_est=$", "billing=unverified"):
         if needle not in mout:
             errors.append(f"bin/branch metrics missing '{needle}': {mout}")
     haiku_lines = [ln for ln in mout.splitlines() if "claude-haiku-5-5" in ln and "\tsteps=" in ln]
-    if not haiku_lines or "est=n/a" not in haiku_lines[0]:
-        errors.append(f"bin/branch metrics billed Haiku >100k instead of n/a: {haiku_lines}")
+    if not haiku_lines or "api_est=$0.0323" not in haiku_lines[0]:
+        errors.append(f"bin/branch metrics did not use the Haiku >100k tier: {haiku_lines}")
 
     # bin/branch pure-awk metrics rejects non-exact true strings
     (mdir / "steps.jsonl").write_text('{"input":10,"output":2,"cacheRead":0,"cacheWrite":0,"compacted":"trueish","stuck":"true_x"}\n')

@@ -1,5 +1,5 @@
 import { execFile, execFileSync } from "node:child_process"
-import { createHash } from "node:crypto"
+import { createHash, randomBytes } from "node:crypto"
 import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs"
 import { appendFile, mkdir } from "node:fs/promises"
 import path from "node:path"
@@ -22,7 +22,9 @@ import {
   setBounded,
   shouldCompact,
   thresholdForModel,
+  trackStorm,
   type Notices,
+  type StormState,
   type ToolSignature,
 } from "./logic.ts"
 import { NoticeStore } from "./notices.ts"
@@ -229,6 +231,10 @@ export default Plugin.define({
 
     const pending = new Set<string>()
     const handledSteps = new Map<string,string>()
+    // Storm tracking is for logs and files only. It must never reach a prompt.
+    const run = randomBytes(4).toString("hex")
+    const compactedSessions = new Set<string>()
+    const stormStates = new Map<string,StormState>()
     const history = new Map<string, ToolSignature[]>()
     const recentReads = new Map<string, Map<string,ReadEvidence>>()
     const modelNames = new Map<string,string | null>()
@@ -709,6 +715,7 @@ export default Plugin.define({
           if (event.type.startsWith("session.compaction.")) {
             if (event.type === "session.compaction.started") pending.add(sessionID)
             else pending.delete(sessionID)
+            if (event.type === "session.compaction.ended") compactedSessions.add(sessionID)
             await appendJsonl(path.join(metricsDir,"compactions.jsonl"),{
               ts:new Date().toISOString(), sessionID, event:event.type, reason:data.reason,
             })
@@ -732,7 +739,7 @@ export default Plugin.define({
             compactNow,
             lastStuck.get(sessionID) ?? false,
             undefined,
-            { model: modelName, branch: currentBranch },
+            { model: modelName, branch: currentBranch, afterCompaction: compactedSessions.delete(sessionID), run },
           )
           lastSavedChars.delete(sessionID)
           try {
@@ -740,6 +747,16 @@ export default Plugin.define({
               compactLimit, compactPending:pending.has(sessionID)})
           } catch (error) {
             console.error(`[agent-compact] metric write failed for ${sessionID}`, error)
+          }
+          const storm = trackStorm(stormStates.get(sessionID) ?? {streak:0,tokens:0},metric)
+          setBounded(stormStates,sessionID,storm.state)
+          if (storm.alert) {
+            console.warn(`[agent-compact] session=${sessionID} write storm: ${storm.state.streak} warm steps in a row resent ` +
+              `${storm.state.tokens} tokens (${modelName ?? "unknown model"}); see bin/branch metrics --sessions`)
+            await appendJsonl(path.join(metricsDir,"alerts.jsonl"),{
+              ts:metric.ts, sessionID, event:"write_storm", steps:storm.state.streak, since:storm.state.since,
+              tokens:storm.state.tokens, model:modelName, branch:currentBranch, run,
+            }).catch(error=>console.error("[agent-compact] alert write failed",error))
           }
           if (!compactNow || pending.has(sessionID)) continue
           pending.add(sessionID)
