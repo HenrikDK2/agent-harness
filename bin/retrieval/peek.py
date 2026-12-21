@@ -1,0 +1,157 @@
+"""One bounded CLI for local retrieval."""
+import argparse
+import json
+import os
+from pathlib import Path
+import sqlite3
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from store import Store, VERSION, within, safe
+from structure import DOCS
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        raise ValueError(message)
+
+
+def arguments():
+    p = Parser(description=__doc__, allow_abbrev=False)
+    p.add_argument("op", help="index [scope], refresh [file], list, status, invalidate, tree, docs, toc, symbols, get ID..., range FILE A-B")
+    p.add_argument("args", nargs="*")
+    for opt in ("sha", "scope", "path", "lang", "kind", "hash"):
+        p.add_argument("--"+opt, default="")
+    for opt, default in (("offset",0), ("limit",30), ("budget",4000)):
+        p.add_argument("--"+opt, type=int, default=default)
+    for opt in ("nested", "subtree", "preview"):
+        p.add_argument("--"+opt, action="store_true")
+    if sys.argv[1:] == ["help"]:
+        p.print_help()
+        sys.exit()
+    return p.parse_intermixed_args()
+
+
+def render(rows, budget):
+    result = bytearray()
+    for row in rows:
+        line = (row+"\n").encode()
+        if len(result)+len(line) > budget:
+            return (result+line)[:budget-14].decode(errors="ignore")+"… truncated\n"
+        result.extend(line)
+    return result.decode()
+
+
+def describe(r, nested=False):
+    label = r["q"]
+    if nested and r["kind"] == "section":
+        label = "  "*label.count(" > ")+r["name"]
+    return f'{r["id"]} {r["path"]}:{r["start"]}-{r["end"]} {r["kind"]} {label} {r["sig"]}'.rstrip()
+
+
+def page(rows, a):
+    yield from rows[a.offset:a.offset+a.limit]
+    if a.offset+a.limit < len(rows):
+        yield f"next --offset {a.offset+a.limit}"
+    if not rows:
+        yield "absent"
+
+
+def one(items, name):
+    for field in ("id", "q", "name"):
+        hits = [r for r in items if r[field] == name]
+        if len(hits) > 1:
+            raise ValueError("ambiguous: "+" ".join(r["id"] for r in hits[:10]))
+        if hits:
+            return hits[0]
+    raise ValueError("absent: "+name)
+
+
+def ranges(db, parts):
+    seen = set()
+    for path, start, end in parts:
+        lines = db.source(path)
+        if start < 1 or end < start or end > len(lines):
+            raise ValueError("invalid range")
+        previous = False
+        for i in range(start, end+1):
+            if (path,i) in seen:
+                previous = False
+                continue
+            if not previous:
+                yield f"@ {path}:{i}"
+            yield lines[i-1]
+            seen.add((path,i))
+            previous = True
+
+
+def retrieve(db, a):
+    files = {p:v for p,v in db.files.items() if within(p,a.path) and (not a.lang or v.get("lang")==a.lang)}
+    if a.op in ("docs", "tree"):
+        yield from page([p for p,v in sorted(files.items()) if a.op=="tree" or v.get("lang") in DOCS], a)
+        return
+    if a.op == "range":
+        path, span = a.args
+        if path not in files:
+            raise ValueError("absent")
+        if a.hash and files[path].get("hash") != a.hash:
+            raise ValueError("hash mismatch")
+        start, end = map(int,span.split("-"))
+        yield from ranges(db, [(path,start,end)])
+        return
+    records = list(db.records(a.path))
+    items = [r for p,rows,_ in records if p in files for r in rows if not a.kind or r["kind"] == a.kind]
+    if a.op in ("toc","symbols"):
+        yield from page([describe(r,a.nested) for r in items if (r["kind"]=="section")== (a.op=="toc")], a)
+    elif a.op == "get" and a.args:
+        chosen = [one(items, name) for name in a.args]
+        yield from ranges(db, [(r["path"],r["start"],r["end"] if a.subtree else r.get("body",r["end"])) for r in chosen])
+    else:
+        raise ValueError("unknown query or missing argument; bin/peek help")
+
+
+def run(a):
+    if not 32 <= a.budget <= 8000 or not 1 <= a.limit <= 400 or a.offset < 0:
+        raise ValueError("budget 32..8000, limit 1..400, offset >=0")
+    if a.path:
+        safe(a.path)
+    if a.op in ("index","refresh") and len(a.args)>1:
+        raise ValueError("one scope or file only")
+    db = Store(a.sha, a.args[0] if a.op=="index" and a.args else a.scope)
+    if a.op == "list":
+        yield from page([row[0] for row in db.db.execute("SELECT id FROM manifests ORDER BY id")], a)
+        return
+    if a.op == "invalidate":
+        db.db.execute("DELETE FROM manifests WHERE id=?", (db.key,))
+        db.db.commit()
+        yield "invalidated"
+        return
+    if not db.exists and a.op != "index":
+        raise ValueError("absent index: run bin/peek index with matching scope and SHA")
+    indexing = a.op in ("index","refresh")
+    changed = [] if db.sha and db.exists and not indexing and all(
+        v.get("key",str(VERSION)+":").startswith(str(VERSION)+":") for v in db.files.values()
+    ) else db.refresh(not indexing, a.args[0] if a.op=="refresh" and a.args else "")
+    if changed and not indexing:
+        raise ValueError(f"stale ({len(changed)}): {changed[0]}; refresh")
+    issues = [p+" "+v["issue"] for p,v in db.files.items() if v["issue"]]
+    if issues or db.scope:
+        yield f"incomplete: {len(issues)} heuristic/skipped; scope={db.scope or '.'}"
+    if indexing or a.op=="status":
+        yield f"files={len(db.files)} parsed={db.parsed} changed={len(changed)} parser={VERSION} source={db.sha or 'worktree'}"
+        if a.op=="status":
+            yield from page([f'{p} {v.get("hash","-")} {v["issue"]}' for p,v in db.files.items() if within(p,a.path)],a)
+        return
+    yield from retrieve(db,a)
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    budget = 4000
+    try:
+        args = arguments()
+        budget = min(8000,max(32,args.budget))
+        sys.stdout.write(render(run(args),budget))
+    except (ValueError, OSError, sqlite3.Error, OverflowError) as error:
+        sys.stderr.write(render(["peek: "+str(error)],budget))
+        sys.exit(2)

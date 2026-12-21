@@ -12,6 +12,7 @@ usage() {
         print "  bin/peek read <file> [start end | start-end]  1-indexed inclusive range (cap: 400 lines / 8,000 bytes)"
         print "  bin/peek find <pattern> [path ...]            targeted rg/grep search (cap: 100 matches)"
         print "  bin/peek outline <file>                       top-level declarations or headings with line numbers"
+        print "  bin/peek index [scope]                        opt in to local search; bin/peek help for queries"
         print "  bin/peek -h | --help                          show this help"
     }'
 }
@@ -315,7 +316,6 @@ case $cmd in
         }' "$file"
         ;;
     *)
-        usage >&2
-        exit 2
+        exec python3 -IB "$(dirname "$0")/retrieval/peek.py" "$cmd" "$@"
         ;;
 esac

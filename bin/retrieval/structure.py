@@ -1,0 +1,158 @@
+"""Extract relative, path-independent ranges. All line numbers are inclusive."""
+import ast
+import re
+from pathlib import Path
+
+VERSION = 1
+LANGS = {ext: lang for lang, exts in {
+    "python": "py pyi", "markdown": "md mdx markdown", "rust": "rs",
+    "ts": "ts tsx", "js": "js jsx mjs cjs", "go": "go", "sql": "sql",
+    "rst": "rst", "asciidoc": "adoc asciidoc", "org": "org", "html": "html htm",
+    "text": "txt", "shader": "wgsl", "shell": "sh bash zsh"
+}.items() for ext in exts.split()}
+DOCS = {"markdown", "rst", "asciidoc", "org", "html", "text"}
+
+
+def language(path):
+    return LANGS.get(Path(path).suffix.lower()[1:], "unknown")
+
+
+def item(name, qualified, kind, start, end, signature="", doc="", parent=""):
+    return dict(name=name, q=qualified, kind=kind, start=start, end=end,
+                sig=signature[:300], doc=doc[:600], parent=parent)
+
+
+def sections(lines, lang):
+    stack, rows, fence, levels = [], [], "", {}
+    for i, line in enumerate(lines, 1):
+        if lang == "markdown":
+            if fence:
+                if re.fullmatch(r" {0,3}" + fence[0] + "{%d,}" % len(fence) + r"[ \t]*", line):
+                    fence = ""
+                continue
+            mark = re.match(r" {0,3}(`{3,}|~{3,})", line)
+            if mark:
+                fence = mark[1]
+                continue
+            m = re.match(r" {0,3}(#{1,6})[ \t]+(.+)", line)
+        elif lang == "html":
+            m = re.search(r"<h([1-6])\b[^>]*>(.*?)</h\1>", line, re.I)
+        else:
+            m = re.match({"org": r"^(\*+) (.+)", "asciidoc": r"^(=+) (.+)"}.get(lang, r"(?!)"), line)
+        if m:
+            level = int(m[1]) if lang == "html" else len(m[1])
+            title = re.sub(r"\s+#+$", "", m[2]).strip()
+        elif i < len(lines) and line.strip() and lang in ("markdown", "rst"):
+            underline = lines[i].strip()
+            if not re.fullmatch(r"([=\-])\1*" if lang == "markdown" else r"""([=\-~^":+#*])\1{2,}""", underline):
+                continue
+            level = (1 if underline[0] == "=" else 2) if lang == "markdown" else levels.setdefault(underline[0], len(levels)+1)
+            title = line.strip()
+        else:
+            continue
+        while stack and stack[-1][0] >= level:
+            stack.pop()[1]["end"] = i-1
+        parent = stack[-1][1]["q"] if stack else ""
+        row = item(title, (parent + " > " if parent else "") + title, "section", i, len(lines), parent=parent)
+        stack.append((level, row))
+        rows.append(row)
+    if lines and (not rows or rows[0]["start"] > 1):
+        rows.insert(0, item("(intro)", "(intro)", "section", 1, rows[0]["start"]-1 if rows else len(lines)))
+    for n, row in enumerate(rows):
+        row["body"] = rows[n+1]["start"]-1 if n+1 < len(rows) else len(lines)
+    return rows, [], "unclosed fence" if fence else ""
+
+
+def python(text):
+    rows, edges = [], []
+
+    class Visitor(ast.NodeVisitor):
+        owner = ""
+
+        def declaration(self, node):
+            outer = self.owner
+            self.owner = (outer+"." if outer else "") + node.name
+            cls = isinstance(node, ast.ClassDef)
+            signature = ("class " + node.name if cls else "def " + node.name + "(" + ast.unparse(node.args) + ")")
+            if cls:
+                for base in node.bases:
+                    edges.append((self.owner, "base", ast.unparse(base), node.lineno))
+            elif node.returns:
+                signature += " -> " + ast.unparse(node.returns)
+            rows.append(item(node.name, self.owner, "class" if cls else "def",
+                             (node.decorator_list or [node])[0].lineno, node.end_lineno,
+                             signature, ast.get_docstring(node) or "", outer))
+            self.generic_visit(node)
+            self.owner = outer
+
+        visit_FunctionDef = visit_AsyncFunctionDef = visit_ClassDef = declaration
+
+        def visit_Call(self, node):
+            if isinstance(node.func, (ast.Name, ast.Attribute)):
+                edges.append((self.owner, "call", ast.unparse(node.func), node.lineno))
+            self.generic_visit(node)
+
+        def visit_Import(self, node):
+            for alias in node.names:
+                edges.append((self.owner, "import", alias.name, node.lineno))
+
+        def visit_ImportFrom(self, node):
+            for alias in node.names:
+                edges.append((self.owner, "import", "."*node.level + (node.module or "") + "." + alias.name, node.lineno))
+
+    Visitor().visit(ast.parse(text))
+    return rows, edges, ""
+
+
+DECL = re.compile(r"^\s*(?:(?:pub(?:\([^)]*\))?|async|export|default|unsafe|static|abstract|extern|declare)\s+)*"
+                  r"(fn|func|function|class|type|struct|interface|enum|trait|impl|const|mod|var|let|def|static)"
+                  r"\b(?:<[^>]*>)?\s+(?:\([^)]*\)\s*)?([a-zA-Z_$][\w$]*)")
+IMPORT = re.compile(r"^\s*(?:pub\s+)?(?:use|import|from|require)\b(.*)")
+CALL = re.compile(r"(\b[\w.]+(?:::\w+)*)\s*!?\(")
+
+
+def lexical(lines, lang):
+    rows, edges, stack, depth = [], [], [], 0
+    for i, line in enumerate(lines, 1):
+        code = re.sub(r'"(?:\\.|[^"\\])*"|//.*', '', line)
+        owner = stack[-1][1]["q"] if stack else ""
+        imp = IMPORT.match(line)
+        if imp:
+            edges.append((owner, "import", imp[1].strip(" ;"), i))
+        m = DECL.match(code)
+        if m and m[1] in ("let", "var", "const") and stack and stack[-1][1]["kind"] in ("fn","function","func"):
+            m = None
+        if m:
+            kind, name = m.groups()
+            base = re.search(r"\b(?:for|extends|implements)\s+([\w.]+)", code)
+            if kind == "impl" and base:
+                name = base[1]
+            owner = (owner+"." if owner else "") + name
+            row = item(name, owner, kind, i, i, line.split("{")[0].strip(),
+                       lines[i-2].strip() if i > 1 and lines[i-2].lstrip().startswith("//") else "")
+            rows.append(row)
+            if base:
+                edges.append((owner, "base", m[2] if kind == "impl" else base[1], i))
+            if "{" in code or not code.rstrip().endswith((";", ",")):
+                stack.append((depth, row))
+        for call in CALL.finditer(code, m.end() if m else 0):
+            if call[1] not in ("if", "for", "while", "match", "pub"):
+                edges.append((owner, "call", call[1], i))
+        depth += code.count("{") - code.count("}")
+        if "}" in code or ";" in code:
+            while stack and depth <= stack[-1][0]:
+                stack.pop()[1]["end"] = i
+    return rows, edges, "heuristic" if depth == 0 and not stack else "unbalanced"
+
+
+def parse(text, lang):
+    try:
+        if lang == "python":
+            return python(text)
+        if lang in DOCS:
+            return sections(text.splitlines(), lang)
+        if lang == "unknown":
+            return [], [], "unparsed"
+        return lexical(text.splitlines(), lang)
+    except (SyntaxError, ValueError, RecursionError):
+        return [], [], "parse-error"

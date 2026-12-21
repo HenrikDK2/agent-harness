@@ -1,0 +1,198 @@
+"""Local, content-addressed parse cache. No source verification by mtime."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import sqlite3
+import stat
+import subprocess
+from structure import VERSION, language, parse
+
+LIMIT = 2_000_000
+
+
+def digest(value):
+    return hashlib.sha256(value if isinstance(value, bytes) else value.encode()).hexdigest()
+
+
+def git(*args, data=None):
+    result = subprocess.run(["git", "--no-replace-objects", *args], input=data, capture_output=True,
+                            env=dict(os.environ, GIT_NO_LAZY_FETCH="1", GIT_TERMINAL_PROMPT="0", GIT_LITERAL_PATHSPECS="1"))
+    if result.returncode:
+        raise ValueError(result.stderr.decode(errors="replace")[:200] or "Git object unavailable")
+    return result.stdout
+
+
+def commit(value):
+    if not re.fullmatch(r"[a-f0-9]{40}(?:[a-f0-9]{24})?", value) or git("cat-file", "-t", value) != b"commit\n":
+        raise ValueError("expected exact local commit SHA")
+    return value
+
+
+def safe(path):
+    if not path or path.startswith("/") or set(path.split("/")) & {"", ".", "..", ".git"}:
+        raise ValueError("expected repository-relative path")
+    return path
+
+
+def workfile(path):
+    fd = os.open(".", os.O_DIRECTORY)
+    try:
+        parts = safe(path).split("/")
+        for part in parts[:-1]:
+            child = os.open(part, os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        with os.fdopen(os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd), "rb") as f:
+            if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+                raise ValueError("not a file")
+            return f.read(LIMIT+1)
+    finally:
+        os.close(fd)
+
+
+def inventory(sha, scope):
+    paths = [safe(scope)] if scope else []
+    if sha:
+        for entry in git("ls-tree", "-rlz", sha, "--", *paths).split(b"\0"):
+            if entry:
+                info, name = entry.split(b"\t", 1)
+                mode, kind, oid, size = info.split()
+                yield name.decode(), oid.decode() if mode.startswith(b"100") and int(size) <= LIMIT else "-"
+    else:
+        names = git("ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", *paths)
+        for name in sorted(set(names.split(b"\0")) - {b""}):
+            yield name.decode(), ""
+
+
+def blobs(entries):
+    """Batch read only bounded regular Git blobs; never checkout a ref."""
+    if not entries:
+        return
+    with subprocess.Popen(["git", "--no-replace-objects", "cat-file", "--batch"], stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, env=dict(os.environ, GIT_NO_LAZY_FETCH="1")) as proc:
+        try:
+            for path, oid in entries:
+                proc.stdin.write(oid.encode()+b"\n")
+                proc.stdin.flush()
+                header = proc.stdout.readline().split()
+                if len(header) != 3 or header[:2] != [oid.encode(), b"blob"] or int(header[2]) > LIMIT:
+                    raise ValueError("unavailable blob")
+                content = proc.stdout.read(int(header[2]))
+                if proc.stdout.read(1) != b"\n":
+                    raise ValueError("short Git read")
+                yield path, content
+        finally:
+            proc.stdin.close()
+
+
+class Store:
+    def __init__(self, sha="", scope=""):
+        root = Path(git("rev-parse", "--show-toplevel").decode().rstrip("\n")).resolve()
+        os.chdir(root)
+        self.sha = commit(sha) if sha else ""
+        self.scope = safe(scope) if scope else ""
+        self.key = json.dumps([str(root), sha, scope])
+        directory = Path(os.environ.get("XDG_CACHE_HOME") or Path.home()/".cache")/"agent-peek"
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.db = sqlite3.connect(directory/"index.sqlite", timeout=10)
+        self.db.executescript("""
+            CREATE TABLE IF NOT EXISTS cache(id TEXT PRIMARY KEY, payload TEXT);
+            CREATE TABLE IF NOT EXISTS manifests(id TEXT PRIMARY KEY, files TEXT);
+            CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, state TEXT);
+        """)
+        row = self.db.execute("SELECT files FROM manifests WHERE id=?", (self.key,)).fetchone()
+        self.exists = bool(row)
+        self.files = json.loads(row[0]) if row else {}
+        self.data = {}
+        self.parsed = 0
+
+    def refresh(self, check=False, single=""):
+        if single and (not self.exists or self.sha or self.scope and not within(single, self.scope)):
+            raise ValueError("refresh one file in an existing worktree scope")
+        new = dict(self.files) if single else {}
+        if single:
+            new.pop(safe(single), None)
+        pending = []
+        for path, oid in inventory(self.sha, single or self.scope):
+            if single and path != single:
+                raise ValueError("expected a single file")
+            if oid == "-":
+                new[path] = {"issue": "oversize or non-file"}
+            elif oid:
+                pending.append((path, oid))
+            else:
+                try:
+                    raw = workfile(path)
+                except FileNotFoundError:
+                    continue
+                except (OSError, ValueError):
+                    new[path] = {"issue": "unreadable"}
+                    continue
+                self.add(new, path, raw, "", check)
+        oids = dict(pending)
+        for path, raw in blobs(pending):
+            self.add(new, path, raw, oids[path], check)
+        changed = sorted(p for p in set(new) | set(self.files) if new.get(p) != self.files.get(p))
+        if not check:
+            self.files = new
+            self.db.execute("INSERT OR REPLACE INTO manifests VALUES (?,?)", (self.key, json.dumps(new)))
+            self.db.commit()
+        return changed
+
+    def add(self, files, path, raw, oid, check):
+        if len(raw) > LIMIT or b"\0" in raw:
+            files[path] = {"issue": "binary or oversize"}
+            return
+        lang = language(path)
+        h = digest(raw)
+        key = f"{VERSION}:{lang}:{h}"
+        old = self.files.get(path, {})
+        if old.get("key") == key:
+            files[path] = old
+            return
+        info = files[path] = dict(key=key, hash=h, oid=oid, lang=lang)
+        if check:
+            return
+        cached = self.db.execute("SELECT payload FROM cache WHERE id=?", (key,)).fetchone()
+        if cached:
+            info["issue"] = json.loads(cached[0])[2]
+            return
+        try:
+            payload = parse(raw.decode(), lang)
+        except UnicodeDecodeError:
+            payload = [], [], "encoding"
+        info["issue"] = payload[2]
+        self.db.execute("INSERT OR IGNORE INTO cache VALUES (?,?)", (key, json.dumps(payload)))
+        self.parsed += 1
+
+    def source(self, path):
+        if path not in self.data:
+            info = self.files[path]
+            if "hash" not in info or info["issue"] == "encoding":
+                raise ValueError("unavailable: "+path)
+            raw = dict(blobs([(path, info["oid"])]))[path] if self.sha else workfile(path)
+            if digest(raw) != info["hash"]:
+                raise ValueError("stale: "+path)
+            self.data[path] = raw.decode().splitlines()
+        return self.data[path]
+
+    def records(self, prefix=""):
+        for path, info in sorted(self.files.items()):
+            if "key" not in info or not within(path, prefix):
+                continue
+            row = self.db.execute("SELECT payload FROM cache WHERE id=?", (info["key"],)).fetchone()
+            if not row:
+                raise ValueError("incomplete cache; invalidate and index")
+            items, edges, _ = json.loads(row[0])
+            counts = {}
+            for r in items:
+                key = (path, r["kind"], r["q"])
+                counts[key] = counts.get(key, 0)+1
+                r.update(path=path, lang=info["lang"], id=digest(json.dumps([key, counts[key]]))[:16])
+            yield path, items, edges
+
+
+def within(path, scope):
+    return not scope or path == scope or path.startswith(scope+"/")
