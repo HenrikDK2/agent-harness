@@ -1,5 +1,6 @@
 """One bounded CLI for local retrieval."""
 import argparse
+import json
 import os
 from pathlib import Path
 import sqlite3
@@ -20,24 +21,54 @@ class Parser(argparse.ArgumentParser):
 
 
 def arguments():
-    p = Parser(prog="bin/peek",description=__doc__, allow_abbrev=False, epilog=(
-        "search/plan/pack QUERY, text/refs WORD, context ID..., entries, imports/importers, "
+    p = Parser(prog="bin/agent",description=__doc__, allow_abbrev=False, epilog=(
+        "search/plan/pack QUERY, text/refs WORD, bundle ID..., entries, imports/importers, "
         "callers/callees, hierarchy/implementations, related, deps/cycles/coupling, impact, "
         "dead/importance, churn/hotspots, endpoints/columns, diff BASE --sha HEAD, "
         "backlinks ID, broken, orphans, audit, resolve, note/stats/snapshot --session NAME"))
-    p.add_argument("op", help="index [scope], refresh [file], list, status, invalidate, tree, docs, toc, symbols, get ID..., range FILE A-B")
+    p.add_argument("op", help="index refresh|status|resolve|invalidate [scope], symbol QUERY SCOPE, section QUERY [SCOPE], context QUERY SCOPE --budget BYTES, list, tree, docs, toc, symbols, get ID..., range FILE A-B")
     p.add_argument("args", nargs="*")
-    for opt in ("repo","sha", "scope", "path", "lang", "kind", "hash", "session","focus","fact","next","edit"):
+    for opt in ("repo","sha", "scope", "path", "lang", "kind", "hash", "session","focus","fact","next","edit","file"):
         p.add_argument("--"+opt, default="")
     p.add_argument("--field",choices=["all","name","qualified","signature","doc"],default="all")
     for opt, default in (("offset",0), ("limit",30), ("budget",4000),("depth",None)):
         p.add_argument("--"+opt, type=int, default=default)
-    for opt in ("nested", "subtree", "preview","fuzzy","source","callers","repeat"):
+    for opt in ("nested", "subtree", "preview","fuzzy","source","callers","repeat","neighbors","json"):
         p.add_argument("--"+opt, action="store_true")
     if sys.argv[1:] == ["help"]:
         p.print_help()
         sys.exit()
-    return p.parse_intermixed_args()
+    a = p.parse_intermixed_args()
+    a.public = a.op
+    if a.op=="index" and a.args and a.args[0] in ("refresh","status","invalidate","resolve","list"):
+        a.op = a.args.pop(0)
+        if a.args:
+            if a.scope or len(a.args)!=1:
+                raise ValueError("one index scope")
+            a.scope = a.args.pop()
+        if a.op=="refresh":
+            a.op = "refresh" if a.file else "index"
+            a.args = [a.file] if a.file else []
+        elif a.file:
+            raise ValueError("--file requires index refresh")
+    elif a.file:
+        raise ValueError("--file requires index refresh")
+    elif a.op in ("symbol","section","context"):
+        if len(a.args)==2 and not a.scope:
+            a.scope = a.args.pop()
+        if len(a.args)!=1 or (not a.scope and a.op!="section"):
+            raise ValueError("provide QUERY SCOPE (. for repository)")
+        if a.op=="context":
+            if not any(x.split("=")[0]=="--budget" for x in sys.argv):
+                raise ValueError("context requires --budget BYTES")
+            a.op = "pack"
+        else:
+            a.op = "search"
+    elif a.op=="bundle":
+        a.op = "context"
+    if a.scope==".":
+        a.scope = ""
+    return a
 
 
 def render(rows, budget):
@@ -52,6 +83,26 @@ def render(rows, budget):
             result.extend(line)
             count += 1
     return result.decode()
+
+
+def present(rows,budget,machine,error=False):
+    text = render(rows,budget)
+    if not machine:
+        return text
+    def encode(value,cut):
+        return json.dumps({"error" if error else "text":value,"truncated":cut},
+                          ensure_ascii=False,separators=(",",":"))+"\n"
+    output = encode(text,text.endswith("… truncated\n"))
+    if len(output.encode())<=budget:
+        return output
+    lo,hi = 0,len(text)
+    while lo<hi:
+        mid = (lo+hi+1)//2
+        if len(encode(text[:mid],True).encode())<=budget:
+            lo = mid
+        else:
+            hi = mid-1
+    return encode(text[:lo],True)
 
 
 def describe(r, nested=False):
@@ -70,8 +121,8 @@ def page(rows, a):
 
 
 def one(items, name):
-    for field in ("id", "q", "name"):
-        hits = [r for r in items if r[field] == name]
+    for fields in (("id",), ("q","name")):
+        hits = [r for r in items if any(r[field]==name for field in fields)]
         if len(hits) > 1:
             raise ValueError("ambiguous: "+" ".join(r["id"] for r in hits[:10]))
         if hits:
@@ -113,6 +164,26 @@ def retrieve(db, a):
         return
     records = list(db.records("" if a.op=="diff" else a.path))
     items = [r for p,rows,_ in records if p in files for r in rows if not a.kind or r["kind"] == a.kind]
+    if a.public in ("symbol","section"):
+        docs = a.public=="section"
+        items = [r for r in items if (r["kind"]=="section")==docs]
+        names = a.args[0].split(",")
+        ids = {r["id"] for r in items}
+        if a.source or a.neighbors or a.subtree or all(n in ids for n in names):
+            chosen = [one(items,n) for n in names]
+            if any(n not in ids for n in names) and any(
+                v["issue"] and (v.get("lang") in DOCS)==docs for v in files.values()):
+                raise ValueError("incomplete coverage; choose explicit ID from candidates")
+            if a.neighbors:
+                for r in chosen:
+                    same = [s for s in items if s["path"]==r["path"]]
+                    pos = same.index(r)
+                    for s in same[max(0,pos-1):pos+2]:
+                        yield describe(s)
+                if not a.source and not a.subtree:
+                    return
+            yield from ranges(db, [(r["path"],r["start"],r["end"] if a.subtree else r.get("body",r["end"])) for r in chosen])
+            return
     if a.op in ("search","plan","context","pack") and a.field in ("all","doc"):
         db.prefetch({r["path"] for r in items if r["kind"]=="section"})
     elif a.op in ("text","refs","columns","endpoints"):
@@ -126,7 +197,9 @@ def retrieve(db, a):
                 else rank(db,items," ".join(a.args),a.fuzzy,a.field))
         if hits and a.op=="pack":
             selected = [r for _,r in hits[a.offset:a.offset+min(3,a.limit)]]
-            yield "heuristic context"
+            exact = sum(score==100 for score,_ in hits)
+            yield (f"fresh {db.sha or 'worktree'}; heuristic context; omitted={len(hits)-len(selected)}"
+                   + ("; ambiguous" if exact>1 else "") + ("; low-confidence" if hits[0][0]<50 else ""))
             yield from ranges(db, context(db,files,items,records,selected))
             return
         def result(score,r):
@@ -181,7 +254,7 @@ def retrieve(db, a):
         chosen = [one(items, name) for name in a.args]
         yield from ranges(db, [(r["path"],r["start"],r["end"] if a.subtree else r.get("body",r["end"])) for r in chosen])
     else:
-        raise ValueError("unknown query or missing argument; bin/peek help")
+        raise ValueError("unknown query or missing argument; bin/agent help")
 
 
 def run(a):
@@ -206,7 +279,7 @@ def run(a):
         yield "invalidated"
         return
     if not db.exists and a.op != "index":
-        raise ValueError("absent index: run bin/peek index with matching scope and SHA")
+        raise ValueError("absent index: run bin/agent index refresh with matching scope and SHA")
     indexing = a.op in ("index","refresh")
     changed = [] if db.sha and db.exists and not indexing and all(
         v.get("key",str(VERSION)+":").startswith(str(VERSION)+":") for v in db.files.values()
@@ -247,7 +320,7 @@ if __name__ == "__main__":
                     budget = min(8000,max(32,int(raw)))
         args = arguments()
         budget = min(8000,max(32,args.budget))
-        sys.stdout.write(render(run(args),budget))
+        sys.stdout.write(present(run(args),budget,args.json))
     except (ValueError, OSError, sqlite3.Error, OverflowError) as error:
-        sys.stderr.write(render(["peek: "+str(error)],budget))
+        sys.stderr.write(present(["agent: "+str(error)],budget,"--json" in sys.argv,True))
         sys.exit(2)

@@ -7,7 +7,7 @@ import sys
 import tempfile
 import time
 
-PEEK = str(Path(__file__).resolve().parents[1]/"bin/peek")
+PEEK = str(Path(__file__).resolve().parents[1]/"bin/agent")
 TIP = "a5aa15f0bf35f3070350fb05d1fdbf642601631d"
 BASE = "ff1d60433002d2940baccb1256afe8a874543528"
 HEAD = "0603b300f6fe541e85cee461c250c0a75ea7e3d8"

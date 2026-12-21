@@ -9,7 +9,7 @@ cd "$root"
 echo "check-harness: $root"
 
 # 1. Shell syntax checks
-for f in bin/branch bin/peek bin/harness-doctor bin/sync-harness bin/check-harness install.sh; do
+for f in bin/branch bin/peek bin/agent bin/harness-doctor bin/sync-harness bin/check-harness install.sh; do
     [ -f "$f" ] && sh -n "$f"
 done
 echo "ok: shell syntax"
@@ -196,7 +196,7 @@ for prov in ("anthropic.md", "google.md", "openai.md"):
 
 # Number parity (200k compact, 90k Haiku cliff, 400 lines / 8,000 bytes tool caps)
 logic_text = (root / ".opencode/compact/logic.ts").read_text(encoding="utf-8")
-peek_text = (root / "bin/peek").read_text(encoding="utf-8")
+peek_text = (root / "bin/agent").read_text(encoding="utf-8")
 shared_text = (root / "docs/agents/rules/shared.md").read_text(encoding="utf-8")
 opencode_doc = (root / "docs/agents/providers/opencode.md").read_text(encoding="utf-8")
 branch_text = (root / "bin/branch").read_text(encoding="utf-8")

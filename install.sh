@@ -11,7 +11,7 @@ usage() {
 Usage: install.sh [options]
 
 Options:
-  (default)    Add/update .agent-harness, copy AGENTS.md, link CLAUDE.md, install bin/branch & bin/peek shims, and wire hooks
+  (default)    Add/update .agent-harness, copy AGENTS.md, link CLAUDE.md, install bin/branch, bin/agent & bin/peek shims, and wire hooks
   --opencode   Also copy .opencode/ with rewritten .agent-harness paths
   --global     Clone or update global checkout in ${XDG_CONFIG_HOME:-~/.config}/agent-harness
   --update     Update .agent-harness (or global checkout with --global) and refresh .opencode/compact/ if present
@@ -217,6 +217,7 @@ fi
 if [ "$do_update" -eq 1 ]; then
   old_sha=$(git -C "$HARNESS_DIR" rev-parse --short HEAD 2>/dev/null || true)
   update_checkout "$HARNESS_DIR"
+  install_shim agent
   new_sha=$(git -C "$HARNESS_DIR" rev-parse --short HEAD 2>/dev/null || true)
   if [ -n "$old_sha" ] && [ -n "$new_sha" ]; then
     if [ "$old_sha" = "$new_sha" ]; then
@@ -269,6 +270,7 @@ else
 fi
 
 install_shim branch
+install_shim agent
 install_shim peek
 
 if [ -e .agents/hooks.json ] || [ -L .agents/hooks.json ]; then

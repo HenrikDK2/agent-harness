@@ -4,7 +4,9 @@ import json
 import re
 from pathlib import Path
 
-VERSION = 4
+import rust
+
+VERSION = "5-ts0.25.2-rs0.24.0" if rust.parser else "5-lexical"
 LANGS = {ext: lang for lang, exts in {
     "python": "py pyi", "markdown": "md mdx markdown", "rust": "rs",
     "ts": "ts tsx", "js": "js jsx mjs cjs", "go": "go", "sql": "sql",
@@ -214,6 +216,8 @@ def parse(text, lang):
             return [], [], "long lines; text only"
         if lang == "python":
             return python(text)
+        if lang == "rust" and rust.parser:
+            return rust.extract(text,item)
         if lang in ("notebook","json","yaml"):
             return structured(text,lang)
         if lang in DOCS:

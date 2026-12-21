@@ -4,6 +4,7 @@ from difflib import SequenceMatcher
 import re
 from pathlib import Path
 from store import git
+import rust
 
 
 def rank(db, items, query, fuzzy=False, field="all"):
@@ -172,7 +173,8 @@ def graph_query(op, records, items, target, depth):
                          op in ("callees","related") and src & frontier)
             if match:
                 seen.add((path,i,owner,t))
-                proof = "AST" if path.endswith((".py",".pyi")) else "~"
+                proof = "AST" if path.endswith((".py",".pyi")) else (
+                    "syntax" if path.endswith(".rs") and rust.parser else "~")
                 if path!=previous_path:
                     yield "@ "+path
                     previous_path = path

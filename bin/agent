@@ -1,0 +1,327 @@
+#!/bin/sh
+# Direct commands work without Python or an index.
+set -eu
+
+MAX_LINES=400
+MAX_BYTES=8000
+MAX_MATCHES=100
+
+usage() {
+    awk 'BEGIN {
+        print "usage:"
+        print "  bin/agent read FILE [START-END] | find REGEX [PATH...] | outline FILE"
+        print "  bin/agent index refresh|status|resolve|invalidate [SCOPE] [--file FILE (refresh only)] [--sha FULL]"
+        print "  bin/agent symbol QUERY SCOPE [--source] | section QUERY [SCOPE] [--neighbors] [--subtree]"
+        print "  bin/agent context QUERY SCOPE --budget BYTES"
+        print "  bin/agent run --format cargo-test [--timeout SECONDS] -- cargo test [ARGS...]"
+        print "  bin/agent log list | log find QUERY [ID] | log read ID [START-END...]"
+        print "  Indexed queries and logs: --json --budget 32..8000. Use . for repo scope."
+        print "  bin/agent help for indexed filters and analysis"
+    }'
+}
+
+is_pos_int() {
+    case $1 in
+        '' | *[!0-9]* | 0) return 1 ;;
+        *) return 0 ;;
+    esac
+}
+
+require_file() {
+    if [ ! -e "$1" ]; then
+        echo "peek: file not found: $1" >&2
+        exit 1
+    fi
+    if [ ! -f "$1" ]; then
+        echo "peek: not a regular file: $1" >&2
+        exit 1
+    fi
+    if [ ! -r "$1" ]; then
+        echo "peek: file not readable: $1" >&2
+        exit 1
+    fi
+}
+
+cmd=${1:-}
+[ -n "$cmd" ] || { usage >&2; exit 2; }
+shift
+
+case $cmd in
+    -h | --help)
+        usage
+        exit 0
+        ;;
+    read)
+        [ $# -ge 1 ] && [ $# -le 3 ] || { usage >&2; exit 2; }
+        file=$1
+        if [ $# -eq 1 ]; then
+            start=1
+            end=$MAX_LINES
+        elif [ $# -eq 2 ]; then
+            case $2 in
+                *-*)
+                    start=${2%%-*}
+                    end=${2#*-}
+                    case $end in *-*) echo "peek: invalid range: $2" >&2; exit 2 ;; esac
+                    [ -n "$end" ] || end=$((start + MAX_LINES - 1))
+                    ;;
+                *)
+                    echo "peek: expected start end or start-end range, got: $2" >&2
+                    usage >&2
+                    exit 2
+                    ;;
+            esac
+        else
+            start=$2
+            end=$3
+        fi
+        require_file "$file"
+        if ! is_pos_int "$start" || ! is_pos_int "$end"; then
+            echo "peek: start and end must be positive integers" >&2
+            exit 2
+        fi
+        if [ "$end" -lt "$start" ]; then
+            echo "peek: end ($end) must be >= start ($start)" >&2
+            exit 2
+        fi
+        cap_end=$((start + MAX_LINES - 1))
+        capped_lines=0
+        if [ "$end" -gt "$cap_end" ]; then
+            end=$cap_end
+            capped_lines=1
+        fi
+        LC_ALL=C awk \
+            -v s="$start" \
+            -v e="$end" \
+            -v max_bytes="$MAX_BYTES" \
+            -v max_lines="$MAX_LINES" \
+            -v capped_lines="$capped_lines" \
+            -v fname="$file" '
+        BEGIN {
+            bytes = 0
+            printed = 0
+            truncated_bytes = 0
+            more_lines = 0
+            trailer_b = sprintf("... [truncated: capped at %d bytes; pass next range to continue]\n", max_bytes)
+            limit = max_bytes - length(trailer_b)
+            if (limit < 1) limit = 1
+        }
+        NR < s { next }
+        NR > e {
+            more_lines = 1
+            exit
+        }
+        {
+            out = NR ": " $0
+            len = length(out) + 1
+            if (bytes + len > limit) {
+                if (printed == 0) {
+                    room = limit - 1
+                    if (room < 1) room = 1
+                    print substr(out, 1, room)
+                    printed = 1
+                }
+                truncated_bytes = 1
+                exit
+            }
+            print out
+            bytes += len
+            printed++
+        }
+        END {
+            if (truncated_bytes) {
+                printf "%s", trailer_b
+            } else if (more_lines && capped_lines) {
+                printf "... [truncated: capped at %d lines; pass %d as next start]\n", max_lines, e + 1
+            } else if (printed == 0) {
+                printf "peek: %s has %d line(s) (requested %d-%d)\n", fname, NR, s, e
+            }
+        }' "$file"
+        ;;
+    find)
+        [ $# -ge 1 ] || { usage >&2; exit 2; }
+        pattern=$1
+        shift
+        if [ -z "$pattern" ]; then
+            echo "peek: pattern must not be empty" >&2
+            exit 2
+        fi
+        if [ $# -eq 0 ]; then
+            set -- .
+        fi
+        for target in "$@"; do
+            if [ ! -e "$target" ]; then
+                echo "peek: path not found: $target" >&2
+                exit 1
+            fi
+        done
+        errf=$(mktemp "${TMPDIR:-/tmp}/peek.XXXXXX")
+        trap 'rm -f "$errf"' EXIT HUP INT TERM
+        usage_find_cap() {
+            LC_ALL=C awk -v max="$MAX_MATCHES" -v max_bytes="$MAX_BYTES" '
+                BEGIN {
+                    bytes = 0; printed = 0; trunc_bytes = 0; trunc_matches = 0
+                    trailer_b = sprintf("... [truncated: capped at %d bytes; narrow pattern or path]\n", max_bytes)
+                    trailer_m = sprintf("... [truncated: capped at %d matches]\n", max)
+                    limit = max_bytes - length(trailer_b)
+                    if (limit < 1) limit = 1
+                }
+                {
+                    if (NR > max) { trunc_matches = 1; exit }
+                    len = length($0) + 1
+                    if (bytes + len > limit) {
+                        if (printed == 0) {
+                            room = limit - 1
+                            if (room < 1) room = 1
+                            print substr($0, 1, room)
+                            printed = 1
+                        }
+                        trunc_bytes = 1
+                        exit
+                    }
+                    print
+                    bytes += len
+                    printed++
+                }
+                END {
+                    if (trunc_bytes) {
+                        printf "%s", trailer_b
+                    } else if (trunc_matches) {
+                        printf "%s", trailer_m
+                    }
+                    if (printed == 0) {
+                        exit 1
+                    }
+                }'
+        }
+        find_rc=0
+        if command -v rg >/dev/null 2>&1; then
+            rg -n -H --no-heading --color=never -- "$pattern" "$@" 2>"$errf" | usage_find_cap || find_rc=$?
+        else
+            grep -rnEH --color=never --exclude-dir=.git -- "$pattern" "$@" 2>"$errf" | usage_find_cap || find_rc=$?
+        fi
+        if [ -s "$errf" ]; then
+            awk '{ print }' "$errf" >&2
+            rm -f "$errf"
+            exit 2
+        fi
+        rm -f "$errf"
+        if [ "$find_rc" -ne 0 ]; then
+            exit "$find_rc"
+        fi
+        ;;
+    outline)
+        [ $# -eq 1 ] || { usage >&2; exit 2; }
+        file=$1
+        require_file "$file"
+        case $file in
+            *.md | *.markdown | *.mdx) mode=md ;;
+            *.rs) mode=rs ;;
+            *.py) mode=py ;;
+            *.go) mode=go ;;
+            *.js | *.jsx | *.ts | *.tsx | *.mjs | *.cjs) mode=js ;;
+            *.sh | *.bash | *.zsh) mode=sh ;;
+            *)
+                first=$(awk 'NR == 1 { print; exit }' "$file")
+                case $first in
+                    '#!'*sh* | '#!'*bash* | '#!'*zsh*) mode=sh ;;
+                    *) mode=generic ;;
+                esac
+                ;;
+        esac
+        LC_ALL=C awk \
+            -v mode="$mode" \
+            -v max_lines="$MAX_LINES" \
+            -v max_bytes="$MAX_BYTES" '
+        BEGIN {
+            in_fence = 0
+            count = 0
+            bytes = 0
+            truncated = 0
+            trailer = sprintf("... [truncated: outline capped at %d lines / %d bytes]\n", max_lines, max_bytes)
+            limit = max_bytes - length(trailer)
+            if (limit < 1) limit = 1
+        }
+        function emit(line_no, text,    out, len, room) {
+            if (count >= max_lines) {
+                truncated = 1
+                exit
+            }
+            out = line_no ": " text
+            len = length(out) + 1
+            if (bytes + len > limit) {
+                if (count == 0) {
+                    room = limit - 1
+                    if (room < 1) room = 1
+                    print substr(out, 1, room)
+                    count++
+                }
+                truncated = 1
+                exit
+            }
+            print out
+            bytes += len
+            count++
+        }
+        mode == "md" {
+            if (match($0, /^ {0,3}(`{3,}|~{3,})/)) {
+                mark=substr($0,1,RLENGTH)
+                sub(/^ +/,"",mark)
+                if (!in_fence) { fence=mark; in_fence=1 }
+                else if (index(mark,fence)==1 && substr($0,RLENGTH+1) ~ /^[ \t]*$/) in_fence=0
+                next
+            }
+            if (!in_fence && $0 ~ /^#{1,6}[[:space:]]+/) {
+                emit(NR, $0)
+            }
+            next
+        }
+        mode == "rs" {
+            if ($0 ~ /^(pub(\([^)]*\))?[[:space:]]+)?(async[[:space:]]+|const[[:space:]]+|unsafe[[:space:]]+|extern[[:space:]]+("[^"]*"[[:space:]]+)?)?(fn|struct|enum|trait|impl|mod|type|const|static|macro_rules!)[[:space:]]/) {
+                emit(NR, $0)
+            }
+            next
+        }
+        mode == "py" {
+            if ($0 ~ /^(async[[:space:]]+)?(def|class)[[:space:]]+[A-Za-z_]/) {
+                emit(NR, $0)
+            }
+            next
+        }
+        mode == "go" {
+            if ($0 ~ /^(package|func|type|const|var)[[:space:]]+/) {
+                emit(NR, $0)
+            }
+            next
+        }
+        mode == "js" {
+            if ($0 ~ /^(export[[:space:]]+)?(default[[:space:]]+)?(async[[:space:]]+)?(function|class|interface|type|enum)[[:space:]]+/ ||
+                $0 ~ /^(export[[:space:]]+)?const[[:space:]]+[A-Za-z_$][A-Za-z0-9_$]*[[:space:]]*=[[:space:]]*(async[[:space:]]*)?(\(|function([[:space:]]|\())/) {
+                emit(NR, $0)
+            }
+            next
+        }
+        mode == "sh" {
+            if ($0 ~ /^[A-Za-z_][A-Za-z0-9_]*[[:space:]]*\(\)[[:space:]]*\{?/ ||
+                $0 ~ /^function[[:space:]]+[A-Za-z_][A-Za-z0-9_]*/) {
+                emit(NR, $0)
+            }
+            next
+        }
+        {
+            if ($0 ~ /^#{1,6}[[:space:]]+/ ||
+                $0 ~ /^(pub(\([^)]*\))?[[:space:]]+)?(async[[:space:]]+)?(fn|func|def|class|struct|enum|trait|impl|interface|type|mod|export)[[:space:]]+/ ||
+                $0 ~ /^[A-Za-z_][A-Za-z0-9_]*[[:space:]]*\(\)[[:space:]]*\{/) {
+                emit(NR, $0)
+            }
+        }
+        END {
+            if (truncated) {
+                printf "%s", trailer
+            }
+        }' "$file"
+        ;;
+    *)
+        exec python3 -IB "$(dirname "$0")/retrieval/peek.py" "$cmd" "$@"
+        ;;
+esac

@@ -1,6 +1,7 @@
 """Exercise the installed consumer shim with an isolated cache and no remote."""
 import os
 import hashlib
+import json
 import shutil
 from pathlib import Path
 import subprocess
@@ -35,7 +36,7 @@ class Consumer(unittest.TestCase):
         return run.stdout+run.stderr
 
     def peek(self,*args,**kw):
-        return self.call("bin/peek",*args,**kw)
+        return self.call("bin/agent",*args,**kw)
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -56,6 +57,36 @@ class Consumer(unittest.TestCase):
         self.call("git","add",".")
         self.call("git","-c","user.name=test","-c","user.email=test@example.com","commit","-qm","fixture")
         self.sha = self.call("git","rev-parse","HEAD").strip()
+
+    def test_agent(self):
+        for args in [("read","lib.py","1-3"),("find","purr","lib.py"),("outline","README.md")]:
+            self.assertEqual(self.call("bin/peek",*args),self.peek(*args))
+        self.assertNotIn("Fake",self.peek("outline","README.md"))
+        self.call("bin/peek","run",fail=True)
+        (self.repo/"app.rs").write_text('use crate::abc;\nmod a {\n/// Feed a pet\npub fn feed() { eat(); }\n}\nmod b {\nfn feed() {}\n}\n')
+        status = self.peek("index","refresh",".")
+        self.assertIn("ambiguous",self.peek("symbol","feed",".","--source",fail=True))
+        entries = self.peek("symbol","feed",".","--lang","rust")
+        ids = [r.split()[0] for r in entries.splitlines() if "app.rs:" in r]
+        self.assertEqual(len(ids),2)
+        self.assertIn("eat()",self.peek("symbol",",".join(ids),"."))
+        if "ts0.25" in status:
+            self.assertIn("syntax",self.peek("callers","eat"))
+            self.assertIn("eat()",self.peek("symbol","a.feed",".","--lang","rust","--source"))
+        else:
+            self.assertIn("incomplete",self.peek("symbol","a.feed",".","--source",fail=True))
+        self.assertIn("ambiguous",self.peek("section","Cat","--source",fail=True))
+        cats = self.peek("section","Cat")
+        first = next(r.split()[0] for r in cats.splitlines() if "Pet > Cat" in r)
+        self.assertIn("Pet",self.peek("section",first,"--neighbors"))
+        self.assertIn("😺",self.peek("section",first))
+        for cap in (32,100,500):
+            output = self.peek("context","feed",".","--budget",str(cap),"--json")
+            self.assertLessEqual(len(output.encode()),cap)
+            self.assertIn("truncated",json.loads(output))
+        self.assertIn("ambiguous",self.peek("context","feed",".","--budget","500"))
+        self.peek("index","refresh","--file","app.rs")
+        self.peek("index","status",".")
 
     def test_structure(self):
         self.peek("index")
@@ -143,7 +174,7 @@ class Consumer(unittest.TestCase):
         self.assertIn("Cat.purr",self.peek("plan","purr","--lang","python","--limit","1"))
         self.assertIn("low-confidence",self.peek("search","purrx","--fuzzy"))
         self.assertIn("absent",self.peek("search","absentword"))
-        packed = self.peek("context","Cat.purr","Cat.purr")
+        packed = self.peek("bundle","Cat.purr","Cat.purr")
         self.assertEqual(packed.count("return 42"),1)
         self.assertLess(packed.index("return 42"),packed.index("import use"))
         self.assertIn("test_purr",packed)
