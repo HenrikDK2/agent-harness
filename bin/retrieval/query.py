@@ -59,6 +59,35 @@ def lines(db, files, pattern, identifier=False, *, allow_empty=False):
                     yield path,i,line
 
 
+def uses(db, files, records, row, limit=20):
+    """Every code line that names a symbol, outside its definition. Tests come last."""
+    from structure import DOCS
+    name = row["name"]
+    owners = {path:rows for path,rows,_ in records}
+    calls = {path for path,_,edges in records if any(k=="call" and leaf(t)==name for _,k,t,_ in edges)}
+    code = {p:v for p,v in files.items() if v.get("lang") and v["lang"] not in DOCS}
+    word = re.compile(r"(?<!\w)"+re.escape(name)+r"(?!\w)")
+    end = row.get("body",row["end"])
+    found = [(bool(re.search(r"(^|[/_.-])(tests?|specs?)([/_.-]|$)",path)),path,i,line)
+             for path,i,line in lines(db,code,name,True)
+             if word.search(line) and not (path==row["path"] and row["start"]<=i<=end)]
+    found.sort(key=lambda hit:(hit[0],hit[1] not in calls,*hit[1:3]))
+    tests = sum(hit[0] for hit in found)
+    shown = [f"uses of {name}: {len(found)} lines"+(f", {tests} in tests" if tests else "")]
+    previous = ""
+    for _,path,i,line in found[:limit]:
+        if path!=previous:
+            shown.append("@ "+path)
+            previous = path
+        inside = [r for r in owners.get(path,()) if r["start"]<=i<=r["end"]]
+        owner = min(inside,key=lambda r:r["end"]-r["start"])["q"] if inside else ""
+        text = line.strip()
+        shown.append(f"{i}{' in '+owner if owner else ''}: {text if len(text)<=160 else text[:160]+'…'}")
+    if len(found)>limit:
+        shown.append(f"+{len(found)-limit} more: bin/agent refs {name} --offset {limit}")
+    return shown
+
+
 def entry_score(r):
     path = Path(r["path"])
     return (5*(r["name"] in ("main","run","start","setup","bootstrap")) +

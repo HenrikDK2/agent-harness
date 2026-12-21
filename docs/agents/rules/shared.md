@@ -2,13 +2,13 @@
 
 ## Tool use
 
-Required: [bin/agent](../../guides/agent/README.md) first (`find/read/outline`; indexed `get` batches names/IDs). Native reads for required full files or no shell; pinned Git review. Runners: capture authorized supported checks with `run`; unsupported checks verbatim. Record `--receipt ID` on PASS. Check `log` before retries. Reads never authorize execution.
+Required: [bin/agent](../../guides/agent/README.md) first (`find/read/outline/data`; indexed `around` = definition+uses, `get` batches names/IDs). Native reads for required full files or no shell; pinned Git review. Runners: capture authorized supported checks with `run`; unsupported checks verbatim. Record `--receipt ID` on PASS. Check `log` before retries. Reads never authorize execution.
 
 ## All agents
 
 - Default top-level `lead`: coordinate; never edit code/docs.
 - No narration, acks, counters or between-call text. Subagents: final only. `lead`: milestones/final, `BLOCKED`/decision, status asks (else `Waiting.`). No parallel edits per file.
-- Recover masked text with its `log read` command. Commit WIP or update `bin/branch` before 200k auto-compaction (`input + cache.read + cache.write`).
+- Recover masked text with its `log read` command. Commit WIP or update `bin/branch` before 200k auto-compaction.
 - Stay in brief; no unauthorized helpers. Missing facts → `BLOCKED <question>`; unlisted numbers → `unknown`/`n/a`.
 - Update all refs to changed rules/names/numbers; escalate protected files to `lead`.
 - **Agent-first SDKs:** [agent-api](../checklists/agent-api.md) (Overview + cards first; sync facade, cards, `api_card_sync`).

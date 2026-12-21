@@ -13,6 +13,7 @@ continues one session in new processes against ab9769e and compares tools and
 input, including the summary request. Run one or more by name; "reopen" is one case.
 --cache storm reports a cache-write storm and checks the alarm stays out of the prompt.
 --cache background checks our compaction request while the host prepares a summary early.
+--cache syntax checks that an edit which breaks a file says so in its own result.
 --cache host-limit isolates max_output_tokens with plugins and auto-compaction off.
 --cache --paired --batch pins Phase 4, checks unchanged calls and compares planned reads.
 
@@ -380,6 +381,9 @@ fi
             call(*run,"--title","fixture","fixture")
             if server.case=="background":
                 verify_background(server,repo)
+                return
+            if server.case=="syntax":
+                verify_syntax(server,repo)
                 return
             if server.case=="storm":
                 verify_storm(server,repo)
@@ -872,6 +876,20 @@ def verify_background(s,repo):
     print(f"background/{s.arm} steps={len(steps)} summaries=1 request_at={steps[3]['context']} breaks=[]")
 
 
+def verify_syntax(s,repo):
+    """An edit that breaks a file says where in its own result; a sound one adds nothing."""
+    outputs = [compact_json(i["output"]) for i in s.captures[-1][0]["input"] if i.get("type")=="function_call_output"]
+    assert len(outputs)==len(s.replay)
+    good,python,script,repair = outputs
+    assert "syntax" not in good and "syntax" not in repair,outputs
+    assert "new syntax error: src/x.py:3 '(' was never closed" in python
+    assert "new syntax error: src/new.ts:2 " in script
+    history = [data["input"] for data,_,_,_ in s.captures]
+    for old,new in zip(history,history[1:]):
+        assert canonical(new[:len(old)])==canonical(old)
+    print(f"syntax/{s.arm} reported=2 silent=2 breaks=[]")
+
+
 def check_plan(s,repo,final,records):
     """Require every requested byte in the final context, before offline verification."""
     out = [i["output"] for i in final["input"] if i.get("type")=="function_call_output"]
@@ -906,6 +924,22 @@ def check_plan(s,repo,final,records):
         assert out[1:]==(["".join(excerpts)] if s.arm=="planned" else excerpts)
 
 
+# Intended wording changes in the shared rules since the pinned bases, exactly as sent.
+REWORDED = (
+    ("(`find/read/outline`; indexed `get` batches names/IDs)",
+     "(`find/read/outline/data`; indexed `around` = definition+uses, `get` batches names/IDs)"),
+    (" before 200k auto-compaction (`input + cache.read + cache.write`)"," before 200k auto-compaction"),
+)
+
+
+def current_wording(text,pinned):
+    """The policy as sent now. Any other difference from the base still fails."""
+    for old,new in REWORDED:
+        assert (text.count(old),text.count(new)-text.count(old)*old.count(new))==((1,0) if pinned else (0,1))
+        text = text.replace(old,new)
+    return text
+
+
 def paired_shape(server):
     """Compare every request across fresh installs. Summaries compare history only:
     this plugin deliberately keeps the tools, policy and notices older ones dropped."""
@@ -915,6 +949,8 @@ def paired_shape(server):
         tools = [{k:v for k,v in t.items() if k!="description" or
                   t["name"] not in ("patch","read","shell","skill")} for t in data.get("tools",[])]
         developer,*history = data["input"]
+        if not summary:
+            developer = dict(developer,content=current_wording(developer["content"],server.arm in ("base","together")))
         text = developer["content"]
         assert text.count(server.project)==1
         bindings = server.project.split("## Project bindings\n")[1].split("## Work\n")[0]
@@ -1015,6 +1051,17 @@ def cache_suite(server,cases):
             with tempfile.TemporaryDirectory() as server.work:
                 probe("runner",server,False,TASKS[6])
             continue
+        if case=="syntax":
+            def patch(body):
+                return ("patch",{"patchText":f"*** Begin Patch\n{body}\n*** End Patch"})
+            server.replay = [patch("*** Update File: src/x.py\n@@\n-    return k+42\n+    k += 1\n+    return k+41"),
+                patch("*** Update File: src/x.py\n@@\n-    return k+41\n+    return (k+41"),
+                patch("*** Add File: src/new.ts\n+const a: number = (1\n+foo()"),
+                patch("*** Update File: src/x.py\n@@\n-    return (k+41\n+    return k+41")]
+            server.large,server.arm = set(),"after"
+            with tempfile.TemporaryDirectory() as server.work:
+                probe("runner",server,False,TASKS[6])
+            continue
         if case=="background":
             server.replay,server.large,server.arm = [read,shell("seq 1 30000"),shell("echo 2"),shell("echo 3"),shell("echo 4")],set(),"after"
             with tempfile.TemporaryDirectory() as server.work:
@@ -1069,7 +1116,9 @@ def cache_suite(server,cases):
                         assert size==base_size and total<base_total
                         compare_plan(case,original,fixed["shape"])
                     elif server.base==PHASE4:
-                        assert size==base_size and total==base_total
+                        requests = sum(not c[2] for c in server.captures)
+                        assert size==base_size and total==base_total+requests*sum(
+                            len(new.encode())-len(old.encode()) for old,new in REWORDED)
                     else:
                         assert size<base_size and total<base_total
                 if arm not in ("planned","together"):

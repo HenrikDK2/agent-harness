@@ -18,7 +18,7 @@ def parser(**options):
 def arguments():
     p = parser(prog="bin/agent",description=__doc__, epilog=(
         "search/plan/pack QUERY, text/refs WORD, bundle ID..., entries, imports/importers, "
-        "callers/callees, hierarchy/implementations, related, deps/cycles/coupling, impact, "
+        "around NAME..., callers/callees, hierarchy/implementations, related, deps/cycles/coupling, impact, "
         "dead/importance, churn/hotspots, endpoints/columns, diff BASE --sha HEAD, "
         "backlinks ID, broken, orphans, audit, resolve, note/stats/snapshot --session NAME, "
         "overview, coverage, complexity, ast NODE, taxonomy, provenance ID, cite ID, layers, cross DIR, doc-impact ID, purge --session NAME, "
@@ -169,8 +169,10 @@ def one(matches, name):
 PARTIAL = "partial coverage; another definition may exist"
 
 
-def ranges(db, parts):
+def ranges(db, parts, room=0):
+    """Source lines once each. With room, stop near that many bytes and say how to go on."""
     seen = set()
+    used = 0
     pin = (f" --scope {db.scope}" if db.scope else "")+(f" --sha {db.sha}" if db.sha else "")
     with db.source_batch() as source:
         for path, start, end in parts:
@@ -186,6 +188,10 @@ def ranges(db, parts):
                     yield f"@ {path}:{i}"
                 line = Line(lines[i-1])
                 line.span = path,i,end,pin
+                used += len(line.encode())+1
+                if room and used>room and i>start:
+                    yield line.resume().decode().rstrip("\n")
+                    return
                 yield line
                 seen.add((path,i))
                 previous = True
@@ -280,7 +286,7 @@ def retrieve(db, a):
                     return
             yield from ranges(db, [(r["path"],r["start"],r["end"] if a.subtree else r.get("body",r["end"])) for r in chosen])
             return
-    if a.op in ("get","context") and a.args:
+    if a.op in ("get","context","around") and a.args:
         matches = exact_matches(items,a.args)
         issues = None
         partial = False
@@ -328,6 +334,16 @@ def retrieve(db, a):
         from query import context
         yield "heuristic context"
         yield from ranges(db,context(db,files,items,records,[one(matches,name) for name in a.args]))
+    elif a.op=="around" and a.args:
+        from query import uses
+        yield "name-based: other symbols may share the name; missing uses do not rule out impact"
+        share = max(400,(a.budget-300)//len(a.args))
+        for name in a.args:
+            row = one(matches,name)
+            found = uses(db,files,records,row)
+            used = len("\n".join(found).encode())
+            yield from ranges(db,[(row["path"],row["start"],row.get("body",row["end"]))],max(share//2,share-used))
+            yield from found
     elif a.op in ("text","refs","columns","endpoints"):
         import re
         from itertools import islice
@@ -523,6 +539,19 @@ def main():
             rc,rows = capture(sys.argv[split+1:],opts.timeout,opts.format)
             sys.stdout.write(render(rows,budget))
             sys.exit(rc)
+        if sys.argv[1:2]==["data"]:
+            from data import run as data
+            p = parser(prog="bin/agent data",description="Columns and types of a CSV, JSONL or SQLite file, or one read-only SELECT.")
+            p.add_argument("file")
+            p.add_argument("--sql",default="",help="one SELECT; the table is data, or the SQLite file's own tables")
+            p.add_argument("--limit",type=int,default=30)
+            p.add_argument("--budget",type=int,default=4000)
+            opts = p.parse_args(sys.argv[2:])
+            if not 32<=opts.budget<=8000 or not 1<=opts.limit<=400:
+                raise ValueError("budget 32..8000, limit 1..400")
+            budget = opts.budget
+            sys.stdout.write(render(data(opts),budget))
+            return
         for i,arg in enumerate(sys.argv[1:],1):
             if arg=="--budget" and i+1<len(sys.argv) or arg.startswith("--budget="):
                 raw = sys.argv[i+1] if arg=="--budget" else arg.split("=",1)[1]

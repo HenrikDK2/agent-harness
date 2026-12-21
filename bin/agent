@@ -16,6 +16,8 @@ usage() {
         print "  bin/agent run --format cargo-test [--timeout SECONDS] -- cargo test [ARGS...]"
         print "  bin/agent log list | log find QUERY [ID] | log read ID [START-END...] | log resume [ID]"
         print "  Plan independent reads together: merge touching ranges; keep distant excerpts exact."
+        print "  bin/agent around NAME... --scope SCOPE (definition and every line that uses it)"
+        print "  bin/agent data FILE [--sql SELECT] (CSV, JSONL, SQLite: columns, types, ranges)"
         print "  bin/agent get NAME_OR_ID... --scope SCOPE | log read ID A-B C-D | log batch ID:A-B OTHER:C-D"
         print "  Check each result and continuation. Wait for evidence before choosing dependent reads."
         print "  Indexed queries and logs: --json --budget 32..8000. Use . for repo scope."
@@ -424,21 +426,27 @@ case $cmd in
                 }'
         }
         find_rc=0
+        # Tracked folders such as .github count. An installed harness does only when named.
+        case " $*" in *.agent-harness*) harness=.git ;; *) harness=.agent-harness ;; esac
         if command -v rg >/dev/null 2>&1; then
             # Sorted output keeps identical calls identical; parallel traversal does not.
             if [ -n "$single" ]; then
                 rg -n -H --no-heading --column --color=never -- "$pattern" "$@" 2>"$errf" | show_matches rg || find_rc=$?
             else
-                rg -n --heading --column --sort=path --color=never -- "$pattern" "$@" 2>"$errf" | show_matches rg || find_rc=$?
+                rg -n --heading --column --sort=path --hidden -g '!.git' -g "!$harness" --color=never -- "$pattern" "$@" 2>"$errf" | show_matches rg || find_rc=$?
             fi
         else
-            grep -rnEH --color=never --exclude-dir=.git -- "$pattern" "$@" 2>"$errf" | show_matches grep || find_rc=$?
+            grep -rnEH --color=never --exclude-dir=.git --exclude-dir="$harness" -- "$pattern" "$@" 2>"$errf" | show_matches grep || find_rc=$?
         fi
         if [ -s "$errf" ]; then
             awk '{ print }' "$errf" >&2
             exit 2
         fi
         if [ "$find_rc" -ne 0 ]; then
+            if [ "$find_rc" -eq 1 ]; then
+                if [ -n "$single" ]; then echo "agent: no matches" >&2
+                else echo "agent: no matches; files Git ignores are skipped unless named" >&2; fi
+            fi
             exit "$find_rc"
         fi
         ;;

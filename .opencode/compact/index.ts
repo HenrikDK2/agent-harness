@@ -38,6 +38,7 @@ import {
 } from "./router.ts"
 import { checkInspection, wrappedCargo } from "./shell-guard.ts"
 import { Archive, callID, captureKind } from "./receipts.ts"
+import { editedFiles, newErrors, snapshot, type Before } from "./syntax.ts"
 
 const safeId = (id: string): string => id.replace(/[^a-zA-Z0-9._-]/g, "_")
 type ReadEvidence = {id:string; hash:string; visible:boolean; pathHash?:string; cover?:string}
@@ -409,6 +410,7 @@ export default Plugin.define({
     })
     const archive = new Archive()
     // 0. Token-aware shell guard + Band 1/2/3 subagent routing before tool execution.
+    const edits = new Map<string,Before>()
     await ctx.tool.hook("execute.before", (event: any) => {
       const sessionID = String(event.sessionID ?? "unknown")
       const tool = String(event.tool ?? "")
@@ -422,6 +424,9 @@ export default Plugin.define({
       if (event.model !== undefined) {
         maybeBindDetectedProfile(sessionID, event.model, "execute.before")
       }
+      const editing = editedFiles(tool,input)
+      const editID = editing.length ? callID(event) : undefined
+      if (editID) return snapshot(root,editing).then(before=>setBounded(edits,editID,before))
 
       const discovery = typeof input?.command === "string" && tool==="shell"
         ? /^bin\/agent tools (search|load|regex) ([\w.^$-]+)$/.exec(input.command) : null
@@ -528,6 +533,16 @@ export default Plugin.define({
       list.push({ tool, argsKey, failed })
       if (list.length > 12) list.shift()
       setBounded(history, sessionID, list, MAX_SESSION_ENTRIES)
+
+      const editID = callID(event)
+      const before = editID ? edits.get(editID) : undefined
+      if (editID && before) {
+        edits.delete(editID)
+        const text = event.status === "completed" && !failed ? await newErrors(root,before) : ""
+        const result = event.result as {content?: unknown} | undefined
+        if (text && result && Array.isArray(result.content))
+          event.result = {...result,content:[...result.content,{type:"text",text}]} as typeof event.result
+      }
 
       try {
         const id = callID(event)

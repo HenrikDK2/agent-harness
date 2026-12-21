@@ -233,6 +233,14 @@ class Consumer(unittest.TestCase):
         out = self.agent("find","spread")
         self.assertLessEqual(len(out.encode()),8000)
         self.assertIn("of 300 matches",out)
+        # Hidden project folders are searched. Nothing found is said, not left silent.
+        (self.repo/".github").mkdir()
+        (self.repo/".github/ci.yml").write_text("hidden-term\n")
+        (self.repo/".agent-harness/own.txt").write_text("hidden-term\n")
+        self.assertEqual(self.agent("find","hidden-term"),"@ ./.github/ci.yml\n1:hidden-term\n")
+        self.assertIn("own.txt",self.agent("find","hidden-term",".agent-harness/own.txt","lib.py"))
+        self.assertIn("no matches; files Git ignores",self.agent("find","no-such-term",fail=True))
+        self.assertEqual(self.agent("find","no-such-term","lib.py",fail=True),"agent: no matches\n")
 
     def test_read_edges(self):
         text = "x\n"+"é"*9_000+"end\nlast\n"
@@ -299,6 +307,78 @@ const list = [
         out = self.agent("get","wide","--budget","185")
         self.assertRegex(out,r"next: bin/agent range a\.ts \d+-16\n… truncated\n$")
         self.assertIn("return first",self.agent(*out.split("next: bin/agent ")[1].split("\n")[0].split()))
+
+    def test_around(self):
+        body = "".join(f"    total += {i}\n" for i in range(400))
+        files = {
+            "core.py":"def fetch(k):\n    return k+42\n\ndef big(total):\n"+body+"    return fetch(total)\n",
+            "a_note.py":"# fetch is only mentioned here\n",
+            "use.py":"from core import fetch\n\ndef load():\n    return fetch(1)  # prefetch\n",
+            "tests/test_core.py":"from core import fetch\n\ndef test_fetch():\n    assert fetch(0)==42\n",
+            "many.py":"from core import big\n"+"big(1)\n"*30,
+            "guide.md":"# Fetch\nCall fetch.\n",
+        }
+        (self.repo/"tests").mkdir(exist_ok=True)
+        for name,text in files.items():
+            (self.repo/name).write_text(text)
+        self.agent("index","refresh",".")
+        out = self.agent("around","fetch")
+        self.assertIn("name-based",out)
+        self.assertIn("@ core.py:1\ndef fetch(k):\n    return k+42\nuses of fetch: 6 lines, 2 in tests\n",out)
+        self.assertIn("in load: return fetch(1)  # prefetch",out)
+        order = [out.index("@ "+p+"\n") for p in ("core.py","use.py","a_note.py","tests/test_core.py")]
+        self.assertEqual(order,sorted(order))
+        self.assertNotIn("guide.md",out)
+        # A long definition leaves room for its uses and names the rest of itself.
+        out = self.agent("around","big")
+        self.assertRegex(out,r"next: bin/agent range core\.py \d+-405\nuses of big: 31 lines\n")
+        self.assertIn("+11 more: bin/agent refs big --offset 20",out)
+        self.assertNotIn("truncated",out)
+        rest = out.split("next: bin/agent ")[1].split("\n")[0].split()
+        self.assertIn("return fetch(total)",self.agent(*rest,"--budget","8000"))
+        both = self.agent("around","fetch","big")
+        self.assertTrue("uses of fetch" in both and "uses of big" in both)
+        self.assertIn("absent: nowhere",self.agent("around","nowhere",fail=True))
+
+    def test_data(self):
+        import sqlite3
+        def data(*args,fail=False):
+            return self.agent("data",*args,fail=fail)
+        (self.repo/"a.csv").write_text('id,name,price,2024,zip,name\n1,"Ann, B",1.5,2024-01-02,00123,x\n'
+                                       '2,,3,2024-02-01,99999,y\n3,Cid,,2024-03-01,00007,x\n4,short\n')
+        out = data("a.csv")
+        for fact in ("4 rows, 6 columns","1 rows have the wrong number of fields; first is data row 4",
+                     "id int distinct=4 values=1, 2, 3, 4","price float null=2","2024 date null=1",
+                     "values=00007, 00123, 99999","name_2 text"):
+            self.assertIn(fact,out)
+        self.assertIn("Ann, B\t1.5\t00123\nNULL\t3.0\t99999\n",data("a.csv","--sql","SELECT name,price,zip FROM data"))
+        (self.repo/"b.jsonl").write_text('{"a":1,"b":{"c":2}}\n{"a":null,"d":"x\\ty"}\nbad\n')
+        out = data("b.jsonl")
+        self.assertTrue("2 rows, 3 columns" in out and "first is line 3" in out and "b json null=1" in out)
+        self.assertIn("2\tNULL\nNULL\tx\\ty\n",data("b.jsonl","--sql","SELECT json_extract(b,'$.c'),d FROM data"))
+        (self.repo/"bare.csv").write_text("1,2\n3,4\n")
+        self.assertIn("2 rows, 2 columns",data("bare.csv"))
+        (self.repo/"wide.csv").write_text("n,text\n"+"".join(f"{i},{'z'*900}\n" for i in range(3000)))
+        self.assertIn("n int distinct=1000+ range=0 … 2999",data("wide.csv"))
+        out = data("wide.csv","--sql","SELECT * FROM data","--limit","3")
+        self.assertTrue("[900 characters]" in out and "more rows" in out and len(out.encode())<1000)
+        base = self.repo/"db"
+        base.mkdir()
+        file = base/"c.db"
+        with sqlite3.connect(file) as db:
+            db.execute("PRAGMA journal_mode=WAL")
+            db.execute("CREATE TABLE t(id INTEGER PRIMARY KEY, v TEXT NOT NULL)")
+            db.executemany("INSERT INTO t(v) VALUES (?)",[("a",),("b",)])
+        db.close()
+        before = {p.name:p.read_bytes() for p in base.iterdir()}
+        self.assertIn("table t: 2 rows\n  id INTEGER key\n  v TEXT not null",data("db/c.db"))
+        self.assertIn("b\t1\n",data("db/c.db","--sql","SELECT v,count(*) FROM t GROUP BY 1 ORDER BY 1 DESC"))
+        for sql in ("DELETE FROM t","ATTACH 'db/x.db' AS x","PRAGMA user_version=3","SELECT 1; SELECT 2",
+                    "CREATE TEMP TABLE z(a)","SELECT load_extension('x')","VACUUM INTO 'db/z.db'"):
+            self.assertRegex(data("db/c.db","--sql",sql,fail=True),r"^agent: .+\n$",sql)
+        self.assertEqual(before,{p.name:p.read_bytes() for p in base.iterdir()})
+        self.assertIn("file not found",data("none.csv",fail=True))
+        self.assertIn("use read",data("README.md",fail=True))
 
     def test_failure_details(self):
         self.src.write_text("import unittest\nclass T(unittest.TestCase):\n def test_sum(self):\n  self.assertEqual(3,4)\n")
