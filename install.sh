@@ -25,6 +25,23 @@ is_submodule() {
 
 sync_opencode_compact() {
   if [ -d .opencode/compact ] && [ -d "$HARNESS_DIR/.opencode/compact" ]; then
+    if [ -L .opencode ] || [ -L .opencode/compact ]; then
+      echo "error: refusing to overwrite linked compact directory" >&2
+      return 1
+    fi
+    # Compare installed files with the pre-update checkout before copying.
+    for f in .opencode/compact/* .opencode/compact/.[!.]* .opencode/compact/..?*; do
+        [ -e "$f" ] || [ -L "$f" ] || continue
+        if [ ! -L "$f" ] && [ -f "$f" ]; then
+          if cmp -s "$f" "$HARNESS_DIR/$f"; then continue; fi
+          # A session-start pull can advance the checkout before installer sync.
+          local_blob=$(git hash-object --no-filters "$f")
+          if [ -n "${old_sha:-}" ] && git -C "$HARNESS_DIR" rev-list --objects "$old_sha" -- "$f" |
+             grep -Fxq "$local_blob $f"; then continue; fi
+        fi
+        echo "error: preserved custom $f; reconcile with $HARNESS_DIR/$f before syncing" >&2
+        return 1
+    done
     cp -R "$HARNESS_DIR/.opencode/compact/." .opencode/compact/
     for f in .opencode/compact/*; do
       [ -f "$f" ] || continue
@@ -34,6 +51,21 @@ sync_opencode_compact() {
       fi
     done
     echo "updated: .opencode/compact/"
+  fi
+}
+
+migrate_permissions() {
+  cfg=.opencode/opencode.jsonc
+  [ -f "$cfg" ] && [ -f "$HARNESS_DIR/$cfg" ] || return 0
+  blob=$(git hash-object --no-filters "$cfg")
+  if [ ! -L .opencode ] && [ ! -L "$cfg" ] &&
+     { [ "$blob" = 360e5016e0a41f6dc00400df8842dad83d6a91ad ] ||
+        [ "$blob" = 7d8c3c7e169aa32ccd185b9b5097c62bf4be859f ] ||
+        [ "$blob" = 46ac3301ee1d00ae2e3996eced0911ef720ea4c9 ]; }; then
+    tmp=$(mktemp "$cfg.XXXXXX")
+    sed 's|{file:\.\./docs/agents/|{file:../.agent-harness/docs/agents/|g' "$HARNESS_DIR/$cfg" > "$tmp"
+    mv "$tmp" "$cfg"
+    echo "migrated: $cfg"
   fi
 }
 
@@ -76,8 +108,7 @@ install_shim() {
   echo "installed shim: $dest"
 }
 
-install_agent() {
-  install_shim agent
+retire_peek() {
   # Verify the generated replacement and its local target without running consumer code.
   if [ ! -L bin ] && [ ! -L bin/peek ] && [ -f bin/peek ] &&
      [ ! -L bin/agent ] && [ -f bin/agent ] && [ -x bin/agent ] &&
@@ -90,38 +121,19 @@ install_agent() {
         return "$rc"
       }
     done
+    [ -e "$HARNESS_DIR/.git" ] || return 0
     rm bin/peek
     echo "removed obsolete shim: bin/peek"
   fi
 }
 
-verify_compact_parity() {
-  if [ ! -d .opencode/compact ] || [ ! -d "$HARNESS_DIR/.opencode/compact" ]; then
-    echo "compact_parity: skip (not installed)"
-    return 0
+finish_install() {
+  if [ -e "$HARNESS_DIR/.git" ]; then
+    "$HARNESS_DIR/bin/harness-doctor"
+  else
+    echo "unverified source archive: no harness SHA; preserving any Peek shim" >&2
   fi
-  drift=""
-  for f in "$HARNESS_DIR/.opencode/compact"/*; do
-    [ -f "$f" ] || continue
-    base=$(basename "$f")
-    if [ ! -f ".opencode/compact/$base" ]; then
-      drift="${drift}${drift:+ }missing:$base"
-    elif ! cmp -s "$f" ".opencode/compact/$base"; then
-      drift="${drift}${drift:+ }diff:$base"
-    fi
-  done
-  for f in .opencode/compact/*; do
-    [ -f "$f" ] || continue
-    base=$(basename "$f")
-    if [ ! -f "$HARNESS_DIR/.opencode/compact/$base" ]; then
-      drift="${drift}${drift:+ }extra:$base"
-    fi
-  done
-  if [ -n "$drift" ]; then
-    echo "compact_parity: FAIL ($drift)" >&2
-    return 1
-  fi
-  echo "compact_parity: ok"
+  retire_peek
 }
 
 run_compact_tests() {
@@ -239,9 +251,12 @@ EOF
 fi
 
 if [ "$do_update" -eq 1 ]; then
+  trap 'rc=$?; if [ "$rc" -ne 0 ]; then echo "Upgrade incomplete. Reconcile reported files, rerun the current installer with --update, then run .agent-harness/bin/harness-doctor." >&2; fi' EXIT
   old_sha=$(git -C "$HARNESS_DIR" rev-parse --short HEAD 2>/dev/null || true)
   update_checkout "$HARNESS_DIR"
-  install_agent
+  install_shim branch
+  install_shim agent
+  migrate_permissions
   new_sha=$(git -C "$HARNESS_DIR" rev-parse --short HEAD 2>/dev/null || true)
   if [ -n "$old_sha" ] && [ -n "$new_sha" ]; then
     if [ "$old_sha" = "$new_sha" ]; then
@@ -251,7 +266,6 @@ if [ "$do_update" -eq 1 ]; then
     fi
   fi
   sync_opencode_compact
-  verify_compact_parity
   run_compact_tests
   print_reread "$old_sha" "$new_sha"
   if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
@@ -262,11 +276,13 @@ if [ "$do_update" -eq 1 ]; then
       exit 1
     fi
   fi
+  finish_install
   exit 0
 fi
 
 if [ -e "$HARNESS_DIR" ]; then
   if [ -e "$HARNESS_DIR/.git" ]; then
+    old_sha=$(git -C "$HARNESS_DIR" rev-parse HEAD)
     update_checkout "$HARNESS_DIR"
   else
     echo "skip: $HARNESS_DIR exists (not a git checkout)"
@@ -294,7 +310,7 @@ else
 fi
 
 install_shim branch
-install_agent
+install_shim agent
 
 if [ -e .agents/hooks.json ] || [ -L .agents/hooks.json ]; then
   echo "skip: .agents/hooks.json exists"
@@ -343,6 +359,7 @@ fi
 if [ "$do_opencode" -eq 1 ]; then
   if [ -e .opencode/opencode.jsonc ] || [ -L .opencode/opencode.jsonc ]; then
     echo "skip: .opencode/opencode.jsonc exists"
+    migrate_permissions
     sync_opencode_compact
   else
     mkdir -p .opencode
@@ -353,3 +370,4 @@ if [ "$do_opencode" -eq 1 ]; then
     echo "created: .opencode/"
   fi
 fi
+finish_install

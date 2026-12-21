@@ -8,13 +8,13 @@
 
 | Capability | Native equivalent | Enforcement | Test | Status |
 |---|---|---|---|---|
-| RTK tests, raw recovery | run, log | argv, runner, checksum | capture, cargo_replay | Tested Cargo libtest |
-| Builds, lint, other runners | direct | role | compare grouped diagnostics against raw | Open: no adapters |
-| Git, files, logs, containers | diff, read, log | guard | verify omitted failures per family | Partial: no general filters |
-| Hooks, pipelines, proxy, gain | guard, profile | plugin | compare accepted cost | Partial: no proxy or billing |
-| ctx_execute ctx_batch | run, batched reads | one authorized argv | test batch isolation | Partial: sandbox execution excluded |
-| ctx_index ctx_search | index, section, log | local | agent; imported URL | Partial: no fetch |
-| ctx_resume ctx_stats | resume, stats | ledger | capture; live compaction | Partial: manual recovery |
-| ctx_doctor ctx_upgrade ctx_purge | check-harness, installer, invalidate | explicit | purge one session | Partial: no selective purge |
-| Tool Search deferred discovery | help, static role schemas | context hook | surface; verify optional activation | Partial: no native deferral proven |
-| BM25, regex, results/errors | CLI help | none | resolve typo, unknown tool, denied role | Open: no searchable schema registry |
+| RTK tests, raw recovery | run, log | argv, runner, checksum | capture, noisy_failure, installed_guard, cargo_replay | Tested Cargo libtest |
+| Builds, lint, other runners | run --format check | role, literal argv | extended_capture; compare real runner versions to raw | Partial: Cargo, nextest and TAP fixtures; no general diagnostic grouping |
+| Git, files, logs, containers | diff, read, log import, batch | guard | imports, extended_capture; recover container failures | Partial: no container or general Git output adapters |
+| Hooks, pipelines, proxy, gain | guard, profile | plugin | preserve each pipeline exit and compare cost per accepted result | Partial: standalone guard lacks pipeline accounting; credential proxy and paid calls excluded |
+| ctx_execute ctx_batch | run, batched reads | one authorized argv | isolate two commands and prevent writes escaping either sandbox | Partial: runner trusts checkout; no isolation backend for arbitrary execution |
+| ctx_index ctx_search | index, section, log import/find | local | imports; refresh URL with changed content | Partial: offline files only; no fetch |
+| ctx_resume ctx_stats | log resume, stats, record IDs | ledger and receipt | surface compact/compact-dirty; recover after host restart | Partial: live recovery of HEAD and receipt; volatile hook state |
+| ctx_doctor ctx_upgrade ctx_purge | harness-doctor, installer, purge --session NAME | explicit | upgrade, analysis; expire individual archives safely | Partial: reading history only; masked evidence has separate retention |
+| Tool Search deferred discovery | tools search/load | role + permission | surface discovery: selected schema alone added | Tested OpenCode, four optional names only |
+| BM25, regex, results/errors | tools search/regex/load | host names | surface discovery; rank overlapping description terms | Partial: BM25 over name tokens, bounded regex; no description search or provider API blocks |

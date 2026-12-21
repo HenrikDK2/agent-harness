@@ -11,7 +11,8 @@ ROOT = Path(__file__).resolve().parents[1]
 MAX_PROMPT_BYTES = 4760
 REQUIRED = {
     "docs/agents/rules/shared.md": (
-        "capture authorized Cargo tests with `run`; unsupported checks verbatim",
+        "capture authorized supported checks with `run`; unsupported checks verbatim",
+        "Record `--receipt ID` on PASS",
         "Check `log` before retries",
         "Reads never authorize execution",
         "gate on native strict checks",

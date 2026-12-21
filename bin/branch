@@ -51,7 +51,7 @@ usage() {
 usage:
   bin/branch [--branch NAME] init [--force] [--depends-on a,b] [--resource name] [--items N] [--owner name] [--solo-reason "<why>"] [--paths p1,p2] "<claim>" "<verify_cmd>" [checklist]
   bin/branch [--branch NAME] contract "<signatures>" "<3_failure_modes>" "<siblings>"
-  bin/branch [--branch NAME] round [--sha <commit>] [--clears <sha>] <agent> <verdict> "<summary>"
+  bin/branch [--branch NAME] round [--sha <commit>] [--receipt ID] [--clears <sha>] <agent> <verdict> "<summary>"
   bin/branch [--branch NAME] status
   bin/branch list
   bin/branch metrics
@@ -108,6 +108,13 @@ safe_prefix=$(printf '%s' "$branch" | tr -c 'A-Za-z0-9._-' '_')
 [ -n "$safe_prefix" ] || safe_prefix="unknown"
 short_hash=$(branch_hash "$branch")
 ledger="$branches_dir/${safe_prefix}-${short_hash}.json"
+case $cmd in
+    init|contract|round)
+        mkdir -p "$branches_dir"
+        exec 9>>"$ledger.lock"
+        flock -x 9
+        ;;
+esac
 
 has_python() {
     command -v python3 >/dev/null 2>&1
@@ -267,7 +274,7 @@ PY
         ts=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
         tmp=$(mktemp "$ledger.XXXXXX")
         if has_python; then
-            python3 - "$branch" "$ts" "$claim" "$verify" "$checklist" "$depends_on" "$resource" "$items" "$owner_trimmed" "$solo_trimmed" "$paths" > "$tmp" <<'PY'
+            python3 - "$branch" "$ts" "$claim" "$verify" "$checklist" "$depends_on" "$resource" "$items" "$owner_trimmed" "$solo_trimmed" "$paths" "$work_root" > "$tmp" <<'PY'
 import json, sys
 branch, ts, claim, verify, checklist, depends_on, resource, items, owner, solo_reason, paths = sys.argv[1:12]
 def norm(p):
@@ -278,6 +285,7 @@ def norm(p):
     return "" if p in ("", ".") else p
 obj = {
     "branch": branch,
+    "worktree": sys.argv[12],
     "created": ts,
     "claim": claim,
     "verify": verify,
@@ -347,8 +355,8 @@ PY
                 }')
                 [ -n "$paths_json" ] && extra="${extra}\"paths\":[${paths_json}],"
             fi
-            printf '{"branch":"%s","created":"%s","claim":"%s","verify":"%s","checklist":"%s",%s"contract":null,"rounds":[]}\n' \
-                "$(esc "$branch")" "$ts" "$(esc "$claim")" "$(esc "$verify")" "$(esc "$checklist")" "$extra" > "$tmp"
+            printf '{"branch":"%s","worktree":"%s","created":"%s","claim":"%s","verify":"%s","checklist":"%s",%s"contract":null,"rounds":[]}\n' \
+                "$(esc "$branch")" "$(esc "$work_root")" "$ts" "$(esc "$claim")" "$(esc "$verify")" "$(esc "$checklist")" "$extra" > "$tmp"
         fi
         mv "$tmp" "$ledger"
         echo "branch: initialized $ledger"
@@ -399,12 +407,18 @@ PY
         echo "branch: saved contract"
         ;;
     round)
+        receipt=""
         sha=""
         clears=""
         pos_args=0
         a1=""; a2=""; a3=""
         while [ $# -gt 0 ]; do
             case $1 in
+                --receipt)
+                    [ $# -ge 2 ] && [ -n "$2" ] || { echo "branch: --receipt needs an ID" >&2; exit 2; }
+                    receipt=$2
+                    shift 2
+                    ;;
                 --sha)
                     [ $# -ge 2 ] || { echo "branch: --sha needs a commit" >&2; exit 2; }
                     sha=$2
@@ -455,10 +469,20 @@ PY
         [ "$pos_args" -ge 3 ] || { usage >&2; exit 2; }
         [ -f "$ledger" ] || { echo "branch: run bin/branch init first (missing $ledger)" >&2; exit 1; }
         agent=$a1; verdict=$a2; summary=$a3
+        if [ "$agent" = reviewer ] && [ -z "$sha" ]; then
+            case $verdict in ACCEPT|REJECT) echo "branch: pinned review requires --sha" >&2; exit 1 ;; esac
+        fi
+        if [ -n "$receipt" ] || [ "$agent" = runner ]; then
+            has_python || { echo "branch: verification requires python3" >&2; exit 1; }
+        fi
+        if ! has_python && grep -Eq '"verification":|"mode":"(direct|captured)"|"verified_sha":' "$ledger"; then
+            echo "branch: receipt validation requires python3" >&2
+            exit 1
+        fi
         ts=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
         tmp=$(mktemp "$ledger.XXXXXX")
         if has_python; then
-            if python3 - "$ledger" "$ts" "$agent" "$verdict" "$summary" "$sha" "$clears" > "$tmp" <<'PY'
+            if python3 -IB - "$ledger" "$ts" "$agent" "$verdict" "$summary" "$sha" "$clears" "$receipt" "$here/retrieval" > "$tmp" <<'PY'
 import json, sys
 ledger, ts, agent, verdict, summary, sha, clears = sys.argv[1:8]
 with open(ledger, "r", encoding="utf-8") as f:
@@ -486,6 +510,26 @@ rounds = obj.get("rounds")
 if not isinstance(rounds, list):
     rounds = []
 entry = {"ts": ts, "agent": agent, "verdict": verdict, "summary": summary}
+receipt, modules = sys.argv[8:]
+sys.path.insert(0,modules)
+success = agent=="runner" and verdict in ("ACCEPT","PASS","DONE")
+if receipt and not success:
+    sys.exit("branch: receipt requires runner verification")
+if success:
+    from resume import verify
+    try:
+        evidence = verify(obj,sha,summary,receipt)
+    except (ValueError,OSError,KeyError,TypeError) as error:
+        sys.exit(f"branch: verification rejected: {error}")
+    entry.update(evidence)
+    obj["verification"] = evidence
+elif agent=="reviewer" and verdict=="ACCEPT" and (
+        obj.get("verified_sha") or any(r.get("agent")=="runner" for r in rounds)):
+    from resume import recheck
+    try:
+        recheck(obj,sha)
+    except (ValueError,OSError,KeyError,TypeError) as error:
+        sys.exit(f"branch: invalid evidence: {error}")
 if sha:
     entry["sha"] = sha
     if verdict == "CHECKPOINT":
@@ -510,6 +554,8 @@ if sha:
         elif obj.get("verified_sha") == sha:
             obj.pop("verified_sha", None)
             obj.pop("verified_cmd", None)
+if not obj.get("verified_sha"):
+    obj.pop("verification",None)
 if clears:
     entry["clears"] = clears
 rounds.append(entry)
@@ -724,7 +770,15 @@ PY
         ;;
     status)
         [ -f "$ledger" ] || { echo "branch: no ledger at $ledger" >&2; exit 1; }
-        cat "$ledger"
+        if has_python; then
+            python3 -IB "$here/retrieval/resume.py" "$ledger"
+        else
+            if grep -q '"verified_sha":' "$ledger"; then
+                echo "branch: verification requires python3" >&2
+                exit 1
+            fi
+            cat "$ledger"
+        fi
         ;;
     list)
         if [ ! -d "$branches_dir" ]; then
@@ -761,7 +815,7 @@ if chk:
     parts.append(f"chk={chk}")
 ver = d.get("verified_sha")
 if ver:
-    parts.append(f"ver={ver}")
+    parts.append(f"recorded={ver}")
 deps = d.get("depends_on") or []
 if isinstance(deps, list) and deps:
     parts.append(f"deps={','.join(str(x) for x in deps)}")

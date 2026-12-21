@@ -240,8 +240,9 @@ class Retrieval(unittest.TestCase):
             pass
 
         class Text(str):
-            def splitlines(self):
-                lines = Lines(super().splitlines())
+            def split(self, sep):
+                assert sep == "\n"
+                lines = Lines(super().split(sep))
                 self.lines = weakref.ref(lines)
                 return lines
 
@@ -257,14 +258,42 @@ class Retrieval(unittest.TestCase):
         class Text(str):
             splits = 0
 
-            def splitlines(self):
+            def split(self, sep):
+                assert sep == "\n"
                 self.splits += 1
-                return super().splitlines()
+                return super().split(sep)
 
         for lang,text in (("yaml","key: value"),("json",'{"key":1}'),("markdown","# key"),("go","func key() {}")):
             source = Text(text)
             self.assertEqual(parse(source,lang)[0][0]["name"],"key")
             self.assertEqual(source.splits,1)
+
+    def test_lazy_pinned_discovery(self):
+        Path("a.md").write_text("# early\nhit here\nhit here\n")
+        Path("z.md").write_text("# hit\nlate exact\n")
+        git("add",".")
+        git("-c","user.name=test","-c","user.email=test@example.com","commit","-qm","fixture")
+        self.db = self.open_store(git("rev-parse","HEAD").decode().strip())
+        self.db.refresh()
+        sent = []
+        def traced(entries):
+            for path,raw in blobs(entries):
+                sent.append(path)
+                yield path,raw
+        with patch("store.blobs",traced):
+            for op in ("text","refs"):
+                sent.clear()
+                self.assertEqual(self.query(f"{op} hit --limit 1",0)[-2:],
+                                 ["a.md:2 hit here","next --offset 1"])
+                self.assertEqual(sent,["a.md"])
+                self.assertFalse(self.db.data)
+            sent.clear()
+            ranked = self.query("section hit --limit 1",2)
+            self.assertIn("z.md:",ranked[0])
+            self.assertEqual(ranked[1],"next --offset 1")
+            self.assertEqual(sent,["a.md"])
+            self.assertIn("omitted=1",self.query("context hit . --limit 1 --budget 500",2)[0])
+            self.assertIn("z.md:",self.query("text hit --offset 2",0)[0])
 
     def test_session_delivery(self):
         from contextlib import ExitStack

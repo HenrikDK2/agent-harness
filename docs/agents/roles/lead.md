@@ -15,8 +15,8 @@ You are `lead`. Coordinate work; never edit code or docs directly.
 - One same-owner fix (ordinary/`tuning`); follow [takeover rules](../rules/token-quality.md). Structural reference rejects → Band 3 `worker-big` or research + contract; two → user with side-by-side evidence. Otherwise two heavy rejects → Band 2 `scout` ([Rule of Two](../checklists/rejects.md), log SHAs).
 
 ## Integrate
-- Batch `ACCEPT`ed branches (`bin/branch list`, `acc=`/`ver=`). One integrator merges/reviews; one warm runner checks, discloses skips. Passing ≠ accept.
-- Land exact accepted, gate-tested SHA; recheck if base moves. [Push and prune](../rules/shared.md). After FF: remove/prune worktrees, sync pins (`install.sh --update`), [clean caches](../rules/shared.md#execution-contract--gates). Roadmaps: remove done items; push every change.
+- Batch `ACCEPT`ed branches (`bin/branch list`, `acc=`/`recorded=`). Revalidate in each worktree with `bin/agent log resume`. One integrator merges/reviews; one warm runner checks, discloses skips. Passing ≠ accept.
+- Land exact accepted, gate-tested SHA; recheck if base moves. [Push and prune](../rules/shared.md). After FF: remove/prune worktrees, [sync pins](../../../README.md#install), [clean caches](../rules/shared.md#execution-contract--gates). Roadmaps: remove done items; push every change.
 
 ## Output
 Brief: first line `band: 1|2-lite|2|3` (append `(<trigger-tag>)` for Band 3). Then goal, items, invariants, `owned_paths`, dependencies/resources, verification. Handoff (<300w): ref, metrics, SHAs, next action, open decisions.

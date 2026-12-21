@@ -1,6 +1,6 @@
 # bin/agent parity — open
 
-Independent implementation. Baseline `34a16f73a9a71d95f500768188f277b90a1597f4`. No upstream runtime.
+Independent implementation. Matched candidate `9acdc931b0c9dd3aa066306f988652e8614c8b84`. No upstream runtime.
 
 ## Pinned sources
 
@@ -18,7 +18,7 @@ Each row names the equivalent, evidence or required acceptance test, and any blo
 |---|---|---|---|---|
 | Explicit Git source | `--repo DIR --sha SHA` | local commits | freshness | Local only; acquisition external |
 | Compact output | CLI, paged IDs | byte cap | structure; compare total prompts | Partial: no tokenizer |
-| Evidence receipts | hashes, log | digest | replay cited source after rename | Partial: no source receipts |
-| Compiler evidence, SCIP | Python AST, Rust syntax | labels | compare dispatch to compiler | Open: no importer |
+| Evidence receipts | cite ID --sha SHA, range --hash, log | digest | analysis: replay after rename; capture: reject tamper | Tested pinned physical lines and local runs |
+| Compiler evidence, SCIP | TypeScript export and refs | SHA, source hashes | compiler; compare SCIP dispatch across languages | Partial: no SCIP decoder or general compiler integration |
 | Release comparison | diff, status | parser version | compare parser releases | Partial: no release metadata |
-| End-to-end savings | [replays](anima.md) | none | paired accepted runs including retries | Open: no paired model traces |
+| End-to-end savings | [measurements](replay.md), [matched replay](../../../tests/audit_replay.py) | none | paired accepted runs including retries | Open: no paired model traces |

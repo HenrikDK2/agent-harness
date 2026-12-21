@@ -44,7 +44,9 @@ test("watermark quantizes masking to preserve prompt-cache prefix", () => {
   assert.equal(maskWatermark(KEEP_RECENT_TOOLS + MASK_QUANTUM * 2), MASK_QUANTUM * 2)
 })
 
-test("masks only old bulky tool outputs, emits full path once, and preserves recent or short outputs", () => {
+const receipt = () => "a".repeat(32)
+const stub = `[masked host text; bin/agent log read ${receipt()} --kind record]`
+test("masks only receipted old bulky tool outputs and preserves recent or short outputs", () => {
   const big = "x".repeat(MASK_MIN_CHARS + 50)
   const small = "ok"
   const total = KEEP_RECENT_TOOLS + MASK_QUANTUM
@@ -52,31 +54,31 @@ test("masks only old bulky tool outputs, emits full path once, and preserves rec
     role: "tool",
     parts: [{ type: "tool-result", tool: "shell", output: i === 1 ? small : big }],
   }))
-  const stats = maskMessages(msgs, "sess1", KEEP_RECENT_TOOLS, MASK_QUANTUM, MASK_MIN_CHARS, "/repo/target/agent-records")
+  assert.equal(maskMessages(msgs, () => undefined).maskedCount, 0)
+  const stats = maskMessages(msgs, receipt)
   assert.equal(stats.watermark, MASK_QUANTUM)
   assert.equal(stats.maskedCount, MASK_QUANTUM - 1)
   assert.ok(stats.savedChars > 0)
-  assert.match(msgs[0].parts![0].output as string, /^\[masked #0 shell 650c — full: \/repo\/target\/agent-records\/sess1\.jsonl\]$/)
+  assert.equal(msgs[0].parts![0].output, stub)
   assert.equal(msgs[1].parts![0].output, small)
-  assert.equal(msgs[2].parts![0].output, "[masked #2 shell 650c]")
+  assert.equal(msgs[2].parts![0].output, stub)
   assert.equal(msgs[MASK_QUANTUM].parts![0].output, big)
 
-  // Advancing watermark must keep earlier stubs unchanged and omit repeating the path.
+  // Advancing the watermark must keep earlier stubs unchanged.
   for (let i = 0; i < MASK_QUANTUM; i++) {
     msgs.push({ role: "tool", parts: [{ type: "tool-result", tool: "shell", output: big }] })
   }
-  const pass2 = maskMessages(msgs, "sess1", KEEP_RECENT_TOOLS, MASK_QUANTUM, MASK_MIN_CHARS, "/repo/target/agent-records")
+  const pass2 = maskMessages(msgs, receipt)
   assert.equal(pass2.maskedCount, MASK_QUANTUM)
-  assert.equal(msgs[MASK_QUANTUM].parts![0].output, `[masked #${MASK_QUANTUM} shell 650c]`)
-  assert.match(msgs[0].parts![0].output as string, /— full: \/repo\/target\/agent-records\/sess1\.jsonl\]$/)
+  assert.equal(msgs[MASK_QUANTUM].parts![0].output, stub)
+  assert.equal(msgs[0].parts![0].output, stub)
 
-  // Changing recordsDir representation mid-session (e.g. symlink vs realpath) must not re-emit the path.
   for (let i = 0; i < MASK_QUANTUM; i++) {
     msgs.push({ role: "tool", parts: [{ type: "tool-result", tool: "shell", output: big }] })
   }
-  const pass3 = maskMessages(msgs, "sess1", KEEP_RECENT_TOOLS, MASK_QUANTUM, MASK_MIN_CHARS, "/real/target/agent-records")
+  const pass3 = maskMessages(msgs, receipt)
   assert.equal(pass3.maskedCount, MASK_QUANTUM)
-  assert.equal(msgs[MASK_QUANTUM * 2].parts![0].output, `[masked #${MASK_QUANTUM * 2} shell 650c]`)
+  assert.equal(msgs[MASK_QUANTUM * 2].parts![0].output, stub)
 })
 
 test("legacy masked stubs stay skipped without re-emitting the path", () => {
@@ -90,10 +92,10 @@ test("legacy masked stubs stay skipped without re-emitting the path", () => {
       parts: [{ type: "tool-result", tool: "shell", output: big }],
     })),
   ]
-  const stats = maskMessages(msgs, "leg", KEEP_RECENT_TOOLS, MASK_QUANTUM, MASK_MIN_CHARS, "/repo/target/agent-records")
+  const stats = maskMessages(msgs, receipt)
   assert.equal(stats.maskedCount, MASK_QUANTUM - 1)
   assert.equal(msgs[0].parts![0].output, legacy)
-  assert.equal(msgs[1].parts![0].output, `[masked #1 shell ${big.length}c]`)
+  assert.equal(msgs[1].parts![0].output, stub)
 })
 
 test("masks all OpenCode V2 nested tool-result part shapes", () => {
@@ -110,15 +112,15 @@ test("masks all OpenCode V2 nested tool-result part shapes", () => {
       parts: [{ type: "tool-result", tool: "shell", output: big }],
     })),
   ]
-  const stats = maskMessages(msgs, "v2sess")
+  const stats = maskMessages(msgs, receipt)
   assert.equal(stats.maskedCount, 5)
-  assert.match((msgs[0].parts![0].output as { value: string }).value, /^\[masked #0 shell .* — full: target\/agent-records\/v2sess\.jsonl\]$/)
-  assert.equal(msgs[1].parts![0].state!.output as string, `[masked #1 read ${big.length}c]`)
+  assert.equal((msgs[0].parts![0].output as { value: string }).value, stub)
+  assert.equal(msgs[1].parts![0].state!.output, stub)
   const blocks = msgs[2].parts![0].content as Array<{ text: string }>
   assert.equal(blocks.length, 1)
-  assert.equal(blocks[0].text, `[masked #2 grep ${big.length}c]`)
-  assert.equal((msgs[3].parts![0].output as { text: string }).text, `[masked #3 shell ${big.length}c]`)
-  assert.equal((msgs[4].parts![0].state!.output as { value: string }).value, `[masked #4 shell ${big.length}c]`)
+  assert.equal(blocks[0].text, stub)
+  assert.equal((msgs[3].parts![0].output as { text: string }).text, stub)
+  assert.equal((msgs[4].parts![0].state!.output as { value: string }).value, stub)
 })
 
 test("extracts OpenCode V2 execute.after outputs and detects failures without leading space", () => {

@@ -47,6 +47,14 @@ TASKS = (
     Task("pass", (("run --format cargo-test -- cargo test --bins", ("PASS log=",)),), "test --bins\n"),
     Task("fail", (("run --format cargo-test -- cargo test fail", ("exit=101", "src/lib.rs:22")),), "test fail\n"),
     Task("resume", (("log resume", ("goal: fetch key", "blockers: none recorded", "verified: cargo test --bins")),)),
+    Task("compact", (("read src/x.py 1-1",("fetch",)),)),
+    Task("compact-dirty", (("read src/x.py 1-1",("fetch",)),)),
+    Task("discovery", (("tools search models",("opencode_models",)),
+                       ("tools search modles",("suggestion: opencode_models",)),
+                       ("tools regex models$",("opencode_models",)),
+                       ("tools load unknown",("unavailable",)),
+                       ("tools load opencode_read_mcp_resource",("denied",)),
+                       ("tools load opencode_models",("selected opencode_models",)))),
 )
 
 
@@ -114,23 +122,31 @@ class Fixture(BaseHTTPRequestHandler):
             names = [t["function"]["name"] for t in tools]
             results = [m["content"] for m in messages if m["role"]=="tool"]
             n = len(results)
-            if not n:
+            if not n and self.server.schema is None:
                 self.server.schema = (names,len(compact_json(tools).encode()))
                 self.server.policy = sum(len(m["content"].encode()) for m in messages if m["role"]=="system" and isinstance(m["content"],str))
             else:
                 self.server.results = results
-            if "shell" in names and n<len(self.server.commands):
+            if self.server.compact and self.server.sent:
+                delta = {"content":"fixture summary"}
+            elif "shell" in names and n<len(self.server.commands):
                 fn = {"name":"shell","arguments":json.dumps({"command":self.server.commands[n]})}
                 delta = {"tool_calls":[dict(index=0,id=f"call_{n}",type="function",function=fn)]}
                 reason = "tool_calls"
+                self.server.sent = True
         if self.server.wire is not None:
             self.server.wire.append((compact_json(data),compact_json(delta)))
+        if self.server.compact and any("<template>" in str(m.get("content")) for m in messages):
+            delta = {"content":"## Objective\n- Check fetch\n\n## Requirements\n- (none)\n\n## Decisions\n- (none)\n\n## Work State\n### Completed\n- Read file\n\n### Active\n- Verify\n\n### Blocked\n- (none)\n\n## Next Move\n1. Check ledger\n\n## Relevant Files\n- `src/x.py`: fetch\n\n## Important Context\n- (none)"}
+            self.server.wire[-1] = (compact_json(data),compact_json(delta))
         self.send_response(200)
         self.send_header("Content-Type","text/event-stream")
         self.end_headers()
         for part,end in [(delta,None),({},reason)]:
             frame = dict(id="fixture",model="probe",object="chat.completion.chunk",created=1,
-                         choices=[dict(index=0,delta=part,finish_reason=end)])
+                          choices=[dict(index=0,delta=part,finish_reason=end)])
+            if self.server.compact and end=="tool_calls":
+                frame["usage"] = dict(prompt_tokens=64000,completion_tokens=5,total_tokens=64005)
             self.wfile.write(("data: "+json.dumps(frame)+"\n\n").encode())
         self.wfile.write(b"data: [DONE]\n\n")
 
@@ -180,10 +196,17 @@ fi
         call("git","add","bin",*(("src",) if task else ()))
         call("git","-c","user.email=test@example.com","-c","user.name=test","commit","-qm","fixture")
         resume_head = None
-        if task and task.name == "resume":
+        server.compact = task is not None and task.name.startswith("compact")
+        server.sent = False
+        if task and (task.name == "resume" or server.compact):
             resume_head = call("git","rev-parse","HEAD").stdout.strip()
             call("bin/branch","init","--items","5","--owner","sample","--paths","src","fetch key","cargo test --bins")
-            call("bin/branch","round","--sha",resume_head,"runner","PASS","cargo test --bins")
+            receipt = call("bin/agent","run","--format","cargo-test","--","cargo","test","--bins").stdout.split("log=")[1].split()[0]
+            call("bin/branch","round","--sha",resume_head,"--receipt",receipt,"runner","PASS","cargo test --bins")
+            assert (Path(work)/"calls").read_text()=="test --bins\n"
+            (Path(work)/"calls").unlink()
+            if task.name=="compact-dirty":
+                (repo/"src/x.py").write_text("def fetch(k): return k+43\n")
         cfg = repo/".opencode/opencode.jsonc"
         config = json.loads(re.sub(r"(?m)^\s*//.*","",cfg.read_text()))
         config["agents"][role].update(mode="primary",model="fixture/probe")
@@ -192,6 +215,10 @@ fi
             package="@opencode/ai/providers/openai-compatible",
             settings=dict(baseURL=f"http://127.0.0.1:{server.server_port}/v1"),models={"probe":{"name":"probe"}})}
         config["agents"][role]["permissions"].append(dict(action="shell",resource="cargo test --lib",effect="deny"))
+        if server.compact:
+            config["providers"]["fixture"]["models"]["probe"]["limit"] = {"context":65536,"output":8192}
+        if task and task.name=="discovery":
+            config["agents"][role]["permissions"].append(dict(action="opencode_read_mcp_resource",resource="*",effect="deny"))
         cfg.write_text(json.dumps(config))
         server.schema,server.results = None,[]
         wire: list[tuple[str, str]] = []
@@ -211,6 +238,19 @@ fi
         if not baseline:
             check_surface(role,names)
         if task:
+            if server.compact:
+                systems = [" ".join(str(m["content"]) for m in json.loads(data)["messages"] if m["role"]=="system") for data,_ in wire]
+                assert any("<template>" in data for data,_ in wire)
+                assert any("After compaction" in s for s in systems),run.stdout[-500:]
+                assert ("receipt="+receipt in " ".join(systems)) == (task.name=="compact")
+                assert ("verification unavailable" in " ".join(systems)) == (task.name=="compact-dirty")
+                report_task(task,wire,size,server.policy,counter)
+                return
+            if task.name=="discovery":
+                sets = [{t["function"]["name"] for t in json.loads(data).get("tools",[])} for data,_ in wire]
+                sets = [names for names in sets if "shell" in names]
+                assert len(sets)==len(task.steps)+1 and all("opencode_models" not in names for names in sets[:-1]),sets
+                assert sets[-1]-sets[0]=={"opencode_models"} and not any("opencode_list_mcp_events" in s for s in sets),sets
             assert len(server.results) == len(task.steps), (task.name,server.results)
             for result, (command,facts) in zip(server.results,task.steps):
                 assert all(fact in str(result) for fact in facts), (command,result)

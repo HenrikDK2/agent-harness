@@ -17,10 +17,12 @@ Open `AGENTS.md` and fill in the project details, including how to build and tes
 To update:
 
 ```sh
-.agent-harness/install.sh --update
+curl -fsSL https://raw.githubusercontent.com/HenrikDK2/agent-harness/main/install.sh | sh -s -- --update
 ```
 
-After upgrading from the two-command installer, rerun the new installer with or without `--update` to retire the obsolete generated shim. Custom scripts are preserved.
+Use the current installer directly, including on `ce10b20`: the old updater keeps running its original code after pulling. Startup fetches updates; only explicit installation advances the checkout. The installer migrates stock OpenCode config, checks the installed files with `.agent-harness/bin/harness-doctor`, reports the checkout SHA and then retires a generated `bin/peek`.
+
+If verification fails, keep custom shims and stricter denials, reconcile the reported differences and rerun the same update. Check the doctor output before restarting OpenCode. Source archives lack a verifiable SHA.
 
 ## How it works
 

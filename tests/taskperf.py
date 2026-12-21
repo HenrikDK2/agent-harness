@@ -216,7 +216,9 @@ def workload(repo, head, archive, env, cold):
     success = call("agent", "run", "--format", "cargo-test", "--", *PASS,
                    has=("PASS log=", "exit=0 signal=0 complete=true", head, "passed=1 failed=0 ignored=0"))
     pass_id = receipt(success)
-    call("branch", "round", "--sha", head, "runner", "PASS", shlex.join(PASS))
+    # Historical archives predate receipts. Exercise each revision's own protocol.
+    proof = ("--receipt", pass_id) if "--receipt" in (archive/"bin/branch").read_text() else ()
+    call("branch", "round", "--sha", head, *proof, "runner", "PASS", shlex.join(PASS))
     call("agent", "snapshot", *session, has=(GOAL, FACT, NEXT, f"range {SOURCE} {SPAN}"))
     call("agent", "log", "resume", fail_id,
          has=(f"candidate {head}", "blockers: artifact mismatch", "next: resolve blockers"))

@@ -28,6 +28,13 @@ Replace `.` with a directory to index less. Use the same scope on queries (`--sc
 - Browse `tree`, `symbols`, `docs`, `toc --nested`. Search bodies with `text PHRASE`.
 - Request `--source` for a unique exact name, or replace the query with comma-separated IDs. `section ID --neighbors` shows nearby headings; `--subtree` includes children. `get ID...` batches mixed excerpts.
 - Index both commits with `index refresh . --sha FULL_SHA`. Run `diff BASE_SHA --sha HEAD_SHA --callers`. Confirm findings with pinned Git review.
+- `cite ID --sha SHA` returns physical source coordinates. Replay with `range PATH START-END --sha SHA --hash HASH` even after a move.
 - `bin/agent --help` covers entry points; `bin/agent help` lists indexed queries.
+
+## Local analysis
+
+`index watch . --interval 2` polls until stopped. Check `index watch-status` and `index status`. Use `overview`, `taxonomy`, `coverage`, `doc-impact ID`, `complexity`, `layers src:internal` and `cross OTHER_INDEXED_ROOT` for leads. Binary document lines refer to cached text; PDF needs `pdftotext`. Check omissions before citing.
+
+For compiler evidence, run `node .agent-harness/bin/retrieval/typescript.mjs /absolute/typescript.js a.ts b.ts >target/proof.json` in a clean tree with ignored `target/`. Index that SHA and use `refs ID --sha SHA --evidence target/proof.json`. Supply every project source. `runtime --sha SHA --evidence FILE` takes JSON with `kind: runtime`, `sha`, `hashes` (path to SHA-256), and `rows` of `[definitionPath,line,usePath,line,hits]`. Trust only local producers. Unobserved paths remain unknown.
 
 [Capture and resume](capture.md) · [Limits](limits.md) · [Parity](parity.md) · [Measurements](anima.md)

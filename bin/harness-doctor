@@ -31,28 +31,36 @@ work_root=$(resolve_work_root)
 common_root=$(resolve_common_root "$work_root")
 script_root=$(cd "$here/.." 2>/dev/null && pwd || printf '%s' "$work_root")
 
-if [ -d "$work_root/.agent-harness/.opencode/compact" ]; then
+if [ -d "$work_root/.agent-harness" ]; then
     harness_dir="$work_root/.agent-harness"
-elif [ -d "$common_root/.agent-harness/.opencode/compact" ]; then
+elif [ -d "$common_root/.agent-harness" ]; then
     harness_dir="$common_root/.agent-harness"
-elif [ -d "$script_root/.opencode/compact" ]; then
+elif [ "$script_root" = "$work_root" ]; then
     harness_dir="$script_root"
 else
     echo "harness-doctor: could not locate .agent-harness" >&2
     exit 1
 fi
 
-sha=$(git -C "$harness_dir" rev-parse --short HEAD 2>/dev/null || echo "unknown")
-echo "harness_head: $sha ($harness_dir)"
-
+export GIT_OPTIONAL_LOCKS=0
 exit_code=0
+sha=unknown
+if [ -e "$harness_dir/.git" ]; then
+    sha=$(git -C "$harness_dir" rev-parse --verify HEAD)
+else
+    exit_code=1
+fi
+echo "harness_head: $sha ($harness_dir)"
 
 # 1. Check .opencode/compact/ parity
 local_compact="$work_root/.opencode/compact"
 harness_compact="$harness_dir/.opencode/compact"
 drifted=""
 
-if [ ! -d "$local_compact" ]; then
+cfg=$work_root/.opencode/opencode.jsonc
+if [ ! -e "$local_compact" ] && [ ! -e "$cfg" ]; then
+    echo "compact_parity: skip (not installed)"
+elif [ ! -d "$local_compact" ] || [ ! -d "$harness_compact" ] || [ -L "$local_compact" ]; then
     echo "opencode_compact: DRIFT (missing $local_compact)"
     exit_code=1
 else
@@ -72,11 +80,15 @@ else
             drifted="${drifted}${drifted:+ }extra:$base"
         fi
     done
-    if [ -z "$drifted" ]; then
+    if [ -z "$drifted" ] && diff -qr --no-dereference "$harness_compact" "$local_compact"; then
+        echo "compact_parity: ok"
         echo "opencode_compact: in-sync"
     else
         echo "opencode_compact: DRIFT ($drifted)"
         exit_code=1
+    fi
+    if [ -f "$harness_dir/.opencode/opencode.jsonc" ]; then
+        python3 -I "$harness_dir/bin/check-permissions.py" "$cfg" || exit_code=1
     fi
 fi
 
@@ -84,14 +96,22 @@ fi
 for tool in branch agent; do
     local_bin="$work_root/bin/$tool"
     harness_bin="$harness_dir/bin/$tool"
-    if [ "$work_root" = "$harness_dir" ]; then
+    if [ ! -f "$harness_bin" ] || [ ! -x "$harness_bin" ]; then
+        echo "bin_$tool: DRIFT (missing executable target $harness_bin)"
+        exit_code=1
+    elif [ "$work_root" = "$harness_dir" ]; then
         echo "bin_$tool: canonical"
     elif [ ! -f "$local_bin" ]; then
         echo "bin_$tool: DRIFT (missing $local_bin)"
         exit_code=1
     else
-        lines=$(wc -l < "$local_bin" | tr -d ' ')
-        if [ "$lines" -le 40 ] && grep -q 'exec ' "$local_bin" && grep -Fq ".agent-harness/bin/$tool" "$local_bin"; then
+        hash=$(sha256sum < "$local_bin")
+        if [ ! -x "$local_bin" ] || [ -L "$local_bin" ] || [ -L "$work_root/bin" ]; then
+            echo "bin_$tool: DRIFT (linked or non-executable shim)"
+            exit_code=1
+        elif [ "$tool:${hash%% *}" = agent:decaece0b68d123825531b33c0e7c06812ac64e7321c2aa6219eaef608187861 ] ||
+             [ "$tool:${hash%% *}" = branch:c8125737cb706e633e9d8176c6a098f3a360aca75c2e7c78cbc44388390add46 ] ||
+             [ "$tool:${hash%% *}" = branch:2440e6695c56f7ea272f58a6cfc0588b03f8be0f91b40b589e9371b73cc110db ]; then
             echo "bin_$tool: thin-shim"
         elif cmp -s "$local_bin" "$harness_bin"; then
             echo "bin_$tool: copy (in-sync, consider replacing with thin shim)"
@@ -107,11 +127,13 @@ if [ "$work_root" != "$harness_dir" ]; then
     if [ -e "$harness_dir/.git" ]; then
         if dirty_out=$(git -C "$harness_dir" status --porcelain); then
             if [ -n "$dirty_out" ]; then
+                exit_code=1
                 echo "warn: harness_dirty: local modifications in $harness_dir (move project rules to AGENTS.md or docs/agents/)"
             else
                 echo "harness_dirty: clean"
             fi
         else
+            exit_code=1
             echo "warn: harness_dirty: unable to check git status in $harness_dir"
         fi
     else

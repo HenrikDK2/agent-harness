@@ -40,6 +40,18 @@ def summarize(path,raw,*,code=0,timeout=False,flags=()):
 
 
 class CapturePerf(unittest.TestCase):
+    def test_noisy_failure(self):
+        noise = b"warning: noisy\n  --> other.rs:99:2\n"*100
+        signals = [b"test broken ... FAILED",b"thread 'broken' panicked at src/lib.rs:22:4:",
+                   b"expected 17 overlays",b"error[E0308]: wrong type",b"  --> src/main.rs:11:3"]
+        with TemporaryDirectory() as tmp:
+            raw = START+noise+b"\n".join(signals)+b"\n"+noise+FAIL
+            status,lines = summarize(Path(tmp)/"log",raw,code=101)
+            self.assertEqual(status,("FAILED",0,1,0,200,1))
+            self.assertLessEqual(len(lines),10)
+            for signal in signals:
+                self.assertIn(signal.decode(),"\n".join(lines))
+
     def test_debug_regex_budget(self):
         with TemporaryDirectory() as tmp, patch.object(cargo,"START",wraps=cargo.START) as start, \
                 patch.object(cargo,"RESULT",wraps=cargo.RESULT) as result, \

@@ -1,22 +1,29 @@
 # Recover evidence without rerunning
 
-Only the designated runner may capture an authorized Cargo test in a trusted, warm checkout. Cargo executes project code. Preserve the approved flags and working directory. POSIX process groups and file locks are required.
+Only the runner may capture authorized checks in a trusted, warm checkout. Tests and builds execute project code. Preserve flags and working directory. Requires POSIX process groups and file locks.
 
 ```sh
-# Keep this inner command identical to the ledger's verified_cmd.
+# Use the ledger's exact inner command. On PASS, substitute the returned ID.
 bin/agent run --format cargo-test --timeout 900 -- cargo test --lib --offline
+bin/branch round --sha "$(git rev-parse HEAD)" --receipt ID runner PASS 'cargo test --lib --offline'
 bin/agent log list
 bin/agent log find 'panicked at'
 ```
 
-The ledger's `verified_cmd` is the inner command (`cargo test --lib --offline`), not the `bin/agent run` wrapper. Copy the ID after `log=`. `bin/agent log read ID` shows metadata; `bin/agent log read ID 20-30 47-49` recovers lines under one cap. If tool delivery is truncated, retrieve the remaining ranges from the saved capture; truncated delivery is not a full read. Add `--budget 2000` or `--json`. `--handoff SESSION` selects a runner's session in this worktree. Outside OpenCode the default is `local`. Treat handoffs as private.
+`--format check` covers Cargo build/check/clippy, nextest run, metadata --no-deps, fmt --check, Git diff --check, Node --test (TAP) and Python unittest. For `bin/run cargo` use the same format except fmt; capture needs its fresh child log. See [exact forms](../../../bin/retrieval/checks.py).
 
-Raw merged bytes live under `$XDG_CACHE_HOME/agent-logs` (default `~/.cache/agent-logs`), keyed by worktree and session hashes. Keep up to 32 completed captures per session, 32 MiB each. Exceeding the limit stops the process. A failed capture has no receipt. Logs may contain secrets. Range output decodes UTF-8 with replacement.
+`log read ID` shows metadata; `log batch ID:20-30:47-49 OTHER_ID` batches ranges or metadata. `--handoff SESSION` selects another session in this worktree (default outside OpenCode: `local`). `log import PATH --kind jsonl` accepts local UTF-8 log, json, jsonl or profile files. Search with `log find WORD ID... --scope jsonl`; imports cannot verify.
 
-Process failures retain their code; signals use 128 + signal, timeout 124. Missing summaries, ignored tests and zero passes block verification even after exit zero. Check required suites and prerequisites against the brief. If the wrapper cannot represent the authorized command, use approved direct verification. Never retry silently.
+Private merged logs: `$XDG_CACHE_HOME/agent-logs` (default `~/.cache/agent-logs`), per worktree/session. Keep 32 captures, 32 MiB each. Overflow stops execution; failed capture yields no receipt. Logs may contain secrets. Ranges decode UTF-8 with replacement.
+
+Failures retain exit codes; signals use 128 + signal, timeout 124. Missing summaries, ignored tests and zero passes block verification. Check required suites and prerequisites. Unsupported checks require approved direct verification. Never retry silently.
 
 ## After compaction
 
-Use `bin/agent log resume [ID]` with an existing `bin/branch` ledger. Pass the receipt to check its SHA, clean state, directory and exact command. `log list`, `find` and `read` accept `--kind record` for captured tool results or `--kind profile` for step metrics. Older rows lacking scope are excluded.
+Run the masked result’s `bin/agent log read ID --kind record`. Lost the ID? Use `log find WORD --kind record` or `log list --kind record`. Records contain host-visible text only. Partial captures, missing call IDs and failed writes leave text unmasked. Check original evidence for host omissions.
+
+For runs, records and profiles, repeat the same query with the printed `next` flags (`--offset`, plus `--column` inside long rows). `--limit` counts rows. Keep the log set fixed while paging.
+
+`bin/agent log resume` automatically rechecks ledger evidence, as do status and review. Missing, expired or changed receipts block reuse. Direct attestations lack captured evidence. Open rejects require pinned reviewer ACCEPT with `--clears`. `--kind profile` reads host step metrics.
 
 For indexed reading, pass `--session auto` on each query. `note --focus TASK --fact FACT --next STEP`, `stats` and `snapshot` share that session. Snapshot clears duplicate suppression; `--repeat` forces a reread.
