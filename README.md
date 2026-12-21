@@ -20,12 +20,14 @@ To update:
 .agent-harness/install.sh --update
 ```
 
+If the checkout just upgraded from the two-command installer, run `--update` again with the new installer to remove the obsolete generated shim. Custom scripts are preserved.
+
 ## How it works
 
 The installer adds the shared rules under `.agent-harness/`. Agents read those rules alongside yours. For larger tasks, a lead agent plans the work, workers make changes, and separate agents review and test them.
 
 You can also ask for a [bug and performance pass](docs/agents/workflows/bugs-and-perf.md), an [architecture check](docs/agents/workflows/architecture-drift.md), or a [faster build and test loop](docs/agents/workflows/dev-speed.md). These run only when requested.
 
-See [bin/agent](docs/guides/peek/README.md) for search and test logs, [docs](docs/README.md) for the full guide and [installer options](install.sh) for global setup.
+See [bin/agent](docs/guides/agent/README.md) for search and test logs, [docs](docs/README.md) for the full guide and [installer options](install.sh) for global setup.
 
 Copyright (c) 2026 HenrikDK2 · [PolyForm Noncommercial License 1.0.0](LICENSE)

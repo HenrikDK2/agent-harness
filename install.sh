@@ -11,7 +11,7 @@ usage() {
 Usage: install.sh [options]
 
 Options:
-  (default)    Add/update .agent-harness, copy AGENTS.md, link CLAUDE.md, install bin/branch, bin/agent & bin/peek shims, and wire hooks
+  (default)    Add/update .agent-harness, copy AGENTS.md, link CLAUDE.md, install bin/branch and bin/agent shims, and wire hooks
   --opencode   Also copy .opencode/ with rewritten .agent-harness paths
   --global     Clone or update global checkout in ${XDG_CONFIG_HOME:-~/.config}/agent-harness
   --update     Update .agent-harness (or global checkout with --global) and refresh .opencode/compact/ if present
@@ -37,15 +37,10 @@ sync_opencode_compact() {
   fi
 }
 
-install_shim() {
+with_shim() {
   tool="$1"
-  dest="bin/$tool"
-  if [ -e "$dest" ] || [ -L "$dest" ]; then
-    echo "skip: $dest exists"
-    return 0
-  fi
-  mkdir -p bin
-  cat > "$dest" <<EOF
+  shift
+  "$@" <<EOF
 #!/bin/sh
 # Worktree-safe shim for .agent-harness/bin/$tool
 set -eu
@@ -67,8 +62,27 @@ fi
 echo "$tool: could not locate .agent-harness/bin/$tool" >&2
 exit 127
 EOF
+}
+
+install_shim() {
+  dest="bin/$1"
+  if [ -L bin ] || [ -e "$dest" ] || [ -L "$dest" ]; then
+    echo "skip: $dest or linked bin exists"
+    return 0
+  fi
+  mkdir -p bin
+  with_shim "$1" cat > "$dest"
   chmod +x "$dest"
   echo "installed shim: $dest"
+}
+
+retire_legacy_shim() {
+  # Never follow a consumer link or delete a modified shim.
+  if [ ! -L bin ] && [ ! -L bin/peek ] && [ -f bin/peek ] &&
+     with_shim peek cmp -s - bin/peek; then
+    rm bin/peek
+    echo "removed obsolete shim: bin/peek"
+  fi
 }
 
 verify_compact_parity() {
@@ -218,6 +232,7 @@ if [ "$do_update" -eq 1 ]; then
   old_sha=$(git -C "$HARNESS_DIR" rev-parse --short HEAD 2>/dev/null || true)
   update_checkout "$HARNESS_DIR"
   install_shim agent
+  retire_legacy_shim
   new_sha=$(git -C "$HARNESS_DIR" rev-parse --short HEAD 2>/dev/null || true)
   if [ -n "$old_sha" ] && [ -n "$new_sha" ]; then
     if [ "$old_sha" = "$new_sha" ]; then
@@ -271,7 +286,6 @@ fi
 
 install_shim branch
 install_shim agent
-install_shim peek
 
 if [ -e .agents/hooks.json ] || [ -L .agents/hooks.json ]; then
   echo "skip: .agents/hooks.json exists"

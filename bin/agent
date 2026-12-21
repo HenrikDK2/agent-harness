@@ -29,15 +29,15 @@ is_pos_int() {
 
 require_file() {
     if [ ! -e "$1" ]; then
-        echo "peek: file not found: $1" >&2
+        echo "agent: file not found: $1" >&2
         exit 1
     fi
     if [ ! -f "$1" ]; then
-        echo "peek: not a regular file: $1" >&2
+        echo "agent: not a regular file: $1" >&2
         exit 1
     fi
     if [ ! -r "$1" ]; then
-        echo "peek: file not readable: $1" >&2
+        echo "agent: file not readable: $1" >&2
         exit 1
     fi
 }
@@ -62,11 +62,11 @@ case $cmd in
                 *-*)
                     start=${2%%-*}
                     end=${2#*-}
-                    case $end in *-*) echo "peek: invalid range: $2" >&2; exit 2 ;; esac
+                    case $end in *-*) echo "agent: invalid range: $2" >&2; exit 2 ;; esac
                     [ -n "$end" ] || end=$((start + MAX_LINES - 1))
                     ;;
                 *)
-                    echo "peek: expected start end or start-end range, got: $2" >&2
+                    echo "agent: expected start end or start-end range, got: $2" >&2
                     usage >&2
                     exit 2
                     ;;
@@ -77,11 +77,11 @@ case $cmd in
         fi
         require_file "$file"
         if ! is_pos_int "$start" || ! is_pos_int "$end"; then
-            echo "peek: start and end must be positive integers" >&2
+            echo "agent: start and end must be positive integers" >&2
             exit 2
         fi
         if [ "$end" -lt "$start" ]; then
-            echo "peek: end ($end) must be >= start ($start)" >&2
+            echo "agent: end ($end) must be >= start ($start)" >&2
             exit 2
         fi
         cap_end=$((start + MAX_LINES - 1))
@@ -134,7 +134,7 @@ case $cmd in
             } else if (more_lines && capped_lines) {
                 printf "... [truncated: capped at %d lines; pass %d as next start]\n", max_lines, e + 1
             } else if (printed == 0) {
-                printf "peek: %s has %d line(s) (requested %d-%d)\n", fname, NR, s, e
+                printf "agent: %s has %d line(s) (requested %d-%d)\n", fname, NR, s, e
             }
         }' "$file"
         ;;
@@ -143,7 +143,7 @@ case $cmd in
         pattern=$1
         shift
         if [ -z "$pattern" ]; then
-            echo "peek: pattern must not be empty" >&2
+            echo "agent: pattern must not be empty" >&2
             exit 2
         fi
         if [ $# -eq 0 ]; then
@@ -151,12 +151,14 @@ case $cmd in
         fi
         for target in "$@"; do
             if [ ! -e "$target" ]; then
-                echo "peek: path not found: $target" >&2
+                echo "agent: path not found: $target" >&2
                 exit 1
             fi
         done
-        errf=$(mktemp "${TMPDIR:-/tmp}/peek.XXXXXX")
-        trap 'rm -f "$errf"' EXIT HUP INT TERM
+        errf=$(mktemp "${TMPDIR:-/tmp}/agent.XXXXXX")
+        # PERF: CLI1 — one cleanup on every exit.
+        trap 'rm -f "$errf"' EXIT
+        trap 'exit 2' HUP INT TERM
         usage_find_cap() {
             LC_ALL=C awk -v max="$MAX_MATCHES" -v max_bytes="$MAX_BYTES" '
                 BEGIN {
@@ -202,10 +204,8 @@ case $cmd in
         fi
         if [ -s "$errf" ]; then
             awk '{ print }' "$errf" >&2
-            rm -f "$errf"
             exit 2
         fi
-        rm -f "$errf"
         if [ "$find_rc" -ne 0 ]; then
             exit "$find_rc"
         fi
@@ -221,13 +221,7 @@ case $cmd in
             *.go) mode=go ;;
             *.js | *.jsx | *.ts | *.tsx | *.mjs | *.cjs) mode=js ;;
             *.sh | *.bash | *.zsh) mode=sh ;;
-            *)
-                first=$(awk 'NR == 1 { print; exit }' "$file")
-                case $first in
-                    '#!'*sh* | '#!'*bash* | '#!'*zsh*) mode=sh ;;
-                    *) mode=generic ;;
-                esac
-                ;;
+            *) mode=generic ;;
         esac
         LC_ALL=C awk \
             -v mode="$mode" \
@@ -263,6 +257,7 @@ case $cmd in
             bytes += len
             count++
         }
+        NR == 1 && mode == "generic" && /^#!.*sh/ { mode = "sh" }
         mode == "md" {
             if (match($0, /^ {0,3}(`{3,}|~{3,})/)) {
                 mark=substr($0,1,RLENGTH)
@@ -322,6 +317,7 @@ case $cmd in
         }' "$file"
         ;;
     *)
-        exec python3 -IB "$(dirname "$0")/retrieval/peek.py" "$cmd" "$@"
+        case $0 in */*) here=${0%/*} ;; *) here=. ;; esac
+        exec python3 -IB "$here/retrieval/cli.py" "$cmd" "$@"
         ;;
 esac

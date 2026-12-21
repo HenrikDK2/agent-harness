@@ -8,7 +8,7 @@ bin/agent outline src/lib.rs
 bin/agent read src/lib.rs 12-36
 ```
 
-These need a POSIX shell, awk and rg or grep. `bin/peek` forwards these three commands. Keep using full native reads for instructions.
+These need a POSIX shell, awk and rg or grep. Keep using full native reads for instructions.
 
 ## Repeated questions
 

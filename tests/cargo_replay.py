@@ -56,7 +56,7 @@ with tempfile.TemporaryDirectory() as work:
                 # Optimistic baseline: host already retained the full merged stream.
                 archived = Path(work)/"host.log"
                 archived.write_bytes(raw)
-                more,cost = measure(["bin/peek","find",needle.decode(),archived],0)
+                more,cost = measure(["bin/agent","find",needle.decode(),archived],0)
                 visible += more
                 ms += cost
                 calls += 1

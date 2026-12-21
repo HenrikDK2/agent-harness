@@ -1,6 +1,0 @@
-#!/bin/sh
-# Legacy inspection only. Never dispatch capture through a read permission.
-case ${1:-} in
-    read|find|outline|-h|--help) exec "$(dirname "$0")/agent" "$@" ;;
-    *) echo "Use bin/agent --help (peek supports read, find, outline)" >&2; exit 2 ;;
-esac

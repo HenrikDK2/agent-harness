@@ -44,11 +44,11 @@ test("allows cat, sed, head, tail when used as arguments, commit messages, or te
     'git commit -m "fix cat and head handling in shell guard"',
     "git commit -m 'replace sed/tail globs with token parser'",
     "cargo test test_head_and_tail_latency",
-    "bin/peek find 'cat|sed|head|tail' .opencode/",
+    "bin/agent find 'cat|sed|head|tail' .opencode/",
     "git rev-parse HEAD",
     "git diff --stat origin/main...HEAD",
     "echo 'do not run $(cat foo) in single quotes'",
-    "bin/peek read src/cat.rs 1 40",
+    "bin/agent read src/cat.rs 1 40",
     "ls -la ./tail_dir/head_file",
     "nice -n 10 echo head",
     "env -u FOO echo cat",
@@ -75,7 +75,7 @@ test("consumer inspection hook redirects searches without blocking review, full 
   for (const tool of ["grep","glob"]) assert.ok(checkInspection(tool, {}).blocked)
   assert.equal(checkInspection("read", {path:"AGENTS.md"}).blocked,false)
   for (const command of [
-    "git show abcd1234:file", "git diff abcd1234..1234abcd", "bin/peek find grep",
+    "git show abcd1234:file", "git diff abcd1234..1234abcd", "bin/agent find grep",
     "npm test -- --grep name", "sh scripts/test.sh", "git log --grep=foo", "command -v rg",
   ]) assert.equal(checkInspection("bash", {command}).blocked,false,command)
 })

@@ -9,7 +9,7 @@ cd "$root"
 echo "check-harness: $root"
 
 # 1. Shell syntax checks
-for f in bin/branch bin/peek bin/agent bin/harness-doctor bin/sync-harness bin/check-harness install.sh; do
+for f in bin/branch bin/agent bin/harness-doctor bin/sync-harness bin/check-harness install.sh; do
     [ -f "$f" ] && sh -n "$f"
 done
 echo "ok: shell syntax"
@@ -26,11 +26,13 @@ else
     echo "skip: node unavailable for compact tests"
 fi
 
-python3 tests/peek.py
+python3 tests/agent.py
+python3 tests/capture_perf.py
+python3 tests/retrieval_perf.py
 
 # 3. Docs, links, reachability, word budgets, stale roles, config/number parity, and CLI smoke tests
 python3 - <<'PY'
-import json, pathlib, re, subprocess, sys, tempfile
+import hashlib, json, pathlib, re, shutil, subprocess, sys, tempfile
 from collections import deque
 
 root = pathlib.Path(".")
@@ -75,7 +77,7 @@ for f in sorted((root / "docs").glob("*.md")):
 # Word caps (doc-audit.md: warn >=340, fail >400)
 md_agent = sorted((root / "docs/agents").rglob("*.md"))
 docs_index = root / "docs/README.md"
-md_docs = list(md_agent) + sorted((root / "docs/guides/peek").glob("*.md")) + ([docs_index] if docs_index.is_file() else [])
+md_docs = list(md_agent) + sorted((root / "docs/guides/agent").glob("*.md")) + ([docs_index] if docs_index.is_file() else [])
 for f in md_docs:
     words = len(f.read_text(encoding="utf-8").split())
     if words > 400:
@@ -128,7 +130,7 @@ scan_paths = (
         root / "AGENTS.md.template",
         root / ".opencode/opencode.jsonc",
         root / "bin/branch",
-        root / "bin/peek",
+        root / "bin/agent",
         root / "bin/harness-doctor",
         root / "bin/sync-harness",
         root / "install.sh",
@@ -196,7 +198,7 @@ for prov in ("anthropic.md", "google.md", "openai.md"):
 
 # Number parity (200k compact, 90k Haiku cliff, 400 lines / 8,000 bytes tool caps)
 logic_text = (root / ".opencode/compact/logic.ts").read_text(encoding="utf-8")
-peek_text = (root / "bin/agent").read_text(encoding="utf-8")
+agent_text = (root / "bin/agent").read_text(encoding="utf-8")
 shared_text = (root / "docs/agents/rules/shared.md").read_text(encoding="utf-8")
 opencode_doc = (root / "docs/agents/providers/opencode.md").read_text(encoding="utf-8")
 branch_text = (root / "bin/branch").read_text(encoding="utf-8")
@@ -204,14 +206,14 @@ if "THRESHOLD = 200_000" not in logic_text or "200k" not in shared_text:
     errors.append("number parity mismatch: 200k compaction threshold")
 if "HAIKU_THRESHOLD = 90_000" not in logic_text or "90_000" not in opencode_doc or "90_000" not in branch_text:
     errors.append("number parity mismatch: 90k Haiku cliff threshold")
-if cfg.get("tool_output", {}).get("max_lines") != 400 or "MAX_LINES=400" not in peek_text:
+if cfg.get("tool_output", {}).get("max_lines") != 400 or "MAX_LINES=400" not in agent_text:
     errors.append("number parity mismatch: 400 max lines")
-if cfg.get("tool_output", {}).get("max_bytes") != 8000 or "MAX_BYTES=8000" not in peek_text:
+if cfg.get("tool_output", {}).get("max_bytes") != 8000 or "MAX_BYTES=8000" not in agent_text:
     errors.append("number parity mismatch: 8000 max bytes")
 
 # CLI smoke checks (isolated tempdir)
 branch_bin = str((root / "bin/branch").resolve())
-peek_bin = str((root / "bin/peek").resolve())
+agent_bin = str((root / "bin/agent").resolve())
 with tempfile.TemporaryDirectory() as td:
     tmp = pathlib.Path(td)
     subprocess.run(["git", "-C", td, "init", "-q", "-b", "main"], check=True)
@@ -328,40 +330,40 @@ with tempfile.TemporaryDirectory() as td:
     if "compactions=0 stuck=0" not in mout_awk:
         errors.append(f"bin/branch awk metrics matched non-exact trueish bool: {mout_awk}")
 
-    # bin/peek read/find/outline strict <=8000 byte cap & invalid regex error
+    # bin/agent read/find/outline strict <=8000 byte cap & invalid regex error
     minified = tmp / "min.js"
     minified.write_text("NEEDLE" + "x" * 12000 + "\n")
-    pout = subprocess.check_output([peek_bin, "find", "NEEDLE", str(minified)], text=True)
+    pout = subprocess.check_output([agent_bin, "find", "NEEDLE", str(minified)], text=True)
     if len(pout.encode("utf-8")) > 8000 or "capped at 8000 bytes" not in pout:
-        errors.append(f"bin/peek find exceeded 8000 bytes: {len(pout.encode('utf-8'))}")
-    rout = subprocess.check_output([peek_bin, "read", str(minified), "1", "10"], text=True)
+        errors.append(f"bin/agent find exceeded 8000 bytes: {len(pout.encode('utf-8'))}")
+    rout = subprocess.check_output([agent_bin, "read", str(minified), "1", "10"], text=True)
     if len(rout.encode("utf-8")) > 8000 or "capped at 8000 bytes" not in rout:
-        errors.append(f"bin/peek read exceeded 8000 bytes: {len(rout.encode('utf-8'))}")
+        errors.append(f"bin/agent read exceeded 8000 bytes: {len(rout.encode('utf-8'))}")
     big_md = tmp / "big.md"
     big_md.write_text("# " + "H" * 12000 + "\n")
-    oout = subprocess.check_output([peek_bin, "outline", str(big_md)], text=True)
+    oout = subprocess.check_output([agent_bin, "outline", str(big_md)], text=True)
     if len(oout.encode("utf-8")) > 8000 or "outline capped at" not in oout:
-        errors.append(f"bin/peek outline exceeded 8000 bytes: {len(oout.encode('utf-8'))}")
-    bad_re = subprocess.run([peek_bin, "find", "[unclosed", str(minified)], capture_output=True, text=True)
+        errors.append(f"bin/agent outline exceeded 8000 bytes: {len(oout.encode('utf-8'))}")
+    bad_re = subprocess.run([agent_bin, "find", "[unclosed", str(minified)], capture_output=True, text=True)
     if bad_re.returncode != 2:
-        errors.append(f"bin/peek find invalid regex expected rc=2, got {bad_re.returncode}")
-    # bin/peek read shorthand (start-end), default bounded read, multi-path find, and no-match rc=1
+        errors.append(f"bin/agent find invalid regex expected rc=2, got {bad_re.returncode}")
+    # bin/agent read shorthand (start-end), default bounded read, multi-path find, and no-match rc=1
     f1 = tmp / "f1.md"
     f2 = tmp / "f2.md"
     f1.write_text("# One\nline2\nline3\n")
     f2.write_text("# Two\nline2\n")
-    r_dash = subprocess.check_output([peek_bin, "read", str(f1), "1-2"], text=True)
+    r_dash = subprocess.check_output([agent_bin, "read", str(f1), "1-2"], text=True)
     if "1: # One" not in r_dash or "2: line2" not in r_dash or "line3" in r_dash:
-        errors.append(f"bin/peek read start-end mismatch: {r_dash!r}")
-    r_all = subprocess.check_output([peek_bin, "read", str(f1)], text=True)
+        errors.append(f"bin/agent read start-end mismatch: {r_dash!r}")
+    r_all = subprocess.check_output([agent_bin, "read", str(f1)], text=True)
     if "3: line3" not in r_all:
-        errors.append(f"bin/peek read default range mismatch: {r_all!r}")
-    f_multi = subprocess.check_output([peek_bin, "find", "^#", str(f1), str(f2)], text=True)
+        errors.append(f"bin/agent read default range mismatch: {r_all!r}")
+    f_multi = subprocess.check_output([agent_bin, "find", "^#", str(f1), str(f2)], text=True)
     if "# One" not in f_multi or "# Two" not in f_multi:
-        errors.append(f"bin/peek find multi-path mismatch: {f_multi!r}")
-    f_miss = subprocess.run([peek_bin, "find", "NO_SUCH_TOKEN_XYZ", str(f1), str(f2)], capture_output=True, text=True)
+        errors.append(f"bin/agent find multi-path mismatch: {f_multi!r}")
+    f_miss = subprocess.run([agent_bin, "find", "NO_SUCH_TOKEN_XYZ", str(f1), str(f2)], capture_output=True, text=True)
     if f_miss.returncode != 1:
-        errors.append(f"bin/peek find no-match expected rc=1, got {f_miss.returncode}")
+        errors.append(f"bin/agent find no-match expected rc=1, got {f_miss.returncode}")
 
     # install.sh AGENTS.md.template rewrite must rewrite only ](docs/agents/ links, preserving project-local overlays
     install_text = (root / "install.sh").read_text(encoding="utf-8")
@@ -416,6 +418,18 @@ with tempfile.TemporaryDirectory() as td:
     (upd_consumer / ".opencode/compact").mkdir(parents=True)
     (upd_consumer / ".opencode/compact/stale.ts").write_text("old\n", encoding="utf-8")
     # Advance upstream with a rule doc change
+    shutil.copytree(root / "bin", upd_up / "bin")
+    legacy = upd_consumer / "bin/peek"
+    legacy.parent.mkdir()
+    # Pin the original installer bytes independently of the migration check.
+    fresh = tmp / "fresh"
+    (fresh / ".agent-harness").mkdir(parents=True)
+    shutil.copy(root / "AGENTS.md.template", fresh / ".agent-harness")
+    subprocess.run([(root / "install.sh").resolve()], cwd=fresh, capture_output=True, check=True)
+    original = (fresh / "bin/agent").read_bytes().replace(b"bin/agent",b"bin/peek").replace(b"agent: could",b"peek: could")
+    assert hashlib.sha256(original).hexdigest() == "c6eceaa99c493d4372034064b21fc30344333f46b626c36e465e25b73040c484"
+    legacy.write_bytes(original)
+    legacy.chmod(0o755)
     (upd_up / "docs/agents/rules/shared.md").write_text("# Shared\nv2\n", encoding="utf-8")
     subprocess.run(["git", "-C", str(upd_up), "add", "-A"], check=True)
     subprocess.run(["git", "-C", str(upd_up), "commit", "-q", "-m", "v2"], check=True)
@@ -423,17 +437,32 @@ with tempfile.TemporaryDirectory() as td:
     if upd_res.returncode != 0:
         errors.append(f"install.sh --update failed: rc={upd_res.returncode} out={upd_res.stdout!r} err={upd_res.stderr!r}")
     else:
+        if legacy.exists() or legacy.is_symlink():
+            errors.append("update left generated legacy shim")
+        for args, expected in [(("read","tracked.txt"), "1: clean"), (("help",), "index")]:
+            result = subprocess.run(["bin/agent",*args], cwd=upd_consumer, capture_output=True, text=True)
+            if result.returncode or expected not in result.stdout:
+                errors.append(f"updated consumer {args}: {result!r}")
         for needle in ("compact_parity: ok", "compact_tests: ok (1 passed)", "diff_check: ok", "RE-READ: .agent-harness/docs/agents/rules/shared.md"):
             if needle not in upd_res.stdout:
                 errors.append(f"install.sh --update missing '{needle}': {upd_res.stdout!r}")
         if (upd_consumer / ".opencode/compact/stale.ts").exists():
             errors.append("install.sh --update did not prune stale.ts")
+    legacy.write_bytes(original+b"\n")
     upd_res2 = subprocess.run([str((root / "install.sh").resolve()), "--update"], cwd=str(upd_consumer), capture_output=True, text=True)
+    if legacy.read_bytes() != original+b"\n":
+        errors.append("update changed custom shim")
+    legacy.unlink()
+    source = tmp / "user-owned"
+    source.write_bytes(original)
+    legacy.symlink_to(source)
     if upd_res2.returncode != 0 or "RE-READ: none" not in upd_res2.stdout or "(up-to-date)" not in upd_res2.stdout:
         errors.append(f"install.sh --update up-to-date mismatch: rc={upd_res2.returncode} out={upd_res2.stdout!r}")
     # Unrelated whitespace error must still fail rc!=0 while still emitting RE-READ:
     (upd_consumer / "tracked.txt").write_text("dirty   \n", encoding="utf-8")
     upd_dirty = subprocess.run([str((root / "install.sh").resolve()), "--update"], cwd=str(upd_consumer), capture_output=True, text=True)
+    if not legacy.is_symlink() or source.read_bytes() != original:
+        errors.append("update touched linked shim")
     if upd_dirty.returncode == 0 or "RE-READ: none" not in upd_dirty.stdout:
         errors.append(f"install.sh --update dirty diff ordering mismatch: rc={upd_dirty.returncode} out={upd_dirty.stdout!r}")
 
