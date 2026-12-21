@@ -1,4 +1,4 @@
-"""CAP1: deterministic work bounds and output parity for capture and log lookup."""
+"""CAP1/CAP2: deterministic work bounds and output parity for capture and log lookup."""
 from contextlib import contextmanager
 import json
 import os
@@ -40,6 +40,37 @@ def summarize(path,raw,*,code=0,timeout=False,flags=()):
 
 
 class CapturePerf(unittest.TestCase):
+    def test_debug_regex_budget(self):
+        with TemporaryDirectory() as tmp, patch.object(cargo,"START",wraps=cargo.START) as start, \
+                patch.object(cargo,"RESULT",wraps=cargo.RESULT) as result, \
+                patch.object(cargo,"EVIDENCE",wraps=cargo.EVIDENCE) as evidence:
+            debug = (b"DEBUG module: "+b"x"*80+b"\n")*100000
+            self.assertEqual(summarize(Path(tmp)/"log",START+debug+PASS),(("PASS",1,0,0,0,1),[]))
+            self.assertEqual(start.mock_calls,[call.match("running 1 test")])
+            self.assertEqual(result.mock_calls,[call.match(PASS.decode().rstrip())])
+            self.assertEqual(evidence.mock_calls,[])
+
+    def test_suite_order_and_counts(self):
+        two = b"running 2 tests\n"
+        double = PASS.replace(b"1 passed",b"2 passed")
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp)/"log"
+            for raw in (START+double+two+PASS, START+two+PASS+double, PASS+START+two+double):
+                with self.subTest(raw=raw):
+                    self.assertEqual(summarize(path,raw)[0],("BLOCKED",3,0,0,0,2))
+                    self.assertEqual(summarize(path,raw,code=1)[0],("FAILED",3,0,0,0,2))
+            ignored = double.replace(b"0 ignored",b"1 ignored")
+            self.assertEqual(summarize(path,START+ignored+two+PASS)[0],("BLOCKED",3,0,1,0,2))
+            self.assertEqual(summarize(path,START+PASS+two+double),(("PASS",3,0,0,0,2),[]))
+
+    def test_unicode_diagnostics(self):
+        lines = ["erroré","error!","\u2003left: λ","x right:","  right:", "failures:",
+                 "x --> y","x FAILED","thread panicked at x","context"]
+        with TemporaryDirectory() as tmp:
+            raw = "running １ test\n"+"\n".join(lines)+"\n"
+            expected = [f"{i}: {line}" for i,line in enumerate(lines,2) if i not in (2,5)]
+            self.assertEqual(summarize(Path(tmp)/"log",raw.encode()+PASS),(("PASS",1,0,0,0,1),expected))
+
     def test_summary_work(self):
         with TemporaryDirectory() as tmp, patch.object(cargo,"re",wraps=cargo.re) as dispatch, \
                 patch.object(cargo,"ANSI",wraps=cargo.ANSI) as ansi, \
