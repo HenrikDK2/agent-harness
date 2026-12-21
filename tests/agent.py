@@ -225,6 +225,11 @@ class Consumer(unittest.TestCase):
         self.assertEqual(self.agent("find","hit","f00.txt","f01.txt").splitlines(),
                          ["@ f00.txt",*(f"{n+1}:hit 0 {n}" for n in range(3)),
                           "@ f01.txt",*(f"{n+1}:hit 1 {n}" for n in range(3))])
+        # Overlapping paths list each file once.
+        (self.repo/"sub").mkdir()
+        (self.repo/"sub"/"n.txt").write_text("nested\nnested\n")
+        self.assertEqual(self.agent("find","nested","sub","."),"@ sub/n.txt\n1:nested\n2:nested\n")
+        self.assertEqual(self.agent("find","nested",".","sub","-l"),"2 ./sub/n.txt\n")
         (self.repo/"many.txt").write_text("hit\n"*500)
         out = self.agent("find","hit",".")
         self.assertEqual(out.count("@ "),31)
@@ -732,7 +737,7 @@ esac
         # -F with a pattern that only makes sense as a regex.
         for form in ("deep_call\\(1","zzz|deep_call"):
             found = self.agent("find",form,"-F")
-            self.assertTrue(hit in found and "no such literal text; searched as a regex" in found,form)
+            self.assertTrue(hit in found and "these are regex matches; the literal text of -F is absent" in found,form)
         self.assertNotIn("searched as",self.agent("find","deep_call(1","-F"))
         found = self.agent("find","deep_call","deep.py",fail=True)
         self.assertIn("did you mean pkg/deep.py",found)

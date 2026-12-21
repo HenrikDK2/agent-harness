@@ -1,24 +1,34 @@
 # Request cost
 
-## Compaction ceiling
+## Results: `5e0ebef` → current
 
-The plugin asks for compaction at 200k tokens (Claude Haiku 90k). On models with about 272k of input the host prepares a summary earlier, near 190k, without an event. The plugin now ignores that preparation, so its request fires on time and reuses the prepared summary. Before, the session grew to the host's own limit.
+| Measured | Before | After |
+|---|---|---|
+| Six navigation questions, replayed | 13 steps, 19.2 kB | 6 steps, 17.9 kB |
+| 31 chosen slips, useful first answer | 3 (3 false `absent`) | 30 |
+| Tool text per request, bytes: lead | 8,421 | 7,740 |
+| runner, workers | 8,396 | 5,741 |
+| reviewer / scout | 6,281 / 5,948 | 3,626 / 3,881 |
 
-## Text per request
+System text grew 41–74 bytes per role.
 
-Astra and Claude get the same reviewed short tool descriptions when the host's text matches a known hash. Subagents lose the MCP list and read tools if the session starts with no MCP server in the config, even a disabled one; the choice then stays fixed. `git ls-files` output is grouped by folder with every name kept, up to 2,000 bytes; longer lists keep the recoverable excerpt.
+**Blind trial.** Twelve Haiku agents, five on the old version, each answered ten questions. Steps were equal (8.5), because models batch calls, so replayed steps overstate the gain. New text fell 13%. Estimated cost fell 3%, within noise: **no proven saving**. One old-version agent called an existing function absent, because `find` skipped hidden folders.
 
-## Broken edits
+**Slower.** `find` in a tree of 2,000 files: 14 → 28 ms. Sorting makes equal calls return equal text and names every matching file; a repeated search costs far more. No other command lost over 5% and 2 ms.
 
-After `edit`, `write` or `patch`, the plugin parses Python, shell and JavaScript/TypeScript files. A file that parsed before and no longer does adds one line to that result: `new syntax error: PATH:LINE MESSAGE`. It never runs project code, stops after two seconds, and otherwise adds nothing.
+## What the plugin changes
 
-## Optional: longer cache life
-
-Both settings are off. No paid test has shown a gain yet. `bin/branch metrics --tools` shows what idle gaps cost you. Put them in `.opencode/opencode.jsonc`.
-
-- `"warming": { "duration": "30 minutes" }`: the host pings an idle top-level session shortly before its cache expires. The plugin shapes pings like normal turns, so they match the cached prefix. Each ping is billed as one cached read.
-- `"providers": { "anthropic": { "settings": { "cache": { "ttl": "1h" } } } }`: Claude keeps the cache for an hour, but every write costs 2x input instead of 1.25x. It applies to the whole provider and is ignored inside a variant. For one agent, define a model alias with this setting. Not tested with the `claude-agent` login. Reports then use the one-hour price and idle limit.
+- **Compaction at 200k** (Haiku 90k). On models with about 272k of input the host prepares a summary near 190k without an event. The plugin ignores that preparation, so its request fires on time and reuses the summary.
+- **Short tool descriptions** for Astra and Claude, when the host's text matches a known hash.
+- **MCP list and read tools** leave subagents if a session starts with no MCP server in the config, even a disabled one.
+- **`git ls-files`** is grouped by folder with every name kept, up to 2,000 bytes; longer lists keep the recoverable excerpt.
+- **Broken edits.** After `edit`, `write` or `patch` a Python, shell, JavaScript or TypeScript file that stopped parsing adds `new syntax error: PATH:LINE MESSAGE`. It never runs project code.
 
 ## Tried without gain
 
-- Clipped shell output needed no new check: its text already marks it partial.
+- Listing `-F` in the help: models added it to regexes (13 of 197 calls; 0 of 76 once removed).
+- Clipped shell output already marks itself partial; no check needed.
+- Shortening `edit` was estimated, not built: 150 tokens save $0.001 per worker, less than one failed edit costs.
+- Outside studies, not repeated here: compressing or pruning old results raised total cost.
+
+[Longer cache life](cache.md#optional-longer-cache-life) · [Paid test plan](paid-test.md)

@@ -9,7 +9,7 @@ MAX_MATCHES=100
 usage() {
     awk 'BEGIN {
         print "usage:"
-        print "  bin/agent read FILE [START-END] | read FILE:A-B OTHER:C-D | find REGEX [PATH...] [-i] [-F] [-l] [-C N] [-g GLOB] | outline FILE..."
+        print "  bin/agent read FILE [START-END] | read FILE:A-B OTHER:C-D | find REGEX [PATH...] [-i] [-l] [-C N] [-g GLOB] | outline FILE..."
         print "  bin/agent index refresh|status|resolve|invalidate [SCOPE] [--file FILE (refresh only)] [--sha FULL]"
         print "  bin/agent symbol QUERY SCOPE [--source] | section QUERY [SCOPE] [--neighbors] [--subtree]"
         print "  bin/agent context QUERY SCOPE --budget BYTES"
@@ -445,7 +445,13 @@ case $cmd in
                     if (match(part, /[\300-\377][\200-\277]*$/)) part = substr(part, 1, RSTART - 1)
                     return (from > 1 ? "..." : "") part "... [line of " size " bytes]"
                 }
-                function start_file(path) {
+                # Overlapping operands such as "bin ." reach a file twice; it is listed once.
+                function start_file(path,    plain) {
+                    current = plain = path
+                    sub(/^(\.\/)+/, "", plain)
+                    again = plain in seen
+                    if (again) return
+                    seen[plain] = 1
                     nf++
                     name[nf] = path
                     held[nf] = count[nf] = 0
@@ -529,9 +535,10 @@ case $cmd in
                         if (fresh) { start_file($0); fresh = 0; next }
                     } else if (match($0, /:[0-9]+:/)) {
                         path = substr($0, 1, RSTART - 1)
-                        if (!nf || path != name[nf]) start_file(path)
+                        if (!nf || path != current) start_file(path)
                         $0 = substr($0, RSTART + 1)
                     } else if (!nf) start_file(".")
+                    if (again) next
                     total++
                     count[nf]++
                     if (total > most) exit
@@ -610,7 +617,7 @@ case $cmd in
         case " $*" in *.agent-harness*) harness=.git ;; *) harness=.agent-harness ;; esac
         if command -v rg >/dev/null 2>&1; then have_rg=1; else have_rg=0; fi
         if [ "$have_rg" -eq 0 ]; then
-            case $glob in *[/{]*) echo "agent: without rg, -g takes a file name pattern such as *.py" >&2; exit 2 ;; esac
+            case $glob in *[/{]* | !*) echo "agent: without rg, -g takes a file name pattern such as *.py" >&2; exit 2 ;; esac
         fi
         # $flags holds only the fixed words above, so it may split.
         search() {
@@ -641,7 +648,7 @@ case $cmd in
                     *-F*[\\\|]*)
                         cause=
                         flags=$(printf '%s' "$flags" | sed 's/-F//g')
-                        retry='no such literal text; searched as a regex'
+                        retry='these are regex matches; the literal text of -F is absent'
                         ;;
                     *-F*) ;;
                     *\\\|*)
