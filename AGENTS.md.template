@@ -1,6 +1,8 @@
 # <project> agent rules
 
-**Initial thread = `lead`.** Unless spawned otherwise, read **full files via read tool** (never `outline`/`find`): [shared](docs/agents/rules/shared.md), [shared-shell](docs/agents/rules/shared-shell.md), [lead](docs/agents/roles/lead.md), [planning](docs/agents/rules/planning.md), [token-quality](docs/agents/rules/token-quality.md), active provider (`docs/agents/providers/`: `anthropic.md`|`openai.md`|`google.md`), `## Project extensions`. Subagents read `shared.md` + role prompt in full. Never report ready until read; failed read → `BLOCKED <path>`. Other docs: `<docs-index>`.
+Before reporting ready, read in full via `read` (never `outline`/`find`); failure → `BLOCKED <path>`.
+- All: [shared](docs/agents/rules/shared.md) and role prompt.
+- Initial thread (`lead`): [lead](docs/agents/roles/lead.md), [shared-shell](docs/agents/rules/shared-shell.md), [planning](docs/agents/rules/planning.md), [token-quality](docs/agents/rules/token-quality.md), active `docs/agents/providers/{anthropic,openai,google}.md`, Project extensions.
 
 ## Project bindings
 
@@ -14,18 +16,15 @@
 | `<docs-index>` | `docs/README.md` |
 
 ## Work
-- Follow [Tool use](docs/agents/rules/shared.md#tool-use).
-- Investigate first; verify APIs vs. source, never memory.
-- Keep `docs/` structured (`architecture/`, `development/`, `reference/<sdk>/`, `guides/`, `agents/`) + `docs/README.md`; scannable, token-lean. `.opencode/`/`.claude/` hold settings only; rules/prompts live in `docs/agents/`.
-- Place code in owning layer (`<architecture-doc>`); update owning doc together.
-- **Naming:** domain/format only—never `utils`/`helpers`/`misc`/`common`.
-- Never weaken checks, raise limits, loosen tests (report conflicts), hide errors, or invent numbers (`unknown`/`n/a`).
+- Investigate first; verify APIs against source.
+- Use the owning layer (`<architecture-doc>`); update its docs together. Maintain `docs/README.md` and `docs/{architecture,development,reference/<sdk>,guides,agents}/`. Rules/prompts: `docs/agents/`; `.opencode/`/`.claude/`: settings only.
+- Never weaken checks/tests, raise limits, hide errors or invent numbers. Report conflicts.
 - Protected (explicit approval): `.github/`, `.opencode/`, `.claude/`, `AGENTS.md`, lint, toolchain, CI, dependency policy (`<protected-paths>`).
-- Branches/CI: isolated branches/worktrees from `origin/<base-branch>`; no crash-safety branch pushes (keep local; push `<base-branch>` after accept+checks/CI or requested PR/handoff); others return `<sha>`; never force-push. No publish, spend, feature removal, or deletion without approval.
+- Isolate branches/worktrees from `origin/<base-branch>`; keep local. Only `lead` pushes after acceptance+checks/CI or for requested PR/handoff; never force. No publish, spend, feature removal or deletion without approval.
 - Keep personal data, project names, secrets, internals out of web queries.
-- Batch independent calls (no parallel-edit same file). Join checks. Never poll/sleep. Link, don’t restate.
+- Batch independent calls. Join checks. Never poll/sleep. Link, don’t restate.
 
 ## Project extensions
-Never edit `.agent-harness/`. Load base **first**, then project deltas (**extend, never replace**; project wins only on explicit contradictions):
+Never edit `.agent-harness/`. Load base first; only explicit project contradictions override it.
 - Inline rules above; overlays: `docs/agents/rules/project.md`, `docs/agents/roles/<role>.md`, `docs/agents/checklists/<name>.md`.
 - OpenCode: opt in `{file:../docs/agents/...}` in `.opencode/opencode.jsonc`.

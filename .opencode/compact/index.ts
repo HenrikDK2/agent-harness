@@ -318,6 +318,18 @@ export default Plugin.define({
     // Only offer tools present in this request after role filtering. Never cache a schema.
     const available = new Map<string,string[]>()
     const selected = new Map<string,string>()
+    // Match reviewed OpenCode 2.5.1 prose exactly. Preserve custom descriptions
+    // and future host instructions, even for tools with the same name.
+    const coreDescriptions = new Map<string, [string,string]>([
+      ["read",["f32b56eed9b5c4f22f629e86740773a7fbd634b857631e832661a3d0b63970ad",
+        "Read text, images, PDFs or directories (one entry per line). Text prefixes `1: ` etc. are reference only. Prefer one large read; page via offset/limit. Search large files with bin/agent find."]],
+      ["shell",["b8b2953bfbd97f4ab2a574fdfa2070a2102c16b510b414a924a4e16566dc927e",
+        "Run Linux bash and return output. Prefer dedicated tools. Quote paths with spaces or special characters. Large output auto-truncates with full file saved; filter when useful. Timeouts background running commands. Background calls return immediately and notify on completion. Session: $OPENCODE_SESSION_ID."]],
+      ["skill",["54cd97d5d5285155f2471c4caf1ec1d67dae0abbeb668a2564b979bc21ccb270",
+        "Load matching instructions and resources by available or user-specified skill ID."]],
+      ["patch",["6decf236ce2c7399b02c222c3c081d034434d3eaa7f3b6dccda4ddef65182142",
+        "Edit files between `*** Begin Patch` and `*** End Patch`, each on its own line. Each operation needs a header:\n*** Add File: path (prefix every content line with +)\n*** Delete File: path (no body)\n*** Update File: path (optional next line `*** Move to: newpath`, then @@ hunks; prefix context with space, removals with -, additions with +)."]],
+    ])
     const optional = new Map([
       ["opencode_models","Load first. List available models and variants."],
       ["opencode_list_mcp_events","Load first. List MCP events."],
@@ -518,13 +530,22 @@ export default Plugin.define({
                 && /^(automation_|generate_|opencode_session_|opencode_worktree_|classify$)/.test(name)))
               Reflect.deleteProperty(event.tools,name)
           }
+          const astra = /(^|\/)gpt-6\.3-astra(#|$)/.test(extractModelName(event.model) ?? "")
+          if (astra) {
+            for (const [name,[hash,description]] of coreDescriptions) {
+              const tool = event.tools[name]
+              if (typeof tool?.description === "string" &&
+                  createHash("sha256").update(tool.description).digest("hex") === hash)
+                event.tools[name] = {...tool,description}
+            }
+          }
           const key = `${sessionID}:${event.agent}`
           const choices = Object.keys(event.tools).filter(name=>optional.has(name))
           if (choices.length && event.tools.shell && typeof ctx.permission?.assert==="function" && Array.isArray(event.system)) {
             setBounded(available,key,choices,MAX_SESSION_ENTRIES)
             // Only shorten host-offered descriptions. Keep parameter schemas,
             // permission filtering and order unchanged across selection.
-            if (/(^|\/)gpt-6\.3-astra(#|$)/.test(extractModelName(event.model) ?? "")) {
+            if (astra) {
               for (const name of choices) {
                 const description = optional.get(name)
                 const tool = event.tools[name]

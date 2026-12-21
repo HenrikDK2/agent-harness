@@ -47,6 +47,19 @@ REQUIRED = {
 
 
 class RunnerPolicyTest(unittest.TestCase):
+    def test_project_template_keeps_shared_rules_mandatory(self) -> None:
+        template = (ROOT / "AGENTS.md.template").read_text()
+        for rule in ("read in full via `read`", "failure → `BLOCKED <path>`",
+                     "All: [shared](docs/agents/rules/shared.md) and role prompt",
+                     "Never weaken checks/tests", "Protected (explicit approval)",
+                     "No publish, spend, feature removal or deletion without approval",
+                     "Never edit `.agent-harness/`", "only explicit project contradictions override"):
+            self.assertIn(rule,template)
+        shared = (ROOT / "docs/agents/rules/shared.md").read_text()
+        for rule in ("Required: [bin/agent]", "Domain/format names only", "No parallel edits per file",
+                     "Scannable, token-lean", "Others return `<sha>`", "Never force-push"):
+            self.assertIn(rule,shared)
+
     def test_static_prompt_budget(self) -> None:
         config = (ROOT / ".opencode/opencode.jsonc").read_text(encoding="utf-8")
         # Like the installed-surface probe, strip only whole-line comments.

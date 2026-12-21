@@ -30,7 +30,7 @@ The host compacted after synthetic usage and a scripted summary. Only the clean 
 
 ## Astra Medium
 
-`python3 tests/surface.py --cache --paired --manifest NEW.jsonl` compares `e9dca46` with working code. Prefix bytes sum matching serialized items. Summaries reset history. `parts` separates summary traffic, policy, schemas, history, additions and framing/settings. `--cache host-limit` isolates OpenCode’s output cap without plugins.
+`python3 tests/surface.py --cache --paired --manifest NEW.jsonl` compares fresh installs (`0029f26` → working tree). Prefix bytes sum matching items. Summaries reset history. `parts` separates summaries; `sections`/`schemas` detail developer/tool bytes. `--cache host-limit` isolates OpenCode’s output cap without plugins.
 
 `bin/branch metrics`: reads / (ordinary input + reads + writes); incomplete or zero totals show `n/a`.
 

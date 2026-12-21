@@ -43,7 +43,8 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 BASE = "34a16f73a9a71d95f500768188f277b90a1597f4"
 PRE_CACHE = "528af47a1b09a1a77032dbf393df804b313af3bc"
-WARM_BASE = "e9dca460d015eb101038a51a63ceb708df6e3951"
+WARM_BASE = "0029f266db81c41c7358ff80f8841d104586bd5f"
+INSTALL = ("bin","docs","AGENTS.md.template",".opencode","install.sh")
 ASTRA = "gpt-6.3-astra"
 SUMMARY = """## Objective
 - Check fetch
@@ -258,7 +259,7 @@ def probe(role,server,baseline,task: Task | None = None,
         harness = repo/".agent-harness"
         harness.mkdir()
         if getattr(server,"replay",None):
-            for name in ("bin","docs","AGENTS.md.template",".opencode","install.sh"):
+            for name in (() if server.arm=="base" else INSTALL):
                 src = ROOT/name
                 if src.is_dir():
                     shutil.copytree(src,harness/name)
@@ -266,7 +267,8 @@ def probe(role,server,baseline,task: Task | None = None,
                     shutil.copy(src,harness/name)
             if baseline:
                 ref = WARM_BASE if server.arm=="base" else PRE_CACHE
-                data = subprocess.check_output(["git","archive",ref,".opencode/compact"],cwd=ROOT)
+                paths = INSTALL if server.arm=="base" else (".opencode/compact",)
+                data = subprocess.check_output(["git","archive",ref,*paths],cwd=ROOT)
                 with tarfile.open(fileobj=io.BytesIO(data)) as tar:
                     tar.extractall(harness,filter="data")
             server.trace = Path(work)/"trace"
@@ -278,9 +280,11 @@ def probe(role,server,baseline,task: Task | None = None,
             with tarfile.open(fileobj=io.BytesIO(data)) as tar:
                 tar.extractall(harness,filter="data")
         else:
-            for name in ("bin","docs","AGENTS.md.template",".opencode","install.sh"):
+            for name in INSTALL:
                 (harness/name).symlink_to(ROOT/name)
         call("sh",harness/"install.sh","--opencode")
+        if getattr(server,"replay",None):
+            server.project = (repo/"AGENTS.md").read_text().strip()
         cargo_script = "#!/bin/sh\necho \"$*\" >> \"$HOME/calls\"\necho 'running 1 test'\n"
         if task:
             cargo_script += """awk 'BEGIN{for(i=0;i<5000;i++) print "noise"}'
@@ -466,6 +470,22 @@ def byte_categories(size,items,previous,summary):
     return parts
 
 
+def policy_sections(message,summary):
+    """Count escaped content, assigning separators to the preceding section."""
+    text = message["content"]
+    markers = [("shared","# Shared rules"),("shell","# Shared shell rules"),("runner","Runner: execute"),
+               ("model","# Your Model"),("skills","Skills provide"),("source","Instructions from:"),
+               ("startup","# <project> agent rules"),("bindings","## Project bindings"),("work","## Work\n"),
+               ("extensions","## Project extensions\n"),("environment","Today's date:")]
+    if not summary:
+        markers.append(("discovery","Optional host tools:"))
+    offsets = [text.index(m) for _,m in markers]+[len(text)]
+    assert offsets[0]==0 and offsets==sorted(offsets)
+    sections = {name:len(canonical(text[a:b]))-2 for (name,_),a,b in zip(markers,offsets,offsets[1:])}
+    sections["envelope"] = len(canonical(message))-sum(sections.values())
+    return sections
+
+
 def check_tail(value,visible,records):
     # Rebuild from this request alone. No lookup is needed to use these lines.
     lines = value.splitlines()
@@ -544,12 +564,15 @@ def verify_cache(s,repo,call,receipt):
         parts = byte_categories(size,items,[] if n in resets else previous,summary)
         categories.update(parts)
         if s.manifest:
+            audit = {} if s.arm not in ("base","after") else dict(
+                sections=policy_sections(data["input"][0],summary),
+                schemas={t["name"]:len(canonical(t)) for t in tools})
             with s.manifest.open("a") as out:
                 print(compact_json(dict(case=s.case,arm=s.arm,request=n,summary=summary,
                     bytes=size,sha=fingerprint(data),prefix_bytes=prefix,common=common,first=first,parts=parts,
                     plugin=WARM_BASE if s.arm=="base" else s.revision if s.arm=="after" else s.arm,
                     host=s.version,role="runner",model=ASTRA,effort="medium",script=fingerprint(s.replay),
-                    items=[(kind,len(canonical(v)),fingerprint(v)) for kind,v in items])),file=out)
+                    items=[(kind,len(canonical(v)),fingerprint(v)) for kind,v in items],**audit)),file=out)
         changed = schema!=fingerprint(tools)
         schema = fingerprint(tools)
         total += size
@@ -587,7 +610,7 @@ def verify_cache(s,repo,call,receipt):
         assert 0<b["max_output_tokens"]<=a["max_output_tokens"]
         return
     expected = {"warm":18,"late":19,"ranges":1}.get(s.case,0)
-    assert len(tails)==(expected if s.arm=="after" else 0)
+    assert len(tails)==(expected if s.arm in ("base","after") else 0)
     if s.large:
         if s.arm=="before":
             assert count==2
@@ -694,6 +717,26 @@ def verify_cache(s,repo,call,receipt):
         assert not any(t["name"]=="opencode_read_mcp_resource" for d in normal for t in d["tools"])
 
 
+def paired_shape(server):
+    """Compare every request, including summaries, across fresh installs."""
+    shape = []
+    for data,_,summary,_ in server.captures:
+        settings = {k:v for k,v in data.items() if k not in ("tools","input","prompt_cache_key")}
+        tools = [{k:v for k,v in t.items() if k!="description" or
+                  t["name"] not in ("patch","read","shell","skill")} for t in data.get("tools",[])]
+        developer,*history = data["input"]
+        text = developer["content"]
+        assert text.count(server.project)==1
+        bindings = server.project.split("## Project bindings\n")[1].split("## Work\n")[0]
+        policy = dict(developer,content=text.replace(server.project,bindings))
+        # Receipts and session IDs vary. Check exact calls and evidence sizes;
+        # verify_cache validates the actual output and recovery in each arm.
+        items = [(len(canonical(v)),re.sub(r"\b[a-f0-9]{32}\b","<receipt>",compact_json(v)))
+                 for v in history]
+        shape.append((summary,settings,tools,policy,items))
+    return shape
+
+
 def cache_suite(server,cases):
     read = ("read",{"path":"src/data"})
     def shell(command):
@@ -746,16 +789,15 @@ def cache_suite(server,cases):
                 initial = server.captures[0][0]
                 fixed = {k:v for k,v in initial.items() if k not in ("tools","prompt_cache_key")}
                 if paired:
-                    fixed["tools"] = initial["tools"]
+                    fixed["shape"] = paired_shape(server)
+                    fixed["input"] = initial["input"][1:]
                     size = len(canonical(initial["tools"]))
                     total = sum(len(raw) for _,raw,_,_ in server.captures)
                     if arm=="base":
                         base_size = size
                         base_total = total
                     else:
-                        assert size==base_size and total<=base_total
-                        if case in ("ranges","warm","late"):
-                            assert total<base_total
+                        assert size<base_size and total<base_total
                 assert startup is None or canonical(fixed)==startup
                 startup = canonical(fixed)
                 shutil.rmtree(server.work)
@@ -766,7 +808,7 @@ if __name__=="__main__":
     parser.add_argument("roles",nargs="*",help="roles for the original surface probe (default: all)")
     parser.add_argument("--tasks",action="store_true",help="run the four installed runner workloads instead")
     parser.add_argument("--cache",action="store_true",help="Responses loopback A/B; positional names select scripts")
-    parser.add_argument("--paired",action="store_true",help="compare cache scripts against e9dca46")
+    parser.add_argument("--paired",action="store_true",help="compare cache scripts against 0029f26")
     parser.add_argument("--manifest",type=Path,help="write ordered Responses item sizes and hashes as JSONL")
     parser.add_argument("--batch",action="store_true",help="also run lookup with one mixed get (tasks only)")
     parser.add_argument("--o200k-cache",type=Path,help="prewarmed local o200k_base rank file (tasks only)")
@@ -797,7 +839,7 @@ if __name__=="__main__":
                 if server.manifest:
                     server.version = subprocess.check_output(["opencode","--version"],text=True).strip()
                     server.revision = subprocess.check_output(["git","rev-parse","HEAD"],cwd=ROOT,text=True).strip()
-                    if subprocess.check_output(["git","status","--porcelain","--",".opencode/compact"],cwd=ROOT):
+                    if subprocess.check_output(["git","status","--porcelain","--",*INSTALL],cwd=ROOT):
                         server.revision += "-dirty"
                     server.manifest.touch(exist_ok=False)
                 cache_suite(server,args.roles)
