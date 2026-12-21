@@ -184,6 +184,7 @@ def print_sessions(sessions):
 def main():
     argv = sys.argv[1:]
     detail = argv[-1:] == ["--sessions"]
+    by_tool = argv[-1:] == ["--tools"]
     metrics_dir, branches_dir = argv[:2]
     steps_path, rounds_path, routes_path = (os.path.join(metrics_dir, n) for n in ("steps.jsonl", "rounds.jsonl", "routes.jsonl"))
     step_rows, step_skip = load_jsonl(steps_path)
@@ -247,6 +248,9 @@ def main():
             )
         if detail:
             print_sessions(sessions)
+        if by_tool:
+            from tooluse import report
+            report(metrics_dir, sessions, load_jsonl(os.path.join(metrics_dir, "compactions.jsonl"))[0])
     else:
         print(f"steps=0 hit=n/a (no {steps_path} yet)")
 

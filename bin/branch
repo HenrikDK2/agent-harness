@@ -54,7 +54,7 @@ usage:
   bin/branch [--branch NAME] round [--sha <commit>] [--receipt ID] [--clears <sha>] <agent> <verdict> "<summary>"
   bin/branch [--branch NAME] status
   bin/branch list
-  bin/branch metrics [--sessions]
+  bin/branch metrics [--sessions|--tools]
   bin/branch prune-remotes [--base <branch>] [--keep <glob>]... [--prefix <p>]... [--all-merged] [--apply] [--verbose]
 TEXT
 }
@@ -849,8 +849,8 @@ PY
         rounds="$metrics_dir/rounds.jsonl"
         case $#:${1:-} in
             0:) ;;
-            1:--sessions)
-                has_python || { echo "branch: metrics --sessions requires python3" >&2; exit 1; }
+            1:--sessions|1:--tools)
+                has_python || { echo "branch: metrics $1 requires python3" >&2; exit 1; }
                 ;;
             *) echo "branch: unexpected metrics argument '$1'" >&2; usage >&2; exit 2 ;;
         esac

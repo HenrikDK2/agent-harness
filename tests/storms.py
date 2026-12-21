@@ -14,13 +14,15 @@ import usage
 
 
 class Storms(unittest.TestCase):
-    def report(self,rows,*args,compactions=(),rc=0,binary=ROOT/"bin/branch"):
+    def report(self,rows,*args,compactions=(),records=(),rc=0,binary=ROOT/"bin/branch"):
         with tempfile.TemporaryDirectory() as tmp:
             subprocess.run(["git","init","-q",tmp],check=True)
             folder = Path(tmp)/"target/agent-metrics"
             folder.mkdir(parents=True)
             for name,data in (("steps",rows),("compactions",compactions)):
                 (folder/(name+".jsonl")).write_text("".join(json.dumps(r)+"\n" for r in data))
+            (folder.parent/"agent-records").mkdir()
+            (folder.parent/"agent-records/a.jsonl").write_text("".join(json.dumps(r)+"\n" for r in records))
             run = subprocess.run([binary,"metrics",*args],cwd=tmp,capture_output=True,text=True,
                                  env=dict(os.environ,XDG_CACHE_HOME=tmp+"/cache",HOME=tmp))
             self.assertEqual(run.returncode,rc,run.stderr)
@@ -93,6 +95,43 @@ class Storms(unittest.TestCase):
             for amount in (fresh,out):
                 self.assertIn(f"${amount:.2f}",line,key)
             self.assertIn(f"${read:.2f}" if round(read,2)==read else f"${read:.3f}",pages,key)
+
+    def test_tool_use(self):
+        def step(minute,context,**extra):
+            old = max(0,context-1000)
+            return dict(dict(ts=f"2026-01-01T{minute//60:02d}:{minute%60:02d}:00Z",input=0,cacheRead=old,cacheWrite=context-old,
+                             output=5,context=context,model="claude-agent/opus",sessionID="a"),**extra)
+        def call(minute,tool,output,args=None,**extra):
+            return dict(dict(ts=f"2026-01-01T00:{minute:02d}:30Z",tool=tool,output=output,sessionID="a",failed=False,
+                             capture="host",args=json.dumps(args or {},separators=(",",":"))),**extra)
+        numbered = "Read file secret/name.py, lines 1-3\n1: private one\n2: two\n3: three"
+        records = [call(0,"read",numbered),call(1,"read",numbered.replace("1-3\n1: private one\n","2-3\n"),{"offset":2}),
+                   call(1,"shell","x"*4000,{"command":"FOO=1 bin/agent find secret-word src"}),
+                   call(2,"shell","x"*4000,{"command":"FOO=1 bin/agent find secret-word src"}),
+                   call(2,"shell","boom",{"command":"/usr/bin/git status"},failed=True),
+                   call(4,"read",numbered),call(4,"shell",None,{"command":"$(odd) secret-word"})]
+        steps = [step(0,10_000),step(1,11_000),step(2,12_000),step(3,13_000),step(5,20_000),
+                 step(30,160_000,cacheRead=0,cacheWrite=160_000)]
+        ended = [dict(ts="2026-01-01T00:04:00Z",sessionID="a",event="session.compaction.ended")]
+        out = self.report(steps,"--tools",compactions=ended,records=records)
+        self.assertNotRegex(out,"secret|private|odd|FOO")
+        line = next(l for l in out.splitlines() if "shell agent find" in l)
+        # 1000 tokens: written at minute 2 ($5/M), read at minute 3 ($.20/M), dropped by the
+        # compaction. The second copy is written at minute 3 only.
+        self.assertIn("calls=2\tbytes=8000\tfailed=0\trepeats=1\tcarried_est=$0.0102",line)
+        self.assertRegex(out,r"shell git status\tcalls=1\tbytes=4\tfailed=1")
+        self.assertRegex(out,r"\n  shell\tcalls=1\tbytes=0\tfailed=0\trepeats=0\tcarried_est=\$0\.0000")
+        self.assertIn("reads already visible: 16 of ",out)
+        # 160,000 tokens written again instead of read: 160,000 * ($5 - $.20)/M.
+        self.assertIn("idle gaps that lost the cache: 1\textra_est=$0.7680",out)
+        self.assertRegex(out,r"20000 tokens kept, recorded median")
+        self.assertRegex(out,r"  150000\tcache_est=\$\d+\.\d{4}\tcompactions=1\n  200000\tcache_est=\$\d+\.\d{4}\tcompactions=0")
+        bare = self.report([step(0,10_000,model="other/model")],"--tools",records=[call(0,"read","x")])
+        self.assertIn("carried_est=unknown",bare)
+        self.assertIn("no recorded native reads",bare)
+        self.assertIn("150000\tcache_est=unknown\tcompactions=unknown",bare)
+        self.assertIn("0 recorded calls",self.report([step(0,10_000)],"--tools"))
+        self.assertIn("steps=0",self.report([],"--tools"))
 
     def test_arguments_and_fallback(self):
         self.assertIn("unexpected metrics argument",self.report([],"--bogus",rc=2))
