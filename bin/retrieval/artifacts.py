@@ -85,6 +85,7 @@ def archived(a,op,args):
     profile = a.kind=="profile"
     path = common/"target"/("agent-metrics/steps.jsonl" if profile else f"agent-records/{session}.jsonl")
     wanted = args[0] if op=="read" else args[1] if len(args)==2 else ""
+    needle = args[0].casefold() if op=="find" else ""
     found = False
     with path.open("rb") as stream:
         for raw in stream:
@@ -110,7 +111,7 @@ def archived(a,op,args):
                 return
             else:
                 for i,line in enumerate(lines,1):
-                    if args[0].casefold() in line.casefold():
+                    if needle in line.casefold():
                         found = True
                         yield f"{key}:{i} {line}"
     if not found:
@@ -120,15 +121,16 @@ def archived(a,op,args):
 
 
 def lookup(a):
-    folder = directory(a.handoff)
     if not a.args:
         raise ValueError("log list | find QUERY [ID] | read ID [A-B...]")
     op,*args = a.args
+    # PERF: CAP1 — archived lookup resolves the worktree without a run-artifact directory; tests/capture_perf.py.
     if a.kind in ("record","profile"):
         yield from archived(a,op,args)
         return
     if a.kind:
         raise ValueError("log --kind record|profile or omit for runs")
+    folder = directory(a.handoff)
     if op=="resume" and len(args)<=1:
         from resume import packet
         yield from packet(folder,args[0] if args else "")
@@ -144,15 +146,20 @@ def lookup(a):
             if not 1<=start<=end<=meta["lines"]:
                 raise ValueError("range outside log")
             spans.append((start,end))
+        # PERF: CAP1 — bound the range scan, not the full verification above; tests/capture_perf.py.
+        last = max(end for _,end in spans)
         with raw.open("rb") as f:
             for i,line in enumerate(f,1):
                 if any(start<=i<=end for start,end in spans):
                     yield f"{i}: "+line.removesuffix(b"\n").decode(errors="replace")
+                if i==last:
+                    break
         return
     if not (op=="list" and not args or op=="find" and 1<=len(args)<=2 and args[0]):
         raise ValueError("log list | find QUERY [ID] | read ID [A-B...]")
     keys = [args[1]] if len(args)==2 else [
         p.stem for p in sorted(folder.glob("*.json"),key=lambda p:p.stat().st_mtime_ns,reverse=True)]
+    needle = args[0].casefold() if op=="find" else ""
     found = 0
     for key in keys:
         meta,raw = load(folder,key)
@@ -163,7 +170,7 @@ def lookup(a):
         with raw.open("rb") as f:
             for i,line in enumerate(f,1):
                 text = line.removesuffix(b"\n").decode(errors="replace")
-                if args[0].casefold() in text.casefold():
+                if needle in text.casefold():
                     found += 1
                     if found>a.offset+a.limit:
                         yield f"next --offset {a.offset+a.limit}"
