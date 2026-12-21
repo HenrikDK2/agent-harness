@@ -13,7 +13,7 @@ Run `bin/check-harness` in the harness repo (or `<project-gate>` in consuming re
 
 ## Five-point audit
 1. **Word caps:** resolve any `bin/check-harness` warnings/failures.
-2. **Duplicates:** grep `docs/agents/roles/` and `providers/` for repeated rules; move shared rules to `rules/`.
+2. **Duplicates:** search `docs/agents/roles/` and `providers/` for repeated rules; move shared rules to `rules/`.
 3. **Number parity:** confirm 200k compact, 400-line / 8,000-byte tool caps, and effort defaults match `.opencode/`.
 4. **Config parity:** confirm every role in [agent guide](../README.md) matches `.opencode/opencode.jsonc` and all three provider tables (`anthropic.md`, `openai.md`, `google.md`), and every `{file:...}` resolves.
 5. **Reachability, structure, rule-parity & style:** confirm 0 broken links, 100% reachability from `<docs-index>`, nested topic subfolders (no flat prefix dumps like `audio-*.md` in `docs/<area>/`), no weakened/removed rules on compression diffs, scannable/token-lean formatting, and no labels, approval notes, dates, or attribution.

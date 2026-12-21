@@ -1,6 +1,6 @@
-# Peek parity — open
+# bin/agent parity — open
 
-Independent implementation. Names below identify public capabilities; neither upstream package is installed or called.
+Independent implementation. Baseline `34a16f73a9a71d95f500768188f277b90a1597f4`. No upstream runtime.
 
 ## Pinned sources
 
@@ -10,15 +10,15 @@ Independent implementation. Names below identify public capabilities; neither up
 
 ## Tables
 
-[Code retrieval](code.md) · [Analysis](analysis.md) · [Documents](documents.md) · [Document analysis](doc-analysis.md)
+[Code retrieval](code.md) · [Analysis](analysis.md) · [Documents](documents.md) · [Document analysis](doc-analysis.md) · [RTK, Context Mode, Tool Search](workflows.md)
 
 Each row names the equivalent, evidence or required acceptance test, and any blocker. “Tested” covers the named scope only. Partial and open rows require the listed check before closure. Test labels refer to `test_*` in [consumer tests](../../../tests/peek.py).
 
-| Upstream capability | Peek equivalent | Verification | Status |
-|---|---|---|---|
-| Explicit Git source | `--repo DIR --sha SHA` | freshness; replay two refs | Local only; remote acquisition intentionally external |
-| Compact output, deferred schemas | CLI, paged IDs, byte cap | structure; compare total prompts including help | Partial: no tokenizer |
-| Evidence receipts, handoff | status hash, snapshot | replay cited bytes after rename | Open: no receipt store |
-| Compiler evidence, SCIP | Python AST | compare aliases and virtual calls to compiler | Open: no compiler importer |
-| Release comparison, diagnostics | diff, status | compare two parser versions and causes | Partial: no release metadata |
-| End-to-end savings | [Anima](anima.md) | paired accepted runs incl. retries | Open: no paired model traces |
+| Upstream capability | Native equivalent | Enforcement | Test | Status |
+|---|---|---|---|---|
+| Explicit Git source | `--repo DIR --sha SHA` | local commits | freshness | Local only; acquisition external |
+| Compact output | CLI, paged IDs | byte cap | structure; compare total prompts | Partial: no tokenizer |
+| Evidence receipts | hashes, log | digest | replay cited source after rename | Partial: no source receipts |
+| Compiler evidence, SCIP | Python AST, Rust syntax | labels | compare dispatch to compiler | Open: no importer |
+| Release comparison | diff, status | parser version | compare parser releases | Partial: no release metadata |
+| End-to-end savings | [replays](anima.md) | none | paired accepted runs including retries | Open: no paired model traces |

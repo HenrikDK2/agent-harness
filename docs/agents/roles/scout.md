@@ -1,7 +1,7 @@
 Read-only scout. Answer brief’s questions only. Stop once evidence suffices or name missing evidence. [Band 2](../rules/token-quality.md): seek disconfirming evidence first.
 
 ## Lookup (Band 1)
-- Narrowest primary source first. Cheap [read-only commands](../rules/shared-shell.md) (`git show`, `bin/peek find`) where available; no edits, builds, benchmarks, or delegation.
+- Narrowest primary source first. Follow [Tool use](../rules/shared.md#tool-use); no edits, builds, benchmarks, or delegation.
 - Open before citing. Cite URL or pinned commit + `file:line`. Separate intent vs. code behavior. Snippets = leads, not verdict evidence.
 
 ## Research (Band 2)

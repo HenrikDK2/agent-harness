@@ -7,12 +7,6 @@ import sqlite3
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from store import Store, VERSION, within, safe
-from structure import DOCS
-from query import rank, lines, entry_score, block, context, graph_query, history
-from changes import changes
-from session import Session, audit
-from links import links
 
 
 class Parser(argparse.ArgumentParser):
@@ -150,6 +144,11 @@ def ranges(db, parts):
 
 
 def retrieve(db, a):
+    from store import within
+    from structure import DOCS
+    from query import rank, lines, entry_score, context, graph_query, history
+    from changes import changes
+    from links import links
     files = {p:v for p,v in db.files.items() if within(p,a.path) and (not a.lang or v.get("lang")==a.lang)}
     if a.op in ("docs", "tree"):
         yield from page([p for p,v in sorted(files.items()) if a.op=="tree" or v.get("lang") in DOCS], a)
@@ -173,7 +172,7 @@ def retrieve(db, a):
         if a.source or a.neighbors or a.subtree or all(n in ids for n in names):
             chosen = [one(items,n) for n in names]
             if any(n not in ids for n in names) and any(
-                v["issue"] and (v.get("lang") in DOCS)==docs for v in files.values()):
+                v["issue"] and (not v.get("lang") or (v["lang"] in DOCS)==docs) for v in files.values()):
                 raise ValueError("incomplete coverage; choose explicit ID from candidates")
             if a.neighbors:
                 for r in chosen:
@@ -185,6 +184,14 @@ def retrieve(db, a):
                     return
             yield from ranges(db, [(r["path"],r["start"],r["end"] if a.subtree else r.get("body",r["end"])) for r in chosen])
             return
+    if a.op in ("get","context"):
+        ids = {r["id"] for r in items}
+        for name in a.args:
+            if name in ids:
+                continue
+            row = one(items,name)
+            if any(v["issue"] and (not v.get("lang") or v["lang"]==row["lang"]) for v in files.values()):
+                raise ValueError("incomplete coverage; choose explicit ID")
     if a.op in ("search","plan","context","pack") and a.field in ("all","doc"):
         db.prefetch({r["path"] for r in items if r["kind"]=="section"})
     elif a.op in ("text","refs","columns","endpoints"):
@@ -265,6 +272,9 @@ def run(a):
             raise ValueError("use current worktree, --handoff SESSION, valid budget and page")
         yield from lookup(a)
         return
+    from store import Store, within, safe
+    from structure import VERSION
+    from session import Session, audit
     if a.repo:
         os.chdir(a.repo)
     if not 32 <= a.budget <= 8000 or not 1 <= a.limit <= 400 or not 0 <= a.offset <= sys.maxsize-401:
@@ -340,6 +350,6 @@ if __name__ == "__main__":
         args = arguments()
         budget = min(8000,max(32,args.budget))
         sys.stdout.write(present(run(args),budget,args.json))
-    except (ValueError, OSError, sqlite3.Error, OverflowError) as error:
+    except (ValueError, OSError, sqlite3.Error, OverflowError, KeyError, TypeError) as error:
         sys.stderr.write(present(["agent: "+str(error)],budget,"--json" in sys.argv,True))
         sys.exit(2)

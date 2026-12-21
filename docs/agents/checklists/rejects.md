@@ -10,7 +10,7 @@ Cross-cutting rejects; check every item before `DONE`. Keep <=15 items:
 - State popped, evicted, or overwritten before a fallible step succeeds.
 - Integer halving/scaling turning non-zero size into `0`; test smallest sizes and fractional scales.
 - One bad client/item failing the whole batch/frame or silently skipped; isolate and handle it cleanly.
-- Fix misses cached copies: grep every store (cache, layout, theme, config), not just setters.
+- Fix misses cached copies: search every store (cache, layout, theme, config) and setters.
 - Fixing only the named example, not its siblings.
 
 ## Tests & hygiene

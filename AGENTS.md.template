@@ -14,6 +14,7 @@
 | `<docs-index>` | `docs/README.md` |
 
 ## Work
+- Follow [Tool use](docs/agents/rules/shared.md#tool-use).
 - Investigate first; verify APIs vs. source, never memory.
 - Keep `docs/` structured (`architecture/`, `development/`, `reference/<sdk>/`, `guides/`, `agents/`) + `docs/README.md`; scannable, token-lean. `.opencode/`/`.claude/` hold settings only; rules/prompts live in `docs/agents/`.
 - Place code in owning layer (`<architecture-doc>`); update owning doc together.

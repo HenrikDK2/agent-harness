@@ -72,11 +72,67 @@ def load(folder,key):
     return meta,raw
 
 
+def archived(a,op,args):
+    """Look up already-captured plugin rows, scoped even in a linked worktree."""
+    session = a.handoff or os.environ.get("OPENCODE_SESSION_ID")
+    if not session or not re.fullmatch(r"[a-zA-Z0-9._-]+",session):
+        raise ValueError("use --handoff SESSION")
+    if not (op=="list" and not args or op=="find" and len(args) in (1,2)
+            or op=="read" and args):
+        raise ValueError("expected list, find QUERY [ID], or read ID [A-B...]")
+    root = git("rev-parse","--show-toplevel").decode().strip()
+    common = Path(git("rev-parse","--git-common-dir").decode().strip()).resolve().parent
+    profile = a.kind=="profile"
+    path = common/"target"/("agent-metrics/steps.jsonl" if profile else f"agent-records/{session}.jsonl")
+    wanted = args[0] if op=="read" else args[1] if len(args)==2 else ""
+    found = False
+    with path.open("rb") as stream:
+        for raw in stream:
+            row = json.loads(raw)
+            if row.get("sessionID")!=session or row.get("worktree")!=root:
+                continue
+            key = digest(raw)[:32]
+            if wanted and wanted!=key:
+                continue
+            text = raw.decode().strip() if profile else row["output"]
+            lines = text.splitlines()
+            if op=="list":
+                found = True
+                yield f'{key} {row["ts"]} {row.get("tool","step")} lines={len(lines)}'
+            elif op=="read":
+                spans = args[1:] or [f"1-{len(lines)}"]
+                for span in spans:
+                    start,end = map(int,span.split("-"))
+                    if not 1<=start<=end<=len(lines):
+                        raise ValueError("range outside record")
+                    for i in range(start,end+1):
+                        yield f"{i}: {lines[i-1]}"
+                return
+            else:
+                for i,line in enumerate(lines,1):
+                    if args[0].casefold() in line.casefold():
+                        found = True
+                        yield f"{key}:{i} {line}"
+    if not found:
+        if wanted:
+            raise ValueError("absent artifact")
+        yield "absent"
+
+
 def lookup(a):
     folder = directory(a.handoff)
     if not a.args:
         raise ValueError("log list | find QUERY [ID] | read ID [A-B...]")
     op,*args = a.args
+    if a.kind in ("record","profile"):
+        yield from archived(a,op,args)
+        return
+    if a.kind:
+        raise ValueError("log --kind record|profile or omit for runs")
+    if op=="resume" and len(args)<=1:
+        from resume import packet
+        yield from packet(folder,args[0] if args else "")
+        return
     if op=="read" and args:
         meta,raw = load(folder,args[0])
         if not args[1:]:

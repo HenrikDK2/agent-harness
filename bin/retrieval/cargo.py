@@ -10,6 +10,8 @@ def summarize(path,meta):
     passed = failed = ignored = warnings = suites = started = 0
     evidence,tail = [],deque(maxlen=3)
     bad = False
+    expected = 0
+    after_panic = False
     with path.open("rb") as stream:
         for i,raw in enumerate(stream,1):
             line = re.sub(r"\x1b\[[\d;]*m","",raw.decode(errors="replace").rstrip())
@@ -17,7 +19,10 @@ def summarize(path,meta):
             if line:
                 tail.append(label)
             warnings += int(line.startswith("warning:") or line.startswith("warning["))
-            started += bool(re.match(r"^running \d+ tests?$",line))
+            start = re.match(r"^running (\d+) tests?$",line)
+            if start:
+                started += 1
+                expected += int(start[1])
             result = RESULT.match(line)
             if result:
                 suites += 1
@@ -25,8 +30,9 @@ def summarize(path,meta):
                 failed += int(result[3])
                 ignored += int(result[4])
                 bad |= result[1]!="ok"
-            if EVIDENCE.search(line) and len(evidence)<10:
+            if (after_panic or EVIDENCE.search(line)) and len(evidence)<10:
                 evidence.append(label)
+            after_panic = "panicked at" in line
             if line.startswith("error:") or " ... FAILED" in line:
                 bad = True
     if meta["timeout"]:
@@ -35,7 +41,8 @@ def summarize(path,meta):
         status = "FAILED"
     elif not suites or started!=suites:
         status = "UNKNOWN"
-    elif not passed or ignored or "--no-run" in meta["argv"] or "--list" in meta["argv"]:
+    elif (not passed or ignored or expected!=passed or any(
+            arg.split("=")[0] in ("--no-run","--list","--skip") for arg in meta["argv"])):
         status = "BLOCKED"
     else:
         status = "PASS"

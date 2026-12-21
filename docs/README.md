@@ -2,7 +2,7 @@
 
 Top-level index (`<docs-index>`) for `agent-harness` documentation.
 
-- [Peek](guides/peek/README.md): local search, context, [open parity table](guides/peek/parity.md), and [Anima measurements](guides/peek/anima.md).
+- [bin/agent](guides/peek/README.md): local search, capture, [open parity table](guides/peek/parity.md), and [measurements](guides/peek/anima.md).
 
 ## Agent harness (`agents/`)
 

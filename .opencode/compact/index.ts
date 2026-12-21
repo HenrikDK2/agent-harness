@@ -305,6 +305,9 @@ export default Plugin.define({
     }
 
     const activeRoles = new Map<string,string>()
+    const surfaces = new Map<string,{role:string; provider:string; beforeBytes:number; schemaBytes:number; systemBytes:number}>()
+    const resume = new Set<string>()
+    const archiveFailed = new Set<string>()
     // 0. Token-aware shell guard + Band 1/2/3 subagent routing before tool execution.
     await ctx.tool.hook("execute.before", (event: any) => {
       const sessionID = String(event.sessionID ?? "unknown")
@@ -417,6 +420,8 @@ export default Plugin.define({
       try {
         await appendJsonl(path.join(recordsDir, `${safeId(sessionID)}.jsonl`), {
           ts: new Date().toISOString(),
+          worktree: root,
+          sessionID,
           tool,
           args: argsKey,
           failed,
@@ -424,6 +429,7 @@ export default Plugin.define({
           output,
         })
       } catch (error) {
+        archiveFailed.add(sessionID)
         console.error(`[agent-compact] record write failed for ${sessionID}`, error)
       }
     })
@@ -433,10 +439,30 @@ export default Plugin.define({
     await ctx.session.hook("context", (event: any) => {
       const sessionID = String(event.sessionID ?? "unknown")
       if (typeof event.agent === "string") setBounded(activeRoles,sessionID,event.agent,MAX_SESSION_ENTRIES)
+      if (event.tools && typeof event.tools === "object" && !Array.isArray(event.tools)) {
+        const measure = process.env.AGENT_MEASURE_SCHEMAS === "1"
+        const bytes = (value:unknown) => Buffer.byteLength(JSON.stringify(value ?? {}))
+        const beforeBytes = measure ? bytes(event.tools) : 0
+        if (!Object.isFrozen(event.tools)) {
+          for (const name of Object.keys(event.tools)) {
+            if (name==="grep" || name==="glob" ||
+                (["worker","worker-big","runner","reviewer","scout"].includes(event.agent)
+                && /^(automation_|generate_|opencode_session_|opencode_worktree_|classify$)/.test(name)))
+              Reflect.deleteProperty(event.tools,name)
+          }
+        }
+        if (measure) setBounded(surfaces,sessionID,{
+          role: event.agent, provider: event.model?.providerID, beforeBytes,
+          schemaBytes: bytes(event.tools), systemBytes: bytes(event.system),
+        },MAX_SESSION_ENTRIES)
+      }
+      if (Array.isArray(event.system) && resume.delete(sessionID) && event.agent !== "scout")
+        event.system.push({type:"text",text:"After compaction check bin/agent log resume [ID] against HEAD before reusing verification."})
       if (event.model !== undefined) {
         maybeBindDetectedProfile(sessionID, event.model, "context")
       }
-      if (Array.isArray(event.messages)) {
+      if (Array.isArray(event.messages) && !archiveFailed.has(sessionID) &&
+          existsSync(path.join(recordsDir,`${safeId(sessionID)}.jsonl`))) {
         const stats = maskMessages(
           event.messages as ChatMessage[],
           safeId(sessionID),
@@ -542,6 +568,8 @@ export default Plugin.define({
           }
 
           if (event.type === "session.compaction.ended") {
+            if (resume.size >= MAX_SESSION_ENTRIES) resume.clear()
+            resume.add(sessionID)
             pending.delete(sessionID)
             recentReads.delete(sessionID)
             repeatedRead.delete(sessionID)
@@ -564,7 +592,7 @@ export default Plugin.define({
             { model: modelName, branch: currentBranch },
           )
           try {
-            await appendJsonl(metricsFile, metric)
+            await appendJsonl(metricsFile, {...metric, worktree:root, surface:surfaces.get(sessionID)})
           } catch (error) {
             console.error(`[agent-compact] metric write failed for ${sessionID}`, error)
           }

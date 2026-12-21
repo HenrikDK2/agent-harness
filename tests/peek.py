@@ -23,7 +23,7 @@ class Inventory(unittest.TestCase):
                 for row in (ROOT/f"docs/guides/peek/{page}.md").read_text().splitlines():
                     if row.startswith("| ") and not row.startswith("| Upstream"):
                         cells = row.split("|")[1:-1]
-                        self.assertEqual(len(cells),4)
+                        self.assertEqual(len(cells),5)
                         self.assertTrue(all(c.strip() for c in cells))
                         names.extend(w for w in cells[0].split() if "_" in w or w=="digest")
             self.assertEqual(hashlib.sha256("\n".join(sorted(names)).encode()).hexdigest(),expected)
@@ -48,10 +48,10 @@ class Consumer(unittest.TestCase):
         self.call("git","init","-q")
         harness = self.repo/".agent-harness"
         harness.mkdir()
-        for name in ("bin","AGENTS.md.template",".opencode"):
+        for name in ("bin","docs","AGENTS.md.template",".opencode"):
             (harness/name).symlink_to(ROOT/name)
         self.call("sh",ROOT/"install.sh","--opencode")
-        (self.repo/".gitignore").write_text(".agent-harness\n.opencode\n.claude\n.agents\nCLAUDE.md\nAGENTS.md\n")
+        (self.repo/".gitignore").write_text(".agent-harness\n.opencode\n.claude\n.agents\nCLAUDE.md\nAGENTS.md\ntarget/\n")
         self.src = self.repo/"lib.py"
         self.src.write_text("class Base: pass\nclass Cat(Base):\n    def purr(self):\n        '''happy animal'''\n        return 42\n")
         (self.repo/"README.md").write_text("# Pet\n## Cat\n😺\n````md\n```\n# Fake\n````\n## Cat\nmore\n")
@@ -120,6 +120,16 @@ esac
         self.assertIn("src/lib.rs:22",results[1].stdout)
         self.assertIn("UNKNOWN",results[4].stdout)
         self.assertIn("TIMEOUT",results[5].stdout)
+        passed = results[0].stdout.split("log=")[1].split()[0]
+        self.call("bin/branch","init","--items","5","--owner","pets","--paths","lib.py","feed pets","cargo test --lib")
+        self.call("bin/branch","round","--sha",self.sha,"runner","PASS","cargo test --lib")
+        self.assertIn("verified: cargo test --lib",self.peek("log","resume",passed))
+        self.src.write_text("changed")
+        self.assertNotIn("verified:",self.peek("log","resume",passed))
+        self.call("git","restore","lib.py")
+        self.call("bin/branch","round","--sha",self.sha,"reviewer","REJECT","bad")
+        self.assertIn("open reject",self.peek("log","resume",passed))
+        self.peek("log","resume","0"*32,fail=True)
         key = results[1].stdout.split("log=")[1].split()[0]
         self.assertEqual(len(self.peek("log","list").splitlines()),7)
         self.assertIn(":5003 test result: FAILED",self.peek("log","find","FAILED",key))
@@ -270,6 +280,12 @@ esac
 
     @unittest.skipUnless(shutil.which("node"),"Node unavailable")
     def test_installed_guard(self):
+        import re
+        cfg = self.repo/".opencode/opencode.jsonc"
+        agents = json.loads(re.sub(r"(?m)^\s*//.*","",cfg.read_text()))["agents"]
+        for spec in agents.values():
+            for name in re.findall(r"\{file:([^}]+)\}",spec["system"]):
+                self.assertTrue((cfg.parent/name).is_file(),name)
         self.call("node","--test",".opencode/compact/shell-guard.test.ts")
         # Load the installed plugin entry point with only the host registration API stubbed.
         module = self.repo/"node_modules/@opencode/plugin"
@@ -299,8 +315,11 @@ esac
             check("shell","bin/peek find word")
             check("shell","git diff 1234abcd..abcd1234")
             check("read","AGENTS.md")
+            await hooks["execute.after"]({sessionID:"test",tool:"read",status:"completed",result:{content:"archived evidence"}})
             close()
         """)
+        logs = self.peek("log","list","--handoff","test","--kind","record")
+        self.assertIn("archived evidence",self.peek("log","read",logs.split()[0],"--handoff","test","--kind","record"))
 
     def test_formats(self):
         examples = {"rst":"Title\n=====\n", "adoc":"= Title\n", "org":"* Title\n",

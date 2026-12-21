@@ -9,6 +9,7 @@ import subprocess
 import time
 import artifacts
 import cargo
+from resume import clean
 from store import git
 
 
@@ -80,12 +81,13 @@ def capture(argv,seconds):
     if not math.isfinite(seconds) or not 0<seconds<=86400:
         raise ValueError("timeout must be positive and at most 86400 seconds")
     meta = dict(argv=argv,cwd=os.getcwd(),sha=git("rev-parse","--verify","HEAD").decode().strip(),
-                timeout=False,started=time.time(),format="cargo-test",complete=False)
+                timeout=False,started=time.time(),format="cargo-test",complete=False,clean=clean())
     out = artifacts.staging()
     raw = Path(out.name)
     try:
         with out:
             stream(argv,out,seconds,meta)
+        meta["clean"] = meta["clean"] and clean() and git("rev-parse","HEAD").decode().strip()==meta["sha"]
         evidence = cargo.summarize(raw,meta)
         key = artifacts.publish(raw,meta)
     except (OSError,ValueError) as error:

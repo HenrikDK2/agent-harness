@@ -33,4 +33,4 @@ Applies to any user-provided reference (visual/3D/UI, audio/motion, CLI/API/doc)
 - `structural`: technique cannot match ref → immediate escalation, no tuning loop.
 
 ## Superseding references
-- When a new design, mockup, or reference is accepted, **replace or delete the old reference in the same commit/branch** and grep/update every mention pointing to it—never leave stale baselines for future sessions.
+- When a new design, mockup, or reference is accepted, **replace or delete the old reference in the same commit/branch** and update every mention pointing to it.

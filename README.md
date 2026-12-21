@@ -26,6 +26,6 @@ The installer adds the shared rules under `.agent-harness/`. Agents read those r
 
 You can also ask for a [bug and performance pass](docs/agents/workflows/bugs-and-perf.md), an [architecture check](docs/agents/workflows/architecture-drift.md), or a [faster build and test loop](docs/agents/workflows/dev-speed.md). These run only when requested.
 
-See the [docs](docs/README.md) for the full guide and [installer options](install.sh) for global setup.
+See [bin/agent](docs/guides/peek/README.md) for search and test logs, [docs](docs/README.md) for the full guide and [installer options](install.sh) for global setup.
 
-[MIT license](LICENSE)
+Copyright (c) 2026 HenrikDK2 · [PolyForm Noncommercial License 1.0.0](LICENSE)

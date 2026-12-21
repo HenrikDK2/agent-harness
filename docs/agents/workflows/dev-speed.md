@@ -21,7 +21,7 @@ Pin `worktree`, `branch`, and `baseline` SHA; match hardware, toolchain, and env
 
 ## 2. Discovery & research
 - **Round 1 only:** 1 read-only Band 3 `#xhigh` online research pass (primary docs, toolchain guides, peer practices; no project names or internal paths) targeting top bottlenecks. Re-run only for a new layer.
-- **Targeted audit:** read only flagged configs, scripts, and slowest items (`bin/peek`; no blind whole-repo reads). Rank by `seconds_saved / risk`.
+- **Targeted audit:** read flagged configs, scripts, and slowest items only (`bin/agent`). Rank by `seconds_saved / risk`.
 
 ## 3. Fix, equivalence & lock-in
 - No workers until **round 1 discovery and ranking finish** and wins are batched. Run 1 worker + 1 independent reviewer per round (warm runner, cold + warm A/B, same hardware/workload).

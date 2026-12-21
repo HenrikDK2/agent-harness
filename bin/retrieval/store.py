@@ -7,7 +7,6 @@ import re
 import sqlite3
 import stat
 import subprocess
-from structure import VERSION, language, parse
 
 LIMIT = 2_000_000
 
@@ -142,6 +141,7 @@ class Store:
         return changed
 
     def add(self, files, path, raw, oid, check):
+        from structure import VERSION, language, parse
         if len(raw) > LIMIT or b"\0" in raw:
             files[path] = {"issue": "binary or oversize"}
             return

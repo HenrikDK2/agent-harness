@@ -14,7 +14,7 @@ usage() {
         print "  bin/agent symbol QUERY SCOPE [--source] | section QUERY [SCOPE] [--neighbors] [--subtree]"
         print "  bin/agent context QUERY SCOPE --budget BYTES"
         print "  bin/agent run --format cargo-test [--timeout SECONDS] -- cargo test [ARGS...]"
-        print "  bin/agent log list | log find QUERY [ID] | log read ID [START-END...]"
+        print "  bin/agent log list | log find QUERY [ID] | log read ID [START-END...] | log resume [ID]"
         print "  Indexed queries and logs: --json --budget 32..8000. Use . for repo scope."
         print "  bin/agent help for indexed filters and analysis"
     }'

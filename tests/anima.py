@@ -6,8 +6,11 @@ import subprocess
 import sys
 import tempfile
 import time
+import tarfile
+import io
 
 PEEK = str(Path(__file__).resolve().parents[1]/"bin/agent")
+HARNESS = "34a16f73a9a71d95f500768188f277b90a1597f4"
 TIP = "a5aa15f0bf35f3070350fb05d1fdbf642601631d"
 BASE = "ff1d60433002d2940baccb1256afe8a874543528"
 HEAD = "0603b300f6fe541e85cee461c250c0a75ea7e3d8"
@@ -37,8 +40,9 @@ def run(label, commands, facts):
 def replay(name,scope,sha,baseline,queries,facts,base=None):
     env["XDG_CACHE_HOME"] = str(temp/name)
     sources = [base,sha] if base else [sha]
-    index = [[PEEK,"index",scope,"--sha",s] for s in sources]
+    index = [[PEEK,"index","refresh",scope,"--sha",s] for s in sources]
     pinned = [[PEEK,*q,"--scope",scope,"--sha",sha] for q in queries]
+    baseline = [[legacy,*cmd[1:]] if cmd[0]==PEEK else cmd for cmd in baseline]
     run(name+":baseline",baseline,facts)
     run(name+":index",index,[])
     print("cache bytes",sum(p.stat().st_size for p in (temp/name).rglob("*") if p.is_file()))
@@ -50,6 +54,10 @@ def replay(name,scope,sha,baseline,queries,facts,base=None):
 if __name__=="__main__":
     with tempfile.TemporaryDirectory() as work:
         temp = Path(work)
+        archive = subprocess.check_output(["git","archive",HARNESS,"bin"],cwd=Path(PEEK).parents[1])
+        with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+            tar.extractall(temp,filter="data")
+        legacy = str(temp/"bin/peek")
         repo = temp/"repo"
         source = Path(sys.argv[1]).resolve(strict=True)
         env = dict(os.environ,GIT_NO_LAZY_FETCH="1",GIT_ALLOW_PROTOCOL="file")
@@ -60,9 +68,9 @@ if __name__=="__main__":
         replay("review",OVERLAY,HEAD,[["git","diff","-U0",BASE,HEAD,"--",OVERLAY]],
                [["diff",BASE,"--callers"]],["draw_selected_faces","draw_wireframe_edges","draw_vertex_dots"],BASE)
         replay("docs",RULES,TIP,[[PEEK,"find","renaming",RULES]],
-               [["search","renaming","--preview","--limit","1"]],
+               [["section","renaming","--preview","--limit","1"]],
                ["determinism.md","renaming changes its draws","reordering does not"])
         replay("resume",SMOKE,TIP,[[PEEK,"read",PROJECTION,"171-188"],[PEEK,"read",PROJECTION,"171-188"]],
-               [["get","scan_line","--session","smoke"],
+               [["range",PROJECTION,"171-188","--session","smoke"],
                 ["note","--session","smoke","--focus","scan_line","--fact","front and back start at 1.0; projection.rs:178","--next","check stride"],
                 ["snapshot","--session","smoke"]],["front","back","1.0","stride"])

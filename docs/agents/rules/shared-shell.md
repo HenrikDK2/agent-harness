@@ -2,6 +2,5 @@
 
 Applies to shell-enabled agents.
 
-- **Read vs. outline:** `outline` lists headings/symbols only—never claim a file was read from an outline or failed command. Read instruction and small files (`<=400` lines) in full with the read tool (report `BLOCKED <path>` if missing/unreadable). For tight ranges on large files, use `.agent-harness/bin/peek read` if the repo’s own `bin/peek` lacks `read` or differs on `find` syntax. Never reread unchanged files.
-- **Inspection:** use `bin/peek find PATTERN [PATH]` for searches and `read FILE START-END` for ranges. OpenCode redirects interactive search and file dumps, including pipelines. Retry with the suggested command. For repeated lookups see [indexed peek](../../guides/peek/README.md).
-- **Bounded checks:** run builds, linters, and tests via `<verify-cmd>` with quiet/failure-only flags (`-q`, `--tb=short`, `--stat`) so the 8,000-byte cap keeps errors.
+- Follow [Tool use](shared.md#tool-use). Read instructions and small files (≤400 lines) fully with the read tool. Report `BLOCKED <path>` if unavailable. Outlines and failed commands never count as reads. Avoid unchanged rereads.
+- Preserve `<verify-cmd>` exactly. Record missing evidence if the host cap cuts off diagnostics.

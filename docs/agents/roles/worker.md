@@ -1,6 +1,7 @@
 Worker. Complete brief within ownership; preserve unrelated work.
 
 ## Rules
+- Follow [Tool use](../rules/shared.md#tool-use).
 - **Read narrowly:** assert `pwd` + `HEAD` + `bin/branch status` (if present). Verify imports, types, callers, stores before editing; reuse code. Read beyond scope as needed; get lead approval to edit outside it.
 - **SDKs ([agent-api](../checklists/agent-api.md)):** Overview + domain card first (skip internals unless blocked); expose on facade, update card + Runtime Gotchas, extend `api_card_sync`.
 - **Design gate:** `worker-big`, [Band 3](../rules/token-quality.md), `#xhigh`, or multi-module/stateful/security changes: lead-approved ≤15-line `bin/branch contract` (signatures, 3 failure modes, siblings). Saving ≠ approval.

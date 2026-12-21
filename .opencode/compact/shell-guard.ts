@@ -316,7 +316,7 @@ export const checkShellCommand = (command: string): ShellGuardResult => {
       const cmdName = baseCommandName(token)
       if (cmdName === "agent") {
         const rest = src.slice(i).trimStart()
-        if (/^run(?:\s|$)/.test(rest) || /^['"$`\\]/.test(rest) || /^r['"\\$`]/.test(rest))
+        if (/^run(?:\s|$)/.test(rest) || /^[^\s;|&]*['"$`\\]/.test(rest))
           return "agent run"
       }
       if (COMMAND_PREFIXES.has(cmdName)) {

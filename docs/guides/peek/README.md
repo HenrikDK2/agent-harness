@@ -1,31 +1,33 @@
-# Peek
+# bin/agent
 
-For one lookup, use `bin/peek find PATTERN [PATH]`, `outline FILE` or `read FILE START-END`. No index needed.
+Run from the checkout root. For one question, start without an index:
+
+```sh
+bin/agent find 'fn render' src
+bin/agent outline src/lib.rs
+bin/agent read src/lib.rs 12-36
+```
+
+These need a POSIX shell, awk and rg or grep. `bin/peek` forwards these three commands. Keep using full native reads for instructions.
 
 ## Repeated questions
 
-In a Git checkout with Python 3.10+ and SQLite, start with a small directory:
+Use Git and Python 3.10+ with SQLite. For Rust syntax, install the [pins](../../../bin/retrieval/requirements.txt) in the active virtual environment (`python3 -m pip install -r .agent-harness/bin/retrieval/requirements.txt` in a consumer). Without them Rust results are heuristic. Refresh after changing parsers.
 
 ```sh
-bin/peek index src
-bin/peek search render --scope src --preview
-bin/peek callers render --scope src
-bin/peek refresh src/render.py --scope src
+bin/agent index refresh .
+bin/agent symbol render . --lang rust --fuzzy
+bin/agent section 'draw order' . --preview
+bin/agent context 'render order' . --budget 1800 --json
+bin/agent callers render --depth 2
+bin/agent index refresh . --file src/lib.rs
 ```
 
-Omit `src` and `--scope src` for a whole checkout. `--repo DIR` selects another local checkout. `--path` narrows results inside an index. See `bin/peek help`.
+Replace `.` with a directory to index less. Use the same scope on queries (`--scope src` for analysis). `index status`, `index resolve` and `index invalidate` take that scope too. After renames refresh the scope. `--path`, `--kind`, `--field`, `--limit` and `--offset` narrow results.
 
-- Browse `tree`, `entries`, `symbols`, `docs`, `toc --nested`. Page with `--limit` and `--offset`.
-- Try `plan 'task'`, `search WORD --fuzzy`, `text PHRASE`, or `refs NAME`. Filter by `--field`, `--kind`, `--lang`. An absent match applies only to searched content.
-- `get ID...` returns definitions or sections; add `--subtree` for descendants. `context ID...` and `pack 'task'` add evidence. `--budget 2000` caps the **entire** response in UTF-8 bytes.
-- `range FILE START-END --hash SHA256` checks the digest from `status`. `refresh` reconciles changes. Use `list`, `resolve`, `invalidate` to manage manifests.
+- Browse `tree`, `symbols`, `docs`, `toc --nested`. Search bodies with `text PHRASE`.
+- Request `--source` for a unique exact name, or replace the query with comma-separated IDs. `section ID --neighbors` shows nearby headings; `--subtree` includes children. `get ID...` batches mixed excerpts.
+- Index both commits with `index refresh . --sha FULL_SHA`. Run `diff BASE_SHA --sha HEAD_SHA --callers`. Confirm findings with pinned Git review.
+- `bin/agent --help` covers entry points; `bin/agent help` lists indexed queries.
 
-## Review
-
-Index both local commits with `index --sha FULL_SHA`. Run `diff BASE_SHA --sha HEAD_SHA --callers`; add `--source` for bodies. Use pinned Git diffs for final review. `impact NAME --depth 2` gives leads, never clearance to remove code.
-
-## Resume
-
-Pass `--session NAME` on each query (`auto` uses `OPENCODE_SESSION_ID`). Use `note --focus TASK --fact EVIDENCE --edit PATH --next STEP`, then `snapshot` before compaction. Save its output in the handoff. Snapshot resets duplicate suppression. Use `--repeat` to reread and `stats` to see suppressed calls.
-
-[Limits and enforcement](limits.md) · [Parity tracker](parity.md) · [Benchmark](anima.md)
+[Capture and resume](capture.md) · [Limits](limits.md) · [Parity](parity.md) · [Measurements](anima.md)
