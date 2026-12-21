@@ -81,9 +81,15 @@ install_agent() {
   # Verify the generated replacement and its local target without running consumer code.
   if [ ! -L bin ] && [ ! -L bin/peek ] && [ -f bin/peek ] &&
      [ ! -L bin/agent ] && [ -f bin/agent ] && [ -x bin/agent ] &&
-     [ -f "$HARNESS_DIR/bin/agent" ] && [ -x "$HARNESS_DIR/bin/agent" ] &&
-     with_shim agent cmp -s - bin/agent &&
-     with_shim peek cmp -s - bin/peek; then
+     [ -f "$HARNESS_DIR/bin/agent" ] && [ -x "$HARNESS_DIR/bin/agent" ]; then
+    for shim in agent peek; do
+      with_shim "$shim" cmp -s - "bin/$shim" || {
+        rc=$?
+        [ "$rc" -ne 1 ] || return 0  # customized
+        echo "error: cmp failed for bin/$shim (status $rc); keeping both shims" >&2
+        return "$rc"
+      }
+    done
     rm bin/peek
     echo "removed obsolete shim: bin/peek"
   fi

@@ -33,7 +33,7 @@ python3 -B tests/policy_perf.py
 
 # 3. Docs, links, reachability, word budgets, stale roles, config/number parity, and CLI smoke tests
 python3 - <<'PY'
-import hashlib, json, pathlib, re, shutil, subprocess, sys, tempfile
+import hashlib, json, os, pathlib, re, shutil, subprocess, sys, tempfile
 from collections import deque
 
 root = pathlib.Path(".")
@@ -439,6 +439,20 @@ with tempfile.TemporaryDirectory() as td:
     rerun()  # missing local target
     assert obsolete.read_bytes() == original
     (fresh / ".agent-harness/bin").symlink_to((root / "bin").resolve())
+    # Force comparison errors independently; a mismatch is not an I/O failure.
+    stub = tmp / "cmp"
+    stub.write_text('#!/bin/sh\nif [ "$3" = "$FAIL_PATH" ]; then exit 2; fi\nexec "$REAL_CMP" "$@"\n')
+    stub.chmod(0o755)
+    before = {p: p.read_bytes() for p in (replacement, obsolete)}
+    for path in before:
+        target = str(path.relative_to(fresh))
+        env = dict(os.environ, PATH=str(tmp)+os.pathsep+os.environ["PATH"],
+                   REAL_CMP=shutil.which("cmp"), FAIL_PATH=target)
+        failed = subprocess.run([(root / "install.sh").resolve()], cwd=fresh, capture_output=True, text=True, env=env)
+        if failed.returncode != 2 or f"cmp failed for {target}" not in failed.stderr:
+            errors.append(f"comparison failure not surfaced for {target}: {failed!r}")
+        if any(p.read_bytes() != data for p,data in before.items()):
+            errors.append(f"comparison failure changed consumer shims for {target}")
     replacement.chmod(0o644)
     rerun()
     assert obsolete.read_bytes() == original and not replacement.stat().st_mode & 0o111
