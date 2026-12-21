@@ -401,6 +401,14 @@ export const resolveBandModel = (
 export const isBand2Lite = (raw: unknown): boolean =>
   typeof raw === "string" && raw.trim().toLowerCase() === "2-lite"
 
+// Some dispatch tools only expose a prompt. Read the brief's first line in that case.
+export const requestedSubagentBand = (input: Record<string, unknown>): unknown => {
+  if (input.band != null) return input.band
+  if (typeof input.prompt !== "string") return null
+  const header = /^band:[ \t]*(2-lite|[123])(?:[ \t]+\([a-z-]+\))?[ \t]*(?=\r?\n|$)/
+  return header.exec(input.prompt)?.[1] ?? null
+}
+
 export const resolveBand2LiteModel = (
   state: RouterState,
   variant?: string,
@@ -432,7 +440,7 @@ export type RouteSubagentResult = {
 }
 
 // Routes subagent tool inputs to the active healthy profile's Band-appropriate model.
-// Honors explicit input.band (1|2|2-lite|3) and input.variant when choosing tier after grouping.
+// Uses the explicit band field or brief header, with an optional input.variant override.
 // Overrides same-provider explicit input.model to prevent +1 tier drift (e.g., sol for runner/scout,
 // astra for worker/reviewer), while preserving explicit cross-provider input.model overrides.
 // Never switches an existing session mid-patch, and blocks instead of falling back to an
@@ -464,15 +472,15 @@ export const routeSubagentInput = (
     return { mutated: false }
   }
 
-  const hasBandField = input.band !== undefined && input.band !== null
-  const band2Lite = isBand2Lite(input.band)
-  const explicitBand = band2Lite ? (2 as BandLevel) : parseBandLevel(input.band)
-  if (hasBandField && explicitBand === null) {
+  const requestedBand = requestedSubagentBand(input)
+  const band2Lite = isBand2Lite(requestedBand)
+  const explicitBand = band2Lite ? 2 : parseBandLevel(requestedBand)
+  if (requestedBand !== null && explicitBand === null) {
     return {
       mutated: false,
       blocked: true,
       role: validRole,
-      reason: `BLOCKED: invalid band '${String(input.band)}' (expected 1, 2, 2-lite, or 3)`,
+      reason: `BLOCKED: invalid band '${String(requestedBand)}' (expected 1, 2, 2-lite, or 3)`,
     }
   }
 

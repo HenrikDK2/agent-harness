@@ -12,7 +12,7 @@ Lazy-loaded, resumable workflow; never auto-start. Skip intro if requested.
 
 ## 1. Baseline
 - Record `worktree`, `branch`, `baseline` SHA; verify ancestry/diff; sync behind `.agent-harness/` pins; preserve unrelated work.
-- Record `baseline_failures` once ([token-quality](../rules/token-quality.md#4-cheap-verifiers--batch-hygiene)).
+- Record `baseline_failures` once ([verification](../rules/verification.md)).
 
 ## 2. Discovery & research
 | Track | Rule |

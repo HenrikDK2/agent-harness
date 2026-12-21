@@ -27,6 +27,7 @@ import {
   inferProviderFromError,
   isQuotaOrRateLimitError,
   markDegraded,
+  requestedSubagentBand,
   routeSubagentInput,
 } from "./router.ts"
 import { checkShellCommand } from "./shell-guard.ts"
@@ -320,7 +321,7 @@ export default Plugin.define({
 
       if ((tool === "subagent" || tool === "task") && input) {
         const sessionRouter = routers.forSession(sessionID)
-        const requestedBand = input.band ?? null
+        const requestedBand = requestedSubagentBand(input)
         const requestedVariant = typeof input.variant === "string" ? input.variant : null
         const requestedModel = typeof input.model === "string" ? input.model : null
         const routed = routeSubagentInput(sessionRouter, input)

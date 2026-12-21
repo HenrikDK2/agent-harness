@@ -579,3 +579,21 @@ test("band 2-lite routes OpenAI to terra#high and falls back to Band 2 #medium e
     assert.equal(inp.model, expected, provider)
   }
 })
+
+test("prompt-only dispatch uses the first-line band header; the explicit field wins", () => {
+  const state = createRouterState({ provider: "openai" })
+  const prompt = "band: 2-lite\nSplit files without changing behavior."
+  const cases = [
+    { prompt, expected: "openai/gpt-6.1-terra#high" },
+    { prompt, band: 2, expected: "openai/gpt-6.2-sol#high" },
+    { prompt: `Example:\n${prompt}`, expected: "openai/gpt-6.2-sol#high" },
+    { prompt: "band: 2-lite work follows", expected: "openai/gpt-6.2-sol#high" },
+    { prompt: "band: 3 (security)\r\nReview invariants.", expected: "openai/gpt-6.3-astra#medium" },
+  ]
+  for (const { expected, ...brief } of cases) {
+    const routed = routeSubagentInput(state, { agent: "worker", ...brief })
+    assert.equal(routed.model, expected, JSON.stringify(brief))
+  }
+  assert.equal(routeSubagentInput(state, { agent: "worker", prompt, band: 99 }).blocked, true)
+  assert.equal(routeSubagentInput(state, { agent: "worker", prompt, sessionID: "existing" }).pinnedSession, true)
+})
