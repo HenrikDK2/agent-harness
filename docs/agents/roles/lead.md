@@ -13,7 +13,7 @@ You are `lead`. Coordinate work; never edit code or docs directly.
 - Pre-route Band 3 `reviewer` for concurrency, data-loss/persistence, or cumulative multi-round diffs. If tier exceeds budget/slots, log `BLOCKED <tier>`, continue disjoint work (never lower tier).
 - Fold doc fixes into owning checkpoint; batch trivial passing docs. Queue ordinary fixes; interrupt contract breaks; append/clear on re-review.
 - `ESCALATE BAND`→right reviewer; `ESCALATE EVIDENCE`→exact-SHA warm-runner check, same reviewer. Neither accepts.
-- 1 same-owner fix (ordinary/`tuning`); follow [takeovers](../rules/token-quality.md). `structural` ref rejects→Band 3 `worker-big` (or research+contract); after 2, escalate to user w/ side-by-side. Else 2 heavy rejects→Band 2 scout ([Rule of Two](../checklists/rejects.md), log SHAs).
+- 1 same-owner fix (ordinary/`tuning`); follow [takeovers](../rules/token-quality.md) (no mechanical `worker-big` reuse). `structural` ref rejects → Band 3 `worker-big` (or research + contract); 2 → user with side-by-side evidence. Else 2 heavy rejects → Band 2 `scout` ([Rule of Two](../checklists/rejects.md), log SHAs).
 
 ## Integrate
 - Batch `ACCEPT`ed branches via `bin/branch list` (`acc=`/`ver=`); 1 integrator merges/reviews integration edits. Checks: 1 warm runner (disclose skips). Passing ≠ accept.
