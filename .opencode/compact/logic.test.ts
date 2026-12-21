@@ -144,7 +144,7 @@ test("detects three consecutive identical failing tool calls", () => {
 test("lowers compaction threshold for Haiku pricing cliff", () => {
   assert.equal(thresholdForModel("anthropic/claude-haiku-5-5"), HAIKU_THRESHOLD)
   assert.equal(thresholdForModel("claude-agent/haiku"), HAIKU_THRESHOLD)
-  assert.equal(thresholdForModel("anthropic/claude-sonnet-5-5"), THRESHOLD)
+  assert.equal(thresholdForModel("anthropic/claude-sonnet-5-6"), THRESHOLD)
   assert.equal(thresholdForModel(null), THRESHOLD)
   assert.equal(shouldCompact(t(HAIKU_THRESHOLD - 1), new Set(), "h", HAIKU_THRESHOLD), false)
   assert.equal(shouldCompact(t(HAIKU_THRESHOLD), new Set(), "h", HAIKU_THRESHOLD), true)

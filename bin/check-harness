@@ -307,7 +307,7 @@ with tempfile.TemporaryDirectory() as td:
     mdir = tmp / "target" / "agent-metrics"
     mdir.mkdir(parents=True, exist_ok=True)
     (mdir / "steps.jsonl").write_text(
-        json.dumps({"input": 1000, "output": 100, "cacheRead": 500, "cacheWrite": 200, "context": 1700, "model": "anthropic/claude-sonnet-5-5", "branch": "a", "compacted": False, "stuck": True}) + "\n"
+        json.dumps({"input": 1000, "output": 100, "cacheRead": 500, "cacheWrite": 200, "context": 1700, "model": "anthropic/claude-sonnet-5-6", "branch": "a", "compacted": False, "stuck": True}) + "\n"
         + json.dumps({"input": -5, "output": "12", "cacheRead": 0, "cacheWrite": 0, "context": 105000.5, "model": "anthropic/claude-haiku-5-5", "branch": "a", "compacted": True, "stuck": "false"}) + "\n"
         + json.dumps({"input": 60000, "output": None, "cacheRead": 45000, "cacheWrite": 0, "context": 0, "model": "anthropic/claude-haiku-5-5", "branch": "a", "compacted": "false", "stuck": False}) + "\n"
         + json.dumps({"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "context": 0, "model": 123, "branch": ["bad"], "compacted": False, "stuck": False}) + "\n"
