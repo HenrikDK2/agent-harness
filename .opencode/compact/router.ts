@@ -78,6 +78,11 @@ export const BAND_TIERS: Record<ProfileName, Record<BandLevel, ModelSpec>> = {
   },
 }
 
+// Optional per-provider light Band 2 model; omitted providers fall back to Band 2 #medium.
+export const BAND_2_LITE: Partial<Record<ProfileName, ModelSpec>> = {
+  openai: m("openai", "gpt-6.1-terra", "high"),
+}
+
 export const ROLE_DEFAULT_BAND: Record<RoleName, BandLevel> = {
   lead: 3,
   reviewer: 2,
@@ -393,6 +398,26 @@ export const resolveBandModel = (
   return variant ? { providerID: base.providerID, id: base.id, variant } : base
 }
 
+export const isBand2Lite = (raw: unknown): boolean =>
+  typeof raw === "string" && raw.trim().toLowerCase() === "2-lite"
+
+export const resolveBand2LiteModel = (
+  state: RouterState,
+  variant?: string,
+  nowMs = Date.now(),
+): ModelSpec | null => {
+  const hasDegraded = Object.values(state.degradedUntil).some((expiry) => expiry > nowMs)
+  if (!state.configuredProfile && !state.activeProfile && !hasDegraded) return null
+  if (state.fallbackOrder.length === 0) return null
+
+  const profile = nextHealthyProfile(state, nowMs)
+  state.activeProfile = profile
+  if (!profile) return null
+  const lite = BAND_2_LITE[profile]
+  const base = lite ?? { providerID: BAND_TIERS[profile][2].providerID, id: BAND_TIERS[profile][2].id, variant: "medium" }
+  return variant ? { providerID: base.providerID, id: base.id, variant } : base
+}
+
 export type RouteSubagentResult = {
   mutated: boolean
   model?: string
@@ -407,7 +432,7 @@ export type RouteSubagentResult = {
 }
 
 // Routes subagent tool inputs to the active healthy profile's Band-appropriate model.
-// Honors explicit input.band (1|2|3) and input.variant when choosing tier after grouping.
+// Honors explicit input.band (1|2|2-lite|3) and input.variant when choosing tier after grouping.
 // Overrides same-provider explicit input.model to prevent +1 tier drift (e.g., sol for runner/scout,
 // astra for worker/reviewer), while preserving explicit cross-provider input.model overrides.
 // Never switches an existing session mid-patch, and blocks instead of falling back to an
@@ -440,13 +465,14 @@ export const routeSubagentInput = (
   }
 
   const hasBandField = input.band !== undefined && input.band !== null
-  const explicitBand = parseBandLevel(input.band)
+  const band2Lite = isBand2Lite(input.band)
+  const explicitBand = band2Lite ? (2 as BandLevel) : parseBandLevel(input.band)
   if (hasBandField && explicitBand === null) {
     return {
       mutated: false,
       blocked: true,
       role: validRole,
-      reason: `BLOCKED: invalid band '${String(input.band)}' (expected 1, 2, or 3)`,
+      reason: `BLOCKED: invalid band '${String(input.band)}' (expected 1, 2, 2-lite, or 3)`,
     }
   }
 
@@ -465,12 +491,14 @@ export const routeSubagentInput = (
     typeof input.variant === "string" && input.variant.trim().length > 0
       ? input.variant.trim()
       : undefined
-  const spec = explicitBand
-    ? resolveBandModel(state, explicitBand, variant, nowMs)
-    : (() => {
-        const base = resolveRoleModel(state, validRole, nowMs)
-        return base && variant ? { providerID: base.providerID, id: base.id, variant } : base
-      })()
+  const spec = band2Lite
+    ? resolveBand2LiteModel(state, variant, nowMs)
+    : explicitBand
+      ? resolveBandModel(state, explicitBand, variant, nowMs)
+      : (() => {
+          const base = resolveRoleModel(state, validRole, nowMs)
+          return base && variant ? { providerID: base.providerID, id: base.id, variant } : base
+        })()
   if (!spec || !state.activeProfile) {
     const hasDegraded = Object.values(state.degradedUntil).some((expiry) => expiry > nowMs)
     if (state.fallbackOrder.length > 0 && (state.configuredProfile !== null || hasDegraded)) {

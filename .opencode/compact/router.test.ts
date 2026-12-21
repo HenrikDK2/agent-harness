@@ -545,3 +545,37 @@ test("enforces same-provider overrides across cooldown recovery, google-hybrid, 
   )
   assert.equal(badBand.blocked, true)
 })
+
+test("band 2-lite routes OpenAI to terra#high and falls back to Band 2 #medium elsewhere", () => {
+  const openaiInput: Record<string, unknown> = { agent: "worker", band: "2-lite", prompt: "split files" }
+  const openaiRes = routeSubagentInput(createRouterState({ provider: "openai" }), openaiInput)
+  assert.equal(openaiRes.mutated, true)
+  assert.equal(openaiRes.band, 2)
+  assert.equal(openaiInput.model, "openai/gpt-6.1-terra#high")
+
+  // Explicit variant override still wins
+  const openaiMed: Record<string, unknown> = {
+    agent: "worker",
+    band: "2-lite",
+    variant: "medium",
+    prompt: "docs move",
+  }
+  routeSubagentInput(createRouterState({ provider: "openai" }), openaiMed)
+  assert.equal(openaiMed.model, "openai/gpt-6.1-terra#medium")
+
+  // Providers without a lite model fall back to normal Band 2 at #medium thinking
+  const cases: Array<[string, string]> = [
+    ["google", "google/gemini-helium#medium"],
+    ["google-hybrid", "google/gemini-helium#medium"],
+    ["google-ai-plan", "google-ai-plan/gemini-4-neon#medium"],
+    ["anthropic", "anthropic/claude-sonnet-5-5#medium"],
+    ["claude-agent", "claude-agent/sonnet#medium"],
+  ]
+  for (const [provider, expected] of cases) {
+    const inp: Record<string, unknown> = { agent: "worker", band: "2-lite", prompt: "mechanical" }
+    const res = routeSubagentInput(createRouterState({ provider }), inp)
+    assert.equal(res.mutated, true, provider)
+    assert.equal(res.band, 2, provider)
+    assert.equal(inp.model, expected, provider)
+  }
+})

@@ -10,8 +10,8 @@ For `lead`; other roles skip this page. All agent instructions live inside `.age
 | [runner](roles/runner.md) | Band 1 | Warm-workspace integration checks, compiled tests, benchmarks, mechanical/config/docs batches, rebases/merges |
 | [scout](roles/scout.md) | Band 1 | Read-only primary-source lookups; Band 2 disconfirming research |
 | [worker](roles/worker.md) | Band 2 | **Default for code:** clear guidelines and cohesive scope (fixes, multi-file features, batches, refactors, scoped tests/docs) |
-| [worker-big](roles/worker.md) | Band 3 | **Content-gated only:** ambiguous guidelines, sprawling/coupled scope, concurrency, security boundaries, read-only [SOTA audit](checklists/sota-audit.md) (`#xhigh`), or takeovers |
-| [reviewer](roles/reviewer.md) | Band 2 | **Default for reviews:** one-pass diff review (`ACCEPT` / `REJECT` / `ESCALATE BAND` / `ESCALATE EVIDENCE`); Band 3 when ambiguous/sprawling/security/concurrency/`ESCALATE BAND`; Band 1 docs-only |
+| [worker-big](roles/worker.md) | Band 3 | **Closed allowlist only:** `ambiguous`, `sprawling` (coupled semantic logic), `security` (incl. data-loss/persistence), `concurrency`, `sota-audit` (`#xhigh`), `perceptual-ref`, `takeover` (2nd non-mechanical `REJECT`) |
+| [reviewer](roles/reviewer.md) | Band 2 | **Default for reviews:** one-pass diff review (`ACCEPT` / `SOURCE_ACCEPT` / `REJECT` / `ESCALATE BAND` / `ESCALATE EVIDENCE`); Band 1 docs-only; `2-lite` mechanical diffs; Band 3 closed allowlist |
 
 Effort follows the role, chosen Band, and provider tables; **security work always runs at high**.
 
