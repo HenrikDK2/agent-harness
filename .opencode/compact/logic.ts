@@ -334,6 +334,15 @@ export type StepRow = {
   model?: string | null
   compacted?: boolean
   afterCompaction?: boolean
+  cacheTtl?: number | null
+}
+
+// A configured cache lifetime such as "1h", in seconds.
+export const ttlSeconds = (value: unknown): number | undefined => {
+  const found = typeof value === "string" ? /^(\d+)(ms|s|m|h|d)$/.exec(value) : null
+  if (!found) return
+  const seconds = Number(found[1]) * { ms: 0.001, s: 1, m: 60, h: 3600, d: 86400 }[found[2] as "ms" | "s" | "m" | "h" | "d"]
+  return seconds >= 1 ? Math.floor(seconds) : undefined
 }
 
 const stepCounters = (row: StepRow): [number, number, number] | null => {
@@ -348,7 +357,7 @@ export const classifyStep = (previous: StepRow | undefined, row: StepRow): StepC
   if (!stepCounters(row)) return "unknown"
   if (!previous) return "cold"
   if (row.afterCompaction === true || previous.compacted === true || (previous.model ?? null) !== (row.model ?? null)) return "reset"
-  const lifetime = (/claude/i.test(row.model ?? "") ? 5 : 30) * 60_000
+  const lifetime = 1000 * (row.cacheTtl || (/claude/i.test(row.model ?? "") ? 5 : 30) * 60)
   return Date.parse(row.ts ?? "") - Date.parse(previous.ts ?? "") >= lifetime ? "idle" : "warm"
 }
 

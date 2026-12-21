@@ -19,6 +19,7 @@ import {
   shouldCompact,
   thresholdForModel,
   trackStorm,
+  ttlSeconds,
   type StepRow,
   type StormState,
 } from "./logic.ts"
@@ -238,6 +239,11 @@ test("builds structured step metric with honest null output and optional model/b
     "2026-12-18T00:00:00Z",
   )
   assert.equal(zeroOut.output, 0)
+})
+
+test("reads configured cache lifetimes", () => {
+  assert.deepEqual(["1h","5m","90s","1500ms","2d"].map(ttlSeconds),[3600,300,90,1,172800])
+  assert.deepEqual(["", "0m", "h", "1 h", 5, undefined].map(ttlSeconds),Array(6).fill(undefined))
 })
 
 type StepCase = { name: string; rows: StepRow[]; classes: string[]; alerts: number[] }

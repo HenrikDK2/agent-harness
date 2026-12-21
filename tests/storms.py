@@ -78,6 +78,10 @@ class Storms(unittest.TestCase):
         self.assertEqual(price("openai/gpt-6.3-astra#medium",write=million,context=272_000),10)
         self.assertEqual(price("openai/gpt-6.3-astra",write=million,context=272_001),20)
         self.assertEqual(price("anthropic/claude-opus-5-6",write=million),5)
+        # One-hour Claude writes cost twice the input rate; other providers ignore the setting.
+        self.assertEqual(usage.rates("anthropic/claude-opus-5-6",1000,3600)[3],8)
+        self.assertEqual(usage.rates("anthropic/claude-opus-5-6",1000,300)[3],5)
+        self.assertEqual(usage.rates("openai/gpt-6.3-astra",1000,3600)[3],10)
         self.assertEqual(price("anthropic/claude-haiku-5-5",fresh=million,context=100_001),.5)
         for model in ("claude-agent/opus","google-ai-plan/gemini-3.5-flash-lite",None,123,"other/model"):
             self.assertIsNone(usage.rates(model,1000),model)

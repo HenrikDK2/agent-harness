@@ -17,6 +17,7 @@ RATES = (
     ("gemini-3.8-flash",None,(.75,3.75,.075,None),None),
     ("gemini-3.5-flash-lite",None,(.30,2.50,.03,None),None),
 )
+CLAUDE = ("opus","sonnet","haiku")
 PLANS = ("claude-agent/","google-ai-plan/")
 
 # Keep these and classify() in step with .opencode/compact/logic.ts; both run
@@ -28,14 +29,16 @@ IDLE_SECONDS_ANTHROPIC = 5*60
 CLASSES = ("cold","reset","idle","warm","unknown")
 
 
-def rates(model,context):
-    """None when a step has no API price: unknown model or a subscription provider."""
+def rates(model,context,ttl=None):
+    """None when a step has no API price: unknown model or a subscription provider.
+    ttl is the step's configured cache lifetime; Claude writes for an hour cost twice the input rate."""
     name = model.lower() if isinstance(model,str) else ""
     if name.startswith(PLANS):
         return None
     for key,limit,normal,above in RATES:
         if key in name:
-            return above if limit and context>limit else normal
+            row = above if limit and context>limit else normal
+            return (*row[:3],2*row[0]) if key in CLAUDE and number(ttl) and ttl>=3600 else row
     return None
 
 
@@ -61,7 +64,11 @@ def counters(row):
     return None if None in values or not sum(values) else values
 
 
-def lifetime(model):
+def lifetime(row):
+    """Seconds a cache entry lasts: as configured and recorded, else the provider's default."""
+    if number(row.get("cacheTtl")):
+        return row["cacheTtl"]
+    model = row.get("model")
     name = model.lower() if isinstance(model,str) else ""
     return IDLE_SECONDS_ANTHROPIC if "claude" in name else IDLE_SECONDS
 
@@ -80,7 +87,7 @@ def classify(previous,row):
         return "reset"
     then,now = seconds(previous),seconds(row)
     # Step ends are recorded, so a gap includes this step's own run time.
-    if then is not None and now is not None and now-then>=lifetime(row.get("model")):
+    if then is not None and now is not None and now-then>=lifetime(row):
         return "idle"
     return "warm"
 

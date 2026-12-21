@@ -87,7 +87,7 @@ def add_row(b, r):
         b["bad_fields"] += 1
     if ctx > b["max_ctx"]:
         b["max_ctx"] = ctx
-    rate = usage.rates(r.get("model"), ctx)
+    rate = usage.rates(r.get("model"), ctx, r.get("cacheTtl"))
     if rate is None:
         b["has_unpriced"] = True
     else:

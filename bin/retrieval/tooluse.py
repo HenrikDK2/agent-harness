@@ -67,12 +67,12 @@ def visible_again(rows,compacted):
     return total,again
 
 
-def rates(model,context):
+def rates(model,context,ttl=None):
     """Plan logins have no API price of their own, so use the same model's API rate."""
     if isinstance(model,str):
         for plan in usage.PLANS:
             model = model.removeprefix(plan)
-    return usage.rates(model,context)
+    return usage.rates(model,context,ttl)
 
 
 class Carry:
@@ -84,7 +84,7 @@ class Carry:
         for i in range(len(rows)-1,-1,-1):
             row = rows[i]
             context = row.get("context") if type(row.get("context")) is int else 0
-            rate = rates(row.get("model"),context)
+            rate = rates(row.get("model"),context,row.get("cacheTtl"))
             known = rate is not None and rate[3] is not None and following is not None
             self.times.append(usage.seconds(row))
             self.send.append(rate[3]+following if known else None)
@@ -108,7 +108,7 @@ def idle(steps):
         if kind!="idle":
             continue
         fresh,read,write = usage.counters(row)
-        rate = rates(row.get("model"),fresh+read+write)
+        rate = rates(row.get("model"),fresh+read+write,row.get("cacheTtl"))
         if not usage.spike("warm",row):
             continue
         count += 1
@@ -127,14 +127,14 @@ def ceiling(steps,limit,kept):
         if values is None:
             continue
         real = sum(values)
-        rate = rates(row.get("model"),real)
+        rate = rates(row.get("model"),real,row.get("cacheTtl"))
         if rate is None or rate[3] is None:
             return None
         grown = real if previous is None else max(0,real-previous)
         if previous is not None and row.get("afterCompaction"):
             grown = 0
         previous = real
-        price = rates(row.get("model"),context+grown)
+        price = rates(row.get("model"),context+grown,row.get("cacheTtl"))
         total += (context*price[2]+grown*price[3])/1_000_000
         context += grown
         if context>=limit:

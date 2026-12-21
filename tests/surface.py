@@ -13,6 +13,7 @@ continues one session in new processes against ab9769e and compares tools and
 input, including the summary request. Run one or more by name; "reopen" is one case.
 --cache storm reports a cache-write storm and checks the alarm stays out of the prompt.
 --cache background checks our compaction request while the host prepares a summary early.
+--cache keepwarm turns on the host's keep-warm ping and compares it with the last request.
 --cache syntax checks that an edit which breaks a file says so in its own result.
 --cache host-limit isolates max_output_tokens with plugins and auto-compaction off.
 --cache --paired --batch pins Phase 4, checks unchanged calls and compares planned reads.
@@ -377,6 +378,9 @@ fi
             config["agents"][role]["model"] = model
             config["providers"]["fixture"].update(package="@opencode/ai/providers/openai/responses",
                 models={ASTRA:dict(name=ASTRA,variants=[dict(id="medium",settings=dict(reasoningEffort="medium"))])})
+            if server.case=="keepwarm":
+                config["warming"] = dict(interval="3 seconds",duration="5 seconds")
+                config["providers"]["fixture"]["settings"]["cache"] = dict(ttl="1h")
             if server.case=="background":
                 config["providers"]["fixture"]["models"][ASTRA]["limit"] = dict(context=400000,input=272000,output=128000)
             cfg.write_text(json.dumps(config))
@@ -390,6 +394,9 @@ fi
                 return
             if server.case=="syntax":
                 verify_syntax(server,repo)
+                return
+            if server.case=="keepwarm":
+                verify_keepwarm(server,repo)
                 return
             if server.case=="storm":
                 verify_storm(server,repo)
@@ -887,6 +894,23 @@ def verify_background(s,repo):
     print(f"background/{s.arm} steps={len(steps)} summaries=1 request_at={steps[3]['context']} breaks=[]")
 
 
+def verify_keepwarm(s,repo):
+    """The host's keep-warm ping must extend the last request exactly, or it warms nothing."""
+    pings = [i for i,(data,_,_,_) in enumerate(s.captures) if "Reply with exactly" in compact_json(data["input"][-1])]
+    assert pings,"the host sent no ping"
+    for i in pings:
+        old,new = prompt_items(s.captures[i-1][0]),prompt_items(s.captures[i][0])
+        assert canonical(new[:len(old)])==canonical(old) and "[loop-guard]" in compact_json(new)
+        assert s.captures[i][0]["prompt_cache_key"]==s.captures[i-1][0]["prompt_cache_key"]
+    steps = [json.loads(line) for line in (repo/"target/agent-metrics/steps.jsonl").read_text().splitlines()]
+    assert steps and all(row["cacheTtl"]==3600 for row in steps)
+    # The ping stays out of the conversation that follows it.
+    normal = [data["input"] for i,(data,_,_,_) in enumerate(s.captures) if i not in pings]
+    for old,new in zip(normal,normal[1:]):
+        assert canonical(new[:len(old)])==canonical(old)
+    print(f"keepwarm/{s.arm} pings={len(pings)} breaks=[]")
+
+
 def verify_syntax(s,repo):
     """An edit that breaks a file says where in its own result; a sound one adds nothing."""
     outputs = [compact_json(i["output"]) for i in s.captures[-1][0]["input"] if i.get("type")=="function_call_output"]
@@ -1077,6 +1101,12 @@ def cache_suite(server,cases):
         server.case = case
         if case=="storm":
             server.replay,server.large,server.arm = [shell(f"echo {i}") for i in range(5)],set(),"after"
+            with tempfile.TemporaryDirectory() as server.work:
+                probe("runner",server,False,TASKS[6])
+            continue
+        if case=="keepwarm":
+            server.replay = [shell("echo FAIL diagnostic; exit 1")]*3+[shell("sleep 7"),shell("echo ok")]
+            server.large,server.arm = set(),"after"
             with tempfile.TemporaryDirectory() as server.work:
                 probe("runner",server,False,TASKS[6])
             continue
