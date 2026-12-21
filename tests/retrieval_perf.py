@@ -125,7 +125,8 @@ class Retrieval(unittest.TestCase):
         self.db.data = {path: [f"line {i}" for i in range(1,len(items)+1)]}
         with patch.object(self.db,"records",return_value=[(path,items,[])]):
             self.assertEqual(self.query("get priority-id solo solo-id",0),["@ a.py:2","line 2","@ a.py:1","line 1"])
-            with self.assertRaisesRegex(ValueError,"^ambiguous: "+" ".join(f"hit{i}" for i in range(10))+"$"):
+            with self.assertRaisesRegex(ValueError,"^ambiguous: "+"; ".join(
+                    f"hit{i} a.py:{i+6} def {'many' if i%2 else 'other'}" for i in range(10))+"$"):
                 self.query("get many",0)
             self.db.files["other.md"] = dict(lang="markdown", issue="heuristic")
             self.assertEqual(self.query("symbol solo . --source",0),["@ a.py:1","line 1"])
@@ -133,13 +134,13 @@ class Retrieval(unittest.TestCase):
             self.db.files["opaque"] = dict(issue="unreadable")
             for op in ("get","bundle"):
                 for args,error in (("dup missing","absent: missing"),("solo missing","absent: missing"),
-                                   ("dup","ambiguous: dup dup")):
+                                   ("dup","ambiguous: dup a.py:4 def foo; dup a.py:5 def bar$")):
                     with self.assertRaisesRegex(ValueError,error):
                         self.query(f"{op} {args}",0)
             self.assertEqual(self.query("get solo-id",0),["@ a.py:1","line 1"])
             for command in ("get solo","symbol solo . --source"):
                 self.assertEqual(self.query(command,0),[partial,"@ a.py:1","line 1"])
-            for args,error in (("solo,missing","absent: missing"),("dup,missing","ambiguous: dup dup")):
+            for args,error in (("solo,missing","absent: missing"),("dup,missing","ambiguous: dup a.py:4 def foo; dup a.py:5 def bar$")):
                 with self.assertRaisesRegex(ValueError,error):
                     self.query(f"symbol {args} . --source",0)
 

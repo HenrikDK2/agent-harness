@@ -9,7 +9,7 @@ MAX_MATCHES=100
 usage() {
     awk 'BEGIN {
         print "usage:"
-        print "  bin/agent read FILE [START-END] | read FILE:A-B OTHER:C-D | find REGEX [PATH...] | outline FILE"
+        print "  bin/agent read FILE [START-END] | read FILE:A-B OTHER:C-D | find REGEX [PATH...] [-i] [-F] [-g GLOB] | outline FILE..."
         print "  bin/agent index refresh|status|resolve|invalidate [SCOPE] [--file FILE (refresh only)] [--sha FULL]"
         print "  bin/agent symbol QUERY SCOPE [--source] | section QUERY [SCOPE] [--neighbors] [--subtree]"
         print "  bin/agent context QUERY SCOPE --budget BYTES"
@@ -33,9 +33,25 @@ is_pos_int() {
     esac
 }
 
+# Name the likely file, so a wrong folder does not cost a search.
+missing() {
+    near=
+    case ${2##*/} in
+        "" | *[\*\?\[\\]*) ;;
+        *) near=$(git ls-files -- "${2##*/}" "*/${2##*/}" 2>/dev/null | awk 'NR <= 5 { printf "%s%s", (NR > 1 ? ", " : "; did you mean "), $0 } NR == 6 { printf ", ..." }') ;;
+    esac
+    echo "agent: $1 not found: $2$near" >&2
+}
+
 require_file() {
     if [ ! -e "$1" ]; then
-        echo "agent: file not found: $1" >&2
+        missing file "$1"
+        exit 1
+    fi
+    if [ -d "$1" ]; then
+        # The usual next step is a listing, so give it here.
+        echo "agent: directory, not a file: $1; it holds:" >&2
+        ls -Ap -- "$1" | awk '{ n += length($0) + 1; if (n > 1500) { print "..."; exit } print }' >&2
         exit 1
     fi
     if [ ! -f "$1" ]; then
@@ -132,6 +148,38 @@ case $cmd in
         [ $# -ge 1 ] || { usage >&2; exit 2; }
         # Several FILE or FILE:A-B operands. A literal existing name wins over the suffix.
         many=0
+        if [ $# -gt 1 ] && [ ! -e "$2" ]; then
+            # 10:20 and 10,20 mean 10-20; a lone 10 means from there on.
+            case $2 in
+                *[!0123456789:,]* | [:,]* | *[:,]*[:,]*) ;;
+                *[:,]*) span=${2%%[:,]*}-${2#*[:,]} ;;
+                *) [ $# -gt 2 ] || span=$2- ;;
+            esac
+            if [ -n "${span-}" ]; then
+                if [ $# -eq 2 ]; then set -- "$1" "$span"
+                else file=$1; shift 2; set -- "$file" "$span" "$@"; fi
+            fi
+            # FILE A-B C-D: several ranges of one file.
+            if [ $# -gt 2 ]; then
+                file=$1
+                spans=1
+                for span in "$@"; do
+                    if [ "$spans" -eq 1 ]; then spans=2; continue; fi
+                    case $span in
+                        *[!0123456789-]* | -* | *-*-*) spans=0; break ;;
+                        *-*) ;;
+                        *) spans=0; break ;;
+                    esac
+                done
+                if [ "$spans" -eq 2 ]; then
+                    require_file "$file"
+                    shift
+                    for span in "$@"; do set -- "$@" "$file:$span"; shift; done
+                    read_many "$@"
+                    exit
+                fi
+            fi
+        fi
         if [ $# -gt 1 ]; then
             case $2 in
                 *:[0123456789]*) many=1 ;;
@@ -284,21 +332,74 @@ case $cmd in
         ;;
     find)
         [ $# -ge 1 ] || { usage >&2; exit 2; }
-        pattern=$1
-        shift
-        if [ -z "$pattern" ]; then
-            echo "agent: pattern must not be empty" >&2
-            exit 2
-        fi
-        if [ $# -eq 0 ]; then
-            set -- .
-        fi
-        for target in "$@"; do
-            if [ ! -e "$target" ]; then
-                echo "agent: path not found: $target" >&2
-                exit 1
+        pattern=
+        flags=
+        glob=
+        missed=
+        named=0
+        left=$#
+        # Options are the few that rg and grep share. Anything else first is the pattern.
+        while [ "$left" -gt 0 ]; do
+            arg=$1
+            shift
+            left=$((left - 1))
+            case $arg in
+                -i | -F | -w) flags="$flags $arg"; continue ;;
+                -n | -r | -rn | -nr) continue ;;
+                -in | -ni | -rni | -rin) flags="$flags -i"; continue ;;
+                --*)
+                    # A leading --word is more likely the text to look for.
+                    [ -n "$pattern" ] || [ "$arg" = -- ] || { pattern=$arg; continue; }
+                    ;;
+            esac
+            case $arg in
+                -g | --glob | --include | --path | --scope)
+                    [ "$left" -gt 0 ] || { echo "agent: $arg needs a value" >&2; exit 2; }
+                    value=$1
+                    shift
+                    left=$((left - 1))
+                    case $arg in
+                        --path | --scope) set -- "$@" "$value"; named=1 ;;
+                        *) glob=$value ;;
+                    esac
+                    continue
+                    ;;
+                --glob=* | --include=*) glob=${arg#*=}; continue ;;
+                --)
+                    if [ -z "$pattern" ] && [ "$left" -gt 0 ]; then
+                        pattern=$1
+                        shift
+                        left=$((left - 1))
+                    fi
+                    continue
+                    ;;
+            esac
+            if [ -z "$pattern" ]; then
+                if [ -z "$arg" ]; then
+                    echo "agent: pattern must not be empty" >&2
+                    exit 2
+                fi
+                pattern=$arg
+            elif [ -e "$arg" ]; then
+                set -- "$@" "$arg"
+                named=1
+            else
+                case $arg in
+                    -*) echo "agent: unsupported option: $arg; find takes -i -F -w -g GLOB" >&2; exit 2 ;;
+                    *[\*\?]*) glob=${arg#./} ;;
+                    *) missed=1; missing path "$arg" ;;
+                esac
             fi
         done
+        [ -n "$pattern" ] || { echo "agent: pattern must not be empty" >&2; exit 2; }
+        for arg in "$@"; do
+            [ -e "$arg" ] || { missing path "$arg"; exit 1; }
+        done
+        if [ $# -eq 0 ]; then
+            # Never widen a search whose named path is missing.
+            [ -z "$missed" ] || exit 1
+            set -- .
+        fi
         single=
         if [ $# -eq 1 ] && [ ! -d "$1" ]; then single=$1; fi
         errf=$(mktemp "${TMPDIR:-/tmp}/agent.XXXXXX")
@@ -425,18 +526,51 @@ case $cmd in
                     }
                 }'
         }
-        find_rc=0
         # Tracked folders such as .github count. An installed harness does only when named.
         case " $*" in *.agent-harness*) harness=.git ;; *) harness=.agent-harness ;; esac
-        if command -v rg >/dev/null 2>&1; then
-            # Sorted output keeps identical calls identical; parallel traversal does not.
-            if [ -n "$single" ]; then
-                rg -n -H --no-heading --column --color=never -- "$pattern" "$@" 2>"$errf" | show_matches rg || find_rc=$?
+        if command -v rg >/dev/null 2>&1; then have_rg=1; else have_rg=0; fi
+        if [ "$have_rg" -eq 0 ]; then
+            case $glob in *[/{]*) echo "agent: without rg, -g takes a file name pattern such as *.py" >&2; exit 2 ;; esac
+        fi
+        # $flags holds only the fixed words above, so it may split.
+        search() {
+            find_rc=0
+            if [ "$have_rg" -eq 1 ]; then
+                # Sorted output keeps identical calls identical; parallel traversal does not.
+                if [ -n "$single" ]; then
+                    rg $flags -n -H --no-heading --column --color=never -- "$pattern" "$@" 2>"$errf" | show_matches rg || find_rc=$?
+                else
+                    rg $flags -n --heading --column --sort=path --hidden ${glob:+-g "$glob"} -g '!.git' -g "!$harness" --color=never -- "$pattern" "$@" 2>"$errf" | show_matches rg || find_rc=$?
+                fi
             else
-                rg -n --heading --column --sort=path --hidden -g '!.git' -g "!$harness" --color=never -- "$pattern" "$@" 2>"$errf" | show_matches rg || find_rc=$?
+                grep $flags -rnEH ${glob:+--include="$glob"} --color=never --exclude-dir=.git --exclude-dir="$harness" -- "$pattern" "$@" 2>"$errf" | show_matches grep || find_rc=$?
             fi
-        else
-            grep -rnEH --color=never --exclude-dir=.git --exclude-dir="$harness" -- "$pattern" "$@" 2>"$errf" | show_matches grep || find_rc=$?
+        }
+        search "$@"
+        if [ "$find_rc" -eq 1 ]; then
+            # Text such as "call(" is not a regex, and grep habits write alternatives as \|.
+            retry=
+            if [ -s "$errf" ]; then
+                if grep -Eqi 'regex parse error|unmatched|invalid|missing' "$errf"; then
+                    cause=$(cat "$errf")
+                    flags="$flags -F"
+                    retry="not a valid regex; searched for the literal text"
+                fi
+            else
+                case "$flags $pattern" in
+                    *-F*) ;;
+                    *\\\|*)
+                        cause=
+                        pattern=$(printf '%s\n' "$pattern" | sed 's/\\|/|/g')
+                        retry='no literal |; searched with \| read as |'
+                        ;;
+                esac
+            fi
+            if [ -n "$retry" ]; then
+                search "$@"
+                if [ "$find_rc" -eq 0 ]; then echo "agent: $retry"
+                elif [ -n "$cause" ]; then printf '%s\n' "$cause" >&2; exit 2; fi
+            fi
         fi
         if [ -s "$errf" ]; then
             awk '{ print }' "$errf" >&2
@@ -449,9 +583,24 @@ case $cmd in
             fi
             exit "$find_rc"
         fi
+        [ -z "$missed" ] || exit 1
         ;;
     outline)
-        [ $# -eq 1 ] || { usage >&2; exit 2; }
+        [ $# -ge 1 ] || { usage >&2; exit 2; }
+        if [ $# -gt 1 ]; then
+            # Several files: a header each, under one shared cap.
+            for file in "$@"; do
+                printf '@ %s\n' "$file"
+                "$0" outline "$file" 2>&1 || :
+            done | LC_ALL=C awk -v max="$MAX_BYTES" '
+                /^@ / { head = substr($0, 3) }
+                /^agent: / { failed = 1 }
+                { n += length($0) + 1 }
+                n > max - 200 { print "... [truncated in " head "; outline the rest separately]"; exit }
+                { print }
+                END { exit failed }'
+            exit
+        fi
         file=$1
         require_file "$file"
         case $file in

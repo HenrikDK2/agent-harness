@@ -15,6 +15,24 @@ def parser(**options):
     return Parser(allow_abbrev=False,formatter_class=lambda prog: argparse.HelpFormatter(prog,**wide),**options)
 
 
+# Names or words first; a trailing path narrows them.
+NAMED = {"get","around","refs","text","callers","callees","hierarchy","implementations","impact","bundle"}
+# These take no words, so a lone operand can only be a path.
+LISTED = {"docs","toc","symbols","tree","entries"}
+
+
+def relative(path):
+    """./bin/, bin/ and /repo/bin all mean bin; . is the repository."""
+    if path.startswith("/"):
+        from store import git
+        root = os.path.realpath(git("rev-parse","--show-toplevel").decode().rstrip("\n"))
+        path = os.path.relpath(os.path.realpath(path),root)
+    if not path or set(path.split("/")) & {"..",".git"}:
+        return path
+    path = os.path.normpath(path)
+    return "" if path=="." else path
+
+
 def arguments():
     p = parser(prog="bin/agent",description=__doc__, epilog=(
         "search/plan/pack QUERY, text/refs WORD, bundle ID..., entries, imports/importers, "
@@ -42,6 +60,12 @@ def arguments():
         sys.exit()
     a = p.parse_intermixed_args()
     a.public = a.op
+    a.stretch = a.limit==30 and not any(x.split("=")[0]=="--limit" for x in sys.argv)
+    if a.op in NAMED and len(a.args)>1 and not a.path and not a.evidence and (
+            a.args[-1]=="." or "/" in a.args[-1] and os.path.exists(a.args[-1])):
+        a.path = a.args.pop()
+    elif a.op in LISTED and len(a.args)==1 and not a.path and os.path.exists(a.args[0]):
+        a.path = a.args.pop()
     if a.op=="index" and a.args and a.args[0] in ("refresh","status","invalidate","resolve","list","watch","watch-status"):
         a.op = a.args.pop(0)
         if a.args:
@@ -58,8 +82,8 @@ def arguments():
     elif a.op in ("symbol","section","context"):
         if len(a.args)==2 and not a.scope:
             a.scope = a.args.pop()
-        if len(a.args)!=1 or (not a.scope and a.op!="section"):
-            raise ValueError("provide QUERY SCOPE (. for repository)")
+        if len(a.args)!=1:
+            raise ValueError("provide QUERY SCOPE (. for repository); several names: get NAME...")
         if a.op=="context":
             if not any(x.split("=")[0]=="--budget" for x in sys.argv):
                 raise ValueError("context requires --budget BYTES")
@@ -68,7 +92,10 @@ def arguments():
             a.op = "search"
     elif a.op=="bundle":
         a.op = "context"
-    if a.scope==".":
+    if not a.repo:
+        a.scope = relative(a.scope)
+        a.path = relative(a.path)
+    elif a.scope==".":
         a.scope = ""
     return a
 
@@ -133,12 +160,24 @@ def describe(r, nested=False):
     return f'{r["id"]} {r["path"]}:{r["start"]}-{r["end"]} {r["kind"]} {label} {r["sig"]}'.rstrip()
 
 
-def page(rows, a):
-    yield from rows[a.offset:a.offset+a.limit]
-    if a.offset+a.limit < len(rows):
-        yield f"next --offset {a.offset+a.limit}"
-    if not rows:
+def page(rows, a, start=0):
+    """Rows from the offset on; start is the offset of rows[0]. The next offset is always exact:
+    a page ends at the limit, or earlier when the budget is spent. Without an explicit limit, a
+    short rest that fits is shown now rather than in a second call."""
+    if not rows and not start:
         yield "absent"
+        return
+    rows = rows[a.offset-start:]
+    end = a.limit+15 if a.stretch and a.limit < len(rows) <= a.limit+15 else a.limit
+    room = a.budget-300
+    for i,row in enumerate(rows[:end]):
+        room -= len(row.encode())+1
+        if room<0 and i:
+            end = min(i,a.limit)
+            break
+    yield from rows[:end]
+    if end < len(rows):
+        yield f"next --offset {a.offset+end}"
 
 
 def exact_matches(items, names):
@@ -159,7 +198,7 @@ def one(matches, name):
     ids, aliases = matches[name]
     hits = ids or aliases
     if len(hits) > 1:
-        raise ValueError("ambiguous: "+" ".join(r["id"] for r in hits))
+        raise ValueError("ambiguous: "+"; ".join(f'{r["id"]} {r["path"]}:{r["start"]} {r["kind"]} {r["q"]}' for r in hits))
     if hits:
         return hits[0]
     raise ValueError("absent: "+name)
@@ -201,6 +240,8 @@ def retrieve(db, a):
     from store import within
     from structure import DOCS
     files = {p:v for p,v in db.files.items() if within(p,a.path) and (not a.lang or v.get("lang")==a.lang)}
+    if a.path and not any(within(p,a.path) for p in db.files):
+        raise ValueError(f"no indexed files under {a.path}")
     if a.op in ("docs", "tree"):
         if a.op=="tree" and a.nested:
             seen = set()
@@ -324,12 +365,7 @@ def retrieve(db, a):
                 start = max(0,text.casefold().find(" ".join(a.args).casefold())-45)
                 preview = " | "+text[start:start+128]
             return ("low-confidence " if score<50 and a.op!="entries" else "")+describe(r)+preview
-        for score,r in hits[a.offset:a.offset+a.limit]:
-            yield result(score,r)
-        if not hits:
-            yield "absent"
-        if len(hits)>a.offset+a.limit:
-            yield f"next --offset {a.offset+a.limit}"
+        yield from page([result(score,r) for score,r in hits[a.offset:a.offset+a.limit+(16 if a.stretch else 1)]],a,a.offset if hits else 0)
     elif a.op=="context" and a.args:
         from query import context
         yield "heuristic context"
@@ -357,7 +393,7 @@ def retrieve(db, a):
             yield "heuristic matches; missing links do not rule out impact"
         candidates = lines(db,files,query,a.op=="refs",allow_empty=bool(shortcut))
         matches = (f"{p}:{i} {line.strip()[:200]}" for p,i,line in candidates if not shortcut or re.search(shortcut,line))
-        yield from page(list(islice(matches,a.offset+a.limit+1)),a)
+        yield from page(list(islice(matches,a.offset+a.limit+(16 if a.stretch else 1))),a)
     elif a.op=="diff":
         from changes import changes
         yield from changes(db,a,records)
@@ -465,13 +501,22 @@ def run(a):
         db.db.commit()
         yield "invalidated"
         return
-    if not db.exists and a.op != "index":
+    first = not db.exists and a.op != "index"
+    if first and (a.hash or a.evidence or a.op in ("status","refresh","resolve","cite")):
         raise ValueError("absent index: run bin/agent index refresh with matching scope and SHA")
     from structure import VERSION
     indexing = a.op in ("index","refresh")
     # Pinned evidence and status report a changed tree. Other queries follow it.
     strict = not indexing and bool(db.sha or a.hash or a.evidence or a.op=="status")
-    changed = [] if db.sha and db.exists and not indexing and all(
+    if first:
+        # Parsed files are shared between scopes, so a new scope is mostly bookkeeping.
+        db.refresh()
+        if not db.files:
+            db.db.execute("DELETE FROM manifests WHERE id=?", (db.key,))
+            db.db.commit()
+            raise ValueError(f"no files under {db.scope or 'this repository'}")
+        yield f"indexed {len(db.files)} files"
+    changed = [] if first or db.sha and db.exists and not indexing and all(
         v.get("key",str(VERSION)+":").startswith(str(VERSION)+":") for v in db.files.values()
     ) else db.refresh(strict, a.args[0] if a.op=="refresh" and a.args else "")
     if changed and strict:
@@ -520,7 +565,7 @@ def plain(argv):
     if len(argv)!=3 or argv[0]!="tools" or argv[1] not in ("search","regex","load") or argv[2].startswith("-"):
         return None
     from types import SimpleNamespace
-    return SimpleNamespace(op="tools",args=argv[1:],offset=0,limit=30,budget=4000,json=False)
+    return SimpleNamespace(op="tools",args=argv[1:],offset=0,limit=30,budget=4000,json=False,stretch=False)
 
 
 def main():

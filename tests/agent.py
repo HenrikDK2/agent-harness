@@ -617,11 +617,17 @@ esac
         self.agent("refresh")
         self.assertNotIn("dirty",self.agent("symbols"))
         self.repo = other
-        self.agent("symbols",fail=True)
+        # Status never builds an index. A query does, once, from the shared parse cache.
+        self.assertIn("absent index",self.agent("status",fail=True))
+        self.assertRegex(self.agent("symbols"),r"\Aindexed \d+ files\n(?s:.*)purr")
         self.assertIn("parsed=0",self.agent("index"))
-        self.assertIn("purr",self.agent("symbols"))
+        self.assertNotIn("indexed",self.agent("symbols"))
         self.agent("invalidate")
-        self.agent("symbols",fail=True)
+        self.assertIn("absent index",self.agent("status",fail=True))
+        self.assertIn("absent index",self.agent("range","lib.py","1-1","--hash","0"*64,fail=True))
+        self.assertIn("no files under nowhere",self.agent("symbols","--scope","nowhere",fail=True))
+        self.assertIn("absent index",self.agent("status","--scope","nowhere",fail=True))
+        self.assertIn("purr",self.agent("symbols"))
 
     def test_scope(self):
         (self.repo/"bad.py").write_text("def !")
@@ -632,6 +638,73 @@ esac
         self.agent("index")
         self.assertIn("parse-error",self.agent("status"))
         self.agent("range","link.py","1-1",fail=True)
+
+    def test_forgiving_operands(self):
+        """Common slips answer in one call. None of them may hide a match or widen a search."""
+        (self.repo/"pkg").mkdir()
+        (self.repo/"pkg"/"deep.py").write_text("def deep_call(x):\n    return x\n\ndeep_call(1)\n")
+        (self.repo/"many.py").write_text("".join(f"purr_{i} = tick\n" for i in range(34)))
+        self.call("git","add","-A")
+        self.agent("index")
+        # A trailing or untidy path once became part of the word and answered "absent".
+        want = self.agent("refs","deep_call","--path","pkg")
+        self.assertIn("pkg/deep.py:4",want)
+        for form in ((".",),("--path","."),("--path","./pkg/"),("--path",str(self.repo/"pkg")),("./pkg",)):
+            self.assertIn("pkg/deep.py:4",self.agent("refs","deep_call",*form),form)
+        for command in ("around","get","callers"):
+            self.assertIn("deep_call",self.agent(command,"deep_call","."))
+        self.assertIn("deep_call",self.agent("symbol","deep_call"))
+        self.assertIn("deep_call",self.agent("symbol","deep_call","pkg/deep.py","--source"))
+        self.assertIn("deep_call",self.agent("symbols","pkg"))
+        for path in ("nowhere","../out","/etc","pkg/.."):
+            self.agent("refs","deep_call","--path",path,fail=True)
+        # A short rest that fits is shown at once; an explicit limit is exact.
+        rows = self.agent("refs","tick")
+        self.assertEqual((rows.count("many.py:"),"next --offset" in rows),(34,False))
+        rows = self.agent("refs","tick","--limit","30")
+        self.assertEqual((rows.count("many.py:"),"next --offset 30" in rows),(30,True))
+        self.assertIn("next --offset 30",self.agent("refs","tick","--budget","1100"))
+        # A page cut by the budget names the exact row to go on from.
+        rows = self.agent("refs","tick","--budget","600")
+        shown = rows.count("many.py:")
+        self.assertRegex(rows,rf"purr_{shown-1} = tick\nnext --offset {shown}\n\Z")
+        self.assertIn(f"purr_{shown} = ",self.agent("refs","tick","--budget","600","--offset",str(shown)))
+        (self.repo/"twin.py").write_text("def deep_call(): pass\n")
+        found = self.agent("get","deep_call",fail=True)
+        self.assertRegex(found,r"ambiguous: \w{16} pkg/deep.py:1 def deep_call; \w{16} twin.py:1 def deep_call")
+        (self.repo/"twin.py").unlink()
+        # find: a few shared options in any order, literal text, grep-style alternatives.
+        hit = "deep_call(1)"
+        for form in (("deep_call\\(1",),("DEEP_CALL\\(1","-i"),("-i","DEEP_CALL\\(1","pkg"),("deep_call(1",),
+                     ("deep_call(1","-F"),("deep_call\\(1","*.py"),("deep_call\\(1","-g","*.py","pkg"),
+                     ("deep_call\\(1","--path","pkg"),("zzz\\|deep_call\\(1",)):
+            self.assertIn(hit,self.agent("find",*form),form)
+        self.assertIn("not a valid regex",self.agent("find","deep_call(1"))
+        self.assertIn("\\| read as |",self.agent("find","zzz\\|deep_call"))
+        self.assertIn("no matches",self.agent("find","deep_call","*.rs",fail=True))
+        self.assertIn("unsupported option: -C",self.agent("find","deep_call","-C","3",fail=True))
+        found = self.agent("find","deep_call","deep.py",fail=True)
+        self.assertIn("did you mean pkg/deep.py",found)
+        self.assertNotIn(hit,found)
+        found = self.agent("find","deep_call","deep.py","pkg",fail=True)
+        self.assertIn(hit,found)
+        # A leading --word is text to find, not an option.
+        (self.repo/"opts.sh").write_text("run --path x\n")
+        self.assertIn("run --path x",self.agent("find","--path","opts.sh"))
+        self.assertIn("run --path x",self.agent("find","--","--path","opts.sh"))
+        # read: other range spellings, several ranges, a folder, a wrong folder.
+        want = self.agent("read","many.py","3-5")
+        for form in (("3:5",),("3,5",),("3","5")):
+            self.assertEqual(self.agent("read","many.py",*form),want)
+        self.assertEqual(self.agent("read","many.py","30"),self.agent("read","many.py","30-"))
+        self.assertEqual(self.agent("read","many.py","1-2","9-9"),self.agent("read","many.py:1-2","many.py:9-9"))
+        self.assertIn("deep.py\n",self.agent("read","pkg",fail=True))
+        self.assertIn("did you mean pkg/deep.py",self.agent("read","deep.py",fail=True))
+        # outline: several files at once.
+        result = self.agent("outline","pkg/deep.py","lib.py")
+        self.assertIn("@ pkg/deep.py\n1: def deep_call",result)
+        self.assertIn("@ lib.py\n1: class Base",result)
+        self.assertIn("class Base",self.agent("outline","nofile.py","lib.py",fail=True))
 
     def test_graph(self):
         self.src.write_text("import use\n"+self.src.read_text())
