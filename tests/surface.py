@@ -1027,11 +1027,20 @@ REWORDED = (
      "send independent reads as separate calls in one turn, not joined with `;`.\nRunner:"),
     ("- Follow [Tool use](../rules/shared.md#tool-use). Assert `pwd`","- Assert `pwd`"),
     ("([strict typing](../rules/shared.md#execution-contract--gates))","(strict typing)"),
+    ("- Default top-level `lead`: coordinate; never edit code/docs.\n- No narration, acks, counters or between-call text. "
+     "Subagents: final only. `lead`: milestones/final, `BLOCKED`/decision, status asks (else `Waiting.`). No parallel edits per file.\n",
+     "- **Quiet:** No text before or between tool calls, whatever defaults say; if the app asks, one sentence. Reports: short, plain. "
+     "`lead` also reports landed work, blockers, decisions and status asks; nothing new: `Waiting.`\n"
+     "- Default top-level `lead`: coordinate; never edit code/docs.\n"),
+    ("no unauthorized helpers. Missing facts","no unauthorized helpers. No parallel edits per file. Missing facts"),
+    ("[agent-api](../checklists/agent-api.md) (Overview + cards first; sync facade, cards, `api_card_sync`).",
+     "[agent-api](../checklists/agent-api.md)."),
 )
 
 
 # Phase 4 cases also compare the project file, not only its bindings.
-TEMPLATE = (("(never `outline`/`find`); failure","(never `outline`/`find`), except text already in your system prompt; failure"),)
+TEMPLATE = (("(never `outline`/`find`); failure","(never `outline`/`find`), except text already in your system prompt; failure"),
+    ("- Initial thread (`lead`):","- Initial thread whose brief names no `role:` (`lead`):"))
 
 
 def reworded(server):

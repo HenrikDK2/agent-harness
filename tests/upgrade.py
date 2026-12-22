@@ -72,7 +72,8 @@ def test_update(base: Path) -> None:
     assert (managed/hook).read_bytes() == (intermediate/hook).read_bytes() != stock
     run(managed, "git", "add", "-A")
     run(managed, "git", "-c", "user.name=T", "-c", "user.email=t@example.org", "commit", "-m", "new")
-    command = json.loads((managed/hook).read_text())["hooks"]["SessionStart"][0]["hooks"][0]["command"]
+    hooks = json.loads((managed/hook).read_text())["hooks"]
+    command, spawn = (hooks[event][0]["hooks"][0]["command"] for event in ("SessionStart", "SubagentStart"))
     fresh = base/"fresh"
     run(base, "git", "clone", str(managed), "fresh")
     assert not list((fresh/".agent-harness").iterdir())
@@ -81,6 +82,16 @@ def test_update(base: Path) -> None:
         assert output.count(b"Cloud session. Lead only: read ") == 1 and b".agent-harness/docs/agents/rules/cloud.md" in output
     assert run(fresh, "git", "status", "--porcelain") == b""
     assert b"Cloud session" not in run(fresh, "env", "HARNESS_CLOUD=0", "sh", "-c", command)
+    # The sub-agent hook runs from anywhere and hands over the quiet rule.
+    said = json.loads(run(base, "env", f"CLAUDE_PROJECT_DIR={fresh}", "sh", "-c", spawn))["hookSpecificOutput"]
+    assert said["hookEventName"] == "SubagentStart" and said["additionalContext"].startswith("Quiet: No text ")
+    # The previous installer's hook file is upgraded too.
+    installer = run(ROOT, "git", "show", "5a2e003:install.sh")
+    previous = installer.split(b"""cat > "$cfg" <<'EOF'\n""")[1].split(b"\nEOF\n")[0] + b"\n"
+    current = (managed/hook).read_bytes()
+    (managed/hook).write_bytes(previous)
+    assert b"migrated: .claude/settings.json" in run(managed, "sh", ".agent-harness/install.sh", "--update")
+    assert (managed/hook).read_bytes() == current != previous
     partial = edits[custom/config].replace(b'"permissions": [',b'"permissions": [\n'
         b'    {"action":"shell","resource":"*bin/agent run *","effect":"deny"},',1)
     (custom/config).write_bytes(partial)

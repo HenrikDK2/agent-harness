@@ -78,14 +78,17 @@ wire_claude_hook() {
   fi
   verb=created
   if [ -e "$cfg" ]; then
-    # Replace only the hook file that earlier installers generated.
-    if [ "$(git hash-object --no-filters "$cfg")" != c81d615cc67ed9c6f4dc0dfab9fdfb493d045ad4 ]; then
-      grep -Fq 'git submodule update --init -- .agent-harness' "$cfg" ||
-        echo "note: custom $cfg kept; for cloud sessions copy the SessionStart command from $HARNESS_DIR/install.sh" >&2
-      echo "skip: $cfg exists"
-      return 0
-    fi
-    verb=migrated
+    # Replace only the hook files that earlier installers generated.
+    case $(git hash-object --no-filters "$cfg") in
+      c81d615cc67ed9c6f4dc0dfab9fdfb493d045ad4 | 9f84fd99e496dec8313b8089db7edce175cece6a) verb=migrated ;;
+      *)
+        { grep -Fq 'git submodule update --init -- .agent-harness' "$cfg" &&
+          grep -Fq 'sync-harness --subagent' "$cfg"; } ||
+          echo "note: custom $cfg kept; copy the missing hooks from $HARNESS_DIR/install.sh" >&2
+        echo "skip: $cfg exists"
+        return 0
+        ;;
+    esac
   fi
   mkdir -p .claude
   cat > "$cfg" <<'EOF'
@@ -98,6 +101,17 @@ wire_claude_hook() {
             "type": "command",
             "command": "[ -x .agent-harness/bin/sync-harness ] || GIT_TERMINAL_PROMPT=0 git submodule update --init -- .agent-harness >/dev/null 2>&1; .agent-harness/bin/sync-harness",
             "timeout": 60
+          }
+        ]
+      }
+    ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/.agent-harness/bin/sync-harness --subagent",
+            "timeout": 10
           }
         ]
       }

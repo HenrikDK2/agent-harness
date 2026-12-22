@@ -26,17 +26,19 @@ If verification fails, keep custom shims and stricter denials, reconcile the rep
 
 ## How it works
 
-The installer adds the shared rules under `.agent-harness/`. Agents read those rules alongside yours. For larger tasks, a lead agent plans the work, workers make changes, and separate agents review and test them. The lead judges how hard and risky each task is and picks the [model and effort](docs/agents/rules/token-quality.md#1-bands) to match. New features start with a list of [edge cases](docs/agents/roles/worker.md#rules), and each one is tested.
+The installer adds the shared rules under `.agent-harness/`. Agents read those rules alongside yours. In Claude Code, hooks also repeat the [quiet rule](docs/agents/rules/shared.md) (no chatter between tool calls) to the lead and every sub-agent. For larger tasks, a lead agent plans the work, workers make changes, and separate agents review and test them. The lead judges how hard and risky each task is and picks the [model and effort](docs/agents/rules/token-quality.md#1-bands) to match. New features start with a list of [edge cases](docs/agents/roles/worker.md#rules), and each one is tested.
+
+Claude Code itself asks for a progress note after a few silent tool calls, and the rule lets the agent answer in one sentence. To stop the asking, set `CLAUDE_CODE_SILENT_TURN_REMINDER_TURNS=1000000` in your shell or cloud environment variables. This variable is undocumented and may change; a `settings.json` `env` entry had no effect in testing.
 
 You can also ask for a [bug and performance pass](docs/agents/workflows/bugs-and-perf.md), an [architecture check](docs/agents/workflows/architecture-drift.md), or a [faster build and test loop](docs/agents/workflows/dev-speed.md). These run only when requested.
 
 ### Cloud sessions
 
-The startup hook detects Claude Code cloud sessions. There, large tasks and slow test runs get [their own cloud VM](docs/agents/rules/cloud.md); lookups, reviews and small fixes stay in the lead's VM. Locally, every sub-agent runs as usual and startup prints nothing extra.
+The startup hook detects Claude Code cloud sessions. There, large tasks and slow test runs get [their own cloud VM](docs/agents/rules/cloud.md); lookups, reviews and small fixes stay in the lead's VM. Locally, every sub-agent runs as usual and startup adds no cloud line.
 
 Set `HARNESS_CLOUD=1` to turn this on with another provider, or `HARNESS_CLOUD=0` to turn it off. Another provider needs its own tool for starting cloud agents and must pass the hook's output to the agent; neither is tested outside Claude Code. OpenCode always uses ordinary sub-agents.
 
-If you installed before this feature, add "cloud workers push only their briefed branch" to the push rule in your `AGENTS.md`. `--update` also makes the startup hook in `.claude/settings.json` fetch `.agent-harness/`, which cloud clones leave empty; commit that file and the new harness pin. Custom hook files are kept and reported.
+If you installed before this feature, add "cloud workers push only their briefed branch" to the push rule in your `AGENTS.md`. `--update` also upgrades an unchanged `.claude/settings.json`: its startup hook fetches `.agent-harness/`, which cloud clones leave empty, and a sub-agent hook repeats the quiet rule. Commit that file and the new harness pin. Custom hook files are kept and reported.
 
 A cloud session may be refused when it deletes branches on GitHub. Clear landed ones from your own machine with `bin/branch prune-remotes`.
 

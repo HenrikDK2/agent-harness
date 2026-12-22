@@ -225,6 +225,29 @@ with tempfile.TemporaryDirectory() as sync_td:
         if sync_run(claude, "--json", target=odd) != "{}\n":
             errors.append(f"bin/sync-harness --json must skip unescapable path {odd!r}")
 
+    # Quiet rule: one line in shared.md, repeated verbatim to every agent.
+    rules = [l for l in (root / "docs/agents/rules/shared.md").read_text(encoding="utf-8").splitlines() if l.startswith("- **Quiet:** ")]
+    if len(rules) != 1 or set(rules[0]) & set('"\\\t'):
+        errors.append(f"shared.md needs one '- **Quiet:** ' line without quotes, backslashes or tabs: {rules}")
+    else:
+        quiet = "Quiet: " + rules[0].removeprefix("- **Quiet:** ")
+        shared_copy = pathlib.Path(sync_td) / ".agent-harness/docs/agents/rules/shared.md"
+        shared_copy.write_bytes((root / "docs/agents/rules/shared.md").read_bytes().replace(b"\n", b"\r\n"))
+        listing = sync_plain.stdout
+        if sync_run({}) != listing + quiet + "\n" or sync_run(claude) != listing + quiet + "\n" + note + "\n":
+            errors.append("bin/sync-harness must print the quiet rule to a new lead")
+        for env, text in (({}, quiet), (claude, quiet + " " + note)):
+            want = {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": text}}
+            if json.loads(sync_run(env, "--json")) != want:
+                errors.append(f"bin/sync-harness --json quiet rule wrong for {env}")
+        want = {"hookSpecificOutput": {"hookEventName": "SubagentStart", "additionalContext": quiet}}
+        for env in ({}, claude, {"AGENT_ROLE": "worker"}, {"CLAUDE_SUBAGENT": "1"}):
+            if json.loads(sync_run(env, "--subagent")) != want:
+                errors.append(f"bin/sync-harness --subagent wrong for {env}")
+        shared_copy.unlink()
+        if sync_run({}, "--subagent") != "{}\n":
+            errors.append("bin/sync-harness --subagent without shared.md must emit '{}'")
+
 # Provider tables parity
 for prov in ("anthropic.md", "google.md", "openai.md"):
     p = root / "docs/agents/providers" / prov

@@ -1,8 +1,9 @@
 #!/bin/sh
-# Fail-open update discovery for fresh lead sessions.
+# Fail-open session hook: update discovery for a new lead, and the quiet rule for every agent.
 set -eu
 
 json_out=0
+subagent=0
 target_dir=""
 
 exit_ok() {
@@ -15,8 +16,9 @@ exit_ok() {
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --json) json_out=1 ;;
+    --subagent) subagent=1 json_out=1 ;;
     -h|--help)
-      echo "usage: sync-harness [--json] [dir]"
+      echo "usage: sync-harness [--json|--subagent] [dir]"
       exit 0
       ;;
     --)
@@ -40,11 +42,13 @@ while [ "$#" -gt 0 ]; do
 done
 
 # Fresh lead-session guard (subagents never pull or print workflows).
-if [ -n "${AGENT_ROLE:-}" ] && [ "${AGENT_ROLE}" != "lead" ]; then
-  exit_ok
-fi
-if [ "${CLAUDE_SUBAGENT:-}" = "1" ] || [ "${OPENCODE_SUBAGENT:-}" = "1" ]; then
-  exit_ok
+if [ "$subagent" -eq 0 ]; then
+  if [ -n "${AGENT_ROLE:-}" ] && [ "${AGENT_ROLE}" != "lead" ]; then
+    exit_ok
+  fi
+  if [ "${CLAUDE_SUBAGENT:-}" = "1" ] || [ "${OPENCODE_SUBAGENT:-}" = "1" ]; then
+    exit_ok
+  fi
 fi
 
 resolve_script_parent() {
@@ -62,6 +66,9 @@ resolve_script_parent() {
 
 if [ -n "$target_dir" ]; then
   dir="$target_dir"
+elif [ "$subagent" -eq 1 ]; then
+  # A sub-agent may start in a worktree without the submodule: use this script's own checkout.
+  dir=$(resolve_script_parent)
 elif repo_root=$(git rev-parse --show-toplevel 2>/dev/null) && [ -d "$repo_root/.agent-harness" ]; then
   dir="$repo_root/.agent-harness"
 elif [ -d .agent-harness ]; then
@@ -123,6 +130,34 @@ cloud_note() {
   fi
 }
 
+# Repeated from shared.md (its only source): a rule read once through a tool is easily lost.
+quiet_note() {
+  shared_doc="${1%/}/docs/agents/rules/shared.md"
+  [ -f "$shared_doc" ] || return 0
+  sed -n 's/^- \*\*Quiet:\*\* /Quiet: /p' "$shared_doc" | tr -d '\r'
+}
+
+# The text may hold a checkout path; one that needs JSON escaping is dropped.
+json_safe() {
+  safe=$(printf '%s' "$1" | LC_ALL=C tr '\001-\037' '"')
+  case "$safe" in
+    *[\"\\]*) ;;
+    *) printf '%s' "$safe" ;;
+  esac
+}
+
+# $1 hook event, $2 context text.
+emit_context() {
+  [ -n "$2" ] || return 0
+  printf '{"hookSpecificOutput":{"hookEventName":"%s","additionalContext":"%s"}}\n' "$1" "$2"
+  exit 0
+}
+
+if [ "$subagent" -eq 1 ]; then
+  emit_context SubagentStart "$(json_safe "$(quiet_note "$dir")")"
+  exit_ok
+fi
+
 # Fetch only in a dedicated clean checkout.
 if [ "${AGENT_HARNESS_NO_SYNC:-}" != "1" ] && [ -e "$dir/.git" ]; then
   status=$(git -C "$dir" status --porcelain 2>/dev/null) || status="dirty"
@@ -138,18 +173,14 @@ fi
 
 if [ "$json_out" -eq 0 ]; then
   print_workflows "$dir"
+  quiet=$(quiet_note "$dir")
+  [ -z "$quiet" ] || printf '%s\n' "$quiet"
   note=$(cloud_note "$dir")
   [ -z "$note" ] || printf '%s\n' "$note"
 else
-  # The path is the only variable part; one that needs JSON escaping gets no note.
-  note=$(cloud_note "$dir" | LC_ALL=C tr '\001-\037' '"')
-  case "$note" in
-    ''|*[\"\\]*) ;;
-    *)
-      printf '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"%s"}}\n' "$note"
-      exit 0
-      ;;
-  esac
+  quiet=$(json_safe "$(quiet_note "$dir")")
+  note=$(json_safe "$(cloud_note "$dir")")
+  emit_context SessionStart "$quiet${quiet:+${note:+ }}$note"
 fi
 
 exit_ok
