@@ -1,6 +1,6 @@
 # bin/agent
 
-Run from the checkout root. No index needed:
+From the checkout root, without an index:
 
 ```sh
 bin/agent find 'fn render' src -i -g '*.rs' -C 3
@@ -12,11 +12,11 @@ bin/agent data rows.csv --sql 'SELECT max(ms) FROM data'
 
 Needs a POSIX shell, awk and rg or grep. `data` reads CSV, JSONL and SQLite. Required reads stay native.
 
-Plan reads together. Merge touching ranges. Batch distant [log excerpts](capture.md) or indexed names. Check each for errors and truncation. Wait for results that decide later reads.
+Plan independent reads together. Merge touching ranges. Batch distant [log excerpts](capture.md) or indexed names. Check every result for errors and truncation. Wait for results that decide later reads.
 
 ## Repeated questions
 
-Needs Git and Python 3.10+ with SQLite. For Rust syntax, install the [pins](../../../bin/retrieval/requirements.txt) in the active virtual environment (`python3 -m pip install -r .agent-harness/bin/retrieval/requirements.txt` in a consumer). Without them Rust results are heuristic. `around` shows a definition and every line using its name.
+Needs Git and Python 3.10+ with SQLite. For Rust syntax, install the [pins](../../../bin/retrieval/requirements.txt) in the active virtual environment: `python3 -m pip install -r .agent-harness/bin/retrieval/requirements.txt`; otherwise Rust results are heuristic. `around` shows a definition and every line using its name.
 
 ```sh
 bin/agent index refresh .
@@ -27,7 +27,7 @@ bin/agent around render --scope .
 bin/agent index refresh . --file src/lib.rs
 ```
 
-Replace `.` with a directory to index less. A first query builds a missing index. `--scope src` limits analysis. `index status`, `index resolve` and `index invalidate` take that scope too. `--path`, `--kind`, `--field`, `--limit` and `--offset` narrow results.
+Replace `.` with a directory to index less. A first query builds a missing index. `--scope src` limits analysis, also for `index status`, `resolve` and `invalidate`. `--path`, `--kind`, `--field`, `--limit` and `--offset` narrow results.
 
 - Browse `tree`, `symbols`, `docs`, `toc --nested`. Search bodies with `text PHRASE`.
 - Use `--source` for unique exact names. `section ID --neighbors` shows nearby headings; `--subtree` includes children. `get NAME_OR_ID... --scope src` batches mixed excerpts.
@@ -37,8 +37,8 @@ Replace `.` with a directory to index less. A first query builds a missing index
 
 ## Local analysis
 
-`index watch . --interval 2` polls until stopped. Check `index watch-status` and `index status`. Use `overview`, `taxonomy`, `coverage`, `doc-impact ID`, `complexity`, `layers src:internal` and `cross OTHER_INDEXED_ROOT` for leads. Binary document lines refer to cached text; PDF needs `pdftotext`. Check omissions.
+`index watch . --interval 2` polls until stopped. Check `index watch-status`. Use `overview`, `taxonomy`, `coverage`, `doc-impact ID`, `complexity`, `layers src:internal` and `cross OTHER_INDEXED_ROOT` for leads. Binary document lines refer to cached text; PDF needs `pdftotext`. Check omissions before citing.
 
-For compiler evidence, run `node .agent-harness/bin/retrieval/typescript.mjs /absolute/typescript.js a.ts b.ts >target/proof.json` in a clean tree with ignored `target/`. Index that SHA; use `refs ID --sha SHA --evidence target/proof.json`. `runtime --sha SHA --evidence FILE` takes JSON with `kind: runtime`, `sha`, `hashes` (path to SHA-256), and `rows` of `[definitionPath,line,usePath,line,hits]`. Trust local producers.
+For compiler evidence, run `node .agent-harness/bin/retrieval/typescript.mjs /absolute/typescript.js a.ts b.ts >target/proof.json` in a clean tree with ignored `target/`. Supply every project source. Index that SHA; use `refs ID --sha SHA --evidence target/proof.json`. `runtime --sha SHA --evidence FILE` takes JSON with `kind: runtime`, `sha`, `hashes` (path to SHA-256), and `rows` of `[definitionPath,line,usePath,line,hits]`. Trust only local producers. Unobserved paths remain unknown.
 
-[Capture and resume](capture.md) · [Limits](limits.md) · [Parity](parity.md) · [Measurements](anima.md)
+[Capture and resume](capture.md) · [Limits](limits.md) · [Cache and cost](cache.md) · [Parity](parity.md) · [Replays](replay.md)

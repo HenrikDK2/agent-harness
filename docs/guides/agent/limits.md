@@ -1,21 +1,23 @@
 # Retrieval limits
 
-Explicit local index; no network or model required.
+Local index; no network or model.
 
-- Protect `${XDG_CACHE_HOME:-~/.cache}/agent-peek/index.sqlite` like source: signatures, locations, docstrings, extracted text and notes. The legacy directory name preserves existing indexes and sessions. Invalidation removes manifests and orphan parses. `purge --session NAME` removes indexed reading history for this scope only.
-- Git supplies tracked and nonignored untracked paths. Deleted paths disappear on refresh. Each root/scope/commit has its own manifest. Identical SHA-256, parser version and language share parsing. Queries build a missing index, rehash the worktree scope and refresh changed files. `status` and pinned hashes report instead. No transaction freezes concurrent writers. Pin commits for repeatable reads.
-- `status` lists hashes and issues. Binary, oversized (>2,000,000 bytes), symlink and unsupported inputs have incomplete coverage. Narrow the scope to bound CPU and memory. IDs depend on path, kind, qualified name and occurrence; re-resolve after moves or duplicate reordering.
+- Protect `${XDG_CACHE_HOME:-~/.cache}/agent-peek/index.sqlite` like source: signatures, locations, docstrings, extracted text and notes. Invalidation removes manifests and orphan parses. `purge --session NAME` removes indexed reading history for this scope only.
+- Git supplies tracked and nonignored untracked paths. Deleted paths disappear on refresh. Each root/scope/commit has its own manifest. Identical SHA-256, parser version and language share parsing. Queries build a missing index and refresh changed files; `status` and pinned hashes only report. No transaction freezes concurrent writers. Pin commits for repeatable reads.
+- `status` lists hashes and issues. Binary, oversized (>2,000,000 bytes), symlink and unsupported inputs have incomplete coverage. Long lines may support text only. Narrow the scope to bound CPU and memory. IDs depend on path, kind, qualified name and occurrence; re-resolve after moves or duplicate reordering.
 - Python uses AST locations. Rust uses the [pinned parser](../../../bin/retrieval/requirements.txt) when installed. Other adapters and fallback Rust use patterns. `AST` and `syntax` describe syntax; macros and dispatch can hide links. Markdown supports ATX, Setext and fenced examples. Other adapters have [gaps](documents.md).
 - Default 4,000 bytes; maximum 8,000 and 400 lines. Partial? Page or request ranges. Manifest changes reset supplied facts, misses and read reuse.
 
 ## OpenCode
 
-`execute.before` runs read-only `cat`, `head`, `tail`, `sed`, `grep`, `rg` and `find`. Writes need edit permission. A `grep -r` from `.` skips folders that Git ignores and says so. It refuses `-exec`, `tail -f`, `find` from the root, and searches outside the checkout. Not a security boundary. No shell? Request a lookup.
+`execute.before` runs read-only `cat`, `head`, `tail`, `sed`, `grep`, `rg` and `find`. Writes need edit permission. A `grep -r` from `.` skips folders that Git ignores and says so. It refuses `-exec`, `tail -f`, `find` from the root and searches outside the checkout. Not a security boundary. No shell? Request a lookup.
 
-Cargo checks of workers and runners go through [capture](capture.md#checks-while-editing), given permission for the inner command. Other roles are refused. Unsupported forms (toolchain, manifest, config overrides) run verbatim under existing permissions. Aliases, scripts and alternate hosts are outside this guard. Trust the checkout, runner and cache owner: hashes detect changes, not forged producers.
+Cargo checks of workers and runners go through [capture](capture.md#checks-while-editing), given permission for the inner command. Other roles are refused. Unsupported forms (toolchain, manifest, config overrides) run verbatim under existing permissions. Aliases, scripts and other hosts escape this guard. Trust the checkout, runner and cache owner: hashes detect changes, not forged producers.
 
-[Update](../../../README.md#install) migrates stock permissions. Apply reported differences to customized policies without widening access. Restart OpenCode.
+Cut results name odd hidden lines or failures. Edits that break syntax add `new syntax error: PATH:LINE`.
+
+[Update](../../../README.md#install) migrates stock permissions. Apply reported differences to custom policies without widening access, then restart OpenCode.
 
 On supported hosts, optional schemas stay in host order. `bin/agent tools search models` lists candidates; `bin/agent tools load opencode_models` selects one callable tool per session and role after permission checks.
 
-Astra shortens optional descriptions and exact OpenCode 2.5.1 patch/read/shell/skill descriptions. Native reads still execute. Identical visible rereads share a receipt. Overlapping open-ended reads may cite exact numbered lines in the latest visible read, with their own recovery ID.
+Native reads still execute. Identical visible rereads share a receipt. Overlapping open-ended reads may cite exact numbered lines in the latest visible read, with their own recovery ID.

@@ -1,37 +1,19 @@
-# Local evidence replay
+# Local replays
 
-## Audit candidate replay
+Run these before claiming a change is faster or smaller. Use one idle machine, compare matched revisions and report both. They make no model calls, so they do not prove model tokens, cost or answer quality.
 
-`python3 tests/audit_replay.py /tmp/opencode/agent-baseline .` compared `9acdc931b0c9dd3aa066306f988652e8614c8b84` with this revision on the same machine, Cargo 1.100.1 offline. Calls and output bytes were identical. Warm lookups and direct reads use five-run medians; other times are single observations with uncontrolled OS caches. Cold failure capture took 24.2 ms longer. These samples do not establish a general speedup.
-
-| Fixture | Calls / bytes | Candidate → revised ms |
-|---|---|---|
-| 8 files cold | 2 / 144 | 151.5 → 146.8 |
-| 8 warm | 1 / 45 | 72.6 → 68.1 |
-| 8 direct | 1 / 12 | 5.9 → 6.0 |
-| 512 cold | 2 / 152 | 229.1 → 214.2 |
-| 512 warm | 1 / 47 | 79.0 → 74.5 |
-| 512 direct | 1 / 12 | 5.8 → 6.1 |
-| Panic cold / warm | 1 / 454 each | 191.3 → 215.5 / 100.0 → 95.6 |
-| Noisy pass | 1 / 409 | 92.8 → 97.3 |
-| Simulated masked recovery, 85-byte stub | 1 / 1213 | 67.8 → 68.3 |
-
-`python3 tests/surface.py` on installed OpenCode v2.5.1 measured initial schema bytes with the plugin: lead 8421, runner and both workers 5147, reviewer 3032, scout 5948. Runner previously used 8396. `--tasks --batch` measured requests / serialized input bytes against a loopback scripted provider:
-
-| Task | Requests / bytes |
+| Question | Command |
 |---|---|
-| Lookup / batched lookup | 5 / 63722; 4 / 47934 |
-| Passing / failing check | 3 / 32444; 3 / 32563 |
-| Resume | 3 / 32475 |
-| Host compaction clean / edited | 4 / 45501; 4 / 45497 |
-| Discovery including rejected requests | 8 / 114054 |
+| Same evidence, calls, bytes and time as a base checkout? | `python3 tests/audit_replay.py BASE_CHECKOUT .` |
+| Command latency and output against a commit | `python3 tests/command_perf.py --base REF` |
+| Retrieval, capture, recovery and resume, cold and warm | `python3 tests/taskperf.py SHA` |
+| Failing Cargo test: direct or captured | `python3 tests/cargo_replay.py` |
+| Direct reads against indexed queries | `python3 tests/anima.py CHECKOUT` (the repository with its pinned commits; needs the [Rust pins](../../../bin/retrieval/requirements.txt)) |
+| Prompt and tool bytes per role in installed OpenCode | `python3 tests/surface.py` |
+| Requests and bytes per task | `python3 tests/surface.py --tasks --batch` |
+| Prefix stays cacheable between turns | `python3 tests/surface.py --cache --paired --manifest NEW.jsonl` |
+| Cost of recorded agent runs | `python3 tests/trial_cost.py AGENT.jsonl...` |
 
-The host compacted after synthetic usage and a scripted summary. Only the clean next request recovered verification. Scripted assertions cover evidence and wire shape. Model token usage, retry rates, accepted answers and reviewer effort remain unmeasured.
-
-## Astra Medium
-
-`python3 tests/surface.py --cache --paired --manifest NEW.jsonl` compares `0029f26` with working code. Add `--batch` for `65ba5a1`, unchanged scripts and separate planned reads. `calls` totals tools per arm/workload; each row measures one request. Summaries reset history.
-
-`bin/branch metrics`: reads / (ordinary input + reads + writes); see [cache reuse](cache.md).
-
-See the [historical comparison](anima.md) for earlier baselines.
+- `--batch` compares separate planned reads; `calls` totals tools per arm and workload, and each row is one request. Summaries reset history.
+- OS caches are uncontrolled: repeat runs, use medians, and report cold and warm separately.
+- Keep results in the commit or pull request, not in the docs. Gains that must not regress go in [performance invariants](../../architecture/performance-invariants.md).

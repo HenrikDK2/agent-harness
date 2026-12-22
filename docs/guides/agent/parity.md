@@ -1,6 +1,6 @@
 # bin/agent parity — open
 
-Independent implementation. Matched candidate `9acdc931b0c9dd3aa066306f988652e8614c8b84`. No upstream runtime. [Measured comparison](comparison.md) with a live jcodemunch.
+Independent implementation. Matched candidate `9acdc931b0c9dd3aa066306f988652e8614c8b84`. No upstream runtime.
 
 ## Pinned sources
 
@@ -21,4 +21,4 @@ Each row names the equivalent, evidence or required acceptance test, and any blo
 | Evidence receipts | cite ID --sha SHA, range --hash, log | digest | analysis: replay after rename; capture: reject tamper | Tested pinned physical lines and local runs |
 | Compiler evidence, SCIP | TypeScript export and refs | SHA, source hashes | compiler; compare SCIP dispatch across languages | Partial: no SCIP decoder or general compiler integration |
 | Release comparison | diff, status | parser version | compare parser releases | Partial: no release metadata |
-| End-to-end savings | [measurements](replay.md), [matched replay](../../../tests/audit_replay.py) | none | paired accepted runs including retries | Open: no paired model traces |
+| End-to-end savings | [replays](replay.md), [matched replay](../../../tests/audit_replay.py) | none | paired accepted runs including retries | Open: no paired model traces |
