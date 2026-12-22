@@ -15,8 +15,10 @@ type Segment = {
   targets: (string | null)[]
 }
 
-// Printing a range or numbering lines. sed scripts can also write files and run commands.
-const SED_SCRIPT = /^(?:\d+|\$)(?:,(?:\d+|\$|\+\d+))?[pdq]$|^\/[\w .:=-]+\/(?:,\/[\w .:=-]+\/)?[pd]$|^s([/|#,])[^\n;\\]*\1[^\n;\\]*\1g?$/
+// Printing or deleting lines, and plain substitutions. Every other sed script is refused: "w" writes a
+// file and "e" runs a command, also as flags of "s", so an unescaped delimiter must end each part.
+const ADDRESS = String.raw`(?:\d+|\$|\/(?:[^\/\\\n]|\\.)+\/)`
+const SED_SCRIPT = new RegExp(String.raw`^(?:${ADDRESS}(?:,(?:${ADDRESS}|\+\d+))?)?[pdq]$|^s([/|#,])(?:(?!\1)[^\n\\]|\\.)*\1(?:(?!\1)[^\n\\]|\\.)*\1g?$`)
 const CHECK = /(?:^|\s)cargo (?:test|build|check|clippy|nextest|fmt)(?:\s|$)/
 
 // A refusal costs the agent a whole step. Let a read-only command run when the host's output
@@ -59,6 +61,21 @@ const plainName = (word: string): string | null => {
   const name = /^'([^']+)'$|^"([^"]+)"$|^([^'"]+)$/.exec(word)
   const text = name?.[1] ?? name?.[2] ?? name?.[3]
   return text && !/[$`*?[\]{}~\\\n]/.test(text) ? text : null
+}
+
+// Fills in names the command itself sets once to a plain path, as in "F=src/a.py; sed -i s/a/b/ $F".
+// A name mentioned in any other way could hold something else by then, so it stays unknown.
+const fillNames = (command: string): string => {
+  let text = command
+  const seen = new Set<string>()
+  for (const [, name, value] of command.matchAll(/(?<=^|[\n;]|&&)[ \t]*([A-Za-z_]\w*)=([\w./@+-]+)[ \t]*(?=[\n;]|&&)/g)) {
+    if (seen.has(name)) continue
+    seen.add(name)
+    const mentions = command.match(new RegExp(`(?<![\\w$])(?<!\\$\\{)${name}(?!\\w)|\\$\\{[!#]?${name}(?!\\})`, "g"))
+    if (mentions?.length !== 1) continue
+    text = text.replace(new RegExp(`(?<![\\\\'])\\$(?:${name}(?!\\w)|\\{${name}\\})`, "g"), () => value)
+  }
+  return text
 }
 
 const inPlace = (words: string[]): boolean => words.some(word => /^(?:-[nErsuz]*i|--in-place)/.test(word))
@@ -496,7 +513,7 @@ export const checkShellCommand = (command: string, mayEdit = false): ShellGuardR
       if (cmdName === "agent") {
         const rest = src.slice(i).trimStart()
         if (/^run(?:\s|$)/.test(rest) || /^[^\s;|&]*['"$`\\]/.test(rest))
-          return "agent run"
+          return /^run\s[^\n;|&]*\b(?:cargo|node --test|unittest|git diff)\b|^run\s*$|^[^r]/.test(rest) ? "agent run" : "agent run other"
       }
       if (COMMAND_PREFIXES.has(cmdName)) {
         if (cmdName === "sudo") refused = true
@@ -522,7 +539,7 @@ export const checkShellCommand = (command: string, mayEdit = false): ShellGuardR
     return null
   }
 
-  const blockedCmd = scan(command)
+  const blockedCmd = scan(fillNames(command))
   if (blockedCmd) return denyInspection(blockedCmd)
   if (files.includes(null)) return denyInspection("write")
   return files.length ? { blocked: false, files: files as string[] } : { blocked: false }
@@ -531,6 +548,8 @@ export const checkShellCommand = (command: string, mayEdit = false): ShellGuardR
 const denyInspection = (command: string): ShellGuardResult => {
   if (command === "agent run")
     return { blocked: true, command, reason: "Runner only: use standalone bin/agent run --format cargo-test or check with authorized literal arguments." }
+  if (command === "agent run other")
+    return { blocked: true, command: "agent run", reason: "bin/agent run is only for cargo tests and builds. Run this command directly." }
   if (command === "write")
     return { blocked: true, command, reason: "Change files with the edit or write tool, not the shell." }
   if (command === "pipe")

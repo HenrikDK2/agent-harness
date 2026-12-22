@@ -10,9 +10,9 @@ Explicit local index; no network or model required.
 
 ## OpenCode
 
-`execute.before` runs read-only `cat`, `head`, `tail`, `sed`, `grep`, `rg` and `find`. It refuses writes through them, `-exec`, `tail -f`, `grep -r` or `find` from the root, and filters after Cargo checks (hidden exit status). Not a security boundary. No shell? Request a lookup.
+`execute.before` runs read-only `cat`, `head`, `tail`, `sed`, `grep`, `rg` and `find`. Writes need edit permission. It refuses `-exec`, `tail -f`, `grep -r` or `find` from the root, and filters after Cargo checks (hidden exit status). Not a security boundary. No shell? Request a lookup.
 
-OpenCode redirects supported standalone checks to [capture](capture.md). Only a runner with permission for the inner command can proceed. Keep unsupported commands (including toolchain, manifest and config overrides) verbatim under existing permissions. Aliases, compound tests, scripts and alternate hosts are outside this guard. Trust the checkout, runner and cache owner: hashes detect changes, not forged producers.
+OpenCode redirects supported standalone checks to [capture](capture.md). Only a runner with permission for the inner command can proceed. Keep unsupported commands (toolchain, manifest, config overrides) verbatim under existing permissions. Aliases, compound tests, scripts and alternate hosts are outside this guard. Trust the checkout, runner and cache owner: hashes detect changes, not forged producers.
 
 [Update](../../../README.md#install) migrates stock permissions. Apply reported differences to customized policies without widening access. Restart OpenCode.
 

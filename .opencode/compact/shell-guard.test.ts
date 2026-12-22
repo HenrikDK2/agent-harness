@@ -104,3 +104,30 @@ test("absolute timeout keeps inspection and runner checks in command position", 
     assert.equal(checkShellCommand(`${prefix} echo rg`).blocked, false)
   }
 })
+
+test("sed scripts that write or run something are refused, plain ones run", () => {
+  const run = (script: string) => checkShellCommand(`sed -n '${script}' a.py`)
+  for (const script of ["1,5p", "/def x/,+12p", "/a|b(c)/,/^$/p", "/a\\/b/,$p", "3,/end/d", "s/a\\/b/c/g", "s|a/b|c|", "1p;9p", "$p", "p"])
+    assert.equal(run(script).blocked, false, script)
+  for (const script of ["s/a/b/w /tmp/g", "s/a/b/w /tmp/x/g", "s/a/b/e", "/a/w out", "1e date", "/a/,/b/w /c/p", "s/a/b/;w out", "1r x", "/a/s/b/c/w d/g", "s/a/b/gw x", "/x/e;p"])
+    assert.equal(run(script).blocked, true, script)
+})
+
+test("follows a path the command sets once", () => {
+  const files = (command: string) => { const r = checkShellCommand(command, true); return r.blocked ? null : r.files ?? [] }
+  assert.deepEqual(files("F=/tmp/a.py\nsed -i 's/$F/b/' $F; cat > \"${F}\" <<'E'\nx\nE"), ["/tmp/a.py", "/tmp/a.py"])
+  assert.deepEqual(files("D=src/lib && cd $D && cat a > $D/b.py"), ["src/lib/src/lib/b.py"])
+  // Set twice, changed, computed, expanded otherwise, or not set by this command alone.
+  for (const command of ["F=a; F=b; sed -i s/a/b/ $F", "F=a; for F in b; do sed -i s/a/b/ $F; done", "F=a; read F; sed -i s/a/b/ $F",
+    "F=a; F+=b; sed -i s/a/b/ $F", "F=a; sed -i s/a/b/ ${F%a}", "F=$(date); sed -i s/a/b/ $F", "F=a* ; sed -i s/a/b/ $F",
+    "F=a cat x; sed -i s/a/b/ $F", "(F=a); sed -i s/a/b/ $F", "sed -i s/a/b/ $F", "F=a | cat; sed -i s/a/b/ $F", "F=a; sed -i s/a/b/ '$F'", "F=a; sed -i s/a/b/ $FF"])
+    assert.equal(files(command), null, command)
+  assert.equal(checkShellCommand("F=a.py; sed -i s/a/b/ $F").blocked, true)
+})
+
+test("says when bin/agent run is the wrong tool", () => {
+  const why = (command: string) => { const r = checkShellCommand(command, true); return r.blocked ? r.reason : "" }
+  for (const command of ["bin/agent run -- python -m pytest -q", "bin/agent run --help", "bin/agent run python x.py | tail -3"])
+    assert.match(why(command), /Run this command directly/, command)
+  for (const command of ["bin/agent run --format cargo-test -- cargo test", "bin/agent run", "bin/agent 'run' x"]) assert.match(why(command), /Runner only/, command)
+})
