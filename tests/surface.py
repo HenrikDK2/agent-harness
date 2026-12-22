@@ -972,10 +972,12 @@ def verify_hidden(s,repo):
     assert "hidden lines" in outputs[0] and "15000: odd one out" in outputs[0],outputs[0][-500:]
     assert "hidden lines" not in outputs[1] and "hidden lines" not in outputs[2]
     assert "src/x.py: 2 in fetch" in outputs[3],outputs[3]
+    # Over the host's limit of 8,000 bytes, but a diff that a reviewer needs in full.
+    assert all(f"+{n}" in outputs[4] for n in range(100000,101501)) and "full output saved" not in outputs[4]
     history = [data["input"] for data,_,_,_ in s.captures]
     for old,new in zip(history,history[1:]):
         assert canonical(new[:len(old)])==canonical(old)
-    print(f"hidden/{s.arm} named=1 silent=2 breaks=[]")
+    print(f"hidden/{s.arm} named=1 silent=2 whole=1 breaks=[]")
 
 
 def check_plan(s,repo,final,records):
@@ -1181,7 +1183,8 @@ def cache_suite(server,cases):
         if case=="hidden":
             server.replay = [shell("seq 1 30000 | awk 'NR==15000 {print \"odd one out\"; next} {print \"row\", $0}'; exit 1"),
                              shell("seq 1 30000"),shell("echo ok"),
-                             shell("grep -rn 'k+42' src")]
+                             shell("grep -rn 'k+42' src"),
+                             shell("seq 100000 101500 > src/n.txt; git add -N src/n.txt; git diff src/n.txt")]
             server.large,server.arm = set(),"after"
             with tempfile.TemporaryDirectory() as server.work:
                 probe("runner",server,False,TASKS[6])

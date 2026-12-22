@@ -3,6 +3,8 @@ import { readFileSync, statSync } from "node:fs"
 const MAX_FILE = 8*1024*1024
 const MAX_LINES = 8
 const MAX_CHARS = 160
+const MAX_DIFF = 16_000
+const DIFF = /(?:^|[\n;&|(])[ \t]*git(?:[ \t]+-[Cc][ \t]+\S+)*[ \t]+(?:diff|show)\b/
 const FAILING = /\b(?:error|fail(?:ed|ure)?|panic(?:ked)?|exception|traceback|fatal)\b|\b[A-Z]\w*Error\b/i
 
 // Numbers, hashes and spacing vary from line to line. The rest is a line's shape.
@@ -35,10 +37,36 @@ export function hiddenLines(full: string, shown: string, exit?: number): string 
   return `[hidden lines ${start+1}-${end}: ${regular ? "all alike except" : "failures"}${more}]\n${rows.join("\n")}`
 }
 
+type ShellResult = {
+  output?: {fullOutputPath?: unknown; output?: unknown}
+  metadata?: {exit?: number; truncated?: boolean}
+  content?: {text?: unknown}[]
+}
+
+/**
+ * A cut diff, whole, if it has at most 16,000 bytes. Undefined: leave the result alone.
+ * Reviewers mostly fetched what the cut had hidden one step later, or never saw some changed lines.
+ */
+export function wholeDiff(command: unknown, result: unknown): ShellResult | undefined {
+  const {output,metadata,content} = (result ?? {}) as ShellResult
+  const file = output?.fullOutputPath
+  if (typeof command !== "string" || !DIFF.test(command) || metadata?.truncated !== true || typeof file !== "string" ||
+      !Array.isArray(content) || typeof content[0]?.text !== "string") return
+  try {
+    const stat = statSync(file)
+    if (!stat.isFile() || stat.size > MAX_DIFF) return
+    const text = readFileSync(file,"utf8")
+    const {fullOutputPath:_,...rest} = output!
+    return {...(result as ShellResult),output:{...rest,output:text},metadata:{...metadata,truncated:false},
+      content:[{...content[0],text},...content.slice(1)]}
+  } catch {
+    return
+  }
+}
+
 /** For a cut shell result, read the file the host saved. Any doubt means no note. */
 export function hiddenNote(result: unknown, shown: string): string {
-  const {output,metadata,content} = (result ?? {}) as
-    {output?: {fullOutputPath?: unknown}; metadata?: {exit?: number; truncated?: boolean}; content?: {text?: unknown}[]}
+  const {output,metadata,content} = (result ?? {}) as ShellResult
   // The host adds a part of its own for the exit status. The first part is what the command printed.
   const first = Array.isArray(content) ? content[0]?.text : undefined
   const file = output?.fullOutputPath

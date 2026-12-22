@@ -29,7 +29,7 @@ import {
   type ToolSignature,
 } from "./logic.ts"
 import { enclosingNote } from "./enclosing.ts"
-import { hiddenNote } from "./hidden.ts"
+import { hiddenNote, wholeDiff } from "./hidden.ts"
 import { NoticeStore } from "./notices.ts"
 import {
   createSessionRouterRegistry,
@@ -589,6 +589,8 @@ export default Plugin.define({
       const raw = event.input ?? ("args" in event ? event.args : undefined)
       const input = raw && typeof raw === "object" ? raw as Record<string, unknown> : undefined
       const argsKey = safeArgsKey(input)
+      const whole = isExecTool(tool) && event.status === "completed" ? wholeDiff(input?.command,event.result) : undefined
+      if (whole) event.result = whole as typeof event.result
       const output = extractToolOutput(event)
       const failed = isToolFailure(event, output, isExecTool(tool))
 
