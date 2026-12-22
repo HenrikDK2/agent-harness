@@ -41,9 +41,10 @@ import {
 } from "./router.ts"
 import { dropHostSkills } from "./host-skills.ts"
 import { planChecks } from "./checks.ts"
-import { checkInspection, wrappedCargo } from "./shell-guard.ts"
+import { checkInspection, wrappedCargo, type Walk } from "./shell-guard.ts"
 import { Archive, callID, captureKind } from "./receipts.ts"
 import { editedFiles, newErrors, shellEdits, snapshot, type Before } from "./syntax.ts"
+import { boundWalks } from "./walks.ts"
 
 const safeId = (id: string): string => id.replace(/[^a-zA-Z0-9._-]/g, "_")
 type ReadEvidence = {id:string; hash:string; visible:boolean; pathHash?:string; cover?:string}
@@ -445,6 +446,7 @@ export default Plugin.define({
     const archive = new Archive()
     // 0. Token-aware shell guard + band routing before tool execution.
     const edits = new Map<string,{dir: string, before: Before}>()
+    const skips = new Map<string,string[]>()
     await ctx.tool.hook("execute.before", (event: any) => {
       const sessionID = String(event.sessionID ?? "unknown")
       const tool = String(event.tool ?? "")
@@ -490,10 +492,17 @@ export default Plugin.define({
       const asked = plan ? {...input,command:plan.rest} : input
       // Text written through the shell costs the same as an edit. Refusing it makes the agent
       // write it twice. It needs the same permission as the edit tool.
-      const written = checkInspection(tool, asked, true)
-      const verdict = written.blocked ? written : checkInspection(tool, asked)
+      const walks: Walk[] = []
+      const written = checkInspection(tool, asked, true, walks)
+      const verdict = written.blocked ? written : checkInspection(tool, asked, false, [])
       const run = async () => {
         if (plan && input && plan.command !== input.command) input.command = plan.command
+        if (walks.length && input) {
+          const {command,skipped} = await boundWalks(String(input.command),walks,{cwd:workdir,judged:String(asked?.command)})
+          if (command !== input.command) input.command = command
+          const id = skipped.length ? callID(event) : undefined
+          if (id) setBounded(skips,id,skipped)
+        }
         const named = shellEdits(input?.command)
         const id = named.length ? callID(event) : undefined
         if (id) setBounded(edits,id,{dir:workdir,before:await snapshot(workdir,named)})
@@ -615,7 +624,10 @@ export default Plugin.define({
 
       if (isExecTool(tool) && event.status === "completed") {
         const where = typeof input?.workdir === "string" ? path.resolve(directory,input.workdir) : directory
-        const text = [enclosingNote(where,input?.command,output),hiddenNote(event.result,output)].filter(Boolean).join("\n")
+        const skipped = editID ? skips.get(editID) : undefined
+        if (editID) skips.delete(editID)
+        const text = [enclosingNote(where,input?.command,output),hiddenNote(event.result,output),
+          skipped && `Not searched, ignored by Git: ${skipped.slice(0,8).join(", ")}${skipped.length > 8 ? ` and ${skipped.length-8} more` : ""}`].filter(Boolean).join("\n")
         const result = event.result as {content?: unknown} | undefined
         if (text && result && Array.isArray(result.content))
           event.result = {...result,content:[...result.content,{type:"text",text}]} as typeof event.result

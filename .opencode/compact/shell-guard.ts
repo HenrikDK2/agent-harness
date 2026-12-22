@@ -20,6 +20,29 @@ const SED_SCRIPT = new RegExp(String.raw`^(?:${ADDRESS}(?:,(?:${ADDRESS}|\+\d+))
 const CHECK = /(?:^|\s)cargo (?:test|build|check|clippy|nextest|fmt)(?:[\s)]|$)/
 const PIPEFAIL = /(?:^|[\n;&(])\s*set -\w*o pipefail\b/
 
+// Folders that may hold what Git ignores, or lie outside the checkout.
+const WIDE = /^(?:(?:\.{1,2}\/*)+|\/*|~.*|\*)$/
+
+const isRecursive = (words: string[]): boolean =>
+  words.some(word => /^-[a-zA-Z]*[rR]|^--(?:recursive|dereference-recursive|directories)/.test(word))
+
+/** What grep searches: its words without options, their values and the pattern. */
+const grepOperands = (words: string[]): string[] => {
+  const rest: string[] = []
+  let given = false
+  for (let i = 0; i < words.length; i += 1) {
+    const word = words[i]
+    if (word === "--") {
+      rest.push(...words.slice(i + 1))
+      break
+    }
+    if (/^--(?:regexp|file)(?:=|$)|^-[^-ABCmdDef]*[ef]/.test(word)) given = true
+    if (/^-[^-ABCmdDef]*[ABCmdDef]$|^--(?:regexp|file|(?:after-|before-)?context|max-count|include|exclude|exclude-dir|exclude-from|directories|devices|label)$/.test(word)) i += 1
+    else if (!word.startsWith("-") || word === "-") rest.push(word)
+  }
+  return given ? rest : rest.slice(1)
+}
+
 // A refusal costs the agent a whole step. Let a read-only command run when the host's output
 // cap is enough to bound it. Refuse the rest: writes, commands that start others, commands that
 // follow or wait, and walks through folders that Git ignores.
@@ -47,9 +70,8 @@ const isBounded = (command: string, {words, fed, writes}: Omit<Segment, "targets
     return !has(/^--(?:pre|hostname-bin|no-ignore|open-files|unrestricted)|^-[a-zA-Z]*[uO]/)
   if (["grep", "egrep", "fgrep"].includes(command)) {
     if (fed) return true
-    if (plain.length < 2 && !has(/^-[a-zA-Z]*e|^--regexp=/)) return false
-    const recursive = has(/^-[a-zA-Z]*[rR]|^--(?:recursive|dereference-recursive|directories)/)
-    return !recursive || plain.length > 1 && !plain.slice(1).some(word => /^(?:\.{0,2}\/*|~.*|\*)$/.test(word))
+    const operands = grepOperands(words)
+    return operands.length > 0 && !(isRecursive(words) && operands.some(word => WIDE.test(word)))
   }
   return false
 }
@@ -187,10 +209,16 @@ const baseCommandName = (token: string): string => {
 /** One command between two separators at the top level, outside brackets and quotes. */
 export type Stage = {from: number; to: number; fed: boolean; dir: string | null}
 
+/**
+ * A recursive grep from "." or above, for walks.ts to bound: where its options may start, the folders
+ * it searches (null: unknown), and whether "--include" limits which files it reads.
+ */
+export type Walk = {at: number; dirs: (string | null)[]; typed: boolean}
+
 // Token-aware shell command checker that catches unbounded inspection
 // only in command positions (start of command, after |, ||, ;, &, &&, newline, (, $(, `),
 // avoiding false positives on quoted strings, commit messages, or arguments.
-export const checkShellCommand = (command: string, mayEdit = false, stages?: Stage[]): ShellGuardResult => {
+export const checkShellCommand = (command: string, mayEdit = false, stages?: Stage[], walks?: Walk[]): ShellGuardResult => {
   if (!command || typeof command !== "string") return { blocked: false }
 
   const files: (string | null)[] = []
@@ -208,6 +236,17 @@ export const checkShellCommand = (command: string, mayEdit = false, stages?: Sta
     const operands = ahead.words.filter((word, i) => !word.startsWith("-") && !/^-[ef]$/.test(ahead.words[i - 1] ?? ""))
     const named = ahead.words.some(word => /^(?:-[ef]|--expression|--file)/.test(word)) ? operands : operands.slice(1)
     files.push(...named.length ? named.map(plainName).map(place) : [null])
+  }
+
+  // Leaves a recursive grep to the caller if nothing else is wrong with it.
+  const leave = (command: string, {words, fed, writes}: Segment, at: number): boolean => {
+    if (!walks || level !== 1 || fed || writes || !["grep", "egrep", "fgrep"].includes(command) || !isRecursive(words)) return false
+    if (words.every(word => word.startsWith("-")) && !words.some(word => /^(?:--regexp=|-[^-ABCmdDef]*e.)/.test(word))) return false
+    const wide = grepOperands(words).filter(word => WIDE.test(word))
+    if (wide.some(word => /^[~/]/.test(word))) return false
+    const dirs = wide.length ? wide.map(word => word === "*" ? "." : word) : ["."]
+    walks.push({at, dirs: dirs.map(place), typed: words.some(word => word.startsWith("--include"))})
+    return true
   }
 
   const scan = (src: string): string | null => {
@@ -529,7 +568,7 @@ export const checkShellCommand = (command: string, mayEdit = false, stages?: Sta
 
       if (DENIED_SHELL_COMMANDS.has(cmdName)) {
         const ahead = segment()
-        if (refused || !isBounded(cmdName, ahead, mayEdit))
+        if (refused || !isBounded(cmdName, ahead, mayEdit) && !leave(cmdName, ahead, i))
           return !mayEdit && (ahead.writes || cmdName === "sed" && inPlace(ahead.words)) ? "write" : cmdName
         if (redirected && cmdName === "sed" && inPlace(ahead.words)) files.push(null)
         note(cmdName, ahead)
@@ -549,7 +588,7 @@ export const checkShellCommand = (command: string, mayEdit = false, stages?: Sta
   return files.length ? { blocked: false, files: files as string[] } : { blocked: false }
 }
 
-const denyInspection = (command: string): ShellGuardResult => {
+export const denyInspection = (command: string): ShellGuardResult => {
   if (command === "agent run")
     return { blocked: true, command, reason: "Runner only: use standalone bin/agent run --format cargo-test or check with authorized literal arguments." }
   if (command === "agent run other")
@@ -595,13 +634,13 @@ export const supportedCheck = (command: string): boolean => {
   return !/ (?:--config|--manifest|--target-dir|--lockfile|--no-run|--help|--version|-h|-Z|-C|\+)/.test(command)
 }
 
-export const checkInspection = (tool: string, input?: Record<string, unknown>, mayEdit = false): ShellGuardResult => {
+export const checkInspection = (tool: string, input?: Record<string, unknown>, mayEdit = false, walks?: Walk[]): ShellGuardResult => {
   if (tool === "grep" || tool === "glob") return denyInspection(tool === "grep" ? tool : "find")
   if ((tool === "shell" || tool === "bash") && typeof input?.command === "string") {
     const plain = input.command.trim().replace(/[ \t]+/g," ")
     if (supportedCargo(plain) || supportedCheck(plain) && !plain.startsWith("git diff "))
       return denyInspection("agent run")
-    return checkShellCommand(input.command, mayEdit)
+    return checkShellCommand(input.command, mayEdit, undefined, walks)
   }
   return { blocked: false }
 }

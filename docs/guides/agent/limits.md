@@ -10,12 +10,12 @@ Explicit local index; no network or model required.
 
 ## OpenCode
 
-`execute.before` runs read-only `cat`, `head`, `tail`, `sed`, `grep`, `rg` and `find`. Writes need edit permission. It refuses `-exec`, `tail -f`, and `grep -r` or `find` from the root. Not a security boundary. No shell? Request a lookup.
+`execute.before` runs read-only `cat`, `head`, `tail`, `sed`, `grep`, `rg` and `find`. Writes need edit permission. A `grep -r` from `.` skips folders that Git ignores and says so. It refuses `-exec`, `tail -f`, `find` from the root, and searches outside the checkout. Not a security boundary. No shell? Request a lookup.
 
 Cargo checks of workers and runners go through [capture](capture.md#checks-while-editing), given permission for the inner command. Other roles are refused. Unsupported forms (toolchain, manifest, config overrides) run verbatim under existing permissions. Aliases, scripts and alternate hosts are outside this guard. Trust the checkout, runner and cache owner: hashes detect changes, not forged producers.
 
 [Update](../../../README.md#install) migrates stock permissions. Apply reported differences to customized policies without widening access. Restart OpenCode.
 
-On supported hosts, optional schemas stay in host order. `bin/agent tools search models` lists candidates; `bin/agent tools load opencode_models` selects one callable tool per session and role after permission checks. The [surface tests](../../../tests/surface.py) exercise permission checks and compaction.
+On supported hosts, optional schemas stay in host order. `bin/agent tools search models` lists candidates; `bin/agent tools load opencode_models` selects one callable tool per session and role after permission checks.
 
 Astra shortens optional descriptions and exact OpenCode 2.5.1 patch/read/shell/skill descriptions. Native reads still execute. Identical visible rereads share a receipt. Overlapping open-ended reads may cite exact numbered lines in the latest visible read, with their own recovery ID.

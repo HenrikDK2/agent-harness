@@ -974,7 +974,19 @@ echo 'test result: ok. 1 passed; 0 failed; 0 ignored;'
             })
             const check = (tool,command) => hooks["execute.before"]({tool,input:{command}})
             check("shell","true && git grep word | wc")
-            assert.throws(()=>check("shell","true && grep -rn word | wc"),/bin\\/agent find/)
+            assert.throws(()=>check("shell","true && grep -rn word / | wc"),/bin\\/agent find/)
+            // From the top of the checkout: without what Git ignores, and the agent is told.
+            execSync("mkdir -p build/x && echo needle > build/x/made && echo build/ >> .git/info/exclude && echo needle > kept")
+            const search = {command:"true && grep -rl needle . | sort"}
+            await hooks["execute.before"]({tool:"shell",sessionID:"walk",callID:"w1",input:search})
+            const hits = execSync(search.command,{encoding:"utf8"})
+            assert.match(hits,/^\\.\\/kept$/m)
+            assert.doesNotMatch(hits,/made/)
+            const searched = {tool:"shell",sessionID:"walk",callID:"w1",status:"completed",input:search,result:{content:[{type:"text",text:hits}]}}
+            await hooks["execute.after"](searched)
+            assert.match(JSON.stringify(searched.result),/Not searched, ignored by Git: [^"]*build/)
+            await assert.rejects(hooks["execute.before"]({tool:"shell",input:{command:"cd ..; grep -rn word ."}}),/bin\\/agent find/)
+            execSync("rm -r build kept")
             assert.throws(()=>check("grep","word"),/bin\\/agent find/)
             const command="bin/agent run --format cargo-test -- cargo test --lib"
             for(const agent of ["reviewer","lead","scout",undefined])
