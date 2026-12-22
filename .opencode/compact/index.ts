@@ -40,6 +40,7 @@ import {
   routeSubagentInput,
 } from "./router.ts"
 import { dropHostSkills } from "./host-skills.ts"
+import { planChecks } from "./checks.ts"
 import { checkInspection, wrappedCargo } from "./shell-guard.ts"
 import { Archive, callID, captureKind } from "./receipts.ts"
 import { editedFiles, newErrors, shellEdits, snapshot, type Before } from "./syntax.ts"
@@ -480,18 +481,32 @@ export default Plugin.define({
           input.command = `AGENT_AVAILABLE=${name} bin/agent tools load ${name}`
         })
       }
+      const role = event.agent ?? activeRoles.get(sessionID)
+      const workdir = typeof input?.workdir === "string" ? path.resolve(directory,input.workdir) : directory
+      // Not isExecTool: that counts subagents too, which are routed below.
+      const shell = tool === "shell" || tool === "bash" || tool === "execute"
+      const plan = shell && typeof input?.command === "string"
+        ? planChecks(input.command,{role,root,cwd:workdir}) : undefined
+      const asked = plan ? {...input,command:plan.rest} : input
       // Text written through the shell costs the same as an edit. Refusing it makes the agent
       // write it twice. It needs the same permission as the edit tool.
-      const written = checkInspection(tool, input, true)
-      const verdict = written.blocked ? written : checkInspection(tool, input)
-      const workdir = typeof input?.workdir === "string" ? path.resolve(directory,input.workdir) : directory
-      const watch = async () => {
-        const named = isExecTool(tool) ? shellEdits(input?.command) : []
+      const written = checkInspection(tool, asked, true)
+      const verdict = written.blocked ? written : checkInspection(tool, asked)
+      const run = async () => {
+        if (plan && input && plan.command !== input.command) input.command = plan.command
+        const named = shellEdits(input?.command)
         const id = named.length ? callID(event) : undefined
         if (id) setBounded(edits,id,{dir:workdir,before:await snapshot(workdir,named)})
       }
+      // A check that runs through bin/agent needs the permission of the command itself.
+      const checked = async () => {
+        if (!plan?.checks.length) return run()
+        if (!ctx.permission?.assert) throw new Error("command denied")
+        const decision: unknown = await ctx.permission.assert({sessionID,agent:role,action:"shell",resources:plan.checks,save:[]})
+        if (decision === false || decision === "deny") throw new Error("command denied")
+        return run()
+      }
       if (verdict.blocked && !written.blocked && written.files) {
-        const role = event.agent ?? activeRoles.get(sessionID)
         if (!role || !ctx.permission?.assert) throw new Error(verdict.reason)
         const resources = written.files.map(file => {
           const full = path.resolve(workdir,file)
@@ -500,17 +515,14 @@ export default Plugin.define({
         return Promise.resolve(ctx.permission.assert({sessionID,agent:role,action:"edit",resources,save:[]}))
           .catch(() => false).then((decision: unknown) => {
             if (decision === false || decision === "deny") throw new Error(verdict.reason)
-            return watch()
+            return checked()
           })
       }
-      // Not isExecTool: that counts subagents too, which are routed below.
-      if (!verdict.blocked && (tool === "shell" || tool === "bash")) return watch()
+      if (!verdict.blocked && shell) return checked()
       if (verdict.blocked) {
-        const wrapped = verdict.command === "agent run" && typeof input?.command === "string"
-          ? wrappedCargo(input.command) : undefined
-        const role = event.agent ?? activeRoles.get(sessionID)
+        const command = String(asked?.command ?? "")
+        const wrapped = verdict.command === "agent run" ? wrappedCargo(command) : undefined
         if (!wrapped || !input || role !== "runner" || !ctx.permission?.assert) throw new Error(verdict.reason)
-        const command = input.command
         const permission = ctx.permission.assert({sessionID, agent: role, action: "shell", resources: [wrapped], save: []})
         return Promise.resolve(permission).then((decision: unknown) => {
           if (decision === false || decision === "deny") throw new Error("command denied")

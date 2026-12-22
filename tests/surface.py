@@ -476,8 +476,9 @@ fi
             first,second,filtered,third,fourth = map(str,server.results)
             assert "agent rules" in first and "bin/agent find" in second and "agent rules" in filtered
             assert ("denied" in third.lower() or "permission" in third.lower() or "Runner only" in third)
-            if role=="runner":
-                assert "PASS log=" in fourth and (Path(work)/"calls").read_text()=="test --bins\n"
+            if role in ("worker","worker-big","runner"):
+                assert ("PASS log=" if role=="runner" else "PASS exit=0") in fourth
+                assert (Path(work)/"calls").read_text()=="test --bins\n"
             else:
                 assert not (Path(work)/"calls").exists()
 

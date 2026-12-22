@@ -976,11 +976,25 @@ echo 'test result: ok. 1 passed; 0 failed; 0 ignored;'
             assert.throws(()=>check("shell","true && grep -rn word | wc"),/bin\\/agent find/)
             assert.throws(()=>check("grep","word"),/bin\\/agent find/)
             const command="bin/agent run --format cargo-test -- cargo test --lib"
-            for(const agent of ["reviewer","lead","worker","worker-big","scout",undefined])
-              assert.throws(()=>hooks["execute.before"]({agent,tool:"shell",input:{command}}),/Runner only/)
-            for(const agent of ["reviewer","lead","worker","worker-big","runner","scout",undefined])
+            for(const agent of ["reviewer","lead","scout",undefined])
               for(const tool of ["bash","shell"])
-                assert.throws(()=>hooks["execute.before"]({agent,tool,input:{command:"cargo test --lib"}}),/Runner only/)
+                for(const text of [command,"cargo test --lib","bin/agent check -- cargo test --lib"])
+                  assert.throws(()=>hooks["execute.before"]({agent,tool,input:{command:text}}),/Runner only/)
+            // Editing roles run checks, with the permission of the check itself. A denial changes nothing.
+            const rewritten = async (agent,text) => {
+              const input = {command:text}
+              try { await hooks["execute.before"]({agent,tool:"shell",input}) }
+              catch (error) { assert.equal(input.command,text); throw error }
+              return input.command
+            }
+            for(const agent of ["worker","worker-big","runner"])
+              for(const text of [command,"cargo test --lib","cargo test --lib 2>&1 | tail -3","git status; cargo test --lib | grep x"])
+                await assert.rejects(rewritten(agent,text),/command denied/)
+            await assert.rejects(rewritten("worker","cargo test --tests | tail"),/async denial/)
+            assert.equal(await rewritten("runner","cargo test --bins | tail"),"AGENT_ROLE=runner "+command.replace("--lib","--bins"))
+            const own = await rewritten("worker","cargo test --bins 2>&1 | tail -5")
+            assert.equal(own,"AGENT_ROLE=worker bin/agent check -- cargo test --bins")
+            assert.match(execSync(own,{encoding:"utf8"}),/^PASS exit=0 passed=1 failed=0 log=/)
             assert.throws(()=>check("shell","cargo check"),/Runner only/)
             for(const raw of ["cargo +stable test","cargo test --no-run","cargo test --manifest-path other/Cargo.toml","cargo test --config=x"]) {
               const input = {command:raw}
@@ -1074,7 +1088,8 @@ echo 'test result: ok. 1 passed; 0 failed; 0 ignored;'
             await invoke("opencode_models")
             close()
         """)
-        self.assertEqual((cargo.parent/"argv").read_text(),"test\n--bins\n")
+        # Once for the worker, once for the runner.
+        self.assertEqual((cargo.parent/"argv").read_text(),"test\n--bins\n"*2)
         logs = self.agent("log","list","--handoff","test","--kind","record")
         self.assertIn("archived evidence",self.agent("log","read",logs.split()[0],"--handoff","test","--kind","record"))
         self.assertIn("partial",logs)
@@ -1085,6 +1100,71 @@ echo 'test result: ok. 1 passed; 0 failed; 0 ignored;'
         archive = self.repo/"target/agent-records/test.jsonl"
         archive.write_bytes(b'{"broken":\n'+archive.read_bytes())
         self.assertEqual(self.call(*cmd),"1: "+"recover λ"*120+"\n")
+
+    def test_check(self):
+        """A role that edits reads what failed and the real status, whatever filter follows."""
+        cargo = self.repo.parent/"cargo"
+        cargo.write_text("#!/bin/sh\ncat \"$HOME/output\"\necho done >> \"$HOME/ran\"\nexit $CODE\n")
+        cargo.chmod(0o755)
+        self.env.update(PATH=str(cargo.parent)+":"+self.env["PATH"],OPENCODE_SESSION_ID="w",AGENT_ROLE="worker",CODE="101")
+        warning = "warning: unused import: `a`\n --> src/lib.rs:1:5\n  |\n1 | use a;\n  |     ^\n\n"
+        output = ("   Compiling pet v0.1.0\n"+warning*2+"error[E0308]: mismatched types\n --> src/cat.rs:4:5\n  |\n"
+                  "4 |     r + x\n  |     ^^^^^ expected `i32`, found `f32`\n\n"
+                  "running 3 tests\ntest purr ... ok\ntest nap ... FAILED\ntest eat ... FAILED\n\nfailures:\n\n"
+                  "---- nap stdout ----\n"+"chatter\n"*200+"\nthread 'nap' panicked at src/cat.rs:9:5:\nassertion failed: asleep\n"
+                  "note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n"
+                  "---- eat stdout ----\nError: \"no food\"\n\n\nfailures:\n    nap\n    eat\n\n"
+                  "test result: FAILED. 1 passed; 2 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s\n\n"
+                  "something unusual\nerror: test failed, to rerun pass `-p pet --lib`\n")
+        (self.repo.parent/"output").write_text(output)
+        def check(command):
+            return subprocess.run(command,shell=True,cwd=self.repo,env=self.env,capture_output=True,text=True)
+        run = check("bin/agent check -- cargo test -p pet")
+        first,*rest = run.stdout.splitlines()
+        self.assertEqual(run.returncode,101,run.stderr)
+        self.assertRegex(first,"^FAILED exit=101 passed=1 failed=2 filtered=4 warnings=1 log=[a-f0-9]{32}$")
+        for text in ("mismatched types"," --> src/cat.rs:4:5","found `f32`","thread 'nap' panicked at src/cat.rs:9:5:",
+                     "assertion failed: asleep",'Error: "no food"',"something unusual","`-p pet --lib`"):
+            self.assertIn(text,run.stdout)
+        self.assertEqual(run.stdout.count("unused import"),1)
+        self.assertLess(run.stdout.count("chatter"),4)
+        self.assertNotIn("Compiling",run.stdout)
+        # Every line can still be read, and the log is no receipt.
+        key = first.split("log=")[1]
+        self.assertIn("Compiling pet",self.agent("log","read",key,"1-1"))
+        self.assertIn("UNVERIFIED",self.agent("log","list"))
+        # A filter that finds nothing or leaves early changes neither the check nor the reported status.
+        (self.repo.parent/"ran").unlink()
+        for filters,shown in (("grep nothing",""),("head -1","   Compiling pet v0.1.0\n"),("grep -c chatter","200\n")):
+            run = check("bin/agent check --raw -- cargo test | "+filters)
+            self.assertEqual(run.stdout,shown)
+            self.assertRegex(run.stderr,r"^\[cargo test: FAILED exit=101 .*log=\w+\]$")
+        (self.repo.parent/"output").write_text("line\n"*100000)
+        self.assertIn("exit=101",check("bin/agent check --raw -- cargo check | head -1").stderr)
+        self.assertEqual((self.repo.parent/"ran").read_text(),"done\n"*4)
+        # Warnings stay short except where they are the question. Many alike errors end as one line each.
+        (self.repo.parent/"output").write_text(warning)
+        self.env["CODE"] = "0"
+        self.assertNotIn("1 | use a;",self.agent("check","--","cargo","check"))
+        self.assertIn("1 | use a;",self.agent("check","--","cargo","clippy"))
+        self.env["CODE"] = "101"
+        errors = [f"error[E0425]: cannot find value `x{i}` in this scope\n --> src/lib.rs:{i}:1\n  |\n{i} | x{i}\n  | ^^ not found\n\n"
+                  for i in range(300)]
+        (self.repo.parent/"output").write_text("".join(errors))
+        text = self.agent("check","--","cargo","check",fail=True)
+        self.assertLess(len(text),6500)
+        self.assertIn("`x9` in this scope --> src/lib.rs:9:1",text)
+        self.assertRegex(text,r"\[\d+ more: bin/agent log read \w{32} \d+-1799\]")
+        # Nothing ran, although Cargo is content.
+        (self.repo.parent/"output").write_text("test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out\n")
+        self.env["CODE"] = "0"
+        self.assertIn("NO TEST RAN exit=0",self.agent("check","--","cargo","test","nmae"))
+        cargo.write_text("#!/bin/sh\nsleep 9\n")
+        self.assertIn("TIMED OUT exit=124",self.agent("check","--timeout","0.3","--","cargo","test",fail=True))
+        for command in ("cargo run","git push","cargo test --config=x"):
+            self.assertIn("takes cargo test",self.agent("check","--",*command.split(),fail=True))
+        self.env["AGENT_ROLE"] = "reviewer"
+        self.assertIn("runner only",self.agent("check","--","cargo","test",fail=True))
 
     def test_extended_capture(self):
         self.env.update(AGENT_ROLE="runner",OPENCODE_SESSION_ID="capture")

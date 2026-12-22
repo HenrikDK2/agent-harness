@@ -638,16 +638,31 @@ def main():
     try:
         if sys.argv[1:2]==["run"]:
             from capture import capture
-            p = parser(prog="bin/agent run")
-            p.add_argument("--format",choices=["cargo-test","check"],required=True)
+            from checks import adapter
+            p = parser(prog="bin/agent run",usage="bin/agent run [--format cargo-test|check] [--timeout SECONDS] -- COMMAND",
+                       epilog="COMMAND: cargo test, build, check, clippy, nextest run or fmt --check; git diff --check; "
+                              "node --test; python3 -m unittest. Run anything else directly.")
+            p.add_argument("--format",choices=["cargo-test","check"])
             p.add_argument("--timeout",type=float,default=900)
-            if "--" not in sys.argv:
-                raise ValueError("expected -- cargo test [ARGS...]")
-            split = sys.argv.index("--")
-            opts = p.parse_args(sys.argv[2:split])
-            rc,rows = capture(sys.argv[split+1:],opts.timeout,opts.format)
+            split = sys.argv.index("--") if "--" in sys.argv else len(sys.argv)
+            opts,rest = p.parse_known_args(sys.argv[2:split])
+            argv = sys.argv[split+1:]
+            if rest or not argv:
+                raise ValueError("expected "+p.usage)
+            kind = adapter(argv)
+            if not kind and argv[0] not in ("cargo","bin/run","git","node","python3"):
+                raise ValueError("run this command directly; bin/agent run takes "+p.epilog.split(": ")[1].split(". ")[0])
+            rc,rows = capture(argv,opts.timeout,opts.format or ("cargo-test" if kind=="cargo-test" else "check"))
             sys.stdout.write(render(rows,budget))
             sys.exit(rc)
+        if sys.argv[1:2]==["check"]:
+            from capture import check
+            split = sys.argv.index("--") if "--" in sys.argv else len(sys.argv)
+            p = parser(prog="bin/agent check",usage="bin/agent check [--raw] [--timeout SECONDS] -- cargo COMMAND")
+            p.add_argument("--raw",action="store_true",help="all output, for a filter")
+            p.add_argument("--timeout",type=float,default=0)
+            opts = p.parse_args(sys.argv[2:split])
+            sys.exit(check(sys.argv[split+1:],opts.timeout,raw=opts.raw))
         if sys.argv[1:2]==["data"]:
             from data import run as data
             p = parser(prog="bin/agent data",description="Columns and types of a CSV, JSONL or SQLite file, or one read-only SELECT.")

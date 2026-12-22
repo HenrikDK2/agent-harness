@@ -9,8 +9,6 @@ type Segment = {
   // Input comes from a pipe, a redirect or xargs, so no file operand is needed.
   fed: boolean
   writes: boolean
-  // Text of the command before the pipe.
-  source: string
   // Files named after ">". null: not a plain name.
   targets: (string | null)[]
 }
@@ -19,12 +17,13 @@ type Segment = {
 // file and "e" runs a command, also as flags of "s", so an unescaped delimiter must end each part.
 const ADDRESS = String.raw`(?:\d+|\$|\/(?:[^\/\\\n]|\\.)+\/)`
 const SED_SCRIPT = new RegExp(String.raw`^(?:${ADDRESS}(?:,(?:${ADDRESS}|\+\d+))?)?[pdq]$|^s([/|#,])(?:(?!\1)[^\n\\]|\\.)*\1(?:(?!\1)[^\n\\]|\\.)*\1g?$`)
-const CHECK = /(?:^|\s)cargo (?:test|build|check|clippy|nextest|fmt)(?:\s|$)/
+const CHECK = /(?:^|\s)cargo (?:test|build|check|clippy|nextest|fmt)(?:[\s)]|$)/
+const PIPEFAIL = /(?:^|[\n;&(])\s*set -\w*o pipefail\b/
 
 // A refusal costs the agent a whole step. Let a read-only command run when the host's output
 // cap is enough to bound it. Refuse the rest: writes, commands that start others, commands that
 // follow or wait, and walks through folders that Git ignores.
-const isBounded = (command: string, {words, fed, writes, source}: Omit<Segment, "targets">, mayEdit: boolean): boolean => {
+const isBounded = (command: string, {words, fed, writes}: Omit<Segment, "targets">, mayEdit: boolean): boolean => {
   if (writes && !mayEdit) return false
   const flags = words.filter(word => word.startsWith("-") && word.length > 1)
   const plain = words.filter(word => !word.startsWith("-"))
@@ -36,8 +35,6 @@ const isBounded = (command: string, {words, fed, writes, source}: Omit<Segment, 
     return words.includes("-maxdepth") && depth <= 2 || words.length > 0 && !/^(?:-|\.{0,2}\/*$|~)/.test(words[0])
   }
   if (!fed && plain.length === 0) return false
-  // A pipe hides whether the check passed.
-  if (fed && CHECK.test(source)) return false
   if (command === "cat" || command === "nl" || command === "head") return true
   if (command === "tail") return !has(/^-[a-zA-Z0-9]*[fF]|^--(?:follow|retry)/)
   if (command === "sed") {
@@ -65,7 +62,7 @@ const plainName = (word: string): string | null => {
 
 // Fills in names the command itself sets once to a plain path, as in "F=src/a.py; sed -i s/a/b/ $F".
 // A name mentioned in any other way could hold something else by then, so it stays unknown.
-const fillNames = (command: string): string => {
+export const fillNames = (command: string): string => {
   let text = command
   const seen = new Set<string>()
   for (const [, name, value] of command.matchAll(/(?<=^|[\n;]|&&)[ \t]*([A-Za-z_]\w*)=([\w./@+-]+)[ \t]*(?=[\n;]|&&)/g)) {
@@ -187,10 +184,13 @@ const baseCommandName = (token: string): string => {
   return slash >= 0 ? token.slice(slash + 1) : token
 }
 
+/** One command between two separators at the top level, outside brackets and quotes. */
+export type Stage = {from: number; to: number; fed: boolean; dir: string | null}
+
 // Token-aware shell command checker that catches unbounded inspection
 // only in command positions (start of command, after |, ||, ;, &, &&, newline, (, $(, `),
 // avoiding false positives on quoted strings, commit messages, or arguments.
-export const checkShellCommand = (command: string, mayEdit = false): ShellGuardResult => {
+export const checkShellCommand = (command: string, mayEdit = false, stages?: Stage[]): ShellGuardResult => {
   if (!command || typeof command !== "string") return { blocked: false }
 
   const files: (string | null)[] = []
@@ -198,6 +198,8 @@ export const checkShellCommand = (command: string, mayEdit = false): ShellGuardR
   let folder: string | null = ""
   // How many subshells and substitutions deep.
   let level = 0
+  // A pipe reports its last command's status, so it hides whether a check passed.
+  let hidden = false
   const place = (name: string | null): string | null =>
     name?.startsWith("/") ? name : name === null || folder === null ? null : folder === "" ? name : `${folder}/${name}`
   const note = (command: string, ahead: Segment): void => {
@@ -359,7 +361,7 @@ export const checkShellCommand = (command: string, mayEdit = false): ShellGuardR
         if (i === at) i += 1
       }
       i = from
-      return {words, fed, writes, source, targets}
+      return {words, fed, writes, targets}
     }
 
     while (i < len) {
@@ -380,6 +382,7 @@ export const checkShellCommand = (command: string, mayEdit = false): ShellGuardR
       // Command separators reset command position
       if (ch === "\n" || ch === ";" || ch === "|" || ch === "&" || ch === "(") {
         source = src.slice(start, i)
+        if (level === 1) stages?.push({from: start, to: i, fed: piped, dir: folder})
         if (ch === "\n") {
           const {next, run} = heredocBodies(src, i + 1, heredocs, src.slice(line, i))
           for (const text of run) {
@@ -391,6 +394,7 @@ export const checkShellCommand = (command: string, mayEdit = false): ShellGuardR
           heredocs = []
           line = i + 1
         }
+        if (ch === "|" && src[i + 1] !== ch && CHECK.test(source)) hidden = true
         if ((ch === "|" || ch === "&") && src[i + 1] === ch) {
           i += 2
           piped = false
@@ -512,8 +516,8 @@ export const checkShellCommand = (command: string, mayEdit = false): ShellGuardR
       }
       if (cmdName === "agent") {
         const rest = src.slice(i).trimStart()
-        if (/^run(?:\s|$)/.test(rest) || /^[^\s;|&]*['"$`\\]/.test(rest))
-          return /^run\s[^\n;|&]*\b(?:cargo|node --test|unittest|git diff)\b|^run\s*$|^[^r]/.test(rest) ? "agent run" : "agent run other"
+        if (/^(?:run|check)(?:\s|$)/.test(rest) || /^[^\s;|&]*['"$`\\]/.test(rest))
+          return /^(?:run|check)\s[^\n;|&]*\b(?:cargo|node --test|unittest|git diff)\b|^(?:run|check)\s*$|^[^rc]/.test(rest) ? "agent run" : "agent run other"
       }
       if (COMMAND_PREFIXES.has(cmdName)) {
         if (cmdName === "sudo") refused = true
@@ -526,8 +530,7 @@ export const checkShellCommand = (command: string, mayEdit = false): ShellGuardR
       if (DENIED_SHELL_COMMANDS.has(cmdName)) {
         const ahead = segment()
         if (refused || !isBounded(cmdName, ahead, mayEdit))
-          return !mayEdit && (ahead.writes || cmdName === "sed" && inPlace(ahead.words)) ? "write" :
-            ahead.fed && CHECK.test(ahead.source) ? "pipe" : cmdName
+          return !mayEdit && (ahead.writes || cmdName === "sed" && inPlace(ahead.words)) ? "write" : cmdName
         if (redirected && cmdName === "sed" && inPlace(ahead.words)) files.push(null)
         note(cmdName, ahead)
         activeWrapper = null
@@ -535,12 +538,13 @@ export const checkShellCommand = (command: string, mayEdit = false): ShellGuardR
 
       atCommandPos = false
     }
-
+    if (level === 1) stages?.push({from: start, to: len, fed: piped, dir: folder})
     return null
   }
 
   const blockedCmd = scan(fillNames(command))
   if (blockedCmd) return denyInspection(blockedCmd)
+  if (hidden && !PIPEFAIL.test(command)) return denyInspection("pipe")
   if (files.includes(null)) return denyInspection("write")
   return files.length ? { blocked: false, files: files as string[] } : { blocked: false }
 }
@@ -566,7 +570,7 @@ const denyInspection = (command: string): ShellGuardResult => {
 
 // Keep authorization and execution unambiguous: no shell expansion, chains,
 // quoting, redirects or wrapper options in host-mediated capture.
-const supportedCargo = (command: string): boolean => {
+export const supportedCargo = (command: string): boolean => {
   if (!/^(?:bin\/run )?cargo test(?: [A-Za-z0-9_:.,=+-]+)*$/.test(command)) return false
   for (const arg of command.replace(/^bin\/run /,"").split(" ").slice(2)) {
     if (arg === "--") break
@@ -582,7 +586,7 @@ export const wrappedCargo = (command: string): string | undefined => {
   return inner && supportedCargo(inner) ? inner : undefined
 }
 
-const supportedCheck = (command: string): boolean => {
+export const supportedCheck = (command: string): boolean => {
   if (!/^[A-Za-z0-9_:.,=+/-]+(?: [A-Za-z0-9_:.,=+/-]+)*$/.test(command)) return false
   if (/^git diff (?:--cached --check|--check(?: HEAD)?)$/.test(command)) return true
   if (/^(?:node --test|python3 -m unittest)(?: |$)/.test(command)) return true
@@ -595,7 +599,7 @@ export const checkInspection = (tool: string, input?: Record<string, unknown>, m
   if (tool === "grep" || tool === "glob") return denyInspection(tool === "grep" ? tool : "find")
   if ((tool === "shell" || tool === "bash") && typeof input?.command === "string") {
     const plain = input.command.trim().replace(/[ \t]+/g," ")
-    if (supportedCargo(plain) || supportedCheck(plain))
+    if (supportedCargo(plain) || supportedCheck(plain) && !plain.startsWith("git diff "))
       return denyInspection("agent run")
     return checkShellCommand(input.command, mayEdit)
   }

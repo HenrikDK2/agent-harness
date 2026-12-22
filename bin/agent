@@ -13,7 +13,7 @@ usage() {
         print "  bin/agent index refresh|status|resolve|invalidate [SCOPE] [--file FILE (refresh only)] [--sha FULL]"
         print "  bin/agent symbol QUERY SCOPE [--source] | section QUERY [SCOPE] [--neighbors] [--subtree]"
         print "  bin/agent context QUERY SCOPE --budget BYTES"
-        print "  bin/agent run --format cargo-test [--timeout SECONDS] -- cargo test [ARGS...]"
+        print "  bin/agent run [--timeout SECONDS] -- cargo test [ARGS...] (runner only; others write the cargo command itself)"
         print "  bin/agent log list | log find QUERY [ID] | log read ID [START-END...] | log resume [ID]"
         print "  Plan independent reads together: merge touching ranges; keep distant excerpts exact."
         print "  bin/agent around NAME... --scope SCOPE (definition, every line that uses it, code around few uses)"

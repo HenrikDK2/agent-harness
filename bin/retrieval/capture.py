@@ -7,9 +7,11 @@ from pathlib import Path
 import selectors
 import signal
 import subprocess
+import sys
 import time
 import artifacts
 import cargo
+import digest
 from checks import adapter, summary
 from resume import clean
 from store import git, workfile
@@ -27,19 +29,22 @@ def authorize(argv,fmt):
 
 def stop(proc):
     try:
-        os.killpg(proc.pid,signal.SIGKILL)
+        if os.getpgid(proc.pid)==proc.pid:
+            os.killpg(proc.pid,signal.SIGKILL)
+        else:
+            proc.kill()
     except ProcessLookupError:
         pass
     proc.wait()
 
 
-def stream(argv,out,seconds,meta):
+def stream(argv,out,seconds,meta,*,own=True,echo=None):
     h = hashlib.sha256()
     size = lines = 0
     last = b""
     end = time.monotonic()+seconds
     with selectors.DefaultSelector() as selector, subprocess.Popen(
-            argv,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,start_new_session=True) as proc:
+            argv,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,start_new_session=own) as proc:
         try:
             selector.register(proc.stdout,selectors.EVENT_READ)
             while True:
@@ -57,6 +62,8 @@ def stream(argv,out,seconds,meta):
                 size += len(chunk)
                 if size>artifacts.MAX_BYTES or out.write(chunk)!=len(chunk):
                     raise ValueError("capture exceeded limit or short write")
+                if echo:
+                    echo(chunk)
                 h.update(chunk)
                 lines += chunk.count(b"\n")
                 last = chunk[-1:]
@@ -115,3 +122,43 @@ def capture(argv,seconds,fmt="cargo-test"):
     return rc,[f'{meta["status"]} log={key} exit={code} signal={meta["signal"]} complete=true',
                f'{meta["sha"]} passed={meta["passed"]} failed={meta["failed"]} ignored={meta["ignored"]} warnings={meta["warnings"]}',
                *evidence]
+
+
+def check(argv,seconds=0,*,raw=False):
+    """Run one Cargo check for a role that edits: its own exit status, a digest or the whole output, and a log."""
+    if os.environ.get("OPENCODE_SESSION_ID") and os.environ.get("AGENT_ROLE") not in ("worker","worker-big","runner"):
+        raise ValueError("runner only")
+    if argv[:1]!=["cargo"] or adapter(argv) not in ("cargo-test","build","nextest"):
+        raise ValueError("takes cargo test, build, check, clippy or nextest run")
+    if not math.isfinite(seconds) or not 0<=seconds<=86400:
+        raise ValueError("timeout must be at most 86400 seconds")
+    listening = raw
+
+    def echo(chunk):
+        # A filter such as head may leave early. The check itself still has to finish.
+        nonlocal listening
+        while chunk and listening:
+            try:
+                chunk = chunk[os.write(1,chunk):]
+            except BrokenPipeError:
+                listening = False
+    # Never a receipt: these checks run on unfinished work.
+    meta = dict(argv=argv,cwd=os.getcwd(),sha="",timeout=False,started=time.time(),
+                format="cargo",complete=False,clean=False,status="UNVERIFIED")
+    out = artifacts.staging()
+    path = Path(out.name)
+    try:
+        with out:
+            # Without a limit of its own the check stays in the caller's process group, so a cancelled call stops it too.
+            stream(argv,out,seconds or 86400,meta,own=bool(seconds),echo=echo)
+        text = path.read_bytes().decode(errors="replace")
+        key = artifacts.publish(path,meta)
+    finally:
+        path.unlink(missing_ok=True)
+    code = 124 if meta["timeout"] else 128-meta["exit"] if meta["exit"]<0 else meta["exit"]
+    rows = digest.report(text,argv,code,key)
+    if raw:
+        sys.stderr.write(f"[cargo {argv[1]}: {rows[0]}]\n")
+    else:
+        sys.stdout.write("\n".join(rows)+"\n")
+    return code
