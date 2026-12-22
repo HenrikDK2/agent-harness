@@ -87,7 +87,16 @@ add_glob() {
 
 # Independent ranges from several files under one shared cap. Bad operands do not hide good ones.
 read_many() {
-    LC_ALL=C awk -v max_bytes="$MAX_BYTES" -v max_lines="$MAX_LINES" '
+    # Opening a FIFO or device can wait forever, and some awks stop at a directory.
+    refused=
+    nth=0
+    for operand in "$@"; do
+        nth=$((nth + 1))
+        [ -e "$operand" ] || operand=${operand%:[0123456789]*}
+        if [ -d "$operand" ]; then refused="$refused $nth=directory"
+        elif [ -e "$operand" ] && [ ! -f "$operand" ]; then refused="$refused $nth=special"; fi
+    done
+    LC_ALL=C awk -v refused="$refused " -v max_bytes="$MAX_BYTES" -v max_lines="$MAX_LINES" '
     function fail(text) { say("agent: " text); failed = 1 }
     function say(text) { print text; bytes += length(text) + 1 }
     function readable(path,    got) {
@@ -101,6 +110,8 @@ read_many() {
         limit = max_bytes - 300
         for (n = 1; n < ARGC; n++) {
             spec = ARGV[n]
+            if (index(refused, " " n "=directory ")) { fail("directory, not a file: " spec); continue }
+            if (index(refused, " " n "=special ")) { fail("not a regular file: " spec); continue }
             first = 1
             last = 0
             path = spec
@@ -109,10 +120,10 @@ read_many() {
                 path = substr(spec, 1, RSTART - 1)
             } else range = ""
             source = path ~ /^\// ? path : "./" path
-            if (range != "" && readable("./" spec)) {
+            if (range != "" && readable(spec ~ /^\// ? spec : "./" spec)) {
                 range = ""
                 path = spec
-                source = "./" spec
+                source = spec ~ /^\// ? spec : "./" spec
             }
             if (path == "" || !readable(source)) { fail("not a readable file: " spec); continue }
             if (range != "") {
@@ -214,7 +225,8 @@ case $cmd in
         if [ $# -gt 1 ]; then
             case $2 in
                 *:[0123456789]*) many=1 ;;
-                *[!0123456789-]*) [ ! -f "$2" ] || many=1 ;;
+                -*) ;;
+                *[!0123456789-]*) many=1 ;;
             esac
         elif [ ! -e "$1" ]; then
             case $1 in *:[0123456789]*) many=1 ;; esac
@@ -278,7 +290,7 @@ case $cmd in
             width = length(offset)
             i = length(n) - width
             if (i <= 0) return sprintf("%d", n + offset)
-            base = 10 ^ width
+            base = substr("100000000", 1, width + 1) + 0    # busybox may lack ^
             low = substr(n, i + 1) + offset
             prefix = substr(n, 1, i)
             if (low >= base) {

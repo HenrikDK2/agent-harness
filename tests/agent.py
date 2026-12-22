@@ -106,7 +106,7 @@ class ContextWork(unittest.TestCase):
 
 class Consumer(unittest.TestCase):
     def call(self, *args, fail=False):
-        run = subprocess.run(args, cwd=self.repo, capture_output=True, text=True, env=self.env)
+        run = subprocess.run(args, cwd=self.repo, capture_output=True, text=True, env=self.env, timeout=120)
         self.assertEqual(bool(run.returncode), fail, (args,run.stdout,run.stderr))
         self.assertNotIn("Traceback", run.stderr)
         return run.stdout+run.stderr
@@ -377,6 +377,18 @@ class Consumer(unittest.TestCase):
         self.assertLessEqual(len(out.encode()),8000)
         self.assertRegex(out,r"next: read rows\.txt:\d+- lib\.py:1-2\]")
         self.assertIn("binary data",self.agent("read","blob","lib.py",fail=True))
+        # Directories, FIFOs and missing files are named in place; nothing waits and nothing is lost.
+        os.mkfifo(self.repo/"pipe")
+        (self.repo/"folder").mkdir()
+        for operand,cause in (("folder","directory, not a file"),("pipe","not a regular file"),("gone.py","not a readable file")):
+            for spec in (operand,operand+":1-2"):
+                self.assertEqual(self.agent("read","README.md:1",spec,"lib.py:1",fail=True),
+                                 f"@ README.md\n1: # Pet\nagent: {cause}: {spec}\n@ lib.py\n1: class Base: pass\n")
+            self.assertIn("1: # Pet",self.agent("read","README.md",operand,fail=True))
+        self.assertEqual(self.agent("find","x","pipe",fail=True),"agent: not a regular file: pipe\n")
+        (self.repo/"pipe").unlink()
+        (self.repo/"a:12").write_text("absolute\n")
+        self.assertIn("1: absolute",self.agent("read",str(self.repo/"a:12"),"lib.py"))
         self.assertIn("invalid range",self.agent("read","lib.py:3-1","lib.py:1-1",fail=True))
         (self.repo/"odd:12").write_text("literal\n")
         self.assertIn("1: literal",self.agent("read","odd:12"))
