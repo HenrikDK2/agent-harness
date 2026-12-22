@@ -10,3 +10,5 @@
 - Naming the class around a `read` range (2 of 679 trial steps); smarter re-reads (0).
 - A terse `[inside: ...]` note after search results: 12 Haiku runs, cost unchanged. The same facts in a plain sentence worked.
 - Better indexed answers alone: 8 Haiku runs per version, cost within noise, because agents searched with `grep` instead.
+- **A rule to think briefly and not re-check** (16 vs 16 Haiku runs): cost +1%, p = 0.84.
+- **[Test A](paid-test.md)**, an earlier set of changes: median cost 0% on Sonnet, +6% on Haiku.

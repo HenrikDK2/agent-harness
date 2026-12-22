@@ -11,19 +11,17 @@
 | runner, workers | 8,396 | 5,741 |
 | reviewer / scout | 6,281 / 5,948 | 3,626 / 3,881 |
 
-System text grew by at most 162 bytes per role.
+**Bounded commands run instead of being refused.** Blind trial, 6 tasks, 18 Haiku runs per arm, emulated outside OpenCode ([prices](../../../tests/trial_cost.py)): median cost −21% (0.96¢ → 0.76¢), mean steps 8.6 → 6.1 (p < 0.001), refused runs 14 → 2, all correct.
 
-**The guard runs bounded commands instead of refusing them.** Blind trial, 6 tasks, 18 Haiku runs per arm, emulated outside OpenCode ([prices](../../../tests/trial_cost.py)): median cost −21% (0.96¢ → 0.76¢), mean steps 8.6 → 6.1 (p < 0.001), runs with a refusal 14 → 2, all answers correct. Not tested on Sonnet or Opus.
+**Shell edits run instead of being refused**, if the role may edit that file. A refusal made agents write the same code twice. Three hard edits with hidden checks, 6 Sonnet runs per arm: 20.9¢ → 15.3¢ (−27%, p = 0.009), all correct.
 
 **Search results name the enclosing function.** Two tasks, 16 blind Haiku runs per arm, all correct: "who calls this" cost 0.78¢ → 0.56¢ (median, p = 0.008). Sonnet, 4 runs per arm: 6.87¢ → 5.94¢ (p = 0.11). Finding code from a description: no change.
 
-**Earlier trials: no proven saving.** [Test A](paid-test.md): median cost 0% on Sonnet, +6% on Haiku.
+**Separate reads** instead of `;`: cut calls 1.17 → 0.33 per task (36 runs, p < 0.001).
 
-**Separate reads** instead of `;`: cut calls fell from 1.17 to 0.33 per task (36 runs, p < 0.001).
+**`around` in one call:** later reads 2.9 → 1.4 per run (24 runs, p = 0.001), cost within noise.
 
-**`around` in one call:** later reads fell from 2.9 to 1.4 per run (24 runs, p = 0.001). Cost fell 1–4%: within noise.
-
-**Slower.** `find` in 2,000 files: 14 → 28 ms, because it sorts.
+**Slower:** sorted `find` in 2,000 files, 14 → 28 ms.
 
 ## What the plugin changes
 
@@ -33,6 +31,6 @@ System text grew by at most 162 bytes per role.
 - **`git ls-files`** is grouped by folder with every name kept, up to 2,000 bytes.
 - **Search hits** (up to 30) in code end with `src/a.py: 12 in Store.load`.
 - **Cut results** name up to 8 odd hidden lines, or failures after a failed command.
-- **Broken edits** in Python, shell, JavaScript or TypeScript add `new syntax error: PATH:LINE MESSAGE`. Project code never runs.
+- **Broken edits**, also through the shell, in Python, shell, JavaScript or TypeScript add `new syntax error: PATH:LINE MESSAGE`. Project code never runs.
 
 [Tried without gain](tried.md) · [Longer cache life](cache.md#optional-longer-cache-life)

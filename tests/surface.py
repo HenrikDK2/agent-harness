@@ -16,6 +16,7 @@ input, including the summary request. Run one or more by name; "reopen" is one c
 --cache keepwarm turns on the host's keep-warm ping and compares it with the last request.
 --cache syntax checks that an edit which breaks a file says so in its own result.
 --cache hidden checks the notes on a cut result and on a search result.
+--cache writes checks shell edits against the edit permission, and their syntax.
 --cache host-limit isolates max_output_tokens with plugins and auto-compaction off.
 --cache --paired --batch pins Phase 4, checks unchanged calls and compares planned reads.
 
@@ -363,7 +364,7 @@ fi
             package="@opencode/ai/providers/openai-compatible",
             settings=dict(baseURL=f"http://127.0.0.1:{server.server_port}/v1"),models={model:{"name":model}})}
         config["agents"][role]["permissions"].append(dict(action="shell",resource="cargo test --lib",effect="deny"))
-        if task is not None and getattr(server,"case",None) not in ("syntax","background","hidden"):
+        if task is not None and getattr(server,"case",None) not in ("syntax","background","hidden","writes"):
             # Any configured server, even a disabled one, keeps the MCP tools these cases use.
             config["mcp"] = {"servers":{"fixture":dict(type="local",command=["true"],disabled=True)}}
         if server.compact:
@@ -382,6 +383,8 @@ fi
             if server.case=="keepwarm":
                 config["warming"] = dict(interval="3 seconds",duration="5 seconds")
                 config["providers"]["fixture"]["settings"]["cache"] = dict(ttl="1h")
+            if server.case=="writes":
+                config["agents"][role]["permissions"].append(dict(action="edit",resource="src/locked.py",effect="deny"))
             if server.case=="background":
                 config["providers"]["fixture"]["models"][ASTRA]["limit"] = dict(context=400000,input=272000,output=128000)
             cfg.write_text(json.dumps(config))
@@ -395,6 +398,9 @@ fi
                 return
             if server.case=="hidden":
                 verify_hidden(server,repo)
+                return
+            if server.case=="writes":
+                verify_writes(server,repo)
                 return
             if server.case=="syntax":
                 verify_syntax(server,repo)
@@ -931,6 +937,25 @@ def verify_syntax(s,repo):
     print(f"syntax/{s.arm} reported=2 silent=2 breaks=[]")
 
 
+def verify_writes(s,repo):
+    """A role that may edit can write through the shell, except to a file it may not edit."""
+    outputs = [compact_json(i["output"]) for i in s.captures[-1][0]["input"] if i.get("type")=="function_call_output"]
+    assert len(outputs)==len(s.replay)
+    refused = ["edit or write tool" in text for text in outputs]
+    if s.role=="reviewer":
+        assert refused==[True]*4+[False],outputs
+        assert not (repo/"src/new.py").exists() and not (repo/"src/locked.py").exists()
+    else:
+        assert refused==[False,False,True,False,False],outputs
+        assert "syntax" not in outputs[0] and "new syntax error: src/x.py:" in outputs[1],outputs
+        assert (repo/"src/new.py").read_text()=="less = 1\n" and not (repo/"src/locked.py").exists()
+        assert "K+42" in (repo/"src/x.py").read_text()
+    history = [data["input"] for data,_,_,_ in s.captures]
+    for old,new in zip(history,history[1:]):
+        assert canonical(new[:len(old)])==canonical(old)
+    print(f"writes/{s.role} refused={sum(refused)} breaks=[]")
+
+
 def verify_hidden(s,repo):
     """A cut result names the odd line in its hidden middle, at the end of that same result."""
     outputs = [compact_json(i["output"]) for i in s.captures[-1][0]["input"] if i.get("type")=="function_call_output"]
@@ -1138,6 +1163,14 @@ def cache_suite(server,cases):
             server.large,server.arm = set(),"after"
             with tempfile.TemporaryDirectory() as server.work:
                 probe("runner",server,False,TASKS[6])
+            continue
+        if case=="writes":
+            server.replay = [shell("cat > src/new.py <<'P'\nless = 1\nP"),shell("cat >> src/x.py <<'P'\ny = (\nP"),
+                shell("cat > src/locked.py <<'P'\nx = 1\nP"),shell("sed -i 's/k+42/K+42/' src/x.py"),shell("echo ok")]
+            server.large,server.arm = set(),"after"
+            for server.role in ("runner","reviewer"):
+                with tempfile.TemporaryDirectory() as server.work:
+                    probe(server.role,server,False,TASKS[6])
             continue
         if case=="syntax":
             def patch(body):

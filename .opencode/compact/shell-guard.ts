@@ -11,6 +11,8 @@ type Segment = {
   writes: boolean
   // Text of the command before the pipe.
   source: string
+  // Files named after ">". null: not a plain name.
+  targets: (string | null)[]
 }
 
 // Printing a range or numbering lines. sed scripts can also write files and run commands.
@@ -20,8 +22,8 @@ const CHECK = /(?:^|\s)cargo (?:test|build|check|clippy|nextest|fmt)(?:\s|$)/
 // A refusal costs the agent a whole step. Let a read-only command run when the host's output
 // cap is enough to bound it. Refuse the rest: writes, commands that start others, commands that
 // follow or wait, and walks through folders that Git ignores.
-const isBounded = (command: string, {words, fed, writes, source}: Segment): boolean => {
-  if (writes) return false
+const isBounded = (command: string, {words, fed, writes, source}: Omit<Segment, "targets">, mayEdit: boolean): boolean => {
+  if (writes && !mayEdit) return false
   const flags = words.filter(word => word.startsWith("-") && word.length > 1)
   const plain = words.filter(word => !word.startsWith("-"))
   const has = (pattern: RegExp) => flags.some(flag => pattern.test(flag))
@@ -37,6 +39,7 @@ const isBounded = (command: string, {words, fed, writes, source}: Segment): bool
   if (command === "cat" || command === "nl" || command === "head") return true
   if (command === "tail") return !has(/^-[a-zA-Z0-9]*[fF]|^--(?:follow|retry)/)
   if (command === "sed") {
+    if (mayEdit && inPlace(words)) return true
     if (has(/^(?!-(?:[nErsu]+|e)$|--(?:quiet|silent|regexp-extended)$)/)) return false
     const scripts = words.includes("-e") ? words.filter((_, i) => words[i - 1] === "-e") : plain.slice(0, 1)
     return (fed || plain.length > scripts.length) && scripts.length > 0 && scripts.every(script => script.split(";").every(part => SED_SCRIPT.test(part.trim())))
@@ -50,6 +53,45 @@ const isBounded = (command: string, {words, fed, writes, source}: Segment): bool
     return !recursive || plain.length > 1 && !plain.slice(1).some(word => /^(?:\.{0,2}\/*|~.*|\*)$/.test(word))
   }
   return false
+}
+
+const plainName = (word: string): string | null => {
+  const name = /^'([^']+)'$|^"([^"]+)"$|^([^'"]+)$/.exec(word)
+  const text = name?.[1] ?? name?.[2] ?? name?.[3]
+  return text && !/[$`*?[\]{}~\\\n]/.test(text) ? text : null
+}
+
+const inPlace = (words: string[]): boolean => words.some(word => /^(?:-[nErsuz]*i|--in-place)/.test(word))
+
+// Lines that hand their heredoc to a shell. Everywhere else a heredoc is text.
+const RUNS_SHELL = /(?:^|[\s/|;&(])(?:(?:ba|da|k|z)?sh|ssh|eval|source)(?=[\s;|&]|$)/
+
+// Skips the bodies of the heredocs opened on this line. Returns where the next command starts,
+// and the text a shell would still run: the whole body, or substitutions in an unquoted one.
+type Heredoc = {end: string; tabs: boolean; quoted: boolean}
+const heredocBodies = (src: string, from: number, open: Heredoc[], line: string): {next: number; run: string[]} => {
+  const run: string[] = []
+  let at = from
+  for (const {end, tabs, quoted} of open) {
+    const start = at
+    let stop = src.length
+    while (at < src.length) {
+      const eol = src.indexOf("\n", at) < 0 ? src.length : src.indexOf("\n", at)
+      const text = src.slice(at, eol)
+      const closing = (tabs ? text.replace(/^\t+/, "") : text) === end
+      if (closing) stop = at
+      at = Math.min(eol + 1, src.length)
+      if (closing) break
+    }
+    const body = src.slice(start, stop)
+    if (RUNS_SHELL.test(line)) run.push(body)
+    else if (!quoted) for (let i = 0; i < body.length; i += 1) {
+      if (body[i] === "\\") { i += 1; continue }
+      const sub = body.startsWith("$(", i) ? extractParenSub(body, i + 2) : body[i] === "`" ? extractBacktickSub(body, i + 1) : null
+      if (sub) { run.push(sub.inner); i = sub.end - 1 }
+    }
+  }
+  return {next: at, run}
 }
 
 const COMMAND_PREFIXES = new Set([
@@ -112,7 +154,8 @@ const SHELL_KEYWORDS = new Set([
 ])
 
 export type ShellGuardResult =
-  | { blocked: false }
+  // files: what cat, sed and the other inspection commands write, for an edit permission check.
+  | { blocked: false; files?: string[] }
   | { blocked: true; command: string; reason: string }
 
 const isWhitespace = (ch: string): boolean => ch === " " || ch === "\t" || ch === "\r"
@@ -130,10 +173,34 @@ const baseCommandName = (token: string): string => {
 // Token-aware shell command checker that catches unbounded inspection
 // only in command positions (start of command, after |, ||, ;, &, &&, newline, (, $(, `),
 // avoiding false positives on quoted strings, commit messages, or arguments.
-export const checkShellCommand = (command: string): ShellGuardResult => {
+export const checkShellCommand = (command: string, mayEdit = false): ShellGuardResult => {
   if (!command || typeof command !== "string") return { blocked: false }
 
+  const files: (string | null)[] = []
+  // Where "cd" has led so far, relative to the start. null: unknown.
+  let folder: string | null = ""
+  // How many subshells and substitutions deep.
+  let level = 0
+  const place = (name: string | null): string | null =>
+    name?.startsWith("/") ? name : name === null || folder === null ? null : folder === "" ? name : `${folder}/${name}`
+  const note = (command: string, ahead: Segment): void => {
+    files.push(...ahead.targets.map(place))
+    if (command !== "sed" || !inPlace(ahead.words)) return
+    const operands = ahead.words.filter((word, i) => !word.startsWith("-") && !/^-[ef]$/.test(ahead.words[i - 1] ?? ""))
+    const named = ahead.words.some(word => /^(?:-[ef]|--expression|--file)/.test(word)) ? operands : operands.slice(1)
+    files.push(...named.length ? named.map(plainName).map(place) : [null])
+  }
+
   const scan = (src: string): string | null => {
+    const outer = level
+    level += 1
+    const hit = scanText(src)
+    level = outer
+    return hit
+  }
+
+  const scanText = (src: string): string | null => {
+    const floor = level
     let i = 0
     const len = src.length
     let atCommandPos = true
@@ -146,6 +213,8 @@ export const checkShellCommand = (command: string): ShellGuardResult => {
     let start = 0
     let source = ""
     let redirected = false
+    let line = 0
+    let heredocs: Heredoc[] = []
 
     const readWord = (): { token: string; quoted: boolean; quotedBeforeEq: boolean; seenEq: boolean; hit: string | null } => {
       let token = ""
@@ -255,12 +324,16 @@ export const checkShellCommand = (command: string): ShellGuardResult => {
       const words: string[] = []
       let fed = piped || redirected
       let writes = false
+      const targets: (string | null)[] = []
       while (i < len && (!/[\n;|&)]/.test(src[i]) || src.startsWith("&>", i))) {
         if (isWhitespace(src[i])) { i += 1; continue }
-        const redirect = /^(?:\d*|&)([<>])([<>&|]*)\s*([^\s;|)]*)/.exec(src.slice(i))
+        const redirect = /^(?:\d*|&)([<>])([<>&|]*)\s*((?:'[^'\n]*'|"[^"\n]*"|[^\s;|)'"])*)/.exec(src.slice(i))
         if (redirect) {
           if (redirect[1] === "<") fed = true
-          else if (redirect[3] !== "/dev/null" && !(redirect[2] === "&" && /^\d$/.test(redirect[3]))) writes = true
+          else if (redirect[3] !== "/dev/null" && !(redirect[2] === "&" && /^\d$/.test(redirect[3]))) {
+            writes = true
+            targets.push(plainName(redirect[3]))
+          }
           i += redirect[0].length
           continue
         }
@@ -269,7 +342,7 @@ export const checkShellCommand = (command: string): ShellGuardResult => {
         if (i === at) i += 1
       }
       i = from
-      return {words, fed, writes, source}
+      return {words, fed, writes, source, targets}
     }
 
     while (i < len) {
@@ -290,6 +363,17 @@ export const checkShellCommand = (command: string): ShellGuardResult => {
       // Command separators reset command position
       if (ch === "\n" || ch === ";" || ch === "|" || ch === "&" || ch === "(") {
         source = src.slice(start, i)
+        if (ch === "\n") {
+          const {next, run} = heredocBodies(src, i + 1, heredocs, src.slice(line, i))
+          for (const text of run) {
+            const hit = scan(text)
+            if (hit) return hit
+          }
+          // Leave the newline before the next command for the code below.
+          if (heredocs.length) i = next - 1
+          heredocs = []
+          line = i + 1
+        }
         if ((ch === "|" || ch === "&") && src[i + 1] === ch) {
           i += 2
           piped = false
@@ -297,6 +381,7 @@ export const checkShellCommand = (command: string): ShellGuardResult => {
           piped = ch === "|" || ch === "\n" && piped && source.trim() === ""
           i += ch === "|" && src[i + 1] === "&" ? 2 : 1
         }
+        if (ch === "(") level += 1
         start = i
         redirected = refused = false
         atCommandPos = true
@@ -308,6 +393,7 @@ export const checkShellCommand = (command: string): ShellGuardResult => {
 
       if (ch === ")") {
         i += 1
+        level = Math.max(floor, level - 1)
         atCommandPos = false
         activeWrapper = null
         wrapperPositionalToSkip = 0
@@ -323,6 +409,8 @@ export const checkShellCommand = (command: string): ShellGuardResult => {
         if (op === "<") redirected = true
         // Written before the command name, as in "> file cat x".
         else if (atCommandPos && !/^>[>|]?\s*(?:\/dev\/null|&\d)/.test(src.slice(redirPos))) refused = true
+        const heredoc = op === "<" && /^<<(-?)(?!<)\s*(?:'([^'\n]*)'|"([^"\n]*)"|(\\?)([^\s;|&<>()]+))/.exec(src.slice(redirPos))
+        if (heredoc) heredocs.push({end: heredoc[2] ?? heredoc[3] ?? heredoc[5], tabs: heredoc[1] === "-", quoted: heredoc[5] === undefined || heredoc[4] !== ""})
         i = redirPos + 1
         if (i < len && (src[i] === op || src[i] === "&" || (op === ">" && src[i] === "|") || (op === "<" && src[i] === ">"))) {
           i += 1
@@ -391,7 +479,7 @@ export const checkShellCommand = (command: string): ShellGuardResult => {
           continue
         }
         if (activeWrapper === "git") {
-          if (token === "grep" && (refused || !isBounded("git grep", segment()))) return "git grep"
+          if (token === "grep" && (refused || !isBounded("git grep", segment(), mayEdit))) return "git grep"
           atCommandPos = false
           activeWrapper = null
           continue
@@ -400,6 +488,11 @@ export const checkShellCommand = (command: string): ShellGuardResult => {
       }
 
       const cmdName = baseCommandName(token)
+      if (cmdName === "cd" || cmdName === "pushd" || cmdName === "popd") {
+        const {words} = segment()
+        // A subshell or a pipe forgets the folder afterwards.
+        folder = cmdName !== "cd" || words.length !== 1 || words[0] === "-" || level > 1 || piped ? null : place(plainName(words[0]))
+      }
       if (cmdName === "agent") {
         const rest = src.slice(i).trimStart()
         if (/^run(?:\s|$)/.test(rest) || /^[^\s;|&]*['"$`\\]/.test(rest))
@@ -415,9 +508,11 @@ export const checkShellCommand = (command: string): ShellGuardResult => {
 
       if (DENIED_SHELL_COMMANDS.has(cmdName)) {
         const ahead = segment()
-        if (refused || !isBounded(cmdName, ahead))
-          return ahead.writes || cmdName === "sed" && /(?:^|\s)(?:-[a-zA-Z]*i|--in-place)/.test(ahead.words.join(" ")) ? "write" :
+        if (refused || !isBounded(cmdName, ahead, mayEdit))
+          return !mayEdit && (ahead.writes || cmdName === "sed" && inPlace(ahead.words)) ? "write" :
             ahead.fed && CHECK.test(ahead.source) ? "pipe" : cmdName
+        if (redirected && cmdName === "sed" && inPlace(ahead.words)) files.push(null)
+        note(cmdName, ahead)
         activeWrapper = null
       }
 
@@ -428,8 +523,9 @@ export const checkShellCommand = (command: string): ShellGuardResult => {
   }
 
   const blockedCmd = scan(command)
-  if (!blockedCmd) return { blocked: false }
-  return denyInspection(blockedCmd)
+  if (blockedCmd) return denyInspection(blockedCmd)
+  if (files.includes(null)) return denyInspection("write")
+  return files.length ? { blocked: false, files: files as string[] } : { blocked: false }
 }
 
 const denyInspection = (command: string): ShellGuardResult => {
@@ -476,13 +572,13 @@ const supportedCheck = (command: string): boolean => {
   return !/ (?:--config|--manifest|--target-dir|--lockfile|--no-run|--help|--version|-h|-Z|-C|\+)/.test(command)
 }
 
-export const checkInspection = (tool: string, input?: Record<string, unknown>): ShellGuardResult => {
+export const checkInspection = (tool: string, input?: Record<string, unknown>, mayEdit = false): ShellGuardResult => {
   if (tool === "grep" || tool === "glob") return denyInspection(tool === "grep" ? tool : "find")
   if ((tool === "shell" || tool === "bash") && typeof input?.command === "string") {
     const plain = input.command.trim().replace(/[ \t]+/g," ")
     if (supportedCargo(plain) || supportedCheck(plain))
       return denyInspection("agent run")
-    return checkShellCommand(input.command)
+    return checkShellCommand(input.command, mayEdit)
   }
   return { blocked: false }
 }

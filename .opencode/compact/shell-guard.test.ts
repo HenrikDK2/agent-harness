@@ -33,6 +33,32 @@ test("refuses inspection that writes, starts commands, waits or walks ignored fo
   }
 })
 
+test("names the files that an editing role may write", () => {
+  for (const [command, files] of [
+    ["cat > a.py <<'P'\nfind(x)\ngrep = 1\nP\npython a.py", ["a.py"]], ["cat >> 'my file' <<P\nx\nP", ["my file"]],
+    ["cat <<-P >out\n\thead\n\tP\ntrue", ["out"]], ["sed -i 's/(a)\\(b\\)/\\1/' a.py b.py", ["a.py", "b.py"]],
+    ["cd src && cat > a.py <<P\nx\nP", ["src/a.py"]], ["cd /w/r; cd src\nsed -i s/a/b/ a.py /b.py", ["/w/r/src/a.py", "/b.py"]],
+    ["sed -i.bak -e s/a/b/ f", ["f"]], ["grep foo f > log 2>/dev/null", ["log"]],
+  ] as const) {
+    assert.deepEqual(checkInspection("shell", {command}, true), {blocked: false, files: [...files]}, command)
+    assert.equal(checkInspection("shell", {command}).blocked, true, command)
+  }
+  // The files cannot be named, or the command would still read without a limit.
+  for (const command of ["cat > $f <<P\nx\nP", "sed -i s/a/b/ *.py", "git ls-files | xargs sed -i s/a/b/", "sed -i s/a/b/",
+    "cd $x; cat > f <<P\nP", "(cd a; true); cat > f <<P\nP", "cd - && sed -i s/a/b/ f", "pushd a; sed -i s/a/b/ f",
+    "x=$(cd a; pwd); cat > f <<P\nP", "true\n(cd a\ntrue)\nsed -i s/a/b/ f", "cat > out", "grep -rn foo . > out", "less f > out", "sudo sed -i s/a/b/ f", "> out cat x"])
+    assert.equal(checkInspection("shell", {command}, true).blocked, true, command)
+})
+
+test("reads a heredoc as text unless a shell runs it", () => {
+  for (const command of ["python - <<'P'\nless = more(1)\nfind . -name x\nP", "git commit -F - <<'E'\nless noise\ntail -f is refused\nE",
+    "git commit -m \"$(cat <<'E'\nDon't use less\nfind . is slow\nE\n)\" && git status", "python3 <<'A' && node <<\\B\nless x\nA\nmore $(less y)\nB\necho ok", "cat <<<x", "cat <<P\n\\$(less f)\nP"])
+    assert.equal(checkShellCommand(command).blocked, false, command)
+  for (const command of ["bash <<'P'\nless f\nP", "cat <<'P' | sh\nless f\nP", "python - <<P\n$(less f)\nP", "python - <<P\n`less f`\nP",
+    "python - <<'P'\nx\nP\nless f", "python - <<'P'; less f\nx\nP", "docker exec x bash <<'P'\nless f\nP"])
+    assert.equal(checkShellCommand(command).blocked, true, command)
+})
+
 test("allows cat, sed, head, tail when used as arguments, commit messages, or test names", () => {
   const allowed = [
     'git commit -m "fix cat and head handling in shell guard"',
