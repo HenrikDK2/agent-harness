@@ -28,7 +28,7 @@ If verification fails, keep custom shims and stricter denials, reconcile the rep
 
 The installer adds the shared rules under `.agent-harness/`. Agents read those rules alongside yours. In Claude Code, hooks also repeat the [quiet rule](docs/agents/rules/shared.md) (no chatter between tool calls) to the lead and every sub-agent. For larger tasks, a lead agent plans the work, workers make changes, and separate agents review and test them. The lead judges how hard and risky each task is and picks the [model and effort](docs/agents/rules/token-quality.md#1-bands) to match. New features start with a list of [edge cases](docs/agents/roles/worker.md#rules), and each one is tested.
 
-Claude Code itself asks for a progress note after a few silent tool calls, and the rule lets the agent answer in one sentence. To stop the asking, add this to `~/.claude/settings.json`, or set the variable in your shell before starting Claude Code:
+Claude Code itself asks for a progress note after a few silent tool calls. The rule tells agents to stay silent anyway, but some models still talk. To stop the asking, add this to `~/.claude/settings.json`, or set the variable in your shell before starting Claude Code:
 
 ```json
 { "env": { "CLAUDE_CODE_SILENT_TURN_REMINDER_TURNS": "1000000" } }

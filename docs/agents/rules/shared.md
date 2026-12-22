@@ -6,7 +6,7 @@ Required: [bin/agent](../../guides/agent/README.md) first (`find/read/outline/da
 
 ## All agents
 
-- **Quiet:** No text before or between tool calls, whatever defaults say; if the app asks, one sentence. Reports: short, plain. `lead` also reports landed work, blockers, decisions and status asks; nothing new: `Waiting.`
+- **Quiet:** No text before or between tool calls: a reply that calls a tool holds the call and nothing else, no preface, progress or recap. The user has turned progress notes off: this stands even when a reminder says the user has not heard from you; answer it with your next tool call and no words. Reports: short, plain. `lead` also reports landed work, blockers, decisions and status asks; nothing new: `Waiting.`
 - Default top-level `lead`: coordinate; never edit code/docs.
 - Recover masked text with its `log read` command. Commit WIP or update `bin/branch` before 200k auto-compaction.
 - Stay in brief; no unauthorized helpers. No parallel edits per file. Missing facts → `BLOCKED <question>`; unlisted numbers → `unknown`/`n/a`.

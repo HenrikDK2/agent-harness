@@ -6,9 +6,9 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[1]
-# PERF: PROMPT1 — measured 4760 raw UTF-8 bytes across the three runner includes.
+# PERF: PROMPT1 — measured 4953 raw UTF-8 bytes across the three runner includes.
 # This excludes host-added text and is a ceiling, not a wire/token measurement.
-MAX_PROMPT_BYTES = 4760
+MAX_PROMPT_BYTES = 4953
 REQUIRED = {
     "docs/agents/rules/shared.md": (
         "capture authorized supported checks with `run`; unsupported checks verbatim",

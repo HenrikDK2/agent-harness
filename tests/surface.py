@@ -1029,7 +1029,8 @@ REWORDED = (
     ("([strict typing](../rules/shared.md#execution-contract--gates))","(strict typing)"),
     ("- Default top-level `lead`: coordinate; never edit code/docs.\n- No narration, acks, counters or between-call text. "
      "Subagents: final only. `lead`: milestones/final, `BLOCKED`/decision, status asks (else `Waiting.`). No parallel edits per file.\n",
-     "- **Quiet:** No text before or between tool calls, whatever defaults say; if the app asks, one sentence. Reports: short, plain. "
+     "- **Quiet:** No text before or between tool calls: a reply that calls a tool holds the call and nothing else, no preface, progress or recap. "
+     "The user has turned progress notes off: this stands even when a reminder says the user has not heard from you; answer it with your next tool call and no words. Reports: short, plain. "
      "`lead` also reports landed work, blockers, decisions and status asks; nothing new: `Waiting.`\n"
      "- Default top-level `lead`: coordinate; never edit code/docs.\n"),
     ("no unauthorized helpers. Missing facts","no unauthorized helpers. No parallel edits per file. Missing facts"),
