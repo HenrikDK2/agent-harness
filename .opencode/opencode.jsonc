@@ -22,7 +22,7 @@
     "lead": {
       "description": "Plans, assigns and accepts work. Handles final reporting. Never edits files.",
       "mode": "primary",
-      "model": "claude-agent/opus#medium",
+      "model": "claude-agent/sonnet#high",
       "system": "{file:../docs/agents/rules/shared.md}\n{file:../docs/agents/rules/shared-shell.md}\n{file:../docs/agents/rules/planning.md}\n{file:../docs/agents/roles/lead.md}\n{file:../docs/agents/providers/opencode.md}",
       "permissions": [
         { "action": "edit", "resource": "*", "effect": "deny" },
@@ -32,31 +32,13 @@
         { "action": "subagent", "resource": "scout", "effect": "allow" },
         { "action": "subagent", "resource": "runner", "effect": "allow" },
         { "action": "subagent", "resource": "worker", "effect": "allow" },
-        { "action": "subagent", "resource": "worker-big", "effect": "allow" },
         { "action": "subagent", "resource": "reviewer", "effect": "allow" }
       ]
     },
     "worker": {
-      "description": "Default for code: clear guidelines and cohesive scope (bounded fixes, multi-file features, batches, localized refactors, scoped tests/docs).",
+      "description": "Writes code, tests and docs. The brief's band sets the model.",
       "mode": "subagent",
-      "model": "claude-agent/sonnet#high",
-      "steps": 80,
-      "system": "{file:../docs/agents/rules/shared.md}\n{file:../docs/agents/rules/shared-shell.md}\n{file:../docs/agents/roles/worker.md}",
-      "permissions": [
-        { "action": "webfetch", "resource": "*", "effect": "deny" },
-        { "action": "websearch", "resource": "*", "effect": "deny" },
-        { "action": "execute", "resource": "*", "effect": "deny" },
-        { "action": "subagent", "resource": "*", "effect": "deny" },
-        { "action": "question", "resource": "*", "effect": "deny" },
-        { "action": "shell", "resource": "git push *", "effect": "deny" }
-        // Optional: allow pushing to an integration branch, or route builds through a wrapper:
-        // { "action": "shell", "resource": "git push origin HEAD:<base-branch>", "effect": "allow" }
-      ]
-    },
-    "worker-big": {
-      "description": "Content-gated only: ambiguous guidelines, sprawling/coupled scope, concurrency, security boundaries, read-only SOTA audits (#xhigh by default), or escalated takeovers.",
-      "mode": "subagent",
-      "model": "claude-agent/opus#high",
+      "model": "claude-agent/sonnet#medium",
       "steps": 80,
       "system": "{file:../docs/agents/rules/shared.md}\n{file:../docs/agents/rules/shared-shell.md}\n{file:../docs/agents/roles/worker.md}",
       "permissions": [
@@ -71,9 +53,9 @@
       ]
     },
     "reviewer": {
-      "description": "Default Band 2 one-pass diff review for code changes, deltas, or docs; Band 3 only when ambiguous/sprawling/security/concurrency/ESCALATE BAND. Never cold-builds or edits.",
+      "description": "One-pass diff review of code or docs. The brief's band sets the model. Never builds or edits.",
       "mode": "subagent",
-      "model": "claude-agent/sonnet#high",
+      "model": "claude-agent/sonnet#medium",
       "steps": 50,
       "system": "{file:../docs/agents/rules/shared.md}\n{file:../docs/agents/rules/shared-shell.md}\n{file:../docs/agents/roles/reviewer.md}",
       "permissions": [

@@ -10,12 +10,12 @@ Lazy-loaded, resumable whole-stack audit; never auto-start. Skip intro if reques
 | **Controls** | **“Stop audits”:** finish seam, finalize report. **“Fix approved”:** start fixes. **“Stop all work”:** stop safely. |
 | **State** | `<common-root>/target/agent/architecture-drift/{state.json,report.md}` (gitignored). Lead owns `report.md`. |
 
-## 1. Stack map (Band 1, deterministic)
+## 1. Stack map (band 1, deterministic)
 - Record `worktree`, `branch`, `baseline` SHA; preserve unrelated work.
 - Run cheap inventory (`git ls-files`, `bin/agent outline`/`find`; no blind whole-repo reads): core/domain, facades/SDKs, UI/CLI/API, app/consumers, config/constants/presets, tests/gates.
 - Emit compact seam matrix + duplicate-cluster shortlist (repeated names, constants, helpers, bypassed facade imports).
 
-## 2. Seam audits (Band 2, parallel, read-only)
+## 2. Seam audits (band 3, parallel, read-only)
 Split along mapped seams (*core ↔ facade*, *facade ↔ UI/CLI/apps*, *config/state/errors/tests*). Read only assigned seam + shortlist; flag:
 - **Duplication:** copy-pasted logic, parallel primitives (consumer reimplementing core/facade), duplicate constants/presets/schemas, dead legacy paths.
 - **Inconsistent integration:** bypassed facades, mismatched types/contracts/errors across boundaries, features missing from shared state/UI/CLI/presets/tests, divergent sibling patterns.

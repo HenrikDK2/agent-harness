@@ -1,6 +1,6 @@
 # Self-auditing docs
 
-Run `bin/check-harness` in the harness repo (or `<project-gate>` in consuming repos) first; use `runner` + Band 1 `reviewer` only for judgment calls (duplicates, wording, compression) after workflow changes, at 340 words, or at milestones.
+Run `bin/check-harness` in the harness repo (or `<project-gate>` in consuming repos) first; use `runner` + band 2 `reviewer` only for judgment calls (duplicates, wording, compression) after workflow changes, at 340 words, or at milestones.
 
 ## Standards
 - **Single source of truth:** give each rule, threshold, rate, or checklist item one home; link instead of repeating.

@@ -2,21 +2,27 @@
 
 Group before routing; batch verification.
 
-## 1. Three-band cascade routing
-Pick role and band after [grouping](planning.md). Stay on the lead's provider unless the user specifies otherwise.
+## 1. Bands
+One scale for every role: the role sets the instructions, the band sets model and effort. Group first, then pick the lowest band that fits. Stay on the lead's provider unless the user says otherwise.
 
-- **Band 1:** `scout` `#low` for lookups and inventories; `runner` `#medium` for verification, logs, formatting, simple docs, clean rebases/merges; `#high` for bulk docs/config, stale-ref sweeps, scripted splits/imports/migrations, bounds/terminators/`EINTR`. No semantic changes. Batch docs/fmt/lint/spelling-only reviews with one `#high` reviewer per wave.
-- **`2-lite` first for implementation:** prefer it when the cause or target behavior is known, the approach is established, and the brief names what must hold and a check that would catch a bad change. Examples: bulk Clippy, module splits, simple features, fixture updates, API migrations, error propagation, and mechanical performance fixes. File count affects batching. No lite model → Band 2 `#medium`.
-- **Band 2:** use for unresolved semantic or design judgment, unclear causes, performance tuning, claim-disproof, and standard/delta/API [reference reviews](../checklists/reference-parity.md). Route reviews by diff risk: `2-lite` for mechanical implementation diffs; assess independently of the worker.
-- **Band 3:** existing risk triggers override cheaper tiers. Closed allowlist: `ambiguous`, `sprawling` (coupled logic), `security` (memory safety, auth, locks, privilege, data loss, persistence), `concurrency` (races, crafted inputs, flaky timing), [`sota-audit`](../checklists/sota-audit.md) (`#xhigh`), `perceptual-ref` (visual/UI/audio/motion), `takeover` (reviewer-documented capability/design limit), `escalate-band`. Cost never blocks a matching tag.
+| Band | Work |
+| --- | --- |
+| 1 | Nothing to decide: lookups, inventories, running checks, logs, formatting, clean merges |
+| 2 | The change is known and a check fails if it is wrong: renames, splits, migrations, lint and docs batches, error propagation, small fixes with a test |
+| 3 | Normal code and normal review: features, bugs with a known symptom, refactors, disproving a claim |
+| 4 | The cause is unknown, or a mistake would stay hidden: `ambiguous`, `sprawling` (coupled logic), `security` (memory safety, auth, privilege), `persistence` (data loss), `concurrency`, `crafted-input`, `perceptual-ref`, [`sota-audit`](../checklists/sota-audit.md) (`#xhigh`) |
+| 5 | Band 4 failed and the reviewer showed why. Only as `band: 5 (failed-4)`; the router refuses any other use |
 
-On ordinary rejection, sharpen the brief or use a fresh owner or scout. Change tier only for new risk or unresolved judgment. Never reuse `worker-big` for merges, fmt/lint, or mechanical follow-ups. After two `worker-big` rejects, use a Band 2 scout.
+- **Risk beats cost:** a band 4 tag always applies. File count never raises a band; it decides batching.
+- **Go up one band** only after a check or review fails on judgment. A first, clear reject goes back to the same owner. An unclear brief needs a better brief, not a higher band.
+- **Review by the risk of the diff**, not by the author's band, with a fresh reviewer. Docs, format and lint batches: one band 2 reviewer per wave. [Reference reviews](../checklists/reference-parity.md): band 3 or higher.
+- After a takeover, merges, lint and follow-ups drop back to their own band.
 
 ## 2. Design gate & JSON ledger
-`worker-big`, Band 3, `#xhigh`, or multi-module/stateful branches: ≤15-line `bin/branch contract`; code only after approval (or embedded contract). Track state, deps, exclusive resources in `bin/branch`.
+Band 4 or 5, `#xhigh`, or multi-module/stateful branches: ≤15-line `bin/branch contract`; code only after approval (or embedded contract). Track state, deps, exclusive resources in `bin/branch`.
 
 ## 3. Cache, masking & telemetry
 - Static prompts first; no dates/hashes in system prompts.
-- `.opencode/compact/` shortens verified output on first delivery with [recovery IDs](../../guides/agent/capture.md), breaks 3x/5x loops & dup reads, Band-routes w/ quota failover (`routes.jsonl`), compacts at 90k (Haiku)/200k, logs `bin/branch metrics`.
+- `.opencode/compact/` shortens verified output on first delivery with [recovery IDs](../../guides/agent/capture.md), breaks 3x/5x loops & dup reads, routes bands with quota failover (`routes.jsonl`), compacts at 90k (Haiku)/200k, logs `bin/branch metrics`.
 
 See [verification](verification.md) for cheap checks and batch gates.

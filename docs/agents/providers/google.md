@@ -1,18 +1,18 @@
 # Google models
 
-Provider config mappings only; shared pages name roles only. Routing rules live in [lead.md](../roles/lead.md) and [agent guide](../README.md).
+Provider config only; shared pages name roles and bands. Rules: [bands](../rules/token-quality.md#1-bands).
 
-`gemini-4-neon` is only available under `google-ai-plan` (not `google` API). `google/gemini-helium` and `google/gemini-3.8-flash` are GA on the `google` API.
+Not tested here. Each band has the weakest model whose published scores match the Claude model of that band, so these are estimates.
 
-| Role | Default Band | `google-ai-plan` | `google-hybrid` (plan + API) | `google` (API only) |
-| --- | --- | --- | --- | --- |
-| lead | 3 | `google-ai-plan/gemini-4-neon#medium` | `google-ai-plan/gemini-4-neon#medium` | `google/gemini-helium#medium` |
-| reviewer | 2 | `google-ai-plan/gemini-4-neon#medium` | `google/gemini-helium#high` | `google/gemini-helium#high` |
-| worker-big | 3 | `google-ai-plan/gemini-4-neon#high` | `google-ai-plan/gemini-4-neon#high` | `google/gemini-helium#high` |
-| worker | 2 | `google-ai-plan/gemini-4-neon#medium` | `google/gemini-helium#high` | `google/gemini-helium#high` |
-| runner | 1 | `google-ai-plan/gemini-3.5-flash-lite#medium` | `google/gemini-3.5-flash-lite#medium` | `google/gemini-3.5-flash-lite#medium` |
-| scout | 1 | `google-ai-plan/gemini-3.5-flash-lite#low` | `google/gemini-3.5-flash-lite#low` | `google/gemini-3.5-flash-lite#low` |
+| Band | `google-ai-plan` | `google-hybrid` (plan + API) | `google` (API only) |
+| --- | --- | --- | --- |
+| 1 | `google-ai-plan/gemini-3.5-flash-lite#medium` | `google/gemini-3.5-flash-lite#medium` | `google/gemini-3.5-flash-lite#medium` |
+| 2 | `google-ai-plan/gemini-4-neon#low` | `google/gemini-helium#low` | `google/gemini-helium#low` |
+| 3 | `google-ai-plan/gemini-4-neon#medium` | `google/gemini-helium#medium` | `google/gemini-helium#medium` |
+| 4 | `google-ai-plan/gemini-4-neon#high` | `google/gemini-helium#high` | `google/gemini-helium#high` |
+| 5 | `google-ai-plan/gemini-4-neon#xhigh` | `google-ai-plan/gemini-4-neon#high` | `google/gemini-helium#xhigh` |
 
-- **API rates (in / out / cache read per 1M):** `google/gemini-helium` $1.50 / $7.50 / $0.075 (`minimal`–`xhigh`); `google/gemini-3.8-flash` $0.75 / $3.75 / $0.075 (`low`–`high`, unused by default); `google/gemini-3.5-flash-lite` $0.30 / $2.50 / $0.03 (`minimal`–`high`). `band: "2-lite"` falls back to Band 2 `#medium` (`gemini-helium#medium` / `gemini-4-neon#medium`).
-- **OpenCode plan vs. hybrid:** `google-ai-plan` has `gemini-4-neon` (`low`–`xhigh`) and `gemini-3.5-flash-lite` (no `helium`). Prefer `google-hybrid` so default `worker` and `reviewer` run on `google/gemini-helium#high`, reserving `google-ai-plan/gemini-4-neon#high` for Band 3 (`worker-big`, Band 3 `reviewer`, and `ESCALATE BAND`) per [token-quality](../rules/token-quality.md). On all columns, `worker-big` uses `#xhigh` by default for [SOTA audits](../checklists/sota-audit.md).
-- **Antigravity `/swarm`:** the OpenCode `google-ai-plan` limit above does not apply if Helium is listed by `swarm(action="models")`. `swarm(action="add")` defaults to the coordinator's model (`gemini-4-neon`) when `model` is omitted — so **call `swarm(action="models")` first and always pass `model` explicitly** for Band 1 (Flash-Lite) and Band 2 (Helium `worker`/`reviewer`). Omit or pass Neon only for `band: 3 (<content reason>)`.
+- Published scores behind this, December 2026, Terminal-Bench 4.1 / FrontierCode 2.0: Sonnet 5.6 67.9 / 47 (`medium`), Neon 65.2 / 46, Helium about 61 / 37. Terminal-Bench 4.0: Haiku 5.5 39, 3.8 Flash 19, so Flash is too weak for band 2.
+- `gemini-4-neon` exists on the plan only, `gemini-helium` and `gemini-3.8-flash` on the API only. Prefer `google-hybrid`.
+- **API rates (in / out / cache read per 1M):** `google/gemini-helium` $1.50 / $7.50 / $0.075 (`minimal`–`xhigh`); `google/gemini-3.8-flash` $0.75 / $3.75 / $0.075 (`low`–`high`, unused by default); `google/gemini-3.5-flash-lite` $0.30 / $2.50 / $0.03 (`minimal`–`high`).
+- **Antigravity `/swarm`:** `swarm(action="add")` uses the coordinator's model when `model` is omitted. Call `swarm(action="models")` first and always pass the model of the band.

@@ -4,16 +4,15 @@ For `lead`; other roles skip this page. All agent instructions live inside `.age
 
 ## Roles (`roles/`)
 
-| Role | Default | Use for |
+| Role | Default band | Use for |
 | --- | --- | --- |
-| [lead](roles/lead.md) | Band 3 | Planning, coarse grouping, briefs, escalation, integration, reporting |
-| [runner](roles/runner.md) | Band 1 | Warm-workspace integration checks, compiled tests, benchmarks, mechanical/config/docs batches, rebases/merges |
-| [scout](roles/scout.md) | Band 1 | Read-only primary-source lookups; Band 2 disconfirming research |
-| [worker](roles/worker.md) | `2-lite` or Band 2 | Cohesive implementation; select the tier with the [routing rules](rules/token-quality.md#1-three-band-cascade-routing) |
-| [worker-big](roles/worker.md) | Band 3 | **Closed allowlist only:** `ambiguous`, `sprawling` (coupled semantic logic), `security` (incl. data-loss/persistence), `concurrency`, `sota-audit` (`#xhigh`), `perceptual-ref`, `takeover` (capability/design limit) |
-| [reviewer](roles/reviewer.md) | Band 2 | **Default for reviews:** one-pass diff review (`ACCEPT` / `SOURCE_ACCEPT` / `REJECT` / `ESCALATE BAND` / `ESCALATE EVIDENCE`); Band 1 docs/fmt/lint-only; `2-lite` mechanical diffs; Band 3 closed allowlist |
+| [lead](roles/lead.md) | 4 | Planning, coarse grouping, briefs, escalation, integration, reporting |
+| [worker](roles/worker.md) | 3 | Cohesive implementation |
+| [reviewer](roles/reviewer.md) | 3 | One-pass diff review (`ACCEPT` / `SOURCE_ACCEPT` / `REJECT` / `ESCALATE BAND` / `ESCALATE EVIDENCE`), never by the author |
+| [runner](roles/runner.md) | 1 | Warm-workspace integration checks, compiled tests, benchmarks, rebases/merges |
+| [scout](roles/scout.md) | 1 | Read-only primary-source lookups; band 3 to disprove a claim |
 
-Effort follows the role, chosen Band, and provider tables; **security work always runs at high**.
+[Bands](rules/token-quality.md#1-bands) set model and effort by difficulty and risk, for every role; **security work always runs at high** (band 4).
 
 ## Structure
 
@@ -24,6 +23,6 @@ Effort follows the role, chosen Band, and provider tables; **security work alway
 
 ## Flow & limits
 
-Group into large cohesive batches -> assign band & brief -> `CHECKPOINT <sha>` (~5–8 items) / `DONE` / `BLOCKED` -> parallel diff-only `reviewer` -> batched warm-build `runner` -> land exact accepted SHA -> CI before `main`. Workers stay on `<10 s` non-compiling checks and append fixes as new commits; reviewers audit immutable `<accepted>..<sha>` ranges without cold-building; one integrator assembles and verifies the combined candidate in the warm workspace. Parallel writers use separate Git worktrees from `origin/<base-branch>`.
+Group into large cohesive batches -> assign band & brief -> `CHECKPOINT <sha>` (~5–8 items) / `DONE` / `BLOCKED` -> parallel diff-only `reviewer` -> batched warm-build `runner` -> land exact accepted SHA -> CI before `main`. Workers run focused checks themselves and append fixes as new commits; reviewers audit immutable `<accepted>..<sha>` ranges without cold-building; one integrator assembles and verifies the combined candidate in the warm workspace. Parallel writers use separate Git worktrees from `origin/<base-branch>`.
 
 Tool results cut at 400 lines or 8,000 bytes (context limits in [shared](rules/shared.md)). Roles are guard rails; CI, review, and explicit approval protect the repository.

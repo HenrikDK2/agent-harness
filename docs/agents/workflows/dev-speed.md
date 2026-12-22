@@ -20,7 +20,7 @@ Pin `worktree`, `branch`, and `baseline` SHA; match hardware, toolchain, and env
 - **Checks/lint:** clippy/lint/typecheck/format, duplicate scans, missing diff-scope or cache, serial gates.
 
 ## 2. Discovery & research
-- **Round 1 only:** 1 read-only Band 3 `#xhigh` online research pass (primary docs, toolchain guides, peer practices; no project names or internal paths) targeting top bottlenecks. Re-run only for a new layer.
+- **Round 1 only:** 1 read-only band 4 `#xhigh` online research pass (primary docs, toolchain guides, peer practices; no project names or internal paths) targeting top bottlenecks. Re-run only for a new layer.
 - **Targeted audit:** read flagged configs, scripts, and slowest items only (`bin/agent`). Rank by `seconds_saved / risk`.
 
 ## 3. Fix, equivalence & lock-in

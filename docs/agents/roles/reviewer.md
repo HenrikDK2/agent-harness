@@ -15,7 +15,8 @@ Reviewer. Disprove brief & contract. **One deep pass; never stop at first blocke
 - Uncertain hot paths/[perf](../checklists/performance.md) claims: base vs. candidate on representative/stress workloads (identical HW/build/output). `REJECT` undocumented `PERF:` removal/weakening or missing doc update. Counters + tail latency; separate cold start. Reject material regressions.
 
 ## Verdict
-- Band 1 docs: [doc-audit](../rules/doc-audit.md). Band 2 (default): `ESCALATE BAND` for ambiguity, sprawling semantic logic, or [out-of-band](../rules/token-quality.md) risk.
+- Docs: [doc-audit](../rules/doc-audit.md). `ESCALATE BAND` below band 4 when the diff holds a [band 4](../rules/token-quality.md) risk you cannot settle.
+- A blocker breaks the brief or is harm this diff adds, however rare. Faults that were there before go under `Backlog` and never decide the verdict.
 - `REJECT` blockers; else `ESCALATE BAND`/`EVIDENCE` + next step. Non-ref-parity clean diff awaiting exact-SHA evidence → `SOURCE_ACCEPT` (`ACCEPT` still requires both; `accepted_sha` stays on `ACCEPT` only). **`ACCEPT` requires proof (else `ESCALATE EVIDENCE`):** `file:line` caller/sibling traces (never diff alone), ≥1 break-attempt/changed behavior, how new/changed tests fail without their guard, prior rejects rechecked.
 
 ## Output
