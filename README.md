@@ -26,7 +26,7 @@ If verification fails, keep custom shims and stricter denials, reconcile the rep
 
 ## How it works
 
-The installer adds the shared rules under `.agent-harness/`. Agents read those rules alongside yours. For larger tasks, a lead agent plans the work, workers make changes, and separate agents review and test them.
+The installer adds the shared rules under `.agent-harness/`. Agents read those rules alongside yours. For larger tasks, a lead agent plans the work, workers make changes, and separate agents review and test them. Each task gets the cheapest [model and effort](docs/agents/rules/token-quality.md#1-bands) that fits its difficulty and risk. New features start with a list of [edge cases](docs/agents/roles/worker.md#rules), and each one is tested.
 
 You can also ask for a [bug and performance pass](docs/agents/workflows/bugs-and-perf.md), an [architecture check](docs/agents/workflows/architecture-drift.md), or a [faster build and test loop](docs/agents/workflows/dev-speed.md). These run only when requested.
 

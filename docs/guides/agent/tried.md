@@ -39,4 +39,4 @@ Upper bounds, so not built:
 
 **Slower, but kept:** sorted `find` in 2,000 files, 14 → 28 ms.
 
-**Works, applied as band 3:** Sonnet at `medium` effort instead of `high`. Four hard edits and one review with 14 planted bugs, 12 runs each: mean cost −25% (p = 0.005), and all checks passed on both sides. The tasks never showed a quality gap, so harder work is untested.
+**Works, applied as band 3:** Sonnet at `medium` effort instead of `high`. Four hard edits and one review with 14 planted bugs, 12 runs each: mean cost −25% (p = 0.005), and all checks passed on both sides. Harder reviews since then: [measured levels](../../agents/providers/anthropic.md).

@@ -10,6 +10,8 @@ Provider config only; shared pages name roles and bands. Rules: [bands](../rules
 | 4 | `claude-agent/sonnet#high` | `anthropic/claude-sonnet-5-6#high` | $2.00 / $10.00 |
 | 5 | `claude-agent/opus#high` | `anthropic/claude-opus-5-6#high` | $4.00 / $20.00 |
 
+Newest releases on 22 December 2026. `claude-agent` names carry no version: the installed provider decides which release they mean, so update it after a release and check with `opencode_models`.
+
 Override the effort with `#variant`. Cache reads: Opus 5.6 $0.20, Sonnet 5.6 $0.10, Haiku 5.5 $0.01; Haiku >100k input is $0.50/$2.50.
 
 **Measured in reviews**, December 2026, one run each, on real changes whose fault the project's own reviewers missed:

@@ -10,13 +10,13 @@ Do tasks cost less with the new commands? 48 blind agents answered four tasks on
 
 | Test | Question | Runs | Estimate |
 |---|---|---|---|
-| B. Keep-warm | Does a ping keep the prefix cached through a 12-minute pause? | 3 repeats × 2 arms on Opus | $2.30 |
-| C. One-hour cache | Does the prefix survive a 20-minute pause, and is the request accepted? | 3 repeats × 2 arms on Opus | $2.60 |
+| B. Keep-warm | Does a ping keep the prefix cached through a 12-minute pause? | 3 repeats × 2 arms on Sonnet | $1.15 |
+| C. One-hour cache | Does the prefix survive a 20-minute pause, and is the request accepted? | 3 repeats × 2 arms on Sonnet | $1.30 |
 
-- API key in its own workspace with a spend limit, provider `anthropic`. Plan logins hide real charges. **Hard limit: $10.**
+- API key in its own workspace with a spend limit, provider `anthropic`. Plan logins hide real charges. **Hard limit: $5.**
 - Build 40,000 tokens of context in three steps, pause, then ask a question. B turns on `warming`; C sets `cache.ttl` to `1h`. The other arm changes nothing. Arms alternate.
 - **Win:** in all three repeats the first request after the pause reads at least 90% of the earlier prefix from cache, and total cost is lower.
-- End a run at $1.50 or 40 steps. Report unfinished runs.
+- End a run at $0.75 or 40 steps. Report unfinished runs.
 
 A win makes the setting a recommendation, and a default only if `bin/branch metrics --tools` shows enough pauses:
 

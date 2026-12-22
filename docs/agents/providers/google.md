@@ -2,7 +2,7 @@
 
 Provider config only; shared pages name roles and bands. Rules: [bands](../rules/token-quality.md#1-bands).
 
-Not tested here. Each band has the cheapest model and effort whose published score is at least that of the band's Claude model, so these are estimates.
+Not tested here. Each band has the cheapest model and effort whose published score is at least that of the band's Claude model, so these are estimates. Newest releases on 22 December 2026.
 
 | Band | `google-ai-plan` | `google-hybrid` (plan + API) | `google` (API only) |
 | --- | --- | --- | --- |

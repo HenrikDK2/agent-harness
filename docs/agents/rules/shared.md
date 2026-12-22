@@ -20,7 +20,6 @@ Required: [bin/agent](../../guides/agent/README.md) first (`find/read/outline/da
 ## Execution contract & gates
 - Reuse features/state/APIs/flows; justify parallel paths.
 - **Pre-code contract (new subsystem/hot path):** `<40` lines: 2+ primary specs/papers + tradeoffs; host invariants (coords/signs, packed fields, ownership, budgets); runtime mechanics (warp/spill/barrier/aliasing or cache/lock/alloc/`O(N)`). Skeptic pass first.
-- **Edge cases (every new feature or implementation, any band):** before coding, list those that apply with the expected result, then test each. Walk through: missing/empty/zero; one; the limit and one past it; duplicates or the same item twice; invalid input; failure or cancel halfway; retry; concurrent use; restart/reload; old data and settings; other platforms. Name any left untested.
 - Test shared state, pipelines and hot paths together (batches, resize/reload/restart, errors).
 - **Ratchet:** pair mechanical fixes with fast static/contract tests.
 - No incremental caches in ephemeral worktrees (`CARGO_INCREMENTAL=0` or equiv.).

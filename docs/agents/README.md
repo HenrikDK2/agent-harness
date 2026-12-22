@@ -25,4 +25,4 @@ For `lead`; other roles skip this page. All agent instructions live inside `.age
 
 Group into large cohesive batches -> assign band & brief -> `CHECKPOINT <sha>` (~5–8 items) / `DONE` / `BLOCKED` -> parallel diff-only `reviewer` -> batched warm-build `runner` -> land exact accepted SHA -> CI before `main`. Workers run focused checks themselves and append fixes as new commits; reviewers audit immutable `<accepted>..<sha>` ranges without cold-building; one integrator assembles and verifies the combined candidate in the warm workspace. Parallel writers use separate Git worktrees from `origin/<base-branch>`.
 
-Tool results cut at 400 lines or 8,000 bytes (context limits in [shared](rules/shared.md)). Roles are guard rails; CI, review, and explicit approval protect the repository.
+Tool results cut at 400 lines or 8,000 bytes, diffs at 20,000 (context limits in [shared](rules/shared.md)). Roles are guard rails; CI, review, and explicit approval protect the repository.
