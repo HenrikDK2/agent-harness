@@ -2,16 +2,9 @@
 
 **No paid run was made.** Test A ran on plan usage instead. B and C have not run.
 
-## Test A: no win
+## Test A: unproven
 
-Do tasks cost less with the new commands? 48 blind agents answered four tasks three times each on `5e0ebef` and `fda9183`: explain a function and its callers, fix a two-file bug, query a CSV, find a setting's default. They ran outside the harness, so without the plugin or the 8,000-byte cut. Costs are estimates: measured tokens at list prices.
-
-| Old → new, 12 runs each | Correct | Mean steps | Median cost |
-|---|---|---|---|
-| Sonnet | 12 → 12 | 5.2 → 5.8 | 0% |
-| Haiku | 12 → 11 | 9.1 → 9.5 | +6% |
-
-A win needed 10% lower cost. New commands were used in 11 of 12 Sonnet runs and 5 of 12 Haiku runs.
+Do tasks cost less with the new commands? 48 blind agents answered four tasks on `5e0ebef` and `fda9183`, outside the harness, and showed no saving. Their transcripts were not kept, so nobody can check whether they saw a message of the user. The figures are withdrawn.
 
 ## Not run
 

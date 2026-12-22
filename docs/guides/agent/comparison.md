@@ -25,7 +25,7 @@ Ranking was tuned on click; one rule for joined names followed misses on jinja2.
 
 ## What agents did
 
-In 8 blind Haiku runs with jcodemunch indexed and described in the prompt, no agent called it: all used `grep`, `sed` and `awk`. In 16 matching runs `bin/agent` was opened once. So the plugin improves the native commands too: [request cost](request-cost.md).
+Of 215 clean Haiku and Sonnet runs, 33 opened `bin/agent`; 86% of all shell calls used `grep`, `sed`, `cat` and the like. So the plugin improves the native commands too: [request cost](request-cost.md). No clean trial with jcodemunch exists.
 
 ## Taken from others, written anew
 
