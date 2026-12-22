@@ -924,7 +924,8 @@ echo 'test result: ok. 1 passed; 0 failed; 0 ignored;'
               }}
             })
             const check = (tool,command) => hooks["execute.before"]({tool,input:{command}})
-            assert.throws(()=>check("shell","true && git grep word | wc"),/bin\\/agent find/)
+            check("shell","true && git grep word | wc")
+            assert.throws(()=>check("shell","true && grep -rn word | wc"),/bin\\/agent find/)
             assert.throws(()=>check("grep","word"),/bin\\/agent find/)
             const command="bin/agent run --format cargo-test -- cargo test --lib"
             for(const agent of ["reviewer","lead","worker","worker-big","scout",undefined])

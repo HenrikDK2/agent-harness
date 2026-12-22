@@ -415,7 +415,7 @@ fi
         elif task:
             server.commands = ["bin/agent "+command for command,_ in task.steps]
         else:
-            server.commands = ["bin/agent read AGENTS.md 1-1","true && rg missing | wc",
+            server.commands = ["bin/agent read AGENTS.md 1-1","true && grep -rn missing | wc","cat AGENTS.md | head -n 1",
                                "bin/agent run --format cargo-test -- cargo test --lib",
                                "bin/agent run --format cargo-test -- cargo test --bins"]
         run = call(shutil.which("opencode"),"--standalone","run","--auto","--agent",role,"-m","fixture/"+model,"fixture")
@@ -459,8 +459,8 @@ fi
         if baseline:
             return
         if role!="scout":
-            first,second,third,fourth = map(str,server.results)
-            assert "agent rules" in first and "bin/agent find" in second
+            first,second,filtered,third,fourth = map(str,server.results)
+            assert "agent rules" in first and "bin/agent find" in second and "agent rules" in filtered
             assert ("denied" in third.lower() or "permission" in third.lower() or "Runner only" in third)
             if role=="runner":
                 assert "PASS log=" in fourth and (Path(work)/"calls").read_text()=="test --bins\n"

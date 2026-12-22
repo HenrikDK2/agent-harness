@@ -13,15 +13,15 @@
 
 System text grew by at most 162 bytes per role.
 
-**Blind trials: no proven saving.** Replays overstate it. [Test A](paid-test.md), 48 agents: median cost 0% on Sonnet, +6% on Haiku.
+**The guard runs bounded commands instead of refusing them.** Blind trial, 6 tasks, 18 Haiku runs per arm, emulated outside OpenCode, priced by [this reader](../../../tests/trial_cost.py): median cost −21% (0.96¢ → 0.76¢), mean steps 8.6 → 6.1 (p < 0.001), runs with a refusal 14 → 2, all answers correct. Not tested on Sonnet or Opus.
 
-**Separate reads.** Joined with `;`, 25% of Sonnet's calls passed the host's 8,000-byte cut. `shared-shell.md` now asks for separate calls: cut calls fell from 1.17 to 0.33 per task (36 runs, p < 0.001).
+**Earlier trials: no proven saving.** [Test A](paid-test.md): median cost 0% on Sonnet, +6% on Haiku.
 
-**`around` answers in one call.** It says which files it searched: agents who searched again fell from 15 of 16 to 3 of 6. Up to 12 uses come with their code: later reads fell from 2.9 to 1.4 per run (24 runs, p = 0.001).
+**Separate reads** instead of `;`: cut calls fell from 1.17 to 0.33 per task (36 runs, p < 0.001).
 
-All answers were correct. Estimated cost fell 1–4%: within noise.
+**`around` in one call:** later reads fell from 2.9 to 1.4 per run (24 runs, p = 0.001). Cost fell 1–4%: within noise.
 
-**Slower.** `find` in a tree of 2,000 files: 14 → 28 ms. It sorts, so equal calls match. Nothing else lost over 5% and 2 ms.
+**Slower.** `find` in 2,000 files: 14 → 28 ms, because it sorts.
 
 ## What the plugin changes
 
@@ -33,6 +33,7 @@ All answers were correct. Estimated cost fell 1–4%: within noise.
 
 ## Tried without gain
 
+- Rewriting `grep` to `find`: 100–200 bytes per search.
 - A larger `read` limit: the host cuts at 8,000 bytes.
 - Listing `-F` in the help: models added it to regexes.
 - Shortening `edit`: saves $0.001 per worker; a failed edit costs more.
