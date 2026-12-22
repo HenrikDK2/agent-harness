@@ -48,32 +48,32 @@ export const BANDS: Record<ProfileName, Bands> = {
   "claude-agent": claude("claude-agent", "haiku", "sonnet", "opus"),
   anthropic: claude("anthropic", "claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-6"),
   openai: [
-    m("openai", "gpt-6-luna", "medium"),
+    m("openai", "gpt-6-luna", "max"),
     m("openai", "gpt-6.1-terra", "medium"),
-    m("openai", "gpt-6.2-sol", "medium"),
     m("openai", "gpt-6.2-sol", "high"),
+    m("openai", "gpt-6.2-sol", "max"),
     m("openai", "gpt-6.3-astra", "high"),
   ],
   "google-ai-plan": [
-    m("google-ai-plan", "gemini-3.5-flash-lite", "medium"),
+    m("google-ai-plan", "gemini-3.5-flash-lite", "high"),
     m("google-ai-plan", "gemini-4-neon", "low"),
     m("google-ai-plan", "gemini-4-neon", "medium"),
     m("google-ai-plan", "gemini-4-neon", "high"),
     m("google-ai-plan", "gemini-4-neon", "xhigh"),
   ],
   "google-hybrid": [
-    m("google", "gemini-3.5-flash-lite", "medium"),
-    m("google", "gemini-helium", "low"),
-    m("google", "gemini-helium", "medium"),
-    m("google", "gemini-helium", "high"),
-    m("google-ai-plan", "gemini-4-neon", "high"),
-  ],
-  google: [
-    m("google", "gemini-3.5-flash-lite", "medium"),
     m("google", "gemini-helium", "low"),
     m("google", "gemini-helium", "medium"),
     m("google", "gemini-helium", "high"),
     m("google", "gemini-helium", "xhigh"),
+    m("google-ai-plan", "gemini-4-neon", "high"),
+  ],
+  google: [
+    m("google", "gemini-helium", "low"),
+    m("google", "gemini-helium", "medium"),
+    m("google", "gemini-helium", "high"),
+    m("google", "gemini-helium", "xhigh"),
+    m("google", "gemini-4-neon", "high"),
   ],
 }
 

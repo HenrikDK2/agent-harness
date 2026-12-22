@@ -32,7 +32,6 @@ test("every profile has five different bands, and band 5 is no role's default", 
     assert.equal(names.length, 5, profile)
     assert.equal(new Set(names).size, 5, `${profile} repeats a band`)
     for (const spec of BANDS[profile]) assert.ok(spec.providerID && spec.id && spec.variant, profile)
-    assert.ok(!names.some((name) => name.startsWith("google/gemini-4-neon")), "neon is on the plan only")
   }
   for (const role of ROLE_NAMES) assert.ok(ROLE_DEFAULT_BAND[role] < 5, role)
 })

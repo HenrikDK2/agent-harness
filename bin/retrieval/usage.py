@@ -13,6 +13,7 @@ RATES = (
     ("sonnet",None,(2.0,10.0,.10,2.5),None),
     ("haiku",100_000,(.10,.50,.01,.125),(.50,2.50,.05,.625)),
     # No write rate is listed for Google, so requests that report writes stay partly unpriced.
+    ("gemini-4-neon",None,(3.0,15.0,.15,None),None),
     ("gemini-helium",None,(1.50,7.50,.075,None),None),
     ("gemini-3.8-flash",None,(.75,3.75,.075,None),None),
     ("gemini-3.5-flash-lite",None,(.30,2.50,.03,None),None),
