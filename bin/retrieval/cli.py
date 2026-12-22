@@ -293,12 +293,18 @@ def retrieve(db, a):
         yield from page([p for p,v in sorted(files.items()) if a.op=="tree" or v.get("lang") in DOCS], a)
         return
     if a.op == "range":
-        path, span = a.args
+        import re
+        if len(a.args)!=2 or not (span:=re.fullmatch(r"(\d{1,9})(?:-(\d{0,9}))?",a.args[1])):
+            raise ValueError("range PATH START-END")
+        path = a.args[0] if a.args[0] in files else relative(a.args[0])
         if path not in files:
-            raise ValueError("absent")
+            raise ValueError("not indexed: "+a.args[0])
         if a.hash and files[path].get("hash") != a.hash:
             raise ValueError("hash mismatch")
-        start, end = map(int,span.split("-"))
+        start, last = int(span[1]), len(db.source(path))
+        end = last if span[2]=="" else int(span[2] or start)
+        if not 1<=start<=end<=last:
+            raise ValueError(f"invalid range {a.args[1]}: {path} has {last} lines")
         yield from ranges(db, [(path,start,end)])
         return
     # PERF: RET1 filter before JSON decoding and occurrence-ID generation.

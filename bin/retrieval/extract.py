@@ -3,7 +3,7 @@ from io import BytesIO
 import re
 import subprocess
 from xml.etree import ElementTree as ET
-from zipfile import ZipFile, BadZipFile
+from zipfile import ZipFile
 
 MAX = 8_000_000
 
@@ -47,9 +47,9 @@ def extract(data: bytes, lang: str) -> tuple[str,str]:
                                                 for v in style.attrib.values() if v.startswith("Heading")),"")
                                 parts.append(("## " if heading or tag.startswith("h") else "")+text)
                         pages.append((name,"\n".join(parts)))
-                    except (ET.ParseError,ValueError,BadZipFile):
+                    except Exception:  # a damaged member raises zlib, lzma, EOF and other errors
                         gaps.append(name)
-    except (OSError,subprocess.SubprocessError,ValueError,RuntimeError,BadZipFile) as error:
+    except Exception as error:  # one damaged document must never stop the index
         return "",f"unsupported extraction: {str(error)[:120]}"
     gaps.extend(name for name,body in pages if not body.strip())
     text = "\n".join(f"# {name}\n{body.strip() or '[no text; OCR required]'}" for name,body in pages)

@@ -6,7 +6,7 @@ from pathlib import Path
 import rust
 from pages import physical
 
-VERSION = "8-ts0.25.2-rs0.24.0" if rust.parser else "8-lexical"
+VERSION = "9-ts0.25.2-rs0.24.0" if rust.parser else "9-lexical"
 BINARY = {"docx","pptx","epub","pdf"}
 LANGS = {ext: lang for lang, exts in {
     "python": "py pyi", "markdown": "md mdx markdown", "rust": "rs",
@@ -27,8 +27,12 @@ def language(path):
 
 
 def item(name, qualified, kind, start, end, signature="", doc="", parent=""):
-    return dict(name=name, q=qualified, kind=kind, start=start, end=end,
-                sig=signature[:300], doc=doc[:600], parent=parent)
+    row = dict(name=name, q=qualified, kind=kind, start=start, end=end,
+               sig=signature[:300], doc=doc[:600], parent=parent)
+    for key in ("name", "q", "sig", "doc", "parent"):
+        if not row[key].isascii():  # an escape such as "\ud800" is legal in source but not in output
+            row[key] = row[key].encode(errors="backslashreplace").decode()
+    return row
 
 
 def sections(lines, lang):
@@ -239,6 +243,8 @@ def lexical(lines, lang):
 
 
 def parse(text, lang):
+    if text.startswith("\ufeff"):
+        text = text[1:]
     try:
         lines = physical(text)
         if any(len(line)>32_768 for line in lines):
@@ -283,5 +289,5 @@ def parse(text, lang):
         if lang == "unknown":
             return [], [], "unparsed"
         return lexical(lines, lang)
-    except (SyntaxError, ValueError, RecursionError):
+    except Exception:  # deep nesting raises MemoryError; one odd file must never stop the index
         return [], [], "parse-error"

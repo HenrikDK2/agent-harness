@@ -339,6 +339,50 @@ class Consumer(unittest.TestCase):
         self.assertEqual(self.agent("find","zebra","-C","1","-g","nul*"),note.replace("./late.py, ",""))
         self.assertEqual(self.agent("find","zebra","nul.py"),"... [binary files also match, not shown: nul.py]\n")
 
+    def test_index_survives_odd_files(self):
+        # One damaged file or odd name is reported; it never stops the other files.
+        import io
+        import zipfile
+        packed = io.BytesIO()
+        with zipfile.ZipFile(packed,"w",zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("word/document.xml",'<w:p xmlns:w="u">'+"hello "*500+"</w:p>")
+        broken = bytearray(packed.getvalue())
+        for i in range(60,90):
+            broken[i] ^= 0x5a
+        for name,body in {"bad.docx":bytes(broken), "deep.py":b"x="+b"-"*20_000+b"1\n", "latin.py":b"def l(): return '\xe6'\n",
+                          "bom.py":b"\xef\xbb\xbfdef marked(): pass\n", "escape.py":b'def s():\n    "\\ud800 doc"\n',
+                          "key.json":b'{"\\ud800":1}', "two\nlines.py":b"def nl(): pass\n"}.items():
+            (self.repo/name).write_bytes(body)
+        try:
+            with open(os.fsencode(self.repo)+b"/\xff\xfe.py","wb") as file:
+                file.write(b"def odd(): pass\n")
+        except OSError:
+            pass    # this file system takes UTF-8 names only
+        self.call("git","add",".")
+        self.call("git","-c","user.name=test","-c","user.email=test@example.com","commit","-qm","odd")
+        sha = self.call("git","rev-parse","HEAD").strip()
+        for pin in ([],["--sha",sha]):
+            self.agent("index","refresh",".",*pin)
+            status = self.agent("index","status",".","--budget","8000",*pin)
+            self.assertRegex(status,r"deep\.py \w+ parse-error")
+            self.assertRegex(status,r"bad\.docx \w+ unsupported")
+            if os.path.exists(os.fsencode(self.repo)+b"/\xff\xfe.py"):
+                self.assertIn("\\xff\\xfe.py - name is not UTF-8",status)
+            self.assertIn("bom.py:1",self.agent("get","marked",*pin))
+            self.assertIn("doc",self.agent("get","s",*pin))
+            for query in (["complexity"],["ast","Call"],["hotspots"],["churn"],["text","def"],["symbols"],["toc"],["coverage"],["overview"]):
+                self.agent(*query,*pin)
+        self.assertIn("latin.py: skipped, not UTF-8",self.agent("complexity","--limit","100"))
+        self.assertIn("bom.py:1 marked complexity=1",self.agent("complexity","--limit","100"))
+
+    def test_range_operands(self):
+        self.assertIn("@ lib.py:5\n        return 42\n",self.agent("range","./lib.py","5-"))
+        self.assertIn("@ lib.py:2\nclass Cat(Base):\n",self.agent("range","lib.py","2"))
+        self.assertIn("invalid range 1-9: lib.py has 5 lines",self.agent("range","lib.py","1-9",fail=True))
+        self.assertIn("not indexed: gone.py",self.agent("range","gone.py","1-9",fail=True))
+        for args in ((),("lib.py",),("lib.py","x"),("lib.py","1-2-3")):
+            self.assertIn("range PATH START-END",self.agent("range",*args,fail=True))
+
     def test_read_edges(self):
         text = "x\n"+"é"*9_000+"end\nlast\n"
         (self.repo/"wide.txt").write_text(text)

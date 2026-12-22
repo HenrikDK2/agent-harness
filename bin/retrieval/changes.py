@@ -2,7 +2,7 @@
 from collections import defaultdict
 import re
 from query import leaf
-from store import Store, commit, git, within
+from store import Store, commit, git, shown, within
 from structure import VERSION
 
 
@@ -54,7 +54,7 @@ def changes(db,a,records):
     old = Store(commit(a.args[0]),db.scope)
     if not old.exists or any("key" in v and not v["key"].startswith(f"{VERSION}:") for v in old.files.values()):
         raise ValueError("index base with matching scope and parser")
-    diff = iter(git("diff","--no-ext-diff","--no-textconv","-M","--name-status","-z",old.sha,db.sha,"--").decode().split("\0"))
+    diff = iter(shown(git("diff","--no-ext-diff","--no-textconv","-M","--name-status","-z",old.sha,db.sha,"--")).split("\0"))
     changed = set()
     yield "heuristic renames/callers; missing links do not rule out impact"
     for status in diff:

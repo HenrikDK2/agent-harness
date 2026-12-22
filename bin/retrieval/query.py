@@ -3,7 +3,7 @@ from collections import Counter, defaultdict
 from math import log
 import re
 from pathlib import Path
-from store import git
+from store import git, shown
 import rust
 
 
@@ -361,12 +361,13 @@ def graph_query(op, records, items, target, depth):
 
 def history(db, files, hotspots=False):
     log = git("log","-100","--format=","--name-only","-z",db.sha or "HEAD","--",*([db.scope] if db.scope else []))
-    counts = Counter(p for p in log.decode().split("\0") if p in files)
+    counts = Counter(p for p in shown(log).split("\0") if p in files)
     if not hotspots:
         for path,count in counts.most_common():
             yield f"{count} touches {path}"
         return
-    counts = {p:n for p,n in counts.items() if files[p].get("lang") in ("python","rust","go","ts","js")}
+    counts = {p:n for p,n in counts.items() if files[p].get("lang") in ("python","rust","go","ts","js")
+              and files[p]["issue"]!="encoding"}
     db.prefetch(counts)
     ranked = []
     for path,count in counts.items():

@@ -65,6 +65,19 @@ def workfile(path,limit=LIMIT):
         os.close(fd)
 
 
+def shown(raw):
+    """A path as text. A name that is not UTF-8 is listed with escapes; it cannot be opened by that text."""
+    return raw.decode(errors="backslashreplace")
+
+
+def readable(raw):
+    try:
+        raw.decode()
+        return True
+    except UnicodeDecodeError:
+        return False
+
+
 def inventory(sha, scope):
     paths = [safe(scope)] if scope else []
     if sha:
@@ -72,11 +85,12 @@ def inventory(sha, scope):
             if entry:
                 info, name = entry.split(b"\t", 1)
                 mode, kind, oid, size = info.split()
-                yield name.decode(), oid.decode() if mode.startswith(b"100") and int(size) <= LIMIT else "-"
+                yield shown(name), ("?" if not readable(name) else
+                                    oid.decode() if mode.startswith(b"100") and int(size) <= LIMIT else "-")
     else:
         names = git("ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", *paths)
         for name in sorted(set(names.split(b"\0")) - {b""}):
-            yield name.decode(), ""
+            yield shown(name), "" if readable(name) else "?"
 
 
 def blobs(entries):
@@ -105,7 +119,7 @@ def blobs(entries):
 
 class Store:
     def __init__(self, sha="", scope=""):
-        root = Path(git("rev-parse", "--show-toplevel").decode().rstrip("\n")).resolve()
+        root = Path(os.fsdecode(git("rev-parse", "--show-toplevel").removesuffix(b"\n"))).resolve()
         os.chdir(root)
         self.sha = commit(sha) if sha else ""
         self.scope = safe(scope) if scope else ""
@@ -135,7 +149,9 @@ class Store:
         for path, oid in inventory(self.sha, single or self.scope):
             if single and path != single:
                 raise ValueError("expected a single file")
-            if oid == "-":
+            if oid == "?":
+                new[path] = {"issue": "name is not UTF-8"}
+            elif oid == "-":
                 new[path] = {"issue": "oversize or non-file"}
             elif oid:
                 pending.append((path, oid))

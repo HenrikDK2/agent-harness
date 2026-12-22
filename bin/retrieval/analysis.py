@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 import re
 from query import imports, section_text
-from store import Store, git, workfile
+from store import Store, git, shown, workfile
 from structure import BINARY
 
 
@@ -119,7 +119,7 @@ def analyze(db,a,items,records):
         yield "declaration line provenance"
         for row in targets:
             start = row["start"]
-            yield git("blame","-l","-L",f"{start},{start}",db.sha,"--",row["path"]).decode().rstrip()
+            yield shown(git("blame","-l","-L",f"{start},{start}",db.sha,"--",row["path"])).rstrip()
     else:
         if a.op=="ast":
             if len(a.args)!=1 or not isinstance(cls:=getattr(ast,a.args[0],None),type) or not issubclass(cls,ast.AST):
@@ -131,9 +131,13 @@ def analyze(db,a,items,records):
         for path,rows,_ in records:
             if db.files[path]["lang"]!="python":
                 continue
+            if db.files[path]["issue"]=="encoding":
+                yield f"{path}: skipped, not UTF-8"
+                continue
+            text = "\n".join(db.source(path)).removeprefix("\ufeff")
             try:
-                tree = ast.parse("\n".join(db.source(path)))
-            except SyntaxError:
+                tree = ast.parse(text)
+            except (SyntaxError,ValueError,MemoryError,RecursionError):
                 yield f"{path}: skipped invalid syntax"
                 continue
             for node in ast.walk(tree):
