@@ -39,6 +39,7 @@ import {
   requestedSubagentBand,
   routeSubagentInput,
 } from "./router.ts"
+import { dropHostSkills } from "./host-skills.ts"
 import { checkInspection, wrappedCargo } from "./shell-guard.ts"
 import { Archive, callID, captureKind } from "./receipts.ts"
 import { editedFiles, newErrors, shellEdits, snapshot, type Before } from "./syntax.ts"
@@ -384,6 +385,7 @@ export default Plugin.define({
             && /^(automation_|generate_|opencode_session_|opencode_worktree_|classify$)/.test(name)))
           Reflect.deleteProperty(event.tools,name)
       }
+      if (isSubagentRole(event.agent) && dropHostSkills(event.system)) Reflect.deleteProperty(event.tools,"skill")
       if (mcpless.get(sessionID) && isSubagentRole(event.agent))
         for (const name of MCP_TOOLS) Reflect.deleteProperty(event.tools,name)
       // The host sends Claude and Astra the same text, checked by hash below.

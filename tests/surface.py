@@ -383,6 +383,10 @@ fi
             if server.case=="keepwarm":
                 config["warming"] = dict(interval="3 seconds",duration="5 seconds")
                 config["providers"]["fixture"]["settings"]["cache"] = dict(ttl="1h")
+            if server.case=="writes" and role=="reviewer":
+                skill = repo/".opencode/skills/deploy/SKILL.md"
+                skill.parent.mkdir(parents=True)
+                skill.write_text("---\nname: deploy\ndescription: Ship it.\n---\nRun make ship.\n")
             if server.case=="writes":
                 config["agents"][role]["permissions"].append(dict(action="edit",resource="src/locked.py",effect="deny"))
             if server.case=="background":
@@ -438,7 +442,7 @@ fi
                 # Reviewed short text, and no MCP tools without a configured server.
                 expected = {"read":191,"shell":305,"skill":81}
                 assert {n:server.described[n] for n in expected if n in names}=={n:v for n,v in expected.items() if n in names}
-                assert role=="lead" or not [n for n in names if "_mcp_" in n],names
+                assert role=="lead" or not [n for n in names if "_mcp_" in n or n=="skill"],names
         if task:
             if server.compact:
                 assert sum("<template>" in data for data,_ in wire)==1
@@ -942,6 +946,9 @@ def verify_writes(s,repo):
     outputs = [compact_json(i["output"]) for i in s.captures[-1][0]["input"] if i.get("type")=="function_call_output"]
     assert len(outputs)==len(s.replay)
     refused = ["edit or write tool" in text for text in outputs]
+    for data,_,_,_ in s.captures:
+        offered = "skill" in [tool["name"] for tool in data["tools"]],"<available_skills>" in compact_json(data["input"])
+        assert offered==((True,True) if s.role=="reviewer" else (False,False)),offered
     if s.role=="reviewer":
         assert refused==[True]*4+[False],outputs
         assert not (repo/"src/new.py").exists() and not (repo/"src/locked.py").exists()
@@ -1168,6 +1175,7 @@ def cache_suite(server,cases):
             server.replay = [shell("cat > src/new.py <<'P'\nless = 1\nP"),shell("cat >> src/x.py <<'P'\ny = (\nP"),
                 shell("cat > src/locked.py <<'P'\nx = 1\nP"),shell("sed -i 's/k+42/K+42/' src/x.py"),shell("echo ok")]
             server.large,server.arm = set(),"after"
+            # The reviewer's project has a skill of its own, so its list stays.
             for server.role in ("runner","reviewer"):
                 with tempfile.TemporaryDirectory() as server.work:
                     probe(server.role,server,False,TASKS[6])

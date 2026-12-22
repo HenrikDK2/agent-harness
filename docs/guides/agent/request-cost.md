@@ -8,8 +8,8 @@
 | 31 chosen slips, useful first answer | 3 (3 false `absent`) | 30 |
 | 111 `read` calls from 60 trial agents, failed | 8 | 0 |
 | Tool text per request, bytes: lead | 8,421 | 7,740 |
-| runner, workers | 8,396 | 5,741 |
-| reviewer / scout | 6,281 / 5,948 | 3,626 / 3,881 |
+| runner, workers | 8,396 | 5,374 |
+| reviewer / scout | 6,281 / 5,948 | 3,259 / 3,514 |
 
 **Bounded commands run instead of being refused.** Blind trial, 6 tasks, 18 Haiku runs per arm, emulated outside OpenCode ([prices](../../../tests/trial_cost.py)): median cost −21% (0.96¢ → 0.76¢), mean steps 8.6 → 6.1 (p < 0.001), refused runs 14 → 2, all correct.
 
@@ -19,15 +19,13 @@
 
 **Separate reads** instead of `;`: cut calls 1.17 → 0.33 per task (36 runs, p < 0.001).
 
-**`around` in one call:** later reads 2.9 → 1.4 per run (24 runs, p = 0.001), cost within noise.
-
-**Slower:** sorted `find` in 2,000 files, 14 → 28 ms.
+**`around` in one call:** later reads 2.9 → 1.4 per run (24 runs, p = 0.001), similar cost.
 
 ## What the plugin changes
 
 - **Compaction at 200k** (Haiku 90k). The host's silent preparation near 190k no longer blocks it.
 - **Short tool descriptions** for Astra and Claude, when the host's text matches a known hash.
-- **MCP list and read tools** leave subagents if the config names no MCP server, even a disabled one.
+- **MCP list and read tools** leave subagents if the config names no MCP server, even a disabled one. OpenCode's own two skills leave if the project adds none.
 - **`git ls-files`** is grouped by folder with every name kept, up to 2,000 bytes.
 - **Search hits** (up to 30) in code end with `src/a.py: 12 in Store.load`.
 - **Cut results** name up to 8 odd hidden lines, or failures after a failed command.
