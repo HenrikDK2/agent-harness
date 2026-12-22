@@ -1,4 +1,5 @@
 """Exercise the published update command against the actual pre-rename installer."""
+import json
 import os
 from pathlib import Path
 import shutil
@@ -20,6 +21,7 @@ def test_update(base: Path) -> None:
     upstream = base/"origin"
     run(base, "git", "clone", "--no-hardlinks", str(ROOT), "origin")
     run(upstream, "git", "checkout", "-B", "main", OLD)
+    hook = Path(".claude/settings.json")
     consumers = [base/name for name in ("managed", "custom", "intermediate")]
     config = Path(".opencode/opencode.jsonc")
     for repo in consumers:
@@ -33,7 +35,9 @@ def test_update(base: Path) -> None:
     managed, custom, intermediate = consumers
     (intermediate/config).write_bytes(run(ROOT,"git","show","34a16f7:.opencode/opencode.jsonc").replace(
         b"{file:../docs/", b"{file:../.agent-harness/docs/"))
-    edits = {custom/config: b"// custom\n"+(custom/config).read_bytes(),
+    stock = (managed/hook).read_bytes()
+    (intermediate/hook).unlink()  # installed before the hook existed
+    edits = {custom/hook: b'{"mine": 1}\n', custom/config: b"// custom\n"+(custom/config).read_bytes(),
              custom/"bin/peek": b"#!/bin/sh\nexit 42\n", custom/"AGENTS.md": b"mine\n"}
     for path, data in edits.items():
         path.write_bytes(data)
@@ -56,12 +60,27 @@ def test_update(base: Path) -> None:
         assert b"1: " in run(repo, "bin/agent", "read", "AGENTS.md", "1-1")
         if repo == custom:
             assert b"Upgrade incomplete" in output
+            assert b"custom .claude/settings.json kept" in output
             assert b"bin/agent run *" in output and b"runner" in output and b"cargo-test" in output
         else:
             assert not (repo/"bin/peek").exists()
+            assert (b"migrated" if repo==managed else b"created")+b": .claude/settings.json" in output
             assert (repo/config).read_bytes() == (upstream/config).read_bytes().replace(
                 b"{file:../docs/", b"{file:../.agent-harness/docs/")
     assert all(p.read_bytes() == data for p, data in edits.items())
+    # A plain clone has an empty submodule folder: the hook must fill it.
+    assert (managed/hook).read_bytes() == (intermediate/hook).read_bytes() != stock
+    run(managed, "git", "add", "-A")
+    run(managed, "git", "-c", "user.name=T", "-c", "user.email=t@example.org", "commit", "-m", "new")
+    command = json.loads((managed/hook).read_text())["hooks"]["SessionStart"][0]["hooks"][0]["command"]
+    fresh = base/"fresh"
+    run(base, "git", "clone", str(managed), "fresh")
+    assert not list((fresh/".agent-harness").iterdir())
+    for _ in range(2):
+        output = run(fresh, "env", "HARNESS_CLOUD=1", "sh", "-c", command)
+        assert output.count(b"Cloud session. Lead only: read ") == 1 and b".agent-harness/docs/agents/rules/cloud.md" in output
+    assert run(fresh, "git", "status", "--porcelain") == b""
+    assert b"Cloud session" not in run(fresh, "env", "HARNESS_CLOUD=0", "sh", "-c", command)
     partial = edits[custom/config].replace(b'"permissions": [',b'"permissions": [\n'
         b'    {"action":"shell","resource":"*bin/agent run *","effect":"deny"},',1)
     (custom/config).write_bytes(partial)

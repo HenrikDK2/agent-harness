@@ -36,7 +36,9 @@ The startup hook detects Claude Code cloud sessions. There, large tasks and slow
 
 Set `HARNESS_CLOUD=1` to turn this on with another provider, or `HARNESS_CLOUD=0` to turn it off. Another provider needs its own tool for starting cloud agents and must pass the hook's output to the agent; neither is tested outside Claude Code. OpenCode always uses ordinary sub-agents.
 
-If you installed before this feature, add "cloud workers push only their briefed branch" to the push rule in your `AGENTS.md`. If a cloud session starts without `.agent-harness/`, run `git submodule update --init .agent-harness` in the environment's setup script.
+If you installed before this feature, add "cloud workers push only their briefed branch" to the push rule in your `AGENTS.md`. `--update` also makes the startup hook in `.claude/settings.json` fetch `.agent-harness/`, which cloud clones leave empty; commit that file and the new harness pin. Custom hook files are kept and reported.
+
+A cloud session may be refused when it deletes branches on GitHub. Clear landed ones from your own machine with `bin/branch prune-remotes`.
 
 See [bin/agent](docs/guides/agent/README.md) for search and test logs, [docs](docs/README.md) for the full guide and [installer options](install.sh) for global setup.
 

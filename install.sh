@@ -14,7 +14,7 @@ Options:
   (default)    Add/update .agent-harness, copy AGENTS.md, link CLAUDE.md, install bin/branch and bin/agent shims, and wire hooks
   --opencode   Also copy .opencode/ with rewritten .agent-harness paths
   --global     Clone or update global checkout in ${XDG_CONFIG_HOME:-~/.config}/agent-harness
-  --update     Update .agent-harness (or global checkout with --global) and refresh .opencode/compact/ if present
+  --update     Update .agent-harness (or global checkout with --global), wire the Claude hook and refresh .opencode/compact/ if present
   -h, --help   Show this help
 EOF
 }
@@ -67,6 +67,45 @@ migrate_permissions() {
     mv "$tmp" "$cfg"
     echo "migrated: $cfg"
   fi
+}
+
+# A fresh clone (every cloud VM) has an empty submodule folder, so the hook must fetch it before running from it.
+wire_claude_hook() {
+  cfg=.claude/settings.json
+  if [ -L .claude ] || [ -L "$cfg" ]; then
+    echo "skip: linked $cfg"
+    return 0
+  fi
+  verb=created
+  if [ -e "$cfg" ]; then
+    # Replace only the hook file that earlier installers generated.
+    if [ "$(git hash-object --no-filters "$cfg")" != c81d615cc67ed9c6f4dc0dfab9fdfb493d045ad4 ]; then
+      grep -Fq 'git submodule update --init -- .agent-harness' "$cfg" ||
+        echo "note: custom $cfg kept; for cloud sessions copy the SessionStart command from $HARNESS_DIR/install.sh" >&2
+      echo "skip: $cfg exists"
+      return 0
+    fi
+    verb=migrated
+  fi
+  mkdir -p .claude
+  cat > "$cfg" <<'EOF'
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -x .agent-harness/bin/sync-harness ] || GIT_TERMINAL_PROMPT=0 git submodule update --init -- .agent-harness >/dev/null 2>&1; .agent-harness/bin/sync-harness",
+            "timeout": 60
+          }
+        ]
+      }
+    ]
+  }
+}
+EOF
+  echo "$verb: $cfg"
 }
 
 with_shim() {
@@ -257,6 +296,7 @@ if [ "$do_update" -eq 1 ]; then
   install_shim branch
   install_shim agent
   migrate_permissions
+  wire_claude_hook
   new_sha=$(git -C "$HARNESS_DIR" rev-parse --short HEAD 2>/dev/null || true)
   if [ -n "$old_sha" ] && [ -n "$new_sha" ]; then
     if [ "$old_sha" = "$new_sha" ]; then
@@ -332,29 +372,7 @@ EOF
   echo "created: .agents/hooks.json"
 fi
 
-if [ -e .claude/settings.json ] || [ -L .claude/settings.json ]; then
-  echo "skip: .claude/settings.json exists"
-else
-  mkdir -p .claude
-  cat > .claude/settings.json <<'EOF'
-{
-  "hooks": {
-    "SessionStart": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": ".agent-harness/bin/sync-harness",
-            "timeout": 10
-          }
-        ]
-      }
-    ]
-  }
-}
-EOF
-  echo "created: .claude/settings.json"
-fi
+wire_claude_hook
 
 if [ "$do_opencode" -eq 1 ]; then
   if [ -e .opencode/opencode.jsonc ] || [ -L .opencode/opencode.jsonc ]; then
