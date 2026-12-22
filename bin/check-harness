@@ -511,7 +511,7 @@ with tempfile.TemporaryDirectory() as td:
         direct(("read", name, "008-"), f"agent: {name} has 2 line(s) (requested 8-407)\n")
     (fresh / "lines").write_text("x\n" * 410)
     open_out = "".join(f"{line}: x\n" for line in range(8, 408))
-    direct(("read", "lines", "008-"), open_out)
+    direct(("read", "lines", "008-"), open_out + "... [truncated: capped at 400 lines; pass 408 as next start]\n")
     direct(("read", "lines", "008", "010"), "8: x\n9: x\n10: x\n")
     direct(("read", "lines", "008-999"), open_out + "... [truncated: capped at 400 lines; pass 408 as next start]\n")
     direct(("read", "lines", "09-08"), "agent: end (08) must be >= start (09)\n", rc=2)

@@ -226,6 +226,7 @@ case $cmd in
             case $2 in
                 *:[0123456789]*) many=1 ;;
                 -*) ;;
+                *-) [ ! -e "$2" ] || many=1 ;;    # a range without an end, even a misspelt one
                 *[!0123456789-]*) many=1 ;;
             esac
         elif [ ! -e "$1" ]; then
