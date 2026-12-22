@@ -375,6 +375,38 @@ class Consumer(unittest.TestCase):
         self.assertIn("latin.py: skipped, not UTF-8",self.agent("complexity","--limit","100"))
         self.assertIn("bom.py:1 marked complexity=1",self.agent("complexity","--limit","100"))
 
+    def test_index_repairs_itself(self):
+        # The index holds nothing the source files cannot replace, so damage costs a rebuild and not a dead end.
+        import sqlite3
+        index = Path(self.env["XDG_CACHE_HOME"])/"agent-peek/index.sqlite"
+        def edit(sql):
+            with sqlite3.connect(index) as db:
+                db.execute(sql)
+            db.close()
+        self.agent("index","refresh",".")
+        self.agent("note","--session","s","--fact","kept")
+        for damage in ("DELETE FROM cache", "UPDATE cache SET payload='{bad'", "UPDATE cache SET payload='[]'",
+                       "UPDATE manifests SET files='{bad'", "UPDATE manifests SET files='[1]'", "UPDATE manifests SET files='{\"a\":1}'"):
+            for command in (["symbol","purr","."],["get","purr"],["text","purr"],["index","refresh","."]):
+                edit(damage)
+                self.agent(*command)
+                self.assertIn("def purr",self.agent("get","purr"),(damage,command))
+        self.assertIn("kept",self.agent("snapshot","--session","s"))
+        for body in (b"junk"*2000, index.read_bytes()[:5000], index.read_bytes()[:4096]+b"\xff"*20_000):
+            index.write_bytes(body)
+            self.assertIn("def purr",self.agent("get","purr"))
+            self.assertEqual(index.with_suffix(".damaged").read_bytes(),body)
+        index.write_bytes(b"junk"*2000)
+        with ThreadPoolExecutor(6) as pool:
+            for out in pool.map(lambda _: self.agent("get","purr"),range(6)):
+                self.assertIn("def purr",out)
+        # A relative cache path would put private files in the checkout.
+        self.env["XDG_CACHE_HOME"] = "private"
+        self.agent("symbol","purr",".")
+        self.agent("log","list")
+        self.assertFalse((self.repo/"private").exists())
+        self.assertTrue((Path(self.env["HOME"])/".cache/agent-peek/index.sqlite").exists())
+
     def test_range_operands(self):
         self.assertIn("@ lib.py:5\n        return 42\n",self.agent("range","./lib.py","5-"))
         self.assertIn("@ lib.py:2\nclass Cat(Base):\n",self.agent("range","lib.py","2"))

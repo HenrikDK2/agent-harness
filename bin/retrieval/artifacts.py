@@ -4,7 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
-from store import digest, git
+from store import cache_home, digest, git
 from pages import page, physical
 
 MAX_BYTES = 32*1024*1024
@@ -13,9 +13,8 @@ KEEP = 32
 
 def directory(session=""):
     root = git("rev-parse","--show-toplevel").rstrip(b"\n")
-    cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home()/".cache")
     name = session or os.environ.get("OPENCODE_SESSION_ID") or "local"
-    return cache/"agent-logs"/digest(root)/digest(name)
+    return cache_home()/"agent-logs"/digest(root)/digest(name)
 
 
 def checksum(path):

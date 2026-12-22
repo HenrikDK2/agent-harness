@@ -630,6 +630,17 @@ def failures():
             *([database.Error] if database else []))
 
 
+def repaired(error):
+    """Replace a damaged index once: everything in it comes from the source files."""
+    store = sys.modules.get("store")
+    if not store:
+        return False
+    if isinstance(error,store.Damaged):
+        error.repair()
+        return True
+    return store.set_aside(error)
+
+
 def plain(argv):
     """Discovery takes two literal words, so it can skip building the option parser."""
     if len(argv)!=3 or argv[0]!="tools" or argv[1] not in ("search","regex","load") or argv[2].startswith("-"):
@@ -687,9 +698,17 @@ def main():
                 raw = sys.argv[i+1] if arg=="--budget" else arg.split("=",1)[1]
                 if raw.isdigit():
                     budget = min(8000,max(32,int(raw)))
+        here = os.getcwd()
         args = plain(sys.argv[1:]) or arguments()
         budget = min(8000,max(32,args.budget))
-        sys.stdout.write(present(run(args),budget,args.json))
+        try:
+            text = present(run(args),budget,args.json)
+        except failures() as error:
+            if not repaired(error):
+                raise
+            os.chdir(here)
+            text = present(run(plain(sys.argv[1:]) or arguments()),budget,args.json)
+        sys.stdout.write(text)
     except failures() as error:
         sys.stderr.write(present(["agent: "+str(error)],budget,"--json" in sys.argv,True))
         sys.exit(2)

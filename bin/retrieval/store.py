@@ -65,6 +65,52 @@ def workfile(path,limit=LIMIT):
         os.close(fd)
 
 
+def cache_home():
+    """XDG ignores a relative path; following it would write inside the checkout."""
+    base = os.environ.get("XDG_CACHE_HOME", "")
+    if not os.path.isabs(base):
+        base = os.path.join(os.path.expanduser("~"), ".cache")
+    if not os.path.isabs(base):
+        raise ValueError("set HOME or XDG_CACHE_HOME to an absolute path")
+    return Path(base)
+
+
+class Damaged(ValueError):
+    """The index lost or garbled rows that the source files can replace."""
+    def __init__(self, db, key=""):
+        super().__init__("incomplete cache; invalidate and index")
+        self.db, self.key = db, key
+
+    def repair(self):
+        self.db.db.rollback()
+        self.db.db.execute("DELETE FROM manifests WHERE id=?", (self.db.key,))
+        self.db.db.execute("DELETE FROM cache WHERE id=?", (self.key,))
+        self.db.db.commit()
+        self.db.db.close()
+
+
+def set_aside(error):
+    """Move an unreadable database away once, so the next open starts a new one. Says whether to retry."""
+    if getattr(error, "sqlite_errorcode", 0) & 255 not in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB):
+        return False
+    import fcntl
+    path = cache_home()/"agent-peek"/"index.sqlite"
+    with path.with_suffix(".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            with closing(sqlite3.connect(path, timeout=10)) as db:
+                if db.execute("PRAGMA quick_check(1)").fetchone() == ("ok",):
+                    return True    # another process already replaced it
+        except sqlite3.DatabaseError as cause:
+            if isinstance(cause, sqlite3.OperationalError):
+                return False
+        # A journal belongs to the old file. Next to a new one it would be replayed into it.
+        for suffix in ("-journal", "-wal", "-shm"):
+            path.with_name(path.name+suffix).unlink(missing_ok=True)
+        path.replace(path.with_suffix(".damaged"))
+    return True
+
+
 def shown(raw):
     """A path as text. A name that is not UTF-8 is listed with escapes; it cannot be opened by that text."""
     return raw.decode(errors="backslashreplace")
@@ -124,7 +170,7 @@ class Store:
         self.sha = commit(sha) if sha else ""
         self.scope = safe(scope) if scope else ""
         self.key = json.dumps([str(root), sha, scope])
-        directory = Path(os.environ.get("XDG_CACHE_HOME") or Path.home()/".cache")/"agent-peek"
+        directory = cache_home()/"agent-peek"
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.db = sqlite3.connect(directory/"index.sqlite", timeout=10)
         self.db.executescript("""
@@ -134,8 +180,13 @@ class Store:
             CREATE TABLE IF NOT EXISTS renditions(id TEXT PRIMARY KEY, body TEXT);
         """)
         row = self.db.execute("SELECT files FROM manifests WHERE id=?", (self.key,)).fetchone()
+        try:
+            self.files = json.loads(row[0]) if row else {}
+            if not isinstance(self.files, dict) or not all(isinstance(v, dict) for v in self.files.values()):
+                raise ValueError
+        except (ValueError, TypeError):
+            row, self.files = None, {}    # the source files replace it
         self.exists = bool(row)
-        self.files = json.loads(row[0]) if row else {}
         self.data = {}
         self.parsed = 0
 
@@ -197,7 +248,7 @@ class Store:
         if check:
             return
         cached = self.db.execute("SELECT payload FROM cache WHERE id=?", (key,)).fetchone()
-        if cached:
+        if cached and self.db.execute(CHECK_PAYLOAD, (key,)).fetchone():
             info["issue"] = json.loads(cached[0])[2]
             return
         try:
@@ -212,7 +263,7 @@ class Store:
         except UnicodeDecodeError:
             payload = [], [], "encoding"
         info["issue"] = payload[2]
-        self.db.execute("INSERT OR IGNORE INTO cache VALUES (?,?)", (key, json.dumps(payload)))
+        self.db.execute("INSERT OR REPLACE INTO cache VALUES (?,?)", (key, json.dumps(payload)))
         self.parsed += 1
 
     def source(self, path, *, read_blob=None):
@@ -297,10 +348,13 @@ class Store:
             sql = "SELECT payload FROM cache WHERE id=?" if load else CHECK_PAYLOAD
             row = self.db.execute(sql, (info["key"],)).fetchone()
             if not row:
-                raise ValueError("incomplete cache; invalidate and index")
+                raise Damaged(self, info["key"])
             if not load:
                 continue
-            items, edges, _ = json.loads(row[0])
+            try:
+                items, edges, _ = json.loads(row[0])
+            except (ValueError, TypeError):
+                raise Damaged(self, info["key"]) from None
             counts = {}
             for r in items:
                 key = (path, r["kind"], r["q"])
