@@ -963,6 +963,7 @@ echo 'test result: ok. 1 passed; 0 failed; 0 ignored;'
               tool:{hook}, session:{hook}, event:{subscribe:()=>[]},
               permission:{assert:({resources,save,action})=>{
                 assert.deepEqual(save,[])
+                if (resources.some(text=>text.startsWith("RUSTC_WRAPPER="))) throw Error("wrapper denied")
                 if (action==="opencode_models") return Promise.resolve()
                 if (action==="opencode_read_mcp_resource") return Promise.resolve("deny")
                 if (resources[0]==="cargo test --bins") return Promise.resolve()
@@ -991,6 +992,8 @@ echo 'test result: ok. 1 passed; 0 failed; 0 ignored;'
               for(const text of [command,"cargo test --lib","cargo test --lib 2>&1 | tail -3","git status; cargo test --lib | grep x"])
                 await assert.rejects(rewritten(agent,text),/command denied/)
             await assert.rejects(rewritten("worker","cargo test --tests | tail"),/async denial/)
+            for(const agent of ["worker","runner"])
+              await assert.rejects(rewritten(agent,"RUSTC_WRAPPER=x cargo test --bins | tail"),/wrapper denied/)
             assert.equal(await rewritten("runner","cargo test --bins | tail"),"AGENT_ROLE=runner "+command.replace("--lib","--bins"))
             const own = await rewritten("worker","cargo test --bins 2>&1 | tail -5")
             assert.equal(own,"AGENT_ROLE=worker bin/agent check -- cargo test --bins")

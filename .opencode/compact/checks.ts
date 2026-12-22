@@ -19,7 +19,7 @@ export type Plan = {
   command: string
   // The same text without the checks that run through bin/agent, for the guard to judge.
   rest: string
-  // Each check needs the permission it would need alone.
+  // Each check needs the permission it would need alone, and as written with "NAME=value" or "timeout" before it.
   checks: string[]
 }
 
@@ -82,8 +82,8 @@ export function planChecks(command: string, {role, root, cwd = root, shell = pro
   // Places in the text only hold if the scanner read the text itself.
   if (fillNames(text) === text && existsSync(agent)) checkShellCommand(text, true, stages)
   for (const [i, stage] of stages.entries()) {
-    const [, env = "", timeout, written = ""] = CARGO.exec(text.slice(stage.from, stage.to)) ?? []
-    const check = plain(written)
+    const [, env = "", timeout, inner = ""] = CARGO.exec(text.slice(stage.from, stage.to)) ?? []
+    const check = plain(inner)
     if (stage.fed || !buildsCode(check)) continue
     const dir = stage.dir === null ? null : path.resolve(cwd, stage.dir)
     if (role !== "runner" && dir && wholeWorkspace(dir, check))
@@ -98,7 +98,8 @@ export function planChecks(command: string, {role, root, cwd = root, shell = pro
       ...(raw ? ["--raw"] : []), ...(timeout ? ["--timeout", timeout] : []), "--", check]
     add(stage.from)
     add(kept ? stages[i + 1]!.from : stages[last]!.to, ` ${run.join(" ")} ${kept ? "|" : ""}`, ` true ${kept ? "|" : ""}`)
-    plan.checks.push(check)
+    const written = plain(text.slice(stage.from, stage.to)).replace(/ 2>&1$/, "")
+    plan.checks.push(check, ...(written === check ? [] : [written]))
   }
   add(text.length)
   // Other forms of a piped check, such as one with quotes. Plain sh may not know the option and would stop there.
