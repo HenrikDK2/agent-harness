@@ -27,11 +27,33 @@ def authorize(argv,fmt):
     return kind
 
 
+def below(pid):
+    """Every process started under this one, so that stopping Cargo also stops its tests."""
+    rows = subprocess.run(["ps","-A","-o","pid=,ppid="],capture_output=True,text=True).stdout.split("\n")
+    children = {}
+    for row in rows:
+        if len(pair := row.split())==2:
+            children.setdefault(int(pair[1]),[]).append(int(pair[0]))
+    found = [pid]
+    for parent in found:
+        found += children.get(parent,())
+    return found[1:]
+
+
+def ended(number,_frame):
+    raise SystemExit(128+number)
+
+
 def stop(proc):
     try:
         if os.getpgid(proc.pid)==proc.pid:
             os.killpg(proc.pid,signal.SIGKILL)
         else:
+            for pid in below(proc.pid):
+                try:
+                    os.kill(pid,signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
             proc.kill()
     except ProcessLookupError:
         pass
@@ -82,6 +104,8 @@ def stream(argv,out,seconds,meta,*,own=True,echo=None):
 
 
 def capture(argv,seconds,fmt="cargo-test"):
+    for number in (signal.SIGTERM,signal.SIGHUP):
+        signal.signal(number,ended)    # leave through stop(), not over it
     kind = authorize(argv,fmt)
     if not math.isfinite(seconds) or not 0<seconds<=86400:
         raise ValueError("timeout must be positive and at most 86400 seconds")
@@ -133,6 +157,8 @@ def check(argv,seconds=0,*,raw=False):
     if not math.isfinite(seconds) or not 0<=seconds<=86400:
         raise ValueError("timeout must be at most 86400 seconds")
     listening = raw
+    for number in (signal.SIGTERM,signal.SIGHUP):
+        signal.signal(number,ended)
 
     def echo(chunk):
         # A filter such as head may leave early. The check itself still has to finish.

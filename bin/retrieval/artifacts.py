@@ -58,23 +58,51 @@ def publish(raw, meta):
 
 def staging():
     import tempfile
+    import time
     folder = directory()
     folder.mkdir(mode=0o700,parents=True,exist_ok=True)
+    # A killed run leaves its unfinished file. No run lasts two days.
+    for left in (*folder.glob("tmp*"),*folder.glob("*.pending")):
+        try:
+            if time.time()-left.stat().st_mtime>2*86400:
+                left.unlink()
+        except FileNotFoundError:
+            pass    # another run removed it
     return tempfile.NamedTemporaryFile(dir=folder,delete=False)
 
 
 def load(folder,key,*,sealed=False):
     if not re.fullmatch("[a-f0-9]{32}",key):
         raise ValueError("invalid log ID")
-    meta = json.loads((folder/(key+".json")).read_text())
+    try:
+        meta = json.loads((folder/(key+".json")).read_bytes())
+    except FileNotFoundError:
+        raise FileNotFoundError(f"absent log {key}; bin/agent log list") from None
+    except ValueError:
+        raise ValueError("incomplete or changed artifact") from None
     raw = folder/(key+".raw")
-    if not isinstance(meta,dict) or meta.get("id")!=key or meta.get("complete") is not True or checksum(raw)!=meta["hash"]:
+    if not isinstance(meta,dict) or meta.get("id")!=key or meta.get("complete") is not True or checksum(raw)!=meta.get("hash"):
         raise ValueError("incomplete or changed artifact")
     if sealed or "nonce" in meta:
         data = {k:v for k,v in meta.items() if k!="id"}
         if digest(json.dumps(data,sort_keys=True))[:32]!=key:
             raise ValueError("changed receipt")
     return meta,raw
+
+
+def bounds(spans,last,what):
+    """A-B, A- or A as line numbers, all inside the text."""
+    result = []
+    for text in spans:
+        match = re.fullmatch(r"(\d{1,9})(?:-(\d{0,9}))?",text)
+        if not match:
+            raise ValueError(f"expected a range such as 20-30, got {text[:40]}")
+        start = int(match[1])
+        end = last if match[2]=="" else int(match[2] or start)
+        if not 1<=start<=end<=last:
+            raise ValueError(f"range outside {what}: {text}; it has {last} lines")
+        result.append((start,end))
+    return result
 
 
 def archived(a,op,args):
@@ -94,14 +122,21 @@ def archived(a,op,args):
         raise ValueError("invalid log ID")
     needle = args[0].casefold() if op=="find" else ""
     found = False
+    torn = 0
     with path.open("rb") as stream:
         for raw in stream:
             # A torn unrelated row must not strand a later confirmed receipt.
             if wanted and digest(raw)[:32]!=wanted:
                 continue
-            row = json.loads(raw)
-            if not isinstance(row,dict):
-                raise ValueError("invalid archive row")
+            try:
+                row = json.loads(raw)
+                if not isinstance(row,dict):
+                    raise ValueError("invalid archive row")
+            except (ValueError,RecursionError):
+                if wanted:
+                    raise ValueError("invalid archive row") from None
+                torn += 1    # a stopped host leaves half a row
+                continue
             if row.get("sessionID")!=session or row.get("worktree")!=root:
                 continue
             key = wanted or digest(raw)[:32]
@@ -115,12 +150,7 @@ def archived(a,op,args):
                 found = True
                 yield f'{key} {row["ts"]} {row.get("tool","step")} lines={len(lines)}{capture}'
             elif op=="read":
-                spans = []
-                for span in args[1:]:
-                    start,end = map(int,span.split("-"))
-                    if not 1<=start<=end<=len(lines):
-                        raise ValueError("range outside record")
-                    spans.append((start,end))
+                spans = bounds(args[1:],len(lines),"record")
                 for i,line in enumerate(lines,1):
                     if not spans or any(start<=i<=end for start,end in spans):
                         prefix = "partial " if partial else ""
@@ -135,10 +165,26 @@ def archived(a,op,args):
                     if not found:
                         yield "absent"
                     return
+    if torn:
+        yield f"{torn} unreadable rows skipped"
     if not found:
         if wanted:
             raise ValueError("absent artifact")
         yield "absent"
+
+
+def entries(folder):
+    try:
+        with os.scandir(folder) as found:
+            for entry in found:
+                if entry.name.endswith(".json"):
+                    try:
+                        entry.stat()
+                    except FileNotFoundError:
+                        continue
+                    yield entry
+    except FileNotFoundError:
+        return
 
 
 def lookup(a):
@@ -203,12 +249,7 @@ def rows(a):
         if not args[1:]:
             yield json.dumps(meta,ensure_ascii=False)
             return
-        spans = []
-        for span in args[1:]:
-            start,end = map(int,span.split("-"))
-            if not 1<=start<=end<=meta["lines"]:
-                raise ValueError("range outside log")
-            spans.append((start,end))
+        spans = bounds(args[1:],meta["lines"],"log")
         # PERF: CAP1 — bound the range scan, not the full verification above; tests/capture_perf.py.
         last = max(end for _,end in spans)
         with raw.open("rb") as f:
@@ -221,11 +262,20 @@ def rows(a):
     if not (op=="list" and not args or op=="find" and 1<=len(args)<=33 and args[0]):
         raise ValueError("log list | find QUERY [ID] | read ID [A-B...]")
     keys = args[1:] if len(args)>=2 else [
-        p.stem for p in sorted(folder.glob("*.json"),key=lambda p:(p.stat().st_mtime_ns,p.name),reverse=True)]
+        name for _,name in sorted(((e.stat().st_mtime_ns,e.name[:-5]) for e in entries(folder)),reverse=True)]
     needle = args[0].casefold() if op=="find" else ""
     found = 0
     for key in keys:
-        meta,raw = load(folder,key)
+        try:
+            meta,raw = load(folder,key)
+        except (OSError,ValueError) as error:
+            if len(args)>=2:
+                raise
+            # One damaged log must not hide the others. A missing one was replaced by a newer run.
+            if not isinstance(error,FileNotFoundError):
+                found += 1
+                yield f"{key} skipped: {error}"
+            continue
         if getattr(a,"sha","") and meta["sha"]!=a.sha or getattr(a,"path","") and meta["argv"][0]!=a.path:
             continue
         if getattr(a,"scope","") and meta["format"]!=a.scope:

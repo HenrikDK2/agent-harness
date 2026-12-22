@@ -652,6 +652,70 @@ const list = [
         self.assertIn("\ufffdA",self.agent("data","odd.db","--sql","SELECT * FROM good"))
         self.assertIn("too big",self.agent("data","odd.db","--sql","SELECT randomblob(900000000)",fail=True))
 
+    def test_stopped_and_damaged_captures(self):
+        import signal
+        import time
+        tools = self.repo.parent/"fake"
+        tools.mkdir()
+        cargo = tools/"cargo"
+        def fake(body):
+            cargo.write_text("#!/bin/sh\n"+body)
+            cargo.chmod(0o755)
+        self.env["PATH"] = f"{tools}:{self.env['PATH']}"
+        marker = self.repo.parent/"child"
+        # A stopped capture takes Cargo and its children along and leaves no file behind.
+        fake(f'sh -c \'echo $$ >"{marker}"; exec sleep 60\'\n')
+        for command in ("run","check"):
+            for number in (signal.SIGTERM,signal.SIGHUP,signal.SIGINT):
+                marker.unlink(missing_ok=True)
+                proc = subprocess.Popen(["bin/agent",command,"--","cargo","test"],cwd=self.repo,env=self.env,
+                                        stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
+                for _ in range(200):
+                    if marker.exists() and marker.read_text().strip():
+                        break
+                    time.sleep(.05)
+                child = int(marker.read_text())
+                proc.send_signal(number)
+                err = proc.communicate(timeout=20)[1]
+                self.assertEqual((proc.returncode,err),(128+number,b""))
+                for _ in range(100):
+                    state = subprocess.run(["ps","-o","stat=","-p",str(child)],capture_output=True,text=True).stdout.strip()
+                    if not state or state.startswith("Z"):
+                        break
+                    time.sleep(.05)
+                self.assertTrue(not state or state.startswith("Z"),(command,number,state))
+        logs = next((Path(self.env["XDG_CACHE_HOME"])/"agent-logs").glob("*/*"))
+        self.assertEqual([p.name for p in logs.iterdir() if p.name.startswith("tmp")],[])
+        # What a kill -9 left is removed once no run can still own it.
+        for name,age in (("tmpold",3),("tmpnew",1)):
+            (logs/name).write_text("x")
+            os.utime(logs/name,(time.time()-age*86400,)*2)
+        fake("printf 'running 1 test\\ntest a ... ok\\n\\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured\\n'\n")
+        key = self.agent("run","--","cargo","test").split("log=")[1].split()[0]
+        self.assertEqual([p.name for p in logs.iterdir() if p.name.startswith("tmp")],["tmpnew"])
+        # One damaged log is named and the others are still listed and searched.
+        bad = "0"*32
+        (logs/(bad+".json")).write_text("{half")
+        self.assertIn(bad+" skipped",self.agent("log","list"))
+        self.assertIn(key+" ",self.agent("log","list"))
+        self.assertIn(key+":2 test a ... ok",self.agent("log","find","... ok"))
+        self.assertIn("incomplete or changed",self.agent("log","find","ok",bad,fail=True))
+        self.assertIn("absent log",self.agent("log","read","1"*32,fail=True))
+        self.assertEqual(self.agent("log","read",key,"2","4-"),"2: test a ... ok\n4: test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured\n")
+        self.assertIn("it has 4 lines",self.agent("log","read",key,"5",fail=True))
+        self.assertIn("expected a range",self.agent("log","read",key,"x",fail=True))
+        # A half-written record does not hide the records after it.
+        records = self.repo/"target/agent-records"
+        records.mkdir(parents=True)
+        row = json.dumps(dict(sessionID="s",worktree=str(self.repo.resolve()),ts=1,tool="bash",output="needle\n"))
+        (records/"s.jsonl").write_text('{"sessionID":"s","out\n[1]\n'+row+"\n")
+        for query in (["list"],["find","needle"]):
+            out = self.agent("log",*query,"--kind","record","--handoff","s")
+            self.assertIn("2 unreadable rows skipped",out)
+            self.assertIn("needle" if query[0]=="find" else "lines=1",out)
+        # Clippy may not edit under a check's name.
+        self.assertIn("unsupported command",self.agent("run","--","cargo","clippy","--fix",fail=True))
+
     def test_failure_details(self):
         self.src.write_text("import unittest\nclass T(unittest.TestCase):\n def test_sum(self):\n  self.assertEqual(3,4)\n")
         (self.repo/"test_sum.py").write_text(self.src.read_text())
