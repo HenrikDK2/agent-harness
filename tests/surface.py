@@ -1042,11 +1042,23 @@ def current_wording(text,server):
     return text
 
 
+def without_skills(data,arm):
+    """The request without the host's own skills. Older plugins sent them; this one must not."""
+    first,*rest = data["input"]
+    text,listed = re.subn(r"Skills provide specialized .*?</available_skills>\n\n","",first["content"],flags=re.S)
+    tools = [t for t in data.get("tools",[]) if t["name"]!="skill"]
+    old = arm not in ("after","planned")
+    assert (listed,len(data.get("tools",[]))-len(tools))==((1,1) if old else (0,0)),(arm,listed)
+    return dict(data,input=[dict(first,content=text),*rest],tools=tools)
+
+
 def paired_shape(server):
     """Compare every request across fresh installs. Summaries compare history only:
     this plugin deliberately keeps the tools, policy and notices older ones dropped."""
     shape = []
     for data,_,summary,_ in server.captures:
+        if not summary:
+            data = without_skills(data,server.arm)
         settings = {k:v for k,v in data.items() if k not in ("tools","input","prompt_cache_key")}
         tools = [{k:v for k,v in t.items() if k!="description" or
                   t["name"] not in ("patch","read","shell","skill")} for t in data.get("tools",[])]
@@ -1221,13 +1233,14 @@ def cache_suite(server,cases):
                     server.replay = plans[case]
                 Path(server.work).mkdir()
                 probe("runner",server,arm not in ("after","planned"),task)
-                initial = server.captures[0][0]
+                initial = without_skills(server.captures[0][0],arm)
                 fixed = {k:v for k,v in initial.items() if k not in ("tools","prompt_cache_key")}
                 if paired:
                     fixed["shape"] = paired_shape(server)
                     fixed["input"] = initial["input"][1:]
                     size = len(canonical(initial["tools"]))
-                    total = sum(len(raw) for _,raw,summary,_ in server.captures if not summary)
+                    total = sum(len(raw)-len(canonical(data))+len(canonical(without_skills(data,arm)))
+                                for data,raw,summary,_ in server.captures if not summary)
                     if arm=="after":
                         check_summaries(server)
                     if arm=="base":
