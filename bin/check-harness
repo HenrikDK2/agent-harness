@@ -122,6 +122,7 @@ for f in md_agent:
 # Stale removed roles across docs, configs, plugin TS, tests, and scripts (excluding check-harness itself)
 removed = [
     "worker-" + "top",
+    "worker-" + "big",
     "reviewer-" + "light",
     "reviewer-" + "docs",
     "re" + "searcher",
