@@ -1158,6 +1158,14 @@ echo 'test result: ok. 1 passed; 0 failed; 0 ignored;'
         self.assertLess(len(text),6500)
         self.assertIn("`x9` in this scope --> src/lib.rs:9:1",text)
         self.assertRegex(text,r"\[\d+ more: bin/agent log read \w{32} \d+-1799\]")
+        (self.repo.parent/"output").write_text(
+            "    Starting 2 tests across 1 binary\n        PASS [   0.004s] (1/2) pet good\n        FAIL [   0.005s] (2/2) pet nap\n"
+            "  stdout ───\n\n    running 1 test\n    test nap ... FAILED\n\n    failures:\n\n    failures:\n        nap\n\n"
+            "    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1 filtered out\n\n"
+            "  stderr ───\n\n    thread 'nap' panicked at src/cat.rs:9:5:\n    asleep\n\n────────────\n"
+            "     Summary [   0.013s] 2 tests run: 1 passed, 1 failed, 0 skipped\n        FAIL [   0.005s] (2/2) pet nap\nerror: test run failed\n")
+        self.assertEqual(self.agent("check","--","cargo","nextest","run",fail=True).splitlines()[1:],
+                         ["FAIL [   0.005s] (2/2) pet nap","thread 'nap' panicked at src/cat.rs:9:5:","asleep","error: test run failed"])
         # Nothing ran, although Cargo is content.
         (self.repo.parent/"output").write_text("test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out\n")
         self.env["CODE"] = "0"

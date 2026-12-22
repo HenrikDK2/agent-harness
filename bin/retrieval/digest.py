@@ -10,12 +10,14 @@ NOISE = re.compile(r"""
     | \s*\|\s*$ | \s*=\ note:\ `\#\[(?:warn|deny)\( | \s*=\ help:\ for\ further\ information\ visit
     | For\ more\ information\ about | Some\ errors\ have\ detailed | note:\ run\ with\ `RUST_BACKTRACE
     | (?:warning|error):\ .*\ generated\ \d+\ warnings? | warning:\ build\ failed,\ waiting
-    | error:\ could\ not\ compile
+    | error:\ could\ not\ compile | error:\ aborting\ due\ to | ─+$ | \s*Nextest\ run\ ID | \s+(?:stdout|stderr)\ ─+$
     """,re.X)
 DIAGNOSTIC = re.compile(r"(error|warning)(?:\[[^\]]+\])?: ")
 RESULT = re.compile(r"test result: \w+\. (\d+) passed; (\d+) failed(?:; (\d+) ignored)?(?:;.*? (\d+) filtered)?")
 NEXTEST = re.compile(r"\s+Summary .*?(\d+) tests? run: (\d+) passed(?:.*?, (\d+) failed)?(?:.*?, (\d+) skipped)?")
 SECTION = re.compile(r"---- (.+) std(?:out|err) ----$")
+# Nextest prints the harness's own output below its line, indented.
+FAIL = re.compile(r"\s+(?:FAIL|TIMEOUT|ABORT|SIG[A-Z]+) \[.*?\] +(.+)$")
 # Bytes of whole blocks, then of headlines. Lines of one failed test. Lines of no known kind. Whole errors of one kind.
 FULL,BRIEF,TALL,OTHER,SAME = 4500,1300,30,12,3
 
@@ -28,11 +30,22 @@ def blocks(lines):
         if SECTION.match(lines[at]):
             while end<len(lines) and lines[end]!="failures:" and not SECTION.match(lines[end]):
                 end += 1
+        elif FAIL.match(lines[at]):
+            while end<len(lines) and (not lines[end].strip() or re.match("    \\S|  std|     ",lines[end])) and not re.match(r"\s+[A-Z]{4,} \[|\s+Summary",lines[end]):
+                end += 1
         elif DIAGNOSTIC.match(lines[at]) and end<len(lines) and re.match(r"\s*-->",lines[end]):
             while end<len(lines) and lines[end].strip():
                 end += 1
         yield at,lines[at:end]
         at = end
+
+
+def tall(at,block,body):
+    """What a test printed before it failed matters less than how it failed."""
+    if len(body)<=TALL:
+        return body
+    panic = next((i for i,line in enumerate(body) if "panicked at" in line),len(body)-7)
+    return [body[0],f"[log lines {at+1}-{at+len(block)}, shortened]",*body[max(1,panic-3):panic+TALL-4]]
 
 
 def digest(lines, *, lint=False):
@@ -51,6 +64,22 @@ def digest(lines, *, lint=False):
                                  ("","passed","failed","filtered"),counts):
                 if key:
                     total[key] += value
+        slow = FAIL.match(head)
+        if slow:
+            # The summary at the end repeats the line without the output.
+            if slow[1] not in explained:
+                explained.add(slow[1])
+                body,names = [head.strip()],False
+                for line in (line[4:] if line.startswith("    ") else line for line in block[1:]):
+                    names = line=="failures:" or names and line.startswith("    ")
+                    if not (names or NOISE.match(line) or re.match(r"test .* \.\.\. ",line)):
+                        body.append(line)
+                kept.append((at,at+len(block),0,head.strip(),tall(at,block,body)))
+            names = False
+            continue
+        if found:
+            names = False
+            continue
         # The second "failures:" only repeats the names of the blocks above it.
         names = head=="failures:" or names and bool(re.match(r"    \S",head))
         if names or NOISE.match(head):
@@ -59,12 +88,7 @@ def digest(lines, *, lint=False):
         if failed and failed[1] in explained:
             continue
         if SECTION.match(head):
-            body = [line for line in block if not NOISE.match(line)]
-            if len(body)>TALL:
-                # What a test printed before it failed matters less than how it failed.
-                panic = next((i for i,line in enumerate(body) if "panicked at" in line),len(body)-7)
-                body = [head,f"[log lines {at+1}-{at+len(block)}, shortened]",*body[max(1,panic-3):panic+TALL-4]]
-            kept.append((at,at+len(block),0,head,body))
+            kept.append((at,at+len(block),0,head,tall(at,block,[line for line in block if not NOISE.match(line)])))
         elif len(block)>1:
             where = re.match(r"\s*--> (.+)",block[1])[1]
             if (head,where) in seen:
