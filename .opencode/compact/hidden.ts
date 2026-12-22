@@ -12,7 +12,7 @@ const shape = (line: string): string =>
 /** The few lines the host's cut hides that differ from the many: "line: text", or nothing worth saying. */
 export function hiddenLines(full: string, shown: string, exit?: number): string {
   const lines = full.replace(/\n$/,"").split("\n")
-  const visible = shown.split("\n")
+  const visible = shown.replace(/\n$/,"").split("\n")
   // The host keeps the start and the end. Everything between them is what nobody has seen.
   let start = 0
   while (start < lines.length && lines[start] === visible[start]) start++
@@ -37,12 +37,15 @@ export function hiddenLines(full: string, shown: string, exit?: number): string 
 
 /** For a cut shell result, read the file the host saved. Any doubt means no note. */
 export function hiddenNote(result: unknown, shown: string): string {
-  const {output,metadata} = (result ?? {}) as {output?: {fullOutputPath?: unknown}; metadata?: {exit?: number; truncated?: boolean}}
+  const {output,metadata,content} = (result ?? {}) as
+    {output?: {fullOutputPath?: unknown}; metadata?: {exit?: number; truncated?: boolean}; content?: {text?: unknown}[]}
+  // The host adds a part of its own for the exit status. The first part is what the command printed.
+  const first = Array.isArray(content) ? content[0]?.text : undefined
   const file = output?.fullOutputPath
   if (metadata?.truncated !== true || typeof file !== "string") return ""
   try {
     const stat = statSync(file)
-    return stat.isFile() && stat.size <= MAX_FILE ? hiddenLines(readFileSync(file,"utf8"),shown,metadata.exit) : ""
+    return stat.isFile() && stat.size <= MAX_FILE ? hiddenLines(readFileSync(file,"utf8"),typeof first === "string" ? first : shown,metadata.exit) : ""
   } catch {
     return ""
   }

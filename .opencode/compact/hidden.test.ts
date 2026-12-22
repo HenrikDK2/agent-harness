@@ -45,6 +45,11 @@ test("reads only the file the host saved for a cut result", () => {
     writeFileSync(file,lines.join("\n"))
     const result = (truncated: boolean, fullOutputPath: unknown) => ({output:{fullOutputPath},metadata:{exit:0,truncated}})
     assert.match(hiddenNote(result(true,file),cut(lines)),/731: odd$/)
+    // A failed command: the host adds its exit status as a second part.
+    const visible = rows(1400,{1399:"error: at the end, in sight"})
+    writeFileSync(file,visible.join("\n")+"\n")
+    const failed = {...result(true,file),metadata:{exit:101,truncated:true},content:[{text:cut(visible)+"\n"},{text:"Exit code: 101"}]}
+    assert.equal(hiddenNote(failed,cut(visible)+"\n\nExit code: 101"),"")
     for (const value of [result(false,file),result(true,dir),result(true,path.join(dir,"gone")),result(true,7),undefined])
       assert.equal(hiddenNote(value,cut(lines)),"")
   } finally {
