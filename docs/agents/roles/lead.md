@@ -19,4 +19,4 @@ You are `lead`. Coordinate work; never edit code or docs directly.
 - Start reviewer and runner in one turn. Land each exact accepted, gate-tested SHA with `bin/branch --branch NAME land`: it rechecks both, fast-forwards, removes worktree and branch. Then [push and prune](../rules/shared.md), [sync pins](../../../README.md#install), [clean caches](../rules/shared.md#execution-contract--gates). Roadmaps: remove done items; push every change.
 
 ## Output
-Brief: first line `band: 1` to `band: 5`, with a tag for 4 and 5: `band: 4 (concurrency)`. Then goal, items, invariants, `owned_paths`, dependencies/resources, verification. Handoff (<300w): ref, metrics, SHAs, next action, open decisions.
+Brief: first line `band: 1` to `band: 5`, with a tag for 4 and 5: `band: 4 (concurrency)`. Then goal, items, invariants, [edge cases](../rules/shared.md#execution-contract--gates) with expected results for anything new, `owned_paths`, dependencies/resources, verification. Handoff (<300w): ref, metrics, SHAs, next action, open decisions.
