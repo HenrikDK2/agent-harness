@@ -625,6 +625,33 @@ const list = [
         self.assertIn("file not found",data("none.csv",fail=True))
         self.assertIn("use read",data("README.md",fail=True))
 
+    def test_data_odd_input(self):
+        import sqlite3
+        def data(name, body, *args, fail=False):
+            (self.repo/name).write_bytes(body.encode() if isinstance(body,str) else body)
+            return self.agent("data",name,*args,fail=fail)
+        every = ("--sql","SELECT * FROM data")
+        self.assertIn("a float/text distinct=2 values=.e5, 1.5",data("e.csv","a,b\n.e5,1\n1.5,2\n"))
+        self.assertIn(".e5\t1\n1.5\t2",data("e.csv","a,b\n.e5,1\n1.5,2\n",*every))
+        self.assertEqual(data("blank.csv","\n\na,b\n1,2\n",*every),"a\tb\n1\t2\n")
+        self.assertEqual(data("wide.csv","a,b\n1,2\n".encode("utf-16"),*every),"a\tb\n1\t2\n")
+        self.assertEqual(data("nul.csv","a\nx\0y\n",*every),"a\nx\\0y\n")
+        self.assertIn("line 2: field larger",data("huge.csv",'a\n"'+"x"*10_000_001+'"\n',fail=True))
+        # One row that cannot be read is counted; the rest is still answered.
+        deep = "["*100_000+'\n{"a":"\\ud800"}\n{"a\\u0000":2}\n'
+        self.assertIn("1 rows are not JSON objects; first is line 1",data("deep.jsonl",deep))
+        self.assertIn("\\ud800",data("deep.jsonl",deep,*every))
+        with sqlite3.connect(self.repo/"odd.db") as db:
+            db.execute("CREATE TABLE good (word TEXT)")
+            db.execute("INSERT INTO good VALUES (CAST(x'ff41' AS TEXT))")
+            db.execute("CREATE VIEW bad AS SELECT x FROM gone")
+        db.close()
+        out = self.agent("data","odd.db")
+        self.assertIn("columns unknown",out)
+        self.assertIn("table good: 1 rows\n  word TEXT",out)
+        self.assertIn("\ufffdA",self.agent("data","odd.db","--sql","SELECT * FROM good"))
+        self.assertIn("too big",self.agent("data","odd.db","--sql","SELECT randomblob(900000000)",fail=True))
+
     def test_failure_details(self):
         self.src.write_text("import unittest\nclass T(unittest.TestCase):\n def test_sum(self):\n  self.assertEqual(3,4)\n")
         (self.repo/"test_sum.py").write_text(self.src.read_text())

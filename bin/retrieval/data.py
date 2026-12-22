@@ -11,8 +11,18 @@ MAX_LOAD = 50_000_000
 SECONDS = 20
 CELL = 200
 INT = re.compile(r"[+-]?(?:0|[1-9]\d{0,17})")
-FLOAT = re.compile(r"[+-]?(?:0|[1-9]\d*)?(?:\.\d*)?(?:[eE][+-]?\d+)?")
+FLOAT = re.compile(r"[+-]?(?:(?:0|[1-9]\d*)(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?")
 DATE = re.compile(r"\d{4}-\d\d-\d\d(?:[T ]\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:?\d\d)?)?")
+
+
+def printable(text):
+    """JSON may hold half of a surrogate pair, which neither SQLite nor the output can take."""
+    return text if text.isascii() else text.encode(errors="backslashreplace").decode()
+
+
+def encoding(path):
+    with path.open("rb") as file:
+        return "utf-16" if file.read(2) in (b"\xff\xfe",b"\xfe\xff") else "utf-8-sig"
 
 
 def cell(value):
@@ -24,7 +34,8 @@ def cell(value):
     text = str(value)
     if text in ("","NULL"):
         return json.dumps(text)
-    text = text.replace("\\","\\\\").replace("\t","\\t").replace("\r","\\r").replace("\n","\\n")
+    text = text.replace("\\","\\\\").replace("\t","\\t").replace("\r","\\r").replace("\n","\\n").replace("\0","\\0")
+    text = printable(text)
     return text if len(text)<=CELL else f"{text[:CELL]}… [{len(text)} characters]"
 
 
@@ -50,7 +61,7 @@ def text_kind(value):
         return "null"
     if INT.fullmatch(value):
         return "int"
-    if re.search(r"\d",value) and FLOAT.fullmatch(value):
+    if FLOAT.fullmatch(value):
         return "float"
     return "date" if DATE.fullmatch(value) else "text"
 
@@ -67,7 +78,7 @@ class Column:
         if sort=="null":
             self.nulls += 1
             return
-        first = not self.kinds
+        first = self.low is None
         self.kinds[sort] = self.kinds.get(sort,0)+1
         if isinstance(value,(dict,list)):
             value = json.dumps(value,ensure_ascii=False,sort_keys=True)
@@ -112,7 +123,7 @@ def names(header):
     """Keep every column addressable even when headers repeat or are blank."""
     used, result = set(), []
     for i,name in enumerate(header,1):
-        base = name = name.strip() or f"column{i}"
+        base = name = printable(name.replace("\0","\\0")).strip() or f"column{i}"
         n = 2
         while name.casefold() in used:
             name = f"{base}_{n}"
@@ -124,12 +135,18 @@ def names(header):
 
 def csv_rows(path):
     csv.field_size_limit(10_000_000)
-    with path.open(encoding="utf-8-sig",errors="replace",newline="") as file:
-        first = file.readline(1_000_000)
+    with path.open(encoding=encoding(path),errors="replace",newline="") as file:
+        first = next((line for line in iter(lambda: file.readline(1_000_000),"") if line.strip()),"")
         delimiter = "\t" if path.suffix.lower()==".tsv" else max(",;\t|",key=first.count)
         file.seek(0)
         reader = csv.reader(file,delimiter=delimiter)
-        header = next(reader,None)
+        def rows():
+            try:
+                yield from (row for row in reader if row)
+            except csv.Error as error:
+                raise ValueError(f"line {reader.line_num}: {error}") from None
+        source = rows()
+        header = next(source,None)
         if not header:
             raise ValueError("empty file")
         # A first row with no text at all is data. One year among names is still a header.
@@ -137,11 +154,11 @@ def csv_rows(path):
         yield [f"column{i}" for i in range(1,len(header)+1)] if bare else names(header)
         if bare:
             yield header
-        yield from (row for row in reader if row)
+        yield from source
 
 
 def json_rows(path):
-    with path.open(encoding="utf-8-sig",errors="replace") as file:
+    with path.open(encoding=encoding(path),errors="replace") as file:
         if path.suffix.lower()==".json":
             if path.stat().st_size>MAX_LOAD:
                 raise ValueError(f"over {MAX_LOAD//1_000_000} MB; convert it to JSONL")
@@ -154,7 +171,7 @@ def json_rows(path):
             if line.strip():
                 try:
                     yield i,json.loads(line)
-                except ValueError:
+                except (ValueError,RecursionError):
                     yield i,None
 
 
@@ -239,7 +256,7 @@ def load(path):
         if from_text:
             return lambda v: v if v!="" else None
         return lambda v: (json.dumps(v,ensure_ascii=False) if isinstance(v,(dict,list)) else
-                          str(v) if isinstance(v,int) and not -2**63<=v<2**63 else v)
+                          str(v) if isinstance(v,int) and not -2**63<=v<2**63 else printable(v) if isinstance(v,str) else v)
     converters = [convert(i) for i in range(len(unique))]
     db = sqlite3.connect(":memory:")
     db.execute("CREATE TABLE data ("+",".join(map(quote,unique))+")")
@@ -262,6 +279,7 @@ def sqlite_uri(path):
 
 def query(db,sql,limit):
     db.set_authorizer(allow)
+    db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH,2*MAX_LOAD)
     deadline = time.monotonic()+SECONDS
     db.set_progress_handler(lambda: time.monotonic()>deadline,10000)
     try:
@@ -317,7 +335,12 @@ def describe(path,db=None):
         except sqlite3.DatabaseError as error:
             count = f"rows unknown ({error})"
         yield f"{sort} {cell(name)}: {count}"
-        for _,column,declared,required,_,key in db.execute("SELECT * FROM pragma_table_info(?)",(name,)):
+        try:
+            columns = db.execute("SELECT * FROM pragma_table_info(?)",(name,)).fetchall()
+        except sqlite3.DatabaseError as error:    # a view of a missing table, or a damaged page
+            yield f"  columns unknown ({error})"
+            continue
+        for _,column,declared,required,_,key in columns:
             yield f"  {cell(column)} {declared or 'untyped'}"+(" key" if key else "")+(" not null" if required else "")
 
 
@@ -327,6 +350,7 @@ def run(args):
         raise ValueError(f"file not found: {args.file}")
     if uri := sqlite_uri(path):
         db = sqlite3.connect(uri,uri=True)
+        db.text_factory = lambda raw: raw.decode(errors="replace")
         yield from query(db,args.sql,args.limit) if args.sql else describe(path,db)
     elif path.suffix.lower() in (".csv",".tsv",".jsonl",".ndjson",".json"):
         if args.sql:
