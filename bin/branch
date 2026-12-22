@@ -1,5 +1,5 @@
 #!/bin/sh
-# branch [--branch NAME] init|contract|round|status|list|metrics|prune-remotes:
+# branch [--branch NAME] init|contract|round|status|land|list|metrics|prune-remotes:
 # structured per-branch JSON ledger & harness telemetry (git-worktree safe).
 set -eu
 
@@ -53,6 +53,7 @@ usage:
   bin/branch [--branch NAME] contract "<signatures>" "<3_failure_modes>" "<siblings>"
   bin/branch [--branch NAME] round [--sha <commit>] [--receipt ID] [--clears <sha>] <agent> <verdict> "<summary>"
   bin/branch [--branch NAME] status
+  bin/branch [--branch NAME] land [--base <branch>]  (accepted and verified? fast-forward base, remove worktree and branch)
   bin/branch list
   bin/branch metrics [--sessions|--tools]
   bin/branch prune-remotes [--base <branch>] [--keep <glob>]... [--prefix <p>]... [--all-merged] [--apply] [--verbose]
@@ -109,7 +110,7 @@ safe_prefix=$(printf '%s' "$branch" | tr -c 'A-Za-z0-9._-' '_')
 short_hash=$(branch_hash "$branch")
 ledger="$branches_dir/${safe_prefix}-${short_hash}.json"
 case $cmd in
-    init|contract|round)
+    init|contract|round|land)
         mkdir -p "$branches_dir"
         exec 9>>"$ledger.lock"
         flock -x 9
@@ -779,6 +780,16 @@ PY
             fi
             cat "$ledger"
         fi
+        ;;
+    land)
+        base=main
+        if [ $# -ge 2 ] && [ "$1" = --base ]; then
+            base=$2
+            shift 2
+        fi
+        [ $# -eq 0 ] || { usage >&2; exit 2; }
+        has_python || { echo "branch: land requires python3" >&2; exit 1; }
+        python3 -IB "$here/retrieval/start.py" land "$ledger" "$base"
         ;;
     list)
         if [ ! -d "$branches_dir" ]; then

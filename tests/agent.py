@@ -1264,6 +1264,115 @@ echo "ok: $* log: $path"
         self.call("bin/branch","round","--sha",self.call("git","rev-parse","HEAD").strip(),"runner","PASS","make verify")
         self.assertIn("direct attestation: make verify",self.agent("log","resume"))
 
+    def test_land(self):
+        """One command checks acceptance, evidence and base, then fast-forwards and cleans up."""
+        self.env.update(AGENT_ROLE="runner",OPENCODE_SESSION_ID="checks")
+        home,base = self.repo,self.call("git","branch","--show-current").strip()
+        for key,value in (("user.name","T"),("user.email","t@example.org")):
+            self.call("git","config",key,value)
+        origin = home.parent/"origin.git"
+        self.call("git","init","-q","--bare",origin)
+        self.call("git","remote","add","origin",origin)
+        self.call("git","push","-q","origin",base)
+        cmd = "git diff --check"
+        def start(name,text,*options):
+            """A finished branch in its own worktree, not yet reviewed."""
+            self.repo = home
+            self.call("git","worktree","add","-q","-b",name,home.parent/name,base)
+            self.repo = home.parent/name
+            self.call("bin/branch","init","--items","1","--solo-reason","one fix",*options,"goal",cmd)
+            (self.repo/f"{name}.txt").write_text(text)
+            self.call("git","add",f"{name}.txt")
+            self.call("git","commit","-qm",name)
+            return self.call("git","rev-parse","HEAD").strip()
+        def check(sha):
+            key = self.agent("run","--format","check","--",*cmd.split()).split("log=")[1].split()[0]
+            self.call("bin/branch","round","--sha",sha,"--receipt",key,"runner","PASS",cmd)
+        def land(name,role="lead",**kw):
+            self.repo = home
+            saved = self.env.pop("AGENT_ROLE")
+            self.env["AGENT_ROLE"] = role
+            try:
+                return self.call("bin/branch","--branch",name,"land","--base",base,**kw)
+            finally:
+                self.env["AGENT_ROLE"] = saved
+        def head(ref):
+            return self.call("git","rev-parse",ref).strip()
+        sha = start("one","x\n")
+        old = land("one",fail=True)
+        self.assertIn("accepted nothing",old)
+        self.assertIn("no valid runner PASS",old)
+        self.repo = home.parent/"one"
+        check(sha)
+        self.call("bin/branch","round","--sha",sha,"reviewer","REJECT","bad")
+        self.assertIn("open reject at "+sha[:12],land("one",fail=True))
+        self.repo = home.parent/"one"
+        check(sha)
+        self.call("bin/branch","round","--sha",sha,"--clears",sha,"reviewer","ACCEPT","good")
+        # Anything after the accepted, checked commit has to be seen first.
+        (self.repo/"extra").write_text("x")
+        self.assertIn("dirty worktree",land("one",fail=True))
+        (home.parent/"one/extra").unlink()
+        self.assertNotEqual(head(base),sha)
+        self.assertIn("only the lead lands",land("one","worker",fail=True))
+        text = land("one")
+        self.assertIn(f"landed {sha} on {base}: 1 file changed",text)
+        self.assertIn("removed branch one and worktree",text)
+        self.assertIn(f"not pushed: git push origin {base}",text)
+        self.assertEqual(head(base),sha)
+        self.assertNotEqual(head("origin/"+base),sha)
+        self.assertTrue((home/"one.txt").is_file())
+        self.assertFalse((home.parent/"one").exists())
+        self.assertNotIn("one",self.call("git","branch"))
+        self.assertNotIn("goal",self.call("bin/branch","list"))
+        # The base moved: nothing lands on top of unseen commits, and nothing is removed.
+        two = start("two","y\n")
+        check(two)
+        self.call("bin/branch","round","--sha",two,"reviewer","ACCEPT","good")
+        three = start("three","z\n","--depends-on","two")
+        check(three)
+        self.call("bin/branch","round","--sha",three,"reviewer","ACCEPT","good")
+        self.assertIn("depends on two",land("three",fail=True))
+        land("two")
+        self.assertIn(f"{base} has commits this branch lacks",land("three",fail=True))
+        self.assertTrue((home.parent/"three/three.txt").is_file())
+        self.assertEqual(head(base),two)
+        # Somebody else pushed: seen although nobody fetched.
+        self.repo = home
+        self.call("git","clone","-q","-b",base,origin,home.parent/"other")
+        other = ("git","-C",home.parent/"other","-c","user.name=O","-c","user.email=o@example.org")
+        five = start("five","u\n")
+        check(five)
+        self.call("bin/branch","round","--sha",five,"reviewer","ACCEPT","good")
+        self.call(*other,"commit","-q","--allow-empty","-m","theirs")
+        self.call(*other,"push","-q","origin",base)
+        self.assertIn(f"origin/{base} has commits this branch lacks",land("five",fail=True))
+        self.call("git","remote","set-url","origin",home.parent/"gone.git")
+        self.call("git","update-ref",f"refs/remotes/origin/{base}",two)
+        self.assertIn("origin did not answer",land("five"))
+        # In the main worktree the branch goes, the folder stays.
+        self.call("git","switch","-qc","here")
+        self.call("bin/branch","init","--items","1","--solo-reason","here","goal",cmd)
+        self.call("bin/branch","round","--sha",five,"reviewer","ACCEPT","good")
+        self.assertIn("removed branch here\n",land("here"))
+        self.assertEqual(self.call("git","branch","--show-current").strip(),base)
+        # Part of a landed branch: only its acceptance counts, then it is cleaned up.
+        four = start("four","v\n")
+        self.call("git","switch","-qc","joint")
+        self.call("bin/branch","init","--items","1","--solo-reason","joint","goal",cmd)
+        check(four)
+        self.call("bin/branch","round","--sha",four,"reviewer","ACCEPT","good")
+        self.call("git","-C",home,"worktree","add","-q",home.parent/"part","four")
+        land("joint")
+        self.repo = home.parent/"part"
+        self.call("bin/branch","init","--force","--items","1","--solo-reason","part","goal",cmd)
+        self.assertIn("accepted nothing",land("four",fail=True))
+        self.repo = home.parent/"part"
+        self.call("bin/branch","round","--sha",four,"reviewer","ACCEPT","good")
+        self.assertIn("already included",land("four"))
+        self.assertFalse((home.parent/"part").exists())
+        self.assertIn("no ledger",land(base,fail=True))
+
     def test_imports(self):
         keys = []
         for kind in ("profile","json","jsonl","log"):

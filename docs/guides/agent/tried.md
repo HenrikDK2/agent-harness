@@ -15,6 +15,7 @@
 - Printing each path once in `grep` results: 2.4% of tool text, about 0.4% of cost.
 - RTK's documented output rules, replayed over all recorded results: at most 0.55% of a Sonnet run and 0.91% of a Haiku run.
 - Repeated text in what agents write: about 10%, so little is left to save there.
+- Upper bounds from 60 Sonnet and 56 Haiku runs, so not built: edits by line number 1.6% and 1.8%, merging look-only steps 1.0% and 1.7%, result text that no later step uses 3.9% and 2.1%.
 
 **Slower, but kept:** sorted `find` in 2,000 files, 14 → 28 ms.
 
