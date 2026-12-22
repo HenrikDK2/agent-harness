@@ -30,6 +30,14 @@ The installer adds the shared rules under `.agent-harness/`. Agents read those r
 
 You can also ask for a [bug and performance pass](docs/agents/workflows/bugs-and-perf.md), an [architecture check](docs/agents/workflows/architecture-drift.md), or a [faster build and test loop](docs/agents/workflows/dev-speed.md). These run only when requested.
 
+### Cloud sessions
+
+The startup hook detects Claude Code cloud sessions. There, large tasks and slow test runs get [their own cloud VM](docs/agents/rules/cloud.md); lookups, reviews and small fixes stay in the lead's VM. Locally, every sub-agent runs as usual and startup prints nothing extra.
+
+Set `HARNESS_CLOUD=1` to turn this on with another provider, or `HARNESS_CLOUD=0` to turn it off. Another provider needs its own tool for starting cloud agents and must pass the hook's output to the agent; neither is tested outside Claude Code. OpenCode always uses ordinary sub-agents.
+
+If you installed before this feature, add "cloud workers push only their briefed branch" to the push rule in your `AGENTS.md`. If a cloud session starts without `.agent-harness/`, run `git submodule update --init .agent-harness` in the environment's setup script.
+
 See [bin/agent](docs/guides/agent/README.md) for search and test logs, [docs](docs/README.md) for the full guide and [installer options](install.sh) for global setup.
 
 Copyright (c) 2026 HenrikDK2 · [PolyForm Noncommercial License 1.0.0](LICENSE)

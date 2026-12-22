@@ -106,6 +106,23 @@ print_workflows() {
   done
 }
 
+# HARNESS_CLOUD (1/0) wins; otherwise a provider's own marker decides. Add verified markers here only.
+is_cloud() {
+  case "${HARNESS_CLOUD:-}" in
+    1) return 0 ;;
+    0) return 1 ;;
+  esac
+  [ "${CLAUDE_CODE_REMOTE:-}" = "true" ]  # Claude Code cloud sessions
+}
+
+# One line, cloud only: local sessions pay nothing, and only a dispatching lead opens the file.
+cloud_note() {
+  cloud_doc="${1%/}/docs/agents/rules/cloud.md"
+  if is_cloud && [ -f "$cloud_doc" ]; then
+    printf 'Cloud session. Lead only: read %s before dispatch.' "${cloud_doc#./}"
+  fi
+}
+
 # Fetch only in a dedicated clean checkout.
 if [ "${AGENT_HARNESS_NO_SYNC:-}" != "1" ] && [ -e "$dir/.git" ]; then
   status=$(git -C "$dir" status --porcelain 2>/dev/null) || status="dirty"
@@ -121,6 +138,18 @@ fi
 
 if [ "$json_out" -eq 0 ]; then
   print_workflows "$dir"
+  note=$(cloud_note "$dir")
+  [ -z "$note" ] || printf '%s\n' "$note"
+else
+  # The path is the only variable part; one that needs JSON escaping gets no note.
+  note=$(cloud_note "$dir" | LC_ALL=C tr '\001-\037' '"')
+  case "$note" in
+    ''|*[\"\\]*) ;;
+    *)
+      printf '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"%s"}}\n' "$note"
+      exit 0
+      ;;
+  esac
 fi
 
 exit_ok

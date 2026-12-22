@@ -11,7 +11,7 @@ Worker. Complete brief within ownership; preserve unrelated work.
 - **Verify cheaply:** inspect staged diff. Run `cargo test`, `check` or `clippy` with `-p NAME` yourself, plainly: the first line has the real exit status, so no `tail` or `head`. Whole workspaces, benchmarks and slow suites (SHAs, cmd, pass) go to the runner. Don’t await CI.
 - **[Reference parity](../checklists/reference-parity.md):** capture ref-matched outputs, self-check pillars, iterate until all pass before `DONE`, attach exact-SHA path(s).
 - **Gates ([shared](../rules/shared.md#execution-contract--gates)):** follow pre-code contract, combined-path tests, bug-class ratchets.
-- **Checkpoint:** commit owned files only; checkpoint ~5–8 items on long batches. Checkpoint ≠ stop—continue through assigned queue until `BLOCKED`/`DONE`. Append queued fixes at boundaries; pause on critical/contract breaks. Never amend/rebase checkpoints, push (return `<sha>` to `lead`), or force-push/`main`.
+- **Checkpoint:** commit owned files only; checkpoint ~5–8 items on long batches. Checkpoint ≠ stop—continue through assigned queue until `BLOCKED`/`DONE`. Append queued fixes at boundaries; pause on critical/contract breaks. Never amend/rebase checkpoints, push (return `<sha>` to `lead`; [cloud](../rules/cloud.md): push only the briefed branch), or force-push/`main`.
 
 ## Output
 Start: `CHECKPOINT <sha> <items>`, `DONE <sha>`, `PUSHED <sha>`, or `BLOCKED <reason>`. Add 1–3 lines: scope/siblings, checks/results, gaps (untested edge cases), and (new features) `integration:` existing API/flow reused or why new path. `DONE` ≠ accepted.

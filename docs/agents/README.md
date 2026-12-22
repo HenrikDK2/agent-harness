@@ -16,7 +16,7 @@ The [band](rules/token-quality.md#1-bands) sets model and effort for every role.
 
 ## Structure
 
-- **Rules:** [shared](rules/shared.md), [shared-shell](rules/shared-shell.md), [planning](rules/planning.md), [token-quality](rules/token-quality.md), [doc-audit](rules/doc-audit.md).
+- **Rules:** [shared](rules/shared.md), [shared-shell](rules/shared-shell.md), [planning](rules/planning.md), [token-quality](rules/token-quality.md), [doc-audit](rules/doc-audit.md), [cloud](rules/cloud.md) (cloud sessions only).
 - **Checklists:** [failure checklists](checklists/README.md), [common rejects](checklists/rejects.md).
 - **Workflows:** [Bugs & Performance](workflows/bugs-and-perf.md), [Architecture Drift & Duplication](workflows/architecture-drift.md), [Dev Loop Speed](workflows/dev-speed.md).
 - **Providers:** [OpenCode](providers/opencode.md), [Anthropic](providers/anthropic.md), [OpenAI](providers/openai.md), [Google](providers/google.md).

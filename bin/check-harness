@@ -193,6 +193,38 @@ with tempfile.TemporaryDirectory() as sync_td:
     if sync_json.returncode != 0 or sync_json.stdout.strip() != "{}":
         errors.append(f"bin/sync-harness --json must emit '{{}}', got rc={sync_json.returncode} out={sync_json.stdout!r}")
 
+    # Cloud detection: silent locally, one line in a cloud, override first, never for subagents.
+    cloud_doc = pathlib.Path(sync_td) / ".agent-harness/docs/agents/rules/cloud.md"
+    def sync_run(env, *flags, target=".agent-harness"):
+        run = subprocess.run([sync_bin, *flags, target], cwd=sync_td, capture_output=True, text=True,
+                             env={**sync_env_base, "AGENT_HARNESS_NO_SYNC": "1", **env})
+        if run.returncode != 0 or run.stderr:
+            errors.append(f"bin/sync-harness {flags} {env}: rc={run.returncode} err={run.stderr!r}")
+        return run.stdout
+    claude = {"CLAUDE_CODE_REMOTE": "true"}
+    if sync_run(claude) != sync_plain.stdout or sync_run(claude, "--json") != "{}\n":
+        errors.append("bin/sync-harness must not point to a missing cloud.md")
+    cloud_doc.parent.mkdir(parents=True)
+    shutil.copy(root / "docs/agents/rules/cloud.md", cloud_doc)
+    note = "Cloud session. Lead only: read .agent-harness/docs/agents/rules/cloud.md before dispatch."
+    for env, cloud in (
+        ({}, False), (claude, True), ({"CLAUDE_CODE_REMOTE": "false"}, False), ({"CLAUDE_CODE_REMOTE": ""}, False),
+        ({"HARNESS_CLOUD": "1"}, True), ({"HARNESS_CLOUD": "0"}, False), ({"HARNESS_CLOUD": "yes"}, False),
+        ({**claude, "HARNESS_CLOUD": "0"}, False), ({**claude, "HARNESS_CLOUD": ""}, True), ({**claude, "HARNESS_CLOUD": "yes"}, True),
+    ):
+        if sync_run(env) != sync_plain.stdout + (note + "\n" if cloud else ""):
+            errors.append(f"bin/sync-harness cloud line wrong for {env}")
+        want = {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": note}} if cloud else {}
+        if json.loads(sync_run(env, "--json")) != want:
+            errors.append(f"bin/sync-harness --json cloud output wrong for {env}")
+    for sub in ({"AGENT_ROLE": "worker"}, {"CLAUDE_SUBAGENT": "1"}):
+        if sync_run({**claude, **sub}) or sync_run({**claude, **sub}, "--json") != "{}\n":
+            errors.append(f"bin/sync-harness cloud line must stay silent for {sub}")
+    for odd in ('quo"te', "back\\slash", "new\nline"):
+        shutil.copytree(pathlib.Path(sync_td) / ".agent-harness", pathlib.Path(sync_td) / odd)
+        if sync_run(claude, "--json", target=odd) != "{}\n":
+            errors.append(f"bin/sync-harness --json must skip unescapable path {odd!r}")
+
 # Provider tables parity
 for prov in ("anthropic.md", "google.md", "openai.md"):
     p = root / "docs/agents/providers" / prov

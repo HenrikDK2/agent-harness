@@ -1,0 +1,16 @@
+# Cloud sub-agents
+
+For `lead` in a cloud session. A VM starts cold and re-reads its rules: it buys parallel CPU, RAM and disk, never tokens.
+
+| Work | Runs in |
+| --- | --- |
+| `worker` batches; `runner` with slow builds, suites or benchmarks | Own VM |
+| `scout`, `reviewer`, small checks and fixes | Your VM, as ordinary sub-agents |
+
+**Spawn (Claude):** `create_session` (claude-code-remote) with `source_url`, `source_revision`, a new `claude/<topic>` as `outcome_branch`, and the [band's](token-quality.md#1-bands) `model` and `effort`. Other hosts: their own cloud spawn tool. Missing, refused or failed: use an ordinary sub-agent; never retry.
+
+**Before:** the VM sees pushed commits only. Push the base branch if the remote lacks it.
+
+**Brief:** after the band line write `role: <role>, not lead; spawn no agents or sessions` (the VM also sees the cloud marker). Add the base SHA, the rule files to read, permission for a `worker` to push `outcome_branch` only (runners never push), and your session ID (`get_session` without an ID) for its `send_message` report: `DONE <sha> <branch>` or `BLOCKED <reason>`.
+
+**After:** end your turn; never poll. Fetch the branch, check the SHA, then record the round in your own `bin/branch`: ledgers do not cross VMs. Send fixes to the same session, not a new one.
