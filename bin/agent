@@ -72,6 +72,19 @@ require_file() {
     fi
 }
 
+# Every -g counts, as in rg. $globs is a list of quoted words for eval.
+add_glob() {
+    [ -n "$1" ] || return 0
+    case $1 in
+        *[/{]* | !*) glob=$1 ;;    # not a plain file name pattern, so grep cannot take it
+        *) [ -n "$glob" ] || glob=$1 ;;
+    esac
+    case $1 in
+        *\'*) globs="$globs $glob_flag'$(printf '%s' "$1" | sed "s/'/'\\\\''/g")'" ;;
+        *) globs="$globs $glob_flag'$1'" ;;
+    esac
+}
+
 # Independent ranges from several files under one shared cap. Bad operands do not hide good ones.
 read_many() {
     LC_ALL=C awk -v max_bytes="$MAX_BYTES" -v max_lines="$MAX_LINES" '
@@ -353,11 +366,13 @@ case $cmd in
         pattern=
         flags=
         glob=
+        globs=
         missed=
         named=0
         before=0
         after=0
         counts=0
+        if command -v rg >/dev/null 2>&1; then have_rg=1; glob_flag='-g '; else have_rg=0; glob_flag=--include=; fi
         left=$#
         # Options are the few that rg and grep share. Anything else first is the pattern.
         while [ "$left" -gt 0 ]; do
@@ -401,11 +416,11 @@ case $cmd in
                     left=$((left - 1))
                     case $arg in
                         --path | --scope) set -- "$@" "$value"; named=1 ;;
-                        *) glob=$value ;;
+                        *) add_glob "$value" ;;
                     esac
                     continue
                     ;;
-                --glob=* | --include=*) glob=${arg#*=}; continue ;;
+                --glob=* | --include=*) add_glob "${arg#*=}"; continue ;;
                 --)
                     if [ -z "$pattern" ] && [ "$left" -gt 0 ]; then
                         pattern=$1
@@ -427,7 +442,7 @@ case $cmd in
             else
                 case $arg in
                     -*) echo "agent: unsupported option: $arg; find takes -i -F -w -l -A N -B N -C N -g GLOB" >&2; exit 2 ;;
-                    *[\*\?]*) glob=${arg#./} ;;
+                    *[\*\?]*) add_glob "${arg#./}" ;;
                     *) missed=1; missing path "$arg" ;;
                 esac
             fi
@@ -435,6 +450,10 @@ case $cmd in
         [ -n "$pattern" ] || { echo "agent: pattern must not be empty" >&2; exit 2; }
         for arg in "$@"; do
             [ -e "$arg" ] || { missing path "$arg"; exit 1; }
+            case $arg in
+                /dev/* | /proc/*) ;;
+                *) [ ! -p "$arg" ] || { echo "agent: not a regular file: $arg" >&2; exit 1; } ;;
+            esac
         done
         if [ $# -eq 0 ]; then
             # Never widen a search whose named path is missing.
@@ -473,6 +492,15 @@ case $cmd in
                     nf++
                     name[nf] = path
                     held[nf] = count[nf] = 0
+                }
+                function binary(path) {
+                    if (path in opaque) return
+                    opaque[path] = 1
+                    if (++no <= 3) opaques = opaques (no > 1 ? ", " : "") (length(path) > 60 ? "..." substr(path, length(path) - 56) : path)
+                }
+                # On its own when nothing else matched, so the result is never empty.
+                function note_binary() {
+                    if (no) print "... [binary files also match, not shown: " opaques (no > 3 ? ", +" (no - 3) " more" : "") "]"
                 }
                 function put(text) { print text; bytes += length(text) + 1 }
                 # Matches with the lines around them, then plain rows once most of the room is used.
@@ -538,7 +566,6 @@ case $cmd in
                 }
                 BEGIN {
                     single = ENVIRON["AGENT_FIND_FILE"]
-                    skip = length(single) + 2
                     limit = max_bytes - 130    # room for the trailer
                     most = 20000
                     fresh = 1
@@ -546,16 +573,27 @@ case $cmd in
                     if (single != "") start_file(single)
                 }
                 {
-                    if (single != "") $0 = substr($0, 1, skip - 1) == single ":" ? substr($0, skip) : $0
-                    else if (form == "rg") {
-                        # --heading: a path, its rows, then an empty line.
+                    if (form == "grep") {
+                        if (/^Binary file .* matches$/) { binary(substr($0, 13, length($0) - 20)); next }
+                        if (single == "") {
+                            # The path, \001, then the row. A path may hold a newline.
+                            if (!(cut = index($0, "\001"))) { part = part $0 "\n"; next }
+                            path = part substr($0, 1, cut - 1)
+                            part = ""
+                            $0 = substr($0, cut + 1)
+                            if (!nf || path != current) start_file(path)
+                        }
+                    } else {
+                        # --heading: a path, its rows, then an empty line. One file has rows only.
                         if ($0 == "") { fresh = 1; next }
-                        if (fresh) { start_file($0); fresh = 0; next }
-                    } else if (match($0, /:[0-9]+:/)) {
-                        path = substr($0, 1, RSTART - 1)
-                        if (!nf || path != current) start_file(path)
-                        $0 = substr($0, RSTART + 1)
-                    } else if (!nf) start_file(".")
+                        if (!/^[0-9]+:/ || (fresh && single == "")) {
+                            if (match($0, /:? ?(binary file matches|WARNING: stopped searching binary file after match) \(found .*\)$/))
+                                binary(single != "" ? single : substr($0, 1, RSTART - 1))
+                            else if (fresh) { start_file($0); fresh = 0 }
+                            else if (single == "" && !again) current = name[nf] = name[nf] "\n" $0    # a newline in the name
+                            next
+                        }
+                    }
                     if (again) next
                     total++
                     count[nf]++
@@ -579,13 +617,15 @@ case $cmd in
                     thin[nf, i] = head window($0, col, 240)
                 }
                 END {
-                    if (!total) exit 1
+                    if (no) limit -= length(opaques) + 60
+                    if (!total) { note_binary(); exit !no }
                     if (counts) {
                         for (f = 1; f <= nf && bytes + length(name[f]) + 10 < limit; f++) put(count[f] " " name[f])
                         if (f <= nf || total > most) printf "... [truncated: %d of %s files]\n", f - 1, (total > most ? nf "+" : nf)
+                        note_binary()
                         exit
                     }
-                    if (blocks) { around(); exit }
+                    if (blocks) { around(); note_binary(); exit }
                     c = max
                     narrow = 0
                     if (total > max || cost(wide, max) > limit) {
@@ -629,11 +669,11 @@ case $cmd in
                         if (single == "") printf "... [truncated: %d of %s matches, %s of %s files; narrow pattern or path]\n", printed, row, f - 1, (total > most ? nf "+" : nf)
                         else printf "... [truncated: capped at %s; %d of %s shown]\n", (printed < max ? max_bytes " bytes" : max " matches"), printed, row
                     }
+                    note_binary()
                 }'
         }
         # Tracked folders such as .github count. An installed harness does only when named.
         case " $*" in *.agent-harness*) harness=.git ;; *) harness=.agent-harness ;; esac
-        if command -v rg >/dev/null 2>&1; then have_rg=1; else have_rg=0; fi
         if [ "$have_rg" -eq 0 ]; then
             case $glob in *[/{]* | !*) echo "agent: without rg, -g takes a file name pattern such as *.py" >&2; exit 2 ;; esac
         fi
@@ -643,12 +683,15 @@ case $cmd in
             if [ "$have_rg" -eq 1 ]; then
                 # Sorted output keeps identical calls identical; parallel traversal does not.
                 if [ -n "$single" ]; then
-                    rg $flags -n -H --no-heading --column --color=never -- "$pattern" "$@" 2>"$errf" | show_matches rg || find_rc=$?
+                    rg --no-config $flags -n --no-filename --no-heading --column --color=never -- "$pattern" "$@" 2>"$errf" | show_matches rg || find_rc=$?
                 else
-                    rg $flags -n --heading --column --sort=path --hidden ${glob:+-g "$glob"} -g '!.git' -g "!$harness" --color=never -- "$pattern" "$@" 2>"$errf" | show_matches rg || find_rc=$?
+                    # --binary: a match behind a NUL byte is named, not dropped.
+                    eval 'rg --no-config $flags -n --heading --column --sort=path --hidden --binary '"$globs"' -g "!.git" -g "!$harness" --color=never -- "$pattern" "$@" 2>"$errf"' | show_matches rg || find_rc=$?
                 fi
             else
-                grep $flags -rnEH ${glob:+--include="$glob"} --color=never --exclude-dir=.git --exclude-dir="$harness" -- "$pattern" "$@" 2>"$errf" | show_matches grep || find_rc=$?
+                # A NUL ends each path, so a name such as a:7:b stays whole. Not every awk can read NUL.
+                if [ -n "$single" ]; then name=-h; else name=-H; fi
+                eval 'grep $flags -rnE $name --null '"$globs"' --color=never --exclude-dir=.git --exclude-dir="$harness" -- "$pattern" "$@" 2>"$errf"' | LC_ALL=C tr '\000' '\001' | show_matches grep || find_rc=$?
             fi
         }
         search "$@"

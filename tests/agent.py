@@ -299,6 +299,46 @@ class Consumer(unittest.TestCase):
         self.assertIn("no matches; files Git ignores",self.agent("find","no-such-term",fail=True))
         self.assertEqual(self.agent("find","no-such-term","lib.py",fail=True),"agent: no matches\n")
 
+    def without(self, *missing):
+        """A PATH with the usual tools except those named."""
+        tools = Path(tempfile.mkdtemp(dir=self.repo.parent))
+        for name in ("awk","cat","env","git","grep","head","ls","mktemp","python3","rm","sed","sh","tr","wc","rg"):
+            found = shutil.which(name,path="/usr/bin:/bin") or shutil.which(name)
+            if name not in missing and found:
+                (tools/name).symlink_to(found)
+        return str(tools)
+
+    def test_find_loses_nothing(self):
+        for name,body in (("a.rs",b"wyvern rs\n"),("b.ts",b"wyvern ts\n"),("it's.c",b"wyvern c\n"),("c.md",b"wyvern md\n")):
+            (self.repo/name).write_bytes(body)
+        path = self.env["PATH"]
+        for tools in (path,self.without("rg")):
+            self.env["PATH"] = tools
+            # Every -g counts, also as a bare operand.
+            self.assertEqual(sorted(self.agent("find","wyvern","-g","*.rs","--include=*.ts","-g","it's*").splitlines()),
+                             sorted(["@ ./a.rs","1:wyvern rs","@ ./b.ts","1:wyvern ts","@ ./it's.c","1:wyvern c"]))
+            self.assertEqual(sorted(self.agent("find","wyvern","*.md","*.rs","-l").splitlines()),["1 ./a.rs","1 ./c.md"])
+            # A name that looks like a row, or holds a newline, stays one name.
+            for name in ("7:1:odd","x:5:y","two\nlines"):
+                (self.repo/"odd").mkdir(exist_ok=True)
+                (self.repo/"odd"/name).write_text("oddity\n")
+                self.assertEqual(self.agent("find","oddity","odd"),f"@ odd/{name}\n1:oddity\n")
+                self.assertEqual(self.agent("find","oddity",f"odd/{name}"),f"odd/{name}:1:oddity\n")
+                (self.repo/"odd"/name).unlink()
+        self.env["PATH"] = path
+        # The user's own rg settings do not hide matches.
+        (self.repo/"rgrc").write_text("--max-count=0\n")
+        self.env["RIPGREP_CONFIG_PATH"] = str(self.repo/"rgrc")
+        self.assertIn("1:wyvern rs",self.agent("find","wyvern","a.rs","b.ts"))
+        self.assertIn("1:wyvern rs",self.agent("find","wyvern","a.rs"))
+        # A match behind a NUL byte is named, alone or next to others.
+        (self.repo/"nul.py").write_bytes(b"x\0\nzebra\n")
+        (self.repo/"late.py").write_bytes(b"zebra\n"+b"y"*70_000+b"\0\nzebra\n")
+        note = "... [binary files also match, not shown: ./late.py, ./nul.py]\n"
+        self.assertEqual(self.agent("find","zebra"),"@ ./late.py\n1:zebra\n"+note)
+        self.assertEqual(self.agent("find","zebra","-C","1","-g","nul*"),note.replace("./late.py, ",""))
+        self.assertEqual(self.agent("find","zebra","nul.py"),"... [binary files also match, not shown: nul.py]\n")
+
     def test_read_edges(self):
         text = "x\n"+"é"*9_000+"end\nlast\n"
         (self.repo/"wide.txt").write_text(text)
