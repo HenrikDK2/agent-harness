@@ -1002,6 +1002,14 @@ echo 'test result: ok. 1 passed; 0 failed; 0 ignored;'
             check("shell","bin/agent find word")
             check("shell","git diff 1234abcd..abcd1234")
             check("read","AGENTS.md")
+            const dispatch = extra => {
+              const input = {agent:"worker",prompt:"x",...extra}
+              const done = hooks["execute.before"]({sessionID:"dispatch",agent:"lead",tool:"subagent",model:"anthropic/claude-opus-5-6",input})
+              return Promise.resolve(done).then(()=>input.model)
+            }
+            assert.match(await dispatch({}),/^anthropic.*sonnet/)
+            assert.match(await dispatch({band:3}),/^anthropic.*opus/)
+            assert.throws(()=>dispatch({band:9}),/invalid band/)
             await hooks["execute.after"]({sessionID:"test",tool:"read",status:"completed",result:{content:"archived evidence"}})
             const fs = await import("node:fs")
             const file = "target/agent-records/test.jsonl"

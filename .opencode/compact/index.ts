@@ -503,7 +503,8 @@ export default Plugin.define({
             return watch()
           })
       }
-      if (!verdict.blocked && isExecTool(tool)) return watch()
+      // Not isExecTool: that counts subagents too, which are routed below.
+      if (!verdict.blocked && (tool === "shell" || tool === "bash")) return watch()
       if (verdict.blocked) {
         const wrapped = verdict.command === "agent run" && typeof input?.command === "string"
           ? wrappedCargo(input.command) : undefined
