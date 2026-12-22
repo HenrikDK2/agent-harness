@@ -197,9 +197,9 @@ with tempfile.TemporaryDirectory() as sync_td:
 for prov in ("anthropic.md", "google.md", "openai.md"):
     p = root / "docs/agents/providers" / prov
     text = p.read_text(encoding="utf-8")
-    for role in expected_roles:
-        if not re.search(rf'(?m)^\|\s*{re.escape(role)}\s*\|', text):
-            errors.append(f"provider table missing role '{role}': {p}")
+    for band in range(1,6):
+        if not re.search(rf'(?m)^\|\s*{band}\s*\|\s*`', text):
+            errors.append(f"provider table missing band {band}: {p}")
 
 # Number parity (200k compact, 90k Haiku cliff, 400 lines / 8,000 bytes tool caps)
 logic_text = (root / ".opencode/compact/logic.ts").read_text(encoding="utf-8")
