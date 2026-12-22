@@ -613,7 +613,7 @@ export const supportedCargo = (command: string): boolean => {
   if (!/^(?:bin\/run )?cargo test(?: [A-Za-z0-9_:.,=+-]+)*$/.test(command)) return false
   for (const arg of command.replace(/^bin\/run /,"").split(" ").slice(2)) {
     if (arg === "--") break
-    if (/^(?:--config|--manifest|--target-dir|--lockfile|--no-run|--help|--version|-h$|-Z|-C|\+|@)/.test(arg)) return false
+    if (/^(?:--config|--manifest|--target-dir|--lockfile|--no-run|--help|--version|--fix|--artifact-dir|--out-dir|-h$|-Z|-C|\+|@)/.test(arg)) return false
   }
   return true
 }
@@ -631,7 +631,7 @@ export const supportedCheck = (command: string): boolean => {
   if (/^(?:node --test|python3 -m unittest)(?: |$)/.test(command)) return true
   if (command==="cargo fmt --check") return true
   if (!/^(?:bin\/run )?cargo (?:build|check|clippy|nextest run|metadata(?=.* --no-deps(?: |$)))(?: |$)/.test(command)) return false
-  return !/ (?:--config|--manifest|--target-dir|--lockfile|--no-run|--help|--version|-h|-Z|-C|\+)/.test(command)
+  return !/ (?:--config|--manifest|--target-dir|--lockfile|--no-run|--help|--version|--fix|--artifact-dir|--out-dir|-h|-Z|-C|\+)/.test(command)
 }
 
 export const checkInspection = (tool: string, input?: Record<string, unknown>, mayEdit = false, walks?: Walk[]): ShellGuardResult => {

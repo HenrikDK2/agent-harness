@@ -11,7 +11,7 @@ def adapter(argv: list[str]) -> str:
             if arg=="--":
                 break
             if arg.startswith(("--config","--manifest","--target-dir","--lockfile","--no-run",
-                               "--help","--version","-h","-Z","-C","+","@")):
+                               "--help","--version","--fix","--artifact-dir","--out-dir","-h","-Z","-C","+","@")):
                 return ""
         if args[1]=="test":
             return "cargo-test"

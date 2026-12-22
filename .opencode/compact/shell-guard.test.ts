@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { checkShellCommand, checkInspection, wrappedCargo } from "./shell-guard.ts"
+import { checkShellCommand, checkInspection, supportedCheck, wrappedCargo } from "./shell-guard.ts"
 
 test("runs read-only inspection that the output cap bounds", () => {
   for (const cmd of [
@@ -130,4 +130,11 @@ test("says when bin/agent run is the wrong tool", () => {
   for (const command of ["bin/agent run -- python -m pytest -q", "bin/agent run --help", "bin/agent run python x.py | tail -3"])
     assert.match(why(command), /Run this command directly/, command)
   for (const command of ["bin/agent run --format cargo-test -- cargo test", "bin/agent run", "bin/agent 'run' x"]) assert.match(why(command), /Runner only/, command)
+})
+
+test("cargo forms that write elsewhere are not checks", () => {
+  // Same list as adapter() in bin/retrieval/checks.py.
+  for (const command of ["cargo clippy --fix", "cargo clippy --fix --allow-dirty", "cargo build --artifact-dir=out", "cargo build --out-dir out"])
+    assert.equal(supportedCheck(command), false, command)
+  assert.equal(supportedCheck("cargo clippy --all-targets"), true)
 })
