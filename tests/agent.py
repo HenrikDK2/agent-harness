@@ -354,6 +354,12 @@ class Consumer(unittest.TestCase):
         self.assertEqual(got,"é"*9_000+"end\n3: last\n")
         (self.repo/"rows.txt").write_text("y"*99+"\n"+("z"*99+"\n")*200)
         self.assertRegex(self.agent("read","rows.txt","1-150"),r"pass 7\d-150 to continue")
+        # A line cap is always said, with or without an end.
+        (self.repo/"long.txt").write_text("".join(f"{i}\n" for i in range(1,402)))
+        for args in ((),("1-",),("1",),("1-401",)):
+            self.assertTrue(self.agent("read","long.txt",*args).endswith("400: 400\n... [truncated: capped at 400 lines; pass 401 as next start]\n"),args)
+        for args in (("2-",),("1-400",),("401-",)):
+            self.assertNotIn("truncated",self.agent("read","long.txt",*args),args)
         (self.repo/"blob").write_bytes(b"\x7fELF\x00\x01"*10)
         self.assertIn("binary file, 60 bytes",self.agent("read","blob",fail=True))
         self.agent("read","wide.txt","1-1","--column","0",fail=True)

@@ -237,7 +237,8 @@ case $cmd in
         open_end=0
         if [ $# -eq 1 ]; then
             start=1
-            end=$MAX_LINES
+            end=
+            open_end=1
         elif [ $# -eq 2 ]; then
             case $2 in
                 *-*)
@@ -300,8 +301,8 @@ case $cmd in
                 exit 2
             }
             cap_end = add_lines(s, max_lines - 1)
-            capped_lines = e != "" && before(cap_end, e)
-            if (e == "" || capped_lines) e = cap_end
+            capped_lines = e == "" || before(cap_end, e)
+            if (capped_lines) e = cap_end
             first = s + 0
             last = e + 0
             column += 0
