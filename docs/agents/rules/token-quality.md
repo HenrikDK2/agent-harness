@@ -1,6 +1,6 @@
 # Token and quality rules
 
-Group before routing; [batch verification](verification.md).
+Group before routing; [batch verification](planning.md#verification-and-fixes).
 
 ## 1. Bands
 The role sets the instructions, the band sets model and effort. Stay on the lead's provider unless the user says otherwise.

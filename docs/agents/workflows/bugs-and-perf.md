@@ -12,7 +12,7 @@ Lazy-loaded, resumable workflow; never auto-start. Skip intro if requested.
 
 ## 1. Baseline
 - Record `worktree`, `branch`, `baseline` SHA; verify ancestry/diff; sync behind `.agent-harness/` pins; preserve unrelated work.
-- Record `baseline_failures` once ([verification](../rules/verification.md)).
+- Record `baseline_failures` once ([verification](../rules/planning.md#verification-and-fixes)).
 
 ## 2. Discovery & research
 | Track | Rule |
