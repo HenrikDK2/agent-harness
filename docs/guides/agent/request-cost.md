@@ -15,7 +15,7 @@ System text grew by at most 162 bytes per role.
 
 **The guard runs bounded commands instead of refusing them.** Blind trial, 6 tasks, 18 Haiku runs per arm, emulated outside OpenCode ([prices](../../../tests/trial_cost.py)): median cost −21% (0.96¢ → 0.76¢), mean steps 8.6 → 6.1 (p < 0.001), runs with a refusal 14 → 2, all answers correct. Not tested on Sonnet or Opus.
 
-**Search results name the enclosing function.** Two tasks, 16 blind Haiku runs per arm, all correct: "who calls this" cost 0.78¢ → 0.56¢ (median, p = 0.008). Finding code from a description: no change.
+**Search results name the enclosing function.** Two tasks, 16 blind Haiku runs per arm, all correct: "who calls this" cost 0.78¢ → 0.56¢ (median, p = 0.008). Sonnet, 4 runs per arm: 6.87¢ → 5.94¢ (p = 0.11). Finding code from a description: no change.
 
 **Earlier trials: no proven saving.** [Test A](paid-test.md): median cost 0% on Sonnet, +6% on Haiku.
 
@@ -31,8 +31,8 @@ System text grew by at most 162 bytes per role.
 - **Short tool descriptions** for Astra and Claude, when the host's text matches a known hash.
 - **MCP list and read tools** leave subagents if the config names no MCP server, even a disabled one.
 - **`git ls-files`** is grouped by folder with every name kept, up to 2,000 bytes.
-- **Search hits** (up to 30) in code files end with `src/a.py: 12 in Store.load`, if each line matches the file.
-- **Cut results** name up to 8 hidden lines that differ from the rest, or failures after a failed command.
+- **Search hits** (up to 30) in code end with `src/a.py: 12 in Store.load`.
+- **Cut results** name up to 8 odd hidden lines, or failures after a failed command.
 - **Broken edits** in Python, shell, JavaScript or TypeScript add `new syntax error: PATH:LINE MESSAGE`. Project code never runs.
 
 [Tried without gain](tried.md) · [Longer cache life](cache.md#optional-longer-cache-life)

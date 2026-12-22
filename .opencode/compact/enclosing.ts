@@ -56,6 +56,7 @@ type Hit = { file: string; line: number; text: string }
 
 function parse(command: string, output: string): Hit[] | undefined {
   const hits: Hit[] = []
+  const seen = new Set<string>()
   let file = ""
   const named = command.match(/[\w@./+-]+\.\w+/g)?.filter(word => CODE.test(word)) ?? []
   const only = new Set(named).size === 1 ? named[0]! : ""
@@ -69,7 +70,12 @@ function parse(command: string, output: string): Hit[] | undefined {
     const short = long ? null : /^(\d+):(.*)$/.exec(row)
     const hit = long && !/^\d+$/.test(long[1]!) ? {file:long[1]!,line:+long[2]!,text:long[3]!}
       : short && (file || only) ? {file:file || only,line:+short[1]!,text:short[2]!} : undefined
-    if (hit && CODE.test(hit.file)) hits.push(hit)
+    if (!hit || !CODE.test(hit.file)) continue
+    // Two searches in one command often find the same lines, as "./a.py" and "a.py".
+    hit.file = path.normalize(hit.file)
+    const key = `${hit.file}:${hit.line}`
+    if (!seen.has(key)) hits.push(hit)
+    seen.add(key)
     if (hits.length > MAX_HITS) return
   }
   return hits

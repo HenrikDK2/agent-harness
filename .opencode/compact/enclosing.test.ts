@@ -79,7 +79,10 @@ test("notes come only from search hits that match the file", () => {
     assert.equal(enclosingNote(root,"bin/agent find use .","@ a.py\n4:use(1)\n5:use(2)\n8:use(3)\n"),note)
     assert.equal(enclosingNote(root,"cat list",all),"")
     assert.equal(enclosingNote(root,"grep -rn use .","a.py:4:        use(9)\na.py:99:x\ngone.py:1:use\n"),"")
-    assert.equal(enclosingNote(root,"grep -rn use .",("a.py:4:        use(1)\n").repeat(31)),"")
+    assert.equal(enclosingNote(root,"grep -rn use .",("a.py:4:        use(1)\n").repeat(31)),note.replace(/: .*$/,": 4 in A.one"))
+    assert.equal(enclosingNote(root,"bin/agent find use; grep -rn use .","@ ./a.py\n4:use(1)\n5:use(2)\n8:use(3)\n"+all),note)
+    const many = Array.from({length:31},(_,i)=>`a.py:${i+1}:x`).join("\n")
+    assert.equal(enclosingNote(root,"grep -rn use .",many+"\n"+all),"")
     assert.equal(enclosingNote(root,undefined,all),"")
   } finally {
     rmSync(root,{recursive:true})
