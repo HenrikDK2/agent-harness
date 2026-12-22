@@ -13,5 +13,8 @@
 - **A rule to think briefly and not re-check** (16 vs 16 Haiku runs): cost +1%, p = 0.84.
 - **[Test A](paid-test.md)**, an earlier set of changes: median cost 0% on Sonnet, +6% on Haiku.
 - Printing each path once in `grep` results: 2.4% of tool text, about 0.4% of cost.
+- Repeated text in what agents write: about 10%, so little is left to save there.
 
 **Slower, but kept:** sorted `find` in 2,000 files, 14 → 28 ms.
+
+**Works, not applied:** Sonnet at `medium` effort instead of `high`. Four hard edits and one review with 14 planted bugs, 12 runs each: mean cost −25% (p = 0.006), and all checks passed on both sides. The tasks never showed a quality gap, so harder work is untested.
