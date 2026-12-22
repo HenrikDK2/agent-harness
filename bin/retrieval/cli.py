@@ -717,6 +717,8 @@ def main():
             os.chdir(here)
             text = present(run(plain(sys.argv[1:]) or arguments()),budget,args.json)
         sys.stdout.write(text)
+    except KeyboardInterrupt:
+        sys.exit(130)
     except failures() as error:
         sys.stderr.write(present(["agent: "+str(error)],budget,"--json" in sys.argv,True))
         sys.exit(2)

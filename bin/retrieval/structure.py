@@ -133,44 +133,59 @@ def structured(text,lang,lines):
 
 
 def python(text):
+    """PERF: PARSE1 — walk without a call per node, and never enter names, constants or operators."""
     import ast
+    import warnings
+    warnings.simplefilter("ignore", SyntaxWarning)    # about the reader's code, not the query
     rows, edges = [], []
+    leaves = {ast.Name, ast.Constant, ast.Pass, ast.Break, ast.Continue}
+    plain = {"ctx", "op", "ops", "id", "attr", "name", "names", "type_comment", "level", "module", "conversion", "lineno"}
+    fields = {}
+    def dotted(node):
+        if type(node) is ast.Name:
+            return node.id
+        if type(node) is ast.Attribute and (value := dotted(node.value)):
+            return value+"."+node.attr
+        return ""
 
-    class Visitor(ast.NodeVisitor):
-        owner = ""
-
-        def declaration(self, node):
-            outer = self.owner
-            self.owner = (outer+"." if outer else "") + node.name
-            cls = isinstance(node, ast.ClassDef)
-            signature = ("class " + node.name if cls else "def " + node.name + "(" + ast.unparse(node.args) + ")")
-            if cls:
+    pending = [(ast.parse(text), "")]
+    while pending:
+        node, owner = pending.pop()
+        cls = type(node)
+        if cls in (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef):
+            outer = owner
+            owner = (outer+"." if outer else "") + node.name
+            if cls is ast.ClassDef:
+                signature = "class " + node.name
                 for base in node.bases:
-                    edges.append((self.owner, "base", ast.unparse(base), node.lineno))
-            elif node.returns:
-                signature += " -> " + ast.unparse(node.returns)
-            rows.append(item(node.name, self.owner, "class" if cls else "def",
+                    edges.append((owner, "base", ast.unparse(base), node.lineno))
+            else:
+                signature = "def " + node.name + "(" + ast.unparse(node.args) + ")"
+                if node.returns:
+                    signature += " -> " + ast.unparse(node.returns)
+            rows.append(item(node.name, owner, "class" if cls is ast.ClassDef else "def",
                              (node.decorator_list or [node])[0].lineno, node.end_lineno,
                              signature, ast.get_docstring(node) or "", outer))
-            self.generic_visit(node)
-            self.owner = outer
-
-        visit_FunctionDef = visit_AsyncFunctionDef = visit_ClassDef = declaration
-
-        def visit_Call(self, node):
+        elif cls is ast.Call:
             if isinstance(node.func, (ast.Name, ast.Attribute)):
-                edges.append((self.owner, "call", ast.unparse(node.func), node.lineno))
-            self.generic_visit(node)
-
-        def visit_Import(self, node):
-            for alias in node.names:
-                edges.append((self.owner, "import", alias.name, node.lineno))
-
-        def visit_ImportFrom(self, node):
-            for alias in node.names:
-                edges.append((self.owner, "import", "."*node.level + (node.module or "") + "." + alias.name, node.lineno))
-
-    Visitor().visit(ast.parse(text))
+                edges.append((owner, "call", dotted(node.func) or ast.unparse(node.func), node.lineno))
+        elif cls is ast.Import:
+            edges.extend((owner, "import", alias.name, node.lineno) for alias in node.names)
+            continue
+        elif cls is ast.ImportFrom:
+            edges.extend((owner, "import", "."*node.level + (node.module or "") + "." + alias.name, node.lineno)
+                         for alias in node.names)
+            continue
+        if cls not in fields:
+            fields[cls] = [name for name in cls._fields if name not in plain]
+        children = []
+        for name in fields[cls]:
+            value = getattr(node, name, None)
+            if type(value) is list:
+                children += [(child, owner) for child in value if type(child) not in leaves and isinstance(child, ast.AST)]
+            elif type(value) not in leaves and isinstance(value, ast.AST):
+                children.append((value, owner))
+        pending += reversed(children)
     return rows, edges, ""
 
 

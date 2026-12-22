@@ -143,6 +143,75 @@ class Retrieval(unittest.TestCase):
             cli["main"]()
         self.assertFalse(gc.isenabled())
 
+    def test_parse_work(self):
+        # PERF: PARSE1 — names and constants of Python are never visited; Rust visits only declarations, imports and calls.
+        import rust
+        import structure
+        text = "x = [1, 2, 3, a, b, c]\n"*300+"def f():\n    g.h(1)\n"
+        looked = []
+        with patch.object(structure,"getattr",lambda *a: looked.append(a[1]) or getattr(*a),create=True):
+            rows,edges,_ = structure.python(text)
+        self.assertEqual((len(rows),edges),(1,[("f","call","g.h",302)]))
+        self.assertLess(len(looked),300*6)
+        if rust.parser:
+            seen = []
+            def item(*args):
+                seen.append(args)
+                return args
+            rust.extract("const A: u8 = 1 + 2 * 3;\n"*100,item)
+            self.assertEqual(len(seen),100)
+            nested = "mod a { impl T for S { fn f() { g(h::<u8>()); struct X; } } fn t() { x.y() } }\nfn z() {}\n"
+            rows,edges,issue = rust.extract(nested,structure.item)
+            self.assertEqual([r["q"] for r in rows],["a","a.S","a.S.f","a.S.f.X","a.t","z"])
+            self.assertEqual(edges,[("a.S","base","T",1),("a.S.f","call","g",1),("a.S.f","call","h",1),("a.t","call","x.y",1)])
+
+    def test_index_shares_the_database(self):
+        # The write lock is taken per batch, never while files are parsed, and parsed files survive a stop.
+        import sqlite3
+        import structure
+        for i in range(40):
+            Path(f"f{i}.py").write_text(f"def f{i}(): pass\n")
+        path = self.db.db.execute("PRAGMA database_list").fetchone()[2]
+        real, calls = structure.parse, []
+        def parse(text, lang):
+            calls.append(1)
+            with sqlite3.connect(path,timeout=0) as other:
+                other.execute("INSERT OR REPLACE INTO sessions VALUES ('other','{}')")
+            other.close()
+            if len(calls)==30:
+                raise KeyboardInterrupt
+            return real(text,lang)
+        with patch("structure.parse",side_effect=parse), patch("store.time.monotonic",side_effect=range(0,10_000,3)):
+            with self.assertRaises(KeyboardInterrupt):
+                self.db.refresh()
+        self.assertGreaterEqual(self.db.db.execute("SELECT count(*) FROM cache").fetchone()[0],28)
+
+    def test_parallel_parse(self):
+        # PERF: PARSE2 — every core parses, with the result of one, also when workers die.
+        import store
+        jobs = [(f"k{i}",(f"def f{i}(): g({i})\n"*(i+1)).encode(),"python") for i in range(60)]
+        jobs += [("bad",b"\xff","python"),("doc",b"PK","docx")]
+        want = sorted(store.parse_one(*job) for job in jobs)
+        parsed = []
+        with patch("store.parse_one",side_effect=lambda *job,real=store.parse_one: parsed.append(job[0]) or real(*job)), \
+                patch("os.sched_getaffinity",return_value={0,1,2}):
+            self.assertEqual(sorted(store.parse_all(jobs,store.PARALLEL)),want)
+            self.assertEqual(parsed,[""] if sys.platform=="linux" else [job[0] for job in jobs])
+            parsed.clear()
+            self.assertEqual(sorted(store.parse_all(jobs,store.PARALLEL-1)),want)
+            self.assertEqual(len(parsed),len(jobs))
+        parent = os.getpid()
+        def dies(key,raw,lang,real=store.parse_one):
+            if key=="k30" and os.getpid()!=parent:
+                os._exit(9)
+            return real(key,raw,lang)
+        with patch("store.parse_one",side_effect=dies), patch("os.sched_getaffinity",return_value={0,1}):
+            self.assertEqual(sorted(store.parse_all(jobs,store.PARALLEL)),want)
+        with patch("os.fork",side_effect=OSError("no room")):
+            self.assertEqual(sorted(store.parse_all(jobs,store.PARALLEL)),want)
+        with self.assertRaises(ChildProcessError):
+            os.waitpid(-1,os.WNOHANG)
+
     def test_exact_priorities(self):
         path = "a.py"
         self.db.files = {path: dict(lang="python", issue="")}

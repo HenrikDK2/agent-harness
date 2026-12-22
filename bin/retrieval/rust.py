@@ -1,4 +1,5 @@
 """Use only the tested Rust grammar. Never download a parser on demand."""
+from functools import lru_cache
 from importlib.util import find_spec
 
 
@@ -11,32 +12,53 @@ def backend():
             return None
         from tree_sitter import Language, Parser
         import tree_sitter_rust
-        return Parser(Language(tree_sitter_rust.language()))
+        global LANGUAGE
+        LANGUAGE = Language(tree_sitter_rust.language())
+        return Parser(LANGUAGE)
     except (ImportError, PackageNotFoundError, ValueError):
         return None
 
 
+LANGUAGE = None
 parser = backend()
 KINDS = {"function_item":"fn", "function_signature_item":"fn", "macro_definition":"macro",
          **{k+"_item":k for k in ("struct","enum","impl","mod","trait","type","const","static","union")}}
 
 
+@lru_cache(None)
+def query():
+    from tree_sitter import Query
+    return Query(LANGUAGE,"[(use_declaration) (call_expression) "+" ".join(f"({name})" for name in KINDS)+"] @n")
+
+
 def extract(text, item):
-    root = parser.parse(text.encode()).root_node
+    """PERF: PARSE1 — the parser's own query finds the few nodes that matter; tests/retrieval_perf.py."""
+    from tree_sitter import QueryCursor
+    raw = text.encode()
+    root = parser.parse(raw).root_node
     rows, edges = [], []
-    pending = [(root,"")]
-    while pending:
-        node, owner = pending.pop()
+    # Outer nodes first. Each open item is (end, qualified name); None hides what an unnamed item holds.
+    nodes = sorted((node.start_byte,-node.end_byte,i,node) for i,node in
+                   enumerate(QueryCursor(query()).captures(root).get("n",())))
+    opened = [(len(raw)+1,"")]
+    for start,_,_,node in nodes:
+        while start>=opened[-1][0]:
+            opened.pop()
+        owner = opened[-1][1]
+        if owner is None:
+            continue
         line = node.start_point.row+1
         field = node.child_by_field_name
         if node.type in KINDS:
             kind = KINDS[node.type]
             name_node = field("type" if kind=="impl" else "name")
             if name_node is None:
+                opened.append((node.end_byte,None))
                 continue
             name = name_node.text.decode()
             parent = owner
             owner = (parent+"." if parent else "")+name
+            opened.append((node.end_byte,owner))
             if kind=="impl" and field("trait"):
                 edges.append((owner,"base",field("trait").text.decode(),line))
             body = field("body")
@@ -48,7 +70,7 @@ def extract(text, item):
                     docs.append(prev.text.decode().strip())
                 prev = prev.prev_named_sibling
             rows.append(item(name,owner,kind,line,node.end_point.row+1,
-                             " ".join(node.text[:end].decode(errors="ignore").split()),
+                             " ".join(raw[start:min(start+end,node.end_byte)].decode(errors="ignore").split()),
                              " ".join(reversed(docs)),parent))
         elif node.type=="use_declaration" and field("argument"):
             edges.append((owner,"import",field("argument").text.decode(),line))
@@ -57,5 +79,4 @@ def extract(text, item):
             if fn.type=="generic_function":
                 fn = fn.child_by_field_name("function") or fn
             edges.append((owner,"call",fn.text.decode()[:300],line))
-        pending.extend((child,owner) for child in reversed(node.named_children))
     return rows,edges,"parse-error" if root.has_error else ""

@@ -8,6 +8,7 @@ import re
 import sqlite3
 import stat
 import subprocess
+import time
 from pages import physical
 
 LIMIT = 2_000_000
@@ -174,6 +175,93 @@ class Row(dict):
         return value
 
 
+BATCH = 32_000_000      # source bytes held before parsing
+PARALLEL = 1_000_000    # below this, starting workers costs more than it saves
+
+
+def parse_one(key, raw, lang):
+    from structure import parse, BINARY
+    body = ""
+    try:
+        if lang in BINARY:
+            from extract import extract
+            text, issue = extract(raw, lang)
+            rows, edges, warning = parse(text, "markdown")
+            payload = rows, edges, issue+("; "+warning if warning else "")
+            body = digest(text)+"\n"+text
+        else:
+            payload = parse(raw.decode(), lang)
+    except UnicodeDecodeError:
+        payload = [], [], "encoding"
+    return key, json.dumps(payload), body, payload[2]
+
+
+def parse_all(jobs, load):
+    """Parse on every core. PERF: PARSE2 — tests/retrieval_perf.py.
+
+    Each worker owns one pipe and a fixed share, so a worker whose parent was killed fails its next write and ends.
+    Whatever a lost worker did not deliver is parsed here."""
+    import sys
+    cores = min(8, len(os.sched_getaffinity(0))) if sys.platform == "linux" else 1
+    left = {job[0]: job for job in jobs}
+    if load >= PARALLEL and cores > 1 and len(jobs) > 1:
+        for done in workers(jobs, min(cores, len(jobs))):
+            del left[done[0]]
+            yield done
+    for job in left.values():
+        yield parse_one(*job)
+
+
+def workers(jobs, count):
+    import pickle
+    import selectors
+    shares = [[] for _ in range(count)]
+    # Largest first and dealt back and forth, so the shares end up about equal.
+    for i, job in enumerate(sorted(jobs, key=lambda job: -len(job[1]))):
+        turn, place = divmod(i, count)
+        shares[place if turn % 2 == 0 else count-1-place].append(job)
+    parse_one("", b"", "rust")    # load the parsers once, before the split
+    pipes = {}
+    try:
+        for share in shares:
+            read, write = os.pipe()
+            try:
+                pid = os.fork()
+            except OSError:    # no room for another process
+                os.close(read)
+                os.close(write)
+                break
+            if not pid:
+                try:
+                    for other in (read, *pipes):
+                        os.close(other)
+                    with os.fdopen(write, "wb") as out:
+                        for job in share:
+                            frame = pickle.dumps(parse_one(*job))
+                            out.write(len(frame).to_bytes(8, "big")+frame)
+                            out.flush()
+                finally:
+                    os._exit(0)
+            os.close(write)
+            pipes[read] = pid
+        with selectors.DefaultSelector() as selector:
+            for read in pipes:
+                selector.register(read, selectors.EVENT_READ, bytearray())
+            while selector.get_map():
+                for slot, _ in selector.select():
+                    chunk, held = os.read(slot.fd, 1 << 20), slot.data
+                    if not chunk:
+                        selector.unregister(slot.fd)
+                    held += chunk
+                    while len(held) >= 8 and len(held) >= (end := 8+int.from_bytes(held[:8], "big")):
+                        yield pickle.loads(held[8:end])
+                        del held[:end]
+    finally:
+        for read, pid in pipes.items():
+            os.close(read)
+            os.waitpid(pid, 0)
+
+
 class Store:
     def __init__(self, sha="", scope=""):
         root = Path(os.fsdecode(git("rev-parse", "--show-toplevel").removesuffix(b"\n"))).resolve()
@@ -183,7 +271,7 @@ class Store:
         self.key = json.dumps([str(root), sha, scope])
         directory = cache_home()/"agent-peek"
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-        self.db = sqlite3.connect(directory/"index.sqlite", timeout=10)
+        self.db = sqlite3.connect(directory/"index.sqlite", timeout=30)
         self.db.executescript("""
             CREATE TABLE IF NOT EXISTS cache(id TEXT PRIMARY KEY, payload TEXT);
             CREATE TABLE IF NOT EXISTS manifests(id TEXT PRIMARY KEY, files TEXT);
@@ -200,6 +288,7 @@ class Store:
         self.exists = bool(row)
         self.data = {}
         self.parsed = 0
+        self.waiting, self.load = {}, 0
 
     def refresh(self, check=False, single=""):
         if single and (not self.exists or self.sha or self.scope and not within(single, self.scope)):
@@ -231,6 +320,7 @@ class Store:
             self.add(new, path, raw, oids[path], check)
         changed = sorted(p for p in set(new) | set(self.files) if new.get(p) != self.files.get(p))
         if not check:
+            self.settle()
             self.files = new
             # PERF: RET1 compare ordered JSON against the live row, not the
             # pre-scan snapshot. Empty first indexes still need a manifest.
@@ -258,24 +348,38 @@ class Store:
         info = files[path] = dict(key=key, hash=h, oid=oid, lang=lang)
         if check:
             return
+        if key in self.waiting:
+            self.waiting[key][2].append(info)
+            return
         cached = self.db.execute("SELECT payload FROM cache WHERE id=?", (key,)).fetchone()
         if cached and self.db.execute(CHECK_PAYLOAD, (key,)).fetchone():
             info["issue"] = json.loads(cached[0])[2]
             return
-        try:
-            if lang in BINARY:
-                from extract import extract
-                text,issue = extract(raw,lang)
-                rows,edges,warning = parse(text,"markdown")
-                payload = rows,edges,issue+("; "+warning if warning else "")
-                self.db.execute("INSERT OR REPLACE INTO renditions VALUES (?,?)",(key,digest(text)+"\n"+text))
-            else:
-                payload = parse(raw.decode(), lang)
-        except UnicodeDecodeError:
-            payload = [], [], "encoding"
-        info["issue"] = payload[2]
-        self.db.execute("INSERT OR REPLACE INTO cache VALUES (?,?)", (key, json.dumps(payload)))
-        self.parsed += 1
+        self.waiting[key] = raw, lang, [info]
+        self.load += len(raw)
+        if self.load > BATCH:
+            self.settle()
+
+    def settle(self):
+        """Parse what waits. Writes go in short transactions: others can work meanwhile, and a stopped run keeps its progress."""
+        waiting, self.waiting, load, self.load = self.waiting, {}, self.load, 0
+        jobs = [(key, raw, lang) for key, (raw, lang, _) in waiting.items()]
+        fresh, weight, flushed = [], 0, time.monotonic()
+        def flush():
+            self.db.executemany("INSERT OR REPLACE INTO cache VALUES (?,?)", [row[:2] for row in fresh])
+            self.db.executemany("INSERT OR REPLACE INTO renditions VALUES (?,?)", [(k, body) for k, _, body in fresh if body])
+            self.db.commit()
+        for key, payload, body, issue in parse_all(jobs, load):
+            for info in waiting[key][2]:
+                info["issue"] = issue
+            fresh.append((key, payload, body))
+            weight += len(payload)+len(body)
+            self.parsed += 1
+            if weight > 8_000_000 or time.monotonic()-flushed > 2:
+                flush()
+                fresh, weight, flushed = [], 0, time.monotonic()
+        if fresh:
+            flush()
 
     def source(self, path, *, read_blob=None):
         if path not in self.data:
