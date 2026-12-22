@@ -35,4 +35,12 @@ In 8 blind Haiku runs with jcodemunch indexed and described in the prompt, no ag
 
 Not taken: MCP servers and proxies (schemas in every request), embeddings (network or a model), and compact encodings that need a legend.
 
-Not run: srcwalk, RTK, Serena, codegraph. Their figures are their authors' own.
+## Published by others, not measured here
+
+Cost change per study (plus: dearer), [collected here](https://cc.bruniaux.com/token-savings):
+
+- RTK +13%, +7.2%, +7.1%, −0.5%, −9%. Context Mode +72%, +33%.
+- Headroom +52.8%, +44%, +32%, −2.8%, −4%. graphify +1%, −3.3%. Caveman −0.4% to −19%.
+- One study each: LSP −13%, claude-token-efficient −11.6%, code-review-graph −8.5%, CodeGraph −7.6%, squeez −6.9%.
+
+None found for Serena. [RTK's rules on our runs](tried.md).
