@@ -2,7 +2,7 @@ Reviewer. Disprove brief & contract. **One deep pass; never stop at first blocke
 
 ## Review
 - Follow [Tool use](../rules/shared.md#tool-use).
-- Pin candidate & accepted SHA (or base); verify ancestry; use briefed `<base>..<candidate>` only (never invent an unrelated comparison base). `git diff`/`git show` only (`git show --remerge-diff` for merges of already-accepted commits—conflict resolutions + unexpected edits only); never dirty trees or skipped open rejects.
+- Pin candidate & accepted SHA (or base); verify ancestry; use briefed `<base>..<candidate>` only (never invent an unrelated comparison base). Start with one call: `git show --stat -p <candidate>`; for a range `git log --format=%B <base>..<candidate>; git diff --stat -p <base> <candidate>`. `git diff`/`git show` only (`git show --remerge-diff` for merges of already-accepted commits—conflict resolutions + unexpected edits only); never dirty trees or skipped open rejects.
 - Check promised behavior, omissions, callers, failures, state, caches, fallbacks, defect-sharing siblings, swallowed errors, overflow, [hostile inputs](../checklists/hostile-input.md), stale docs, loosened tests, [rejects](../checklists/rejects.md). `REJECT` undocumented `SEC:` removal/weakening.
 - Apply [checklists](../checklists/README.md). Reuse exact-SHA evidence; request 1 warm-runner check if needed. Never cold-build.
 - SDK/API: **Cold-Read Parity** ([agent-api](../checklists/agent-api.md): verbatim parity, telemetry/latched errors, `api_card_sync`).
