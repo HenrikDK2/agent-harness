@@ -274,9 +274,12 @@ PY
         fi
         ts=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
         tmp=$(mktemp "$ledger.XXXXXX")
+        trap 'rm -f "$tmp"' EXIT
         if has_python; then
             python3 - "$branch" "$ts" "$claim" "$verify" "$checklist" "$depends_on" "$resource" "$items" "$owner_trimmed" "$solo_trimmed" "$paths" "$work_root" > "$tmp" <<'PY'
 import json, sys
+# A byte that is not UTF-8 would make the ledger unreadable.
+sys.argv = [a.encode("utf-8", "surrogateescape").decode("utf-8", "replace") for a in sys.argv]
 branch, ts, claim, verify, checklist, depends_on, resource, items, owner, solo_reason, paths = sys.argv[1:12]
 def norm(p):
     p = p.replace("\r", " ").replace("\n", " ").strip()
@@ -368,12 +371,21 @@ PY
         sigs=$1; modes=$2; sibs=$3
         ts=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
         tmp=$(mktemp "$ledger.XXXXXX")
+        trap 'rm -f "$tmp"' EXIT
         if has_python; then
             python3 - "$ledger" "$ts" "$sigs" "$modes" "$sibs" > "$tmp" <<'PY'
 import json, sys
+sys.argv[2:] = [a.encode("utf-8", "surrogateescape").decode("utf-8", "replace") for a in sys.argv[2:]]
 ledger, ts, sigs, modes, sibs = sys.argv[1:6]
-with open(ledger, "r", encoding="utf-8") as f:
-    obj = json.load(f)
+def damaged(why):
+    sys.exit(f"branch: damaged ledger {ledger} ({why}); repair it, or start again with init --force")
+try:
+    with open(ledger, "r", encoding="utf-8", errors="replace") as f:
+        obj = json.load(f)
+except (ValueError, RecursionError) as error:
+    damaged(error)
+if not isinstance(obj, dict) or not isinstance(obj.get("rounds") or [], list) or not all(isinstance(r, dict) for r in obj.get("rounds") or []):
+    damaged("not a ledger")
 obj["contract"] = {
     "ts": ts,
     "signatures": sigs,
@@ -482,12 +494,21 @@ PY
         fi
         ts=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
         tmp=$(mktemp "$ledger.XXXXXX")
+        trap 'rm -f "$tmp"' EXIT
         if has_python; then
             if python3 -IB - "$ledger" "$ts" "$agent" "$verdict" "$summary" "$sha" "$clears" "$receipt" "$here/retrieval" > "$tmp" <<'PY'
 import json, sys
+sys.argv[2:8] = [a.encode("utf-8", "surrogateescape").decode("utf-8", "replace") for a in sys.argv[2:8]]
 ledger, ts, agent, verdict, summary, sha, clears = sys.argv[1:8]
-with open(ledger, "r", encoding="utf-8") as f:
-    obj = json.load(f)
+def damaged(why):
+    sys.exit(f"branch: damaged ledger {ledger} ({why}); repair it, or start again with init --force")
+try:
+    with open(ledger, "r", encoding="utf-8", errors="replace") as f:
+        obj = json.load(f)
+except (ValueError, RecursionError) as error:
+    damaged(error)
+if not isinstance(obj, dict) or not isinstance(obj.get("rounds") or [], list) or not all(isinstance(r, dict) for r in obj.get("rounds") or []):
+    damaged("not a ledger")
 open_rej = obj.get("open_reject_sha")
 if agent == "reviewer" and verdict == "ACCEPT" and open_rej:
     if not clears or clears != open_rej:
@@ -751,6 +772,7 @@ PY
         if has_python; then
             python3 - "$ts" "$branch" "$agent" "$verdict" "$sha" "$clears" >> "$metrics_dir/rounds.jsonl" <<'PY'
 import json, sys
+sys.argv = [a.encode("utf-8", "surrogateescape").decode("utf-8", "replace") for a in sys.argv]
 ts, branch, agent, verdict, sha, clears = sys.argv[1:7]
 row = {"ts": ts, "branch": branch, "agent": agent, "verdict": verdict}
 if sha:
@@ -785,6 +807,7 @@ PY
         base=main
         if [ $# -ge 2 ] && [ "$1" = --base ]; then
             base=$2
+            [ -n "$base" ] || { echo "branch: --base needs a branch name" >&2; exit 2; }
             shift 2
         fi
         [ $# -eq 0 ] || { usage >&2; exit 2; }
@@ -806,9 +829,17 @@ import json, os, sys
 for name in sys.argv[1:]:
     if not os.path.isfile(name):
         continue
-    with open(name, "r", encoding="utf-8") as fp:
-        d = json.load(fp)
-    rounds = d.get("rounds") or []
+    try:
+        with open(name, "r", encoding="utf-8", errors="replace") as fp:
+            d = json.load(fp)
+        rounds = d.get("rounds") or []
+        if not isinstance(rounds, list) or not all(isinstance(r, dict) for r in rounds):
+            raise ValueError
+    except FileNotFoundError:
+        continue  # landed meanwhile
+    except (OSError, ValueError, AttributeError, RecursionError):
+        print(f"branch: damaged ledger {name}, skipped", file=sys.stderr)
+        continue
     last = rounds[-1].get("verdict", "-") if rounds else "-"
     parts = [
         str(d.get("branch", "?")),
@@ -846,7 +877,7 @@ for name in sys.argv[1:]:
     if isinstance(paths, list) and paths:
         parts.append(f"paths={','.join(str(x) for x in paths)}")
     parts.append(f"claim={d.get('claim', '')}")
-    print("\t".join(parts))
+    print("\t".join(" ".join(part.split()) for part in parts))
 PY
         else
             for f in "$@"; do

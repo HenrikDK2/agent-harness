@@ -64,13 +64,24 @@ def recheck(ledger,sha):
         raise ValueError("ledger mismatch")
 
 
+def read(path):
+    try:
+        state = json.loads(Path(path).read_bytes().decode(errors="replace"))
+    except (ValueError,RecursionError) as error:
+        raise ValueError(f"damaged ledger {path} ({error}); repair it, or start again with init --force") from None
+    rounds = state.get("rounds") or [] if isinstance(state,dict) else None
+    if not isinstance(rounds,list) or not all(isinstance(r,dict) for r in rounds):
+        raise ValueError(f"damaged ledger {path} (not a ledger); repair it, or start again with init --force")
+    return state
+
+
 def status(path):
     """Read a ledger, dropping a recorded verification that no longer holds."""
-    state = json.loads(Path(path).read_text())
+    state = read(path)
     if state.get("verified_sha"):
         try:
             recheck(state,state["verified_sha"])
-        except (OSError,ValueError,KeyError,TypeError) as error:
+        except (OSError,ValueError,KeyError,TypeError,AttributeError) as error:
             state.pop("verified_sha",None)
             state.pop("verified_cmd",None)
             state["verification_error"] = str(error)
@@ -86,7 +97,11 @@ def current():
 
 
 def main():
-    print(json.dumps(status(sys.argv[1]),ensure_ascii=False,separators=(",",":")))
+    try:
+        state = status(sys.argv[1])
+    except (OSError,ValueError) as error:
+        sys.exit(f"branch: {error}")
+    print(json.dumps(state,ensure_ascii=False,separators=(",",":")))
 
 
 def packet(folder,key):

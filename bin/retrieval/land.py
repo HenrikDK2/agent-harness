@@ -1,9 +1,8 @@
 """Land one accepted, verified branch: every check, the fast-forward and the cleanup in one command. Never pushes."""
-import json
 import os
 from pathlib import Path
 import sys
-from resume import status
+from resume import read, status
 from store import git
 
 
@@ -56,7 +55,7 @@ def land(path,base):
     path = Path(path)
     if not path.is_file():
         raise ValueError(f"no ledger at {path}")
-    ledger = json.loads(path.read_text())
+    ledger = read(path)
     branch,home = ledger["branch"],os.getcwd()
     main,found = trees()
     if branch==base:
@@ -84,7 +83,11 @@ def land(path,base):
     lines = [f"landed {head} on {base}: {size}"]
     done = path.parent/"landed"
     done.mkdir(exist_ok=True)
-    path.replace(done/path.name)
+    # A name used before keeps its earlier record.
+    kept,again = done/path.name,2
+    while kept.exists():
+        kept,again = done/f"{path.stem}.{again}.json",again+1
+    path.replace(kept)
     try:
         if tree==main:
             git("switch","--quiet",base)

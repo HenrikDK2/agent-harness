@@ -652,6 +652,51 @@ const list = [
         self.assertIn("\ufffdA",self.agent("data","odd.db","--sql","SELECT * FROM good"))
         self.assertIn("too big",self.agent("data","odd.db","--sql","SELECT randomblob(900000000)",fail=True))
 
+    def test_damaged_and_reused_ledgers(self):
+        def branch(*args,cwd=self.repo):
+            done = subprocess.run([str(self.repo/"bin/branch"),*args],cwd=cwd,env=self.env,capture_output=True)
+            return done.returncode,done.stdout.decode(),done.stderr.decode()
+        def git(*args):
+            return subprocess.run(["git",*args],cwd=self.repo,env=self.env,check=True,capture_output=True,text=True).stdout.strip()
+        (self.repo/".gitignore").write_text("target/\n__pycache__/\n")
+        git("add","-A")
+        git("-c","user.name=t","-c","user.email=t@t","commit","-qm","base")
+        base = git("rev-parse","--abbrev-ref","HEAD")
+        folder = self.repo/"target/agent/branches"
+        # A byte that is not UTF-8 stays out of the ledger and does not lock it.
+        git("switch","-qc","odd")
+        self.assertEqual(branch("init",b"claim \xff\nsecond\tpart","true")[0],0)
+        self.assertEqual(branch("contract",b"\xff","b","c")[0],0)
+        self.assertEqual(branch("round","worker","DONE",b"\xfe")[0],0)
+        self.assertEqual(json.loads(branch("status")[1])["rounds"][0]["summary"],"\ufffd")
+        self.assertIn("claim=claim \ufffd second part\n",branch("list")[1])
+        # A damaged ledger is named, kept as it is, and does not hide the others.
+        bad = next(folder.glob("odd-*.json"))
+        self.assertEqual(branch("--branch","fine","init","kept","true")[0],0)
+        for text in ("{half","","[1]",'{"rounds":5}','{"rounds":[1]}',"["*100000):
+            bad.write_text(text)
+            for command in (("status",),("contract","a","b","c"),("round","worker","DONE","x"),("land","--base",base)):
+                code,out,err = branch(*command)
+                self.assertEqual((code,out),(1,""),(text[:20],command))
+                self.assertIn("damaged ledger",err)
+                self.assertNotIn("Traceback",err)
+            self.assertEqual(bad.read_text(),text)
+            code,out,err = branch("list")
+            self.assertEqual((code,"claim=kept" in out,"skipped" in err),(0,True,True))
+        self.assertEqual([p.name for p in folder.iterdir() if not p.name.endswith((".json",".lock"))],[])
+        # Landing a branch name again keeps the earlier record.
+        for claim in ("one","two","three"):
+            git("switch","-qC","again",base)
+            (self.repo/"landing.txt").write_text(claim)
+            git("add","landing.txt")
+            git("-c","user.name=t","-c","user.email=t@t","commit","-qm",claim)
+            sha = git("rev-parse","HEAD")
+            for args in (("init",claim,"true"),("round","--sha",sha,"runner","PASS","true"),
+                         ("round","--sha",sha,"reviewer","ACCEPT","ok"),("land","--base",base)):
+                code,_,err = branch(*args)
+                self.assertEqual(code,0,(args,err))
+        self.assertEqual(sorted(json.loads(p.read_text())["claim"] for p in (folder/"landed").glob("*.json")),["one","three","two"])
+
     def test_stopped_and_damaged_captures(self):
         import signal
         import time
