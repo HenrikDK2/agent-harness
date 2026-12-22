@@ -163,6 +163,17 @@ def blobs(entries):
             proc.stdin.close()
 
 
+class Row(dict):
+    """A declaration. PERF: ID1 — hash its ID only when something asks for it; tests/retrieval_perf.py."""
+    __slots__ = ()
+
+    def __missing__(self, key):
+        if key != "id":
+            raise KeyError(key)
+        value = self["id"] = digest(json.dumps([[self["path"], self["kind"], self["q"]], self["nth"]]))[:16]
+        return value
+
+
 class Store:
     def __init__(self, sha="", scope=""):
         root = Path(os.fsdecode(git("rev-parse", "--show-toplevel").removesuffix(b"\n"))).resolve()
@@ -356,10 +367,10 @@ class Store:
             except (ValueError, TypeError):
                 raise Damaged(self, info["key"]) from None
             counts = {}
-            for r in items:
-                key = (path, r["kind"], r["q"])
-                counts[key] = counts.get(key, 0)+1
-                r.update(path=path, lang=info["lang"], id=digest(json.dumps([key, counts[key]]))[:16])
+            for i, r in enumerate(items):
+                key = (r["kind"], r["q"])
+                counts[key] = nth = counts.get(key, 0)+1
+                items[i] = Row(r, path=path, lang=info["lang"], nth=nth)
             yield path, items, edges
 
 

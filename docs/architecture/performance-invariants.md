@@ -12,6 +12,7 @@ Preserve these fast paths; their guards do not rely on timing. The gain is the b
 | CAP2 / [`cargo.py:33`](../../bin/retrieval/cargo.py#L33) | Check Cargo suites in order and prefilter capture lines. | 100,000 lines: 311 → 69 ms CPU | [`tests/capture_perf.py`](../../tests/capture_perf.py): ordered-suite checks, prefilter work |
 | CTX2 / [`query.py:227,248`](../../bin/retrieval/query.py#L227) | Index owners once per matching file for caller lookup. | baseline 585 ms for 6,000 rows/calls; after: n/a | [`tests/agent.py`](../../tests/agent.py): owner lookup work count, context output |
 | BATCH2 / [`cli.py:188`](../../bin/retrieval/cli.py#L188), [`store.py:237`](../../bin/retrieval/store.py#L237) | Resolve exact mixed retrieval keys in one requested-key pass; defer parsing for manifest-only requests. | baseline 1,309 ms for 64 `get` over 16,000 declarations; after: n/a | [`tests/retrieval_perf.py`](../../tests/retrieval_perf.py): mixed exact results, parser deferral |
+| RANK1, ID1, GC1 / [`query.py`](../../bin/retrieval/query.py), [`store.py`](../../bin/retrieval/store.py), [`cli.py`](../../bin/retrieval/cli.py) | Split a row into words only if it holds a stem; hash IDs on demand; no garbage collection in one-shot queries. | 7,800 files: symbol 13.8 → 3.5 s; get 3.9 → 2.1 s | [`tests/retrieval_perf.py`](../../tests/retrieval_perf.py): words split, IDs hashed, stem parity |
 
 To measure again: [replays](../guides/agent/replay.md).
 

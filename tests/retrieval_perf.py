@@ -114,6 +114,35 @@ class Retrieval(unittest.TestCase):
                                              for line in (f"@ {path}:{i+1}",f"line {i}")])
                     self.assertEqual(Row.reads,2*size,command)
 
+    def test_ranking_work(self):
+        # PERF: RANK1 — rows without a stem of the query are not split into words.
+        # PERF: ID1 — an ID is hashed only for a row that is shown.
+        # PERF: GC1 — a query does not pay for garbage collection.
+        import gc
+        import query
+        import store
+        Path("a.py").write_text("".join(f"def idle{i}(): pass\n" for i in range(200))+"def parse_header(): pass\ndef parser(): pass\n")
+        self.db.refresh()
+        split, hashed = [], []
+        with patch("query.terms",side_effect=lambda text,real=query.terms: split.append(text) or real(text)):
+            with patch("store.digest",side_effect=lambda value,real=store.digest: hashed.append(value) or real(value)):
+                rows = list(self.rows("symbol parsing ."))
+        self.assertEqual([row.split()[1].partition(":")[0]+" "+row.split()[3] for row in rows],["a.py parse_header","a.py parser"])
+        self.assertLessEqual(len(split),10)
+        self.assertEqual(len([value for value in hashed if isinstance(value,str)]),2)
+        by_id = rows[0].split()[0]
+        self.assertEqual(list(self.rows("get "+by_id))[-1],"def parse_header(): pass")
+        # The shortcut and a full split agree on every kind of word.
+        words = ["Escaping","tokeniters","ΣΑΣ","straßen","HTTPServer","x1y22","classes","runned","ies"]
+        for text in words+["_".join(words),"".join(words)]:
+            for stem in query.terms(text):
+                self.assertIn(stem,text.casefold())
+        self.addCleanup(gc.enable)
+        with patch.object(sys,"argv",["agent","tree"]), patch("sys.stdout"):
+            gc.enable()
+            cli["main"]()
+        self.assertFalse(gc.isenabled())
+
     def test_exact_priorities(self):
         path = "a.py"
         self.db.files = {path: dict(lang="python", issue="")}

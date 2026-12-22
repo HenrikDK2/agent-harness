@@ -187,9 +187,11 @@ def page(rows, a, start=0):
 def exact_matches(items, names):
     # PERF: BATCH2 index only requested keys and retain only the diagnostic prefix.
     matches = {name: ([], []) for name in names}
+    import re
+    ids = any(re.fullmatch("[0-9a-f]{16}",name) for name in matches)
     for r in items:
-        key, qualified, name = r["id"], r["q"], r["name"]
-        if (hit := matches.get(key)) and len(hit[0]) < 10:
+        qualified, name = r["q"], r["name"]
+        if (ids or "id" in r) and (hit := matches.get(r["id"])) and len(hit[0]) < 10:
             hit[0].append(r)
         if (hit := matches.get(qualified)) and len(hit[1]) < 10:
             hit[1].append(r)
@@ -453,18 +455,19 @@ def retrieve(db, a):
         yield "last 100 commits touching scope; file frequency"
         yield from page(list(history(db,files,a.op=="hotspots")),a)
     elif a.op in ("imports","importers","callers","callees","hierarchy","implementations","related","impact","deps","cycles","coupling","dead","importance"):
+        import re
         from query import graph_query
         depth = a.depth if a.depth is not None else (2 if a.op=="impact" else 1)
         if not 1<=depth<=5:
             raise ValueError("depth 1..5")
         target = " ".join(a.args)
-        target = next((r["name"] for r in items if r["id"]==target),target)
+        if re.fullmatch("[0-9a-f]{16}",target):
+            target = next((r["name"] for r in items if r["id"]==target),target)
         results = graph_query(a.op,[rec for rec in records if rec[0] in files],items,target,depth)
         yield next(results)
         found = list(results)
         if not found and a.op=="callers" and target and not a.offset:
             # A decorator, a callback or a name in a string is a use without a call.
-            import re
             from query import lines
             name = target.rsplit(".",1)[-1]
             own = {(r["path"],r["start"]) for r in items if r["name"]==name}
@@ -537,6 +540,8 @@ def run(a):
         from store import digest
         if db.sha or not .1<=a.interval<=3600:
             raise ValueError("watch worktree only; interval 0.1..3600")
+        import gc
+        gc.enable()    # runs until stopped
         cache = Path(db.db.execute("PRAGMA database_list").fetchone()[2]).parent
         with (cache/(digest(db.key)+".watch")).open("a") as lock:
             try:
@@ -698,6 +703,9 @@ def main():
                 raw = sys.argv[i+1] if arg=="--budget" else arg.split("=",1)[1]
                 if raw.isdigit():
                     budget = min(8000,max(32,int(raw)))
+        # PERF: GC1 — records are plain trees, so a one-shot query only pays for collection; tests/retrieval_perf.py.
+        import gc
+        gc.disable()
         here = os.getcwd()
         args = plain(sys.argv[1:]) or arguments()
         budget = min(8000,max(32,args.budget))

@@ -62,6 +62,9 @@ def ranked(source, items, query, fuzzy, field):
         elif fuzzy and len(name)<200 and (sim:=SequenceMatcher(None,needle,name).ratio())>=0.65:
             score = int(50*sim)
         else:
+            # PERF: RANK1 — a stem starts its word, so text without it holds no such term; tests/retrieval_perf.py.
+            if not any(w in text for w in wanted):
+                continue
             # Where each word sits, best place first: a name says more than prose.
             place = {}
             for weight,part in ((1,"doc"),(1.5,"signature"),(2,"qualified"),(4,"name")):
