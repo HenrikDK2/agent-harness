@@ -22,9 +22,9 @@ A spike is a warm step that sent at least 20,000 uncached tokens and read under 
 
 ## Optional: longer cache life
 
-Both settings are off; [no paid test](paid-test.md) has shown a gain. Put them in `.opencode/opencode.jsonc`.
+[No paid test](paid-test.md) has shown a gain. Both go in `.opencode/opencode.jsonc`.
 
-- `"warming": { "duration": "30 minutes" }`: the host pings an idle top-level session before its cache expires. The plugin shapes pings like normal turns, so they match the cached prefix. Each ping costs one cached read.
+- `"providers": { "anthropic": { "settings": { "cache": { "warming": { "duration": "20 minutes" } } } } }`: the host pings a top-level session every 4 minutes, also while it waits for a subagent. The plugin shapes pings like normal turns, so they match the cached prefix. By price, a lead with 40,000 tokens on Opus pays 20 cents after waiting over 5 minutes, or 0.8 cents per ping. After the last answer, 4 pings are wasted.
 - `"providers": { "anthropic": { "settings": { "cache": { "ttl": "1h" } } } }`: Claude keeps the cache for an hour, but every write costs 2x input instead of 1.25x. It covers the whole provider and is ignored inside a variant; for one agent, define a model alias. Not tested with the `claude-agent` login. Reports then use the one-hour price and idle limit.
 
 [Results and what did not help](request-cost.md)

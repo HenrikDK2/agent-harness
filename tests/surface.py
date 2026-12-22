@@ -381,8 +381,8 @@ fi
             config["providers"]["fixture"].update(package="@opencode/ai/providers/openai/responses",
                 models={ASTRA:dict(name=ASTRA,variants=[dict(id="medium",settings=dict(reasoningEffort="medium"))])})
             if server.case=="keepwarm":
-                config["warming"] = dict(interval="3 seconds",duration="5 seconds")
-                config["providers"]["fixture"]["settings"]["cache"] = dict(ttl="1h")
+                config["providers"]["fixture"]["settings"]["cache"] = dict(
+                    ttl="1h",warming=dict(interval="3 seconds",duration="5 seconds"))
             if server.case=="writes" and role=="reviewer":
                 skill = repo/".opencode/skills/deploy/SKILL.md"
                 skill.parent.mkdir(parents=True)
