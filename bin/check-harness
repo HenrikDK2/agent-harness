@@ -42,7 +42,7 @@ from collections import deque
 root = pathlib.Path(".")
 errors = []
 warnings = []
-expected_roles = ["lead", "worker", "worker-big", "reviewer", "runner", "scout"]
+expected_roles = ["lead", "worker", "reviewer", "runner", "scout"]
 
 def strip_jsonc_comments(text):
     out = []

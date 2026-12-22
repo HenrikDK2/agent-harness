@@ -4,7 +4,7 @@ import { existsSync, readFileSync } from "node:fs"
 import path from "node:path"
 import { checkShellCommand, fillNames, supportedCargo, supportedCheck, type Stage } from "./shell-guard.ts"
 
-const EDITING = new Set(["worker", "worker-big", "runner"])
+const EDITING = new Set(["worker", "runner"])
 const CARGO = /^\s*((?:[A-Za-z_]\w*=[\w./:,@+-]*[ \t]+)*)(?:timeout[ \t]+(\d+(?:\.\d+)?)s?[ \t]+)?(cargo[ \t][^\n]*?)(?:[ \t]+2>&1)?\s*$/
 const WRAPPER = /\bbin\/agent (?:run|check)[ \t]+(?:--(?:raw|(?:format|timeout)(?:=|[ \t]+)\S+)[ \t]+)*(?:--[ \t]+)?(?=[^-\s])/g
 const CAPTURED = /^(?:bin\/run )?cargo\b|^node --test\b|\bunittest\b|^git diff\b/

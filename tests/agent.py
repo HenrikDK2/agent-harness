@@ -988,7 +988,7 @@ echo 'test result: ok. 1 passed; 0 failed; 0 ignored;'
               catch (error) { assert.equal(input.command,text); throw error }
               return input.command
             }
-            for(const agent of ["worker","worker-big","runner"])
+            for(const agent of ["worker","runner"])
               for(const text of [command,"cargo test --lib","cargo test --lib 2>&1 | tail -3","git status; cargo test --lib | grep x"])
                 await assert.rejects(rewritten(agent,text),/command denied/)
             await assert.rejects(rewritten("worker","cargo test --tests | tail"),/async denial/)

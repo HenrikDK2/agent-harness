@@ -29,7 +29,7 @@ Calls / output bytes / first milliseconds (repeat). Empty index per task, uncont
 |---|---|---|
 | lead | 10208/16470 | 8421/16229 |
 | runner | 25454/10300 | 8396/9858 |
-| worker, worker-big | 25454/11079 | 8396/10637 |
+| worker | 25454/11079 | 8396/10637 |
 | reviewer | 22790/11588 | 6281/11146 |
 | scout | 22457/8749 | 5948/8751 |
 

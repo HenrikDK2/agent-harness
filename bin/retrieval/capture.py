@@ -126,7 +126,7 @@ def capture(argv,seconds,fmt="cargo-test"):
 
 def check(argv,seconds=0,*,raw=False):
     """Run one Cargo check for a role that edits: its own exit status, a digest or the whole output, and a log."""
-    if os.environ.get("OPENCODE_SESSION_ID") and os.environ.get("AGENT_ROLE") not in ("worker","worker-big","runner"):
+    if os.environ.get("OPENCODE_SESSION_ID") and os.environ.get("AGENT_ROLE") not in ("worker","runner"):
         raise ValueError("runner only")
     if argv[:1]!=["cargo"] or adapter(argv) not in ("cargo-test","build","nextest"):
         raise ValueError("takes cargo test, build, check, clippy or nextest run")

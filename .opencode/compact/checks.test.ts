@@ -30,7 +30,7 @@ test("editing roles run a check through bin/agent, without the pipe that hides i
     "bin/agent check -- cargo test -p sim name"])
     assert.deepEqual(runs(command), {text: `${CHECK} -- cargo test -p sim name`, checks: ["cargo test -p sim name"]}, command)
   for (const check of ["cargo check -p sim", "cargo clippy -p sim -- -D warnings", "cargo build -p sim", "cargo nextest run -p sim"])
-    assert.equal(runs(check, "worker-big").text, `AGENT_ROLE=worker-big bin/agent check -- ${check}`)
+    assert.equal(runs(check).text, `${CHECK} -- ${check}`)
   assert.deepEqual(runs("RUST_BACKTRACE=1 timeout 60 cargo test -p sim 2>&1 | tail"),
     {text: "RUST_BACKTRACE=1 AGENT_ROLE=worker bin/agent check --timeout 60 -- cargo test -p sim",
       checks: ["cargo test -p sim", "RUST_BACKTRACE=1 timeout 60 cargo test -p sim"]})

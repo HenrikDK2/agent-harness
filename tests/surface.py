@@ -128,7 +128,7 @@ def check_surface(role: str, names: list[str]) -> None:
     required = {"read", "webfetch", "websearch"} if role == "scout" else {"read", "shell"}
     if role == "lead":
         required.add("subagent")
-    if role in {"worker", "worker-big", "runner"}:
+    if role in {"worker", "runner"}:
         required.update(("edit", "write"))
     removed = {"grep", "glob"}
     if role != "lead":
@@ -476,7 +476,7 @@ fi
             first,second,filtered,third,fourth = map(str,server.results)
             assert "agent rules" in first and "bin/agent find" in second and "agent rules" in filtered
             assert ("denied" in third.lower() or "permission" in third.lower() or "Runner only" in third)
-            if role in ("worker","worker-big","runner"):
+            if role in ("worker","runner"):
                 assert ("PASS log=" if role=="runner" else "PASS exit=0") in fourth
                 assert (Path(work)/"calls").read_text()=="test --bins\n"
             else:
@@ -1324,7 +1324,7 @@ if __name__=="__main__":
                 for task in TASKS + ((BATCH,) if args.batch else ()):
                     probe("runner",server,False,task,counter,args.max_system_bytes)
             else:
-                for role in args.roles or ["lead","runner","worker","worker-big","reviewer","scout"]:
+                for role in args.roles or ["lead","runner","worker","reviewer","scout"]:
                     for baseline in (True,False):
                         probe(role,server,baseline)
         except subprocess.CalledProcessError as e:
