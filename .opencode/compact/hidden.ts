@@ -3,7 +3,7 @@ import { readFileSync, statSync } from "node:fs"
 const MAX_FILE = 8*1024*1024
 const MAX_LINES = 8
 const MAX_CHARS = 160
-const MAX_DIFF = 16_000
+const MAX_DIFF = 20_000
 const DIFF = /(?:^|[\n;&|(])[ \t]*git(?:[ \t]+-[Cc][ \t]+\S+)*[ \t]+(?:diff|show)\b/
 const FAILING = /\b(?:error|fail(?:ed|ure)?|panic(?:ked)?|exception|traceback|fatal)\b|\b[A-Z]\w*Error\b/i
 
@@ -44,7 +44,8 @@ type ShellResult = {
 }
 
 /**
- * A cut diff, whole, if it has at most 16,000 bytes. Undefined: leave the result alone.
+ * A cut diff, whole, if it has at most 20,000 bytes: 16,000 and room for the message and the list of files.
+ * Undefined: leave the result alone.
  * Reviewers mostly fetched what the cut had hidden one step later, or never saw some changed lines.
  */
 export function wholeDiff(command: unknown, result: unknown): ShellResult | undefined {

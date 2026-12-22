@@ -57,7 +57,7 @@ test("reads only the file the host saved for a cut result", () => {
   }
 })
 
-test("a diff of up to 16,000 bytes comes whole", () => {
+test("a diff of up to 20,000 bytes comes whole", () => {
   const folder = mkdtempSync(path.join(tmpdir(),"hidden-"))
   try {
     const file = path.join(folder,"out")
@@ -78,7 +78,9 @@ test("a diff of up to 16,000 bytes comes whole", () => {
     assert.equal(wholeDiff("git diff",{...result,metadata:{truncated:false}}),undefined)
     assert.equal(wholeDiff("git diff",{...result,output:{fullOutputPath:path.join(folder,"gone")}}),undefined)
     assert.equal(wholeDiff("git diff",undefined),undefined)
-    writeFileSync(file,"+".repeat(16001))
+    writeFileSync(file,"+".repeat(20000))
+    assert.equal(wholeDiff("git show --stat -p HEAD",result)?.content?.[0]?.text,"+".repeat(20000))
+    writeFileSync(file,"+".repeat(20001))
     assert.equal(wholeDiff("git diff",result),undefined)
   } finally {
     rmSync(folder,{recursive:true})

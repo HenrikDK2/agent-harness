@@ -28,7 +28,7 @@
 - **MCP list and read tools** leave subagents if the config names no MCP server, even a disabled one. OpenCode's own two skills leave if the project adds none.
 - **`git ls-files`** is grouped by folder with every name kept, up to 2,000 bytes.
 - **Search hits** (up to 30) in code end with `src/a.py: 12 in Store.load`.
-- **Cut results** name up to 8 odd hidden lines, or failures after a failed command. Diffs up to 16,000 bytes come whole.
+- **Cut results** name up to 8 odd hidden lines, or failures after a failed command. Diffs up to 20,000 bytes come whole.
 - **Broken edits**, also through the shell, in Python, shell, JavaScript or TypeScript add `new syntax error: PATH:LINE MESSAGE`. Project code never runs.
 
 [Tried without gain](tried.md) · [Longer cache life](cache.md#optional-longer-cache-life)
