@@ -10,9 +10,9 @@ bin/agent read src/lib.rs:12-36 src/main.rs:1-20
 bin/agent data rows.csv --sql 'SELECT max(ms) FROM data'
 ```
 
-Needs a POSIX shell, awk and rg or grep. `data` reads CSV, JSONL and SQLite. Required reads stay native.
+Needs a POSIX shell, awk, and rg or grep. `data` reads CSV, JSONL and SQLite. Required reads stay native.
 
-Plan independent reads together. Merge touching ranges. Batch distant [log excerpts](capture.md) or indexed names. Check every result for errors and truncation. Wait for results that decide later reads.
+Plan independent reads together; merge touching ranges. Batch distant [log excerpts](capture.md) or indexed names. Check every result for errors and truncation. Wait for results that decide later reads.
 
 ## Repeated questions
 
@@ -41,4 +41,4 @@ Replace `.` with a directory to index less. A first query builds a missing index
 
 For compiler evidence, run `node .agent-harness/bin/retrieval/typescript.mjs /absolute/typescript.js a.ts b.ts >target/proof.json` in a clean tree with ignored `target/`. Supply every project source. Index that SHA; use `refs ID --sha SHA --evidence target/proof.json`. `runtime --sha SHA --evidence FILE` takes JSON with `kind: runtime`, `sha`, `hashes` (path to SHA-256), and `rows` of `[definitionPath,line,usePath,line,hits]`. Trust only local producers. Unobserved paths remain unknown.
 
-[Capture and resume](capture.md) · [Limits](limits.md) · [Cache and cost](cache.md) · [Parity](parity.md) · [Replays](replay.md)
+[Capture and resume](capture.md), [limits](limits.md), [cache and cost](cache.md), [parity](parity.md), [replays](replay.md).
