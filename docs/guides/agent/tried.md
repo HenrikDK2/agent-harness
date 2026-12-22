@@ -1,0 +1,12 @@
+# Tried without gain
+
+[Request cost](request-cost.md) lists what was kept.
+
+- Rewriting `grep` to `find`: 100–200 bytes per search.
+- A larger `read` limit: the host cuts at 8,000 bytes.
+- Listing `-F` in the help: models added it to regexes.
+- Shortening `edit`: saves $0.001 per worker; a failed edit costs more.
+- Pruning old results: raised cost in outside studies.
+- Naming the class around a `read` range (2 of 679 trial steps); smarter re-reads (0).
+- A terse `[inside: ...]` note after search results: 12 Haiku runs, cost unchanged. The same facts in a plain sentence worked.
+- Better indexed answers alone: 8 Haiku runs per version, cost within noise, because agents searched with `grep` instead.

@@ -28,6 +28,8 @@ import {
   type StormState,
   type ToolSignature,
 } from "./logic.ts"
+import { enclosingNote } from "./enclosing.ts"
+import { hiddenNote } from "./hidden.ts"
 import { NoticeStore } from "./notices.ts"
 import {
   createSessionRouterRegistry,
@@ -568,6 +570,14 @@ export default Plugin.define({
       if (editID && before) {
         edits.delete(editID)
         const text = event.status === "completed" && !failed ? await newErrors(root,before) : ""
+        const result = event.result as {content?: unknown} | undefined
+        if (text && result && Array.isArray(result.content))
+          event.result = {...result,content:[...result.content,{type:"text",text}]} as typeof event.result
+      }
+
+      if (isExecTool(tool) && event.status === "completed") {
+        const where = typeof input?.workdir === "string" ? path.resolve(directory,input.workdir) : directory
+        const text = [enclosingNote(where,input?.command,output),hiddenNote(event.result,output)].filter(Boolean).join("\n")
         const result = event.result as {content?: unknown} | undefined
         if (text && result && Array.isArray(result.content))
           event.result = {...result,content:[...result.content,{type:"text",text}]} as typeof event.result

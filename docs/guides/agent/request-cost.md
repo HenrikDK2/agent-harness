@@ -13,7 +13,9 @@
 
 System text grew by at most 162 bytes per role.
 
-**The guard runs bounded commands instead of refusing them.** Blind trial, 6 tasks, 18 Haiku runs per arm, emulated outside OpenCode, priced by [this reader](../../../tests/trial_cost.py): median cost −21% (0.96¢ → 0.76¢), mean steps 8.6 → 6.1 (p < 0.001), runs with a refusal 14 → 2, all answers correct. Not tested on Sonnet or Opus.
+**The guard runs bounded commands instead of refusing them.** Blind trial, 6 tasks, 18 Haiku runs per arm, emulated outside OpenCode ([prices](../../../tests/trial_cost.py)): median cost −21% (0.96¢ → 0.76¢), mean steps 8.6 → 6.1 (p < 0.001), runs with a refusal 14 → 2, all answers correct. Not tested on Sonnet or Opus.
+
+**Search results name the enclosing function.** Two tasks, 16 blind Haiku runs per arm, all correct: "who calls this" cost 0.78¢ → 0.56¢ (median, p = 0.008). Finding code from a description: no change.
 
 **Earlier trials: no proven saving.** [Test A](paid-test.md): median cost 0% on Sonnet, +6% on Haiku.
 
@@ -29,15 +31,8 @@ System text grew by at most 162 bytes per role.
 - **Short tool descriptions** for Astra and Claude, when the host's text matches a known hash.
 - **MCP list and read tools** leave subagents if the config names no MCP server, even a disabled one.
 - **`git ls-files`** is grouped by folder with every name kept, up to 2,000 bytes.
+- **Search hits** (up to 30) in code files end with `src/a.py: 12 in Store.load`, if each line matches the file.
+- **Cut results** name up to 8 hidden lines that differ from the rest, or failures after a failed command.
 - **Broken edits** in Python, shell, JavaScript or TypeScript add `new syntax error: PATH:LINE MESSAGE`. Project code never runs.
 
-## Tried without gain
-
-- Rewriting `grep` to `find`: 100–200 bytes per search.
-- A larger `read` limit: the host cuts at 8,000 bytes.
-- Listing `-F` in the help: models added it to regexes.
-- Shortening `edit`: saves $0.001 per worker; a failed edit costs more.
-- Pruning old results: raised cost in outside studies.
-- Naming the class around a `read` range (2 of 679 trial steps); smarter re-reads (0).
-
-[Longer cache life](cache.md#optional-longer-cache-life)
+[Tried without gain](tried.md) · [Longer cache life](cache.md#optional-longer-cache-life)

@@ -1,6 +1,6 @@
 # bin/agent parity — open
 
-Independent implementation. Matched candidate `9acdc931b0c9dd3aa066306f988652e8614c8b84`. No upstream runtime.
+Independent implementation. Matched candidate `9acdc931b0c9dd3aa066306f988652e8614c8b84`. No upstream runtime. [Measured comparison](comparison.md) with a live jcodemunch.
 
 ## Pinned sources
 

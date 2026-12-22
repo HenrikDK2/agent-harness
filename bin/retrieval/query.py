@@ -1,9 +1,31 @@
 """Ranked reading plans and evidence-backed context selection."""
 from collections import Counter, defaultdict
+from math import log
 import re
 from pathlib import Path
 from store import git
 import rust
+
+
+COMMON = frozenset("a an and are as at by do does for from how if in into is it of on or that the this to what when where which with".split())
+CAMEL = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
+TESTS = re.compile(r"(^|/)(tests?|__tests__|spec)/|(^|/)test_|[._]test\.")
+WORD = re.compile(r"[^\W\d_]+|\d+")
+
+
+def stem(word):
+    """One form for the plain endings, so 'escaping' finds 'escape'."""
+    for end in ("ing","ed","es","s"):
+        if word.endswith(end) and len(word)-len(end)>=3 and not word.endswith("ss"):
+            word = word[:-len(end)]
+            break
+    if len(word)>3 and word[-1]==word[-2] and word[-1] not in "ls":
+        return word[:-1]
+    return word[:-1] if len(word)>3 and word[-1]=="e" else word
+
+
+def terms(text):
+    return {stem(w.casefold()) for w in WORD.findall(CAMEL.sub(" ",text))}
 
 
 def rank(db, items, query, fuzzy=False, field="all"):
@@ -19,12 +41,14 @@ def ranked(source, items, query, fuzzy, field):
     words = set(re.findall(r"\w+", needle))
     if not words or len(query)>500:
         raise ValueError("use a nonempty query of at most 500 characters")
-    hits = []
+    wanted = {stem(w) for w in WORD.findall(needle) if w not in COMMON} or terms(query)
+    small = {w for w in words if w in COMMON}
+    hits, partial, seen = [], [], Counter()
     for r in items:
         name, qualified = r["name"].casefold(), r["q"].casefold()
         if field=="all" and (needle in (name,qualified) or
                              name in words and ("_" in name or len(name)>4)):
-            hits.append((100 if needle in (name,qualified) else 90,r))
+            hits.append((100 if needle in (name,qualified) else 90,0,r))
             continue
         fields = {"name": name, "qualified": qualified, "signature": r["sig"], "doc": r["doc"]}
         if r["kind"] == "section" and field in ("all","doc"):
@@ -38,12 +62,29 @@ def ranked(source, items, query, fuzzy, field):
         elif fuzzy and len(name)<200 and (sim:=SequenceMatcher(None,needle,name).ratio())>=0.65:
             score = int(50*sim)
         else:
-            count = sum(w in text for w in words)
-            if not count:
-                continue
-            score = int(60*count/len(words))
-        hits.append((score,r))
-    return sorted(hits,key=lambda pair: (-pair[0],pair[1]["path"],pair[1]["start"]))
+            # Where each word sits, best place first: a name says more than prose.
+            place = {}
+            for weight,part in ((1,"doc"),(1.5,"signature"),(2,"qualified"),(4,"name")):
+                if part in fields and field in ("all",part):
+                    raw = {"name":r["name"],"qualified":r["q"],"signature":r["sig"]}.get(part,fields[part])
+                    place.update(dict.fromkeys(wanted&terms(raw),weight))
+            if field in ("all","name"):
+                # dictsort and tokeniter hold the word without a boundary around it.
+                place.update((w,2) for w in wanted if len(w)>3 and place.get(w,0)<2 and w in name)
+                if place:
+                    place.update((w,2) for w in small if w in terms(r["name"]))
+            if place:
+                seen.update(list(place))
+                partial.append((int(60*len(place)/len(wanted)),r,place,len(terms(r["name"]))))
+            continue
+        hits.append((score,0,r))
+    # A word that few symbols contain decides more than one that many do.
+    rare = {w:log(1+len(items)/n) for w,n in seen.items()}
+    for score,r,place,size in partial:
+        fit = sum(rare[w]*weight for w,weight in place.items())*(len(place)/len(wanted))**.5/(1+size/10)
+        hits.append((score,fit*(.5 if TESTS.search(r["path"]) else 1),r))
+    hits.sort(key=lambda hit: (-hit[0] if hit[0]>=70 or fuzzy else 0,-hit[1],hit[2]["path"],hit[2]["start"]))
+    return [(score,r) for score,_,r in hits]
 
 
 def lines(db, files, pattern, identifier=False, *, allow_empty=False):

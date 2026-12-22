@@ -201,6 +201,10 @@ def exact_matches(items, names):
 def one(matches, name):
     ids, aliases = matches[name]
     hits = ids or aliases
+    # A heading often repeats the name of the code it documents. "section" finds the heading.
+    code = [r for r in hits if r["kind"]!="section"] if len(hits)<10 else []
+    if len(code)==1:
+        hits = code
     if len(hits) > 1:
         raise ValueError("ambiguous: "+"; ".join(f'{r["id"]} {r["path"]}:{r["start"]} {r["kind"]} {r["q"]}' for r in hits))
     if hits:
@@ -238,6 +242,33 @@ def ranges(db, parts, room=0):
                 yield line
                 seen.add((path,i))
                 previous = True
+
+
+def folded(db, items, row, room):
+    """A class too long for the room: its opening lines and each member's signature."""
+    start, end = row["start"], row.get("body",row["end"])
+    if room<1500 or row["kind"]=="section":
+        return
+    lines = db.source(row["path"])[start-1:end]
+    if len("\n".join(lines).encode())+len(row["path"])+20<=room:
+        return
+    inside = [r for r in items if r["path"]==row["path"] and r["q"].rpartition(".")[0]==row["q"] and start<r["start"]<=end]
+    if len(inside)<3:
+        return
+    result = [f"@ {row['path']}:{start}"]
+    used = 0
+    for line in lines[:inside[0]["start"]-start]:
+        used += len(line.encode())+1
+        if used>room//4:
+            result.append("...")
+            break
+        result.append(line)
+    result += [f"{r['start']}-{r['end']}: {r['sig'] or r['name']}" for r in inside]
+    result.append(f"members only, class ends at line {end}; one: bin/agent get {row['q']}.{inside[0]['name']}"
+                  f"; all: bin/agent range {row['path']} {start}-{end}"+(f" --sha {db.sha}" if db.sha else ""))
+    if len("\n".join(result).encode())>=room-200:
+        result[-len(inside)-1:-1] = [", ".join(f"{r['start']} {r['name']}" for r in inside)]
+    return result if len("\n".join(result).encode())<room-200 else None
 
 
 def retrieve(db, a):
@@ -390,7 +421,8 @@ def retrieve(db, a):
             if a.offset:
                 yield from found
                 continue
-            yield from ranges(db,[(row["path"],row["start"],row.get("body",row["end"]))],max(share//2,share-used))
+            size = max(share//2,share-used)
+            yield from folded(db,items,row,size) or ranges(db,[(row["path"],row["start"],row.get("body",row["end"]))],size)
             yield from found
             yield from ranges(db,parts)
     elif a.op in ("text","refs","columns","endpoints"):
@@ -423,11 +455,29 @@ def retrieve(db, a):
         target = next((r["name"] for r in items if r["id"]==target),target)
         results = graph_query(a.op,[rec for rec in records if rec[0] in files],items,target,depth)
         yield next(results)
-        yield from page(list(results),a)
+        found = list(results)
+        if not found and a.op=="callers" and target and not a.offset:
+            # A decorator, a callback or a name in a string is a use without a call.
+            import re
+            from query import lines
+            name = target.rsplit(".",1)[-1]
+            own = {(r["path"],r["start"]) for r in items if r["name"]==name}
+            named = [f"{p}:{i} {line.strip()[:120]}" for p,i,line in lines(db,files,name,True)
+                     if name in line and (p,i) not in own and not re.match(r"\s*(def|class|fn|function)\b",line)]
+            if named:
+                yield f"no direct call; {len(named)} lines name it"
+                yield from named[:12]
+                if len(named)>12:
+                    yield f"all: bin/agent around {name}"
+                return
+        yield from page(found,a)
     elif a.op in ("toc","symbols"):
         yield from page([describe(r,a.nested) for r in items if (r["kind"]=="section")== (a.op=="toc")], a)
     elif a.op == "get" and a.args:
         chosen = [one(matches,name) for name in a.args]
+        if len(chosen)==1 and (outline:=folded(db,items,chosen[0],a.budget)):
+            yield from outline
+            return
         yield from ranges(db, [(r["path"],r["start"],r["end"] if a.subtree else r.get("body",r["end"])) for r in chosen])
     else:
         raise ValueError("unknown query or missing argument; bin/agent help")

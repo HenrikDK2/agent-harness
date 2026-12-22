@@ -201,6 +201,54 @@ class Consumer(unittest.TestCase):
         script.write_text("# Heading\n#!/bin/sh\n")
         self.assertEqual(self.agent("outline","script"),"1: # Heading\n")
 
+    def test_class_members(self):
+        # An outline names methods, so nobody searches the same file again for "def".
+        (self.repo/"kit.py").write_text('class Kit:\n    """Text."""\n'+"".join(
+            f"    def step{i}(self, value: int) -> int:\n        def inner(): pass\n"+f"        value += {i}\n"*30+"        return value\n"
+            for i in range(4))+"def top(): pass\n")
+        (self.repo/"kit.rs").write_text("impl<T> S {\n    pub(crate) async fn go(&self) {\n        fn nested() {}\n    }\n}\nfn free() {}\n")
+        (self.repo/"kit.ts").write_text("export abstract class A<T> {\n  private m = new Map()\n  static async add(x: T): Promise<void> {\n    if (x) {\n    }\n  }\n  get size() {\n  }\n}\nfunction f() {}\n")
+        self.assertEqual(self.agent("outline","kit.py"),"1: class Kit:\n    3 step0, 36 step1, 69 step2, 102 step3\n135: def top(): pass\n")
+        self.assertEqual(self.agent("outline","kit.rs"),"1: impl<T> S {\n    2 go\n6: fn free() {}\n")
+        self.assertEqual(self.agent("outline","kit.ts"),"1: export abstract class A<T> {\n    3 add, 7 size\n10: function f() {}\n")
+        # A class too long for one page comes as its members, a short one or a method in full.
+        self.agent("index","refresh",".")
+        out = self.agent("get","Kit","--budget","1600")
+        self.assertIn("36-68: def step1(self, value: int) -> int",out)
+        self.assertNotIn("value += 1",out)
+        self.assertIn("all: bin/agent range kit.py 1-134",out)
+        self.assertIn("value += 1",self.agent("get","Kit","--budget","8000"))
+        (self.repo/"wide.py").write_text("class Wide:\n"+"".join(
+            f"    def part{i}(self, first_argument: int, second_argument: int) -> None:\n        pass\n" for i in range(60)))
+        self.agent("index","refresh",".")
+        self.assertIn("2 part0, 4 part1, 6 part2",self.agent("get","Wide","--budget","2500"))
+        self.assertIn("value += 1",self.agent("get","Kit.step1"))
+        # Code wins over a heading of the same name.
+        (self.repo/"kit.md").write_text("# Kit\nAbout it.\n")
+        self.agent("index","refresh",".")
+        self.assertIn("class Kit",self.agent("get","Kit"))
+        self.assertIn("About it.",self.agent("section","Kit",".","--source"))
+
+    def test_callers_name_other_uses(self):
+        (self.repo/"mark.py").write_text("def marked(f):\n    return f\n@marked\ndef one(): pass\ndef lone(): pass\n")
+        self.agent("index","refresh",".")
+        out = self.agent("callers","marked")
+        self.assertIn("no direct call; 1 lines name it\nmark.py:3 @marked",out)
+        self.assertNotIn("absent",out)
+        self.assertIn("absent",self.agent("callers","lone"))
+
+    def test_plain_words(self):
+        (self.repo/"words.py").write_text(
+            'def context_of(value):\n    """Return the context."""\n'
+            'def strip_escapes(value):\n    """Remove the codes."""\n'
+            'def do_dictsort(value):\n    pass\n'
+            'def unrelated(value):\n    """The value in the text, and the escape of a string."""\n')
+        self.agent("index","refresh",".")
+        def first(query):
+            return next(line for line in self.agent("symbol",query,"words.py").splitlines() if "words.py:" in line)
+        self.assertIn("strip_escapes",first("escaping in the text"))
+        self.assertIn("do_dictsort",first("sort a mapping"))
+
     def test_find(self):
         for i in range(30):
             (self.repo/f"f{i:02}.txt").write_text("".join(f"hit {i} {n}\n" for n in range(3)))

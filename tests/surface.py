@@ -15,6 +15,7 @@ input, including the summary request. Run one or more by name; "reopen" is one c
 --cache background checks our compaction request while the host prepares a summary early.
 --cache keepwarm turns on the host's keep-warm ping and compares it with the last request.
 --cache syntax checks that an edit which breaks a file says so in its own result.
+--cache hidden checks the notes on a cut result and on a search result.
 --cache host-limit isolates max_output_tokens with plugins and auto-compaction off.
 --cache --paired --batch pins Phase 4, checks unchanged calls and compares planned reads.
 
@@ -362,7 +363,7 @@ fi
             package="@opencode/ai/providers/openai-compatible",
             settings=dict(baseURL=f"http://127.0.0.1:{server.server_port}/v1"),models={model:{"name":model}})}
         config["agents"][role]["permissions"].append(dict(action="shell",resource="cargo test --lib",effect="deny"))
-        if task is not None and getattr(server,"case",None) not in ("syntax","background"):
+        if task is not None and getattr(server,"case",None) not in ("syntax","background","hidden"):
             # Any configured server, even a disabled one, keeps the MCP tools these cases use.
             config["mcp"] = {"servers":{"fixture":dict(type="local",command=["true"],disabled=True)}}
         if server.compact:
@@ -391,6 +392,9 @@ fi
             call(*run,"--title","fixture","fixture")
             if server.case=="background":
                 verify_background(server,repo)
+                return
+            if server.case=="hidden":
+                verify_hidden(server,repo)
                 return
             if server.case=="syntax":
                 verify_syntax(server,repo)
@@ -927,6 +931,18 @@ def verify_syntax(s,repo):
     print(f"syntax/{s.arm} reported=2 silent=2 breaks=[]")
 
 
+def verify_hidden(s,repo):
+    """A cut result names the odd line in its hidden middle, at the end of that same result."""
+    outputs = [compact_json(i["output"]) for i in s.captures[-1][0]["input"] if i.get("type")=="function_call_output"]
+    assert "hidden lines" in outputs[0] and "15000: odd one out" in outputs[0],outputs[0][-500:]
+    assert "hidden lines" not in outputs[1] and "hidden lines" not in outputs[2]
+    assert "src/x.py: 2 in fetch" in outputs[3],outputs[3]
+    history = [data["input"] for data,_,_,_ in s.captures]
+    for old,new in zip(history,history[1:]):
+        assert canonical(new[:len(old)])==canonical(old)
+    print(f"hidden/{s.arm} named=1 silent=2 breaks=[]")
+
+
 def check_plan(s,repo,final,records):
     """Require every requested byte in the final context, before offline verification."""
     out = [i["output"] for i in final["input"] if i.get("type")=="function_call_output"]
@@ -1111,6 +1127,14 @@ def cache_suite(server,cases):
             continue
         if case=="keepwarm":
             server.replay = [shell("echo FAIL diagnostic; exit 1")]*3+[shell("sleep 7"),shell("echo ok")]
+            server.large,server.arm = set(),"after"
+            with tempfile.TemporaryDirectory() as server.work:
+                probe("runner",server,False,TASKS[6])
+            continue
+        if case=="hidden":
+            server.replay = [shell("seq 1 30000 | awk 'NR==15000 {print \"odd one out\"; next} {print \"row\", $0}'; exit 1"),
+                             shell("seq 1 30000"),shell("echo ok"),
+                             shell("grep -rn 'k+42' src")]
             server.large,server.arm = set(),"after"
             with tempfile.TemporaryDirectory() as server.work:
                 probe("runner",server,False,TASKS[6])
