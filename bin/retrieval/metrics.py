@@ -300,7 +300,7 @@ def main():
                 bad_route_flags += 1
             role_lbl = as_label(r.get("role"), "?")
             raw_band = r.get("band")
-            band_lbl = str(raw_band) if type(raw_band) is int and raw_band in (1, 2, 3) else "?"
+            band_lbl = str(raw_band) if type(raw_band) is int and 1<=raw_band<=6 else "?"
             key = f"{role_lbl}:b{band_lbl}"
             counts[key] += 1
         summary = " ".join(f"{k}={v}" for k, v in sorted(counts.items()))

@@ -1,7 +1,7 @@
 export type RoleName = "lead" | "worker" | "reviewer" | "runner" | "scout"
 
 // One scale for every role: how hard the work is, what a mistake costs, and how well a check would show it.
-export type Band = 1 | 2 | 3 | 4 | 5
+export type Band = 1 | 2 | 3 | 4 | 5 | 6
 
 export type ProfileName =
   | "claude-agent"
@@ -33,17 +33,18 @@ export const DEFAULT_DEGRADED_COOLDOWN_MS = 15 * 60 * 1000
 const m = (providerID: string, id: string, variant?: string): ModelSpec =>
   variant ? { providerID, id, variant } : { providerID, id }
 
-type Bands = readonly [ModelSpec, ModelSpec, ModelSpec, ModelSpec, ModelSpec]
+type Bands = readonly [ModelSpec, ModelSpec, ModelSpec, ModelSpec, ModelSpec, ModelSpec]
 
 const claude = (provider: string, haiku: string, sonnet: string, opus: string): Bands => [
   m(provider, haiku, "medium"),
   m(provider, haiku, "high"),
   m(provider, sonnet, "medium"),
   m(provider, sonnet, "high"),
+  m(provider, sonnet, "xhigh"),
   m(provider, opus, "high"),
 ]
 
-// Measured for Claude. The others are estimates from published benchmarks (docs/agents/providers/).
+// Tables: docs/agents/providers/.
 export const BANDS: Record<ProfileName, Bands> = {
   "claude-agent": claude("claude-agent", "haiku", "sonnet", "opus"),
   anthropic: claude("anthropic", "claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-6"),
@@ -53,12 +54,15 @@ export const BANDS: Record<ProfileName, Bands> = {
     m("openai", "gpt-6.2-sol", "high"),
     m("openai", "gpt-6.2-sol", "max"),
     m("openai", "gpt-6.3-astra", "high"),
+    m("openai", "gpt-6.3-astra", "max"),
   ],
   "google-ai-plan": [
     m("google-ai-plan", "gemini-3.5-flash-lite", "high"),
     m("google-ai-plan", "gemini-4-neon", "low"),
     m("google-ai-plan", "gemini-4-neon", "medium"),
     m("google-ai-plan", "gemini-4-neon", "high"),
+    m("google-ai-plan", "gemini-4-neon", "xhigh"),
+    // The plan has nothing stronger: band 6 is a fresh agent on the same model.
     m("google-ai-plan", "gemini-4-neon", "xhigh"),
   ],
   "google-hybrid": [
@@ -67,6 +71,7 @@ export const BANDS: Record<ProfileName, Bands> = {
     m("google", "gemini-helium", "high"),
     m("google", "gemini-helium", "xhigh"),
     m("google-ai-plan", "gemini-4-neon", "high"),
+    m("google-ai-plan", "gemini-4-neon", "xhigh"),
   ],
   google: [
     m("google", "gemini-helium", "low"),
@@ -74,6 +79,7 @@ export const BANDS: Record<ProfileName, Bands> = {
     m("google", "gemini-helium", "high"),
     m("google", "gemini-helium", "xhigh"),
     m("google", "gemini-4-neon", "high"),
+    m("google", "gemini-4-neon", "xhigh"),
   ],
 }
 
@@ -95,7 +101,7 @@ export const isRoleName = (value: string): value is RoleName =>
 export type RequestedBand = { band: Band; reason?: string }
 
 // The reason may follow in parentheses, in any words: "4 (security, unknown cause)".
-const BAND_RE = /^([1-5])(?:[ \t]*\(([^()\r\n]*)\))?$/
+const BAND_RE = /^([1-6])(?:[ \t]*\(([^()\r\n]*)\))?$/
 
 const parseBand = (raw: unknown): RequestedBand | null => {
   const found = BAND_RE.exec(typeof raw === "number" ? String(raw) : typeof raw === "string" ? raw.trim() : "")
@@ -373,10 +379,10 @@ export const routeSubagentInput = (
   const requested = parseBand(requestedBand)
   const refuse = (reason: string): RouteSubagentResult => ({ mutated: false, blocked: true, role: validRole, reason })
   if (requestedBand !== null && !requested) {
-    return refuse(`BLOCKED: invalid band '${String(requestedBand).slice(0, 40)}' (expected 1 to 5, alone on the first line)`)
+    return refuse(`BLOCKED: invalid band '${String(requestedBand).slice(0, 40)}' (expected 1 to 6, alone on the first line)`)
   }
-  if (requested?.band === 5 && !/\bfailed-4\b/.test(requested.reason ?? "")) {
-    return refuse("BLOCKED: band 5 is only for work that failed at band 4. If it did, begin the brief with: band: 5 (failed-4)")
+  if (requested?.band === 6 && !/\bfailed-5\b/.test(requested.reason ?? "")) {
+    return refuse("BLOCKED: band 6 is only for work that failed at band 5. If it did, begin the brief with: band: 6 (failed-5)")
   }
   const band = requested?.band ?? ROLE_DEFAULT_BAND[validRole]
 

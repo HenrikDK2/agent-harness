@@ -1,28 +1,28 @@
 # Token and quality rules
 
-Group before routing; batch verification.
+Group before routing; [batch verification](verification.md).
 
 ## 1. Bands
-One scale for every role: the role sets the instructions, the band sets model and effort. Group first, then pick the lowest band that fits. Stay on the lead's provider unless the user says otherwise.
+The role sets the instructions, the band sets model and effort. Stay on the lead's provider unless the user says otherwise.
 
-| Band | Work |
-| --- | --- |
-| 1 | Nothing to decide: lookups, inventories, running checks, logs, formatting, clean merges |
-| 2 | The change is known and a check fails if it is wrong: renames, splits, migrations, lint and docs batches, error propagation, small fixes with a test |
-| 3 | Normal code and normal review: features, bugs with a known symptom, refactors, disproving a claim |
-| 4 | The cause is unknown, or a mistake would stay hidden: `ambiguous`, `sprawling` (coupled logic), `security` (memory safety, auth, privilege), `persistence` (data loss), `concurrency`, `crafted-input`, `perceptual-ref`, [`sota-audit`](../checklists/sota-audit.md) (`#xhigh`) |
-| 5 | Band 4 failed and the reviewer showed why. Only as `band: 5 (failed-4)`; the router refuses any other use |
+**The lead judges difficulty before dispatch:** how much must be worked out first, how many things must be right at once, whether a check would catch a mistake, and what a missed one costs. Start at the lowest band you expect to pass the first time; bands 1–5 need no earlier failure. Examples guide, they do not decide. In doubt, go higher if a mistake would stay hidden, else lower.
 
-- **Risk beats cost:** a band 4 tag always applies. File count never raises a band; it decides batching.
-- **Go up one band** only after a check or review fails on judgment. A first, clear reject goes back to the same owner. An unclear brief needs a better brief, not a higher band.
-- **Review by the risk of the diff**, not by the author's band, with a fresh reviewer. Docs, format and lint batches: one band 2 reviewer per wave. [Reference reviews](../checklists/reference-parity.md): band 3 or higher.
+| Band | Difficulty | Examples |
+| --- | --- | --- |
+| 1 | Nothing to decide | lookups, inventories, running checks, logs, formatting, clean merges |
+| 2 | Easy: known change, a check catches mistakes | renames, splits, migrations, lint and docs batches, error propagation, small fixes with a test |
+| 3 | Normal | features, bugs with a known symptom, refactors, reviews, disproving a claim |
+| 4 | Hard: unknown cause, or mistakes stay hidden | `ambiguous`, `sprawling` (coupled logic), `security` (memory safety, auth, privilege), `persistence` (data loss), `concurrency` (races, flaky timing), `crafted-input`, `perceptual-ref`, [`sota-audit`](../checklists/sota-audit.md) (`#xhigh`) |
+| 5 | Extremely hard: band 4 would likely fail | several band 4 risks at once; new lock-free, numeric, protocol or recovery code tests cannot prove; redesigning coupled subsystems |
+| 6 | Band 5 failed and the reviewer showed why | `band: 6 (failed-5)`; the router refuses other uses |
+
+- **Risk beats cost:** a band 4 tag means band 4 or higher. File count decides batching, never the band.
+- **After dispatch, go up one band** only when a check or review fails on judgment. First clear reject: same owner. Unclear brief: fix the brief, not the band.
+- **Review by the risk of the diff**, not the author's band, with a fresh reviewer. Docs, format and lint batches: one band 2 reviewer per wave. [Reference reviews](../checklists/reference-parity.md): band 3 or higher.
 - After a takeover, merges, lint and follow-ups drop back to their own band.
 
-## 2. Design gate & JSON ledger
-Band 4 or 5, `#xhigh`, or multi-module/stateful branches: ≤15-line `bin/branch contract`; code only after approval (or embedded contract). Track state, deps, exclusive resources in `bin/branch`.
+## 2. Design gate
+Band 4 and up, `#xhigh`, or multi-module/stateful branches: ≤15-line `bin/branch contract`; code only after approval (or embedded contract). Track state, dependencies and exclusive resources in `bin/branch`.
 
-## 3. Cache, masking & telemetry
-- Static prompts first; no dates/hashes in system prompts.
-- `.opencode/compact/` shortens verified output on first delivery with [recovery IDs](../../guides/agent/capture.md), breaks 3x/5x loops & dup reads, routes bands with quota failover (`routes.jsonl`), compacts at 90k (Haiku)/200k, logs `bin/branch metrics`.
-
-See [verification](verification.md) for cheap checks and batch gates.
+## 3. Cache
+Static prompts first; no dates or hashes in system prompts.

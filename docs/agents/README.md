@@ -1,6 +1,6 @@
 # Agent guide
 
-For `lead`; other roles skip this page. All agent instructions live inside `.agent-harness/docs/agents/` (or `docs/agents/` inside the harness repo).
+For `lead`; other roles skip this page. All agent instructions live in `.agent-harness/docs/agents/` (`docs/agents/` inside the harness repo).
 
 ## Roles (`roles/`)
 
@@ -12,7 +12,7 @@ For `lead`; other roles skip this page. All agent instructions live inside `.age
 | [runner](roles/runner.md) | 1 | Warm-workspace integration checks, compiled tests, benchmarks, rebases/merges |
 | [scout](roles/scout.md) | 1 | Read-only primary-source lookups; band 3 to disprove a claim |
 
-[Bands](rules/token-quality.md#1-bands) set model and effort by difficulty and risk, for every role; **security work always runs at high** (band 4).
+The [band](rules/token-quality.md#1-bands) sets model and effort for every role. The lead picks it per task by judging difficulty and risk; the default applies only when a brief names none. **Security work always runs at high** (band 4 or above).
 
 ## Structure
 
@@ -23,6 +23,10 @@ For `lead`; other roles skip this page. All agent instructions live inside `.age
 
 ## Flow & limits
 
-Group into large cohesive batches -> assign band & brief -> `CHECKPOINT <sha>` (~5–8 items) / `DONE` / `BLOCKED` -> parallel diff-only `reviewer` -> batched warm-build `runner` -> land exact accepted SHA -> CI before `main`. Workers run focused checks themselves and append fixes as new commits; reviewers audit immutable `<accepted>..<sha>` ranges without cold-building; one integrator assembles and verifies the combined candidate in the warm workspace. Parallel writers use separate Git worktrees from `origin/<base-branch>`.
+1. Group into large cohesive batches, pick the band, write the brief.
+2. Workers run focused checks, append fixes as new commits and report `CHECKPOINT <sha>` (~5–8 items), `DONE` or `BLOCKED`. Parallel writers use separate Git worktrees from `origin/<base-branch>`.
+3. Reviewers audit immutable `<accepted>..<sha>` diffs in parallel, without cold-building.
+4. One integrator assembles the combined candidate; a `runner` verifies it in the warm workspace.
+5. Land the exact accepted SHA. CI before `main`.
 
-Tool results cut at 400 lines or 8,000 bytes, diffs at 20,000 (context limits in [shared](rules/shared.md)). Roles are guard rails; CI, review, and explicit approval protect the repository.
+Tool results are cut at 400 lines or 8,000 bytes, diffs at 20,000 (context limits in [shared](rules/shared.md)). Roles are guard rails; CI, review and explicit approval protect the repository.

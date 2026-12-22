@@ -1,10 +1,14 @@
 # OpenCode setup
 
-Keep Markdown in `.opencode/` or `.claude/` under 20 words (all instructions live in `.agent-harness/docs/agents/` in consuming repos, or `docs/agents/` inside the harness repo).
+Keep Markdown in `.opencode/` or `.claude/` under 20 words; all instructions live in `docs/agents/` (`.agent-harness/docs/agents/` in consuming repos).
 
-Follow [Tool use](../rules/shared.md#tool-use). `execute.before` checks the wrapped runner command separately. The context hook trims role schemas; [host limits](../../guides/agent/limits.md) apply.
+Follow [Tool use](../rules/shared.md#tool-use) and the [host limits](../../guides/agent/limits.md). `execute.before` checks the wrapped runner command separately; the context hook trims role schemas.
 
-- **Permissions & prompts (`.opencode/opencode.jsonc`):** shared push/safety denies live in top-level `permissions`; agents add overrides only. Each `system` prepends `rules/shared.md`, `rules/shared-shell.md` (shell roles), `rules/planning.md` (`lead`), `roles/<role>.md`, and `providers/opencode.md` (`lead`).
+- **Permissions & prompts (`.opencode/opencode.jsonc`):** shared push/safety denies live in top-level `permissions`; agents add overrides only. Each `system` loads `rules/shared.md`, `rules/shared-shell.md` (shell roles), `rules/planning.md` (`lead`), `roles/<role>.md`, and `providers/opencode.md` (`lead`).
 - **Claude Code:** `CLAUDE.md -> AGENTS.md` (or `.claude/CLAUDE.md` -> `@../AGENTS.md`).
-- **Provider maps:** [Anthropic](anthropic.md), [OpenAI](openai.md), [Google](google.md) (config-only).
-- **Harness plugin (`.opencode/compact/`, id `agent-compact`):** masks verified host text with [record IDs](../../guides/agent/capture.md), archives to `target/agent-records/`, [inspection guard](../../guides/agent/limits.md), band routing (`HARNESS_PROVIDER`, or auto-detected strictly from the lead session model when unset) with quota failover and `routes.jsonl` logging, 3x/5x failing-loop and unchanged-read guards, `steps.jsonl` telemetry, and compaction at `90_000` (Haiku) / `THRESHOLD = 200_000`.
+- **Provider maps (config only):** [Anthropic](anthropic.md), [OpenAI](openai.md), [Google](google.md).
+- **Harness plugin (`.opencode/compact/`, id `agent-compact`):**
+  - Masks verified host text with [record IDs](../../guides/agent/capture.md) and archives it in `target/agent-records/`.
+  - Routes bands through `HARNESS_PROVIDER`, or the provider of the lead's session model when unset, with quota failover; logs `routes.jsonl`.
+  - Guards [inspection commands](../../guides/agent/limits.md), 3x/5x failing loops and unchanged reads.
+  - Logs `steps.jsonl`; compacts at `90_000` (Haiku) / `THRESHOLD = 200_000`. Read costs with `bin/branch metrics` ([cache](../../guides/agent/cache.md)).

@@ -7,4 +7,4 @@ Before creating branches or picking models:
 2. **Group to avoid repeat work.** Merge by shared state machine, design decision, file, or expensive test setup—never package/priority alone. Keep tests + docs in group.
 3. **Separate independent groups.** Keep producer/consumer with one owner or sequence them; never mix unrelated/independently reviewable work behind an unresolved approval. Don’t parallelize shared exclusive build/test resources. Check paths when overlap is unknown.
 4. **Cohesive batches.** Fewest workers—1 continuous owner/area (~10–25+ items; `CHECKPOINT <sha> <items>` every ~5–8 for parallel `reviewer`). Avoid 2–5 item branches (except **High-risk** solo: data loss, persistence, concurrency, security); fill free slots with disjoint tracks. Split only past ~30+ items when parallelism beats overhead.
-5. **Model last.** Pick the lowest [band](token-quality.md#1-bands) that fits. Pick the review band separately, by risk.
+5. **Model last.** Judge the difficulty, then pick the lowest [band](token-quality.md#1-bands) you expect to pass the first time. Pick the review band separately, by risk.

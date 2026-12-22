@@ -23,14 +23,15 @@ import {
 const model = (profile: ProfileName, band: Band) => formatModelSpec(BANDS[profile][band - 1])
 const normal = (role: RoleName, profile: ProfileName) => model(profile, ROLE_DEFAULT_BAND[role])
 
-test("every profile has five different bands, and band 5 is no role's default", () => {
+test("every profile has six bands, and the top two are no role's default", () => {
   assert.deepEqual(Object.keys(BANDS).sort(), [
     "anthropic", "claude-agent", "google", "google-ai-plan", "google-hybrid", "openai",
   ])
   for (const profile of Object.keys(BANDS) as ProfileName[]) {
     const names = BANDS[profile].map(formatModelSpec)
-    assert.equal(names.length, 5, profile)
-    assert.equal(new Set(names).size, 5, `${profile} repeats a band`)
+    assert.equal(names.length, 6, profile)
+    // The Google plan has nothing above band 5.
+    assert.equal(new Set(names).size, profile === "google-ai-plan" ? 5 : 6, `${profile} repeats a band`)
     for (const spec of BANDS[profile]) assert.ok(spec.providerID && spec.id && spec.variant, profile)
   }
   for (const role of ROLE_NAMES) assert.ok(ROLE_DEFAULT_BAND[role] < 5, role)
@@ -52,22 +53,25 @@ test("the same band is the same model for every role", () => {
   assert.equal(formatModelSpec(resolveBandModel(state, 3, "low")!), `${model("claude-agent", 3).split("#")[0]}#low`)
 })
 
-test("band 5 needs a failure at band 4", () => {
+test("the lead may start at band 5; band 6 needs a failure at band 5", () => {
   const state = createRouterState({ provider: "claude-agent" })
+  for (const brief of [{ band: 5, prompt: "hard" }, { prompt: "band: 5\nhard" }, { prompt: "band: 5 (lock-free queue)\nhard" }]) {
+    assert.equal(routeSubagentInput(state, { agent: "worker", ...brief }).model, "claude-agent/sonnet#xhigh")
+  }
   for (const brief of [
-    { band: 5, prompt: "hard" },
-    { prompt: "band: 5\nhard" },
-    { prompt: "band: 5 (security)\nhard" },
+    { band: 6, prompt: "hard" },
+    { prompt: "band: 6\nhard" },
+    { prompt: "band: 6 (failed-4)\nhard" },
   ]) {
     const input: Record<string, unknown> = { agent: "worker", ...brief }
     const routed = routeSubagentInput(state, input)
     assert.equal(routed.blocked, true, JSON.stringify(brief))
-    assert.match(routed.reason ?? "", /band: 5 \(failed-4\)/)
+    assert.match(routed.reason ?? "", /band: 6 \(failed-5\)/)
     assert.equal(input.model, undefined)
   }
-  for (const brief of [{ band: "5 (failed-4)", prompt: "hard" }, { prompt: "band: 5 (failed-4)\r\nhard" },
-    { prompt: "band: 5 (crafted-input, failed-4)\nhard" }]) {
-    assert.equal(routeSubagentInput(state, { agent: "worker", ...brief }).model, model("claude-agent", 5))
+  for (const brief of [{ band: "6 (failed-5)", prompt: "hard" }, { prompt: "band: 6 (failed-5)\r\nhard" },
+    { prompt: "band: 6 (crafted-input, failed-5)\nhard" }]) {
+    assert.equal(routeSubagentInput(state, { agent: "worker", ...brief }).model, model("claude-agent", 6))
   }
 })
 
@@ -83,7 +87,7 @@ test("the brief's first line sets the band; the field wins; anything else there 
   for (const { expected, ...brief } of cases) {
     assert.equal(routeSubagentInput(state, { agent: "worker", ...brief }).model, expected, JSON.stringify(brief))
   }
-  for (const band of ["", 0, 6, 1.5, "high", "2-lite", true]) {
+  for (const band of ["", 0, 7, 1.5, "high", "2-lite", true]) {
     const input: Record<string, unknown> = { agent: "reviewer", band, prompt: "docs" }
     const routed = routeSubagentInput(state, input)
     assert.equal(routed.blocked, true, String(band))

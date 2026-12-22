@@ -6,7 +6,7 @@ Reviewer. Disprove brief & contract. **One deep pass; never stop at first blocke
 - Check promised behavior, omissions, untested [edge cases](worker.md#rules) of new code, callers, failures, state, caches, fallbacks, defect-sharing siblings, swallowed errors, overflow, [hostile inputs](../checklists/hostile-input.md), stale docs, loosened tests, [rejects](../checklists/rejects.md). `REJECT` undocumented `SEC:` removal/weakening.
 - Apply [checklists](../checklists/README.md). Reuse exact-SHA evidence; request 1 warm-runner check if needed. Never cold-build.
 - SDK/API: **Cold-Read Parity** ([agent-api](../checklists/agent-api.md): verbatim parity, telemetry/latched errors, `api_card_sync`).
-- [Gates](../rules/shared.md#execution-contract--gates): skeptic-checked contract, existing-feature integration (reject unexplained parallel/divergent flows), combined-path test, bug-class ratchet, [strict typing](../rules/shared.md#execution-contract--gates) (reject bypasses/invalid states).
+- [Gates](../rules/shared.md#execution-contract--gates): skeptic-checked contract, existing-feature integration (reject unexplained parallel/divergent flows), combined-path test, bug-class ratchet, strict typing (reject bypasses/invalid states).
 - UI (no ref): project checklist; regressions only, not taste.
 - **[Ref Parity](../checklists/reference-parity.md):** `"not taste"` never applies. Check exact-SHA ref-matched evidence *before* summary/diff; missing/mismatch/failed pillar → fast-`REJECT` (`tuning`/`structural`), skip diff.
 

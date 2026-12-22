@@ -1037,8 +1037,9 @@ echo 'test result: ok. 1 passed; 0 failed; 0 ignored;'
               return Promise.resolve(done).then(()=>input.model)
             }
             assert.match(await dispatch({}),/^anthropic.*sonnet/)
-            assert.match(await dispatch({prompt:"band: 5 (failed-4)\\nx"}),/^anthropic.*opus/)
-            assert.throws(()=>dispatch({band:5}),/only for work that failed at band 4/)
+            assert.match(await dispatch({prompt:"band: 5 (new lock-free queue)\\nx"}),/^anthropic.*sonnet.*#xhigh$/)
+            assert.match(await dispatch({prompt:"band: 6 (failed-5)\\nx"}),/^anthropic.*opus/)
+            assert.throws(()=>dispatch({band:6}),/only for work that failed at band 5/)
             assert.throws(()=>dispatch({band:9}),/invalid band/)
             await hooks["execute.after"]({sessionID:"test",tool:"read",status:"completed",result:{content:"archived evidence"}})
             const fs = await import("node:fs")
