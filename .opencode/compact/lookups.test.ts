@@ -50,7 +50,7 @@ const searches = [
   "grep -n -- -dash src/a.txt", "grep -n -e -dash src/a.txt", "grep -n \"\\\"quoted\\\" 'text'\" src/a.txt", "grep -n beta 'src/with space.txt'",
   "grep -n beta -- src/-lead.txt", "grep -E 'alpha|beta' src/a.txt", "grep 'alpha\\|beta' src/a.txt", "egrep 'al(ph)+a' src/a.txt",
   "grep -n beta src/a.txt src/none.txt", "grep -n absent src/a.txt", "grep -n beta data.bin", "grep -n beta empty.txt", "grep -rn beta out",
-  "grep -rn beta link/src", "rg -n beta src", "rg beta src/a.txt", "rg -n -g '*.txt' beta src", "git grep -n beta", "git grep -n beta -- src",
+  "grep -rn beta link/src", "rg --no-ignore -n beta out/", "rg --files src", "rg -n beta src", "rg beta src/a.txt", "rg -n -g '*.txt' beta src", "git grep -n beta", "git grep -n beta -- src",
   "git -C src grep -n beta", "find . -name '*.txt' -not -path './link/*'", "find src -type f -name 'a*'",
   "grep -rn beta src | wc -l", "grep -n beta src/a.txt | head -1", "cd src && grep -n beta a.txt", "cd src; grep -rn beta . | head -3",
   "grep -n absent src/a.txt || echo none", "F=src/a.txt; grep -n beta $F", "for f in src/a.txt src/new.txt; do grep -n beta \"$f\"; done",
@@ -157,6 +157,9 @@ test("a refusal holds the whole command to send, and the guard takes it", () => 
     ["tree", "git ls-files -co --exclude-standard"],
     ["find . -name '*.txt'", "git ls-files -co --exclude-standard -- ':(glob)**/*.txt'"],
     ["rg -u beta src", `${agent} find --as=rg beta src`],
+    ["rg --no-ignore beta .", `${agent} find --as=rg beta .`],
+    ["find . -type d -name src", `${agent} find --as=find . -type d -name src`],
+    ["find . -path ./out -prune -o -name '*.log' -print", "git ls-files -co --exclude-standard -- ':(glob)**/*.log' ':(exclude)out'"],
     ["ag -i beta src", `${agent} find --as=rg -i beta src`],
   ]) {
     assert.equal(checkInspection("shell", {command}, true).blocked, true, command)

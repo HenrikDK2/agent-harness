@@ -374,13 +374,18 @@ const listNames = (context: Context, lookup: Command): string | null => {
   const starts: string[] = []
   let i = 0
   while (i < words.length && !/^(?:-|\(|!)/.test(words[i]!)) starts.push(words[i++]!)
-  if (starts.some(start => !inside(context, lookup.dir ?? "", start))) return null
+  // Git lists nothing in a folder it ignores, and a start that lies in one is left to find itself.
+  if (starts.some(start => !/^\.?\/?$/.test(start))) return null
   const names: {glob: string; value: string}[] = []
   const exclude: string[] = []
   for (; i < words.length; i += 1) {
     const word = words[i]!
     if (word === "-name" || word === "-iname") names.push({glob: word === "-name" ? "glob" : "glob,icase", value: words[++i] ?? ""})
     else if (word === "-type" && words[i + 1] === "f") i += 1
+    else if (word === "-path" && words[i + 2] === "-prune" && words[i + 3] === "-o") {
+      exclude.push(quote(`:(exclude)${(words[i + 1] ?? "").replace(/^\.\//, "").replace(/\/\*$/, "")}`))
+      i += 3
+    }
     else if ((word === "-not" || word === "!") && words[i + 1] === "-path") {
       exclude.push(quote(`:(exclude)${(words[i += 2] ?? "").replace(/^\.\//, "")}`))
     } else if (!["-o", "(", ")", "-print"].includes(word)) return null
@@ -408,8 +413,10 @@ const instead = (context: Context, lookup: Command, agent: string): string | nul
       ? `${inCheckout} -- ${raw(folder)}` : inCheckout
   }
   if (name === "find") {
-    return listNames(context, lookup) ?? (words.includes("-maxdepth") && !words.some(word => /^-(?:exec|ok|delete|fprint|fls)/.test(word))
-      ? `${agent} find --as=find ${lookup.words.map(raw).join(" ")}` : null)
+    if (words.some(word => /^-(?:exec|ok|delete|fprint|fls)/.test(word))) return null
+    const starts = words.slice(0, words.findIndex(word => /^(?:-|\(|!)/.test(word)) >>> 0)
+    if (starts.some(start => !inside(context, lookup.dir ?? "", start))) return null
+    return listNames(context, lookup) ?? `${agent} find --as=find ${lookup.words.map(raw).join(" ")}`
   }
   if (name === "rg" || name === "ripgrep" || name === "ag" || name === "ack") {
     const kept = lookup.words.filter(word => !/^(?:--no-ignore\S*|--unrestricted|-u+)$/.test(word.text))

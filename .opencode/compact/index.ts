@@ -460,7 +460,8 @@ export default Plugin.define({
     const refusal = (reason: string, command: string, cwd: string): Error => {
       let next: string | undefined
       try { if (agentRuns(lookupAgent)) next = suggestLookups(command,{root,cwd}) } catch { /* The plain refusal stands. */ }
-      return new Error(next ? `${reason}\nSend instead:\n${next}` : reason)
+      const listed = next?.includes("git ls-files -co") ? "\n(git ls-files leaves out what Git ignores; for that, name the folder.)" : ""
+      return new Error(next ? `${reason}\nSend instead:\n${next}${listed}` : reason)
     }
     await ctx.tool.hook("execute.before", (event: any) => {
       const sessionID = String(event.sessionID ?? "unknown")

@@ -48,7 +48,14 @@ type Segment = {
 // Printing or deleting lines, and plain substitutions. Every other sed script is refused: "w" writes a
 // file and "e" runs a command, also as flags of "s", so an unescaped delimiter must end each part.
 const ADDRESS = String.raw`(?:\d+|\$|\/(?:[^\/\\\n]|\\.)+\/)`
-const SED_SCRIPT = new RegExp(String.raw`^(?:${ADDRESS}(?:,(?:${ADDRESS}|\+\d+))?)?[pdq]$|^s([/|#,])(?:(?!\1)[^\n\\]|\\.)*\1(?:(?!\1)[^\n\\]|\\.)*\1g?$`)
+// One command of a script and the ";" after it. A ";" inside "s" belongs to the substitution.
+const SED_PART = new RegExp(String.raw`\s*(?:(?:${ADDRESS}(?:,(?:${ADDRESS}|\+\d+))?)?[pdq]|s([/|#,])(?:(?!\1)[^\n\\]|\\.)*\1(?:(?!\1)[^\n\\]|\\.)*\1g?)\s*(?:;|$)`, "y")
+const sedPrints = (script: string): boolean => {
+  SED_PART.lastIndex = 0
+  do if (!SED_PART.test(script)) return false
+  while (SED_PART.lastIndex < script.length)
+  return true
+}
 const CHECK = /(?:^|\s)cargo (?:test|build|check|clippy|nextest|fmt)(?:[\s)]|$)/
 const PIPEFAIL = /(?:^|[\n;&(])\s*set -\w*o pipefail\b/
 
@@ -89,6 +96,8 @@ export const isBounded = (command: string, {words, fed, writes}: Pick<Segment, "
     const depth = Number(words[words.indexOf("-maxdepth") + 1])
     return words.includes("-maxdepth") && depth <= 2 || words.length > 0 && !/^(?:-|\.{0,2}\/*$|~)/.test(words[0])
   }
+  // Lists the files that Git does not ignore.
+  if (command === "rg" && words.includes("--files") && !has(/^--(?:pre|hostname-bin|no-ignore|unrestricted)|^-[a-zA-Z]*u/)) return true
   if (!fed && plain.length === 0) return false
   if (command === "cat" || command === "nl" || command === "head") return true
   if (command === "tail") return !has(/^-[a-zA-Z0-9]*[fF]|^--(?:follow|retry)/)
@@ -96,8 +105,12 @@ export const isBounded = (command: string, {words, fed, writes}: Pick<Segment, "
     if (mayEdit && inPlace(words)) return true
     if (has(/^(?!-(?:[nErsu]+|e)$|--(?:quiet|silent|regexp-extended)$)/)) return false
     const scripts = words.includes("-e") ? words.filter((_, i) => words[i - 1] === "-e") : plain.slice(0, 1)
-    return (fed || plain.length > scripts.length) && scripts.length > 0 && scripts.every(script => script.split(";").every(part => SED_SCRIPT.test(part.trim())))
+    return (fed || plain.length > scripts.length) && scripts.length > 0 && scripts.every(sedPrints)
   }
+  // A folder the agent names, such as a log folder that Git ignores, is searched as asked.
+  const last = words.at(-1) ?? ""
+  if (command === "rg" && plain.length > 1 && last === plain.at(-1) && last.includes("/") && !/^(?:!|\*)/.test(last) && !WIDE.test(last) &&
+      !words.at(-2)!.startsWith("-") && !has(/^--(?:pre|hostname-bin|open-files)/)) return true
   if (["rg", "ripgrep", "git grep"].includes(command))
     return !has(/^--(?:pre|hostname-bin|no-ignore|open-files|unrestricted)|^-[a-zA-Z]*[uO]/)
   if (["grep", "egrep", "fgrep"].includes(command)) {
