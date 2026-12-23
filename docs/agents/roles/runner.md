@@ -11,4 +11,4 @@ Runner: execute the brief verbatim; no design choices or unrequested edits.
 - Config: requested edits only. Authorized commits/merges only; verify edit+check at resulting SHA. Never push.
 
 ## Output
-First line: `DONE <sha>` only if all required steps passed, else `BLOCKED <reason>`. Name tested/resulting SHA(s), skipped optional checks and log links; failing tests. ≤5 lines + table. `DONE` ≠ accepted.
+First line: `DONE <sha>` only if all required steps passed, else `BLOCKED <reason>`. Name tested/resulting SHA(s), skipped optional checks and log links; failing tests. ≤5 lines, table. `DONE` ≠ accepted.
