@@ -14,13 +14,23 @@ const hook = async () => {
   if (tool_name !== "Bash" || typeof command !== "string") return
   const root = process.env.CLAUDE_PROJECT_DIR || cwd
   const {agentRuns, rewriteLookups, suggestLookups} = await import("../.opencode/compact/lookups.ts")
+  const {checkShellCommand, startsMore} = await import("../.opencode/compact/shell-guard.ts")
   if (!agentRuns(path.join(root, "bin/agent"))) return
   const where = {root, cwd: cwd || root}
   const plan = rewriteLookups(command, where)
-  if (!plan.rewritten) return
+  // An option such as "tail -f" keeps a lookup from being rewritten. Without it, the rewrite still says
+  // whether the files are in the checkout.
+  const scan = {commands: [], grouped: false, opaque: false}
+  checkShellCommand(command, false, undefined, undefined, scan)
+  const bare = scan.commands
+    .flatMap(({name, words}) => words.filter(word => startsMore(name, [word.text])))
+    .sort((a, b) => b.from - a.from)
+    .reduce((text, {from, to}) => text.slice(0, from) + text.slice(to), command)
+  if (!plan.rewritten && !rewriteLookups(bare, where).rewritten) return
   // Where bin/agent cannot take the arguments as written, such as "tail -f", only the suggestion runs.
   // A suggestion may use git grep, so there is none without Git.
-  const send = existsSync(path.join(root, ".git")) && suggestLookups(command, where) || plan.command
+  const send = existsSync(path.join(root, ".git")) && suggestLookups(command, where) || plan.rewritten && plan.command
+  if (!send) return
   process.stderr.write(`Lookups here go through bin/agent. Send this instead:\n${send}\n`)
   process.exitCode = 2
 }

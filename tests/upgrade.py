@@ -166,7 +166,8 @@ def test_hook(repo: Path, command: str) -> None:
         assert b"beta" in run(repo, "sh", "-c", refused(sent)), sent
     for sent in ("git status", "echo grep", "ps | grep x", "git log | head -1", "cat > new.txt <<'E'\nx\nE",
                  "sed -i s/a/b/ notes.txt", "grep beta notes.txt > out.txt", "git show HEAD:notes.txt",
-                 "cat /etc/hostname", "bin/agent read notes.txt 1-2", "bin/agent find beta notes.txt", "cat", ""):
+                 "cat /etc/hostname", "tail -f /var/log/x",
+                 "bin/agent read notes.txt 1-2", "bin/agent find beta notes.txt", "cat", ""):
         assert claude(sent) == (0, ""), sent
     assert claude("grep beta notes.txt", tool="Read") == (0, "")
     assert claude("grep beta notes.txt", env=("CLAUDE_PROJECT_DIR=/nonexistent",)) == (0, "")
