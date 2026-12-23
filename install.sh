@@ -174,7 +174,6 @@ EOF
   echo "$verb: $cfg"
 }
 
-# /grill-me: a thin command, and the skill through a link, so opencode.jsonc needs no line.
 # Claude Code sub-agents with few tools start smaller; their rules stay in the harness.
 install_claude_agent() {
   dest=.claude/agents/$1.md
@@ -207,6 +206,7 @@ install_claude_agents() {
     "Read, Bash, Grep, Glob" "rules/shared.md roles/runner.md"
 }
 
+# /grill-me: a thin command, and the skill through a link, so opencode.jsonc needs no line.
 install_grill_me() {
   cmd=.opencode/commands/grill-me.md
   skill=.opencode/skills/grill-me

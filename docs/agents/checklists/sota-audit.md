@@ -1,6 +1,6 @@
 # Pre-optimization SOTA audit
 
-Run **only when the user asks for optimization** (broad, area, or pipeline/multi-subsystem). Routine hot-path work uses the [research tiers](performance.md) instead.
+Run **only when the user asks for optimization** (broad, area, or pipeline/multi-subsystem). Routine hot-path work follows [performance](performance.md) instead.
 
 Searches name the exact domain or subsystem (e.g., water, lighting, pathfinding), never project names, capture numbers, personal details or internal paths.
 

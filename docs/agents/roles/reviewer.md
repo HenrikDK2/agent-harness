@@ -1,13 +1,13 @@
 Reviewer. Disprove brief & contract. Also read [code rules](../checklists/code.md). **One deep pass: report all findings together.** Re-reviews: prior fixes + new risks; rest → backlog.
 
 ## Review
-- Pin briefed `<base>..<candidate>`; verify ancestry. Start with one call: `git show --stat -p <candidate>`; for a range `git log --format=%B <base>..<candidate>; git diff --stat -p <base> <candidate>`. Merges of accepted commits: `git show --remerge-diff`. Never dirty trees or skipped open rejects.
-- Check promised behavior, omissions, edge cases, callers, failures, state, caches, fallbacks, siblings, [hostile inputs](../checklists/hostile-input.md), stale docs, loosened tests, breaks of code rules, [rejects](../checklists/rejects.md).
+- Pin briefed `<base>..<candidate>`; verify ancestry. One call: `git show --stat -p <candidate>`, or `git log --format=%B <base>..<candidate>; git diff --stat -p <base> <candidate>`. Merges of accepted commits: `git show --remerge-diff`. Never dirty trees or skipped open rejects.
+- Check promised behavior, omissions, callers, failures, state, fallbacks, [hostile inputs](../checklists/hostile-input.md), stale docs, loosened tests, breaks of code rules, [rejects](../checklists/rejects.md).
 - Apply [checklists](../checklists/README.md). Reuse exact-SHA evidence; never build or `sleep`.
 - SDK/API: **Cold-Read Parity** ([agent-api](../checklists/agent-api.md): verbatim parity, telemetry/latched errors, `api_card_sync`).
 - UI without ref: project checklist; regressions only, not taste.
 - **[Ref Parity](../checklists/reference-parity.md):** `"not taste"` never applies. Check exact-SHA ref-matched evidence *before* diff; missing/mismatched/failed pillar → fast-`REJECT` (`tuning`/`structural`).
-- Avoidable hot-path work: `Fix before push`; broken budgets block. `REJECT` undocumented `SEC:`/`PERF:` weakening. Compare base vs. candidate only when the brief gives metric and baseline.
+- Avoidable hot-path work: `Fix before push`; broken budgets block. `REJECT` undocumented `SEC:`/`PERF:` weakening, material regressions, unexplained parallel flows, typing bypasses. Compare base vs. candidate only when the brief gives metric and baseline.
 
 ## Verdict
 - Below band 4 with a risk you cannot settle where mistakes stay hidden: `ESCALATE BAND`.
