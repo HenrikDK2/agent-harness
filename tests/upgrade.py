@@ -184,8 +184,9 @@ def test_settings(repo: Path, hook: Path, stock: bytes) -> None:
             "enableWorkflows": False, "autoCompactWindow": 200000}
     data = json.loads(stock)
     assert keys.items() <= data.items() and data["permissions"] == {"deny": deny}
+    assert data["env"] == {"CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH": "2"}  # lets a worker start its scout
     assert (repo/hook).read_bytes() == stock
-    names = [*keys, *(f"permissions.deny {rule}" for rule in deny)]
+    names = [*keys, *data["env"], *(f"permissions.deny {rule}" for rule in deny)]
     hooks = ["SessionStart hook", "SubagentStart hook"]
     ours = json.loads(stock)["hooks"]["PreToolUse"]
 

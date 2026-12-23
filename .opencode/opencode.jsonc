@@ -46,6 +46,7 @@
         { "action": "websearch", "resource": "*", "effect": "deny" },
         { "action": "execute", "resource": "*", "effect": "deny" },
         { "action": "subagent", "resource": "*", "effect": "deny" },
+        { "action": "subagent", "resource": "scout", "effect": "allow" },
         { "action": "question", "resource": "*", "effect": "deny" },
         { "action": "shell", "resource": "git push *", "effect": "deny" }
         // Optional: allow pushing to an integration branch, or route builds through a wrapper:
@@ -100,6 +101,8 @@
       ]
     }
   },
+  // Lead, then worker, then the worker's research scout.
+  "experimental": { "subagent_depth": 2 },
   // Quantized observation masking, searchable records, loop guard, telemetry, and 200k ceiling.
   "plugins": ["./compact"],
   // Longer results are saved to a file the agent can search.

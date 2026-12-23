@@ -61,7 +61,10 @@ migrate_permissions() {
   if [ ! -L .opencode ] && [ ! -L "$cfg" ] &&
      { [ "$blob" = 360e5016e0a41f6dc00400df8842dad83d6a91ad ] ||
         [ "$blob" = 7d8c3c7e169aa32ccd185b9b5097c62bf4be859f ] ||
-        [ "$blob" = 46ac3301ee1d00ae2e3996eced0911ef720ea4c9 ]; }; then
+        [ "$blob" = 46ac3301ee1d00ae2e3996eced0911ef720ea4c9 ] ||
+        [ "$blob" = 1c1336ce120fbd65732de4f13e9dc0c071613674 ] ||
+        [ "$blob" = 30fd957d87a59d018b758f7d276f6b007c3e6416 ] ||
+        [ "$blob" = 9225bb3235290e824ae1c657d7065a87cb557bf7 ]; }; then
     tmp=$(mktemp "$cfg.XXXXXX")
     sed 's|{file:\.\./docs/agents/|{file:../.agent-harness/docs/agents/|g' "$HARNESS_DIR/$cfg" > "$tmp"
     mv "$tmp" "$cfg"
@@ -82,7 +85,8 @@ missing_settings() {
   case $flat in *'git submodule update --init -- .agent-harness'*) ;; *) list="$list, SessionStart hook" ;; esac
   case $flat in *'sync-harness --subagent'*) ;; *) list="$list, SubagentStart hook" ;; esac
   case $flat in *claude-lookups*) ;; *) list="$list, PreToolUse hook" ;; esac
-  for key in skillListingMaxDescChars disableClaudeAiConnectors enableArtifact enableWorkflows autoCompactWindow; do
+  for key in skillListingMaxDescChars disableClaudeAiConnectors enableArtifact enableWorkflows autoCompactWindow \
+             CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH; do
     printf '%s\n' "$flat" | grep -q "\"$key\"[[:space:]]*:" || list="$list, $key"
   done
   for rule in mcp__claude-artifacts mcp__plugin_claude-platform_docs mcp__easel NotebookEdit; do
@@ -103,7 +107,8 @@ wire_claude_hook() {
     # Replace only the settings files that earlier installers generated.
     case $(git hash-object --no-filters "$cfg") in
       c81d615cc67ed9c6f4dc0dfab9fdfb493d045ad4 | 9f84fd99e496dec8313b8089db7edce175cece6a | \
-      00dce40ba93c2ae238733152641b3c073f1a3cab | 7798ff6a0e11715993cbba37b769da9a57eaac4d) verb=migrated ;;
+      00dce40ba93c2ae238733152641b3c073f1a3cab | 7798ff6a0e11715993cbba37b769da9a57eaac4d | \
+      bf501670059f7344e6350ec588cac4834f3ed8f2) verb=migrated ;;
       *)
         # The owner's file is kept: only the lookup hook is added to it.
         ! command -v node >/dev/null 2>&1 || node "$HARNESS_DIR/bin/claude-lookups.mjs" --merge "$cfg" ||
@@ -124,6 +129,7 @@ wire_claude_hook() {
   "enableArtifact": false,
   "enableWorkflows": false,
   "autoCompactWindow": 200000,
+  "env": { "CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH": "2" },
   "permissions": {
     "deny": ["mcp__claude-artifacts", "mcp__plugin_claude-platform_docs", "mcp__easel", "NotebookEdit"]
   },
