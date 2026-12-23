@@ -30,6 +30,7 @@ import {
 } from "./logic.ts"
 import { enclosingNote } from "./enclosing.ts"
 import { hiddenNote, wholeDiff } from "./hidden.ts"
+import { agentRuns, isLookup, lookupNote, rewriteLookups, suggestLookups } from "./lookups.ts"
 import { NoticeStore } from "./notices.ts"
 import {
   createSessionRouterRegistry,
@@ -447,6 +448,20 @@ export default Plugin.define({
     // 0. Token-aware shell guard + band routing before tool execution.
     const edits = new Map<string,{dir: string, before: Before}>()
     const skips = new Map<string,string[]>()
+    // What ran through bin/agent in place of the command written, per call.
+    const ran = new Map<string,string[]>()
+    const lookupAgent = path.join(root,"bin/agent")
+    const countLookups = (sessionID: string, role: unknown, counts: {asked?: number; rewritten?: number; refused?: number; left?: number}): void => {
+      if (!Object.values(counts).some(Boolean)) return
+      void appendJsonl(path.join(metricsDir,"lookups.jsonl"),{ts:new Date().toISOString(),sessionID,role:role ?? null,
+        asked:0,rewritten:0,refused:0,left:0,...counts}).catch(()=>{ /* Telemetry never stops a command. */ })
+    }
+    // A refused lookup costs a step, so the refusal holds the whole command to send next.
+    const refusal = (reason: string, command: string, cwd: string): Error => {
+      let next: string | undefined
+      try { if (agentRuns(lookupAgent)) next = suggestLookups(command,{root,cwd}) } catch { /* The plain refusal stands. */ }
+      return new Error(next ? `${reason}\nSend instead:\n${next}` : reason)
+    }
     await ctx.tool.hook("execute.before", (event: any) => {
       const sessionID = String(event.sessionID ?? "unknown")
       const tool = String(event.tool ?? "")
@@ -496,12 +511,29 @@ export default Plugin.define({
       const written = checkInspection(tool, asked, true, walks)
       const verdict = written.blocked ? written : checkInspection(tool, asked, false, [])
       const run = async () => {
+        const written = typeof input?.command === "string" ? input.command : ""
         if (plan && input && plan.command !== input.command) input.command = plan.command
         if (walks.length && input) {
           const {command,skipped} = await boundWalks(String(input.command),walks,{cwd:workdir,judged:String(asked?.command)})
+            .catch(error => { countLookups(sessionID,role,{refused:1}); throw refusal(String(error?.message ?? error),written,workdir) })
           if (command !== input.command) input.command = command
           const id = skipped.length ? callID(event) : undefined
           if (id) setBounded(skips,id,skipped)
+        }
+        // Lookups in files of the checkout run through bin/agent, in this same call.
+        if (shell && role && input && typeof input.command === "string" && ctx.permission?.assert) {
+          let lookups: ReturnType<typeof rewriteLookups> | undefined
+          try { lookups = rewriteLookups(input.command,{root,cwd:workdir}) } catch { /* As written. */ }
+          if (lookups?.rewritten && !agentRuns(lookupAgent)) lookups = undefined
+          if (lookups?.rewritten) {
+            // Each needs the permission it would need as written.
+            const decision: unknown = await ctx.permission.assert({sessionID,agent:role,action:"shell",resources:lookups.written,save:[]})
+            if (decision === false || decision === "deny") throw new Error("command denied")
+            input.command = lookups.command
+            const id = callID(event)
+            if (id) setBounded(ran,id,lookups.ran)
+          }
+          if (lookups) countLookups(sessionID,role,{asked:lookups.asked,rewritten:lookups.rewritten,left:lookups.left})
         }
         const named = shellEdits(input?.command)
         const id = named.length ? callID(event) : undefined
@@ -531,7 +563,11 @@ export default Plugin.define({
       if (verdict.blocked) {
         const command = String(asked?.command ?? "")
         const wrapped = verdict.command === "agent run" ? wrappedCargo(command) : undefined
-        if (!wrapped || !input || role !== "runner" || !ctx.permission?.assert) throw new Error(verdict.reason)
+        if (!wrapped || !input || role !== "runner" || !ctx.permission?.assert) {
+          if (!isLookup(verdict.command)) throw new Error(verdict.reason)
+          countLookups(sessionID,role,{refused:1})
+          throw typeof input?.command === "string" ? refusal(verdict.reason,input.command,workdir) : new Error(verdict.reason)
+        }
         const permission = ctx.permission.assert({sessionID, agent: role, action: "shell", resources: [wrapped], save: []})
         return Promise.resolve(permission).then((decision: unknown) => {
           if (decision === false || decision === "deny") throw new Error("command denied")
@@ -628,7 +664,9 @@ export default Plugin.define({
         const where = typeof input?.workdir === "string" ? path.resolve(directory,input.workdir) : directory
         const skipped = editID ? skips.get(editID) : undefined
         if (editID) skips.delete(editID)
-        const text = [enclosingNote(where,input?.command,output),hiddenNote(event.result,output),
+        const wrapped = editID ? ran.get(editID) : undefined
+        if (editID) ran.delete(editID)
+        const text = [wrapped && lookupNote(wrapped),enclosingNote(where,input?.command,output),hiddenNote(event.result,output),
           skipped && `Not searched, ignored by Git: ${skipped.slice(0,8).join(", ")}${skipped.length > 8 ? ` and ${skipped.length-8} more` : ""}`].filter(Boolean).join("\n")
         const result = event.result as {content?: unknown} | undefined
         if (text && result && Array.isArray(result.content))
