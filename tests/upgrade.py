@@ -8,6 +8,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 OLD = "ce10b204c8f8c25d93914979543fd7566bcdde2e"
+BEFORE_GRILL_ME = "2845b34"
 
 
 def run(cwd: Path, *args: str, script: bytes | None = None, fail: bool = False) -> bytes:
@@ -47,7 +48,7 @@ def test_update(base: Path) -> None:
         if name:
             dest = upstream/name
             dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(ROOT/name, dest)
+            shutil.copy2(ROOT/name, dest, follow_symlinks=False)
     run(upstream, "git", "add", "-A")
     run(upstream, "git", "-c", "user.name=T", "-c", "user.email=t@example.org", "commit", "-m", "new")
     for repo in consumers:
@@ -238,6 +239,75 @@ def test_settings(repo: Path, hook: Path, stock: bytes) -> None:
     assert not list((repo/"elsewhere").iterdir())
 
 
+def test_grill_me(base: Path) -> None:
+    """Install and update bring /grill-me and never touch a project's own files."""
+    command = Path(".opencode/commands/grill-me.md")
+    skill = Path(".opencode/skills/grill-me")
+    text = (ROOT/"skills/grill-me/SKILL.md").read_bytes()
+    stock = (ROOT/command).read_bytes()
+    assert (ROOT/skill/"SKILL.md").read_bytes() == text  # the harness repo itself
+    assert len(stock.split()) < 20
+    upstream = base/"grill-origin"
+    run(base, "git", "clone", str(base/"origin"), "grill-origin")
+
+    def setup(name: str) -> Path:
+        repo = base/name
+        repo.mkdir()
+        run(repo, "git", "init", "-b", "main")
+        return repo
+
+    def install(repo: Path, flag: str) -> bytes:
+        return run(repo, "env", f"HARNESS_REPO={upstream}", "sh", "-s", "--", flag,
+                   script=(upstream/"install.sh").read_bytes())
+
+    def save(repo: Path) -> None:
+        run(repo, "git", "add", "-A")
+        run(repo, "git", "-c", "user.name=T", "-c", "user.email=t@example.org", "commit", "-qm", "save")
+
+    run(upstream, "git", "checkout", "-B", "main", BEFORE_GRILL_ME)
+    before = setup("grill-before")
+    install(before, "--opencode")
+    assert not (before/command).exists()
+    save(before)
+    run(upstream, "git", "checkout", "-B", "main", "origin/main")
+
+    fresh = setup("grill-fresh")
+    assert b"created: .opencode/commands/grill-me.md" in install(fresh, "--opencode")
+    install(before, "--update")
+    for repo in (fresh, before):
+        assert (repo/command).read_bytes() == stock and (repo/skill/"SKILL.md").read_bytes() == text
+        assert os.readlink(repo/skill) == "../../.agent-harness/skills/grill-me"
+        save(repo)
+        for flag in ("--update", "--update", "--opencode"):
+            output = install(repo, flag)
+            assert b"grill-me.md" not in output and b"skills/grill-me" not in output
+            assert run(repo, "git", "status", "--porcelain") == b""
+
+    # An earlier harness version is refreshed; a changed one is kept.
+    (upstream/command).write_bytes(stock+b"newer\n")
+    save(upstream)
+    (before/command).write_bytes(b"mine\n")
+    assert b"updated: .opencode/commands/grill-me.md" in install(fresh, "--update")
+    assert (fresh/command).read_bytes() == stock+b"newer\n"
+    assert b"kept: your own .opencode/commands/grill-me.md" in install(before, "--update")
+    assert (before/command).read_bytes() == b"mine\n"
+
+    # A project with its own files before the first --opencode, with and without a config.
+    own = setup("grill-own")
+    files = {command: b"mine\n", command.with_name("deploy.md"): b"deploy\n", skill/"SKILL.md": b"my skill\n"}
+    for path, data in files.items():
+        (own/path).parent.mkdir(parents=True, exist_ok=True)
+        (own/path).write_bytes(data)
+    for flag in ("--opencode", "--opencode", "--update"):
+        if flag == "--update":
+            save(own)  # --update checks the diff against HEAD
+        output = install(own, flag)
+        assert b"kept: your own .opencode/commands/grill-me.md" in output
+        assert b"kept: your own .opencode/skills/grill-me" in output
+        assert all((own/path).read_bytes() == data for path, data in files.items())
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         test_update(Path(tmp))
+        test_grill_me(Path(tmp))

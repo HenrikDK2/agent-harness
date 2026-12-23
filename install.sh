@@ -168,6 +168,40 @@ EOF
   echo "$verb: $cfg"
 }
 
+# /grill-me: a thin command, and the skill through a link, so opencode.jsonc needs no line.
+install_grill_me() {
+  cmd=.opencode/commands/grill-me.md
+  skill=.opencode/skills/grill-me
+  link=../../.agent-harness/skills/grill-me
+  [ -f "$HARNESS_DIR/$cmd" ] || return 0
+  if [ -L .opencode ] || [ -L .opencode/commands ] || [ -L .opencode/skills ]; then
+    echo "skip: /grill-me (linked folder in .opencode)"
+    return 0
+  fi
+  if [ ! -e "$cmd" ] && [ ! -L "$cmd" ]; then
+    mkdir -p .opencode/commands
+    cp "$HARNESS_DIR/$cmd" "$cmd"
+    echo "created: $cmd"
+  elif [ -L "$cmd" ] || ! cmp -s "$cmd" "$HARNESS_DIR/$cmd"; then
+    # Only an unchanged earlier harness version is replaced. Without .git, git would search the project.
+    if [ ! -L "$cmd" ] && [ -f "$cmd" ] && [ -e "$HARNESS_DIR/.git" ] &&
+       git -C "$HARNESS_DIR" rev-list --objects HEAD -- "$cmd" |
+       grep -Fxq "$(git hash-object --no-filters "$cmd") $cmd"; then
+      cp "$HARNESS_DIR/$cmd" "$cmd"
+      echo "updated: $cmd"
+    else
+      echo "kept: your own $cmd (harness version: $HARNESS_DIR/$cmd)"
+    fi
+  fi
+  if [ ! -e "$skill" ] && [ ! -L "$skill" ]; then
+    mkdir -p .opencode/skills
+    ln -s "$link" "$skill"
+    echo "linked: $skill"
+  elif [ "$(readlink "$skill")" != "$link" ]; then
+    echo "kept: your own $skill"
+  fi
+}
+
 with_shim() {
   tool="$1"
   shift
@@ -357,6 +391,7 @@ if [ "$do_update" -eq 1 ]; then
   install_shim agent
   migrate_permissions
   wire_claude_hook
+  if [ -d .opencode/compact ]; then install_grill_me; fi
   new_sha=$(git -C "$HARNESS_DIR" rev-parse --short HEAD 2>/dev/null || true)
   if [ -n "$old_sha" ] && [ -n "$new_sha" ]; then
     if [ "$old_sha" = "$new_sha" ]; then
@@ -441,11 +476,15 @@ if [ "$do_opencode" -eq 1 ]; then
     sync_opencode_compact
   else
     mkdir -p .opencode
-    cp -R "$HARNESS_DIR/.opencode/." .opencode/
+    for item in "$HARNESS_DIR"/.opencode/*; do
+      case ${item##*/} in commands|skills) continue ;; esac  # install_grill_me
+      cp -R "$item" .opencode/
+    done
     sed -e 's|{file:\.\./docs/agents/|{file:../.agent-harness/docs/agents/|g' \
         -e 's|{file:docs/agents/|{file:.agent-harness/docs/agents/|g' \
         "$HARNESS_DIR/.opencode/opencode.jsonc" > .opencode/opencode.jsonc
     echo "created: .opencode/"
   fi
+  install_grill_me
 fi
 finish_install

@@ -10,7 +10,7 @@ Run this from the root of your Git repo:
 curl -fsSL https://raw.githubusercontent.com/HenrikDK2/agent-harness/main/install.sh | sh
 ```
 
-For OpenCode, replace `| sh` with `| sh -s -- --opencode` to install its config and plugin too.
+For OpenCode, replace `| sh` with `| sh -s -- --opencode` to install its config, plugin and [`/grill-me`](skills/grill-me/SKILL.md) command too.
 
 Open `AGENTS.md` and fill in the project details, including how to build and test. Put local rules there instead of editing `.agent-harness/`.
 

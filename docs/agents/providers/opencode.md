@@ -1,6 +1,6 @@
 # OpenCode setup
 
-Keep Markdown in `.opencode/` or `.claude/` under 20 words; all instructions live in `docs/agents/` (`.agent-harness/docs/agents/` in consuming repos).
+Keep Markdown in `.opencode/` or `.claude/` under 20 words; all instructions live in `docs/agents/` (`.agent-harness/docs/agents/` in consuming repos) or `skills/`, linked from `.opencode/skills/`.
 
 Follow [Tool use](../rules/shared.md#tool-use) and the [host limits](../../guides/agent/limits.md). `execute.before` checks the wrapped runner command separately; the context hook trims role schemas.
 
