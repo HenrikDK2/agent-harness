@@ -191,7 +191,10 @@ def test_hook(repo: Path, command: str) -> None:
 
 def test_settings(repo: Path, hook: Path, stock: bytes) -> None:
     """A new file has the settings; any other file is kept and told what it lacks."""
-    deny = ["mcp__claude-artifacts", "mcp__plugin_claude-platform_docs", "mcp__easel", "NotebookEdit", "WrapUp"]
+    deny = ["mcp__claude-artifacts", "mcp__plugin_claude-platform_docs", "mcp__easel", "NotebookEdit", "WrapUp"] + [
+        "mcp__claude-code-remote__" + n for n in (
+            "create_trigger", "update_trigger", "delete_trigger", "fire_trigger", "get_trigger", "list_triggers",
+            "list_computer_folders", "request_computer_folder")]
     keys = {"skillListingMaxDescChars": 120, "disableClaudeAiConnectors": True, "enableArtifact": False,
             "enableWorkflows": False, "autoCompactWindow": 200000}
     data = json.loads(stock)

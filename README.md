@@ -50,7 +50,7 @@ The installer also writes these to `.claude/settings.json`. Commit the file so t
 | `enableWorkflows: false` | No dynamic workflows |
 | `autoCompactWindow: 200000` | Compacts within 200k tokens |
 | `env.CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH: 2` | A worker may start its research sub-agent |
-| `permissions.deny` | No `mcp__claude-artifacts`, `mcp__plugin_claude-platform_docs`, `mcp__easel`, `NotebookEdit` (notebook editing) or `WrapUp` (the next-step buttons in cloud sessions) |
+| `permissions.deny` | No `mcp__claude-artifacts`, `mcp__plugin_claude-platform_docs`, `mcp__easel`, `NotebookEdit` (notebook editing), `WrapUp` (the next-step buttons in cloud sessions), or the cloud tools for scheduled tasks (`send_later` stays) and for connecting your own computer |
 
 At the start of a session this used 16,339 tokens instead of 25,026; the skill cap alone gave 20,367. Measured with Claude Code 2.1.357, one `claude -p` turn, Sonnet, in an empty folder. Your numbers depend on your connectors, plugins and skills.
 
@@ -74,7 +74,7 @@ The startup hook detects Claude Code cloud sessions. There, large tasks and slow
 
 Set `HARNESS_CLOUD=1` to turn this on with another provider, or `HARNESS_CLOUD=0` to turn it off. Another provider needs its own tool for starting cloud agents and must pass the hook's output to the agent; neither is tested outside Claude Code. OpenCode always uses ordinary sub-agents.
 
-If you installed before this feature, add "cloud workers push only their briefed branch" to the push rule in your `AGENTS.md`. `--update` also upgrades an unchanged `.claude/settings.json`: it adds the token settings, its startup hook fetches `.agent-harness/`, which cloud clones leave empty, a sub-agent hook repeats the quiet rule, a lookup hook is added, and `WrapUp` is denied. Commit that file, `.claude/agents/` and the new harness pin. Custom files are kept and reported; a custom settings file gains the lookup hook alone.
+If you installed before this feature, add "cloud workers push only their briefed branch" to the push rule in your `AGENTS.md`. `--update` also upgrades an unchanged `.claude/settings.json`: it adds the token settings, its startup hook fetches `.agent-harness/`, which cloud clones leave empty, a sub-agent hook repeats the quiet rule, a lookup hook is added, and more tools are denied. Commit that file, `.claude/agents/` and the new harness pin. Custom files are kept and reported; a custom settings file gains the lookup hook alone.
 
 If you installed before branches landed on review alone, change `checks/CI` to `full gate` in that push rule. To sort new gate failures from old ones, also add the `<failed-tests>` and `<rerun-cmd>` rows from [the template](AGENTS.md.template).
 

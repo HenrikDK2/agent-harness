@@ -89,7 +89,10 @@ missing_settings() {
              CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH; do
     printf '%s\n' "$flat" | grep -q "\"$key\"[[:space:]]*:" || list="$list, $key"
   done
-  for rule in mcp__claude-artifacts mcp__plugin_claude-platform_docs mcp__easel NotebookEdit WrapUp; do
+  remote=mcp__claude-code-remote__
+  for rule in mcp__claude-artifacts mcp__plugin_claude-platform_docs mcp__easel NotebookEdit WrapUp \
+              ${remote}create_trigger ${remote}update_trigger ${remote}delete_trigger ${remote}fire_trigger \
+              ${remote}get_trigger ${remote}list_triggers ${remote}list_computer_folders ${remote}request_computer_folder; do
     case $denied in *"\"$rule\""*) ;; *) list="$list, permissions.deny $rule" ;; esac
   done
   printf '%s' "${list#, }"
@@ -131,7 +134,10 @@ wire_claude_hook() {
   "autoCompactWindow": 200000,
   "env": { "CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH": "2" },
   "permissions": {
-    "deny": ["mcp__claude-artifacts", "mcp__plugin_claude-platform_docs", "mcp__easel", "NotebookEdit", "WrapUp"]
+    "deny": ["mcp__claude-artifacts", "mcp__plugin_claude-platform_docs", "mcp__easel", "NotebookEdit", "WrapUp",
+      "mcp__claude-code-remote__create_trigger", "mcp__claude-code-remote__update_trigger", "mcp__claude-code-remote__delete_trigger",
+      "mcp__claude-code-remote__fire_trigger", "mcp__claude-code-remote__get_trigger", "mcp__claude-code-remote__list_triggers",
+      "mcp__claude-code-remote__list_computer_folders", "mcp__claude-code-remote__request_computer_folder"]
   },
   "hooks": {
     "PreToolUse": [
