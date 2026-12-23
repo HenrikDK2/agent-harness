@@ -24,7 +24,7 @@ OpenCode workers write `cargo test -p NAME` plainly, without `tail` or `head`; t
 
 ## Landing
 
-`bin/branch --branch NAME land` (lead only) needs an accepted, verified, clean HEAD containing `--base` (`main`) and dependencies. It fast-forwards the base and removes worktree and branch, or names what blocks it. Never pushes.
+`bin/branch --branch NAME land` (lead only) needs an accepted, clean HEAD and its dependencies. It merges `--base` (`main`), fast-forwards it and removes worktree and branch, or names what blocks it. Never pushes.
 
 ## After compaction
 

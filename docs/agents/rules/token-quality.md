@@ -22,7 +22,7 @@ The role sets the instructions, the band sets model and effort. Stay on the lead
 - After a takeover, merges, lint and follow-ups drop back to their own band.
 
 ## 2. Design gate
-Band 4 and up, `#xhigh`, or multi-module/stateful branches: ≤15-line `bin/branch contract`; code only after approval (or embedded contract). Track state, dependencies and exclusive resources in `bin/branch`.
+[Worker design gate](../roles/worker.md#rules). Track state, dependencies and exclusive resources in `bin/branch`.
 
 ## 3. Cache
 Static prompts first; no dates or hashes in system prompts.

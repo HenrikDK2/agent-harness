@@ -73,6 +73,8 @@ Set `HARNESS_CLOUD=1` to turn this on with another provider, or `HARNESS_CLOUD=0
 
 If you installed before this feature, add "cloud workers push only their briefed branch" to the push rule in your `AGENTS.md`. `--update` also upgrades an unchanged `.claude/settings.json`: it adds the token settings, its startup hook fetches `.agent-harness/`, which cloud clones leave empty, a sub-agent hook repeats the quiet rule, and a lookup hook is added. Commit that file and the new harness pin. Custom files are kept and reported; a custom settings file gains the lookup hook alone.
 
+If you installed before branches landed on review alone, change `checks/CI` to `full gate` in that push rule. To sort new gate failures from old ones, also add the `<failed-tests>` and `<rerun-cmd>` rows from [the template](AGENTS.md.template).
+
 A cloud session may be refused when it deletes branches on GitHub. Clear landed ones from your own machine with `bin/branch prune-remotes`.
 
 See [bin/agent](docs/guides/agent/README.md) for search and test logs, [docs](docs/README.md) for the full guide and [installer options](install.sh) for global setup.
