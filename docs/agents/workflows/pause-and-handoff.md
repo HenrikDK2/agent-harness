@@ -1,46 +1,36 @@
 # Pause & Handoff
 
-Run only when the user asks (for example "pause and hand off"). Never auto-start. `lead` runs it; workers only answer.
+User-triggered only. `lead` coordinates. Prioritize speed, preservation of work, and a clean slate over code quality.
 
-## Contract
-| Item | Rule |
-| --- | --- |
-| **Goal** | Stop all running workers safely, capture each one's progress, merge what is accepted, fix what is not, then remove sessions and branches that are safe to remove. |
-| **Controls** | **"Pause all":** interrupt and collect notes, no merges. **"Hand off":** full run below. |
-| **State** | Notes: `<common-root>/target/agent/handoff/<branch>.md` (gitignored, one per worker). Roadmap items stay in the roadmap; notes never replace it. |
+## Modes
+- **Pause all:** stop agents and capture progress; no integration or cleanup.
+- **Hand off:** consolidate all work into `<base-branch>`, including incomplete, rejected and untested changes. This explicitly overrides normal review and verification gates. Integration does not imply acceptance.
 
-## 1. Interrupt
-- `list_sessions` with `children: true` (cloud), and list local `worker` agents still running.
-- Cloud worker: `send_message` with `priority: now`: "Pause now. Commit WIP, push the briefed branch, reply `PAUSED <sha> <branch>` with the notes below. No other work."
-- Local sub-agent: it cannot be interrupted; wait for its return, then record its notes.
-- Do not stop a `runner` mid-build. Let it finish the current command, then pause it.
+## 1. Pause
+- Stop new dispatches. Enumerate active workers and reconcile with `bin/branch list`.
+- Interrupt supported sessions: “Pause now. Commit scoped WIP, push if authorized, report `PAUSED <sha> <branch>` and handoff notes. Stop.”
+- Wait for non-interruptible workers; let runners finish current commands. Verify final SHAs and preserve unresponsive or dirty worktrees.
 
-## 2. Notes (per worker)
-Each worker replies (≤200 words) and `lead` saves it to `handoff/<branch>.md`:
-- **Progress:** items done (`id`, `sha`), items in progress (`id`, what remains).
-- **Missing:** items not started, and what each needs.
-- **Not working:** failing checks by test name, or `BLOCKED` reasons.
-- **Current issues:** open rejects, risks, decisions the owner must make.
-- **Next action:** the first command or step on resume.
+## 2. Capture
+Save ≤200 words per worker in `<common-root>/target/agent/handoff/<branch>.md`:
+- Branch, SHA, completed and remaining roadmap items.
+- Known bugs, failed checks, open rejects and unresolved decisions.
+- Exact next action on resume.
 
-A worker that cannot reply writes these notes itself in its branch as `HANDOFF.md`, then `lead` copies them.
+Update the roadmap and ledger. Never mark unverified work accepted or completed.
 
-## 3. Merge and fix
-- Land each accepted branch: `bin/branch --branch NAME land` (per [lead](../roles/lead.md)).
-- Partly done branches: `lead` fixes in place or briefs a new worker from the notes; it does not re-run finished items.
-- Conflicts and failing checks go to the same worker, or to `lead` if the worker is gone.
-- Gate once per wave ([verification](../rules/planning.md#verification-and-fixes)), then push `<base-branch>`.
+## 3. Consolidate
+- Merge all available scoped commits into `<base-branch>` in dependency order, regardless of review or test status.
+- Resolve only merge conflicts; preserve both intended changes. Lead may perform mechanical integration; delegate ambiguous conflicts only when necessary.
+- No new features, bug fixes, reviews, builds, tests or CI waits. Check Git integrity and preserve all outstanding findings.
+- Push the integrated base if authorized. Never force-push. Preserve blocked branches.
 
-## 4. Clean up (only when safe)
-Safe means: notes saved, and the branch is landed (merged into base) or the owner has said to drop it.
-1. **Sessions:** `archive_session` for each cloud worker that is safe; list any it refuses.
-2. **Branches:** `bin/branch prune-remotes --apply --prefix <p>` for merged branches; `git branch -d NAME` for local ones.
-3. **Not safe or refused:** keep the branch. Give the owner one code block to run, for example:
-   ```bash
-   git push origin --delete <branch>
-   git branch -D <branch>
-   ```
-   Never retry a refused delete; never delete unmerged branches.
+## 4. Clean slate (mandatory)
+- Verify every worker's committed work is reachable from the integrated base and, if pushed, its remote counterpart.
+- Archive all stopped worker sessions and remove their worktrees.
+- Delete every handoff-owned branch, both locally and remotely, after verifying its work is preserved. Keep the destination branch and unrelated branches.
+- Return to the destination branch and verify a clean working tree, no remaining worker worktrees and no handoff-owned branches locally or remotely.
+- Never discard unpreserved work. If cleanup cannot finish safely, report `BLOCKED` rather than claiming a clean slate.
 
 ## 5. Report
-One message to the user: notes saved (paths), what landed, what is still open, sessions archived, and the owner's commands for any branch left behind.
+Return integrated SHA, merged branches, outstanding roadmap items, known issues, remaining conflicts and cleanup results. End the handoff; do not resume implementation.
