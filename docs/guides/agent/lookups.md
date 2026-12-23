@@ -2,14 +2,12 @@
 
 One command per need, from the checkout root ([more](README.md)):
 
-| Need | Command |
-| --- | --- |
-| Search text | `bin/agent find REGEX PATH...` |
-| Line ranges | `bin/agent read FILE 12-36 80-95` |
-| A file's definitions | `bin/agent outline FILE...` |
-| A name's definition and uses | `bin/agent around NAME --scope DIR` |
-| Rows of CSV, JSONL, SQLite | `bin/agent data FILE` |
-| A required full file | native read tool |
+- Search text: `bin/agent find REGEX PATH...`
+- Line ranges: `bin/agent read FILE 12-36 80-95`
+- A file's definitions: `bin/agent outline FILE...`
+- A name's definition and uses: `bin/agent around NAME --scope DIR`
+- Rows of CSV, JSONL, SQLite: `bin/agent data FILE`
+- A required full file: native read tool
 
 ## Shell guard in OpenCode
 

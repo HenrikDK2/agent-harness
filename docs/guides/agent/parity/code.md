@@ -1,6 +1,6 @@
 # Code retrieval
 
-[Inventory](parity.md). Commands use `bin/agent`.
+[Inventory](README.md). Commands use `bin/agent`.
 
 | Upstream capability | Native equivalent | Enforcement | Test | Status |
 |---|---|---|---|---|

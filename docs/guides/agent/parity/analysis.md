@@ -1,6 +1,6 @@
 # Code analysis
 
-[Inventory](parity.md). Advisory results.
+[Inventory](README.md). Advisory results.
 
 | Upstream capability | Native equivalent | Enforcement | Test | Status |
 |---|---|---|---|---|

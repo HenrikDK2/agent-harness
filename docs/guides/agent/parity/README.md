@@ -12,7 +12,7 @@ Independent implementation. Matched candidate `9acdc931b0c9dd3aa066306f988652e86
 
 [Code retrieval](code.md) · [Analysis](analysis.md) · [Documents](documents.md) · [Document analysis](doc-analysis.md) · [RTK, Context Mode, Tool Search](workflows.md)
 
-Each row names the equivalent, evidence or required acceptance test, and any blocker. “Tested” covers the named scope only. Partial and open rows require the listed check before closure. Test labels refer to `test_*` in [consumer tests](../../../tests/agent.py).
+Each row names the equivalent, evidence or required acceptance test, and any blocker. “Tested” covers the named scope only. Partial and open rows require the listed check before closure. Test labels refer to `test_*` in [consumer tests](../../../../tests/agent.py).
 
 | Upstream capability | Native equivalent | Enforcement | Test | Status |
 |---|---|---|---|---|
@@ -21,4 +21,4 @@ Each row names the equivalent, evidence or required acceptance test, and any blo
 | Evidence receipts | cite ID --sha SHA, range --hash, log | digest | analysis: replay after rename; capture: reject tamper | Tested pinned physical lines and local runs |
 | Compiler evidence, SCIP | TypeScript export and refs | SHA, source hashes | compiler; compare SCIP dispatch across languages | Partial: no SCIP decoder or general compiler integration |
 | Release comparison | diff, status | parser version | compare parser releases | Partial: no release metadata |
-| End-to-end savings | [replays](replay.md), [matched replay](../../../tests/audit_replay.py) | none | paired accepted runs including retries | Open: no paired model traces |
+| End-to-end savings | [replays](../replay.md), [matched replay](../../../../tests/audit_replay.py) | none | paired accepted runs including retries | Open: no paired model traces |

@@ -1,6 +1,6 @@
 # Document analysis
 
-[Inventory](parity.md). Open checks are pending.
+[Inventory](README.md). Open checks are pending.
 
 | Upstream capability | Native equivalent | Enforcement | Test | Status |
 |---|---|---|---|---|

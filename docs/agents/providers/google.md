@@ -1,6 +1,6 @@
 # Google models
 
-Provider config only. Choosing a band: [rules](../rules/token-quality.md#1-bands).
+Provider config only; [choose the band](../rules/token-quality.md#1-bands).
 
 | Band | `google-ai-plan` | `google-hybrid` (plan + API) | `google` (API only) |
 | --- | --- | --- | --- |
@@ -16,9 +16,8 @@ Provider config only. Choosing a band: [rules](../rules/token-quality.md#1-bands
 - Override the effort with `#variant`.
 - **Antigravity `/swarm`:** `swarm(action="add")` uses the coordinator's model when `model` is omitted. Call `swarm(action="models")` first and always pass the model of the band; use Helium if it is listed.
 
-| API rate per 1M | In / out / cache read |
-| --- | --- |
-| `gemini-4-neon` | $3.00 / $15.00 / $0.15 |
-| `gemini-helium` | $1.50 / $7.50 / $0.075 |
-| `gemini-3.8-flash` (unused) | $0.75 / $3.75 / $0.075; doubles in January 2027 |
-| `gemini-3.5-flash-lite` | $0.30 / $2.50 / $0.03 |
+API rates per 1M (in / out / cache read):
+- `gemini-4-neon`: $3.00 / $15.00 / $0.15.
+- `gemini-helium`: $1.50 / $7.50 / $0.075.
+- `gemini-3.8-flash` (unused): $0.75 / $3.75 / $0.075; doubles in January 2027.
+- `gemini-3.5-flash-lite`: $0.30 / $2.50 / $0.03.

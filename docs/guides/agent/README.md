@@ -41,4 +41,4 @@ Replace `.` with a directory to index less. A first query builds a missing index
 
 For compiler evidence, run `node .agent-harness/bin/retrieval/typescript.mjs /absolute/typescript.js a.ts b.ts >target/proof.json` in a clean tree with ignored `target/`. Supply every project source. Index that SHA; use `refs ID --sha SHA --evidence target/proof.json`. `runtime --sha SHA --evidence FILE` takes JSON with `kind: runtime`, `sha`, `hashes` (path to SHA-256), and `rows` of `[definitionPath,line,usePath,line,hits]`. Trust only local producers. Unobserved paths remain unknown.
 
-[Which command, and the shell guard](lookups.md), [capture and resume](capture.md), [limits](limits.md), [cache and cost](cache.md), [parity](parity.md), [replays](replay.md).
+[Which command, and the shell guard](lookups.md), [capture and resume](capture.md), [limits](limits.md), [cache and cost](cache.md), [parity](parity/README.md), [replays](replay.md).

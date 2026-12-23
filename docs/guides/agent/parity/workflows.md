@@ -1,6 +1,6 @@
 # Capture, resume and tool exposure
 
-[Parity](parity.md). Pins cover documented workflows. RTK’s README groups command families; individual filters remain unverified.
+[Parity](README.md). Pins cover documented workflows. RTK’s README groups command families; individual filters remain unverified.
 
 - [RTK README](https://github.com/rtk-ai/rtk/blob/a73d9bb7546d175c1fcf2cf3bc9a0dd3e1bd6caa/README.md)
 - [Context Mode Tools](https://github.com/mksglu/context-mode/blob/5efa794a93d613a066d0b32aa38291ed68c9274b/README.md#tools)

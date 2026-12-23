@@ -12,12 +12,10 @@ Applies to any user-provided reference (visual/3D/UI, audio/motion, CLI/API/doc)
 - Pass condition: the blind review below. Stand-in numbers and the `lead`'s own look never pass a candidate.
 
 ## Pillars (all must pass)
-| Domain | Pillars |
-| --- | --- |
-| Visual/3D | geometry/silhouette; lighting/contrast/specular; detail/micro-relief; color/atmosphere; artifact-free |
-| UI/layout | hierarchy/alignment; typography/spacing; states/contrast; polish |
-| Audio/motion | timing/easing; responsiveness; spectral/energy; artifact-free |
-| Behavioral/API/doc | contract/edge cases; ergonomics; structure/completeness |
+- **Visual/3D:** geometry/silhouette; lighting/contrast/specular; detail/micro-relief; color/atmosphere; artifact-free.
+- **UI/layout:** hierarchy/alignment; typography/spacing; states/contrast; polish.
+- **Audio/motion:** timing/easing; responsiveness; spectral/energy; artifact-free.
+- **Behavioral/API/doc:** contract/edge cases; ergonomics; structure/completeness.
 
 ## Exact-SHA evidence
 - Capture at **exact candidate SHA**, reference-matched framing/inputs (+≥1 close-up/alt angle/case for 3D or multi-state).

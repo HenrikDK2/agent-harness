@@ -3,13 +3,11 @@
 Lazy-loaded, resumable workflow; never auto-start. Skip intro if requested.
 
 ## Contract
-| Item | Rule |
-| --- | --- |
-| **Goal** | **Ask rounds** first (default: **unlimited**). Run measured rounds across CI, tests, compile, tools, and checks/lint until a full pass finds no safe speedup above noise. |
-| **Modes** | Default: **`optimize+verify`** (autonomous; honor protected-path approvals). Also supports **`report-only`**. |
-| **Invariants** | **Zero outcome change.** Dev/test/check profiles may trade optimization level for compile speed **only** when isolated from release; **release stays fully optimized**. Revert regressions, changed verdicts, or altered release flags/output. |
-| **Controls** | **“Stop audits”:** end discovery, finish fixes. **“Report only”:** no edits. **“Stop all work”:** stop safely. |
-| **State** | `<common-root>/target/agent/dev-speed/{state.json,report.md}` (gitignored). Lead owns `report.md`. |
+- **Goal:** **ask rounds** first (default: **unlimited**). Run measured rounds across CI, tests, compile, tools and checks/lint until a full pass finds no safe speedup above noise.
+- **Modes:** default **`optimize+verify`** (autonomous; honor protected-path approvals); also **`report-only`**.
+- **Invariants:** **zero outcome change.** Dev/test/check profiles may trade optimization level for compile speed **only** when isolated from release; **release stays fully optimized**. Revert regressions, changed verdicts or altered release flags/output.
+- **Controls:** **“Stop audits”:** end discovery, finish fixes. **“Report only”:** no edits. **“Stop all work”:** stop safely.
+- **State:** `<common-root>/target/agent/dev-speed/{state.json,report.md}` (gitignored). Lead owns `report.md`.
 
 ## 1. Baseline timing (warm runner, cold + warm)
 Pin `worktree`, `branch`, and `baseline` SHA; match hardware, toolchain, and env. Record wall time and slowest items:

@@ -78,16 +78,14 @@ for f in sorted((root / "docs").glob("*.md")):
     if f.name != "README.md":
         errors.append(f"flat doc in docs/: {f} (move into a structured docs/<topic>/ subfolder)")
 
-# Word caps (doc-audit.md: warn >=340, fail >400)
+# Word cap (doc-audit.md: fail >400)
 md_agent = sorted((root / "docs/agents").rglob("*.md"))
 docs_index = root / "docs/README.md"
-md_docs = list(md_agent) + sorted((root / "docs/guides/agent").glob("*.md")) + ([docs_index] if docs_index.is_file() else [])
+md_docs = list(md_agent) + sorted((root / "docs/guides").rglob("*.md")) + ([docs_index] if docs_index.is_file() else [])
 for f in md_docs:
     words = len(f.read_text(encoding="utf-8").split())
     if words > 400:
         errors.append(f"word cap >400: {f} ({words} words)")
-    elif words >= 340:
-        warnings.append(f"word cap >=340: {f} ({words} words)")
 
 # What each role reads at start: a word maximum, and no link into another role's file.
 role_reads = {
@@ -109,7 +107,8 @@ for role, (limit, names) in role_reads.items():
                 errors.append(f"{f.name} ({role} reads it) links into the {target.stem} role")
 
 # Links + reachability from docs/agents/README.md
-md_all = md_docs + [root / "README.md"]
+docs_all = sorted((root / "docs").rglob("*.md"))
+md_all = sorted(set(md_docs) | set(docs_all)) + [root / "README.md"]
 graph = {}
 for f in md_all:
     rf = f.resolve()
@@ -137,6 +136,59 @@ while q:
 for f in md_agent:
     if f.resolve() not in visited:
         errors.append(f"unreachable from docs/agents/README.md: {f}")
+
+# Every page under docs/ is reachable from the documentation index.
+seen = {docs_index.resolve()}
+q = deque(seen)
+while q:
+    for nxt in graph.get(q.popleft(), ()):
+        if nxt not in seen:
+            seen.add(nxt)
+            q.append(nxt)
+for f in docs_all:
+    if f.resolve() not in seen:
+        errors.append(f"unreachable from docs/README.md: {f}")
+
+# Heading anchors resolve, and repository paths named in backticks exist.
+def anchors(path):
+    text = re.sub(r"(?ms)^```.*?^```", "", path.read_text(encoding="utf-8"))
+    return {re.sub(r"[^\w\- ]", "", h.strip().lower()).replace(" ", "-") for h in re.findall(r"(?m)^#{1,6} (.+)$", text)}
+
+# bin/run is an optional wrapper of the consuming project.
+own_paths = {"bin/run"}
+for f in md_all:
+    text = f.read_text(encoding="utf-8")
+    for href, anchor in re.findall(r"\]\(([^)#\s]*)#([^)\s]+)\)", text):
+        target = f if not href else f.parent / href
+        if "://" not in href and target.suffix == ".md" and target.is_file() and anchor not in anchors(target):
+            errors.append(f"broken anchor: {f} -> {href}#{anchor}")
+    for span in re.findall(r"`([^`\n]+)`", text):
+        for word in span.split():
+            if re.fullmatch(r"(?:bin|tests|\.opencode)/[\w./-]*\w", word) and word not in own_paths and not (root / word).exists():
+                errors.append(f"stale path in {f}: {word}")
+
+# Performance invariants: one entry per PERF marker ID, and each line link lands on its marker.
+invariants = root / "docs/architecture/performance-invariants.md"
+markers = {}
+for f in [root / "bin/agent", root / "bin/branch", *sorted((root / "bin/retrieval").glob("*.py")),
+          *sorted((root / "tests").glob("*.py"))]:
+    for lineno, line in enumerate(f.read_text(encoding="utf-8").splitlines(), 1):
+        for ident in re.findall(r"PERF: ([A-Z]+\d+)", line):
+            markers.setdefault(ident, []).append((f.resolve(), lineno))
+documented = set()
+for entry in re.split(r"(?m)^## ", invariants.read_text(encoding="utf-8"))[1:]:
+    title, _, body = entry.partition("\n")
+    ids = [i for i in re.split(r"[, ]+", title) if re.fullmatch(r"[A-Z]+\d+", i)]
+    documented.update(ids)
+    where = next((l for l in body.splitlines() if l.startswith("- **Where:**")), "")
+    for label, href, start in re.findall(r"\[`([^`]+)`\]\(([^)#]+)#L(\d+)\)", where):
+        target = (invariants.parent / href).resolve()
+        listed = label.partition(":")[2].split(",") if ":" in label else [start]
+        for n in map(int, listed):
+            if not any(p == target and abs(m - n) <= 3 for i in ids for p, m in markers.get(i, [])):
+                errors.append(f"performance invariant {title}: no PERF marker near {href}:{n}")
+for ident in sorted(documented ^ set(markers)):
+    errors.append(f"performance invariant {ident}: marker and documentation entry do not match")
 
 # Stale removed roles across docs, configs, plugin TS, tests, and scripts (excluding check-harness itself)
 removed = [
@@ -274,6 +326,27 @@ for prov in ("anthropic.md", "google.md", "openai.md"):
     for band in range(1,7):
         if not re.search(rf'(?m)^\|\s*{band}\s*\|\s*`', text):
             errors.append(f"provider table missing band {band}: {p}")
+
+# Provider tables match the router's band map.
+if shutil.which("node"):
+    dump = subprocess.run(
+        ["node", "--experimental-strip-types", "--no-warnings", "-e",
+         'import("./.opencode/compact/router.ts").then(m => console.log(JSON.stringify(m.BANDS)))'],
+        capture_output=True, text=True)
+    if dump.returncode != 0:
+        errors.append(f"cannot read router.ts BANDS: {dump.stderr.strip()[-300:]}")
+    else:
+        bands = json.loads(dump.stdout)
+        columns = {"anthropic.md": ["claude-agent", "anthropic"], "openai.md": ["openai"],
+                   "google.md": ["google-ai-plan", "google-hybrid", "google"]}
+        for prov, profiles in columns.items():
+            text = (root / "docs/agents/providers" / prov).read_text(encoding="utf-8")
+            for band in range(1, 7):
+                row = re.search(rf"(?m)^\|\s*{band}\s*\|(.*)$", text)
+                got = re.findall(r"`([^`]+)`", row.group(1)) if row else []
+                want = [f"{s['providerID']}/{s['id']}#{s['variant']}" for s in (bands[p][band - 1] for p in profiles)]
+                if got != want:
+                    errors.append(f"{prov} band {band} differs from router.ts: {got} != {want}")
 
 # Number parity (200k compact, 90k Haiku cliff, 400 lines / 8,000 bytes tool caps)
 logic_text = (root / ".opencode/compact/logic.ts").read_text(encoding="utf-8")

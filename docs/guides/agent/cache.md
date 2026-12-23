@@ -4,13 +4,11 @@
 
 `bin/branch metrics --sessions` groups `steps.jsonl` by session, highest `api_est` first. Hit rate is reads / (ordinary input + reads + writes). Only `warm` steps should have hit.
 
-| Class | Meaning |
-|---|---|
-| `cold` | first step of a session |
-| `reset` | after a finished compaction, or a model change |
-| `idle` | at least 30 minutes (Claude: 5, or the configured cache lifetime) since the previous step ended |
-| `warm` | none of these; restarts stay warm |
-| `unknown` | missing or zero counters |
+- `cold`: first step of a session.
+- `reset`: after a finished compaction or a model change.
+- `idle`: at least 30 minutes (Claude: 5, or the configured cache lifetime) since the previous step ended.
+- `warm`: none of these; restarts stay warm.
+- `unknown`: missing or zero counters.
 
 A spike is a warm step that sent at least 20,000 uncached tokens and read under half its context. The prefix changed or the provider dropped it; the counters cannot tell which. Three in a row raise `write_storm=`, one plugin warning and one row in `target/agent-metrics/alerts.jsonl`. The prompt never mentions it.
 

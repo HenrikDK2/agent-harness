@@ -1,6 +1,6 @@
 # Document retrieval
 
-[Inventory](parity.md). Titles: `--field name`.
+[Inventory](README.md). Titles: `--field name`.
 
 | Upstream capability | Native equivalent | Enforcement | Test | Status |
 |---|---|---|---|---|

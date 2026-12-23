@@ -22,7 +22,7 @@ class Inventory(unittest.TestCase):
         ]:
             names = []
             for page in pages:
-                for row in (ROOT/f"docs/guides/agent/{page}.md").read_text().splitlines():
+                for row in (ROOT/f"docs/guides/agent/parity/{page}.md").read_text().splitlines():
                     if row.startswith("| ") and not row.startswith("| Upstream"):
                         cells = row.split("|")[1:-1]
                         self.assertEqual(len(cells),5)

@@ -3,25 +3,20 @@
 Lazy-loaded, resumable workflow; never auto-start. Skip intro if requested.
 
 ## Contract
-| Item | Rule |
-| --- | --- |
-| **Goal** | **Ask rounds** (default: **unlimited**); ask target if unset (e.g., N clean). Dupes, rejects, and unmeasured research do not count. Track in host goal or `state.json`. |
-| **Modes** | Default: full repo, `audit+research+fix+verify`; also `report-only`. Release needs **explicit approval**. |
-| **Controls** | **“Stop audits”:** end discovery, keep fixing. **“Report only”:** no edits. **“Stop all work”:** stop safely. |
-| **State** | `<common-root>/target/agent/bugs-and-perf/{state.json,report.md}` (gitignored). Lead owns `report.md` (1 writer if read-only). |
+- **Goal:** **ask rounds** (default: **unlimited**); ask the target if unset (e.g., N clean). Dupes, rejects and unmeasured research do not count. Track in the host goal or `state.json`.
+- **Modes:** default full repo, `audit+research+fix+verify`; also `report-only`. Release needs **explicit approval**.
+- **Controls:** **“Stop audits”:** end discovery, keep fixing. **“Report only”:** no edits. **“Stop all work”:** stop safely.
+- **State:** `<common-root>/target/agent/bugs-and-perf/{state.json,report.md}` (gitignored). Lead owns `report.md` (1 writer if read-only).
 
 ## 1. Baseline
 - Record `worktree`, `branch`, `baseline` SHA; verify ancestry/diff; sync behind `.agent-harness/` pins; preserve unrelated work.
 - Record `baseline_failures` once ([verification](../rules/planning.md#verification-and-fixes)).
 
 ## 2. Discovery & research
-| Track | Rule |
-| --- | --- |
-| **Auditors (×2)** | Full scope, separate plans/findings. Deep pass: callers, state, edges, failure paths (bugs, reliability, perf, resources, security); log coverage and gaps. |
-| **Research (×1)** | Code first, then [perf research tiers](../checklists/performance.md). Label `research`. |
-
+- **Auditors (×2):** full scope, separate plans/findings. Deep pass over callers, state, edges and failure paths (bugs, reliability, perf, resources, security); log coverage and gaps.
+- **Research (×1):** code first, then [perf research tiers](../checklists/performance.md). Label `research`.
 - **Slots:** `1` sequential (discover → batch-fix → review); `2–3` overlap round 2+ with fix/review; `5+` parallel after round 1. Capacity-aware; never fake agents.
-- **Never stop early:** not on 1 pass, quiet round, or busy queue; unreviewed ≠ clean. Stop only at target (full coverage), **“Stop audits”**, or **“Stop all work”**, then finish fixes/review/CI.
+- **Never stop early:** not on 1 pass, quiet round or busy queue; unreviewed ≠ clean. Stop only at target (full coverage), **“Stop audits”** or **“Stop all work”**, then finish fixes/review/CI.
 
 ## 3. Fix, review & release
 - **Gate:** no workers until **round 1 discovery finishes**, deduplicates, and batches (later rounds may overlap).
