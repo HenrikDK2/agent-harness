@@ -10,6 +10,8 @@ usage() {
     awk 'BEGIN {
         print "usage:"
         print "  bin/agent read FILE [START-END] | read FILE:A-B OTHER:C-D | find REGEX [PATH...] [-i] [-l] [-C N] [-g GLOB] | outline FILE..."
+        print "  bin/agent find --as=grep|egrep|fgrep|rg|git|find ARGS... (that program, its regex and files, output capped)"
+        print "  bin/agent read --as=cat|head|tail|nl|sed ARGS... (the same lines, numbered and capped)"
         print "  bin/agent index refresh|status|resolve|invalidate [SCOPE] [--file FILE (refresh only)] [--sha FULL]"
         print "  bin/agent symbol QUERY SCOPE [--source] | section QUERY [SCOPE] [--neighbors] [--subtree]"
         print "  bin/agent context QUERY SCOPE --budget BYTES"
@@ -167,6 +169,276 @@ read_many() {
     }' "$@"
 }
 
+# "find --as=PROG": the program the caller named searches, so dialect, files and status stay its own.
+# --whole hands it over unchanged, for output that goes on into a pipe.
+find_as() {
+    prog=${1#--as=}
+    shift
+    whole=0
+    [ "${1-}" != --whole ] || { whole=1; shift; }
+    case $prog in
+        grep | egrep | fgrep | rg | git | find) ;;
+        /usr/bin/grep | /usr/bin/egrep | /usr/bin/fgrep | /usr/bin/rg | /usr/bin/git | /usr/bin/find) ;;
+        /bin/grep | /bin/egrep | /bin/fgrep | /bin/find) ;;
+        *) echo "agent: --as takes grep, egrep, fgrep, rg, git (grep) or find" >&2; exit 2 ;;
+    esac
+    # Only reading: this command's permission must not reach anything else.
+    case ${prog##*/} in
+        rg) no_options '--pre --pre=* --hostname-bin --hostname-bin=*' '' "$@" ;;
+        find) no_options '-exec -execdir -ok -okdir -delete -fprint -fprint0 -fprintf -fls' '' "$@" ;;
+        git)
+            sub=
+            skip=
+            for arg in "$@"; do
+                if [ -n "$skip" ]; then
+                    case $skip:$arg in -C:* | -c:color.* | -c:core.quotepath=* | -c:core.quotePath=*) skip=; continue ;; esac
+                    break
+                fi
+                case $arg in
+                    -C | -c) skip=$arg ;;
+                    --no-pager | -P | --literal-pathspecs) ;;
+                    *) sub=$arg; break ;;
+                esac
+            done
+            [ "$sub" = grep ] || { echo "agent: --as=git takes grep alone, after -C DIR or --no-pager" >&2; exit 2; }
+            no_options '--open-files-in-pager --open-files-in-pager=* --ext-grep --textconv' O "$@"
+            ;;
+    esac
+    [ "$whole" -eq 0 ] || exec "$prog" "$@"
+    # awk reads to the end, so the program never meets a closed pipe and keeps its status.
+    exec 4>&1
+    status=$({
+        {
+            rc=0
+            "$prog" "$@" 3>&- 4>&- || rc=$?
+            echo "$rc" >&3
+        } | LC_ALL=C awk -v max_bytes="$MAX_BYTES" -v max_lines="$MAX_LINES" '
+            {
+                if (full) next
+                line = $0
+                if (length(line) > 1000) line = substr(line, 1, 1000) "... [line of " length($0) " bytes]"
+                if (bytes + length(line) + 1 > max_bytes - 200 || shown >= max_lines) { full = 1; next }
+                print line
+                bytes += length(line) + 1
+                shown++
+            }
+            END { if (full) printf "... [truncated: %d of %d lines; narrow the pattern or path, or read ranges with bin/agent read]\n", shown, NR }
+        ' >&4 3>&-
+    } 3>&1)
+    exit "${status:-2}"
+}
+
+# no_options "LONG..." LETTER ARGS...: refuse these options, LETTER also inside a bundle such as -nO.
+no_options() {
+    barred=$1
+    letter=$2
+    shift 2
+    for arg in "$@"; do
+        [ "$arg" != -- ] || return 0
+        set -f
+        for bad in $barred; do
+            case $arg in $bad) echo "agent: $arg is not a lookup; run the program itself" >&2; exit 2 ;; esac
+        done
+        set +f
+        case $letter:$arg in
+            :* | *:--*) ;;
+            *:-[!-]*)
+                bundle=${arg#-}
+                case ${bundle%%[!a-zA-Z]*} in *"$letter"*) echo "agent: -$letter is not a lookup; run the program itself" >&2; exit 2 ;; esac
+                ;;
+        esac
+    done
+}
+
+# Text, in this checkout: what "read" can show. Everything else is the program's own business.
+as_text() {
+    [ -f "./$1" ] || [ -f "$1" ] || return 1
+    case $1 in
+        /*)
+            top=$(git rev-parse --show-toplevel 2>/dev/null) || return 1
+            case $1 in "$top"/*) ;; *) return 1 ;; esac
+            ;;
+        ..*) return 1 ;;
+    esac
+    case $1 in /*) set -- "$1" ;; *) set -- "./$1" ;; esac
+    [ -r "$1" ] && [ -s "$1" ] || return 1
+    ! LC_ALL=C grep -q "$(printf '[\001-\006\016-\032\177]')" "$1" && LC_ALL=C grep -qI '' "$1"
+}
+
+# "read --as=PROG ARGS": the lines PROG would print, from "read". Returns 1 for forms that "read" has no
+# word for; the caller then runs PROG as written.
+read_plan() {
+    name=${1##*/}
+    shift
+    shape=all
+    count=10
+    scripts=
+    quiet=0
+    left=$#
+    options=1
+    value=
+    while [ "$left" -gt 0 ]; do
+        arg=$1
+        shift
+        left=$((left - 1))
+        if [ -n "$value" ]; then
+            case $value in
+                n) count=$arg ;;
+                e) scripts="$scripts$arg;" ;;
+                b) [ "$arg" = a ] || return 1 ;;
+            esac
+            value=
+            continue
+        fi
+        if [ "$options" -eq 1 ]; then
+            case $name:$arg in
+                *:--) options=0; continue ;;
+                *:-) return 1 ;;
+                cat:-n | cat:--number | nl:-ba) continue ;;
+                nl:-b) value=b; continue ;;
+                head:-n | tail:-n) value=n; shape=$name; continue ;;
+                head:-n?* | tail:-n?*) count=${arg#-n}; shape=$name; continue ;;
+                head:--lines=* | tail:--lines=*) count=${arg#--lines=}; shape=$name; continue ;;
+                head:-[0123456789]* | tail:-[0123456789]*) count=${arg#-}; shape=$name; continue ;;
+                head:-q | tail:-q) continue ;;
+                sed:-n | sed:--quiet | sed:--silent) quiet=1; continue ;;
+                sed:-nE | sed:-En) quiet=1; continue ;;
+                sed:-e) value=e; continue ;;
+                sed:-E | sed:-r | sed:-s | sed:-u) continue ;;
+                *:-*) return 1 ;;
+            esac
+        fi
+        if [ "$name" = sed ] && [ -z "$scripts" ]; then
+            scripts="$arg;"
+            continue
+        fi
+        set -- "$@" "$arg"
+    done
+    [ -z "$value" ] && [ $# -gt 0 ] || return 1
+    # A range past the end is not a failure for these programs, so "read" may not make it one.
+    lenient=0
+    case $name in
+        nl) [ $# -eq 1 ] || return 1 ;;
+        head | tail)
+            [ "$shape" != all ] || shape=$name
+            from=
+            case $name:$count in tail:+*) from=${count#+}; count=1 ;; esac
+            is_pos_int "$count" && { [ -z "$from" ] || is_pos_int "$from"; } || return 1
+            ;;
+        sed)
+            [ "$quiet" -eq 1 ] || return 1
+            ranges=$(printf '%s\n' "$scripts" | LC_ALL=C awk '
+                {
+                    n = split($0, part, ";")
+                    for (i = 1; i <= n; i++) {
+                        p = part[i]
+                        gsub(/^[ \t]+|[ \t]+$/, "", p)
+                        if (p == "") continue
+                        if (p ~ /^[0-9]+q$/) { quit = p + 0; continue }
+                        if (p == "$p") { out = out " $"; continue }
+                        if (p !~ /^[0-9]+(,([0-9]+|\$|\+[0-9]+))?p$/) { bad = 1; exit }
+                        sub(/p$/, "", p)
+                        c = index(p, ",")
+                        a = (c ? substr(p, 1, c - 1) : p) + 0
+                        b = c ? substr(p, c + 1) : a
+                        if (substr(b, 1, 1) == "+") b = a + substr(b, 2)
+                        if (b != "$" && b + 0 < a) b = a
+                        if (a < 1 || last == "$" || a <= last + 0) unordered = 1
+                        last = b
+                        out = out " " a "-" (b == "$" ? "" : b)
+                    }
+                }
+                END {
+                    if (bad) print "bad"
+                    else if (unordered || (quit && (last == "$" || quit < last + 0))) print "unordered"
+                    else print out
+                }')
+            # Only printing may reach sed itself: other scripts write files and run commands.
+            case $ranges in bad | "") echo "agent: read --as=sed takes -n and line ranges such as 10,20p" >&2; exit 2 ;; esac
+            [ "$ranges" != unordered ] && [ $# -eq 1 ] || return 1
+            case $ranges in
+                " $") shape=tail; count=1; from= ;;
+                *'$') case $ranges in " "*" "*) return 1 ;; esac; shape=spans ;;
+                *) shape=spans; lenient=1 ;;
+            esac
+            ;;
+    esac
+    for file in "$@"; do
+        as_text "$file" || return 1
+        case $file in *:[0123456789]*) return 1 ;; esac
+    done
+    left=$#
+    while [ "$left" -gt 0 ]; do
+        file=$1
+        shift
+        left=$((left - 1))
+        case $file in -*) file=./$file ;; esac
+        case $shape in
+            all) set -- "$@" "$file" ;;
+            head) set -- "$@" "$file" "1-$count" ;;
+            tail)
+                if [ -z "$from" ]; then
+                    case $file in /*) source=$file ;; *) source=./$file ;; esac
+                    from_line=$(LC_ALL=C awk -v n="$count" 'END { print (NR > n ? NR - n + 1 : 1) }' < "$source")
+                else
+                    from_line=$from
+                fi
+                set -- "$@" "$file" "$from_line-"
+                ;;
+            spans)
+                for span in $ranges; do set -- "$@" "$file" "$span"; done
+                ;;
+        esac
+    done
+    rc=0
+    "$0" read "$@" || rc=$?
+    [ "$lenient" -eq 0 ] || rc=0
+    exit "$rc"
+}
+
+read_as() {
+    prog=${1#--as=}
+    shift
+    case $prog in
+        cat | head | tail | nl | sed) ;;
+        /usr/bin/cat | /usr/bin/head | /usr/bin/tail | /usr/bin/nl | /usr/bin/sed) ;;
+        /bin/cat | /bin/head | /bin/tail | /bin/sed) ;;
+        *) echo "agent: --as takes cat, head, tail, nl or sed" >&2; exit 2 ;;
+    esac
+    [ "${prog##*/}" != tail ] || no_options '--follow --follow=* --retry' f "$@"
+    read_plan "$prog" "$@" || :
+    # Anything "read" cannot show is printed by the program, which can only read. sed could write.
+    if [ "${prog##*/}" = sed ]; then
+        sed_reads "$@" || { echo "agent: read --as=sed takes -n and line ranges such as 10,20p" >&2; exit 2; }
+    fi
+    exec "$prog" "$@"
+}
+
+sed_reads() {
+    seen=0
+    quiet=0
+    value=0
+    for arg in "$@"; do
+        if [ "$value" -eq 1 ]; then
+            value=0
+            seen=1
+        else
+            case $arg in
+                -n | -nE | -En | --quiet | --silent) quiet=1; continue ;;
+                -E | -r | -s | -u | --) continue ;;
+                -e) value=1; continue ;;
+                -*) return 1 ;;
+                *)
+                    [ "$seen" -eq 0 ] || continue
+                    seen=1
+                    ;;
+            esac
+        fi
+        printf '%s' "$arg" | LC_ALL=C grep -Eqx '[ \t]*(([0-9]+(,([0-9]+|\$|\+[0-9]+))?|\$)p|[0-9]+q)([ \t]*;[ \t]*((([0-9]+(,([0-9]+|\$|\+[0-9]+))?|\$)p|[0-9]+q))?)*[ \t]*' || return 1
+    done
+    [ "$quiet" -eq 1 ] && [ "$seen" -eq 1 ]
+}
+
 cmd=${1:-}
 [ -n "$cmd" ] || { usage >&2; exit 2; }
 shift
@@ -178,6 +450,7 @@ case $cmd in
         ;;
     read)
         [ $# -ge 1 ] || { usage >&2; exit 2; }
+        case $1 in --as=*) read_as "$@" ;; esac
         # Several FILE or FILE:A-B operands. A literal existing name wins over the suffix.
         many=0
         if [ $# -gt 1 ] && [ ! -e "$2" ]; then
@@ -377,6 +650,7 @@ case $cmd in
         ;;
     find)
         [ $# -ge 1 ] || { usage >&2; exit 2; }
+        case $1 in --as=*) find_as "$@" ;; esac
         pattern=
         flags=
         glob=
