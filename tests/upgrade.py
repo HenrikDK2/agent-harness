@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -91,7 +92,7 @@ def test_update(base: Path) -> None:
     assert said["hookEventName"] == "SubagentStart" and said["additionalContext"].startswith("Quiet: No text ")
     # The previous installer's hook file is upgraded too.
     current = (managed/hook).read_bytes()
-    for release in ("5a2e003", "ca60f2e", "bb8a5b2"):
+    for release in ("5a2e003", "ca60f2e", "bb8a5b2", "439adca"):
         installer = run(ROOT, "git", "show", f"{release}:install.sh")
         previous = installer.split(b"""cat > "$cfg" <<'EOF'\n""")[1].split(b"\nEOF\n")[0] + b"\n"
         (managed/hook).write_bytes(previous)
@@ -100,6 +101,17 @@ def test_update(base: Path) -> None:
     again = run(managed, "sh", ".agent-harness/install.sh", "--update")
     assert b"skip: .claude/settings.json exists" in again and b"note: custom" not in again
     assert (managed/hook).read_bytes() == current
+    # Sub-agents with few tools are added once; an owner's file is kept.
+    mine = managed/".claude/agents/scout.md"
+    mine.write_bytes(b"mine\n")
+    (managed/".claude/agents/runner.md").unlink()
+    run(managed, "sh", ".agent-harness/install.sh", "--update")
+    assert mine.read_bytes() == b"mine\n"
+    for name in ("reviewer", "runner"):
+        text = (managed/f".claude/agents/{name}.md").read_text()
+        assert f"name: {name}\n" in text and "tools: Read, Bash, Grep, Glob\n" in text
+        read = re.findall(r"`(\.agent-harness/[^`]+)`", text)
+        assert read and all((managed/f).is_file() for f in read), read
     partial = edits[custom/config].replace(b'"permissions": [',b'"permissions": [\n'
         b'    {"action":"shell","resource":"*bin/agent run *","effect":"deny"},',1)
     (custom/config).write_bytes(partial)
@@ -179,7 +191,7 @@ def test_hook(repo: Path, command: str) -> None:
 
 def test_settings(repo: Path, hook: Path, stock: bytes) -> None:
     """A new file has the settings; any other file is kept and told what it lacks."""
-    deny = ["mcp__claude-artifacts", "mcp__plugin_claude-platform_docs", "mcp__easel", "NotebookEdit"]
+    deny = ["mcp__claude-artifacts", "mcp__plugin_claude-platform_docs", "mcp__easel", "NotebookEdit", "WrapUp"]
     keys = {"skillListingMaxDescChars": 120, "disableClaudeAiConnectors": True, "enableArtifact": False,
             "enableWorkflows": False, "autoCompactWindow": 200000}
     data = json.loads(stock)
@@ -215,15 +227,14 @@ def test_settings(repo: Path, hook: Path, stock: bytes) -> None:
         merged = json.loads((repo/hook).read_text())
         assert merged.pop("hooks") == dict(extra.get("hooks", {}), PreToolUse=[*([theirs] if extra else []), *ours])
         assert merged == own and (repo/hook).stat().st_mode & 0o777 == 0o640
-        assert [p.name for p in (repo/".claude").iterdir()] == ["settings.json"]
+        assert sorted(p.name for p in (repo/".claude").iterdir()) == ["agents", "settings.json"]
         note = output.decode().split("missing: ")[1].split(";")[0].split(", ")
         assert note == hooks+[n for n in names if n != "permissions.deny mcp__claude-artifacts"]
         again = (repo/hook).read_bytes()
         assert b"merged" not in run(repo, "sh", ".agent-harness/install.sh") and (repo/hook).read_bytes() == again
     # An entry that names the hook is the owner's, also one that does nothing.
     assert "PreToolUse hook" not in install(b'{"hooks": {"PreToolUse": [{"command": ": claude-lookups"}]}}')
-    (repo/hook).unlink()
-    (repo/".claude").rmdir()
+    shutil.rmtree(repo/".claude")
     assert b"created: .claude/settings.json" in run(repo, "sh", ".agent-harness/install.sh")
     assert (repo/hook).read_bytes() == stock
     target = repo/"mine.json"
@@ -232,8 +243,7 @@ def test_settings(repo: Path, hook: Path, stock: bytes) -> None:
     (repo/hook).symlink_to(target)
     assert b"skip: linked" in run(repo, "sh", ".agent-harness/install.sh")
     assert target.read_bytes() == b"{}"
-    (repo/hook).unlink()
-    (repo/".claude").rmdir()
+    shutil.rmtree(repo/".claude")
     (repo/"elsewhere").mkdir()
     (repo/".claude").symlink_to(repo/"elsewhere")
     assert b"skip: linked" in run(repo, "sh", ".agent-harness/install.sh")

@@ -11,19 +11,16 @@ ROOT = Path(__file__).resolve().parents[1]
 MAX_PROMPT_BYTES = 4953
 REQUIRED = {
     "docs/agents/rules/shared.md": (
+        "read instructions and files ≤400 lines fully via native reads; if unavailable, `BLOCKED <path>`",
+        "Each call shows ≤8,000 bytes: send independent reads as separate calls in one turn, not joined with `;`",
+    ),
+    "docs/agents/roles/runner.md": (
         "capture authorized supported checks with `run`; unsupported checks verbatim",
         "Record `--receipt ID` on PASS",
         "Check `log` before retries",
         "Reads never authorize execution",
-        "gate on native strict checks",
-    ),
-    "docs/agents/rules/shared-shell.md": (
-        "read instructions and files ≤400 lines fully via native reads; if unavailable, `BLOCKED <path>`",
         "Preserve `<verify-cmd>` verbatim",
         "Record evidence lost to host caps",
-        "Each call shows ≤8,000 bytes: send independent reads as separate calls in one turn, not joined with `;`",
-    ),
-    "docs/agents/roles/runner.md": (
         "execute the brief verbatim; no design choices or unrequested edits",
         "Assert `pwd`, `HEAD` (input SHA), command, required inputs",
         "Never test dirty worker trees",
@@ -45,6 +42,10 @@ REQUIRED = {
         "Name tested/resulting SHA(s), skipped optional checks and log links",
     ),
 }
+# Code rules that the worker and reviewer prompts carry, not the runner's.
+CODE_REQUIRED = {
+    "docs/agents/checklists/code.md": ("gate on native strict checks", "Domain/format names only"),
+}
 
 
 class RunnerPolicyTest(unittest.TestCase):
@@ -57,8 +58,7 @@ class RunnerPolicyTest(unittest.TestCase):
                      "Never edit `.agent-harness/`", "only explicit project contradictions override"):
             self.assertIn(rule,template)
         shared = (ROOT / "docs/agents/rules/shared.md").read_text()
-        for rule in ("Required: [bin/agent]", "Domain/format names only", "No parallel edits per file",
-                     "Scannable, token-lean", "Others return `<sha>`", "Never force-push"):
+        for rule in ("Required: [bin/agent]", "No parallel edits per file", "Others return `<sha>`", "Never force-push"):
             self.assertIn(rule,shared)
 
     def test_static_prompt_budget(self) -> None:
@@ -71,7 +71,8 @@ class RunnerPolicyTest(unittest.TestCase):
         self.assertLessEqual(size, MAX_PROMPT_BYTES, f"PROMPT1: {size} bytes exceeds budget")
 
     def test_verification_and_authorization(self) -> None:
-        for path, requirements in REQUIRED.items():
+        self.assertIn("token-lean", (ROOT / "docs/agents/checklists/code.md").read_text())
+        for path, requirements in {**REQUIRED, **CODE_REQUIRED}.items():
             text = " ".join((ROOT / path).read_text(encoding="utf-8").split())
             for requirement in requirements:
                 with self.subTest(path=path, requirement=requirement):

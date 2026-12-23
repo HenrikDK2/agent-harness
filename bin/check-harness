@@ -89,6 +89,25 @@ for f in md_docs:
     elif words >= 340:
         warnings.append(f"word cap >=340: {f} ({words} words)")
 
+# What each role reads at start: a word maximum, and no link into another role's file.
+role_reads = {
+    "scout": (300, "rules/shared.md roles/scout.md"),
+    "runner": (400, "rules/shared.md roles/runner.md"),
+    "reviewer": (700, "rules/shared.md checklists/code.md roles/reviewer.md"),
+    "worker": (700, "rules/shared.md checklists/code.md roles/worker.md rules/cloud-worker.md"),
+    "lead": (1600, "rules/shared.md roles/lead.md rules/planning.md rules/token-quality.md rules/cloud.md"),
+}
+for role, (limit, names) in role_reads.items():
+    files = [root / "docs/agents" / n for n in names.split()]
+    words = sum(len(f.read_text(encoding="utf-8").split()) for f in files)
+    if words > limit:
+        errors.append(f"{role} reads {words} words at start, maximum {limit}")
+    for f in files:
+        for href in re.findall(r'\]\(([^)#]+\.md)', f.read_text(encoding="utf-8")):
+            target = (f.parent / href).resolve()
+            if target.parent.name == "roles" and target.stem != role and role != "lead":
+                errors.append(f"{f.name} ({role} reads it) links into the {target.stem} role")
+
 # Links + reachability from docs/agents/README.md
 md_all = md_docs + [root / "README.md"]
 graph = {}

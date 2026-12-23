@@ -6,6 +6,7 @@ Cross-cutting rejects; check every item before `DONE`. Keep <=15 items:
 
 ## Correctness & state
 - Errors hidden behind defaults or ignored results.
+- Panic, overwrite or false success on too little input or no convergence.
 - One-way-only checks.
 - State popped, evicted, or overwritten before a fallible step succeeds.
 - Integer halving/scaling turning non-zero size into `0`; test smallest sizes and fractional scales.

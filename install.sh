@@ -89,7 +89,7 @@ missing_settings() {
              CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH; do
     printf '%s\n' "$flat" | grep -q "\"$key\"[[:space:]]*:" || list="$list, $key"
   done
-  for rule in mcp__claude-artifacts mcp__plugin_claude-platform_docs mcp__easel NotebookEdit; do
+  for rule in mcp__claude-artifacts mcp__plugin_claude-platform_docs mcp__easel NotebookEdit WrapUp; do
     case $denied in *"\"$rule\""*) ;; *) list="$list, permissions.deny $rule" ;; esac
   done
   printf '%s' "${list#, }"
@@ -108,7 +108,7 @@ wire_claude_hook() {
     case $(git hash-object --no-filters "$cfg") in
       c81d615cc67ed9c6f4dc0dfab9fdfb493d045ad4 | 9f84fd99e496dec8313b8089db7edce175cece6a | \
       00dce40ba93c2ae238733152641b3c073f1a3cab | 7798ff6a0e11715993cbba37b769da9a57eaac4d | \
-      bf501670059f7344e6350ec588cac4834f3ed8f2) verb=migrated ;;
+      bf501670059f7344e6350ec588cac4834f3ed8f2 | a878799053fa5de88e229c2fc601d049644277fb) verb=migrated ;;
       *)
         # The owner's file is kept: only the lookup hook is added to it.
         ! command -v node >/dev/null 2>&1 || node "$HARNESS_DIR/bin/claude-lookups.mjs" --merge "$cfg" ||
@@ -131,7 +131,7 @@ wire_claude_hook() {
   "autoCompactWindow": 200000,
   "env": { "CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH": "2" },
   "permissions": {
-    "deny": ["mcp__claude-artifacts", "mcp__plugin_claude-platform_docs", "mcp__easel", "NotebookEdit"]
+    "deny": ["mcp__claude-artifacts", "mcp__plugin_claude-platform_docs", "mcp__easel", "NotebookEdit", "WrapUp"]
   },
   "hooks": {
     "PreToolUse": [
@@ -175,6 +175,38 @@ EOF
 }
 
 # /grill-me: a thin command, and the skill through a link, so opencode.jsonc needs no line.
+# Claude Code sub-agents with few tools start smaller; their rules stay in the harness.
+install_claude_agent() {
+  dest=.claude/agents/$1.md
+  if [ -L .claude ] || [ -L .claude/agents ] || [ -L "$dest" ] || [ -e "$dest" ]; then
+    echo "skip: $dest or linked .claude exists"
+    return 0
+  fi
+  mkdir -p .claude/agents
+  files=
+  for f in $4; do
+    files="$files \`.agent-harness/docs/agents/$f\`"
+  done
+  cat > "$dest" <<EOF
+---
+name: $1
+description: $2
+tools: $3
+---
+You are the \`$1\`. Read these in full first:$files. Then do the brief.
+EOF
+  echo "created: $dest"
+}
+
+install_claude_agents() {
+  install_claude_agent reviewer "Harness reviewer that disproves one candidate diff." \
+    "Read, Bash, Grep, Glob" "rules/shared.md checklists/code.md roles/reviewer.md"
+  install_claude_agent scout "Harness scout for read-only lookups and research." \
+    "Read, Bash, Grep, Glob, WebSearch, WebFetch" "rules/shared.md roles/scout.md"
+  install_claude_agent runner "Harness runner that runs briefed checks verbatim." \
+    "Read, Bash, Grep, Glob" "rules/shared.md roles/runner.md"
+}
+
 install_grill_me() {
   cmd=.opencode/commands/grill-me.md
   skill=.opencode/skills/grill-me
@@ -397,6 +429,7 @@ if [ "$do_update" -eq 1 ]; then
   install_shim agent
   migrate_permissions
   wire_claude_hook
+  install_claude_agents
   if [ -d .opencode/compact ]; then install_grill_me; fi
   new_sha=$(git -C "$HARNESS_DIR" rev-parse --short HEAD 2>/dev/null || true)
   if [ -n "$old_sha" ] && [ -n "$new_sha" ]; then
@@ -474,6 +507,7 @@ EOF
 fi
 
 wire_claude_hook
+install_claude_agents
 
 if [ "$do_opencode" -eq 1 ]; then
   if [ -e .opencode/opencode.jsonc ] || [ -L .opencode/opencode.jsonc ]; then

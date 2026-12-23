@@ -23,7 +23,7 @@
       "description": "Plans, assigns and accepts work. Handles final reporting. Never edits files.",
       "mode": "primary",
       "model": "claude-agent/sonnet#high",
-      "system": "{file:../docs/agents/rules/shared.md}\n{file:../docs/agents/rules/shared-shell.md}\n{file:../docs/agents/rules/planning.md}\n{file:../docs/agents/roles/lead.md}\n{file:../docs/agents/providers/opencode.md}",
+      "system": "{file:../docs/agents/rules/shared.md}\n{file:../docs/agents/rules/planning.md}\n{file:../docs/agents/roles/lead.md}\n{file:../docs/agents/providers/opencode.md}",
       "permissions": [
         { "action": "edit", "resource": "*", "effect": "deny" },
         { "action": "webfetch", "resource": "*", "effect": "deny" },
@@ -40,7 +40,7 @@
       "mode": "subagent",
       "model": "claude-agent/sonnet#medium",
       "steps": 80,
-      "system": "{file:../docs/agents/rules/shared.md}\n{file:../docs/agents/rules/shared-shell.md}\n{file:../docs/agents/roles/worker.md}",
+      "system": "{file:../docs/agents/rules/shared.md}\n{file:../docs/agents/checklists/code.md}\n{file:../docs/agents/roles/worker.md}",
       "permissions": [
         { "action": "webfetch", "resource": "*", "effect": "deny" },
         { "action": "websearch", "resource": "*", "effect": "deny" },
@@ -58,7 +58,7 @@
       "mode": "subagent",
       "model": "claude-agent/sonnet#medium",
       "steps": 50,
-      "system": "{file:../docs/agents/rules/shared.md}\n{file:../docs/agents/rules/shared-shell.md}\n{file:../docs/agents/roles/reviewer.md}",
+      "system": "{file:../docs/agents/rules/shared.md}\n{file:../docs/agents/checklists/code.md}\n{file:../docs/agents/roles/reviewer.md}",
       "permissions": [
         { "action": "edit", "resource": "*", "effect": "deny" },
         { "action": "webfetch", "resource": "*", "effect": "deny" },
@@ -74,7 +74,7 @@
       "mode": "subagent",
       "model": "claude-agent/haiku#medium",
       "steps": 30,
-      "system": "{file:../docs/agents/rules/shared.md}\n{file:../docs/agents/rules/shared-shell.md}\n{file:../docs/agents/roles/runner.md}",
+      "system": "{file:../docs/agents/rules/shared.md}\n{file:../docs/agents/roles/runner.md}",
       "permissions": [
         { "action": "shell", "resource": "*bin/agent run --format cargo-test *", "effect": "ask" },
         { "action": "shell", "resource": "*bin/agent run --format check *", "effect": "ask" },

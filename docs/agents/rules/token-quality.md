@@ -21,8 +21,8 @@ The role sets the instructions, the band sets model and effort. Stay on the lead
 - **Review by the risk of the diff**, not the author's band, with a fresh reviewer. Docs, format and lint batches: one band 2 reviewer per wave. [Reference reviews](../checklists/reference-parity.md): band 3 or higher.
 - After a takeover, merges, lint and follow-ups drop back to their own band.
 
-## 2. Design gate
-[Worker design gate](../roles/worker.md#rules). Track state, dependencies and exclusive resources in `bin/branch`.
+## 2. State
+Track state, dependencies and exclusive resources in `bin/branch`.
 
 ## 3. Cache
 Static prompts first; no dates or hashes in system prompts.

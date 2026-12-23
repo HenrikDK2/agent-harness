@@ -1,8 +1,8 @@
 # <project> agent rules
 
 Before reporting ready, read in full via `read` (never `outline`/`find`), except text already in your system prompt; failure → `BLOCKED <path>`.
-- All: [shared](docs/agents/rules/shared.md) and role prompt.
-- Initial thread whose brief names no `role:` (`lead`): [lead](docs/agents/roles/lead.md), [shared-shell](docs/agents/rules/shared-shell.md), [planning](docs/agents/rules/planning.md), [token-quality](docs/agents/rules/token-quality.md), active `docs/agents/providers/{anthropic,openai,google}.md`, Project extensions.
+- All: [shared](docs/agents/rules/shared.md) and role prompt, plus files it says to read.
+- Initial thread whose brief names no `role:` (`lead`): [lead](docs/agents/roles/lead.md), [planning](docs/agents/rules/planning.md), [token-quality](docs/agents/rules/token-quality.md), active `docs/agents/providers/{anthropic,openai,google}.md`, Project extensions.
 
 ## Project bindings
 

@@ -16,15 +16,15 @@ The [band](rules/token-quality.md#1-bands) sets model and effort for every role.
 
 ## Structure
 
-- **Rules:** [shared](rules/shared.md), [shared-shell](rules/shared-shell.md), [planning](rules/planning.md), [token-quality](rules/token-quality.md), [doc-audit](rules/doc-audit.md), [cloud](rules/cloud.md) (cloud sessions only).
-- **Checklists:** [failure checklists](checklists/README.md), [common rejects](checklists/rejects.md).
+- **Rules:** [shared](rules/shared.md), [shared-shell](rules/shared-shell.md) (old installs), [cloud-worker](rules/cloud-worker.md), [planning](rules/planning.md), [token-quality](rules/token-quality.md), [doc-audit](rules/doc-audit.md), [cloud](rules/cloud.md) (cloud sessions only).
+- **Checklists:** [code rules](checklists/code.md), [failure checklists](checklists/README.md), [common rejects](checklists/rejects.md).
 - **Workflows:** [Bugs & Performance](workflows/bugs-and-perf.md), [Architecture Drift & Duplication](workflows/architecture-drift.md), [Dev Loop Speed](workflows/dev-speed.md).
 - **Providers:** [OpenCode](providers/opencode.md), [Anthropic](providers/anthropic.md), [OpenAI](providers/openai.md), [Google](providers/google.md).
 
 ## Flow & limits
 
 1. Group into large cohesive batches, pick the band, write the brief.
-2. Workers run focused checks, append fixes as new commits and report `CHECKPOINT <sha>` (~5–8 items), `DONE` or `BLOCKED`. Parallel writers use separate Git worktrees from `origin/<base-branch>`.
+2. Workers run focused checks, append fixes as new commits and report `CHECKPOINT <sha>` (every 10–16 items), `DONE` or `BLOCKED`. Parallel writers use separate Git worktrees from `origin/<base-branch>`.
 3. Reviewers audit immutable `<accepted>..<sha>` diffs in parallel, without cold-building.
 4. `lead` lands each accepted branch on review alone; a clean merge keeps the `ACCEPT`.
 5. After the wave, a warm `runner` gates `<base-branch>`; one fix pass, then push.

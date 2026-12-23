@@ -7,11 +7,11 @@ Claims require measured profiler/benchmark numbers; every item needs a test or m
 - **Flat scaling:** per-request/frame CPU, wakeups, and memory stay bounded as size grows (test `sparse`, `dense`, `worst-case`, `boundary`).
 - **Simulated vs. real hardware:** VM/software numbers are A/B evidence only; never claim real-hardware absolutes without measuring real hardware.
 - **Locks & copies:** no hot-path lock, redundant copy, or full recompute/repaint without measured reason.
-- **Opt switches:** gate speculative opts behind a flag; verify equivalence and before/after vs. `origin/<base-branch>`.
+- **Opt switches:** gate speculative opts behind a flag; verify equivalence. Before/after vs. base only when the brief gives metric and baseline.
 - **Separate cold start:** report startup/first iteration separately from steady state.
 - **Parallel timing:** run changed tests twice in parallel under load; flag any `>=1 s`.
 
-**Siblings:** list other per-request/frame/event hot paths checked. **Research tiers:** **before** implementing new perf-sensitive features/hot paths, `architectural`, or non-obvious `algorithmic` work, the `worker` has a Haiku [scout](../roles/scout.md) do deep online research (primary sources, competing designs; no project names or internal paths), then measures prototypes. Skip research only for strictly `mechanical` fixes (already-understood redundant work, bounds, trivial alloc removal—use deterministic op counts). Run [SOTA audit](sota-audit.md) only on user-requested optimization.
+**Siblings:** list other per-request/frame/event hot paths checked. **Research:** ask a [scout](../roles/scout.md) only when a fact is missing (no project names or internal paths). Run [SOTA audit](sota-audit.md) only on user-requested optimization.
 
 ## Lock-in & regression protection
 Three layers prevent silent regressions:
