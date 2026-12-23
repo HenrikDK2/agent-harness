@@ -27,3 +27,7 @@ For every role with a shell, on files of the checkout and its worktrees.
 **Left as written:** filters on another command's output, writes (heredoc, redirect, `sed -i`), files outside the checkout, pinned `git show`, `git diff` and `git grep REV`, other machines, lookups inside scripts, `awk`, `xargs`, and other piped or grouped reads. So is everything when `bin/agent` is missing or does not start.
 
 `bin/branch metrics --tools` shows how many lookups the agent asked `bin/agent` for, the guard rewrote, refused or left.
+
+## Claude Code
+
+`install.sh` adds a `PreToolUse` [hook](../../../bin/claude-lookups.mjs) on Bash to `.claude/settings.json`. It only refuses lookups, naming the command to send; it never rewrites or approves, so it does not bear on the permission prompt (which may now ask about `bin/agent`). It needs Node 23.6+; without it or `bin/agent`, or if it fails, commands run as written. To keep it out, keep an entry naming `claude-lookups`, such as `: claude-lookups`.

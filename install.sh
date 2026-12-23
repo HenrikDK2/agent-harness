@@ -81,6 +81,7 @@ missing_settings() {
   list=''
   case $flat in *'git submodule update --init -- .agent-harness'*) ;; *) list="$list, SessionStart hook" ;; esac
   case $flat in *'sync-harness --subagent'*) ;; *) list="$list, SubagentStart hook" ;; esac
+  case $flat in *claude-lookups*) ;; *) list="$list, PreToolUse hook" ;; esac
   for key in skillListingMaxDescChars disableClaudeAiConnectors enableArtifact enableWorkflows autoCompactWindow; do
     printf '%s\n' "$flat" | grep -q "\"$key\"[[:space:]]*:" || list="$list, $key"
   done
@@ -102,8 +103,11 @@ wire_claude_hook() {
     # Replace only the settings files that earlier installers generated.
     case $(git hash-object --no-filters "$cfg") in
       c81d615cc67ed9c6f4dc0dfab9fdfb493d045ad4 | 9f84fd99e496dec8313b8089db7edce175cece6a | \
-      00dce40ba93c2ae238733152641b3c073f1a3cab) verb=migrated ;;
+      00dce40ba93c2ae238733152641b3c073f1a3cab | 7798ff6a0e11715993cbba37b769da9a57eaac4d) verb=migrated ;;
       *)
+        # The owner's file is kept: only the lookup hook is added to it.
+        ! command -v node >/dev/null 2>&1 || node "$HARNESS_DIR/bin/claude-lookups.mjs" --merge "$cfg" ||
+          echo "note: lookup hook not added to $cfg" >&2
         missing=$(missing_settings "$cfg")
         [ -z "$missing" ] ||
           echo "note: custom $cfg kept; missing: $missing; copy them from $HARNESS_DIR/install.sh" >&2
@@ -124,6 +128,18 @@ wire_claude_hook() {
     "deny": ["mcp__claude-artifacts", "mcp__plugin_claude-platform_docs", "mcp__easel", "NotebookEdit"]
   },
   "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "h=\"$CLAUDE_PROJECT_DIR\"/.agent-harness/bin/claude-lookups.mjs; [ ! -f \"$h\" ] || ! command -v node >/dev/null || node \"$h\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
     "SessionStart": [
       {
         "hooks": [
