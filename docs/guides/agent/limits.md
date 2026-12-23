@@ -12,7 +12,7 @@ Local index; no network or model.
 
 `execute.before` runs [lookups](lookups.md) through `bin/agent` or refuses them. Writes need edit permission. Not a security boundary. No shell? Request a lookup.
 
-Cargo and [committed](../../agents/rules/checks.md#project-bindings) checks of workers and runners go through [capture](capture.md#checks-while-editing), given permission for the inner command. Other roles are refused. Unsupported forms (toolchain, manifest, config overrides) run verbatim under existing permissions. Aliases, scripts and other hosts escape this guard. Trust the checkout, runner and cache owner: hashes detect changes, not forged producers.
+Cargo and [committed](../../agents/rules/checks.md#project-bindings) checks of workers and runners go through [capture](capture.md#checks-while-editing), given permission for the inner command. Other roles' Cargo checks are refused. Unsupported forms (toolchain, manifest, config overrides) run verbatim under existing permissions. Aliases, scripts and other hosts escape this guard. Trust the checkout, runner and cache owner: hashes detect changes, not forged producers.
 
 Cut results name odd hidden lines or failures. Edits that break syntax add `new syntax error: PATH:LINE`.
 

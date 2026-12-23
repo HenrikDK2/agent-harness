@@ -14,7 +14,7 @@ bin/agent log find 'panicked at'
 
 `log read ID` shows metadata; excerpts: `log read ID 20-30 47-49` or `log batch ID:20-30 OTHER_ID:47-49`, and check every range. `--handoff SESSION` selects another session in this worktree (default outside OpenCode: `local`). `log import PATH --kind jsonl` takes UTF-8 log, json, jsonl or profile files. Search: `log find WORD ID... --scope jsonl`. Imports cannot verify.
 
-Private logs: `${XDG_CACHE_HOME:-~/.cache}/agent-logs`, per worktree and session; 32 captures, 32 MiB. Overflow stops execution; failed capture yields no receipt. Logs may hold secrets.
+Private logs: `${XDG_CACHE_HOME:-~/.cache}/agent-logs`, per worktree and session; 32 captures, 32 MiB each. Overflow stops execution; failed capture yields no receipt. Logs may hold secrets.
 
 Failures keep exit codes; signals 128 + signal, timeout 124. Missing summaries, ignored tests or zero passes block verification. Check required suites, prerequisites. Unsupported checks require approved direct verification. Never retry silently. [Unchanged checks aren't rerun](../../agents/rules/checks.md#the-command-wrapper).
 

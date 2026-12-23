@@ -1,5 +1,6 @@
 """Passing checks, keyed by their inputs. A doubt means no key, and no key means the check runs."""
 import fnmatch
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -33,13 +34,14 @@ def matches(path,globs):
 
 
 def content(full):
+    """What `git ls-files -s` would list, so committing a file does not change its hash."""
     if full.is_symlink():
-        return "link "+os.readlink(full)
-    if not full.exists():
-        return "gone"
-    if not full.is_file():
+        mode,data = "120000",os.fsencode(os.readlink(full))
+    elif full.is_file():
+        mode,data = "100755" if full.stat().st_mode & 0o100 else "100644",full.read_bytes()
+    else:
         raise ValueError("cannot hash a directory")
-    return f"{full.stat().st_mode & 0o111} {digest(full.read_bytes())}"
+    return f"{mode} {hashlib.sha1(b'blob %d\0'%len(data)+data).hexdigest()} 0"
 
 
 def files(root,rule,extra):
@@ -54,7 +56,11 @@ def files(root,rule,extra):
     status = git(*top,"status","--porcelain","-z","--untracked-files=all","--no-renames").decode()
     for row in status.split("\0"):
         if row:
-            found[row[3:]] = content(root/row[3:])
+            path = root/row[3:]
+            if path.exists() or path.is_symlink():
+                found[row[3:]] = content(path)
+            else:
+                found.pop(row[3:],None)
     for glob in extra:    # inputs that Git ignores
         for full in root.glob(glob):
             if full.is_file():

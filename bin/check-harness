@@ -14,26 +14,40 @@ for f in bin/branch bin/agent bin/harness-doctor bin/sync-harness bin/check-harn
 done
 echo "ok: shell syntax"
 
-# 2. Compact plugin unit tests
+# 2. Tests, all at once: each works in its own temporary directory.
+logs=$(mktemp -d)
+trap 'rm -rf "$logs"' EXIT
+jobs=
+start() { # name, command...
+    name=$1; shift
+    "$@" >"$logs/$name" 2>&1 &
+    jobs="$jobs $!:$name"
+}
 if command -v node >/dev/null 2>&1; then
-    if test_out=$(node --test .opencode/compact/*.test.ts 2>&1); then
-        echo "ok: compact plugin tests"
-    else
-        echo "$test_out" >&2
-        exit 1
-    fi
+    start plugin node --test .opencode/compact/*.test.ts
 else
     echo "skip: node unavailable for compact tests"
 fi
-
-python3 tests/agent.py
-python3 -B tests/startup.py
-python3 -B tests/storms.py
-python3 tests/upgrade.py
-python3 -B tests/capture_perf.py
-python3 -B tests/retrieval_perf.py
-python3 -B tests/policy_perf.py
-python3 -B tests/reuse.py
+start agent python3 -B tests/parallel.py tests/agent.py
+for name in startup storms upgrade reuse; do
+    start "$name" python3 -B "tests/$name.py"
+done
+failed=
+for job in $jobs; do
+    name=${job#*:}
+    if wait "${job%:*}"; then
+        echo "ok: $name tests"
+        [ "$name" = plugin ] || cat "$logs/$name"
+    else
+        cat "$logs/$name" >&2
+        failed="$failed $name"
+    fi
+done
+[ -z "$failed" ] || { echo "failed:$failed" >&2; exit 1; }
+# These measure time, so they run alone.
+for name in capture_perf retrieval_perf policy_perf; do
+    python3 -B "tests/$name.py"
+done
 
 # 3. Docs, links, reachability, word budgets, stale roles, config/number parity, and CLI smoke tests
 python3 - <<'PY'

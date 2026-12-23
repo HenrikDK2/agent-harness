@@ -1,5 +1,5 @@
 import { strict as assert } from "node:assert"
-import { spawnSync } from "node:child_process"
+import { spawn, spawnSync } from "node:child_process"
 import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
@@ -18,6 +18,14 @@ const put = (name: string, text: string) => {
   writeFileSync(path.join(root, name), text)
 }
 const sh = (command: string, cwd = root) => spawnSync("bash", ["-c", command], {cwd, encoding: "utf8"})
+/** As sh, without blocking: the fixture is only read, so commands can run side by side. */
+const later = (command: string) => new Promise<{stdout: string, stderr: string, status: number | null}>((done, fail) => {
+  const child = spawn("bash", ["-c", command], {cwd: root, stdio: ["ignore", "pipe", "pipe"]})
+  let stdout = "", stderr = ""
+  child.stdout.setEncoding("utf8").on("data", chunk => stdout += chunk)
+  child.stderr.setEncoding("utf8").on("data", chunk => stderr += chunk)
+  child.on("error", fail).on("close", status => done({stdout, stderr, status}))
+})
 const git = (args: string) => assert.equal(sh(`git -c user.name=t -c user.email=t@example.invalid ${args}`).status, 0)
 
 mkdirSync(root, {recursive: true})
@@ -57,17 +65,16 @@ const searches = [
   "grep -n beta src/a.txt 2>&1 && echo yes", "LC_ALL=C grep -n beta src/a.txt", "timeout 5 grep -n beta src/a.txt",
 ]
 
-test("a rewritten search prints and reports what the command written did", () => {
-  for (const command of searches) {
+test("a rewritten search prints and reports what the command written did", async () => {
+  await Promise.all(searches.map(async command => {
     const plan = rewrite(command)
     assert.equal(plan.rewritten, 1, command)
-    const old = sh(command)
-    const now = sh(plan.command)
+    const [old, now] = await Promise.all([later(command), later(plan.command)])
     const sorted = (text: string) => command.startsWith("rg") || command.startsWith("find") ? text.split("\n").sort().join("\n") : text
     assert.equal(sorted(now.stdout), sorted(old.stdout), plan.command)
     assert.equal(now.status, old.status, plan.command)
     assert.equal(now.stderr, old.stderr, plan.command)
-  }
+  }))
 })
 
 const reads = [
@@ -81,15 +88,14 @@ const reads = [
   "cd src && cat a.txt", "cat src/none.txt || echo missing", "for f in src/a.txt src/new.txt; do cat $f; done",
 ]
 
-test("a rewritten read prints the same lines and reports the same status", () => {
-  for (const command of reads) {
+test("a rewritten read prints the same lines and reports the same status", async () => {
+  await Promise.all(reads.map(async command => {
     const plan = rewrite(command)
     assert.ok(plan.rewritten >= 1, command)
-    const old = sh(command)
-    const now = sh(plan.command)
+    const [old, now] = await Promise.all([later(command), later(plan.command)])
     assert.equal(bare(now.stdout), bare(old.stdout), plan.command)
     assert.equal(now.status, old.status, plan.command)
-  }
+  }))
 })
 
 test("a range past the end succeeds, as sed does, and says why nothing came", () => {

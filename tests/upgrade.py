@@ -1,4 +1,5 @@
 """Exercise the published update command against the actual pre-rename installer."""
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -17,6 +18,24 @@ def run(cwd: Path, *args: str, script: bytes | None = None, fail: bool = False) 
                        env=dict(os.environ, GIT_ALLOW_PROTOCOL="file"))
     assert bool(p.returncode)==fail, (args, p.stdout, p.stderr)
     return p.stdout + p.stderr
+
+
+def snapshot(upstream: Path) -> None:
+    """Commit this working tree there, so the tests also run before commit."""
+    run(upstream,"git","rm","-qr",".")
+    for name in run(ROOT, "git", "ls-files", "-z", "--cached", "--others", "--exclude-standard").decode().split("\0"):
+        if name:
+            dest = upstream/name
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT/name, dest, follow_symlinks=False)
+    run(upstream, "git", "add", "-A")
+    run(upstream, "git", "-c", "user.name=T", "-c", "user.email=t@example.org", "commit", "-m", "new")
+
+
+def each(work, items) -> None:
+    """Independent repositories, so their installs run at once."""
+    with ThreadPoolExecutor() as pool:
+        list(pool.map(work, items))
 
 
 def test_update(base: Path) -> None:
@@ -43,16 +62,8 @@ def test_update(base: Path) -> None:
              custom/"bin/peek": b"#!/bin/sh\nexit 42\n", custom/"AGENTS.md": b"mine\n"}
     for path, data in edits.items():
         path.write_bytes(data)
-    # Include the working tree so this also runs before commit.
-    run(upstream,"git","rm","-qr",".")
-    for name in run(ROOT, "git", "ls-files", "-z", "--cached", "--others", "--exclude-standard").decode().split("\0"):
-        if name:
-            dest = upstream/name
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(ROOT/name, dest, follow_symlinks=False)
-    run(upstream, "git", "add", "-A")
-    run(upstream, "git", "-c", "user.name=T", "-c", "user.email=t@example.org", "commit", "-m", "new")
-    for repo in consumers:
+    snapshot(upstream)
+    def update(repo: Path) -> None:
         output = run(repo, "sh", "-s", "--", "--update", script=(upstream/"install.sh").read_bytes(),fail=repo==custom)
         doctor = run(repo,".agent-harness/bin/harness-doctor",fail=repo==custom)
         assert doctor in output or repo==custom
@@ -69,6 +80,8 @@ def test_update(base: Path) -> None:
             assert (b"migrated" if repo==managed else b"created")+b": .claude/settings.json" in output
             assert (repo/config).read_bytes() == (upstream/config).read_bytes().replace(
                 b"{file:../docs/", b"{file:../.agent-harness/docs/")
+
+    each(update, consumers)
     # An owner's settings keep what they had and gain the lookup hook alone.
     merged = json.loads((custom/hook).read_text())
     assert merged.pop("hooks").keys() == {"PreToolUse"} and merged == json.loads(edits[custom/hook])
@@ -92,12 +105,16 @@ def test_update(base: Path) -> None:
     assert said["hookEventName"] == "SubagentStart" and said["additionalContext"].startswith("Quiet: No text ")
     # The previous installer's hook file is upgraded too.
     current = (managed/hook).read_bytes()
-    for release in ("5a2e003", "ca60f2e", "bb8a5b2", "439adca"):
+    def from_release(release: str) -> None:
+        managed = base/f"release-{release}"
+        shutil.copytree(base/"managed", managed, symlinks=True)
         installer = run(ROOT, "git", "show", f"{release}:install.sh")
         previous = installer.split(b"""cat > "$cfg" <<'EOF'\n""")[1].split(b"\nEOF\n")[0] + b"\n"
         (managed/hook).write_bytes(previous)
         assert b"migrated: .claude/settings.json" in run(managed, "sh", ".agent-harness/install.sh", "--update")
         assert (managed/hook).read_bytes() == current != previous
+
+    each(from_release, ("5a2e003", "ca60f2e", "bb8a5b2", "439adca"))
     again = run(managed, "sh", ".agent-harness/install.sh", "--update")
     assert b"skip: .claude/settings.json exists" in again and b"note: custom" not in again
     assert (managed/hook).read_bytes() == current
@@ -261,8 +278,12 @@ def test_grill_me(base: Path) -> None:
     stock = (ROOT/command).read_bytes()
     assert (ROOT/skill/"SKILL.md").read_bytes() == text  # the harness repo itself
     assert len(stock.split()) < 20
+    origin = base/"grill-source"
+    run(base, "git", "clone", "--no-hardlinks", str(ROOT), "grill-source")
+    run(origin, "git", "checkout", "-B", "main")
+    snapshot(origin)
     upstream = base/"grill-origin"
-    run(base, "git", "clone", str(base/"origin"), "grill-origin")
+    run(base, "git", "clone", str(origin), "grill-origin")
 
     def setup(name: str) -> Path:
         repo = base/name
@@ -288,7 +309,7 @@ def test_grill_me(base: Path) -> None:
     fresh = setup("grill-fresh")
     assert b"created: .opencode/commands/grill-me.md" in install(fresh, "--opencode")
     install(before, "--update")
-    for repo in (fresh, before):
+    def reinstall(repo: Path) -> None:
         assert (repo/command).read_bytes() == stock and (repo/skill/"SKILL.md").read_bytes() == text
         assert os.readlink(repo/skill) == "../../.agent-harness/skills/grill-me"
         save(repo)
@@ -296,6 +317,8 @@ def test_grill_me(base: Path) -> None:
             output = install(repo, flag)
             assert b"grill-me.md" not in output and b"skills/grill-me" not in output
             assert run(repo, "git", "status", "--porcelain") == b""
+
+    each(reinstall, (fresh, before))
 
     # An earlier harness version is refreshed; a changed one is kept.
     (upstream/command).write_bytes(stock+b"newer\n")
@@ -322,6 +345,6 @@ def test_grill_me(base: Path) -> None:
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory() as tmp:
-        test_update(Path(tmp))
-        test_grill_me(Path(tmp))
+    with tempfile.TemporaryDirectory() as tmp, ThreadPoolExecutor() as pool:
+        for done in [pool.submit(test, Path(tmp)) for test in (test_update, test_grill_me)]:
+            done.result()
