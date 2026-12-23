@@ -4,7 +4,7 @@ You are `lead`. Coordinate; never edit code or docs. Report landed work, blocker
 - A `scout` reads project docs and code, not you.
 - [Group](../rules/planning.md), pick the [role](../README.md), judge difficulty, pick the [band](../rules/token-quality.md). Extremely hard work: band 5.
 - Router: set `band`, optionally `variant` (effort), omit `model`; no `band` field: brief header. Else provider models (`swarm(action="models")`).
-- Pin base. `bin/branch init --items N --owner X --paths ...` (`--solo-reason` if `<5`). Cap 8; reserve reviewer/runner.
+- Pin base. `bin/branch init --items N --owner X --paths ...`, N = 5–8 per worker (`--solo-reason` if `<5`). Cap 8 workers at once; reserve reviewer/runner.
 - **Backfill slots:** unblock `main`/baseline, clear rejects/reviews, finish active phases, then new ones. One owner per unit; isolate worktrees, paths, build/GPU resources. Wire shared glue (entry points, lockfiles, ledgers, CLI tables) in one pass.
 - Data loss, concurrency or security: put a ≤15-line contract (signatures, 3 failure modes, siblings) in the brief; no other design approval.
 - Apply [optimization](../checklists/sota-audit.md) (name workload, metric, pass), [reference](../checklists/reference-parity.md#brief), [SDK trial](../checklists/api-trial.md) (optional) and [design note](../checklists/code.md) rules. Brief only items still open.

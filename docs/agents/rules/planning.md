@@ -6,7 +6,7 @@ Before creating branches or picking models:
 1. **Inventory items.** Per item: affected code, repro/behavior, invariants, proving check. Reuse given paths/symbols; look up gaps only (`bin/agent`, `git diff`). Never 1 `scout`/item.
 2. **Group to avoid repeat work.** Merge by shared state machine, design decision, file, or expensive test setup—never package/priority alone. Keep tests + docs in group.
 3. **Separate independent groups.** Keep producer/consumer with one owner or sequence them; never mix unrelated/independently reviewable work behind an unresolved approval. Don’t parallelize shared exclusive build/test resources. Check paths when overlap is unknown.
-4. **Cohesive batches.** Fewest workers—1 continuous owner/area (~10–25+ items: commit each, report every 10–16). Avoid 2–5 item branches (except **High-risk** solo: data loss, persistence, concurrency, security); fill free slots with disjoint tracks. Split only past ~30+ items when parallelism beats overhead.
+4. **Cohesive batches.** Each worker gets 5–8 items (commit each; `bin/branch init` rejects more than 8). Group related items to one worker, then split a larger area into several workers of 5–8 items, each with disjoint `owned_paths` or run in sequence. Avoid 1–4 item branches (except **High-risk** solo: data loss, persistence, concurrency, security, with `--solo-reason`); fill free slots with other disjoint tracks.
 5. **Model last.** Judge the difficulty, then pick the lowest [band](token-quality.md#1-bands) you expect to pass the first time. Pick the review band separately, by risk.
 
 ## Verification and fixes

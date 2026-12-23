@@ -216,6 +216,10 @@ case $cmd in
                 echo "branch: --items must be <= 999999999 (got '$items')" >&2
                 exit 2
             fi
+            if [ "$items" -gt 8 ]; then
+                echo "branch: --items must be 5-8 per worker (got '$items'); give the rest to another worker" >&2
+                exit 2
+            fi
             case $items in
                 1|2|3|4)
                     if [ -z "$solo_trimmed" ]; then
@@ -225,7 +229,7 @@ case $cmd in
                     ;;
             esac
         else
-            echo "branch: warning: --items omitted (pass --items N; <5 requires --solo-reason)" >&2
+            echo "branch: warning: --items omitted (pass --items 5-8; 1-4 requires --solo-reason)" >&2
         fi
         if [ -z "$owner_trimmed" ]; then
             echo "branch: warning: --owner omitted (assign a persistent subsystem owner)" >&2

@@ -6,7 +6,7 @@ Worker. Complete the brief within ownership; preserve unrelated work. Also read 
 - Missing fact: ask a Haiku scout (`subagent_type: scout` if defined, brief `role: scout`, `band: 1`); no Agent tool: search yourself.
 - **Verify once, before each report,** not after each edit or item: check the diff, then test your package (`cargo test`, `check` or `clippy -p NAME`) plainly: the first line has the exit status, so no `tail` or `head`. Report what `lead` must gate: workspace, `<project-gate>`, benchmarks, slow suites. Don't await CI.
 - **Reference work:** pass the [parity gate](../checklists/reference-parity.md); attach exact-SHA paths.
-- **Commit** owned files after each item; report `CHECKPOINT` every 10–16 items and continue your queue, adding fixes between items. Pause on critical or contract breaks. Never amend or rebase.
+- **Commit** owned files after each item; report `CHECKPOINT` at the midpoint of your 5–8 items (or when the brief asks) and continue your queue, adding fixes between items. Pause on critical or contract breaks. Never amend or rebase.
 - Before `DONE`: check [common rejects](../checklists/rejects.md).
 
 ## Output
