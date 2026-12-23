@@ -4,8 +4,40 @@ export const DENIED_SHELL_COMMANDS = new Set([
   ...SEARCH, ...TREE, "cat", "sed", "head", "tail", "less", "more", "bat", "nl", "tac", "batcat", "zcat", "gsed",
 ])
 
+export type Word = {text: string; from: number; to: number}
+export type Redirect = {op: "<" | ">"; fd: string; target: string; from: number; to: number}
+/** One command in command position at the top level: not inside a substitution or a script. */
+export type Command = {
+  /** The program's name; "git grep" for that pair. */
+  name: string
+  /** The program as written, and where it stands. For "git grep" this is "git". */
+  program: string
+  at: number
+  after: number
+  /** Options of git before "grep". */
+  globals: string
+  /** Where this stage of a pipeline starts and ends, and the separator after it. */
+  stage: number
+  end: number
+  sep: string
+  words: Word[]
+  redirects: Redirect[]
+  fed: boolean
+  xargs: boolean
+  sudo: boolean
+  dir: string | null
+}
+/**
+ * grouped: output of a loop, subshell or the like goes on into a pipe or file.
+ * opaque: words in command position may not be commands.
+ */
+export type Scan = {commands: Command[]; grouped: boolean; opaque: boolean}
+
 type Segment = {
   words: string[]
+  spans: Word[]
+  redirects: Redirect[]
+  end: number
   // Input comes from a pipe, a redirect or xargs, so no file operand is needed.
   fed: boolean
   writes: boolean
@@ -27,7 +59,7 @@ const isRecursive = (words: string[]): boolean =>
   words.some(word => /^-[a-zA-Z]*[rR]|^--(?:recursive|dereference-recursive|directories)/.test(word))
 
 /** What grep searches: its words without options, their values and the pattern. */
-const grepOperands = (words: string[]): string[] => {
+export const grepOperands = (words: string[]): string[] => {
   const rest: string[] = []
   let given = false
   for (let i = 0; i < words.length; i += 1) {
@@ -46,7 +78,7 @@ const grepOperands = (words: string[]): string[] => {
 // A refusal costs the agent a whole step. Let a read-only command run when the host's output
 // cap is enough to bound it. Refuse the rest: writes, commands that start others, commands that
 // follow or wait, and walks through folders that Git ignores.
-const isBounded = (command: string, {words, fed, writes}: Omit<Segment, "targets">, mayEdit: boolean): boolean => {
+export const isBounded = (command: string, {words, fed, writes}: Pick<Segment, "words" | "fed" | "writes">, mayEdit: boolean): boolean => {
   if (writes && !mayEdit) return false
   const flags = words.filter(word => word.startsWith("-") && word.length > 1)
   const plain = words.filter(word => !word.startsWith("-"))
@@ -76,7 +108,7 @@ const isBounded = (command: string, {words, fed, writes}: Omit<Segment, "targets
   return false
 }
 
-const plainName = (word: string): string | null => {
+export const plainName = (word: string): string | null => {
   const name = /^'([^']+)'$|^"([^"]+)"$|^([^'"]+)$/.exec(word)
   const text = name?.[1] ?? name?.[2] ?? name?.[3]
   return text && !/[$`*?[\]{}~\\\n]/.test(text) ? text : null
@@ -98,6 +130,9 @@ export const fillNames = (command: string): string => {
 }
 
 const inPlace = (words: string[]): boolean => words.some(word => /^(?:-[nErsuz]*i|--in-place)/.test(word))
+
+// What follows a closing word passes its output on.
+const PASSED_ON = /^[ \t]*(?:\|(?!\|)|(?:&|1)?>(?!&\d)(?![ \t]*\/dev\/null))/
 
 // Lines that hand their heredoc to a shell. Everywhere else a heredoc is text.
 const RUNS_SHELL = /(?:^|[\s/|;&(])(?:(?:ba|da|k|z)?sh|ssh|eval|source)(?=[\s;|&]|$)/
@@ -218,7 +253,7 @@ export type Walk = {at: number; dirs: (string | null)[]; typed: boolean}
 // Token-aware shell command checker that catches unbounded inspection
 // only in command positions (start of command, after |, ||, ;, &, &&, newline, (, $(, `),
 // avoiding false positives on quoted strings, commit messages, or arguments.
-export const checkShellCommand = (command: string, mayEdit = false, stages?: Stage[], walks?: Walk[]): ShellGuardResult => {
+export const checkShellCommand = (command: string, mayEdit = false, stages?: Stage[], walks?: Walk[], found?: Scan): ShellGuardResult => {
   if (!command || typeof command !== "string") return { blocked: false }
 
   const files: (string | null)[] = []
@@ -226,6 +261,8 @@ export const checkShellCommand = (command: string, mayEdit = false, stages?: Sta
   let folder: string | null = ""
   // How many subshells and substitutions deep.
   let level = 0
+  // How many substitutions and scripts deep. 1: the command's own text, where positions hold.
+  let nest = 0
   // A pipe reports its last command's status, so it hides whether a check passed.
   let hidden = false
   const place = (name: string | null): string | null =>
@@ -252,7 +289,9 @@ export const checkShellCommand = (command: string, mayEdit = false, stages?: Sta
   const scan = (src: string): string | null => {
     const outer = level
     level += 1
+    nest += 1
     const hit = scanText(src)
+    nest -= 1
     level = outer
     return hit
   }
@@ -271,6 +310,8 @@ export const checkShellCommand = (command: string, mayEdit = false, stages?: Sta
     let start = 0
     let source = ""
     let redirected = false
+    let wrapperAt = 0
+    let wrappers = new Set<string>()
     let line = 0
     let heredocs: Heredoc[] = []
 
@@ -376,6 +417,14 @@ export const checkShellCommand = (command: string, mayEdit = false, stages?: Sta
       return { token, quoted, quotedBeforeEq, seenEq, hit: null }
     }
 
+    const record = (name: string, program: string, at: number, after: number, globals: string): void => {
+      if (nest !== 1) return
+      const {spans, redirects, end, fed} = segment()
+      const sep = /^(?:\|\||&&|\|&|[|;&\n)])?/.exec(src.slice(end))![0]
+      found!.commands.push({name, program, at, after, globals, stage: start, end, sep, words: spans, redirects, fed,
+        xargs: wrappers.has("xargs"), sudo: refused, dir: folder})
+    }
+
     // Reads ahead to the end of this command. The caller still scans the same text for substitutions.
     const segment = (): Segment => {
       const from = i
@@ -383,10 +432,15 @@ export const checkShellCommand = (command: string, mayEdit = false, stages?: Sta
       let fed = piped || redirected
       let writes = false
       const targets: (string | null)[] = []
+      const spans: Word[] = []
+      const redirects: Redirect[] = []
+      let comment = false
       while (i < len && (!/[\n;|&)]/.test(src[i]) || src.startsWith("&>", i))) {
         if (isWhitespace(src[i])) { i += 1; continue }
         const redirect = /^(?:\d*|&)([<>])([<>&|]*)\s*((?:'[^'\n]*'|"[^"\n]*"|[^\s;|)'"])*)/.exec(src.slice(i))
         if (redirect) {
+          if (!comment) redirects.push({op: redirect[1] as "<" | ">", fd: /^(?:\d*|&)/.exec(redirect[0])![0],
+            target: redirect[2] === "&" ? `&${redirect[3]}` : redirect[3], from: i, to: i + redirect[0].length})
           if (redirect[1] === "<") fed = true
           else if (redirect[3] !== "/dev/null" && !(redirect[2] === "&" && /^\d$/.test(redirect[3]))) {
             writes = true
@@ -396,11 +450,15 @@ export const checkShellCommand = (command: string, mayEdit = false, stages?: Sta
           continue
         }
         const at = i
-        words.push(readWord().token)
+        comment ||= src[i] === "#"
+        const {token} = readWord()
+        words.push(token)
         if (i === at) i += 1
+        else if (!comment) spans.push({text: token, from: at, to: i})
       }
+      const end = i
       i = from
-      return {words, fed, writes, targets}
+      return {words, spans, redirects, end, fed, writes, targets}
     }
 
     while (i < len) {
@@ -433,6 +491,11 @@ export const checkShellCommand = (command: string, mayEdit = false, stages?: Sta
           heredocs = []
           line = i + 1
         }
+        if (ch === "(" && found && nest === 1) {
+          // "<(...)" feeds another command, "a=(...)" holds words, "name()" defines a function.
+          if (src[i - 1] === "<" || src[i - 1] === ">") found.grouped = true
+          else if (src[i - 1] === "=" || /^\(\s*\)/.test(src.slice(i)) && /[\w-]\s*$/.test(src.slice(0, i))) found.opaque = true
+        }
         if (ch === "|" && src[i + 1] !== ch && CHECK.test(source)) hidden = true
         if ((ch === "|" || ch === "&") && src[i + 1] === ch) {
           i += 2
@@ -443,6 +506,7 @@ export const checkShellCommand = (command: string, mayEdit = false, stages?: Sta
         }
         if (ch === "(") level += 1
         start = i
+        wrappers = new Set()
         redirected = refused = false
         atCommandPos = true
         activeWrapper = null
@@ -453,6 +517,7 @@ export const checkShellCommand = (command: string, mayEdit = false, stages?: Sta
 
       if (ch === ")") {
         i += 1
+        if (found && nest === 1 && PASSED_ON.test(src.slice(i))) found.grouped = true
         level = Math.max(floor, level - 1)
         atCommandPos = false
         activeWrapper = null
@@ -486,6 +551,7 @@ export const checkShellCommand = (command: string, mayEdit = false, stages?: Sta
         continue
       }
 
+      const at = i
       const word = readWord()
       if (word.hit) return word.hit
       const { token, quoted, quotedBeforeEq, seenEq } = word
@@ -507,6 +573,10 @@ export const checkShellCommand = (command: string, mayEdit = false, stages?: Sta
       }
 
       if (!quoted && SHELL_KEYWORDS.has(token)) {
+        if (found && nest === 1) {
+          if (token === "case") found.opaque = true
+          if ((token === "done" || token === "fi" || token === "}") && PASSED_ON.test(src.slice(i))) found.grouped = true
+        }
         activeWrapper = null
         wrapperPositionalToSkip = 0
         continue
@@ -539,7 +609,8 @@ export const checkShellCommand = (command: string, mayEdit = false, stages?: Sta
           continue
         }
         if (activeWrapper === "git") {
-          if (token === "grep" && (refused || !isBounded("git grep", segment(), mayEdit))) return "git grep"
+          if (token === "grep" && found) record("git grep", "git", wrapperAt, wrapperAt + 3, src.slice(wrapperAt + 3, at))
+          else if (token === "grep" && (refused || !isBounded("git grep", segment(), mayEdit))) return "git grep"
           atCommandPos = false
           activeWrapper = null
           continue
@@ -553,12 +624,15 @@ export const checkShellCommand = (command: string, mayEdit = false, stages?: Sta
         // A subshell or a pipe forgets the folder afterwards.
         folder = cmdName !== "cd" || words.length !== 1 || words[0] === "-" || level > 1 || piped ? null : place(plainName(words[0]))
       }
-      if (cmdName === "agent") {
+      if (cmdName === "agent" && !found) {
         const rest = src.slice(i).trimStart()
         if (/^(?:run|check)(?:\s|$)/.test(rest) || /^[^\s;|&]*['"$`\\]/.test(rest))
           return /^(?:run|check)\s[^\n;|&]*\b(?:cargo|node --test|unittest|git diff)\b|^(?:run|check)\s*$|^[^rc]/.test(rest) ? "agent run" : "agent run other"
       }
+      if (found && !COMMAND_PREFIXES.has(cmdName)) record(cmdName, src.slice(at, i), at, i, "")
       if (COMMAND_PREFIXES.has(cmdName)) {
+        wrapperAt = at
+        wrappers.add(cmdName)
         if (cmdName === "sudo") refused = true
         if (cmdName === "xargs") redirected = true
         activeWrapper = cmdName
@@ -566,7 +640,7 @@ export const checkShellCommand = (command: string, mayEdit = false, stages?: Sta
         continue
       }
 
-      if (DENIED_SHELL_COMMANDS.has(cmdName)) {
+      if (DENIED_SHELL_COMMANDS.has(cmdName) && !found) {
         const ahead = segment()
         if (refused || !isBounded(cmdName, ahead, mayEdit) && !leave(cmdName, ahead, i))
           return !mayEdit && (ahead.writes || cmdName === "sed" && inPlace(ahead.words)) ? "write" : cmdName
@@ -581,6 +655,12 @@ export const checkShellCommand = (command: string, mayEdit = false, stages?: Sta
     return null
   }
 
+  // A scan needs the text as written, so that positions hold. It judges nothing.
+  if (found) {
+    if (/(?:^|[;&|\n])\s*(?:alias\s|exec\s+(?:\d*|&)[<>])/.test(command)) found.opaque = true
+    scan(command)
+    return {blocked: false}
+  }
   const blockedCmd = scan(fillNames(command))
   if (blockedCmd) return denyInspection(blockedCmd)
   if (hidden && !PIPEFAIL.test(command)) return denyInspection("pipe")
