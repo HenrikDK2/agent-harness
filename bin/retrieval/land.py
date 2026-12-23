@@ -1,8 +1,8 @@
-"""Land one accepted, verified branch: every check, the fast-forward and the cleanup in one command. Never pushes."""
+"""Land one accepted branch: every check, the merge of base, the fast-forward and the cleanup. Never pushes."""
 import os
 from pathlib import Path
 import sys
-from resume import read, status
+from resume import clean, read
 from store import git
 
 
@@ -38,15 +38,34 @@ def blockers(ledger,head,base):
         yield f"accepted {(ledger.get('accepted_sha') or 'nothing')[:12]}, but the branch is at {head[:12]}"
     if contains(base,head):
         return
-    if ledger.get("verified_sha")!=head or ledger.get("verified_cmd")!=ledger.get("verify"):
-        yield f"no valid runner PASS for {head[:12]} ({ledger.get('verification_error') or 'none recorded'}): {ledger.get('verify')}"
-    for ref in (base,"refs/remotes/origin/"+base):
-        if (ref==base or exists(ref)) and not contains(head,ref):
-            yield f"{ref.removeprefix('refs/remotes/')} has commits this branch lacks: merge it, then review and check the result"
-            break
+    if not clean():
+        yield "dirty worktree"
     for other in ledger.get("depends_on") or []:
-        if exists("refs/heads/"+other) and not contains(head,"refs/heads/"+other):
+        ref = "refs/heads/"+other
+        if exists(ref) and not contains(head,ref) and not contains(base,ref):
             yield f"depends on {other}, which is not included"
+
+
+def join(base,tree):
+    """Merge what base gained into the accepted branch and name what was merged. A conflict undoes it all."""
+    start,merged = text("rev-parse","HEAD"),[]
+    for ref in (base,"refs/remotes/origin/"+base):
+        if (ref!=base and not exists(ref)) or contains("HEAD",ref):
+            continue
+        name = ref.removeprefix("refs/remotes/")
+        try:
+            git("merge","--ff","--no-edit","--quiet",ref)
+        except ValueError as error:
+            clashed = text("diff","--name-only","--diff-filter=U").replace("\n",", ")
+            if Path(text("rev-parse","--git-path","MERGE_HEAD")).exists():
+                git("merge","--abort")
+            git("reset","--quiet","--keep",start)
+            if clashed:
+                raise ValueError(f"not landed: {name} conflicts with this branch in {clashed}: merge it in {tree}, "
+                                 "resolve, commit, and have a reviewer accept that commit") from None
+            raise ValueError(f"not landed: could not merge {name}: {str(error).strip()}") from None
+        merged.append(name)
+    return merged
 
 
 def land(path,base):
@@ -72,15 +91,25 @@ def land(path,base):
     # Recorded evidence only counts in the worktree it came from.
     os.chdir(tree)
     head = text("rev-parse","HEAD")
-    reasons = list(blockers(status(path),head,base))
+    reasons = list(blockers(ledger,head,base))
     if reasons:
         raise ValueError("not landed: "+"; ".join(reasons))
-    size = "already included" if contains(base,head) else text("diff","--shortstat",base,head).strip()
-    if base in found:
-        git("-C",found[base],"merge","--ff-only","--quiet",head)
-    else:
-        git("fetch","--quiet",".",f"{head}:refs/heads/{base}")
+    included,accepted = contains(base,head),head
+    merged = [] if included else join(base,tree)
+    head = text("rev-parse","HEAD")
+    size = "already included" if included else text("diff","--shortstat",base,head).strip()
+    try:
+        if base in found:
+            git("-C",found[base],"merge","--ff-only","--quiet",head)
+        else:
+            git("fetch","--quiet",".",f"{head}:refs/heads/{base}")
+    except ValueError:
+        # Leave the branch as it was accepted, so landing can simply be tried again.
+        git("reset","--quiet","--keep",accepted)
+        raise
     lines = [f"landed {head} on {base}: {size}"]
+    if merged:
+        lines.append(f"merged {' and '.join(merged)} into accepted {accepted[:12]} without conflicts")
     done = path.parent/"landed"
     done.mkdir(exist_ok=True)
     # A name used before keeps its earlier record.

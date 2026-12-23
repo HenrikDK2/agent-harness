@@ -118,8 +118,11 @@ def packet(folder,key):
     if reject:
         blockers.append("open reject "+reject)
     cmd = ledger.get("verified_cmd")
-    if (ledger.get("verified_sha")!=head or not isinstance(cmd,str) or not cmd.strip()
-            or cmd!=ledger.get("verify")):
+    verified = (ledger.get("verified_sha")==head and isinstance(cmd,str) and bool(cmd.strip())
+                and cmd==ledger.get("verify"))
+    accepted = ledger.get("accepted_sha")==head
+    # An accepted commit may land before the gate has run on it.
+    if not verified and not accepted:
         blockers.append("no matching verification")
     evidence = ledger.get("verification",{})
     recorded = evidence.get("receipt")
@@ -134,11 +137,11 @@ def packet(folder,key):
         blockers.append(str(last.get("summary","blocked"))[:180])
     yield f"candidate {head}"
     yield "blockers: "+("; ".join(blockers) or "none recorded")
-    if not blockers:
+    if verified and not blockers:
         yield ("direct attestation: " if evidence.get("mode")=="direct" else "verified: ")+cmd
         if recorded:
             yield "log: "+recorded+" --handoff "+shlex.quote(evidence["session"])
     yield "goal: "+str(ledger.get("claim",""))[:240]
     yield "files: "+", ".join(ledger.get("paths",[])[:8])
     yield "next: "+("resolve blockers" if blockers else
-                   "check integration gates" if ledger.get("accepted_sha")==head else "request pinned review")
+                   "land" if accepted else "request pinned review")

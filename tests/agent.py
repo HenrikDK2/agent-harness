@@ -875,7 +875,14 @@ esac
         self.call(*accept,fail=True)
         self.assertIn("open reject",self.agent("log","resume",passed))
         self.call(*accept,"--sha",self.sha)
-        self.assertIn("check integration gates",self.agent("log","resume"))
+        self.assertIn("next: land",self.agent("log","resume"))
+        # Accepted but not yet run by a runner: nothing stands in the way of landing.
+        self.call("bin/branch","init","--force","goal","git diff --check")
+        self.call("bin/branch","round","--sha",self.sha,"reviewer","ACCEPT","review")
+        unrun = self.agent("log","resume")
+        self.assertIn("blockers: none recorded",unrun)
+        self.assertIn("next: land",unrun)
+        self.assertNotIn("verified:",unrun)
         self.agent("log","resume","0"*32,fail=True)
         key = results[1].stdout.split("log=")[1].split()[0]
         self.assertEqual(len(self.agent("log","list").splitlines()),7)
@@ -1549,7 +1556,7 @@ echo "ok: $* log: $path"
         self.assertIn("direct attestation: make verify",self.agent("log","resume"))
 
     def test_land(self):
-        """One command checks acceptance, evidence and base, then fast-forwards and cleans up."""
+        """One command checks the acceptance, merges what base gained, fast-forwards and cleans up."""
         self.env.update(AGENT_ROLE="runner",OPENCODE_SESSION_ID="checks")
         home,base = self.repo,self.call("git","branch","--show-current").strip()
         for key,value in (("user.name","T"),("user.email","t@example.org")):
@@ -1582,70 +1589,109 @@ echo "ok: $* log: $path"
                 self.env["AGENT_ROLE"] = saved
         def head(ref):
             return self.call("git","rev-parse",ref).strip()
+        def accept(sha,*options):
+            self.call("bin/branch","round","--sha",sha,*options,"reviewer","ACCEPT","good")
         sha = start("one","x\n")
         old = land("one",fail=True)
         self.assertIn("accepted nothing",old)
-        self.assertIn("no valid runner PASS",old)
         self.repo = home.parent/"one"
-        check(sha)
         self.call("bin/branch","round","--sha",sha,"reviewer","REJECT","bad")
         self.assertIn("open reject at "+sha[:12],land("one",fail=True))
         self.repo = home.parent/"one"
-        check(sha)
-        self.call("bin/branch","round","--sha",sha,"--clears",sha,"reviewer","ACCEPT","good")
-        # Anything after the accepted, checked commit has to be seen first.
+        accept(sha,"--clears",sha)
+        # Anything after the accepted commit has to be seen first.
         (self.repo/"extra").write_text("x")
         self.assertIn("dirty worktree",land("one",fail=True))
         (home.parent/"one/extra").unlink()
         self.assertNotEqual(head(base),sha)
         self.assertIn("only the lead lands",land("one","worker",fail=True))
         text = land("one")
+        # The review is enough: no runner has seen this commit.
         self.assertIn(f"landed {sha} on {base}: 1 file changed",text)
         self.assertIn("removed branch one and worktree",text)
         self.assertIn(f"not pushed: git push origin {base}",text)
+        self.assertNotIn("merged",text)
         self.assertEqual(head(base),sha)
         self.assertNotEqual(head("origin/"+base),sha)
         self.assertTrue((home/"one.txt").is_file())
         self.assertFalse((home.parent/"one").exists())
         self.assertNotIn("one",self.call("git","branch"))
         self.assertNotIn("goal",self.call("bin/branch","list"))
-        # The base moved: nothing lands on top of unseen commits, and nothing is removed.
+        # An older runner PASS does not stop a later commit from being accepted.
         two = start("two","y\n")
         check(two)
-        self.call("bin/branch","round","--sha",two,"reviewer","ACCEPT","good")
+        self.call("git","commit","-qm","more","--allow-empty")
+        two = head("HEAD")
+        accept(two)
         three = start("three","z\n","--depends-on","two")
-        check(three)
-        self.call("bin/branch","round","--sha",three,"reviewer","ACCEPT","good")
+        accept(three)
         self.assertIn("depends on two",land("three",fail=True))
         land("two")
-        self.assertIn(f"{base} has commits this branch lacks",land("three",fail=True))
-        self.assertTrue((home.parent/"three/three.txt").is_file())
-        self.assertEqual(head(base),two)
+        # The base moved: a clean merge keeps the acceptance.
+        text = land("three")
+        self.assertIn(f"merged {base} into accepted {three[:12]} without conflicts",text)
+        self.assertEqual({head(base+"^1"),head(base+"^2")},{three,two})
+        self.assertTrue((home/"three.txt").is_file())
+        # A conflict lands nothing and leaves the branch as it was, until the resolution is accepted.
+        self.repo = home
+        ours = start("ours","ours\n")
+        theirs = start("theirs","theirs\n")
+        for name in ("ours","theirs"):
+            self.repo = home.parent/name
+            (self.repo/"shared").write_text(name)
+            self.call("git","add","shared")
+            self.call("git","commit","-qm","shared")
+            accept(head("HEAD"))
+        theirs = head("HEAD")
+        land("ours")
+        tip = head(base)
+        self.assertIn(f"{base} conflicts with this branch in shared",land("theirs",fail=True))
+        self.assertEqual((head(base),head("theirs")),(tip,theirs))
+        self.repo = home.parent/"theirs"
+        self.assertEqual(self.call("git","status","--porcelain"),"")
+        self.call("git","merge","-q","--no-edit","-X","ours",base)
+        self.assertIn("accepted "+theirs[:12],land("theirs",fail=True))
+        self.repo = home.parent/"theirs"
+        accept(head("HEAD"))
+        land("theirs")
+        # A fast-forward that fails undoes the merge, so it can be tried again.
+        self.repo = home
+        stuck = start("stuck","s\n")
+        accept(stuck)
+        self.repo = home
+        self.call("git","commit","-qm","ahead","--allow-empty")
+        (home/"stuck.txt").write_text("in the way")
+        land("stuck",fail=True)
+        self.assertEqual(head("stuck"),stuck)
+        (home/"stuck.txt").unlink()
+        self.assertIn(f"merged {base} into accepted",land("stuck"))
         # Somebody else pushed: seen although nobody fetched.
         self.repo = home
         self.call("git","clone","-q","-b",base,origin,home.parent/"other")
         other = ("git","-C",home.parent/"other","-c","user.name=O","-c","user.email=o@example.org")
         five = start("five","u\n")
-        check(five)
-        self.call("bin/branch","round","--sha",five,"reviewer","ACCEPT","good")
-        self.call(*other,"commit","-q","--allow-empty","-m","theirs")
+        accept(five)
+        self.call(*other,"commit","-q","--allow-empty","-m","pushed")
         self.call(*other,"push","-q","origin",base)
-        self.assertIn(f"origin/{base} has commits this branch lacks",land("five",fail=True))
+        pushed = head(f"origin/{base}")
+        self.assertIn(f"origin/{base} into accepted {five[:12]}",land("five"))
+        self.assertNotEqual(head(f"origin/{base}"),pushed)
+        self.assertIn(head(f"origin/{base}"),self.call("git","rev-list",base))
+        five = start("late","t\n")
+        accept(five)
         self.call("git","remote","set-url","origin",home.parent/"gone.git")
-        self.call("git","update-ref",f"refs/remotes/origin/{base}",two)
-        self.assertIn("origin did not answer",land("five"))
+        self.assertIn("origin did not answer",land("late"))
         # In the main worktree the branch goes, the folder stays.
         self.call("git","switch","-qc","here")
         self.call("bin/branch","init","--items","1","--solo-reason","here","goal",cmd)
-        self.call("bin/branch","round","--sha",five,"reviewer","ACCEPT","good")
+        accept(head("HEAD"))
         self.assertIn("removed branch here\n",land("here"))
         self.assertEqual(self.call("git","branch","--show-current").strip(),base)
         # Part of a landed branch: only its acceptance counts, then it is cleaned up.
         four = start("four","v\n")
         self.call("git","switch","-qc","joint")
         self.call("bin/branch","init","--items","1","--solo-reason","joint","goal",cmd)
-        check(four)
-        self.call("bin/branch","round","--sha",four,"reviewer","ACCEPT","good")
+        accept(four)
         self.call("git","-C",home,"worktree","add","-q",home.parent/"part","four")
         land("joint")
         self.repo = home.parent/"part"

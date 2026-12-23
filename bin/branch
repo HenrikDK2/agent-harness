@@ -53,7 +53,7 @@ usage:
   bin/branch [--branch NAME] contract "<signatures>" "<3_failure_modes>" "<siblings>"
   bin/branch [--branch NAME] round [--sha <commit>] [--receipt ID] [--clears <sha>] <agent> <verdict> "<summary>"
   bin/branch [--branch NAME] status
-  bin/branch [--branch NAME] land [--base <branch>]  (accepted and verified? fast-forward base, remove worktree and branch)
+  bin/branch [--branch NAME] land [--base <branch>]  (accepted? merge base, fast-forward it, remove worktree and branch)
   bin/branch list
   bin/branch metrics [--sessions|--tools]
   bin/branch prune-remotes [--base <branch>] [--keep <glob>]... [--prefix <p>]... [--all-merged] [--apply] [--verbose]
@@ -546,7 +546,7 @@ if success:
     entry.update(evidence)
     obj["verification"] = evidence
 elif agent=="reviewer" and verdict=="ACCEPT" and (
-        obj.get("verified_sha") or any(r.get("agent")=="runner" for r in rounds)):
+        obj.get("verified_sha")==sha or any(r.get("agent")=="runner" and r.get("sha")==sha for r in rounds)):
     from resume import recheck
     try:
         recheck(obj,sha)
