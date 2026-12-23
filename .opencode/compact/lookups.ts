@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process"
 import { closeSync, existsSync, openSync, readFileSync, readSync, realpathSync, statSync } from "node:fs"
 import { homedir } from "node:os"
 import path from "node:path"
-import { checkInspection, checkShellCommand, grepOperands, isBounded, type Command, type Scan, type Word } from "./shell-guard.ts"
+import { checkInspection, checkShellCommand, grepOperands, isBounded, startsMore, type Command, type Scan, type Word } from "./shell-guard.ts"
 
 export type Lookups = {
   command: string
@@ -283,14 +283,14 @@ export function rewriteLookups(command: string, where: Where, replaced: Map<numb
     const written = command.slice(lookup.at, lastEnd(lookup))
     const blocked = lookup.xargs || lookup.sudo || lookup.dir === null || lookup.sep === "&" || scan.opaque
     if (SEARCHES.has(name)) {
-      const search = searchOf(context, lookup)
+      const search = startsMore(name, texts(lookup.words)) ? null : searchOf(context, lookup)
       if (!search || search.filter || !anyInside(context, search.dir, search.files)) continue
       if (output(lookup).length || search.quiet) continue
       if (blocked) result.left += 1
       else add(lookup, "find", piped(lookup) || scan.grouped || search.binary, plain(lookup, "find"), written)
       continue
     }
-    if (!READERS.has(name)) continue
+    if (!READERS.has(name) || startsMore(name, texts(lookup.words))) continue
     const files = filesOf(lookup)
     if (!files?.length || lookup.fed || !anyInside(context, lookup.dir ?? "", texts(files)) || output(lookup).length) continue
     if (blocked || scan.grouped) { result.left += 1; continue }
@@ -404,8 +404,8 @@ const instead = (context: Context, lookup: Command, agent: string): string | nul
   const files = lookup.words.filter(word => !word.text.startsWith("-"))
   if (["less", "more", "bat", "batcat", "tac"].includes(name)) return files.length ? `${agent} read ${files.map(raw).join(" ")}` : null
   if (name === "tail") {
-    const kept = lookup.words.filter(word => !/^(?:-[fF]|--follow.*|--retry)$/.test(word.text))
-    return files.length ? `${agent} read --as=tail ${kept.map(raw).join(" ")}` : null
+    const kept = lookup.words.filter(word => !(/^(?:-[fF]$|--)/.test(word.text) && startsMore(name, [word.text])))
+    return files.length && !startsMore(name, texts(kept)) ? `${agent} read --as=tail ${kept.map(raw).join(" ")}` : null
   }
   if (name === "tree") {
     const folder = files.at(-1)
@@ -421,7 +421,7 @@ const instead = (context: Context, lookup: Command, agent: string): string | nul
   if (name === "rg" || name === "ripgrep" || name === "ag" || name === "ack") {
     const kept = lookup.words.filter(word => !/^(?:--no-ignore\S*|--unrestricted|-u+)$/.test(word.text))
     if ((name === "ag" || name === "ack") && kept.some(word => word.text.startsWith("-") && !/^-[inwl]+$/.test(word.text))) return null
-    if (kept.every(word => word.text.startsWith("-")) || kept.some(word => /^--(?:pre|hostname-bin|open-files)|^-[a-zA-Z]*[uO]/.test(word.text))) return null
+    if (startsMore("rg", texts(kept)) || kept.every(word => word.text.startsWith("-")) || kept.some(word => /^--(?:pre|hostname-bin|open-files)|^-[a-zA-Z]*[uO]/.test(word.text))) return null
     return `${agent} find --as=rg ${kept.map(raw).join(" ")}`
   }
   if (name === "grep" || name === "egrep" || name === "fgrep") return gitGrep(context, lookup, agent)

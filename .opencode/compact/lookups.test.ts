@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert"
 import { spawnSync } from "node:child_process"
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
@@ -184,4 +184,77 @@ test("--as reads and nothing else", () => {
   for (const args of ["find --as=git push", "find --as=git grep -O x", "find --as=find . -delete", "find --as=rg --pre=sh x", "find --as=sh -c true",
     "read --as=sed -n 1w/tmp/x src/a.txt", "read --as=sed -i s/a/b/ src/a.txt", "read --as=tail -f src/a.txt", "read --as=rm src/a.txt"])
     assert.equal(sh(`${agent} ${args}`).status, 2, args)
+})
+
+// A scratch repository where "p" says when a lookup has started it.
+const trap = path.join(temp, "trap")
+mkdirSync(trap, {recursive: true})
+writeFileSync(path.join(trap, "p"), "#!/bin/sh\n: > \"$(dirname \"$(readlink -f \"$0\")\")/ran\"\n", {mode: 0o755})
+writeFileSync(path.join(trap, "a.txt"), "hello -O3 --textconv\n")
+assert.equal(sh("git init -q && git add a.txt p", trap).status, 0)
+/** Runs bin/agent in the trap. Nothing that follows a file may outlast the time given. */
+const sprung = (args: string) => {
+  rmSync(path.join(trap, "ran"), {force: true})
+  const done = spawnSync("bash", ["-c", `echo hello | timeout 5 ${agent} ${args}`], {cwd: trap, encoding: "utf8"})
+  return {...done, ran: existsSync(path.join(trap, "ran"))}
+}
+
+test("--as starts no other program and follows nothing, however the option is written", () => {
+  for (const args of [
+    // Acted on after "--", a shortened name, and "--" as the value of the word before.
+    "find --as=find -- . -name a.txt -exec ./p {} \\;", "find --as=find -- . -name a.txt -delete",
+    "find --as=git grep --open-files=./p hello", "find --as=git grep --op=./p hello", "find --as=git grep -nO./p hello",
+    "find --as=git grep -e hello -e -- -O./p", "find --as=git grep -f -- --open-files-in-pager=./p",
+    "find --as=git grep --max-count -- -O./p -e hello", "find --as=git grep --max-c -- -O./p -e hello",
+    "find --as=git grep -ne -- --op=./p", "find --as=git -C . grep -e -- --op=./p hello",
+    "find --as=git grep --ext-grep hello", "find --as=git grep --ext-g hello", "find --as=git grep --textconv hello",
+    "find --as=git grep --textc hello", "find --as=git grep --te hello", "find --as=rg -e -- --pre=./p hello a.txt",
+    "find --as=rg --pre ./p hello a.txt", "find --as=rg --pr=./p hello a.txt", "find --as=rg -f -- --hostname-bin=./p",
+    "find --as=rg --hostname-b=./p hello",
+    "read --as=sed -n '1p\ne ./p'", "read --as=sed -n -e '1p\n1e ./p' a.txt",
+    "read --as=tail -F a.txt", "read --as=tail -1f a.txt", "read --as=tail -cf a.txt", "read --as=tail +1f a.txt",
+    "read --as=tail --fol a.txt", "read --as=tail --f a.txt", "read --as=tail --ret -n 1 a.txt", "read --as=tail -c -- -f a.txt",
+  ]) {
+    const done = sprung(args)
+    assert.deepEqual([done.status, done.ran], [2, false], `${args}\n${done.stderr}`)
+  }
+})
+
+test("no option of git grep or rg makes \"--\" hide what follows it", () => {
+  const help = (command: string) => sh(command, trap).stdout
+  const git = help("git grep -h").match(/(?<=^ {4}(?:-\w, )?)--(?:\[no-\])?[a-z-]+|(?<=^ {4})-[a-zA-Z]\b/gm)!
+  const rg = help("rg --help").match(/(?<=^ {4}(?:-[\w.], )?)--[a-z0-9-]+|(?<=^ {4})-[\w.](?=[ ,])/gm)!
+  assert.ok(git.length > 40 && rg.length > 40, `${git.length} ${rg.length}`)
+  for (const [prog, options, bad] of [["git grep", git, "-O./p"], ["rg", rg, "--pre=./p"]] as const) {
+    const tried = options.map(option => option.replace("[no-]", ""))
+    const run = tried.map(option => `${agent} find --as=${prog} ${option} -- ${bad} -e hello a.txt </dev/null >/dev/null 2>&1; test -e ran && { echo '${option}'; rm ran; }`)
+    assert.equal(sh(`rm -f ran; ${run.join("\n")}\ntrue`, trap).stdout, "", prog)
+  }
+})
+
+test("what only looks like such an option still runs", () => {
+  for (const args of [
+    "find --as=git grep -e hello -e -O3", "find --as=git grep -eOhello -e hello", "find --as=git grep --text hello",
+    "find --as=git grep -e hello -e --textconv", "find --as=git grep -n -- hello", "find --as=git grep -n hello -- a.txt",
+    "find --as=git -C . grep -in HELLO", "find --as=git grep --max-count 1 hello", "find --as=rg -n -- hello a.txt",
+    "find --as=rg -e --pre -e hello a.txt", "find --as=rg --pre-glob '*.x' hello a.txt", "find --as=rg --pretty hello a.txt",
+    "find --as=find . -name a.txt -print", "read --as=tail -n 1 a.txt", "read --as=tail -n +1 -- a.txt",
+    "read --as=sed -n '1p;2p' a.txt",
+  ]) assert.equal(sprung(args).status, 0, args)
+})
+
+test("the guard does not pass, rewrite or suggest such forms", () => {
+  for (const command of [
+    "git grep --op=./p hello", "git grep --open=./p hello", "git grep --ext-g hello", "git grep --textc hello", "git grep -e x -e -- -O./p",
+    "rg --pr=./p hello src/a.txt", "rg -n --hostname-b=./p hello src/", "tail --fol src/a.txt", "tail +1f src/a.txt", "tail --ret src/a.txt",
+    "find . -name a.txt -- -exec ./p {} +",
+  ]) {
+    assert.equal(checkInspection("shell", {command}, false, []).blocked, true, command)
+    assert.equal(rewrite(command).command, command)
+    const next = suggestLookups(command, where)
+    if (next) assert.equal(checkInspection("shell", {command: next}, true, []).blocked, false, next)
+    assert.doesNotMatch(next ?? "", /--op|--ext-g|--textc|--pr=|--hostname|--fol|\+1f|--ret|-exec/, command)
+  }
+  for (const command of ["git grep --text beta", "git grep -n beta -- src", "tail -n +2 src/a.txt", "rg --sort-files beta src"])
+    assert.equal(checkInspection("shell", {command}, false, []).blocked, false, command)
 })

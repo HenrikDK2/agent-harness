@@ -184,8 +184,8 @@ find_as() {
     esac
     # Only reading: this command's permission must not reach anything else.
     case ${prog##*/} in
-        rg) no_options '--pre --pre=* --hostname-bin --hostname-bin=*' '' "$@" ;;
-        find) no_options '-exec -execdir -ok -okdir -delete -fprint -fprint0 -fprintf -fls' '' "$@" ;;
+        rg) no_options rg "$@" ;;
+        find) no_actions "$@" ;;
         git)
             sub=
             skip=
@@ -201,7 +201,12 @@ find_as() {
                 esac
             done
             [ "$sub" = grep ] || { echo "agent: --as=git takes grep alone, after -C DIR or --no-pager" >&2; exit 2; }
-            no_options '--open-files-in-pager --open-files-in-pager=* --ext-grep --textconv' O "$@"
+            # What stands before "grep" was judged above and is no option of grep's.
+            (
+                while [ "$1" != grep ]; do shift; done
+                shift
+                no_options git "$@"
+            ) || exit 2
             ;;
     esac
     [ "$whole" -eq 0 ] || exec "$prog" "$@"
@@ -228,23 +233,65 @@ find_as() {
     exit "${status:-2}"
 }
 
-# no_options "LONG..." LETTER ARGS...: refuse these options, LETTER also inside a bundle such as -nO.
-no_options() {
-    barred=$1
-    letter=$2
-    shift 2
+refuse() {
+    echo "agent: $1 is not a lookup; run the program itself" >&2
+    exit 2
+}
+
+# find acts on an action wherever it stands, also after "--".
+no_actions() {
     for arg in "$@"; do
-        [ "$arg" != -- ] || return 0
-        set -f
-        for bad in $barred; do
-            case $arg in $bad) echo "agent: $arg is not a lookup; run the program itself" >&2; exit 2 ;; esac
-        done
-        set +f
-        case $letter:$arg in
-            :* | *:--*) ;;
-            *:-[!-]*)
-                bundle=${arg#-}
-                case ${bundle%%[!a-zA-Z]*} in *"$letter"*) echo "agent: -$letter is not a lookup; run the program itself" >&2; exit 2 ;; esac
+        case $arg in -exec | -execdir | -ok | -okdir | -delete | -fprint | -fprint0 | -fprintf | -fls) refuse "$arg" ;; esac
+    done
+}
+
+# no_options rg|git|tail ARGS...: refuse what starts a program or never ends, long names however shortened.
+# The word after an option known to take it is no option. "--" ends the options only where it cannot be the
+# value of the word before: after an option not known here, every word is still looked at.
+no_options() {
+    case $1 in
+        rg) barred='pre hostname-bin' letters= flags=.0FHILPSUVabchilnopqsuvwxz values=ABCEMTdefgjmrt ;;
+        git) barred='open-files-in-pager ext-grep textconv' letters=O flags=0123456789EFGHILPWachilnopqrvwz values=ABCefm ;;
+        tail) barred='follow retry' letters=fF flags=0123456789qvz values=cns ;;
+    esac
+    prog=$1
+    shift
+    state=option
+    for arg in "$@"; do
+        [ "$state" != value ] || { state=option; continue; }
+        before=$state
+        state=option
+        # The old forms of tail, such as -10f, -cf and +f, follow too.
+        case $prog:$arg in tail:--*) ;; tail:[-+]*[fF]*) refuse "$arg" ;; esac
+        case $arg in
+            --) [ "$before" = unsure ] || return 0 ;;
+            --*)
+                name=${arg#--}
+                name=${name%%=*}
+                for long in $barred; do
+                    # git grep's --text is an option of its own.
+                    case $prog:$name in git:text) continue ;; esac
+                    case $long in "$name"*) refuse "$arg" ;; esac
+                done
+                case $arg in *=*) ;; *) state=unsure ;; esac
+                ;;
+            -?*)
+                rest=${arg#-}
+                sure=1
+                [ "$before" != unsure ] || sure=0
+                while [ -n "$rest" ]; do
+                    letter=${rest%"${rest#?}"}
+                    rest=${rest#?}
+                    case $letters in *"$letter"*) refuse "$arg" ;; esac
+                    case $values in
+                        *"$letter"*)
+                            [ "$sure" -eq 1 ] || continue
+                            [ -n "$rest" ] || state=value
+                            break
+                            ;;
+                    esac
+                    case $flags in *"$letter"*) ;; *) sure=0 state=unsure ;; esac
+                done
                 ;;
         esac
     done
@@ -405,7 +452,7 @@ read_as() {
         /bin/cat | /bin/head | /bin/tail | /bin/sed) ;;
         *) echo "agent: --as takes cat, head, tail, nl or sed" >&2; exit 2 ;;
     esac
-    [ "${prog##*/}" != tail ] || no_options '--follow --follow=* --retry' f "$@"
+    [ "${prog##*/}" != tail ] || no_options tail "$@"
     read_plan "$prog" "$@" || :
     # Anything "read" cannot show is printed by the program, which can only read. sed could write.
     if [ "${prog##*/}" = sed ]; then
@@ -434,7 +481,7 @@ sed_reads() {
                     ;;
             esac
         fi
-        printf '%s' "$arg" | LC_ALL=C grep -Eqx '[ \t]*(([0-9]+(,([0-9]+|\$|\+[0-9]+))?|\$)p|[0-9]+q)([ \t]*;[ \t]*((([0-9]+(,([0-9]+|\$|\+[0-9]+))?|\$)p|[0-9]+q))?)*[ \t]*' || return 1
+        ! printf '%s\n' "$arg" | LC_ALL=C grep -Evqx '[ \t]*(([0-9]+(,([0-9]+|\$|\+[0-9]+))?|\$)p|[0-9]+q)([ \t]*;[ \t]*((([0-9]+(,([0-9]+|\$|\+[0-9]+))?|\$)p|[0-9]+q))?)*[ \t]*' || return 1
     done
     [ "$quiet" -eq 1 ] && [ "$seen" -eq 1 ]
 }

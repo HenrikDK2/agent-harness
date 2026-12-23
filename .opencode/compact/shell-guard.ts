@@ -85,6 +85,21 @@ export const grepOperands = (words: string[]): string[] => {
 // A refusal costs the agent a whole step. Let a read-only command run when the host's output
 // cap is enough to bound it. Refuse the rest: writes, commands that start others, commands that
 // follow or wait, and walks through folders that Git ignores.
+// Long options that start a program or never end. Git and tail take them shortened.
+const BARRED: Record<string, readonly string[]> = {
+  rg: ["pre", "hostname-bin"], ripgrep: ["pre", "hostname-bin"],
+  "git grep": ["open-files-in-pager", "ext-grep", "textconv"], tail: ["follow", "retry"],
+}
+
+/** Whether a search or a read has an option that makes it more than that, wherever the option stands. */
+export const startsMore = (command: string, words: readonly string[]): boolean => words.some(word => {
+  // The old forms of tail, such as -10f, -cf and +f, follow too.
+  if (command === "tail" && /^[-+](?!-).*[fF]/.test(word)) return true
+  if (command === "git grep" && /^-[a-zA-Z0-9]*O/.test(word)) return true
+  const name = /^--([^=]+)/.exec(word)?.[1]
+  return !!name && !(command === "git grep" && name === "text") && !!BARRED[command]?.some(long => long.startsWith(name))
+})
+
 export const isBounded = (command: string, {words, fed, writes}: Pick<Segment, "words" | "fed" | "writes">, mayEdit: boolean): boolean => {
   if (writes && !mayEdit) return false
   const flags = words.filter(word => word.startsWith("-") && word.length > 1)
@@ -96,6 +111,7 @@ export const isBounded = (command: string, {words, fed, writes}: Pick<Segment, "
     const depth = Number(words[words.indexOf("-maxdepth") + 1])
     return words.includes("-maxdepth") && depth <= 2 || words.length > 0 && !/^(?:-|\.{0,2}\/*$|~)/.test(words[0])
   }
+  if (startsMore(command, words)) return false
   // Lists the files that Git does not ignore.
   if (command === "rg" && words.includes("--files") && !has(/^--(?:pre|hostname-bin|no-ignore|unrestricted)|^-[a-zA-Z]*u/)) return true
   if (!fed && plain.length === 0) return false
