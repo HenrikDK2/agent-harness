@@ -3,7 +3,7 @@ Reviewer. Disprove brief & contract. Read [code rules](../checklists/code.md). *
 ## Review
 - Pin briefed `<base>..<candidate>`; verify ancestry. One call: `git show --stat -p <candidate>`, or `git log --format=%B <base>..<candidate>; git diff --stat -p <base> <candidate>`. Merges of accepted commits: `git show --remerge-diff`. Never dirty trees or skipped open rejects.
 - Check promised behavior, omissions, callers, failures, state, fallbacks, [hostile inputs](../checklists/hostile-input.md), stale docs, loosened tests, code-rule breaks, [rejects](../checklists/rejects.md).
-- Apply [checklists](../checklists/README.md). Reuse passes of identical code, command, environment; never build or `sleep`.
+- Apply [checklists](../checklists/README.md). Reuse exact-SHA evidence; never build or `sleep`. Demand no rerun [checks](../rules/checks.md) excludes.
 - SDK/API: **Cold-Read Parity** ([agent-api](../checklists/agent-api.md): verbatim parity, telemetry/latched errors, `api_card_sync`).
 - UI without ref: project checklist; regressions only, not taste.
 - **[Ref Parity](../checklists/reference-parity.md):** `"not taste"` never applies. Check exact-SHA ref-matched evidence *before* diff; missing/mismatched/failed pillar: fast-`REJECT` (`tuning`/`structural`).

@@ -114,6 +114,35 @@ class Reuse(Project):
         self.assertEqual(self.run_check("test_a"),"ran")
 
 
+class OwnCommand(Project):
+    """A committed command in any language, through the path workers use."""
+    config = {"checks":[{"run":["sh","check.sh"],"ignore":["docs/*"]}]}
+
+    def check(self,*flags,env=None):
+        return subprocess.run([str(AGENT),"check",*flags,"--","sh","check.sh"],cwd=self.root,
+                              env=dict(self.env,**(env or {})),capture_output=True,text=True)
+
+    def test_check_reuse_and_force(self):
+        self.write("check.sh","exit 0\n")
+        self.assertNotIn("already passed",self.check().stdout)    # uncommitted
+        self.assertIn("with uncommitted changes",self.check().stdout)
+        self.commit()
+        self.assertIn("already passed",self.check().stdout)
+        self.assertNotIn("already passed",self.check("--force").stdout)
+        self.assertNotIn("already passed",self.check(env={"AGENT_FORCE":"1"}).stdout)
+        self.write("check.sh","exit 1\n")
+        for _ in range(2):
+            done = self.check()
+            self.assertEqual(done.returncode,1,done.stdout+done.stderr)
+
+    def test_pass_is_reported_with_its_commit(self):
+        self.write("check.sh","exit 0\n"); self.commit()
+        self.assertNotIn("already passed",self.check().stdout)
+        first = subprocess.run(["git","rev-parse","HEAD"],cwd=self.root,capture_output=True,text=True).stdout.strip()
+        self.write("docs/a.md","more\n"); self.commit()
+        self.assertIn("already passed at "+first,self.check().stdout)
+
+
 class NoBindings(Project):
     config = {}
 

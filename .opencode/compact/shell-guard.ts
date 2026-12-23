@@ -728,9 +728,9 @@ export const supportedCargo = (command: string): boolean => {
 }
 
 export const wrappedCargo = (command: string): string | undefined => {
-  const check = /^bin\/agent run --format check(?: --timeout \d+(?:\.\d+)?)? -- (.+)$/.exec(command)?.[1]
+  const check = /^bin\/agent run --format check(?: --timeout \d+(?:\.\d+)?| --force)* -- (.+)$/.exec(command)?.[1]
   if (check && supportedCheck(check)) return check
-  const inner = /^bin\/agent run --format cargo-test(?: --timeout \d+(?:\.\d+)?)? -- (.+)$/.exec(command)?.[1]
+  const inner = /^bin\/agent run --format cargo-test(?: --timeout \d+(?:\.\d+)?| --force)* -- (.+)$/.exec(command)?.[1]
   return inner && supportedCargo(inner) ? inner : undefined
 }
 

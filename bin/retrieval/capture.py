@@ -149,7 +149,7 @@ def capture(argv,seconds,fmt="cargo-test",*,force=False):
     code = meta["exit"]
     rc = 124 if meta["timeout"] else 128-code if code<0 else code or (0 if meta["status"]=="PASS" else 3)
     if inputs and reuse.fingerprint(argv,"run")==inputs:    # unchanged while it ran
-        reuse.record(inputs,not rc,meta["sha"],key)
+        reuse.record(inputs,not rc,reuse.at(meta["sha"],meta["clean"]),key)
     return rc,[f'{meta["status"]} log={key} exit={code} signal={meta["signal"]} complete=true',
                f'{meta["sha"]} passed={meta["passed"]} failed={meta["failed"]} ignored={meta["ignored"]} warnings={meta["warnings"]}',
                *evidence]
@@ -159,8 +159,9 @@ def check(argv,seconds=0,*,raw=False,force=False):
     """Run one Cargo check for a role that edits: its own exit status, a digest or the whole output, and a log."""
     if os.environ.get("OPENCODE_SESSION_ID") and os.environ.get("AGENT_ROLE") not in ("worker","runner"):
         raise ValueError("runner only")
-    if argv[:1]!=["cargo"] or adapter(argv) not in ("cargo-test","build","nextest"):
-        raise ValueError("takes cargo test, build, check, clippy or nextest run")
+    cargo_check = argv[:1]==["cargo"] and adapter(argv) in ("cargo-test","build","nextest")
+    if not cargo_check and not reuse.bound(argv):
+        raise ValueError("takes cargo test, build, check, clippy, nextest run or a committed .agent-checks.json command")
     if not math.isfinite(seconds) or not 0<=seconds<=86400:
         raise ValueError("timeout must be at most 86400 seconds")
     # A raw call wants the output, so it always runs.
@@ -196,9 +197,9 @@ def check(argv,seconds=0,*,raw=False,force=False):
     code = 124 if meta["timeout"] else 128-meta["exit"] if meta["exit"]<0 else meta["exit"]
     rows = digest.report(text,argv,code,key)
     if inputs and reuse.fingerprint(argv,"check")==inputs:
-        reuse.record(inputs,not code,git("rev-parse","HEAD").decode().strip(),key)
+        reuse.record(inputs,not code,reuse.at(git("rev-parse","HEAD").decode().strip(),clean()),key)
     if raw:
-        sys.stderr.write(f"[cargo {argv[1]}: {rows[0]}]\n")
+        sys.stderr.write(f"[{' '.join(argv[:2])}: {rows[0]}]\n")
     else:
         sys.stdout.write("\n".join(rows)+"\n")
     return code

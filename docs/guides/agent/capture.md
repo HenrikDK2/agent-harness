@@ -10,13 +10,13 @@ bin/agent log list
 bin/agent log find 'panicked at'
 ```
 
-`--format check` covers other Cargo checks, Git diff --check, Node --test (TAP) and Python unittest in [exact forms](../../../bin/retrieval/checks.py). `bin/run cargo` needs its fresh child log.
+`--format check` covers other Cargo checks, Git diff --check, Node --test (TAP) and Python unittest in [exact forms](../../../bin/retrieval/checks.py), and [committed ones](../../agents/rules/checks.md#project-bindings). `bin/run cargo` needs its fresh child log.
 
-`log read ID` shows metadata; combine excerpts with `log read ID 20-30 47-49` or `log batch ID:20-30 OTHER_ID:47-49`, and check every range. `--handoff SESSION` selects another session in this worktree (default outside OpenCode: `local`). `log import PATH --kind jsonl` takes UTF-8 log, json, jsonl or profile files. Search: `log find WORD ID... --scope jsonl`. Imports cannot verify.
+`log read ID` shows metadata; excerpts: `log read ID 20-30 47-49` or `log batch ID:20-30 OTHER_ID:47-49`, and check every range. `--handoff SESSION` selects another session in this worktree (default outside OpenCode: `local`). `log import PATH --kind jsonl` takes UTF-8 log, json, jsonl or profile files. Search: `log find WORD ID... --scope jsonl`. Imports cannot verify.
 
-Private logs: `${XDG_CACHE_HOME:-~/.cache}/agent-logs`, per worktree/session; 32 captures, 32 MiB each. Overflow stops execution; failed capture yields no receipt. Logs may contain secrets.
+Private logs: `${XDG_CACHE_HOME:-~/.cache}/agent-logs`, per worktree and session; 32 captures of 32 MiB. Overflow stops execution; failed capture yields no receipt. Logs may contain secrets.
 
-Failures keep exit codes; signals 128 + signal, timeout 124. Missing summaries, ignored tests and zero passes block verification. Check required suites and prerequisites. Unsupported checks require approved direct verification. Never retry silently. Unchanged checks are [not rerun](reuse.md).
+Failures keep exit codes; signals 128 + signal, timeout 124. Missing summaries, ignored tests or zero passes block verification. Check required suites and prerequisites. Unsupported checks require approved direct verification. Never retry silently. [Unchanged checks aren't rerun](../../agents/rules/checks.md#the-command-wrapper).
 
 ## Checks while editing
 
@@ -28,7 +28,7 @@ OpenCode workers write `cargo test -p NAME` plainly, without `tail` or `head`; t
 
 ## After compaction
 
-Run the masked result’s `bin/agent log read ID --kind record` (lost ID: `log list --kind record`). Records hold host-visible text only. Partial captures, missing call IDs and failed writes stay unmasked. Check original evidence for host omissions.
+Run the masked result’s `log read ID --kind record` (lost ID: `log list --kind record`). Records hold host-visible text only. Partial captures, missing call IDs and failed writes stay unmasked. Check original evidence for host omissions.
 
 For more rows, repeat the query with the printed `next` flags. Keep the log set fixed while paging.
 

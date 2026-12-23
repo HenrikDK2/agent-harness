@@ -98,6 +98,11 @@ def fingerprint(argv,mode):
         return None
 
 
+def at(sha,clean):
+    """The commit a pass is reported with; uncommitted files are not in it."""
+    return sha if clean else sha+" with uncommitted changes"
+
+
 def folder():
     return cache_home()/"agent-passes"/digest(git("rev-parse","--show-toplevel").rstrip(b"\n"))
 

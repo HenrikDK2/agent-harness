@@ -1548,9 +1548,15 @@ echo "ok: $* log: $path"
         self.call("bin/branch","--branch",branch,*round_cmd[1:],key,fail=True)
         self.repo = original
         self.call(*round_cmd,key,fail=True)
-        self.call(*round_cmd,capture())
+        good = capture()
+        self.call(*round_cmd,good)
+        self.assertEqual(capture(),good)    # answered from the store: still a receipt at this HEAD
+        self.call(*round_cmd,good)
         self.call("git","-c","user.name=T","-c","user.email=t@example.org","commit","--allow-empty","-qm","new")
         self.assertNotIn("verified:",self.agent("log","resume"))
+        head = self.call("git","rev-parse","HEAD").strip()
+        self.assertEqual(capture(),good)    # same files, older commit: no receipt for this one
+        self.call("bin/branch","round","--sha",head,"runner","PASS",cmd,"--receipt",good,fail=True)
         self.call("bin/branch","init","--force","goal","make verify")
         self.call("bin/branch","round","--sha",self.call("git","rev-parse","HEAD").strip(),"runner","PASS","make verify")
         self.assertIn("direct attestation: make verify",self.agent("log","resume"))
