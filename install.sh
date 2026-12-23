@@ -11,10 +11,10 @@ usage() {
 Usage: install.sh [options]
 
 Options:
-  (default)    Add/update .agent-harness, copy AGENTS.md, link CLAUDE.md, install bin/branch and bin/agent shims, and wire hooks
+  (default)    Add/update .agent-harness, copy AGENTS.md, link CLAUDE.md, install bin/branch and bin/agent shims, and wire Claude Code hooks and settings
   --opencode   Also copy .opencode/ with rewritten .agent-harness paths
   --global     Clone or update global checkout in ${XDG_CONFIG_HOME:-~/.config}/agent-harness
-  --update     Update .agent-harness (or global checkout with --global), wire the Claude hook and refresh .opencode/compact/ if present
+  --update     Update .agent-harness (or global checkout with --global), wire the Claude hooks and settings and refresh .opencode/compact/ if present
   -h, --help   Show this help
 EOF
 }
@@ -69,6 +69,27 @@ migrate_permissions() {
   fi
 }
 
+# Text search only, as sh has no JSON parser. A key that is set to another value is the owner's choice.
+missing_settings() {
+  flat=$(tr '\r\n' '  ' 2>/dev/null < "$1") || flat=''
+  denied=$(printf '%s\n' "$flat" | awk '{
+    while (match($0, /"deny"[ \t]*:[ \t]*\[/)) {
+      $0 = substr($0, RSTART + RLENGTH)
+      while (match($0, /^[ \t,]*"([^"\\]|\\.)*"/)) { print substr($0, 1, RLENGTH); $0 = substr($0, RLENGTH + 1) }
+    }
+  }')
+  list=''
+  case $flat in *'git submodule update --init -- .agent-harness'*) ;; *) list="$list, SessionStart hook" ;; esac
+  case $flat in *'sync-harness --subagent'*) ;; *) list="$list, SubagentStart hook" ;; esac
+  for key in skillListingMaxDescChars disableClaudeAiConnectors enableArtifact enableWorkflows autoCompactWindow; do
+    printf '%s\n' "$flat" | grep -q "\"$key\"[[:space:]]*:" || list="$list, $key"
+  done
+  for rule in mcp__claude-artifacts mcp__plugin_claude-platform_docs mcp__easel NotebookEdit; do
+    case $denied in *"\"$rule\""*) ;; *) list="$list, permissions.deny $rule" ;; esac
+  done
+  printf '%s' "${list#, }"
+}
+
 # A fresh clone (every cloud VM) has an empty submodule folder, so the hook must fetch it before running from it.
 wire_claude_hook() {
   cfg=.claude/settings.json
@@ -78,13 +99,14 @@ wire_claude_hook() {
   fi
   verb=created
   if [ -e "$cfg" ]; then
-    # Replace only the hook files that earlier installers generated.
+    # Replace only the settings files that earlier installers generated.
     case $(git hash-object --no-filters "$cfg") in
-      c81d615cc67ed9c6f4dc0dfab9fdfb493d045ad4 | 9f84fd99e496dec8313b8089db7edce175cece6a) verb=migrated ;;
+      c81d615cc67ed9c6f4dc0dfab9fdfb493d045ad4 | 9f84fd99e496dec8313b8089db7edce175cece6a | \
+      00dce40ba93c2ae238733152641b3c073f1a3cab) verb=migrated ;;
       *)
-        { grep -Fq 'git submodule update --init -- .agent-harness' "$cfg" &&
-          grep -Fq 'sync-harness --subagent' "$cfg"; } ||
-          echo "note: custom $cfg kept; copy the missing hooks from $HARNESS_DIR/install.sh" >&2
+        missing=$(missing_settings "$cfg")
+        [ -z "$missing" ] ||
+          echo "note: custom $cfg kept; missing: $missing; copy them from $HARNESS_DIR/install.sh" >&2
         echo "skip: $cfg exists"
         return 0
         ;;
@@ -93,6 +115,14 @@ wire_claude_hook() {
   mkdir -p .claude
   cat > "$cfg" <<'EOF'
 {
+  "skillListingMaxDescChars": 120,
+  "disableClaudeAiConnectors": true,
+  "enableArtifact": false,
+  "enableWorkflows": false,
+  "autoCompactWindow": 200000,
+  "permissions": {
+    "deny": ["mcp__claude-artifacts", "mcp__plugin_claude-platform_docs", "mcp__easel", "NotebookEdit"]
+  },
   "hooks": {
     "SessionStart": [
       {

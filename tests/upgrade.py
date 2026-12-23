@@ -86,12 +86,16 @@ def test_update(base: Path) -> None:
     said = json.loads(run(base, "env", f"CLAUDE_PROJECT_DIR={fresh}", "sh", "-c", spawn))["hookSpecificOutput"]
     assert said["hookEventName"] == "SubagentStart" and said["additionalContext"].startswith("Quiet: No text ")
     # The previous installer's hook file is upgraded too.
-    installer = run(ROOT, "git", "show", "5a2e003:install.sh")
-    previous = installer.split(b"""cat > "$cfg" <<'EOF'\n""")[1].split(b"\nEOF\n")[0] + b"\n"
     current = (managed/hook).read_bytes()
-    (managed/hook).write_bytes(previous)
-    assert b"migrated: .claude/settings.json" in run(managed, "sh", ".agent-harness/install.sh", "--update")
-    assert (managed/hook).read_bytes() == current != previous
+    for release in ("5a2e003", "ca60f2e"):
+        installer = run(ROOT, "git", "show", f"{release}:install.sh")
+        previous = installer.split(b"""cat > "$cfg" <<'EOF'\n""")[1].split(b"\nEOF\n")[0] + b"\n"
+        (managed/hook).write_bytes(previous)
+        assert b"migrated: .claude/settings.json" in run(managed, "sh", ".agent-harness/install.sh", "--update")
+        assert (managed/hook).read_bytes() == current != previous
+    again = run(managed, "sh", ".agent-harness/install.sh", "--update")
+    assert b"skip: .claude/settings.json exists" in again and b"note: custom" not in again
+    assert (managed/hook).read_bytes() == current
     partial = edits[custom/config].replace(b'"permissions": [',b'"permissions": [\n'
         b'    {"action":"shell","resource":"*bin/agent run *","effect":"deny"},',1)
     (custom/config).write_bytes(partial)
@@ -120,6 +124,54 @@ def test_update(base: Path) -> None:
     run(plain,"git","clone",str(upstream),".agent-harness")
     run(plain,"sh",".agent-harness/install.sh")
     assert b"skip (not installed)" in run(plain,".agent-harness/bin/harness-doctor")
+    test_settings(plain, hook, current)
+
+
+def test_settings(repo: Path, hook: Path, stock: bytes) -> None:
+    """A new file has the settings; any other file is kept and told what it lacks."""
+    deny = ["mcp__claude-artifacts", "mcp__plugin_claude-platform_docs", "mcp__easel", "NotebookEdit"]
+    keys = {"skillListingMaxDescChars": 120, "disableClaudeAiConnectors": True, "enableArtifact": False,
+            "enableWorkflows": False, "autoCompactWindow": 200000}
+    data = json.loads(stock)
+    assert keys.items() <= data.items() and data["permissions"] == {"deny": deny}
+    assert (repo/hook).read_bytes() == stock
+    names = [*keys, *(f"permissions.deny {rule}" for rule in deny)]
+    hooks = ["SessionStart hook", "SubagentStart hook"]
+
+    def install(content: bytes) -> list[str]:
+        (repo/hook).write_bytes(content)
+        output = run(repo, "sh", ".agent-harness/install.sh")
+        assert (repo/hook).read_bytes() == content and b"skip: .claude/settings.json exists" in output
+        note = [line for line in output.decode().splitlines() if line.startswith("note: custom")]
+        return note[0].split("missing: ")[1].split(";")[0].split(", ") if note else []
+
+    assert install(b"") == hooks+names
+    assert install(b"{not json") == hooks+names
+    assert install(stock.replace(b"\n", b"\r\n")) == []
+    assert install(stock+b" ") == []  # one byte more
+    assert install(stock.replace(b"120", b"121")) == []  # a changed value is the owner's
+    assert install(stock.replace(b'"NotebookEdit"', b'"Notebook"')) == ["permissions.deny NotebookEdit"]
+    own = {"permissions": {"allow": ["mcp__easel", "NotebookEdit"], "deny": ["Read(./a[1])", "mcp__easel__chart",
+           "mcp__claude-artifacts"]}}
+    for layout in (None, 2):
+        assert install(json.dumps(own, indent=layout).encode()) == hooks+[
+            n for n in names if n != "permissions.deny mcp__claude-artifacts"]
+    (repo/hook).unlink()
+    (repo/".claude").rmdir()
+    assert b"created: .claude/settings.json" in run(repo, "sh", ".agent-harness/install.sh")
+    assert (repo/hook).read_bytes() == stock
+    target = repo/"mine.json"
+    target.write_bytes(b"{}")
+    (repo/hook).unlink()
+    (repo/hook).symlink_to(target)
+    assert b"skip: linked" in run(repo, "sh", ".agent-harness/install.sh")
+    assert target.read_bytes() == b"{}"
+    (repo/hook).unlink()
+    (repo/".claude").rmdir()
+    (repo/"elsewhere").mkdir()
+    (repo/".claude").symlink_to(repo/"elsewhere")
+    assert b"skip: linked" in run(repo, "sh", ".agent-harness/install.sh")
+    assert not list((repo/"elsewhere").iterdir())
 
 
 if __name__ == "__main__":

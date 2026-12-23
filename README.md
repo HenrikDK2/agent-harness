@@ -36,7 +36,32 @@ Claude Code itself asks for a progress note after a few silent tool calls. The r
 
 This variable is undocumented and may change. The same entry in a project's `.claude/settings.json` has no effect. For cloud sessions, you can only add it by hand in the environment's settings, and the cloud may ignore it (untested).
 
-The shared rules assume compaction at 200k tokens. The OpenCode plugin does that (90k for Haiku); Claude Code does not follow these limits. To set its window, use `CLAUDE_CODE_AUTO_COMPACT_WINDOW` ([docs](https://code.claude.com/docs/en/env-vars)), for example `200000`, in the shell or, for cloud sessions, in the environment's settings. Compaction starts within that window, so check where your session actually compacts.
+The shared rules assume compaction at 200k tokens. The OpenCode plugin does that (90k for Haiku). For Claude Code the installer sets a 200k window, sub-agents included, with no lower one for Haiku. Compaction starts within the window, near 167k in our check. `CLAUDE_CODE_AUTO_COMPACT_WINDOW` ([docs](https://code.claude.com/docs/en/env-vars)) overrides it.
+
+### Claude Code token settings
+
+The installer also writes these to `.claude/settings.json`. Commit the file so that clones and cloud sessions get them. Other agents are unaffected.
+
+| Setting | Effect |
+| --- | --- |
+| `skillListingMaxDescChars: 120` | Cuts each skill description in the listing to 120 characters |
+| `disableClaudeAiConnectors: true` | No claude.ai connectors, such as Hugging Face or Claude Docs |
+| `enableArtifact: false` | No Artifact tool |
+| `enableWorkflows: false` | No dynamic workflows |
+| `autoCompactWindow: 200000` | Compacts within 200k tokens |
+| `permissions.deny` | No `mcp__claude-artifacts`, `mcp__plugin_claude-platform_docs`, `mcp__easel` or `NotebookEdit` (notebook editing) |
+
+At the start of a session this used 16,339 tokens instead of 25,026; the skill cap alone gave 20,367. Measured with Claude Code 2.1.357, one `claude -p` turn, Sonnet, in an empty folder. Your numbers depend on your connectors, plugins and skills.
+
+To turn something back on for one project:
+
+- Skill descriptions, workflows or the window: set the value in `.claude/settings.local.json`, which only you get. `/autocompact` does not override the project's window.
+- Connectors or artifacts: change the value in `.claude/settings.json`. A `true` for `disableClaudeAiConnectors` or a `false` for `enableArtifact` there cannot be overridden elsewhere.
+- A denied tool: remove its line from `.claude/settings.json`. Deny lists from all files add up.
+
+An edited `.claude/settings.json` is never overwritten; `--update` names the settings it lacks. An existing file of your own gets none of them until you copy them in.
+
+In cloud sessions ([docs](https://code.claude.com/docs/en/settings#settings-in-cloud-sessions)), `disableClaudeAiConnectors` does not remove the connectors that the cloud passes in; turn those off on claude.ai. A session with several repositories, or a thread in a claude.ai project, does not read these settings.
 
 You can also ask for a [bug and performance pass](docs/agents/workflows/bugs-and-perf.md), an [architecture check](docs/agents/workflows/architecture-drift.md), or a [faster build and test loop](docs/agents/workflows/dev-speed.md). These run only when requested.
 
@@ -46,7 +71,7 @@ The startup hook detects Claude Code cloud sessions. There, large tasks and slow
 
 Set `HARNESS_CLOUD=1` to turn this on with another provider, or `HARNESS_CLOUD=0` to turn it off. Another provider needs its own tool for starting cloud agents and must pass the hook's output to the agent; neither is tested outside Claude Code. OpenCode always uses ordinary sub-agents.
 
-If you installed before this feature, add "cloud workers push only their briefed branch" to the push rule in your `AGENTS.md`. `--update` also upgrades an unchanged `.claude/settings.json`: its startup hook fetches `.agent-harness/`, which cloud clones leave empty, and a sub-agent hook repeats the quiet rule. Commit that file and the new harness pin. Custom hook files are kept and reported.
+If you installed before this feature, add "cloud workers push only their briefed branch" to the push rule in your `AGENTS.md`. `--update` also upgrades an unchanged `.claude/settings.json`: it adds the token settings, its startup hook fetches `.agent-harness/`, which cloud clones leave empty, and a sub-agent hook repeats the quiet rule. Commit that file and the new harness pin. Custom files are kept and reported.
 
 A cloud session may be refused when it deletes branches on GitHub. Clear landed ones from your own machine with `bin/branch prune-remotes`.
 
