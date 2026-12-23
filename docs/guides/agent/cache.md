@@ -16,7 +16,7 @@ A spike is a warm step that sent at least 20,000 uncached tokens and read under 
 
 `api_est` uses published API rates, including cache writes and long-context tiers. `billing=unverified`: rows do not show plan logins. Subscription providers show `n/a`; `+` marks unpriced steps.
 
-`bin/branch metrics --tools` shows, per tool, calls, bytes, failures, exact repeats and the price of carrying each result through later steps. It adds reads already visible, idle gaps that lost the cache, and a simulation of other compaction ceilings. Totals only; `unknown` means not recorded.
+`bin/branch metrics --tools` shows, per tool, calls, bytes, failures, exact repeats and the price of carrying each result through later steps. It adds the share of lookups in files that went through `bin/agent` (asked by the agent or rewritten by the [shell guard](limits.md)) and that were refused, reads already visible, idle gaps that lost the cache, and a simulation of other compaction ceilings. Totals only; `unknown` means not recorded.
 
 ## Optional: longer cache life
 

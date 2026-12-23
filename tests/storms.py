@@ -14,12 +14,12 @@ import usage
 
 
 class Storms(unittest.TestCase):
-    def report(self,rows,*args,compactions=(),records=(),rc=0,binary=ROOT/"bin/branch"):
+    def report(self,rows,*args,compactions=(),records=(),lookups=(),rc=0,binary=ROOT/"bin/branch"):
         with tempfile.TemporaryDirectory() as tmp:
             subprocess.run(["git","init","-q",tmp],check=True)
             folder = Path(tmp)/"target/agent-metrics"
             folder.mkdir(parents=True)
-            for name,data in (("steps",rows),("compactions",compactions)):
+            for name,data in (("steps",rows),("compactions",compactions),("lookups",lookups)):
                 (folder/(name+".jsonl")).write_text("".join(json.dumps(r)+"\n" for r in data))
             (folder.parent/"agent-records").mkdir()
             (folder.parent/"agent-records/a.jsonl").write_text("".join(json.dumps(r)+"\n" for r in records))
@@ -113,7 +113,9 @@ class Storms(unittest.TestCase):
                    call(1,"shell","x"*4000,{"command":"FOO=1 bin/agent find secret-word src"}),
                    call(2,"shell","x"*4000,{"command":"FOO=1 bin/agent find secret-word src"}),
                    call(2,"shell","boom",{"command":"/usr/bin/git status"},failed=True),
-                   call(4,"read",numbered),call(4,"shell",None,{"command":"$(odd) secret-word"})]
+                   call(4,"read",numbered),call(4,"shell",None,{"command":"$(odd) secret-word"}),
+                   call(4,"shell","x",{"command":"cd 'secret dir' && A=\"x y\" sort list"}),
+                   call(4,"shell","x",{"command":"d=$(secret); cd $d\nsort list"})]
         steps = [step(0,10_000),step(1,11_000),step(2,12_000),step(3,13_000),step(5,20_000),
                  step(30,160_000,cacheRead=0,cacheWrite=160_000)]
         ended = [dict(ts="2026-01-01T00:04:00Z",sessionID="a",event="session.compaction.ended")]
@@ -125,7 +127,14 @@ class Storms(unittest.TestCase):
         self.assertIn("calls=2\tbytes=8000\tfailed=0\trepeats=1\tcarried_est=$0.0102",line)
         self.assertRegex(out,r"shell git status\tcalls=1\tbytes=4\tfailed=1")
         self.assertRegex(out,r"\n  shell\tcalls=1\tbytes=0\tfailed=0\trepeats=0\tcarried_est=\$0\.0000")
+        # Entering a folder and setting variables are looked past.
+        self.assertRegex(out,r"shell sort\tcalls=2\t")
+        self.assertNotIn("shell cd",out)
         self.assertIn("reads already visible: 16 of ",out)
+        self.assertIn("lookups: unknown (none counted)",out)
+        counted = self.report(steps,"--tools",lookups=[dict(asked=1,rewritten=2,refused=0,left=0),dict(rewritten=1,refused=1,left="x")])
+        self.assertIn("lookups: 5; through bin/agent: asked 1 (20.0%), rewritten by guard 3 (60.0%); "
+                      "refused 1 (20.0%); left as written 0 (0.0%)",counted)
         # 160,000 tokens written again instead of read: 160,000 * ($5 - $.20)/M.
         self.assertIn("idle gaps that lost the cache: 1\textra_est=$0.7680",out)
         self.assertRegex(out,r"20000 tokens kept, recorded median")

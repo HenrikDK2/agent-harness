@@ -19,6 +19,9 @@ CEILINGS = (150_000,200_000,250_000)
 KEPT = 17_000
 SUMMARY = 2_000
 ROWS = 20
+WORD = r""""(?:[^"\\]|\\.)*"|'[^']*'|\$\([^()]*\)|[^\s;&|"'$]|\$"""
+# What a command does first says nothing about what it is for: entering a folder, setting variables.
+LEAD = re.compile(rf"""\s*(?:cd(?:\s+(?:{WORD})+)?[ \t]*(?:&&|;|\n)|(?:export\s+)?[A-Za-z_]\w*=(?:{WORD})*(?:\s*(?:&&|;)|(?=\s)))""")
 
 
 def label(row):
@@ -27,9 +30,15 @@ def label(row):
     if tool not in ("shell","bash"):
         return tool
     found = re.match(r'\{"command":"((?:[^"\\]|\\.)*)',str(row.get("args")))
-    words = found[1].split() if found else []
-    while words and re.fullmatch(r"[A-Za-z_]\w*=\S*",words[0]):
-        words.pop(0)
+    command = found[1] if found else ""
+    try:
+        command = json.loads(f'"{command}"')
+    except ValueError:
+        pass  # A record cut inside an escape is labelled from its raw text.
+    at = 0
+    while lead := LEAD.match(command,at):
+        at = lead.end()
+    words = command[at:].split()
     if not words:
         return "shell"
     program = words[0].rsplit("/",1)[-1]
@@ -145,10 +154,10 @@ def ceiling(steps,limit,kept):
     return total,compactions
 
 
-def load(folder):
+def load(folder,pattern="*.jsonl"):
     """Records by session. Output text is needed only for reads, so sizes replace the rest."""
     sessions = defaultdict(list)
-    for name in sorted(glob.glob(os.path.join(glob.escape(folder),"*.jsonl"))):
+    for name in sorted(glob.glob(os.path.join(glob.escape(folder),pattern))):
         with open(name,encoding="utf-8",errors="replace") as file:
             for line in file:
                 try:
@@ -164,6 +173,20 @@ def load(folder):
                     row.pop("output",None)
                 sessions[row.get("sessionID") if isinstance(row.get("sessionID"),str) else "unknown"].append(row)
     return sessions
+
+
+def lookups(metrics_dir):
+    """How lookups in files of the checkout were run, as the shell guard counted them."""
+    total = Counter()
+    for name,rows in load(metrics_dir,"lookups.jsonl").items():
+        for row in rows:
+            total.update({key:row[key] for key in ("asked","rewritten","refused","left") if type(row.get(key)) is int})
+    count = sum(total.values())
+    if not count:
+        return "lookups: unknown (none counted)"
+    share = lambda key: f"{total[key]} ({100*total[key]/count:.1f}%)"
+    return (f"lookups: {count}; through bin/agent: asked {share('asked')}, rewritten by guard {share('rewritten')}; "
+            f"refused {share('refused')}; left as written {share('left')}")
 
 
 def money(value,partial=0):
@@ -206,6 +229,7 @@ def report(metrics_dir,sessions,compactions):
         total,seen = visible_again(rows,compacted)
         read_bytes += total
         again += seen
+    print(lookups(metrics_dir))
     print(f"by_tool: ({sum(t['calls'] for t in totals.values())} recorded calls in {len(records)} sessions; "
           "carried_est = sending the result once, then re-reading it each step; all prices are API rates, plan logins included)")
     order = sorted(totals.items(),key=lambda item:(-item[1]["cost"],-item[1]["bytes"],item[0]))
