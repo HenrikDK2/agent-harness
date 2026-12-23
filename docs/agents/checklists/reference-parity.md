@@ -7,6 +7,10 @@ Applies to any user-provided reference (visual/3D/UI, audio/motion, CLI/API/doc)
 - **Static/deterministic** (UI layouts, golden outputs, CLI/API): exact structural/pixel/contract parity.
 - **Dynamic/procedural** (water, particles, animation, live outputs): relax only frame/phase/seed — **never** fidelity/craft.
 
+## Brief
+- Name the reference, this page, the research pages, methods already rejected, and what may change (code, budgets, formats).
+- Pass condition: the blind review below. Stand-in numbers and the `lead`'s own look never pass a candidate.
+
 ## Pillars (all must pass)
 | Domain | Pillars |
 | --- | --- |

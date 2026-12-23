@@ -36,6 +36,8 @@ Claude Code itself asks for a progress note after a few silent tool calls. The r
 
 This variable is undocumented and may change. The same entry in a project's `.claude/settings.json` has no effect. For cloud sessions, you can only add it by hand in the environment's settings, and the cloud may ignore it (untested).
 
+The shared rules assume compaction at 200k tokens, which only the OpenCode plugin enforces. Claude Code compacts much later on large-context models. To compact earlier, set `CLAUDE_CODE_AUTO_COMPACT_WINDOW` (for example `200000`) in the shell, or for cloud sessions in the environment's settings. Then check where the session actually compacts, since it starts below the window at a point this harness has not measured. See [the setting's docs](https://code.claude.com/docs/en/env-vars).
+
 You can also ask for a [bug and performance pass](docs/agents/workflows/bugs-and-perf.md), an [architecture check](docs/agents/workflows/architecture-drift.md), or a [faster build and test loop](docs/agents/workflows/dev-speed.md). These run only when requested.
 
 ### Cloud sessions
