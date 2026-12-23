@@ -20,3 +20,5 @@ Three layers prevent silent regressions:
 3. **Inline `PERF:` marker:** greppable comment pointing to invariant ID + guard test.
 
 **Change rule:** preserve locked opts by default; modifying/removing requires flagging in brief/`bin/branch contract`, green guards (or `lead`/user approval with equal-or-better measured replacement), and updating `performance-invariants.md`.
+
+**Benchmark report:** table of units, baseline, candidate, delta, pass.

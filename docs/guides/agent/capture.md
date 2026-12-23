@@ -1,6 +1,6 @@
 # Recover evidence without rerunning
 
-Only the runner captures receipts, in a trusted, warm checkout: tests and builds execute project code. Preserve flags and working directory. Needs POSIX process groups and file locks.
+Only runners capture receipts, in trusted warm checkouts: checks execute project code. Preserve flags and working directory. Needs POSIX process groups and file locks.
 
 ```sh
 # The ledger's exact inner command. On PASS, use its ID.
@@ -16,7 +16,7 @@ bin/agent log find 'panicked at'
 
 Private logs: `${XDG_CACHE_HOME:-~/.cache}/agent-logs`, per worktree/session; 32 captures, 32 MiB each. Overflow stops execution; failed capture yields no receipt. Logs may contain secrets.
 
-Failures keep exit codes; signals 128 + signal, timeout 124. Missing summaries, ignored tests and zero passes block verification. Check required suites and prerequisites. Unsupported checks require approved direct verification. Never retry silently.
+Failures keep exit codes; signals 128 + signal, timeout 124. Missing summaries, ignored tests and zero passes block verification. Check required suites and prerequisites. Unsupported checks require approved direct verification. Never retry silently. Unchanged checks are [not rerun](reuse.md).
 
 ## Checks while editing
 

@@ -33,6 +33,7 @@ python3 tests/upgrade.py
 python3 -B tests/capture_perf.py
 python3 -B tests/retrieval_perf.py
 python3 -B tests/policy_perf.py
+python3 -B tests/reuse.py
 
 # 3. Docs, links, reachability, word budgets, stale roles, config/number parity, and CLI smoke tests
 python3 - <<'PY'

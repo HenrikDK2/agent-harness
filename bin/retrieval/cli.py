@@ -666,15 +666,17 @@ def main():
                               "node --test; python3 -m unittest. Run anything else directly.")
             p.add_argument("--format",choices=["cargo-test","check"])
             p.add_argument("--timeout",type=float,default=900)
+            p.add_argument("--force",action="store_true",help="run even if these inputs already passed")
             split = sys.argv.index("--") if "--" in sys.argv else len(sys.argv)
             opts,rest = p.parse_known_args(sys.argv[2:split])
             argv = sys.argv[split+1:]
             if rest or not argv:
                 raise ValueError("expected "+p.usage)
             kind = adapter(argv)
-            if not kind and argv[0] not in ("cargo","bin/run","git","node","python3"):
+            from reuse import bound
+            if not kind and not bound(argv) and argv[0] not in ("cargo","bin/run","git","node","python3"):
                 raise ValueError("run this command directly; bin/agent run takes "+p.epilog.split(": ")[1].split(". ")[0])
-            rc,rows = capture(argv,opts.timeout,opts.format or ("cargo-test" if kind=="cargo-test" else "check"))
+            rc,rows = capture(argv,opts.timeout,opts.format or ("cargo-test" if kind=="cargo-test" else "check"),force=opts.force)
             sys.stdout.write(render(rows,budget))
             sys.exit(rc)
         if sys.argv[1:2]==["check"]:
@@ -683,8 +685,9 @@ def main():
             p = parser(prog="bin/agent check",usage="bin/agent check [--raw] [--timeout SECONDS] -- cargo COMMAND")
             p.add_argument("--raw",action="store_true",help="all output, for a filter")
             p.add_argument("--timeout",type=float,default=0)
+            p.add_argument("--force",action="store_true",help="run even if these inputs already passed")
             opts = p.parse_args(sys.argv[2:split])
-            sys.exit(check(sys.argv[split+1:],opts.timeout,raw=opts.raw))
+            sys.exit(check(sys.argv[split+1:],opts.timeout,raw=opts.raw,force=opts.force))
         if sys.argv[1:2]==["data"]:
             from data import run as data
             p = parser(prog="bin/agent data",description="Columns and types of a CSV, JSONL or SQLite file, or one read-only SELECT.")

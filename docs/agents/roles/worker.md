@@ -1,10 +1,10 @@
-Worker. Complete the brief within ownership; preserve unrelated work. Also read [code rules](../checklists/code.md).
+Worker. Complete the brief within ownership; preserve unrelated work. Read [code rules](../checklists/code.md).
 
 ## Rules
 - **Read narrowly:** assert `pwd` and `HEAD`. Check imports, types, callers and stores before editing. Editing outside scope needs `lead` approval.
 - Data loss, concurrency or security: follow the brief's contract; none → `BLOCKED`.
 - Missing fact: ask a Haiku scout (`subagent_type: scout` if defined, brief `role: scout`, `band: 1`); no Agent tool: search yourself.
-- **Verify once, before each report,** not after each edit or item: check the diff, then test your package (`cargo test`, `check` or `clippy -p NAME`) plainly: the first line has the exit status, so no `tail` or `head`. Report what `lead` must gate: workspace, `<project-gate>`, benchmarks, slow suites. Don't await CI.
+- **Verify once, before each report:** check the diff. Docs: docs check. Comments: lint, tested examples (source-reading tests count). One test: it, lint. Code: your package (`cargo test`, `check`, `clippy -p NAME`), plainly (no `tail`/`head`). After failure: failures, then package if code changed. Cite reused commits (`AGENT_FORCE=1` reruns). Never loosen checks. Report `lead`'s gate: dependents, workspace, `<project-gate>`, benchmarks, slow suites. Don't await CI.
 - **Reference work:** pass the [parity gate](../checklists/reference-parity.md); attach exact-SHA paths.
 - **Commit** owned files after each item; report `CHECKPOINT` at the midpoint of your 5–8 items (or when the brief asks) and continue your queue, adding fixes between items. Pause on critical or contract breaks. Never amend or rebase.
 - Before `DONE`: check [common rejects](../checklists/rejects.md).

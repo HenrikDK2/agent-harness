@@ -12,6 +12,7 @@ import time
 import artifacts
 import cargo
 import digest
+import reuse
 from checks import adapter, summary
 from resume import clean
 from store import git, workfile
@@ -21,7 +22,7 @@ def authorize(argv,fmt):
     role = os.environ.get("AGENT_ROLE")
     if (role or os.environ.get("OPENCODE_SESSION_ID")) and role!="runner":
         raise ValueError("runner only")
-    kind = adapter(argv)
+    kind = adapter(argv) or ("bound" if reuse.bound(argv) else "")
     if not kind or (fmt=="cargo-test")!=(kind=="cargo-test"):
         raise ValueError("unsupported command or format; check exact verification plan")
     return kind
@@ -103,12 +104,16 @@ def stream(argv,out,seconds,meta,*,own=True,echo=None):
                 lines=lines+int(bool(last and last!=b"\n")),hash=h.hexdigest(),complete=True)
 
 
-def capture(argv,seconds,fmt="cargo-test"):
+def capture(argv,seconds,fmt="cargo-test",*,force=False):
     for number in (signal.SIGTERM,signal.SIGHUP):
         signal.signal(number,ended)    # leave through stop(), not over it
     kind = authorize(argv,fmt)
     if not math.isfinite(seconds) or not 0<seconds<=86400:
         raise ValueError("timeout must be positive and at most 86400 seconds")
+    inputs = reuse.fingerprint(argv,"run")
+    if not force and (hit := reuse.lookup(inputs)):
+        return 0,[f'PASS already passed at {hit["sha"]} log={hit["log"]}',
+                  "not run: same files, command and environment; --force reruns"]
     meta = dict(argv=argv,cwd=os.getcwd(),sha=git("rev-parse","--verify","HEAD").decode().strip(),
                 timeout=False,started=time.time(),format=kind,complete=False,clean=clean())
     out = artifacts.staging()
@@ -143,12 +148,14 @@ def capture(argv,seconds,fmt="cargo-test"):
         raw.unlink(missing_ok=True)
     code = meta["exit"]
     rc = 124 if meta["timeout"] else 128-code if code<0 else code or (0 if meta["status"]=="PASS" else 3)
+    if inputs and reuse.fingerprint(argv,"run")==inputs:    # unchanged while it ran
+        reuse.record(inputs,not rc,meta["sha"],key)
     return rc,[f'{meta["status"]} log={key} exit={code} signal={meta["signal"]} complete=true',
                f'{meta["sha"]} passed={meta["passed"]} failed={meta["failed"]} ignored={meta["ignored"]} warnings={meta["warnings"]}',
                *evidence]
 
 
-def check(argv,seconds=0,*,raw=False):
+def check(argv,seconds=0,*,raw=False,force=False):
     """Run one Cargo check for a role that edits: its own exit status, a digest or the whole output, and a log."""
     if os.environ.get("OPENCODE_SESSION_ID") and os.environ.get("AGENT_ROLE") not in ("worker","runner"):
         raise ValueError("runner only")
@@ -156,6 +163,11 @@ def check(argv,seconds=0,*,raw=False):
         raise ValueError("takes cargo test, build, check, clippy or nextest run")
     if not math.isfinite(seconds) or not 0<=seconds<=86400:
         raise ValueError("timeout must be at most 86400 seconds")
+    # A raw call wants the output, so it always runs.
+    inputs = None if raw else reuse.fingerprint(argv,"check")
+    if not (force or os.environ.get("AGENT_FORCE")) and (hit := reuse.lookup(inputs)):
+        sys.stdout.write(f'PASS already passed at {hit["sha"]} log={hit["log"]}; not run, AGENT_FORCE=1 reruns\n')
+        return 0
     listening = raw
     for number in (signal.SIGTERM,signal.SIGHUP):
         signal.signal(number,ended)
@@ -183,6 +195,8 @@ def check(argv,seconds=0,*,raw=False):
         path.unlink(missing_ok=True)
     code = 124 if meta["timeout"] else 128-meta["exit"] if meta["exit"]<0 else meta["exit"]
     rows = digest.report(text,argv,code,key)
+    if inputs and reuse.fingerprint(argv,"check")==inputs:
+        reuse.record(inputs,not code,git("rev-parse","HEAD").decode().strip(),key)
     if raw:
         sys.stderr.write(f"[cargo {argv[1]}: {rows[0]}]\n")
     else:

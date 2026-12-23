@@ -1,0 +1,134 @@
+#!/usr/bin/env python3
+"""A passing check is answered from the store only while its inputs are the same."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+AGENT = Path(__file__).resolve().parents[1]/"bin/agent"
+
+STRIP = '''import io, sys, tokenize
+for t in tokenize.tokenize(io.BytesIO(sys.stdin.buffer.read()).readline):
+    if t.type not in (tokenize.COMMENT, tokenize.NL):
+        print(t.type, repr(t.string))
+'''
+TEST = '''import unittest, src
+class T(unittest.TestCase):
+    def test(self):
+        self.assertEqual(src.double(2), 4)
+'''
+OK = "import unittest\nclass T(unittest.TestCase):\n    def test(self):\n        pass\n"
+
+
+def command(*modules):
+    return ["python3","-m","unittest",*modules]
+
+
+COMMENTS = {"*.py":["python3","strip.py"]}
+CHECKS = {
+    "docs":{"run":command("docs_check"),"only":["docs/*","docs_check.py"]},
+    "lint":{"run":command("lint"),"ignore":["docs/*"]},
+    "test_a":{"run":command("test_a"),"only":["src.py","test_a.py"],"comments":COMMENTS},
+    "test_b":{"run":command("test_b"),"only":["src.py","test_b.py"],"comments":COMMENTS},
+    "package":{"run":command("test_a","test_b"),"ignore":["docs/*"],"comments":COMMENTS},
+}
+
+
+class Project(unittest.TestCase):
+    config = {"checks":list(CHECKS.values())}
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)/"project"
+        self.root.mkdir()
+        self.env = {k:v for k,v in os.environ.items() if k not in ("AGENT_ROLE","OPENCODE_SESSION_ID","AGENT_FORCE")}
+        self.env.update(XDG_CACHE_HOME=temp.name+"/cache",PYTHONDONTWRITEBYTECODE="1")
+        for name,text in {".gitignore":"__pycache__/\n","docs/a.md":"page\n","src.py":"def double(n):\n    return n * 2\n",
+                          "test_a.py":TEST,"test_b.py":TEST,"lint.py":OK,"docs_check.py":OK,"strip.py":STRIP,
+                          ".agent-checks.json":json.dumps(self.config)}.items():
+            self.write(name,text)
+        self.git("init","-q")
+        self.commit()
+
+    def write(self,name,text):
+        path = self.root/name
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(text)
+
+    def git(self,*args):
+        subprocess.run(["git","-c","user.name=t","-c","user.email=t@t",*args],cwd=self.root,check=True,capture_output=True)
+
+    def commit(self):
+        self.git("add","-A")
+        self.git("commit","-qm","c")
+
+    def run_check(self,name,*flags,env=None):
+        done = subprocess.run([str(AGENT),"run","--format","check",*flags,"--",*CHECKS[name]["run"]],cwd=self.root,
+                              env=dict(self.env,**(env or {})),capture_output=True,text=True)
+        self.assertIn(done.stdout.split(" ")[0],("PASS","FAILED"),done.stdout+done.stderr)
+        return "cached" if "already passed at" in done.stdout else "ran" if not done.returncode else "failed"
+
+    def ran(self,title):
+        seen = [name for name in CHECKS if self.run_check(name)=="ran"]
+        print(f"  {title}: ran {', '.join(seen) or 'nothing'}",flush=True)
+        return seen
+
+
+class Reuse(Project):
+    def test_changes(self):
+        self.assertEqual(self.ran("first run"),list(CHECKS))
+        self.assertEqual(self.ran("unchanged repeat"),[])
+        self.write("docs/a.md","new page\n"); self.commit()
+        self.assertEqual(self.ran("docs only"),["docs"])
+        self.write("src.py","def double(n):\n    # twice\n    return n * 2\n"); self.commit()
+        self.assertEqual(self.ran("comment only"),["lint"])
+        self.write("test_b.py",TEST.replace("(2), 4","(3), 6")); self.commit()
+        self.assertEqual(self.ran("one test"),["lint","test_b","package"])
+        self.write("src.py","def double(n):\n    return n + n\n")    # not committed
+        self.assertEqual(self.ran("code"),["lint","test_a","test_b","package"])
+
+    def test_code_is_never_answered_from_the_store(self):
+        self.ran("first run")
+        for body in ("n + n","n << 1","2 * n"):
+            self.write("src.py",f"def double(n):\n    return {body}\n")
+            self.assertEqual(self.run_check("test_a"),"ran",body)
+        self.write("src.py","def double(n):\n    return n\n")
+        self.assertEqual(self.run_check("test_a"),"failed")
+
+    def test_force_environment_and_failures(self):
+        self.assertEqual(self.run_check("test_a"),"ran")
+        self.assertEqual(self.run_check("test_a"),"cached")
+        self.assertEqual(self.run_check("test_a","--force"),"ran")
+        self.assertEqual(self.run_check("test_a",env={"MODE":"other"}),"ran")
+        # Flaky: the same inputs fail once, so their passes are no proof.
+        self.write("test_a.py","import os, unittest\nclass T(unittest.TestCase):\n    def test(self):\n"
+                               "        self.assertFalse(os.path.exists('../flake'))\n")
+        flake = self.root.parent/"flake"
+        flake.touch()
+        self.assertEqual(self.run_check("test_a"),"failed")
+        flake.unlink()
+        self.assertEqual(self.run_check("test_a"),"ran")
+        self.assertEqual(self.run_check("test_a"),"ran")
+
+
+class NoBindings(Project):
+    config = {}
+
+    def test_every_change_is_code(self):
+        def check():
+            done = subprocess.run([str(AGENT),"run","--format","check","--",*command("test_a")],
+                                  cwd=self.root,env=self.env,capture_output=True,text=True,check=True)
+            return "already passed" in done.stdout
+        self.assertFalse(check())
+        self.assertTrue(check())
+        self.write("docs/a.md","new\n")
+        self.assertFalse(check())
+        self.write("src.py","def double(n):\n    # c\n    return n * 2\n")
+        self.assertFalse(check())
+
+
+if __name__=="__main__":
+    unittest.main()

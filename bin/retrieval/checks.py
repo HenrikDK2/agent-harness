@@ -94,7 +94,9 @@ def summary(path: Path, kind: str, meta: dict[str,object]) -> list[str]:
     failures = [i for i,s in enumerate(lines)
                 if re.search(r"(?i)^\s*(?:error\b|fail(?:ed|ure)?\b|not ok\b|fatal:)|\b[1-9]\d* failed\b",s)]
     count = 0
-    if kind=="silent":
+    if kind=="bound":    # the project's own command: the exit status is the result
+        failures,count = failures if meta["exit"] else [],1
+    elif kind=="silent":
         count = int(not text)
     elif kind=="build":
         count = int(bool(lines and re.match(r"^\s*Finished .+ in \S+",lines[-1])))
