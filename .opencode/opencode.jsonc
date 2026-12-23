@@ -5,7 +5,7 @@
   // Swap to openai.md or google.md mappings as needed.
   // Shared shell guardrails load first; per-agent rules refine them.
   "permissions": [
-    // Interactive inspection is guided by ./compact/shell-guard.ts.
+    // Lookups run through bin/agent or are refused: ./compact/shell-guard.ts and lookups.ts.
     { "action": "shell", "resource": "*bin/agent run *", "effect": "deny" },
     // Never force-push or push directly to main.
     { "action": "shell", "resource": "git push --force*", "effect": "deny" },

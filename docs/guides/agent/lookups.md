@@ -1,0 +1,29 @@
+# Lookups
+
+One command per need, from the checkout root ([more](README.md)):
+
+| Need | Command |
+| --- | --- |
+| Search text | `bin/agent find REGEX PATH...` |
+| Line ranges | `bin/agent read FILE 12-36 80-95` |
+| A file's definitions | `bin/agent outline FILE...` |
+| A name's definition and uses | `bin/agent around NAME --scope DIR` |
+| Rows of CSV, JSONL, SQLite | `bin/agent data FILE` |
+| A required full file | native read tool |
+
+## Shell guard in OpenCode
+
+For every role with a shell, on files of the checkout and its worktrees.
+
+**Run through `bin/agent`, in the same call:** `grep`, `egrep`, `fgrep`, `rg`, `git grep`, `find` by name, `cat`, `head`, `tail`, `nl` and `sed -n` line ranges.
+
+- `find --as=PROG` and `read --as=PROG` take that program's arguments, so patterns, files and exit status keep their meaning. The result names what ran.
+- One file piped into `head`, `tail`, `grep` or a line range becomes one call.
+- Output into a pipe passes whole. Shown output is capped and says how to go on.
+- Each command needs the permission it would need as written.
+
+**Refused:** `find -exec`, `tail -f`, `find` from the root, unbounded searches and searches outside the checkout. Where a command means the same, the refusal holds all of it, with every lookup in the call answered. A `grep -r` from `.` skips folders that Git ignores and says so; name such a folder to search it.
+
+**Left as written:** filters on another command's output, writes (heredoc, redirect, `sed -i`), files outside the checkout, pinned `git show`, `git diff` and `git grep REV`, other machines, lookups inside scripts, `awk`, `xargs`, and other piped or grouped reads. So is everything when `bin/agent` is missing or does not start.
+
+`bin/branch metrics --tools` shows how many lookups the agent asked `bin/agent` for, the guard rewrote, refused or left.

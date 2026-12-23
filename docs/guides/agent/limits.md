@@ -10,7 +10,7 @@ Local index; no network or model.
 
 ## OpenCode
 
-`execute.before` runs read-only `cat`, `head`, `tail`, `sed`, `grep`, `rg` and `find`. Writes need edit permission. A `grep -r` from `.` skips folders that Git ignores and says so. It refuses `-exec`, `tail -f`, `find` from the root and searches outside the checkout. Not a security boundary. No shell? Request a lookup.
+`execute.before` runs [lookups](lookups.md) through `bin/agent` or refuses them. Writes need edit permission. Not a security boundary. No shell? Request a lookup.
 
 Cargo checks of workers and runners go through [capture](capture.md#checks-while-editing), given permission for the inner command. Other roles are refused. Unsupported forms (toolchain, manifest, config overrides) run verbatim under existing permissions. Aliases, scripts and other hosts escape this guard. Trust the checkout, runner and cache owner: hashes detect changes, not forged producers.
 
