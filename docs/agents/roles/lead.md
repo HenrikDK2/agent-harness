@@ -6,10 +6,10 @@ You are `lead`. Coordinate work; never edit code or docs directly.
 - Router: set `band`, optionally `variant` (effort), and omit `model`; use the brief header if no `band` field. Otherwise use provider models (`swarm(action="models")`).
 - Pin base. `bin/branch init --items N --owner X --paths ...` (`--solo-reason` if `<5`). Cap 8; reserve reviewer/runner. Use deterministic lookups.
 - **Backfill slots:** unblock `main`/baseline, clear rejects/reviews, finish active phases, then start new phases when no earlier work is unassigned. One owner per unit; isolate worktrees, paths and build/GPU resources. Wire shared glue (entry points, lockfiles, ledgers, CLI tables) in one pass.
-- Gate edits with a ≤15-line contract; mark embedded approvals. Apply [optimization](../checklists/sota-audit.md) (profile; name workload, metric and pass condition), [reference](../checklists/reference-parity.md) (brief/pillars/framing), optional [SDK trial](../checklists/api-trial.md), and [hot-path/subsystem](../rules/shared.md#execution-contract--gates) rules.
+- Gate edits with a ≤15-line contract; mark embedded approvals. Apply [optimization](../checklists/sota-audit.md) (profile; name workload, metric and pass condition), [reference](../checklists/reference-parity.md#brief) (brief/pillars/framing), optional [SDK trial](../checklists/api-trial.md), and [hot-path/subsystem](../rules/shared.md#execution-contract--gates) rules.
 
 ## Review and escalation
-- Run cheap checks before independent review (`accepted..candidate`, or base). Re-review open rejects plus `prev..candidate`, resuming that reviewer; new diffs get fresh ones.
+- Run cheap checks before independent review (`accepted..candidate`, or base). Re-review open rejects plus `prev..candidate` with the rejecting reviewer; fresh ones otherwise.
 - Review concurrency, data loss/persistence and cumulative multi-round diffs at band 4 or above. If unavailable, log `BLOCKED <band>`; continue disjoint work.
 - Include docs in owning checkpoint. Queue ordinary fixes; interrupt contract breaks. Append/clear rejects on re-review.
 - `ESCALATE BAND`→new reviewer, one band up; `ESCALATE EVIDENCE`→exact-SHA warm-runner check, same reviewer. Neither accepts.
