@@ -1016,9 +1016,12 @@ def check_plan(s,repo,final,records):
 
 # Intended wording changes in the shared rules since the pinned bases, exactly as sent.
 REWORDED = (
-    ("(`find/read/outline`; indexed `get` batches names/IDs)",
-     "(`find/read/outline/data`; indexed `around` = definition+uses, `get` batches names/IDs)"),
+    ("README.md) first (`find/read/outline`; indexed `get` batches names/IDs). Native reads for required",
+     "lookups.md): `find` search, `read` lines, `outline` map, `data` rows; `around` def+uses, `get` names. "
+     "Guard enforces. Native reads: required"),
+    ("its `log read` command.","its `log read`."),
     (" before 200k auto-compaction (`input + cache.read + cache.write`)"," before 200k auto-compaction"),
+    ("`CARGO_INCREMENTAL=0` or equiv.","`CARGO_INCREMENTAL=0` etc."),
     ("Load base first; `AGENTS.md` deltas and project overlays (rules/roles/checklists) extend it.",
      "`AGENTS.md` and project overlays (rules/roles/checklists) extend base."),
     ("Skip unchanged rereads.","Skip unchanged rereads and files already in this prompt."),
@@ -1039,9 +1042,18 @@ REWORDED = (
 )
 
 
+# The shell tool's description, exact in each arm: (bytes, sha256). Plain ASCII, so its growth is also
+# what each request's JSON grew by.
+SHELL_PINNED = (305,"d437a005abc7d55cb6b89af2e57f8ad044f8354d7382ecfd5d82f9fd7981dc1c")
+SHELL_SENT = (420,"41c67258d2c31c45a53ee2dffe2e8bffa5c7639332ac7b124f8307f679e966a3")
+SHELL_GREW = SHELL_SENT[0]-SHELL_PINNED[0]
+
+
 # Phase 4 cases also compare the project file, not only its bindings.
 TEMPLATE = (("(never `outline`/`find`); failure","(never `outline`/`find`), except text already in your system prompt; failure"),
-    ("- Initial thread (`lead`):","- Initial thread whose brief names no `role:` (`lead`):"))
+    ("- Initial thread (`lead`):","- Initial thread whose brief names no `role:` (`lead`):"),
+    ("for requested PR/handoff; never force.",
+     "for requested PR/handoff; cloud workers push only their briefed branch; never force."))
 
 
 def reworded(server):
@@ -1095,10 +1107,8 @@ def paired_shape(server):
                 # Check both exact descriptions before comparing all other schema fields.
                 shell, = [t for t in tools if t["name"]=="shell"]
                 description = shell.pop("description").encode()
-                expected = ("d437a005abc7d55cb6b89af2e57f8ad044f8354d7382ecfd5d82f9fd7981dc1c"
-                            if server.arm in ("base","together") else
-                            "2de6306b0965328f9f6d27fb86eb3ddbc7c004e1cfcda1fb570e9f2b35e641e8")
-                assert len(description)==305 and hashlib.sha256(description).hexdigest()==expected
+                length,expected = SHELL_PINNED if server.arm in ("base","together") else SHELL_SENT
+                assert len(description)==length and hashlib.sha256(description).hexdigest()==expected
         # Receipts and session IDs vary. Check exact calls and evidence;
         # verify_cache validates the actual output and recovery in each arm.
         # The index parser's version number is the one intended text change since the base.
@@ -1271,14 +1281,14 @@ def cache_suite(server,cases):
                         assert together[2][-1]==history[:3]+history[3::2]+history[4::2]
                         assert size==base_size and total<base_total
                     elif arm=="planned":
-                        assert size==base_size and total<base_total
+                        assert size==base_size+SHELL_GREW and total<base_total
                         compare_plan(case,original,fixed["shape"])
                     elif server.base==PHASE4:
                         requests = sum(not c[2] for c in server.captures)
-                        assert size==base_size and total==base_total+requests*sum(
+                        assert size==base_size+SHELL_GREW and total==base_total+requests*(SHELL_GREW+sum(
                             # As sent: JSON writes a newline as two bytes.
                             len(json.dumps(new,ensure_ascii=False).encode())-len(json.dumps(old,ensure_ascii=False).encode())
-                            for old,new in reworded(server))
+                            for old,new in reworded(server)))
                     else:
                         assert size<base_size and total<base_total
                 if arm not in ("planned","together"):
