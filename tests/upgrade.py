@@ -43,7 +43,7 @@ def test_update(base: Path) -> None:
         path.write_bytes(data)
     # Include the working tree so this also runs before commit.
     run(upstream,"git","rm","-qr",".")
-    for name in run(ROOT, "git", "ls-files", "-z").decode().split("\0"):
+    for name in run(ROOT, "git", "ls-files", "-z", "--cached", "--others", "--exclude-standard").decode().split("\0"):
         if name:
             dest = upstream/name
             dest.parent.mkdir(parents=True, exist_ok=True)
@@ -67,7 +67,10 @@ def test_update(base: Path) -> None:
             assert (b"migrated" if repo==managed else b"created")+b": .claude/settings.json" in output
             assert (repo/config).read_bytes() == (upstream/config).read_bytes().replace(
                 b"{file:../docs/", b"{file:../.agent-harness/docs/")
-    assert all(p.read_bytes() == data for p, data in edits.items())
+    # An owner's settings keep what they had and gain the lookup hook alone.
+    merged = json.loads((custom/hook).read_text())
+    assert merged.pop("hooks").keys() == {"PreToolUse"} and merged == json.loads(edits[custom/hook])
+    assert all(p.read_bytes() == data for p, data in edits.items() if p != custom/hook)
     # A plain clone has an empty submodule folder: the hook must fill it.
     assert (managed/hook).read_bytes() == (intermediate/hook).read_bytes() != stock
     run(managed, "git", "add", "-A")
@@ -87,7 +90,7 @@ def test_update(base: Path) -> None:
     assert said["hookEventName"] == "SubagentStart" and said["additionalContext"].startswith("Quiet: No text ")
     # The previous installer's hook file is upgraded too.
     current = (managed/hook).read_bytes()
-    for release in ("5a2e003", "ca60f2e"):
+    for release in ("5a2e003", "ca60f2e", "bb8a5b2"):
         installer = run(ROOT, "git", "show", f"{release}:install.sh")
         previous = installer.split(b"""cat > "$cfg" <<'EOF'\n""")[1].split(b"\nEOF\n")[0] + b"\n"
         (managed/hook).write_bytes(previous)
@@ -125,6 +128,51 @@ def test_update(base: Path) -> None:
     run(plain,"sh",".agent-harness/install.sh")
     assert b"skip (not installed)" in run(plain,".agent-harness/bin/harness-doctor")
     test_settings(plain, hook, current)
+    test_hook(plain, json.loads(current)["hooks"]["PreToolUse"][0]["hooks"][0]["command"])
+
+
+def test_hook(repo: Path, command: str) -> None:
+    """A lookup is refused with the command to send, which passes. All else runs as written."""
+    (repo/"notes.txt").write_text("alpha\nbeta\n")
+
+    def claude(sent: str, tool: str = "Bash", env: tuple[str, ...] = ()) -> tuple[int, str]:
+        data = json.dumps(dict(tool_name=tool, tool_input=dict(command=sent), cwd=str(repo)))
+        p = subprocess.run(["sh", "-c", command], cwd=repo, input=data, capture_output=True, text=True,
+                           env=dict(os.environ, CLAUDE_PROJECT_DIR=str(repo)) | dict(e.split("=", 1) for e in env))
+        return p.returncode, p.stderr
+
+    (repo/"src").mkdir()
+    (repo/"src/a.txt").write_text("x\n")
+
+    def refused(sent: str) -> str:
+        code, said = claude(sent)
+        assert code == 2 and "Send this instead:\n" in said, (sent, code, said)
+        resent = said.split("Send this instead:\n", 1)[1].rstrip("\n")
+        assert claude(resent) == (0, ""), resent
+        return resent
+
+    for sent, want, out in (
+        ("cat notes.txt", "bin/agent read --as=cat notes.txt", b"beta"),
+        ("grep -rn x src", "bin/agent find --as=grep -rn x src", b"x"),
+        ("sed -n 1,20p notes.txt", "bin/agent read --as=sed -n 1,20p notes.txt", b"beta"),
+    ):
+        assert refused(sent) == want and out in run(repo, "sh", "-c", want), sent
+    for sent, out in (("grep -n beta notes.txt", b"beta"), ("cat notes.txt | head -1", b"alpha"),
+                      ("cd . && sed -n 2p notes.txt", b"beta"), ("grep -r beta .", b"beta")):
+        assert out in run(repo, "sh", "-c", refused(sent)), sent
+    # With Git the command can be the one that the OpenCode guard suggests.
+    run(repo, "git", "init", "-q")
+    for sent in ("grep -r beta .", "tail -f notes.txt"):
+        assert b"beta" in run(repo, "sh", "-c", refused(sent)), sent
+    for sent in ("git status", "echo grep", "ps | grep x", "git log | head -1", "cat > new.txt <<'E'\nx\nE",
+                 "sed -i s/a/b/ notes.txt", "grep beta notes.txt > out.txt", "git show HEAD:notes.txt",
+                 "cat /etc/hostname", "bin/agent read notes.txt 1-2", "bin/agent find beta notes.txt", "cat", ""):
+        assert claude(sent) == (0, ""), sent
+    assert claude("grep beta notes.txt", tool="Read") == (0, "")
+    assert claude("grep beta notes.txt", env=("CLAUDE_PROJECT_DIR=/nonexistent",)) == (0, "")
+    broken = subprocess.run(["sh", "-c", command], cwd=repo, input="not json", capture_output=True, text=True,
+                            env=dict(os.environ, CLAUDE_PROJECT_DIR=str(repo)))
+    assert (broken.returncode, broken.stderr) == (0, "")
 
 
 def test_settings(repo: Path, hook: Path, stock: bytes) -> None:
@@ -137,6 +185,7 @@ def test_settings(repo: Path, hook: Path, stock: bytes) -> None:
     assert (repo/hook).read_bytes() == stock
     names = [*keys, *(f"permissions.deny {rule}" for rule in deny)]
     hooks = ["SessionStart hook", "SubagentStart hook"]
+    ours = json.loads(stock)["hooks"]["PreToolUse"]
 
     def install(content: bytes) -> list[str]:
         (repo/hook).write_bytes(content)
@@ -145,17 +194,31 @@ def test_settings(repo: Path, hook: Path, stock: bytes) -> None:
         note = [line for line in output.decode().splitlines() if line.startswith("note: custom")]
         return note[0].split("missing: ")[1].split(";")[0].split(", ") if note else []
 
-    assert install(b"") == hooks+names
-    assert install(b"{not json") == hooks+names
+    # What is no JSON object, or has hooks of another shape, is left as it is.
+    for odd in (b"", b"{not json", b"[]", b'{"hooks": []}', b'{"hooks": {"PreToolUse": {}}}', b'{"a": 1} // mine'):
+        assert install(odd) == hooks+["PreToolUse hook"]+names, odd
     assert install(stock.replace(b"\n", b"\r\n")) == []
     assert install(stock+b" ") == []  # one byte more
     assert install(stock.replace(b"120", b"121")) == []  # a changed value is the owner's
     assert install(stock.replace(b'"NotebookEdit"', b'"Notebook"')) == ["permissions.deny NotebookEdit"]
     own = {"permissions": {"allow": ["mcp__easel", "NotebookEdit"], "deny": ["Read(./a[1])", "mcp__easel__chart",
            "mcp__claude-artifacts"]}}
-    for layout in (None, 2):
-        assert install(json.dumps(own, indent=layout).encode()) == hooks+[
-            n for n in names if n != "permissions.deny mcp__claude-artifacts"]
+    theirs = {"matcher": "Bash", "hooks": [{"type": "command", "command": "true"}]}
+    for layout, extra in ((None, {}), (4, {"hooks": {"PreToolUse": [theirs], "Stop": []}})):
+        (repo/hook).write_text(json.dumps(dict(own, **extra), indent=layout))
+        (repo/hook).chmod(0o640)
+        output = run(repo, "sh", ".agent-harness/install.sh")
+        assert b"merged: PreToolUse lookup hook" in output
+        merged = json.loads((repo/hook).read_text())
+        assert merged.pop("hooks") == dict(extra.get("hooks", {}), PreToolUse=[*([theirs] if extra else []), *ours])
+        assert merged == own and (repo/hook).stat().st_mode & 0o777 == 0o640
+        assert [p.name for p in (repo/".claude").iterdir()] == ["settings.json"]
+        note = output.decode().split("missing: ")[1].split(";")[0].split(", ")
+        assert note == hooks+[n for n in names if n != "permissions.deny mcp__claude-artifacts"]
+        again = (repo/hook).read_bytes()
+        assert b"merged" not in run(repo, "sh", ".agent-harness/install.sh") and (repo/hook).read_bytes() == again
+    # An entry that names the hook is the owner's, also one that does nothing.
+    assert "PreToolUse hook" not in install(b'{"hooks": {"PreToolUse": [{"command": ": claude-lookups"}]}}')
     (repo/hook).unlink()
     (repo/".claude").rmdir()
     assert b"created: .claude/settings.json" in run(repo, "sh", ".agent-harness/install.sh")

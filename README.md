@@ -26,7 +26,7 @@ If verification fails, keep custom shims and stricter denials, reconcile the rep
 
 ## How it works
 
-The installer adds the shared rules under `.agent-harness/`. Agents read those rules alongside yours. In Claude Code, hooks also repeat the [quiet rule](docs/agents/rules/shared.md) (no chatter between tool calls) to the lead and every sub-agent. For larger tasks, a lead agent plans the work, workers make changes, and separate agents review and test them. The lead judges how hard and risky each task is and picks the [model and effort](docs/agents/rules/token-quality.md#1-bands) to match. New features start with a list of [edge cases](docs/agents/roles/worker.md#rules), and each one is tested.
+The installer adds the shared rules under `.agent-harness/`. Agents read those rules alongside yours. In Claude Code, hooks also repeat the [quiet rule](docs/agents/rules/shared.md) (no chatter between tool calls) to the lead and every sub-agent, and one refuses [lookups written as `grep` or `cat`](docs/guides/agent/lookups.md#claude-code). For larger tasks, a lead agent plans the work, workers make changes, and separate agents review and test them. The lead judges how hard and risky each task is and picks the [model and effort](docs/agents/rules/token-quality.md#1-bands) to match. New features start with a list of [edge cases](docs/agents/roles/worker.md#rules), and each one is tested.
 
 Claude Code itself asks for a progress note after a few silent tool calls. The rule tells agents to stay silent anyway, but some models still talk. To stop the asking, add this to `~/.claude/settings.json`, or set the variable in your shell before starting Claude Code:
 
@@ -59,7 +59,7 @@ To turn something back on for one project:
 - Connectors or artifacts: change the value in `.claude/settings.json`. A `true` for `disableClaudeAiConnectors` or a `false` for `enableArtifact` there cannot be overridden elsewhere.
 - A denied tool: remove its line from `.claude/settings.json`. Deny lists from all files add up.
 
-An edited `.claude/settings.json` is never overwritten; `--update` names the settings it lacks. An existing file of your own gets none of them until you copy them in.
+An edited `.claude/settings.json` is never overwritten. It gains only the [lookup hook](docs/guides/agent/lookups.md#claude-code); the install names the other settings it lacks, which you copy in yourself.
 
 In cloud sessions ([docs](https://code.claude.com/docs/en/settings#settings-in-cloud-sessions)), `disableClaudeAiConnectors` does not remove the connectors that the cloud passes in; turn those off on claude.ai. A session with several repositories, or a thread in a claude.ai project, does not read these settings.
 
@@ -71,7 +71,7 @@ The startup hook detects Claude Code cloud sessions. There, large tasks and slow
 
 Set `HARNESS_CLOUD=1` to turn this on with another provider, or `HARNESS_CLOUD=0` to turn it off. Another provider needs its own tool for starting cloud agents and must pass the hook's output to the agent; neither is tested outside Claude Code. OpenCode always uses ordinary sub-agents.
 
-If you installed before this feature, add "cloud workers push only their briefed branch" to the push rule in your `AGENTS.md`. `--update` also upgrades an unchanged `.claude/settings.json`: it adds the token settings, its startup hook fetches `.agent-harness/`, which cloud clones leave empty, and a sub-agent hook repeats the quiet rule. Commit that file and the new harness pin. Custom files are kept and reported.
+If you installed before this feature, add "cloud workers push only their briefed branch" to the push rule in your `AGENTS.md`. `--update` also upgrades an unchanged `.claude/settings.json`: it adds the token settings, its startup hook fetches `.agent-harness/`, which cloud clones leave empty, a sub-agent hook repeats the quiet rule, and a lookup hook is added. Commit that file and the new harness pin. Custom files are kept and reported; a custom settings file gains the lookup hook alone.
 
 A cloud session may be refused when it deletes branches on GitHub. Clear landed ones from your own machine with `bin/branch prune-remotes`.
 
