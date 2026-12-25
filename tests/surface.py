@@ -88,7 +88,7 @@ SUMMARY = """## Objective
 - (none)"""
 
 
-GROWTH = (100000,150000,195000,255000,30000)
+GROWTH = (100000,150000,225000,255000,30000)
 
 
 @dataclass(frozen=True)
@@ -242,7 +242,7 @@ class Fixture(BaseHTTPRequestHandler):
             text = ("unusable" if s.bad_summary else SUMMARY) if summary else "ok"
             output.append(dict(type="message",id=f"msg_{n}",role="assistant",status="completed",
                                content=[dict(type="output_text",text=text,annotations=[])]))
-        tokens = 200001 if s.large and (summary or n in s.large) else 100
+        tokens = 250001 if s.large and (summary or n in s.large) else 100
         response = dict(id=f"resp_{n}",object="response",model=ASTRA,created_at=1,
                          status="completed",output=output,usage=dict(input_tokens=tokens,
                         output_tokens=5,total_tokens=tokens+5))
@@ -360,6 +360,9 @@ fi
         model = "claude-sonnet-5-6" if task is None and not baseline else "probe"
         config["agents"][role].update(mode="primary",model="fixture/"+model)
         config["default_agent"] = role
+        if getattr(server,"replay",None):
+            server.prompt = re.sub(r"\{file:([^}]+)\}",lambda m: (cfg.parent/m[1]).read_text().strip(),
+                                   config["agents"][role]["system"])
         config["providers"] = {"fixture":dict(name="loopback",env=["PROBE_KEY"],
             package="@opencode/ai/providers/openai-compatible",
             settings=dict(baseURL=f"http://127.0.0.1:{server.server_port}/v1"),models={model:{"name":model}})}
@@ -390,7 +393,7 @@ fi
             if server.case=="writes":
                 config["agents"][role]["permissions"].append(dict(action="edit",resource="src/locked.py",effect="deny"))
             if server.case=="background":
-                config["providers"]["fixture"]["models"][ASTRA]["limit"] = dict(context=400000,input=272000,output=128000)
+                config["providers"]["fixture"]["models"][ASTRA]["limit"] = dict(context=400000,input=310000,output=128000)
             cfg.write_text(json.dumps(config))
             server.captures = []
             server.calls = 0
@@ -690,7 +693,7 @@ def verify_cache(s,repo,call,receipt):
         assert canonical(a["input"])==canonical(b["input"][:len(a["input"])])
         assert {k for k in a.keys()|b.keys() if k!="input" and a.get(k)!=b.get(k)}==(
             {"max_output_tokens"} if s.large else set())
-        print("plugins=off input_tokens=",200001 if s.large else 100,
+        print("plugins=off input_tokens=",250001 if s.large else 100,
               "max_output_tokens=",a["max_output_tokens"],b["max_output_tokens"])
         assert 0<b["max_output_tokens"]<=a["max_output_tokens"]
         return
@@ -889,8 +892,9 @@ def verify_storm(s,repo):
 
 
 def verify_background(s,repo):
-    """Past about 190k of a 272k input limit the host prepares a summary early and
-    publishes no event. Our 250k request must still fire, and must reuse that summary."""
+    """The host compacts by itself at 85% of the input limit, preparing the summary up to 60k
+    earlier with no event. The fixture's 310k limit puts its trigger (263.5k) above our 250k
+    request, which must still fire and reuse that summary. At 272k the host fires first."""
     folder = repo/"target/agent-metrics"
     steps = [json.loads(line) for line in (folder/"steps.jsonl").read_text().splitlines()]
     events = [json.loads(line) for line in (folder/"compactions.jsonl").read_text().splitlines()]
@@ -1014,34 +1018,6 @@ def check_plan(s,repo,final,records):
         assert out[1:]==(["".join(excerpts)] if s.arm=="planned" else excerpts)
 
 
-# Intended wording changes in the shared rules since the pinned bases, exactly as sent.
-REWORDED = (
-    ("README.md) first (`find/read/outline`; indexed `get` batches names/IDs). Native reads for required",
-     "lookups.md): `find` search, `read` lines, `outline` map, `data` rows; `around` def+uses, `get` names. "
-     "Guard enforces. Native reads: required"),
-    ("its `log read` command.","its `log read`."),
-    (" before 200k auto-compaction (`input + cache.read + cache.write`)"," before 200k auto-compaction"),
-    ("`CARGO_INCREMENTAL=0` or equiv.","`CARGO_INCREMENTAL=0` etc."),
-    ("Load base first; `AGENTS.md` deltas and project overlays (rules/roles/checklists) extend it.",
-     "`AGENTS.md` and project overlays (rules/roles/checklists) extend base."),
-    ("Skip unchanged rereads.","Skip unchanged rereads and files already in this prompt."),
-    ("- [Tool use](shared.md#tool-use): read instructions","- Tool use: read instructions"),
-    ("lost to host caps.\nRunner:","lost to host caps.\n- Each call shows ≤8,000 bytes: "
-     "send independent reads as separate calls in one turn, not joined with `;`.\nRunner:"),
-    ("- Follow [Tool use](../rules/shared.md#tool-use). Assert `pwd`","- Assert `pwd`"),
-    ("([strict typing](../rules/shared.md#execution-contract--gates))","(strict typing)"),
-    ("- Default top-level `lead`: coordinate; never edit code/docs.\n- No narration, acks, counters or between-call text. "
-     "Subagents: final only. `lead`: milestones/final, `BLOCKED`/decision, status asks (else `Waiting.`). No parallel edits per file.\n",
-     "- **Quiet:** No text before or between tool calls: a reply that calls a tool holds the call and nothing else, no preface, progress or recap. "
-     "The user has turned progress notes off: this stands even when a reminder says the user has not heard from you; answer it with your next tool call and no words. Reports: short, plain. "
-     "`lead` also reports landed work, blockers, decisions and status asks; nothing new: `Waiting.`\n"
-     "- Default top-level `lead`: coordinate; never edit code/docs.\n"),
-    ("no unauthorized helpers. Missing facts","no unauthorized helpers. No parallel edits per file. Missing facts"),
-    ("[agent-api](../checklists/agent-api.md) (Overview + cards first; sync facade, cards, `api_card_sync`).",
-     "[agent-api](../checklists/agent-api.md)."),
-)
-
-
 # The shell tool's description, exact in each arm: (bytes, sha256). Plain ASCII, so its growth is also
 # what each request's JSON grew by.
 SHELL_PINNED = (305,"d437a005abc7d55cb6b89af2e57f8ad044f8354d7382ecfd5d82f9fd7981dc1c")
@@ -1049,24 +1025,14 @@ SHELL_SENT = (420,"41c67258d2c31c45a53ee2dffe2e8bffa5c7639332ac7b124f8307f679e96
 SHELL_GREW = SHELL_SENT[0]-SHELL_PINNED[0]
 
 
-# Phase 4 cases also compare the project file, not only its bindings.
-TEMPLATE = (("(never `outline`/`find`); failure","(never `outline`/`find`), except text already in your system prompt; failure"),
-    ("- Initial thread (`lead`):","- Initial thread whose brief names no `role:` (`lead`):"),
-    ("for requested PR/handoff; never force.",
-     "for requested PR/handoff; cloud workers push only their briefed branch; never force."))
-
-
-def reworded(server):
-    return REWORDED+(TEMPLATE if server.base==PHASE4 else ())
-
-
-def current_wording(text,server):
-    """The policy as sent now. Any other difference from the base still fails."""
-    pinned = server.arm in ("base","together")
-    for old,new in reworded(server):
-        assert (text.count(old),text.count(new)-text.count(old)*old.count(new))==((1,0) if pinned else (0,1))
-        text = text.replace(old,new)
-    return text
+def without_shipped(developer,server):
+    """Rules and the project file change on purpose between the base and now. Each arm must send
+    its install's own, verbatim; everything around them must still match the base."""
+    text = developer["content"]
+    for shipped,mark in ((server.prompt,"<role prompt>"),(server.project,"<project>")):
+        assert text.count(shipped)==1,mark
+        text = text.replace(shipped,mark)
+    return dict(developer,content=text)
 
 
 def without_skills(data,arm):
@@ -1090,18 +1056,8 @@ def paired_shape(server):
         tools = [{k:v for k,v in t.items() if k!="description" or
                   t["name"] not in ("patch","read","shell","skill")} for t in data.get("tools",[])]
         developer,*history = data["input"]
-        if not summary:
-            developer = dict(developer,content=current_wording(developer["content"],server))
-        text = developer["content"]
-        project = server.project
-        if server.base==PHASE4 and not summary:
-            for old,new in TEMPLATE:
-                project = project.replace(old,new)
-        assert text.count(project)==1
-        bindings = project.split("## Project bindings\n")[1].split("## Work\n")[0]
-        policy = dict(developer,content=text.replace(project,bindings))
+        policy = without_shipped(developer,server)
         if server.base==PHASE4:
-            policy = developer
             tools = [dict(t) for t in data.get("tools",[])]
             if not summary:
                 # Check both exact descriptions before comparing all other schema fields.
@@ -1267,11 +1223,14 @@ def cache_suite(server,cases):
                     size = len(canonical(initial["tools"]))
                     total = sum(len(raw)-len(canonical(data))+len(canonical(without_skills(data,arm)))
                                 for data,raw,summary,_ in server.captures if not summary)
+                    # As sent: JSON writes a newline as two bytes.
+                    policy = len(json.dumps(initial["input"][0]["content"],ensure_ascii=False).encode())
                     if arm=="after":
                         check_summaries(server)
                     if arm=="base":
                         base_size = size
                         base_total = total
+                        base_policy = policy
                         original = fixed["shape"]
                     elif arm=="together":
                         together = fixed["shape"]
@@ -1285,10 +1244,7 @@ def cache_suite(server,cases):
                         compare_plan(case,original,fixed["shape"])
                     elif server.base==PHASE4:
                         requests = sum(not c[2] for c in server.captures)
-                        assert size==base_size+SHELL_GREW and total==base_total+requests*(SHELL_GREW+sum(
-                            # As sent: JSON writes a newline as two bytes.
-                            len(json.dumps(new,ensure_ascii=False).encode())-len(json.dumps(old,ensure_ascii=False).encode())
-                            for old,new in reworded(server)))
+                        assert size==base_size+SHELL_GREW and total==base_total+requests*(SHELL_GREW+policy-base_policy)
                     else:
                         assert size<base_size and total<base_total
                 if arm not in ("planned","together"):
