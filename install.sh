@@ -429,6 +429,11 @@ EOF
   exit 0
 fi
 
+# A fresh clone has an empty submodule folder: fetch the recorded commit, which is then the old version.
+if is_submodule && [ ! -e "$HARNESS_DIR/.git" ]; then
+  git submodule update --init -- "$HARNESS_DIR"
+fi
+
 if [ "$do_update" -eq 1 ]; then
   trap 'rc=$?; if [ "$rc" -ne 0 ]; then echo "Upgrade incomplete. Reconcile reported files, rerun the current installer with --update, then run .agent-harness/bin/harness-doctor." >&2; fi' EXIT
   old_sha=$(git -C "$HARNESS_DIR" rev-parse --short HEAD 2>/dev/null || true)

@@ -159,6 +159,16 @@ def test_update(base: Path) -> None:
     assert b"skip (not installed)" in run(plain,".agent-harness/bin/harness-doctor")
     test_settings(plain, hook, current)
     test_hook(plain, json.loads(current)["hooks"]["PreToolUse"][0]["hooks"][0]["command"])
+    # An update fills the empty submodule folder of a fresh clone, then moves on from the recorded commit.
+    run(base, "git", "clone", str(managed), "unfetched")
+    unfetched = base/"unfetched"
+    assert not list((unfetched/".agent-harness").iterdir())
+    with (upstream/".opencode/compact/logic.ts").open("a") as f:
+        f.write("// newer\n")
+    run(upstream, "git", "-c", "user.name=T", "-c", "user.email=t@example.org", "commit", "-qam", "newer")
+    run(unfetched, "sh", "-s", "--", "--update", script=(upstream/"install.sh").read_bytes())
+    assert (unfetched/".opencode/compact/logic.ts").read_bytes().endswith(b"// newer\n")
+    assert run(upstream,"git","rev-parse","HEAD") == run(unfetched/".agent-harness","git","rev-parse","HEAD")
 
 
 def test_hook(repo: Path, command: str) -> None:
