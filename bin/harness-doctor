@@ -159,4 +159,35 @@ if [ "$work_root" != "$harness_dir" ]; then
     fi
 fi
 
+# 4. In Rust repos only, report optional build-speed tools without failing the check
+is_rust_repo=0
+if [ -f "$work_root/Cargo.toml" ]; then
+    is_rust_repo=1
+else
+    for manifest in "$work_root"/*/Cargo.toml; do
+        if [ -f "$manifest" ]; then
+            is_rust_repo=1
+            break
+        fi
+    done
+fi
+if [ "$is_rust_repo" -eq 1 ]; then
+    tool_state() {
+        if _found=$(command -v "$1"); then
+            printf '%s=ok' "$2"
+        else
+            printf '%s=missing' "$2"
+        fi
+    }
+    case $(uname -s) in
+        Linux) linker=$(tool_state mold mold) ;;
+        *) linker=$(tool_state lld lld) ;;
+    esac
+    rust_doc="$harness_dir/docs/agents/rules/rust.md"
+    case $rust_doc in
+        "$work_root"/*) rust_doc=${rust_doc#"$work_root"/} ;;
+    esac
+    echo "rust_tools: $(tool_state sccache sccache) $linker $(tool_state cargo-nextest nextest) (guide: $rust_doc)"
+fi
+
 exit "$exit_code"

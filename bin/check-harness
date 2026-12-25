@@ -14,20 +14,27 @@ for f in bin/branch bin/agent bin/harness-doctor bin/sync-harness bin/check-harn
 done
 echo "ok: shell syntax"
 
-# 2. Tests, all at once: each works in its own temporary directory.
+# 2. Tests: run Node plugin tests first (avoids starving subprocess syntax timeouts on low-core VMs),
+# then Python suites in parallel; each works in its own temporary directory.
 logs=$(mktemp -d)
 trap 'rm -rf "$logs"' EXIT
+if command -v node >/dev/null 2>&1; then
+    if node --test .opencode/compact/*.test.ts >"$logs/plugin" 2>&1; then
+        echo "ok: plugin tests"
+    else
+        cat "$logs/plugin" >&2
+        echo "failed: plugin" >&2
+        exit 1
+    fi
+else
+    echo "skip: node unavailable for compact tests"
+fi
 jobs=
 start() { # name, command...
     name=$1; shift
     "$@" >"$logs/$name" 2>&1 &
     jobs="$jobs $!:$name"
 }
-if command -v node >/dev/null 2>&1; then
-    start plugin node --test .opencode/compact/*.test.ts
-else
-    echo "skip: node unavailable for compact tests"
-fi
 start agent python3 -B tests/parallel.py tests/agent.py
 for name in startup storms upgrade reuse; do
     start "$name" python3 -B "tests/$name.py"
@@ -37,7 +44,7 @@ for job in $jobs; do
     name=${job#*:}
     if wait "${job%:*}"; then
         echo "ok: $name tests"
-        [ "$name" = plugin ] || cat "$logs/$name"
+        cat "$logs/$name"
     else
         cat "$logs/$name" >&2
         failed="$failed $name"
@@ -335,6 +342,49 @@ with tempfile.TemporaryDirectory() as sync_td:
         shared_copy.unlink()
         if sync_run({}, "--subagent") != "{}\n":
             errors.append("bin/sync-harness --subagent without shared.md must emit '{}'")
+
+    # Rust detection: silent in non-Rust repos, one line when Cargo.toml exists, override first, never for subagents.
+    rust_doc = pathlib.Path(sync_td) / ".agent-harness/docs/agents/rules/rust.md"
+    rust_note = "Rust repo. Read .agent-harness/docs/agents/rules/rust.md before Rust builds or briefs."
+    if sync_run({"HARNESS_RUST": "1"}) != sync_plain.stdout or sync_run({"HARNESS_RUST": "1"}, "--json") != "{}\n":
+        errors.append("bin/sync-harness must not point to a missing rust.md")
+    shutil.copy(root / "docs/agents/rules/rust.md", rust_doc)
+    if sync_run({}) != sync_plain.stdout or sync_run({}, "--json") != "{}\n":
+        errors.append("bin/sync-harness must stay silent about Rust in non-Rust repos")
+    for manifest_rel in ("Cargo.toml", "engine/Cargo.toml"):
+        manifest = pathlib.Path(sync_td) / manifest_rel
+        manifest.parent.mkdir(parents=True, exist_ok=True)
+        manifest.write_text("[workspace]\n", encoding="utf-8")
+        if sync_run({}) != sync_plain.stdout + rust_note + "\n":
+            errors.append(f"bin/sync-harness rust line missing for {manifest_rel}")
+        want_rust = {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": rust_note}}
+        if json.loads(sync_run({}, "--json")) != want_rust:
+            errors.append(f"bin/sync-harness --json rust output wrong for {manifest_rel}")
+        if sync_run({"HARNESS_RUST": "0"}) != sync_plain.stdout or sync_run({"HARNESS_RUST": "0"}, "--json") != "{}\n":
+            errors.append(f"bin/sync-harness HARNESS_RUST=0 must suppress {manifest_rel}")
+        want_both = {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": note + " " + rust_note}}
+        if json.loads(sync_run(claude, "--json")) != want_both:
+            errors.append(f"bin/sync-harness --json cloud+rust output wrong for {manifest_rel}")
+        for sub in ({"AGENT_ROLE": "worker"}, {"CLAUDE_SUBAGENT": "1"}):
+            if sync_run(sub) or sync_run(sub, "--json") != "{}\n":
+                errors.append(f"bin/sync-harness rust line must stay silent for {sub}")
+        manifest.unlink()
+    if sync_run({"HARNESS_RUST": "1"}) != sync_plain.stdout + rust_note + "\n":
+        errors.append("bin/sync-harness HARNESS_RUST=1 must emit rust line")
+    for odd in ('quo"te', "back\\slash", "new\nline"):
+        shutil.copy(root / "docs/agents/rules/rust.md", pathlib.Path(sync_td) / odd / "docs/agents/rules/rust.md")
+        if sync_run({"HARNESS_RUST": "1"}, "--json", target=odd) != "{}\n":
+            errors.append(f"bin/sync-harness --json must skip unescapable rust path {odd!r}")
+
+# Universal startup prompts must not leak Rust/Cargo-specific rules or preload rust.md into non-Rust repos.
+rust_leak_re = re.compile(r"\b(?:CARGO_INCREMENTAL|cargo (?:test|clippy|nextest))\b|rules/rust\.md")
+for rel in ("AGENTS.md.template", ".opencode/opencode.jsonc",
+            "docs/agents/rules/shared.md", "docs/agents/rules/planning.md", "docs/agents/checklists/code.md",
+            "docs/agents/roles/lead.md", "docs/agents/roles/worker.md", "docs/agents/roles/reviewer.md",
+            "docs/agents/roles/runner.md", "docs/agents/roles/scout.md"):
+    hit = rust_leak_re.search((root / rel).read_text(encoding="utf-8"))
+    if hit:
+        errors.append(f"universal startup file leaks Rust/Cargo rule ({hit.group(0)}): {rel}")
 
 # Provider tables parity
 for prov in ("anthropic.md", "google.md", "openai.md"):
@@ -697,12 +747,20 @@ with tempfile.TemporaryDirectory() as td:
     for git_args in (["init","-q"],["add","."],["-c","user.name=T","-c","user.email=t@example.org","commit","-qm","fixture"]):
         subprocess.run(["git",*git_args],cwd=fresh/".agent-harness",check=True)
     doctor = fresh / ".agent-harness/bin/harness-doctor"
-    def doctor_state(rc, branch, agent):
+    def doctor_state(rc, branch, agent, *, rust=False):
         result = subprocess.run([doctor], cwd=fresh, capture_output=True, text=True)
+        has_rust = any(line.startswith("rust_tools: ") and ".agent-harness/docs/agents/rules/rust.md" in line
+                       for line in result.stdout.splitlines())
         if (result.returncode != rc or f"bin_branch: {branch}" not in result.stdout.splitlines()
-                or f"bin_agent: {agent}" not in result.stdout.splitlines()):
-            errors.append(f"consumer harness-doctor expected {(rc, branch, agent)!r}, got: {result!r}")
-    doctor_state(0, "thin-shim", "thin-shim")
+                or f"bin_agent: {agent}" not in result.stdout.splitlines() or has_rust != rust):
+            errors.append(f"consumer harness-doctor expected {(rc, branch, agent, rust)!r}, got: {result!r}")
+    doctor_state(0, "thin-shim", "thin-shim", rust=False)
+    for manifest_rel in ("Cargo.toml", "engine/Cargo.toml"):
+        manifest = fresh / manifest_rel
+        manifest.parent.mkdir(parents=True, exist_ok=True)
+        manifest.write_text("[workspace]\n", encoding="utf-8")
+        doctor_state(0, "thin-shim", "thin-shim", rust=True)
+        manifest.unlink()
     replacement.unlink()
     doctor_state(1, "thin-shim", f"DRIFT (missing {replacement})")
     shutil.copy2(root / "bin/agent", replacement)
