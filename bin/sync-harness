@@ -171,6 +171,12 @@ if [ "${AGENT_HARNESS_NO_SYNC:-}" != "1" ] && [ -e "$dir/.git" ]; then
   fi
 fi
 
+# Only where Claude Code starts a session in a project that has its settings.
+if [ -n "${CLAUDE_PROJECT_DIR:-}" ] && [ -f "$CLAUDE_PROJECT_DIR/.claude/settings.json" ] && ! is_cloud &&
+   command -v node >/dev/null 2>&1; then
+  node "$(resolve_script_parent)/bin/local-compaction.mjs" "$CLAUDE_PROJECT_DIR" >/dev/null 2>&1 || true
+fi
+
 if [ "$json_out" -eq 0 ]; then
   print_workflows "$dir"
   quiet=$(quiet_note "$dir")

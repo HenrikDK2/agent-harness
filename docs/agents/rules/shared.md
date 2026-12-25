@@ -11,4 +11,4 @@ Required: [bin/agent](../../guides/agent/lookups.md) (`find`, `read`, `outline`,
 - Stay in brief; no unauthorized helpers. No parallel edits per file. Missing facts → `BLOCKED <question>`; unlisted numbers → `unknown`.
 - Only `lead` pushes. Others return `<sha>`; cloud workers also push their briefed branch. Never force-push.
 - Never edit `.agent-harness/`. Re-read `RE-READ:` files. `AGENTS.md` and project overlays win only on explicit contradiction.
-- Recover masked text with its `log read`. Commit WIP before auto-compaction (200k; Haiku 90k).
+- Recover masked text with its `log read`. Commit WIP before auto-compaction.

@@ -85,7 +85,7 @@ missing_settings() {
   case $flat in *'git submodule update --init -- .agent-harness'*) ;; *) list="$list, SessionStart hook" ;; esac
   case $flat in *'sync-harness --subagent'*) ;; *) list="$list, SubagentStart hook" ;; esac
   case $flat in *claude-lookups*) ;; *) list="$list, PreToolUse hook" ;; esac
-  for key in skillListingMaxDescChars disableClaudeAiConnectors enableArtifact enableWorkflows autoCompactWindow \
+  for key in skillListingMaxDescChars disableClaudeAiConnectors enableArtifact enableWorkflows autoCompactWindow modelSettings \
              CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH; do
     printf '%s\n' "$flat" | grep -q "\"$key\"[[:space:]]*:" || list="$list, $key"
   done
@@ -111,7 +111,8 @@ wire_claude_hook() {
     case $(git hash-object --no-filters "$cfg") in
       c81d615cc67ed9c6f4dc0dfab9fdfb493d045ad4 | 9f84fd99e496dec8313b8089db7edce175cece6a | \
       00dce40ba93c2ae238733152641b3c073f1a3cab | 7798ff6a0e11715993cbba37b769da9a57eaac4d | \
-      bf501670059f7344e6350ec588cac4834f3ed8f2 | a878799053fa5de88e229c2fc601d049644277fb) verb=migrated ;;
+      bf501670059f7344e6350ec588cac4834f3ed8f2 | a878799053fa5de88e229c2fc601d049644277fb | \
+      4c7c362f14f6899a28e645f1789d13ac6a978633) verb=migrated ;;
       *)
         # The owner's file is kept: only the lookup hook is added to it.
         ! command -v node >/dev/null 2>&1 || node "$HARNESS_DIR/bin/claude-lookups.mjs" --merge "$cfg" ||
@@ -131,7 +132,8 @@ wire_claude_hook() {
   "disableClaudeAiConnectors": true,
   "enableArtifact": false,
   "enableWorkflows": false,
-  "autoCompactWindow": 200000,
+  "autoCompactWindow": 400000,
+  "modelSettings": { "claude-haiku-5-5": { "autoCompactWindow": 100000 } },
   "env": { "CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH": "2" },
   "permissions": {
     "deny": ["mcp__claude-artifacts", "mcp__plugin_claude-platform_docs", "mcp__easel", "NotebookEdit", "WrapUp",

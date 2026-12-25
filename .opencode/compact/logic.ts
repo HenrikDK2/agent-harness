@@ -1,7 +1,10 @@
 import { createHash } from "node:crypto"
 
-export const THRESHOLD = 200_000
-export const HAIKU_THRESHOLD = 90_000
+export const THRESHOLD = 300_000
+export const CLOUD_THRESHOLD = 400_000
+// Models that charge the whole request more above a limit stay below it, wherever they run.
+export const HAIKU_THRESHOLD = 90_000 // 5x above 100k
+export const GPT_THRESHOLD = 250_000 // 2x above 272k
 export const MASK_MIN_CHARS = 600
 export const STUCK_REPEAT_LIMIT = 3
 export const FAILURE_STREAK_LIMIT = 5
@@ -64,9 +67,16 @@ export type ToolAfterEvent = {
 export const contextOf = (t: StepTokens): number =>
   t.input + t.cache.read + t.cache.write
 
-// Lower soft compaction ceiling for cheap-tier models with steep input pricing cliffs (e.g. Haiku >100k).
-export const thresholdForModel = (model?: string | null): number =>
-  typeof model === "string" && /haiku/i.test(model) ? HAIKU_THRESHOLD : THRESHOLD
+// The same markers as is_cloud in bin/sync-harness.
+export const isCloud = (env: Record<string, string | undefined> = process.env): boolean =>
+  env.HARNESS_CLOUD === "1" || (env.HARNESS_CLOUD !== "0" && env.CLAUDE_CODE_REMOTE === "true")
+
+// An unknown model may have a price limit, so it gets the GPT one.
+export const thresholdForModel = (model?: string | null, cloud = isCloud()): number => {
+  if (typeof model === "string" && /haiku/i.test(model)) return HAIKU_THRESHOLD
+  if (typeof model !== "string" || /gpt-/i.test(model)) return GPT_THRESHOLD
+  return cloud ? CLOUD_THRESHOLD : THRESHOLD
+}
 
 // Decides whether a finished step should trigger compaction. `pending` holds
 // sessions with a compaction already requested and not yet ended.

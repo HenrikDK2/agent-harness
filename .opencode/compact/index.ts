@@ -183,7 +183,7 @@ const extractModelName = (raw: unknown): string | null => {
 
 // First-delivery summaries + searchable session records + loop guard +
 // token-aware shell guard + band routing & failover +
-// JSONL token telemetry + 200k safety-ceiling compaction.
+// JSONL token telemetry + compaction at the ceilings of logic.ts.
 export default Plugin.define({
   id: "agent-compact",
   async setup(ctx) {
@@ -836,7 +836,7 @@ export default Plugin.define({
       }
     })
 
-    // 3. Log per-step telemetry, enforce model-aware compaction ceilings (90k Haiku / 200k default),
+    // 3. Log per-step telemetry, enforce the compaction ceiling of the model (logic.ts),
     //    and failover on session quota/spend-limit errors.
     const controller = new AbortController()
     // Update compaction state as events arrive; the slower file writes queue behind it.

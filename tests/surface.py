@@ -88,7 +88,7 @@ SUMMARY = """## Objective
 - (none)"""
 
 
-GROWTH = (100000,150000,195000,205000,30000)
+GROWTH = (100000,150000,195000,255000,30000)
 
 
 @dataclass(frozen=True)
@@ -890,7 +890,7 @@ def verify_storm(s,repo):
 
 def verify_background(s,repo):
     """Past about 190k of a 272k input limit the host prepares a summary early and
-    publishes no event. Our 200k request must still fire, and must reuse that summary."""
+    publishes no event. Our 250k request must still fire, and must reuse that summary."""
     folder = repo/"target/agent-metrics"
     steps = [json.loads(line) for line in (folder/"steps.jsonl").read_text().splitlines()]
     events = [json.loads(line) for line in (folder/"compactions.jsonl").read_text().splitlines()]

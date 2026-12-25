@@ -11,4 +11,4 @@ Follow [Tool use](../rules/shared.md#tool-use) and the [host limits](../../guide
   - Masks verified host text with [record IDs](../../guides/agent/capture.md), archived in `target/agent-records/`.
   - Routes bands through `HARNESS_PROVIDER`, else the lead session model's provider, with quota failover; logs `routes.jsonl`.
   - Guards [inspection commands](../../guides/agent/limits.md), 3x/5x failing loops and unchanged reads.
-  - Logs `steps.jsonl`; compacts at `90_000` (Haiku) / `THRESHOLD = 200_000`. Read costs with `bin/branch metrics` ([cache](../../guides/agent/cache.md)).
+  - Logs `steps.jsonl`; compacts at `300_000` (`400_000` in the cloud), but below the price limits at `90_000` (Haiku) and `250_000` (GPT, unknown models). Read costs with `bin/branch metrics` ([cache](../../guides/agent/cache.md)).

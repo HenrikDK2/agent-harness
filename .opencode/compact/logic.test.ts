@@ -17,6 +17,9 @@ import {
   nativeReadRange,
   setBounded,
   shouldCompact,
+  CLOUD_THRESHOLD,
+  GPT_THRESHOLD,
+  isCloud,
   thresholdForModel,
   trackStorm,
   ttlSeconds,
@@ -165,11 +168,24 @@ test("detects three consecutive identical failing tool calls", () => {
   assert.equal(detectStuck([sig, { ...sig, failed: false }, sig]), null)
 })
 
+test("raises compaction threshold in the cloud, but never past a price limit", () => {
+  for (const cloud of [false, true]) {
+    assert.equal(thresholdForModel("anthropic/claude-haiku-5-5", cloud), HAIKU_THRESHOLD)
+    assert.equal(thresholdForModel("openai/gpt-6.3-astra", cloud), GPT_THRESHOLD)
+    assert.equal(thresholdForModel(null, cloud), GPT_THRESHOLD)
+  }
+  assert.equal(thresholdForModel("anthropic/claude-sonnet-5-6", false), THRESHOLD)
+  assert.equal(thresholdForModel("anthropic/claude-sonnet-5-6", true), CLOUD_THRESHOLD)
+  assert.ok(HAIKU_THRESHOLD < 100_000 && GPT_THRESHOLD < 272_000)
+  assert.equal(isCloud({}), false)
+  assert.equal(isCloud({ CLAUDE_CODE_REMOTE: "true" }), true)
+  assert.equal(isCloud({ CLAUDE_CODE_REMOTE: "true", HARNESS_CLOUD: "0" }), false)
+  assert.equal(isCloud({ HARNESS_CLOUD: "1" }), true)
+})
+
 test("lowers compaction threshold for Haiku pricing cliff", () => {
   assert.equal(thresholdForModel("anthropic/claude-haiku-5-5"), HAIKU_THRESHOLD)
   assert.equal(thresholdForModel("claude-agent/haiku"), HAIKU_THRESHOLD)
-  assert.equal(thresholdForModel("anthropic/claude-sonnet-5-6"), THRESHOLD)
-  assert.equal(thresholdForModel(null), THRESHOLD)
   assert.equal(shouldCompact(t(HAIKU_THRESHOLD - 1), new Set(), "h", HAIKU_THRESHOLD), false)
   assert.equal(shouldCompact(t(HAIKU_THRESHOLD), new Set(), "h", HAIKU_THRESHOLD), true)
 })

@@ -206,6 +206,37 @@ def test_hook(repo: Path, command: str) -> None:
     assert (broken.returncode, broken.stderr) == (0, "")
 
 
+def test_local_compaction(base: Path) -> None:
+    """A local session gets its own size once; a cloud session and an owner's size stay as they are."""
+    repo = base/"local-compaction"
+    run(base, "git", "init", "-q", str(repo))
+    (repo/".claude").mkdir()
+    (repo/".claude/settings.json").write_text("{}")
+    file = repo/".claude/settings.local.json"
+    haiku = {"claude-haiku-5-5": {"autoCompactWindow": 100000}}
+
+    def start(**extra: str) -> None:
+        env = {k: v for k, v in os.environ.items() if k not in ("CLAUDE_CODE_REMOTE", "HARNESS_CLOUD")}
+        env.update(CLAUDE_PROJECT_DIR=str(repo), AGENT_HARNESS_NO_SYNC="1", **extra)
+        subprocess.run([str(ROOT/"bin/sync-harness")], cwd=repo, env=env, check=True, capture_output=True)
+
+    start(CLAUDE_CODE_REMOTE="true")
+    assert not file.exists()
+    start()
+    assert json.loads(file.read_text()) == {"autoCompactWindow": 300000, "modelSettings": haiku}
+    assert b"settings.local" not in run(repo, "git", "status", "--porcelain", "-uall")
+
+    file.write_text('{"model": "opus", "modelSettings": {"claude-haiku-5-5": {"effortLevel": "low"}}}')
+    start()
+    merged = json.loads(file.read_text())
+    assert merged == {"model": "opus", "autoCompactWindow": 300000, "modelSettings": {
+        "claude-haiku-5-5": {"autoCompactWindow": 100000, "effortLevel": "low"}}}, merged
+    for kept in ('{"autoCompactWindow": 500000}', "{not json", "[]"):
+        file.write_text(kept)
+        start()
+        assert file.read_text() == kept, kept
+
+
 def test_settings(repo: Path, hook: Path, stock: bytes) -> None:
     """A new file has the settings; any other file is kept and told what it lacks."""
     deny = ["mcp__claude-artifacts", "mcp__plugin_claude-platform_docs", "mcp__easel", "NotebookEdit", "WrapUp"] + [
@@ -213,7 +244,8 @@ def test_settings(repo: Path, hook: Path, stock: bytes) -> None:
             "create_trigger", "update_trigger", "delete_trigger", "fire_trigger", "get_trigger", "list_triggers",
             "list_computer_folders", "request_computer_folder")]
     keys = {"skillListingMaxDescChars": 120, "disableClaudeAiConnectors": True, "enableArtifact": False,
-            "enableWorkflows": False, "autoCompactWindow": 200000}
+            "enableWorkflows": False, "autoCompactWindow": 400000,
+            "modelSettings": {"claude-haiku-5-5": {"autoCompactWindow": 100000}}}
     data = json.loads(stock)
     assert keys.items() <= data.items() and data["permissions"] == {"deny": deny}
     assert data["env"] == {"CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH": "2"}  # lets a worker start its scout
@@ -346,5 +378,5 @@ def test_grill_me(base: Path) -> None:
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp, ThreadPoolExecutor() as pool:
-        for done in [pool.submit(test, Path(tmp)) for test in (test_update, test_grill_me)]:
+        for done in [pool.submit(test, Path(tmp)) for test in (test_update, test_grill_me, test_local_compaction)]:
             done.result()
