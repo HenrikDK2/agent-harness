@@ -20,6 +20,7 @@ Map the entire stack. Deeply trace callers, dependencies, state and boundaries. 
 - Weak typing, invalid states, inconsistent errors and hidden fallbacks.
 - Unnecessary functional restrictions, artificial limits and hardcoded policy assumptions.
 - Dead code, unused dependencies, exports, configuration and assets.
+- Resource leaks, stale caches and inconsistent lifecycle handling.
 - Excessive rebuild fan-out, initialization costs and hot-path work.
 - Redundant tests, expensive fixtures and temporary documentation.
 
@@ -30,15 +31,20 @@ Deduplicate by root cause; rank by impact and risk. Complete initial discovery b
 - Follow [planning](../rules/planning.md). Use the fewest suitable workers within the harness cap. Reuse owners for related batches; reserve disjoint paths and resources. Integrate shared glue once.
 - Establish missing behavioral coverage before risky changes. Separate mechanical moves from behavioral changes.
 - Reject speculative restructuring, complexity displacement and unsupported improvement claims.
+- Make routine reversible decisions autonomously. Escalate only consequential changes or genuine blockers.
 
 ## 4. Refactor
 - **Extend before creating.** Reuse canonical tools, APIs, components and shared functionality.
 - Complete migrations end-to-end. Remove superseded paths rather than retaining parallel implementations; preserve required compatibility.
 - Keep components cohesive, strongly typed and independently testable. Make invalid states unrepresentable where practical.
+- Establish explicit state and resource ownership; eliminate stale caches, leaks and inconsistent lifecycle handling.
+- Simplify public interfaces, configuration, defaults, units and error handling. Maintain one canonical source for each contract.
 - Separate stable shared contracts from frequently changing implementation. Prefer shallow dependency graphs and focused modules.
 - Split by responsibility and rebuild cost, never arbitrary line counts. Eliminate unnecessary indirection without duplicating functionality.
 - Remove unused code, exports, dependencies, configuration and assets after verifying direct and indirect consumers.
+- Reduce dependency weight and unnecessary feature activation; verify supported platforms, build profiles and feature combinations before removal.
 - Remove unjustified or unapproved project-specific functional restrictions and arbitrary limits; preserve legitimate security, correctness and performance safeguards.
+- Preserve serialization compatibility and deterministic behavior where required.
 - Enforce recurring architectural rules through existing compiler, lint and lightweight contract checks.
 - Avoid unrelated rewrites and abstractions without demonstrated value.
 
