@@ -6,6 +6,7 @@
 - **Values:** no meaning from position alone (except `x`, `y`, `z`), no counting into lists, no settings inside strings. Write one thing one way; show units; optional settings get sensible defaults.
 - **Errors:** say plainly what is wrong, where, what to write instead.
 - **Less code**: fewer things to say, values to type, repeats; never shorter names or crowded lines.
+- **Clear steps:** blank line between steps; build a value once, in place; return named fields, not tuples; success and failure side by side; no needless copies.
 - **SDKs ([agent-api](agent-api.md)):** overview and domain card first; expose on the facade, update card and Runtime Gotchas, extend `api_card_sync`.
 - **Design note** (new subsystem/hot path), <40 lines: tradeoffs, sources for outside facts, host invariants (coords, packed fields, ownership, budgets), runtime mechanics (cache, locks, allocs, barriers, `O(N)`). Skeptic pass first.
 - **Edge cases** of new code: list applicable ones, expected results; test each: missing/empty/zero; one; the limit and one past it; duplicates; invalid input; failure or cancel halfway; retry; concurrent use; restart/reload; old data and settings; other platforms.
