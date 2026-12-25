@@ -1,24 +1,30 @@
 # Performance
 
-Claims require measured profiler/benchmark numbers; every item needs a test or metric.
+Every claim needs measured numbers; every item needs a test or metric.
 
-- **Zero steady-state allocations:** count per thread after warmup on hot paths; assert 0 unexpected allocations across N iterations.
-- **Worst, not average:** judge p95/p99 latency, lag, and max work count—not just mean.
-- **Flat scaling:** per-request/frame CPU, wakeups, and memory stay bounded as size grows (test `sparse`, `dense`, `worst-case`, `boundary`).
-- **Simulated vs. real hardware:** VM/software numbers are A/B evidence only; never claim real-hardware absolutes without measuring real hardware.
-- **Locks & copies:** no hot-path lock, redundant copy, or full recompute/repaint without measured reason.
-- **Opt switches:** gate speculative opts behind a flag; verify equivalence. Before/after vs. base only when the brief gives metric and baseline.
-- **Separate cold start:** report startup/first iteration separately from steady state.
-- **Parallel timing:** run changed tests twice in parallel under load; flag any `>=1 s`.
+## Hot paths
 
-**Siblings:** list other per-request/frame/event hot paths checked. **Research:** ask a [scout](../roles/scout.md) only when a fact is missing (no project names or internal paths). Run [SOTA audit](sota-audit.md) only on user-requested optimization.
+- **Unobserved work costs nothing:** never render, simulate, compute, load or poll what nobody can see, hear or otherwise observe. Exceptions: visible side effects (shadows, reflections) and results that must stay correct, in their cheapest correct form. Observation never changes results; resume without jumps or replay.
+- **Zero steady-state allocations:** after warmup, count per thread and assert 0 across N iterations.
+- **Flat scaling:** CPU, wakeups and memory per request/frame stay bounded as size grows. Test `sparse`, `dense`, `worst-case`, `boundary`.
+- **No waste:** no lock, redundant copy, or full recompute/repaint without a measured reason.
+- **Speculative optimizations:** gate behind a flag; verify equivalence.
+- **Siblings:** list the other hot paths you checked.
+
+## Measuring
+
+- Judge p95/p99 latency, lag and maximum work, not the mean.
+- Report startup and first iteration separately.
+- VM/software numbers are A/B evidence only; real-hardware claims need real hardware.
+- Compare with base only when the brief gives metric and baseline. Report units, baseline, candidate, delta, pass.
+- Run changed tests twice in parallel under load; flag any `>=1 s`.
+
+[Scouts](../roles/scout.md) only for missing facts, without project names or internal paths. [SOTA audit](sota-audit.md) only for user-requested optimization.
 
 ## Lock-in & regression protection
-Three layers prevent silent regressions:
-1. **Executable guards:** CI counter/structural tests (allocs, I/O/work/copy counts, flat scaling, lock-free path) + warm-runner A/B benchmarks when locked hot paths change.
-2. **Invariants doc (`docs/architecture/performance-invariants.md`):** `ID / file:line | Technique & why | Measured gain | Guard test / baseline`.
-3. **Inline `PERF:` marker:** greppable comment pointing to invariant ID + guard test.
 
-**Change rule:** preserve locked opts by default; modifying/removing requires flagging in brief/`bin/branch contract`, green guards (or `lead`/user approval with equal-or-better measured replacement), and updating `performance-invariants.md`.
+1. **Executable guards:** CI tests for allocations, I/O, work and copy counts, flat scaling and lock-free paths; warm-runner A/B benchmarks when locked hot paths change.
+2. **`docs/architecture/performance-invariants.md`:** `ID / file:line | Technique & why | Measured gain | Guard test / baseline`.
+3. **Inline `PERF:` marker:** names the invariant ID and guard test.
 
-**Benchmark report:** table of units, baseline, candidate, delta, pass.
+Preserve locked optimizations. To change one, flag it in the brief/`bin/branch contract`, keep guards green (or get `lead`/user approval with an equal-or-better measured replacement), and update the invariants doc.
