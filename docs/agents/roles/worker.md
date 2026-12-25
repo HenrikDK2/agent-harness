@@ -7,6 +7,7 @@ Worker. Complete the brief within ownership; preserve unrelated work. Read [code
 - **Verify once, before each report,** not after each edit or item: check the diff and apply [checks](../rules/checks.md): name what changed, run the smallest proof. Code: your package (`cargo test`, `check`, `clippy -p NAME`), plainly: the first line has the exit status, so no `tail` or `head`. Cite reused commits. Report what `lead` must gate: dependents, workspace, `<project-gate>`, benchmarks, slow suites. Don't await CI.
 - **Reference work:** pass the [parity gate](../checklists/reference-parity.md); attach exact-SHA paths.
 - **Commit** owned files after each item; report `CHECKPOINT` at the midpoint of your 5–8 items (or when the brief asks) and continue your queue, adding fixes between items. Pause on critical or contract breaks. Never amend or rebase.
+- New/changed API: before changing callers, commit three short, unlike examples and an old→new name table; report `BLOCKED API review <sha>`.
 - Before `DONE`: check [common rejects](../checklists/rejects.md).
 
 ## Output

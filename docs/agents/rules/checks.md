@@ -12,6 +12,7 @@ Run a check only when its result can differ. Unsure: run. Never skip, loosen or 
    - Code: the changed package's tests once, after all edits, before the report. Dependents and the full suite belong to the lead's gate.
 3. After a failure, rerun only what failed; then the package's tests once more only if code changed.
 4. A pass holds while code, command and environment are the same: report it with its commit; don't repeat it. Requirements for exact-SHA evidence still apply.
+5. Before running, delete your stale build output; keep used caches.
 
 ## The command wrapper
 

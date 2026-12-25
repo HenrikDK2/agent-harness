@@ -29,7 +29,7 @@ def snapshot(upstream: Path) -> None:
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT/name, dest, follow_symlinks=False)
     run(upstream, "git", "add", "-A")
-    run(upstream, "git", "-c", "user.name=T", "-c", "user.email=t@example.org", "commit", "-m", "new")
+    run(upstream, "git", "-c", "user.name=T", "-c", "user.email=t@example.org", "commit", "--allow-empty", "-m", "new")
 
 
 def each(work, items) -> None:

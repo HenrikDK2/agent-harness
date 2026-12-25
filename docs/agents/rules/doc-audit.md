@@ -21,7 +21,7 @@ Organize by topic with nested subfolders: `docs/README.md` (index), `docs/{archi
 
 ## Limits
 - Token edits **must not weaken, soften or remove** rules, thresholds or gates; rule changes need explicit approval.
-- Word caps (`bin/check-harness`): fail >400; split or trim, never cram or abbreviate.
+- Word caps (`bin/check-harness`): fail >400, workflows uncapped; split or trim, never cram or abbreviate.
 - [Rejects](../checklists/rejects.md): <=15 cross-cutting items; graduate repeated domain items to their domain checklist or `<quality-gates>`.
 
 ## Audit

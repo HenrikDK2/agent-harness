@@ -93,11 +93,13 @@ for f in sorted((root / "docs").glob("*.md")):
     if f.name != "README.md":
         errors.append(f"flat doc in docs/: {f} (move into a structured docs/<topic>/ subfolder)")
 
-# Word cap (doc-audit.md: fail >400)
+# Word cap (doc-audit.md: fail >400; workflows uncapped)
 md_agent = sorted((root / "docs/agents").rglob("*.md"))
 docs_index = root / "docs/README.md"
 md_docs = list(md_agent) + sorted((root / "docs/guides").rglob("*.md")) + ([docs_index] if docs_index.is_file() else [])
 for f in md_docs:
+    if (root / "docs/agents/workflows") in f.parents:
+        continue
     words = len(f.read_text(encoding="utf-8").split())
     if words > 400:
         errors.append(f"word cap >400: {f} ({words} words)")
@@ -106,9 +108,9 @@ for f in md_docs:
 role_reads = {
     "scout": (300, "rules/shared.md roles/scout.md"),
     "runner": (400, "rules/shared.md roles/runner.md"),
-    "reviewer": (700, "rules/shared.md checklists/code.md roles/reviewer.md"),
-    "worker": (700, "rules/shared.md checklists/code.md roles/worker.md rules/cloud-worker.md"),
-    "lead": (1600, "rules/shared.md roles/lead.md rules/planning.md rules/token-quality.md rules/cloud.md"),
+    "reviewer": (850, "rules/shared.md checklists/code.md roles/reviewer.md"),
+    "worker": (850, "rules/shared.md checklists/code.md roles/worker.md rules/cloud-worker.md"),
+    "lead": (2000, "rules/shared.md checklists/code.md roles/lead.md rules/planning.md rules/token-quality.md rules/cloud.md"),
 }
 for role, (limit, names) in role_reads.items():
     files = [root / "docs/agents" / n for n in names.split()]

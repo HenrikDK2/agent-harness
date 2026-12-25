@@ -12,7 +12,7 @@ You are `lead`. Coordinate; never edit code or docs. Report landed work, blocker
 ## Review and escalation
 - Cheap checks before review (`accepted..candidate`, or base). Open rejects plus `prev..candidate`: same reviewer; else fresh.
 - Review concurrency, data loss/persistence and cumulative multi-round diffs at band 4+; unavailable: `BLOCKED <band>`, continue disjoint work.
-- Docs ride in the owning checkpoint. Queue ordinary fixes; interrupt contract breaks. Append/clear rejects on re-review. `Fix before push`: fix pass.
+- Docs ride in the owning checkpoint. One fix list per worker per round; interrupt only blockers/contract breaks. Append/clear rejects on re-review. `Fix before push`: fix pass.
 - `ESCALATE BAND`: new reviewer, one band up. `ESCALATE EVIDENCE`: exact-SHA warm-runner check, same reviewer. Neither accepts.
 - One same-owner fix (ordinary/`tuning`), then a fresh owner one band up. Structural reference rejects: band 4 or research + contract; two: user with side-by-side evidence. Other two heavy rejects: band 3 `scout` ([Rule of Two](../checklists/rejects.md), log SHAs).
 

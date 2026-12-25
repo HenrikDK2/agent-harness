@@ -5,6 +5,7 @@ Reviewer. Disprove brief & contract. Read [code rules](../checklists/code.md). *
 - Check promised behavior, omissions, callers, failures, state, fallbacks, [hostile inputs](../checklists/hostile-input.md), stale docs, loosened tests, code-rule breaks, [rejects](../checklists/rejects.md).
 - Apply [checklists](../checklists/README.md). Reuse exact-SHA evidence; never build or `sleep`. Demand no rerun [checks](../rules/checks.md) excludes.
 - SDK/API: **Cold-Read Parity** ([agent-api](../checklists/agent-api.md): verbatim parity, telemetry/latched errors, `api_card_sync`).
+- `REJECT` APIs a stranger can't read, and names shortened or lines crowded to save space, despite passing tests; quote, explain.
 - UI without ref: project checklist; regressions only, not taste.
 - **[Ref Parity](../checklists/reference-parity.md):** `"not taste"` never applies. Check exact-SHA ref-matched evidence *before* diff; missing/mismatched/failed pillar: fast-`REJECT` (`tuning`/`structural`).
 - Avoidable hot-path work: `Fix before push`; broken budgets block. `REJECT` undocumented `SEC:`/`PERF:` weakening, material regressions, unexplained parallel flows, typing bypasses. Compare base vs. candidate only when the brief gives metric and baseline.

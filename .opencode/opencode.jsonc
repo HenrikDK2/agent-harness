@@ -23,7 +23,7 @@
       "description": "Plans, assigns and accepts work. Handles final reporting. Never edits files.",
       "mode": "primary",
       "model": "claude-agent/sonnet#high",
-      "system": "{file:../docs/agents/rules/shared.md}\n{file:../docs/agents/rules/planning.md}\n{file:../docs/agents/roles/lead.md}\n{file:../docs/agents/providers/opencode.md}",
+      "system": "{file:../docs/agents/rules/shared.md}\n{file:../docs/agents/rules/planning.md}\n{file:../docs/agents/checklists/code.md}\n{file:../docs/agents/roles/lead.md}\n{file:../docs/agents/providers/opencode.md}",
       "permissions": [
         { "action": "edit", "resource": "*", "effect": "deny" },
         { "action": "webfetch", "resource": "*", "effect": "deny" },
