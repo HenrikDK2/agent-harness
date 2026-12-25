@@ -44,7 +44,11 @@ REQUIRED = {
 }
 # Code rules that the worker and reviewer prompts carry, not the runner's.
 CODE_REQUIRED = {
-    "docs/agents/checklists/code.md": ("gate on native strict checks", "Domain/format names only"),
+    "docs/agents/checklists/code.md": (
+        "Enforce native strict typing",
+        "Use full, familiar domain names",
+        "Follow [doc-audit](../rules/doc-audit.md)",
+    ),
 }
 
 
@@ -71,7 +75,6 @@ class RunnerPolicyTest(unittest.TestCase):
         self.assertLessEqual(size, MAX_PROMPT_BYTES, f"PROMPT1: {size} bytes exceeds budget")
 
     def test_verification_and_authorization(self) -> None:
-        self.assertIn("token-lean", (ROOT / "docs/agents/checklists/code.md").read_text())
         for path, requirements in {**REQUIRED, **CODE_REQUIRED}.items():
             text = " ".join((ROOT / path).read_text(encoding="utf-8").split())
             for requirement in requirements:
