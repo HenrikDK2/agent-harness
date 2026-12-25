@@ -1,68 +1,111 @@
 # Refactor
 
-Lazy-loaded, resumable workflow; never auto-start. Skip intro if requested.
+User-triggered, lazy-loaded and resumable. Never auto-start.
 
 ## Contract
+
 - Ask scope and rounds (default: whole repository, unlimited).
 - Default `refactor+verify`; also `report-only`. Confirm breaking changes and protected paths.
-- Preserve intended behavior, contracts, data compatibility, visual fidelity and performance. Never reduce unique regression protection or weaken gates.
+- Preserve intended behavior, contracts, data compatibility, visual fidelity, performance and unique regression protection.
 - “Stop audits”: finish fixes. “Report only”: no edits. “Stop all work”: stop safely.
 - Keep state and evidence gitignored, outside build outputs.
 
-## 1. Baseline and map
-Pin branch, worktree and baseline SHA. Record existing failures, relevant behavior, performance, test count, build times and iteration costs.
+## 1. Baseline and planning
 
-Use deterministic tools to inventory modules, dependencies, public interfaces, configuration, tests and docs. Map shared ownership and critical boundaries before dispatch. Reuse existing architecture documentation, measurements and evidence; never repeat unchanged discovery.
+Pin branch, worktree and baseline SHA. Preserve unrelated work. Record existing failures, behavior, performance, test count, build times and iteration costs.
 
-## 2. Targeted discovery
-Audit independent areas in parallel; trace callers, dependencies, state and boundaries. Identify:
+Use deterministic tools and existing documentation to map modules, dependencies, interfaces, configuration, tests, docs and shared ownership.
+
+Recommend the worker count and present the split:
+
+| Worker | Audit area or responsibility | Ownership | Dependencies |
+| --- | --- | --- | --- |
+
+Explain the trade-off between throughput, quality, token usage and contention. Include reviewer and runner capacity.
+
+Ask how many workers the user wants. Wait for approval before dispatch. No fixed or default worker count. Skip questions already answered.
+
+## 2. Persistent goal
+
+Before dispatch, create a project-specific persistent `/goal` containing:
+- Scope, rounds, mode and completion criteria.
+- Refactor priorities and project-specific requirements.
+- Approved workers, responsibilities and resource allocation.
+- Preservation requirements, verification and measurable objectives.
+- Protected files, authorized branches and reporting.
+
+Link this workflow instead of repeating its rules. Explicit user requirements override workflow defaults.
+
+If persistent goals are unavailable, provide the full goal prompt and retain it in resumable state.
+
+Re-read the goal after compaction, replacement or resume. Never silently change scope, worker limits or acceptance criteria. Keep the goal active until completion is proven.
+
+## 3. Discovery
+
+Audit independent areas in parallel. Deeply trace callers, dependencies, state and boundaries. Identify:
+
 - Duplicate implementations, tools, APIs and sources of truth.
 - Coupling, circular dependencies, poor cohesion and misplaced responsibilities.
-- Unnecessary abstractions, wrappers, public interfaces and dependencies.
+- Unnecessary abstractions, wrappers, interfaces and dependencies.
 - Weak typing, invalid states, hidden errors and inconsistent fallbacks.
 - Unjustified functional restrictions, artificial limits and policy assumptions.
-- Dead code, stale caches, resource leaks and lifecycle inconsistencies.
-- Excessive rebuild fan-out, initialization costs and hot-path work.
+- Dead code, stale caches, leaks and lifecycle inconsistencies.
+- Rebuild fan-out, initialization costs and excessive hot-path work.
 - Redundant tests, expensive fixtures and temporary documentation.
 
-Deduplicate by root cause. Prioritize improvements by impact, effort and risk. Begin ready independent batches once their discovery and shared contracts are settled; continue auditing other areas concurrently.
+Deduplicate by root cause. Rank by impact, effort and risk. Begin ready independent batches once discovery and shared contracts are settled; audit remaining areas concurrently.
 
-## 3. Dispatch and execution
-- Follow [planning](../rules/planning.md). Group related findings, use the fewest suitable workers, reuse owners and reserve disjoint write paths and resources.
+Reuse valid existing evidence. Never repeat unchanged discovery.
+
+## 4. Dispatch
+
+Lead coordinates; never implements or builds. Follow [planning](../rules/planning.md).
+
+- Group related findings. Use the fewest suitable workers within the approved allocation. Reuse productive owners; reserve disjoint write paths and resources.
 - Brief each batch with root cause, canonical owner, affected consumers, invariants, expected gain and acceptance proof.
-- Resolve foundational dependencies first. Integrate shared glue once; avoid overlapping discovery and duplicated work.
-- Establish missing behavioral coverage before risky changes. Separate mechanical moves from behavioral changes.
-- Make routine reversible decisions autonomously. Escalate only consequential changes or genuine blockers.
+- Resolve foundational dependencies first. Integrate shared glue once.
+- Establish missing behavioral coverage before risky changes. Separate mechanical moves from behavioral fixes.
+- Investigate stalls immediately. Before replacing an owner, preserve completed work, next action, failed attempts, traps and commands.
+- Workers report to lead; reviewers and runners remain independent.
+- Decide routine reversible choices autonomously. Escalate only consequential decisions or genuine blockers. Ask before increasing worker capacity.
 
-## 4. Refactor
-- **Extend before creating.** Reuse canonical tools, APIs, components and shared functionality.
-- Complete migrations end-to-end; remove superseded paths while preserving required compatibility.
-- Prefer cohesive, strongly typed, independently testable modules and explicit state/resource ownership. Make invalid states unrepresentable where practical.
+## 5. Refactor
+
+- **Extend before creating.** Reuse canonical tools, APIs, components and shared functionality. Complete consumer migrations and remove superseded paths while preserving required compatibility.
+- Prefer cohesive, strongly typed, independently testable modules. Make invalid states unrepresentable and ownership explicit where practical.
 - Separate stable shared contracts from frequently changing implementation. Keep dependencies shallow; split by responsibility and rebuild cost, not arbitrary line counts.
-- Simplify interfaces, configuration, defaults, units and error handling. Maintain one source per contract.
-- Remove unused code, exports, dependencies, configuration and assets. Verify indirect consumers, supported platforms, profiles and feature combinations.
+- Simplify interfaces, configuration, defaults, units and errors. Maintain one source per contract.
+- Remove unused code, exports, dependencies, configuration and assets. Reduce dependency weight and unnecessary feature activation.
+- Verify indirect consumers, supported platforms, profiles and feature combinations.
 - Remove unjustified project-specific functional restrictions and arbitrary limits; preserve legitimate safeguards.
 - Preserve serialization compatibility and determinism where required.
 - Enforce recurring issues through existing compiler, lint and lightweight contract checks. Reject speculative abstractions and complexity displacement.
 
-## 5. Tests and documentation
-- Audit tests by behavior, failure mode, effectiveness, compilation/execution cost and maintenance value.
-- Delete redundant, obsolete and ineffective tests. Consolidate equivalent cases, fixtures and compatible test binaries. Prefer compile-time guarantees and cheaper tests where protection is equivalent.
+## 6. Tests and documentation
+
+- Audit tests by behavior, failure mode, effectiveness, cost and maintenance value.
+- Delete redundant, obsolete and ineffective tests. Consolidate equivalent cases, fixtures and compatible test binaries. Prefer compile-time guarantees and cheaper equivalent protection.
 - Preserve unique regression, contract, failure-path, boundary, security and concurrency coverage. Never delete tests merely because they fail or are slow.
-- Identify surviving protection for removals; use targeted mutation testing when uncertain. Independently review removals and measure suite size, binaries, build and execution time.
+- Identify surviving protection for every removal. Use targeted mutation testing when uncertain. Independently review removals and measure suite size, binaries, build and execution time.
 - Delete temporary research, reports, completed plans, obsolete roadmaps, handoffs, summaries, benchmark dumps and scratch files.
-- Remove stale and duplicate docs. Preserve open work and lasting decisions in canonical pages; repair links and indexes per [doc-audit](../rules/doc-audit.md). Keep future temporary material outside tracked files.
+- Remove stale and duplicate docs. Preserve open work and lasting decisions in canonical pages; repair links and indexes per [doc-audit](../rules/doc-audit.md).
+- Keep future temporary material outside tracked files.
 
-## 6. Pipelined verification
-- Follow [checks](../rules/checks.md). Run the smallest relevant proof after a batch, not after every edit. Reuse valid unchanged evidence.
+## 7. Pipelined verification
+
+- Follow [checks](../rules/checks.md). Run the smallest relevant proof after each batch, not each edit. Reuse valid unchanged evidence.
 - Independent reviewers audit immutable SHAs, migrated consumers, removals, architectural boundaries and equivalence while workers continue independent work.
-- Fix rejected changes with the same owner where appropriate. Avoid restarting discovery or spawning replacement workers unnecessarily.
-- Measure claimed gains on matched workloads; isolate cold builds from live state. Batch accepted changes into warm integration gates before push.
-- Reject regressions, missing evidence, unsupported gains and incomplete migrations. Handle behavioral fixes separately.
+- Reject regressions, missing evidence, unsupported gains and incomplete migrations.
+- Return fixes to the same owner where appropriate; avoid restarting discovery or spawning replacements unnecessarily.
+- Measure claimed gains on matched workloads. Isolate cold builds from live state.
+- Batch accepted changes into warm integration gates before authorized pushes. Never weaken checks or hide failures.
 
-## 7. Report and resume
-Record coverage, findings, evidence, assignments, removed code/docs/tests, verification, status and SHAs. Preserve deferred and rejected findings with reasons.
+## 8. Reporting and resume
 
-Reconcile with Git on resume. Never repeat accepted work. Measure accepted throughput, rework and iteration time; adjust concurrency when contention outweighs progress.
+Report verified improvements, remaining findings, removed code/docs/tests, before/after metrics, blockers and SHAs. Preserve deferred and rejected findings with reasons.
 
-Finish at the requested rounds or when full coverage reveals no justified refactor remaining. Never invent work to fill another round.
+Reconcile goal, state and Git on resume. Never repeat accepted work.
+
+Monitor accepted throughput, rework, iteration time and resource contention. Adjust assignments within the approved allocation; prioritize the largest measured bottleneck.
+
+Finish at the requested rounds or when full coverage reveals no justified refactor remaining. Complete pending verification before declaring done. Never invent work to fill another round.
