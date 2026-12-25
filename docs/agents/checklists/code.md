@@ -1,17 +1,28 @@
 # Code rules
 
-- **Reuse** features, state, APIs and flows; justify parallel paths.
-- **APIs** (functions, commands, settings, formats, small languages, errors), new or changed: someone who knows the field, not the project, says what each line does without lookup; else change the API, not docs. Don't rewrite old ones.
-- **Names:** whole, common field words (`radius` not `r`, `height` not `h`), one per thing, the full usual one. Domain/format names only; never `utils`/`helpers`/`misc`/`common`. Short only if universal in language/field (`x`, `y`, `z`, units, `id`, `url`).
-- **Values:** no meaning from position alone (except `x`, `y`, `z`), no counting into lists, no settings inside strings. Write one thing one way; show units; optional settings get sensible defaults.
-- **Errors:** say plainly what is wrong, where, what to write instead.
-- **Less code**: fewer things to say, values to type, repeats; never shorter names or crowded lines.
-- **Clear steps:** blank line between steps; build a value once, in place; return named fields, not tuples; success and failure side by side; no needless copies.
-- **SDKs ([agent-api](agent-api.md)):** overview and domain card first; expose on the facade, update card and Runtime Gotchas, extend `api_card_sync`.
-- **Design note** (new subsystem/hot path), <40 lines: tradeoffs, sources for outside facts, host invariants (coords, packed fields, ownership, budgets), runtime mechanics (cache, locks, allocs, barriers, `O(N)`). Skeptic pass first.
-- **Edge cases** of new code: list applicable ones, expected results; test each: missing/empty/zero; one; the limit and one past it; duplicates; invalid input; failure or cancel halfway; retry; concurrent use; restart/reload; old data and settings; other platforms.
-- **Correctness:** separate missing from invalid/[untrusted input](hostile-input.md). Check bounds, overflow, `cap+1`. Surface errors. Stage before commit; prove rollback. Fix in-scope siblings and caches; flag others.
-- Hot paths (per frame or request, I/O, cache): follow [performance](performance.md). Keep `SEC:`/`PERF:` markers, docs and guards unless approved.
-- **Tests:** cover shared state, pipelines and hot paths together; add tests failing without the fix; **ratchet** mechanical fixes with a static or contract test.
-- **Strict typing:** gate on native strict checks (TS `strict`, no `any`; Rust with targeted Clippy). No new violations, loosening or legacy rewrites. Distinct types for IDs/units; enums for exclusive states; validate external data at boundaries; justify bypasses.
-- Same commit: update owning docs and all refs to changed rules, names and numbers; escalate protected files to `lead`. Docs stay token-lean ([doc-audit](../rules/doc-audit.md)). No incremental caches in ephemeral worktrees (`CARGO_INCREMENTAL=0`).
+## Design and readability
+
+- Reuse existing features, state, APIs and flows. Justify parallel paths.
+- New or changed APIs (functions, commands, settings, formats, languages, errors) must be understandable to a domain expert unfamiliar with the project. Fix unclear APIs, not their documentation. Leave unrelated legacy APIs alone.
+- Use full, familiar domain names: `radius`, not `r`. One name per concept. Only universal abbreviations; never `utils`, `helpers`, `misc` or `common`.
+- Use named values, explicit units and sensible optional defaults. No positional meaning except coordinates, counting into lists or settings encoded in strings. Express each concept once.
+- Reduce code, repetition and required values, not name length or whitespace. Separate steps with blank lines, construct values once in place, return named fields instead of tuples, keep success and failure together, and avoid needless copies.
+
+## Correctness and performance
+
+- Explain errors plainly: what is wrong, where and what to write instead.
+- Distinguish missing, invalid and [untrusted input](hostile-input.md). Check bounds, overflow and `cap+1`. Surface errors, stage changes before committing state and prove rollback. Fix in-scope siblings and caches; flag others.
+- Enforce native strict typing (TS `strict`, no `any`; Rust targeted Clippy). Distinct ID/unit types, enums for exclusive states, boundary validation. Justify bypasses. No new violations, weakened checks or legacy rewrites.
+- Follow [performance](performance.md) for hot paths, I/O and caches. Preserve `SEC:`/`PERF:` markers, docs and guards unless approved.
+
+## Verification
+
+- List applicable edge cases and expected outcomes; test each: missing, empty, zero, one, limit, limit+1, duplicates, invalid input, partial failure/cancellation, retry, concurrency, restart/reload, legacy data/settings and other platforms.
+- Test shared state, pipelines and hot paths together. Regression tests must fail without the fix. Ratchet mechanical fixes with static or contract tests.
+- New subsystems and hot paths require a skeptical pre-implementation design note (<40 lines): trade-offs, external sources, host invariants (coordinates, packed fields, ownership, budgets) and runtime mechanics (caches, locks, allocations, barriers, complexity).
+
+## Integration
+
+- [SDKs](agent-api.md): read overview and domain card first; expose through the facade, update the card and Runtime Gotchas, extend `api_card_sync`.
+- Update owning docs and references to changed rules, names and numbers in the same commit. Follow [doc-audit](../rules/doc-audit.md); escalate protected files to lead.
+- Disable incremental compilation in ephemeral worktrees (`CARGO_INCREMENTAL=0`).

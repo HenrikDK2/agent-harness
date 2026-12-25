@@ -4,6 +4,7 @@ User-triggered, lazy-loaded and resumable. Never auto-start.
 
 ## Contract
 
+- Follow [code rules](../checklists/code.md) throughout discovery, implementation and review. Lead, workers and reviewers must read them.
 - Ask scope and rounds (default: whole repository, unlimited).
 - Default `refactor+verify`; also `report-only`. Confirm breaking changes and protected paths.
 - Preserve intended behavior, contracts, data compatibility, visual fidelity, performance and unique regression protection.
@@ -18,7 +19,7 @@ Use deterministic tools and existing documentation to map modules, dependencies,
 
 Recommend the worker count and present the split:
 
-| Worker | Audit area or responsibility | Ownership | Dependencies |
+| Worker | Responsibility | Ownership | Dependencies |
 | --- | --- | --- | --- |
 
 Explain the trade-off between throughput, quality, token usage and contention. Include reviewer and runner capacity.
@@ -31,19 +32,20 @@ Before dispatch, create a project-specific persistent `/goal` containing:
 - Scope, rounds, mode and completion criteria.
 - Refactor priorities and project-specific requirements.
 - Approved workers, responsibilities and resource allocation.
-- Preservation requirements, verification and measurable objectives.
+- Code-rule compliance, preservation requirements, verification and measurable objectives.
 - Protected files, authorized branches and reporting.
 
-Link this workflow instead of repeating its rules. Explicit user requirements override workflow defaults.
+Link this workflow and the code rules instead of duplicating them. Explicit user requirements override workflow defaults.
 
 If persistent goals are unavailable, provide the full goal prompt and retain it in resumable state.
 
-Re-read the goal after compaction, replacement or resume. Never silently change scope, worker limits or acceptance criteria. Keep the goal active until completion is proven.
+Re-read the goal after compaction, replacement or resume. Never silently change scope, worker limits or acceptance criteria.
 
 ## 3. Discovery
 
 Audit independent areas in parallel. Deeply trace callers, dependencies, state and boundaries. Identify:
 
+- Violations of the code rules, including unclear APIs, naming, values and unnecessary code.
 - Duplicate implementations, tools, APIs and sources of truth.
 - Coupling, circular dependencies, poor cohesion and misplaced responsibilities.
 - Unnecessary abstractions, wrappers, interfaces and dependencies.
@@ -53,16 +55,16 @@ Audit independent areas in parallel. Deeply trace callers, dependencies, state a
 - Rebuild fan-out, initialization costs and excessive hot-path work.
 - Redundant tests, expensive fixtures and temporary documentation.
 
-Deduplicate by root cause. Rank by impact, effort and risk. Begin ready independent batches once discovery and shared contracts are settled; audit remaining areas concurrently.
+Record code-rule violations with exact locations and the relevant rule. Deduplicate by root cause; rank by impact, effort and risk. Avoid cosmetic or speculative rewrites.
 
-Reuse valid existing evidence. Never repeat unchanged discovery.
+Begin ready independent batches once discovery and shared contracts are settled; audit remaining areas concurrently. Reuse valid evidence and never repeat unchanged discovery.
 
 ## 4. Dispatch
 
 Lead coordinates; never implements or builds. Follow [planning](../rules/planning.md).
 
-- Group related findings. Use the fewest suitable workers within the approved allocation. Reuse productive owners; reserve disjoint write paths and resources.
-- Brief each batch with root cause, canonical owner, affected consumers, invariants, expected gain and acceptance proof.
+- Group related findings. Use the fewest suitable workers within the approved allocation. Reuse owners; reserve disjoint write paths and resources.
+- Brief each batch with root cause, canonical owner, affected consumers, applicable code rules, invariants, expected gain and acceptance proof.
 - Resolve foundational dependencies first. Integrate shared glue once.
 - Establish missing behavioral coverage before risky changes. Separate mechanical moves from behavioral fixes.
 - Investigate stalls immediately. Before replacing an owner, preserve completed work, next action, failed attempts, traps and commands.
@@ -71,11 +73,11 @@ Lead coordinates; never implements or builds. Follow [planning](../rules/plannin
 
 ## 5. Refactor
 
-- **Extend before creating.** Reuse canonical tools, APIs, components and shared functionality. Complete consumer migrations and remove superseded paths while preserving required compatibility.
-- Prefer cohesive, strongly typed, independently testable modules. Make invalid states unrepresentable and ownership explicit where practical.
+- **Extend before creating.** Reuse canonical functionality, migrate consumers and remove superseded paths while preserving required compatibility.
+- Apply the code rules to every changed API, interface, module and implementation. Simplify the API rather than documenting unnecessary complexity.
+- Prefer cohesive, independently testable modules and explicit state/resource ownership.
 - Separate stable shared contracts from frequently changing implementation. Keep dependencies shallow; split by responsibility and rebuild cost, not arbitrary line counts.
-- Simplify interfaces, configuration, defaults, units and errors. Maintain one source per contract.
-- Remove unused code, exports, dependencies, configuration and assets. Reduce dependency weight and unnecessary feature activation.
+- Maintain one source per contract. Remove unused code, exports, dependencies, configuration and assets. Reduce dependency weight and unnecessary feature activation.
 - Verify indirect consumers, supported platforms, profiles and feature combinations.
 - Remove unjustified project-specific functional restrictions and arbitrary limits; preserve legitimate safeguards.
 - Preserve serialization compatibility and determinism where required.
@@ -94,8 +96,8 @@ Lead coordinates; never implements or builds. Follow [planning](../rules/plannin
 ## 7. Pipelined verification
 
 - Follow [checks](../rules/checks.md). Run the smallest relevant proof after each batch, not each edit. Reuse valid unchanged evidence.
-- Independent reviewers audit immutable SHAs, migrated consumers, removals, architectural boundaries and equivalence while workers continue independent work.
-- Reject regressions, missing evidence, unsupported gains and incomplete migrations.
+- Independent reviewers audit immutable SHAs against the code rules, migrated consumers, removals, architectural boundaries and equivalence while workers continue independent work.
+- Reject new code-rule violations, regressions, missing evidence, unsupported gains and incomplete migrations.
 - Return fixes to the same owner where appropriate; avoid restarting discovery or spawning replacements unnecessarily.
 - Measure claimed gains on matched workloads. Isolate cold builds from live state.
 - Batch accepted changes into warm integration gates before authorized pushes. Never weaken checks or hide failures.
@@ -108,4 +110,4 @@ Reconcile goal, state and Git on resume. Never repeat accepted work.
 
 Monitor accepted throughput, rework, iteration time and resource contention. Adjust assignments within the approved allocation; prioritize the largest measured bottleneck.
 
-Finish at the requested rounds or when full coverage reveals no justified refactor remaining. Complete pending verification before declaring done. Never invent work to fill another round.
+Finish at the requested rounds or when full coverage reveals no justified refactor remaining. Complete pending verification before declaring done and clearing the goal. Never invent work to fill another round.
