@@ -3,6 +3,7 @@ import os
 import hashlib
 import json
 import shutil
+import socket
 from pathlib import Path
 import subprocess
 import sys
@@ -169,6 +170,36 @@ class Consumer(unittest.TestCase):
         self.assertIn("ambiguous",self.agent("context","feed",".","--budget","500"))
         self.agent("index","refresh","--file","app.rs")
         self.agent("index","status",".")
+
+    def test_open_input_pipe(self):
+        # A host may hold a command's input pipe open and never write to it: nothing may wait on it.
+        def held(*args, open_ends=os.pipe):
+            reader, writer = open_ends()
+            try:
+                return subprocess.run(("bin/agent",)+args, cwd=self.repo, env=self.env, stdin=reader,
+                                      capture_output=True, text=True, timeout=30)
+            finally:
+                os.close(reader)
+                os.close(writer)
+        for args in [("read","--as=cat"),("read","--as=head","-n","5"),("read","--as=tail"),("read","--as=nl"),
+                     ("read","--as=sed","-n","1,5p"),("find","--as=grep","purr")]:
+            self.assertNotEqual(held(*args).returncode, 0, args)
+        self.assertEqual(held("find","purr","/dev/stdin").stdout, "")
+        self.assertEqual(held("outline","/dev/stdin").stdout, "")
+        def sockets():  # Node hosts hand a child a socket, not a pipe.
+            a, b = socket.socketpair()
+            return a.detach(), b.detach()
+        self.assertNotEqual(held("read","--as=cat",open_ends=sockets).returncode, 0)
+        if shutil.which("rg"):
+            self.assertIn("lib.py", held("find","--as=rg","purr").stdout)
+        (self.repo/"test_stdin.py").write_text("import sys, unittest\nclass T(unittest.TestCase):\n"
+                                              "    def test(self): self.assertEqual(sys.stdin.read(), '')\n")
+        ran = held("run","--","python3","-m","unittest","test_stdin")
+        self.assertEqual(ran.returncode, 0, ran.stdout+ran.stderr)
+        with self.src.open() as source:
+            fed = subprocess.run(["bin/agent","read","--as=cat"], cwd=self.repo, env=self.env, stdin=source,
+                                 capture_output=True, text=True, timeout=30, check=True)
+        self.assertIn("happy animal", fed.stdout)
 
     def test_dispatch_cost(self):
         # PERF: CLI1 — count actual tool launches through the consumer shim.

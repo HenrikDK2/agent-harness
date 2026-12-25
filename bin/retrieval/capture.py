@@ -67,7 +67,7 @@ def stream(argv,out,seconds,meta,*,own=True,echo=None):
     last = b""
     end = time.monotonic()+seconds
     with selectors.DefaultSelector() as selector, subprocess.Popen(
-            argv,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,start_new_session=own) as proc:
+            argv,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,start_new_session=own) as proc:
         try:
             selector.register(proc.stdout,selectors.EVENT_READ)
             while True:

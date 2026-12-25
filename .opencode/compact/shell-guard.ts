@@ -530,7 +530,7 @@ export const checkShellCommand = (command: string, mayEdit = false, stages?: Sta
           i += 2
           piped = false
         } else {
-          piped = ch === "|" || ch === "\n" && piped && source.trim() === ""
+          piped = ch === "|" || (ch === "\n" || ch === "(") && piped && source.trim() === ""
           i += ch === "|" && src[i + 1] === "&" ? 2 : 1
         }
         if (ch === "(") level += 1

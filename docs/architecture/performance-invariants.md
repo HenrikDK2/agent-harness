@@ -3,7 +3,7 @@
 Preserve these fast paths; their guards do not rely on timing. The gain is the baseline a replacement must match.
 
 ## CLI1
-- **Where:** [`bin/agent:801`](../../bin/agent#L801)
+- **Where:** [`bin/agent:807`](../../bin/agent#L807)
 - **Technique:** One outline scan and find cleanup; no `dirname` on Python dispatch.
 - **Gain:** outline 6.36 → 4.55 ms; find 7.45 → 6.47 ms
 - **Guard:** [`test_dispatch_cost`](../../tests/agent.py#L173): installed-path launches, outline parity

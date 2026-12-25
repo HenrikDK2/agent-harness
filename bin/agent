@@ -490,6 +490,12 @@ cmd=${1:-}
 [ -n "$cmd" ] || { usage >&2; exit 2; }
 shift
 
+# A host may hold a command's input pipe open and never write to it: a lookup must not wait on it. Input
+# from "< file" stays. Write-only /dev/null makes rg and grep -r search the folder and other readers fail.
+case $cmd in
+    read | find) [ -f /dev/stdin ] || exec 0>/dev/null ;;
+esac
+
 case $cmd in
     -h | --help)
         usage

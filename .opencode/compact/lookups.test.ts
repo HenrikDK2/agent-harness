@@ -178,6 +178,13 @@ test("a refusal holds the whole command to send, and the guard takes it", () => 
   assert.equal(suggestLookups("echo x > y", where), undefined)
 })
 
+test("a search fed by a pipe into a group is not moved into bin/agent", () => {
+  for (const command of ["cat src/a.txt | (rg beta)", "cat src/a.txt | (\nrg beta)"])
+    assert.doesNotMatch(rewriteLookups(command, {root}).command, /--as=rg/, command)
+  for (const command of ["(rg beta)", "cat src/a.txt | sort\nrg beta"])
+    assert.match(rewriteLookups(command, {root}).command, /--as=rg/, command)
+})
+
 test("bin/agent that is missing or does not start is not used", () => {
   assert.equal(agentRuns(agent), true)
   assert.equal(agentRuns(path.join(temp, "no-such-agent")), false)
