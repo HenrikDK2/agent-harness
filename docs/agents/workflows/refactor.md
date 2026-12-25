@@ -5,7 +5,7 @@ Lazy-loaded, resumable workflow; never auto-start. Skip intro if requested.
 ## Contract
 - Ask scope and rounds (default: whole repository, unlimited).
 - Default `refactor+verify`; also `report-only`. Confirm breaking changes and protected paths.
-- Preserve behavior, public contracts, data compatibility, visual fidelity and performance. Never reduce unique regression protection or weaken verification gates.
+- Preserve intended behavior, public contracts, data compatibility, visual fidelity and performance. Never reduce unique regression protection or weaken verification gates.
 - “Stop audits”: finish fixes. “Report only”: no edits. “Stop all work”: stop safely.
 - Keep state and evidence gitignored, outside build outputs.
 
@@ -18,6 +18,7 @@ Map the entire stack. Deeply trace callers, dependencies, state and boundaries. 
 - Poor cohesion, coupling, circular dependencies and misplaced responsibilities.
 - Oversized modules, unnecessary abstractions and redundant wrappers.
 - Weak typing, invalid states, inconsistent errors and hidden fallbacks.
+- Unnecessary functional restrictions, artificial limits and hardcoded policy assumptions.
 - Dead code, unused dependencies, exports, configuration and assets.
 - Excessive rebuild fan-out, initialization costs and hot-path work.
 - Redundant tests, expensive fixtures and temporary documentation.
@@ -37,6 +38,7 @@ Deduplicate by root cause; rank by impact and risk. Complete initial discovery b
 - Separate stable shared contracts from frequently changing implementation. Prefer shallow dependency graphs and focused modules.
 - Split by responsibility and rebuild cost, never arbitrary line counts. Eliminate unnecessary indirection without duplicating functionality.
 - Remove unused code, exports, dependencies, configuration and assets after verifying direct and indirect consumers.
+- Remove unjustified or unapproved project-specific functional restrictions and arbitrary limits; preserve legitimate security, correctness and performance safeguards.
 - Enforce recurring architectural rules through existing compiler, lint and lightweight contract checks.
 - Avoid unrelated rewrites and abstractions without demonstrated value.
 
