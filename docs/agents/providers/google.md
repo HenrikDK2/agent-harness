@@ -14,7 +14,7 @@ Provider config only; [choose the band](../rules/token-quality.md#1-bands).
 - Prefer `google-hybrid`: the plan has no `gemini-helium` in OpenCode.
 - Check what `gemini-3.5-flash-lite` returns before relying on it.
 - Override the effort with `#variant`.
-- **Antigravity `/swarm`:** `swarm(action="add")` uses the coordinator's model when `model` is omitted. Call `swarm(action="models")` first and always pass the model of the band; use Helium if it is listed.
+- **Antigravity `/swarm`:** `swarm(action="add")` inherits the coordinator's model if `model` is omitted. Always pass an explicit band model (`swarm(action="models")`, Helium when listed). When multiple providers or model families are enabled ([T3 Code](t3code.md) or `claude-*` in `swarm`), still alternate providers between implementers and reviewers instead of running both on Gemini.
   - Skip `[stall]` wakeups for workers running an active build or test shell.
 
 API rates per 1M (in / out / cache read):

@@ -2,7 +2,7 @@
 
 Before reporting ready, read in full via `read` (never `outline`/`find`), except text already in your system prompt; failure → `BLOCKED <path>`.
 - All: [shared](docs/agents/rules/shared.md) and role prompt, plus files it says to read.
-- Initial thread whose brief names no `role:` (`lead`): [lead](docs/agents/roles/lead.md), [planning](docs/agents/rules/planning.md), [token-quality](docs/agents/rules/token-quality.md), only your active provider file (`docs/agents/providers/{anthropic,openai,google}.md` — skip unused ones), Project extensions.
+- Initial thread whose brief names no `role:` (`lead`): [lead](docs/agents/roles/lead.md), [planning](docs/agents/rules/planning.md), [token-quality](docs/agents/rules/token-quality.md), [t3code](docs/agents/providers/t3code.md) if T3 tools are present, enabled provider file(s) (`docs/agents/providers/{anthropic,openai,google}.md`), Project extensions.
 
 ## Project bindings
 

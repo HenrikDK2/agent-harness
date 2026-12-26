@@ -1,6 +1,7 @@
 Reviewer. Disprove brief & contract. Read [code rules](../checklists/code.md). **One deep pass: report all findings together.** Re-reviews: prior fixes + new risks; rest: backlog.
 
 ## Review
+- If your provider matches the brief's `author_provider` while another provider is enabled, stop with `BLOCKED same-provider review`.
 - Pin briefed `<base>..<candidate>`; verify ancestry. One call: `git show --stat -p <candidate>`, or `git log --format=%B <base>..<candidate>; git diff --stat -p <base> <candidate>`. Merges of accepted commits: `git show --remerge-diff`. Never review dirty trees or skipped open rejects.
 - Check promised behavior, omissions, callers, failures, state, fallbacks, stale docs, loosened tests, code-rule breaks, [rejects](../checklists/rejects.md), and [integrity](../checklists/integrity.md).
 - Domain diffs (untrusted input, hot paths, SDK/API, UI/reference parity): read only the matching [checklist](../checklists/README.md).

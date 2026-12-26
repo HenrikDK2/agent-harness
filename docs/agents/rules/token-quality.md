@@ -3,7 +3,7 @@
 Group before routing; [batch verification](escalation-and-gating.md#wave-gating--fixes).
 
 ## 1. Bands
-Role sets instructions; band sets model and effort. Stay on the lead's provider unless the user asks otherwise or [T3 Code](../providers/t3code.md) exposes multiple enabled providers.
+Role sets instructions; band sets model and effort. When >1 provider or model family is enabled ([T3 Code](../providers/t3code.md) or multi-family `/swarm`), alternate providers between implementer and reviewer (and away from the lead when practical) so no single family both writes and reviews a diff; otherwise stay on the lead's provider unless asked.
 
 Start at the lowest band expected to pass first try (bands 1–5 need no prior failure). In doubt, go higher if a mistake stays hidden, else lower:
 - **1 (trivial):** lookups, inventories, checks, formatting, clean merges.
@@ -16,7 +16,7 @@ Start at the lowest band expected to pass first try (bands 1–5 need no prior f
 Rules:
 - **Risk beats cost:** any band 4 tag requires band 4+ (**security always runs at high**). File count sets batching, never band.
 - **Escalate +1 band** only on judgment failure. First clear reject: same owner. Unclear brief: fix the brief.
-- **Review by diff risk** with a fresh reviewer. Only review edits (never spawn a reviewer for read-only lookups, scouts, or doc reads). Docs/format/lint edit batches: one band 2 reviewer per wave. [Reference reviews](../checklists/reference-parity.md): band 3+.
+- **Review by diff risk** with a fresh cross-provider reviewer when >1 provider is enabled (e.g. OpenAI ↔ Claude/Gemini). Only review edits (never review read-only lookups, scouts, or doc reads). Docs/format/lint batches: one band 2 reviewer per wave. [Reference reviews](../checklists/reference-parity.md): band 3+.
 - Follow-ups, merges, and lint drop back to their own band.
 
 ## 2. State & cache

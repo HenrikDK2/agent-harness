@@ -3,9 +3,10 @@
 Multi-provider host (`T3CODE_THREAD_ID`). Global skills live in `~/.agents/skills/` (`grill-me`) and hooks in `~/.agents/hooks.json`; repos optionally add `AGENTS.md`.
 
 ## Multi-provider routing
-- Call `orchestrator_capabilities` once per thread before the first `delegate_task` (again only after an error or user provider change) to inspect enabled `providers`, models, and effort `options` (`reasoningEffort` on `codex`, `effort` on `claudeAgent`, `thought_level` on `antigravity`).
+- Call `orchestrator_capabilities` once per thread before the first dispatch — even in `/swarm` — (again only after an error or user provider change) to inspect enabled `providers`, models, and effort `options` (`reasoningEffort` on `codex`, `effort` on `claudeAgent`, `thought_level` on `antigravity`).
 - Map [bands](../rules/token-quality.md#1-bands) using only enabled provider files ([Anthropic](anthropic.md), [OpenAI](openai.md), [Google](google.md)); skip disabled ones.
-- **Cross-provider review:** when >1 provider is enabled, pick a different provider for `reviewer` than the `worker` that wrote the diff, and the cheapest enabled band for `scout`/`runner`.
+- **Alternate providers:** when >1 provider is enabled, never use the same provider for both `worker` and `reviewer` (e.g. OpenAI ↔ Claude/Gemini; alternate implementers away from the lead when practical). Use the cheapest enabled band for `scout`/`runner`.
+- In `/swarm`, dispatch cross-provider workers/reviewers via `delegate_task` (or another model family from `swarm(action="models")` on the board); never let `/swarm`'s single-model default override provider alternation.
 - Always pass explicit `target: { providerInstanceId, model, options }`. Report unavailable models rather than silently switching.
 
 ## Dispatch
