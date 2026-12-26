@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { MAX_SESSION_ENTRIES, noticeHash, placeNotices } from "./logic.ts"
-import { NoticeStore } from "./notices.ts"
+import { NoticeStore, SurfaceStore } from "./notices.ts"
 
 const memory = () => {
   const rows = new Map<string, any>()
@@ -123,4 +123,66 @@ test("retries notice storage after cooldown and resets failure state on recovery
   assert.equal((await store.add("s", [say("a"), say("b"), say("c")], ["three"])).size, 3)
   assert.ok(calls > callsAfterFail)
   assert.equal(backing.rows.has("notices/v1/s"), true)
+})
+
+test("a session's surface survives restart, eviction, fork and concurrent changes", async () => {
+  const storage = memory()
+  const slow = { ...storage, get: async (key: string) => { await new Promise((done) => setImmediate(done)); return storage.get(key) } }
+  const store = new SurfaceStore(slow)
+  await Promise.all([
+    store.update("s", () => ({ role: "lead" })),
+    store.update("s", () => ({ mcpless: true })),
+    ...["a", "b"].map((name) => store.update("s", ({ selected = [] }) => ({ selected: [...selected, name] }))),
+  ])
+  const expected = { role: "lead", mcpless: true, selected: ["a", "b"] }
+  assert.deepEqual(await store.load("s"), expected)
+  assert.deepEqual(await new SurfaceStore(storage).load("s"), expected)
+  for (let i = 0; i <= MAX_SESSION_ENTRIES; i++) await store.load(`other-${i}`)
+  assert.deepEqual(await store.load("s"), expected)
+  await store.copy("s", "child")
+  await store.update("child", () => ({ mcpless: false }))
+  assert.deepEqual([(await store.load("s")).mcpless, (await store.load("child")).mcpless], [true, false])
+  assert.deepEqual([...storage.rows.keys()].sort(), ["surface/v1/child", "surface/v1/s"])
+})
+
+test("an unchanged surface costs no write, and the newest of two writes wins", async () => {
+  const storage = memory()
+  const releases: (() => void)[] = []
+  let writes = 0
+  const held = { ...storage, set: async (key: string, value: any) => {
+    writes++
+    await new Promise<void>((done) => releases.push(done))
+    await storage.set(key, value)
+  } }
+  const store = new SurfaceStore(held)
+  const both = [store.update("s", () => ({ role: "a" })), store.update("s", () => ({ role: "b" }))]
+  while (writes < 2) {
+    await new Promise((done) => setImmediate(done))
+    releases.pop()?.()
+  }
+  while (releases.length) releases.pop()!()
+  await Promise.all(both)
+  assert.equal(storage.rows.get("surface/v1/s").role, "b")
+  await store.update("s", () => ({ role: "b" }))
+  assert.equal(writes, 2)
+})
+
+test("a missing, broken or corrupt surface store never blocks a request", async (t) => {
+  t.mock.method(console, "error", () => {})
+  const fail = async () => { throw new Error("disk") }
+  for (const storage of [undefined, { get: fail, set: fail, remove: fail, scan: fail }]) {
+    const store = new SurfaceStore(storage as any)
+    await store.expire()
+    await store.update("s", () => ({ mcpless: true }))
+    assert.deepEqual(await store.load("s"), { mcpless: true })
+  }
+  const storage = memory()
+  const now = Date.now()
+  const rows = { role: { ts: now, role: 1 }, flag: { ts: now, mcpless: "yes" }, list: { ts: now, selected: [1] }, time: { role: "x" }, none: null,
+    old: { ts: now - 31 * 86_400_000, role: "x" }, good: { ts: now - 29 * 86_400_000, role: "x" } }
+  for (const [key, row] of Object.entries(rows)) storage.rows.set(`surface/v1/${key}`, row)
+  storage.rows.set("notices/v1/keep", { ts: 1, notices: [] })
+  for (const key of ["role", "flag", "list", "time", "none"]) assert.deepEqual(await new SurfaceStore(storage).load(key), {}, key)
+  await new SurfaceStore(storage).expire()
+  assert.deepEqual([...storage.rows.keys()], ["surface/v1/good", "notices/v1/keep"])
 })

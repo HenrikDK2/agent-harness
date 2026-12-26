@@ -1454,9 +1454,24 @@ export const wrappedCargo = (command: string): string | undefined => {
   return inner && supportedCargo(inner) ? inner : undefined
 }
 
+// Keep runner capture in step with the pytest adapter. A plugin, project
+// override or explicit request for live/verbose output must run as written.
+const supportsPytest = (args: string[]): boolean => {
+  for (const [i,arg] of args.entries()) {
+    if (arg === "--") break
+    if (/^-[qx]*[ocpsv]/.test(arg) ||
+        /^--(?:override-ini|confcutdir|rootdir|pdb|verbose|show-capture|no-header)(?:=|$)/.test(arg)) return false
+    const [option,value = args[i+1]] = arg.split("=")
+    if (option === "--capture" && value === "no" || option === "--tb" && (value === "long" || value === "full")) return false
+  }
+  return true
+}
+
 export const supportedCheck = (command: string): boolean => {
   if (!/^[A-Za-z0-9_:.,=+/-]+(?: [A-Za-z0-9_:.,=+/-]+)*$/.test(command)) return false
   if (/^git diff (?:--cached --check|--check(?: HEAD)?)$/.test(command)) return true
+  if (/^(?:python3 -m )?pytest(?: |$)/.test(command))
+    return supportsPytest(command.split(" ").slice(command.startsWith("python3 ") ? 3 : 1))
   if (/^python3 -m unittest(?: |$)/.test(command)) return true
   if (/^node --test(?: |$)/.test(command)) {
     for (const arg of command.split(" ").slice(2)) {
