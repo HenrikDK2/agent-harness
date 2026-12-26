@@ -1,6 +1,6 @@
 # Agent guide
 
-For `lead`; other roles skip this page. Agent instructions live in `.agent-harness/docs/agents/` (`docs/agents/` in this repo).
+For `lead`; other roles skip this page. Agent instructions live in the global `agent-harness` checkout (`docs/agents/`).
 
 ## Roles
 

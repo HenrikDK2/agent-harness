@@ -12,7 +12,6 @@ Before reporting ready, read in full via `read` (never `outline`/`find`), except
 | `<project-gate>` | `<project pre-review/gate command>` |
 | `<lint-cmd>` / `<docs-check>` | `<commands for comment-only / docs-only changes>` |
 | `<check-changed-cmd>` | `<optional scoped pre-DONE/handoff check: fmt, size, lint --keep-going>` |
-| `<check-inputs>` | [`.agent-checks.json`](docs/agents/rules/checks.md#project-bindings): comment detection, unaffected, flaky and timing checks; absent: every change is code |
 | `<failed-tests>` | `<file the gate writes failing test names to; optional>` |
 | `<rerun-cmd>` | `<command rerunning named tests; optional>` |
 | `<base-branch>` | `main` |
@@ -22,14 +21,13 @@ Before reporting ready, read in full via `read` (never `outline`/`find`), except
 
 ## Work
 - Investigate first; verify APIs against source.
-- Use the owning layer (`<architecture-doc>`); update its docs together. Maintain `docs/README.md` and `docs/{architecture,development,reference/<sdk>,guides,agents}/`. Rules/prompts: `docs/agents/`; `.opencode/`/`.claude/`/`t3.json`: settings only.
+- Use the owning layer (`<architecture-doc>`); update its docs together. Maintain `docs/README.md` and `docs/{architecture,development,reference/<sdk>,guides,agents}/`.
 - Never weaken checks/tests, raise limits, hide errors or invent numbers. Report conflicts.
-- Protected (explicit approval): `.github/`, `.opencode/`, `.claude/`, `.agents/`, `t3.json`, `AGENTS.md`, lint, toolchain, CI, dependency policy (`<protected-paths>`).
+- Protected (explicit approval): `.github/`, `AGENTS.md`, lint, toolchain, CI, dependency policy (`<protected-paths>`).
 - Isolate branches/worktrees from `origin/<base-branch>`; keep local. Only `lead` pushes after acceptance+full gate or for requested PR/handoff; cloud workers push only their briefed branch; never force. No publish, spend, feature removal or deletion without approval.
 - Keep personal data, project names, secrets, internals out of web queries.
 - Batch independent calls. Join checks. Never poll/sleep. Link, don’t restate.
 
 ## Project extensions
-Never edit `.agent-harness/`. Load base first; only explicit project contradictions override it.
-- Inline rules above; overlays: `docs/agents/rules/project.md`, `docs/agents/roles/<role>.md`, `docs/agents/checklists/<name>.md`.
-- OpenCode: opt in `{file:../docs/agents/...}` in `.opencode/opencode.jsonc`.
+Load global harness rules first; only explicit project contradictions override them.
+- Inline rules above; optional project overlays: `docs/agents/rules/project.md`, `docs/agents/roles/<role>.md`, `docs/agents/checklists/<name>.md`.

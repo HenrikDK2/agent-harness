@@ -1,14 +1,7 @@
 # OpenCode setup
 
-Keep Markdown in `.opencode/` under 20 words; instructions live in `docs/agents/` (`.agent-harness/docs/agents/` in consuming repos) or `skills/`, linked from `.opencode/skills/`.
+Configure OpenCode globally in `~/.config/opencode/` (instructions live in the global harness `docs/agents/` and `skills/`). Keep Markdown in `.opencode/` under 20 words.
 
-Follow [Tool use](../rules/shared.md#tool-use) and the [host limits](../../guides/agent/limits.md). `execute.before` checks the wrapped runner command separately; the context hook trims role schemas.
-
-- **Permissions & prompts (`.opencode/opencode.jsonc`):** shared push/safety denies live in top-level `permissions`; agents add overrides only. Each `system` loads `rules/shared.md` and `roles/<role>.md`, plus `checklists/code.md` (`worker`, `reviewer`) or `rules/planning.md` (`lead`).
-- **Claude Code:** `CLAUDE.md -> AGENTS.md` (or `.claude/CLAUDE.md` -> `@../AGENTS.md`).
+- **Permissions & prompts (`opencode.jsonc`):** shared push/safety denies live in top-level `permissions`; agents add overrides only. Each `system` loads `rules/shared.md` and `roles/<role>.md`, plus `checklists/code.md` (`worker`, `reviewer`) or `rules/planning.md` (`lead`), with `tool_output` capped at `400` lines / `8000` bytes.
+- **Skills & commands:** link `skills/grill-me` into `~/.config/opencode/skills/grill-me` and `.opencode/commands/grill-me.md` into `~/.config/opencode/commands/grill-me.md`.
 - **Provider maps (config only):** [Anthropic](anthropic.md), [OpenAI](openai.md), [Google](google.md).
-- **Harness plugin (`.opencode/compact/`, id `agent-compact`):**
-  - Reduces eligible first-delivery output to [record IDs](../../guides/agent/capture.md), archived in `target/agent-records/`.
-  - Routes bands through `HARNESS_PROVIDER`, else the lead session model's provider, with quota failover; logs `routes.jsonl`.
-  - Guards [inspection commands](../../guides/agent/limits.md), 3x/5x failing loops and unchanged reads.
-  - Logs `steps.jsonl`; compacts at `300_000` (`400_000` in the cloud), but below the price limits at `90_000` (Haiku) and `250_000` (GPT, unknown models). Read costs with `bin/agent branch metrics` ([cache](../../guides/agent/cache.md)).

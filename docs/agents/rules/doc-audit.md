@@ -25,8 +25,8 @@ Organize by topic with nested subfolders: `docs/README.md` (index), `docs/{archi
 - [Rejects](../checklists/rejects.md): <=15 cross-cutting items; graduate repeated domain items to their domain checklist or `<quality-gates>`.
 
 ## Audit
-The harness gate checks word caps, links, anchors, reachability, repo paths, `PERF:` references, roles, band tables and number parity; elsewhere confirm links and reachability from `<docs-index>` by hand. Then:
+The harness gate checks word caps, links, anchors, reachability, repo paths, roles, band tables and tool-cap parity; elsewhere confirm links and reachability from `<docs-index>` by hand. Then:
 1. Resolve gate failures.
 2. Move rules repeated across `roles/` and `providers/` into `rules/`.
-3. Confirm compaction ceilings, 400-line / 8,000-byte tool caps and effort defaults match `.opencode/`; commands and features match the code.
+3. Confirm 400-line / 8,000-byte tool caps and effort defaults match `.opencode/`; commands and features match the code.
 4. Check compression diffs for weakened or removed rules.

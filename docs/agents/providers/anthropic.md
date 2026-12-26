@@ -16,6 +16,6 @@ API rates per 1M (in / out / cache read):
 - sonnet: $2.00 / $10.00 / $0.10.
 - opus: $4.00 / $20.00 / $0.20.
 
-- In Claude Code, `install.sh` sets a 400k compaction window for the cloud; the start hook sets 300k on your own machine. Haiku gets 90k. It also turns off unused tools ([settings](../../../README.md#claude-code-token-settings)). Spawn `scout`, `reviewer` and `runner` with that `subagent_type` if defined.
+- In Claude Code, configure global `~/.claude/settings.json` with a 300k local compaction window (400k in cloud; Haiku 90k), `SessionStart`/`SubagentStart` hooks (`agent harness sync`), `PreToolUse` Bash hook (`agent harness guard`), and unused tool denies. Spawn `scout`, `reviewer` and `runner` with that `subagent_type` if defined in `~/.claude/agents/`.
 - Override effort with `#variant`.
 - `claude-agent` names follow the installed provider: update them after a model release and check with `opencode_models`.

@@ -1,42 +1,30 @@
 # agent-harness
 
-Shared workflows and tools for coding agents. Built to improve code quality, reduce token usage and speed up development.
+Global-only shared workflows, rules, skills, and bounded CLI tools for coding agents. Designed to be installed once globally (for example via dotfiles / Home Manager) with zero per-repository scaffolding.
 
-## Install
+## Global Setup
 
-From the root of your Git repository:
+Clone or pin this repository globally (e.g. `~/.config/agent-harness` or a Nix flake input) and wire what you use in your dotfiles:
 
-```sh
-curl -fsSL https://raw.githubusercontent.com/HenrikDK2/agent-harness/main/install.sh | sh
-```
+- **CLI:** symlink `bin/agent` onto `$PATH` (e.g. `~/.local/bin/agent -> ~/.config/agent-harness/bin/agent`).
+- **Claude Code (`~/.claude/`):** wire `SessionStart` (`agent harness sync`), `SubagentStart` (`agent harness sync --subagent`), and `PreToolUse` on `Bash` (`agent harness guard`) in `~/.claude/settings.json`, plus role agents (`reviewer`, `scout`, `runner`) in `~/.claude/agents/`.
+- **OpenCode (`~/.config/opencode/`):** link/render `.opencode/opencode.jsonc` with `{file:<harness>/docs/agents/...}`, `.opencode/commands/grill-me.md`, and `skills/grill-me`.
+- **Gemini / Antigravity (`~/.gemini/config/hooks.json`):** wire `SessionStart` to `agent harness sync --json`.
+- **Codex / T3 Code (`~/.agents/`):** wire `SessionStart` in `~/.agents/hooks.json` (`agent harness sync --json`) and link `skills/grill-me` into `~/.agents/skills/grill-me`.
 
-For OpenCode:
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/HenrikDK2/agent-harness/main/install.sh | sh -s -- --opencode
-```
-
-Pass `--global` to install only the global `~/.gemini` hooks and `~/.config/agent-harness` clone without modifying a repo. Default installs also scaffold `t3.json` and `.agents/skills/grill-me` for T3 Code while preserving custom files. Edit `AGENTS.md` to define your project's rules and commands.
-
-## Update
-
-If the submodule is uninitialized, run `git submodule update --init -- .agent-harness` first.
+Verify your global setup from any directory with:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/HenrikDK2/agent-harness/main/install.sh | sh -s -- --update
+agent harness doctor
 ```
 
-Review the changes and verify with `.agent-harness/bin/agent harness doctor`.
+Repositories remain untouched. Optionally add a small `AGENTS.md` (see [AGENTS.md.template](AGENTS.md.template)) to bind project-specific build/test commands.
 
 ## Documentation
 
 - [Agent guide](docs/agents/README.md)
-- [Research, search and verification tools](docs/guides/agent/README.md)
+- [agent CLI guide](docs/guides/agent/README.md)
 - [All documentation](docs/README.md)
-
-### Claude Code token settings
-
-The installer configures token-saving defaults and preserves custom settings. See [installer source](install.sh).
 
 ## License
 

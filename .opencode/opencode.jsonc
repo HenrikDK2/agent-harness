@@ -5,8 +5,6 @@
   // Swap to openai.md or google.md mappings as needed.
   // Shared shell guardrails load first; per-agent rules refine them.
   "permissions": [
-    // Lookups run through bin/agent or are refused: ./compact/shell-guard.ts and lookups.ts.
-    { "action": "shell", "resource": "*bin/agent run *", "effect": "deny" },
     // Never force-push or push directly to main.
     { "action": "shell", "resource": "git push --force*", "effect": "deny" },
     { "action": "shell", "resource": "git push -f*", "effect": "deny" },
@@ -76,8 +74,6 @@
       "steps": 30,
       "system": "{file:../docs/agents/rules/shared.md}\n{file:../docs/agents/roles/runner.md}",
       "permissions": [
-        { "action": "shell", "resource": "*bin/agent run --format cargo-test *", "effect": "ask" },
-        { "action": "shell", "resource": "*bin/agent run --format check *", "effect": "ask" },
         { "action": "webfetch", "resource": "*", "effect": "deny" },
         { "action": "websearch", "resource": "*", "effect": "deny" },
         { "action": "execute", "resource": "*", "effect": "deny" },
@@ -103,8 +99,6 @@
   },
   // Lead, then worker, then the worker's research scout.
   "experimental": { "subagent_depth": 2 },
-  // Quantized observation masking, searchable records, loop guard, telemetry, and compaction ceilings.
-  "plugins": ["./compact"],
   // Longer results are saved to a file the agent can search.
   "tool_output": { "max_lines": 400, "max_bytes": 8000 }
 }

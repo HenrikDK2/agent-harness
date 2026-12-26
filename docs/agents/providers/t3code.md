@@ -1,6 +1,6 @@
 # T3 Code setup
 
-Multi-provider orchestration host (`T3CODE_THREAD_ID`). Repositories use `AGENTS.md`, root `t3.json` (`"worktreeSubmodules": "top-level"` so worktrees populate `.agent-harness/`), and `.agents/skills/` (including `grill-me`).
+Multi-provider orchestration host (`T3CODE_THREAD_ID`). Global skills live in `~/.agents/skills/` (including `grill-me`) and hooks in `~/.agents/hooks.json`; repos optionally add `AGENTS.md`.
 
 ## Multi-provider band routing
 
@@ -23,9 +23,8 @@ Multi-provider orchestration host (`T3CODE_THREAD_ID`). Repositories use `AGENTS
 
 - End your turn and wait for completion wakeups; never poll `task_status`. Use `tool_search` and `tool_call` for deferred tools (`t3_thread_read`, `t3_thread_send`, `task_cancel`, `t3_worktree_list`).
 - Send fix passes to an existing child thread with `t3_thread_send`; stop obsolete delegates with `task_cancel` (never `t3_thread_interrupt` on a child).
-- Register worktree branches with `bin/agent branch --branch <branch> init ...` (auto-resolves the branch's worktree via `git worktree list`, or pass `--worktree <path>`) and land with `bin/agent branch --branch <branch> land`.
 
 ## Cache reuse
 
 - Send open-reject re-reviews (`prev..candidate`) to the same reviewer thread via `t3_thread_send` ([lead.md](../roles/lead.md)), resending prior findings and SHAs if compacted; reserve fresh `delegate_task` for new reviews.
-- Non-hooked hosts (Codex/`gpt-6.2-sol`, Antigravity/`gemini-4-neon`): batch turn-1 reads, prefer `bin/agent` (`find`, `read`, `analyze diff`) over raw `cat`/`git diff`, and reuse warm sessions over tiny single-pass threads.
+- Non-hooked hosts (Codex/`gpt-6.2-sol`, Antigravity/`gemini-4-neon`): batch turn-1 reads, prefer `agent` (`find`, `read`, `outline`) over raw `cat`/`grep`, and reuse warm sessions over tiny single-pass threads.
