@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { checkShellCommand, checkInspection, supportedCheck, wrappedCargo } from "./shell-guard.ts"
+import { checkShellCommand, checkInspection, fillNames, supportedCheck, wrappedCargo } from "./shell-guard.ts"
 
 test("runs read-only inspection that the output cap bounds", () => {
   for (const cmd of [
@@ -509,4 +509,13 @@ test("pytest capture excludes configuration overrides, plugins and explicit outp
       assert.equal(wrappedCargo("bin/agent run --format check -- "+command),undefined,command)
     }
   }
+})
+
+test("fillNames fast path skips '='-free commands and sticky scanning matches multi-stage redirects", () => {
+  const plain = "git status && cargo test -p core"
+  assert.equal(fillNames(plain), plain)
+  assert.equal(fillNames("F=src/a.py; sed -i s/a/b/ $F"), "F=src/a.py; sed -i s/a/b/ src/a.py")
+  const longChain = Array.from({ length: 15 }, (_, i) => `echo step_${i} >/dev/null`).join(" && ") + " && cat > out.txt <<EOF\nhi\nEOF"
+  assert.deepEqual(checkInspection("shell", { command: longChain }, true), { blocked: false, files: ["out.txt"] })
+  assert.equal(checkInspection("shell", { command: longChain }, false).blocked, true)
 })

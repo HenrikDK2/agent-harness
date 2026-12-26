@@ -442,7 +442,7 @@ def test_hardening(base: Path) -> None:
                            capture_output=True, text=True)
     assert p_doc.returncode != 0 and "link:sub" in p_doc.stdout, (p_doc.returncode, p_doc.stdout, p_doc.stderr)
 
-    # 5. claude-lookups.mjs caches stripped .mjs under XDG_CACHE_HOME and safely falls back on symlinked cache dir
+    # 5. claude-lookups.mjs caches stripped .mjs and agentRuns under XDG_CACHE_HOME and safely falls back on symlinked cache dir
     cache_ok = base / "hook-cache-ok"
     payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": "rg foo README.md"}, "cwd": str(ROOT)})
     for _ in range(2):
@@ -452,6 +452,14 @@ def test_hardening(base: Path) -> None:
         assert p_hook.returncode == 2 and "bin/agent" in p_hook.stderr, (p_hook.returncode, p_hook.stderr)
     cached_files = list((cache_ok / "agent-peek/claude-lookups").rglob("lookups.mjs"))
     assert len(cached_files) == 1, cached_files
+    run_markers = list((cache_ok / "agent-peek/claude-lookups").glob("runs-*.ok"))
+    assert len(run_markers) == 1, run_markers
+    # Backslash-escaped newlines in JSON payload must not be skipped by raw prefilter.
+    esc_payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": "echo ok\ncat README.md"}, "cwd": str(ROOT)})
+    p_esc = subprocess.run(["node", str(ROOT/"lib/claude-lookups.mjs")], cwd=ROOT, input=esc_payload,
+                           env=dict(os.environ, CLAUDE_PROJECT_DIR=str(ROOT), XDG_CACHE_HOME=str(cache_ok)),
+                           capture_output=True, text=True)
+    assert p_esc.returncode == 2 and "bin/agent" in p_esc.stderr, (p_esc.returncode, p_esc.stderr)
     cache_sym = base / "hook-cache-sym"
     cache_sym.mkdir()
     target_dir = base / "hook-sym-target"

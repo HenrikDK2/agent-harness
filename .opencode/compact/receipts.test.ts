@@ -181,3 +181,12 @@ test("a whole page of a longer file is complete evidence; every other cut result
   }
   for (const output of [page.replace("5-7", "5-8"), page + footer.replace("8]", "9]"), page + "\n[cut]", "ok"]) assert.equal(kind(output), "partial")
 })
+
+test("captureKind prefilter preserves case-insensitive marker detection across large outputs", () => {
+  const pad = "normal output row\n".repeat(500)
+  assert.equal(captureKind({ status: "completed" }, pad), "host")
+  assert.equal(captureKind({ status: "completed" }, `${pad}Output Truncated\n`), "partial")
+  assert.equal(captureKind({ status: "completed" }, `${pad}[PARTIAL TRUNCATED]\n`), "partial")
+  assert.equal(captureKind({ status: "completed" }, `${pad}full OUTPUT SAVED TO /tmp/x.log\n`), "partial")
+  assert.equal(captureKind({ status: "completed" }, `${pad}truncated after 1234 bytes\n`), "partial")
+})

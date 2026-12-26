@@ -238,3 +238,23 @@ test("a truncated diff that fits only after trimming retains mode, rename and al
   assert.equal(wholeDiff("git diff --unified=3",result),undefined)
   assert.equal(wholeDiff("git diff",{...result,metadata:{exit:1,truncated:true}}),undefined)
 })
+
+test("hiddenLines preserves hex/float shaping, blank-line skipping, and >8 rare early exit parity", () => {
+  const lines = Array.from({ length: 200 }, (_, i) =>
+    i % 10 === 0 ? "   " : `row hash=deadbeef${i.toString(16).padStart(2, "0")} val=${1234567 + i}.${i % 10} status=ok`,
+  )
+  lines[100] = "row hash=cafebabe00 val=9999999.9 status=BROKEN"
+  assert.equal(
+    hiddenLines(lines.join("\n"), cut(lines), 0),
+    "[hidden lines 51-150: all alike except]\n101: row hash=cafebabe00 val=9999999.9 status=BROKEN",
+  )
+  const manyRare = Array.from({ length: 200 }, (_, i) =>
+    `unique_line_${String.fromCharCode(65 + (i % 26), 65 + (Math.floor(i / 26) % 26))}`,
+  )
+  manyRare[100] = "ERROR: failure inside irregular output"
+  assert.equal(hiddenLines(manyRare.join("\n"), cut(manyRare), 0), "")
+  assert.equal(
+    hiddenLines(manyRare.join("\n"), cut(manyRare), 1),
+    "[hidden lines 51-150: failures]\n101: ERROR: failure inside irregular output",
+  )
+})

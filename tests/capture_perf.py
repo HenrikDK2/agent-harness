@@ -377,6 +377,88 @@ class CapturePerf(unittest.TestCase):
                 self.assertIsNone(capture._child_env(["cargo", "test"]))
                 self.assertIsNone(capture._child_env(["node", "--test"]))
 
+    def test_checks_and_digest_work_bounds_and_parity(self):
+        import checks, digest
+        with TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            # 1. Passing 10k-line TAP and unittest logs must not invoke _FAIL_LINE per line.
+            tap = t / "tap.raw"
+            tap.write_bytes(b"ok 1 - pass\n" * 10_000 + b"# tests 10000\n# pass 10000\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n")
+            with patch.object(checks, "_FAIL_LINE", wraps=checks._FAIL_LINE) as fail_re:
+                meta = {"timeout": False, "exit": 0}
+                self.assertEqual(checks.summary(tap, "tap", meta), [])
+                self.assertEqual((meta["status"], meta["passed"], meta["failed"]), ("PASS", 10000, 0))
+                # Only the single `# fail 0` line may be tested by _FAIL_LINE.
+                self.assertLessEqual(fail_re.search.call_count, 1)
+
+            ut = t / "ut.raw"
+            ut.write_bytes(b"test_ok (m.T) ... ok\n" * 10_000 + b"Ran 10000 tests in 0.1s\n\nOK\n")
+            with patch.object(checks, "_FAIL_LINE", wraps=checks._FAIL_LINE) as fail_re:
+                meta = {"timeout": False, "exit": 0}
+                self.assertEqual(checks.summary(ut, "unittest", meta), [])
+                self.assertEqual((meta["status"], meta["passed"], meta["failed"]), ("PASS", 10000, 0))
+                self.assertEqual(fail_re.search.call_count, 0)
+
+            # 2. Pytest section indexing runs once per summary, not once per failure headline, and preserves closing-header parity.
+            py = t / "pytest.raw"
+            body = b"a.py::test_ok PASSED\n" * 2000
+            sec = b"_____ test_a _____\na.py:10: AssertionError\nE   assert 1 == 2\n"
+            closed = body + sec + b"=== short test summary info ===\n" + b"FAILED a.py::test_a - assert 1 == 2\n" * 5 + b"=== 5 failed, 2000 passed in 0.5s ===\n"
+            py.write_bytes(closed)
+            with patch.object(checks, "_pytest_sections", wraps=checks._pytest_sections) as idx_fn:
+                meta = {"timeout": False, "exit": 1}
+                out = checks.summary(py, "pytest", meta)
+                self.assertEqual(idx_fn.call_count, 1)
+                self.assertTrue(any("a.py:10: AssertionError" in row for row in out), out)
+            unclosed = b"=== test session starts ===\n" + sec + b"FAILED a.py::test_a - assert 1 == 2\n=== 1 failed in 0.1s ===\n"
+            py.write_bytes(unclosed)
+            meta_u = {"timeout": False, "exit": 1}
+            out_u = checks.summary(py, "pytest", meta_u)
+            self.assertEqual(out_u, ["5: FAILED a.py::test_a - assert 1 == 2"])
+
+            # 3. Cargo post-strip trailing spaces parity (NUL and ANSI-only lines).
+            for raw in (b"  \x00\n", b"  \x1b[0m\n"):
+                p = t / "ctrl.raw"
+                self.assertEqual(summarize(p, raw)[1], ["excerpt:", "1:   "])
+
+            # 4. Digest fast-prefix skip must not break `failures:` indented name suppression.
+            dlog = (
+                "---- my_test stdout ----\n"
+                "thread 'my_test' panicked at src/lib.rs:9:1:\nboom\n"
+                "failures:\n    Checking_test\n    my_test\n"
+                "test my_test ... FAILED\n"
+                "test result: FAILED. 0 passed; 1 failed; 0 ignored;\n"
+            )
+            rep = digest.report(dlog, ["cargo", "test"], 101, "a" * 32)
+            self.assertFalse(any("Checking_test" in r for r in rep), rep)
+            self.assertTrue(any("boom" in r for r in rep), rep)
+
+    def test_fast_git_discovery_and_batch_directory_work(self):
+        import io, subprocess
+        import branch, harness, resume
+        # 1. Pure-Python git discovery avoids spawning git for branch list, harness doctor (in-repo), and artifacts.directory.
+        with patch.object(subprocess, "run", side_effect=AssertionError("unexpected subprocess.run")):
+            self.assertIsNotNone(artifacts.fast_git_info())
+            self.assertIsNotNone(artifacts.directory("session"))
+            self.assertIsNotNone(resume.current())
+            buf = io.StringIO()
+            with patch.object(sys, "stdout", buf):
+                self.assertEqual(branch.main(["list"]), 0)
+            buf = io.StringIO()
+            with patch.object(sys, "stdout", buf):
+                self.assertEqual(harness.main(["doctor"]), 0)
+            self.assertIn("bin_agent: canonical", buf.getvalue())
+        # 2. GIT_DIR override forces fallback (returns None from fast_git_info).
+        with patch.dict(os.environ, {"GIT_DIR": "/tmp/custom.git"}):
+            self.assertIsNone(artifacts.fast_git_info())
+            self.assertIsNone(branch._fast_git_info())
+            self.assertIsNone(harness._fast_git_roots())
+        # 3. artifacts batch resolves directory() once across multiple IDs.
+        with TemporaryDirectory() as tmp, patch.dict(os.environ, XDG_CACHE_HOME=tmp), \
+                patch.object(artifacts, "directory", wraps=artifacts.directory) as dir_fn:
+            list(artifacts.rows(SimpleNamespace(args=["batch", "a"*32, "b"*32, "c"*32], handoff="s", kind="")))
+            self.assertEqual(dir_fn.call_count, 1)
+
 
 if __name__=="__main__":
     unittest.main()

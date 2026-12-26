@@ -195,6 +195,32 @@ class EdgeCases(Project):
         self.write("src.py", "def double(n):\n    return n + n\n")
         self.assertNotIn("already passed", run_check("check", "--", *command("test_a")))
 
+    def test_config_cache_hits_invalidates_and_rejects_symlinks(self):
+        import sys
+        from unittest.mock import patch
+        sys.path.insert(0, str(AGENT.parents[1] / "lib"))
+        import reuse
+        with patch.dict(os.environ, {"XDG_CACHE_HOME": self.env["XDG_CACHE_HOME"]}):
+            first = reuse.config(self.root)
+            self.assertEqual(first, self.config)
+            # Second read at the same HEAD must hit the cache with zero git subprocesses.
+            with patch.object(reuse, "git", side_effect=AssertionError("unexpected git call")):
+                self.assertEqual(reuse.config(self.root), self.config)
+            # Advancing HEAD invalidates the cached config immediately.
+            updated = {"checks": [{"run": command("test_b"), "only": ["src.py"]}]}
+            self.write(".agent-checks.json", json.dumps(updated))
+            self.commit()
+            self.assertEqual(reuse.config(self.root), updated)
+            # Symlinked config cache directory must be ignored without writing through it.
+            victim = self.root.parent / "cfg-victim"
+            victim.mkdir()
+            sym_cache = self.root.parent / "sym-cache"
+            (sym_cache / "agent-passes").mkdir(parents=True)
+            (sym_cache / "agent-passes/configs").symlink_to(victim)
+            with patch.dict(os.environ, {"XDG_CACHE_HOME": str(sym_cache)}):
+                self.assertEqual(reuse.config(self.root), updated)
+            self.assertEqual(list(victim.iterdir()), [])
+
 
 if __name__=="__main__":
     unittest.main()
