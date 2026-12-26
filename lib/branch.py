@@ -16,7 +16,7 @@ import tempfile
 
 _USAGE = """\
 usage:
-  bin/agent branch [--branch NAME] init [--force] [--depends-on a,b] [--resource name] [--items N] [--owner name] [--solo-reason "<why>"] [--paths p1,p2] "<claim>" "<verify_cmd>" [checklist]
+  bin/agent branch [--branch NAME] init [--force] [--depends-on a,b] [--resource name] [--items N] [--owner name] [--solo-reason "<why>"] [--paths p1,p2] [--worktree PATH] "<claim>" "<verify_cmd>" [checklist]
   bin/agent branch [--branch NAME] contract "<signatures>" "<3_failure_modes>" "<siblings>"
   bin/agent branch [--branch NAME] round [--sha <commit>] [--receipt ID] [--clears <sha>] <agent> <verdict> "<summary>"
   bin/agent branch [--branch NAME] status
@@ -191,6 +191,40 @@ def _match_opt(arg, name):
     return arg == name or arg.startswith(name + "=")
 
 
+def _branch_worktree(work_root, branch_name):
+    proc = _git_run(work_root, "worktree", "list", "--porcelain")
+    if proc.returncode != 0:
+        return work_root
+    target_ref = f"refs/heads/{branch_name}"
+    for block in proc.stdout.split("\n\n"):
+        wt = ""
+        branch_ref = ""
+        for line in block.splitlines():
+            if line.startswith("worktree "):
+                wt = line[len("worktree "):]
+            elif line.startswith("branch "):
+                branch_ref = line[len("branch "):]
+        if wt and branch_ref == target_ref:
+            top = _git_run(wt, "rev-parse", "--show-toplevel")
+            return top.stdout.rstrip("\n") if top.returncode == 0 and top.stdout.strip() else wt
+    return work_root
+
+
+def _resolve_explicit_worktree(raw_wt, work_root):
+    if not raw_wt or not os.path.isdir(raw_wt):
+        print(f"branch: --worktree path is not an existing directory: {raw_wt}", file=sys.stderr)
+        raise _Exit(2)
+    top = _git_run(raw_wt, "rev-parse", "--show-toplevel")
+    if top.returncode != 0 or not top.stdout.strip():
+        print(f"branch: --worktree path is not inside a git worktree: {raw_wt}", file=sys.stderr)
+        raise _Exit(2)
+    wt_top = top.stdout.rstrip("\n")
+    if os.path.realpath(_resolve_common_root(wt_top)) != os.path.realpath(_resolve_common_root(work_root)):
+        print(f"branch: --worktree '{raw_wt}' belongs to a different git repository", file=sys.stderr)
+        raise _Exit(2)
+    return wt_top
+
+
 def _cmd_init(args, work_root, branches_dir, branch_override):
     force = False
     depends_on = ""
@@ -200,6 +234,8 @@ def _cmd_init(args, work_root, branches_dir, branch_override):
     owner = ""
     solo_reason = ""
     paths = ""
+    worktree_override = ""
+    worktree_set = False
     positionals = []
     options_open = True
     i = 0
@@ -237,6 +273,10 @@ def _cmd_init(args, work_root, branches_dir, branch_override):
             if _match_opt(arg, "--paths"):
                 paths, i = _take_value(args, i, "--paths", "branch: --paths needs a value")
                 continue
+            if _match_opt(arg, "--worktree"):
+                worktree_override, i = _take_value(args, i, "--worktree", "branch: --worktree needs a path")
+                worktree_set = True
+                continue
             if arg.startswith("--"):
                 print(f"branch: unknown option '{arg}'", file=sys.stderr)
                 _print_usage(sys.stderr)
@@ -264,6 +304,12 @@ def _cmd_init(args, work_root, branches_dir, branch_override):
 
     branch_name, ledger = _setup_ledger(work_root, branches_dir, branch_override)
     branch_name = _clean_text(branch_name)
+    if worktree_set:
+        ledger_worktree = _resolve_explicit_worktree(worktree_override, work_root)
+    elif branch_override:
+        ledger_worktree = _branch_worktree(work_root, branch_name)
+    else:
+        ledger_worktree = work_root
 
     with _ledger_lock(f"{ledger}.lock", branches_dir):
         if items_set:
@@ -324,7 +370,7 @@ def _cmd_init(args, work_root, branches_dir, branch_override):
 
         obj = {
             "branch": branch_name,
-            "worktree": work_root,
+            "worktree": ledger_worktree,
             "created": _utc_now(),
             "claim": claim,
             "verify": verify,

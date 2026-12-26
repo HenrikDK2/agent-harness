@@ -103,6 +103,13 @@ class Reuse(Project):
         self.assertEqual(self.run_check("test_a"),"cached")
         self.assertEqual(self.run_check("test_a","--force"),"ran")
         self.assertEqual(self.run_check("test_a",env={"MODE":"other"}),"ran")
+        self.assertEqual(self.run_check("test_a",env={
+            "MODE":"other",
+            "T3CODE_THREAD_ID":"thread-1",
+            "T3_ACP_MCP_AUTHORIZATION":"tok-1",
+            "T3_ACP_MCP_ENDPOINT":"http://127.0.0.1:1",
+            "ANTIGRAVITY_CONVERSATION_ID":"conv-1",
+        }),"cached")
         # Flaky: the same inputs fail once, so their passes are no proof.
         self.write("test_a.py","import os, unittest\nclass T(unittest.TestCase):\n    def test(self):\n"
                                "        self.assertFalse(os.path.exists('../flake'))\n")

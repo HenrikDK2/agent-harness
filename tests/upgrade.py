@@ -491,7 +491,80 @@ def test_hardening(base: Path) -> None:
     assert p_fifo.returncode != 0 and "non-regular" in p_fifo.stdout, (p_fifo.returncode, p_fifo.stdout, p_fifo.stderr)
 
 
+def test_t3code(base: Path) -> None:
+    """Default install and --update scaffold t3.json and .agents/skills/grill-me safely."""
+    upstream = base / "t3-origin"
+    run(base, "git", "clone", "--no-hardlinks", str(ROOT), "t3-origin")
+    snapshot(upstream)
+
+    repo = base / "t3-consumer"
+    repo.mkdir()
+    run(repo, "git", "init", "-q", "-b", "main")
+    out = run(repo, "env", f"HARNESS_REPO={upstream}", "sh", "-s", "--", script=(ROOT/"install.sh").read_bytes())
+    assert b"created: t3.json" in out, out
+    assert b"linked: .agents/skills/grill-me" in out, out
+    t3_cfg = repo / "t3.json"
+    assert json.loads(t3_cfg.read_text(encoding="utf-8")) == {
+        "$schema": "https://t3.codes/schema/t3.json",
+        "worktreeSubmodules": "top-level",
+    }
+    skill = repo / ".agents/skills/grill-me"
+    assert os.readlink(skill) == "../../.agent-harness/skills/grill-me"
+    assert b"t3_config: ok" in run(repo, ".agent-harness/bin/agent", "harness", "doctor")
+
+    run(repo, "git", "add", "-A")
+    run(repo, "git", "-c", "user.name=T", "-c", "user.email=t@example.org", "commit", "-qm", "init")
+    out_upd = run(repo, "sh", ".agent-harness/install.sh", "--update")
+    assert b"skills/grill-me" not in out_upd, out_upd
+    assert b"skip: t3.json exists" in out_upd, out_upd
+    assert run(repo, "git", "status", "--porcelain") == b""
+
+    # Custom t3.json without worktreeSubmodules is preserved with an advisory note
+    t3_cfg.write_text('{"defaultThreadEnvMode":"worktree"}\n', encoding="utf-8")
+    out_custom = run(repo, "sh", ".agent-harness/install.sh")
+    assert b"missing: worktreeSubmodules" in out_custom, out_custom
+    assert t3_cfg.read_text(encoding="utf-8") == '{"defaultThreadEnvMode":"worktree"}\n'
+    doc_note = run(repo, ".agent-harness/bin/agent", "harness", "doctor")
+    assert b"t3_config: ok" in doc_note and b"missing worktreeSubmodules" in doc_note, doc_note
+
+    # Malformed, symlinked, and FIFO t3.json fail harness doctor without hanging
+    t3_cfg.write_text("{not json", encoding="utf-8")
+    p_bad = subprocess.run([str(repo/".agent-harness/bin/agent"), "harness", "doctor"], cwd=repo,
+                           capture_output=True, text=True, timeout=5)
+    assert p_bad.returncode != 0 and "t3_config: DRIFT" in p_bad.stdout, (p_bad.returncode, p_bad.stdout)
+    target = repo / "other.json"
+    target.write_text('{"worktreeSubmodules":"top-level"}\n', encoding="utf-8")
+    t3_cfg.unlink()
+    t3_cfg.symlink_to(target)
+    out_sym = run(repo, "sh", ".agent-harness/install.sh", fail=True)
+    assert b"skip: linked or non-file t3.json" in out_sym, out_sym
+    p_sym = subprocess.run([str(repo/".agent-harness/bin/agent"), "harness", "doctor"], cwd=repo,
+                           capture_output=True, text=True, timeout=5)
+    assert p_sym.returncode != 0 and "t3_config: DRIFT (linked" in p_sym.stdout, (p_sym.returncode, p_sym.stdout)
+    t3_cfg.unlink()
+    os.mkfifo(t3_cfg)
+    p_fifo = subprocess.run([str(repo/".agent-harness/bin/agent"), "harness", "doctor"], cwd=repo,
+                            capture_output=True, text=True, timeout=5)
+    assert p_fifo.returncode != 0 and "t3_config: DRIFT" in p_fifo.stdout, (p_fifo.returncode, p_fifo.stdout)
+    t3_cfg.unlink()
+
+    # Custom and symlinked .agents/skills are preserved safely
+    skill.unlink()
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text("custom\n", encoding="utf-8")
+    out_own = run(repo, "sh", ".agent-harness/install.sh")
+    assert b"kept: your own .agents/skills/grill-me" in out_own, out_own
+    assert (skill / "SKILL.md").read_text(encoding="utf-8") == "custom\n"
+    shutil.rmtree(repo / ".agents/skills")
+    alt = base / "alt-skills"
+    alt.mkdir()
+    (repo / ".agents/skills").symlink_to(alt)
+    out_slink = run(repo, "sh", ".agent-harness/install.sh")
+    assert b"skip: .agents/skills/grill-me (linked folder in .agents)" in out_slink, out_slink
+    assert list(alt.iterdir()) == []
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp, ThreadPoolExecutor() as pool:
-        for done in [pool.submit(test, Path(tmp)) for test in (test_update, test_grill_me, test_local_compaction, test_hardening)]:
+        for done in [pool.submit(test, Path(tmp)) for test in (test_update, test_grill_me, test_local_compaction, test_hardening, test_t3code)]:
             done.result()

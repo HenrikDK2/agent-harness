@@ -29,9 +29,9 @@ def audit(db):
 class Session:
     def __init__(self,db,name):
         if name=="auto":
-            name = os.environ.get("OPENCODE_SESSION_ID","")
+            name = os.environ.get("OPENCODE_SESSION_ID") or os.environ.get("T3CODE_THREAD_ID","")
         if not name or len(name)>200:
-            raise ValueError("provide --session NAME or auto in OpenCode")
+            raise ValueError("provide --session NAME or auto in OpenCode or T3 Code")
         self.db = db
         self.key = digest(json.dumps([db.key,name]))
         self.current = digest(json.dumps(db.files,sort_keys=True))

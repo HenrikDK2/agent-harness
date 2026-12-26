@@ -13,6 +13,7 @@ Cross-cutting rejects; check every item before `DONE`. Keep <=15 items:
 - One bad client/item failing the whole batch/frame or silently skipped; isolate and handle it cleanly.
 - Fix misses cached copies: search every store (cache, layout, theme, config) and setters.
 - Fixing only the named example, not its siblings.
+- Unbriefed functional restrictions, capability downgrades/stubs, or hidden side effects ([integrity](integrity.md)).
 
 ## Tests & hygiene
 - Skipped, ignored, or loosened tests.

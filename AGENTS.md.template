@@ -21,9 +21,9 @@ Before reporting ready, read in full via `read` (never `outline`/`find`), except
 
 ## Work
 - Investigate first; verify APIs against source.
-- Use the owning layer (`<architecture-doc>`); update its docs together. Maintain `docs/README.md` and `docs/{architecture,development,reference/<sdk>,guides,agents}/`. Rules/prompts: `docs/agents/`; `.opencode/`/`.claude/`: settings only.
+- Use the owning layer (`<architecture-doc>`); update its docs together. Maintain `docs/README.md` and `docs/{architecture,development,reference/<sdk>,guides,agents}/`. Rules/prompts: `docs/agents/`; `.opencode/`/`.claude/`/`t3.json`: settings only.
 - Never weaken checks/tests, raise limits, hide errors or invent numbers. Report conflicts.
-- Protected (explicit approval): `.github/`, `.opencode/`, `.claude/`, `AGENTS.md`, lint, toolchain, CI, dependency policy (`<protected-paths>`).
+- Protected (explicit approval): `.github/`, `.opencode/`, `.claude/`, `.agents/`, `t3.json`, `AGENTS.md`, lint, toolchain, CI, dependency policy (`<protected-paths>`).
 - Isolate branches/worktrees from `origin/<base-branch>`; keep local. Only `lead` pushes after acceptance+full gate or for requested PR/handoff; cloud workers push only their briefed branch; never force. No publish, spend, feature removal or deletion without approval.
 - Keep personal data, project names, secrets, internals out of web queries.
 - Batch independent calls. Join checks. Never poll/sleep. Link, don’t restate.

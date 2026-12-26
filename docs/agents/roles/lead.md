@@ -3,7 +3,7 @@ You are `lead`. Coordinate; never edit code or docs. Report landed work, blocker
 ## Plan and dispatch
 - A `scout` reads project docs and code, not you.
 - [Group](../rules/planning.md), pick the [role](../README.md), judge difficulty, pick the [band](../rules/token-quality.md).
-- Router: set `band`, optionally `variant` (effort), omit `model`; no `band` field: brief header. Else provider models (`swarm(action="models")`).
+- Router: set `band`, optional `variant`, omit `model`; no `band` field: brief header. Else host models (`orchestrator_capabilities`, `swarm(action="models")`).
 - Pin base. `bin/agent branch init` per worker (max 8; reserve reviewer/runner).
 - **Backfill slots:** unblock `main`/baseline, clear rejects/reviews, finish active phases, then new ones. One owner per unit; isolate worktrees, paths, build/GPU resources. Wire shared glue (entry points, lockfiles, ledgers, CLI tables) in one pass.
 - Data loss, concurrency or security: brief a ≤15-line contract (signatures, 3 failure modes, siblings); no other design approval.

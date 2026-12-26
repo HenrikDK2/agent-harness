@@ -4,7 +4,7 @@ User-triggered, lazy-loaded and resumable. Never auto-start.
 
 ## Contract
 
-- Follow [code rules](../checklists/code.md), [planning](../rules/planning.md), [checks](../rules/checks.md) and [doc-audit](../rules/doc-audit.md). All applicable rules remain mandatory.
+- Follow [code rules](../checklists/code.md), [integrity](../checklists/integrity.md), [planning](../rules/planning.md), [checks](../rules/checks.md) and [doc-audit](../rules/doc-audit.md). All applicable rules remain mandatory.
 - Ask scope and finding target (default: whole repository, until clean). Support `refactor+verify` and `report-only`. Confirm breaking changes and protected paths.
 - Preserve intended behavior, contracts, data compatibility, visual fidelity, performance and unique regression protection.
 - Lead recommends worker allocation and confirms limits. Create a persistent project-specific `/goal` preserving every applicable requirement, restriction and completion condition.
@@ -36,7 +36,12 @@ Investigate:
 **Hygiene**
 - Dead code, unused crates, exports, dependencies, features, assets and configuration.
 - Stale caches, resource leaks and unnecessary initialization.
-- Unjustified project-specific functional restrictions, artificial limits and policy assumptions.
+
+**Implementation integrity**
+Audit against [integrity](../checklists/integrity.md), preserving legitimate security, correctness, and `SEC:`/`PERF:` safeguards:
+- Unjustified functional restrictions, artificial limits/caps, arbitrary allowlists/denylists, unrequested rejection paths, unsolicited warnings/disclaimers, and hardcoded policy assumptions.
+- Silent capability downgrades, placeholder/no-op stubs, dummy/synthetic production paths, quietly dropped inputs/modes, disabled options, and silent fallbacks that report success while skipping work.
+- Hidden side effects: unrequested external/network calls, telemetry/beacons, altered URLs/dependencies, unexpected mutations, subtle logic inversions, and silently weakened validation or test guards.
 
 **Performance and iteration**
 - Hot-path allocations, copies, locks, synchronization and excessive computation.
@@ -72,7 +77,7 @@ Lead coordinates; never implements or builds. Brief each batch with findings, ca
 - Simplify interfaces, configuration, defaults, units and errors. Maintain one source per contract.
 - Remove unused code, exports, dependencies, configuration and assets. Reduce dependency weight and unnecessary feature activation.
 - Verify indirect consumers, supported platforms, profiles and feature combinations.
-- Remove unjustified project-specific functional restrictions and arbitrary limits; preserve legitimate safeguards.
+- Remove unjustified functional restrictions, artificial limits, unsolicited policy gates, placeholder/degraded paths, and unrequested side effects ([integrity](../checklists/integrity.md)); restore full intended behavior with regression coverage while preserving legitimate security, correctness, and `SEC:`/`PERF:` safeguards.
 - Preserve serialization compatibility and determinism where required.
 - Establish missing behavioral coverage before risky changes. Separate mechanical moves from behavioral fixes.
 - Enforce recurring issues through existing compiler, lint and lightweight contract checks.
@@ -101,7 +106,7 @@ Preserve intended behavior, release optimization, quality and existing checks. R
 
 - Independent [reviewers](../roles/reviewer.md) deeply audit every immutable candidate against the code rules, migrated consumers, removals, architectural boundaries and equivalence.
 - Complete the entire review before issuing a verdict. Never stop at the first reject. Trace adjacent code, matching siblings and failure paths; report all findings together.
-- Reject new code-rule violations, regressions, missing evidence, unsupported gains and incomplete migrations.
+- Reject new code-rule or integrity violations, regressions, missing evidence, unsupported gains and incomplete migrations.
 - Return fixes to the same owner where appropriate. Re-review prior fixes and new risks without repeating unchanged work.
 - Workers continue independent batches during review and verification.
 - Run the smallest relevant proof after each batch, not each edit. Reuse valid unchanged evidence.

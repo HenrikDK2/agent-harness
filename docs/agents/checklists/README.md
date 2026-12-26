@@ -7,5 +7,6 @@ Reviews catch failure modes workers didn't check. Before coding, name 3 ways you
 - User-requested optimization (area, broad or pipeline): [pre-optimization SOTA audit](sota-audit.md).
 - Project SDKs, public facades, signature cards: [agent-first API](agent-api.md), with an optional [cold-start trial](agent-api.md#cold-start-api-trial).
 - User-provided reference (visual/3D/UI, audio/motion, CLI/API/doc): [reference parity gate](reference-parity.md).
+- Unbriefed restrictions, capability downgrades, stubs or hidden side effects: [implementation integrity](integrity.md).
 
 Cross-cutting rejects live in [common rejects](rejects.md). Add focused sibling checklists for your stack (UI, database, protocol and so on).

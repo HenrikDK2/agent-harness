@@ -69,7 +69,7 @@ Preserve these fast paths; their guards do not rely on timing. The gain is the b
 - **Guard:** [`tests/reuse.py`](../../tests/reuse.py): comment-only vs code edits, cache invalidation on script change, unchanged reuse
 
 ## DOC1
-- **Where:** [`harness.py:605`](../../lib/harness.py#L605)
+- **Where:** [`harness.py:622`](../../lib/harness.py#L622)
 - **Technique:** Skip in-repo self-comparison and use a single `diff -qr` fast path in consumers before per-file reporting.
 - **Gain:** `bin/agent harness doctor` (in-repo): 269 → 59 ms median
 - **Guard:** [`tests/check-harness`](../../tests/check-harness): consumer parity and drift detection

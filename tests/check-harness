@@ -298,7 +298,8 @@ with tempfile.TemporaryDirectory() as sync_td:
     wf_files = sorted((root / "docs/agents/workflows").glob("*.md"))
     for wf in wf_files:
         (wf_copy_dir / wf.name).write_text(wf.read_text(encoding="utf-8"), encoding="utf-8")
-    sync_env_base = {"PATH": "/usr/bin:/bin", "HOME": sync_td}
+    sync_path = os.pathsep.join(dict.fromkeys([os.path.dirname(sys.executable), *(os.path.dirname(p) for p in (shutil.which("git"),) if p), "/usr/bin", "/bin"]))
+    sync_env_base = {"PATH": sync_path, "HOME": sync_td}
     sync_plain = subprocess.run([*sync_cmd, ".agent-harness"], cwd=sync_td, capture_output=True, text=True, env={**sync_env_base, "AGENT_HARNESS_NO_SYNC": "1"})
     if sync_plain.returncode != 0:
         errors.append(f"bin/agent harness sync plain mode failed: rc={sync_plain.returncode}")
@@ -402,6 +403,37 @@ with tempfile.TemporaryDirectory() as sync_td:
         shutil.copy(root / "docs/agents/rules/rust.md", pathlib.Path(sync_td) / odd / "docs/agents/rules/rust.md")
         if sync_run({"HARNESS_RUST": "1"}, "--json", target=odd) != "{}\n":
             errors.append(f"bin/agent harness sync --json must skip unescapable rust path {odd!r}")
+
+    # T3 Code detection: silent without T3CODE_THREAD_ID, one line when active, override first, never for subagents.
+    t3_doc = pathlib.Path(sync_td) / ".agent-harness/docs/agents/providers/t3code.md"
+    t3_env = {"T3CODE_THREAD_ID": "thread-1"}
+    t3_note = "T3 Code session. Lead only: read .agent-harness/docs/agents/providers/t3code.md before dispatch."
+    if sync_run(t3_env) != sync_plain.stdout or sync_run(t3_env, "--json") != "{}\n":
+        errors.append("bin/agent harness sync must not point to a missing t3code.md")
+    t3_doc.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy(root / "docs/agents/providers/t3code.md", t3_doc)
+    for env, active in (
+        ({}, False), (t3_env, True), ({"T3CODE_THREAD_ID": "   "}, False),
+        ({"HARNESS_T3CODE": "1"}, True), ({"HARNESS_T3CODE": "0"}, False),
+        ({**t3_env, "HARNESS_T3CODE": "0"}, False), ({**t3_env, "HARNESS_T3CODE": ""}, True),
+    ):
+        if sync_run(env) != sync_plain.stdout + (t3_note + "\n" if active else ""):
+            errors.append(f"bin/agent harness sync t3code line wrong for {env}")
+        want_t3 = {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": t3_note}} if active else {}
+        if json.loads(sync_run(env, "--json")) != want_t3:
+            errors.append(f"bin/agent harness sync --json t3code output wrong for {env}")
+    want_all = {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": f"{note} {t3_note} {rust_note}"}}
+    if json.loads(sync_run({**claude, **t3_env, "HARNESS_RUST": "1"}, "--json")) != want_all:
+        errors.append("bin/agent harness sync --json cloud+t3code+rust output wrong")
+    for sub in ({"AGENT_ROLE": "worker"}, {"CLAUDE_SUBAGENT": "1"}):
+        if sync_run({**t3_env, **sub}) or sync_run({**t3_env, **sub}, "--json") != "{}\n":
+            errors.append(f"bin/agent harness sync t3code line must stay silent for {sub}")
+    for odd in ('quo"te', "back\\slash", "new\nline"):
+        odd_t3 = pathlib.Path(sync_td) / odd / "docs/agents/providers/t3code.md"
+        odd_t3.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(root / "docs/agents/providers/t3code.md", odd_t3)
+        if sync_run(t3_env, "--json", target=odd) != "{}\n":
+            errors.append(f"bin/agent harness sync --json must skip unescapable t3code path {odd!r}")
 
 # Universal startup prompts must not leak Rust/Cargo-specific rules or preload rust.md into non-Rust repos.
 rust_leak_re = re.compile(r"\b(?:CARGO_INCREMENTAL|cargo (?:test|clippy|nextest))\b|rules/rust\.md")
@@ -560,6 +592,20 @@ with tempfile.TemporaryDirectory() as td:
     rem_after = subprocess.check_output(["git", "-C", str(pwork), "ls-remote", "--heads", "origin"], text=True)
     if pr_app.returncode != 0 or "feat/merged" in rem_after or "refs/heads/main" not in rem_after:
         errors.append(f"bin/agent branch prune-remotes --apply failed: rc={pr_app.returncode} rem={rem_after!r}")
+
+    # bin/agent branch --branch <wt> init auto-resolves linked worktree and validates --worktree
+    wt_smoke = tmp / "pwork-wt"
+    subprocess.run(["git", "-C", str(pwork), "worktree", "add", "-q", "-b", "wt-smoke", str(wt_smoke), "main"], check=True)
+    r_bad_wt = subprocess.run([*branch_cmd, "--branch", "wt-smoke", "init", "--worktree", str(tmp / "nope"), "c", "t"],
+                              cwd=str(pwork), capture_output=True, text=True)
+    if r_bad_wt.returncode != 2:
+        errors.append(f"bin/agent branch init invalid --worktree expected rc=2, got {r_bad_wt.returncode}")
+    subprocess.run([*branch_cmd, "--branch", "wt-smoke", "init", "--items", "5", "--owner", "w", "c", "t"],
+                   cwd=str(pwork), check=True, stdout=subprocess.DEVNULL)
+    st_wt = json.loads(subprocess.check_output([*branch_cmd, "--branch", "wt-smoke", "status"], cwd=str(pwork), text=True))
+    if pathlib.Path(st_wt["worktree"]).resolve() != wt_smoke.resolve():
+        errors.append(f"bin/agent branch init did not auto-resolve worktree: {st_wt}")
+    subprocess.run(["git", "-C", str(pwork), "worktree", "remove", str(wt_smoke)], check=True)
 
     # lib/permissions.py JSONC trailing commas, malformed diagnostics, and no-args exit 2
     cp_bin = str((root / "lib/permissions.py").resolve())
@@ -826,15 +872,19 @@ with tempfile.TemporaryDirectory() as td:
     for git_args in (["init","-q"],["add","."],["-c","user.name=T","-c","user.email=t@example.org","commit","-qm","fixture"]):
         subprocess.run(["git",*git_args],cwd=fresh/".agent-harness",check=True)
     doctor_cmd = [str(fresh / ".agent-harness/bin/agent"), "harness", "doctor"]
-    def doctor_state(rc, agent, *, rust=False):
+    def doctor_state(rc, agent, *, rust=False, t3="t3_config: ok"):
         result = subprocess.run(doctor_cmd, cwd=fresh, capture_output=True, text=True)
         lines = result.stdout.splitlines()
         has_rust = any(line.startswith("rust_tools: ") and ".agent-harness/docs/agents/rules/rust.md" in line
                        for line in lines)
         if (result.returncode != rc or any(line.startswith("bin_branch:") for line in lines)
-                or f"bin_agent: {agent}" not in lines or has_rust != rust):
-            errors.append(f"consumer harness doctor expected {(rc, agent, rust)!r}, got: {result!r}")
+                or f"bin_agent: {agent}" not in lines or has_rust != rust
+                or (t3 and not any(line.startswith(t3) for line in lines))):
+            errors.append(f"consumer harness doctor expected {(rc, agent, rust, t3)!r}, got: {result!r}")
     doctor_state(0, "thin-shim", rust=False)
+    (fresh / "t3.json").write_text("{bad", encoding="utf-8")
+    doctor_state(1, "thin-shim", rust=False, t3="t3_config: DRIFT")
+    (fresh / "t3.json").write_text('{"worktreeSubmodules":"top-level"}\n', encoding="utf-8")
     for manifest_rel in ("Cargo.toml", "engine/Cargo.toml"):
         manifest = fresh / manifest_rel
         manifest.parent.mkdir(parents=True, exist_ok=True)

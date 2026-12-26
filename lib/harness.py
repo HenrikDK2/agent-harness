@@ -49,6 +49,15 @@ def _is_cloud():
     return os.environ.get("CLAUDE_CODE_REMOTE") == "true"
 
 
+def _is_t3code():
+    override = os.environ.get("HARNESS_T3CODE", "")
+    if override == "1":
+        return True
+    if override == "0":
+        return False
+    return bool(os.environ.get("T3CODE_THREAD_ID", "").strip())
+
+
 def _is_rust_repo(project_root):
     override = os.environ.get("HARNESS_RUST", "")
     if override == "1":
@@ -100,6 +109,13 @@ def _cloud_note(base):
     cloud_doc = _join_doc(base, "docs/agents/rules/cloud.md")
     if _is_cloud() and os.path.isfile(cloud_doc):
         return f"Cloud session. Lead only: read {cloud_doc.removeprefix('./')} before dispatch."
+    return ""
+
+
+def _t3code_note(base):
+    t3_doc = _join_doc(base, "docs/agents/providers/t3code.md")
+    if _is_t3code() and os.path.isfile(t3_doc):
+        return f"T3 Code session. Lead only: read {t3_doc.removeprefix('./')} before dispatch."
     return ""
 
 
@@ -351,16 +367,17 @@ def _cmd_sync(args):
 
     quiet = _quiet_note(harness_dir)
     cloud = _cloud_note(harness_dir)
+    t3code = _t3code_note(harness_dir)
     rust = _rust_note(harness_dir, project_root)
     if not json_out:
         wf_text = _format_workflows(harness_dir)
         if wf_text:
             sys.stdout.write(wf_text)
-        for line in (quiet, cloud, rust):
+        for line in (quiet, cloud, t3code, rust):
             if line:
                 print(line)
     else:
-        parts = [p for p in (_json_safe(quiet), _json_safe(cloud), _json_safe(rust)) if p]
+        parts = [p for p in (_json_safe(quiet), _json_safe(cloud), _json_safe(t3code), _json_safe(rust)) if p]
         _emit_context("SessionStart", " ".join(parts))
     return 0
 
@@ -672,6 +689,29 @@ def _cmd_doctor(args):
             exit_code = 1
 
     if not in_harness_repo:
+        t3_cfg = os.path.join(work_root, "t3.json")
+        if not os.path.lexists(t3_cfg):
+            print("t3_config: skip (not installed)")
+        elif os.path.islink(t3_cfg):
+            print(f"t3_config: DRIFT (linked {t3_cfg})")
+            exit_code = 1
+        else:
+            try:
+                t3_raw, _ = _read_regular_text(t3_cfg)
+                t3_data = json.loads(t3_raw)
+                if not isinstance(t3_data, dict):
+                    raise ValueError("expected JSON object")
+            except (OSError, ValueError, RecursionError):
+                print(f"t3_config: DRIFT (non-regular or invalid {t3_cfg})")
+                exit_code = 1
+            else:
+                print("t3_config: ok")
+                if "worktreeSubmodules" not in t3_data:
+                    print(
+                        'note: t3.json missing worktreeSubmodules '
+                        '(set "worktreeSubmodules": "top-level" so worktrees populate .agent-harness)'
+                    )
+
         legacy_branch = os.path.join(work_root, "bin", "branch")
         if (
             not os.path.islink(os.path.join(work_root, "bin"))

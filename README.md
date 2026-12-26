@@ -16,7 +16,7 @@ For OpenCode:
 curl -fsSL https://raw.githubusercontent.com/HenrikDK2/agent-harness/main/install.sh | sh -s -- --opencode
 ```
 
-Pass `--global` to install only the global `~/.gemini` hooks and `~/.config/agent-harness` clone without modifying a repo. Edit `AGENTS.md` to define your project's rules and commands.
+Pass `--global` to install only the global `~/.gemini` hooks and `~/.config/agent-harness` clone without modifying a repo. Default installs also scaffold `t3.json` and `.agents/skills/grill-me` for T3 Code while preserving custom files. Edit `AGENTS.md` to define your project's rules and commands.
 
 ## Update
 

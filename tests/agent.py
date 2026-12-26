@@ -127,7 +127,7 @@ class Consumer(unittest.TestCase):
         for name in ("bin","docs","AGENTS.md.template",".opencode","skills"):
             (harness/name).symlink_to(ROOT/name)
         self.call("sh",ROOT/"install.sh","--opencode")
-        (self.repo/".gitignore").write_text(".agent-harness\n.opencode\n.claude\n.agents\nCLAUDE.md\nAGENTS.md\ntarget/\n")
+        (self.repo/".gitignore").write_text(".agent-harness\n.opencode\n.claude\n.agents\nCLAUDE.md\nAGENTS.md\nt3.json\ntarget/\n")
         self.src = self.repo/"lib.py"
         self.src.write_text("class Base: pass\nclass Cat(Base):\n    def purr(self):\n        '''happy animal'''\n        return 42\n")
         (self.repo/"README.md").write_text("# Pet\n## Cat\n😺\n````md\n```\n# Fake\n````\n## Cat\nmore\n")
@@ -2115,6 +2115,51 @@ echo "ok: $* log: $path"
         p_met = subprocess.run([str(ROOT/"bin/agent"), "branch", "metrics", "--tools"], cwd=self.repo, env=self.env,
                                capture_output=True, text=True)
         self.assertEqual(p_met.returncode, 0, p_met.stderr)
+
+    def test_t3code_session_auto_and_branch_worktree(self):
+        # 1. --session auto uses T3CODE_THREAD_ID and isolates threads; fails without either session env var
+        base_env = {k: v for k, v in self.env.items() if k not in ("OPENCODE_SESSION_ID", "T3CODE_THREAD_ID")}
+        p_missing = subprocess.run([str(ROOT/"bin/agent"), "session", "note", "--session", "auto", "--focus", "x"],
+                                   cwd=self.repo, env=base_env, capture_output=True, text=True)
+        self.assertNotEqual(p_missing.returncode, 0)
+        self.assertIn("T3 Code", p_missing.stderr + p_missing.stdout)
+        env_a = dict(base_env, T3CODE_THREAD_ID="t3-thread-alpha")
+        env_b = dict(base_env, T3CODE_THREAD_ID="t3-thread-beta")
+        subprocess.run([str(ROOT/"bin/agent"), "session", "note", "--session", "auto", "--focus", "alpha-task"],
+                       cwd=self.repo, env=env_a, check=True, capture_output=True)
+        snap_a = subprocess.check_output([str(ROOT/"bin/agent"), "session", "snapshot", "--session", "auto"],
+                                         cwd=self.repo, env=env_a, text=True)
+        snap_b = subprocess.check_output([str(ROOT/"bin/agent"), "session", "snapshot", "--session", "auto"],
+                                         cwd=self.repo, env=env_b, text=True)
+        self.assertIn("alpha-task", snap_a)
+        self.assertNotIn("alpha-task", snap_b)
+
+        # 2. branch --branch <wt-branch> init from main auto-records linked worktree and lands cleanly
+        wt = self.repo.parent / "t3-wt-feat"
+        self.call("git", "worktree", "add", "-q", "-b", "wt-feat", str(wt), "HEAD")
+        (wt / "feat.txt").write_text("hello\n")
+        subprocess.run(["git", "-C", str(wt), "add", "feat.txt"], check=True)
+        subprocess.run(["git", "-C", str(wt), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "feat"], check=True)
+        feat_sha = subprocess.check_output(["git", "-C", str(wt), "rev-parse", "HEAD"], text=True).strip()
+        p_bad_wt = subprocess.run([str(ROOT/"bin/agent"), "branch", "--branch", "wt-feat", "init", "--worktree",
+                                   str(self.repo.parent / "missing-wt"), "c", "t"],
+                                  cwd=self.repo, env=self.env, capture_output=True, text=True)
+        self.assertEqual(p_bad_wt.returncode, 2)
+        p_empty_wt = subprocess.run([str(ROOT/"bin/agent"), "branch", "--branch", "wt-feat", "init", "--worktree", "", "c", "t"],
+                                    cwd=self.repo, env=self.env, capture_output=True, text=True)
+        self.assertEqual(p_empty_wt.returncode, 2)
+        subprocess.run([str(ROOT/"bin/agent"), "branch", "--branch", "wt-feat", "init", "--items", "5", "--owner", "w", "feat", "true"],
+                       cwd=self.repo, env=self.env, check=True, capture_output=True)
+        st = json.loads(subprocess.check_output([str(ROOT/"bin/agent"), "branch", "--branch", "wt-feat", "status"],
+                                                cwd=self.repo, env=self.env, text=True))
+        self.assertEqual(Path(st["worktree"]).resolve(), wt.resolve())
+        subprocess.run([str(ROOT/"bin/agent"), "branch", "--branch", "wt-feat", "round", "--sha", feat_sha, "reviewer", "ACCEPT", "ok"],
+                       cwd=wt, env=self.env, check=True, capture_output=True)
+        base_branch = subprocess.check_output(["git", "-C", str(self.repo), "rev-parse", "--abbrev-ref", "HEAD"], text=True).strip()
+        land_out = subprocess.check_output([str(ROOT/"bin/agent"), "branch", "--branch", "wt-feat", "land", "--base", base_branch],
+                                           cwd=self.repo, env=self.env, text=True)
+        self.assertIn(f"landed {feat_sha}", land_out)
+        self.assertIn("removed branch wt-feat and worktree", land_out)
 
 
 if __name__ == "__main__":

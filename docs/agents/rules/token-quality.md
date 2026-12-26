@@ -3,7 +3,7 @@
 Group before routing; [batch verification](planning.md#verification-and-fixes).
 
 ## 1. Bands
-The role sets the instructions; the band sets model and effort. Stay on the lead's provider unless the user says otherwise.
+The role sets the instructions; the band sets model and effort. Stay on the lead's provider unless the user says otherwise or a multi-provider host ([T3 Code](../providers/t3code.md)) exposes enabled providers.
 
 **The lead judges difficulty before dispatch:** how much must be worked out first, how many things must be right at once, whether a check would catch a mistake, and what a missed one costs. Start at the lowest band you expect to pass the first time; bands 1–5 need no earlier failure. Examples guide, they do not decide. In doubt, go higher if a mistake would stay hidden, else lower.
 

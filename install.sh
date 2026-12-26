@@ -11,10 +11,10 @@ usage() {
 Usage: install.sh [options]
 
 Options:
-  (default)    Add/update .agent-harness, copy AGENTS.md, link CLAUDE.md, install bin/agent shim, create .agents/hooks.json, and wire Claude Code hooks, settings, and subagents
+  (default)    Add/update .agent-harness, copy AGENTS.md, link CLAUDE.md, install bin/agent shim, create .agents/hooks.json, t3.json, and .agents/skills/grill-me, and wire Claude Code hooks, settings, and subagents
   --opencode   Also copy .opencode/ with rewritten .agent-harness paths and install /grill-me
   --global     Clone or update global checkout in ${XDG_CONFIG_HOME:-~/.config}/agent-harness and wire ~/.gemini/config/hooks.json (standalone)
-  --update     Update .agent-harness, wire Claude hooks/settings/subagents, migrate .opencode/, and refresh .opencode/compact/ if present
+  --update     Update .agent-harness, wire Claude hooks/settings/subagents, scaffold t3.json and .agents/skills/grill-me, migrate .opencode/, and refresh .opencode/compact/ if present
   -h, --help   Show this help
 EOF
 }
@@ -219,6 +219,45 @@ install_claude_agents() {
     "Read, Bash, Grep, Glob, WebSearch, WebFetch" "rules/shared.md roles/scout.md"
   install_claude_agent runner "Harness runner that runs briefed checks verbatim." \
     "Read, Bash, Grep, Glob" "rules/shared.md roles/runner.md"
+}
+
+install_t3_config() {
+  cfg=t3.json
+  if [ -L "$cfg" ] || [ -d "$cfg" ]; then
+    echo "skip: linked or non-file $cfg"
+    return 0
+  fi
+  if [ -f "$cfg" ]; then
+    if ! tr '\r\n' '  ' < "$cfg" | grep -q '"worktreeSubmodules"[[:space:]]*:'; then
+      echo "note: custom $cfg kept; missing: worktreeSubmodules (set \"worktreeSubmodules\": \"top-level\" so worktrees populate .agent-harness)" >&2
+    fi
+    echo "skip: $cfg exists"
+    return 0
+  fi
+  cat > "$cfg" <<'EOF'
+{
+  "$schema": "https://t3.codes/schema/t3.json",
+  "worktreeSubmodules": "top-level"
+}
+EOF
+  echo "created: $cfg"
+}
+
+install_agents_skills() {
+  skill=.agents/skills/grill-me
+  link=../../.agent-harness/skills/grill-me
+  [ -d "$HARNESS_DIR/skills/grill-me" ] || return 0
+  if [ -L .agents ] || [ -L .agents/skills ]; then
+    echo "skip: .agents/skills/grill-me (linked folder in .agents)"
+    return 0
+  fi
+  if [ ! -e "$skill" ] && [ ! -L "$skill" ]; then
+    mkdir -p .agents/skills
+    ln -s "$link" "$skill"
+    echo "linked: $skill"
+  elif [ ! -L "$skill" ] || [ "$(readlink "$skill")" != "$link" ]; then
+    echo "kept: your own $skill"
+  fi
 }
 
 # /grill-me: a thin command, and the skill through a link, so opencode.jsonc needs no line.
@@ -577,6 +616,8 @@ if [ "$do_update" -eq 1 ]; then
   migrate_agents_hooks || :
   wire_claude_hook
   install_claude_agents
+  install_t3_config
+  install_agents_skills
   if [ "$do_opencode" -eq 1 ]; then
     install_opencode
   elif [ -d .opencode/compact ]; then
@@ -645,6 +686,8 @@ fi
 
 wire_claude_hook
 install_claude_agents
+install_t3_config
+install_agents_skills
 
 if [ "$do_opencode" -eq 1 ]; then
   install_opencode

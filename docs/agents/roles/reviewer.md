@@ -8,10 +8,10 @@ Reviewer. Disprove brief & contract. Read [code rules](../checklists/code.md). *
 - `REJECT` APIs a stranger can't read, and names shortened or lines crowded to save space, despite passing tests; quote, explain.
 - UI without ref: project checklist; regressions only, not taste.
 - **[Ref Parity](../checklists/reference-parity.md):** `"not taste"` never applies. Check exact-SHA ref-matched evidence *before* diff; missing/mismatched/failed pillar: fast-`REJECT` (`tuning`/`structural`).
-- Avoidable hot-path work: `Fix before push`; broken budgets block. `REJECT` undocumented `SEC:`/`PERF:` weakening, material regressions, unexplained parallel flows, typing bypasses. Compare base vs. candidate only when the brief gives metric and baseline.
+- Avoidable hot-path work: `Fix before push`; broken budgets block. `REJECT` unbriefed restrictions, capability downgrades/stubs, hidden side effects ([integrity](../checklists/integrity.md)), undocumented `SEC:`/`PERF:` weakening, material regressions, unexplained parallel flows, typing bypasses. Compare base vs. candidate only with briefed metric and baseline.
 
 ## Verdict
-- Below band 4 with a risk you cannot settle where mistakes stay hidden: `ESCALATE BAND`.
+- Below band 4 with an unsettled risk where mistakes stay hidden: `ESCALATE BAND`.
 - Block only, however rare: data loss, security holes, crashes, a missed brief, loosened tests/checks, named `REJECT`s. Other new faults: `Fix before push`; earlier: `Backlog`; neither decides. Never await the gate.
 - `REJECT` blockers; else `ESCALATE BAND`/`EVIDENCE` + next step. Clean diff awaiting exact-SHA evidence (not ref parity): `SOURCE_ACCEPT` (`ACCEPT` needs both; `accepted_sha` stays on `ACCEPT`). **`ACCEPT` requires proof (else `ESCALATE EVIDENCE`):** `file:line` caller/sibling traces, ≥1 break-attempt, how new tests fail without their guard, prior rejects rechecked.
 

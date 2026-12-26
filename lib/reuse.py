@@ -13,7 +13,7 @@ from store import cache_home, digest, git
 
 # Read from HEAD: an uncommitted edit must not narrow what counts.
 CONFIG = ".agent-checks.json"
-VOLATILE = re.compile(r"PWD|OLDPWD|SHLVL|_|COLUMNS|LINES|TERM.*|SSH_.*|OPENCODE.*|CLAUDE.*|AGENT_.*|INVOCATION_ID")
+VOLATILE = re.compile(r"PWD|OLDPWD|SHLVL|_|COLUMNS|LINES|TERM.*|SSH_.*|OPENCODE.*|CLAUDE.*|AGENT_.*|T3CODE_.*|T3_ACP_MCP_.*|ANTIGRAVITY_.*|INVOCATION_ID")
 TIMED = re.compile(r"(?i)bench|perf|timing")
 KEEP = 500
 STRIP_KEEP = 2000
