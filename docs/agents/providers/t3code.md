@@ -5,7 +5,8 @@ Multi-provider orchestration host (`T3CODE_THREAD_ID`). Global skills live in `~
 ## Multi-provider band routing
 
 - Call `orchestrator_capabilities` once per thread before the first `delegate_task` (again only after an error or user-named provider change) to inspect enabled `providers`, models, and effort `options` (`reasoningEffort` on `codex`, `effort` on `claudeAgent`, `thought_level` on `antigravity`).
-- Map [bands](../rules/token-quality.md#1-bands) using [Anthropic](anthropic.md), [OpenAI](openai.md), and [Google](google.md). `lead` may mix enabled providers across roles and bands (for example, the cheapest enabled band for `scout`/`runner`, or a distinct provider for independent `reviewer` audits).
+- Map [bands](../rules/token-quality.md#1-bands) using only enabled provider files ([Anthropic](anthropic.md), [OpenAI](openai.md), [Google](google.md)); skip disabled ones.
+- **Cross-provider review:** when >1 provider is enabled, pick a different provider for `reviewer` than the `worker` that wrote the diff (and the cheapest enabled band for `scout`/`runner`).
 - Always pass explicit `target: { providerInstanceId, model, options }`. If a requested provider or model is unavailable, report it rather than silently switching.
 
 ## Dispatch
