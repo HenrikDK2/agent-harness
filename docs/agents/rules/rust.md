@@ -1,22 +1,26 @@
 # Rust iteration speed
 
-Loaded only in Rust repositories (`Cargo.toml` detected). `lead` includes this page (or its commands) in Rust `worker` and `runner` briefs; `scout` and `reviewer` skip it.
+For Rust repositories (`Cargo.toml`). `lead` puts this page (or its commands) in Rust `worker` and `runner` briefs; `scout` and `reviewer` skip it.
 
 ## Worktrees and builds
 
-- **Per-worktree `target/` only — never share one `CARGO_TARGET_DIR` across worktrees:** Cargo stores workspace-relative dep paths with mtime fingerprints and identical hashes across branches, causing worktrees to link each other's `.rlibs` (phantom `E0599`/`E0063` errors and constant invalidation). Seed a fresh `target/` only via copy-on-write reflinks (`cp -a --reflink=always` / `cp -Rc`), never hardlinks (`cp -al`).
-- `bin/agent run`/`check` auto-enables `sccache` (when installed), `CARGO_INCREMENTAL=0`, disk-scaled `SCCACHE_CACHE_SIZE`, and shared-host `flock` serialization (skipped on multi-VM cloud; override `HARNESS_CARGO_LOCK=1|0`). For raw `cargo` wrappers on a shared host, lock `"${XDG_CACHE_HOME:-$HOME/.cache}/agent-logs/cargo-build.lock"`.
-- Use `mold` on Linux (`lld` fallback). Pre-warm `sccache` on `main` after landing each wave. Keep `--all-features`, features and `RUSTFLAGS` aligned across dev, prebuild and gate.
+- **Per-worktree `target/` only — never share one `CARGO_TARGET_DIR`:** branches would link each other's `.rlibs` (phantom `E0599`/`E0063`, constant invalidation). Seed a fresh `target/` only via copy-on-write reflinks (`cp -a --reflink=always` / `cp -Rc`), never hardlinks (`cp -al`). Else (ext4), keep per-area worktrees across waves, or run non-build tools (`typos`, `rustfmt`, `git`) without the warm-start copy.
+- `bin/agent run`/`check` auto-enables `sccache` (when installed), `CARGO_INCREMENTAL=0`, disk-scaled `SCCACHE_CACHE_SIZE`, and shared-host `flock` serialization (not on multi-VM cloud; override: `HARNESS_CARGO_LOCK=1|0`). Raw `cargo` wrappers lock `"${XDG_CACHE_HOME:-$HOME/.cache}/agent-logs/cargo-build.lock"` with `flock -o` (`--close`), so children cannot inherit the lock and deadlock workers.
+- With `sccache` on >=12-core hosts, raw wrappers may run 2 lightweight builds: `flock -o -s LOCK flock -o LOCK.1 cargo …` (second slot `LOCK.2`). Workspace gates and benchmarks stay exclusive (`flock -o LOCK`).
+- `sccache` skips `bin`, `proc-macro`, `clippy-driver` and incremental builds; wrappers passing `-Zthreads=0` or `-Zshare-generics=y` lower or reject hits. A hybrid `rustc-wrapper` must gate by crate type, `@` response files and `build_script_*`.
+- Use `mold` on Linux (`lld` fallback). Pre-warm `sccache` on `main` after each wave. Align `--all-features`, features and `RUSTFLAGS` across dev, prebuild and gate.
 
 ## Worker inner loop
 
-- Iterate with `cargo check -p <crate> --lib`; run `cargo clippy --no-deps -p <crate> --tests -- -D warnings` once at the end (`clippy-driver` is uncached by `sccache`).
-- Scope tests to avoid linking unused binaries: `cargo test -p <crate> --lib` plus affected `--test <name>`, or `cargo nextest run -p <crate>` (run `cargo test --doc -p <crate>` if doctests changed).
-- Never build or test the whole workspace in a worker; dependents and `<project-gate>` belong to the warm `runner`.
+- Iterate with `cargo check -p <crate> --lib`; finish with one `cargo clippy --no-deps -p <crate> --tests -- -D warnings`.
+- Test with `cargo nextest run -p <crate>` when installed (process per test: no shared allocator/state flakes or `--test-threads=1`; exposes order coupling). Else `cargo test -p <crate> --lib` plus affected `--test <name>`, avoiding unused binaries. Changed doctests: `cargo test --doc -p <crate>`.
+- Always pass `--keep-going` to multi-crate `clippy` and pre-review gates: all warnings, one pass.
+- Workers never build or test the whole workspace; the warm `runner` owns dependents and `<project-gate>`.
 
-## Manifests, build scripts and tests
+## Manifests, scripts, tests
 
-- Group integration tests under `tests/<suite>/main.rs` instead of many top-level `tests/*.rs` binaries.
+- Group integration tests under `tests/<suite>/main.rs`, not many top-level `tests/*.rs` binaries.
 - Every `build.rs` emitting `cargo::rerun-if-*` must also emit `cargo::rerun-if-changed=build.rs` and watch narrow inputs only—never workspace `Cargo.toml` or wide asset trees.
 - Keep `*-api` crates thin, drop unused deps, keep test-only deps in `[dev-dependencies]`, avoid accidental feature unification, and keep `[profile.dev.package."*"]` optimization selective on low-core VMs.
-- Use `cargo metadata --locked --offline --no-deps` when only manifest or lockfile metadata is needed.
+- List packages/targets: `bin/agent crates [FILTER]` or `cargo metadata --locked --offline --no-deps`.
+- Verify `Cargo.lock`: `cargo metadata --locked --offline >target/metadata.json`, **omitting `--no-deps`**, which misses transitive lockfile drift.

@@ -2162,5 +2162,131 @@ echo "ok: $* log: $path"
         self.assertIn("removed branch wt-feat and worktree", land_out)
 
 
+@unittest.skipIf(sys.version_info < (3, 11), "reading Cargo.toml needs tomllib")
+class Crates(unittest.TestCase):
+    """bin/agent crates against a stub cargo and real Cargo.toml files."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name).resolve()
+        self.workspace = self.tmp/"workspace"
+        self.workspace.mkdir()
+        self.stub = self.tmp/"stub"
+        self.stub.mkdir()
+        (self.stub/"cargo").write_text('#!/bin/sh\nprintf "%s\\n" "$*" >"$STUB/args"\nwc -c >"$STUB/stdin"\n'
+                                       'if [ -f "$STUB/error" ]; then cat "$STUB/error" >&2; exit 101; fi\n'
+                                       'cat "$STUB/metadata.json"\n')
+        (self.stub/"cargo").chmod(0o755)
+        self.env = dict(os.environ, HOME=str(self.tmp), XDG_CACHE_HOME=str(self.tmp/"cache"), STUB=str(self.stub),
+                        PATH=str(self.stub)+os.pathsep+os.environ["PATH"])
+        self.packages = []
+        self.members = []
+
+    def crate(self, folder, name, tests=(), package="", member=True):
+        manifest = self.workspace/folder/"Cargo.toml"
+        manifest.parent.mkdir(parents=True, exist_ok=True)
+        manifest.write_text(f'[package]\nname = "{name}"\nversion = "0.1.0"\n{package}')
+        targets = [dict(kind=["lib"], name=name), dict(kind=["bench"], name="speed")]
+        targets += [dict(kind=["test"], name=test) for test in tests]
+        self.packages.append(dict(id=f"id-{name}", name=name, manifest_path=str(manifest), targets=targets))
+        if member:
+            self.members.append(f"id-{name}")
+        return manifest
+
+    def crates(self, *args, code=0):
+        metadata = dict(packages=self.packages, workspace_members=self.members, workspace_root=str(self.workspace))
+        (self.stub/"metadata.json").write_text(json.dumps(metadata))
+        run = subprocess.run([ROOT/"bin/agent", "crates", *args], cwd=self.workspace, env=self.env,
+                             input="never read by cargo", capture_output=True, text=True, timeout=60)
+        self.assertEqual(run.returncode, code, (args, run.stdout, run.stderr))
+        self.assertNotIn("Traceback", run.stderr)
+        return run.stdout+run.stderr
+
+    def workspace_fixture(self):
+        self.crate("tools/Gen", "codegen", ["Snapshot"])
+        self.crate("crates/core", "pet-core", ["zoo", "api"])
+        self.crate("crates/core", "pet-alias")
+        self.crate("crates/manual", "pet-manual", ["suite"], package="autotests = false\n")
+        self.crate(".", "pet", ["smoke"], package="autotests = true\n")
+        self.crate("vendor/dep", "outside", ["ignored"], member=False)
+
+    def test_listing(self):
+        self.workspace_fixture()
+        self.assertEqual(self.crates(),
+                         ". -> pet -> [smoke]\n"
+                         "crates/core -> pet-alias -> []\n"
+                         "crates/core -> pet-core -> [api, zoo]\n"
+                         "crates/manual -> pet-manual -> [suite] (autotests = false)\n"
+                         "tools/Gen -> codegen -> [Snapshot]\n")
+        self.assertEqual((self.stub/"args").read_text(), "metadata --locked --offline --no-deps --format-version 1\n")
+        self.assertEqual((self.stub/"stdin").read_text().strip(), "0")
+
+    def test_filter(self):
+        self.workspace_fixture()
+        for wanted, rows in (("TOOLS/", ["codegen"]), ("Pet-Core", ["pet-core"]), ("snap", ["codegen"]),
+                             ("zoo", ["pet-core"]), ("crates/", ["pet-alias", "pet-core", "pet-manual"])):
+            self.assertEqual([line.split(" -> ")[1] for line in self.crates(wanted).splitlines()], rows, wanted)
+        for absent in ("ignored", "speed", "nothing"):
+            self.assertEqual(self.crates(absent, code=1), f"no crates matching {absent}\n")
+        self.assertIn("no crates matching", self.crates(os.fsdecode(b"\xff"), code=1))
+
+    def test_arguments(self):
+        for flag in ("-h", "--help"):
+            self.assertIn("usage: bin/agent crates [FILTER]", self.crates(flag))
+        self.assertIn("unknown option: --deps", self.crates("--deps", code=2))
+        self.assertIn("at most one FILTER", self.crates("a", "b", code=2))
+        self.assertFalse((self.stub/"args").exists())
+        self.assertEqual(self.crates(), "no workspace crates\n")
+
+    def test_cargo_failures(self):
+        (self.stub/"error").write_text("error: the lock file needs to be updated but --locked was passed\n")
+        output = self.crates(code=1)
+        self.assertIn("--locked was passed", output)
+        self.assertIn("cargo metadata failed (exit 101)", output)
+        (self.stub/"error").unlink()
+        (self.stub/"cargo").write_text("#!/bin/sh\necho not-json\n")
+        self.assertIn("unexpected cargo metadata output", self.crates(code=1))
+        (self.stub/"cargo").unlink()
+        (self.stub/"python3").symlink_to(sys.executable)
+        self.env["PATH"] = str(self.stub)
+        self.assertIn("cannot run cargo", self.crates(code=1))
+
+    def test_unreadable_manifests_are_reported(self):
+        linked = self.crate("linked", "linked", package="autotests = false\n")
+        linked.rename(linked.with_name("real.toml"))
+        linked.symlink_to("real.toml")
+        self.crate("broken", "broken").write_text("[package\n")
+        folder = self.crate("folder", "folder")
+        folder.unlink()
+        folder.mkdir()
+        rows = self.crates().splitlines()
+        self.assertEqual(rows[0], "broken -> broken -> [] (autotests unknown: cannot parse Cargo.toml)")
+        self.assertEqual(rows[1], "folder -> folder -> [] (autotests unknown: Cargo.toml is not a regular file)")
+        self.assertIn("linked -> linked -> [] (autotests unknown: Cargo.toml: ", rows[2])
+
+    def test_output_cap(self):
+        def capped(shown=None):
+            output = self.crates()
+            self.assertLessEqual(len(output.encode()), 8000)
+            self.assertLessEqual(len(output.splitlines()), 400)
+            rows = output.splitlines()
+            self.assertIn("narrow with bin/agent crates FILTER", rows[-1])
+            self.assertIn(f"{shown or len(rows)-1} of {len(self.members)} crates shown", rows[-1])
+            return rows[:-1]
+        for number in range(450):
+            self.crate(f"c{number:03}", f"c{number:03}")
+        self.assertTrue(all(row.endswith(" -> []") for row in capped()))
+        self.packages, self.members = [], []
+        for number in range(60):
+            self.crate(f"w{number:02}", f"w{number:02}", ["é"*100])
+        rows = capped()
+        self.assertTrue(rows and all(row.endswith("é]") for row in rows))
+        self.packages, self.members = [], []
+        self.crate("huge", "huge", [f"é_suite_{number:04}" for number in range(2000)])
+        self.assertTrue(capped(shown=1)[0].endswith("..."))
+        self.assertEqual(self.crates("é_suite_1999").count("huge -> huge"), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

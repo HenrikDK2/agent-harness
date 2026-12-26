@@ -18,6 +18,7 @@ usage() {
         print "  index refresh|status|resolve|invalidate|list|watch|watch-status [SCOPE] [--file F] [--sha SHA]"
         print "  symbol|section|context|text|refs|around|get ... [--scope .] [--json --budget 32..8000]"
         print "  graph <op> | links [op] | analyze <op> | session <op> | harness sync|doctor"
+        print "  crates [FILTER] (Rust workspace crates and test targets)"
         print "  bin/agent help [graph|links|analyze|session|branch|harness|index|log]"
     }'
 }
@@ -1527,7 +1528,7 @@ case $cmd in
                 "$outline_awk" < "$file"
         fi
         ;;
-    branch | harness)
+    branch | harness | crates)
         case $0 in */*) here=${0%/*} ;; *) here=. ;; esac
         exec python3 -IB "$here/../lib/start.py" "$cmd" "$@"
         ;;

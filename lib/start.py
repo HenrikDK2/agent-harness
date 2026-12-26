@@ -46,9 +46,9 @@ if __name__=="__main__":
         sys.path_importer_cache[here] = FileFinder(here,(Loader,[".py"]))
     if len(sys.argv)<2:
         os.umask(mask)
-        sys.exit("usage: start.py <cli|branch|harness> [args...]")
+        sys.exit("usage: start.py <cli|branch|harness|crates> [args...]")
     target = sys.argv[1]
-    if target in ("branch","harness"):
+    if target in ("branch","harness","crates"):
         module = import_module(target)
         os.umask(mask)
         sys.exit(module.main(sys.argv[2:]) or 0)
