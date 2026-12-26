@@ -4,12 +4,12 @@ Provider config only; [choose the band](../rules/token-quality.md#1-bands).
 
 | Band | Model |
 | --- | --- |
-| 1 | `openai/gpt-6-luna#max` |
+| 1 | `openai/gpt-6-luna#medium` |
 | 2 | `openai/gpt-6.1-terra#medium` |
-| 3 | `openai/gpt-6.2-sol#high` |
-| 4 | `openai/gpt-6.2-sol#max` |
-| 5 | `openai/gpt-6.3-astra#high` |
-| 6 | `openai/gpt-6.3-astra#max` |
+| 3 | `openai/gpt-6.2-sol#medium` |
+| 4 | `openai/gpt-6.2-sol#xhigh` |
+| 5 | `openai/gpt-6.3-astra#medium` |
+| 6 | `openai/gpt-6.3-astra#xhigh` |
 
 API rates per 1M (in / out / cache read), up to 272k input:
 - `gpt-6-luna`: $0.10 / $0.50 / $0.01.
