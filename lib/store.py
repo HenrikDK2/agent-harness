@@ -584,7 +584,7 @@ class Store:
             else:
                 raw = dict(blobs([(path, info["oid"])]))[path]
             if digest(raw) != info["hash"]:
-                raise ValueError("stale: "+path)
+                raise ValueError(f"stale: {path}; run bin/agent index refresh")
             self.decode(path,raw)
         return self.data[path]
 
@@ -644,7 +644,7 @@ class Store:
                      and self.files[p].get("oid") and self.files[p]["issue"]!="encoding"]
             for path,raw in blobs(batch):
                 if digest(raw)!=self.files[path]["hash"]:
-                    raise ValueError("stale: "+path)
+                    raise ValueError(f"stale: {path}; run bin/agent index refresh")
                 self.decode(path,raw)
 
     def _decode_record(self, path, info, payload):

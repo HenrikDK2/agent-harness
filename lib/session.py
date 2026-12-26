@@ -88,7 +88,7 @@ class Session:
                     s["facts"] = list(dict.fromkeys(s["facts"]+[a.fact[:240]]))[-5:]
                 if a.edit:
                     if a.edit not in self.db.files:
-                        raise ValueError("unknown edit path")
+                        raise ValueError(f"unknown edit path: {a.edit}")
                     s["edits"] = (s["edits"]+[a.edit])[-8:]
             elif a.op=="snapshot":
                 result = "\n".join(f"{k}: {json.dumps(s[k],ensure_ascii=False)}"

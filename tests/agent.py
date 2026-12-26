@@ -2039,6 +2039,7 @@ echo "ok: $* log: $path"
         for name in ("first","second"):
             self.agent("session","note","--session",name,"--focus","prior")
         self.assertIn("removed=1",self.agent("session","purge","--session","first"))
+
         self.assertNotIn("prior",self.agent("session","snapshot","--session","first"))
         self.assertIn("prior",self.agent("session","snapshot","--session","second"))
         peer = self.repo.parent/"peer"
@@ -2063,6 +2064,124 @@ echo "ok: $* log: $path"
         evidence["sha"]="0"*40
         (self.repo/"trace").write_text(json.dumps(evidence))
         self.agent("analyze","runtime","--sha",self.sha,"--evidence","trace",fail=True)
+
+    def test_doc_impact_section_references(self):
+        (self.repo/"manual.md").write_text("# Manual\n## Thermal Guide\nDetails.\n## Build {#custom}\n")
+        (self.repo/"b.md").write_text("# B\n[thermal](manual.md#thermal-guide)\n[build](manual.md#custom)\n")
+        (self.repo/"a.md").write_text("# A\n[b](b.md#b)\n")
+        fresh = self.agent("links","doc-impact","Thermal Guide").splitlines()
+        toc = self.agent("analyze","toc")
+        rows = {line.split()[1].split(":")[0]: line.split()[0] for line in toc.splitlines() if " section " in line}
+        thermal = next(line.split()[0] for line in toc.splitlines() if "Manual > Thermal Guide" in line)
+        impact = sorted(rows[path] for path in ("a.md","b.md"))
+        self.assertEqual(fresh,impact)
+        for target in (thermal,"./manual.md#thermal-guide","Manual > Thermal Guide","Thermal Guide",
+                       "thermal-guide","#thermal-guide","custom","Build"):
+            with self.subTest(target=target):
+                self.assertEqual(self.agent("links","doc-impact",target).splitlines(),impact)
+        self.assertEqual(self.agent("links","doc-impact","Manual"),"")
+        self.assertEqual(self.agent("links","doc-impact","Thermal Guide","--limit","1","--offset","1"),impact[1]+"\n")
+        machine = json.loads(self.agent("links","doc-impact","Thermal Guide","--json"))
+        self.assertEqual(machine,dict(text="\n".join(impact)+"\n",truncated=False))
+        ambiguous = self.agent("links","doc-impact","Cat",fail=True)
+        self.assertIn("ambiguous Markdown section",ambiguous)
+        for line in (2,8):
+            self.assertRegex(ambiguous,rf"[0-9a-f]{{16}} README.md:{line} Pet > Cat")
+        code = next(line.split()[0] for line in self.agent("symbol","purr").splitlines() if "lib.py:" in line)
+        for target in ("misspelled",code):
+            error = self.agent("links","doc-impact",target,fail=True)
+            self.assertIn("bin/agent section <name>",error)
+            self.assertIn("bin/agent analyze toc <file>",error)
+
+    def test_concise_cli_help_and_usage(self):
+        for group,verb in (("graph","callers"),("links","doc-impact"),("analyze","cite"),
+                           ("session","note"),("index","refresh"),("log","batch"),("query","get")):
+            with self.subTest(group=group):
+                prefix = "get" if group=="query" else f"{group} {verb}"
+                for flag in ("-h","--help"):
+                    self.assertTrue(self.agent(group,verb,flag).startswith(f"bin/agent {prefix} "))
+        for read_args in (("README.md",),("--as=sed",)):
+            self.assertIn("bin/agent read FILE",self.agent("read",*read_args,"--help"))
+        (self.repo/"--help").write_text("literal file\n")
+        self.assertIn("literal file",self.agent("read","--","--help"))
+        self.assertIn("invalid log ID",self.agent("log","read","--","--help",fail=True))
+        invalid = subprocess.run(["bin/agent","read","lib.py","1--2"],cwd=self.repo,env=self.env,
+                                 capture_output=True,text=True)
+        self.assertEqual((invalid.returncode,invalid.stdout,invalid.stderr),(2,"","agent: invalid range: 1--2\n"))
+        self.assertIn("example: bin/agent check -- cargo test",self.agent("check",fail=True))
+        self.assertIn("put -- before COMMAND: bin/agent check -- python3 -m unittest",
+                      self.agent("check","python3","-m","unittest",fail=True))
+        for args in ((),("missing-sha",),("--sha",self.sha)):
+            self.assertEqual(self.agent("analyze","cite",*args,fail=True),
+                             "agent: use bin/agent analyze cite ID... --sha SHA\n")
+        for args in ((),("batch",)):
+            self.assertIn("batch ID:A-B ... | import FILE | resume [ID]",self.agent("log",*args,fail=True))
+        self.assertIn("invalid log ID (expected 32-hex ID from bin/agent log list)",
+                      self.agent("log","batch","a.log:1-2"))
+
+    def test_typescript_exporter_usage(self):
+        usage = "usage: node lib/typescript.mjs /abs/path/to/typescript.js FILE.ts ...\n"
+        for args,expected in (((),(2,"",usage)),(("/typescript.js",),(2,"",usage)),
+                              (("-h",),(0,usage,"")),(("--help",),(0,usage,""))):
+            with self.subTest(args=args):
+                result = subprocess.run(["node",ROOT/"lib/typescript.mjs",*args],cwd=self.repo,env=self.env,
+                                        capture_output=True,text=True)
+                self.assertEqual((result.returncode,result.stdout,result.stderr),expected)
+
+    def test_branch_verification_diagnostics(self):
+        missing = self.agent("log","resume",fail=True)
+        for verb in ("init","status"):
+            self.assertIn(f"bin/agent branch {verb}",missing)
+        command = "git diff --check HEAD"
+        self.agent("branch","init","verify changes",command)
+
+        def receipt(verdict, *args, key="0"*32):
+            return self.agent("branch","round","--receipt",key,*args,"runner",verdict,command,fail=True)
+
+        for verdict in ("pass","accept","done"):
+            self.assertIn(f"verdict must be uppercase PASS, ACCEPT, or DONE (got {verdict!r})",receipt(verdict))
+        self.assertIn(f"missing --sha SHA (HEAD is {self.sha})",receipt("PASS"))
+        stale_sha = "1"*40
+        self.assertIn(f"stale --sha {stale_sha} (HEAD is {self.sha})",receipt("PASS","--sha",stale_sha))
+        self.src.write_text("changed\n")
+        self.assertIn("dirty worktree: commit or stash changes",receipt("PASS","--sha",self.sha))
+        self.call("git","restore","lib.py")
+        captured = self.agent("run","--format","check","--","git","diff","--check")
+        key = captured.split("log=")[1].split()[0]
+        mismatch = receipt("PASS","--sha",self.sha,key=key)
+        self.assertIn("artifact mismatch (command=['git', 'diff', '--check'])",mismatch)
+        self.assertIn(f"bin/agent run --format check -- {command}",mismatch)
+
+    def test_search_session_page_and_stale_hints(self):
+        self.env["AGENT_AVAILABLE"] = "opencode_list_mcp_resources,opencode_models"
+        self.assertEqual(self.agent("tools","search","list mcp"),"opencode_list_mcp_resources\n")
+        for action,term in (("search","  "),("search","list+mcp"),("regex","list mcp")):
+            self.assertIn("bounded name pattern",self.agent("tools",action,term,fail=True))
+        self.assertEqual(self.agent("tools","regex","^opencode_models$"),"opencode_models\n")
+        self.assertIn("unknown edit path: missing.py",
+                      self.agent("session","note","--session","test","--edit","missing.py",fail=True))
+        (self.repo/"wide.log").write_text("x"*1231+"😺"*10+"\n")
+        key = self.agent("log","import","wide.log").split("log=")[1].strip()
+        args = ("log","read",key,"1","--column","1234","--budget")
+        error = self.agent(*args,"32",fail=True)
+        self.assertIn("increase --budget BYTES (minimum 35)",error)
+        self.assertTrue(self.agent(*args,"35").startswith("😺\nnext --offset"))
+        probe = """
+import sys
+sys.path.insert(0, sys.argv[1])
+from store import Store
+path = "lib.py"
+db = Store(sys.argv[2])
+db.refresh()
+db.files[path]["hash"] = "0"*64
+for operation in (lambda: db.source(path), lambda: db.prefetch([path])):
+    try:
+        operation()
+    except ValueError as error:
+        print(error)
+"""
+        self.assertEqual(self.call(sys.executable,"-B","-c",probe,ROOT/"lib",self.sha).splitlines(),
+                         ["stale: lib.py; run bin/agent index refresh"]*2)
 
     @unittest.skipUnless(os.getenv("TYPESCRIPT_JS"),"set TYPESCRIPT_JS to local compiler")
     def test_compiler(self):

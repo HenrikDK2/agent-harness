@@ -13,8 +13,12 @@ def verify(ledger,sha,command,key,session=""):
     import shlex
     from checks import adapter
     root,head,branch = git("rev-parse","--show-toplevel","HEAD","--abbrev-ref","HEAD").decode().rstrip("\n").rsplit("\n",2)
-    if not sha or sha!=head or not clean():
-        raise ValueError("stale SHA or dirty worktree")
+    if not sha:
+        raise ValueError(f"missing --sha SHA (HEAD is {head})")
+    if sha!=head:
+        raise ValueError(f"stale --sha {sha} (HEAD is {head})")
+    if not clean():
+        raise ValueError("dirty worktree: commit or stash changes")
     cwd = Path(os.getcwd()).resolve()
     root_path = Path(root).resolve()
     if (ledger["branch"]!=branch
@@ -40,11 +44,20 @@ def verify(ledger,sha,command,key,session=""):
         raise ValueError("expected literal argv, no shell expansion")
     session = session or os.environ.get("OPENCODE_SESSION_ID") or "local"
     meta,raw = load(directory(session),key,sealed=True)
-    if (not kind or meta["format"]!=kind or meta["sha"]!=sha or meta["status"]!="PASS"
-            or meta["clean"] is not True or meta["cwd"]!=root or meta["argv"]!=argv
-            or meta["exit"]!=0 or meta["signal"]!=0 or meta["timeout"] is not False
-            or meta["bytes"]!=raw.stat().st_size):
-        raise ValueError("artifact mismatch")
+    expected = dict(format=kind, sha=sha, status="PASS", clean=True, cwd=root, argv=argv,
+                    exit=0, signal=0, timeout=False, bytes=raw.stat().st_size)
+    mismatches = []
+    for field, value in expected.items():
+        actual = meta.get(field)
+        if (actual is not value if isinstance(value, bool) else actual != value) or (field=="format" and not kind):
+            name = "command" if field=="argv" else field
+            mismatches.append(f"{name}={repr(actual)[:160]}" if field in meta else f"{name} missing")
+    if mismatches:
+        hint = ""
+        if kind:
+            format_flag = "cargo-test" if kind=="cargo-test" else "check"
+            hint = f"; capture a fresh receipt with bin/agent run --format {format_flag} -- {shlex.join(argv)}"
+        raise ValueError(f"artifact mismatch ({', '.join(mismatches)}){hint}")
     if kind=="cargo-test":
         from cargo import summarize
         summarize(raw,meta)
@@ -125,7 +138,7 @@ def packet(folder,key):
     try:
         ledger = status(current())
     except (OSError,ValueError,AttributeError) as error:
-        raise ValueError("missing branch ledger; use bin/agent branch status") from error
+        raise ValueError("missing branch ledger; use bin/agent branch init, then bin/agent branch status") from error
     reject = ledger.get("open_reject_sha")
     blockers = []
     if not clean():

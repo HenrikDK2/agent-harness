@@ -67,9 +67,12 @@ def staging(*, root=None):
     return tempfile.NamedTemporaryFile(dir=folder,delete=False)
 
 
+INVALID_LOG_ID = "invalid log ID (expected 32-hex ID from bin/agent log list)"
+
+
 def load(folder,key,*,sealed=False):
     if not _HEX32.fullmatch(key):
-        raise ValueError("invalid log ID")
+        raise ValueError(INVALID_LOG_ID)
     try:
         meta = json.loads((folder/(key+".json")).read_bytes())
     except FileNotFoundError:
@@ -126,7 +129,7 @@ def archived(a,op,args):
     path = common/"target"/("agent-metrics/steps.jsonl" if profile else f"agent-records/{session}.jsonl")
     wanted = args[0] if op=="read" else args[1] if len(args)==2 else ""
     if (op=="read" or len(args)==2) and not _HEX32.fullmatch(wanted):
-        raise ValueError("invalid log ID")
+        raise ValueError(INVALID_LOG_ID)
     needle = args[0].casefold() if op=="find" else ""
     found = False
     torn = 0
@@ -223,9 +226,13 @@ def lookup(a):
     yield from page(rows(a),a.offset,a.limit,getattr(a,"budget",8000),getattr(a,"json",False),getattr(a,"column",0))
 
 
+LOG_LOOKUP_USAGE = "log list | find QUERY [ID] | read ID [A-B...]"
+LOG_USAGE = LOG_LOOKUP_USAGE + " | batch ID:A-B ... | import FILE | resume [ID]"
+
+
 def rows(a, *, _folder=None):
     if not a.args:
-        raise ValueError("log list | find QUERY [ID] | read ID [A-B...]")
+        raise ValueError(LOG_USAGE)
     op,*args = a.args
     if op=="batch" and args:
         from copy import copy
@@ -295,7 +302,8 @@ def rows(a, *, _folder=None):
                     break
         return
     if not (op=="list" and not args or op=="find" and 1<=len(args)<=33 and args[0]):
-        raise ValueError("log list | find QUERY [ID] | read ID [A-B...]")
+        usage = LOG_USAGE if op in ("list", "find", "read", "batch", "import", "resume") else LOG_LOOKUP_USAGE
+        raise ValueError(usage)
     keys = args[1:] if len(args)>=2 else [
         name for _,name in sorted(((e.stat().st_mtime_ns,e.name[:-5]) for e in entries(folder)),reverse=True)]
     needle = args[0].casefold() if op=="find" else ""

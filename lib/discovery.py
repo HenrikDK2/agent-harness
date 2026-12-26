@@ -5,8 +5,9 @@ import re
 
 
 def search(names: list[str], query: str, regex: bool) -> list[str]:
-    if not re.fullmatch(r"[\w.^$-]{1,80}",query):
-        raise ValueError("use a word, underscore-separated terms or a bounded name pattern")
+    pattern = r"[\w.^$-]{1,80}" if regex else r"[\w.^$\s-]{1,80}"
+    if not query.strip() or not re.fullmatch(pattern,query):
+        raise ValueError("use words, underscore-separated terms or a bounded name pattern")
     if regex:
         return sorted(n for n in names if re.search(query,n,re.I))
     docs = {n:Counter(n.lower().split("_")) for n in names if n}

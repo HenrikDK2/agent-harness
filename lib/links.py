@@ -20,15 +20,39 @@ def slug(name):
     return SLUG_STRIP.sub("", name.lower()).replace(" ", "-")
 
 
+def section_id(sections, anchors, target):
+    if re.fullmatch(r"[0-9a-fA-F]{16}", target):
+        hits = [r for r in sections if r["id"] == target.lower()]
+    else:
+        path, _, anchor = target.partition("#")
+        if "%" in path or "%" in anchor:
+            from urllib.parse import unquote
+            path, anchor = unquote(path), unquote(anchor)
+        hits = anchors.get((posixpath.normpath(path.lstrip("/")), anchor), ()) if path and anchor else ()
+        if not hits:
+            hits = [r for r in sections if target in (r["q"], r["name"], ANCHOR_ID.sub("", r["name"]).rstrip())
+                    or target.removeprefix("#") == slug(r["name"])]
+    if len(hits) == 1:
+        return hits[0]["id"]
+    if hits:
+        candidates = "; ".join(f'{r["id"]} {r["path"]}:{r["start"]} {r["q"]}'
+                               for r in sorted(hits, key=lambda r: (r["path"], r["start"])))
+        raise ValueError(f"ambiguous Markdown section {target!r}: {candidates}; use a section ID")
+    raise ValueError(f"unknown Markdown section {target!r}; use bin/agent section <name> "
+                     "or bin/agent analyze toc <file>")
+
+
 def links(db, items, op, target):
     if op == "backlinks" and not target:
         raise ValueError("backlinks requires a file, anchor, or section ID")
     sections = [r for r in items if r["lang"] == "markdown"]
     paths = {r["path"] for r in sections}
-    db.prefetch(paths)
     anchors = defaultdict(list)
     for r in sections:
         anchors[r["path"], slug(r["name"])].append(r)
+    if op == "doc-impact":
+        target = section_id(sections, anchors, target)
+    db.prefetch(paths)
     need_inbound = op == "orphans"
     headings = defaultdict(list)
     if need_inbound:
@@ -47,7 +71,8 @@ def links(db, items, op, target):
                             if "]:" in line and (m := REF_DEF.match(line.rstrip("\r")))}
     fences = {}
     unquote = None
-    yield "heuristic Markdown links; missing links do not rule out impact"
+    if not need_reverse:
+        yield "heuristic Markdown links; missing links do not rule out impact"
     for r in sections:
         path = r["path"]
         fence = ""
@@ -110,13 +135,11 @@ def links(db, items, op, target):
                     continue
                 yield f"{state} {path}:{i} -> {file}#{fragment}"
     if op == "doc-impact":
-        if not any(r["id"] == target for r in sections):
-            raise ValueError("use Markdown section ID")
         seen, front = {target}, {target}
         while front:
             front = {parent for child in front for parent in reverse[child]} - seen
             seen.update(front)
-            yield from sorted(front)
+        yield from sorted(seen - {target})
     if op == "orphans":
         for r in sections:
             if r["id"] not in inbound:

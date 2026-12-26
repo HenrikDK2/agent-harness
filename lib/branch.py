@@ -748,9 +748,13 @@ def _cmd_round(args, work_root, branches_dir, metrics_dir, branch_override, git_
         if not isinstance(rounds, list):
             rounds = []
         entry = {"ts": ts, "agent": agent, "verdict": verdict, "summary": summary}
-        success = agent == "runner" and verdict in ("ACCEPT", "PASS", "DONE")
+        success_verdicts = ("PASS", "ACCEPT", "DONE")
+        success = agent == "runner" and verdict in success_verdicts
         if receipt and not success:
-            print("branch: receipt requires runner verification", file=sys.stderr)
+            if verdict not in success_verdicts and verdict.upper() in success_verdicts:
+                print(f"branch: verdict must be uppercase PASS, ACCEPT, or DONE (got {verdict!r})", file=sys.stderr)
+            else:
+                print("branch: receipt requires runner verification", file=sys.stderr)
             return 1
         if success:
             from resume import verify as verify_evidence

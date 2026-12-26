@@ -11,7 +11,11 @@ from artifacts import cache_home, digest, fast_git_info, git, _default_git
 
 # Read from HEAD: an uncommitted edit must not narrow what counts.
 CONFIG = ".agent-checks.json"
-VOLATILE = re.compile(r"PWD|OLDPWD|SHLVL|_|COLUMNS|LINES|TERM.*|SSH_.*|OPENCODE.*|CLAUDE.*|AGENT_.*|T3CODE_.*|T3_ACP_MCP_.*|ANTIGRAVITY_.*|INVOCATION_ID")
+VOLATILE = re.compile(
+    r"PWD|OLDPWD|SHLVL|_|COLUMNS|LINES|TERM.*|SSH_.*|OPENCODE.*|CLAUDE.*|AGENT_.*|"
+    r"T3CODE_.*|T3_ACP_MCP_.*|ANTIGRAVITY_.*|INVOCATION_ID|"
+    r"CODEX_TOOL_CALL_ID|CODEX_SESSION_ID|CODEX_THREAD_ID|STILRA_SESSION"
+)
 TIMED = re.compile(r"(?i)bench|perf|timing")
 KEEP = 500
 STRIP_KEEP = 2000

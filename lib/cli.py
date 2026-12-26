@@ -63,15 +63,59 @@ def find_budget(argv, default=4000):
     return budget
 
 
-INDEX_OPS = ("refresh", "status", "invalidate", "resolve", "list", "watch", "watch-status")
-GRAPH_OPS = ("callers", "callees", "impact", "imports", "importers", "hierarchy",
-             "implementations", "related", "deps", "cycles", "coupling", "dead", "importance")
-LINKS_OPS = ("backlinks", "broken", "orphans", "doc-impact")
-ANALYZE_OPS = ("diff", "churn", "hotspots", "complexity", "layers", "ast", "coverage",
-               "overview", "taxonomy", "audit", "cross", "runtime", "columns", "endpoints",
-               "cite", "provenance", "range", "symbols", "toc", "docs", "tree", "search",
-               "bundle", "plan", "pack", "entries")
-SESSION_OPS = ("note", "snapshot", "stats", "purge")
+SUBCOMMAND_USAGE = {
+    "graph": {
+        **dict.fromkeys(("callers", "callees", "impact", "hierarchy", "implementations"),
+                        "NAME [PATH] [--depth N]"),
+        **dict.fromkeys(("imports", "importers", "related", "deps", "cycles", "coupling", "dead", "importance"),
+                        "[TARGET] [--depth N]"),
+    },
+    "links": {
+        **dict.fromkeys(("list", "broken", "orphans"), "[--path PATH]"),
+        "backlinks": "FILE_OR_ANCHOR_OR_ID [--path PATH]",
+        "doc-impact": "SECTION_ID_OR_HEADING_OR_FILE#ANCHOR [--path PATH]",
+    },
+    "analyze": {
+        "diff": "[BASE] [--callers] [--source] | --staged | BASE --sha HEAD",
+        **dict.fromkeys(("churn", "hotspots", "complexity", "layers", "coverage", "overview",
+                         "taxonomy", "audit", "columns", "endpoints", "entries"), "[--scope SCOPE] [--path PATH]"),
+        "ast": "NODE [--path PATH]",
+        "cross": "OTHER_REPO",
+        "runtime": "--sha SHA --evidence FILE",
+        **dict.fromkeys(("cite", "provenance"), "ID... --sha SHA"),
+        "range": "PATH A-B [--sha SHA]",
+        **dict.fromkeys(("symbols", "toc"), "[FILE] [--nested]"),
+        **dict.fromkeys(("docs", "tree"), "[PATH] [--nested]"),
+        **dict.fromkeys(("search", "plan", "pack"), "QUERY [--path PATH] [--budget BYTES]"),
+        "bundle": "ID... [--path PATH] [--budget BYTES]",
+    },
+    "session": {
+        "note": "--session NAME [--focus VALUE] [--fact VALUE] [--next VALUE] [--edit PATH]",
+        **dict.fromkeys(("snapshot", "stats", "purge"), "--session NAME [--scope SCOPE]"),
+    },
+    "index": {
+        "refresh": "[SCOPE] [--file FILE] [--sha SHA]",
+        "status": "[SCOPE] [--path PATH] [--sha SHA]",
+        **dict.fromkeys(("invalidate", "resolve"), "[SCOPE] [--sha SHA]"),
+        "list": "",
+        "watch": "[SCOPE] [--interval SECONDS]",
+        "watch-status": "[SCOPE]",
+    },
+    "log": {
+        "list": "[--handoff SESSION] [--limit N]",
+        "find": "QUERY [ID] [--handoff SESSION]",
+        "read": "ID [A-B...] [--handoff SESSION]",
+        "batch": "ID:A-B [OTHER:C-D...] [--handoff SESSION]",
+        "import": "FILE [--kind log|profile|json|jsonl]",
+        "resume": "[ID] [--handoff SESSION]",
+    },
+}
+
+INDEX_OPS = tuple(SUBCOMMAND_USAGE["index"])
+GRAPH_OPS = tuple(SUBCOMMAND_USAGE["graph"])
+LINKS_OPS = tuple(op for op in SUBCOMMAND_USAGE["links"] if op!="list")
+ANALYZE_OPS = tuple(SUBCOMMAND_USAGE["analyze"])
+SESSION_OPS = tuple(SUBCOMMAND_USAGE["session"])
 QUERY_OPS = ("symbol", "section", "context", "text", "refs", "around", "get")
 
 GROUPS = {
@@ -134,7 +178,7 @@ TOPIC_HELP = {
         "  bin/agent links [list] [--path P]          list local Markdown links\n"
         "  bin/agent links backlinks TARGET         links to a file, anchor, or section ID\n"
         "  bin/agent links broken|orphans           missing targets/anchors or unlinked sections\n"
-        "  bin/agent links doc-impact SECTION_ID    reverse Markdown link impact"
+        "  bin/agent links doc-impact SECTION       reverse impact by ID, file#anchor, or heading"
     ),
     "analyze": (
         "analyze: diffs, history, structure, listings, and evidence (--scope . --path P --sha SHA --json)\n"
@@ -202,6 +246,17 @@ def rewrite_argv(argv):
     if cmd in TOPIC_HELP and len(argv) >= 2 and argv[1] in ("-h", "--help"):
         sys.stdout.write(TOPIC_HELP[cmd] + "\n")
         sys.exit(0)
+    if len(argv) > 2 and (cmd in SUBCOMMAND_USAGE or cmd == "query"):
+        head, _ = split_dash(argv[2:])
+        if "-h" in head or "--help" in head:
+            subcommand = argv[1]
+            usage = SUBCOMMAND_USAGE.get(cmd, {}).get(subcommand)
+            if usage is not None:
+                sys.stdout.write(f"bin/agent {cmd} {subcommand} {usage}".rstrip() + "\n")
+                sys.exit(0)
+            if cmd == "query" and subcommand in QUERY_OPS:
+                sys.stdout.write(TOPIC_HELP[subcommand] + "\n")
+                sys.exit(0)
     if cmd in GROUPS or cmd == "query":
         if cmd == "links":
             if len(argv) == 1 or argv[1].startswith("-"):
@@ -331,7 +386,7 @@ def arguments():
         a.path = a.args.pop()
     elif a.op in LISTED and len(a.args)==1 and not a.path and os.path.exists(a.args[0]):
         a.path = a.args.pop()
-    if a.op=="index" and a.args and a.args[0] in ("refresh","status","invalidate","resolve","list","watch","watch-status"):
+    if a.op=="index" and a.args and a.args[0] in INDEX_OPS:
         a.op = a.args.pop(0)
         if a.args:
             if a.scope or len(a.args)!=1:
@@ -608,8 +663,6 @@ def retrieve(db, a):
     items = [r for p,rows,_ in records if p in files for r in rows if not a.kind or r["kind"] == a.kind]
     if a.op=="cite":
         from structure import BINARY
-        if not db.sha or not a.args or a.evidence:
-            raise ValueError("cite ID... --sha SHA")
         matches = exact_matches(items,a.args)
         citations = []
         for key in a.args:
@@ -681,8 +734,14 @@ def retrieve(db, a):
     if a.op in ("links","backlinks","broken","orphans","doc-impact"):
         from links import links
         results = links(db,items,a.op," ".join(a.args))
-        yield next(results)
-        yield from page(list(results),a)
+        if a.op=="doc-impact":
+            from itertools import islice
+            # Keep complete IDs within the output budget, including JSON's escaped newlines.
+            room = (a.budget-len(b'{"text":"","truncated":false}\n'))//18 if a.json else a.budget//17
+            yield from islice(results,a.offset,a.offset+min(a.limit,room,399))
+        else:
+            yield next(results)
+            yield from page(list(results),a)
     elif a.op in ("search","plan","pack","entries"):
         from query import rank, entry_score, context
         hits = (sorted([(0,r) for r in items],key=lambda pair:-entry_score(pair[1])) if a.op=="entries"
@@ -815,6 +874,8 @@ def run(a):
             raise ValueError("use current worktree, --handoff SESSION, valid budget and page")
         yield from lookup(a)
         return
+    if a.op=="cite" and (not a.args or not a.sha or a.evidence):
+        raise ValueError("use bin/agent analyze cite ID... --sha SHA")
     from store import Store, within, safe
     if a.repo:
         os.chdir(a.repo)
@@ -907,9 +968,10 @@ def run(a):
             db.db.execute("DELETE FROM manifests WHERE id=?", (db.key,))
             db.db.commit()
             raise ValueError(f"no files under {db.scope or 'this repository'}")
-        msg = f"indexed {len(db.files)} files"
-        headers.append(msg)
-        yield msg
+        if a.op!="doc-impact":
+            msg = f"indexed {len(db.files)} files"
+            headers.append(msg)
+            yield msg
     changed = [] if first or db.sha and db.exists and not indexing and all(
         v.get("key",str(VERSION)+":").startswith(str(VERSION)+":") for v in db.files.values()
     ) else db.refresh(strict, a.args[0] if a.op=="refresh" and a.args else "")
@@ -917,6 +979,9 @@ def run(a):
         raise ValueError(f"stale ({len(changed)}): {changed[0]}; refresh")
     if a.op=="resolve":
         yield db.key
+        return
+    if a.op=="doc-impact":
+        yield from retrieve(db,a)
         return
     if changed and not indexing:
         msg = f"refreshed {len(changed)}: {changed[0]}"
@@ -1007,13 +1072,22 @@ def main():
             sys.stdout.write(render(rows,budget))
             sys.exit(rc)
         if sys.argv[1:2]==["check"]:
-            from capture import check
             head, argv = split_dash(sys.argv[2:])
             p = parser(prog="bin/agent check",usage="bin/agent check [--raw] [--timeout SECONDS] [--force] -- COMMAND (cargo test|build|check|clippy|nextest run or committed .agent-checks.json)")
             p.add_argument("--raw",action="store_true",help="all output, for a filter")
             p.add_argument("--timeout",type=float,default=0)
             p.add_argument("--force",action="store_true",help="run even if these inputs already passed")
+            if not argv:
+                from argparse import REMAINDER
+                from shlex import join
+                p.add_argument("command",nargs=REMAINDER)
+                opts, rest = p.parse_known_args(head)
+                if rest or opts.command:
+                    command = join([*rest,*opts.command])
+                    raise ValueError(f"put -- before COMMAND: bin/agent check -- {command}")
+                raise ValueError(f"expected {p.usage}; example: bin/agent check -- cargo test")
             opts = p.parse_args(head)
+            from capture import check
             sys.exit(check(argv,opts.timeout,raw=opts.raw,force=opts.force))
         if sys.argv[1:2]==["data"]:
             from data import run as data
@@ -1046,5 +1120,8 @@ def main():
         head, _ = split_dash(sys.argv[1:])
         want_json = sys.argv[1:2] not in (["run"],["check"],["data"]) and "--json" in head
         hint = error.hint if isinstance(error,Ambiguous) else ""
+        pages = sys.modules.get("pages")
+        if not want_json and pages and isinstance(error, pages.BudgetTooSmall):
+            budget = max(budget, 128)
         sys.stderr.write(present(["agent: "+str(error)+hint],budget,want_json,True))
         sys.exit(2)

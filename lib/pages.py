@@ -4,6 +4,10 @@ from itertools import islice
 import json
 
 
+class BudgetTooSmall(ValueError):
+    """The page cannot fit a row or a partial row with its continuation."""
+
+
 def physical(text: str) -> list[str]:
     lines = text.split("\n")
     if not lines[-1]:
@@ -20,8 +24,8 @@ def page(rows: Iterable[str], offset: int, limit: int, budget: int, machine: boo
 
     if limit <= 0:
         return
-    if machine:
-        budget -= len(b'{"text":"","truncated":false}\n')
+    overhead = len(b'{"text":"","truncated":false}\n') if machine else 0
+    budget -= overhead
     if column < 0:
         raise ValueError("negative column")
     stream = iter(islice(rows, offset, None))
@@ -34,7 +38,8 @@ def page(rows: Iterable[str], offset: int, limit: int, budget: int, machine: boo
         following = next(stream, None)
         cursor = f"next --offset {offset+count+1}"
         size = cost(row)
-        if size + (cost(cursor) if following is not None else 0) > budget:
+        full_row = size + (cost(cursor) if following is not None else 0)
+        if full_row > budget:
             if count:
                 yield f"next --offset {offset+count}"
                 return
@@ -48,7 +53,9 @@ def page(rows: Iterable[str], offset: int, limit: int, budget: int, machine: boo
                 else:
                     hi = mid-1
             if not lo:
-                raise ValueError("increase budget")
+                first_chunk = cost(row[:1])+cost(f"next --offset {offset} --column {column+1}")
+                minimum = min(full_row, first_chunk) + overhead
+                raise BudgetTooSmall(f"increase --budget BYTES (minimum {minimum})")
             yield row[:lo]
             yield f"next --offset {offset} --column {column+lo}"
             return
