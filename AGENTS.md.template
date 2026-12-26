@@ -11,6 +11,7 @@ Before reporting ready, read in full via `read` (never `outline`/`find`), except
 | `<verify-cmd>` | `<project build/test command>` |
 | `<project-gate>` | `<project pre-review/gate command>` |
 | `<lint-cmd>` / `<docs-check>` | `<commands for comment-only / docs-only changes>` |
+| `<check-changed-cmd>` | `<optional scoped pre-DONE/handoff check: fmt, size, lint --keep-going>` |
 | `<check-inputs>` | [`.agent-checks.json`](docs/agents/rules/checks.md#project-bindings): comment detection, unaffected, flaky and timing checks; absent: every change is code |
 | `<failed-tests>` | `<file the gate writes failing test names to; optional>` |
 | `<rerun-cmd>` | `<command rerunning named tests; optional>` |

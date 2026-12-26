@@ -15,6 +15,8 @@ Provider config only; [choose the band](../rules/token-quality.md#1-bands).
 - Check what `gemini-3.5-flash-lite` returns before relying on it.
 - Override the effort with `#variant`.
 - **Antigravity `/swarm`:** `swarm(action="add")` uses the coordinator's model when `model` is omitted. Call `swarm(action="models")` first and always pass the model of the band; use Helium if it is listed.
+  - `share` worktrees may have uninitialized submodules: read harness docs from the main checkout's `.agent-harness/` path instead.
+  - Skip `[stall]` wakeups for workers running an active build or test shell.
 
 API rates per 1M (in / out / cache read):
 - `gemini-4-neon`: $3.00 / $15.00 / $0.15.

@@ -2,7 +2,7 @@
 
 Treat every external client, IPC/RPC peer, file, URI, and path as hostile. Every item needs a test that fails if the guard is removed.
 
-- **No check-then-use (TOCTOU).** Act through directory handles opened with `O_NOFOLLOW`, never by path twice (especially uploads, thumbnails, caches, and shared directories). *Test:* swap path to symlink between steps -> nothing outside root changes.
+- **No check-then-use (TOCTOU).** Act through directory handles opened with `O_NOFOLLOW`, never by path twice (especially uploads, thumbnails, caches, and shared directories). Linux `open("link/", O_DIRECTORY | O_NOFOLLOW)` follows the symlink: strip trailing `/` and `/.` first. *Test:* swap path to symlink between steps, also passing `link/` -> symlink rejected, nothing outside root changes.
 - **No silent overwrites.** Use atomic non-replacing renames (e.g. `RENAME_NOREPLACE`). *Test:* existing target -> rename fails, bytes intact.
 - **Capped client/peer memory.** Cap connections, pending queues, message bodies, frame sizes, and decompressed output. *Test:* send `cap + 1` -> extra refused, memory flat.
 - **Checked arithmetic.** Use checked math for buffer offsets, strides, `width * height * bpp`, casts, and sums. *Test:* max integer values, `size - 1`, valid offset + huge length.
