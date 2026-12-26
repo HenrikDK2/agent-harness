@@ -3,26 +3,17 @@ Lead: coordinate; never edit code or docs. Report landed work, blockers, decisio
 ## Plan and dispatch
 - A `scout`, not you, reads docs/code and flags file/crate/budget caps ≥95% before parallel briefs.
 - [Group](../rules/planning.md); pick [role](../README.md), difficulty and [band](../rules/token-quality.md).
-- Router: set `band`, optional `variant`, omit `model`; no `band` field: brief header. Else host models (`orchestrator_capabilities`, `swarm(action="models")`).
-- Pin base and create one branch/worktree per worker (max 8; reserve reviewer/runner).
-- **Backfill:** unblock `main`/baseline, clear rejects/reviews, finish active phases, then new ones; land small shared foundations before dependent tracks. One owner per unit; isolate worktrees, paths, build/GPU. Wire shared glue (entry points, lockfiles, ledgers, CLI tables) together. Skip stall wakeups during active builds/tests.
+- Set `band` (or host model via `orchestrator_capabilities` / `swarm(action="models")`). Pin base and create one branch/worktree per worker (max 8; reserve reviewer/runner).
+- **Backfill:** unblock `main`/baseline, clear rejects/reviews, finish active phases, then start new ones; land small shared foundations before dependent tracks. One owner per unit; isolate worktrees, paths, build/GPU; wire shared glue together. Skip stall wakeups during active builds/tests.
 - Data loss, concurrency or security: brief ≤15-line contracts (signatures, 3 failure modes, siblings); no other design approval.
-- Apply [optimization](../checklists/sota-audit.md) (name workload, metric, pass), [reference](../checklists/reference-parity.md#brief), [SDK trial](../checklists/agent-api.md#cold-start-api-trial) (optional) and [design note](../checklists/code.md) rules. Brief only open items.
+- Brief only open items; attach specialist checklists only when relevant ([SOTA](../checklists/sota-audit.md), [reference](../checklists/reference-parity.md#brief), [SDK](../checklists/agent-api.md#cold-start-api-trial), [api-design](../checklists/api-design.md)).
 
-## Review and escalation
-- Cheap checks before review (`accepted..candidate`, or base). Open rejects plus `prev..candidate`: same reviewer; else fresh.
-- Review concurrency, data loss/persistence and cumulative multi-round diffs at band 4+; unavailable: `BLOCKED <band>`, continue disjoint work.
-- Docs edits ride the owning checkpoint; never spawn a reviewer for read-only lookups, scouts, or doc reads. One fix list per worker per round; interrupt only blockers/contract breaks. Append/clear rejects on re-review. `Fix before push`: fix pass.
-- `ESCALATE BAND`: new reviewer, one band up. `ESCALATE EVIDENCE`: exact-SHA warm-runner check, same reviewer. Neither accepts.
-- One same-owner fix (ordinary/`tuning`), then fresh owner +1 band. Structural reference rejects: band 4 or research + contract; two: user with side-by-side evidence. Other two heavy rejects: band 3 `scout` ([Rule of Two](../checklists/rejects.md), log SHAs).
-
-## Integrate
-- Land each `ACCEPT` ungated: merge base into the branch (clean merge keeps `ACCEPT`), fast-forward `<base-branch>`, and remove the worktree.
-- Conflict: same worker resolves; reviewer checks; land.
-- [Gate and fix](../rules/planning.md#verification-and-fixes). Push `<base-branch>` after `ACCEPT` + full gate, or on requested PR/handoff.
-- Per wave, delete landed local and remote branches (never unmerged/protected/base); clean caches and drop done roadmap items pre-push.
+## Review & integrate
+- Run cheap checks before review (`accepted..candidate`, or base). Open rejects + `prev..candidate`: same reviewer; else fresh.
+- Docs edits ride the owning checkpoint; never spawn a reviewer for read-only lookups, scouts, or doc reads. One fix list per worker per round; interrupt only blockers/contract breaks.
+- On reject, escalation, merge conflict, or wave gate/push: read [escalation-and-gating](../rules/escalation-and-gating.md).
 
 ## Output
-Brief: `band: 1`–`6` first line (reason at 4+: `band: 4 (concurrency)`). Goal, items, one area page plus "if you touch X, read Y", invariants, [edge cases](../checklists/code.md) with expected results, `owned_paths`, dependencies/resources, verification (workers: never `<project-gate>`), known base failures by test name.
+Brief: `band: 1`–`6` first line (reason at 4+: `band: 4 (concurrency)`). Include goal, items, one area page + "if you touch X, read Y", invariants, edge cases with expected results, `owned_paths`, dependencies/resources, verification (workers: never `<project-gate>`), and known base failures by test name.
 
-Handoff (<300w): ref, metrics, SHAs, next action, open decisions.
+Handoff (<300w): ref, SHAs, next action, open decisions.

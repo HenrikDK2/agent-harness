@@ -81,7 +81,7 @@ cat > "$HOME/.agents/hooks.json" <<EOF
 }
 EOF
 cat > "$HOME/.codex/AGENTS.md" <<EOF
-Before starting, read in full: \`$H/docs/agents/rules/shared.md\`, \`$H/docs/agents/roles/lead.md\`, \`$H/docs/agents/checklists/code.md\`, \`$H/docs/agents/rules/planning.md\`, \`$H/docs/agents/rules/token-quality.md\`, and \`$H/docs/agents/providers/openai.md\`.
+Before starting, read in full: \`$H/docs/agents/rules/shared.md\`, \`$H/docs/agents/roles/lead.md\`, \`$H/docs/agents/rules/planning.md\`, \`$H/docs/agents/rules/token-quality.md\`, and \`$H/docs/agents/providers/openai.md\`.
 Use \`agent read\`, \`agent find\`, and \`agent outline\` for bounded lookups.
 EOF
 

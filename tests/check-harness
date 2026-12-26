@@ -93,10 +93,10 @@ for f in md_docs:
 # Role startup budgets and no cross-role links
 role_reads = {
     "scout": (300, "rules/shared.md roles/scout.md"),
-    "runner": (400, "rules/shared.md roles/runner.md"),
-    "reviewer": (850, "rules/shared.md checklists/code.md roles/reviewer.md"),
-    "worker": (850, "rules/shared.md checklists/code.md roles/worker.md rules/cloud-worker.md"),
-    "lead": (2000, "rules/shared.md checklists/code.md roles/lead.md rules/planning.md rules/token-quality.md rules/cloud.md"),
+    "runner": (360, "rules/shared.md roles/runner.md"),
+    "reviewer": (650, "rules/shared.md checklists/code.md roles/reviewer.md"),
+    "worker": (720, "rules/shared.md checklists/code.md roles/worker.md rules/cloud-worker.md"),
+    "lead": (1250, "rules/shared.md roles/lead.md rules/planning.md rules/token-quality.md rules/cloud.md"),
 }
 for role, (limit, names) in role_reads.items():
     files = [root / "docs/agents" / n for n in names.split()]

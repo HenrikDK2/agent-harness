@@ -2,6 +2,7 @@
 
 Reviews catch failure modes workers didn't check. Before coding, name 3 ways your design can break and test them first. Before `DONE`, verify the matching checklist and cite the test proving each item (it must fail when the guard is removed).
 
+- Public APIs, naming, new subsystems, visual/parity tests: [api-design](api-design.md).
 - Network/IPC/RPC messages, files, paths, parsers, uploads: [untrusted input and files](hostile-input.md).
 - Latency, throughput, stress, memory, hot paths: [performance](performance.md).
 - User-requested optimization (area, broad or pipeline): [pre-optimization SOTA audit](sota-audit.md).
