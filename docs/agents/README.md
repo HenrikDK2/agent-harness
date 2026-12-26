@@ -14,7 +14,7 @@ Each role with its default [band](rules/token-quality.md#1-bands):
 
 ## Index
 
-- **Rules:** [shared](rules/shared.md), [checks](rules/checks.md) (what to rerun), [planning](rules/planning.md) (grouping, verification), [token-quality](rules/token-quality.md) (bands), [doc-audit](rules/doc-audit.md) (documentation policy), [rust](rules/rust.md) (Rust repos only), [cloud](rules/cloud.md) (cloud sessions only), [cloud-worker](rules/cloud-worker.md).
+- **Rules:** [shared](rules/shared.md), [checks](rules/checks.md) (what to rerun), [planning](rules/planning.md) (grouping, verification), [token-quality](rules/token-quality.md) (bands), [doc-audit](rules/doc-audit.md) (documentation policy), [rust](rules/rust.md) & [rust-crates](rules/rust-crates.md) (Rust repos only), [cloud](rules/cloud.md) (cloud sessions only), [cloud-worker](rules/cloud-worker.md).
 - **Checklists:** [code rules](checklists/code.md), [failure checklists](checklists/README.md), [common rejects](checklists/rejects.md).
 - **Workflows** (only when the user asks): [Refactor](workflows/refactor.md), [Reference Matching](workflows/reference-matching.md).
 - **Providers:** [OpenCode](providers/opencode.md), [T3 Code](providers/t3code.md), [Anthropic](providers/anthropic.md), [OpenAI](providers/openai.md), [Google](providers/google.md).

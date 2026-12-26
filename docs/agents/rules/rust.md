@@ -1,6 +1,6 @@
 # Rust iteration speed
 
-For Rust repositories (`Cargo.toml`). `lead` puts this page (or its commands) in Rust `worker`/`runner` briefs; `scout`/`reviewer` skip it.
+For Rust repositories (`Cargo.toml`). `lead` puts this page in Rust `worker`/`runner` briefs (`scout`/`reviewer` skip it); crate layout and quality: [rust-crates](rust-crates.md).
 
 ## Worktrees and builds
 
@@ -21,6 +21,6 @@ For Rust repositories (`Cargo.toml`). `lead` puts this page (or its commands) in
 
 - Group integration tests under `tests/<suite>/main.rs`, not many top-level `tests/*.rs` binaries.
 - Every `build.rs` emitting `cargo::rerun-if-*` must also emit `cargo::rerun-if-changed=build.rs` and watch narrow inputs only—never workspace `Cargo.toml` or wide asset trees.
-- Keep `*-api` crates thin, drop unused deps, keep test-only deps in `[dev-dependencies]`, avoid accidental feature unification, and keep `[profile.dev.package."*"]` optimization selective on low-core VMs.
+- Keep [`*-api`](rust-crates.md) thin, drop unused deps, keep test deps in `[dev-dependencies]`, avoid feature unification, and keep `[profile.dev.package."*"]` selective on low-core VMs.
 - List packages/targets: `bin/agent crates [FILTER]` or `cargo metadata --locked --offline --no-deps`.
 - Verify `Cargo.lock`: `cargo metadata --locked --offline >/dev/null`, **omitting `--no-deps`**, which misses transitive lockfile drift.
