@@ -60,6 +60,16 @@ write_claude_agent scout "Harness scout for read-only lookups and research." \
 write_claude_agent runner "Harness runner that runs briefed checks verbatim." \
   "Read, Bash, Grep, Glob" rules/shared.md roles/runner.md
 
+# Gemini / Antigravity
+mkdir -p "$HOME/.gemini/config"
+cat > "$HOME/.gemini/config/hooks.json" <<EOF
+{
+  "agent-harness-sync": {
+    "SessionStart": [{ "type": "command", "command": "$H/bin/agent harness sync --json", "timeout": 10 }]
+  }
+}
+EOF
+
 # Codex / generic ~/.agents
 mkdir -p "$HOME/.agents/skills" "$HOME/.codex"
 ln -sfn "$H/skills/grill-me" "$HOME/.agents/skills/grill-me"

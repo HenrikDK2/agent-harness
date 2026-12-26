@@ -240,6 +240,7 @@ class AgentCliTests(unittest.TestCase):
         self.assertIn("harness guard", json.dumps(settings["hooks"]["PreToolUse"]))
         for role in ("reviewer", "scout", "runner"):
             self.assertTrue((self.dir / f".claude/agents/{role}.md").is_file())
+        self.assertTrue((self.dir / ".gemini/config/hooks.json").is_file())
         self.assertTrue((self.dir / ".agents/skills/grill-me/SKILL.md").is_file())
         self.assertTrue((self.dir / ".agents/hooks.json").is_file())
         self.assertTrue((self.dir / ".codex/AGENTS.md").is_file())
