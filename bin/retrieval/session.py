@@ -34,51 +34,65 @@ class Session:
             raise ValueError("provide --session NAME or auto in OpenCode")
         self.db = db
         self.key = digest(json.dumps([db.key,name]))
-        db.db.execute("BEGIN IMMEDIATE")
-        row = db.db.execute("SELECT state FROM sessions WHERE id=?", (self.key,)).fetchone()
-        self.state = json.loads(row[0]) if row else {}
-        current = digest(json.dumps(db.files,sort_keys=True))
-        if self.state.get("version")!=current:
-            self.state = dict(version=current,reads={},failed=[],edits=self.state.get("edits",[]),
-                              focus=self.state.get("focus",""),next=self.state.get("next",""),facts=[],
-                              calls=0,suppressed=0)
+        self.current = digest(json.dumps(db.files,sort_keys=True))
+        self.state = self._load()
+
+    def _load(self):
+        row = self.db.db.execute("SELECT state FROM sessions WHERE id=?", (self.key,)).fetchone()
+        try:
+            state = json.loads(row[0]) if row else {}
+            if not isinstance(state,dict):
+                state = {}
+        except (ValueError,TypeError):
+            state = {}
+        if state.get("version")!=self.current:
+            state = dict(version=self.current,reads={},failed=[],edits=state.get("edits",[]) if isinstance(state.get("edits"),list) else [],
+                         focus=state.get("focus","") if isinstance(state.get("focus"),str) else "",
+                         next=state.get("next","") if isinstance(state.get("next"),str) else "",
+                         facts=[],calls=0,suppressed=0)
+        return state
 
     def update(self,a,result,*,complete):
-        s = self.state
-        if a.op=="stats":
-            result = (f'query calls={s.get("calls",0)} suppressed={s.get("suppressed",0)} '
-                      f'recent misses={len(s["failed"])} cached reads={len(s["reads"])}\n')
-        elif a.op=="note":
-            if not (a.focus or a.fact or a.next or a.edit):
-                raise ValueError("note --focus/--fact/--next/--edit VALUE")
-            for name in ("focus","next"):
-                if getattr(a,name):
-                    s[name] = getattr(a,name)[:240]
-            if a.fact:
-                s["facts"] = list(dict.fromkeys(s["facts"]+[a.fact[:240]]))[-5:]
-            if a.edit:
-                if a.edit not in self.db.files:
-                    raise ValueError("unknown edit path")
-                s["edits"] = (s["edits"]+[a.edit])[-8:]
-        elif a.op=="snapshot":
-            result = "\n".join(f"{k}: {json.dumps(s[k],ensure_ascii=False)}"
-                               for k in ("focus","next","facts","edits","failed"))
-            result += "\nreads: "+", ".join(list(s["reads"].values())[-6:])+"\n"
-            s["reads"].clear()  # Compaction may discard previously delivered bodies.
-        elif a.op in ("get","range","context","pack","search","text","plan","refs"):
-            s["calls"] = s.get("calls",0)+1
-            label = (a.op+" "+" ".join(a.args))[:120]
-            if "absent" in result.splitlines():
-                s["failed"] = (s["failed"]+[label])[-6:]
-            elif complete:
-                # Legacy keys could represent evidence clipped by the outer frame.
-                key = digest("delivered\0"+label+"\0"+result)
-                if key in s["reads"] and not a.repeat:
-                    result = "unchanged; --repeat to reread\n"
-                    s["suppressed"] = s.get("suppressed",0)+1
-                s["reads"][key] = label
-                if len(s["reads"])>60:
-                    del s["reads"][next(iter(s["reads"]))]
-        self.db.db.execute("INSERT OR REPLACE INTO sessions VALUES (?,?)",(self.key,json.dumps(s)))
-        self.db.db.commit()
-        return result
+        self.db.db.execute("BEGIN IMMEDIATE")
+        try:
+            s = self.state = self._load()
+            if a.op=="stats":
+                result = (f'query calls={s.get("calls",0)} suppressed={s.get("suppressed",0)} '
+                          f'recent misses={len(s["failed"])} cached reads={len(s["reads"])}\n')
+            elif a.op=="note":
+                if not (a.focus or a.fact or a.next or a.edit):
+                    raise ValueError("note --focus/--fact/--next/--edit VALUE")
+                for name in ("focus","next"):
+                    if getattr(a,name):
+                        s[name] = getattr(a,name)[:240]
+                if a.fact:
+                    s["facts"] = list(dict.fromkeys(s["facts"]+[a.fact[:240]]))[-5:]
+                if a.edit:
+                    if a.edit not in self.db.files:
+                        raise ValueError("unknown edit path")
+                    s["edits"] = (s["edits"]+[a.edit])[-8:]
+            elif a.op=="snapshot":
+                result = "\n".join(f"{k}: {json.dumps(s[k],ensure_ascii=False)}"
+                                   for k in ("focus","next","facts","edits","failed"))
+                result += "\nreads: "+", ".join(list(s["reads"].values())[-6:])+"\n"
+                s["reads"].clear()  # Compaction may discard previously delivered bodies.
+            elif a.op in ("get","range","context","pack","search","text","plan","refs"):
+                s["calls"] = s.get("calls",0)+1
+                label = (a.op+" "+" ".join(a.args))[:120]
+                if "absent" in result.splitlines():
+                    s["failed"] = (s["failed"]+[label])[-6:]
+                elif complete:
+                    # Legacy keys could represent evidence clipped by the outer frame.
+                    key = digest("delivered\0"+label+"\0"+result)
+                    if key in s["reads"] and not a.repeat:
+                        result = "unchanged; --repeat to reread\n"
+                        s["suppressed"] = s.get("suppressed",0)+1
+                    s["reads"][key] = label
+                    if len(s["reads"])>60:
+                        del s["reads"][next(iter(s["reads"]))]
+            self.db.db.execute("INSERT OR REPLACE INTO sessions VALUES (?,?)",(self.key,json.dumps(s)))
+            self.db.db.commit()
+            return result
+        except BaseException:
+            self.db.db.rollback()
+            raise

@@ -78,7 +78,7 @@ def arguments():
             a.scope = a.args.pop()
         if a.op=="refresh":
             a.op = "refresh" if a.file else "index"
-            a.args = [a.file] if a.file else []
+            a.args = [relative(a.file) if not a.repo else a.file] if a.file else []
         elif a.file:
             raise ValueError("--file requires index refresh")
     elif a.file:
@@ -99,6 +99,10 @@ def arguments():
     if not a.repo:
         a.scope = relative(a.scope)
         a.path = relative(a.path)
+        if a.edit:
+            a.edit = relative(a.edit)
+        if a.evidence:
+            a.evidence = relative(a.evidence)
     elif a.scope==".":
         a.scope = ""
     return a
@@ -168,10 +172,10 @@ def page(rows, a, start=0):
     """Rows from the offset on; start is the offset of rows[0]. The next offset is always exact:
     a page ends at the limit, or earlier when the budget is spent. Without an explicit limit, a
     short rest that fits is shown now rather than in a second call."""
-    if not rows and not start:
+    rows = rows[a.offset-start:]
+    if not rows:
         yield "absent"
         return
-    rows = rows[a.offset-start:]
     end = a.limit+15 if a.stretch and a.limit < len(rows) <= a.limit+15 else a.limit
     room = a.budget-300
     for i,row in enumerate(rows[:end]):
@@ -462,7 +466,7 @@ def retrieve(db, a):
             raise ValueError("depth 1..5")
         target = " ".join(a.args)
         if re.fullmatch("[0-9a-f]{16}",target):
-            target = next((r["name"] for r in items if r["id"]==target),target)
+            target = next((r["q"] for r in items if r["id"]==target),target)
         results = graph_query(a.op,[rec for rec in records if rec[0] in files],items,target,depth)
         yield next(results)
         found = list(results)
@@ -497,6 +501,10 @@ def run(a):
         from discovery import search
         if "AGENT_AVAILABLE" not in os.environ:
             raise ValueError("unsupported host or command; use bin/agent tools search WORD")
+        if not 32<=a.budget<=8000 or not 1<=a.limit<=400 or not 0<=a.offset<=sys.maxsize-401:
+            raise ValueError("budget 32..8000, limit 1..400, offset >=0")
+        if len(a.args)!=2:
+            raise ValueError("use bin/agent tools search|regex|load WORD")
         action,word = a.args
         choices = os.environ["AGENT_AVAILABLE"].split(",")
         if action=="load" and word in choices:
@@ -558,7 +566,10 @@ def run(a):
                 raise ValueError("watch streams text")
             first = True
             while True:
-                changes = db.refresh()
+                try:
+                    changes = db.refresh()
+                except ValueError:
+                    changes = []
                 if changes or first:
                     print(f"watching changed={len(changes)} parsed={db.parsed}",flush=True)
                 first = False
@@ -582,6 +593,7 @@ def run(a):
     indexing = a.op in ("index","refresh")
     # Pinned evidence and status report a changed tree. Other queries follow it.
     strict = not indexing and bool(db.sha or a.hash or a.evidence or a.op=="status")
+    headers = []
     if first:
         # Parsed files are shared between scopes, so a new scope is mostly bookkeeping.
         db.refresh()
@@ -589,7 +601,9 @@ def run(a):
             db.db.execute("DELETE FROM manifests WHERE id=?", (db.key,))
             db.db.commit()
             raise ValueError(f"no files under {db.scope or 'this repository'}")
-        yield f"indexed {len(db.files)} files"
+        msg = f"indexed {len(db.files)} files"
+        headers.append(msg)
+        yield msg
     changed = [] if first or db.sha and db.exists and not indexing and all(
         v.get("key",str(VERSION)+":").startswith(str(VERSION)+":") for v in db.files.values()
     ) else db.refresh(strict, a.args[0] if a.op=="refresh" and a.args else "")
@@ -599,12 +613,17 @@ def run(a):
         yield db.key
         return
     if changed and not indexing:
-        yield f"refreshed {len(changed)}: {changed[0]}"
+        msg = f"refreshed {len(changed)}: {changed[0]}"
+        headers.append(msg)
+        yield msg
     # around names what it could not search; parsing gaps do not limit it.
     issues = [p+" "+v["issue"] for p,v in db.files.items() if v["issue"]] if a.op!="around" else []
     if issues:
-        yield f"incomplete: {len(issues)} heuristic/skipped"
+        msg = f"incomplete: {len(issues)} heuristic/skipped"
+        headers.append(msg)
+        yield msg
     elif db.scope:
+        headers.append("scoped")
         yield "scoped"
     if indexing or a.op=="status":
         yield f"files={len(db.files)} parsed={db.parsed} changed={len(changed)} parser={VERSION} source={db.sha or 'worktree'}"
@@ -619,7 +638,6 @@ def run(a):
         ledger = Session(db,a.session)
         result = "saved\n" if a.op in ("note","snapshot","stats") else render(retrieve(db,a),a.budget)
         # Replay the outer framing before recording a read, including its header.
-        headers = [f"incomplete: {len(issues)} heuristic/skipped"] if issues else (["scoped"] if db.scope else [])
         framed = present([*headers,result.rstrip("\n")],a.budget,a.json)
         import json
         cut = json.loads(framed)["truncated"] if a.json else framed.endswith("… truncated\n")
@@ -651,7 +669,7 @@ def plain(argv):
     if len(argv)!=3 or argv[0]!="tools" or argv[1] not in ("search","regex","load") or argv[2].startswith("-"):
         return None
     from types import SimpleNamespace
-    return SimpleNamespace(op="tools",args=argv[1:],offset=0,limit=30,budget=4000,json=False,stretch=False)
+    return SimpleNamespace(op="tools",args=argv[1:],offset=0,limit=30,budget=4000,json=False,stretch=True)
 
 
 def main():
@@ -661,7 +679,7 @@ def main():
         if sys.argv[1:2]==["run"]:
             from capture import capture
             from checks import adapter
-            p = parser(prog="bin/agent run",usage="bin/agent run [--format cargo-test|check] [--timeout SECONDS] -- COMMAND",
+            p = parser(prog="bin/agent run",usage="bin/agent run [--format cargo-test|check] [--timeout SECONDS] [--force] -- COMMAND",
                        epilog="COMMAND: cargo test, build, check, clippy, nextest run or fmt --check; git diff --check; "
                               "node --test; python3 -m unittest. Run anything else directly.")
             p.add_argument("--format",choices=["cargo-test","check"])
@@ -682,7 +700,7 @@ def main():
         if sys.argv[1:2]==["check"]:
             from capture import check
             split = sys.argv.index("--") if "--" in sys.argv else len(sys.argv)
-            p = parser(prog="bin/agent check",usage="bin/agent check [--raw] [--timeout SECONDS] -- cargo COMMAND")
+            p = parser(prog="bin/agent check",usage="bin/agent check [--raw] [--timeout SECONDS] [--force] -- cargo COMMAND")
             p.add_argument("--raw",action="store_true",help="all output, for a filter")
             p.add_argument("--timeout",type=float,default=0)
             p.add_argument("--force",action="store_true",help="run even if these inputs already passed")
@@ -723,5 +741,7 @@ def main():
     except KeyboardInterrupt:
         sys.exit(130)
     except failures() as error:
-        sys.stderr.write(present(["agent: "+str(error)],budget,"--json" in sys.argv,True))
+        head = sys.argv[1:sys.argv.index("--")] if "--" in sys.argv else sys.argv[1:]
+        want_json = sys.argv[1:2] not in (["run"],["check"],["data"]) and "--json" in head
+        sys.stderr.write(present(["agent: "+str(error)],budget,want_json,True))
         sys.exit(2)

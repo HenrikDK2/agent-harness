@@ -71,7 +71,7 @@ def lifetime(row):
         return row["cacheTtl"]
     model = row.get("model")
     name = model.lower() if isinstance(model,str) else ""
-    return IDLE_SECONDS_ANTHROPIC if "claude" in name else IDLE_SECONDS
+    return IDLE_SECONDS_ANTHROPIC if ("claude" in name or any(k in name for k in CLAUDE)) else IDLE_SECONDS
 
 
 def classify(previous,row):

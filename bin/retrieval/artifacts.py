@@ -140,9 +140,14 @@ def archived(a,op,args):
             if row.get("sessionID")!=session or row.get("worktree")!=root:
                 continue
             key = wanted or digest(raw)[:32]
-            text = raw.decode().strip() if profile else row["output"]
-            if not isinstance(text,str):
-                raise ValueError("invalid record output")
+            text = raw.decode().strip() if profile else row.get("output")
+            ts = row.get("ts")
+            bad_ts = op=="list" and (isinstance(ts,bool) or not isinstance(ts,(int,float,str)))
+            if not isinstance(text,str) or bad_ts:
+                if wanted:
+                    raise ValueError("invalid record output")
+                torn += 1
+                continue
             lines = physical(text)
             partial = not profile and row.get("capture")=="partial"
             capture = "" if profile else " capture=partial" if partial else " capture=host"

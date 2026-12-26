@@ -6,7 +6,7 @@ from pathlib import Path
 import rust
 from pages import physical
 
-VERSION = "9-ts0.25.2-rs0.24.0" if rust.parser else "9-lexical"
+VERSION = "9-ts0.25.2-rs0.24.0" if rust.available else "9-lexical"
 BINARY = {"docx","pptx","epub","pdf"}
 LANGS = {ext: lang for lang, exts in {
     "python": "py pyi", "markdown": "md mdx markdown", "rust": "rs",
@@ -136,7 +136,6 @@ def python(text):
     """PERF: PARSE1 — walk without a call per node, and never enter names, constants or operators."""
     import ast
     import warnings
-    warnings.simplefilter("ignore", SyntaxWarning)    # about the reader's code, not the query
     rows, edges = [], []
     leaves = {ast.Name, ast.Constant, ast.Pass, ast.Break, ast.Continue}
     plain = {"ctx", "op", "ops", "id", "attr", "name", "names", "type_comment", "level", "module", "conversion", "lineno"}
@@ -148,7 +147,9 @@ def python(text):
             return value+"."+node.attr
         return ""
 
-    pending = [(ast.parse(text), "")]
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", SyntaxWarning)    # about the reader's code, not the query
+        pending = [(ast.parse(text), "")]
     while pending:
         node, owner = pending.pop()
         cls = type(node)
@@ -173,7 +174,8 @@ def python(text):
             edges.extend((owner, "import", alias.name, node.lineno) for alias in node.names)
             continue
         elif cls is ast.ImportFrom:
-            edges.extend((owner, "import", "."*node.level + (node.module or "") + "." + alias.name, node.lineno)
+            prefix = "."*node.level + ((node.module + ".") if node.module else "")
+            edges.extend((owner, "import", prefix + alias.name, node.lineno)
                          for alias in node.names)
             continue
         if cls not in fields:
@@ -197,7 +199,7 @@ CALL = re.compile(r"(\b[\w.]+(?:::\w+)*)\s*!?\(")
 
 
 def lexical(lines, lang):
-    rows, edges, stack, depth = [], [], [], 0
+    rows, edges, stack, depth, unbalanced = [], [], [], 0, False
     script = lang in ("ts","js")
     strings = re.compile(r'"(?:\\.|[^"\\])*"'+(r"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`" if script else "")+"|//.*")
     # Open ( and [ in the current declaration. Only JS and TS need them: their
@@ -243,6 +245,9 @@ def lexical(lines, lang):
             if call[1] not in ("if", "for", "while", "match", "pub"):
                 edges.append((owner, "call", call[1], i))
         depth += code.count("{") - code.count("}")
+        if depth < 0:
+            unbalanced = True
+            depth = 0
         if script:
             nest = max(0,nest+code.count("(")+code.count("[")-code.count(")")-code.count("]"))
             following = lines[i] if i<len(lines) else ""
@@ -254,7 +259,7 @@ def lexical(lines, lang):
         if done:
             while stack and depth <= stack[-1][0]:
                 stack.pop()[1]["end"] = i
-    return rows, edges, "heuristic" if depth == 0 and not stack else "unbalanced"
+    return rows, edges, "heuristic" if depth == 0 and not stack and not unbalanced else "unbalanced"
 
 
 def parse(text, lang):
@@ -275,7 +280,8 @@ def parse(text, lang):
         if lang=="jsonc":
             cleaned = re.sub(r'("(?:\\.|[^"\\])*")|//[^\n]*|/\*.*?\*/',
                              lambda m:m[1] or re.sub("[^\n]"," ",m[0]),text,flags=re.S)
-            return structured(re.sub(r",(?=\s*[}\]])"," ",cleaned),"json",lines)
+            cleaned = re.sub(r'("(?:\\.|[^"\\])*")|,(\s*[}\]])',lambda m:m[1] or (" "+m[2]),cleaned)
+            return structured(cleaned,"json",lines)
         if lang=="xml":
             from xml.parsers import expat
             parser = expat.ParserCreate()

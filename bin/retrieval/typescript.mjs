@@ -5,7 +5,8 @@ import {createHash} from "node:crypto"
 import {readFileSync} from "node:fs"
 import {relative} from "node:path"
 
-const [modulePath,...files] = process.argv.slice(2)
+const [modulePath,...rawFiles] = process.argv.slice(2)
+const files = rawFiles.map(f => relative(process.cwd(),f))
 const ts = createRequire(import.meta.url)(modulePath)
 const git = (...args) => execFileSync("git",args,{encoding:"utf8"}).trim()
 const sha = git("rev-parse","HEAD")

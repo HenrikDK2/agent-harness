@@ -18,8 +18,10 @@ def verify(ledger,sha,command,key,session=""):
     root,head,branch = git("rev-parse","--show-toplevel","HEAD","--abbrev-ref","HEAD").decode().rstrip("\n").rsplit("\n",2)
     if not sha or sha!=head or not clean():
         raise ValueError("stale SHA or dirty worktree")
+    cwd = Path(os.getcwd()).resolve()
+    root_path = Path(root).resolve()
     if (ledger["branch"]!=branch
-            or root!=os.getcwd() or ledger.get("worktree")!=root):
+            or not cwd.is_relative_to(root_path) or ledger.get("worktree")!=root):
         raise ValueError("wrong branch/worktree")
     if not command or command!=ledger["verify"]:
         raise ValueError("expected exact planned command")
@@ -27,6 +29,10 @@ def verify(ledger,sha,command,key,session=""):
     if not argv:
         raise ValueError("empty command")
     kind = adapter(argv)
+    if not kind:
+        import reuse
+        if reuse.bound(argv,reuse.config(root)):
+            kind = "bound"
     if not kind and not key:
         if any(a.endswith("bin/agent") and b=="run" for a,b in zip(argv,argv[1:])):
             raise ValueError("plan the inner command, not the capture wrapper")
@@ -84,14 +90,14 @@ def status(path):
         except (OSError,ValueError,KeyError,TypeError,AttributeError) as error:
             state.pop("verified_sha",None)
             state.pop("verified_cmd",None)
+            state.pop("verification",None)
             state["verification_error"] = str(error)
     return state
 
 
 def current():
     """The ledger bin/branch uses for this worktree and branch; tests/startup.py compares both."""
-    root,common = git("rev-parse","--show-toplevel","--git-common-dir").decode().rstrip("\n").rsplit("\n",1)
-    branch = git("rev-parse","--abbrev-ref","HEAD").decode().rstrip("\n")
+    common,branch = git("rev-parse","--git-common-dir","--abbrev-ref","HEAD").decode().rstrip("\n").rsplit("\n",1)
     name = re.sub(rb"[^A-Za-z0-9._-]",b"_",branch.encode()).decode()+"-"+digest(branch)[:8]+".json"
     return Path(common).resolve().parent/"target"/"agent"/"branches"/name
 

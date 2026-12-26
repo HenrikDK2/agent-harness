@@ -71,7 +71,7 @@ class Column:
         self.kinds, self.values = {}, set()
         self.nulls = self.count = 0
         self.low = self.high = None
-        self.capped = self.ordered = False
+        self.capped = False
 
     def add(self,value,sort):
         self.count += 1
@@ -326,10 +326,16 @@ def describe(path,db=None):
         for i,name in enumerate(header):
             yield columns.get(i,Column()).describe(name)
         return
-    deadline = time.monotonic()+SECONDS
-    db.set_progress_handler(lambda: time.monotonic()>deadline,10000)
+    def allow_describe(action,name,extra,database,trigger):
+        if action==sqlite3.SQLITE_PRAGMA and str(name).lower()=="table_info":
+            return sqlite3.SQLITE_OK
+        return allow(action,name,extra,database,trigger)
+    db.set_authorizer(allow_describe)
+    db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH,1_000_000)
     for name,sort in db.execute("SELECT name,type FROM sqlite_master WHERE type IN ('table','view') "
                                 "AND name NOT LIKE 'sqlite_%' ORDER BY name").fetchall():
+        deadline = time.monotonic()+SECONDS
+        db.set_progress_handler(lambda d=deadline: time.monotonic()>d,10000)
         try:
             count = f"{db.execute('SELECT count(*) FROM '+quote(name)).fetchone()[0]} rows"
         except sqlite3.DatabaseError as error:
@@ -350,13 +356,19 @@ def run(args):
         raise ValueError(f"file not found: {args.file}")
     if uri := sqlite_uri(path):
         db = sqlite3.connect(uri,uri=True)
-        db.text_factory = lambda raw: raw.decode(errors="replace")
-        yield from query(db,args.sql,args.limit) if args.sql else describe(path,db)
+        try:
+            db.text_factory = lambda raw: raw.decode(errors="replace")
+            yield from query(db,args.sql,args.limit) if args.sql else describe(path,db)
+        finally:
+            db.close()
     elif path.suffix.lower() in (".csv",".tsv",".jsonl",".ndjson",".json"):
         if args.sql:
             db,notes = load(path)
-            yield from notes
-            yield from query(db,args.sql,args.limit)
+            try:
+                yield from notes
+                yield from query(db,args.sql,args.limit)
+            finally:
+                db.close()
         else:
             yield from describe(path)
     else:

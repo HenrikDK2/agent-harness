@@ -117,19 +117,24 @@ def land(path,base):
     while kept.exists():
         kept,again = done/f"{path.stem}.{again}.json",again+1
     path.replace(kept)
+    removed_tree = False
     try:
         if tree==main:
             git("switch","--quiet",base)
-        elif Path(home).is_relative_to(tree):
+        elif Path(home).resolve().is_relative_to(Path(tree).resolve()):
             raise ValueError("this shell is inside it")
         else:
             os.chdir(main)
             git("worktree","remove",tree)
+            removed_tree = True
         # Merged by the check above. "branch -d" would compare with the upstream or HEAD instead.
         git("branch","--quiet","-D",branch)
         lines.append(f"removed branch {branch}"+("" if tree==main else f" and worktree {tree}"))
     except ValueError as error:
-        lines.append(f"kept worktree {tree} and branch {branch}: {str(error).strip()}")
+        if removed_tree:
+            lines.append(f"removed worktree {tree}; kept branch {branch}: {str(error).strip()}")
+        else:
+            lines.append(f"kept worktree {tree} and branch {branch}: {str(error).strip()}")
     if remote:
         lines.append(f"not pushed{unseen}: git push origin {base}")
     return lines
@@ -137,6 +142,8 @@ def land(path,base):
 
 def main():
     try:
-        print("\n".join(land(*sys.argv[1:3])))
+        if len(sys.argv)<3:
+            raise ValueError("usage: land <ledger> <base>")
+        print("\n".join(land(sys.argv[1],sys.argv[2])))
     except (OSError,ValueError,KeyError) as error:
         sys.exit(f"branch: {error}")

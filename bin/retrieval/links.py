@@ -13,6 +13,8 @@ def slug(name):
 
 
 def links(db,items,op,target):
+    if op=="backlinks" and not target:
+        raise ValueError("backlinks requires a file, anchor, or section ID")
     sections = [r for r in items if r["lang"]=="markdown"]
     paths = {r["path"] for r in sections}
     db.prefetch(paths)
@@ -28,8 +30,18 @@ def links(db,items,op,target):
     yield "heuristic Markdown links; missing links do not rule out impact"
     for r in sections:
         path = r["path"]
+        fence = ""
         for i,line in enumerate(db.source(path)[r["start"]-1:r["body"]],r["start"]):
-            destinations = re.findall(r"\]\(([^ )]+)",line)
+            if fence:
+                if re.fullmatch(r" {0,3}"+fence[0]+r"{%d,}[ \t]*"%len(fence),line):
+                    fence = ""
+                continue
+            mark = re.match(r" {0,3}(`{3,}|~{3,})",line)
+            if mark:
+                fence = mark[1]
+                continue
+            destinations = re.findall(r"\]\((?:<([^>]+)>|([^ )]+))",line)
+            destinations = [a or b for a,b in destinations]
             for label,ref in re.findall(r"\[([^]]+)\]\[([^]]*)\]",line):
                 key = (ref or label).casefold()
                 destinations.append(references[path].get(key,"[undefined:"+key+"]"))
@@ -37,7 +49,11 @@ def links(db,items,op,target):
                 if re.match(r"\w+:|//",dest):
                     continue
                 relative,_,fragment = unquote(dest).partition("#")
-                file = posixpath.normpath(posixpath.join(posixpath.dirname(path),relative)) if relative else path
+                relative = relative.split("?",1)[0]
+                if relative.startswith("/"):
+                    file = posixpath.normpath(relative.lstrip("/"))
+                else:
+                    file = posixpath.normpath(posixpath.join(posixpath.dirname(path),relative)) if relative else path
                 candidates = anchors[file,fragment] if fragment else []
                 if fragment:
                     inbound.update(s["id"] for s in candidates)

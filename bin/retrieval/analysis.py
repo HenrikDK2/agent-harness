@@ -29,7 +29,7 @@ def analyze(db,a,items,records):
         if kind=="typescript":
             if len(a.args)!=1:
                 raise ValueError("refs ID --evidence FILE")
-            matches = [r for r in symbols if r["id"]==a.args[0] and r["lang"]=="ts"]
+            matches = [r for r in symbols if r["lang"]=="ts" and r["id"]==a.args[0]]
             if len(matches)!=1:
                 raise ValueError("use exact TypeScript symbol ID")
             target = matches[0]
@@ -56,6 +56,7 @@ def analyze(db,a,items,records):
         if len(a.args)!=1:
             raise ValueError("cross OTHER_REPO")
         root = Path.cwd()
+        peer = None
         try:
             os.chdir(a.args[0])
             peer = Store()
@@ -68,6 +69,8 @@ def analyze(db,a,items,records):
                         candidates[row["name"]].append((path,row["id"]))
             yield f"heuristic name links to {Path.cwd()}; no dispatch proof"
         finally:
+            if peer is not None:
+                peer.db.close()
             os.chdir(root)
         for path,_,edges in records:
             for _,kind,name,line in edges:
@@ -83,44 +86,54 @@ def analyze(db,a,items,records):
                 names[r["q"]].append(r)
         hits = defaultdict(set)
         ambiguous = set()
-        for r in sections:
-            for name in set(re.findall(r"\b\w+(?:\.\w+)*",section_text(db.source,r))):
-                if len(names.get(name,()))==1:
-                    hits[names[name][0]["id"]].add(r["id"])
-                elif name in names:
-                    ambiguous.add(name)
+        with db.scan():
+            for r in sections:
+                for name in set(re.findall(r"\b\w+(?:\.\w+)*",section_text(db.source,r))):
+                    if len(names.get(name,()))==1:
+                        hits[names[name][0]["id"]].add(r["id"])
+                    elif name in names:
+                        ambiguous.add(name)
         yield f"heuristic mentions={len(hits)}/{len(symbols)} ambiguous={len(ambiguous)}"
         for r in symbols:
             ids = sorted(hits[r["id"]])
             yield f'{r["id"]} {r["q"]} '+(" ".join(ids) or "undocumented?")
     elif a.op=="taxonomy":
         yield "heuristic terms, tags and roles"
-        for r in sections:
-            body = section_text(db.source,r)
-            for term in re.findall(r"(?mi)^(?:tags?|roles?|term):\s*([^\n]+)|^(.+?)\n: ",body):
-                yield r["id"]+" "+(term[0] or term[1])
+        with db.scan():
+            for r in sections:
+                body = section_text(db.source,r)
+                for term in re.findall(r"(?mi)^(?:tags?|roles?|term):\s*([^\n]+)|^(.+?)\n: ",body):
+                    yield r["id"]+" "+(term[0] or term[1])
     elif a.op=="layers":
+        from store import within
+        rules = []
+        for pair in a.args:
+            parts = pair.split(":")
+            if len(parts)!=2 or not parts[0].strip("/") or not parts[1].strip("/"):
+                raise ValueError("layers expects SRC:DST pairs")
+            rules.append((parts[0].strip("/"),parts[1].strip("/")))
         graph = imports(records)
         yield f"heuristic DOT; files={len(records)} dependencies={sum(map(len,graph.values()))}"
         import json
         yield "digraph G {"
         for path,targets in sorted(graph.items()):
             for target in sorted(targets):
-                forbidden = any((path.startswith(src+"/") and target.startswith(dst+"/"))
-                                for src,dst in (pair.split(":") for pair in a.args))
+                forbidden = any(within(path,src) and within(target,dst) for src,dst in rules)
                 yield f"{json.dumps(path)} -> {json.dumps(target)};"+(" // violation" if forbidden else "")
         yield "}"
     elif a.op=="provenance":
         if not db.sha:
             raise ValueError("pin --sha for blame")
-        targets = [r for r in items if r["id"] in a.args]
-        if not targets or len(targets)!=len(set(a.args)) or any(r["lang"] in BINARY for r in targets):
+        wanted = set(a.args)
+        targets = [r for r in items if r["id"] in wanted]
+        if not targets or len(targets)!=len(wanted) or any(r["lang"] in BINARY for r in targets):
             raise ValueError("use exact IDs with physical source lines")
         yield "declaration line provenance"
         for row in targets:
             start = row["start"]
             yield shown(git("blame","-l","-L",f"{start},{start}",db.sha,"--",row["path"])).rstrip()
     else:
+        import warnings
         if a.op=="ast":
             if len(a.args)!=1 or not isinstance(cls:=getattr(ast,a.args[0],None),type) or not issubclass(cls,ast.AST):
                 raise ValueError("ast NODE (Python, e.g. Call)")
@@ -128,31 +141,33 @@ def analyze(db,a,items,records):
         else:
             yield "Python AST: branch estimate, decorators, identical body candidates"
         groups = defaultdict(list)
-        for path,rows,_ in records:
-            if db.files[path]["lang"]!="python":
-                continue
-            if db.files[path]["issue"]=="encoding":
-                yield f"{path}: skipped, not UTF-8"
-                continue
-            text = "\n".join(db.source(path)).removeprefix("\ufeff")
-            try:
-                tree = ast.parse(text)
-            except (SyntaxError,ValueError,MemoryError,RecursionError):
-                yield f"{path}: skipped invalid syntax"
-                continue
-            for node in ast.walk(tree):
-                if a.op=="ast":
-                    if isinstance(node,cls) and hasattr(node,"lineno"):
-                        yield f"{path}:{node.lineno}-{node.end_lineno} {ast.unparse(node)[:180]}"
+        with db.scan(), warnings.catch_warnings():
+            warnings.simplefilter("ignore",SyntaxWarning)
+            for path,_rows,_ in records:
+                if db.files[path]["lang"]!="python":
                     continue
-                if not isinstance(node,(ast.FunctionDef,ast.AsyncFunctionDef)):
+                if db.files[path]["issue"]=="encoding":
+                    yield f"{path}: skipped, not UTF-8"
                     continue
-                parts = list(ast.walk(node))
-                complexity = 1+sum(isinstance(n,(ast.If,ast.For,ast.While,ast.IfExp,ast.ExceptHandler,ast.comprehension)) for n in parts)
-                decorators = ",".join(ast.unparse(n) for n in node.decorator_list)
-                label = f"{path}:{node.lineno} {node.name}"
-                groups[tuple(ast.dump(n) for n in node.body)].append(label)
-                yield f"{label} complexity={complexity} decorators={decorators}"+(" extract?" if complexity>=8 else "")
+                text = "\n".join(db.source(path)).removeprefix("\ufeff")
+                try:
+                    tree = ast.parse(text)
+                except (SyntaxError,ValueError,MemoryError,RecursionError):
+                    yield f"{path}: skipped invalid syntax"
+                    continue
+                for node in ast.walk(tree):
+                    if a.op=="ast":
+                        if isinstance(node,cls) and hasattr(node,"lineno"):
+                            yield f"{path}:{node.lineno}-{node.end_lineno} {ast.unparse(node)[:180]}"
+                        continue
+                    if not isinstance(node,(ast.FunctionDef,ast.AsyncFunctionDef)):
+                        continue
+                    parts = list(ast.walk(node))
+                    complexity = 1+sum(isinstance(n,(ast.If,ast.For,ast.While,ast.IfExp,ast.ExceptHandler,ast.comprehension)) for n in parts)
+                    decorators = ",".join(ast.unparse(n) for n in node.decorator_list)
+                    label = f"{path}:{node.lineno} {node.name}"
+                    groups[tuple(ast.dump(n) for n in node.body)].append(label)
+                    yield f"{label} complexity={complexity} decorators={decorators}"+(" extract?" if complexity>=8 else "")
         for group in groups.values():
             if len(group)>1:
                 yield "similar: "+"; ".join(group)

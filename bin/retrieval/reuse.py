@@ -1,4 +1,5 @@
 """Passing checks, keyed by their inputs. A doubt means no key, and no key means the check runs."""
+import fcntl
 import fnmatch
 import hashlib
 import json
@@ -14,19 +15,26 @@ CONFIG = ".agent-checks.json"
 VOLATILE = re.compile(r"PWD|OLDPWD|SHLVL|_|COLUMNS|LINES|TERM.*|SSH_.*|OPENCODE.*|CLAUDE.*|AGENT_.*|INVOCATION_ID")
 TIMED = re.compile(r"(?i)bench|perf|timing")
 KEEP = 500
+STRIP_KEEP = 2000
 
 
-def config():
+def repo_root():
+    return Path(git("rev-parse","--show-toplevel").decode().rstrip("\n"))
+
+
+def config(root=None):
     try:
-        data = json.loads(git("show","HEAD:"+CONFIG))
+        args = ("-C",str(root),"show","HEAD:"+CONFIG) if root is not None else ("show","HEAD:"+CONFIG)
+        data = json.loads(git(*args))
     except ValueError:
         return {}
     return data if isinstance(data,dict) else {}
 
 
-def bound(argv):
+def bound(argv, settings=None):
     """A command the project committed as a check, for any language or build tool."""
-    return next((c for c in config().get("checks",[]) if c.get("run")==argv),{})
+    data = config() if settings is None else settings
+    return next((c for c in data.get("checks",[]) if c.get("run")==argv),{})
 
 
 def matches(path,globs):
@@ -44,15 +52,17 @@ def content(full):
     return f"{mode} {hashlib.sha1(b'blob %d\0'%len(data)+data).hexdigest()} 0"
 
 
-def files(root,rule,extra):
+def raw_files(root, extra):
     top = ("-C",str(root))
-    if any(row[:1].islower() or row[:1]=="S" for row in git(*top,"ls-files","-v").decode().splitlines()):
-        raise ValueError("git hides changes to some files")
     found = {}
-    for row in git(*top,"ls-files","-s","-z").decode().split("\0"):
-        if row:
-            meta,path = row.split("\t",1)
-            found[path] = meta
+    for row in git(*top,"ls-files","-s","-v","-z").decode().split("\0"):
+        if not row:
+            continue
+        tag = row[:1]
+        if tag.islower() or tag=="S":
+            raise ValueError("git hides changes to some files")
+        meta,path = row[2:].split("\t",1)
+        found[path] = meta
     status = git(*top,"status","--porcelain","-z","--untracked-files=all","--no-renames").decode()
     for row in status.split("\0"):
         if row:
@@ -65,41 +75,143 @@ def files(root,rule,extra):
         for full in root.glob(glob):
             if full.is_file():
                 found[full.relative_to(root).as_posix()] = content(full)
+    return found
+
+
+def _strip_cmd_id(root, strip, all_files):
+    if not strip:
+        return ""
+    exe = shutil.which(strip[0]) or strip[0]
+    try:
+        info = os.stat(exe)
+        exe_meta = [os.path.realpath(exe),info.st_size,info.st_mtime_ns]
+    except OSError:
+        exe_meta = [exe]
+    parts = [strip,exe_meta]
+    for arg in strip[1:]:
+        if not arg or arg.startswith("-"):
+            continue
+        if arg in all_files:
+            parts.append([arg,all_files[arg]])
+        else:
+            candidate = root/arg
+            if candidate.is_file() or candidate.is_symlink():
+                parts.append([arg,content(candidate)])
+    return digest(json.dumps(parts))
+
+
+def _load_strip_cache(path):
+    try:
+        data = json.loads(path.read_bytes())
+        return data if isinstance(data,dict) else {}
+    except (OSError,ValueError):
+        return {}
+
+
+def _save_strip_cache(path, data):
+    if len(data)>STRIP_KEEP:
+        for k in list(data.keys())[:-STRIP_KEEP]:
+            data.pop(k,None)
+    path.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    try:
+        with (path.parent/".strips.lock").open("a") as lock:
+            fcntl.flock(lock,fcntl.LOCK_EX)
+            merged = _load_strip_cache(path)
+            merged.update(data)
+            if len(merged)>STRIP_KEEP:
+                for k in list(merged.keys())[:-STRIP_KEEP]:
+                    merged.pop(k,None)
+            with tmp.open("w",encoding="utf-8") as fh:
+                json.dump(merged,fh,separators=(",",":"))
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp,path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def files(root,rule,extra,*,all_files=None):
+    all_raw = raw_files(root,extra) if all_files is None else all_files
     only,ignore = rule.get("only",[]),rule.get("ignore",[])
-    found = {p:v for p,v in found.items() if p==CONFIG or (not only or matches(p,only)) and not matches(p,ignore)}
-    # Comment detection: the project's filter prints a file without its comments. Failure keeps the file as is.
-    for glob,strip in rule.get("comments",{}).items():
+    found = {p:v for p,v in all_raw.items() if p==CONFIG or (not only or matches(p,only)) and not matches(p,ignore)}
+    comments = rule.get("comments",{})
+    if not comments:
+        return found
+    # PERF: REUSE1 — cache comment-strip digests by (strip tool + script + file blob SHA); tests/reuse.py.
+    cache_path = cache_home()/"agent-passes"/"strips"/(digest(os.fsencode(str(root)))+".json")
+    strip_cache = _load_strip_cache(cache_path)
+    dirty = False
+    for glob,strip in comments.items():
+        cmd_id = _strip_cmd_id(root,strip,all_raw)
         for path in found:
+            if path==CONFIG or not matches(path,[glob]):
+                continue
             full = root/path
-            if path!=CONFIG and matches(path,[glob]) and full.is_file() and not full.is_symlink():
-                out = subprocess.run(strip,input=full.read_bytes(),capture_output=True,cwd=root,timeout=60)
-                if not out.returncode:
-                    found[path] = f"{full.stat().st_mode & 0o111} stripped {digest(out.stdout)}"
+            if not full.is_file() or full.is_symlink():
+                continue
+            raw_sig = found[path]
+            entry_key = f"{cmd_id}:{raw_sig}"
+            cached = strip_cache.get(entry_key)
+            if isinstance(cached,str):
+                found[path] = cached
+                continue
+            out = subprocess.run(strip,input=full.read_bytes(),capture_output=True,cwd=root,timeout=60)
+            if not out.returncode:
+                stripped = f"{full.stat().st_mode & 0o111} stripped {digest(out.stdout)}"
+                found[path] = stripped
+                strip_cache[entry_key] = stripped
+                dirty = True
+    if dirty:
+        _save_strip_cache(cache_path,strip_cache)
     return found
 
 
 def tools(argv):
+    import sys
     names = {argv[0]} | ({"cargo","rustc"} if "cargo" in argv else set())
     found = []
+    self_py = os.path.realpath(sys.executable)
     for name in sorted(names):
         path = shutil.which(name) or name
         info = os.stat(path)
-        version = subprocess.run([name,"-vV" if name=="rustc" else "--version"],
-                                 capture_output=True,timeout=60).stdout if name in ("rustc","node","python3") else b""
-        found.append([os.path.realpath(path),info.st_size,info.st_mtime_ns,version.decode(errors="replace")])
+        real = os.path.realpath(path)
+        if name=="python3" and real==self_py:
+            ver = f"Python {sys.version_info[0]}.{sys.version_info[1]}.{sys.version_info[2]}\n"
+        elif name in ("rustc","node","python3"):
+            ver = subprocess.run([name,"-vV" if name=="rustc" else "--version"],
+                                 capture_output=True,timeout=60).stdout.decode(errors="replace")
+        else:
+            ver = ""
+        found.append([real,info.st_size,info.st_mtime_ns,ver])
     return found
 
 
-def fingerprint(argv,mode):
-    """None: never reuse or store this request."""
+def fingerprint(argv,mode,*,root=None,settings=None,snapshot=None):
+    """None: never reuse or store this request. If snapshot is a dict, reuse/populate raw state."""
     try:
-        settings = config()
+        if root is None:
+            root = repo_root()
+        if settings is None:
+            settings = config(root)
         if TIMED.search(" ".join(argv)) or any(argv[:len(p)]==p for p in settings.get("never",[])):
             return None
-        root = Path(git("rev-parse","--show-toplevel").decode().rstrip("\n"))
+        rel_cwd = os.path.relpath(os.getcwd(),root)
         env = sorted((k,v) for k,v in os.environ.items() if not VOLATILE.fullmatch(k))
-        return digest(json.dumps([mode,argv,os.path.relpath(os.getcwd(),root),env,tools(argv),settings,
-                                  sorted(files(root,bound(argv),settings.get("inputs",[])).items())]))
+        extra = settings.get("inputs",[])
+        all_raw = raw_files(root,extra)
+        # Fast post-run verification: if raw files, cwd, env, and settings are identical, the key is identical.
+        if (snapshot is not None and snapshot.get("key")
+                and snapshot.get("raw")==all_raw and snapshot.get("env")==env
+                and snapshot.get("cwd")==rel_cwd and snapshot.get("settings")==settings):
+            return snapshot["key"]
+        rule = bound(argv,settings)
+        tool_info = snapshot["tools"] if (snapshot is not None and "tools" in snapshot) else tools(argv)
+        hashed = sorted(files(root,rule,extra,all_files=all_raw).items())
+        key = digest(json.dumps([mode,argv,rel_cwd,env,tool_info,settings,hashed]))
+        if snapshot is not None:
+            snapshot.update(key=key,raw=all_raw,env=env,cwd=rel_cwd,settings=settings,tools=tool_info,root=root)
+        return key
     except (OSError,ValueError,TypeError,AttributeError,subprocess.SubprocessError):
         return None
 
@@ -109,33 +221,51 @@ def at(sha,clean):
     return sha if clean else sha+" with uncommitted changes"
 
 
-def folder():
-    return cache_home()/"agent-passes"/digest(git("rev-parse","--show-toplevel").rstrip(b"\n"))
+def folder(root=None):
+    top = os.fsencode(str(root)) if root is not None else git("rev-parse","--show-toplevel").rstrip(b"\n")
+    return cache_home()/"agent-passes"/digest(top)
 
 
-def entry(key):
+def entry(key,root=None):
     try:
-        data = json.loads((folder()/(key+".json")).read_bytes())
+        data = json.loads((folder(root)/(key+".json")).read_bytes())
     except (OSError,ValueError):
         return {}
     return data if isinstance(data,dict) else {}
 
 
-def lookup(key):
+def lookup(key,*,root=None):
     """A pass, unless the same inputs ever failed: that check is flaky."""
-    row = entry(key) if key else {}
+    row = entry(key,root) if key else {}
     return row if row.get("sha") and not row.get("failed") else {}
 
 
-def record(key,passed,sha,log):
+def record(key,passed,sha,log,*,root=None):
     if not key:
         return
-    row = entry(key)
-    row.update(dict(sha=sha,log=log) if passed else dict(failed=True))
-    where = folder()
+    where = folder(root)
     where.mkdir(mode=0o700,parents=True,exist_ok=True)
-    temporary = where/f"{key}.{os.getpid()}"
-    temporary.write_text(json.dumps(row))
-    os.replace(temporary,where/(key+".json"))
-    for old in sorted(where.glob("*.json"),key=lambda p:p.stat().st_mtime_ns,reverse=True)[KEEP:]:
-        old.unlink(missing_ok=True)
+    temporary = where/f"{key}.{os.getpid()}.tmp"
+    try:
+        with (where/".lock").open("a") as lock:
+            fcntl.flock(lock,fcntl.LOCK_EX)
+            row = entry(key,root)
+            row.update(dict(sha=sha,log=log) if passed else dict(failed=True))
+            with temporary.open("w",encoding="utf-8") as fh:
+                json.dump(row,fh)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(temporary,where/(key+".json"))
+            entries = list(where.glob("*.json"))
+            if len(entries)>KEEP:
+                stamped = []
+                for p in entries:
+                    try:
+                        stamped.append((p.stat().st_mtime_ns,p))
+                    except FileNotFoundError:
+                        continue
+                stamped.sort(reverse=True)
+                for _,old in stamped[KEEP:]:
+                    old.unlink(missing_ok=True)
+    finally:
+        temporary.unlink(missing_ok=True)

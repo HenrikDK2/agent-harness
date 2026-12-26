@@ -89,37 +89,43 @@ def excerpt(lines: list[str], headlines: list[int]) -> list[str]:
 
 
 def summary(path: Path, kind: str, meta: dict[str,object]) -> list[str]:
-    text = path.read_bytes().decode(errors="replace")
-    lines = re.sub(r"\x1b\[[\d;]*m","",text).splitlines()
+    raw_text = path.read_bytes().decode(errors="replace")
+    clean_text = re.sub(r"\x1b\[[\d;]*m","",raw_text) if "\x1b[" in raw_text else raw_text
+    lines = clean_text.splitlines()
     failures = [i for i,s in enumerate(lines)
                 if re.search(r"(?i)^\s*(?:error\b|fail(?:ed|ure)?\b|not ok\b|fatal:)|\b[1-9]\d* failed\b",s)]
     count = 0
     if kind=="bound":    # the project's own command: the exit status is the result
         failures,count = failures if meta["exit"] else [],1
     elif kind=="silent":
-        count = int(not text)
+        count = int(not raw_text)
     elif kind=="build":
-        count = int(bool(lines and re.match(r"^\s*Finished .+ in \S+",lines[-1])))
+        last_nonempty = next((s for s in reversed(lines) if s.strip()),"")
+        count = int(bool(re.match(r"^\s*Finished .+ in \S+",last_nonempty)))
     elif kind=="metadata":
         try:
-            value: object = json.loads(text)
+            value: object = json.loads(clean_text)
             if isinstance(value,dict) and value.get("version")==1 and isinstance(value.get("packages"),list):
                 count = len(value["packages"])
+                if not meta["exit"]:
+                    failures = []
         except (ValueError,RecursionError):
             count = 0
     elif kind=="nextest":
-        match = re.search(r"Summary\s+.*?(\d+) tests? run: (\d+) passed, 0 skipped\s*$","\n".join(lines))
+        match = re.search(r"Summary\s+.*?(\d+) tests? run: (\d+) passed, 0 skipped\s*$",clean_text)
         if match and match[1]==match[2] and sum(s.lstrip().startswith("Summary") for s in lines)==1:
             count = int(match[1])
     elif kind=="tap":
-        totals = re.findall(r"(?m)^# (tests|pass|fail|cancelled|skipped|todo) (\d+)$",text)
+        totals = re.findall(r"(?m)^# (tests|pass|fail|cancelled|skipped|todo) (\d+)$",clean_text)
         values = dict(totals)
         if len(totals)==len(values)==6 and all(values[k]=="0" for k in ("fail","cancelled","skipped","todo")):
             if values["tests"]==values["pass"]:
                 count = int(values["pass"])
+                if not meta["exit"]:
+                    failures = [i for i in failures if lines[i].lstrip().startswith("not ok")]
     elif kind=="unittest":
-        match = re.search(r"Ran (\d+) tests? in [\d.]+s\s+OK\s*$",text)
-        if match and len(re.findall(r"(?m)^Ran ",text))==1:
+        match = re.search(r"Ran (\d+) tests? in [\d.]+s\s+OK\s*$",clean_text)
+        if match and len(re.findall(r"(?m)^Ran ",clean_text))==1:
             count = int(match[1])
     status = "TIMEOUT" if meta["timeout"] else "FAILED" if meta["exit"] or failures else "PASS" if count else "UNKNOWN"
     meta.update(status=status,passed=count,failed=len(failures),ignored=0,

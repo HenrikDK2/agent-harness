@@ -3,26 +3,40 @@ from functools import lru_cache
 from importlib.util import find_spec
 
 
-def backend():
+def _has_grammar():
     if not find_spec("tree_sitter_rust"):
-        return None
+        return False
     from importlib.metadata import version, PackageNotFoundError
     try:
-        if (version("tree-sitter"),version("tree-sitter-rust")) != ("0.25.2","0.24.0"):
-            return None
+        return (version("tree-sitter"),version("tree-sitter-rust")) == ("0.25.2","0.24.0")
+    except PackageNotFoundError:
+        return False
+
+
+LANGUAGE = None
+available = _has_grammar()
+KINDS = {"function_item":"fn", "function_signature_item":"fn", "macro_definition":"macro",
+         **{k+"_item":k for k in ("struct","enum","impl","mod","trait","type","const","static","union")}}
+
+
+@lru_cache(1)
+def backend():
+    if not available:
+        return None
+    try:
         from tree_sitter import Language, Parser
         import tree_sitter_rust
         global LANGUAGE
         LANGUAGE = Language(tree_sitter_rust.language())
         return Parser(LANGUAGE)
-    except (ImportError, PackageNotFoundError, ValueError):
+    except (ImportError, ValueError):
         return None
 
 
-LANGUAGE = None
-parser = backend()
-KINDS = {"function_item":"fn", "function_signature_item":"fn", "macro_definition":"macro",
-         **{k+"_item":k for k in ("struct","enum","impl","mod","trait","type","const","static","union")}}
+def __getattr__(name):
+    if name == "parser":
+        return backend()
+    raise AttributeError(name)
 
 
 @lru_cache(None)
@@ -35,7 +49,7 @@ def extract(text, item):
     """PERF: PARSE1 — the parser's own query finds the few nodes that matter; tests/retrieval_perf.py."""
     from tree_sitter import QueryCursor
     raw = text.encode()
-    root = parser.parse(raw).root_node
+    root = backend().parse(raw).root_node
     rows, edges = [], []
     # Outer nodes first. Each open item is (end, qualified name); None hides what an unnamed item holds.
     nodes = sorted((node.start_byte,-node.end_byte,i,node) for i,node in

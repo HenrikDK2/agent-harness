@@ -18,11 +18,11 @@ from resume import clean
 from store import git, workfile
 
 
-def authorize(argv,fmt):
+def authorize(argv,fmt,*,settings=None):
     role = os.environ.get("AGENT_ROLE")
     if (role or os.environ.get("OPENCODE_SESSION_ID")) and role!="runner":
         raise ValueError("runner only")
-    kind = adapter(argv) or ("bound" if reuse.bound(argv) else "")
+    kind = adapter(argv) or ("bound" if reuse.bound(argv,settings) else "")
     if not kind or (fmt=="cargo-test")!=(kind=="cargo-test"):
         raise ValueError("unsupported command or format; check exact verification plan")
     return kind
@@ -46,6 +46,8 @@ def ended(number,_frame):
 
 
 def stop(proc):
+    if proc.poll() is not None:
+        return
     try:
         if os.getpgid(proc.pid)==proc.pid:
             os.killpg(proc.pid,signal.SIGKILL)
@@ -104,14 +106,24 @@ def stream(argv,out,seconds,meta,*,own=True,echo=None):
                 lines=lines+int(bool(last and last!=b"\n")),hash=h.hexdigest(),complete=True)
 
 
+def _cached_hit(inputs,root):
+    hit = reuse.lookup(inputs,root=root)
+    if hit and (artifacts.directory()/(hit["log"]+".json")).is_file():
+        return hit
+    return {}
+
+
 def capture(argv,seconds,fmt="cargo-test",*,force=False):
     for number in (signal.SIGTERM,signal.SIGHUP):
         signal.signal(number,ended)    # leave through stop(), not over it
-    kind = authorize(argv,fmt)
+    root = reuse.repo_root()
+    settings = reuse.config(root)
+    kind = authorize(argv,fmt,settings=settings)
     if not math.isfinite(seconds) or not 0<seconds<=86400:
         raise ValueError("timeout must be positive and at most 86400 seconds")
-    inputs = reuse.fingerprint(argv,"run")
-    if not force and (hit := reuse.lookup(inputs)):
+    snap = {}
+    inputs = reuse.fingerprint(argv,"run",root=root,settings=settings,snapshot=snap)
+    if not force and (hit := _cached_hit(inputs,root)):
         return 0,[f'PASS already passed at {hit["sha"]} log={hit["log"]}',
                   "not run: same files, command and environment; --force reruns"]
     meta = dict(argv=argv,cwd=os.getcwd(),sha=git("rev-parse","--verify","HEAD").decode().strip(),
@@ -148,8 +160,8 @@ def capture(argv,seconds,fmt="cargo-test",*,force=False):
         raw.unlink(missing_ok=True)
     code = meta["exit"]
     rc = 124 if meta["timeout"] else 128-code if code<0 else code or (0 if meta["status"]=="PASS" else 3)
-    if inputs and reuse.fingerprint(argv,"run")==inputs:    # unchanged while it ran
-        reuse.record(inputs,not rc,reuse.at(meta["sha"],meta["clean"]),key)
+    if inputs and reuse.fingerprint(argv,"run",root=root,settings=settings,snapshot=snap)==inputs:    # unchanged while it ran
+        reuse.record(inputs,not rc,reuse.at(meta["sha"],meta["clean"]),key,root=root)
     return rc,[f'{meta["status"]} log={key} exit={code} signal={meta["signal"]} complete=true',
                f'{meta["sha"]} passed={meta["passed"]} failed={meta["failed"]} ignored={meta["ignored"]} warnings={meta["warnings"]}',
                *evidence]
@@ -159,14 +171,17 @@ def check(argv,seconds=0,*,raw=False,force=False):
     """Run one Cargo check for a role that edits: its own exit status, a digest or the whole output, and a log."""
     if os.environ.get("OPENCODE_SESSION_ID") and os.environ.get("AGENT_ROLE") not in ("worker","runner"):
         raise ValueError("runner only")
+    root = reuse.repo_root()
+    settings = reuse.config(root)
     cargo_check = argv[:1]==["cargo"] and adapter(argv) in ("cargo-test","build","nextest")
-    if not cargo_check and not reuse.bound(argv):
+    if not cargo_check and not reuse.bound(argv,settings):
         raise ValueError("takes cargo test, build, check, clippy, nextest run or a committed .agent-checks.json command")
     if not math.isfinite(seconds) or not 0<=seconds<=86400:
         raise ValueError("timeout must be at most 86400 seconds")
     # A raw call wants the output, so it always runs.
-    inputs = None if raw else reuse.fingerprint(argv,"check")
-    if not (force or os.environ.get("AGENT_FORCE")) and (hit := reuse.lookup(inputs)):
+    snap = {}
+    inputs = None if raw else reuse.fingerprint(argv,"check",root=root,settings=settings,snapshot=snap)
+    if not (force or os.environ.get("AGENT_FORCE")) and (hit := _cached_hit(inputs,root)):
         sys.stdout.write(f'PASS already passed at {hit["sha"]} log={hit["log"]}; not run, AGENT_FORCE=1 reruns\n')
         return 0
     listening = raw
@@ -196,8 +211,12 @@ def check(argv,seconds=0,*,raw=False,force=False):
         path.unlink(missing_ok=True)
     code = 124 if meta["timeout"] else 128-meta["exit"] if meta["exit"]<0 else meta["exit"]
     rows = digest.report(text,argv,code,key)
-    if inputs and reuse.fingerprint(argv,"check")==inputs:
-        reuse.record(inputs,not code,reuse.at(git("rev-parse","HEAD").decode().strip(),clean()),key)
+    if inputs and reuse.fingerprint(argv,"check",root=root,settings=settings,snapshot=snap)==inputs:
+        try:
+            head = git("rev-parse","HEAD").decode().strip()
+        except ValueError:
+            head = "unborn"
+        reuse.record(inputs,not code,reuse.at(head,clean()),key,root=root)
     if raw:
         sys.stderr.write(f"[{' '.join(argv[:2])}: {rows[0]}]\n")
     else:

@@ -33,7 +33,7 @@ def blocks(lines):
         elif FAIL.match(lines[at]):
             while end<len(lines) and (not lines[end].strip() or re.match("    \\S|  std|     ",lines[end])) and not re.match(r"\s+[A-Z]{4,} \[|\s+Summary",lines[end]):
                 end += 1
-        elif DIAGNOSTIC.match(lines[at]) and end<len(lines) and re.match(r"\s*-->",lines[end]):
+        elif DIAGNOSTIC.match(lines[at]) and end<len(lines) and re.match(r"\s*--> .+",lines[end]):
             while end<len(lines) and lines[end].strip():
                 end += 1
         yield at,lines[at:end]

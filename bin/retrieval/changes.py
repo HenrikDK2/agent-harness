@@ -52,31 +52,38 @@ def changes(db,a,records):
     if not db.sha or len(a.args)!=1:
         raise ValueError("diff BASE_SHA --sha HEAD_SHA; index both snapshots first")
     old = Store(commit(a.args[0]),db.scope)
-    if not old.exists or any("key" in v and not v["key"].startswith(f"{VERSION}:") for v in old.files.values()):
-        raise ValueError("index base with matching scope and parser")
-    diff = iter(shown(git("diff","--no-ext-diff","--no-textconv","-M","--name-status","-z",old.sha,db.sha,"--")).split("\0"))
-    changed = set()
-    yield "heuristic renames/callers; missing links do not rule out impact"
-    for status in diff:
-        if not status:
-            break
-        src = next(diff)
-        dest = next(diff) if status[0] in "RC" else src
-        if not any(within(p,db.scope) and within(p,a.path) for p in (src,dest)):
-            continue
-        if src!=dest:
-            yield f"{status} {src} -> {dest}"
-        before,after = definitions(old,src),definitions(db,dest)
-        if not before and not after:
-            yield f"{status} {dest} no declarations"
-        for action,r,s in compare(old,db,before,after):
-            desc = [f'{v["id"]} {v["path"]}:{v["start"]}-{v["end"]} {v["q"]}' for v in (r,s) if v]
-            yield action+" "+" -> ".join(desc)
-            changed.update(v["name"] for v in (r,s) if v)
-            if a.source:
-                yield body(db,s) if s else body(old,r)
-    if a.callers:
-        for path,rows,edges in records:
-            for owner,kind,target,i in edges:
-                if kind=="call" and leaf(target) in changed:
-                    yield f"caller? {path}:{i} {owner} -> {target}"
+    try:
+        if not old.exists or any("key" in v and not v["key"].startswith(f"{VERSION}:") for v in old.files.values()):
+            raise ValueError("index base with matching scope and parser")
+        diff = iter(shown(git("diff","--no-ext-diff","--no-textconv","-M","--name-status","-z",old.sha,db.sha,"--")).split("\0"))
+        entries = []
+        for status in diff:
+            if not status:
+                break
+            src = next(diff)
+            dest = next(diff) if status[0] in "RC" else src
+            if any(within(p,db.scope) and within(p,a.path) for p in (src,dest)):
+                entries.append((status,src,dest))
+        old.prefetch([src for _,src,_ in entries if src in old.files])
+        db.prefetch([dest for _,_,dest in entries if dest in db.files])
+        changed = set()
+        yield "heuristic renames/callers; missing links do not rule out impact"
+        for status,src,dest in entries:
+            if src!=dest:
+                yield f"{status} {src} -> {dest}"
+            before,after = definitions(old,src),definitions(db,dest)
+            if not before and not after:
+                yield f"{status} {dest} no declarations"
+            for action,r,s in compare(old,db,before,after):
+                desc = [f'{v["id"]} {v["path"]}:{v["start"]}-{v["end"]} {v["q"]}' for v in (r,s) if v]
+                yield action+" "+" -> ".join(desc)
+                changed.update(v["name"] for v in (r,s) if v)
+                if a.source:
+                    yield body(db,s) if s else body(old,r)
+        if a.callers:
+            for path,_rows,edges in records:
+                for owner,kind,target,i in edges:
+                    if kind=="call" and leaf(target) in changed:
+                        yield f"caller? {path}:{i} {owner} -> {target}"
+    finally:
+        old.db.close()

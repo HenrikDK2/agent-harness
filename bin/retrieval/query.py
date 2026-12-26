@@ -342,7 +342,7 @@ def graph_query(op, records, items, target, depth):
             if match:
                 seen.add((path,i,owner,t))
                 proof = "AST" if path.endswith((".py",".pyi")) else (
-                    "syntax" if path.endswith(".rs") and rust.parser else "~")
+                    "syntax" if path.endswith(".rs") and rust.available else "~")
                 if path!=previous_path:
                     yield "@ "+path
                     previous_path = path

@@ -13,7 +13,6 @@ import statistics
 import usage
 
 READ = re.compile(r"Read file (.+), lines (\d+)-(\d+)\n")
-EDITS = {"edit","write","patch","replace","apply_patch"}
 CEILINGS = (150_000,200_000,250_000)
 # Assumed when no session recorded a compaction: what remains, beside the summary's text.
 KEPT = 17_000
@@ -178,7 +177,7 @@ def load(folder,pattern="*.jsonl"):
 def lookups(metrics_dir):
     """How lookups in files of the checkout were run, as the shell guard counted them."""
     total = Counter()
-    for name,rows in load(metrics_dir,"lookups.jsonl").items():
+    for _name,rows in load(metrics_dir,"lookups.jsonl").items():
         for row in rows:
             total.update({key:row[key] for key in ("asked","rewritten","refused","left") if type(row.get(key)) is int})
     count = sum(total.values())
@@ -195,11 +194,12 @@ def money(value,partial=0):
 
 def report(metrics_dir,sessions,compactions):
     """sessions: steps by session, as metrics.by_session returns them."""
-    records = load(os.path.join(os.path.dirname(metrics_dir),"agent-records"))
+    records = load(os.path.join(os.path.dirname(os.path.normpath(metrics_dir)),"agent-records"))
     ended = defaultdict(list)
     for row in compactions:
-        if row.get("event")=="session.compaction.ended" and usage.seconds(row) is not None:
-            ended[row.get("sessionID")].append(usage.seconds(row))
+        sid = row.get("sessionID")
+        if row.get("event")=="session.compaction.ended" and isinstance(sid,str) and (at := usage.seconds(row)) is not None:
+            ended[sid].append(at)
     totals = defaultdict(Counter)
     read_bytes = again = 0
     for session,rows in records.items():
@@ -216,7 +216,9 @@ def report(metrics_dir,sessions,compactions):
                 entry["unknown"] += 1
                 continue
             entry["bytes"] += row["size"]
-            key = row.get("tool"),row.get("args")
+            tool_val,args_val = row.get("tool"),row.get("args")
+            key = (tool_val if isinstance(tool_val,str) else repr(tool_val),
+                   args_val if isinstance(args_val,str) else json.dumps(args_val,sort_keys=True,default=str))
             old = latest.get(key)
             if old and old[0]==row["mark"] and not any(old[1]<at<=(now or 0) for at in compacted):
                 entry["repeats"] += 1

@@ -86,6 +86,7 @@ class Damaged(ValueError):
         self.db.db.rollback()
         self.db.db.execute("DELETE FROM manifests WHERE id=?", (self.db.key,))
         self.db.db.execute("DELETE FROM cache WHERE id=?", (self.key,))
+        self.db.db.execute("DELETE FROM renditions WHERE id=?", (self.key,))
         self.db.db.commit()
         self.db.db.close()
 
@@ -108,7 +109,10 @@ def set_aside(error):
         # A journal belongs to the old file. Next to a new one it would be replayed into it.
         for suffix in ("-journal", "-wal", "-shm"):
             path.with_name(path.name+suffix).unlink(missing_ok=True)
-        path.replace(path.with_suffix(".damaged"))
+        try:
+            path.replace(path.with_suffix(".damaged"))
+        except FileNotFoundError:
+            pass
     return True
 
 
@@ -131,7 +135,7 @@ def inventory(sha, scope):
         for entry in git("ls-tree", "-rlz", sha, "--", *paths).split(b"\0"):
             if entry:
                 info, name = entry.split(b"\t", 1)
-                mode, kind, oid, size = info.split()
+                mode, _kind, oid, size = info.split()
                 yield shown(name), ("?" if not readable(name) else
                                     oid.decode() if mode.startswith(b"100") and int(size) <= LIMIT else "-")
     else:
@@ -144,8 +148,9 @@ def blobs(entries):
     """Batch read only bounded regular Git blobs; never checkout a ref."""
     if not entries:
         return
+    env = dict(os.environ, GIT_NO_LAZY_FETCH="1", GIT_TERMINAL_PROMPT="0")
     with subprocess.Popen(["git", "--no-replace-objects", "cat-file", "--batch"], stdin=subprocess.PIPE,
-                          stdout=subprocess.PIPE, env=dict(os.environ, GIT_NO_LAZY_FETCH="1")) as proc:
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env) as proc:
         try:
             for path, oid in entries:
                 proc.stdin.write(oid.encode()+b"\n")
@@ -257,9 +262,16 @@ def workers(jobs, count):
                         yield pickle.loads(held[8:end])
                         del held[:end]
     finally:
-        for read, pid in pipes.items():
-            os.close(read)
-            os.waitpid(pid, 0)
+        for read in list(pipes):
+            try:
+                os.close(read)
+            except OSError:
+                pass
+        for pid in pipes.values():
+            try:
+                os.waitpid(pid, 0)
+            except ChildProcessError:
+                pass
 
 
 class Store:
@@ -314,10 +326,10 @@ class Store:
                 except (OSError, ValueError):
                     new[path] = {"issue": "unreadable"}
                     continue
-                self.add(new, path, raw, "", check)
+                self.add(new, path, raw, "", check, force=bool(single))
         oids = dict(pending)
         for path, raw in blobs(pending):
-            self.add(new, path, raw, oids[path], check)
+            self.add(new, path, raw, oids[path], check, force=bool(single))
         changed = sorted(p for p in set(new) | set(self.files) if new.get(p) != self.files.get(p))
         if not check:
             self.settle()
@@ -331,8 +343,8 @@ class Store:
             self.exists = True
         return changed
 
-    def add(self, files, path, raw, oid, check):
-        from structure import VERSION, language, parse, BINARY
+    def add(self, files, path, raw, oid, check, *, force=False):
+        from structure import VERSION, language, BINARY
         lang = language(path)
         if len(raw) > LIMIT or b"\0" in raw and lang not in BINARY:
             files[path] = {"issue": "binary or oversize"}
@@ -342,7 +354,7 @@ class Store:
         if lang in BINARY:
             key += ":checked"
         old = self.files.get(path, {})
-        if old.get("key") == key:
+        if not force and old.get("key") == key:
             files[path] = old
             return
         info = files[path] = dict(key=key, hash=h, oid=oid, lang=lang)
@@ -351,9 +363,17 @@ class Store:
         if key in self.waiting:
             self.waiting[key][2].append(info)
             return
-        cached = self.db.execute("SELECT payload FROM cache WHERE id=?", (key,)).fetchone()
-        if cached and self.db.execute(CHECK_PAYLOAD, (key,)).fetchone():
-            info["issue"] = json.loads(cached[0])[2]
+        cached = self.db.execute("""
+            SELECT json_extract(payload, '$[2]') FROM cache WHERE id=? AND CASE
+                WHEN typeof(payload)='text' AND instr(payload,char(0))=0 AND json_valid(payload)
+                THEN json_type(payload)='array' AND json_array_length(payload)=3
+                     AND json_type(payload,'$[0]')='array'
+                     AND json_type(payload,'$[1]')='array'
+                     AND json_type(payload,'$[2]')='text'
+                ELSE 0 END
+        """, (key,)).fetchone()
+        if cached and (lang not in BINARY or self.db.execute("SELECT 1 FROM renditions WHERE id=?", (key,)).fetchone()):
+            info["issue"] = cached[0]
             return
         self.waiting[key] = raw, lang, [info]
         self.load += len(raw)
