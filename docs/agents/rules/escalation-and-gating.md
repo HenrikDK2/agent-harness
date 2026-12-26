@@ -14,9 +14,9 @@ For `lead` when handling a reject/escalation or gating a wave before push (not n
 
 ## Wave gating & fixes
 
-- Land each `ACCEPT` ungated: merge base into the branch (clean merge keeps `ACCEPT`), fast-forward `<base-branch>`, and remove the worktree.
+- Land each `ACCEPT` or recorded [`EXEMPT`](../roles/lead.md#review--integrate) before the wave gate. Merge base into the branch. A clean merge keeps `ACCEPT`. Recheck `EXEMPT` if the diff or evidence changes. Fast-forward `<base-branch>` and remove the worktree.
 - After the task’s review fixes, have one warm runner run `<project-gate>` and compiled tests on `<base-branch>`, listing failing test names (`<failed-tests>`) and environment skips. CI also runs full suites.
 - Cheap checks first. Record `origin/<base-branch>` gate failures once per wave (rule, file, summary); non-blocking.
 - Rerun each new/regressed failure alone (`<rerun-cmd>`); if passing, report unsteady. Else fix in one pass or revert before push. Without test names: plain pass/fail.
-- Push `<base-branch>` after `ACCEPT` + full gate, or on requested PR/handoff.
+- Push `<base-branch>` after the full gate and either `ACCEPT` or `EXEMPT`, or on requested PR/handoff.
 - Per wave, delete landed local and remote branches (never unmerged/protected/base); clean caches and drop done roadmap items pre-push.
