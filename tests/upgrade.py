@@ -114,10 +114,12 @@ def test_update(base: Path) -> None:
         installer = run(ROOT, "git", "show", f"{release}:install.sh")
         previous = installer.split(b"""cat > "$cfg" <<'EOF'\n""")[1].split(b"\nEOF\n")[0] + b"\n"
         (managed/hook).write_bytes(previous)
+        if release == "3b7e281":
+            assert run(managed, "git", "hash-object", "--no-filters", str(hook)).strip() == b"b43d8cf961e8b9c7eacfc741cb0511f155149846"
         assert b"migrated: .claude/settings.json" in run(managed, "sh", ".agent-harness/install.sh", "--update")
         assert (managed/hook).read_bytes() == current != previous
 
-    each(from_release, ("5a2e003", "ca60f2e", "bb8a5b2", "439adca"))
+    each(from_release, ("5a2e003", "ca60f2e", "bb8a5b2", "439adca", "3b7e281"))
     again = run(managed, "sh", ".agent-harness/install.sh", "--update")
     assert b"skip: .claude/settings.json exists" in again and b"note: custom" not in again
     assert (managed/hook).read_bytes() == current
@@ -263,6 +265,7 @@ def test_settings(repo: Path, hook: Path, stock: bytes) -> None:
     data = json.loads(stock)
     assert keys.items() <= data.items() and data["permissions"] == {"deny": deny}
     assert data["env"] == {"CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH": "2"}  # lets a worker start its scout
+    assert [entry.get("matcher") for entry in data["hooks"]["SessionStart"]] == ["startup|clear|compact"]
     assert (repo/hook).read_bytes() == stock
     names = [*keys, *data["env"], *(f"permissions.deny {rule}" for rule in deny)]
     hooks = ["SessionStart hook", "SubagentStart hook"]
