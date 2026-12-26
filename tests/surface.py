@@ -589,12 +589,16 @@ def check_tail(value,visible,records):
     first,final = map(int,header.groups())
     restored = [lines[0]]
     key = None
+    prev_ref = True
     for line in lines[1:]:
         ref = re.fullmatch(rf"\[lines {number}-{number}: see latest retained read {number}-{number}; "
                            r"bin/agent log read ([a-f0-9]{32}) --kind record\]",line)
         if not ref:
             restored.append(line)
+            prev_ref = False
             continue
+        assert not prev_ref
+        prev_ref = True
         start,end,old,last = map(int,ref.groups()[:4])
         assert old<start<=end<last and start==first+len(restored)-1
         assert key is None or key==ref[5]
@@ -603,7 +607,7 @@ def check_tail(value,visible,records):
         source = next((text.split("\n") for text in reversed(visible) if text.startswith(prefix)),None)
         assert source is not None and len(source)==last-old+2
         restored.extend(source[start-old+1:end-old+2])
-    assert key is not None and first<=final and len(restored)==final-first+2
+    assert not prev_ref and key is not None and first<=final and len(restored)==final-first+2
     assert all(line.startswith(f"{n}: ") for n,line in enumerate(restored[1:],first))
     row = records[key]
     assert row["tool"]=="read" and row["capture"]=="host" and not row["failed"]
@@ -614,6 +618,7 @@ def check_tail(value,visible,records):
 def verify_cache(s,repo,call,receipt):
     # Logical prefix: settings, ordered schemas, then ordered Responses input.
     # This does not infer the provider's internal tokenization or cache layout.
+    s.extended_read = None
     previous = []
     categories = Counter()
     schema = None
@@ -815,10 +820,10 @@ def verify_cache(s,repo,call,receipt):
         assert "changed" in outputs[-1] and "unchanged" not in outputs[-1]
         if s.arm in ("base","after"):
             assert len(recovered)==1 and all("unchanged" in text for text in outputs[1:3])
-        if s.arm=="after":
-            result = final["input"][-1]
-            assert result["type"]=="function_call_output"
-            s.extended_read = records[tails[result["output"]]]["output"]
+    if s.arm=="after" and s.case in ("reads","nudge","ranges"):
+        result = final["input"][-1]
+        assert result["type"]=="function_call_output"
+        s.extended_read = records[tails[result["output"]]]["output"]
     if s.case=="late":
         reads = 1 if s.arm=="planned" else 20
         assert all("fixture data" in text for text in outputs[:reads])
@@ -1093,7 +1098,7 @@ def paired_shape(server):
             data = without_skills(data,server.arm)
         settings = {k:v for k,v in data.items() if k not in ("tools","input","prompt_cache_key")}
         developer,*history = data["input"]
-        if server.case=="ranges" and server.arm=="after" and n==len(server.captures):
+        if server.case in ("reads","nudge","ranges") and server.arm=="after" and n==len(server.captures):
             # Compare the extended read's verified bytes with the historical full read.
             history[-1] = dict(history[-1],output=server.extended_read)
         policy = without_shipped(developer,server)
@@ -1295,6 +1300,11 @@ def cache_suite(server,cases):
                     elif server.base==PHASE4:
                         delta = sum(phase4_schema_delta(data["tools"])+policy-base_policy
                                     for data,_,summary,_ in server.captures if not summary)
+                        if case in ("reads","nudge","ranges"):
+                            final_elided = server.captures[-1][0]["input"][-1]["output"]
+                            read_delta = len(canonical(final_elided))-len(canonical(server.extended_read))
+                            assert read_delta<0
+                            delta += read_delta
                         assert size==base_size+phase4_schema_delta(initial["tools"])
                         assert total==base_total+delta
                     else:
