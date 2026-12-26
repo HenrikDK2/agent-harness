@@ -14,11 +14,25 @@ const COMPACT_DIR = path.dirname(fileURLToPath(import.meta.url))
 // Instead of guessing host prose, compute the exact test by copying a known hash or checking non-matching text
 // plus checking the real skill description isn't broken. We can verify coreDescriptions widening via a small
 // temp plugin load with the exact host prose from tests/surface.py if present, or verify via the real sha.
+const memoryStorage = () => {
+  const rows = new Map<string, any>()
+  return {
+    rows,
+    get: async (key: string) => rows.get(key),
+    set: async (key: string, value: any) => void rows.set(key, JSON.parse(JSON.stringify(value))),
+    remove: async (key: string) => void rows.delete(key),
+    scan: async ({ prefix }: { prefix: string }) =>
+      ({ entries: [...rows].filter(([key]) => key.startsWith(prefix)).map(([key, value]) => ({ key, value })) }),
+  }
+}
+
 async function loadPlugin(opts: {
   cwd: string
   mcpList?: () => Promise<any>
   modelList?: () => Promise<any>
   permissionAssert?: (req: any) => any
+  storage?: ReturnType<typeof memoryStorage>
+  parentOf?: Record<string, string>
 }) {
   const prevCwd = process.cwd()
   const prevNoSync = process.env.AGENT_HARNESS_NO_SYNC
@@ -57,8 +71,10 @@ async function loadPlugin(opts: {
   const close = await mod.default.setup({
     location: { directory: opts.cwd },
     tool: { hook: (name: string, fn: any) => { hooks[`tool.${name}`] = fn } },
-    session: { hook: (name: string, fn: any) => { hooks[`session.${name}`] = fn }, compact: async () => {} },
+    session: { hook: (name: string, fn: any) => { hooks[`session.${name}`] = fn }, compact: async () => {},
+      get: async ({ sessionID }: { sessionID: string }) => ({ fork: { sessionID: opts.parentOf?.[sessionID] } }) },
     event: { subscribe: () => eventStream },
+    storage: opts.storage,
     mcp: opts.mcpList ? { list: opts.mcpList } : undefined,
     model: opts.modelList ? { list: opts.modelList } : undefined,
     permission: opts.permissionAssert ? { assert: opts.permissionAssert } : undefined,
@@ -142,6 +158,86 @@ test("context/generate/compaction keep mcpless for lead, activeRoles fallback, a
   assert.equal(cmpSys.filter((item) => item.text.startsWith("Optional host tools:")).length, 1)
 })
 
+test("a restart or fork offers the same tools and hint, also after a failed MCP lookup", async (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), "idx-restart-"))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  t.mock.method(console, "log", () => {})
+  const storage = memoryStorage()
+  const MCP = ["opencode_list_mcp_events", "opencode_list_mcp_resources", "opencode_read_mcp_resource"]
+  const long = "long ".repeat(30)
+  const request = (sessionID: string, agent?: string, model = "openai/gpt-6.2-sol") => ({
+    sessionID, agent, model, messages: [] as any[], system: [{ type: "text", text: "base" }] as any[],
+    tools: Object.fromEntries(["shell", "opencode_models", ...MCP].map((name) => [name, { description: long }])) as Record<string, any>,
+  })
+  const start = async (list: () => Promise<any>) => {
+    const plugin = await loadPlugin({ cwd: dir, storage, mcpList: list, permissionAssert: async () => "allow", parentOf: { child: "flaky" } })
+    t.after(plugin.cleanup)
+    return plugin.hooks
+  }
+  const send = async (hooks: any, ...args: Parameters<typeof request>) => {
+    const event = request(...args)
+    await hooks["session.context"](event)
+    return { tools: Object.keys(event.tools), description: event.tools.opencode_models.description, system: event.system }
+  }
+
+  const first = await start(async () => { throw new Error("not ready") })
+  const flaky = await send(first, "flaky", "lead")
+  assert.ok(MCP.every((name) => flaky.tools.includes(name)), "an unknown server list keeps the tools")
+  assert.equal(flaky.description, "Load first. List available models and variants.", "short for every model")
+  assert.equal(storage.rows.get("surface/v1/flaky").mcpless, false)
+  await first["tool.execute.before"]({ sessionID: "flaky", agent: "lead", tool: "shell", callID: "l", input: { command: "bin/agent tools load opencode_models" } })
+  assert.deepEqual(storage.rows.get("surface/v1/flaky").selected, ["lead:opencode_models"])
+
+  // The same session after a restart, where the server list now answers "none".
+  const second = await start(async () => ({ data: [] }))
+  assert.deepEqual(await send(second, "flaky", "lead"), flaky)
+  const use = (sessionID: string, agent = "lead") => second["tool.execute.before"]({ sessionID, agent, tool: "opencode_models", callID: "u", input: {} })
+  await use("flaky")
+  // A tool loaded by one role stays unloaded for another.
+  await send(second, "flaky", "worker")
+  await assert.rejects(async () => use("flaky", "worker"), /load it first/)
+
+  await second["session.fork"]({ sessionID: "child" })
+  assert.deepEqual(await send(second, "child", "lead"), flaky)
+  await use("child")
+
+  // A new session decides by itself, and keeps that when a server appears later.
+  const none = await send(second, "none", "lead")
+  assert.deepEqual(none.tools, ["shell", "opencode_models"])
+  const third = await start(async () => ({ data: [{ name: "added" }] }))
+  assert.deepEqual(await send(third, "none", "lead"), none)
+
+  // A summary right after a restart names no agent, and may offer no tools at all.
+  const summary: any = { sessionID: "none", messages: [], system: [{ type: "text", text: "base" }] }
+  await third["session.compaction"](summary)
+  assert.deepEqual(summary.system, none.system)
+})
+
+test("a request without tools still loses the host skills and gets the hint", async (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), "idx-toolless-"))
+  t.mock.method(console, "log", () => {})
+  const { hooks, cleanup } = await loadPlugin({ cwd: dir, permissionAssert: async () => "allow" })
+  t.after(() => {
+    cleanup()
+    rmSync(dir, { recursive: true, force: true })
+  })
+  const source = readFileSync(path.join(COMPACT_DIR, "host-skills.test.ts"), "utf8")
+  const skills = JSON.parse(/const HOST = (".*")\n/.exec(source)![1]!) as string
+  const system = () => [{ type: "text", text: `${skills}\n\nRules` }]
+  const withTools: any = { sessionID: "w", agent: "worker", system: system(), messages: [],
+    tools: { shell: { description: "s" }, skill: { description: "k" }, opencode_models: { description: "m" } } }
+  await hooks["session.context"](withTools)
+  assert.deepEqual(Object.keys(withTools.tools), ["shell", "opencode_models"])
+  for (const tools of [undefined, Object.freeze({ shell: { description: "s" } })]) {
+    const event: any = { sessionID: "w", agent: "worker", system: system(), messages: [], tools }
+    await hooks["session.context"](event)
+    assert.deepEqual(event.system, withTools.system)
+  }
+  const lead: any = { sessionID: "l", agent: "lead", system: system(), messages: [] }
+  await hooks["session.context"](lead)
+  assert.deepEqual(lead.system, system())
+})
+
 test("coreDescriptions SHA-256 shortening runs for non-Claude models too", async (t) => {
   const dir = mkdtempSync(path.join(tmpdir(), "idx-terse-"))
   t.mock.method(console, "log", () => {})
@@ -222,6 +318,34 @@ test("cacheLifetime retries after transient ctx.model.list() failure", async (t)
   assert.equal(rows[1].cacheTtl, 3600)
   assert.equal(rows[2].cacheTtl, 3600)
   assert.equal(calls, 2)
+})
+
+test("cacheLifetime falls back to the OpenAI retention setting", async (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), "idx-retention-"))
+  t.mock.method(console, "log", () => {})
+  const { emit, cleanup } = await loadPlugin({
+    cwd: dir,
+    modelList: async () => ({ data: [
+      { providerID: "openai", id: "a", settings: { prompt_cache_retention: "24h" } },
+      { providerID: "openai", id: "b", settings: { cache: { ttl: "5m" }, prompt_cache_retention: "24h" } },
+      { providerID: "openai", id: "c", settings: { prompt_cache_retention: "in_memory" } },
+    ] }),
+  })
+  t.after(() => {
+    cleanup()
+    rmSync(dir, { recursive: true, force: true })
+  })
+  for (const id of ["a", "b", "c"])
+    await emit({ type: "session.step.ended", data: { sessionID: id, assistantMessageID: id, model: { providerID: "openai", id },
+      tokens: { input: 1, output: 1, cache: { read: 0, write: 0 } } } })
+  let rows: any[] = []
+  for (let i = 0; i < 80 && rows.length < 3; i++) {
+    try {
+      rows = readFileSync(path.join(dir, "target", "agent-metrics", "steps.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line))
+    } catch { /* Not written yet: look again. */ }
+    await new Promise((r) => setTimeout(r, 25))
+  }
+  assert.deepEqual(Object.fromEntries(rows.map((row) => [row.sessionID, row.cacheTtl])), { a: 86400, b: 300, c: undefined })
 })
 
 test("multi-file cover keeps 6 files, survives prompt, invalidates edited path only, and stops diff streak at 4", async (t) => {

@@ -33,7 +33,7 @@ import {
 import { enclosingNote } from "./enclosing.ts"
 import { hiddenNote, wholeDiff } from "./hidden.ts"
 import { agentRuns, isLookup, lookupNote, rewriteLookups, suggestLookups } from "./lookups.ts"
-import { NoticeStore } from "./notices.ts"
+import { NoticeStore, SurfaceStore } from "./notices.ts"
 import {
   createSessionRouterRegistry,
   inferProviderFromError,
@@ -318,6 +318,8 @@ export default Plugin.define({
     const modelRefs = new Map<string,unknown>()
     const notices = new NoticeStore((ctx as any).storage)
     void notices.expire()
+    const surfaceStore = new SurfaceStore((ctx as any).storage)
+    void surfaceStore.expire()
     const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex")
     const lastSavedChars = new Map<string, number>()
     const lastStuck = new Map<string, boolean>()
@@ -402,7 +404,6 @@ export default Plugin.define({
       }
     }
 
-    const activeRoles = new Map<string,string>()
     const surfaces = new Map<string,{role:string; provider:string; beforeBytes:number; schemaBytes:number; systemBytes:number}>()
     // Session to the first message its last summary request covered. The history
     // only starts elsewhere once a summary has replaced it, so a failed or
@@ -410,7 +411,6 @@ export default Plugin.define({
     const summarizing = new Map<string,string>()
     // Only offer tools present in this request after role filtering. Never cache a schema.
     const available = new Map<string,string[]>()
-    const selected = new Map<string,Set<string>>()
     // Match reviewed OpenCode 2.5.1 prose exactly. Preserve custom descriptions
     // and future host instructions, even for tools with the same name.
     const coreDescriptions = new Map<string, [string,string]>([
@@ -433,35 +433,37 @@ export default Plugin.define({
     const OPTIONAL_HINT = "Optional host tools: bin/agent tools search WORD, then bin/agent tools load NAME."
     const isSubagentRole = (role: unknown) => ["worker","runner","reviewer","scout"].includes(String(role))
     const usesMcpCheck = (role: unknown) => role === "lead" || isSubagentRole(role)
-    const offeredOptional = new Set<string>()
-    const pushOptionalHint = (system: unknown, key: string): void => {
-      if (!offeredOptional.has(key) || !Array.isArray(system) || Object.isFrozen(system)) return
+    const pushOptionalHint = (system: unknown, offered: boolean): void => {
+      if (!offered || !Array.isArray(system) || Object.isFrozen(system)) return
       if (!system.some((item: any) => item?.type === "text" && item.text === OPTIONAL_HINT)) {
         system.push({type:"text",text:OPTIONAL_HINT})
       }
     }
     // Sessions that started with no MCP server in the config, not even a disabled one.
-    // Decided once: a changed tool list would re-send the whole cached history.
-    const mcpless = new Map<string,boolean>()
+    // Decided once, also across restarts: a changed tool list would re-send the whole cached history.
     const checkServers = async (event: any): Promise<void> => {
       const id = String(event.sessionID ?? "unknown")
-      const role = event.agent ?? activeRoles.get(id)
-      if (mcpless.has(id) || !usesMcpCheck(role)) return
+      const {mcpless,role} = await surfaceStore.load(id)
+      if (mcpless !== undefined || !usesMcpCheck(event.agent ?? role)) return
       let none = false
       try {
         const servers = await (ctx as any).mcp?.list()
         none = Array.isArray(servers?.data) && servers.data.length === 0
-      } catch { /* Unknown: keep the tools. */ }
-      setBounded(mcpless,id,none)
+      } catch { /* Unknown: keep the tools, for the whole session. */ }
+      // A parallel request may have decided first.
+      await surfaceStore.update(id,surface=>({mcpless:surface.mcpless ?? none}))
     }
     // Tools and system lead the cached prefix. Shape every request the same way,
     // or a summary request re-sends the whole history uncached.
-    const shapeSurface = (event: any): void => {
+    const shapeSurface = async (event: any): Promise<void> => {
       const sessionID = String(event.sessionID ?? "unknown")
-      const role = event.agent ?? activeRoles.get(sessionID)
+      const surface = await surfaceStore.load(sessionID)
+      const role = event.agent ?? surface.role
       const key = `${sessionID}:${role}`
+      const offered = surface.offeredOptional?.includes(String(role)) ?? false
+      const unskilled = isSubagentRole(role) && dropHostSkills(event.system)
       if (!event.tools || typeof event.tools !== "object" || Array.isArray(event.tools) || Object.isFrozen(event.tools)) {
-        pushOptionalHint(event.system, key)
+        pushOptionalHint(event.system, offered)
         return
       }
       for (const name of Object.keys(event.tools)) {
@@ -470,8 +472,8 @@ export default Plugin.define({
             && /^(automation_|generate_|opencode_session_|opencode_worktree_|classify$)/.test(name)))
           Reflect.deleteProperty(event.tools,name)
       }
-      if (isSubagentRole(role) && dropHostSkills(event.system)) Reflect.deleteProperty(event.tools,"skill")
-      if (mcpless.get(sessionID) && usesMcpCheck(role))
+      if (unskilled) Reflect.deleteProperty(event.tools,"skill")
+      if (surface.mcpless && usesMcpCheck(role))
         for (const name of MCP_TOOLS) Reflect.deleteProperty(event.tools,name)
       // Replace OpenCode 2.5.1 prose for all models only when SHA-256 matches exactly.
       for (const [name,[hash,description]] of coreDescriptions) {
@@ -480,38 +482,36 @@ export default Plugin.define({
             createHash("sha256").update(tool.description).digest("hex") === hash)
           event.tools[name] = {...tool,description}
       }
-      const terse = /(^|\/)(?:gpt-6\.3-astra(#|$)|(?:claude-)?(?:opus|sonnet|haiku|fable)\b)/.test(extractModelName(event.model) ?? "")
       const choices = Object.keys(event.tools).filter(name=>optional.has(name))
       if (choices.length && event.tools.shell && typeof ctx.permission?.assert==="function" && Array.isArray(event.system) && !Object.isFrozen(event.system)) {
         setBounded(available,key,choices,MAX_SESSION_ENTRIES)
         // Only shorten host-offered descriptions. Keep parameter schemas,
         // permission filtering and order unchanged across selection.
-        if (terse) {
-          for (const name of choices) {
-            const description = optional.get(name)
-            const tool = event.tools[name]
-            if (description && typeof tool?.description === "string" && description.length < tool.description.length)
-              event.tools[name] = {...tool,description}
-          }
+        for (const name of choices) {
+          const description = optional.get(name)
+          const tool = event.tools[name]
+          if (description && typeof tool?.description === "string" && description.length < tool.description.length)
+            event.tools[name] = {...tool,description}
         }
-        addBounded(offeredOptional, key)
-        pushOptionalHint(event.system, key)
+        pushOptionalHint(event.system, true)
+        if (!offered)
+          await surfaceStore.update(sessionID,({offeredOptional = []})=>({offeredOptional:[...new Set([...offeredOptional,String(role)])]}))
       } else {
         available.delete(key)
-        pushOptionalHint(event.system, key)
+        pushOptionalHint(event.system, offered)
       }
     }
     await ctx.session.hook("fork", async event => {
       try {
         const parent = (await ctx.session.get({sessionID:event.sessionID}))?.fork?.sessionID
-        if (parent) await notices.copy(parent,event.sessionID)
+        if (parent) await Promise.all([notices.copy(parent,event.sessionID),surfaceStore.copy(parent,event.sessionID)])
       } catch { /* Fork lookup failure must never block session creation. */ }
     })
     // Keep-warm pings (config "warming", off by default) only help when they repeat the
     // cached prefix. Shape them like a normal turn, without recording anything.
     await ctx.session.hook("generate", async (event: any) => {
       await checkServers(event)
-      shapeSurface(event)
+      await shapeSurface(event)
       if (Array.isArray(event.messages))
         event.messages = placeNotices(event.messages,await notices.load(event.sessionID))
     })
@@ -519,7 +519,7 @@ export default Plugin.define({
       // The host sends this history plus one prompt, and tells the model not to
       // call tools. Keep both in the form the previous turn cached.
       await checkServers(event)
-      shapeSurface(event)
+      await shapeSurface(event)
       if (Array.isArray(event.messages) && event.messages.length) {
         setBounded(summarizing,event.sessionID,noticeHash(event.messages[0]))
         event.messages = placeNotices(event.messages,await notices.load(event.sessionID))
@@ -547,14 +547,15 @@ export default Plugin.define({
       const listed = next?.includes("git ls-files -co") ? "\n(git ls-files leaves out what Git ignores; for that, name the folder.)" : ""
       return new Error(next ? `${reason}\nSend instead:\n${next}${listed}` : reason)
     }
-    await ctx.tool.hook("execute.before", (event: any) => {
+    await ctx.tool.hook("execute.before", async (event: any) => {
       const sessionID = String(event.sessionID ?? "unknown")
       const tool = String(event.tool ?? "")
       const input = (event.input ?? event.args) as Record<string, unknown> | undefined
+      const surface = await surfaceStore.load(sessionID)
+      const role = event.agent ?? surface.role
       if (optional.has(tool)) {
-        const key = `${sessionID}:${event.agent ?? activeRoles.get(sessionID)}`
-        const choices = available.get(key)
-        if (choices && (!choices.includes(tool) || !selected.get(key)?.has(tool)))
+        const choices = available.get(`${sessionID}:${role}`)
+        if (choices && (!choices.includes(tool) || !surface.selected?.includes(`${role}:${tool}`)))
           throw new Error("Tool unavailable; load it first")
       }
       if (event.model !== undefined) {
@@ -567,9 +568,7 @@ export default Plugin.define({
       const discovery = typeof input?.command === "string" && tool==="shell"
         ? /^bin\/agent tools (search|load|regex) ([\w.^$-]+)$/.exec(input.command) : null
       if (discovery && input) {
-        const role = event.agent ?? activeRoles.get(sessionID)
-        const key = `${sessionID}:${role}`
-        const names = available.get(key)
+        const names = available.get(`${sessionID}:${role}`)
         if (!names || !role || !ctx.permission?.assert) throw new Error("Tool discovery unsupported")
         const [,action,name] = discovery
         if (action!=="load") {
@@ -580,13 +579,10 @@ export default Plugin.define({
         return (async () => {
           const decision: unknown = await ctx.permission.assert({sessionID,agent:role,action:name,resources:["*"],save:[]})
           if (decision === false || decision === "deny") throw new Error("Tool denied")
-          const loaded = selected.get(key) ?? new Set<string>()
-          loaded.add(name)
-          setBounded(selected,key,loaded,MAX_SESSION_ENTRIES)
+          await surfaceStore.update(sessionID,({selected = []})=>({selected:[...new Set([...selected,`${role}:${name}`])]}))
           input.command = `AGENT_AVAILABLE=${name} bin/agent tools load ${name}`
         })()
       }
-      const role = event.agent ?? activeRoles.get(sessionID)
       const workdir = typeof input?.workdir === "string" ? path.resolve(directory,input.workdir) : directory
       // Not isExecTool: that counts subagents too, which are routed below.
       const shell = tool === "shell" || tool === "bash" || tool === "execute"
@@ -838,18 +834,17 @@ export default Plugin.define({
     // so subsequent turns replay them at the same location.
     await ctx.session.hook("context", async (event: any) => {
       const sessionID = String(event.sessionID ?? "unknown")
-      if (typeof event.agent === "string") setBounded(activeRoles,sessionID,event.agent,MAX_SESSION_ENTRIES)
-      if (event.tools && typeof event.tools === "object" && !Array.isArray(event.tools)) {
-        const measure = process.env.AGENT_MEASURE_SCHEMAS === "1"
-        const bytes = (value:unknown) => Buffer.byteLength(JSON.stringify(value ?? {}))
-        const beforeBytes = measure ? bytes(event.tools) : 0
-        await checkServers(event)
-        shapeSurface(event)
-        if (measure) setBounded(surfaces,sessionID,{
-          role: event.agent ?? activeRoles.get(sessionID), provider: event.model?.providerID, beforeBytes,
-          schemaBytes: bytes(event.tools), systemBytes: bytes(event.system),
-        },MAX_SESSION_ENTRIES)
-      }
+      const surface = typeof event.agent === "string"
+        ? await surfaceStore.update(sessionID,()=>({role:event.agent})) : await surfaceStore.load(sessionID)
+      const measure = process.env.AGENT_MEASURE_SCHEMAS === "1" && event.tools && typeof event.tools === "object"
+      const bytes = (value:unknown) => Buffer.byteLength(JSON.stringify(value ?? {}))
+      const beforeBytes = measure ? bytes(event.tools) : 0
+      await checkServers(event)
+      await shapeSurface(event)
+      if (measure) setBounded(surfaces,sessionID,{
+        role: surface.role ?? "unknown", provider: event.model?.providerID, beforeBytes,
+        schemaBytes: bytes(event.tools), systemBytes: bytes(event.system),
+      },MAX_SESSION_ENTRIES)
       const additions: string[] = []
       const covered = summarizing.get(sessionID)
       const compacted = covered !== undefined && Array.isArray(event.messages) && event.messages.length > 0 &&
@@ -995,7 +990,7 @@ export default Plugin.define({
           if (Array.isArray(rows)) {
             listedOk = true
             const row = rows.find((m: any)=>m?.id === model.id && m?.providerID === model.providerID)
-            ttl = ttlSeconds(row?.settings?.cache?.ttl)
+            ttl = ttlSeconds(row?.settings?.cache?.ttl ?? row?.settings?.prompt_cache_retention)
           }
         } catch { /* Transient failure: retry on a later step instead of caching undefined. */ }
         if (listedOk) setBounded(lifetimes,key,ttl)

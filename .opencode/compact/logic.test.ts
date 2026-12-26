@@ -439,3 +439,13 @@ test("groupPaths avoids ./ collisions and git log keeps DIAGNOSTIC on non-log ou
     undefined,
   )
 })
+
+test("a Claude model named without its vendor idles after five minutes", () => {
+  const kind = (model: string, minutes: number) => {
+    const row = (at: number): StepRow => ({ ts: new Date(at * 60_000).toISOString(), input: 100, cacheRead: 100, cacheWrite: 0, model })
+    return trackStorm({ previous: row(0), streak: 0, tokens: 0 }, row(minutes)).kind
+  }
+  for (const model of ["claude-agent/opus", "opus", "sonnet-5-6", "x/haiku#high", "Fable", "anthropic/claude-3"])
+    assert.deepEqual([kind(model, 4), kind(model, 6)], ["warm", "idle"], model)
+  for (const model of ["openai/gpt-6.2-sol", "google/gemini-helium"]) assert.deepEqual([kind(model, 6), kind(model, 31)], ["warm", "idle"], model)
+})

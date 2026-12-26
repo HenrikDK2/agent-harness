@@ -593,7 +593,7 @@ export const classifyStep = (previous: StepRow | undefined, row: StepRow): StepC
   if (!previous) return "cold"
   if (row.afterCompaction === true || previous.compacted === true || (previous.model ?? null) !== (row.model ?? null)) return "reset"
   const ttl = typeof row.cacheTtl === "number" && Number.isFinite(row.cacheTtl) && row.cacheTtl > 0
-    ? row.cacheTtl : (/claude/i.test(row.model ?? "") ? 5 : 30) * 60
+    ? row.cacheTtl : (/(?:claude|opus|sonnet|haiku|fable)/i.test(row.model ?? "") ? 5 : 30) * 60
   const lifetime = 1000 * ttl
   return Date.parse(row.ts ?? "") - Date.parse(previous.ts ?? "") >= lifetime ? "idle" : "warm"
 }
