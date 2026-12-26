@@ -428,6 +428,197 @@ class Retrieval(unittest.TestCase):
         self.assertIn("unchanged",call(read))
         self.assertIn("calls=9 suppressed=2",call("session stats"))
 
+    def test_warm_manifest_work(self):
+        import store
+        path = Path("one.py")
+        path.write_text("def hello(): pass\n")
+        self.db.refresh()
+        statements = []
+        connect = store.sqlite3.connect
+
+        def traced_connect(*args, **kwargs):
+            db = connect(*args, **kwargs)
+            db.set_trace_callback(statements.append)
+            return db
+
+        with patch("store.sqlite3.connect",traced_connect):
+            db = self.open_store()
+            self.assertTrue(db.exists)
+            with patch.object(db,"settle",wraps=db.settle) as settle, \
+                    patch("store.workfile",wraps=store.workfile) as workfile:
+                self.assertEqual(db.refresh(),[])
+                self.assertEqual(db.refresh(check=True),[])
+                self.assertEqual(workfile.call_count,2)
+                settle.assert_not_called()
+            self.assertFalse([s for s in statements if s.startswith(("CREATE","INSERT","UPDATE","DELETE"))])
+            self.assertEqual(db.db.total_changes,0)
+            path.write_text("def newer(): pass\n")
+            self.assertEqual(db.refresh(check=True),[str(path)])
+            self.assertEqual(db.db.total_changes,0)
+            db.db.execute("DROP TABLE sessions")
+            statements.clear()
+            reopened = self.open_store()
+            self.assertEqual(reopened.files,db.files)
+            self.assertTrue(any("CREATE TABLE IF NOT EXISTS sessions" in s for s in statements))
+
+    def test_page_only_formats_visible_candidates(self):
+        import store
+        path = Path("many.py")
+        path.write_text("".join(f"def name{i}(): pass\n" for i in range(600)))
+        self.db.refresh()
+        with patch("store.digest",wraps=store.digest) as hashing:
+            page = list(self.rows("analyze symbols --offset 400 --limit 2"))
+        self.assertIn("name400",page[0])
+        self.assertIn("name401",page[1])
+        self.assertEqual(page[2],"next --offset 402")
+        self.assertEqual(hashing.call_count,3)
+        self.assertIn("name599",list(self.rows("analyze symbols --offset 599"))[0])
+        self.assertEqual(list(self.rows("analyze symbols --offset 600")),["absent"])
+
+    def test_ranking_reads_each_field_once(self):
+        from query import ranked
+
+        class Row(dict):
+            reads = []
+
+            def __getitem__(self,key):
+                if key in ("name","q","doc","sig"):
+                    self.reads.append(key)
+                return super().__getitem__(key)
+
+        row = Row(name="CacheReader",q="CacheReader",sig="CacheReader()",doc="",kind="section",
+                  path="a.md",start=1,end=2)
+        for field in ("all","name","qualified","signature"):
+            row.reads.clear()
+            self.assertEqual(ranked(lambda _: ["CacheReader","words"],[row],"caches",False,field),[(60,row)])
+            self.assertCountEqual(row.reads,["name","q","doc","sig"])
+        self.assertEqual(ranked(lambda _: ["ordinary","words"],[row],"caches",False,"doc"),[])
+
+    def test_markdown_parser_regex_work(self):
+        import structure
+        fixture = ["# First","\r","````py\r","# inside"," ```\r"," ````\r","Second","------"]
+        compile_pattern = re._compile
+        for count in (0,1,1000,4000):
+            with patch("structure.re._compile",wraps=compile_pattern) as dispatch:
+                rows,edges,issue = structure.sections(fixture + ["ordinary"]*count,"markdown")
+            self.assertEqual([(r["q"],r["start"],r["body"],r["end"]) for r in rows],
+                             [("First",1,6,8+count),("First > Second",7,8+count,8+count)])
+            self.assertEqual((edges,issue),([],""))
+            self.assertLessEqual(dispatch.call_count,5)
+        with patch("structure.re._compile",wraps=compile_pattern) as dispatch:
+            rows,_,issue = structure.sections(["# First","x"*(2_000_000-8)],"markdown")
+        self.assertEqual([(r["name"],r["body"]) for r in rows],[("First",2)])
+        self.assertEqual(issue,"")
+        self.assertLessEqual(dispatch.call_count,4)
+
+    def test_markdown_link_regex_work(self):
+        import links
+        self.db.files = {"a.md": {}, "target file.md": {}}
+        for count in (0,1,1000,4000):
+            lines = (["# Source"] + ["ordinary prose"]*count +
+                     ["[inline](target%20file.md#here)", "[label][ref]", "[ref]: #source",
+                      "[bad](a.md#%FF)", "```\r", "[fenced](missing.md)", "```\r"])
+            self.db.data = {"a.md": lines}
+            sections = [dict(path="a.md",lang="markdown",name="Source",start=1,body=len(lines),q="Source",id="id")]
+            with patch("links.REF_DEF",wraps=links.REF_DEF) as definitions, \
+                    patch("links.INLINE_LINK",wraps=links.INLINE_LINK) as inline, \
+                    patch("links.REF_LINK",wraps=links.REF_LINK) as references:
+                rows = list(links.links(self.db,sections,"links",""))
+            self.assertEqual(rows[1:],[
+                f"missing anchor a.md:{count+2} -> target file.md#here",
+                f"linked a.md:{count+3} -> a.md#source",
+                f"missing anchor a.md:{count+5} -> a.md#�",
+            ])
+            self.assertEqual((definitions.match.call_count,inline.findall.call_count,references.findall.call_count),(1,2,1))
+
+    def test_diff_matches_duplicate_names_in_order_with_linear_work(self):
+        from changes import compare
+
+        class Row(dict):
+            reads = 0
+
+            def __getitem__(self,key):
+                if key=="q":
+                    Row.reads += 1
+                return super().__getitem__(key)
+
+        def row(name,index,path="a.py"):
+            return Row(name=name,q=name,kind="def",path=path,start=index,end=index)
+
+        old = self.db
+        new = self.open_store()
+        old.data["a.py"] = ["same","old","def old_name(): return 1","def removed(): return 2"]
+        new.data["b.py"] = ["same","new","def new_name(): return 1","def added(): return 3"]
+        before = [row("duplicate",1),row("duplicate",2),row("old_name",3),row("removed",4)]
+        after = [row("duplicate",1,"b.py"),row("new_name",3,"b.py"),
+                 row("added",4,"b.py"),row("duplicate",2,"b.py")]
+        self.assertEqual(list(compare(old,new,before,after)),[
+            ("moved",before[0],after[0]),("changed",before[1],after[3]),("rename?",before[2],after[1]),
+            ("removed",before[3],None),("added",None,after[2]),
+        ])
+        for count in (1,64,2048):
+            before = [row(str(i),1) for i in range(count)]
+            Row.reads = 0
+            self.assertEqual(list(compare(old,old,before,reversed(before))),[])
+            self.assertEqual(Row.reads,2*count)
+
+    def test_data_duplicate_headers_keep_linear_suffix_work(self):
+        from data import names
+
+        class Header(str):
+            formats = 0
+
+            def strip(self):
+                return Header(super().strip())
+
+            def replace(self,*args):
+                return Header(super().replace(*args))
+
+            def __format__(self, spec):
+                Header.formats += 1
+                return super().__format__(spec)
+
+        self.assertEqual(names([" Straße ", "STRASSE_2", "STRASSE", "Straße",
+                                "strasse_3", "", "column6", "name\0"]),
+                         ["Straße","STRASSE_2","STRASSE_3","Straße_4","strasse_3_2","column6","column6_2","name\\0"])
+        for count in (1,64,8192):
+            Header.formats = 0
+            self.assertEqual(names([Header("One")]*count), ["One",*(f"One_{i}" for i in range(2,count+1))])
+            self.assertEqual(Header.formats,count-1)
+
+    def test_graph_counts_do_not_copy_edges(self):
+        import tracemalloc
+        from query import graph_query
+
+        row = dict(name="target",q="target",kind="def",path="a.py",start=1)
+        for count in (0,1,16_000):
+            records = [("a.py",[row],[("", "call", "pkg::target", 2)]*count)]
+            tracemalloc.start()
+            try:
+                result = list(graph_query("importance",records,[row],"",1))
+                _, peak = tracemalloc.get_traced_memory()
+            finally:
+                tracemalloc.stop()
+            self.assertEqual(result[-1],f"{count} call sites target a.py:1")
+            self.assertLess(peak,64_000)
+
+    def test_crate_manifest_work_stops_at_the_byte_cap(self):
+        import crates
+        note = " (autotests = false)"
+        crate = dict(path="pkg/Cargo.toml",name="café",tests=["x"],root="/",steps=["pkg","Cargo.toml"])
+        with patch("crates._autotests_note",return_value=note) as opened:
+            self.assertEqual(crates._capped([crate]),["pkg/Cargo.toml -> café -> [x]"+note])
+            self.assertEqual(opened.call_count,1)
+            for count in (2,crates.MAX_LINES,crates.MAX_LINES+1):
+                opened.reset_mock()
+                long = dict(crate,tests=["é"*crates.MAX_BYTES])
+                rows = crates._capped([long]+[crate]*(count-1))
+                self.assertEqual(len(rows),2)
+                self.assertTrue(rows[0].startswith("pkg/Cargo.toml -> café -> [é"))
+                self.assertTrue(rows[0].endswith("..."+note))
+                self.assertEqual(rows[1],crates.CUT.format(lines=crates.MAX_LINES,bytes=crates.MAX_BYTES,shown=1,total=count))
+                self.assertEqual(opened.call_count,1)
+
     def test_resume_requires_planned_command(self):
         import resume
         ledger = dict(verified_sha="tip",verified_cmd="cargo test --lib")

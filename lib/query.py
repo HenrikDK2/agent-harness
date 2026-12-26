@@ -13,6 +13,8 @@ CAMEL = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 TESTS = re.compile(r"(^|/)(tests?|__tests__|spec)/|(^|/)test_|[._]test\.")
 WORD = re.compile(r"[^\W\d_]+|\d+")
 IDENT = re.compile(r"\w+")
+RANK_FIELDS = ("doc", "signature", "qualified", "name")
+RANK_WEIGHTS = (1, 1.5, 2, 4)
 
 
 def _stem(path):
@@ -48,27 +50,33 @@ def ranked(source, items, query, fuzzy, field):
     if fuzzy:
         from difflib import SequenceMatcher
     needle = query.casefold()
-    words = set(re.findall(r"\w+", needle))
+    words = set(IDENT.findall(needle))
     if not words or len(query)>500:
         raise ValueError("use a nonempty query of at most 500 characters")
     wanted = {stem(w) for w in WORD.findall(needle) if w not in COMMON} or terms(query)
     small = {w for w in words if w in COMMON}
     hits, partial, seen = [], [], Counter()
+    all_fields = field=="all"
+    # PERF: RANK2 — choose fields once, then use the same normalized text and term weights;
+    # tests/retrieval_perf.py.
+    field_index = None if all_fields else RANK_FIELDS.index(field)
+    weighted_fields = tuple(enumerate(RANK_WEIGHTS)) if all_fields else ((field_index,RANK_WEIGHTS[field_index]),)
     for r in items:
-        name, qualified = r["name"].casefold(), r["q"].casefold()
-        if field=="all" and (needle in (name,qualified) or
-                             name in words and ("_" in name or len(name)>4)):
-            hits.append((100 if needle in (name,qualified) else 90,0,r))
+        raw_name, raw_qualified = r["name"], r["q"]
+        name, qualified = raw_name.casefold(), raw_qualified.casefold()
+        exact_name = needle==name or needle==qualified
+        if all_fields and (exact_name or name in words and ("_" in name or len(name)>4)):
+            hits.append((100 if exact_name else 90,0,r))
             continue
-        fields = {"name": name, "qualified": qualified, "signature": r["sig"], "doc": r["doc"]}
-        if r["kind"] == "section" and field in ("all","doc"):
-            fields["doc"] = section_text(source,r)
-        text = (" ".join(fields.values()) if field=="all" else fields[field]).casefold()
-        exact = needle in (name, qualified) and needle in text
-        if exact:
-            score = 100
-        elif needle in text:
-            score = 85 if needle in name and field=="all" else 70
+        doc, signature = r["doc"], r["sig"]
+        if field in ("all","doc") and r["kind"] == "section":
+            doc = section_text(source,r)
+        if all_fields:
+            text = " ".join((name,qualified,signature,doc)).casefold()
+        else:
+            text = (doc,signature,qualified,name)[field_index].casefold()
+        if needle in text:
+            score = 100 if exact_name else 85 if all_fields and needle in name else 70
         elif fuzzy and len(name)<200 and (sim:=SequenceMatcher(None,needle,name).ratio())>=0.65:
             score = int(50*sim)
         else:
@@ -77,18 +85,17 @@ def ranked(source, items, query, fuzzy, field):
                 continue
             # Where each word sits, best place first: a name says more than prose.
             place = {}
-            for weight,part in ((1,"doc"),(1.5,"signature"),(2,"qualified"),(4,"name")):
-                if part in fields and field in ("all",part):
-                    raw = {"name":r["name"],"qualified":r["q"],"signature":r["sig"]}.get(part,fields[part])
-                    place.update(dict.fromkeys(wanted&terms(raw),weight))
+            fields = (doc,signature,raw_qualified,raw_name)
+            for index,weight in weighted_fields:
+                place.update(dict.fromkeys(wanted&terms(fields[index]),weight))
             if field in ("all","name"):
                 # dictsort and tokeniter hold the word without a boundary around it.
                 place.update((w,2) for w in wanted if len(w)>3 and place.get(w,0)<2 and w in name)
                 if place:
-                    place.update((w,2) for w in small if w in terms(r["name"]))
+                    place.update((w,2) for w in small if w in terms(raw_name))
             if place:
-                seen.update(list(place))
-                partial.append((int(60*len(place)/len(wanted)),r,place,len(terms(r["name"]))))
+                seen.update(place.keys())
+                partial.append((int(60*len(place)/len(wanted)),r,place,len(terms(raw_name))))
             continue
         hits.append((score,0,r))
     # A word that few symbols contain decides more than one that many do.
@@ -347,9 +354,9 @@ def graph_query(op, records, items, target, depth):
                 for dep in sorted(paths):
                     yield path+" -> "+dep
         return
-    edges = [(p,owner,k,t,i) for p,_,links in records for owner,k,t,i in links]
     if op in ("dead","importance"):
-        counts = Counter(leaf(t) for _,_,k,t,_ in edges if k=="call")
+        # PERF: GRAPH1 — count calls directly from the validated records; tests/retrieval_perf.py.
+        counts = Counter(leaf(t) for _,_,links in records for _,k,t,_ in links if k=="call")
         for r in sorted(items,key=lambda r:-counts[r["name"]]):
             n = counts[r["name"]]
             if r["kind"] in ("def","fn","func","function") and (op=="importance" or not n):
@@ -357,10 +364,11 @@ def graph_query(op, records, items, target, depth):
         return
     if not target and op!="imports":
         raise ValueError("provide a target")
+    edge_rows = ((p,owner,k,t,i) for p,_,links in records for owner,k,t,i in links)
     if op=="imports":
         seen = set()
         previous_path = ""
-        for path,owner,kind,t,i in edges:
+        for path,owner,kind,t,i in edge_rows:
             if kind!="import" or (target and target not in path) or (path,i,owner,t) in seen:
                 continue
             seen.add((path,i,owner,t))
@@ -371,6 +379,7 @@ def graph_query(op, records, items, target, depth):
                 previous_path = path
             yield f"1 {proof} :{i} {owner or '<module>'} {kind} {t}"
         return
+    edges = list(edge_rows)
     stems = {}
     def stem_of(path):
         value = stems.get(path)

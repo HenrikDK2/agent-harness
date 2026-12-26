@@ -1,5 +1,5 @@
 """Compare local snapshots and worktree changes."""
-from collections import defaultdict
+from collections import defaultdict, deque
 from contextlib import closing
 import os
 import re
@@ -27,12 +27,20 @@ def normalized(db,r):
 
 
 def compare(old,new,before,after):
-    remaining = list(after)
+    # PERF: DIFF1 — queue duplicate names in encounter order and consume each row once;
+    # tests/retrieval_perf.py.
+    after = list(after)
+    by_name = defaultdict(deque)
+    for i, s in enumerate(after):
+        by_name[s["kind"],s["q"]].append(i)
+    consumed = set()
     unmatched = []
     for r in before:
-        match = next((s for s in remaining if (r["kind"],r["q"])==(s["kind"],s["q"])),None)
-        if match:
-            remaining.remove(match)
+        matches = by_name.get((r["kind"],r["q"]))
+        if matches:
+            i = matches.popleft()
+            consumed.add(i)
+            match = after[i]
             if body(old,r)!=body(new,match):
                 yield "changed",r,match
             elif r["path"] != match["path"]:
@@ -40,18 +48,20 @@ def compare(old,new,before,after):
         else:
             unmatched.append(r)
     by_shape = defaultdict(list)
-    for s in remaining:
-        by_shape[(s["kind"],normalized(new,s))].append(s)
+    for i,s in enumerate(after):
+        if i not in consumed:
+            by_shape[(s["kind"],normalized(new,s))].append(i)
     for r in unmatched:
         candidates = by_shape.get((r["kind"],normalized(old,r)),[])
         if len(candidates)==1:
-            s = candidates.pop()
-            remaining.remove(s)
-            yield "rename?",r,s
+            i = candidates.pop()
+            consumed.add(i)
+            yield "rename?",r,after[i]
         else:
             yield "removed",r,None
-    for s in remaining:
-        yield "added",None,s
+    for i,s in enumerate(after):
+        if i not in consumed:
+            yield "added",None,s
 
 
 def indexed(db):

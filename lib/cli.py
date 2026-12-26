@@ -22,10 +22,17 @@ LISTED = {"docs","toc","symbols","tree","entries"}
 
 
 def relative(path):
+    return _relative(path, _absolute_root() if path.startswith("/") else None)
+
+
+def _absolute_root():
+    from store import git
+    return os.path.realpath(git("rev-parse","--show-toplevel").decode().rstrip("\n"))
+
+
+def _relative(path, root):
     """./bin/, bin/ and /repo/bin all mean bin; . is the repository."""
-    if path.startswith("/"):
-        from store import git
-        root = os.path.realpath(git("rev-parse","--show-toplevel").decode().rstrip("\n"))
+    if path.startswith("/") and root is not None:
         path = os.path.relpath(os.path.realpath(path),root)
     if not path or set(path.split("/")) & {"..",".git"}:
         return path
@@ -215,8 +222,60 @@ def rewrite_argv(argv):
     return argv
 
 
-def arguments():
-    argv = rewrite_argv(sys.argv[1:])
+PATH_OPTIONS = ("repo", "sha", "scope", "path", "lang", "kind", "hash", "session",
+                "focus", "fact", "next", "edit", "file")
+INT_OPTIONS = {"offset": 0, "limit": 30, "budget": 4000, "depth": None}
+FLAG_OPTIONS = ("nested", "subtree", "preview", "fuzzy", "source", "callers", "repeat", "neighbors", "json", "staged")
+FIELDS = ("all", "name", "qualified", "signature", "doc")
+QUERY_DEFAULTS = dict.fromkeys((*PATH_OPTIONS, "evidence"), "") | {
+    "interval": 1.0, "handoff": "", "column": 0, "field": "all",
+} | INT_OPTIONS | dict.fromkeys(FLAG_OPTIONS, False)
+DATA_DEFAULTS = {"sql": "", "limit": 30, "budget": 4000}
+FAST_OPS = {*QUERY_OPS, *GROUPS, *GRAPH_OPS, *LINKS_OPS, *ANALYZE_OPS, *SESSION_OPS, "index"}
+
+
+def fast_options(argv, defaults):
+    # PERF: CLI3 — literal operands and exact long options need no argparse; tests/startup.py.
+    # Leave ambiguous tokens, uncommon representations and every diagnostic to argparse.
+    from types import SimpleNamespace
+    values = defaults.copy()
+    operands = []
+    tokens = iter(argv)
+    for token in tokens:
+        if not token.startswith("-"):
+            operands.append(token)
+            continue
+        if not token.startswith("--"):
+            return None
+        name, equal, value = token[2:].partition("=")
+        if name not in defaults:
+            return None
+        default = defaults[name]
+        if type(default) is bool:
+            if equal:
+                return None
+            values[name] = True
+            continue
+        if not equal:
+            value = next(tokens, None)
+            if value is None or value.startswith("-"):
+                return None
+        if type(default) is int or default is None:
+            if len(value)>9 or not value.isascii() or not value.isdecimal():
+                return None
+            value = int(value)
+        elif type(default) is float or name=="field" and value not in FIELDS:
+            return None
+        values[name] = value
+    return SimpleNamespace(args=operands, **values)
+
+
+def query_options(argv):
+    if argv and argv[0] in FAST_OPS:
+        opts = fast_options(argv[1:], QUERY_DEFAULTS)
+        if opts is not None:
+            opts.op = argv[0]
+            return opts
     p = parser(prog="bin/agent",description=__doc__, epilog=(
         "groups: index, graph, links, analyze, session, log, branch, harness; "
         "top-level: symbol, section, context, text, refs, around, get, data, run, tools, help"))
@@ -226,14 +285,34 @@ def arguments():
     p.add_argument("args", nargs="*")
     p.add_argument("--handoff",default="",help="log: explicitly read another session in this worktree")
     p.add_argument("--column",type=int,default=0,help="log: continue inside a long row")
-    for opt in ("repo","sha", "scope", "path", "lang", "kind", "hash", "session","focus","fact","next","edit","file"):
+    for opt in PATH_OPTIONS:
         p.add_argument("--"+opt, default="")
-    p.add_argument("--field",choices=["all","name","qualified","signature","doc"],default="all")
-    for opt, default in (("offset",0), ("limit",30), ("budget",4000),("depth",None)):
+    p.add_argument("--field",choices=FIELDS,default="all")
+    for opt, default in INT_OPTIONS.items():
         p.add_argument("--"+opt, type=int, default=default)
-    for opt in ("nested", "subtree", "preview","fuzzy","source","callers","repeat","neighbors","json","staged"):
+    for opt in FLAG_OPTIONS:
         p.add_argument("--"+opt, action="store_true")
-    a = p.parse_intermixed_args(argv)
+    return p.parse_intermixed_args(argv)
+
+
+def data_options(argv):
+    if argv and not argv[0].startswith("-"):
+        opts = fast_options(argv[1:], DATA_DEFAULTS)
+        if opts is not None:
+            opts.file, opts.extra_sql = argv[0], opts.args
+            return opts
+    p = parser(prog="bin/agent data",description="Columns and types of a CSV, JSONL or SQLite file, or one read-only SELECT.")
+    p.add_argument("file")
+    p.add_argument("extra_sql",nargs="*")
+    p.add_argument("--sql",default=DATA_DEFAULTS["sql"],help="one SELECT; the table is data, or the SQLite file's own tables")
+    for opt in ("limit", "budget"):
+        p.add_argument("--"+opt,type=int,default=DATA_DEFAULTS[opt])
+    return p.parse_intermixed_args(argv)
+
+
+def arguments():
+    argv = rewrite_argv(sys.argv[1:])
+    a = query_options(argv)
     a.public = a.op
     budget_set = has_flag(argv, "--budget")
     # One name leaves room for the code around its uses, still within the 8,000 bytes the host shows.
@@ -279,12 +358,14 @@ def arguments():
     elif a.op=="bundle":
         a.op = "context"
     if not a.repo:
-        a.scope = relative(a.scope)
-        a.path = relative(a.path)
-        if a.edit:
-            a.edit = relative(a.edit)
-        if a.evidence:
-            a.evidence = relative(a.evidence)
+        # PERF: RET2 — absolute options in one request share repository discovery;
+        # tests/startup.py.
+        root = None
+        for field in ("scope", "path", "edit", "evidence"):
+            path = getattr(a,field)
+            if path.startswith("/") and root is None:
+                root = _absolute_root()
+            setattr(a,field,_relative(path,root))
     elif a.scope==".":
         a.scope = ""
     return a
@@ -368,6 +449,13 @@ def page(rows, a, start=0):
     yield from rows[:end]
     if end < len(rows):
         yield f"next --offset {a.offset+end}"
+
+
+def visible_page(rows, a):
+    # PERF: RET2 — leave the lookahead needed for stretch and continuation without formatting
+    # every row in the index; tests/retrieval_perf.py.
+    from itertools import islice
+    return islice(rows,a.offset,a.offset+a.limit+(16 if a.stretch else 1))
 
 
 def exact_matches(items, names):
@@ -690,7 +778,8 @@ def retrieve(db, a):
                 return
         yield from page(found,a)
     elif a.op in ("toc","symbols"):
-        yield from page([describe(r,a.nested) for r in items if (r["kind"]=="section")== (a.op=="toc")], a)
+        rows = (r for r in items if (r["kind"]=="section")== (a.op=="toc"))
+        yield from page([describe(r,a.nested) for r in visible_page(rows,a)],a,a.offset)
     elif a.op == "get" and a.args:
         chosen = [one(matches,name) for name in a.args]
         if len(chosen)==1 and (outline:=folded(db,items,chosen[0],a.budget)):
@@ -846,7 +935,8 @@ def run(a):
     if indexing or a.op=="status":
         yield f"files={len(db.files)} parsed={db.parsed} changed={len(changed)} parser={VERSION} source={db.sha or 'worktree'}"
         if a.op=="status":
-            yield from page([f'{p} {v.get("hash","-")} {v["issue"]}' for p,v in db.files.items() if within(p,a.path)],a)
+            rows = ((p,v) for p,v in db.files.items() if within(p,a.path))
+            yield from page([f'{p} {v.get("hash","-")} {v["issue"]}' for p,v in visible_page(rows,a)],a,a.offset)
         return
     if a.op=="audit":
         from session import audit
@@ -927,13 +1017,7 @@ def main():
             sys.exit(check(argv,opts.timeout,raw=opts.raw,force=opts.force))
         if sys.argv[1:2]==["data"]:
             from data import run as data
-            p = parser(prog="bin/agent data",description="Columns and types of a CSV, JSONL or SQLite file, or one read-only SELECT.")
-            p.add_argument("file")
-            p.add_argument("extra_sql",nargs="*")
-            p.add_argument("--sql",default="",help="one SELECT; the table is data, or the SQLite file's own tables")
-            p.add_argument("--limit",type=int,default=30)
-            p.add_argument("--budget",type=int,default=4000)
-            opts = p.parse_intermixed_args(sys.argv[2:])
+            opts = data_options(sys.argv[2:])
             if opts.extra_sql:
                 raise ValueError('pass SQL with --sql: bin/agent data FILE --sql "SELECT ..."')
             if not 32<=opts.budget<=8000 or not 1<=opts.limit<=400:

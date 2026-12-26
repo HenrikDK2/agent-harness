@@ -15,8 +15,12 @@ def private():
     path = os.path.join(parent,"pyc")
     try:
         for folder in (parent,path):
-            os.makedirs(folder,0o700,exist_ok=True)
-            info = os.lstat(folder)
+            # PERF: CLI3 — a warm cache needs only the same ownership and mode checks; tests/startup.py.
+            try:
+                info = os.lstat(folder)
+            except FileNotFoundError:
+                os.makedirs(folder,0o700,exist_ok=True)
+                info = os.lstat(folder)
             if info.st_uid!=os.geteuid() or info.st_mode & 0o170022 != 0o040000:
                 return None
     except OSError:

@@ -5,7 +5,6 @@ import json
 import math
 from pathlib import Path
 import re
-import sqlite3
 import time
 
 MAX_LOAD = 50_000_000
@@ -169,14 +168,19 @@ class Column:
 
 def names(header):
     """Keep every column addressable even when headers repeat or are blank."""
-    used, result = set(), []
+    used, next_suffix, result = set(), {}, []
     for i,name in enumerate(header,1):
         base = name = printable(name.replace("\0","\\0")).strip() or f"column{i}"
-        n = 2
-        while name.casefold() in used:
+        key = folded = base.casefold()
+        # PERF: DATA1 — each case-folded base resumes its suffix search; tests/retrieval_perf.py.
+        n = next_suffix.get(key, 2)
+        while folded in used:
             name = f"{base}_{n}"
+            folded = name.casefold()
             n += 1
-        used.add(name.casefold())
+        if n>2:
+            next_suffix[key] = n
+        used.add(folded)
         result.append(name)
     return result
 
@@ -269,6 +273,7 @@ def quote(name):
 
 def allow(action,name,extra,_database,_trigger):
     """SELECT only. ATTACH, PRAGMA, writes and extension loading are all refused."""
+    import sqlite3
     if action==sqlite3.SQLITE_FUNCTION:
         return sqlite3.SQLITE_DENY if str(extra).lower()=="load_extension" else sqlite3.SQLITE_OK
     return sqlite3.SQLITE_OK if action in (sqlite3.SQLITE_SELECT,sqlite3.SQLITE_READ,
@@ -277,6 +282,7 @@ def allow(action,name,extra,_database,_trigger):
 
 def load(path):
     """Copy the rows into memory as table data, with types taken from every value."""
+    import sqlite3
     if path.stat().st_size>MAX_LOAD:
         raise ValueError(f"over {MAX_LOAD//1_000_000} MB; --sql would need too much memory")
     header, kinds, rows, notes = [], {}, [], []
@@ -327,6 +333,7 @@ def sqlite_uri(path):
 
 
 def query(db,sql,limit):
+    import sqlite3
     if not _is_select(sql):
         raise ValueError("read-only: --sql takes one SELECT")
     db.set_authorizer(allow)
@@ -386,6 +393,8 @@ def describe(path,db=None):
         for i,name in enumerate(header):
             yield columns.get(i,Column()).describe(name)
         return
+    import sqlite3
+
     def allow_describe(action,name,extra,database,trigger):
         if action==sqlite3.SQLITE_PRAGMA and str(name).lower()=="table_info":
             return sqlite3.SQLITE_OK
@@ -418,6 +427,7 @@ def run(args):
     if not path.is_file():
         raise ValueError(f"file not found: {args.file}")
     if uri := sqlite_uri(path):
+        import sqlite3
         db = sqlite3.connect(uri,uri=True)
         try:
             db.text_factory = lambda raw: raw.decode(errors="replace")

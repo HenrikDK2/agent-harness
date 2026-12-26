@@ -53,6 +53,11 @@ class Startup(unittest.TestCase):
         stamp = cached.stat().st_mtime_ns
         self.call(self.bin/"agent","tools","search","models")
         self.assertEqual(cached.stat().st_mtime_ns,stamp)
+        code = ("import sys; sys.path.insert(0,sys.argv[1]); import start; "
+                "from unittest.mock import patch; "
+                "guard = patch('start.os.makedirs',side_effect=AssertionError('warm mkdir')); guard.start(); "
+                "print(start.private())")
+        self.assertEqual(self.call("python3","-IB","-c",code,str(self.lib)).strip(),str(self.pyc))
         # An edited module is recompiled, never served from the old bytecode.
         source = self.lib/"discovery.py"
         source.write_text(source.read_text().replace('"suggestion: "','"edited suggestion: "'))
@@ -175,6 +180,140 @@ class Startup(unittest.TestCase):
             self.assertTrue(run.stderr.endswith(usage),run.stderr)
             if args:
                 self.assertIn("unknown query command: unknown",run.stderr)
+
+    def test_exact_options_match_argparse(self):
+        (self.repo/"hello.py").write_text("def hello():\n    return 'Pet'\nhello()\n")
+        (self.repo/"data.csv").write_text("a,b\n1,2\n")
+        self.call(self.bin/"agent","index","refresh",".")
+        code = """
+import contextlib, io, os, sys
+sys.path.insert(0,sys.argv[1])
+import cli
+commands = (
+    ("symbol","hello",".","--json"),
+    ("section","Pet","--scope=.","--field","doc"),
+    ("get","--scope",".","hello","Pet","--budget=350"),
+    ("context","Pet","--budget","900","--budget=450"),
+    ("text","--path=hello.py","Pet","--offset=0"),
+    ("refs","hello","--limit","1"),
+    ("around","hello","--path","hello.py","--source"),
+    ("index","refresh","."), ("index","status","--path","hello.py"),
+    ("graph","callers","hello","--depth=2"),
+    ("analyze","overview","--lang","markdown"),
+    ("links","--json","--limit=2"),
+    ("data","data.csv","--limit","1","--budget=100"),
+    ("data","data.csv","--sql=SELECT a FROM data"),
+    ("data","data.csv","a","--sql","SELECT a FROM data"),
+    ("symbol",""), ("symbol","--he"), ("symbol","--json=1"),
+    ("symbol","hello","--scope"), ("section","Pet","--field=x"),
+    ("symbol","hello","--offset","-1","--json"),
+    ("symbol","hello","--limit","٣٠"),
+    ("query","symbol","--","hello"), ("query","symbol","--help"),
+    ("index","status","--sha","bad"), ("links","--path=../bad"),
+    ("data","--limit","1","data.csv"), ("data","-h"),
+)
+cwd = os.getcwd()
+fast = cli.fast_options
+for args in commands:
+    seen = []
+    for parser in (fast, lambda *_: None):
+        os.chdir(cwd)
+        sys.argv = ["agent",*args]
+        cli.fast_options = parser
+        out, err = io.StringIO(), io.StringIO()
+        rc = 0
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try: cli.main()
+            except SystemExit as error: rc = error.code
+        seen.append((rc,out.getvalue(),err.getvalue()))
+    assert seen[0] == seen[1], (args,seen)
+"""
+        self.call("python3","-IB","-c",code,str(self.lib))
+
+    def test_hot_commands_skip_imports(self):
+        (self.repo/"hello.py").write_text("def hello(): pass\n")
+        (self.repo/"data.csv").write_text("name,n\na,1\n")
+        self.call(self.bin/"agent","index","refresh",".")
+        code = (
+            "import sys; sys.path.insert(0,sys.argv.pop(1)); import cli; cli.main()\n"
+            "print(sorted({'argparse','query','sqlite3','urllib.parse'} & set(sys.modules)))"
+        )
+        for args,expected in (
+            (("symbol","hello"), "['query', 'sqlite3']"),
+            (("section","Pet"), "['query', 'sqlite3']"),
+            (("context","hello","--budget=900"), "['query', 'sqlite3']"),
+            (("get","Pet"), "['sqlite3']"),
+            (("around","hello"), "['query', 'sqlite3']"),
+            (("refs","hello"), "['query', 'sqlite3']"),
+            (("text","hello"), "['query', 'sqlite3']"),
+            (("index","status","."), "['sqlite3']"),
+            (("index","refresh","."), "['sqlite3']"),
+            (("analyze","overview"), "['sqlite3']"),
+            (("graph","imports"), "['query', 'sqlite3']"),
+            (("links",), "['sqlite3']"),
+            (("data","data.csv"), "[]"),
+        ):
+            with self.subTest(args=args):
+                loaded = self.call("python3","-IB","-c",code,str(self.lib),*args).splitlines()[-1]
+                # pathlib on older Python versions imports urllib.parse.
+                self.assertEqual(loaded.replace(", 'urllib.parse'",""),expected)
+
+    def test_absolute_query_paths_share_git_discovery(self):
+        self.call(self.bin/"agent","index","refresh",".")
+        tools = self.tmp/"git-stub"
+        tools.mkdir()
+        trace = self.tmp/"git.trace"
+        (tools/"git").write_text('#!/bin/sh\nprintf "%s\\n" "$2" >> "$GIT_TRACE_FILE"\nexec "$REAL_GIT" "$@"\n')
+        (tools/"git").chmod(0o755)
+        self.env.update(REAL_GIT=shutil.which("git"),GIT_TRACE_FILE=str(trace),
+                        PATH=str(tools)+":"+self.env["PATH"])
+        relative = self.call(self.bin/"agent","section","Pet","--scope",".","--path","README.md")
+        trace.write_text("")
+        absolute = self.call(self.bin/"agent","section","Pet","--scope",self.repo,"--path",self.repo/"README.md")
+        self.assertEqual(absolute,relative)
+        self.assertEqual(trace.read_text().splitlines(),["rev-parse","rev-parse","ls-files"])
+
+    def test_direct_commands_replace_terminal_shells(self):
+        tools = self.tmp/"shell-stubs"
+        tools.mkdir()
+        trace = self.tmp/"shell.trace"
+        for tool in ("awk","rg"):
+            executable = shutil.which(tool)
+            if executable:
+                stub = tools/tool
+                stub.write_text(f'#!/bin/sh\nprintf "%s %s %s\\n" "{tool}" "$$" "$PPID" >> "$SHELL_TRACE"\n'
+                                f'exec "$REAL_{tool.upper()}" "$@"\n')
+                stub.chmod(0o755)
+                self.env["REAL_"+tool.upper()] = executable
+        self.env.update(SHELL_TRACE=str(trace),PATH=str(tools)+":"+self.env["PATH"])
+        (self.repo/"a 'b'.md").write_text("# Pet\nñ example\n")
+        commands = [
+            (("--help",), self.call(self.bin/"agent","help"), []),
+            (("read","a 'b'.md:2","README.md:1"), "@ a 'b'.md\n2: ñ example\n@ README.md\n1: # Pet\n", ["awk"]),
+            (("outline","a 'b'.md"), "1: # Pet\n", ["awk"]),
+        ]
+        if "REAL_RG" in self.env:
+            commands.append((("find","ñ","a 'b'.md"), "@ a 'b'.md\n2:ñ example\n", ["awk","rg"]))
+        for args,expected,programs in commands:
+            with self.subTest(args=args):
+                trace.write_text("")
+                with subprocess.Popen([self.bin/"agent",*args],cwd=self.repo,env=self.env,
+                                      stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True) as proc:
+                    out,err = proc.communicate()
+                self.assertEqual((proc.returncode,out,err),(0,expected,""))
+                children = [row.split() for row in trace.read_text().splitlines()]
+                self.assertEqual(sorted(row[0] for row in children),programs)
+                for _,pid,parent in children:
+                    self.assertEqual(int(parent if args[0]=="find" else pid),proc.pid)
+        bash = shutil.which("bash")
+        if bash and "REAL_RG" in self.env:
+            temp_files = self.tmp/"temp-files"
+            temp_files.mkdir()
+            env = dict(self.env,BASHOPTS="lastpipe",TMPDIR=str(temp_files))
+            found = subprocess.run([bash,self.bin/"agent","find","ñ","a 'b'.md"],cwd=self.repo,
+                                   env=env,capture_output=True,text=True)
+            self.assertEqual((found.returncode,found.stdout,found.stderr),(0,"@ a 'b'.md\n2:ñ example\n",""))
+            self.assertEqual(list(temp_files.iterdir()),[])
 
     def test_resume_reads_the_ledger_branch_uses(self):
         code = "import sys; sys.path.insert(0,sys.argv[1]); from resume import current; print(current())"
