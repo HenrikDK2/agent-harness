@@ -237,3 +237,63 @@ test("peek returns undefined and load waits while copy is pending", async () => 
   await secondCopy
   assert.deepEqual(store.peek("child"), { role: "runner", mcpless: false })
 })
+
+test("cold load re-reads storage after overlapping copy and cache eviction", async () => {
+  // Scenario 1: initial storage.get snapshots empty before copy writes { role: "runner" }, then cache evicts child.
+  {
+    const storage = memory()
+    storage.rows.set("surface/v1/parent", { ts: Date.now(), role: "runner" })
+    let releaseFirstGet: (() => void) | undefined
+    let firstChildGet = true
+    const deferred = {
+      ...storage,
+      get: async (key: string) => {
+        const snapshot = await storage.get(key)
+        if (key === "surface/v1/child" && firstChildGet) {
+          firstChildGet = false
+          await new Promise<void>((done) => { releaseFirstGet = done })
+        }
+        return snapshot
+      },
+    }
+    const store = new SurfaceStore(deferred)
+    const loading = store.load("child")
+    while (!releaseFirstGet) await new Promise((done) => setImmediate(done))
+    await store.copy("parent", "child")
+    for (let i = 0; i <= MAX_SESSION_ENTRIES; i++) await store.load(`evict-empty-${i}`)
+    assert.equal(store.peek("child"), undefined)
+    releaseFirstGet()
+    assert.deepEqual(await loading, { role: "runner" })
+    assert.deepEqual(store.peek("child"), { role: "runner" })
+  }
+
+  // Scenario 2: initial storage.get snapshots an aged (> DAY) row before copy writes { role: "runner" }, then cache evicts child.
+  {
+    const day = 86_400_000
+    const storage = memory()
+    storage.rows.set("surface/v1/parent", { ts: Date.now(), role: "runner" })
+    storage.rows.set("surface/v1/child", { ts: Date.now() - 2 * day, role: "lead" })
+    let releaseFirstGet: (() => void) | undefined
+    let firstChildGet = true
+    const deferred = {
+      ...storage,
+      get: async (key: string) => {
+        const snapshot = await storage.get(key)
+        if (key === "surface/v1/child" && firstChildGet) {
+          firstChildGet = false
+          await new Promise<void>((done) => { releaseFirstGet = done })
+        }
+        return snapshot
+      },
+    }
+    const store = new SurfaceStore(deferred)
+    const loading = store.load("child")
+    while (!releaseFirstGet) await new Promise((done) => setImmediate(done))
+    await store.copy("parent", "child")
+    for (let i = 0; i <= MAX_SESSION_ENTRIES; i++) await store.load(`evict-aged-${i}`)
+    assert.equal(store.peek("child"), undefined)
+    releaseFirstGet()
+    assert.deepEqual(await loading, { role: "runner" })
+    assert.equal(storage.rows.get("surface/v1/child").role, "runner")
+  }
+})

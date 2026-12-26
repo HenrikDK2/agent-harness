@@ -28,6 +28,7 @@ class SessionStore<Value> {
   private readonly sessions = new Map<string, Value>()
   private readonly writes = new Map<string, Promise<void>>()
   private readonly copies = new Map<string, Promise<void>>()
+  private readonly reads = new Map<string, Set<{ stale: boolean }>>()
   private failedAt = 0
   private readonly format: Format<Value>
   private readonly storage?: Storage
@@ -62,7 +63,14 @@ class SessionStore<Value> {
     return parsed === undefined ? undefined : { ts: row.ts as number, value: parsed }
   }
 
+  private invalidateReads(sessionID: string): void {
+    const active = this.reads.get(sessionID)
+    if (!active) return
+    for (const marker of active) marker.stale = true
+  }
+
   protected async save(sessionID: string, value: Value): Promise<void> {
+    this.invalidateReads(sessionID)
     setBounded(this.sessions, sessionID, value)
     // One write at a time per session, or a slow older one could land last.
     const write = (this.writes.get(sessionID) ?? Promise.resolve()).then(async () => {
@@ -76,20 +84,41 @@ class SessionStore<Value> {
   }
 
   async load(sessionID: string): Promise<Value> {
-    while (this.copies.has(sessionID)) await this.copies.get(sessionID)
-    const known = this.recall(sessionID)
-    if (known !== undefined) return known
-    // An evicted session may still be writing its newest value.
-    await this.writes.get(sessionID)
-    const row = this.parse(await this.attempt((storage) => storage.get(this.format.prefix + sessionID)))
-    // Another call or fork copy may have loaded and changed it meanwhile.
-    while (this.copies.has(sessionID)) await this.copies.get(sessionID)
-    const newer = this.recall(sessionID)
-    if (newer !== undefined) return newer
-    const value = row?.value ?? this.format.empty
-    if (row && Date.now() - row.ts > DAY) await this.save(sessionID, value)
-    else setBounded(this.sessions, sessionID, value)
-    return value
+    for (;;) {
+      while (this.copies.has(sessionID)) await this.copies.get(sessionID)
+      const known = this.recall(sessionID)
+      if (known !== undefined) return known
+      // An evicted session may still be writing its newest value.
+      while (this.writes.has(sessionID)) await this.writes.get(sessionID)
+      const afterWrites = this.recall(sessionID)
+      if (afterWrites !== undefined) return afterWrites
+      if (this.copies.has(sessionID)) continue
+      const marker = { stale: false }
+      let active = this.reads.get(sessionID)
+      if (!active) {
+        active = new Set()
+        this.reads.set(sessionID, active)
+      }
+      active.add(marker)
+      let row: { ts: number; value: Value } | undefined
+      try {
+        row = this.parse(await this.attempt((storage) => storage.get(this.format.prefix + sessionID)))
+        // Another call or fork copy may have loaded and changed it meanwhile.
+        while (this.copies.has(sessionID) || this.writes.has(sessionID)) {
+          await (this.copies.get(sessionID) ?? this.writes.get(sessionID))
+        }
+      } finally {
+        active.delete(marker)
+        if (active.size === 0 && this.reads.get(sessionID) === active) this.reads.delete(sessionID)
+      }
+      const newer = this.recall(sessionID)
+      if (newer !== undefined) return newer
+      if (marker.stale) continue
+      const value = row?.value ?? this.format.empty
+      if (row && Date.now() - row.ts > DAY) await this.save(sessionID, value)
+      else setBounded(this.sessions, sessionID, value)
+      return value
+    }
   }
 
   /** What memory holds, without asking the store. */
@@ -119,6 +148,7 @@ class SessionStore<Value> {
       if (this.copies.get(to) === tracked) this.copies.delete(to)
     })
     this.copies.set(to, tracked)
+    this.invalidateReads(to)
     await task
   }
 
