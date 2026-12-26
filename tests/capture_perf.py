@@ -416,7 +416,8 @@ class CapturePerf(unittest.TestCase):
             out_u = checks.summary(py, "pytest", meta_u)
             self.assertEqual(out_u, ["5: FAILED a.py::test_a - assert 1 == 2"])
 
-            # 3. Unicode case-folding failures (FAİLURE / FAıLURE) must never falsely PASS.
+            # 3. Unicode case-folding failures (FAİLURE / FAıLURE) must never falsely PASS,
+            #    and Unicode line separators (\u2028/\u2029) between TAP totals must stay UNKNOWN.
             for word in ("FA\u0130LURE", "FA\u0131LURE"):
                 uf = t / "unicode_fail.raw"
                 uf.write_text(f"{word}: boom\nRan 1 test in 0.01s\n\nOK\n", encoding="utf-8")
@@ -424,8 +425,18 @@ class CapturePerf(unittest.TestCase):
                 out_uf = checks.summary(uf, "unittest", meta_uf)
                 self.assertEqual(meta_uf["status"], "FAILED", (word, meta_uf))
                 self.assertTrue(any(word in row for row in out_uf), out_uf)
+            for sep in ("\u2028", "\u2029"):
+                utap = t / "unicode_tap.raw"
+                utap.write_text(
+                    sep.join(("# tests 1", "# pass 1", "# fail 0", "# cancelled 0", "# skipped 0", "# todo 0")) + "\n",
+                    encoding="utf-8",
+                )
+                meta_utap = {"timeout": False, "exit": 0}
+                checks.summary(utap, "tap", meta_utap)
+                self.assertEqual(meta_utap["status"], "UNKNOWN", (sep, meta_utap))
 
-            # 4. Cargo post-strip trailing spaces, trailing-space arrow excerpts, and chunk-boundary successors.
+            # 4. Cargo post-strip trailing spaces, trailing-space arrow excerpts, chunk-boundary successors,
+            #    and multi-chunk newline-free lines in _read_tail.
             for raw in (b"  \x00\n", b"  \x1b[0m\n"):
                 p = t / "ctrl.raw"
                 self.assertEqual(summarize(p, raw)[1], ["excerpt:", "1:   "])
@@ -437,8 +448,15 @@ class CapturePerf(unittest.TestCase):
             bnd_p = t / "boundary.raw"
             _, bnd_out = summarize(bnd_p, pad_line * chunk_n + b"error[E0308]: bad\n  --> src/b.rs:5:1\n", code=1)
             self.assertTrue(any("src/b.rs:5:1" in row for row in bnd_out), bnd_out)
+            long_p = t / "long_line.raw"
+            _, long_out = summarize(long_p, b"HEAD" + b"z" * 200_000, code=1)
+            self.assertEqual(long_out, ["excerpt:", "1: HEAD" + "z" * 236])
+            mid_p = t / "long_mid.raw"
+            _, mid_out = summarize(mid_p, b"first\n" + b"MID" + b"y" * 200_000 + b"\nlast\n", code=1)
+            self.assertEqual(mid_out, ["excerpt:", "1: first", "2: MID" + "y" * 237, "3: last"])
 
-            # 5. Digest fast-prefix skip preserves `failures:` suppression, ANSI-split sections, and bounds NOISE.match.
+            # 5. Digest fast-prefix skip preserves `failures:` suppression, ANSI-split sections,
+            #    per-line OSC stripping, Unicode-indented Nextest lines, and bounds NOISE.match.
             dlog = (
                 "---- my_test stdout ----\n"
                 "thread 'my_test' panicked at src/lib.rs:9:1:\nboom\n"
@@ -458,6 +476,13 @@ class CapturePerf(unittest.TestCase):
             rep_ansi = digest.report(ansi_split, ["cargo", "test"], 101, "a" * 32)
             self.assertFalse(any("test foo ... FAILED" in r for r in rep_ansi), rep_ansi)
             self.assertTrue(any("---- foo stdout ----" in r for r in rep_ansi), rep_ansi)
+            unclosed_osc = "\x1b]0;unclosed title\nerror[E0308]: mismatched types\n  --> src/lib.rs:1:1\n\x1b[0m\n"
+            rep_osc = digest.report(unclosed_osc, ["cargo", "check"], 101, "a" * 32)
+            self.assertTrue(any("error[E0308]: mismatched types" in r for r in rep_osc), rep_osc)
+            uni_nextest = "\u00a0FAIL [0.1s] crate::t\n    boom\n\u2000Summary [0.1s] 1 test run: 0 passed, 1 failed\n"
+            rep_nxt = digest.report(uni_nextest, ["cargo", "nextest", "run"], 100, "a" * 32)
+            self.assertIn("passed=0 failed=1", rep_nxt[0], rep_nxt)
+            self.assertTrue(any("FAIL [0.1s] crate::t" in r for r in rep_nxt), rep_nxt)
             noisy = "   Compiling crate_x v0.1.0\n" * 2500 + "test t_ok ... ok\n" * 2500 + "test result: ok. 2500 passed; 0 failed; 0 ignored;\n"
             with patch.object(digest, "NOISE", wraps=digest.NOISE) as noise_re:
                 rep_n = digest.report(noisy, ["cargo", "test"], 0, "a" * 32)
@@ -586,6 +611,43 @@ class CapturePerf(unittest.TestCase):
                 self.assertTrue(batch_out[1].startswith("error: "), batch_out)
                 self.assertEqual(batch_out[2], "@ " + "b"*32)
                 self.assertTrue(batch_out[3].startswith("error: "), batch_out)
+
+                # 6. Loose symbolic branch ref overriding an older packed-refs entry must NOT read stale packed SHA.
+                import harness
+                symref = t / "symref_repo"
+                subprocess.run(["git", "init", "-q", "-b", "main", str(symref)], check=True)
+                subprocess.run(["git", "-C", str(symref), "config", "user.email", "t@example.org"], check=True)
+                subprocess.run(["git", "-C", str(symref), "config", "user.name", "T"], check=True)
+                (symref / "a.txt").write_text("v1\n")
+                subprocess.run(["git", "-C", str(symref), "add", "a.txt"], check=True)
+                subprocess.run(["git", "-C", str(symref), "commit", "-qm", "c1"], check=True)
+                sha1 = subprocess.check_output(["git", "-C", str(symref), "rev-parse", "HEAD"], text=True).strip()
+                subprocess.run(["git", "-C", str(symref), "pack-refs", "--all"], check=True)
+                subprocess.run(["git", "-C", str(symref), "checkout", "-q", "-b", "target"], check=True)
+                (symref / "a.txt").write_text("v2\n")
+                subprocess.run(["git", "-C", str(symref), "commit", "-qam", "c2"], check=True)
+                sha2 = subprocess.check_output(["git", "-C", str(symref), "rev-parse", "HEAD"], text=True).strip()
+                self.assertNotEqual(sha1, sha2)
+                subprocess.run(["git", "-C", str(symref), "symbolic-ref", "refs/heads/main", "refs/heads/target"], check=True)
+                subprocess.run(["git", "-C", str(symref), "symbolic-ref", "HEAD", "refs/heads/main"], check=True)
+                os.chdir(symref)
+                sinfo = artifacts.fast_git_info()
+                self.assertIsNotNone(sinfo)
+                self.assertIsNone(sinfo[3])  # must NOT return stale packed sha1
+                self.assertIsNone(branch._fast_branch_bytes(str(symref / ".git"), str(symref / ".git")))
+                self.assertIsNone(harness._fast_head_sha(str(symref)))
+                self.assertEqual(harness._git_head_fallback(str(symref)), sha2)
+
+                # 7. Malformed `.git` pointer missing mandatory space (`gitdir:/path`) must be rejected.
+                nospace = t / "gitdir_nospace"
+                nospace.mkdir()
+                (nospace / ".git").write_text(f"gitdir:{symref / '.git'}\n")
+                os.chdir(nospace)
+                self.assertIsNone(artifacts.fast_git_info())
+                self.assertIsNone(branch._fast_git_info())
+                self.assertIsNone(harness._fast_git_roots())
+                with patch.object(sys, "stderr", io.StringIO()):
+                    self.assertEqual(branch.main(["status"]), 2)
             finally:
                 os.chdir(orig_cwd)
 

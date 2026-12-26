@@ -55,7 +55,7 @@ def blocks(lines):
         if line.startswith("---- ") and sec_match(line):
             while end<n and lines[end]!="failures:" and not (lines[end].startswith("---- ") and sec_match(lines[end])):
                 end += 1
-        elif line and line[0] in " \t" and fail_match(line):
+        elif line and line[0].isspace() and fail_match(line):
             while end<n and (not lines[end].strip() or fail_cont(lines[end])) and not fail_stop(lines[end]):
                 end += 1
         elif line.startswith(("error","warning")) and diag_match(line) and end<n and arrow_match(lines[end]):
@@ -130,7 +130,7 @@ def digest(lines, *, lint=False, _has_section=True):
             is_sec = True
             while end<n and lines[end]!="failures:" and not (lines[end].startswith("---- ") and sec_match(lines[end])):
                 end += 1
-        elif c0 in " \t":
+        elif c0.isspace():
             if (found := nxt_match(head)):
                 total["suites"] += 1
                 counts = list(map(int,(x or 0 for x in found.groups())))
@@ -223,14 +223,9 @@ def report(text, argv, code, key):
         lines = text.split("\n")
         has_section = "---- " in text
     elif "\x1b" in text:
-        if "\x1b]" in text:
-            clean = ANSI.sub("", text)
-            lines = clean.split("\n")
-            has_section = "---- " in clean
-        else:
-            ansi_sub, ctrl = ANSI.sub, _CTRL
-            lines = [ansi_sub("",line) if "\x1b" in line else line.translate(ctrl) for line in text.split("\n")]
-            has_section = True
+        ansi_sub, ctrl = ANSI.sub, _CTRL
+        lines = [ansi_sub("",line) if "\x1b" in line else line.translate(ctrl) for line in text.split("\n")]
+        has_section = True
     else:
         clean = text.translate(_CTRL)
         lines = clean.split("\n")

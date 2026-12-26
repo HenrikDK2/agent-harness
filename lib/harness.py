@@ -888,9 +888,9 @@ def _resolve_dotgit(repo_dir):
         git_dir = common_dir = dotgit
     elif mode == 0o100000:
         ptr = _read_single_line_bytes(dotgit)
-        if ptr is None or not ptr.startswith(b"gitdir:"):
+        if ptr is None or not ptr.startswith(b"gitdir: "):
             return None
-        raw_dir = os.fsdecode(ptr[7:].strip())
+        raw_dir = os.fsdecode(ptr[8:].strip())
         if not raw_dir:
             return None
         git_dir = os.path.realpath(raw_dir if os.path.isabs(raw_dir) else os.path.join(repo_dir, raw_dir))
@@ -961,9 +961,12 @@ def _fast_head_sha(repo_dir):
         ref_fs = os.fsdecode(ref_bytes)
         bases = (git_dir, common_dir) if common_dir != git_dir else (git_dir,)
         for base in bases:
-            line = _read_single_line_bytes(os.path.join(base, ref_fs), 256)
-            if line is not None and _is_hex_sha_bytes(line):
-                return line.decode("ascii")
+            loose = os.path.join(base, ref_fs)
+            if os.path.lexists(loose):
+                line = _read_single_line_bytes(loose, 256)
+                if line is not None and _is_hex_sha_bytes(line):
+                    return line.decode("ascii")
+                return None
         for base in bases:
             packed = os.path.join(base, "packed-refs")
             if not os.path.isfile(packed):

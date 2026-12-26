@@ -263,7 +263,7 @@ def summarize(path,meta):
 
 
 def _read_tail(stream, total_lines, ansi_sub, ctrl):
-    """Read the last 3 non-empty cleaned lines from EOF in O(1) memory."""
+    """Read the last 3 non-empty cleaned lines from EOF in O(1) memory and O(N) time."""
     tail = deque(maxlen=3)
     if total_lines <= 0:
         return tail
@@ -271,24 +271,34 @@ def _read_tail(stream, total_lines, ansi_sub, ctrl):
     if pos == 0:
         return tail
     cur_no = total_lines
-    carry = b""
+    pending: list[bytes] = []
     first_block = True
     while pos > 0 and len(tail) < 3:
         take = min(65536, pos)
         pos -= take
         stream.seek(pos)
-        block = stream.read(take) + carry
+        block = stream.read(take)
         if first_block:
             first_block = False
             if block.endswith(b"\n"):
                 block = block[:-1]
-        parts = block.split(b"\n")
-        if pos > 0:
-            carry = parts[0]
-            rows = parts[1:]
+        if b"\n" not in block:
+            pending.append(block)
+            if pos > 0:
+                continue
+            rows = [b"".join(reversed(pending))]
+            pending.clear()
         else:
-            carry = b""
-            rows = parts
+            parts = block.split(b"\n")
+            if pending:
+                pending.append(parts[-1])
+                parts[-1] = b"".join(reversed(pending))
+                pending.clear()
+            if pos > 0:
+                pending.append(parts[0])
+                rows = parts[1:]
+            else:
+                rows = parts
         for raw in reversed(rows):
             line = raw.decode(errors="replace").rstrip()
             line = ansi_sub("", line) if "\x1b" in line else line.translate(ctrl)

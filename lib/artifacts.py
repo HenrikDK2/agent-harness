@@ -457,10 +457,13 @@ def _read_ref_sha_and_ambiguous(git_dir, common_dir, ref_bytes):
     sha_bytes = None
     ref_fs = os.fsdecode(ref_bytes)
     for base in bases:
-        line = _read_single_line_bytes(os.path.join(base, ref_fs), 256)
-        if line is not None and _is_hex_sha_bytes(line):
-            sha_bytes = line
-            break
+        loose = os.path.join(base, ref_fs)
+        if os.path.lexists(loose):
+            line = _read_single_line_bytes(loose, 256)
+            if line is not None and _is_hex_sha_bytes(line):
+                sha_bytes = line
+                break
+            return None, True
     short = ref_bytes[11:] if ref_bytes.startswith(b"refs/heads/") else None
     ambiguous = False
     conflict_refs = None
@@ -539,9 +542,9 @@ def fast_git_info(start_dir=None):
             git_dir = common_dir = dotgit
         elif mode == 0o100000:
             ptr = _read_single_line_bytes(dotgit)
-            if ptr is None or not ptr.startswith(b"gitdir:"):
+            if ptr is None or not ptr.startswith(b"gitdir: "):
                 return None
-            raw_dir = os.fsdecode(ptr[7:].strip())
+            raw_dir = os.fsdecode(ptr[8:].strip())
             if not raw_dir:
                 return None
             git_dir = os.path.realpath(raw_dir if os.path.isabs(raw_dir) else os.path.join(cur, raw_dir))

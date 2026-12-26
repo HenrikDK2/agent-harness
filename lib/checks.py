@@ -348,7 +348,7 @@ def summary(path: Path, kind: str, meta: dict[str,object]) -> list[str]:
                     if m:
                         totals.append(m.groups())
             else:
-                totals = [m.groups() for line in get_lines() if (m := _TAP_TOTAL_M.fullmatch(line))]
+                totals = _TAP_TOTAL_M.findall(clean_text)
         else:
             totals = []
         values = {name:value for _,name,value in totals}

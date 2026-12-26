@@ -117,10 +117,13 @@ def _fast_ref_exists_unambiguous(git_dir, common_dir, ref_bytes):
     found = False
     ref_fs = os.fsdecode(ref_bytes)
     for base in bases:
-        line = _read_single_line_bytes(os.path.join(base, ref_fs), 256)
-        if line is not None and _is_hex_sha_bytes(line):
-            found = True
-            break
+        loose = os.path.join(base, ref_fs)
+        if os.path.lexists(loose):
+            line = _read_single_line_bytes(loose, 256)
+            if line is not None and _is_hex_sha_bytes(line):
+                found = True
+                break
+            return False
     conflicts = (
         b"refs/" + short,
         b"refs/tags/" + short,
@@ -179,9 +182,9 @@ def _fast_git_info():
             git_dir = common_dir = dotgit
         elif mode == 0o100000:
             ptr = _read_single_line_bytes(dotgit)
-            if ptr is None or not ptr.startswith(b"gitdir:"):
+            if ptr is None or not ptr.startswith(b"gitdir: "):
                 return None
-            raw_dir = os.fsdecode(ptr[7:].strip())
+            raw_dir = os.fsdecode(ptr[8:].strip())
             if not raw_dir:
                 return None
             git_dir = os.path.realpath(raw_dir if os.path.isabs(raw_dir) else os.path.join(cur, raw_dir))
