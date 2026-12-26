@@ -27,5 +27,5 @@ Multi-provider orchestration host (`T3CODE_THREAD_ID`). Repositories use `AGENTS
 
 ## Cache reuse
 
-- Send open-reject re-reviews (`prev..candidate`) to the same reviewer thread via `t3_thread_send` (matching [lead.md](../roles/lead.md)); reserve fresh `delegate_task` for new reviews or expiry/compaction.
-- Non-hooked hosts (Codex/`gpt-6.2-sol`, Antigravity/`gemini-4-neon`): batch turn-1 reads, prefer `bin/agent` (`find`, `read`, `analyze diff`) over raw `cat`/`git diff`, and reuse warm sessions (~4 min) over tiny single-pass threads.
+- Send open-reject re-reviews (`prev..candidate`) to the same reviewer thread via `t3_thread_send` ([lead.md](../roles/lead.md)), resending prior findings and SHAs if compacted; reserve fresh `delegate_task` for new reviews.
+- Non-hooked hosts (Codex/`gpt-6.2-sol`, Antigravity/`gemini-4-neon`): batch turn-1 reads, prefer `bin/agent` (`find`, `read`, `analyze diff`) over raw `cat`/`git diff`, and reuse warm sessions over tiny single-pass threads.
