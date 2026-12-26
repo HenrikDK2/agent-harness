@@ -29,12 +29,14 @@ def summarize(path,meta):
     has_ctrl = len(data.translate(None, _CTRL_BYTE_SET)) != len(data)
     text = data.decode(errors="replace")
     # PERF: CAP2 — gate regex work on literal candidates; tests/capture_perf.py.
+    esc_lines: set[int] = set()
     if has_ctrl:
         ctrl = _CTRL
         ansi_sub = ANSI.sub
         if "\x1b" in text and len(data.translate(None, _NON_ESC_CTRL_BYTES)) == len(data):
             # Only ESC sequences exist: clean just the lines containing ESC, leaving plain lines untouched.
             parts = []
+            out_len = 0
             cur = 0
             tlen = len(text)
             while cur < tlen:
@@ -47,12 +49,18 @@ def summarize(path,meta):
                 if le < 0:
                     le = tlen
                 if ls > cur:
-                    parts.append(text[cur:ls])
-                parts.append(ansi_sub("", text[ls:le].rstrip()))
+                    chunk = text[cur:ls]
+                    parts.append(chunk)
+                    out_len += len(chunk)
+                esc_lines.add(out_len)
+                cleaned = ansi_sub("", text[ls:le].rstrip())
+                parts.append(cleaned)
+                out_len += len(cleaned)
                 cur = le
             clean_text = "".join(parts)
             if clean_text.endswith("\n"):
                 clean_text = clean_text[:-1]
+            rstripped_all = False
         else:
             raw_lines = text[:-1].split("\n") if text.endswith("\n") else (text.split("\n") if text else [])
             if "\x1b" in text:
@@ -62,8 +70,10 @@ def summarize(path,meta):
                 )
             else:
                 clean_text = "\n".join(raw.rstrip().translate(ctrl) for raw in raw_lines)
+            rstripped_all = True
     else:
         clean_text = text[:-1] if text.endswith("\n") else text
+        rstripped_all = False
 
     # Count warnings directly in C without visiting every warning line in Python.
     if "warning" in clean_text:
@@ -143,7 +153,8 @@ def summarize(path,meta):
             le = tlen
         prev_end = le
         i = lno
-        line = clean_text[ls:le].rstrip()
+        seg = clean_text[ls:le]
+        line = seg if (rstripped_all or ls in esc_lines) else seg.rstrip()
         if line.startswith(("warning:","warning[")):
             pass
         elif line.startswith("running ") and (start := start_match(line)):
@@ -214,7 +225,8 @@ def summarize(path,meta):
         cur_no = total_lines
         while end >= 0 and len(tail) < 3:
             ls = clean_text.rfind("\n", 0, end) + 1
-            seg = clean_text[ls:end].rstrip()
+            raw_seg = clean_text[ls:end]
+            seg = raw_seg if (rstripped_all or ls in esc_lines) else raw_seg.rstrip()
             if seg:
                 tail.appendleft((cur_no, seg[:240]))
             if ls == 0:

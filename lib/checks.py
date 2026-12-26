@@ -174,16 +174,15 @@ def pytest_details(lines: list[str], at: int, *, _sections=None) -> list[int]:
     sections = _pytest_sections(lines) if _sections is None else _sections
     candidates = []
     for start, is_under, heading, end in sections:
-        if start >= at:
+        if end >= at:
             break
         if not is_under:
             continue
         if heading not in names and not any(heading.endswith(" of "+name) for name in names):
             continue
-        stop = min(end, at)
         details = []
         frame = None
-        for i in range(start + 1, stop):
+        for i in range(start + 1, end):
             line = lines[i]
             if line.startswith("E   "):
                 details.append(i)
