@@ -8,7 +8,6 @@ MAX_METADATA_BYTES = 16*1024*1024
 MAX_MANIFEST_BYTES = 1024*1024
 MAX_STDERR_BYTES = MAX_BYTES-200
 MAX_OUTSIDE_PATH = 4096
-MAX_TOML_DEPTH = 64
 COMMAND = ("cargo","metadata","--locked","--offline","--no-deps","--format-version","1")
 USAGE = """usage: bin/agent crates [FILTER]
 List workspace crates as: path -> package -> [integration test targets].
@@ -16,6 +15,7 @@ FILTER is a case-insensitive part of a crate path, package name or test target n
 Write -- before a FILTER that starts with "-". This lists packages only; it does not verify Cargo.lock."""
 CUT = "... truncated at {lines} lines / {bytes} bytes: {shown} of {total} crates shown; narrow with bin/agent crates FILTER"
 _TOML_ESCAPES = {"b": "\b", "t": "\t", "n": "\n", "f": "\f", "r": "\r", '"': '"', "\\": "\\"}
+_TOML_SCALAR_RES = None
 
 
 def _fail(message,code=1):
@@ -129,27 +129,90 @@ def _is_bare_key_char(char):
     return char.isascii() and (char.isalnum() or char in "_-")
 
 
+def _toml_scalar_patterns():
+    global _TOML_SCALAR_RES
+    if _TOML_SCALAR_RES is None:
+        import re
+        _TOML_SCALAR_RES = (
+            re.compile(r"(?:[+-]?(?:0|[1-9](?:_?[0-9])*)|0x[0-9A-Fa-f](?:_?[0-9A-Fa-f])*|0o[0-7](?:_?[0-7])*|0b[01](?:_?[01])*)"),
+            re.compile(r"(?:[+-]?(?:inf|nan)|[+-]?(?:0|[1-9](?:_?[0-9])*)(?:\.[0-9](?:_?[0-9])*(?:[eE][+-]?[0-9](?:_?[0-9])*)?|[eE][+-]?[0-9](?:_?[0-9])*))"),
+            re.compile(r"(?:(\d{4})-(\d{2})-(\d{2})(?:[Tt ](\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:([Zz])|([+-])(\d{2}):(\d{2}))?)?|(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?)"),
+        )
+    return _TOML_SCALAR_RES
+
+
+def _valid_date(year,month,day):
+    if not (1<=month<=12 and 1<=day<=31):
+        return False
+    if month in (4,6,9,11):
+        return day<=30
+    if month==2:
+        leap = (year%4==0 and year%100!=0) or (year%400==0)
+        return day<=(29 if leap else 28)
+    return True
+
+
+def _validate_toml_scalar(token):
+    if token=="false":
+        return False
+    if token=="true":
+        return True
+    int_re,float_re,dt_re = _toml_scalar_patterns()
+    if int_re.fullmatch(token) or float_re.fullmatch(token):
+        return "other"
+    match = dt_re.fullmatch(token)
+    if match:
+        y,m,d,hh,mm,ss,_,sign,oh,om,lhh,lmm,lss = match.groups()
+        if y is not None and not _valid_date(int(y),int(m),int(d)):
+            raise ValueError(f"invalid TOML date {token!r}")
+        if hh is not None and not (0<=int(hh)<=23 and 0<=int(mm)<=59 and 0<=int(ss)<=59):
+            raise ValueError(f"invalid TOML time {token!r}")
+        if sign is not None and not (0<=int(oh)<=23 and 0<=int(om)<=59):
+            raise ValueError(f"invalid TOML offset {token!r}")
+        if lhh is not None and not (0<=int(lhh)<=23 and 0<=int(lmm)<=59 and 0<=int(lss)<=59):
+            raise ValueError(f"invalid TOML local time {token!r}")
+        return "other"
+    raise ValueError(f"invalid TOML value {token[:80]!r}")
+
+
 def _scan_autotests_disabled(text):
-    """Before Python 3.11 there is no tomllib: lex TOML to check package.autotests == false."""
+    """Before Python 3.11 there is no tomllib: lex TOML iteratively to check package.autotests == false."""
     length = len(text)
     pos = 0
-    found = None
+    root = ["table",{}]
+    current = root
 
     def skip_ws():
         nonlocal pos
         while pos<length and text[pos] in (" ","\t"):
             pos += 1
 
+    def skip_comment():
+        nonlocal pos
+        pos += 1
+        while pos<length and text[pos]!="\n":
+            char = text[pos]
+            if char=="\r":
+                if pos+1<length and text[pos+1]=="\n":
+                    break
+                raise ValueError("bare carriage return in comment")
+            if (ord(char)<0x20 and char!="\t") or char=="\x7f":
+                raise ValueError("control character in comment")
+            pos += 1
+
     def skip_ws_nl_comments():
         nonlocal pos
         while pos<length:
             char = text[pos]
-            if char in (" ","\t","\r","\n"):
+            if char in (" ","\t","\n"):
                 pos += 1
+            elif char=="\r":
+                if pos+1<length and text[pos+1]=="\n":
+                    pos += 2
+                else:
+                    raise ValueError("bare carriage return")
             elif char=="#":
-                pos += 1
-                while pos<length and text[pos]!="\n":
-                    pos += 1
+                skip_comment()
             else:
                 break
 
@@ -157,8 +220,7 @@ def _scan_autotests_disabled(text):
         nonlocal pos
         skip_ws()
         if pos<length and text[pos]=="#":
-            while pos<length and text[pos]!="\n":
-                pos += 1
+            skip_comment()
         if pos>=length:
             return
         if text[pos]=="\r" and pos+1<length and text[pos+1]=="\n":
@@ -183,8 +245,13 @@ def _scan_autotests_disabled(text):
                 pos += 1
             else:
                 raise ValueError("invalid line-ending backslash escape")
-            while pos<length and text[pos] in (" ","\t","\r","\n"):
-                pos += 1
+            while pos<length:
+                if text[pos] in (" ","\t","\n"):
+                    pos += 1
+                elif text[pos]=="\r" and pos+1<length and text[pos+1]=="\n":
+                    pos += 2
+                else:
+                    break
             return ""
         pos += 1
         if char in _TOML_ESCAPES:
@@ -229,6 +296,15 @@ def _scan_autotests_disabled(text):
                         out.append('"'*(run-3))
                     pos += run
                     return "".join(out) if capture else None
+                if char=="\r":
+                    if pos+1<length and text[pos+1]=="\n":
+                        pos += 2
+                        if capture:
+                            out.append("\n")
+                        continue
+                    raise ValueError("bare carriage return in multiline basic string")
+                if (ord(char)<0x20 and char not in ("\t","\n")) or char=="\x7f":
+                    raise ValueError("control character in multiline basic string")
                 pos += 1
                 if capture:
                     out.append(char)
@@ -238,6 +314,8 @@ def _scan_autotests_disabled(text):
                     return "".join(out) if capture else None
                 if char in ("\n","\r"):
                     raise ValueError("unclosed basic string")
+                if (ord(char)<0x20 and char!="\t") or char=="\x7f":
+                    raise ValueError("control character in basic string")
                 pos += 1
                 if capture:
                     out.append(char)
@@ -253,6 +331,7 @@ def _scan_autotests_disabled(text):
                 pos += 1
         start = pos
         while pos<length:
+            char = text[pos]
             if multiline:
                 if text.startswith("'''",pos):
                     run = 3
@@ -263,15 +342,23 @@ def _scan_autotests_disabled(text):
                     end = pos+(run-3)
                     pos += run
                     return text[start:end] if capture else None
+                if char=="\r":
+                    if pos+1<length and text[pos+1]=="\n":
+                        pos += 2
+                        continue
+                    raise ValueError("bare carriage return in multiline literal string")
+                if (ord(char)<0x20 and char not in ("\t","\n")) or char=="\x7f":
+                    raise ValueError("control character in multiline literal string")
                 pos += 1
             else:
-                char = text[pos]
                 if char=="'":
                     end = pos
                     pos += 1
                     return text[start:end] if capture else None
                 if char in ("\n","\r"):
                     raise ValueError("unclosed literal string")
+                if (ord(char)<0x20 and char!="\t") or char=="\x7f":
+                    raise ValueError("control character in literal string")
                 pos += 1
         raise ValueError("unclosed literal string")
 
@@ -307,20 +394,57 @@ def _scan_autotests_disabled(text):
             else:
                 return tuple(parts)
 
-    def record(full_path,value):
-        nonlocal found
-        if full_path==("package","autotests"):
-            if found is not None:
-                raise ValueError("duplicate package.autotests key")
-            found = value
+    def descend_for_key(table_node,parts,create_kind):
+        node = table_node
+        for part in parts[:-1]:
+            children = node[1]
+            if part not in children:
+                child = [create_kind,{}]
+                children[part] = child
+                node = child
+            else:
+                child = children[part]
+                if child[0]=="aot":
+                    if create_kind!="implicit":
+                        raise ValueError("cannot extend array of tables with dotted key")
+                    node = child[1][-1]
+                elif create_kind=="dotted":
+                    if child[0] not in ("dotted","implicit"):
+                        raise ValueError("cannot extend defined table with dotted key")
+                    node = child
+                elif child[0] in ("table","implicit","dotted"):
+                    node = child
+                else:
+                    raise ValueError("cannot descend into non-table value")
+        return node
 
-    def read_value(prefix,depth):
+    def define_header(parts,is_array):
+        parent = descend_for_key(root,parts,"implicit")
+        last = parts[-1]
+        children = parent[1]
+        if is_array:
+            if last not in children:
+                entry = ["table",{}]
+                children[last] = ["aot",[entry]]
+                return entry
+            existing = children[last]
+            if existing[0]!="aot":
+                raise ValueError("cannot redefine non-array as array of tables")
+            entry = ["table",{}]
+            existing[1].append(entry)
+            return entry
+        if last not in children:
+            entry = ["table",{}]
+            children[last] = entry
+            return entry
+        existing = children[last]
+        if existing[0]=="implicit":
+            existing[0] = "table"
+            return existing
+        raise ValueError("cannot redefine table")
+
+    def read_leaf_value():
         nonlocal pos
-        if depth>MAX_TOML_DEPTH:
-            raise ValueError("TOML nesting too deep")
-        skip_ws()
-        if pos>=length:
-            raise ValueError("missing value")
         if text.startswith('"""',pos):
             read_basic_string(True)
             return "other"
@@ -333,62 +457,99 @@ def _scan_autotests_disabled(text):
         if text[pos]=="'":
             read_literal_string(False)
             return "other"
-        if text[pos]=="[":
-            pos += 1
-            while True:
-                skip_ws_nl_comments()
-                if pos>=length:
-                    raise ValueError("unclosed array")
-                if text[pos]=="]":
-                    pos += 1
-                    return "other"
-                read_value(None,depth+1)
-                skip_ws_nl_comments()
-                if pos<length and text[pos]==",":
-                    pos += 1
-                    continue
-                if pos<length and text[pos]=="]":
-                    pos += 1
-                    return "other"
-                raise ValueError("expected ',' or ']' in array")
-        if text[pos]=="{":
-            pos += 1
-            skip_ws()
-            if pos<length and text[pos]=="}":
-                pos += 1
-                return "other"
-            while True:
-                key = read_dotted_key()
-                skip_ws()
-                if pos>=length or text[pos]!="=":
-                    raise ValueError("expected '=' in inline table")
-                pos += 1
-                full = (prefix+key) if prefix is not None else None
-                value = read_value(full,depth+1)
-                if full is not None:
-                    record(full,value)
-                skip_ws()
-                if pos<length and text[pos]==",":
-                    pos += 1
-                    skip_ws()
-                    continue
-                if pos<length and text[pos]=="}":
-                    pos += 1
-                    return "other"
-                raise ValueError("expected ',' or '}' in inline table")
         start = pos
         while pos<length and text[pos] not in ("\n","\r","#",",","]","}"):
             pos += 1
         token = text[start:pos].rstrip(" \t")
         if not token:
             raise ValueError("missing value")
-        if token=="false":
-            return False
-        if token=="true":
-            return True
-        return "other"
+        return _validate_toml_scalar(token)
 
-    section = ()
+    def next_inline_dest(table_node):
+        nonlocal pos
+        sub_key = read_dotted_key()
+        skip_ws()
+        if pos>=length or text[pos]!="=":
+            raise ValueError("expected '=' in inline table")
+        pos += 1
+        sub_target = descend_for_key(table_node,sub_key,"dotted")
+        if sub_key[-1] in sub_target[1]:
+            raise ValueError(f"duplicate key {sub_key[-1]!r}")
+        return (sub_target,sub_key[-1])
+
+    def parse_value(target,last_key):
+        nonlocal pos
+        stack = []
+        dest = (target,last_key)
+        while True:
+            skip_ws()
+            if pos>=length:
+                raise ValueError("missing value")
+            char = text[pos]
+            if char=="[":
+                pos += 1
+                if dest is not None:
+                    dest[0][1][dest[1]] = ["leaf","other"]
+                skip_ws_nl_comments()
+                if pos<length and text[pos]=="]":
+                    pos += 1
+                else:
+                    stack.append(("array",))
+                    dest = None
+                    continue
+            elif char=="{":
+                pos += 1
+                table_node = ["inline",{}]
+                if dest is not None:
+                    dest[0][1][dest[1]] = table_node
+                skip_ws()
+                if pos<length and text[pos]=="}":
+                    pos += 1
+                else:
+                    stack.append(("table",table_node))
+                    dest = next_inline_dest(table_node)
+                    continue
+            else:
+                leaf = read_leaf_value()
+                if dest is not None:
+                    dest[0][1][dest[1]] = ["leaf",leaf]
+            while stack:
+                frame = stack[-1]
+                if frame[0]=="array":
+                    skip_ws_nl_comments()
+                    if pos>=length:
+                        raise ValueError("unclosed array")
+                    if text[pos]==",":
+                        pos += 1
+                        skip_ws_nl_comments()
+                        if pos<length and text[pos]=="]":
+                            pos += 1
+                            stack.pop()
+                            continue
+                        dest = None
+                        break
+                    if text[pos]=="]":
+                        pos += 1
+                        stack.pop()
+                        continue
+                    raise ValueError("expected ',' or ']' in array")
+                table_node = frame[1]
+                skip_ws()
+                if pos>=length:
+                    raise ValueError("unclosed inline table")
+                if text[pos]==",":
+                    pos += 1
+                    skip_ws()
+                    dest = next_inline_dest(table_node)
+                    break
+                if text[pos]=="}":
+                    pos += 1
+                    stack.pop()
+                    continue
+                raise ValueError("expected ',' or '}' in inline table")
+            else:
+                return
+
     while True:
         skip_ws_nl_comments()
         if pos>=length:
@@ -397,34 +558,39 @@ def _scan_autotests_disabled(text):
             if text.startswith("[[",pos):
                 pos += 2
                 skip_ws()
-                read_dotted_key()
+                header = read_dotted_key()
                 skip_ws()
                 if not text.startswith("]]",pos):
                     raise ValueError("unclosed array table header")
                 pos += 2
                 expect_eol()
-                section = None
+                current = define_header(header,is_array=True)
             else:
                 pos += 1
                 skip_ws()
-                section = read_dotted_key()
+                header = read_dotted_key()
                 skip_ws()
                 if pos>=length or text[pos]!="]":
                     raise ValueError("unclosed table header")
                 pos += 1
                 expect_eol()
+                current = define_header(header,is_array=False)
         else:
             key = read_dotted_key()
             skip_ws()
             if pos>=length or text[pos]!="=":
                 raise ValueError("expected '=' after key")
             pos += 1
-            full = (section+key) if section is not None else None
-            value = read_value(full,0)
-            if full is not None:
-                record(full,value)
+            target = descend_for_key(current,key,"dotted")
+            if key[-1] in target[1]:
+                raise ValueError(f"duplicate key {key[-1]!r}")
+            parse_value(target,key[-1])
             expect_eol()
-    return found is False
+    package = root[1].get("package")
+    if package is None or package[0] in ("leaf","aot"):
+        return False
+    autotests = package[1].get("autotests")
+    return autotests is not None and autotests[0]=="leaf" and autotests[1] is False
 
 
 def _autotests_disabled(text):
@@ -520,7 +686,13 @@ def _cargo_metadata():
                 selector.register(cargo.stdout,selectors.EVENT_READ,"stdout")
                 selector.register(cargo.stderr,selectors.EVENT_READ,"stderr")
                 while selector.get_map():
-                    for key,_ in selector.select():
+                    exited = cargo.poll() is not None
+                    ready = selector.select(timeout=0 if exited else 0.05)
+                    if not ready:
+                        if exited:
+                            break
+                        continue
+                    for key,_ in ready:
                         chunk = os.read(key.fd,65536)
                         if not chunk:
                             selector.unregister(key.fileobj)
@@ -541,6 +713,9 @@ def _cargo_metadata():
                                 piece = chunk[:remaining]
                                 stderr_chunks.append(piece)
                                 stderr_size += len(piece)
+                            elif exited:
+                                selector.unregister(key.fileobj)
+                                key.fileobj.close()
                     if stdout_exceeded:
                         break
                 finished = not stdout_exceeded

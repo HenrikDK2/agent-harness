@@ -2310,10 +2310,15 @@ class Crates(unittest.TestCase):
         empty_tmp = self.tmp/"empty-tmp"
         empty_tmp.mkdir()
         self.env["TMPDIR"] = str(empty_tmp)
-        # 256 KiB exceeds both the 8 KiB cap and typical OS pipe buffers: must drain cleanly with zero temp files.
+        fifo_check = (
+            'python3 -c "import os, stat, sys; '
+            'sys.exit(0 if stat.S_ISFIFO(os.fstat(2).st_mode) else 99)" || exit 99\n'
+        )
+        # 256 KiB exceeds both the 8 KiB cap and typical OS pipe buffers; stderr must be a pipe (not a temp file).
         (self.stub/"cargo").write_text(
             "#!/bin/sh\n"
-            "printf 'ERR_START\\n' >&2\n"
+            + fifo_check
+            + "printf 'ERR_START\\n' >&2\n"
             "head -c 262144 /dev/zero | tr '\\0' 'E' >&2\n"
             "printf '\\nERR_TAIL\\n' >&2\n"
             "exit 101\n"
@@ -2324,15 +2329,51 @@ class Crates(unittest.TestCase):
         self.assertIn("cargo metadata failed (exit 101)", output)
         self.assertLessEqual(len(output.encode()), 8192)
         self.assertEqual(list(empty_tmp.iterdir()), [])
-        # Noisy stderr on exit 0 also drains without blocking or writing temp files.
+        # Noisy stderr on exit 0 also drains through a pipe without blocking or writing temp files.
         self.crate("ok", "ok")
         (self.stub/"cargo").write_text(
             "#!/bin/sh\n"
-            "head -c 262144 /dev/zero | tr '\\0' 'W' >&2\n"
+            + fifo_check
+            + "head -c 262144 /dev/zero | tr '\\0' 'W' >&2\n"
             'cat "$STUB/metadata.json"\n'
         )
         self.assertEqual(self.crates(), "ok -> ok -> []\n")
         self.assertEqual(list(empty_tmp.iterdir()), [])
+
+    def test_background_helper_holding_stderr_does_not_block(self):
+        import signal
+        self.crate("ok", "ok")
+        started = self.stub/"started"
+        release = self.stub/"release"
+        helper_pid_file = self.stub/"helper.pid"
+        os.mkfifo(started)
+        os.mkfifo(release)
+        (self.stub/"cargo").write_text(
+            "#!/bin/sh\n"
+            'python3 -c \'import os, sys; os.close(1)\n'
+            'with open(sys.argv[1], "w") as out: out.write(f"{os.getpid()}\\n")\n'
+            'with open(sys.argv[2], "r") as gate: gate.read()\n'
+            '\' "$STUB/started" "$STUB/release" &\n'
+            'read helper_pid < "$STUB/started"\n'
+            'printf "%s\\n" "$helper_pid" > "$STUB/helper.pid"\n'
+            'cat "$STUB/metadata.json"\n'
+        )
+        helper_pid = None
+        try:
+            self.assertEqual(self.crates(), "ok -> ok -> []\n")
+            helper_pid = int(helper_pid_file.read_text().strip())
+            # Helper is still blocked on release FIFO (holding fd 2 open), proving crates returned before it exited.
+            os.kill(helper_pid, 0)
+        finally:
+            if helper_pid is None and helper_pid_file.exists():
+                text = helper_pid_file.read_text().strip()
+                if text.isdigit():
+                    helper_pid = int(text)
+            if helper_pid:
+                try:
+                    os.kill(helper_pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    helper_pid = 0  # helper already exited before cleanup
 
     def test_deep_malformed_root_with_outside_member_has_no_relpath_amplification(self):
         deep_root = "/a" * 32768
@@ -2441,6 +2482,8 @@ class Crates(unittest.TestCase):
             (True, '[package]\ndescription = "ends with backslash \\\\"\nautotests = false\n'),
             (True, '[package.metadata]\nautotests = true\n[package]\nautotests = false # eof'),
             (True, '[package]\nkeywords = [\n  "autotests = true",\n  # [workspace]\n]\nautotests = false\n'),
+            (True, '[package]\nautotests = false\n[package.metadata]\nnested = ' + '[' * 65 + ']' * 65 + '\n'),
+            (True, '[package]\ncount = 1_000\nratio = -3.14e+2\nwhen = 2026-12-26 10:00:00Z\nautotests = false\n'),
             (False, '[package]\nmetadata.autotests = false\n'),
             (False, '[package]\nautotests = true\n'),
             (False, '[package]\nautotests = "false"\n'),
@@ -2471,13 +2514,28 @@ class Crates(unittest.TestCase):
                 if got is not want:
                     mismatches.append(("tomllib-parity", manifest, want, got))
         self.assertEqual(mismatches, [])
-        for malformed in ("[package\n", '[package]\nname = "unclosed\n', "[package]\na = " + "[" * 200 + "]" * 200):
+        invalid_cases = (
+            "[package\n",
+            '[package]\nname = "unclosed\n',
+            "[package]\ndescription = ???\nautotests = false\n",
+            "[package]\ncount = 01\nautotests = false\n",
+            "[package]\nval = 1.\nautotests = false\n",
+            "[package]\nname = \"a\"\nname = \"b\"\nautotests = false\n",
+            "[package]\nautotests = false\n[package]\nname = \"a\"\n",
+            "[package]\na = " + "[" * 200,
+        )
+        for malformed in invalid_cases:
             with self.assertRaises(ValueError, msg=malformed):
                 _scan_autotests_disabled(malformed)
-        # Without tomllib the command still answers.
+            if tomllib is not None:
+                with self.assertRaises(ValueError, msg=f"tomllib-parity: {malformed}"):
+                    tomllib.loads(malformed)
+        # Without tomllib the command still answers and still reports parse errors.
         with patch.dict(sys.modules, {"tomllib": None}):
             from crates import _autotests_disabled
             self.assertTrue(_autotests_disabled("[package]\nautotests = false\n"))
+            with self.assertRaises(ValueError):
+                _autotests_disabled("[package]\ndescription = ???\nautotests = false\n")
 
     def test_output_cap(self):
         def capped(shown=None):
