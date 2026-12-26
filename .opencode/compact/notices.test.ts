@@ -186,3 +186,54 @@ test("a missing, broken or corrupt surface store never blocks a request", async 
   await new SurfaceStore(storage).expire()
   assert.deepEqual([...storage.rows.keys()], ["surface/v1/good", "notices/v1/keep"])
 })
+
+test("peek returns undefined and load waits while copy is pending", async () => {
+  // Without storage: copy is still async, so peek forces callers to wait on load.
+  const nostore = new SurfaceStore()
+  await nostore.update("parent", () => ({ role: "runner" }))
+  const noStoreCopy = nostore.copy("parent", "child")
+  assert.equal(nostore.peek("child"), undefined)
+  assert.deepEqual(await nostore.load("child"), { role: "runner" })
+  await noStoreCopy
+  assert.deepEqual(nostore.peek("child"), { role: "runner" })
+
+  // With deferred parent load and concurrent copies to the same target.
+  const storage = memory()
+  storage.rows.set("surface/v1/p1", { ts: Date.now(), role: "lead", mcpless: true })
+  storage.rows.set("surface/v1/p2", { ts: Date.now(), role: "runner", mcpless: false })
+  const pendingGets = new Map<string, () => void>()
+  const deferred = {
+    ...storage,
+    get: async (key: string) => {
+      if (key === "surface/v1/p1" || key === "surface/v1/p2") {
+        await new Promise<void>((done) => pendingGets.set(key, done))
+      }
+      return storage.get(key)
+    },
+  }
+  const store = new SurfaceStore(deferred)
+  const firstCopy = store.copy("p1", "child")
+  const secondCopy = store.copy("p2", "child")
+  assert.equal(store.peek("child"), undefined)
+  let settled = false
+  const loading = store.load("child").then((surface) => {
+    settled = true
+    return surface
+  })
+  await new Promise((done) => setImmediate(done))
+  assert.equal(settled, false)
+  assert.equal(store.peek("child"), undefined)
+
+  // Release p1 first: secondCopy is still pending so peek stays undefined and load waits.
+  pendingGets.get("surface/v1/p1")!()
+  await firstCopy
+  await new Promise((done) => setImmediate(done))
+  assert.equal(settled, false)
+  assert.equal(store.peek("child"), undefined)
+
+  // Release p2: load resolves with the newest copied surface and peek is populated.
+  pendingGets.get("surface/v1/p2")!()
+  assert.deepEqual(await loading, { role: "runner", mcpless: false })
+  await secondCopy
+  assert.deepEqual(store.peek("child"), { role: "runner", mcpless: false })
+})
