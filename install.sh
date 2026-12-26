@@ -119,7 +119,7 @@ wire_claude_hook() {
       00dce40ba93c2ae238733152641b3c073f1a3cab | 7798ff6a0e11715993cbba37b769da9a57eaac4d | \
       bf501670059f7344e6350ec588cac4834f3ed8f2 | a878799053fa5de88e229c2fc601d049644277fb | \
       4c7c362f14f6899a28e645f1789d13ac6a978633 | 090248931533c57e431857bcea199d7fc5736107 | \
-      f49524dde072cc3c1259597d60a91f52393fcfa1) verb=migrated ;;
+      f49524dde072cc3c1259597d60a91f52393fcfa1 | b43d8cf961e8b9c7eacfc741cb0511f155149846) verb=migrated ;;
       *)
         # The owner's file is kept: only the lookup hook is added to it.
         ! _n=$(command -v node) || node "$HARNESS_DIR/lib/claude-lookups.mjs" --merge "$cfg" ||
@@ -163,6 +163,7 @@ wire_claude_hook() {
     ],
     "SessionStart": [
       {
+        "matcher": "startup|clear|compact",
         "hooks": [
           {
             "type": "command",
