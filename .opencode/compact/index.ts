@@ -38,7 +38,7 @@ import {
 import { enclosingNote } from "./enclosing.ts"
 import { hiddenNote, prepareDiff } from "./hidden.ts"
 import { agentRuns, isLookup, lookupNote, rewriteLookups, suggestLookups } from "./lookups.ts"
-import { NoticeStore, SurfaceStore } from "./notices.ts"
+import { NoticeStore, SurfaceStore, type Surface } from "./notices.ts"
 import {
   createSessionRouterRegistry,
   inferProviderFromError,
@@ -568,11 +568,11 @@ export default Plugin.define({
       const listed = next?.includes("git ls-files -co") ? "\n(git ls-files leaves out what Git ignores; for that, name the folder.)" : ""
       return new Error(next ? `${reason}\nSend instead:\n${next}${listed}` : reason)
     }
-    await ctx.tool.hook("execute.before", async (event: any) => {
+    await ctx.tool.hook("execute.before", (event: any) => {
       const sessionID = String(event.sessionID ?? "unknown")
       const tool = String(event.tool ?? "")
       const input = (event.input ?? event.args) as Record<string, unknown> | undefined
-      const surface = await surfaceStore.load(sessionID)
+      const runWithSurface = (surface: Surface) => {
       const role = event.agent ?? surface.role
       if (optional.has(tool)) {
         const choices = available.get(`${sessionID}:${role}`)
@@ -728,6 +728,9 @@ export default Plugin.define({
           )
         }
       }
+      }
+      const cached = surfaceStore.peek(sessionID)
+      return cached !== undefined ? runWithSurface(cached) : surfaceStore.load(sessionID).then(runWithSurface)
     })
 
     // 1. Archive the host-visible text (the host may already have clipped it),

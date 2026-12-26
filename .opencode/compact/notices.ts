@@ -97,6 +97,13 @@ class SessionStore<Value> {
     return known
   }
 
+  /** What memory holds without waiting on storage, or empty when no storage exists. */
+  peek(sessionID: string): Value | undefined {
+    const known = this.recall(sessionID)
+    if (known !== undefined) return known
+    if (!this.storage) return this.format.empty
+  }
+
   async copy(from: string, to: string): Promise<void> {
     const value = await this.load(from)
     if (!this.format.isEmpty(value)) await this.save(to, value)

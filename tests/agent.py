@@ -1397,7 +1397,13 @@ echo 'test result: ok. 1 passed; 0 failed; 0 ignored;'
             fs.writeFileSync(file,data)
             assert.equal(await after("required",false,"AGENTS.md"),output)
             await visible("required")
-            assert.equal(await after("required-again",false,"AGENTS.md"),output)
+            assert.match(await after("required-again",false,"AGENTS.md"),/^\\[unchanged; bin\\/agent log read [a-f0-9]{32} --kind record\\]$/)
+            const changedPolicy = {sessionID:"test",tool:"read",id:"required-changed",input:{path:"AGENTS.md"},status:"completed",
+              result:{content:[{type:"text",text:output+"!"}],metadata:{truncated:false}}}
+            await hooks["execute.after"](changedPolicy)
+            assert.equal(changedPolicy.result.content[0].text,output+"!")
+            await hooks.context({sessionID:"test",messages:[]})
+            assert.equal(await after("required-after-clear",false,"AGENTS.md"),output)
             const session = {sessionID:"test",agent:"runner"}
             const tools = {shell:{},opencode_models:{},opencode_read_mcp_resource:{}}
             await hooks.context({...session,tools,system:[],messages:[]})

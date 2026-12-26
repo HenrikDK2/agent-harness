@@ -502,7 +502,7 @@ test("pytest capture excludes configuration overrides, plugins and explicit outp
       assert.equal(wrappedCargo("bin/agent run --format check -- "+command),command)
     }
     for (const args of ["-o x=1","-ox=1","--override-ini=x=1","-c foo","-cfoo","--confcutdir .",
-      "--rootdir=.","-p plugin","-pplugin","-s","-qs","--capture=no","--capture no","--pdb","-v","-vv",
+      "--rootdir=.","-p plugin","-pplugin","-s","-qs","-lv","-ls","-lp plugin","--capture=no","--capture no","--pdb","-v","-vv",
       "--verbose","--tb=long","--tb=full","--tb long","--show-capture=all","--no-header","tests; echo"]) {
       const command = prefix+" "+args
       assert.equal(supportedCheck(command),false,command)

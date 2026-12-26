@@ -724,3 +724,53 @@ test("edit and write shorten only the reviewed OpenCode descriptions, preserving
     assert.deepEqual(custom,{edit:{description:edit+" "},write:{description:write+" "}})
   }
 })
+
+test("execute.before throws synchronously without storage or with cached surface, and loads storage after restart", async (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), "idx-sync-before-"))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  t.mock.method(console, "log", () => {})
+
+  const nostore = await loadPlugin({ cwd: dir })
+  t.after(nostore.cleanup)
+  assert.throws(
+    () => nostore.hooks["tool.execute.before"]!({ sessionID: "s1", agent: "worker", tool: "shell", input: { command: "true && grep -rn word / | wc" } }),
+    /bin\/agent find/,
+  )
+
+  const storage = memoryStorage()
+  const first = await loadPlugin({ cwd: dir, storage, mcpList: async () => ({ data: [{ name: "m" }] }), permissionAssert: async () => "allow" })
+  t.after(first.cleanup)
+  await first.hooks["session.context"]!({
+    sessionID: "cached",
+    agent: "lead",
+    model: "openai/gpt-6.2-sol",
+    messages: [],
+    system: [{ type: "text", text: "base" }],
+    tools: { shell: { description: "s" }, opencode_models: { description: "m" } },
+  })
+  assert.throws(
+    () => first.hooks["tool.execute.before"]!({ sessionID: "cached", agent: "lead", tool: "shell", input: { command: "true && grep -rn word / | wc" } }),
+    /bin\/agent find/,
+  )
+  await first.hooks["tool.execute.before"]!({
+    sessionID: "cached",
+    agent: "lead",
+    tool: "shell",
+    callID: "load-1",
+    input: { command: "bin/agent tools load opencode_models" },
+  })
+
+  // Fresh restart: calling execute.before before session.context still loads persisted role/selected.
+  const second = await loadPlugin({ cwd: dir, storage, mcpList: async () => ({ data: [{ name: "m" }] }), permissionAssert: async () => "allow" })
+  t.after(second.cleanup)
+  await assert.rejects(
+    async () => second.hooks["tool.execute.before"]!({
+      sessionID: "cached",
+      tool: "shell",
+      input: { command: "cargo test --lib" },
+    }),
+    /Runner only/,
+  )
+  assert.equal(storage.rows.get("surface/v1/cached").role, "lead")
+  assert.deepEqual(storage.rows.get("surface/v1/cached").selected, ["lead:opencode_models"])
+})
