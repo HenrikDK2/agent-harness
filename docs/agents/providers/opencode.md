@@ -4,7 +4,7 @@ Keep Markdown in `.opencode/` under 20 words; instructions live in `docs/agents/
 
 Follow [Tool use](../rules/shared.md#tool-use) and the [host limits](../../guides/agent/limits.md). `execute.before` checks the wrapped runner command separately; the context hook trims role schemas.
 
-- **Permissions & prompts (`.opencode/opencode.jsonc`):** shared push/safety denies live in top-level `permissions`; agents add overrides only. Each `system` loads `rules/shared.md`, `roles/<role>.md`, plus `checklists/code.md` (`lead`, `worker`, `reviewer`); `lead` also `rules/planning.md` and `providers/opencode.md`.
+- **Permissions & prompts (`.opencode/opencode.jsonc`):** shared push/safety denies live in top-level `permissions`; agents add overrides only. Each `system` loads `rules/shared.md` and `roles/<role>.md`, plus `checklists/code.md` (`worker`, `reviewer`) or `rules/planning.md` (`lead`).
 - **Claude Code:** `CLAUDE.md -> AGENTS.md` (or `.claude/CLAUDE.md` -> `@../AGENTS.md`).
 - **Provider maps (config only):** [Anthropic](anthropic.md), [OpenAI](openai.md), [Google](google.md).
 - **Harness plugin (`.opencode/compact/`, id `agent-compact`):**

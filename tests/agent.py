@@ -1917,6 +1917,123 @@ echo "ok: $* log: $path"
         self.assertIn("Cat",self.agent("orphans","--path","README.md"))
         self.assertIn("duplicate",self.agent("audit"))
 
+    def test_hardening_regressions(self):
+        import sqlite3
+        from contextlib import closing
+        # 1. bin/agent read: env span=1-1 isolation + invalid UTF-8 long line --column progress
+        (self.repo/"lines.txt").write_text("one\ntwo\nthree\n")
+        env_span = dict(self.env, span="1-1")
+        out_span = subprocess.run(["bin/agent","read","lines.txt","1-3"],cwd=self.repo,env=env_span,
+                                  capture_output=True,text=True,check=True).stdout
+        self.assertIn("3: three",out_span)
+        (self.repo/"badutf8.txt").write_bytes(b"\xff"*9000 + b"\n")
+        out_utf8 = subprocess.run(["bin/agent","read","badutf8.txt","1-1","--column","1"],cwd=self.repo,env=self.env,
+                                  capture_output=True,timeout=5,check=True).stdout
+        self.assertIn(b"pass 1- --column ",out_utf8)
+        next_col = int(out_utf8.split(b"--column ")[1].split()[0])
+        self.assertGreater(next_col, 1)
+
+        # 2. bin/agent find -F under grep fallback (no rg on PATH)
+        no_rg = self.repo.parent/"no-rg-bin"
+        no_rg.mkdir()
+        for tool in ("sh","awk","grep","sed","tr","cat","wc","cut","head","tail","mktemp","rm","dirname","basename","mv","mkdir","cp","sleep","sort","date","sha256sum","cksum"):
+            found = shutil.which(tool)
+            if found:
+                (no_rg/tool).symlink_to(found)
+        (self.repo/"lit.txt").write_text("a+b[0]\n")
+        env_norg = dict(self.env, PATH=str(no_rg))
+        out_find = subprocess.run(["bin/agent","find","-F","a+b[0]","lit.txt"],cwd=self.repo,env=env_norg,
+                                  capture_output=True,text=True,check=True).stdout
+        self.assertIn("a+b[0]",out_find)
+
+        # 3. bin/agent outline: multi-file + JS Plugin.define nested methods
+        (self.repo/"mod.ts").write_text(
+            "const add = <T>(x: T) => x\nexport default Plugin.define({\n  setup() {\n    const inner = () => {\n      return 1\n    }\n  },\n})\n"
+        )
+        out_ts = self.agent("outline","mod.ts")
+        self.assertIn("const add = <T>",out_ts)
+        self.assertIn("export default Plugin.define",out_ts)
+        self.assertIn("setup()",out_ts)
+        self.assertIn("const inner =",out_ts)
+
+        # 4. bin/branch: non-git refusal, land --base missing arg, awk esc control chars, truncated awk round
+        nongit = self.repo.parent/"not-a-git-repo"
+        nongit.mkdir()
+        r_ng = subprocess.run([str(ROOT/"bin/branch"),"list"],cwd=nongit,env=self.env,capture_output=True,text=True)
+        self.assertEqual(r_ng.returncode, 2)
+        r_base = subprocess.run([str(ROOT/"bin/branch"),"land","--base"],cwd=self.repo,env=self.env,capture_output=True,text=True)
+        self.assertEqual(r_base.returncode, 2)
+        env_nopy = dict(self.env, PATH=str(no_rg)+":"+os.path.dirname(shutil.which("git")))
+        subprocess.run([str(ROOT/"bin/branch"),"--branch","ctrl","init","c\x01t","t\x07s"],cwd=self.repo,env=env_nopy,check=True,capture_output=True)
+        status_ctrl = json.loads(subprocess.check_output([str(ROOT/"bin/branch"),"--branch","ctrl","status"],cwd=self.repo,env=self.env,text=True))
+        self.assertEqual(status_ctrl["claim"], "c\x01t")
+        ledger = next((self.repo/"target/agent/branches").glob("ctrl-*.json"))
+        orig = ledger.read_text()
+        ledger.write_text('{"branch":"ctrl","claim":"x"')  # truncated ledger without rounds:[
+        r_trunc = subprocess.run([str(ROOT/"bin/branch"),"--branch","ctrl","round","worker","CHECKPOINT","m"],
+                                 cwd=self.repo,env=env_nopy,capture_output=True,text=True)
+        self.assertNotEqual(r_trunc.returncode, 0)
+        self.assertEqual(ledger.read_text(), '{"branch":"ctrl","claim":"x"')
+        ledger.write_text(orig)
+
+        # 5. structure.py: deep XML/YAML depth cap + duplicate JSON keys
+        (self.repo/"deep.xml").write_text("".join(f"<n{i}>" for i in range(150)) + "\nx\n" + "".join(f"</n{i}>" for i in range(149,-1,-1)))
+        (self.repo/"deep.yaml").write_text("".join("  "*i + f"k{i}:\n" for i in range(150)) + "  "*150 + "v: 1\n")
+        (self.repo/"dup.json").write_text('{\n  "k": 1,\n  "k": 2\n}\n')
+        self.agent("index")
+        status_deep = self.agent("status")
+        self.assertIn("depth capped", status_deep)
+        dup_toc = self.agent("toc","--path","dup.json")
+        self.assertIn("dup.json:2-2", dup_toc)
+        self.assertIn("dup.json:3-3", dup_toc)
+
+        # 6. store.py & cli.py: corrupt cache payload (missing or wrong-typed fields/edges) auto-repairs; corrupt manifest does not wedge invalidate
+        db_path = next(self.repo.parent.rglob("index.sqlite"))
+        for bad_payload in (
+            '[[{}],[],""]',
+            '[[{"kind":"fn","q":"f","name":"f","start":1,"end":2,"sig":123,"doc":null,"parent":[]}],[[1,2,3,4]],""]',
+        ):
+            with closing(sqlite3.connect(db_path)) as db, db:
+                db.execute("UPDATE cache SET payload=? WHERE id=(SELECT id FROM cache LIMIT 1)", (bad_payload,))
+            self.assertIn("Cat", self.agent("symbols","--path","lib.py"))
+        with closing(sqlite3.connect(db_path)) as db, db:
+            db.execute("INSERT OR REPLACE INTO manifests(id, files) VALUES('corrupt-id', '{bad json')")
+        self.agent("index","invalidate")
+        with closing(sqlite3.connect(db_path)) as db:
+            self.assertIsNone(db.execute("SELECT 1 FROM manifests WHERE id='corrupt-id'").fetchone())
+
+        # 7. checks.py: reject node --test --require arbitrary module load
+        self.agent("run","--format","check","--","node","--test","--require","/tmp/evil.js","x.test.js",fail=True)
+
+        # 8. resume.py: null verification / null rounds in ledger do not crash log resume
+        cur_branch = self.call("git","rev-parse","--abbrev-ref","HEAD").strip()
+        subprocess.run([str(ROOT/"bin/branch"),"init","c","t"],cwd=self.repo,env=self.env,check=True,capture_output=True)
+        cur_ledger = next(p for p in (self.repo/"target/agent/branches").glob("*.json") if p != ledger)
+        cur_ledger.write_text(json.dumps({"branch":cur_branch,"head":self.sha,"verification":None,"rounds":None}))
+        out_res = self.agent("log","resume")
+        self.assertIn("candidate ", out_res)
+
+        # 9. artifacts.py: missing .raw, argv:[], log batch per-ID error isolation, single [partial capture] header
+        (self.repo/"ok.log").write_text("alpha\nbeta\n")
+        good_key = self.agent("log","import","ok.log","--kind","log").split("log=")[1].strip()
+        log_dir = next(self.repo.parent.rglob("agent-logs"))
+        good_json = next(log_dir.rglob(good_key + ".json"))
+        bad_id = "f"*32
+        (good_json.parent / f"{bad_id}.json").write_text(json.dumps({"complete":True,"hash":"0"*64,"status":"PASS","sha":self.sha,"argv":[],"lines":1,"bytes":1}))
+        list_out = self.agent("log","list")
+        self.assertIn(good_key, list_out)
+        self.assertIn(f"{bad_id} skipped:", list_out)
+        batch_out = self.agent("log","batch",bad_id,f"{good_key}:1-1")
+        self.assertIn("error:", batch_out)
+        self.assertIn("1: alpha", batch_out)
+        rec_dir = self.repo / "target/agent-records"
+        rec_dir.mkdir(parents=True, exist_ok=True)
+        rec_row = (json.dumps({"sessionID":"local","worktree":str(self.repo.resolve()),"ts":1,"tool":"shell","capture":"partial","output":"a\nb\nc\n"})+"\n").encode()
+        rec_key = hashlib.sha256(rec_row).hexdigest()[:32]
+        (rec_dir/"local.jsonl").write_bytes(rec_row)
+        rec_out = self.agent("log","read",rec_key,"--kind","record","--handoff","local")
+        self.assertEqual(rec_out.count("[partial capture]"), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

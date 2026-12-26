@@ -118,9 +118,9 @@ def replay(root: Path, work: Path) -> None:
     else:
         recovery.append(call(agent,"log","find","stride","--kind","record"))
         key = recovery[-1].split(b":")[0].decode()
-    recovery.append(call(agent,"log","read",key,"--kind","record"))
+    recovery.append(call(agent,"log","read",key,"1-1","--kind","record"))
     report("resume",start,*recovery)
-    assert recovery[-1] == ("1: stride 42"+"λ"*600+"\n").encode()
+    assert recovery[-1] == b"1: stride 42 a.txt\n"
     print("stub",len(stub),"bytes")
 
 

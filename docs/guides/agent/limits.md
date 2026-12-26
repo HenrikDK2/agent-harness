@@ -20,4 +20,4 @@ Cut results name odd hidden lines or failures. Edits that break syntax add `new 
 
 On supported hosts, optional schemas stay in host order. `bin/agent tools search models` lists candidates; `bin/agent tools load opencode_models` selects one callable tool per session and role after permission checks.
 
-Native reads still execute. Identical visible rereads share a receipt. Overlapping open-ended reads may cite exact numbered lines in the latest visible read, with their own recovery ID.
+Native reads still execute. Identical visible rereads share a receipt; slightly changed rereads emit a compact unified diff against the latest visible read (capped streak). Overlapping open-ended reads may cite exact numbered lines in the latest visible read, with their own recovery ID.

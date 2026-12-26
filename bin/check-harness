@@ -441,7 +441,15 @@ for name, number, setting in (("THRESHOLD", "300_000", "autoCompactWindow: 30000
         errors.append(f"number parity mismatch: {name} is not {number} in logic.ts and opencode.md")
     if setting is not None and setting not in claude_cfg_sources:
         errors.append(f"number parity mismatch: Claude Code does not set {setting}")
-if "HAIKU_THRESHOLD = 90_000" not in logic_text or "90_000" not in opencode_doc or "90_000" not in metrics_text:
+anthropic_doc = (root / "docs/agents/providers/anthropic.md").read_text(encoding="utf-8")
+if (
+    "HAIKU_THRESHOLD = 90_000" not in logic_text
+    or "90_000" not in opencode_doc
+    or "90_000" not in metrics_text
+    or '"autoCompactWindow": 90000' not in install_text
+    or "autoCompactWindow: 90000" not in claude_cfg_sources
+    or "90k" not in anthropic_doc
+):
     errors.append("number parity mismatch: 90k Haiku cliff threshold")
 if cfg.get("tool_output", {}).get("max_lines") != 400 or "MAX_LINES=400" not in agent_text:
     errors.append("number parity mismatch: 400 max lines")

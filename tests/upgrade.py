@@ -223,7 +223,7 @@ def test_local_compaction(base: Path) -> None:
     (repo/".claude").mkdir()
     (repo/".claude/settings.json").write_text("{}")
     file = repo/".claude/settings.local.json"
-    haiku = {"claude-haiku-5-5": {"autoCompactWindow": 100000}}
+    haiku = {"claude-haiku-5-5": {"autoCompactWindow": 90000}}
 
     def start(**extra: str) -> None:
         env = {k: v for k, v in os.environ.items() if k not in ("CLAUDE_CODE_REMOTE", "HARNESS_CLOUD")}
@@ -240,7 +240,7 @@ def test_local_compaction(base: Path) -> None:
     start()
     merged = json.loads(file.read_text())
     assert merged == {"model": "opus", "autoCompactWindow": 300000, "modelSettings": {
-        "claude-haiku-5-5": {"autoCompactWindow": 100000, "effortLevel": "low"}}}, merged
+        "claude-haiku-5-5": {"autoCompactWindow": 90000, "effortLevel": "low"}}}, merged
     for kept in ('{"autoCompactWindow": 500000}', "{not json", "[]"):
         file.write_text(kept)
         start()
@@ -255,7 +255,7 @@ def test_settings(repo: Path, hook: Path, stock: bytes) -> None:
             "list_computer_folders", "request_computer_folder")]
     keys = {"skillListingMaxDescChars": 120, "disableClaudeAiConnectors": True, "enableArtifact": False,
             "enableWorkflows": False, "autoCompactWindow": 400000,
-            "modelSettings": {"claude-haiku-5-5": {"autoCompactWindow": 100000}}}
+            "modelSettings": {"claude-haiku-5-5": {"autoCompactWindow": 90000}}}
     data = json.loads(stock)
     assert keys.items() <= data.items() and data["permissions"] == {"deny": deny}
     assert data["env"] == {"CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH": "2"}  # lets a worker start its scout
@@ -386,7 +386,78 @@ def test_grill_me(base: Path) -> None:
         assert all((own/path).read_bytes() == data for path, data in files.items())
 
 
+def test_hardening(base: Path) -> None:
+    """Installer --global guards/escaping, sync-harness no-EOL workflows, and doctor nested symlinks."""
+    # 1. --global cannot be combined with --update or --opencode
+    for combo in (("--global", "--update"), ("--global", "--opencode")):
+        p = subprocess.run(["sh", str(ROOT/"install.sh"), *combo], cwd=base, capture_output=True, text=True)
+        assert p.returncode == 2, (combo, p.returncode, p.stderr)
+
+    # 2. --global escapes newlines and quotes in HOME when writing ~/.gemini/config/hooks.json
+    home = base / "home'with\nnewline"
+    home.mkdir()
+    p = subprocess.run(["sh", str(ROOT/"install.sh"), "--global"], cwd=base,
+                       env=dict(os.environ, HOME=str(home), HARNESS_REPO=str(ROOT)),
+                       capture_output=True, text=True)
+    assert p.returncode == 0, (p.stdout, p.stderr)
+    hooks = json.loads((home/".gemini/config/hooks.json").read_text(encoding="utf-8"))
+    assert "agent-harness-sync" in hooks and hooks["agent-harness-sync"]["SessionStart"]
+
+    # 3. sync-harness preserves heading from a workflow file without a trailing newline
+    wf_repo = base / "no-eol-wf"
+    wf_repo.mkdir()
+    run(wf_repo, "git", "init", "-q")
+    (wf_repo/".agent/workflows").mkdir(parents=True)
+    (wf_repo/".agent/workflows/sample.md").write_bytes(b"# No Newline Title")
+    subprocess.run([str(ROOT/"bin/sync-harness")], cwd=wf_repo,
+                   env=dict(os.environ, AGENT_HARNESS_NO_SYNC="1"), check=True, capture_output=True)
+    assert "No Newline Title" in (wf_repo/".agent/workflows/sample.md").read_text(encoding="utf-8")
+
+    # 4. harness-doctor flags nested symlinks inside .opencode/compact/ even when diff -qr matches bytes
+    doc_repo = base / "doctor-link"
+    doc_repo.mkdir()
+    run(doc_repo, "git", "init", "-q", "-b", "main")
+    run(doc_repo, "env", f"HARNESS_REPO={ROOT}", "sh", "-s", "--", "--opencode",
+        script=(ROOT/"install.sh").read_bytes())
+    src_sub = doc_repo / ".agent-harness/.opencode/compact/sub"
+    dst_sub = doc_repo / ".opencode/compact/sub"
+    src_sub.mkdir()
+    dst_sub.mkdir()
+    (src_sub/"same.ts").write_text("export const x = 1\n")
+    (dst_sub/"same.ts").symlink_to(src_sub/"same.ts")
+    p_doc = subprocess.run([str(ROOT/"bin/harness-doctor")], cwd=doc_repo,
+                           capture_output=True, text=True)
+    assert p_doc.returncode != 0 and "link:sub" in p_doc.stdout, (p_doc.returncode, p_doc.stdout, p_doc.stderr)
+
+    # 5. claude-lookups.mjs caches stripped .mjs under XDG_CACHE_HOME and safely falls back on symlinked cache dir
+    cache_ok = base / "hook-cache-ok"
+    payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": "rg foo README.md"}, "cwd": str(ROOT)})
+    for _ in range(2):
+        p_hook = subprocess.run(["node", str(ROOT/"bin/claude-lookups.mjs")], cwd=ROOT, input=payload,
+                                env=dict(os.environ, CLAUDE_PROJECT_DIR=str(ROOT), XDG_CACHE_HOME=str(cache_ok)),
+                                capture_output=True, text=True)
+        assert p_hook.returncode == 2 and "bin/agent" in p_hook.stderr, (p_hook.returncode, p_hook.stderr)
+    cached_files = list((cache_ok / "agent-peek/claude-lookups").rglob("lookups.mjs"))
+    assert len(cached_files) == 1, cached_files
+    cache_sym = base / "hook-cache-sym"
+    cache_sym.mkdir()
+    target_dir = base / "hook-sym-target"
+    target_dir.mkdir()
+    (cache_sym / "agent-peek").symlink_to(target_dir)
+    p_sym = subprocess.run(["node", str(ROOT/"bin/claude-lookups.mjs")], cwd=ROOT, input=payload,
+                           env=dict(os.environ, CLAUDE_PROJECT_DIR=str(ROOT), XDG_CACHE_HOME=str(cache_sym)),
+                           capture_output=True, text=True)
+    assert p_sym.returncode == 2 and "bin/agent" in p_sym.stderr and list(target_dir.iterdir()) == []
+    cache_ww = base / "hook-cache-ww"
+    (cache_ww / "agent-peek").mkdir(parents=True)
+    os.chmod(cache_ww / "agent-peek", 0o777)
+    p_ww = subprocess.run(["node", str(ROOT/"bin/claude-lookups.mjs")], cwd=ROOT, input=payload,
+                          env=dict(os.environ, CLAUDE_PROJECT_DIR=str(ROOT), XDG_CACHE_HOME=str(cache_ww)),
+                          capture_output=True, text=True)
+    assert p_ww.returncode == 2 and not (cache_ww / "agent-peek/claude-lookups").exists()
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp, ThreadPoolExecutor() as pool:
-        for done in [pool.submit(test, Path(tmp)) for test in (test_update, test_grill_me, test_local_compaction)]:
+        for done in [pool.submit(test, Path(tmp)) for test in (test_update, test_grill_me, test_local_compaction, test_hardening)]:
             done.result()
