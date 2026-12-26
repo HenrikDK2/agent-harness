@@ -536,3 +536,19 @@ test("overlap elides only long matching runs, preserving changes, unread rows an
   const tiny = Array(30).fill("a")
   assert.equal(trimOverlapRead(numbered(1,tiny), [numbered(1,tiny.slice(0,20))], "recover"), undefined)
 })
+
+test("exit 1 only means no matches for a plain bin/agent find with no diagnostic", () => {
+  const failed = (command:string,output="",exit=1) =>
+    isToolFailure({status:"completed",result:{metadata:{exit}}},output,true,command)
+  for (const option of ["","--as=grep ","--as=rg ","--as=fgrep ","--as=egrep ","--as=git grep "]) {
+    const command = "bin/agent find " + option + "abc ."
+    for (const output of ["","(no output)\nExit code: 1","agent: no matches\n"])
+      assert.equal(failed(command,output),false)
+    for (const output of ["usage: bin/agent","agent: path not found","agent: no matches\nerror"])
+      assert.equal(failed(command,output),true)
+    assert.equal(failed(command,"",2),true)
+  }
+  for (const command of ["bin/agent find","bin/agent find --as=find x","rg x","bin/agent find x; exit 1",
+    "bin/agent find x && pwd","bin/agent find x || false","bin/agent find x | false","bin/agent find $(exit 1)"])
+    assert.equal(failed(command),true,command)
+})

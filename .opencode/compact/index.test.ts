@@ -596,3 +596,91 @@ test("four disjoint pages survive parallel appends and policy duplicates expire 
   assert.match(await read("updated",1,30,30,"docs/agents/a.md"), /^Read file/)
   assert.match(await read("ordinary",31,30,999), /^\[unchanged/)
 })
+
+async function deliverySession(t: import("node:test").TestContext) {
+  const dir = mkdtempSync(path.join(tmpdir(), "idx-delivery-"))
+  t.after(() => rmSync(dir, {recursive:true, force:true}))
+  t.mock.method(console, "log", () => {})
+  const {hooks, cleanup} = await loadPlugin({cwd:dir})
+  t.after(cleanup)
+  const messages: {role:string; content:{id:string; name:string; result:{type:string; value:string}}[]}[] = []
+  const context = (sessionID="delivery") => hooks["session.context"]({sessionID, messages})
+  let next = 0
+  const send = async (tool:string, input:Record<string,unknown>, text:string, exit=0, sessionID="delivery") => {
+    const id = String(++next)
+    const event = {tool, input, callID:id, sessionID, status:"completed",
+      result:{content:[{type:"text",text}],metadata:{truncated:false,exit}}}
+    await hooks["tool.execute.after"](event)
+    const value = event.result.content[0]!.text
+    messages.push({role:"tool",content:[{id,name:tool,result:{type:"text",value}}]})
+    return value
+  }
+  return {dir, messages, context, send}
+}
+
+test("bare and headed agent reads share verified rows with native reads in the correct workdir", async t => {
+  const {context,send} = await deliverySession(t)
+  const lines = Array.from({length:60}, (_,i) => "sample ".repeat(6) + i)
+  const native = makeRead("src/file",1,lines)
+  const bare = native.split("\n").slice(1).join("\n") + "\n"
+  const sub = bare.split("\n").slice(5,45).join("\n")
+  await send("read",{path:"src/file"},native)
+  await context()
+  const shell = (command:string,text:string,workdir="src",exit=0) => send("shell",{command,workdir},text,exit)
+  assert.match(await shell("bin/agent read ./file 1-60",bare), /^\[unchanged/)
+  assert.match(await shell("bin/agent read file 6-45",sub), /lines 7-44: see latest retained read/)
+  assert.match(await shell("bin/agent read file:6-45","@ file\n"+sub+"\nextra"), /see latest retained read.*\n45: .*\nextra$/)
+  assert.equal(await shell("bin/agent read file 6-45",sub,"other"),sub)
+  assert.equal(await shell("bin/agent read file 6-45",sub,"src",1),sub)
+  for (const command of ["bin/agent read --as=cat file","bin/agent read file 6-45; echo","bin/agent read file 6-46"])
+    assert.equal(await shell(command,sub),sub)
+  const changed = sub.replace("20: ","20:  ")
+  assert.equal(await shell("bin/agent read file 6-45",changed),changed)
+  const mixed = "@ file\n" + sub + "\n@ other\n1: anything"
+  assert.equal(await shell("bin/agent read file 6-45",mixed),mixed)
+  await shell("bin/agent read other 1-60","@ other\n"+bare)
+  await context()
+  assert.match(await shell("bin/agent read other 6-45",sub), /see latest retained/)
+  assert.match(await send("read",{path:"src/other",offset:6},makeRead("src/other",6,lines.slice(5,45))), /see latest retained/)
+})
+
+test("only complete, successful, visible lookups in the same session deduplicate", async t => {
+  const {send,context,messages} = await deliverySession(t)
+  for (const command of ["git status -s","git diff --stat","git show HEAD","bin/agent find 'term' src",
+    "bin/agent outline a","bin/agent symbol f","bin/agent section f","bin/agent crates",""]) {
+    const tool = command ? "shell" : "webfetch"
+    const raw = command + "é".repeat(101)
+    const run = (text=raw,exit=0,session="delivery") => send(tool,{command},text,exit,session)
+    assert.equal(await run(),raw)
+    await context()
+    assert.match(await run(),/^\[unchanged;/)
+    assert.equal(await run(raw,1),raw)
+    assert.equal(await run(raw,0,"other"),raw)
+    assert.equal(await run(raw+"!"),raw+"!")
+    messages[0]!.content[0]!.result.value += " changed"
+    await context()
+    assert.equal(await run(),raw)
+    messages.length = 0
+    await context()
+  }
+  for (const command of ["git status | wc","git diff >log","git show && echo","git add x","bin/agent log read id"]) {
+    const raw = "x".repeat(201)
+    await send("shell",{command},raw)
+    await context()
+    assert.equal(await send("shell",{command},raw),raw)
+  }
+})
+
+test("long Markdown points to the exact full archive, with up to 60 numbered headings", async t => {
+  const {dir,send} = await deliverySession(t)
+  const markdown = Array.from({length:61},(_,i) => `## Head ${i}\n${"é".repeat(150)}\n`).join("")
+  const toc = await send("webfetch",{},markdown)
+  const archive = readFileSync(path.join(dir,"target","agent-records","delivery.jsonl"),"utf8")
+  const receipt = createHash("sha256").update(archive).digest("hex").slice(0,32)
+  assert.equal(JSON.parse(archive).output,markdown)
+  assert.equal(toc.split("\n")[0],`[markdown 122 lines, ${Buffer.byteLength(markdown)} bytes; full: bin/agent log read ${receipt} --kind record; search: bin/agent log find QUERY ${receipt} --kind record]`)
+  assert.equal(toc.split("\n").length,61)
+  assert.ok(toc.endsWith("119: ## Head 59"))
+  for (const raw of ["# x\n".repeat(5).padEnd(8000), "# x\n".repeat(4).padEnd(8001), ("# "+"x".repeat(1500)+"\n").repeat(6)])
+    assert.equal(await send("webfetch",{},raw), raw)
+})

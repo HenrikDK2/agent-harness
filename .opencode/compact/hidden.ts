@@ -6,7 +6,7 @@ const MAX_CHARS = 160
 const MAX_DIFF = 20_000
 const FAILING = /\b(?:error|fail(?:ed|ure)?|panic(?:ked)?|exception|traceback|fatal)\b|\b[A-Z]\w*Error\b/i
 
-const splitSingleCommand = (command: string): string[] | null => {
+export const splitSingleCommand = (command: string): string[] | null => {
   const tokens: string[] = []
   let i = 0
   const len = command.length

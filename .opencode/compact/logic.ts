@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto"
+import { splitSingleCommand } from "./hidden.ts"
 
 export const THRESHOLD = 300_000
 export const CLOUD_THRESHOLD = 400_000
@@ -162,10 +163,17 @@ export const isToolFailure = (
   event: ToolAfterEvent | null | undefined,
   output: string,
   inspectOutput = true,
+  command?: unknown,
 ): boolean => {
   if (event?.status === "error" || Boolean(event?.error)) return true
   if (!inspectOutput) return false
   const exit = (event?.result as {metadata?:{exit?:unknown}})?.metadata?.exit
+  if (exit === 1 && typeof command === "string" &&
+      ["", "(no output)\nExit code: 1", "agent: no matches"].includes(output.trim())) {
+    const words = splitSingleCommand(command)
+    if (words?.[0] === "bin/agent" && words[1] === "find" && words[2] &&
+        (!words[2].startsWith("--as") || /^--as=(?:rg|grep|egrep|fgrep|git)$/.test(words[2]) && words.length > 3)) return false
+  }
   if (typeof exit === "number") return exit !== 0
   return EXEC_FAILURE_RE.test(output) || UPPER_FAIL_RE.test(output)
 }
@@ -246,6 +254,30 @@ const DIFF_STUB_RE = /^Read file (.+), lines ([1-9]\d*)-([1-9]\d*)\n\[diff vs re
 
 export const isDiffStub = (text: string): boolean => DIFF_STUB_RE.test(text)
 
+export function readOnlyCommand(command: unknown): boolean {
+  if (typeof command !== "string") return false
+  const words = splitSingleCommand(command)
+  if (!words) return false
+  if (words[0] === "bin/agent") return /^(find|outline|symbol|section|crates)$/.test(words[1] ?? "")
+  if (words[0] !== "git" || words.some(word => /^--(?:output(?:=|$)|ext-diff$|exec-path)/.test(word))) return false
+  let i = 1
+  while (words[i] === "--no-pager" || words[i] === "-C") i += words[i] === "-C" ? 2 : 1
+  return /^(status|diff|show)$/.test(words[i] ?? "")
+}
+
+function markdownContents(text: string, receipt: string, recover: string): string | undefined {
+  if (text.length <= 8_000) return
+  const rows: string[] = []
+  let count = 0
+  for (const line of text.replace(/\n$/, "").split("\n")) {
+    count++
+    if (rows.length < 60 && /^#{1,3} /.test(line)) rows.push(`${count}: ${line}`)
+  }
+  if (rows.length < 5) return
+  const toc = `[markdown ${count} lines, ${Buffer.byteLength(text)} bytes; full: ${recover}; search: bin/agent log find QUERY ${receipt} --kind record]\n${rows.join("\n")}`
+  if (toc.length * 4 < text.length) return toc
+}
+
 // Only reduce simple, complete text. Never summarize explicit evidence retrieval,
 // mixed content, diagnostics or calls whose exit status is unknown.
 // Extra trailing text blocks appended by execute.after (lookup/enclosing/hidden/skipped notes)
@@ -260,14 +292,21 @@ export function firstDelivery(
   coveringRead?: string | readonly string[],
   diffBase?: string,
   diffStreak = 0,
+  agentRead?: NumberedRead,
 ): string | undefined {
   if (!receipt || !/^[a-f0-9]{32}$/.test(receipt) || !result || typeof result !== "object") return
   const {content,metadata} = result as {content?: TextBlock[]; metadata?: {exit?: number; truncated?: boolean}}
   if (!Array.isArray(content) || content.length < 1 || content[0]?.type !== "text" ||
-      content[0].text !== text || !isWholeResult(tool,{result},text)) return
+      content[0].text !== text || hasPartialFlags({result})) return
+  if (tool === "webfetch" && metadata?.exit !== undefined && metadata.exit !== 0) return
+  if (tool === "shell" && !agentRead) agentRead = parseAgentRead(command,text)
+  const lookup = tool === "shell" && metadata?.exit === 0 && (agentRead || readOnlyCommand(command))
+  if (!isWholeResult(tool,{result},text) && !(metadata?.truncated === undefined && (lookup || tool === "webfetch"))) return
   if (content.some(block => block?.type !== "text" || typeof block.text !== "string")) return
   const recover = `bin/agent log read ${receipt} --kind record`
-  if (tool === "read" && duplicate && text.length > 120) return `[unchanged; ${recover}]`
+  if (duplicate && ((tool === "read" || agentRead && lookup) && text.length > 120 ||
+      (lookup || tool === "webfetch") && Buffer.byteLength(text) > 200)) return `[unchanged; ${recover}]`
+  if (tool === "webfetch") return markdownContents(text,receipt,recover)
   if (tool === "shell" && text.length >= MASK_MIN_CHARS && metadata?.exit === 0 && typeof command === "string" &&
       GIT_LIST_RE.test(command)) {
     const grouped = groupPaths(text)
@@ -276,13 +315,13 @@ export function firstDelivery(
   const commitLog = tool === "shell" && metadata?.exit === 0 && typeof command === "string" && GIT_COMMIT_LOG_RE.test(command)
   const isLogCmd = commitLog && /\blog --oneline\b/.test(command)
   const skipDiag = commitLog && (!isLogCmd || isOnelineLog(text))
-  if (tool === "read" && coveringRead) {
+  if ((tool === "read" || lookup && agentRead) && coveringRead) {
     const covers = typeof coveringRead === "string" ? [coveringRead] : coveringRead
-    if (text.length >= MASK_MIN_CHARS) for (const cover of covers) {
-      const sub = retainedTail(text, cover, recover)
+    for (const cover of covers) {
+      const sub = retainedTail(text, cover, recover, agentRead)
       if (sub) return sub
     }
-    const overlap = trimOverlapRead(text, covers, recover)
+    const overlap = tool === "read" && trimOverlapRead(text, covers, recover)
     if (overlap) return overlap
   }
   if (tool === "read" && diffBase && diffStreak < MAX_DIFF_STREAK && text.length >= DIFF_STUB_MIN_CHARS) {
@@ -327,6 +366,40 @@ export function parseNumberedRead(text: string): NumberedRead | undefined {
   return { path: match[1]!, header: match[0], start, end, raw, footer }
 }
 
+/** A single contiguous range. Keep shell notes only when the requested bounds are exact. */
+export function parseAgentRead(command: unknown, text: string): NumberedRead | undefined {
+  if (typeof command !== "string" || /[\r\n`$]/.test(command)) return
+  const words = splitSingleCommand(command)
+  if (words?.[0] !== "bin/agent" || words[1] !== "read" || !words[2] || words[2].startsWith("-")) return
+  const header = /^@ (.+)\n/.exec(text)
+  const spec = header && /^(.+):(\d+-\d+)$/.exec(words[2])
+  const file = spec?.[1] ?? words[2]
+  if (header && header[1] !== file || /[*?[\]{}~]/.test(file)) return
+  const args = spec ? [spec[2]!, ...words.slice(3)] : words.slice(3)
+  const range = args.length ? /^([1-9]\d*)-([1-9]\d*)$/.exec(args.join("-")) : undefined
+  if (args.length && !range) return
+  const prefix = header?.[0] ?? ""
+  const rows = text.slice(prefix.length).split("\n")
+  const start = Number(range?.[1] ?? (header && /^([1-9]\d*): /.exec(rows[0]!)?.[1]) ?? 1)
+  const raw: string[] = []
+  for (const row of rows) {
+    const number = `${start + raw.length}: `
+    if (!row.startsWith(number)) break
+    raw.push(row.slice(number.length))
+  }
+  const end = start + raw.length - 1
+  if (!raw.length || !Number.isSafeInteger(end) || range && end !== Number(range[2])) return
+  const notes = rows.slice(raw.length)
+  if (notes.some(row => /^(?:@ |\d+: )/.test(row) || row && !range)) return
+  return {path:file, header:prefix, start, end, raw, footer: notes.length ? "\n" + notes.join("\n") : ""}
+}
+
+/** Represent verified shell rows in the same format as a native cover. */
+export function numberedCover(page: NumberedRead, file: string): string {
+  return `Read file ${file}, lines ${page.start}-${page.end}\n` +
+    page.raw.map((line,i) => `${page.start+i}: ${line}`).join("\n")
+}
+
 /** Whether a read shows every line that its header names. The host also calls a page truncated when the file goes on. */
 export const isCompleteNumberedRead = (output: string): boolean => parseNumberedRead(output) !== undefined
 
@@ -352,13 +425,18 @@ export const isWholeResult = (tool: string, event: ToolAfterEvent, output: strin
 
 // Strict suffix or interior sub-range of a visible native read. Compare the entire
 // numbered slice, including whitespace, before referring to an earlier span.
-function retainedTail(text: string, prior: string, recover: string): string | undefined {
-  const now = parseNumberedRead(text)
+function retainedTail(text: string, prior: string, recover: string, agentRead?: NumberedRead): string | undefined {
+  const now = agentRead ?? parseNumberedRead(text)
   const old = parseNumberedRead(prior)
   if (!now || !old || now.path !== old.path) return
   const {start, end, raw} = now
-  if (start < old.start || end > old.end || (start === old.start && end === old.end) || end - start < 4) return
+  if (start < old.start || end > old.end) return
   if (raw.some((line, i) => line !== old.raw[start - old.start + i])) return
+  if (start === old.start && end === old.end) {
+    if (agentRead && text.length > 120) return `${now.header}[unchanged; ${recover}]${now.footer}`
+    return
+  }
+  if (end-start < 4 || text.length < MASK_MIN_CHARS) return
   const result = `${now.header}${start}: ${raw[0]}\n[lines ${start+1}-${end-1}: see latest retained read ${old.start}-${old.end}; ${recover}]\n${end}: ${raw.at(-1)}${now.footer}`
   if (result.length + MASK_MIN_CHARS / 2 < text.length) return result
 }

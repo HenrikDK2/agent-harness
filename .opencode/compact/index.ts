@@ -21,6 +21,9 @@ import {
   isWholeResult,
   nativeReadRange,
   parseNumberedRead,
+  parseAgentRead,
+  numberedCover,
+  readOnlyCommand,
   noticeHash,
   placeNotices,
   setBounded,
@@ -71,6 +74,8 @@ type ReadEvidence = {
   hash: string
   visible: boolean
   policy: boolean
+  tool: string
+  command?: string
   pathHash?: string
   span?: {start:number; end:number}
   cover?: string
@@ -732,7 +737,7 @@ export default Plugin.define({
       const whole = isExecTool(tool) && event.status === "completed" ? wholeDiff(input?.command,event.result) : undefined
       if (whole) event.result = whole as typeof event.result
       const output = extractToolOutput(event)
-      const failed = isToolFailure(event, output, isExecTool(tool))
+      const failed = isToolFailure(event, output, isExecTool(tool), input?.command)
 
       const isSubagentTool = tool === "subagent" || tool === "task"
       if (isSubagentTool && failed && isQuotaOrRateLimitError(output)) {
@@ -792,15 +797,23 @@ export default Plugin.define({
       try {
         const id = callID(event)
         const capture = captureKind(event,output)
-        const file = tool === "read" && typeof input?.path === "string" && id && !failed && capture === "host"
-          ? path.resolve(directory, input.path) : undefined
+        const eligible = id && !failed && capture === "host" && event.status === "completed"
+        const exit = (event.result as {metadata?:{exit?:unknown}})?.metadata?.exit
+        const shell = eligible && tool === "shell" && exit === 0
+        const command = shell && typeof input?.command === "string" ? input.command : undefined
+        const agentRead = command ? parseAgentRead(command, output) : undefined
+        const cwd = typeof input?.workdir === "string" ? path.resolve(directory,input.workdir) : directory
+        const file = agentRead ? path.resolve(cwd,agentRead.path) :
+          eligible && tool === "read" && typeof input?.path === "string" ? path.resolve(directory, input.path) : undefined
         const policy = !!file && /(^|\/)(?:AGENTS\.md|CLAUDE\.md|docs\/agents\/.*)$/.test(file)
         const revision = sessionHarnessSha.get(sessionID)
-        const parsed = file && input ? parseNumberedRead(output) : undefined
+        const parsed = agentRead ?? (file && input ? parseNumberedRead(output) : undefined)
         const pathHash = file && digest(file)
-        const key = file && input ? digest(parsed ? [file, parsed.start, parsed.end] : nativeReadRange(input)) : undefined
-        const span = parsed && input && Object.keys(input).every(k => k === "path" || k === "offset" || k === "limit") &&
-          parsed.path === input.path && parsed.start === (input.offset ?? 1)
+        const exact = eligible && (tool === "webfetch" && (exit === undefined || exit === 0) || command && readOnlyCommand(command)) && Buffer.byteLength(output) > 200
+        const key = file && input ? digest(parsed ? [file, parsed.start, parsed.end] : nativeReadRange(input)) :
+          exact ? digest([tool, output]) : undefined
+        const span = parsed && input && (agentRead || Object.keys(input).every(k => k === "path" || k === "offset" || k === "limit") &&
+          parsed.path === input.path && parsed.start === (input.offset ?? 1))
           ? {start:parsed.start, end:parsed.end} : undefined
         // Share one map across parallel appends. A compaction or invalidation
         // during the write must never put the discarded map back.
@@ -825,11 +838,18 @@ export default Plugin.define({
         const covers = span && !duplicate ? [...seen.values()].filter(entry =>
           entry.pathHash === pathHash && entry.cover && entry.span &&
           entry.span.start <= span.end && entry.span.end >= span.start) : []
-        const covering = covers.find(entry => entry.span!.start === span!.start ||
-          entry.span!.start <= span!.start && entry.span!.end >= span!.end)
+        const covering = covers.find(entry => entry.tool === "read" && (entry.span!.start === span!.start ||
+          entry.span!.start <= span!.start && entry.span!.end >= span!.end))
+        // Match relative spellings only after verifying the resolved path hash.
+        const visible = covers.map(entry => {
+          if (!agentRead && entry.tool === "read") return entry.cover!
+          const page = parseNumberedRead(entry.cover!)!
+          return numberedCover(page, parsed!.path)
+        })
         const text = firstDelivery(
           tool, input?.command, event.result, output, receipt,
-          Boolean(duplicate), covers.map(entry => entry.cover!), covering?.cover, covering?.diffStreak ?? 0,
+          Boolean(duplicate) || tool === "read" && visible.some((page,i) => covers[i]!.tool === "shell" && page === output),
+          visible, covering?.cover, covering?.diffStreak ?? 0, agentRead,
         )
         if (text) {
           if (covering && isDiffStub(text)) covering.diffStreak = (covering.diffStreak ?? 0) + 1
@@ -839,7 +859,7 @@ export default Plugin.define({
           event.result = {...event.result,content:[{type:"text",text},...existing]}
           setBounded(lastSavedChars,sessionID,(lastSavedChars.get(sessionID) ?? 0)+output.length-text.length)
         } else if (key && id && !duplicate) {
-          setBounded(seen,key,{id,hash:digest(output),pathHash,policy,span,visible:false})
+          setBounded(seen,key,{id,tool,command:agentRead ? command : undefined,hash:digest(output),pathHash,policy,span,visible:false})
         }
       } catch (error) {
         console.error(`[agent-compact] record write failed for ${sessionID}`, error)
@@ -952,13 +972,14 @@ export default Plugin.define({
           for (const part of message.content) {
             if (!part || typeof part !== "object") continue
             const entry = byId.get(part.id)
-            if (entry && part.name === "read" && part.result?.type === "text" && typeof part.result.value === "string") {
+            if (entry && part.name === entry.tool && part.result?.type === "text" && typeof part.result.value === "string") {
               entry.visible = entry.hash === digest(part.result.value)
               const span = entry.span
               if (entry.visible && entry.pathHash && span) {
                 const previous = covers.get(entry.pathHash) ?? []
                 const disjoint = previous.filter(old => old.span!.end < span.start || old.span!.start > span.end)
-                entry.cover = part.result.value
+                const page = entry.command && parseAgentRead(entry.command,part.result.value)
+                entry.cover = page ? numberedCover(page, page.path) : part.result.value
                 disjoint.push(entry)
                 setBounded(covers, entry.pathHash, disjoint.slice(-MAX_COVERS_PER_FILE), MAX_COVER_FILES)
               }
