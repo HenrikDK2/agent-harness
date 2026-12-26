@@ -806,8 +806,119 @@ def _git_head_fallback(harness_dir):
         return None
 
 
-def _is_hex_sha(text):
-    return len(text) in (40, 64) and all(c in "0123456789abcdef" for c in text)
+def _is_hex_sha_bytes(data):
+    return len(data) == 40 and all(48 <= b <= 57 or 97 <= b <= 102 for b in data)
+
+
+def _read_regular_bytes(path, limit=65536):
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return None
+    if (st.st_mode & 0o170000) != 0o100000 or st.st_size > limit:
+        return None
+    try:
+        with open(path, "rb") as fh:
+            return fh.read(limit + 1)
+    except OSError:
+        return None
+
+
+def _read_single_line_bytes(path, limit=8192):
+    raw = _read_regular_bytes(path, limit)
+    if raw is None or len(raw) > limit:
+        return None
+    line = raw.rstrip(b"\r\n")
+    if not line or b"\n" in line or b"\r" in line or b"\0" in line:
+        return None
+    return line
+
+
+def _is_bare_git_dir(path):
+    return (
+        os.path.isfile(os.path.join(path, "HEAD"))
+        and os.path.isdir(os.path.join(path, "objects"))
+        and os.path.isdir(os.path.join(path, "refs"))
+    )
+
+
+def _valid_fast_git_config(common_dir, git_dir):
+    if not (os.path.isdir(os.path.join(common_dir, "objects")) and os.path.isdir(os.path.join(common_dir, "refs"))):
+        return False
+    if git_dir != common_dir and os.path.lexists(os.path.join(git_dir, "config.worktree")):
+        return False
+    raw = _read_regular_bytes(os.path.join(common_dir, "config"), 65536)
+    if raw is None or len(raw) > 65536:
+        return False
+    for raw_line in raw.splitlines():
+        line = raw_line.strip().lower()
+        if not line or line[0] in (35, 59):
+            continue
+        if line.startswith((b"[include", b"[extensions")):
+            return False
+        if b"=" in line:
+            key, val = line.split(b"=", 1)
+            key = key.strip()
+            val = val.split(b"#", 1)[0].split(b";", 1)[0].strip()
+            if key == b"bare" and val != b"false":
+                return False
+            if key == b"worktree":
+                return False
+            if key == b"repositoryformatversion" and val != b"0":
+                return False
+        else:
+            key_only = line.split(b"#", 1)[0].split(b";", 1)[0].strip()
+            if key_only == b"bare":
+                return False
+    return True
+
+
+def _resolve_dotgit(repo_dir):
+    dotgit = os.path.join(repo_dir, ".git")
+    try:
+        st = os.lstat(dotgit)
+    except OSError:
+        return None
+    mode = st.st_mode & 0o170000
+    if mode == 0o120000:
+        return None
+    if mode == 0o040000:
+        if os.path.lexists(os.path.join(dotgit, "commondir")):
+            return None
+        git_dir = common_dir = dotgit
+    elif mode == 0o100000:
+        ptr = _read_single_line_bytes(dotgit)
+        if ptr is None or not ptr.startswith(b"gitdir:"):
+            return None
+        raw_dir = os.fsdecode(ptr[7:].strip())
+        if not raw_dir:
+            return None
+        git_dir = os.path.realpath(raw_dir if os.path.isabs(raw_dir) else os.path.join(repo_dir, raw_dir))
+        if not os.path.isdir(git_dir):
+            return None
+        cpath = os.path.join(git_dir, "commondir")
+        if os.path.lexists(cpath):
+            craw_b = _read_single_line_bytes(cpath)
+            if craw_b is None:
+                return None
+            craw = os.fsdecode(craw_b.strip())
+            common_dir = os.path.realpath(craw if os.path.isabs(craw) else os.path.join(git_dir, craw))
+            if not os.path.isdir(common_dir):
+                return None
+        else:
+            common_dir = git_dir
+        if os.path.basename(common_dir) != ".git":
+            return None
+    else:
+        return None
+    if not _valid_fast_git_config(common_dir, git_dir):
+        return None
+    head = _read_single_line_bytes(os.path.join(git_dir, "HEAD"), 1024)
+    if head is None:
+        return None
+    if not ((head.startswith(b"ref: ") and head[5:].strip().startswith(b"refs/")) or _is_hex_sha_bytes(head)):
+        return None
+    return git_dir, common_dir, head
 
 
 def _fast_git_roots():
@@ -819,103 +930,56 @@ def _fast_git_roots():
     except OSError:
         return None
     while True:
-        if os.path.basename(cur) == ".git":
+        if os.path.basename(cur) == ".git" or _is_bare_git_dir(cur):
             return None
         dotgit = os.path.join(cur, ".git")
-        try:
-            st = os.lstat(dotgit)
-        except OSError:
+        if not os.path.lexists(dotgit):
             parent = os.path.dirname(cur)
             if parent == cur:
                 return None
             cur = parent
             continue
-        mode = st.st_mode & 0o170000
-        if mode == 0o120000:
+        resolved = _resolve_dotgit(cur)
+        if resolved is None:
             return None
-        if mode == 0o040000:
-            return cur, cur
-        if mode == 0o100000:
-            try:
-                with open(dotgit, "r", encoding="utf-8") as fh:
-                    ptr = fh.read().strip()
-            except OSError:
-                return None
-            if not ptr.startswith("gitdir:"):
-                return None
-            raw_dir = ptr[7:].strip()
-            git_dir = os.path.realpath(raw_dir if os.path.isabs(raw_dir) else os.path.join(cur, raw_dir))
-            try:
-                with open(os.path.join(git_dir, "commondir"), "r", encoding="utf-8") as fh:
-                    craw = fh.read().strip()
-                common_dir = os.path.realpath(craw if os.path.isabs(craw) else os.path.join(git_dir, craw))
-            except OSError:
-                common_dir = git_dir
-            common_root = os.path.dirname(common_dir) if os.path.basename(common_dir) == ".git" else cur
-            return cur, common_root
-        return None
+        _, common_dir, _ = resolved
+        return cur, os.path.dirname(common_dir)
 
 
 def _fast_head_sha(repo_dir):
     for var in _GIT_ENV_OVERRIDES:
         if var in os.environ:
             return None
-    dotgit = os.path.join(repo_dir, ".git")
-    try:
-        st = os.lstat(dotgit)
-    except OSError:
+    resolved = _resolve_dotgit(repo_dir)
+    if resolved is None:
         return None
-    mode = st.st_mode & 0o170000
-    if mode == 0o120000:
-        return None
-    if mode == 0o040000:
-        git_dir = common_dir = dotgit
-    elif mode == 0o100000:
-        try:
-            with open(dotgit, "r", encoding="utf-8") as fh:
-                ptr = fh.read().strip()
-        except OSError:
+    git_dir, common_dir, head = resolved
+    if head.startswith(b"ref: "):
+        ref_bytes = head[5:].strip()
+        if b".." in ref_bytes or b"\0" in ref_bytes:
             return None
-        if not ptr.startswith("gitdir:"):
-            return None
-        raw_dir = ptr[7:].strip()
-        git_dir = os.path.realpath(raw_dir if os.path.isabs(raw_dir) else os.path.join(repo_dir, raw_dir))
-        try:
-            with open(os.path.join(git_dir, "commondir"), "r", encoding="utf-8") as fh:
-                craw = fh.read().strip()
-            common_dir = os.path.realpath(craw if os.path.isabs(craw) else os.path.join(git_dir, craw))
-        except OSError:
-            common_dir = git_dir
-    else:
-        return None
-    try:
-        with open(os.path.join(git_dir, "HEAD"), "r", encoding="utf-8") as fh:
-            head = fh.read().strip()
-    except OSError:
-        return None
-    if head.startswith("ref: "):
-        ref_name = head[5:].strip()
-        for base in (git_dir, common_dir) if common_dir != git_dir else (git_dir,):
+        ref_fs = os.fsdecode(ref_bytes)
+        bases = (git_dir, common_dir) if common_dir != git_dir else (git_dir,)
+        for base in bases:
+            line = _read_single_line_bytes(os.path.join(base, ref_fs), 256)
+            if line is not None and _is_hex_sha_bytes(line):
+                return line.decode("ascii")
+        for base in bases:
+            packed = os.path.join(base, "packed-refs")
+            if not os.path.isfile(packed):
+                continue
             try:
-                with open(os.path.join(base, ref_name), "r", encoding="utf-8") as fh:
-                    sha = fh.read().strip()
-                if _is_hex_sha(sha):
-                    return sha
-            except OSError:
-                pass
-        for base in (git_dir, common_dir) if common_dir != git_dir else (git_dir,):
-            try:
-                with open(os.path.join(base, "packed-refs"), "r", encoding="utf-8", errors="replace") as fh:
+                with open(packed, "rb") as fh:
                     for line in fh:
-                        if not line or line[0] in "#^":
+                        if not line or line[0] in (35, 94):
                             continue
-                        parts = line.rstrip("\r\n").split(" ", 1)
-                        if len(parts) == 2 and parts[1] == ref_name and _is_hex_sha(parts[0]):
-                            return parts[0]
+                        parts = line.rstrip(b"\r\n").split(b" ", 1)
+                        if len(parts) == 2 and parts[1] == ref_bytes and _is_hex_sha_bytes(parts[0]):
+                            return parts[0].decode("ascii")
             except OSError:
-                pass
+                return None
         return None
-    return head if _is_hex_sha(head) else None
+    return head.decode("ascii") if _is_hex_sha_bytes(head) else None
 
 
 def main(argv=None):

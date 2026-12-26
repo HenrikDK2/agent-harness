@@ -416,12 +416,29 @@ class CapturePerf(unittest.TestCase):
             out_u = checks.summary(py, "pytest", meta_u)
             self.assertEqual(out_u, ["5: FAILED a.py::test_a - assert 1 == 2"])
 
-            # 3. Cargo post-strip trailing spaces parity (NUL and ANSI-only lines).
+            # 3. Unicode case-folding failures (FAİLURE / FAıLURE) must never falsely PASS.
+            for word in ("FA\u0130LURE", "FA\u0131LURE"):
+                uf = t / "unicode_fail.raw"
+                uf.write_text(f"{word}: boom\nRan 1 test in 0.01s\n\nOK\n", encoding="utf-8")
+                meta_uf = {"timeout": False, "exit": 0}
+                out_uf = checks.summary(uf, "unittest", meta_uf)
+                self.assertEqual(meta_uf["status"], "FAILED", (word, meta_uf))
+                self.assertTrue(any(word in row for row in out_uf), out_uf)
+
+            # 4. Cargo post-strip trailing spaces, trailing-space arrow excerpts, and chunk-boundary successors.
             for raw in (b"  \x00\n", b"  \x1b[0m\n"):
                 p = t / "ctrl.raw"
                 self.assertEqual(summarize(p, raw)[1], ["excerpt:", "1:   "])
+            arrow_p = t / "arrow.raw"
+            _, arrow_out = summarize(arrow_p, b"  --> \n" * 12 + b"  --> src/real.rs:10\n", code=1)
+            self.assertEqual(arrow_out, ["13:   --> src/real.rs:10"])
+            pad_line = b"debug " + b"x" * 100 + b"\n"
+            chunk_n = cargo._CHUNK_BYTES // len(pad_line)
+            bnd_p = t / "boundary.raw"
+            _, bnd_out = summarize(bnd_p, pad_line * chunk_n + b"error[E0308]: bad\n  --> src/b.rs:5:1\n", code=1)
+            self.assertTrue(any("src/b.rs:5:1" in row for row in bnd_out), bnd_out)
 
-            # 4. Digest fast-prefix skip must not break `failures:` indented name suppression.
+            # 5. Digest fast-prefix skip preserves `failures:` suppression, ANSI-split sections, and bounds NOISE.match.
             dlog = (
                 "---- my_test stdout ----\n"
                 "thread 'my_test' panicked at src/lib.rs:9:1:\nboom\n"
@@ -432,6 +449,20 @@ class CapturePerf(unittest.TestCase):
             rep = digest.report(dlog, ["cargo", "test"], 101, "a" * 32)
             self.assertFalse(any("Checking_test" in r for r in rep), rep)
             self.assertTrue(any("boom" in r for r in rep), rep)
+            ansi_split = (
+                "test foo ... FAILED\n"
+                "--\x1b[0m-- foo stdout ----\n"
+                "thread 'foo' panicked at src/lib.rs:1:1:\nerr\n"
+                "test result: FAILED. 0 passed; 1 failed; 0 ignored;\n"
+            )
+            rep_ansi = digest.report(ansi_split, ["cargo", "test"], 101, "a" * 32)
+            self.assertFalse(any("test foo ... FAILED" in r for r in rep_ansi), rep_ansi)
+            self.assertTrue(any("---- foo stdout ----" in r for r in rep_ansi), rep_ansi)
+            noisy = "   Compiling crate_x v0.1.0\n" * 2500 + "test t_ok ... ok\n" * 2500 + "test result: ok. 2500 passed; 0 failed; 0 ignored;\n"
+            with patch.object(digest, "NOISE", wraps=digest.NOISE) as noise_re:
+                rep_n = digest.report(noisy, ["cargo", "test"], 0, "a" * 32)
+                self.assertEqual(rep_n[0], f"PASS exit=0 passed=2500 failed=0 log={'a'*32}")
+                self.assertLessEqual(noise_re.match.call_count, 5)
 
     def test_fast_git_discovery_and_batch_directory_work(self):
         import io, subprocess
@@ -458,6 +489,105 @@ class CapturePerf(unittest.TestCase):
                 patch.object(artifacts, "directory", wraps=artifacts.directory) as dir_fn:
             list(artifacts.rows(SimpleNamespace(args=["batch", "a"*32, "b"*32, "c"*32], handoff="s", kind="")))
             self.assertEqual(dir_fn.call_count, 1)
+
+    def test_git_discovery_edge_cases_and_non_repo_batch(self):
+        import io, subprocess
+        import branch
+        orig_cwd = os.getcwd()
+        with TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            try:
+                # 1. Malformed and bare repositories must be rejected identically to git rev-parse.
+                malformed = t / "malformed"
+                (malformed / ".git").mkdir(parents=True)
+                (malformed / ".git/HEAD").write_text("ref: refs/heads/main\n")
+                os.chdir(malformed)
+                self.assertIsNone(artifacts.fast_git_info())
+                self.assertIsNone(branch._fast_git_info())
+                with self.assertRaises(ValueError):
+                    list(artifacts.rows(SimpleNamespace(args=["list"], handoff="", kind="", sha="", path="", scope="")))
+                with patch.object(sys, "stderr", io.StringIO()):
+                    self.assertEqual(branch.main(["status"]), 2)
+
+                bare = t / "bare.git"
+                subprocess.run(["git", "init", "--bare", "-q", str(bare)], check=True)
+                os.chdir(bare)
+                self.assertIsNone(artifacts.fast_git_info())
+                self.assertIsNone(branch._fast_git_info())
+                with self.assertRaises(ValueError):
+                    list(artifacts.rows(SimpleNamespace(args=["list"], handoff="", kind="", sha="", path="", scope="")))
+
+                # Bare repo inside a normal repo must NOT walk past the bare repo into the parent.
+                parent_repo = t / "parent_repo"
+                subprocess.run(["git", "init", "-q", "-b", "main", str(parent_repo)], check=True)
+                nested_bare = parent_repo / "nested.git"
+                subprocess.run(["git", "init", "--bare", "-q", str(nested_bare)], check=True)
+                os.chdir(nested_bare)
+                self.assertIsNone(artifacts.fast_git_info())
+                self.assertIsNone(branch._fast_git_info())
+
+                # 2. Separate Git metadata (--separate-git-dir) and core.worktree fall back to git cleanly.
+                sep_work = t / "sep_work"
+                sep_meta = t / "sep_meta"
+                subprocess.run(["git", "init", "-q", "-b", "main", "--separate-git-dir", str(sep_meta), str(sep_work)], check=True)
+                os.chdir(sep_work)
+                self.assertIsNone(artifacts.fast_git_info())
+                self.assertIsNone(branch._fast_git_info())
+                self.assertEqual(artifacts.directory("s").parent.name, artifacts.digest(os.fsencode(str(sep_work.resolve()))))
+
+                wt_repo = t / "wt_cfg"
+                subprocess.run(["git", "init", "-q", "-b", "main", str(wt_repo)], check=True)
+                with (wt_repo / ".git/config").open("a") as fh:
+                    fh.write("\tworktree = .\n")
+                os.chdir(wt_repo)
+                self.assertIsNone(artifacts.fast_git_info())
+                self.assertIsNone(branch._fast_git_info())
+
+                # 3. Branch/tag ambiguity must match `git rev-parse --abbrev-ref HEAD` (`heads/<name>`).
+                amb = t / "ambiguous"
+                subprocess.run(["git", "init", "-q", "-b", "feat", str(amb)], check=True)
+                subprocess.run(["git", "-C", str(amb), "config", "user.email", "t@example.org"], check=True)
+                subprocess.run(["git", "-C", str(amb), "config", "user.name", "T"], check=True)
+                (amb / "f.txt").write_text("hi\n")
+                subprocess.run(["git", "-C", str(amb), "add", "f.txt"], check=True)
+                subprocess.run(["git", "-C", str(amb), "commit", "-qm", "init"], check=True)
+                subprocess.run(["git", "-C", str(amb), "tag", "feat"], check=True)
+                os.chdir(amb)
+                info = artifacts.fast_git_info()
+                self.assertIsNotNone(info)
+                self.assertIsNone(info[2])
+                self.assertIsNone(branch._fast_branch_bytes(str(amb / ".git"), str(amb / ".git")))
+                bname, _ = branch._setup_ledger(str(amb), str(amb / "target/agent/branches"), "", (str(amb / ".git"), str(amb / ".git")))
+                self.assertEqual(bname, "heads/feat")
+
+                # 4. Invalid UTF-8 branch name and invalid UTF-8 worktree path must not raise UnicodeDecodeError.
+                bad_dir = os.fsdecode(os.fsencode(str(t)) + b"/bad-\xff-repo")
+                subprocess.run(["git", "init", "-q", "-b", "main", bad_dir], check=True)
+                subprocess.run(["git", "-C", bad_dir, "config", "user.email", "t@example.org"], check=True)
+                subprocess.run(["git", "-C", bad_dir, "config", "user.name", "T"], check=True)
+                with open(os.path.join(bad_dir, "f.txt"), "w") as fh:
+                    fh.write("x\n")
+                subprocess.run(["git", "-C", bad_dir, "add", "f.txt"], check=True)
+                subprocess.run(["git", "-C", bad_dir, "commit", "-qm", "init"], check=True)
+                subprocess.run(["git", "-C", bad_dir, "checkout", "-q", "-b", os.fsdecode(b"br-\xff-name")], check=True)
+                os.chdir(bad_dir)
+                err_buf = io.StringIO()
+                with patch.object(sys, "stderr", err_buf):
+                    rc = branch.main(["status"])
+                self.assertEqual(rc, 1)
+                self.assertIn("no ledger", err_buf.getvalue())
+
+                # 5. Non-repo `log batch` yields per-ID errors with exit 0 instead of raising before iterating IDs.
+                non_repo = t / "outside"
+                non_repo.mkdir()
+                os.chdir(non_repo)
+                batch_out = list(artifacts.rows(SimpleNamespace(args=["batch", "a"*32, "b"*32], handoff="", kind="")))
+                self.assertEqual(batch_out[0], "@ " + "a"*32)
+                self.assertTrue(batch_out[1].startswith("error: "), batch_out)
+                self.assertEqual(batch_out[2], "@ " + "b"*32)
+                self.assertTrue(batch_out[3].startswith("error: "), batch_out)
+            finally:
+                os.chdir(orig_cwd)
 
 
 if __name__=="__main__":

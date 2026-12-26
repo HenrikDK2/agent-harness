@@ -511,11 +511,32 @@ test("pytest capture excludes configuration overrides, plugins and explicit outp
   }
 })
 
-test("fillNames fast path skips '='-free commands and sticky scanning matches multi-stage redirects", () => {
+test("fillNames fast path skips '='-free commands with 0 slices and sticky scanning bounds slices on multi-stage redirects", () => {
   const plain = "git status && cargo test -p core"
-  assert.equal(fillNames(plain), plain)
-  assert.equal(fillNames("F=src/a.py; sed -i s/a/b/ $F"), "F=src/a.py; sed -i s/a/b/ src/a.py")
   const longChain = Array.from({ length: 15 }, (_, i) => `echo step_${i} >/dev/null`).join(" && ") + " && cat > out.txt <<EOF\nhi\nEOF"
-  assert.deepEqual(checkInspection("shell", { command: longChain }, true), { blocked: false, files: ["out.txt"] })
+  const origSlice = String.prototype.slice
+  let plainSlices = 0
+  let chainSlices = 0
+  String.prototype.slice = function (this: string, ...args: Parameters<String["slice"]>) {
+    plainSlices++
+    return origSlice.apply(this, args)
+  }
+  try {
+    assert.equal(fillNames(plain), plain)
+  } finally {
+    String.prototype.slice = origSlice
+  }
+  assert.equal(plainSlices, 0)
+  assert.equal(fillNames("F=src/a.py; sed -i s/a/b/ $F"), "F=src/a.py; sed -i s/a/b/ src/a.py")
+  String.prototype.slice = function (this: string, ...args: Parameters<String["slice"]>) {
+    chainSlices++
+    return origSlice.apply(this, args)
+  }
+  try {
+    assert.deepEqual(checkInspection("shell", { command: longChain }, true), { blocked: false, files: ["out.txt"] })
+  } finally {
+    String.prototype.slice = origSlice
+  }
+  assert.ok(chainSlices <= 60, `expected <=60 slice calls, got ${chainSlices}`)
   assert.equal(checkInspection("shell", { command: longChain }, false).blocked, true)
 })

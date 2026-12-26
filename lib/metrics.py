@@ -120,7 +120,7 @@ def _extract_row(r):
         comp = 1
     else:
         comp = 0
-        if comp_val is not None and comp_val is not False:
+        if comp_val not in (None, False):
             bad_fields += 1
 
     stuck_val = rget("stuck")
@@ -128,7 +128,7 @@ def _extract_row(r):
         stuck = 1
     else:
         stuck = 0
-        if stuck_val is not None and stuck_val is not False:
+        if stuck_val not in (None, False):
             bad_fields += 1
 
     rate = usage.rates(rget("model"), ctx, rget("cacheTtl"))

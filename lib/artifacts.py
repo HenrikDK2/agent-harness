@@ -231,15 +231,13 @@ def rows(a, *, _folder=None):
         from copy import copy
         if len(args)>32:
             raise ValueError("at most 32 IDs")
-        shared = directory(a.handoff) if not a.kind else None
+        shared, shared_err = _batch_dir(a.handoff) if not a.kind else (None, None)
         for key in args:
-            part = copy(a)
-            part.args = ["read",*key.split(":")]
+            part = copy(a); part.args = ["read",*key.split(":")]
             yield "@ "+key
-            try:
-                yield from rows(part, _folder=shared)
-            except (OSError,ValueError) as error:
-                yield f"error: {error}"
+            if shared_err is not None: yield f"error: {shared_err}"; continue
+            try: yield from rows(part, _folder=shared)
+            except (OSError,ValueError) as error: yield f"error: {error}"
         return
     if op=="import" and len(args)==1:
         kind = a.kind or {".log":"log",".txt":"log",".out":"log",".json":"json",
@@ -378,32 +376,137 @@ def cache_home():
     return Path(base)
 
 
-def _is_hex_sha(text):
-    return len(text) in (40, 64) and all(ch in "0123456789abcdef" for ch in text)
+def _batch_dir(handoff):
+    try:
+        return directory(handoff), None
+    except (OSError, ValueError) as error:
+        return None, error
 
 
-def _read_ref_sha(git_dir, common_dir, ref_name):
+def _is_hex_sha_bytes(data):
+    return len(data) == 40 and all(48 <= b <= 57 or 97 <= b <= 102 for b in data)
+
+
+def _read_regular_bytes(path, limit=65536):
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return None
+    if (st.st_mode & 0o170000) != 0o100000 or st.st_size > limit:
+        return None
+    try:
+        with open(path, "rb") as fh:
+            return fh.read(limit + 1)
+    except OSError:
+        return None
+
+
+def _read_single_line_bytes(path, limit=8192):
+    raw = _read_regular_bytes(path, limit)
+    if raw is None or len(raw) > limit:
+        return None
+    line = raw.rstrip(b"\r\n")
+    if not line or b"\n" in line or b"\r" in line or b"\0" in line:
+        return None
+    return line
+
+
+def _is_bare_git_dir(path):
+    return (
+        os.path.isfile(os.path.join(path, "HEAD"))
+        and os.path.isdir(os.path.join(path, "objects"))
+        and os.path.isdir(os.path.join(path, "refs"))
+    )
+
+
+def _valid_fast_git_config(common_dir, git_dir):
+    if not (os.path.isdir(os.path.join(common_dir, "objects")) and os.path.isdir(os.path.join(common_dir, "refs"))):
+        return False
+    if git_dir != common_dir and os.path.lexists(os.path.join(git_dir, "config.worktree")):
+        return False
+    raw = _read_regular_bytes(os.path.join(common_dir, "config"), 65536)
+    if raw is None or len(raw) > 65536:
+        return False
+    for raw_line in raw.splitlines():
+        line = raw_line.strip().lower()
+        if not line or line[0] in (35, 59):
+            continue
+        if line.startswith((b"[include", b"[extensions")):
+            return False
+        if b"=" in line:
+            key, val = line.split(b"=", 1)
+            key = key.strip()
+            val = val.split(b"#", 1)[0].split(b";", 1)[0].strip()
+            if key == b"bare" and val != b"false":
+                return False
+            if key == b"worktree":
+                return False
+            if key == b"repositoryformatversion" and val != b"0":
+                return False
+        else:
+            key_only = line.split(b"#", 1)[0].split(b";", 1)[0].strip()
+            if key_only == b"bare":
+                return False
+    return True
+
+
+def _read_ref_sha_and_ambiguous(git_dir, common_dir, ref_bytes):
+    if not ref_bytes or b".." in ref_bytes or b"\0" in ref_bytes:
+        return None, True
     bases = (git_dir, common_dir) if common_dir != git_dir else (git_dir,)
+    sha_bytes = None
+    ref_fs = os.fsdecode(ref_bytes)
     for base in bases:
-        try:
-            with open(os.path.join(base, ref_name), "r", encoding="utf-8") as fh:
-                sha = fh.read().strip()
-            if _is_hex_sha(sha):
-                return sha
-        except OSError:
-            pass
-    for base in bases:
-        try:
-            with open(os.path.join(base, "packed-refs"), "r", encoding="utf-8", errors="replace") as fh:
-                for line in fh:
-                    if not line or line[0] in "#^":
-                        continue
-                    parts = line.rstrip("\r\n").split(" ", 1)
-                    if len(parts) == 2 and parts[1] == ref_name and _is_hex_sha(parts[0]):
-                        return parts[0]
-        except OSError:
-            pass
-    return None
+        line = _read_single_line_bytes(os.path.join(base, ref_fs), 256)
+        if line is not None and _is_hex_sha_bytes(line):
+            sha_bytes = line
+            break
+    short = ref_bytes[11:] if ref_bytes.startswith(b"refs/heads/") else None
+    ambiguous = False
+    conflict_refs = None
+    if short is not None:
+        if not short or short == b"HEAD" or short.startswith((b"heads/", b"tags/", b"remotes/", b"refs/")):
+            ambiguous = True
+        else:
+            short_fs = os.fsdecode(short)
+            for base in bases:
+                if (
+                    os.path.lexists(os.path.join(base, short_fs))
+                    or os.path.lexists(os.path.join(base, "refs", short_fs))
+                    or os.path.lexists(os.path.join(base, "refs", "tags", short_fs))
+                    or os.path.lexists(os.path.join(base, "refs", "remotes", short_fs))
+                    or os.path.lexists(os.path.join(base, "refs", "remotes", short_fs, "HEAD"))
+                ):
+                    ambiguous = True
+                    break
+            if not ambiguous:
+                conflict_refs = (
+                    b"refs/" + short,
+                    b"refs/tags/" + short,
+                    b"refs/remotes/" + short,
+                    b"refs/remotes/" + short + b"/HEAD",
+                )
+    if sha_bytes is None or conflict_refs is not None:
+        for base in bases:
+            packed = os.path.join(base, "packed-refs")
+            if not os.path.isfile(packed):
+                continue
+            try:
+                with open(packed, "rb") as fh:
+                    for line in fh:
+                        if not line or line[0] in (35, 94):
+                            continue
+                        parts = line.rstrip(b"\r\n").split(b" ", 1)
+                        if len(parts) != 2 or not _is_hex_sha_bytes(parts[0]):
+                            continue
+                        rname = parts[1]
+                        if sha_bytes is None and rname == ref_bytes:
+                            sha_bytes = parts[0]
+                        if conflict_refs is not None and rname in conflict_refs:
+                            ambiguous = True
+            except OSError:
+                return None, True
+    return (sha_bytes.decode("ascii") if sha_bytes is not None else None), ambiguous
 
 
 def fast_git_info(start_dir=None):
@@ -416,7 +519,7 @@ def fast_git_info(start_dir=None):
     except OSError:
         return None
     while True:
-        if os.path.basename(cur) == ".git":
+        if os.path.basename(cur) == ".git" or _is_bare_git_dir(cur):
             return None
         dotgit = os.path.join(cur, ".git")
         try:
@@ -431,38 +534,54 @@ def fast_git_info(start_dir=None):
         if mode == 0o120000:
             return None
         if mode == 0o040000:
+            if os.path.lexists(os.path.join(dotgit, "commondir")):
+                return None
             git_dir = common_dir = dotgit
         elif mode == 0o100000:
-            try:
-                with open(dotgit, "r", encoding="utf-8") as fh:
-                    ptr = fh.read().strip()
-            except OSError:
+            ptr = _read_single_line_bytes(dotgit)
+            if ptr is None or not ptr.startswith(b"gitdir:"):
                 return None
-            if not ptr.startswith("gitdir:"):
+            raw_dir = os.fsdecode(ptr[7:].strip())
+            if not raw_dir:
                 return None
-            raw_dir = ptr[7:].strip()
             git_dir = os.path.realpath(raw_dir if os.path.isabs(raw_dir) else os.path.join(cur, raw_dir))
-            try:
-                with open(os.path.join(git_dir, "commondir"), "r", encoding="utf-8") as fh:
-                    craw = fh.read().strip()
+            if not os.path.isdir(git_dir):
+                return None
+            cpath = os.path.join(git_dir, "commondir")
+            if os.path.lexists(cpath):
+                craw_b = _read_single_line_bytes(cpath)
+                if craw_b is None:
+                    return None
+                craw = os.fsdecode(craw_b.strip())
                 common_dir = os.path.realpath(craw if os.path.isabs(craw) else os.path.join(git_dir, craw))
-            except OSError:
+                if not os.path.isdir(common_dir):
+                    return None
+            else:
                 common_dir = git_dir
+            if os.path.basename(common_dir) != ".git":
+                return None
         else:
             return None
-        try:
-            with open(os.path.join(git_dir, "HEAD"), "r", encoding="utf-8") as fh:
-                head = fh.read().strip()
-        except OSError:
+        if not _valid_fast_git_config(common_dir, git_dir):
+            return None
+        head = _read_single_line_bytes(os.path.join(git_dir, "HEAD"), 1024)
+        if head is None:
             return None
         branch = None
         head_sha = None
-        if head.startswith("ref: "):
-            ref_name = head[5:].strip()
-            head_sha = _read_ref_sha(git_dir, common_dir, ref_name)
-            if head_sha is not None and ref_name.startswith("refs/heads/"):
-                branch = ref_name[11:]
-        elif _is_hex_sha(head):
+        if head.startswith(b"ref: "):
+            ref_bytes = head[5:].strip()
+            if not ref_bytes.startswith(b"refs/"):
+                return None
+            head_sha, ambiguous = _read_ref_sha_and_ambiguous(git_dir, common_dir, ref_bytes)
+            if head_sha is not None and not ambiguous and ref_bytes.startswith(b"refs/heads/"):
+                try:
+                    branch = ref_bytes[11:].decode("utf-8")
+                except UnicodeDecodeError:
+                    branch = None
+        elif _is_hex_sha_bytes(head):
             branch = "HEAD"
-            head_sha = head
+            head_sha = head.decode("ascii")
+        else:
+            return None
         return cur, common_dir, branch, head_sha

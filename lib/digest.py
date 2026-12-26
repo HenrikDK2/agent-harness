@@ -221,12 +221,21 @@ def fit(kept,key):
 def report(text, argv, code, key):
     if _CTRL_STR.search(text) is None:
         lines = text.split("\n")
+        has_section = "---- " in text
     elif "\x1b" in text:
-        ansi_sub, ctrl = ANSI.sub, _CTRL
-        lines = [ansi_sub("",line) if "\x1b" in line else line.translate(ctrl) for line in text.split("\n")]
+        if "\x1b]" in text:
+            clean = ANSI.sub("", text)
+            lines = clean.split("\n")
+            has_section = "---- " in clean
+        else:
+            ansi_sub, ctrl = ANSI.sub, _CTRL
+            lines = [ansi_sub("",line) if "\x1b" in line else line.translate(ctrl) for line in text.split("\n")]
+            has_section = True
     else:
-        lines = text.translate(_CTRL).split("\n")
-    total,kept = digest(lines,lint="clippy" in argv,_has_section="---- " in text)
+        clean = text.translate(_CTRL)
+        lines = clean.split("\n")
+        has_section = "---- " in clean
+    total,kept = digest(lines,lint="clippy" in argv,_has_section=has_section)
     rows = fit(kept,key)
     tested = argv[1:2]==["test"] or "nextest" in argv
     ran = total["passed"]+total["failed"]

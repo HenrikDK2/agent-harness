@@ -190,6 +190,15 @@ class Storms(unittest.TestCase):
                  patch.object(sys, "stdout", io.StringIO()):
                 metrics.main()
                 self.assertEqual(sum_fn.call_count, 4)
+        # 3. Legacy zero values for compacted/stuck must not be counted as invalid fields.
+        b = metrics.new_bucket()
+        metrics.add_row(b, dict(
+            model="anthropic/claude-sonnet-5-6", input=10, output=5, cacheRead=100,
+            cacheWrite=0, context=110, maskedChars=0, compacted=0, stuck=0,
+        ))
+        self.assertEqual(b["bad_fields"], 0)
+        self.assertEqual(b["comp"], 0)
+        self.assertEqual(b["stuck"], 0)
 
 
 if __name__=="__main__":

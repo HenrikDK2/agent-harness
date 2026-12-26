@@ -217,11 +217,13 @@ const diffSummary = (full: string): string => {
 }
 
 // Numbers, hashes and spacing vary from line to line. The rest is a line's shape.
-const HEX_OR_NUM = /\b[0-9a-f]{7,}\b|\d+(?:\.\d+)?/gi
-const MULTI_WS = /[ \t]{2}|\t|\r|\f|\v|\u00a0/
+const HEX = /\b[0-9a-f]{7,}\b/gi
+const NUM = /\d+(?:\.\d+)?/g
+const MULTI_WS = /  |[^\S ]/
+const WS_RUN = /\s+/g
 const shape = (line: string): string => {
-  const masked = line.replace(HEX_OR_NUM, "#")
-  const norm = MULTI_WS.test(masked) ? masked.replace(/\s+/g, " ").trim() : masked.trim()
+  const masked = line.replace(HEX, "#").replace(NUM, "#")
+  const norm = MULTI_WS.test(masked) ? masked.replace(WS_RUN, " ").trim() : masked.trim()
   return norm.length > 200 ? norm.slice(0, 200) : norm
 }
 

@@ -239,15 +239,37 @@ test("a truncated diff that fits only after trimming retains mode, rename and al
   assert.equal(wholeDiff("git diff",{...result,metadata:{exit:1,truncated:true}}),undefined)
 })
 
-test("hiddenLines preserves hex/float shaping, blank-line skipping, and >8 rare early exit parity", () => {
-  const lines = Array.from({ length: 200 }, (_, i) =>
-    i % 10 === 0 ? "   " : `row hash=deadbeef${i.toString(16).padStart(2, "0")} val=${1234567 + i}.${i % 10} status=ok`,
-  )
-  lines[100] = "row hash=cafebabe00 val=9999999.9 status=BROKEN"
+test("hiddenLines preserves float/unicode-whitespace parity, skips blank-line shaping, and bounds replace work", () => {
+  // Floats with >=7 fractional digits shape identically to baseline (#.#), distinct from short floats (#).
+  const floatLines = Array.from({ length: 200 }, (_, i) => `ts=${1 + (i % 9)}.${(1234567 + i).toString()} ok`)
+  floatLines[100] = "ts=1.23 ok"
   assert.equal(
-    hiddenLines(lines.join("\n"), cut(lines), 0),
-    "[hidden lines 51-150: all alike except]\n101: row hash=cafebabe00 val=9999999.9 status=BROKEN",
+    hiddenLines(floatLines.join("\n"), cut(floatLines), 0),
+    "[hidden lines 51-150: all alike except]\n101: ts=1.23 ok",
   )
+  // Unicode whitespace (\u00a0, \u2000, \u3000) normalizes to a single ASCII space, matching regular rows.
+  const wsLines = Array.from({ length: 200 }, (_, i) =>
+    i % 3 === 0 ? `col\u2000val=${i}` : i % 3 === 1 ? `col\u3000val=${i}` : `col\u00a0val=${i}`,
+  )
+  wsLines[100] = "col val=999 BROKEN"
+  assert.equal(
+    hiddenLines(wsLines.join("\n"), cut(wsLines), 0),
+    "[hidden lines 51-150: all alike except]\n101: col val=999 BROKEN",
+  )
+  // Blank-heavy input skips shaping blank lines and avoids redundant whitespace regex passes (fails on baseline).
+  const blankHeavy = Array.from({ length: 200 }, (_, i) => (i % 4 === 0 ? `row val=${i} status=ok` : "   "))
+  let replaceCalls = 0
+  const origReplace = String.prototype.replace
+  String.prototype.replace = function (this: string, ...args: Parameters<String["replace"]>) {
+    replaceCalls++
+    return origReplace.apply(this, args as never)
+  }
+  try {
+    assert.equal(hiddenLines(blankHeavy.join("\n"), cut(blankHeavy), 0), "")
+  } finally {
+    String.prototype.replace = origReplace
+  }
+  assert.ok(replaceCalls <= 150, `expected <=150 replace calls, got ${replaceCalls}`)
   const manyRare = Array.from({ length: 200 }, (_, i) =>
     `unique_line_${String.fromCharCode(65 + (i % 26), 65 + (Math.floor(i / 26) % 26))}`,
   )

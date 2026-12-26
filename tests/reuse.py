@@ -204,7 +204,7 @@ class EdgeCases(Project):
             first = reuse.config(self.root)
             self.assertEqual(first, self.config)
             # Second read at the same HEAD must hit the cache with zero git subprocesses.
-            with patch.object(reuse, "git", side_effect=AssertionError("unexpected git call")):
+            with patch.object(subprocess, "run", side_effect=AssertionError("unexpected subprocess.run")):
                 self.assertEqual(reuse.config(self.root), self.config)
             # Advancing HEAD invalidates the cached config immediately.
             updated = {"checks": [{"run": command("test_b"), "only": ["src.py"]}]}
@@ -220,6 +220,34 @@ class EdgeCases(Project):
             with patch.dict(os.environ, {"XDG_CACHE_HOME": str(sym_cache)}):
                 self.assertEqual(reuse.config(self.root), updated)
             self.assertEqual(list(victim.iterdir()), [])
+
+    def test_concurrent_checkout_never_poisons_config_cache(self):
+        import sys
+        from unittest.mock import patch
+        sys.path.insert(0, str(AGENT.parents[1] / "lib"))
+        import reuse
+        # Commit A watches both src.py and extra.py; commit B narrows config to src.py only.
+        cfg_a = {"checks": [{"run": command("test_a"), "only": ["src.py", "extra.py"]}]}
+        cfg_b = {"checks": [{"run": command("test_a"), "only": ["src.py"]}]}
+        self.write("src.py", "x = 1\n")
+        self.write("extra.py", "y = 1\n")
+        self.write(".agent-checks.json", json.dumps(cfg_a))
+        self.commit()
+        sha_a = subprocess.check_output(["git", "-C", str(self.root), "rev-parse", "HEAD"], text=True).strip()
+        self.git("checkout", "-b", "narrow")
+        self.write(".agent-checks.json", json.dumps(cfg_b))
+        self.commit()
+        with tempfile.TemporaryDirectory() as cache, patch.dict(os.environ, {"XDG_CACHE_HOME": cache}):
+            # Simulate concurrent checkout: HEAD is on B while reading config for commit A.
+            self.assertEqual(reuse.config(self.root, head=sha_a), cfg_a)
+            # Return to commit A and verify A's config was not poisoned by B.
+            self.git("checkout", sha_a)
+            self.assertEqual(reuse.config(self.root), cfg_a)
+            key1 = reuse.fingerprint(command("test_a"), "bound", root=self.root)
+            self.assertTrue(key1)
+            self.write("extra.py", "y = 2\n")
+            key2 = reuse.fingerprint(command("test_a"), "bound", root=self.root)
+            self.assertNotEqual(key1, key2)
 
 
 if __name__=="__main__":

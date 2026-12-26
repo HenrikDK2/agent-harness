@@ -276,30 +276,30 @@ def summary(path: Path, kind: str, meta: dict[str,object]) -> list[str]:
     def scan_failures() -> list[int]:
         if not clean_text:
             return []
+        if not is_ascii:
+            return [i for i,s in enumerate(get_lines()) if _FAIL_LINE.search(s)]
         lo = clean_text.lower()
         present = [n for n in _FAIL_NEEDLES if n in lo]
         if not present:
             return []
-        if is_ascii:
-            cand_offs: set[int] = set()
-            tlen = len(clean_text)
-            for needle in present:
-                pos = lo.find(needle)
-                while pos >= 0:
-                    ls = clean_text.rfind("\n", 0, pos) + 1
-                    cand_offs.add(ls)
-                    ne = clean_text.find("\n", pos)
-                    if ne < 0:
-                        break
-                    pos = lo.find(needle, ne + 1)
-            matched_offs = []
-            fail_search = _FAIL_LINE.search
-            for ls in sorted(cand_offs):
-                le = clean_text.find("\n", ls)
-                if fail_search(clean_text[ls:tlen if le < 0 else le]):
-                    matched_offs.append(ls)
-            return _offsets_to_lines(clean_text, matched_offs)
-        return [i for i,s in enumerate(get_lines()) if _FAIL_LINE.search(s)]
+        cand_offs: set[int] = set()
+        tlen = len(clean_text)
+        for needle in present:
+            pos = lo.find(needle)
+            while pos >= 0:
+                ls = clean_text.rfind("\n", 0, pos) + 1
+                cand_offs.add(ls)
+                ne = clean_text.find("\n", pos)
+                if ne < 0:
+                    break
+                pos = lo.find(needle, ne + 1)
+        matched_offs = []
+        fail_search = _FAIL_LINE.search
+        for ls in sorted(cand_offs):
+            le = clean_text.find("\n", ls)
+            if fail_search(clean_text[ls:tlen if le < 0 else le]):
+                matched_offs.append(ls)
+        return _offsets_to_lines(clean_text, matched_offs)
 
     def count_warnings() -> int:
         if "warning" not in clean_text:
@@ -339,13 +339,16 @@ def summary(path: Path, kind: str, meta: dict[str,object]) -> list[str]:
                 count = int(match[1])
     elif kind=="tap":
         if "#" in clean_text or "ℹ" in clean_text:
-            totals = []
-            tlen = len(clean_text)
-            for ls in _find_line_starts(clean_text, ("# ", "ℹ ")):
-                le = clean_text.find("\n", ls)
-                m = _TAP_TOTAL_M.match(clean_text, ls, tlen if le < 0 else le)
-                if m:
-                    totals.append(m.groups())
+            if simple_nl:
+                totals = []
+                tlen = len(clean_text)
+                for ls in _find_line_starts(clean_text, ("# ", "ℹ ")):
+                    le = clean_text.find("\n", ls)
+                    m = _TAP_TOTAL_M.match(clean_text, ls, tlen if le < 0 else le)
+                    if m:
+                        totals.append(m.groups())
+            else:
+                totals = [m.groups() for line in get_lines() if (m := _TAP_TOTAL_M.fullmatch(line))]
         else:
             totals = []
         values = {name:value for _,name,value in totals}

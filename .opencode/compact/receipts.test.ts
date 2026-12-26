@@ -182,9 +182,20 @@ test("a whole page of a longer file is complete evidence; every other cut result
   for (const output of [page.replace("5-7", "5-8"), page + footer.replace("8]", "9]"), page + "\n[cut]", "ok"]) assert.equal(kind(output), "partial")
 })
 
-test("captureKind prefilter preserves case-insensitive marker detection across large outputs", () => {
+test("captureKind prefilter skips heavy truncation regex on plain outputs and preserves case-insensitive detection", () => {
   const pad = "normal output row\n".repeat(500)
-  assert.equal(captureKind({ status: "completed" }, pad), "host")
+  let heavyCalls = 0
+  const origTest = RegExp.prototype.test
+  RegExp.prototype.test = function (this: RegExp, input: string) {
+    if (this.source.includes("output truncated")) heavyCalls++
+    return origTest.call(this, input)
+  }
+  try {
+    assert.equal(captureKind({ status: "completed" }, pad), "host")
+  } finally {
+    RegExp.prototype.test = origTest
+  }
+  assert.equal(heavyCalls, 0)
   assert.equal(captureKind({ status: "completed" }, `${pad}Output Truncated\n`), "partial")
   assert.equal(captureKind({ status: "completed" }, `${pad}[PARTIAL TRUNCATED]\n`), "partial")
   assert.equal(captureKind({ status: "completed" }, `${pad}full OUTPUT SAVED TO /tmp/x.log\n`), "partial")

@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 import stat
 import subprocess
-from artifacts import cache_home, digest, fast_git_info, git
+from artifacts import cache_home, digest, fast_git_info, git, _default_git
 
 # Read from HEAD: an uncommitted edit must not narrow what counts.
 CONFIG = ".agent-checks.json"
@@ -19,7 +19,7 @@ MAX_SYMLINK_TARGET = 32*1024*1024
 
 
 def repo_root():
-    info = fast_git_info()
+    info = fast_git_info() if git is _default_git else None
     return Path(info[0]) if info is not None else Path(git("rev-parse","--show-toplevel").decode().rstrip("\n"))
 
 
@@ -346,29 +346,51 @@ def record(key,passed,sha,log,*,root=None):
         temporary.unlink(missing_ok=True)
 
 
+def _read_cache_json(cfg_dir, cache_file):
+    if cfg_dir.is_symlink() or cache_file.is_symlink():
+        return None
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    fd = os.open(cache_file, flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return None
+        with os.fdopen(fd, "rb", closefd=False) as fh:
+            return json.loads(fh.read())
+    finally:
+        os.close(fd)
+
+
 def _load_config(root, head):
-    if head is None and root is not None:
+    can_cache = git is _default_git and root is not None
+    if head is None and can_cache:
         info = fast_git_info(root)
         if info is not None:
             head = info[3]
     cache_file = None
-    if head and root is not None:
+    if can_cache and head:
         try:
             cfg_dir = cache_home()/"agent-passes"/"configs"
             cache_file = cfg_dir/(digest(os.fsencode(str(root)))+".json")
-            if not cfg_dir.is_symlink() and not cache_file.is_symlink():
-                cached = json.loads(cache_file.read_bytes())
-                if isinstance(cached,dict) and cached.get("head")==head and isinstance(cached.get("data"),dict):
-                    return cached["data"]
+            cached = _read_cache_json(cfg_dir, cache_file)
+            if isinstance(cached,dict) and cached.get("head")==head and isinstance(cached.get("data"),dict):
+                return cached["data"]
         except (OSError,ValueError):
             pass
+    # Always bind cached reads to the immutable commit SHA `head` (never mutable `HEAD`),
+    # so a concurrent checkout cannot poison commit A's cache entry with commit B's config.
+    ref = head if (can_cache and head) else "HEAD"
+    cacheable = False
     try:
-        args = ("-C",str(root),"show","HEAD:"+CONFIG) if root is not None else ("show","HEAD:"+CONFIG)
+        args = ("-C",str(root),"show",f"{ref}:{CONFIG}") if root is not None else ("show",f"{ref}:{CONFIG}")
         raw = json.loads(git(*args))
         data = raw if isinstance(raw,dict) else {}
-    except ValueError:
+        cacheable = True
+    except ValueError as err:
         data = {}
-    if cache_file is not None:
+        msg = str(err)
+        cacheable = bool(head and (f"in '{head}'" in msg or "JSON" in msg or "Expecting" in msg))
+    if cache_file is not None and cacheable:
         try:
             cfg_dir = cache_file.parent
             cfg_dir.mkdir(mode=0o700,parents=True,exist_ok=True)
