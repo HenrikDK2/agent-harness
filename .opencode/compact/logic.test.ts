@@ -5,6 +5,7 @@ import {
   HAIKU_THRESHOLD,
   applyUnifiedDiffStub,
   firstDelivery,
+  isCompleteNumberedRead,
   isDiffStub,
   THRESHOLD,
   buildStepMetric,
@@ -115,7 +116,9 @@ test("only complete, byte-identical numbered tails can point into a visible read
   assert.equal(send(tail,source),
     `Read file file.ts, lines 8-80\n${lines[7]}\n[lines 9-79: see latest retained read 1-80; bin/agent log read ${id} --kind record]\n${lines[79]}`)
   assert.equal(send(tail),undefined)
-  assert.equal(send(tail,source,true),undefined)
+  assert.equal(send(tail,source,true),send(tail,source),"a whole page of a longer file")
+  for (const flag of [{partial:true},{complete:false},{outputPath:"x"},{fullOutputPath:"x"}])
+    assert.equal(firstDelivery("read",null,{content:[{type:"text",text:tail}],metadata:{truncated:true,...flag}},tail,id,false,source),undefined)
   assert.equal(send(tail,source,false,""),undefined)
   assert.equal(send(tail,source.replace("2: value","3: value")),undefined)
   for (const change of [tail.replace("file.ts","other.ts"),tail.replace("8-80","8-79"),
@@ -448,4 +451,41 @@ test("a Claude model named without its vendor idles after five minutes", () => {
   for (const model of ["claude-agent/opus", "opus", "sonnet-5-6", "x/haiku#high", "Fable", "anthropic/claude-3"])
     assert.deepEqual([kind(model, 4), kind(model, 6)], ["warm", "idle"], model)
   for (const model of ["openai/gpt-6.2-sol", "google/gemini-helium"]) assert.deepEqual([kind(model, 6), kind(model, 31)], ["warm", "idle"], model)
+})
+
+const numbered = (start: number, rows: string[], file = "big.ts") =>
+  `Read file ${file}, lines ${start}-${start + rows.length - 1}\n${rows.map((row, i) => `${start + i}: ${row}`).join("\n")}`
+const more = (next: number) => `\n[Output truncated. Continue reading with offset: ${next}]`
+const rowsOf = (count: number, tag = "row") => Array.from({ length: count }, (_, i) => `export const ${tag}_${i} = "padding-${i}-value"`)
+const deliver = (text: string, covers?: string, truncated = false) =>
+  firstDelivery("read", null, { content: [{ type: "text", text }], metadata: { truncated } }, text, "f".repeat(32), false, covers, covers, 0)
+
+test("a numbered read is complete only with every line, and at most the host's own footer", () => {
+  const page = numbered(10, ["a", "", "[output truncated]", "Read file x, lines 1-2"])
+  assert.equal(isCompleteNumberedRead(page), true)
+  assert.equal(isCompleteNumberedRead(page + more(14)), true)
+  for (const text of [
+    "", "plain", page + more(13), page + more(15), page + "\n", page + more(14) + "\n", page + more(14) + more(14),
+    page + "\n[Output truncated.]", page + "\n... [truncated]", page.replace("11: ", "12: "), page.replace("10-13", "10-14"),
+    page.replace("\n11: ", ""), numbered(10, ["a"]).replace("10-10", "10-9"), page.replace("Read file", "Read files"),
+    page.replace("\n12: ", more(12) + "\n12: "),
+  ]) assert.equal(isCompleteNumberedRead(text), false, JSON.stringify(text.slice(-90)))
+})
+
+test("a page's footer survives a retained tail and a diff stub", () => {
+  const rows = rowsOf(80)
+  const base = numbered(1, rows) + more(81)
+  const tail = numbered(20, rows.slice(19, 60)) + more(61)
+  assert.equal(deliver(tail, base, true),
+    `Read file big.ts, lines 20-60\n20: ${rows[19]}\n[lines 21-59: see latest retained read 1-80; bin/agent log read ${"f".repeat(32)} --kind record]\n60: ${rows[59]}${more(61)}`)
+  const edited = [...rows]
+  edited[40] = "changed"
+  for (const prior of [base, numbered(1, rows)]) for (const text of [numbered(1, edited), numbered(1, edited) + more(81)]) {
+    const stub = deliver(text, prior, true)
+    assert.ok(stub && isDiffStub(stub))
+    assert.equal(applyUnifiedDiffStub(prior, stub), text)
+  }
+  // A footer with another number is not a footer, so the stub is not valid.
+  const stub = deliver(numbered(1, edited) + more(81), base, true)!
+  assert.equal(applyUnifiedDiffStub(base, stub.replace("offset: 81", "offset: 82")), undefined)
 })

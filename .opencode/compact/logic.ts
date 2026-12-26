@@ -58,6 +58,7 @@ export type StepMetric = {
 }
 
 export type ToolAfterEvent = {
+  tool?: string
   status?: string
   result?: unknown
   error?: unknown
@@ -263,16 +264,16 @@ export function firstDelivery(
   if (!receipt || !/^[a-f0-9]{32}$/.test(receipt) || !result || typeof result !== "object") return
   const {content,metadata} = result as {content?: TextBlock[]; metadata?: {exit?: number; truncated?: boolean}}
   if (!Array.isArray(content) || content.length < 1 || content[0]?.type !== "text" ||
-      content[0].text !== text || metadata?.truncated !== false) return
+      content[0].text !== text || !isWholeResult(tool,{result},text)) return
   if (content.some(block => block?.type !== "text" || typeof block.text !== "string")) return
   const recover = `bin/agent log read ${receipt} --kind record`
   if (tool === "read" && duplicate && text.length > 120) return `[unchanged; ${recover}]`
-  if (tool === "shell" && text.length >= MASK_MIN_CHARS && metadata.exit === 0 && typeof command === "string" &&
+  if (tool === "shell" && text.length >= MASK_MIN_CHARS && metadata?.exit === 0 && typeof command === "string" &&
       GIT_LIST_RE.test(command)) {
     const grouped = groupPaths(text)
     if (grouped && grouped.length <= GROUPED_MAX) return grouped.length < text.length ? grouped : undefined
   }
-  const commitLog = tool === "shell" && metadata.exit === 0 && typeof command === "string" && GIT_COMMIT_LOG_RE.test(command)
+  const commitLog = tool === "shell" && metadata?.exit === 0 && typeof command === "string" && GIT_COMMIT_LOG_RE.test(command)
   const isLogCmd = commitLog && /\blog --oneline\b/.test(command)
   const skipDiag = commitLog && (!isLogCmd || isOnelineLog(text))
   if (tool === "read" && coveringRead && text.length >= MASK_MIN_CHARS && !DIAGNOSTIC.test(text)) {
@@ -283,46 +284,77 @@ export function firstDelivery(
     const stub = unifiedDiffStub(text, diffBase, recover)
     if (stub) return stub
   }
-  if (tool !== "shell" || text.length < MASK_MIN_CHARS || metadata.exit !== 0 || typeof command !== "string") return
+  if (tool !== "shell" || text.length < MASK_MIN_CHARS || metadata?.exit !== 0 || typeof command !== "string") return
   if ((!skipDiag && DIAGNOSTIC.test(text)) || (!commitLog && !GIT_LIST_RE.test(command))) return
   const summary = `${text.slice(0,200)}\n[… ${text.length} chars total; ${recover} …]\n${text.slice(-160)}`
   return summary.length < text.length ? summary : undefined
 }
 
-function parseNumberedRead(text: string): { path: string; header: string; start: number; end: number; raw: string[] } | undefined {
+type NumberedRead = {
+  path: string
+  header: string
+  start: number
+  end: number
+  /** The lines without their numbers. */
+  raw: string[]
+  /** What follows the last line, with its line break: a page that ends early says where to go on. */
+  footer: string
+}
+const READ_FOOTER_RE = /^\[Output truncated\. Continue reading with offset: (\d+)\]$/
+
+function parseNumberedRead(text: string): NumberedRead | undefined {
   const match = READ_HEADER_RE.exec(text)
   if (!match) return
   const start = Number(match[2])
   const end = Number(match[3])
   if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || end < start) return
   const lines = text.slice(match[0].length).split("\n")
-  if (lines.length !== end - start + 1) return
+  const count = end - start + 1
+  let footer = ""
+  if (lines.length === count + 1 && Number(READ_FOOTER_RE.exec(lines[count]!)?.[1]) === end + 1) footer = `\n${lines.pop()!}`
+  if (lines.length !== count) return
   const raw = new Array<string>(lines.length)
   for (let i = 0; i < lines.length; i++) {
     const prefix = `${start + i}: `
     if (!lines[i]!.startsWith(prefix)) return
     raw[i] = lines[i]!.slice(prefix.length)
   }
-  return { path: match[1]!, header: match[0], start, end, raw }
+  return { path: match[1]!, header: match[0], start, end, raw, footer }
 }
+
+/** Whether a read shows every line that its header names. The host also calls a page truncated when the file goes on. */
+export const isCompleteNumberedRead = (output: string): boolean => parseNumberedRead(output) !== undefined
+
+/** Whether the host marks any part of a result as cut, unfinished or saved elsewhere. */
+export function hasPartialFlags(event: ToolAfterEvent | null | undefined): boolean {
+  const structured = event?.result as { output?: unknown } | undefined
+  return [event, event?.result, structured?.output, event?.output, event?.error].some((value) => {
+    if (!value || typeof value !== "object") return false
+    return [value, (value as { metadata?: unknown }).metadata].some((flags) => {
+      if (!flags || typeof flags !== "object") return false
+      const { partial, complete, outputPath, fullOutputPath } = flags as Record<string, unknown>
+      return partial === true || complete === false || typeof outputPath === "string" || typeof fullOutputPath === "string"
+    })
+  })
+}
+
+const truncatedFlag = (event: ToolAfterEvent): unknown =>
+  (event.result as { metadata?: { truncated?: unknown } } | undefined)?.metadata?.truncated
+
+/** Whether a result holds everything it claims to: not cut, or one whole page of a longer file. */
+export const isWholeResult = (tool: string, event: ToolAfterEvent, output: string): boolean =>
+  truncatedFlag(event) === false || tool === "read" && isCompleteNumberedRead(output) && !hasPartialFlags(event)
 
 // Strict suffix or interior sub-range of a visible native read. Compare the entire
 // numbered slice, including whitespace, before referring to an earlier span.
 function retainedTail(text: string, prior: string, recover: string): string | undefined {
-  const now = READ_HEADER_RE.exec(text)
-  const old = READ_HEADER_RE.exec(prior)
-  if (!now || !old || now[1] !== old[1]) return
-  const start = Number(now[2])
-  const end = Number(now[3])
-  const first = Number(old[2])
-  const last = Number(old[3])
-  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || !Number.isSafeInteger(first) || !Number.isSafeInteger(last)) return
-  if (start < first || end > last || (start === first && end === last) || end - start < 4) return
-  const lines = prior.slice(old[0].length).split("\n")
-  if (lines.length !== last - first + 1 || !lines.every((line, i) => line.startsWith(`${first + i}: `))) return
-  const slice = lines.slice(start - first, end - first + 1)
-  if (text.slice(now[0].length) !== slice.join("\n")) return
-  const result = `${now[0]}${slice[0]}\n[lines ${start+1}-${end-1}: see latest retained read ${first}-${last}; ${recover}]\n${slice[slice.length-1]}`
+  const now = parseNumberedRead(text)
+  const old = parseNumberedRead(prior)
+  if (!now || !old || now.path !== old.path) return
+  const {start, end, raw} = now
+  if (start < old.start || end > old.end || (start === old.start && end === old.end) || end - start < 4) return
+  if (raw.some((line, i) => line !== old.raw[start - old.start + i])) return
+  const result = `${now.header}${start}: ${raw[0]}\n[lines ${start+1}-${end-1}: see latest retained read ${old.start}-${old.end}; ${recover}]\n${end}: ${raw.at(-1)}${now.footer}`
   if (result.length + MASK_MIN_CHARS / 2 < text.length) return result
 }
 
@@ -429,7 +461,7 @@ function unifiedDiffStub(text: string, prior: string, recover: string): string |
     }
     hunks.push(`@@ -${oldPos},${oldCount} +${newPos},${newCount} @@\n${body.join("\n")}`)
   }
-  const stub = `${curr.header}[diff vs retained read ${base.start}-${base.end}; ${recover}]\n${hunks.join("\n")}`
+  const stub = `${curr.header}[diff vs retained read ${base.start}-${base.end}; ${recover}]\n${hunks.join("\n")}${curr.footer}`
   return stub.length < text.length * 0.3 ? stub : undefined
 }
 
@@ -441,6 +473,8 @@ export function applyUnifiedDiffStub(prior: string, stub: string): string | unde
   if (Number(header[4]) !== base.start || Number(header[5]) !== base.end) return
   const newEnd = Number(header[3])
   const lines = stub.slice(header[0].length).split("\n")
+  // Every line of a hunk starts with a sign, so this can only be the footer.
+  const footer = Number(READ_FOOTER_RE.exec(lines.at(-1)!)?.[1]) === newEnd + 1 ? `\n${lines.pop()!}` : ""
   const out: string[] = []
   let oldIdx = 0
   let i = 0
@@ -477,7 +511,7 @@ export function applyUnifiedDiffStub(prior: string, stub: string): string | unde
   }
   while (oldIdx < base.raw.length) out.push(base.raw[oldIdx++]!)
   if (out.length !== newEnd - base.start + 1) return
-  return `Read file ${base.path}, lines ${base.start}-${newEnd}\n${out.map((line, idx) => `${base.start + idx}: ${line}`).join("\n")}`
+  return `Read file ${base.path}, lines ${base.start}-${newEnd}\n${out.map((line, idx) => `${base.start + idx}: ${line}`).join("\n")}${footer}`
 }
 
 // Deterministic loop guard: flags repeated identical failing tool calls.

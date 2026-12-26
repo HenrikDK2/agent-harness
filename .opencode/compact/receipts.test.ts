@@ -160,3 +160,24 @@ test("Archive reclaims stale lockfiles from dead PIDs or expired mtimes and reso
   assert.equal(fifo.status, 0)
   assert.equal(archive.resolve(base.sessionID, { tool: "shell", callID: "old-lock" }, "next"), undefined)
 })
+
+test("a whole page of a longer file is complete evidence; every other cut result is not", () => {
+  const page = "Read file a.ts, lines 5-7\n5: x\n6: // [output truncated to 4096 bytes]\n7: z"
+  const footer = "\n[Output truncated. Continue reading with offset: 8]"
+  const kind = (output: string, metadata: object = {}, rest: object = {}, tool: string | undefined = "read") =>
+    captureKind({ tool, status: "completed", ...rest, result: { content: [], metadata: { truncated: true, ...metadata }, ...(rest as any).result } }, output)
+  for (const output of [page, page + footer]) {
+    assert.equal(kind(output), "host")
+    assert.equal(kind(output, { truncated: false }), "host")
+    for (const flag of [{ partial: true }, { complete: false }, { outputPath: "/tmp/x" }, { fullOutputPath: "/tmp/x" }]) {
+      assert.equal(kind(output, flag), "partial", JSON.stringify(flag))
+      assert.equal(kind(output, {}, flag), "partial")
+      assert.equal(kind(output, {}, { result: flag }), "partial")
+      assert.equal(kind(output, {}, { result: { output: flag } }), "partial")
+      assert.equal(kind(output, {}, { output: { metadata: flag } }), "partial")
+    }
+    assert.equal(kind(output, {}, {}, "shell"), "partial")
+    assert.equal(kind(output, {}, {}, "webfetch"), "partial")
+  }
+  for (const output of [page.replace("5-7", "5-8"), page + footer.replace("8]", "9]"), page + "\n[cut]", "ok"]) assert.equal(kind(output), "partial")
+})

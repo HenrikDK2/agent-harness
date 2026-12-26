@@ -18,6 +18,7 @@ import {
   isExecTool,
   isMutatingTool,
   isToolFailure,
+  isWholeResult,
   nativeReadRange,
   noticeHash,
   placeNotices,
@@ -788,11 +789,10 @@ export default Plugin.define({
         const seen = recentReads.get(sessionID) ?? new Map<string,ReadEvidence>()
         const prior = key && seen.get(key)
         const duplicate = prior && prior.visible ? archive.resolve(sessionID,{tool,callID:prior.id},output) : undefined
-        // Complete native reads (with optional offset/limit) whose header matches
-        // and metadata.truncated === false may cover later sub-ranges or diff stubs.
-        const readTruncated = (event.result as {metadata?:{truncated?:unknown}})?.metadata?.truncated
+        // Complete native reads (with optional offset/limit) whose header matches,
+        // whole pages of longer files included, may cover later sub-ranges or diff stubs.
         const pathHash = key && input && Object.keys(input).every(k => k === "path" || k === "offset" || k === "limit") &&
-          readTruncated === false && output.startsWith(`Read file ${input.path}, lines ${input.offset ?? 1}-`)
+          isWholeResult(tool,event,output) && output.startsWith(`Read file ${input.path}, lines ${input.offset ?? 1}-`)
           ? digest(path.resolve(directory, input.path)) : undefined
         const receipt = duplicate ?? await archive.append(path.join(recordsDir, `${safeId(sessionID)}.jsonl`), {
           callID: id,
