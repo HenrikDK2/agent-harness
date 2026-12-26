@@ -126,8 +126,8 @@ for f in md_docs:
 role_reads = {
     "scout": (300, "rules/shared.md roles/scout.md"),
     "runner": (400, "rules/shared.md roles/runner.md"),
-    "reviewer": (880, "rules/shared.md checklists/code.md roles/reviewer.md"),
-    "worker": (880, "rules/shared.md checklists/code.md roles/worker.md rules/cloud-worker.md"),
+    "reviewer": (850, "rules/shared.md checklists/code.md roles/reviewer.md"),
+    "worker": (850, "rules/shared.md checklists/code.md roles/worker.md rules/cloud-worker.md"),
     "lead": (2000, "rules/shared.md checklists/code.md roles/lead.md rules/planning.md rules/token-quality.md rules/cloud.md"),
 }
 for role, (limit, names) in role_reads.items():
