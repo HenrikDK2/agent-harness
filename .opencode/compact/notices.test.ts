@@ -297,3 +297,57 @@ test("cold load re-reads storage after overlapping copy and cache eviction", asy
     assert.equal(storage.rows.get("surface/v1/child").role, "runner")
   }
 })
+
+test("load waiting on writes re-checks pending copies before returning cached value", async () => {
+  const storage = memory()
+  storage.rows.set("surface/v1/p1", { ts: Date.now(), role: "lead" })
+  storage.rows.set("surface/v1/p2", { ts: Date.now(), role: "runner" })
+  let releaseInitialWrite: (() => void) | undefined
+  let releaseP2: (() => void) | undefined
+  let firstChildSet = true
+  const deferred = {
+    ...storage,
+    set: async (key: string, value: any) => {
+      if (key === "surface/v1/child" && firstChildSet) {
+        firstChildSet = false
+        await new Promise<void>((done) => { releaseInitialWrite = done })
+      }
+      return storage.set(key, value)
+    },
+    get: async (key: string) => {
+      if (key === "surface/v1/p2") {
+        await new Promise<void>((done) => { releaseP2 = done })
+      }
+      return storage.get(key)
+    },
+  }
+  const store = new SurfaceStore(deferred)
+  const initialWrite = store.update("child", () => ({ role: "scout" }))
+  while (!releaseInitialWrite) await new Promise((done) => setImmediate(done))
+  for (let i = 0; i <= MAX_SESSION_ENTRIES; i++) await store.load(`evict-write-${i}`)
+  assert.equal(store.peek("child"), undefined)
+
+  let settled = false
+  const loading = store.load("child").then((surface) => {
+    settled = true
+    return surface
+  })
+  await new Promise((done) => setImmediate(done))
+
+  const firstCopy = store.copy("p1", "child")
+  const secondCopy = store.copy("p2", "child")
+  // Let copy1 load p1 and populate sessions with { role: "lead" } behind the initial write.
+  await new Promise((done) => setImmediate(done))
+  await new Promise((done) => setImmediate(done))
+  releaseInitialWrite()
+  await initialWrite
+  await firstCopy
+  while (!releaseP2) await new Promise((done) => setImmediate(done))
+  await new Promise((done) => setImmediate(done))
+  assert.equal(settled, false)
+
+  releaseP2()
+  assert.deepEqual(await loading, { role: "runner" })
+  await secondCopy
+  assert.deepEqual(store.peek("child"), { role: "runner" })
+})

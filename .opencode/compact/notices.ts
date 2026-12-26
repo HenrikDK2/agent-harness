@@ -88,11 +88,11 @@ class SessionStore<Value> {
       while (this.copies.has(sessionID)) await this.copies.get(sessionID)
       const known = this.recall(sessionID)
       if (known !== undefined) return known
-      // An evicted session may still be writing its newest value.
-      while (this.writes.has(sessionID)) await this.writes.get(sessionID)
-      const afterWrites = this.recall(sessionID)
-      if (afterWrites !== undefined) return afterWrites
-      if (this.copies.has(sessionID)) continue
+      // An evicted session may still be writing its newest value; re-check copies before returning cache.
+      if (this.writes.has(sessionID)) {
+        await this.writes.get(sessionID)
+        continue
+      }
       const marker = { stale: false }
       let active = this.reads.get(sessionID)
       if (!active) {
