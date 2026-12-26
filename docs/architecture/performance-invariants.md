@@ -3,7 +3,7 @@
 Preserve these fast paths; their guards do not rely on timing. The gain is the baseline a replacement must match.
 
 ## CLI1
-- **Where:** [`bin/agent:919`](../../bin/agent#L919)
+- **Where:** [`bin/agent:918`](../../bin/agent#L918)
 - **Technique:** One outline scan and find cleanup; no `dirname` on Python dispatch.
 - **Gain:** outline 6.36 → 4.55 ms; find 7.45 → 6.47 ms
 - **Guard:** [`test_dispatch_cost`](../../tests/agent.py#L206): installed-path launches, outline parity
@@ -15,7 +15,7 @@ Preserve these fast paths; their guards do not rely on timing. The gain is the b
 - **Guard:** [`tests/startup.py`](../../tests/startup.py): cache safety, imports, launches, parity
 
 ## RET1
-- **Where:** [`cli.py:503`](../../lib/cli.py#L503), [`store.py:491,680`](../../lib/store.py#L491)
+- **Where:** [`cli.py:591`](../../lib/cli.py#L591), [`store.py:499,688`](../../lib/store.py#L499)
 - **Technique:** Validate skipped JSON envelopes in SQLite without Python decoding. Compare ordered manifest JSON against the live row to avoid no-op writes.
 - **Gain:** text 216 → 122 ms; symbol 219 → 172 ms; unchanged index 272 → 0 write blocks
 - **Guard:** [`tests/retrieval_perf.py`](../../tests/retrieval_perf.py): payload reads, parity, missing or invalid coverage, no-op writes, single splitting
@@ -39,25 +39,25 @@ Preserve these fast paths; their guards do not rely on timing. The gain is the b
 - **Guard:** [`tests/capture_perf.py`](../../tests/capture_perf.py): ordered-suite checks, prefilter work
 
 ## CTX2
-- **Where:** [`query.py:268,289`](../../lib/query.py#L268)
+- **Where:** [`query.py:275,296`](../../lib/query.py#L275)
 - **Technique:** Index owners once per matching file for caller lookup.
 - **Gain:** baseline 585 ms for 6,000 rows/calls; after: n/a
 - **Guard:** [`tests/agent.py`](../../tests/agent.py): owner lookup work count, context output
 
 ## BATCH2
-- **Where:** [`cli.py:374`](../../lib/cli.py#L374), [`store.py:604`](../../lib/store.py#L604)
+- **Where:** [`cli.py:462`](../../lib/cli.py#L462), [`store.py:612`](../../lib/store.py#L612)
 - **Technique:** Resolve exact mixed retrieval keys in one requested-key pass; defer parsing for manifest-only requests.
 - **Gain:** baseline 1,309 ms for 64 `get` over 16,000 declarations; after: n/a
 - **Guard:** [`tests/retrieval_perf.py`](../../tests/retrieval_perf.py): mixed exact results, parser deferral
 
 ## RANK1, ID1, GC1
-- **Where:** [`query.py:75`](../../lib/query.py#L75), [`store.py:261`](../../lib/store.py#L261), [`cli.py:945`](../../lib/cli.py#L945)
+- **Where:** [`query.py:83`](../../lib/query.py#L83), [`store.py:261`](../../lib/store.py#L261), [`cli.py:1029`](../../lib/cli.py#L1029)
 - **Technique:** Split a row into words only if it holds a stem; hash IDs on demand; no garbage collection in one-shot queries.
 - **Gain:** 7,800 files: symbol 13.8 → 3.5 s; get 3.9 → 2.1 s
 - **Guard:** [`tests/retrieval_perf.py`](../../tests/retrieval_perf.py): words split, IDs hashed, stem parity
 
 ## PARSE1, PARSE2
-- **Where:** [`structure.py:152`](../../lib/structure.py#L152), [`rust.py:49`](../../lib/rust.py#L49), [`store.py:293`](../../lib/store.py#L293)
+- **Where:** [`structure.py:167`](../../lib/structure.py#L167), [`rust.py:49`](../../lib/rust.py#L49), [`store.py:293`](../../lib/store.py#L293)
 - **Technique:** Visit only the syntax nodes that matter; parse on every core (Linux); write in short transactions.
 - **Gain:** 7,800 files on 4 cores: first index 19.9 → 5.3 s
 - **Guard:** [`tests/retrieval_perf.py`](../../tests/retrieval_perf.py): nodes looked at, parity with one core, lost workers, lock held per batch
@@ -79,6 +79,66 @@ Preserve these fast paths; their guards do not rely on timing. The gain is the b
 - **Technique:** Regex prefilter skips imports for non-lookups; private `.mjs` strip cache outside the checkout skips Node TypeScript parsing on warm lookups.
 - **Gain:** `claude-lookups.mjs` (`git status`): 176 → 59 ms; warm lookups (`rg`/`tail -f`): 184 → 87 ms median, 59.5 → 26.7 MB RSS
 - **Guard:** [`tests/upgrade.py`](../../tests/upgrade.py): hook rewrite, pass-through parity, cache hit and symlink fallback
+
+## CLI3
+- **Where:** [`cli.py:238`](../../lib/cli.py#L238), [`start.py:18`](../../lib/start.py#L18), [`analysis.py:9`](../../lib/analysis.py#L9)
+- **Technique:** Parse literal operands and exact long options without constructing argparse. Fall back to the full parser for diagnostics and other forms. Check private bytecode directories without attempting to recreate them on warm launches. Load analysis dependencies when the selected operation needs them.
+- **Gain:** Symbol median 86.9 → 71.1 ms cold and 56.7 → 42.2 ms warm. Flat-file data describe 48.1 → 32.0 ms warm.
+- **Guard:** [`tests/startup.py`](../../tests/startup.py): exact option parity, hot imports, and private cache ownership, permissions, symlink rejection and warm mkdir counts.
+
+## CLI4
+- **Where:** [`bin/agent:113,1191,1632`](../../bin/agent#L113)
+- **Technique:** Replace the terminal shell with awk for batch read and outline. Run rg in the left pipeline process and launch the formatter directly while the parent retains cleanup. Print general help with the shell builtin.
+- **Gain:** Warm p50 batch read 6.1 → 5.7 ms, rg find miss 10.3 → 10.0 ms, outline 8.7 → 8.2 ms. The rg find path uses four child processes instead of six.
+- **Guard:** [`tests/startup.py`](../../tests/startup.py): shell process IDs, exact UTF-8 output and Bash lastpipe cleanup.
+
+## RET2
+- **Where:** [`store.py:392,481`](../../lib/store.py#L392), [`cli.py:361,455`](../../lib/cli.py#L361)
+- **Technique:** Check the schema once on warm opens and initialize missing tables. Avoid the unchanged-manifest path set and empty parser batch. Share root discovery during absolute option normalization and format only the page window plus lookahead.
+- **Gain:** Warm index status 55.0 → 40.9 ms and refresh 54.5 → 40.5 ms with CLI3. Warm DDL statements 4 → 0. A query with absolute scope and path uses three Git processes instead of four.
+- **Guard:** [`tests/retrieval_perf.py`](../../tests/retrieval_perf.py), [`tests/startup.py`](../../tests/startup.py): no-op reads and writes, stale file and legacy schema coverage, page ID counts and Git process counts.
+
+## RANK2
+- **Where:** [`query.py:60`](../../lib/query.py#L60)
+- **Technique:** Select ranking fields and weights once per query, then reuse the raw and normalized fields for each candidate.
+- **Gain:** Ranking 8,000 Markdown sections 18.733 → 10.642 ms median.
+- **Guard:** [`tests/retrieval_perf.py`](../../tests/retrieval_perf.py): field access counts, term scores and RANK1 parity.
+
+## PARSE3
+- **Where:** [`structure.py:41`](../../lib/structure.py#L41)
+- **Technique:** Bind heading and underline regexes once per document and the closing fence regex once per opener.
+- **Gain:** Parsing 8,000 Markdown sections 45.564 → 21.554 ms median.
+- **Guard:** [`tests/retrieval_perf.py`](../../tests/retrieval_perf.py): bounded regex dispatch, heading and fence ranges, CRLF and the 2 MB boundary.
+
+## LINK1
+- **Where:** [`links.py:68`](../../lib/links.py#L68)
+- **Technique:** Run link regexes only on lines with the relevant delimiters, decode percent escapes only when present and avoid inserting missing anchors.
+- **Gain:** Scanning 8,000 Markdown sections 26.991 → 13.211 ms median.
+- **Guard:** [`tests/retrieval_perf.py`](../../tests/retrieval_perf.py): fixed regex work as prose grows, reference and percent-encoded destinations, and fenced text.
+
+## DIFF1
+- **Where:** [`changes.py:30`](../../lib/changes.py#L30)
+- **Technique:** Queue declaration positions by kind and qualified name, then track consumed positions for rename candidates and ordered additions.
+- **Gain:** Matching 8,000 declarations in reverse order 8,964.400 → 14.358 ms median.
+- **Guard:** [`tests/retrieval_perf.py`](../../tests/retrieval_perf.py): two qualified-name reads per matching pair, duplicate encounter order and changed, moved, renamed, removed and added results.
+
+## DATA1
+- **Where:** [`data.py:175`](../../lib/data.py#L175)
+- **Technique:** Resume the suffix search for each case-folded header. Load SQLite only for SQL and SQLite input.
+- **Gain:** Resolving 8,000 duplicate headers 7,180.420 → 7.072 ms median.
+- **Guard:** [`tests/retrieval_perf.py`](../../tests/retrieval_perf.py), [`tests/startup.py`](../../tests/startup.py): suffix construction count, collisions with existing names and flat-file imports.
+
+## GRAPH1
+- **Where:** [`query.py:358`](../../lib/query.py#L358)
+- **Technique:** Count dead-code and importance call sites directly from records. Stream import lists without copying all edges.
+- **Gain:** Peak traced allocation for importance over 16,000 call edges 1,548,663 → 4,143 bytes. Warm graph importance p50 64.7 → 49.3 ms.
+- **Guard:** [`tests/retrieval_perf.py`](../../tests/retrieval_perf.py): exact counts and peak allocation below 64,000 bytes.
+
+## CRATES1
+- **Where:** [`crates.py:651`](../../lib/crates.py#L651)
+- **Technique:** Stop formatting crate rows and reading their manifest notes once the full listing exceeds the byte budget. Reuse printable strings as-is.
+- **Gain:** Formatting 400 crates with eight-character target suffixes 29.674 → 3.915 ms median. A 400-crate fixture with oversized target names 1,025.601 → 0.146 ms.
+- **Guard:** [`tests/retrieval_perf.py`](../../tests/retrieval_perf.py): manifest read counts across line and byte caps, UTF-8 truncation and the retained autotests note.
 
 To measure again: [replays](../guides/agent/replay.md).
 
