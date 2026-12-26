@@ -27,4 +27,4 @@ Every claim needs measured numbers; every item needs a test or metric.
 2. **`docs/architecture/performance-invariants.md`:** `ID / file:line | Technique & why | Measured gain | Guard test / baseline`.
 3. **Inline `PERF:` marker:** names the invariant ID and guard test.
 
-Preserve locked optimizations. To change one, flag it in the brief/`bin/branch contract`, keep guards green (or get `lead`/user approval with an equal-or-better measured replacement), and update the invariants doc.
+Preserve locked optimizations. To change one, flag it in the brief/`bin/agent branch contract`, keep guards green (or get `lead`/user approval with an equal-or-better measured replacement), and update the invariants doc.

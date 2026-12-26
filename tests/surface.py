@@ -294,7 +294,7 @@ def probe(role,server,baseline,task: Task | None = None,
         harness.mkdir()
         if getattr(server,"replay",None):
             pinned = server.arm in ("base","together")
-            for name in (() if pinned else INSTALL):
+            for name in (() if pinned else (*INSTALL, "lib")):
                 src = ROOT/name
                 if src.is_dir():
                     shutil.copytree(src,harness/name)
@@ -315,7 +315,7 @@ def probe(role,server,baseline,task: Task | None = None,
             with tarfile.open(fileobj=io.BytesIO(data)) as tar:
                 tar.extractall(harness,filter="data")
         else:
-            for name in INSTALL:
+            for name in (*INSTALL, "lib"):
                 (harness/name).symlink_to(ROOT/name)
         call("sh",harness/"install.sh","--opencode")
         if getattr(server,"replay",None):
@@ -347,9 +347,10 @@ fi
         server.sent = False
         if task and (task.name == "resume" or server.compact):
             resume_head = call("git","rev-parse","HEAD").stdout.strip()
-            call("bin/branch","init","--items","5","--owner","sample","--paths","src","fetch key","cargo test --bins")
+            branch_cmd = ("bin/branch",) if (repo/"bin/branch").is_file() else ("bin/agent","branch")
+            call(*branch_cmd,"init","--items","5","--owner","sample","--paths","src","fetch key","cargo test --bins")
             receipt = call("bin/agent","run","--format","cargo-test","--","cargo","test","--bins").stdout.split("log=")[1].split()[0]
-            call("bin/branch","round","--sha",resume_head,"--receipt",receipt,"runner","PASS","cargo test --bins")
+            call(*branch_cmd,"round","--sha",resume_head,"--receipt",receipt,"runner","PASS","cargo test --bins")
             assert (Path(work)/"calls").read_text()=="test --bins\n"
             (Path(work)/"calls").unlink()
             if task.name=="compact-dirty":
@@ -1293,7 +1294,7 @@ if __name__=="__main__":
                 if server.manifest:
                     server.version = subprocess.check_output(["opencode","--version"],text=True).strip()
                     server.revision = subprocess.check_output(["git","rev-parse","HEAD"],cwd=ROOT,text=True).strip()
-                    if subprocess.check_output(["git","status","--porcelain","--",*INSTALL],cwd=ROOT):
+                    if subprocess.check_output(["git","status","--porcelain","--",*INSTALL,"lib"],cwd=ROOT):
                         server.revision += "-dirty"
                     server.manifest.touch(exist_ok=False)
                 server.runs,server.bad_summary = None,False

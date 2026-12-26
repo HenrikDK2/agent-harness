@@ -1,0 +1,958 @@
+"""Structured per-branch JSON ledger and harness telemetry (git-worktree safe)."""
+# PERF: CLI2 — one Python process for every branch command and ledger list; tests/startup.py.
+from contextlib import contextmanager
+from datetime import datetime, timezone
+import fcntl
+import fnmatch
+import glob
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+_USAGE = """\
+usage:
+  bin/agent branch [--branch NAME] init [--force] [--depends-on a,b] [--resource name] [--items N] [--owner name] [--solo-reason "<why>"] [--paths p1,p2] "<claim>" "<verify_cmd>" [checklist]
+  bin/agent branch [--branch NAME] contract "<signatures>" "<3_failure_modes>" "<siblings>"
+  bin/agent branch [--branch NAME] round [--sha <commit>] [--receipt ID] [--clears <sha>] <agent> <verdict> "<summary>"
+  bin/agent branch [--branch NAME] status
+  bin/agent branch [--branch NAME] land [--base <branch>]  (accepted? merge base, fast-forward it, remove worktree and branch)
+  bin/agent branch list
+  bin/agent branch metrics [--sessions|--tools]
+  bin/agent branch prune-remotes [--base <branch>] [--keep <glob>]... [--prefix <p>]... [--all-merged] [--apply] [--verbose]
+"""
+
+_SHA_RE = re.compile(r"^[A-Za-z0-9._:/-]+$")
+_ITEMS_RE = re.compile(r"^[1-9][0-9]*$")
+_SAFE_PREFIX_RE = re.compile(rb"[^A-Za-z0-9._-]")
+_PROTECTED_BRANCHES = frozenset(
+    {"origin", "HEAD", "main", "master", "dev", "develop", "staging", "prod", "production"}
+)
+
+
+class _Exit(Exception):
+    def __init__(self, code):
+        super().__init__(code)
+        self.code = code
+
+
+def _clean_text(value):
+    return value.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+
+
+def _trim_lines(value):
+    return " ".join(line.replace("\r", "") for line in value.split("\n")).strip()
+
+
+def _norm_path(path):
+    path = path.replace("\r", " ").replace("\n", " ").strip()
+    while path.startswith("./") or path.startswith("/"):
+        path = path[2:] if path.startswith("./") else path[1:]
+    path = path.rstrip("/")
+    return "" if path in ("", ".") else path
+
+
+def _utc_now():
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _print_usage(stream=sys.stdout):
+    stream.write(_USAGE)
+
+
+def _valid_branch_name(name):
+    return bool(name) and not any(ch.isspace() for ch in name)
+
+
+def _valid_ref_token(value):
+    return bool(value) and not value.startswith("-") and ".." not in value and bool(_SHA_RE.fullmatch(value))
+
+
+def _resolve_work_root():
+    try:
+        proc = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True)
+    except OSError:
+        print("branch: not inside a git repository (run from inside a git checkout)", file=sys.stderr)
+        raise _Exit(2)
+    top = os.fsdecode(proc.stdout.rstrip(b"\n")) if proc.returncode == 0 else ""
+    if not top:
+        print("branch: not inside a git repository (run from inside a git checkout)", file=sys.stderr)
+        raise _Exit(2)
+    return top
+
+
+def _resolve_common_root(work_root):
+    try:
+        proc = subprocess.run(["git", "-C", work_root, "rev-parse", "--git-common-dir"], capture_output=True)
+    except OSError:
+        return work_root
+    raw = os.fsdecode(proc.stdout.rstrip(b"\n")) if proc.returncode == 0 else ""
+    if not raw:
+        return work_root
+    abs_cdir = raw if os.path.isabs(raw) else os.path.join(work_root, raw)
+    try:
+        return str(Path(abs_cdir).resolve().parent)
+    except OSError:
+        return work_root
+
+
+def _setup_ledger(work_root, branches_dir, branch_override):
+    if branch_override:
+        branch_bytes = os.fsencode(branch_override)
+    else:
+        try:
+            proc = subprocess.run(["git", "-C", work_root, "rev-parse", "--abbrev-ref", "HEAD"], capture_output=True)
+            branch_bytes = proc.stdout.rstrip(b"\n") if proc.returncode == 0 else b"unknown"
+        except OSError:
+            branch_bytes = b"unknown"
+    safe_prefix = _SAFE_PREFIX_RE.sub(b"_", branch_bytes)[:120].decode("ascii") or "unknown"
+    short_hash = hashlib.sha256(branch_bytes).hexdigest()[:8]
+    ledger = os.path.join(branches_dir, f"{safe_prefix}-{short_hash}.json")
+    branch_name = branch_bytes.decode("utf-8", "replace")
+    return branch_name, ledger
+
+
+@contextmanager
+def _ledger_lock(lock_path, branches_dir):
+    try:
+        os.makedirs(branches_dir, exist_ok=True)
+        flags = os.O_CREAT | os.O_WRONLY | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(lock_path, flags, 0o666)
+    except OSError as error:
+        print(f"branch: failed to acquire lock {lock_path}: {error}", file=sys.stderr)
+        raise _Exit(1)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
+
+
+def _write_json_atomic(path, obj):
+    directory = os.path.dirname(path)
+    tmp_path = None
+    try:
+        fd, tmp_path = tempfile.mkstemp(prefix=os.path.basename(path) + ".", dir=directory)
+        with os.fdopen(fd, "w", encoding="utf-8") as out:
+            out.write(json.dumps(obj, ensure_ascii=False, separators=(",", ":")) + "\n")
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(tmp_path, path)
+        tmp_path = None
+    except OSError as error:
+        print(f"branch: failed to write {path}: {error}", file=sys.stderr)
+        raise _Exit(1)
+    finally:
+        if tmp_path is not None:
+            try:
+                os.unlink(tmp_path)
+            except OSError as unlink_err:
+                print(f"branch: warning: could not remove temp file {tmp_path}: {unlink_err}", file=sys.stderr)
+
+
+def _damaged(ledger, why):
+    print(f"branch: damaged ledger {ledger} ({why}); repair it, or start again with init --force", file=sys.stderr)
+    raise _Exit(1)
+
+
+def _read_ledger(ledger):
+    try:
+        with open(ledger, "r", encoding="utf-8", errors="replace") as fh:
+            obj = json.load(fh)
+    except (ValueError, RecursionError) as error:
+        _damaged(ledger, error)
+    except OSError as error:
+        print(f"branch: {error}", file=sys.stderr)
+        raise _Exit(1)
+    rounds = obj.get("rounds") or [] if isinstance(obj, dict) else None
+    if not isinstance(rounds, list) or not all(isinstance(r, dict) for r in rounds):
+        _damaged(ledger, "not a ledger")
+    return obj
+
+
+def _take_value(args, index, option_name, message):
+    arg = args[index]
+    if "=" in arg:
+        return arg.split("=", 1)[1], index + 1
+    if index + 1 >= len(args):
+        print(message, file=sys.stderr)
+        raise _Exit(2)
+    return args[index + 1], index + 2
+
+
+def _match_opt(arg, name):
+    return arg == name or arg.startswith(name + "=")
+
+
+def _cmd_init(args, work_root, branches_dir, branch_override):
+    force = False
+    depends_on = ""
+    raw_resources = []
+    items = ""
+    items_set = False
+    owner = ""
+    solo_reason = ""
+    paths = ""
+    positionals = []
+    options_open = True
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if options_open:
+            if arg == "--":
+                options_open = False
+                i += 1
+                continue
+            if arg in ("-h", "--help"):
+                _print_usage()
+                return 0
+            if arg == "--force":
+                force = True
+                i += 1
+                continue
+            if _match_opt(arg, "--depends-on"):
+                depends_on, i = _take_value(args, i, "--depends-on", "branch: --depends-on needs a value")
+                continue
+            if _match_opt(arg, "--resource"):
+                value, i = _take_value(args, i, "--resource", "branch: --resource needs a value")
+                raw_resources.append(value)
+                continue
+            if _match_opt(arg, "--items"):
+                items, i = _take_value(args, i, "--items", "branch: --items needs a positive integer")
+                items_set = True
+                continue
+            if _match_opt(arg, "--owner"):
+                owner, i = _take_value(args, i, "--owner", "branch: --owner needs a value")
+                continue
+            if _match_opt(arg, "--solo-reason"):
+                solo_reason, i = _take_value(args, i, "--solo-reason", "branch: --solo-reason needs a value")
+                continue
+            if _match_opt(arg, "--paths"):
+                paths, i = _take_value(args, i, "--paths", "branch: --paths needs a value")
+                continue
+            if arg.startswith("--"):
+                print(f"branch: unknown option '{arg}'", file=sys.stderr)
+                _print_usage(sys.stderr)
+                return 2
+        if len(positionals) >= 3:
+            print(f"branch: unexpected argument '{arg}'", file=sys.stderr)
+            _print_usage(sys.stderr)
+            return 2
+        positionals.append(arg)
+        i += 1
+
+    if len(positionals) < 2:
+        _print_usage(sys.stderr)
+        return 2
+
+    claim = _clean_text(positionals[0])
+    verify = _clean_text(positionals[1])
+    checklist = _clean_text(positionals[2]) if len(positionals) >= 3 else "none"
+    depends_on = _clean_text(depends_on)
+    items = _clean_text(items)
+    owner_trimmed = _trim_lines(_clean_text(owner))
+    solo_trimmed = _trim_lines(_clean_text(solo_reason))
+    paths = _clean_text(paths)
+    res_list = [cleaned for r in raw_resources if (cleaned := _trim_lines(_clean_text(r)))]
+
+    branch_name, ledger = _setup_ledger(work_root, branches_dir, branch_override)
+    branch_name = _clean_text(branch_name)
+
+    with _ledger_lock(f"{ledger}.lock", branches_dir):
+        if items_set:
+            if not _ITEMS_RE.fullmatch(items):
+                print(f"branch: --items must be a positive integer (got '{items}')", file=sys.stderr)
+                return 2
+            if len(items) > 9:
+                print(f"branch: --items must be <= 999999999 (got '{items}')", file=sys.stderr)
+                return 2
+            items_num = int(items)
+            if items_num > 8:
+                print(f"branch: --items must be 5-8 per worker (got '{items}'); give the rest to another worker", file=sys.stderr)
+                return 2
+            if items_num < 5 and not solo_trimmed:
+                print(f'branch: --items {items} (<5) requires --solo-reason "<why>"', file=sys.stderr)
+                return 2
+        else:
+            print("branch: warning: --items omitted (pass --items 5-8; 1-4 requires --solo-reason)", file=sys.stderr)
+
+        if not owner_trimmed:
+            print("branch: warning: --owner omitted (assign a persistent subsystem owner)", file=sys.stderr)
+
+        if os.path.isfile(ledger) and not force:
+            print(f"branch: ledger already exists at {ledger}; pass --force to overwrite", file=sys.stderr)
+            return 1
+
+        plist = [n for p in paths.split(",") if (n := _norm_path(p))]
+        if plist and not force:
+            self_abs = os.path.abspath(ledger)
+            for fp in sorted(glob.glob(os.path.join(glob.escape(branches_dir), "*.json"))):
+                if os.path.abspath(fp) == self_abs or not os.path.isfile(fp):
+                    continue
+                try:
+                    with open(fp, "r", encoding="utf-8") as fh:
+                        other = json.load(fh)
+                except FileNotFoundError:
+                    # Another process landed this ledger between glob and open.
+                    continue
+                except (OSError, ValueError, RecursionError) as error:
+                    print(f"branch: warning: skipping unreadable ledger {fp}: {error}", file=sys.stderr)
+                    continue
+                if not isinstance(other, dict):
+                    continue
+                raw_theirs = other.get("paths")
+                if not isinstance(raw_theirs, list):
+                    continue
+                theirs = [n for p in raw_theirs if isinstance(p, str) and (n := _norm_path(p))]
+                hits = []
+                for a in plist:
+                    for b in theirs:
+                        if a == b or a.startswith(b + "/") or b.startswith(a + "/"):
+                            hits.append(f"{a}~{b}" if a != b else a)
+                if hits:
+                    print(
+                        f"branch: warning: path overlap with {other.get('branch', '?')} ({', '.join(sorted(set(hits)))})",
+                        file=sys.stderr,
+                    )
+
+        obj = {
+            "branch": branch_name,
+            "worktree": work_root,
+            "created": _utc_now(),
+            "claim": claim,
+            "verify": verify,
+            "checklist": checklist,
+        }
+        deps = [d.strip() for d in depends_on.split(",") if d.strip()]
+        if deps:
+            obj["depends_on"] = deps
+        if len(res_list) == 1:
+            obj["resource"] = res_list[0]
+        elif res_list:
+            obj["resource"] = ",".join(res_list)
+        if items:
+            obj["items"] = int(items)
+        if owner_trimmed:
+            obj["owner"] = owner_trimmed
+        if solo_trimmed:
+            obj["solo_reason"] = solo_trimmed
+        if plist:
+            obj["paths"] = plist
+        obj["contract"] = None
+        obj["rounds"] = []
+        _write_json_atomic(ledger, obj)
+
+    print(f"branch: initialized {ledger}")
+    return 0
+
+
+def _cmd_contract(args, work_root, branches_dir, branch_override):
+    if args and args[0] in ("-h", "--help"):
+        _print_usage()
+        return 0
+    if len(args) != 3:
+        _print_usage(sys.stderr)
+        return 2
+    sigs, modes, sibs = (_clean_text(x) for x in args)
+    _, ledger = _setup_ledger(work_root, branches_dir, branch_override)
+    with _ledger_lock(f"{ledger}.lock", branches_dir):
+        if not os.path.isfile(ledger):
+            print(f"branch: run bin/agent branch init first (missing {ledger})", file=sys.stderr)
+            return 1
+        obj = _read_ledger(ledger)
+        obj["contract"] = {
+            "ts": _utc_now(),
+            "signatures": sigs,
+            "failure_modes": modes,
+            "siblings": sibs,
+        }
+        _write_json_atomic(ledger, obj)
+    print("branch: saved contract")
+    return 0
+
+
+def _cmd_round(args, work_root, branches_dir, metrics_dir, branch_override):
+    receipt = ""
+    sha = ""
+    clears = ""
+    positionals = []
+    options_open = True
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if options_open:
+            if arg == "--":
+                options_open = False
+                i += 1
+                continue
+            if arg in ("-h", "--help"):
+                _print_usage()
+                return 0
+            if _match_opt(arg, "--receipt"):
+                receipt, i = _take_value(args, i, "--receipt", "branch: --receipt needs an ID")
+                if not receipt:
+                    print("branch: --receipt needs an ID", file=sys.stderr)
+                    return 2
+                continue
+            if _match_opt(arg, "--sha"):
+                sha, i = _take_value(args, i, "--sha", "branch: --sha needs a commit")
+                if not _valid_ref_token(sha):
+                    print(
+                        "branch: --sha must be a single commit/ref matching [A-Za-z0-9._:/-]+ (no leading '-' or '..')",
+                        file=sys.stderr,
+                    )
+                    return 2
+                continue
+            if _match_opt(arg, "--clears"):
+                clears, i = _take_value(args, i, "--clears", "branch: --clears needs a commit")
+                if not _valid_ref_token(clears):
+                    print(
+                        "branch: --clears must be a single commit/ref matching [A-Za-z0-9._:/-]+ (no leading '-' or '..')",
+                        file=sys.stderr,
+                    )
+                    return 2
+                continue
+            if arg.startswith("--"):
+                print(f"branch: unknown option '{arg}'", file=sys.stderr)
+                _print_usage(sys.stderr)
+                return 2
+        if len(positionals) >= 3:
+            print(f"branch: unexpected argument '{arg}'", file=sys.stderr)
+            _print_usage(sys.stderr)
+            return 2
+        positionals.append(arg)
+        i += 1
+
+    if len(positionals) < 3:
+        _print_usage(sys.stderr)
+        return 2
+
+    agent = _clean_text(positionals[0])
+    verdict = _clean_text(positionals[1])
+    summary = _clean_text(positionals[2])
+    sha = _clean_text(sha)
+    clears = _clean_text(clears)
+
+    branch_name, ledger = _setup_ledger(work_root, branches_dir, branch_override)
+    branch_name = _clean_text(branch_name)
+    ts = _utc_now()
+
+    with _ledger_lock(f"{ledger}.lock", branches_dir):
+        if not os.path.isfile(ledger):
+            print(f"branch: run bin/agent branch init first (missing {ledger})", file=sys.stderr)
+            return 1
+        if agent == "reviewer" and not sha and verdict in ("ACCEPT", "REJECT"):
+            print("branch: pinned review requires --sha", file=sys.stderr)
+            return 1
+        obj = _read_ledger(ledger)
+        open_rej = obj.get("open_reject_sha")
+        if agent == "reviewer" and verdict == "ACCEPT" and open_rej:
+            if not clears or clears != open_rej:
+                print(
+                    f"branch: open reject at {open_rej}; review from <accepted>..<sha> and pass --clears {open_rej}",
+                    file=sys.stderr,
+                )
+                return 1
+            obj.pop("open_reject_sha", None)
+        elif clears:
+            if not open_rej:
+                print("branch: --clears passed but no open reject exists", file=sys.stderr)
+                return 1
+            if clears != open_rej:
+                print(f"branch: --clears {clears} does not match open reject {open_rej}", file=sys.stderr)
+                return 1
+            print("branch: --clears is only valid on reviewer ACCEPT", file=sys.stderr)
+            return 2
+
+        rounds = obj.get("rounds")
+        if not isinstance(rounds, list):
+            rounds = []
+        entry = {"ts": ts, "agent": agent, "verdict": verdict, "summary": summary}
+        success = agent == "runner" and verdict in ("ACCEPT", "PASS", "DONE")
+        if receipt and not success:
+            print("branch: receipt requires runner verification", file=sys.stderr)
+            return 1
+        if success:
+            from resume import verify as verify_evidence
+
+            try:
+                evidence = verify_evidence(obj, sha, summary, receipt)
+            except (ValueError, OSError, KeyError, TypeError) as error:
+                print(f"branch: verification rejected: {error}", file=sys.stderr)
+                return 1
+            entry.update(evidence)
+            obj["verification"] = evidence
+        elif agent == "reviewer" and verdict == "ACCEPT" and (
+            obj.get("verified_sha") == sha
+            or any(r.get("agent") == "runner" and r.get("sha") == sha for r in rounds)
+        ):
+            from resume import recheck as recheck_evidence
+
+            try:
+                recheck_evidence(obj, sha)
+            except (ValueError, OSError, KeyError, TypeError) as error:
+                print(f"branch: invalid evidence: {error}", file=sys.stderr)
+                return 1
+
+        if sha:
+            entry["sha"] = sha
+            if verdict == "CHECKPOINT":
+                obj["checkpoint_sha"] = sha
+            elif agent == "reviewer" and verdict in ("ACCEPT", "REJECT"):
+                obj["reviewed_sha"] = sha
+                if verdict == "ACCEPT":
+                    obj["accepted_sha"] = sha
+                elif verdict == "REJECT":
+                    if not obj.get("open_reject_sha"):
+                        obj["open_reject_sha"] = sha
+                    if obj.get("verified_sha") == sha:
+                        obj.pop("verified_sha", None)
+                        obj.pop("verified_cmd", None)
+            elif agent == "runner":
+                if verdict in ("ACCEPT", "PASS", "DONE"):
+                    obj["verified_sha"] = sha
+                    if summary:
+                        obj["verified_cmd"] = summary
+                    else:
+                        obj.pop("verified_cmd", None)
+                elif obj.get("verified_sha") == sha:
+                    obj.pop("verified_sha", None)
+                    obj.pop("verified_cmd", None)
+
+        if not obj.get("verified_sha"):
+            obj.pop("verification", None)
+        if clears:
+            entry["clears"] = clears
+        rounds.append(entry)
+        obj["rounds"] = rounds
+        _write_json_atomic(ledger, obj)
+
+        rounds_log = os.path.join(metrics_dir, "rounds.jsonl")
+        row = {"ts": ts, "branch": branch_name, "agent": agent, "verdict": verdict}
+        if sha:
+            row["sha"] = sha
+        if clears:
+            row["clears"] = clears
+        try:
+            os.makedirs(metrics_dir, exist_ok=True)
+            with open(rounds_log, "a", encoding="utf-8") as rfh:
+                rfh.write(json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n")
+        except OSError as error:
+            print(f"branch: warning: could not append to {rounds_log}: {error}", file=sys.stderr)
+
+    sha_note = f" @ {sha}" if sha else ""
+    clears_note = f" clears {clears}" if clears else ""
+    print(f"branch: logged round ({agent} -> {verdict}{sha_note}{clears_note})")
+    return 0
+
+
+def _cmd_status(args, work_root, branches_dir, branch_override):
+    if args and args[0] in ("-h", "--help"):
+        _print_usage()
+        return 0
+    if args:
+        _print_usage(sys.stderr)
+        return 2
+    _, ledger = _setup_ledger(work_root, branches_dir, branch_override)
+    if not os.path.isfile(ledger):
+        print(f"branch: no ledger at {ledger}", file=sys.stderr)
+        return 1
+    from resume import status as resume_status
+
+    try:
+        state = resume_status(ledger)
+    except (OSError, ValueError) as error:
+        print(f"branch: {error}", file=sys.stderr)
+        return 1
+    print(json.dumps(state, ensure_ascii=False, separators=(",", ":")))
+    return 0
+
+
+def _cmd_land(args, work_root, branches_dir, branch_override):
+    base = "main"
+    if args and args[0] in ("-h", "--help"):
+        _print_usage()
+        return 0
+    i = 0
+    if i < len(args) and _match_opt(args[i], "--base"):
+        base, i = _take_value(args, i, "--base", "branch: --base needs a branch name")
+        if not base:
+            print("branch: --base needs a branch name", file=sys.stderr)
+            return 2
+    if i != len(args):
+        _print_usage(sys.stderr)
+        return 2
+    _, ledger = _setup_ledger(work_root, branches_dir, branch_override)
+    orig_cwd = os.getcwd()
+    with _ledger_lock(os.path.join(branches_dir, ".land.lock"), branches_dir):
+        from land import land as land_branch
+
+        try:
+            lines = land_branch(ledger, base)
+        except (OSError, ValueError, KeyError) as error:
+            print(f"branch: {error}", file=sys.stderr)
+            return 1
+        finally:
+            if os.path.isdir(orig_cwd) and os.getcwd() != orig_cwd:
+                os.chdir(orig_cwd)
+    print("\n".join(lines))
+    return 0
+
+
+def _cmd_list(args, branches_dir):
+    if args and args[0] in ("-h", "--help"):
+        _print_usage()
+        return 0
+    if args:
+        _print_usage(sys.stderr)
+        return 2
+    if not os.path.isdir(branches_dir):
+        print(f"branch: no ledgers in {branches_dir}")
+        return 0
+    files = sorted(glob.glob(os.path.join(glob.escape(branches_dir), "*.json")))
+    if not files or (len(files) == 1 and not os.path.isfile(files[0])):
+        print(f"branch: no ledgers in {branches_dir}")
+        return 0
+    for name in files:
+        if not os.path.isfile(name):
+            continue
+        try:
+            with open(name, "r", encoding="utf-8", errors="replace") as fp:
+                data = json.load(fp)
+            if not isinstance(data, dict):
+                raise ValueError("not a ledger")
+            rounds = data.get("rounds") or []
+            if not isinstance(rounds, list) or not all(isinstance(r, dict) for r in rounds):
+                raise ValueError("not a ledger")
+        except FileNotFoundError:
+            # Another process landed and moved this ledger between glob and open.
+            continue
+        except (OSError, ValueError, RecursionError):
+            print(f"branch: damaged ledger {name}, skipped", file=sys.stderr)
+            continue
+        last = rounds[-1].get("verdict", "-") if rounds else "-"
+        parts = [
+            str(data.get("branch", "?")),
+            f"rounds={len(rounds)}",
+            f"last={last}",
+        ]
+        acc = data.get("accepted_sha")
+        if acc:
+            parts.append(f"acc={acc}")
+        rej = data.get("open_reject_sha")
+        if rej:
+            parts.append(f"REJ={rej}")
+        rev = data.get("reviewed_sha")
+        if rev:
+            parts.append(f"rev={rev}")
+        chk = data.get("checkpoint_sha")
+        if chk:
+            parts.append(f"chk={chk}")
+        ver = data.get("verified_sha")
+        if ver:
+            parts.append(f"recorded={ver}")
+        deps = data.get("depends_on") or []
+        if isinstance(deps, list) and deps:
+            parts.append(f"deps={','.join(str(x) for x in deps)}")
+        res = data.get("resource")
+        if res:
+            res_str = ",".join(str(x) for x in res) if isinstance(res, list) else str(res)
+            parts.append(f"res={res_str}")
+        items = data.get("items")
+        if type(items) is int and items > 0:
+            parts.append(f"items={items}")
+        owner = data.get("owner")
+        if owner:
+            parts.append(f"owner={owner}")
+        paths = data.get("paths") or []
+        if isinstance(paths, list) and paths:
+            parts.append(f"paths={','.join(str(x) for x in paths)}")
+        parts.append(f"claim={data.get('claim', '')}")
+        print("\t".join(" ".join(part.split()) for part in parts))
+    return 0
+
+
+def _cmd_metrics(args, metrics_dir, branches_dir):
+    if args and args[0] in ("-h", "--help"):
+        _print_usage()
+        return 0
+    if not (not args or (len(args) == 1 and args[0] in ("--sessions", "--tools"))):
+        print(f"branch: unexpected metrics argument '{args[0]}'", file=sys.stderr)
+        _print_usage(sys.stderr)
+        return 2
+    import metrics
+
+    saved = sys.argv
+    sys.argv = ["metrics", metrics_dir, branches_dir, *args]
+    try:
+        metrics.main()
+    finally:
+        sys.argv = saved
+    return 0
+
+
+def _git_run(work_root, *git_args, no_prompt=False):
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0") if no_prompt else None
+    return subprocess.run(["git", "-C", work_root, *git_args], capture_output=True, text=True, env=env)
+
+
+def _dump_stderr(proc):
+    if proc.stderr:
+        sys.stderr.write(proc.stderr)
+
+
+def _cmd_prune_remotes(args, work_root):
+    base = "main"
+    apply = False
+    all_merged = False
+    verbose = False
+    keep_patterns = []
+    prefixes = []
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if _match_opt(arg, "--base"):
+            base, i = _take_value(args, i, "--base", "branch: --base needs a branch name")
+        elif _match_opt(arg, "--keep"):
+            pat, i = _take_value(args, i, "--keep", "branch: --keep needs a pattern")
+            if not pat:
+                print("branch: --keep pattern must be non-empty", file=sys.stderr)
+                return 2
+            keep_patterns.append(pat)
+        elif _match_opt(arg, "--prefix"):
+            pref, i = _take_value(args, i, "--prefix", "branch: --prefix needs a prefix")
+            if not pref:
+                print("branch: --prefix must be non-empty", file=sys.stderr)
+                return 2
+            prefixes.append(pref)
+        elif arg == "--all-merged":
+            all_merged = True
+            i += 1
+        elif arg == "--apply":
+            apply = True
+            i += 1
+        elif arg == "--verbose":
+            verbose = True
+            i += 1
+        elif arg in ("-h", "--help"):
+            _print_usage()
+            return 0
+        else:
+            print(f"branch: unknown option '{arg}'", file=sys.stderr)
+            _print_usage(sys.stderr)
+            return 2
+
+    if not base or base.startswith("-") or ".." in base or any(ch.isspace() for ch in base):
+        print(f"branch: invalid --base '{base}'", file=sys.stderr)
+        return 2
+
+    proc = _git_run(work_root, "remote", "get-url", "origin")
+    if proc.returncode != 0:
+        print("branch: remote 'origin' not found", file=sys.stderr)
+        _dump_stderr(proc)
+        return 1
+
+    proc = _git_run(work_root, "fetch", "--prune", "origin", no_prompt=True)
+    if proc.returncode != 0:
+        print("branch: git fetch --prune origin failed", file=sys.stderr)
+        _dump_stderr(proc)
+        return 1
+
+    base_ref = f"refs/remotes/origin/{base}"
+    proc = _git_run(work_root, "rev-parse", "--verify", base_ref)
+    if proc.returncode != 0:
+        print(f"branch: remote base ref 'origin/{base}' not found", file=sys.stderr)
+        _dump_stderr(proc)
+        return 1
+
+    for key, target in (("harness.keepBranch", keep_patterns), ("harness.prunePrefix", prefixes)):
+        proc = _git_run(work_root, "config", "--get-all", key)
+        if proc.returncode > 1:
+            print(f"branch: failed reading git config {key} (exit {proc.returncode})", file=sys.stderr)
+            _dump_stderr(proc)
+            return 1
+        if proc.returncode == 0:
+            target.extend(line for line in proc.stdout.splitlines() if line)
+
+    proc = _git_run(work_root, "worktree", "list", "--porcelain")
+    if proc.returncode != 0:
+        print("branch: git worktree list failed", file=sys.stderr)
+        _dump_stderr(proc)
+        return 1
+    active = {
+        line.removeprefix("branch refs/heads/")
+        for line in proc.stdout.splitlines()
+        if line.startswith("branch refs/heads/")
+    }
+
+    proc_unmerged = _git_run(
+        work_root, "for-each-ref", f"--no-merged={base_ref}", "--format=%(refname:short)", "refs/remotes/origin/"
+    )
+    if proc_unmerged.returncode != 0:
+        print("branch: git for-each-ref --no-merged failed", file=sys.stderr)
+        _dump_stderr(proc_unmerged)
+        return 1
+
+    proc_merged = _git_run(
+        work_root, "for-each-ref", f"--merged={base_ref}", "--format=%(refname:short)", "refs/remotes/origin/"
+    )
+    if proc_merged.returncode != 0:
+        print("branch: git for-each-ref --merged failed", file=sys.stderr)
+        _dump_stderr(proc_merged)
+        return 1
+
+    if apply and not prefixes and not all_merged:
+        print(
+            "branch: prune-remotes --apply requires --prefix <p> (or git config harness.prunePrefix) or --all-merged",
+            file=sys.stderr,
+        )
+        return 2
+
+    unmerged = 0
+    for ref in proc_unmerged.stdout.splitlines():
+        if not ref:
+            continue
+        name = ref.removeprefix("origin/")
+        if name in ("origin", "HEAD"):
+            continue
+        unmerged += 1
+
+    protected = _PROTECTED_BRANCHES | {base}
+    candidates = []
+    skipped_active = 0
+    skipped_keep = 0
+    skipped_prefix = 0
+    for ref in proc_merged.stdout.splitlines():
+        if not ref:
+            continue
+        name = ref.removeprefix("origin/")
+        if name in protected or name.startswith("release/"):
+            continue
+        if name in active:
+            skipped_active += 1
+            continue
+        if any(fnmatch.fnmatchcase(name, pat) for pat in keep_patterns):
+            skipped_keep += 1
+            continue
+        if prefixes and not any(name.startswith(pref) for pref in prefixes):
+            skipped_prefix += 1
+            continue
+        candidates.append(name)
+        if verbose:
+            print(name)
+
+    if not apply:
+        print(
+            f"branch: prune-remotes dry-run base={base} candidates={len(candidates)} "
+            f"skipped_active={skipped_active} skipped_keep={skipped_keep} "
+            f"skipped_prefix={skipped_prefix} unmerged={unmerged}"
+        )
+        return 0
+
+    deleted_remote = 0
+    deleted_local = 0
+    skipped_local = 0
+    for start in range(0, len(candidates), 50):
+        batch = candidates[start : start + 50]
+        proc = _git_run(work_root, "push", "origin", "--delete", "--", *batch, no_prompt=True)
+        if proc.returncode != 0:
+            print(
+                f"branch: batched remote delete failed (deleted_remote={deleted_remote} "
+                f"deleted_local={deleted_local} skipped_local={skipped_local})",
+                file=sys.stderr,
+            )
+            _dump_stderr(proc)
+            return 1
+        if verbose:
+            _dump_stderr(proc)
+        deleted_remote += len(batch)
+        for name in batch:
+            exists = _git_run(work_root, "show-ref", "--verify", "--quiet", f"refs/heads/{name}")
+            if exists.returncode == 0:
+                removed = _git_run(work_root, "branch", "-d", name)
+                if removed.returncode == 0:
+                    deleted_local += 1
+                else:
+                    skipped_local += 1
+                    if verbose:
+                        _dump_stderr(removed)
+
+    print(
+        f"branch: prune-remotes deleted_remote={deleted_remote} deleted_local={deleted_local} "
+        f"skipped_local={skipped_local} skipped_active={skipped_active} "
+        f"skipped_keep={skipped_keep} skipped_prefix={skipped_prefix} unmerged={unmerged}"
+    )
+    return 0
+
+
+def main(argv=None):
+    args = list(sys.argv[1:] if argv is None else argv)
+    try:
+        branch_override = ""
+        i = 0
+        while i < len(args):
+            arg = args[i]
+            if _match_opt(arg, "--branch"):
+                branch_override, i = _take_value(args, i, "--branch", "branch: --branch needs a name")
+                if not _valid_branch_name(branch_override):
+                    print("branch: --branch must be non-empty without whitespace", file=sys.stderr)
+                    return 2
+            elif arg in ("-h", "--help"):
+                _print_usage()
+                return 0
+            else:
+                break
+
+        if i >= len(args):
+            _print_usage(sys.stderr)
+            return 2
+        cmd = args[i]
+        rest = args[i + 1 :]
+
+        # Also allow --branch NAME immediately after the subcommand for convenience.
+        if rest and _match_opt(rest[0], "--branch"):
+            branch_override, next_idx = _take_value(rest, 0, "--branch", "branch: --branch needs a name")
+            if not _valid_branch_name(branch_override):
+                print("branch: --branch must be non-empty without whitespace", file=sys.stderr)
+                return 2
+            rest = rest[next_idx:]
+
+        work_root = _resolve_work_root()
+        common_root = _resolve_common_root(work_root)
+        branches_dir = os.path.join(common_root, "target", "agent", "branches")
+        metrics_dir = os.path.join(common_root, "target", "agent-metrics")
+
+        if cmd in ("-h", "--help"):
+            _print_usage()
+            return 0
+        if cmd == "init":
+            return _cmd_init(rest, work_root, branches_dir, branch_override)
+        if cmd == "contract":
+            return _cmd_contract(rest, work_root, branches_dir, branch_override)
+        if cmd == "round":
+            return _cmd_round(rest, work_root, branches_dir, metrics_dir, branch_override)
+        if cmd == "status":
+            return _cmd_status(rest, work_root, branches_dir, branch_override)
+        if cmd == "land":
+            return _cmd_land(rest, work_root, branches_dir, branch_override)
+        if cmd == "list":
+            return _cmd_list(rest, branches_dir)
+        if cmd == "metrics":
+            return _cmd_metrics(rest, metrics_dir, branches_dir)
+        if cmd == "prune-remotes":
+            return _cmd_prune_remotes(rest, work_root)
+        _print_usage(sys.stderr)
+        return 2
+    except _Exit as exit_exc:
+        return exit_exc.code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

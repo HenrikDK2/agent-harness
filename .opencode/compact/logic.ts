@@ -67,7 +67,7 @@ export type ToolAfterEvent = {
 export const contextOf = (t: StepTokens): number =>
   t.input + t.cache.read + t.cache.write
 
-// The same markers as is_cloud in bin/sync-harness.
+// The same markers as is_cloud in bin/agent harness sync.
 export const isCloud = (env: Record<string, string | undefined> = process.env): boolean =>
   env.HARNESS_CLOUD === "1" || (env.HARNESS_CLOUD !== "0" && env.CLAUDE_CODE_REMOTE === "true")
 
@@ -557,7 +557,7 @@ export const buildStepMetric = (
 })
 
 // Why a step could or could not reuse the session's cache. Keep in step with
-// bin/retrieval/usage.py; both run .opencode/compact/steps.fixture.json.
+// lib/usage.py; both run .opencode/compact/steps.fixture.json.
 export const SPIKE_TOKENS = 20_000
 export const STORM_STEPS = 3
 export type StepClass = "cold" | "reset" | "idle" | "warm" | "unknown"

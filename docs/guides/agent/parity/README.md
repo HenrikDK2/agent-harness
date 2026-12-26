@@ -12,7 +12,7 @@ Independent implementation. Matched candidate `9acdc931b0c9dd3aa066306f988652e86
 
 [Code retrieval](code.md) · [Analysis](analysis.md) · [Documents](documents.md) · [Document analysis](doc-analysis.md) · [RTK, Context Mode, Tool Search](workflows.md)
 
-Each row names the equivalent, evidence or required acceptance test, and any blocker. “Tested” covers the named scope only. Partial and open rows require the listed check before closure. Test labels refer to `test_*` in [consumer tests](../../../../tests/agent.py).
+Each row names the equivalent, evidence or required acceptance test, and any blocker. Commands group under `bin/agent` as `graph`, `links`, `analyze`, `session`, `branch`, and `harness` (with flat top-level aliases where listed). “Tested” covers the named scope only. Partial and open rows require the listed check before closure. Test labels refer to `test_*` in [consumer tests](../../../../tests/agent.py).
 
 | Upstream capability | Native equivalent | Enforcement | Test | Status |
 |---|---|---|---|---|

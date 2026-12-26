@@ -2,7 +2,7 @@
 
 ## Tool use
 
-Required: [bin/agent](../../guides/agent/lookups.md) (`find`, `read`, `outline`, `data`, `around`, `get`), guard-enforced. Always read instructions and files ≤400 lines fully via native reads; if unavailable, `BLOCKED <path>`. Skip unchanged rereads. Each call shows ≤8,000 bytes: send independent reads as separate calls in one turn, not joined with `;`.
+Required: [bin/agent](../../guides/agent/lookups.md), guard-enforced. Always read instructions and files ≤400 lines fully via native reads; if unavailable, `BLOCKED <path>`. Skip unchanged rereads. Each call shows ≤8,000 bytes: send independent reads as separate calls in one turn, not joined with `;`.
 
 ## All agents
 

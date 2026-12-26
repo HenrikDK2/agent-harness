@@ -25,7 +25,7 @@ COMMANDS = (
     "agent --help",
     "agent read docs/README.md 1-20",
     "agent find Python docs/README.md",
-    "agent outline bin/retrieval/store.py",
+    "agent outline lib/store.py",
     "agent index refresh bin",
     "agent index status bin",
     "agent symbol git bin",
@@ -41,9 +41,9 @@ COMMANDS = (
     "agent symbol",
     "agent log bogus",
     "agent index refresh missing",
-    "branch status",
-    "branch list",
-    "branch metrics",
+    "agent branch status",
+    "agent branch list",
+    "agent branch metrics",
 )
 
 
@@ -51,6 +51,10 @@ def extract(ref, target, *paths):
     data = subprocess.check_output(["git", "archive", ref, *paths], cwd=ROOT)
     with tarfile.open(fileobj=io.BytesIO(data)) as tar:
         tar.extractall(target, filter="data")
+
+
+def has_path(ref, path):
+    return bool(subprocess.check_output(["git", "ls-tree", "--name-only", ref, path], cwd=ROOT).strip())
 
 
 def main():
@@ -64,11 +68,13 @@ def main():
         tmp = Path(tmp)
         # Same path length, and fresh copies: no bytecode left over from other runs.
         bins = {"base": tmp/"old/bin", "new": tmp/"new/bin"}
-        extract(args.base, tmp/"old", "bin")
+        base_dirs = ("bin", "lib") if has_path(args.base, "lib") else ("bin",)
+        extract(args.base, tmp/"old", *base_dirs)
         shutil.copytree(ROOT/"bin", bins["new"], ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copytree(ROOT/"lib", tmp/"new/lib", ignore=shutil.ignore_patterns("__pycache__"))
         repo = tmp/"repo"
         repo.mkdir()
-        extract(args.base, repo, "bin", "docs", "README.md")
+        extract(args.base, repo, *base_dirs, "docs", "README.md")
         env = dict(os.environ, HOME=str(tmp), GIT_CONFIG_NOSYSTEM="1",
                    AGENT_AVAILABLE="opencode_models")
         env.pop("OPENCODE_SESSION_ID", None)
@@ -76,6 +82,8 @@ def main():
 
         def run(which, command, check=False):
             name, *rest = command.split()
+            if name == "agent" and rest[:1] == ["branch"] and (bins[which]/"branch").exists():
+                name, rest = "branch", rest[1:]
             return subprocess.run([bins[which]/name, *rest], cwd=repo, env=dict(env, XDG_CACHE_HOME=str(tmp/"cache"/which)), capture_output=True, check=check)
 
         for git in (["init", "-q"], ["add", "."],
@@ -87,13 +95,16 @@ def main():
             for command in ("agent index refresh bin", "agent index refresh docs"):
                 run(which, command, check=True)
         for name in ("a", "b", "c", "d"):
-            run("base", f"branch --branch {name} init --items 5 --owner t --paths {name} claim check", check=True)
-        subprocess.run([bins["base"]/"branch", "init", "--items", "5", "--owner", "t", "--paths", "x", "claim",
+            run("base", f"agent branch --branch {name} init --items 5 --owner t --paths {name} claim check", check=True)
+        base_branch = [bins["base"]/"branch"] if (bins["base"]/"branch").exists() else [bins["base"]/"agent", "branch"]
+        subprocess.run([*base_branch, "init", "--items", "5", "--owner", "t", "--paths", "x", "claim",
                         "git diff --check"], cwd=repo, env=env, check=True, capture_output=True)
 
         failed = False
         print(f"{'command':38} {'base ms':>8} {'cold ms':>8} {'warm ms':>8} {'saved':>7}")
         for command in COMMANDS:
+            if command == "agent outline lib/store.py" and not (repo/"lib/store.py").exists():
+                command = "agent outline bin/retrieval/store.py"
             if args.only not in command:
                 continue
             times = {"base": [], "cold": [], "warm": []}

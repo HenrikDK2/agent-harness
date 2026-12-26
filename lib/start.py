@@ -44,6 +44,14 @@ if __name__=="__main__":
     Loader.prefix = private() or ""
     if Loader.prefix:
         sys.path_importer_cache[here] = FileFinder(here,(Loader,[".py"]))
+    if len(sys.argv)<2:
+        os.umask(mask)
+        sys.exit("usage: start.py <cli|branch|harness> [args...]")
+    target = sys.argv[1]
+    if target in ("branch","harness"):
+        module = import_module(target)
+        os.umask(mask)
+        sys.exit(module.main(sys.argv[2:]) or 0)
     module = import_module(sys.argv.pop(1))
     os.umask(mask)
     module.main()

@@ -101,7 +101,7 @@ def status(path):
 
 
 def current():
-    """The ledger bin/branch uses for this worktree and branch; tests/startup.py compares both."""
+    """The ledger bin/agent branch uses for this worktree and branch; tests/startup.py compares both."""
     common,branch = git("rev-parse","--git-common-dir","--abbrev-ref","HEAD").decode().rstrip("\n").rsplit("\n",1)
     prefix = re.sub(rb"[^A-Za-z0-9._-]",b"_",branch.encode()).decode()[:120] or "unknown"
     name = prefix+"-"+digest(branch)[:8]+".json"
@@ -118,11 +118,11 @@ def main():
 
 def packet(folder,key):
     head = git("rev-parse","--verify","HEAD").decode().strip()
-    # PERF: CLI2 — read the ledger here instead of starting bin/branch and a second Python.
+    # PERF: CLI2 — read the ledger here instead of starting bin/agent branch and a second Python.
     try:
         ledger = status(current())
     except (OSError,ValueError,AttributeError) as error:
-        raise ValueError("missing branch ledger; use bin/branch status") from error
+        raise ValueError("missing branch ledger; use bin/agent branch status") from error
     reject = ledger.get("open_reject_sha")
     blockers = []
     if not clean():

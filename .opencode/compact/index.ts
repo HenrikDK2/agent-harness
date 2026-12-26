@@ -254,7 +254,7 @@ export default Plugin.define({
     const root = gitOutput(directory, ["rev-parse", "--show-toplevel"]) ?? directory
     const commonRoot = resolveCommonRoot(root)
     const resolvedHarnessDir = resolveHarnessDir(root, commonRoot)
-    const syncScript = resolvedHarnessDir ? path.join(resolvedHarnessDir, "bin", "sync-harness") : ""
+    const syncScript = resolvedHarnessDir ? path.join(resolvedHarnessDir, "bin", "agent") : ""
 
     // Skip background update discovery for pinned submodules.
     if (
@@ -267,7 +267,7 @@ export default Plugin.define({
         try {
           execFile(
             syncScript,
-            [],
+            ["harness", "sync"],
             { cwd: root, timeout: 5000, windowsHide: true },
             () => resolve(), // Fail-open: ignore sync errors so offline sessions never break.
           )
@@ -1063,7 +1063,7 @@ export default Plugin.define({
         setBounded(stormStates,sessionID,storm.state)
         if (storm.alert) {
           console.warn(`[agent-compact] session=${sessionID} write storm: ${storm.state.streak} warm steps in a row resent ` +
-            `${storm.state.tokens} tokens (${modelName ?? "unknown model"}); see bin/branch metrics --sessions`)
+            `${storm.state.tokens} tokens (${modelName ?? "unknown model"}); see bin/agent branch metrics --sessions`)
           await appendJsonl(path.join(metricsDir,"alerts.jsonl"),{
             ts:metric.ts, sessionID, event:"write_storm", steps:storm.state.streak, since:storm.state.since,
             tokens:storm.state.tokens, model:modelName, branch:currentBranch, run,

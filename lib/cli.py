@@ -56,19 +56,148 @@ def find_budget(argv, default=4000):
     return budget
 
 
+INDEX_OPS = ("refresh", "status", "invalidate", "resolve", "list", "watch", "watch-status")
+GRAPH_OPS = ("callers", "callees", "impact", "imports", "importers", "hierarchy",
+             "implementations", "related", "deps", "cycles", "coupling", "dead", "importance")
+LINKS_OPS = ("backlinks", "broken", "orphans", "doc-impact")
+ANALYZE_OPS = ("diff", "churn", "hotspots", "complexity", "layers", "ast", "coverage",
+               "overview", "taxonomy", "audit", "cross", "runtime", "columns", "endpoints",
+               "cite", "provenance", "range", "symbols", "toc", "docs", "tree", "search",
+               "bundle", "plan", "pack", "entries")
+SESSION_OPS = ("note", "snapshot", "stats", "purge")
+
+GROUPS = {
+    "graph": GRAPH_OPS,
+    "links": ("list", *LINKS_OPS),
+    "analyze": ANALYZE_OPS,
+    "session": SESSION_OPS,
+}
+
+MOVED = {
+    **{op: f"graph {op}" for op in GRAPH_OPS},
+    **{op: f"links {op}" for op in LINKS_OPS},
+    **{op: f"analyze {op}" for op in ANALYZE_OPS},
+    **{op: f"session {op}" for op in SESSION_OPS},
+    **{op: f"index {op}" for op in INDEX_OPS},
+}
+
+TOPIC_HELP = {
+    "graph": (
+        "graph: call, import, type, and dependency queries (--scope . --path P --depth 1..5 --json)\n"
+        "  bin/agent graph callers|callees|impact|hierarchy|implementations NAME [PATH]\n"
+        "  bin/agent graph imports|importers|related|deps|cycles|coupling|dead|importance [TARGET]\n"
+        "  note: callers/callees/impact accept 16-hex IDs; default depth is 2 for impact, 1 otherwise."
+    ),
+    "links": (
+        "links: local Markdown link checks (--scope . --path P --json)\n"
+        "  bin/agent links [list] [--path P]          list local Markdown links\n"
+        "  bin/agent links backlinks TARGET         links to a file, anchor, or section ID\n"
+        "  bin/agent links broken|orphans           missing targets/anchors or unlinked sections\n"
+        "  bin/agent links doc-impact SECTION_ID    reverse Markdown link impact"
+    ),
+    "analyze": (
+        "analyze: diffs, history, structure, listings, and evidence (--scope . --path P --sha SHA --json)\n"
+        "  bin/agent analyze diff BASE --sha HEAD [--callers] | churn|hotspots | overview|coverage|complexity|layers|audit\n"
+        "  bin/agent analyze ast NODE | cross OTHER_REPO | runtime --evidence FILE | taxonomy | columns|endpoints\n"
+        "  bin/agent analyze cite|provenance ID... --sha SHA | range PATH A-B | docs|tree [--nested] | toc|symbols\n"
+        "  bin/agent analyze search|plan|pack QUERY | bundle ID... | entries"
+    ),
+    "session": (
+        "session: indexed reading history (--session NAME --scope . --json)\n"
+        "  bin/agent session note --session NAME [--focus V] [--fact V] [--next V] [--edit PATH]\n"
+        "  bin/agent session snapshot|stats --session NAME\n"
+        "  bin/agent session purge --session NAME   clears indexed reading history only"
+    ),
+    "index": (
+        "index: manage cached repository indexes ([SCOPE] defaults to cwd/.; --sha FULL)\n"
+        "  bin/agent index refresh [SCOPE] [--file FILE] | status [SCOPE] [--path P] | resolve [SCOPE]\n"
+        "  bin/agent index invalidate [SCOPE] | list | watch [SCOPE] [--interval S] | watch-status [SCOPE]"
+    ),
+    "log": (
+        "log: inspect captured run logs and archives (--handoff SESSION --column N --budget BYTES --json)\n"
+        "  bin/agent log list | find QUERY [ID] | read ID [A-B...] | batch ID:A-B OTHER:C-D\n"
+        "  bin/agent log import FILE --kind log|profile|json|jsonl | resume [ID]"
+    ),
+    "branch": (
+        "branch: branch ledger, contracts, rounds, landing, and metrics ([--branch NAME])\n"
+        "  bin/agent branch init|contract|round|status|land|list|metrics|prune-remotes ...\n"
+        "  run bin/agent branch --help for full subcommand usage."
+    ),
+    "harness": (
+        "harness: sync and verify harness files\n"
+        "  bin/agent harness sync [--json|--subagent] [DIR]\n"
+        "  bin/agent harness doctor"
+    ),
+}
+
+OVERVIEW_HELP = (
+    "usage: bin/agent CMD ... (direct: read, find, outline; runner: run; data; tools)\n"
+    "groups:\n"
+    "  index    refresh|status|resolve|invalidate|list|watch|watch-status [SCOPE]\n"
+    "  query    symbol|section|context|text|refs|around|get ...\n"
+    "  graph    callers|callees|impact|imports|importers|hierarchy|implementations|related|deps|cycles|coupling|dead|importance\n"
+    "  links    [list]|backlinks|broken|orphans|doc-impact\n"
+    "  analyze  diff|churn|hotspots|complexity|layers|ast|coverage|overview|taxonomy|audit|cross|runtime|\n"
+    "           columns|endpoints|cite|provenance|range|symbols|toc|docs|tree|search|bundle|plan|pack|entries\n"
+    "  session  note|snapshot|stats|purge\n"
+    "  log      list|find|read|batch|import|resume\n"
+    "  branch   init|contract|round|status|land|list|metrics|prune-remotes\n"
+    "  harness  sync|doctor\n"
+    "common flags: --scope . --path P --kind K --field all|name|qualified|signature|doc --limit N --offset N --budget 32..8000 --json --sha SHA --session NAME\n"
+    "more: bin/agent help [graph|links|analyze|session|branch|harness|index|log]"
+)
+
+
+def rewrite_argv(argv):
+    """Map the tiered command surface onto internal op names before argparse."""
+    if not argv:
+        return argv
+    cmd = argv[0]
+    if cmd == "help":
+        if len(argv) == 1 or (len(argv) == 2 and argv[1] in ("-h", "--help")):
+            sys.stdout.write(OVERVIEW_HELP + "\n")
+            sys.exit(0)
+        if len(argv) == 2 and argv[1] in TOPIC_HELP:
+            sys.stdout.write(TOPIC_HELP[argv[1]] + "\n")
+            sys.exit(0)
+        raise ValueError(f"unknown help topic: {' '.join(argv[1:])}; choose {', '.join(TOPIC_HELP)}")
+    if cmd in MOVED:
+        sys.stderr.write(f"agent: moved: use bin/agent {MOVED[cmd]}\n")
+        sys.exit(2)
+    if cmd in ("index", "log") and len(argv) >= 2 and argv[1] in ("-h", "--help"):
+        sys.stdout.write(TOPIC_HELP[cmd] + "\n")
+        sys.exit(0)
+    if cmd in GROUPS:
+        if len(argv) >= 2 and argv[1] in ("-h", "--help"):
+            sys.stdout.write(TOPIC_HELP[cmd] + "\n")
+            sys.exit(0)
+        if cmd == "links":
+            if len(argv) == 1 or argv[1].startswith("-"):
+                return ["links", *argv[1:]]
+            if argv[1] == "list":
+                return ["links", *argv[2:]]
+            if argv[1] in LINKS_OPS:
+                return argv[1:]
+            sys.stderr.write(f"agent: unknown links command: {argv[1]}\n{TOPIC_HELP['links']}\n")
+            sys.exit(2)
+        if len(argv) == 1:
+            sys.stderr.write(TOPIC_HELP[cmd] + "\n")
+            sys.exit(2)
+        if argv[1] not in GROUPS[cmd]:
+            sys.stderr.write(f"agent: unknown {cmd} command: {argv[1]}\n{TOPIC_HELP[cmd]}\n")
+            sys.exit(2)
+        return argv[1:]
+    return argv
+
+
 def arguments():
+    argv = rewrite_argv(sys.argv[1:])
     p = parser(prog="bin/agent",description=__doc__, epilog=(
-        "search/plan/pack QUERY, text/refs WORD, bundle ID..., entries, imports/importers, "
-        "around NAME..., callers/callees, hierarchy/implementations, related, deps/cycles/coupling, impact, "
-        "dead/importance, churn/hotspots, endpoints/columns, diff BASE --sha HEAD, "
-        "backlinks ID, broken, orphans, audit, resolve, note/stats/snapshot --session NAME, "
-        "overview, coverage, complexity, ast NODE, taxonomy, provenance ID, cite ID, layers, cross DIR, doc-impact ID, purge --session NAME, "
-        "refs ID --evidence FILE, runtime --evidence FILE, index refresh --file FILE, index watch/watch-status, "
-        "data FILE [--sql SELECT], run/check -- COMMAND, "
-        "log import/batch/list/read/find/resume, tools search/regex/load"))
+        "groups: index, graph, links, analyze, session, log, branch, harness; "
+        "top-level: symbol, section, context, text, refs, around, get, data, run, tools, help"))
     p.add_argument("--evidence",default="")
     p.add_argument("--interval",type=float,default=1.0)
-    p.add_argument("op", help="index refresh|status|resolve|invalidate|list [scope], symbol QUERY SCOPE, section QUERY [SCOPE], context QUERY SCOPE --budget BYTES, list, tree, docs, toc, symbols, get ID..., range FILE A-B, data FILE")
+    p.add_argument("op", help="index|symbol|section|context|text|refs|around|get|graph|links|analyze|session|log|tools|data|run|help")
     p.add_argument("args", nargs="*")
     p.add_argument("--handoff",default="",help="log: explicitly read another session in this worktree")
     p.add_argument("--column",type=int,default=0,help="log: continue inside a long row")
@@ -79,18 +208,15 @@ def arguments():
         p.add_argument("--"+opt, type=int, default=default)
     for opt in ("nested", "subtree", "preview","fuzzy","source","callers","repeat","neighbors","json"):
         p.add_argument("--"+opt, action="store_true")
-    if sys.argv[1:] == ["help"]:
-        p.print_help()
-        sys.exit()
-    a = p.parse_intermixed_args()
+    a = p.parse_intermixed_args(argv)
     a.public = a.op
-    budget_set = has_flag(sys.argv[1:], "--budget")
+    budget_set = has_flag(argv, "--budget")
     # One name leaves room for the code around its uses, still within the 8,000 bytes the host shows.
     # Two names also get the full roomy budget for their plain use lists, without adding excerpts.
     a.roomy = a.op=="around" and len(a.args)==1 and not budget_set
     if a.op=="around" and len(a.args) in (1,2) and not budget_set:
         a.budget = 7800
-    a.stretch = a.limit==30 and not has_flag(sys.argv[1:], "--limit")
+    a.stretch = a.limit==30 and not has_flag(argv, "--limit")
     if a.op in NAMED and len(a.args)>1 and not a.path and not a.evidence and (
             a.args[-1]=="." or "/" in a.args[-1] and os.path.exists(a.args[-1])):
         a.path = a.args.pop()
@@ -140,7 +266,7 @@ class Line(str):
 
     def resume(self):
         path,start,end,pin = self.span
-        return f"next: bin/agent range {path} {start}-{end}{pin}\n".encode()
+        return f"next: bin/agent analyze range {path} {start}-{end}{pin}\n".encode()
 
 
 def render(rows, budget):
@@ -297,7 +423,7 @@ def folded(db, items, row, room):
         result.append(line)
     result += [f"{r['start']}-{r['end']}: {r['sig'] or r['name']}" for r in inside]
     result.append(f"members only, class ends at line {end}; one: bin/agent get {row['q']}.{inside[0]['name']}"
-                  f"; all: bin/agent range {row['path']} {start}-{end}"+(f" --sha {db.sha}" if db.sha else ""))
+                  f"; all: bin/agent analyze range {row['path']} {start}-{end}"+(f" --sha {db.sha}" if db.sha else ""))
     if len("\n".join(result).encode())>=room-200:
         result[-len(inside)-1:-1] = [", ".join(f"{r['start']} {r['name']}" for r in inside)]
     return result if len("\n".join(result).encode())<room-200 else None
@@ -327,7 +453,7 @@ def retrieve(db, a):
     if a.op == "range":
         import re
         if len(a.args)!=2 or not (span:=re.fullmatch(r"(\d{1,9})(?:-(\d{0,9}))?",a.args[1])):
-            raise ValueError("range PATH START-END")
+            raise ValueError("analyze range PATH START-END")
         path = a.args[0] if a.args[0] in files else relative(a.args[0])
         if path not in files:
             raise ValueError("not indexed: "+a.args[0])
@@ -346,7 +472,7 @@ def retrieve(db, a):
             return a.callers
         if path not in files or a.op in ("text","columns","endpoints","churn","hotspots") or a.op=="refs" and not a.evidence:
             return False
-        if a.op in ("backlinks","broken","orphans","doc-impact"):
+        if a.op in ("links","backlinks","broken","orphans","doc-impact"):
             return lang=="markdown"
         docs = lang in DOCS
         if a.public in ("symbol","symbols") and docs or a.public in ("section","toc") and not docs:
@@ -415,7 +541,7 @@ def retrieve(db, a):
         # around searches every file as text, so another definition shows up among the uses.
         if partial and a.op!="around":
             yield PARTIAL
-    if a.op in ("backlinks","broken","orphans","doc-impact"):
+    if a.op in ("links","backlinks","broken","orphans","doc-impact"):
         from links import links
         results = links(db,items,a.op," ".join(a.args))
         yield next(results)
@@ -559,7 +685,7 @@ def run(a):
         safe(a.path)
     if a.op in ("index","refresh") and len(a.args)>1:
         raise ValueError("one scope or file only")
-    if a.args and a.op in ("list","resolve","invalidate","status","docs","toc","symbols","tree","entries","snapshot","note","audit"):
+    if a.args and a.op in ("list","links","resolve","invalidate","status","docs","toc","symbols","tree","entries","snapshot","note","audit"):
         raise ValueError("use --path or --scope instead of positional paths")
     db = Store(a.sha, a.args[0] if a.op=="index" and a.args else a.scope)
     if a.op=="purge":

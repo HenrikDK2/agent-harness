@@ -27,7 +27,7 @@ REQUIRED = {
         "Check normal or brief-specified exit status",
         "`0 tests run` → `BLOCKED` for `runtime` only, not `compile`/`static`/`visual`/`benchmark`",
         "Use designated [warm workspace]",
-        "Reuse evidence only when `bin/branch status` has `verified_sha` = `HEAD`, `verified_cmd` = exact command",
+        "Reuse evidence only when `bin/agent branch status` has `verified_sha` = `HEAD`, `verified_cmd` = exact command",
         "Test exact committed candidate to push (checkpoints ≠ combined pass)",
         "Apply existing gate to exact integration SHA",
         "require workload, metric, pass condition",

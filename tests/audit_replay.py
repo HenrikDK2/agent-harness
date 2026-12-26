@@ -32,7 +32,7 @@ def replay(root: Path, work: Path) -> None:
     call("git","init","-q")
     harness = repo/".agent-harness"
     harness.mkdir()
-    for name in ("bin","docs","AGENTS.md.template",".opencode","skills","install.sh"):
+    for name in ("bin","lib","docs","AGENTS.md.template",".opencode","skills","install.sh"):
         (harness/name).symlink_to(root/name)
     call("sh",".agent-harness/install.sh","--opencode")
     (repo/".gitignore").write_text("target/\nnode_modules/\nCargo.lock\n.agent-harness\n.opencode\n")

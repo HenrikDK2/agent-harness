@@ -26,7 +26,7 @@ If the submodule is uninitialized, run `git submodule update --init -- .agent-ha
 curl -fsSL https://raw.githubusercontent.com/HenrikDK2/agent-harness/main/install.sh | sh -s -- --update
 ```
 
-Review the changes and verify with `.agent-harness/bin/harness-doctor`.
+Review the changes and verify with `.agent-harness/bin/agent harness doctor`.
 
 ## Documentation
 

@@ -16,7 +16,7 @@ Plan independent reads together; merge touching ranges. Batch distant [log excer
 
 ## Repeated questions
 
-Needs Git and Python 3.10+ with SQLite. For Rust syntax, install the [pins](../../../bin/retrieval/requirements.txt) in the active virtual environment: `python3 -m pip install -r .agent-harness/bin/retrieval/requirements.txt`; otherwise Rust results are heuristic. `around` shows a definition and every line using its name.
+Needs Git and Python 3.10+ with SQLite. For Rust syntax, install [pins](../../../lib/requirements.txt): `python3 -m pip install -r .agent-harness/lib/requirements.txt`; else heuristic. `around` shows a definition and uses.
 
 ```sh
 bin/agent index refresh .
@@ -27,18 +27,19 @@ bin/agent around render --scope .
 bin/agent index refresh . --file src/lib.rs
 ```
 
-Replace `.` with a directory to index less. A first query builds a missing index. `--scope src` limits analysis, also for `index status`, `resolve` and `invalidate`. `--path`, `--kind`, `--field`, `--limit` and `--offset` narrow results.
+Replace `.` to index less; first query builds missing indexes. `--scope src` limits analysis, `index status`, `resolve`, `invalidate`. `--path`, `--kind`, `--field`, `--limit`, `--offset` narrow results.
 
-- Browse `tree`, `symbols`, `docs`, `toc --nested`. Search bodies with `text PHRASE`.
-- Use `--source` for unique exact names. `section ID --neighbors` shows nearby headings; `--subtree` includes children. `get NAME_OR_ID... --scope src` batches mixed excerpts.
-- Index both commits with `index refresh . --sha FULL_SHA`. Run `diff BASE_SHA --sha HEAD_SHA --callers`. Confirm findings with pinned Git review.
-- `cite ID --sha SHA` returns physical source coordinates. Replay with `range PATH START-END --sha SHA --hash HASH` after moves.
+- Groups: `graph <op>` (callers, impact, deps, dead), `links <op>` (list, backlinks, broken, orphans, doc-impact), `analyze <op>` (diff, symbols, toc, tree, cite, range, overview, complexity, layers, cross, runtime), `session <op>` (note, stats, snapshot, purge), `branch <op>`, `harness <sync|doctor>`.
+- Browse `analyze tree`, `analyze symbols`, `analyze docs`, `analyze toc --nested`. Search bodies with `text PHRASE` or `refs NAME`.
+- `--source` for unique exact names. `section ID --neighbors` / `--subtree`; `get NAME_OR_ID... --scope src` batches excerpts.
+- Index commits: `index refresh . --sha FULL_SHA`; run `analyze diff BASE_SHA --sha HEAD_SHA --callers`. Confirm with pinned Git review.
+- `analyze cite ID --sha SHA` gives physical coordinates; replay with `analyze range PATH START-END --sha SHA --hash HASH`.
 - `bin/agent --help` covers entry points; `bin/agent help` lists indexed queries.
 
 ## Local analysis
 
-`index watch . --interval 2` polls until stopped. Check `index watch-status`. Use `overview`, `taxonomy`, `coverage`, `doc-impact ID`, `complexity`, `layers src:internal` and `cross OTHER_INDEXED_ROOT` for leads. Binary document lines refer to cached text; PDF needs `pdftotext`. Check omissions before citing.
+`index watch . --interval 2` polls (`index watch-status`). Leads: `analyze overview|taxonomy|coverage|complexity|layers src:internal|cross OTHER_ROOT`, `links doc-impact ID`. Binary lines reference cached text (PDF needs `pdftotext`). Check omissions before citing.
 
-For compiler evidence, run `node .agent-harness/bin/retrieval/typescript.mjs /absolute/typescript.js a.ts b.ts >target/proof.json` in a clean tree with ignored `target/`. Supply every project source. Index that SHA; use `refs ID --sha SHA --evidence target/proof.json`. `runtime --sha SHA --evidence FILE` takes JSON with `kind: runtime`, `sha`, `hashes` (path to SHA-256), and `rows` of `[definitionPath,line,usePath,line,hits]`. Trust only local producers. Unobserved paths remain unknown.
+Compiler evidence: `node .agent-harness/lib/typescript.mjs /absolute/typescript.js a.ts b.ts >target/proof.json` in a clean tree with ignored `target/`. Index that SHA; run `refs ID --sha SHA --evidence target/proof.json`. `analyze runtime --sha SHA --evidence FILE` takes `{kind: "runtime", sha, hashes, rows}` (`[defPath,line,usePath,line,hits]`). Trust local producers only; unobserved paths stay unknown.
 
-[Which command, and the shell guard](lookups.md), [capture and resume](capture.md), [limits](limits.md), [cache and cost](cache.md), [parity](parity/README.md), [replays](replay.md).
+[Lookups and guard](lookups.md), [capture and resume](capture.md), [limits](limits.md), [cache and cost](cache.md), [parity](parity/README.md), [replays](replay.md).

@@ -10,9 +10,9 @@ import unittest
 from unittest.mock import patch
 import weakref
 
-BIN = Path(__file__).resolve().parents[1]/"bin"
-sys.path.insert(0,str(BIN/"retrieval"))
-cli = runpy.run_path(str(BIN/"retrieval/cli.py"))
+LIB = Path(__file__).resolve().parents[1]/"lib"
+sys.path.insert(0,str(LIB))
+cli = runpy.run_path(str(LIB/"cli.py"))
 from store import Store, blobs, git
 from structure import parse
 
@@ -56,19 +56,19 @@ class Retrieval(unittest.TestCase):
         git("-c","user.name=test","-c","user.email=test@example.com","commit","-qm","fixture")
         self.db.refresh()
         self.assertEqual(self.query("text hit --limit 1",0),["a.py:1 def hit(): pass","next --offset 1"])
-        for cmd in ("refs hit","columns","endpoints","churn","hotspots"):
+        for cmd in ("refs hit","analyze columns","analyze endpoints","analyze churn","analyze hotspots"):
             self.query(cmd,0)
         symbols = ["e03d96b141ea8abf a.py:1-1 def hit def hit()",
                    "3b889f1f65e34235 a.py:2-2 def hit def hit()"]
-        for cmd in ("symbols","symbol hit .","search hit --lang python","search hit --kind def"):
+        for cmd in ("analyze symbols","symbol hit .","analyze search hit --lang python","analyze search hit --kind def"):
             self.assertEqual(self.query(cmd,1),symbols)
         self.assertEqual(self.query("section hit --source",2),["@ b.md:1","# hit","body"])
-        self.assertEqual(self.query("search hit --kind section",2),self.query("section hit --lang markdown",1))
+        self.assertEqual(self.query("analyze search hit --kind section",2),self.query("section hit --lang markdown",1))
         self.db.db.execute("DELETE FROM cache WHERE id=?", (self.db.files["c.txt"]["key"],))
-        for cmd in ("text hit","churn","symbols","search hit --lang python"):
+        for cmd in ("text hit","analyze churn","analyze symbols","analyze search hit --lang python"):
             with self.assertRaisesRegex(ValueError,"incomplete cache"):
                 self.query(cmd,0)
-        self.assertEqual(self.query("symbols --path a.py",1),symbols)
+        self.assertEqual(self.query("analyze symbols --path a.py",1),symbols)
 
     def test_invalid_skipped_payload(self):
         Path("a.py").write_text("def hit(): pass\n")
@@ -79,7 +79,7 @@ class Retrieval(unittest.TestCase):
                         '[{},[],""]', '[[],null,""]', '[[],[],false]', '[[],[],"",]'):
             with self.subTest(payload=payload):
                 self.db.db.execute("UPDATE cache SET payload=? WHERE id=?", (payload,key))
-                for cmd in ("text hit","symbol hit .","search hit --lang python"):
+                for cmd in ("text hit","symbol hit .","analyze search hit --lang python"):
                     with self.assertRaisesRegex(ValueError,"incomplete cache"):
                         self.query(cmd,0)
 
@@ -95,7 +95,7 @@ class Retrieval(unittest.TestCase):
         size, batch = 256, 64
         names = [f"n{i}" for i in range(batch)]
         for lang,kind,commands in (
-            ("python","def",["get "+" ".join(names), "bundle "+" ".join(names),
+            ("python","def",["get "+" ".join(names), "analyze bundle "+" ".join(names),
                              "symbol "+",".join(names)+" . --source"]),
             ("markdown","section",["section "+",".join(names)+" --source"]),
         ):
@@ -108,7 +108,7 @@ class Retrieval(unittest.TestCase):
                 for command in commands:
                     Row.reads = 0
                     result = self.query(command,0)
-                    if command.startswith("bundle"):
+                    if command.startswith("analyze bundle"):
                         self.assertEqual(result.pop(0),"heuristic context")
                     self.assertEqual(result,[line for i in range(batch)
                                              for line in (f"@ {path}:{i+1}",f"line {i}")])
@@ -138,7 +138,7 @@ class Retrieval(unittest.TestCase):
             for stem in query.terms(text):
                 self.assertIn(stem,text.casefold())
         self.addCleanup(gc.enable)
-        with patch.object(sys,"argv",["agent","tree"]), patch("sys.stdout"):
+        with patch.object(sys,"argv",["agent","analyze","tree"]), patch("sys.stdout"):
             gc.enable()
             cli["main"]()
         self.assertFalse(gc.isenabled())
@@ -230,7 +230,7 @@ class Retrieval(unittest.TestCase):
             self.assertEqual(self.query("symbol solo . --source",0),["@ a.py:1","line 1"])
             partial = "partial coverage; another definition may exist"
             self.db.files["opaque"] = dict(issue="unreadable")
-            for op in ("get","bundle"):
+            for op in ("get","analyze bundle"):
                 for args,error in (("dup missing","absent: missing"),("solo missing","absent: missing"),
                                    ("dup","ambiguous: dup a.py:4 def foo; dup a.py:5 def bar$")):
                     with self.assertRaisesRegex(ValueError,error):
@@ -279,11 +279,11 @@ class Retrieval(unittest.TestCase):
                 "@ b.py:1","def fn_b():","    return 'b'", "@ a.py:1","def fn_a():","    return 'a'"])
             self.assertEqual(sent,["a.py","b.py","a.py"])
             self.assertEqual(len(processes),2)
-            self.assertEqual(self.query("range b.py 2-2",0),["@ b.py:2","    return 'b'"])
+            self.assertEqual(self.query("analyze range b.py 2-2",0),["@ b.py:2","    return 'b'"])
             with self.assertRaisesRegex(ValueError,"invalid range"):
-                self.query("range b.py 1-3",0)
+                self.query("analyze range b.py 1-3",0)
             with self.assertRaisesRegex(ValueError,"hash mismatch"):
-                self.query("range b.py 1-1 --hash wrong",0)
+                self.query("analyze range b.py 1-1 --hash wrong",0)
             self.assertEqual(len(processes),2)
             with self.assertRaisesRegex(ValueError,"stale: c.py"):
                 self.query("get fn_c",3)
@@ -296,10 +296,10 @@ class Retrieval(unittest.TestCase):
                 with patch("store.LIMIT",limit):
                     if limit<size:
                         with self.assertRaisesRegex(ValueError,"unavailable blob"):
-                            self.query("range a.py 1-1",0)
+                            self.query("analyze range a.py 1-1",0)
                         self.assertNotIn("a.py",self.db.data)
                     else:
-                        self.assertEqual(self.query("range a.py 1-1",0),["@ a.py:1","def fn_a():"])
+                        self.assertEqual(self.query("analyze range a.py 1-1",0),["@ a.py:1","def fn_a():"])
             self.assertEqual(len(processes),5)
             for proc in processes:
                 self.assertIsNotNone(proc.poll())
@@ -412,21 +412,21 @@ class Retrieval(unittest.TestCase):
             with ExitStack() as stack, patch("store.Store",open_store):
                 return cli["present"](cli["run"](a),a.budget,a.json)
 
-        call("index")
-        read = "range a.txt 1-1"
+        call("index refresh")
+        read = "analyze range a.txt 1-1"
         self.assertTrue(json.loads(call(read+" --json --budget 80"))["truncated"])
         self.assertIn(body,call(read+" --budget 80"))
-        call("snapshot")
+        call("session snapshot")
         self.assertIn("truncated",call(read+" --budget 48"))
         self.assertIn("truncated",call(read+" --budget 68"))
         self.assertIn("truncated",call(read+" --budget 68"))
-        self.assertIn("calls=5 suppressed=0 recent misses=0 cached reads=0",call("stats"))
+        self.assertIn("calls=5 suppressed=0 recent misses=0 cached reads=0",call("session stats"))
         self.assertIn(body,call(read))
         self.assertIn("unchanged",call(read+" --json"))
-        self.assertIn("reads: "+read,call("snapshot"))
+        self.assertIn("reads: range a.txt 1-1",call("session snapshot"))
         self.assertIn(body,call(read+" --json"))
         self.assertIn("unchanged",call(read))
-        self.assertIn("calls=9 suppressed=2",call("stats"))
+        self.assertIn("calls=9 suppressed=2",call("session stats"))
 
     def test_resume_requires_planned_command(self):
         import resume

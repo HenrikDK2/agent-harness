@@ -4,7 +4,7 @@
 python3 tests/trial_cost.py AGENT.jsonl...
 
 One JSON row per file: steps, tokens and dollars at the API rates in
-bin/retrieval/usage.py. A plan login pays none of these prices, so they only compare arms.
+lib/usage.py. A plan login pays none of these prices, so they only compare arms.
 "tools" prices what the run added after its first request: it leaves out the
 prefix that the test host sends whatever the harness does.
 """
@@ -12,7 +12,7 @@ import json
 from pathlib import Path
 import sys
 
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"bin/retrieval"))
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"lib"))
 import usage
 
 

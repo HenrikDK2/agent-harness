@@ -50,7 +50,7 @@ def test_update(base: Path) -> None:
         run(repo, "git", "init", "-b", "main")
         run(repo, "env", f"HARNESS_REPO={upstream}", "sh", "-s", "--", "--opencode",
             script=(upstream/"install.sh").read_bytes())
-        assert (repo/"bin/peek").is_file() and not (repo/"bin/agent").exists()
+        assert (repo/"bin/peek").is_file() and (repo/"bin/branch").is_file() and not (repo/"bin/agent").exists()
         run(repo, "git", "add", "-A")
         run(repo, "git", "-c", "user.name=T", "-c", "user.email=t@example.org", "commit", "-m", "old")
     managed, custom, intermediate = consumers
@@ -59,13 +59,14 @@ def test_update(base: Path) -> None:
     stock = (managed/hook).read_bytes()
     (intermediate/hook).unlink()  # installed before the hook existed
     edits = {custom/hook: b'{"mine": 1}\n', custom/config: b"// custom\n"+(custom/config).read_bytes(),
-             custom/"bin/peek": b"#!/bin/sh\nexit 42\n", custom/"AGENTS.md": b"mine\n"}
+             custom/"bin/peek": b"#!/bin/sh\nexit 42\n", custom/"bin/branch": b"#!/bin/sh\nexit 43\n",
+             custom/"AGENTS.md": b"mine\n"}
     for path, data in edits.items():
         path.write_bytes(data)
     snapshot(upstream)
     def update(repo: Path) -> None:
         output = run(repo, "sh", "-s", "--", "--update", script=(upstream/"install.sh").read_bytes(),fail=repo==custom)
-        doctor = run(repo,".agent-harness/bin/harness-doctor",fail=repo==custom)
+        doctor = run(repo,".agent-harness/bin/agent","harness","doctor",fail=repo==custom)
         assert doctor in output or repo==custom
         assert run(upstream,"git","rev-parse","HEAD").strip() in doctor
         assert not (repo/".agent-harness/bin/peek").exists()
@@ -77,6 +78,8 @@ def test_update(base: Path) -> None:
             assert b"bin/agent run *" in output and b"runner" in output and b"cargo-test" in output
         else:
             assert not (repo/"bin/peek").exists()
+            assert not (repo/"bin/branch").exists()
+            assert b"removed: obsolete bin/branch shim" in output
             assert (b"migrated" if repo==managed else b"created")+b": .claude/settings.json" in output
             assert (repo/config).read_bytes() == (upstream/config).read_bytes().replace(
                 b"{file:../docs/", b"{file:../.agent-harness/docs/")
@@ -132,7 +135,7 @@ def test_update(base: Path) -> None:
     partial = edits[custom/config].replace(b'"permissions": [',b'"permissions": [\n'
         b'    {"action":"shell","resource":"*bin/agent run *","effect":"deny"},',1)
     (custom/config).write_bytes(partial)
-    warning = run(custom,"python3",".agent-harness/bin/check-permissions.py",str(config),fail=True)
+    warning = run(custom,"python3",".agent-harness/lib/permissions.py",str(config),fail=True)
     assert b"agents.runner.permissions" in warning and b"bin/agent run *" not in warning
     (custom/config).write_bytes(b"// custom\n"+(managed/config).read_bytes())
     run(custom,"sh",".agent-harness/install.sh","--update")
@@ -140,10 +143,10 @@ def test_update(base: Path) -> None:
     backup = (custom/config).read_bytes()
     (custom/config).write_bytes(backup.replace(b'"resource": "*bin/agent run *", "effect": "deny" },',
         b'"resource": "*bin/agent run *", "effect": "deny" }, {"action":"shell","resource":"*","effect":"allow"},'))
-    assert b"overlapping" in run(custom,".agent-harness/bin/harness-doctor",fail=True)
+    assert b"overlapping" in run(custom,".agent-harness/bin/agent","harness","doctor",fail=True)
     (custom/config).write_bytes(backup.replace(b'"resource": "*bin/agent run --format check *", "effect": "ask" },',
         b'"resource": "*bin/agent run --format check *", "effect": "ask" }, {"action":"shell","resource":"*bin/agent run *cargo clippy*", "effect":"allow"},'))
-    assert b"overlapping" in run(custom,".agent-harness/bin/harness-doctor",fail=True)
+    assert b"overlapping" in run(custom,".agent-harness/bin/agent","harness","doctor",fail=True)
     (custom/config).write_bytes(backup)
     run(managed,"sh",".agent-harness/install.sh","--update")
     bad = intermediate/".opencode/compact/index.ts"
@@ -156,7 +159,8 @@ def test_update(base: Path) -> None:
     plain.mkdir()
     run(plain,"git","clone",str(upstream),".agent-harness")
     run(plain,"sh",".agent-harness/install.sh")
-    assert b"skip (not installed)" in run(plain,".agent-harness/bin/harness-doctor")
+    assert sorted(p.name for p in (plain/"bin").iterdir()) == ["agent"]
+    assert b"skip (not installed)" in run(plain,".agent-harness/bin/agent","harness","doctor")
     test_settings(plain, hook, current)
     test_hook(plain, json.loads(current)["hooks"]["PreToolUse"][0]["hooks"][0]["command"])
     # An update fills the empty submodule folder of a fresh clone, then moves on from the recorded commit.
@@ -228,7 +232,7 @@ def test_local_compaction(base: Path) -> None:
     def start(**extra: str) -> None:
         env = {k: v for k, v in os.environ.items() if k not in ("CLAUDE_CODE_REMOTE", "HARNESS_CLOUD")}
         env.update(CLAUDE_PROJECT_DIR=str(repo), AGENT_HARNESS_NO_SYNC="1", **extra)
-        subprocess.run([str(ROOT/"bin/sync-harness")], cwd=repo, env=env, check=True, capture_output=True)
+        subprocess.run([str(ROOT/"bin/agent"),"harness","sync"], cwd=repo, env=env, check=True, capture_output=True)
 
     start(CLAUDE_CODE_REMOTE="true")
     assert not file.exists()
@@ -387,37 +391,43 @@ def test_grill_me(base: Path) -> None:
 
 
 def test_hardening(base: Path) -> None:
-    """Installer --global guards/escaping, sync-harness no-EOL workflows, and doctor nested symlinks."""
+    """Installer --global guards/escaping, harness sync no-EOL workflows, and doctor nested symlinks."""
     # 1. --global cannot be combined with --update or --opencode
     for combo in (("--global", "--update"), ("--global", "--opencode")):
         p = subprocess.run(["sh", str(ROOT/"install.sh"), *combo], cwd=base, capture_output=True, text=True)
         assert p.returncode == 2, (combo, p.returncode, p.stderr)
 
+    upstream = base / "hardening-origin"
+    run(base, "git", "clone", "--no-hardlinks", str(ROOT), "hardening-origin")
+    snapshot(upstream)
+
     # 2. --global escapes newlines and quotes in HOME when writing ~/.gemini/config/hooks.json
     home = base / "home'with\nnewline"
     home.mkdir()
     p = subprocess.run(["sh", str(ROOT/"install.sh"), "--global"], cwd=base,
-                       env=dict(os.environ, HOME=str(home), HARNESS_REPO=str(ROOT)),
+                       env=dict(os.environ, HOME=str(home), HARNESS_REPO=str(upstream), GIT_ALLOW_PROTOCOL="file"),
                        capture_output=True, text=True)
     assert p.returncode == 0, (p.stdout, p.stderr)
     hooks = json.loads((home/".gemini/config/hooks.json").read_text(encoding="utf-8"))
     assert "agent-harness-sync" in hooks and hooks["agent-harness-sync"]["SessionStart"]
+    cmd = hooks["agent-harness-sync"]["SessionStart"][0]["command"]
+    assert cmd.endswith("/bin/agent' harness sync --json"), cmd
 
-    # 3. sync-harness preserves heading from a workflow file without a trailing newline
+    # 3. harness sync preserves heading from a workflow file without a trailing newline
     wf_repo = base / "no-eol-wf"
     wf_repo.mkdir()
     run(wf_repo, "git", "init", "-q")
     (wf_repo/".agent/workflows").mkdir(parents=True)
     (wf_repo/".agent/workflows/sample.md").write_bytes(b"# No Newline Title")
-    subprocess.run([str(ROOT/"bin/sync-harness")], cwd=wf_repo,
+    subprocess.run([str(ROOT/"bin/agent"), "harness", "sync"], cwd=wf_repo,
                    env=dict(os.environ, AGENT_HARNESS_NO_SYNC="1"), check=True, capture_output=True)
     assert "No Newline Title" in (wf_repo/".agent/workflows/sample.md").read_text(encoding="utf-8")
 
-    # 4. harness-doctor flags nested symlinks inside .opencode/compact/ even when diff -qr matches bytes
+    # 4. harness doctor flags nested symlinks inside .opencode/compact/ even when diff -qr matches bytes
     doc_repo = base / "doctor-link"
     doc_repo.mkdir()
     run(doc_repo, "git", "init", "-q", "-b", "main")
-    run(doc_repo, "env", f"HARNESS_REPO={ROOT}", "sh", "-s", "--", "--opencode",
+    run(doc_repo, "env", f"HARNESS_REPO={upstream}", "sh", "-s", "--", "--opencode",
         script=(ROOT/"install.sh").read_bytes())
     src_sub = doc_repo / ".agent-harness/.opencode/compact/sub"
     dst_sub = doc_repo / ".opencode/compact/sub"
@@ -425,7 +435,7 @@ def test_hardening(base: Path) -> None:
     dst_sub.mkdir()
     (src_sub/"same.ts").write_text("export const x = 1\n")
     (dst_sub/"same.ts").symlink_to(src_sub/"same.ts")
-    p_doc = subprocess.run([str(ROOT/"bin/harness-doctor")], cwd=doc_repo,
+    p_doc = subprocess.run([str(ROOT/"bin/agent"), "harness", "doctor"], cwd=doc_repo,
                            capture_output=True, text=True)
     assert p_doc.returncode != 0 and "link:sub" in p_doc.stdout, (p_doc.returncode, p_doc.stdout, p_doc.stderr)
 
@@ -433,7 +443,7 @@ def test_hardening(base: Path) -> None:
     cache_ok = base / "hook-cache-ok"
     payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": "rg foo README.md"}, "cwd": str(ROOT)})
     for _ in range(2):
-        p_hook = subprocess.run(["node", str(ROOT/"bin/claude-lookups.mjs")], cwd=ROOT, input=payload,
+        p_hook = subprocess.run(["node", str(ROOT/"lib/claude-lookups.mjs")], cwd=ROOT, input=payload,
                                 env=dict(os.environ, CLAUDE_PROJECT_DIR=str(ROOT), XDG_CACHE_HOME=str(cache_ok)),
                                 capture_output=True, text=True)
         assert p_hook.returncode == 2 and "bin/agent" in p_hook.stderr, (p_hook.returncode, p_hook.stderr)
@@ -444,14 +454,14 @@ def test_hardening(base: Path) -> None:
     target_dir = base / "hook-sym-target"
     target_dir.mkdir()
     (cache_sym / "agent-peek").symlink_to(target_dir)
-    p_sym = subprocess.run(["node", str(ROOT/"bin/claude-lookups.mjs")], cwd=ROOT, input=payload,
+    p_sym = subprocess.run(["node", str(ROOT/"lib/claude-lookups.mjs")], cwd=ROOT, input=payload,
                            env=dict(os.environ, CLAUDE_PROJECT_DIR=str(ROOT), XDG_CACHE_HOME=str(cache_sym)),
                            capture_output=True, text=True)
     assert p_sym.returncode == 2 and "bin/agent" in p_sym.stderr and list(target_dir.iterdir()) == []
     cache_ww = base / "hook-cache-ww"
     (cache_ww / "agent-peek").mkdir(parents=True)
     os.chmod(cache_ww / "agent-peek", 0o777)
-    p_ww = subprocess.run(["node", str(ROOT/"bin/claude-lookups.mjs")], cwd=ROOT, input=payload,
+    p_ww = subprocess.run(["node", str(ROOT/"lib/claude-lookups.mjs")], cwd=ROOT, input=payload,
                           env=dict(os.environ, CLAUDE_PROJECT_DIR=str(ROOT), XDG_CACHE_HOME=str(cache_ww)),
                           capture_output=True, text=True)
     assert p_ww.returncode == 2 and not (cache_ww / "agent-peek/claude-lookups").exists()
@@ -459,25 +469,25 @@ def test_hardening(base: Path) -> None:
     # 6. claude-lookups.mjs --merge does not skip when unrelated field mentions "claude-lookups"
     cfg_sub = base / "settings-sub.json"
     cfg_sub.write_text('{"description": "do not use claude-lookups", "hooks": {}}\n', encoding="utf-8")
-    p_merge = subprocess.run(["node", str(ROOT/"bin/claude-lookups.mjs"), "--merge", str(cfg_sub)],
+    p_merge = subprocess.run(["node", str(ROOT/"lib/claude-lookups.mjs"), "--merge", str(cfg_sub)],
                              cwd=ROOT, capture_output=True, text=True)
     assert p_merge.returncode == 0, p_merge.stderr
     merged_sub = json.loads(cfg_sub.read_text(encoding="utf-8"))
     assert merged_sub["hooks"]["PreToolUse"], merged_sub
 
-    # 7. harness-doctor flags broken symlink .opencode/compact as DRIFT (not skip) and refuses FIFO opencode.jsonc without hanging
+    # 7. harness doctor flags broken symlink .opencode/compact as DRIFT (not skip) and refuses FIFO opencode.jsonc without hanging
     broken_repo = base / "doctor-broken-link"
     broken_repo.mkdir()
     run(broken_repo, "git", "init", "-q", "-b", "main")
-    run(broken_repo, "env", f"HARNESS_REPO={ROOT}", "sh", "-s", "--", script=(ROOT/"install.sh").read_bytes())
+    run(broken_repo, "env", f"HARNESS_REPO={upstream}", "sh", "-s", "--", script=(ROOT/"install.sh").read_bytes())
     (broken_repo / ".opencode").mkdir()
     (broken_repo / ".opencode/compact").symlink_to(broken_repo / "nonexistent")
-    p_bl = subprocess.run([str(ROOT/"bin/harness-doctor")], cwd=broken_repo, capture_output=True, text=True, timeout=5)
+    p_bl = subprocess.run([str(ROOT/"bin/agent"), "harness", "doctor"], cwd=broken_repo, capture_output=True, text=True, timeout=5)
     assert p_bl.returncode != 0 and "DRIFT" in p_bl.stdout, (p_bl.returncode, p_bl.stdout, p_bl.stderr)
     (broken_repo / ".opencode/compact").unlink()
     (broken_repo / ".opencode/compact").mkdir()
     os.mkfifo(broken_repo / ".opencode/opencode.jsonc")
-    p_fifo = subprocess.run([str(ROOT/"bin/harness-doctor")], cwd=broken_repo, capture_output=True, text=True, timeout=5)
+    p_fifo = subprocess.run([str(ROOT/"bin/agent"), "harness", "doctor"], cwd=broken_repo, capture_output=True, text=True, timeout=5)
     assert p_fifo.returncode != 0 and "non-regular" in p_fifo.stdout, (p_fifo.returncode, p_fifo.stdout, p_fifo.stderr)
 
 

@@ -1,0 +1,768 @@
+"""Unified session sync (with local Claude compaction merge) and harness doctor."""
+import glob
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import secrets
+import shutil
+import stat
+import subprocess
+import sys
+
+AGENT_SHIM_SHA256 = "decaece0b68d123825531b33c0e7c06812ac64e7321c2aa6219eaef608187861"
+LEGACY_BRANCH_SHIM_SHA256S = frozenset({
+    "c8125737cb706e633e9d8176c6a098f3a360aca75c2e7c78cbc44388390add46",
+    "2440e6695c56f7ea272f58a6cfc0588b03f8be0f91b40b589e9371b73cc110db",
+})
+LOCAL_COMPACTION = {
+    "autoCompactWindow": 300000,
+    "modelSettings": {"claude-haiku-5-5": {"autoCompactWindow": 90000}},
+}
+LOCAL_SETTINGS_REL = ".claude/settings.local.json"
+
+_USAGE = """\
+usage:
+  bin/agent harness sync [--json|--subagent] [dir]
+  bin/agent harness doctor
+"""
+
+
+def _script_root():
+    return os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+
+
+def _join_doc(base, rel):
+    clean = base.rstrip("/")
+    if not clean and base.startswith("/"):
+        return "/" + rel
+    return f"{clean}/{rel}" if clean else rel
+
+
+def _is_cloud():
+    override = os.environ.get("HARNESS_CLOUD", "")
+    if override == "1":
+        return True
+    if override == "0":
+        return False
+    return os.environ.get("CLAUDE_CODE_REMOTE") == "true"
+
+
+def _is_rust_repo(project_root):
+    override = os.environ.get("HARNESS_RUST", "")
+    if override == "1":
+        return True
+    if override == "0":
+        return False
+    if not project_root:
+        return False
+    if os.path.isfile(os.path.join(project_root, "Cargo.toml")):
+        return True
+    try:
+        with os.scandir(project_root) as entries:
+            for entry in entries:
+                if entry.name.startswith("."):
+                    continue
+                if entry.is_dir(follow_symlinks=True) and os.path.isfile(os.path.join(entry.path, "Cargo.toml")):
+                    return True
+    except OSError:
+        return False
+    return False
+
+
+def _format_workflows(base):
+    wf_dir = _join_doc(base, "docs/agents/workflows")
+    if not os.path.isdir(wf_dir):
+        return ""
+    files = sorted(p for p in glob.glob(os.path.join(glob.escape(wf_dir), "*.md")) if os.path.isfile(p))
+    if not files:
+        return ""
+    lines = ["Workflows (lazy-loaded):"]
+    for wf in files:
+        title = ""
+        try:
+            with open(wf, "r", encoding="utf-8", errors="replace") as fh:
+                first_line = fh.readline()
+            first_line = first_line.rstrip("\r\n")
+            if first_line.startswith("#"):
+                title = first_line.lstrip("#").lstrip(" ")
+        except OSError as error:
+            print(f"harness sync: warning: could not read {wf}: {error}", file=sys.stderr)
+        if not title:
+            title = os.path.basename(wf)[:-3]
+        display = wf.removeprefix("./")
+        lines.append(f"- {title} ({display})")
+    return "\n".join(lines) + "\n"
+
+
+def _cloud_note(base):
+    cloud_doc = _join_doc(base, "docs/agents/rules/cloud.md")
+    if _is_cloud() and os.path.isfile(cloud_doc):
+        return f"Cloud session. Lead only: read {cloud_doc.removeprefix('./')} before dispatch."
+    return ""
+
+
+def _rust_note(base, project_root):
+    rust_doc = _join_doc(base, "docs/agents/rules/rust.md")
+    if _is_rust_repo(project_root) and os.path.isfile(rust_doc):
+        return f"Rust repo. Read {rust_doc.removeprefix('./')} before Rust builds or briefs."
+    return ""
+
+
+def _quiet_note(base):
+    shared_doc = _join_doc(base, "docs/agents/rules/shared.md")
+    if not os.path.isfile(shared_doc):
+        return ""
+    try:
+        with open(shared_doc, "r", encoding="utf-8", errors="replace") as fh:
+            text = fh.read()
+    except OSError:
+        return ""
+    prefix = "- **Quiet:** "
+    matches = ["Quiet: " + line[len(prefix):].replace("\r", "") for line in text.splitlines() if line.startswith(prefix)]
+    return "\n".join(matches)
+
+
+def _json_safe(text):
+    if any(ord(ch) < 32 or ch in ('"', "\\") for ch in text):
+        return ""
+    return text
+
+
+def _emit_context(event_name, context):
+    if not context:
+        print("{}")
+        return
+    payload = {"hookSpecificOutput": {"hookEventName": event_name, "additionalContext": context}}
+    print(json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
+
+
+def _read_regular_text(path):
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    fd = os.open(path, flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError("not a regular file")
+        with os.fdopen(fd, "r", encoding="utf-8") as fh:
+            fd = -1
+            return fh.read(), st
+    finally:
+        if fd >= 0:
+            os.close(fd)
+
+
+def _apply_local_compaction(target):
+    """Merge local Claude compaction defaults into the main checkout's settings.local.json."""
+    try:
+        proc = subprocess.run(
+            ["git", "-C", target, "rev-parse", "--git-common-dir"],
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+        )
+        if proc.returncode != 0:
+            return False
+        common_raw = proc.stdout.strip()
+        if not common_raw:
+            return False
+        common = os.path.abspath(os.path.join(target, common_raw))
+        root = os.path.dirname(common) if os.path.basename(common) == ".git" else target
+        cfg_path = os.path.join(root, LOCAL_SETTINGS_REL)
+        cfg_dir = os.path.dirname(cfg_path)
+        if os.path.islink(cfg_dir) or os.path.islink(cfg_path):
+            return False
+        mode = 0o600
+        if os.path.lexists(cfg_path):
+            raw, st = _read_regular_text(cfg_path)
+            settings = json.loads(raw)
+            mode = stat.S_IMODE(st.st_mode)
+        else:
+            settings = {}
+        if not isinstance(settings, dict) or "autoCompactWindow" in settings:
+            return False
+
+        raw_models = settings.get("modelSettings")
+        models = dict(raw_models) if isinstance(raw_models, dict) else {}
+        merged = {**settings, **LOCAL_COMPACTION, "modelSettings": models}
+        for model, own in LOCAL_COMPACTION["modelSettings"].items():
+            raw_existing = models.get(model)
+            existing = raw_existing if isinstance(raw_existing, dict) else {}
+            models[model] = {**own, **existing}
+
+        ignored = subprocess.run(
+            ["git", "-C", root, "check-ignore", "-q", LOCAL_SETTINGS_REL],
+            capture_output=True,
+            stdin=subprocess.DEVNULL,
+        )
+        if ignored.returncode != 0:
+            info_dir = os.path.join(common, "info")
+            exclude = os.path.join(info_dir, "exclude")
+            if not os.path.islink(info_dir) and not os.path.islink(exclude):
+                os.makedirs(info_dir, exist_ok=True)
+                prior = ""
+                if os.path.lexists(exclude):
+                    prior, _ = _read_regular_text(exclude)
+                if LOCAL_SETTINGS_REL not in prior.splitlines():
+                    ex_flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
+                    ex_fd = os.open(exclude, ex_flags, 0o644)
+                    with os.fdopen(ex_fd, "a", encoding="utf-8") as exfh:
+                        exfh.write(f"\n{LOCAL_SETTINGS_REL}\n")
+
+        os.makedirs(cfg_dir, exist_ok=True)
+        content = json.dumps(merged, indent=2) + "\n"
+        for attempt in range(9):
+            draft = f"{cfg_path}.{os.getpid()}.{secrets.token_hex(4)}.tmp"
+            try:
+                draft_fd = os.open(draft, os.O_CREAT | os.O_EXCL | os.O_WRONLY, mode)
+            except FileExistsError:
+                if attempt < 8:
+                    continue
+                raise
+            try:
+                with os.fdopen(draft_fd, "w", encoding="utf-8") as out:
+                    out.write(content)
+                    out.flush()
+                    os.fsync(out.fileno())
+                os.replace(draft, cfg_path)
+                return True
+            except OSError:
+                if os.path.lexists(draft):
+                    os.unlink(draft)
+                raise
+        return False
+    except (OSError, ValueError, RecursionError, subprocess.SubprocessError):
+        # Fail-open session hook: missing git or non-JSON local settings stay untouched.
+        return False
+
+
+def _sync_fetch(harness_dir):
+    if os.environ.get("AGENT_HARNESS_NO_SYNC") == "1" or not os.path.exists(os.path.join(harness_dir, ".git")):
+        return
+    env_status = dict(os.environ, GIT_OPTIONAL_LOCKS="0")
+    try:
+        st_proc = subprocess.run(
+            ["git", "-C", harness_dir, "status", "--porcelain"],
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            env=env_status,
+        )
+    except OSError:
+        return
+    if st_proc.returncode != 0 or st_proc.stdout.strip():
+        return
+    env_fetch = dict(os.environ, GIT_TERMINAL_PROMPT="0")
+    try:
+        subprocess.run(
+            ["git", "-C", harness_dir, "fetch", "--quiet", "origin", "main"],
+            capture_output=True,
+            stdin=subprocess.DEVNULL,
+            timeout=5,
+            env=env_fetch,
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        # Fail-open session hook: offline or slow remotes never block startup.
+        return
+
+
+def _cmd_sync(args):
+    json_out = False
+    subagent = False
+    target_dir = ""
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg == "--json":
+            json_out = True
+        elif arg == "--subagent":
+            subagent = True
+            json_out = True
+        elif arg in ("-h", "--help"):
+            print("usage: bin/agent harness sync [--json|--subagent] [dir]")
+            return 0
+        elif arg == "--":
+            if i + 1 < len(args) and not target_dir:
+                target_dir = args[i + 1]
+            break
+        elif arg.startswith("-"):
+            print(f"harness sync: unknown option: {arg}", file=sys.stderr)
+            return 2
+        elif not target_dir:
+            target_dir = arg
+        i += 1
+
+    def exit_ok():
+        if json_out:
+            print("{}")
+        return 0
+
+    if not subagent:
+        role = os.environ.get("AGENT_ROLE", "")
+        if role and role != "lead":
+            return exit_ok()
+        if os.environ.get("CLAUDE_SUBAGENT") == "1" or os.environ.get("OPENCODE_SUBAGENT") == "1":
+            return exit_ok()
+
+    cwd = os.getcwd()
+    script_parent = _script_root()
+    project_root = ""
+    if target_dir:
+        harness_dir = target_dir
+        project_root = cwd
+    elif subagent:
+        harness_dir = script_parent
+    else:
+        repo_root = ""
+        try:
+            proc = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, stdin=subprocess.DEVNULL)
+            if proc.returncode == 0:
+                repo_root = os.fsdecode(proc.stdout.rstrip(b"\n"))
+        except OSError:
+            repo_root = ""
+        if repo_root and os.path.isdir(os.path.join(repo_root, ".agent-harness")):
+            harness_dir = os.path.join(repo_root, ".agent-harness")
+            project_root = repo_root
+        elif os.path.isdir(".agent-harness"):
+            harness_dir = ".agent-harness"
+            project_root = cwd
+        else:
+            project_root = repo_root or cwd
+            xdg_cfg = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
+            if script_parent and os.path.exists(os.path.join(script_parent, ".git")):
+                harness_dir = script_parent
+            elif os.path.isdir(os.path.join(xdg_cfg, "agent-harness")):
+                harness_dir = os.path.join(xdg_cfg, "agent-harness")
+            else:
+                return exit_ok()
+
+    if subagent:
+        _emit_context("SubagentStart", _json_safe(_quiet_note(harness_dir)))
+        return 0
+
+    _sync_fetch(harness_dir)
+
+    claude_dir = os.environ.get("CLAUDE_PROJECT_DIR", "")
+    if claude_dir and os.path.isfile(os.path.join(claude_dir, ".claude", "settings.json")) and not _is_cloud():
+        local_cfg = os.path.join(claude_dir, ".claude", "settings.local.json")
+        if not os.path.islink(local_cfg):
+            _apply_local_compaction(claude_dir)
+
+    quiet = _quiet_note(harness_dir)
+    cloud = _cloud_note(harness_dir)
+    rust = _rust_note(harness_dir, project_root)
+    if not json_out:
+        wf_text = _format_workflows(harness_dir)
+        if wf_text:
+            sys.stdout.write(wf_text)
+        for line in (quiet, cloud, rust):
+            if line:
+                print(line)
+    else:
+        parts = [p for p in (_json_safe(quiet), _json_safe(cloud), _json_safe(rust)) if p]
+        _emit_context("SessionStart", " ".join(parts))
+    return 0
+
+
+def _open_regular_ro(path):
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    fd = os.open(path, flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise OSError("not a regular file")
+        return fd, st
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def _sha256_regular(path):
+    fd, _ = _open_regular_ro(path)
+    digest = hashlib.sha256()
+    with os.fdopen(fd, "rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _files_equal(path_a, path_b):
+    fd_a = fd_b = -1
+    try:
+        fd_a, st_a = _open_regular_ro(path_a)
+        fd_b, st_b = _open_regular_ro(path_b)
+        if st_a.st_size != st_b.st_size:
+            return False
+        with os.fdopen(fd_a, "rb") as fa:
+            fd_a = -1
+            with os.fdopen(fd_b, "rb") as fb:
+                fd_b = -1
+                while True:
+                    ca = fa.read(65536)
+                    cb = fb.read(65536)
+                    if ca != cb:
+                        return False
+                    if not ca:
+                        return True
+    except OSError:
+        return False
+    finally:
+        if fd_a >= 0:
+            os.close(fd_a)
+        if fd_b >= 0:
+            os.close(fd_b)
+
+
+def _walk_tree(root):
+    entries = {}
+    has_link = False
+    has_special = False
+    stack = [("", root)]
+    while stack:
+        rel_dir, full_dir = stack.pop()
+        with os.scandir(full_dir) as it:
+            for entry in it:
+                rel = f"{rel_dir}/{entry.name}" if rel_dir else entry.name
+                st = os.lstat(entry.path)
+                mode = st.st_mode
+                if stat.S_ISLNK(mode):
+                    has_link = True
+                    entries[rel] = ("link", entry.path)
+                elif stat.S_ISDIR(mode):
+                    entries[rel] = ("dir", entry.path)
+                    stack.append((rel, entry.path))
+                elif stat.S_ISREG(mode):
+                    entries[rel] = ("file", entry.path)
+                else:
+                    has_special = True
+                    entries[rel] = ("special", entry.path)
+    return entries, has_link, has_special
+
+
+def _dir_drift_kind(src_dir, dst_dir):
+    try:
+        src_map, src_link, src_spec = _walk_tree(src_dir)
+        dst_map, dst_link, dst_spec = _walk_tree(dst_dir)
+    except OSError:
+        return "special"
+    if src_link or dst_link:
+        return "link"
+    if src_spec or dst_spec:
+        return "special"
+    if set(src_map) != set(dst_map):
+        return "diff"
+    for rel, (kind_s, path_s) in src_map.items():
+        kind_d, path_d = dst_map[rel]
+        if kind_s != kind_d:
+            return "diff"
+        if kind_s == "file" and not _files_equal(path_s, path_d):
+            return "diff"
+    return None
+
+
+def _compact_drift(harness_compact, local_compact):
+    drifted = []
+    try:
+        src_names = sorted(os.listdir(harness_compact))
+        dst_names = sorted(os.listdir(local_compact))
+    except OSError:
+        return ["layout"]
+    for base in src_names:
+        src = os.path.join(harness_compact, base)
+        dst = os.path.join(local_compact, base)
+        if not os.path.lexists(dst):
+            drifted.append(f"missing:{base}")
+            continue
+        try:
+            st_src = os.lstat(src)
+            st_dst = os.lstat(dst)
+        except OSError:
+            drifted.append(f"special:{base}")
+            continue
+        if stat.S_ISLNK(st_dst.st_mode) or stat.S_ISLNK(st_src.st_mode):
+            drifted.append(f"link:{base}")
+        elif (
+            (not stat.S_ISREG(st_dst.st_mode) and not stat.S_ISDIR(st_dst.st_mode))
+            or (not stat.S_ISREG(st_src.st_mode) and not stat.S_ISDIR(st_src.st_mode))
+        ):
+            drifted.append(f"special:{base}")
+        elif stat.S_ISDIR(st_dst.st_mode) or stat.S_ISDIR(st_src.st_mode):
+            if not (stat.S_ISDIR(st_dst.st_mode) and stat.S_ISDIR(st_src.st_mode)):
+                drifted.append(f"diff:{base}")
+            else:
+                kind = _dir_drift_kind(src, dst)
+                if kind:
+                    drifted.append(f"{kind}:{base}")
+        elif not _files_equal(src, dst):
+            drifted.append(f"diff:{base}")
+    for base in dst_names:
+        src = os.path.join(harness_compact, base)
+        dst = os.path.join(local_compact, base)
+        if not os.path.lexists(src):
+            try:
+                st_dst = os.lstat(dst)
+            except OSError:
+                drifted.append(f"special:{base}")
+                continue
+            if stat.S_ISLNK(st_dst.st_mode):
+                drifted.append(f"link:{base}")
+            elif not stat.S_ISREG(st_dst.st_mode) and not stat.S_ISDIR(st_dst.st_mode):
+                drifted.append(f"special:{base}")
+            elif stat.S_ISDIR(st_dst.st_mode):
+                try:
+                    _, has_link, has_special = _walk_tree(dst)
+                except OSError:
+                    drifted.append(f"special:{base}")
+                    continue
+                if has_link:
+                    drifted.append(f"link:{base}")
+                elif has_special:
+                    drifted.append(f"special:{base}")
+                else:
+                    drifted.append(f"extra:{base}")
+            else:
+                drifted.append(f"extra:{base}")
+    return drifted
+
+
+def _cmd_doctor(args):
+    if args and args[0] in ("-h", "--help"):
+        print("usage: bin/agent harness doctor")
+        return 0
+    if args:
+        print(f"harness doctor: unexpected argument '{args[0]}'", file=sys.stderr)
+        return 2
+
+    git_env = dict(os.environ, GIT_OPTIONAL_LOCKS="0")
+    work_root = ""
+    common_root = ""
+    try:
+        top_proc = subprocess.run(
+            ["git", "rev-parse", "--show-toplevel"],
+            capture_output=True,
+            text=True,
+            env=git_env,
+        )
+        if top_proc.returncode == 0 and top_proc.stdout.strip():
+            work_root = top_proc.stdout.rstrip("\n")
+            cdir_proc = subprocess.run(
+                ["git", "rev-parse", "--git-common-dir"],
+                capture_output=True,
+                text=True,
+                env=git_env,
+            )
+            if cdir_proc.returncode == 0 and cdir_proc.stdout.strip():
+                cdir = cdir_proc.stdout.rstrip("\n")
+                abs_cdir = cdir if os.path.isabs(cdir) else os.path.join(work_root, cdir)
+                trimmed = abs_cdir.rstrip("/")
+                if os.path.basename(trimmed) == ".git":
+                    common_root = os.path.realpath(os.path.dirname(trimmed))
+                else:
+                    common_root = work_root
+            else:
+                common_root = work_root
+        else:
+            work_root = os.getcwd()
+            common_root = work_root
+    except OSError:
+        work_root = os.getcwd()
+        common_root = work_root
+
+    script_root = _script_root()
+    if os.path.isdir(os.path.join(work_root, ".agent-harness")):
+        harness_dir = os.path.join(work_root, ".agent-harness")
+    elif os.path.isdir(os.path.join(common_root, ".agent-harness")):
+        harness_dir = os.path.join(common_root, ".agent-harness")
+    elif os.path.realpath(script_root) == os.path.realpath(work_root):
+        harness_dir = script_root
+    else:
+        print("harness-doctor: could not locate .agent-harness", file=sys.stderr)
+        return 1
+
+    exit_code = 0
+    sha = "unknown"
+    if os.path.exists(os.path.join(harness_dir, ".git")):
+        try:
+            head_proc = subprocess.run(
+                ["git", "-C", harness_dir, "rev-parse", "--verify", "HEAD"],
+                capture_output=True,
+                text=True,
+                env=git_env,
+            )
+            got = head_proc.stdout.strip()
+            if head_proc.returncode == 0 and got:
+                sha = got
+            else:
+                exit_code = 1
+        except OSError:
+            exit_code = 1
+    else:
+        exit_code = 1
+    print(f"harness_head: {sha} ({harness_dir})")
+
+    # 1. Check .opencode/compact/ parity
+    # PERF: DOC1 — skip self-comparison in-repo and use single diff fast path in consumers.
+    local_compact = os.path.join(work_root, ".opencode", "compact")
+    harness_compact = os.path.join(harness_dir, ".opencode", "compact")
+    cfg = os.path.join(work_root, ".opencode", "opencode.jsonc")
+
+    if not os.path.lexists(local_compact) and not os.path.lexists(cfg):
+        print("compact_parity: skip (not installed)")
+    elif (
+        os.path.islink(os.path.join(work_root, ".opencode"))
+        or os.path.islink(local_compact)
+        or not os.path.isdir(local_compact)
+        or not os.path.isdir(harness_compact)
+    ):
+        print(f"opencode_compact: DRIFT (missing {local_compact})")
+        exit_code = 1
+    else:
+        if not os.path.islink(harness_compact) and os.path.realpath(local_compact) == os.path.realpath(harness_compact):
+            drifted = []
+        else:
+            drifted = _compact_drift(harness_compact, local_compact)
+        if not drifted:
+            print("compact_parity: ok")
+            print("opencode_compact: in-sync")
+        else:
+            print(f"opencode_compact: DRIFT ({' '.join(drifted) or 'layout'})")
+            exit_code = 1
+        if os.path.isfile(os.path.join(harness_dir, ".opencode", "opencode.jsonc")):
+            if not os.path.islink(cfg) and os.path.isfile(cfg):
+                import permissions
+
+                if not permissions.inspect(Path(cfg)):
+                    exit_code = 1
+            else:
+                print(f"opencode_config: missing or non-regular {cfg}")
+                exit_code = 1
+
+    # 2. Check consumer bin/agent shim vs stale copy (and note obsolete stock bin/branch shim)
+    in_harness_repo = os.path.realpath(work_root) == os.path.realpath(harness_dir)
+    local_bin = os.path.join(work_root, "bin", "agent")
+    harness_bin = os.path.join(harness_dir, "bin", "agent")
+    if not os.path.isfile(harness_bin) or not os.access(harness_bin, os.X_OK):
+        print(f"bin_agent: DRIFT (missing executable target {harness_bin})")
+        exit_code = 1
+    elif in_harness_repo:
+        print("bin_agent: canonical")
+    elif not os.path.lexists(local_bin):
+        print(f"bin_agent: DRIFT (missing {local_bin})")
+        exit_code = 1
+    elif (
+        os.path.islink(os.path.join(work_root, "bin"))
+        or os.path.islink(local_bin)
+        or not os.path.isfile(local_bin)
+        or not os.access(local_bin, os.X_OK | os.R_OK)
+    ):
+        print("bin_agent: DRIFT (linked or non-executable shim)")
+        exit_code = 1
+    else:
+        try:
+            digest = _sha256_regular(local_bin)
+        except OSError:
+            digest = ""
+        if digest == AGENT_SHIM_SHA256:
+            print("bin_agent: thin-shim")
+        elif _files_equal(local_bin, harness_bin):
+            print("bin_agent: copy (in-sync, consider replacing with thin shim)")
+        else:
+            print("bin_agent: DRIFT (stale copy of bin/agent)")
+            exit_code = 1
+
+    if not in_harness_repo:
+        legacy_branch = os.path.join(work_root, "bin", "branch")
+        if (
+            not os.path.islink(os.path.join(work_root, "bin"))
+            and not os.path.islink(legacy_branch)
+            and os.path.isfile(legacy_branch)
+        ):
+            try:
+                legacy_digest = _sha256_regular(legacy_branch)
+            except OSError:
+                legacy_digest = ""
+            if legacy_digest in LEGACY_BRANCH_SHIM_SHA256S:
+                print("note: obsolete bin/branch shim (run install.sh --update to remove; use bin/agent branch)")
+
+    # 3. Warn on local modifications inside .agent-harness/ and report project overlays
+    if not in_harness_repo:
+        if os.path.exists(os.path.join(harness_dir, ".git")):
+            try:
+                dirty_proc = subprocess.run(
+                    ["git", "-C", harness_dir, "status", "--porcelain"],
+                    capture_output=True,
+                    text=True,
+                    env=git_env,
+                )
+                if dirty_proc.returncode == 0:
+                    if dirty_proc.stdout:
+                        exit_code = 1
+                        print(
+                            f"warn: harness_dirty: local modifications in {harness_dir} "
+                            "(move project rules to AGENTS.md or docs/agents/)"
+                        )
+                    else:
+                        print("harness_dirty: clean")
+                else:
+                    exit_code = 1
+                    print(f"warn: harness_dirty: unable to check git status in {harness_dir}")
+            except OSError:
+                exit_code = 1
+                print(f"warn: harness_dirty: unable to check git status in {harness_dir}")
+        else:
+            print("harness_dirty: unknown (not a git checkout)")
+
+        overlays = []
+        project_rule = os.path.join(work_root, "docs", "agents", "rules", "project.md")
+        if os.path.isfile(project_rule):
+            overlays.append("docs/agents/rules/project.md")
+        for sub in ("roles", "checklists"):
+            sub_dir = os.path.join(work_root, "docs", "agents", sub)
+            if os.path.isdir(sub_dir):
+                for fp in sorted(glob.glob(os.path.join(glob.escape(sub_dir), "*.md"))):
+                    if os.path.isfile(fp):
+                        overlays.append(f"docs/agents/{sub}/{os.path.basename(fp)}")
+        if overlays:
+            print(f"project_overlays: {' '.join(overlays)}")
+        else:
+            print("project_overlays: none")
+
+    # 4. In Rust repos only, report optional build-speed tools without failing the check
+    if _is_rust_repo(work_root):
+        def tool_state(cmd, label):
+            return f"{label}=ok" if shutil.which(cmd) else f"{label}=missing"
+
+        linker = tool_state("mold", "mold") if platform.system() == "Linux" else tool_state("lld", "lld")
+        rust_doc = os.path.join(harness_dir, "docs", "agents", "rules", "rust.md")
+        prefix = work_root.rstrip("/") + "/"
+        if rust_doc.startswith(prefix):
+            rust_doc = rust_doc[len(prefix):]
+        print(
+            f"rust_tools: {tool_state('sccache', 'sccache')} {linker} "
+            f"{tool_state('cargo-nextest', 'nextest')} (guide: {rust_doc})"
+        )
+
+    return exit_code
+
+
+def main(argv=None):
+    args = list(sys.argv[1:] if argv is None else argv)
+    if not args:
+        sys.stderr.write(_USAGE)
+        return 2
+    cmd, rest = args[0], args[1:]
+    if cmd in ("-h", "--help"):
+        sys.stdout.write(_USAGE)
+        return 0
+    if cmd == "sync":
+        return _cmd_sync(rest)
+    if cmd == "doctor":
+        return _cmd_doctor(rest)
+    print(f"harness: unknown subcommand '{cmd}'", file=sys.stderr)
+    sys.stderr.write(_USAGE)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -16,7 +16,9 @@ class Startup(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name).resolve()
         self.bin = self.tmp/"harness/bin"
+        self.lib = self.tmp/"harness/lib"
         shutil.copytree(ROOT/"bin",self.bin,ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copytree(ROOT/"lib",self.lib,ignore=shutil.ignore_patterns("__pycache__"))
         self.repo = self.tmp/"repo"
         self.repo.mkdir()
         self.cache = self.tmp/"cache"
@@ -40,9 +42,9 @@ class Startup(unittest.TestCase):
         return sorted(p.name.split(".")[0] for p in self.pyc.rglob("*.pyc"))
 
     def test_bytecode_is_private_and_outside_the_checkout(self):
-        before = sorted(self.bin.rglob("*"))
+        before = sorted([*self.bin.rglob("*"),*self.lib.rglob("*")])
         self.call(self.bin/"agent","tools","search","models")
-        self.assertEqual(sorted(self.bin.rglob("*")),before)
+        self.assertEqual(sorted([*self.bin.rglob("*"),*self.lib.rglob("*")]),before)
         # Harness modules only: the standard library keeps its own bytecode.
         self.assertEqual(self.compiled(),["cli","discovery"])
         self.assertEqual(self.pyc.stat().st_mode & 0o777,0o700)
@@ -52,7 +54,7 @@ class Startup(unittest.TestCase):
         self.call(self.bin/"agent","tools","search","models")
         self.assertEqual(cached.stat().st_mtime_ns,stamp)
         # An edited module is recompiled, never served from the old bytecode.
-        source = self.bin/"retrieval/discovery.py"
+        source = self.lib/"discovery.py"
         source.write_text(source.read_text().replace('"suggestion: "','"edited suggestion: "'))
         self.assertIn("edited suggestion: opencode_models",self.call(self.bin/"agent","tools","search","model"))
 
@@ -94,10 +96,25 @@ class Startup(unittest.TestCase):
                 "try: cli.main()\nexcept SystemExit: pass\n"
                 "print(sorted({'argparse','sqlite3','subprocess','json','shutil','difflib','uuid'} & set(sys.modules)))")
         def loaded(*args):
-            return self.call("python3","-IB","-c",code,str(self.bin/"retrieval"),*args).splitlines()[-1]
+            return self.call("python3","-IB","-c",code,str(self.lib),*args).splitlines()[-1]
         self.assertEqual(loaded("tools","load","opencode_models"),"[]")
         self.assertEqual(loaded("tools","search","models"),"[]")
         self.assertNotRegex(loaded("log","list"),"shutil|uuid|difflib")
+        tcode = ("import sys; sys.path.insert(0,sys.argv.pop(1)); target = sys.argv.pop(1)\n"
+                 "mod = __import__(target)\n"
+                 "try: mod.main(sys.argv[1:])\nexcept SystemExit as e: _rc = e.code\n"
+                 "print(sorted({'cli','argparse','sqlite3'} & set(sys.modules)))")
+        def loaded_target(target,*args,cwd=None):
+            run = subprocess.run(["python3","-IB","-c",tcode,str(self.lib),target,*args],
+                                 cwd=cwd or self.repo,env=self.env,capture_output=True,text=True)
+            self.assertEqual(run.returncode,0,(target,args,run.stdout,run.stderr))
+            return run.stdout.splitlines()[-1]
+        self.assertEqual(loaded_target("branch","list"),"[]")
+        self.call(self.bin/"agent","branch","init","--items","5","--owner","t","--paths","x","claim","check")
+        # resume.py currently imports store.py (sqlite3) at module level when a ledger exists.
+        self.assertNotRegex(loaded_target("branch","status"),"cli|argparse")
+        self.assertEqual(loaded_target("harness","sync","--json"),"[]")
+        self.assertEqual(loaded_target("harness","doctor",cwd=ROOT),"[]")
 
     def test_resume_reads_the_ledger_branch_uses(self):
         code = "import sys; sys.path.insert(0,sys.argv[1]); from resume import current; print(current())"
@@ -105,9 +122,9 @@ class Startup(unittest.TestCase):
         self.call("git","worktree","add","-qb","feature/ü-x",linked)
         (linked/"sub").mkdir()
         for folder in (self.repo,linked,linked/"sub"):
-            self.call(self.bin/"branch","init","--force","--items","5","--owner","t","--paths","x","claim","check",cwd=folder)
-            path = Path(self.call("python3","-IB","-c",code,str(self.bin/"retrieval"),cwd=folder).strip())
-            ledger = json.loads(self.call(self.bin/"branch","status",cwd=folder))
+            self.call(self.bin/"agent","branch","init","--force","--items","5","--owner","t","--paths","x","claim","check",cwd=folder)
+            path = Path(self.call("python3","-IB","-c",code,str(self.lib),cwd=folder).strip())
+            ledger = json.loads(self.call(self.bin/"agent","branch","status",cwd=folder))
             self.assertEqual(json.loads(path.read_text())["branch"],ledger["branch"])
             self.assertIn("goal: claim",self.call(self.bin/"agent","log","resume",cwd=folder))
         self.assertEqual(len(list((self.repo/"target/agent/branches").glob("*.json"))),2)
@@ -122,14 +139,14 @@ class Startup(unittest.TestCase):
         (tools/"python3").write_text('#!/bin/sh\necho x >> "$HOME/trace"\nPATH="$ORIGINAL_PATH" exec python3 "$@"\n')
         (tools/"python3").chmod(0o755)
         trace = self.tmp/"trace"
-        empty = self.call(self.bin/"branch","list")
+        empty = self.call(self.bin/"agent","branch","list")
         self.assertIn("no ledgers",empty)
         for name in "abc":
-            self.call(self.bin/"branch","--branch",name,"init","--items","5","--owner","t","--paths",name,"claim "+name,"check")
+            self.call(self.bin/"agent","branch","--branch",name,"init","--items","5","--owner","t","--paths",name,"claim "+name,"check")
         (self.repo/"target/agent/branches/dir.json").mkdir()
-        self.call(self.bin/"branch","init","--items","5","--owner","t","--paths","x","claim","check")
+        self.call(self.bin/"agent","branch","init","--items","5","--owner","t","--paths","x","claim","check")
         self.env.update(ORIGINAL_PATH=self.env["PATH"],PATH=str(tools)+":"+self.env["PATH"])
-        for args,lines in ((("branch","list"),4),(("agent","log","resume"),None),(("branch","status"),1)):
+        for args,lines in ((("agent","branch","list"),4),(("agent","log","resume"),None),(("agent","branch","status"),1)):
             trace.write_text("")
             output = self.call(self.bin/args[0],*args[1:])
             self.assertEqual(trace.read_text().count("x"),1,args)

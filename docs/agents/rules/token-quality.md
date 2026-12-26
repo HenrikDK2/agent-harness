@@ -21,7 +21,7 @@ Rules:
 - After a takeover, merges, lint and follow-ups drop back to their own band.
 
 ## 2. State
-Track state, dependencies and exclusive resources in `bin/branch`.
+Track state, dependencies and exclusive resources in `bin/agent branch`.
 
 ## 3. Cache
 Static prompts first; no dates or hashes in system prompts.

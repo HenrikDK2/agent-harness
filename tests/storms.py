@@ -9,12 +9,12 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT/".opencode/compact"
-sys.path.insert(0,str(ROOT/"bin/retrieval"))
+sys.path.insert(0,str(ROOT/"lib"))
 import usage
 
 
 class Storms(unittest.TestCase):
-    def report(self,rows,*args,compactions=(),records=(),lookups=(),rc=0,binary=ROOT/"bin/branch"):
+    def report(self,rows,*args,compactions=(),records=(),lookups=(),rc=0,binary=ROOT/"bin/agent"):
         with tempfile.TemporaryDirectory() as tmp:
             subprocess.run(["git","init","-q",tmp],check=True)
             folder = Path(tmp)/"target/agent-metrics"
@@ -23,7 +23,7 @@ class Storms(unittest.TestCase):
                 (folder/(name+".jsonl")).write_text("".join(json.dumps(r)+"\n" for r in data))
             (folder.parent/"agent-records").mkdir()
             (folder.parent/"agent-records/a.jsonl").write_text("".join(json.dumps(r)+"\n" for r in records))
-            run = subprocess.run([binary,"metrics",*args],cwd=tmp,capture_output=True,text=True,
+            run = subprocess.run([binary,"branch","metrics",*args],cwd=tmp,capture_output=True,text=True,
                                  env=dict(os.environ,XDG_CACHE_HOME=tmp+"/cache",HOME=tmp))
             self.assertEqual(run.returncode,rc,run.stderr)
             self.assertNotIn("Traceback",run.stderr)
@@ -148,12 +148,6 @@ class Storms(unittest.TestCase):
 
     def test_arguments_and_fallback(self):
         self.assertIn("unexpected metrics argument",self.report([],"--bogus",rc=2))
-        with tempfile.TemporaryDirectory() as tmp:
-            plain = Path(tmp)/"branch"
-            plain.write_text((ROOT/"bin/branch").read_text().replace("command -v python3 >/dev/null 2>&1","false"))
-            plain.chmod(0o755)
-            self.assertIn("requires python3",self.report([],"--sessions",rc=1,binary=plain))
-            self.assertIn("require python3",self.report([dict(input=1,cacheRead=1,cacheWrite=1)],binary=plain))
 
 
 if __name__=="__main__":

@@ -2,11 +2,11 @@
 
 Before branching or picking models:
 
-0. **Ground in docs.** For feature plans, designs and `/grill-me` (skip tiny fixes/lookups), send one band 1 `scout` over `docs/README.md`, `docs/architecture/`, SDK cards and code hits. Open the plan with ≤3 lines: **Existing state** (`path:line`: features, reusable APIs, gaps/conflicts). Never ask what docs/code answer.
+0. **Ground in docs.** For plans, designs and `/grill-me` (skip tiny fixes), send one band 1 `scout` over `docs/README.md`, `docs/architecture/`, SDK cards and code hits. Open the plan with ≤3 lines: **Existing state** (`path:line`: features, reusable APIs, gaps/conflicts). Never ask what docs/code answer.
 1. **Inventory items.** Per item: affected code, repro/behavior, invariants, proving check. Reuse given paths/symbols; look up only gaps (`bin/agent`, `git diff`). Never one `scout` per item.
 2. **Group to avoid repeat work.** Merge by shared state machine, design decision, file or expensive test setup, never package/priority alone. Keep tests and docs in the group.
 3. **Separate independent groups.** Give producer and consumer one owner, or sequence them; never block unrelated, independently reviewable work on unresolved approval. Don't parallelize exclusive build/test resources; cap concurrent local heavy builds to host CPU/RAM (1–2 on ≤8 cores, or serialize via `--resource`; use cloud VMs for parallel build CPU). Check unknown path overlap.
-4. **Cohesive batches.** Each worker gets 5–8 items (commit each; `bin/branch init` rejects >8). Keep related items on one worker; split larger areas by disjoint `owned_paths` or sequence them. Avoid 1–4 item branches except **High-risk** solo (data loss, persistence, concurrency, security; `--solo-reason`); fill free slots with other disjoint tracks.
+4. **Cohesive batches.** Each worker gets 5–8 items (commit each; `bin/agent branch init` rejects >8). Keep related items on one worker; split larger areas by disjoint `owned_paths` or sequence them. Avoid 1–4 item branches except **High-risk** solo (data loss, persistence, concurrency, security; `--solo-reason`); fill free slots with other disjoint tracks.
 5. **Model last**, by [band](token-quality.md#1-bands).
 
 ## Goals

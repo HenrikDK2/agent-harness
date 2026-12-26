@@ -34,7 +34,7 @@ class Inventory(unittest.TestCase):
 
 class ContextWork(unittest.TestCase):
     def setUp(self):
-        with patch.object(sys,"path",[str(ROOT/"bin/retrieval"),*sys.path]):
+        with patch.object(sys,"path",[str(ROOT/"lib"),*sys.path]):
             from query import context
         self.context = lambda *args: list(context(*args))
 
@@ -150,7 +150,7 @@ class Consumer(unittest.TestCase):
         self.assertEqual(len(ids),2)
         self.assertIn("eat()",self.agent("symbol",",".join(ids),"."))
         if "ts0.25" in status:
-            self.assertIn("syntax",self.agent("callers","eat"))
+            self.assertIn("syntax",self.agent("graph","callers","eat"))
             self.assertIn("eat()",self.agent("symbol","a.feed",".","--lang","rust","--source"))
         else:
             # A unique match is returned with a warning, never silently and never refused.
@@ -247,7 +247,7 @@ class Consumer(unittest.TestCase):
         out = self.agent("get","Kit","--budget","1600")
         self.assertIn("36-68: def step1(self, value: int) -> int",out)
         self.assertNotIn("value += 1",out)
-        self.assertIn("all: bin/agent range kit.py 1-134",out)
+        self.assertIn("all: bin/agent analyze range kit.py 1-134",out)
         self.assertIn("value += 1",self.agent("get","Kit","--budget","8000"))
         (self.repo/"wide.py").write_text("class Wide:\n"+"".join(
             f"    def part{i}(self, first_argument: int, second_argument: int) -> None:\n        pass\n" for i in range(60)))
@@ -263,10 +263,10 @@ class Consumer(unittest.TestCase):
     def test_callers_name_other_uses(self):
         (self.repo/"mark.py").write_text("def marked(f):\n    return f\n@marked\ndef one(): pass\ndef lone(): pass\n")
         self.agent("index","refresh",".")
-        out = self.agent("callers","marked")
+        out = self.agent("graph","callers","marked")
         self.assertIn("no direct call; 1 lines name it\nmark.py:3 @marked",out)
         self.assertNotIn("absent",out)
-        self.assertIn("absent",self.agent("callers","lone"))
+        self.assertIn("absent",self.agent("graph","callers","lone"))
 
     def test_plain_words(self):
         (self.repo/"words.py").write_text(
@@ -401,10 +401,10 @@ class Consumer(unittest.TestCase):
                 self.assertIn("\\xff\\xfe.py - name is not UTF-8",status)
             self.assertIn("bom.py:1",self.agent("get","marked",*pin))
             self.assertIn("doc",self.agent("get","s",*pin))
-            for query in (["complexity"],["ast","Call"],["hotspots"],["churn"],["text","def"],["symbols"],["toc"],["coverage"],["overview"]):
+            for query in (["analyze","complexity"],["analyze","ast","Call"],["analyze","hotspots"],["analyze","churn"],["text","def"],["analyze","symbols"],["analyze","toc"],["analyze","coverage"],["analyze","overview"]):
                 self.agent(*query,*pin)
-        self.assertIn("latin.py: skipped, not UTF-8",self.agent("complexity","--limit","100"))
-        self.assertIn("bom.py:1 marked complexity=1",self.agent("complexity","--limit","100"))
+        self.assertIn("latin.py: skipped, not UTF-8",self.agent("analyze","complexity","--limit","100"))
+        self.assertIn("bom.py:1 marked complexity=1",self.agent("analyze","complexity","--limit","100"))
 
     def test_index_repairs_itself(self):
         # The index holds nothing the source files cannot replace, so damage costs a rebuild and not a dead end.
@@ -415,14 +415,14 @@ class Consumer(unittest.TestCase):
                 db.execute(sql)
             db.close()
         self.agent("index","refresh",".")
-        self.agent("note","--session","s","--fact","kept")
+        self.agent("session","note","--session","s","--fact","kept")
         for damage in ("DELETE FROM cache", "UPDATE cache SET payload='{bad'", "UPDATE cache SET payload='[]'",
                        "UPDATE manifests SET files='{bad'", "UPDATE manifests SET files='[1]'", "UPDATE manifests SET files='{\"a\":1}'"):
             for command in (["symbol","purr","."],["get","purr"],["text","purr"],["index","refresh","."]):
                 edit(damage)
                 self.agent(*command)
                 self.assertIn("def purr",self.agent("get","purr"),(damage,command))
-        self.assertIn("kept",self.agent("snapshot","--session","s"))
+        self.assertIn("kept",self.agent("session","snapshot","--session","s"))
         for body in (b"junk"*2000, index.read_bytes()[:5000], index.read_bytes()[:4096]+b"\xff"*20_000):
             index.write_bytes(body)
             self.assertIn("def purr",self.agent("get","purr"))
@@ -439,12 +439,12 @@ class Consumer(unittest.TestCase):
         self.assertTrue((Path(self.env["HOME"])/".cache/agent-peek/index.sqlite").exists())
 
     def test_range_operands(self):
-        self.assertIn("@ lib.py:5\n        return 42\n",self.agent("range","./lib.py","5-"))
-        self.assertIn("@ lib.py:2\nclass Cat(Base):\n",self.agent("range","lib.py","2"))
-        self.assertIn("invalid range 1-9: lib.py has 5 lines",self.agent("range","lib.py","1-9",fail=True))
-        self.assertIn("not indexed: gone.py",self.agent("range","gone.py","1-9",fail=True))
+        self.assertIn("@ lib.py:5\n        return 42\n",self.agent("analyze","range","./lib.py","5-"))
+        self.assertIn("@ lib.py:2\nclass Cat(Base):\n",self.agent("analyze","range","lib.py","2"))
+        self.assertIn("invalid range 1-9: lib.py has 5 lines",self.agent("analyze","range","lib.py","1-9",fail=True))
+        self.assertIn("not indexed: gone.py",self.agent("analyze","range","gone.py","1-9",fail=True))
         for args in ((),("lib.py",),("lib.py","x"),("lib.py","1-2-3")):
-            self.assertIn("range PATH START-END",self.agent("range",*args,fail=True))
+            self.assertIn("range PATH START-END",self.agent("analyze","range",*args,fail=True))
 
     def test_read_edges(self):
         text = "x\n"+"é"*9_000+"end\nlast\n"
@@ -527,7 +527,7 @@ const list = [
             self.assertIn("\n".join([f"@ a.ts:{start}",*source.splitlines()[start-1:end]])+"\n",
                           self.agent("get",name)+"\n",name)
         out = self.agent("get","wide","--budget","185")
-        self.assertRegex(out,r"next: bin/agent range a\.ts \d+-16\n… truncated\n$")
+        self.assertRegex(out,r"next: bin/agent analyze range a\.ts \d+-16\n… truncated\n$")
         self.assertIn("return first",self.agent(*out.split("next: bin/agent ")[1].split("\n")[0].split()))
 
     def test_around(self):
@@ -586,7 +586,7 @@ const list = [
         (self.repo/"odd.py").unlink()
         # A long definition leaves room for its uses and names the rest of itself.
         out = self.agent("around","big")
-        self.assertRegex(out,r"next: bin/agent range core\.py \d+-405\nuses of big: 31 lines\noutside code: ")
+        self.assertRegex(out,r"next: bin/agent analyze range core\.py \d+-405\nuses of big: 31 lines\noutside code: ")
         # The rest fits, so it needs no second call.
         self.assertEqual((out.count(": big(1)"),"more:" in out),(30,False))
         # An explicit limit is exact, and the hint continues the same order without the definition.
@@ -685,7 +685,7 @@ const list = [
 
     def test_damaged_and_reused_ledgers(self):
         def branch(*args,cwd=self.repo):
-            done = subprocess.run([str(self.repo/"bin/branch"),*args],cwd=cwd,env=self.env,capture_output=True)
+            done = subprocess.run([str(self.repo/"bin/agent"),"branch",*args],cwd=cwd,env=self.env,capture_output=True)
             return done.returncode,done.stdout.decode(),done.stderr.decode()
         def git(*args):
             return subprocess.run(["git",*args],cwd=self.repo,env=self.env,check=True,capture_output=True,text=True).stdout.strip()
@@ -862,22 +862,22 @@ esac
         self.assertIn("UNKNOWN",results[4].stdout)
         self.assertIn("TIMEOUT",results[5].stdout)
         passed = results[0].stdout.split("log=")[1].split()[0]
-        self.call("bin/branch","init","--items","5","--owner","pets","--paths","lib.py","feed pets","cargo test --lib")
+        self.call("bin/agent","branch","init","--items","5","--owner","pets","--paths","lib.py","feed pets","cargo test --lib")
         def verify(key,*,fail=True,sha=self.sha,command="cargo test --lib"):
-            return self.call("bin/branch","round","--sha",sha,*(("--receipt",key) if key else ()),
+            return self.call("bin/agent","branch","round","--sha",sha,*(("--receipt",key) if key else ()),
                              "runner","PASS",command,fail=fail)
         for key in ["","0"*32,*(r.stdout.split("log=")[1].split()[0] for r in results[1:])]:
             verify(key)
         verify(passed,sha="1"*40)
         verify(passed,command="cargo test")
         with ThreadPoolExecutor(6) as pool:
-            list(pool.map(lambda n:self.call("bin/branch","round","worker","NOTE",str(n)),range(12)))
-        self.assertEqual(len(json.loads(self.call("bin/branch","status"))["rounds"]),12)
-        self.call("bin/branch","round","--sha",self.sha,"--receipt",passed,"runner","PASS","cargo test --lib")
+            list(pool.map(lambda n:self.call("bin/agent","branch","round","worker","NOTE",str(n)),range(12)))
+        self.assertEqual(len(json.loads(self.call("bin/agent","branch","status"))["rounds"]),12)
+        self.call("bin/agent","branch","round","--sha",self.sha,"--receipt",passed,"runner","PASS","cargo test --lib")
         self.assertIn("verified: cargo test --lib",self.agent("log","resume",passed))
         self.env["OPENCODE_SESSION_ID"]="review"
         self.assertIn("log: "+passed,self.agent("log","resume"))
-        self.assertEqual(json.loads(self.call("bin/branch","status"))["rounds"][-1]["receipt"],passed)
+        self.assertEqual(json.loads(self.call("bin/agent","branch","status"))["rounds"][-1]["receipt"],passed)
         self.env["OPENCODE_SESSION_ID"]="session1"
         path = next(self.repo.parent.rglob(passed+".json"))
         saved = path.read_bytes()
@@ -887,8 +887,8 @@ esac
             verify(passed)
             self.assertNotIn("verified:",self.agent("log","resume"))
         path.unlink()
-        self.call("bin/branch","round","--sha",self.sha,"reviewer","ACCEPT","review",fail=True)
-        self.assertNotIn("verified_sha",json.loads(self.call("bin/branch","status")))
+        self.call("bin/agent","branch","round","--sha",self.sha,"reviewer","ACCEPT","review",fail=True)
+        self.assertNotIn("verified_sha",json.loads(self.call("bin/agent","branch","status")))
         path.write_bytes(saved)
         raw = path.with_suffix(".raw")
         original = raw.read_bytes()
@@ -899,8 +899,8 @@ esac
         verify(passed)
         self.assertNotIn("verified:",self.agent("log","resume",passed))
         self.call("git","restore","lib.py")
-        self.call("bin/branch","round","--sha",self.sha,"reviewer","REJECT","bad")
-        accept = ("bin/branch","round","--clears",self.sha,"reviewer","ACCEPT","review")
+        self.call("bin/agent","branch","round","--sha",self.sha,"reviewer","REJECT","bad")
+        accept = ("bin/agent","branch","round","--clears",self.sha,"reviewer","ACCEPT","review")
         self.call(*accept,"--sha",self.sha,fail=True)
         verify(passed,fail=False)
         self.call(*accept,fail=True)
@@ -908,8 +908,8 @@ esac
         self.call(*accept,"--sha",self.sha)
         self.assertIn("next: land",self.agent("log","resume"))
         # Accepted but not yet run by a runner: nothing stands in the way of landing.
-        self.call("bin/branch","init","--force","goal","git diff --check")
-        self.call("bin/branch","round","--sha",self.sha,"reviewer","ACCEPT","review")
+        self.call("bin/agent","branch","init","--force","goal","git diff --check")
+        self.call("bin/agent","branch","round","--sha",self.sha,"reviewer","ACCEPT","review")
         unrun = self.agent("log","resume")
         self.assertIn("blockers: none recorded",unrun)
         self.assertIn("next: land",unrun)
@@ -948,7 +948,7 @@ esac
         self.src.write_text("wrong revision\n")
         pinned = ("--scope","lib.py","--sha",sha)
         self.agent("index","refresh",*pinned)
-        for cmd in [("range","lib.py","1-3"),("symbol","actual","--source"),("get","actual")]:
+        for cmd in [("analyze","range","lib.py","1-3"),("symbol","actual","--source"),("get","actual")]:
             self.assertEqual(self.agent(*cmd,*pinned),"scoped\n@ lib.py:1\n"+blob)
         self.assertIn("lib.py:3 return 42",self.agent("text","return",*pinned))
 
@@ -990,24 +990,24 @@ esac
 
     def test_structure(self):
         self.agent("index")
-        toc = self.agent("toc")
+        toc = self.agent("analyze","toc")
         self.assertNotIn("Fake",toc)
         self.assertEqual(toc.count("Pet > Cat"),2)
         self.assertIn("ambiguous",self.agent("get","Cat","--kind","section",fail=True))
         self.assertIn("more",self.agent("get","Pet","--subtree"))
         self.assertNotIn("more",self.agent("get","Pet"))
         self.assertIn("return 42",self.agent("get","Cat.purr"))
-        self.assertIn("next",self.agent("symbols","--limit","1"))
-        self.assertIn("return 42",self.agent("range","lib.py","5-5"))
-        self.agent("range","lib.py","5-5","--hash","wrong",fail=True)
+        self.assertIn("next",self.agent("analyze","symbols","--limit","1"))
+        self.assertIn("return 42",self.agent("analyze","range","lib.py","5-5"))
+        self.agent("analyze","range","lib.py","5-5","--hash","wrong",fail=True)
         for span in ("0-1","1-999","bad"):
-            self.agent("range","lib.py",span,fail=True)
+            self.agent("analyze","range","lib.py",span,fail=True)
         self.assertLessEqual(len(self.agent("get","Cat","--budget","32","--oops","X"*200,fail=True).encode()),32)
         for cap in range(32,100,3):
             self.assertLessEqual(len(self.agent("get","Pet","--subtree","--budget",str(cap)).encode()),cap)
         (self.repo/"long.md").write_text("# Long\n"+"padding "*100+"needle answer\n")
-        self.agent("refresh","long.md")
-        self.assertIn("needle answer",self.agent("search","needle","--preview"))
+        self.agent("index","refresh","--file","long.md")
+        self.assertIn("needle answer",self.agent("analyze","search","needle","--preview"))
 
     def test_freshness(self):
         self.agent("index")
@@ -1020,43 +1020,43 @@ esac
         self.src.write_text("def dirty(): pass\n")
         # Pinned and status queries report the change. Others follow it and say so.
         self.assertIn("stale",self.agent("index","status",fail=True))
-        self.assertIn("stale",self.agent("range","lib.py","1-1","--hash","0"*64,fail=True))
+        self.assertIn("stale",self.agent("analyze","range","lib.py","1-1","--hash","0"*64,fail=True))
         result = self.agent("get","dirty")
         self.assertIn("refreshed 1: lib.py",result)
         self.assertIn("def dirty(): pass",result)
         self.assertNotIn("refreshed",self.agent("get","dirty"))
         self.assertIn("absent",self.agent("get","Cat.purr",fail=True))
         self.assertIn("42",self.agent("get","Cat.purr","--sha",self.sha))
-        self.assertIn("dirty",self.agent("symbols"))
+        self.assertIn("dirty",self.agent("analyze","symbols"))
         self.src.rename(self.repo/"new.py")
         self.assertIn("stale",self.agent("index","status",fail=True))
-        self.assertIn("parsed=0",self.agent("refresh"))
-        self.assertIn("new.py",self.agent("symbols"))
+        self.assertIn("parsed=0",self.agent("index","refresh"))
+        self.assertIn("new.py",self.agent("analyze","symbols"))
         (self.repo/"new.py").unlink()
-        self.agent("refresh")
-        self.assertNotIn("dirty",self.agent("symbols"))
+        self.agent("index","refresh")
+        self.assertNotIn("dirty",self.agent("analyze","symbols"))
         self.repo = other
         # Status never builds an index. A query does, once, from the shared parse cache.
-        self.assertIn("absent index",self.agent("status",fail=True))
-        self.assertRegex(self.agent("symbols"),r"\Aindexed \d+ files\n(?s:.*)purr")
+        self.assertIn("absent index",self.agent("index","status",fail=True))
+        self.assertRegex(self.agent("analyze","symbols"),r"\Aindexed \d+ files\n(?s:.*)purr")
         self.assertIn("parsed=0",self.agent("index"))
-        self.assertNotIn("indexed",self.agent("symbols"))
-        self.agent("invalidate")
-        self.assertIn("absent index",self.agent("status",fail=True))
-        self.assertIn("absent index",self.agent("range","lib.py","1-1","--hash","0"*64,fail=True))
-        self.assertIn("no files under nowhere",self.agent("symbols","--scope","nowhere",fail=True))
-        self.assertIn("absent index",self.agent("status","--scope","nowhere",fail=True))
-        self.assertIn("purr",self.agent("symbols"))
+        self.assertNotIn("indexed",self.agent("analyze","symbols"))
+        self.agent("index","invalidate")
+        self.assertIn("absent index",self.agent("index","status",fail=True))
+        self.assertIn("absent index",self.agent("analyze","range","lib.py","1-1","--hash","0"*64,fail=True))
+        self.assertIn("no files under nowhere",self.agent("analyze","symbols","--scope","nowhere",fail=True))
+        self.assertIn("absent index",self.agent("index","status","--scope","nowhere",fail=True))
+        self.assertIn("purr",self.agent("analyze","symbols"))
 
     def test_scope(self):
         (self.repo/"bad.py").write_text("def !")
         (self.repo/"link.py").symlink_to(self.src)
         self.agent("index","lib.py")
-        self.assertIn("purr",self.agent("symbols","--scope","lib.py"))
+        self.assertIn("purr",self.agent("analyze","symbols","--scope","lib.py"))
         self.agent("index","../",fail=True)
         self.agent("index")
-        self.assertIn("parse-error",self.agent("status"))
-        self.agent("range","link.py","1-1",fail=True)
+        self.assertIn("parse-error",self.agent("index","status"))
+        self.agent("analyze","range","link.py","1-1",fail=True)
 
     def test_forgiving_operands(self):
         """Common slips answer in one call. None of them may hide a match or widen a search."""
@@ -1070,11 +1070,11 @@ esac
         self.assertIn("pkg/deep.py:4",want)
         for form in ((".",),("--path","."),("--path","./pkg/"),("--path",str(self.repo/"pkg")),("./pkg",)):
             self.assertIn("pkg/deep.py:4",self.agent("refs","deep_call",*form),form)
-        for command in ("around","get","callers"):
-            self.assertIn("deep_call",self.agent(command,"deep_call","."))
+        for command in (("around",),("get",),("graph","callers")):
+            self.assertIn("deep_call",self.agent(*command,"deep_call","."))
         self.assertIn("deep_call",self.agent("symbol","deep_call"))
         self.assertIn("deep_call",self.agent("symbol","deep_call","pkg/deep.py","--source"))
-        self.assertIn("deep_call",self.agent("symbols","pkg"))
+        self.assertIn("deep_call",self.agent("analyze","symbols","pkg"))
         for path in ("nowhere","../out","/etc","pkg/.."):
             self.agent("refs","deep_call","--path",path,fail=True)
         # A short rest that fits is shown at once; an explicit limit is exact.
@@ -1172,33 +1172,33 @@ esac
         (self.repo/"examples.sql").write_text("CREATE TABLE pets (id INTEGER);\n")
         (self.repo/"web.ts").write_text('app.get("/pets", list);\n')
         self.agent("index")
-        for op,target,want in [("callers","purr","test_purr"),("callees","main","test_purr"),
-                               ("impact","purr","main"),("implementations","Base","Cat"),
-                               ("hierarchy","Cat","Base"),("importers","lib","use.py"),
-                               ("refs","Cat","lib.py"),("endpoints","pets","app.get"),
-                               ("columns","id","INTEGER"),("related","main","test_purr")]:
-            self.assertIn(want,self.agent(op,target))
-        for op,want in [("deps","lib.py -> use.py"),("cycles","lib.py -> use.py -> lib.py"),
-                        ("dead","main"),("importance","1 call sites Cat.purr"),("coupling","in=1"),
-                        ("churn","lib.py"),("entries","main")]:
-            self.assertIn(want,self.agent(op))
-        self.assertIn("purr",self.agent("search","happy animal","--field","doc","--preview"))
-        self.assertIn("purr",self.agent("callees","main","--depth","2"))
-        self.assertIn("use.py",self.agent("importers","lib.py"))
-        self.assertIn("lib.py",self.agent("hotspots"))
-        self.assertIn("lib.py",self.agent("tree","--repo",str(self.repo)))
-        self.assertIn("README.md",self.agent("docs"))
-        self.assertIn("Pet",self.agent("toc","--nested"))
-        self.assertIn("project",self.agent("list"))
+        for op,target,want in [(("graph","callers"),"purr","test_purr"),(("graph","callees"),"main","test_purr"),
+                               (("graph","impact"),"purr","main"),(("graph","implementations"),"Base","Cat"),
+                               (("graph","hierarchy"),"Cat","Base"),(("graph","importers"),"lib","use.py"),
+                               (("refs",),"Cat","lib.py"),(("analyze","endpoints"),"pets","app.get"),
+                               (("analyze","columns"),"id","INTEGER"),(("graph","related"),"main","test_purr")]:
+            self.assertIn(want,self.agent(*op,target))
+        for op,want in [(("graph","deps"),"lib.py -> use.py"),(("graph","cycles"),"lib.py -> use.py -> lib.py"),
+                        (("graph","dead"),"main"),(("graph","importance"),"1 call sites Cat.purr"),(("graph","coupling"),"in=1"),
+                        (("analyze","churn"),"lib.py"),(("analyze","entries"),"main")]:
+            self.assertIn(want,self.agent(*op))
+        self.assertIn("purr",self.agent("analyze","search","happy animal","--field","doc","--preview"))
+        self.assertIn("purr",self.agent("graph","callees","main","--depth","2"))
+        self.assertIn("use.py",self.agent("graph","importers","lib.py"))
+        self.assertIn("lib.py",self.agent("analyze","hotspots"))
+        self.assertIn("lib.py",self.agent("analyze","tree","--repo",str(self.repo)))
+        self.assertIn("README.md",self.agent("analyze","docs"))
+        self.assertIn("Pet",self.agent("analyze","toc","--nested"))
+        self.assertIn("project",self.agent("index","list"))
         self.assertIn("lib.py:5",self.agent("text","happy animal"))
-        self.assertIn("Cat.purr",self.agent("plan","purr","--lang","python","--limit","1"))
-        self.assertIn("low-confidence",self.agent("search","purrx","--fuzzy"))
-        self.assertIn("absent",self.agent("search","absentword"))
-        packed = self.agent("bundle","Cat.purr","Cat.purr")
+        self.assertIn("Cat.purr",self.agent("analyze","plan","purr","--lang","python","--limit","1"))
+        self.assertIn("low-confidence",self.agent("analyze","search","purrx","--fuzzy"))
+        self.assertIn("absent",self.agent("analyze","search","absentword"))
+        packed = self.agent("analyze","bundle","Cat.purr","Cat.purr")
         self.assertEqual(packed.count("return 42"),1)
         self.assertLess(packed.index("return 42"),packed.index("import use"))
         self.assertIn("test_purr",packed)
-        self.assertLessEqual(len(self.agent("pack","purr","--budget","75").encode()),75)
+        self.assertLessEqual(len(self.agent("analyze","pack","purr","--budget","75").encode()),75)
 
     def test_diff(self):
         self.agent("index","--sha",self.sha)
@@ -1207,13 +1207,13 @@ esac
         self.call("git","-c","user.name=test","-c","user.email=test@example.com","commit","-qm","rename")
         second = self.call("git","rev-parse","HEAD").strip()
         self.agent("index","--sha",second)
-        self.assertIn("lib.py -> new.py",self.agent("diff",self.sha,"--sha",second))
+        self.assertIn("lib.py -> new.py",self.agent("analyze","diff",self.sha,"--sha",second))
         (self.repo/"new.py").write_text("class Cat:\n    def meow(self):\n        '''happy animal'''\n        return 42\ndef hello(): Cat().meow()\n")
         self.call("git","add","-A")
         self.call("git","-c","user.name=test","-c","user.email=test@example.com","commit","-qm","change")
         third = self.call("git","rev-parse","HEAD").strip()
         self.agent("index","--sha",third)
-        result = self.agent("diff",second,"--sha",third,"--source","--callers")
+        result = self.agent("analyze","diff",second,"--sha",third,"--source","--callers")
         for word in ("changed","added","removed","rename?","return 42","caller?"):
             self.assertIn(word,result)
 
@@ -1223,20 +1223,20 @@ esac
             return self.agent(*args,"--session","demo")
         self.assertIn("42",q("get","purr"))
         self.assertIn("unchanged",q("get","purr"))
-        self.assertIn("calls=2 suppressed=1",q("stats"))
+        self.assertIn("calls=2 suppressed=1",q("session","stats"))
         self.assertIn("42",q("get","purr","--repeat"))
         self.assertIn("42",self.agent("get","purr","--session","other"))
-        q("search","missed")
-        q("note","--focus","pets","--fact","returns 42","--next","review","--edit","lib.py")
-        snap = q("snapshot")
+        q("analyze","search","missed")
+        q("session","note","--focus","pets","--fact","returns 42","--next","review","--edit","lib.py")
+        snap = q("session","snapshot")
         for value in ("missed","pets","returns 42","review","lib.py","get purr"):
             self.assertIn(value,snap)
         self.assertIn("42",q("get","purr"))
         self.src.write_text(self.src.read_text().replace("42","43"))
-        self.agent("refresh")
+        self.agent("index","refresh")
         self.assertIn("43",q("get","purr"))
-        self.assertNotIn("returns 42",q("snapshot"))
-        self.assertIn("project",self.agent("resolve"))
+        self.assertNotIn("returns 42",q("session","snapshot"))
+        self.assertIn("project",self.agent("index","resolve"))
 
     @unittest.skipUnless(shutil.which("node"),"Node unavailable")
     def test_installed_guard(self):
@@ -1562,13 +1562,13 @@ echo "ok: $* log: $path"
         self.env.update(AGENT_ROLE="runner",OPENCODE_SESSION_ID="checks")
         branch = self.call("git","branch","--show-current").strip()
         cmd = "git diff --check"
-        self.call("bin/branch","init","goal",cmd)
+        self.call("bin/agent","branch","init","goal",cmd)
         def capture():
             return self.agent("run","--format","check","--",*cmd.split()).split("log=")[1].split()[0]
         self.src.write_text("changed\n")
         dirty = capture()
         self.call("git","restore","lib.py")
-        round_cmd = ("bin/branch","round","--sha",self.sha,"runner","PASS",cmd,"--receipt")
+        round_cmd = ("bin/agent","branch","round","--sha",self.sha,"runner","PASS",cmd,"--receipt")
         self.call(*round_cmd,dirty,fail=True)
         wrong = self.agent("run","--format","check","--","git","diff","--check","HEAD")
         self.call(*round_cmd,wrong.split("log=")[1].split()[0],fail=True)
@@ -1576,7 +1576,7 @@ echo "ok: $* log: $path"
         self.call("git","worktree","add","--detach",other,self.sha)
         original,self.repo = self.repo,other
         key = capture()
-        self.call("bin/branch","--branch",branch,*round_cmd[1:],key,fail=True)
+        self.call("bin/agent","branch","--branch",branch,*round_cmd[2:],key,fail=True)
         self.repo = original
         self.call(*round_cmd,key,fail=True)
         good = capture()
@@ -1587,9 +1587,9 @@ echo "ok: $* log: $path"
         self.assertNotIn("verified:",self.agent("log","resume"))
         head = self.call("git","rev-parse","HEAD").strip()
         self.assertEqual(capture(),good)    # same files, older commit: no receipt for this one
-        self.call("bin/branch","round","--sha",head,"runner","PASS",cmd,"--receipt",good,fail=True)
-        self.call("bin/branch","init","--force","goal","make verify")
-        self.call("bin/branch","round","--sha",self.call("git","rev-parse","HEAD").strip(),"runner","PASS","make verify")
+        self.call("bin/agent","branch","round","--sha",head,"runner","PASS",cmd,"--receipt",good,fail=True)
+        self.call("bin/agent","branch","init","--force","goal","make verify")
+        self.call("bin/agent","branch","round","--sha",self.call("git","rev-parse","HEAD").strip(),"runner","PASS","make verify")
         self.assertIn("direct attestation: make verify",self.agent("log","resume"))
 
     def test_land(self):
@@ -1608,31 +1608,31 @@ echo "ok: $* log: $path"
             self.repo = home
             self.call("git","worktree","add","-q","-b",name,home.parent/name,base)
             self.repo = home.parent/name
-            self.call("bin/branch","init","--items","1","--solo-reason","one fix",*options,"goal",cmd)
+            self.call("bin/agent","branch","init","--items","1","--solo-reason","one fix",*options,"goal",cmd)
             (self.repo/f"{name}.txt").write_text(text)
             self.call("git","add",f"{name}.txt")
             self.call("git","commit","-qm",name)
             return self.call("git","rev-parse","HEAD").strip()
         def check(sha):
             key = self.agent("run","--format","check","--",*cmd.split()).split("log=")[1].split()[0]
-            self.call("bin/branch","round","--sha",sha,"--receipt",key,"runner","PASS",cmd)
+            self.call("bin/agent","branch","round","--sha",sha,"--receipt",key,"runner","PASS",cmd)
         def land(name,role="lead",**kw):
             self.repo = home
             saved = self.env.pop("AGENT_ROLE")
             self.env["AGENT_ROLE"] = role
             try:
-                return self.call("bin/branch","--branch",name,"land","--base",base,**kw)
+                return self.call("bin/agent","branch","--branch",name,"land","--base",base,**kw)
             finally:
                 self.env["AGENT_ROLE"] = saved
         def head(ref):
             return self.call("git","rev-parse",ref).strip()
         def accept(sha,*options):
-            self.call("bin/branch","round","--sha",sha,*options,"reviewer","ACCEPT","good")
+            self.call("bin/agent","branch","round","--sha",sha,*options,"reviewer","ACCEPT","good")
         sha = start("one","x\n")
         old = land("one",fail=True)
         self.assertIn("accepted nothing",old)
         self.repo = home.parent/"one"
-        self.call("bin/branch","round","--sha",sha,"reviewer","REJECT","bad")
+        self.call("bin/agent","branch","round","--sha",sha,"reviewer","REJECT","bad")
         self.assertIn("open reject at "+sha[:12],land("one",fail=True))
         self.repo = home.parent/"one"
         accept(sha,"--clears",sha)
@@ -1653,7 +1653,7 @@ echo "ok: $* log: $path"
         self.assertTrue((home/"one.txt").is_file())
         self.assertFalse((home.parent/"one").exists())
         self.assertNotIn("one",self.call("git","branch"))
-        self.assertNotIn("goal",self.call("bin/branch","list"))
+        self.assertNotIn("goal",self.call("bin/agent","branch","list"))
         # An older runner PASS does not stop a later commit from being accepted.
         two = start("two","y\n")
         check(two)
@@ -1720,22 +1720,22 @@ echo "ok: $* log: $path"
         self.assertIn("origin did not answer",land("late"))
         # In the main worktree the branch goes, the folder stays.
         self.call("git","switch","-qc","here")
-        self.call("bin/branch","init","--items","1","--solo-reason","here","goal",cmd)
+        self.call("bin/agent","branch","init","--items","1","--solo-reason","here","goal",cmd)
         accept(head("HEAD"))
         self.assertIn("removed branch here\n",land("here"))
         self.assertEqual(self.call("git","branch","--show-current").strip(),base)
         # Part of a landed branch: only its acceptance counts, then it is cleaned up.
         four = start("four","v\n")
         self.call("git","switch","-qc","joint")
-        self.call("bin/branch","init","--items","1","--solo-reason","joint","goal",cmd)
+        self.call("bin/agent","branch","init","--items","1","--solo-reason","joint","goal",cmd)
         accept(four)
         self.call("git","-C",home,"worktree","add","-q",home.parent/"part","four")
         land("joint")
         self.repo = home.parent/"part"
-        self.call("bin/branch","init","--force","--items","1","--solo-reason","part","goal",cmd)
+        self.call("bin/agent","branch","init","--force","--items","1","--solo-reason","part","goal",cmd)
         self.assertIn("accepted nothing",land("four",fail=True))
         self.repo = home.parent/"part"
-        self.call("bin/branch","round","--sha",four,"reviewer","ACCEPT","good")
+        self.call("bin/agent","branch","round","--sha",four,"reviewer","ACCEPT","good")
         self.assertIn("already included",land("four"))
         self.assertFalse((home.parent/"part").exists())
         self.assertIn("no ledger",land(base,fail=True))
@@ -1764,46 +1764,46 @@ echo "ok: $* log: $path"
         (self.repo/"src").mkdir()
         (self.repo/"src/one.py").write_text("from lib import Cat\nCat()\n")
         self.agent("index")
-        toc = self.agent("toc")
+        toc = self.agent("analyze","toc")
         pet = next(r.split()[0] for r in toc.splitlines() if "section Pet" in r)
-        impact = self.agent("doc-impact",pet).splitlines()
+        impact = self.agent("links","doc-impact",pet).splitlines()
         self.assertEqual(impact[-2:],[next(r.split()[0] for r in toc.splitlines() if f"{name}.md:" in r)
                                       for name in ("a","b")])
-        self.assertIn("a.md:2",self.agent("backlinks",pet))
+        self.assertIn("a.md:2",self.agent("links","backlinks",pet))
         for op,needle in (("coverage","mentions=2/5"),("complexity","decorators=cache"),
                           ("complexity","similar:"),("taxonomy","admin"),("overview","documents=3")):
-            self.assertIn(needle,self.agent(op))
-        self.assertIn("src/one.py",self.agent("layers"))
-        self.assertIn("src/\n  one.py",self.agent("tree","--nested"))
-        self.assertIn("src/one.py:2-2 Cat()",self.agent("ast","Call"))
-        self.agent("ast","Unknown",fail=True)
+            self.assertIn(needle,self.agent("analyze",op))
+        self.assertIn("src/one.py",self.agent("analyze","layers"))
+        self.assertIn("src/\n  one.py",self.agent("analyze","tree","--nested"))
+        self.assertIn("src/one.py:2-2 Cat()",self.agent("analyze","ast","Call"))
+        self.agent("analyze","ast","Unknown",fail=True)
         for name in ("first","second"):
-            self.agent("note","--session",name,"--focus","prior")
-        self.assertIn("removed=1",self.agent("purge","--session","first"))
-        self.assertNotIn("prior",self.agent("snapshot","--session","first"))
-        self.assertIn("prior",self.agent("snapshot","--session","second"))
+            self.agent("session","note","--session",name,"--focus","prior")
+        self.assertIn("removed=1",self.agent("session","purge","--session","first"))
+        self.assertNotIn("prior",self.agent("session","snapshot","--session","first"))
+        self.assertIn("prior",self.agent("session","snapshot","--session","second"))
         peer = self.repo.parent/"peer"
         self.call("git","worktree","add","--detach",peer,self.sha)
         self.agent("index","--repo",str(peer))
-        self.assertIn("-> lib.py",self.agent("cross",str(peer)))
+        self.assertIn("-> lib.py",self.agent("analyze","cross",str(peer)))
         (peer/"lib.py").write_text("changed")
-        self.agent("cross",str(peer),fail=True)
+        self.agent("analyze","cross",str(peer),fail=True)
         self.agent("index","--sha",self.sha)
-        self.assertIn("Pet",self.agent("provenance",pet,"--sha",self.sha))
-        citation = json.loads(self.agent("cite",pet,"--sha",self.sha).splitlines()[-1])
+        self.assertIn("Pet",self.agent("analyze","provenance",pet,"--sha",self.sha))
+        citation = json.loads(self.agent("analyze","cite",pet,"--sha",self.sha).splitlines()[-1])
         (self.repo/"README.md").rename(self.repo/"new.md")
-        args = ("range",citation["path"],f'{citation["start"]}-{citation["end"]}',"--sha",citation["sha"],"--hash")
+        args = ("analyze","range",citation["path"],f'{citation["start"]}-{citation["end"]}',"--sha",citation["sha"],"--hash")
         self.assertIn("# Pet",self.agent(*args,citation["hash"]))
         self.agent(*args,"0"*64,fail=True)
         evidence = dict(kind="runtime",sha=self.sha,hashes={"lib.py":hashlib.sha256(self.src.read_bytes()).hexdigest()},
                         rows=[["lib.py",3,"lib.py",5,13]])
         (self.repo/"trace").write_text(json.dumps(evidence))
-        self.assertIn("hits=13",self.agent("runtime","--sha",self.sha,"--evidence","trace"))
+        self.assertIn("hits=13",self.agent("analyze","runtime","--sha",self.sha,"--evidence","trace"))
         (self.repo/"trace").write_text(json.dumps({**evidence,"hashes":{"lib.py":"0"*64}}))
-        self.agent("runtime","--sha",self.sha,"--evidence","trace",fail=True)
+        self.agent("analyze","runtime","--sha",self.sha,"--evidence","trace",fail=True)
         evidence["sha"]="0"*40
         (self.repo/"trace").write_text(json.dumps(evidence))
-        self.agent("runtime","--sha",self.sha,"--evidence","trace",fail=True)
+        self.agent("analyze","runtime","--sha",self.sha,"--evidence","trace",fail=True)
 
     @unittest.skipUnless(os.getenv("TYPESCRIPT_JS"),"set TYPESCRIPT_JS to local compiler")
     def test_compiler(self):
@@ -1814,11 +1814,11 @@ echo "ok: $* log: $path"
         self.call("git","-c","user.name=T","-c","user.email=t@example.org","commit","-qm","ts")
         sha = self.call("git","rev-parse","HEAD").strip()
         self.agent("index","--sha",sha)
-        key = next(r.split()[0] for r in self.agent("symbols","--sha",sha).splitlines() if "a.ts:" in r)
+        key = next(r.split()[0] for r in self.agent("analyze","symbols","--sha",sha).splitlines() if "a.ts:" in r)
         self.agent("get","read","--sha",sha,fail=True)
         cmd = ("refs",key,"--sha",sha,"--evidence","proof")
         self.agent(*cmd,fail=True)
-        (self.repo/"proof").write_text(self.call("node",ROOT/"bin/retrieval/typescript.mjs",os.environ["TYPESCRIPT_JS"],"a.ts","b.ts","c.ts"))
+        (self.repo/"proof").write_text(self.call("node",ROOT/"lib/typescript.mjs",os.environ["TYPESCRIPT_JS"],"a.ts","b.ts","c.ts"))
         result = self.agent(*cmd)
         self.assertIn("b.ts:2 alias()",result)
         self.assertNotIn("c.ts",result)
@@ -1844,7 +1844,7 @@ echo "ok: $* log: $path"
         pdf += "xref\n0 6\n0000000000 65535 f \n"+"".join(f"{n:010} 00000 n \n" for n in offsets)
         (self.repo/"example.pdf").write_text(pdf+f"trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{start}\n%%EOF\n")
         self.agent("index")
-        key = next(r.split()[0] for r in self.agent("toc").splitlines() if "Page 1" in r)
+        key = next(r.split()[0] for r in self.agent("analyze","toc").splitlines() if "Page 1" in r)
         self.assertIn("physical text",self.agent("get",key))
 
     def test_renditions(self):
@@ -1859,10 +1859,10 @@ echo "ok: $* log: $path"
             (self.repo/("d."+ext)).write_text(text)
         (self.repo/"bad.pdf").write_bytes(b"%PDF-invalid\x00")
         self.agent("index")
-        status = self.agent("status")
+        status = self.agent("index","status")
         self.assertIn("slide3.xml",status)
         self.assertIn("unsupported extraction",status)
-        toc = self.agent("toc")
+        toc = self.agent("analyze","toc")
         self.assertGreaterEqual(toc.count("scene"),3)
         keys = [r.split()[0] for r in toc.splitlines() if any("d."+ext in r for ext in ("docx","pptx","epub"))]
         self.assertEqual(self.agent("get",*keys).count("example body"),3)
@@ -1884,7 +1884,7 @@ echo "ok: $* log: $path"
                 self.assertIn("watching",self.agent("index","watch-status"))
                 self.src.write_text("def fresh(): pass\n")
                 self.assertIn("parsed=1",read())
-                self.assertIn("fresh",self.agent("symbols"))
+                self.assertIn("fresh",self.agent("analyze","symbols"))
             finally:
                 proc.terminate()
         self.assertIn("stopped",self.agent("index","watch-status"))
@@ -1903,19 +1903,19 @@ echo "ok: $* log: $path"
             (self.repo/"docs/agents"/name).write_text("duplicate rule "*400)
         self.agent("index")
         for ext in examples:
-            self.assertIn("Title",self.agent("toc","--path","doc."+ext))
+            self.assertIn("Title",self.agent("analyze","toc","--path","doc."+ext))
         for ext,body in (("json","purr schema evidence"),("ipynb","purr notebook evidence")):
-            self.assertIn(body,self.agent("search",body,"--field","doc","--path",f"doc.{ext}","--preview"))
-        for args in (("bundle","Cat.purr"),("context","purr",".","--budget","4000")):
+            self.assertIn(body,self.agent("analyze","search",body,"--field","doc","--path",f"doc.{ext}","--preview"))
+        for args in (("analyze","bundle","Cat.purr"),("context","purr",".","--budget","4000")):
             packed = self.agent(*args)
             self.assertIn("purr schema evidence",packed)
             self.assertIn("purr notebook evidence",packed)
-        self.assertIn("paths > /Title > get",self.agent("toc","--path","doc.yaml"))
-        self.assertIn("links.md:2",self.agent("backlinks","pet"))
-        self.assertIn("ambiguous",self.agent("broken"))
-        self.assertIn("absent.md",self.agent("broken"))
-        self.assertIn("Cat",self.agent("orphans","--path","README.md"))
-        self.assertIn("duplicate",self.agent("audit"))
+        self.assertIn("paths > /Title > get",self.agent("analyze","toc","--path","doc.yaml"))
+        self.assertIn("links.md:2",self.agent("links","backlinks","pet"))
+        self.assertIn("ambiguous",self.agent("links","broken"))
+        self.assertIn("absent.md",self.agent("links","broken"))
+        self.assertIn("Cat",self.agent("links","orphans","--path","README.md"))
+        self.assertIn("duplicate",self.agent("analyze","audit"))
 
     def test_hardening_regressions(self):
         import sqlite3
@@ -1956,34 +1956,31 @@ echo "ok: $* log: $path"
         self.assertIn("setup()",out_ts)
         self.assertIn("const inner =",out_ts)
 
-        # 4. bin/branch: non-git refusal, land --base missing arg, awk esc control chars, truncated awk round
+        # 4. bin/agent branch: non-git refusal, land --base missing arg, control chars, moved-command redirects
         nongit = self.repo.parent/"not-a-git-repo"
         nongit.mkdir()
-        r_ng = subprocess.run([str(ROOT/"bin/branch"),"list"],cwd=nongit,env=self.env,capture_output=True,text=True)
+        r_ng = subprocess.run([str(ROOT/"bin/agent"),"branch","list"],cwd=nongit,env=self.env,capture_output=True,text=True)
         self.assertEqual(r_ng.returncode, 2)
-        r_base = subprocess.run([str(ROOT/"bin/branch"),"land","--base"],cwd=self.repo,env=self.env,capture_output=True,text=True)
+        r_base = subprocess.run([str(ROOT/"bin/agent"),"branch","land","--base"],cwd=self.repo,env=self.env,capture_output=True,text=True)
         self.assertEqual(r_base.returncode, 2)
-        env_nopy = dict(self.env, PATH=str(no_rg)+":"+os.path.dirname(shutil.which("git")))
-        subprocess.run([str(ROOT/"bin/branch"),"--branch","ctrl","init","c\x01t","t\x07s"],cwd=self.repo,env=env_nopy,check=True,capture_output=True)
-        status_ctrl = json.loads(subprocess.check_output([str(ROOT/"bin/branch"),"--branch","ctrl","status"],cwd=self.repo,env=self.env,text=True))
+        subprocess.run([str(ROOT/"bin/agent"),"branch","--branch","ctrl","init","c\x01t","t\x07s"],cwd=self.repo,env=self.env,check=True,capture_output=True)
+        status_ctrl = json.loads(subprocess.check_output([str(ROOT/"bin/agent"),"branch","--branch","ctrl","status"],cwd=self.repo,env=self.env,text=True))
         self.assertEqual(status_ctrl["claim"], "c\x01t")
         ledger = next((self.repo/"target/agent/branches").glob("ctrl-*.json"))
-        orig = ledger.read_text()
-        ledger.write_text('{"branch":"ctrl","claim":"x"')  # truncated ledger without rounds:[
-        r_trunc = subprocess.run([str(ROOT/"bin/branch"),"--branch","ctrl","round","worker","CHECKPOINT","m"],
-                                 cwd=self.repo,env=env_nopy,capture_output=True,text=True)
-        self.assertNotEqual(r_trunc.returncode, 0)
-        self.assertEqual(ledger.read_text(), '{"branch":"ctrl","claim":"x"')
-        ledger.write_text(orig)
+        for old, new in (("impact", "graph impact"), ("backlinks", "links backlinks"),
+                         ("symbols", "analyze symbols"), ("note", "session note"), ("status", "index status")):
+            r_moved = subprocess.run([str(ROOT/"bin/agent"),old,"foo"],cwd=self.repo,env=self.env,capture_output=True,text=True)
+            self.assertEqual(r_moved.returncode, 2, (old, r_moved.stderr))
+            self.assertIn(f"moved: use bin/agent {new}", r_moved.stderr)
 
         # 5. structure.py: deep XML/YAML depth cap + duplicate JSON keys
         (self.repo/"deep.xml").write_text("".join(f"<n{i}>" for i in range(150)) + "\nx\n" + "".join(f"</n{i}>" for i in range(149,-1,-1)))
         (self.repo/"deep.yaml").write_text("".join("  "*i + f"k{i}:\n" for i in range(150)) + "  "*150 + "v: 1\n")
         (self.repo/"dup.json").write_text('{\n  "k": 1,\n  "k": 2\n}\n')
         self.agent("index")
-        status_deep = self.agent("status")
+        status_deep = self.agent("index","status")
         self.assertIn("depth capped", status_deep)
-        dup_toc = self.agent("toc","--path","dup.json")
+        dup_toc = self.agent("analyze","toc","--path","dup.json")
         self.assertIn("dup.json:2-2", dup_toc)
         self.assertIn("dup.json:3-3", dup_toc)
 
@@ -1995,7 +1992,7 @@ echo "ok: $* log: $path"
         ):
             with closing(sqlite3.connect(db_path)) as db, db:
                 db.execute("UPDATE cache SET payload=? WHERE id=(SELECT id FROM cache LIMIT 1)", (bad_payload,))
-            self.assertIn("Cat", self.agent("symbols","--path","lib.py"))
+            self.assertIn("Cat", self.agent("analyze","symbols","--path","lib.py"))
         with closing(sqlite3.connect(db_path)) as db, db:
             db.execute("INSERT OR REPLACE INTO manifests(id, files) VALUES('corrupt-id', '{bad json')")
         self.agent("index","invalidate")
@@ -2007,7 +2004,7 @@ echo "ok: $* log: $path"
 
         # 8. resume.py: null verification / null rounds in ledger do not crash log resume
         cur_branch = self.call("git","rev-parse","--abbrev-ref","HEAD").strip()
-        subprocess.run([str(ROOT/"bin/branch"),"init","c","t"],cwd=self.repo,env=self.env,check=True,capture_output=True)
+        subprocess.run([str(ROOT/"bin/agent"), "branch","init","c","t"],cwd=self.repo,env=self.env,check=True,capture_output=True)
         cur_ledger = next(p for p in (self.repo/"target/agent/branches").glob("*.json") if p != ledger)
         cur_ledger.write_text(json.dumps({"branch":cur_branch,"head":self.sha,"verification":None,"rounds":None}))
         out_res = self.agent("log","resume")
@@ -2043,7 +2040,7 @@ echo "ok: $* log: $path"
         t0 = time.monotonic()
         self.agent("index")
         self.assertLess(time.monotonic() - t0, 5.0)
-        self.assertIn("AfterFence", self.agent("toc", "--path", "crlf.md"))
+        self.assertIn("AfterFence", self.agent("analyze", "toc", "--path", "crlf.md"))
 
         # 2. data.py: WAL symlink opens mode=ro (not immutable=1) and EXPLAIN is rejected
         wal_dir = self.repo / "wal_real"
@@ -2100,22 +2097,22 @@ echo "ok: $* log: $path"
         read_san = self.agent("log", "read", evil_key, "--kind", "record", "--handoff", "san")
         self.assertIn("ok", read_san)
 
-        # 6. bin/branch: 260-char branch name works without ENAMETOOLONG
+        # 6. bin/agent branch: 260-char branch name works without ENAMETOOLONG
         long_br = "b" * 260
-        subprocess.run([str(ROOT/"bin/branch"), "--branch", long_br, "init", "c", "t"],
+        subprocess.run([str(ROOT/"bin/agent"), "branch", "--branch", long_br, "init", "c", "t"],
                        cwd=self.repo, env=self.env, check=True, capture_output=True)
-        st = json.loads(subprocess.check_output([str(ROOT/"bin/branch"), "--branch", long_br, "status"],
+        st = json.loads(subprocess.check_output([str(ROOT/"bin/agent"), "branch", "--branch", long_br, "status"],
                                                 cwd=self.repo, env=self.env, text=True))
         self.assertEqual(st["branch"], long_br)
 
-        # 7. metrics.py: 10k-deep JSON + 10**400 int + lone surrogate do not crash bin/branch metrics
+        # 7. metrics.py: 10k-deep JSON + 10**400 int + lone surrogate do not crash bin/agent branch metrics
         mdir = self.repo / "target/agent-metrics"
         mdir.mkdir(parents=True, exist_ok=True)
         (mdir / "steps.jsonl").write_text(
             "["*10000 + "]"*10000 + "\n"
             + '{"ts":"2026-01-01T00:00:00Z","session":"s1","model":"sonnet","input":' + str(10**400) + '}\n'
         )
-        p_met = subprocess.run([str(ROOT/"bin/branch"), "metrics", "--tools"], cwd=self.repo, env=self.env,
+        p_met = subprocess.run([str(ROOT/"bin/agent"), "branch", "metrics", "--tools"], cwd=self.repo, env=self.env,
                                capture_output=True, text=True)
         self.assertEqual(p_met.returncode, 0, p_met.stderr)
 

@@ -9,7 +9,7 @@ cd "$root"
 echo "check-harness: $root"
 
 # 1. Shell syntax checks
-for f in bin/branch bin/agent bin/harness-doctor bin/sync-harness bin/check-harness install.sh tests/all.sh; do
+for f in bin/agent install.sh tests/check-harness tests/all.sh; do
     [ -f "$f" ] && sh -n "$f"
 done
 echo "ok: shell syntax"
@@ -100,6 +100,11 @@ def strip_jsonc_comments(text):
         out.append(c)
         i += 1
     return "".join(out)
+
+# bin/ contains strictly one top-level file: bin/agent
+bin_entries = sorted(p.name for p in (root / "bin").iterdir())
+if bin_entries != ["agent"]:
+    errors.append(f"bin/ must contain only ['agent'], got: {bin_entries}")
 
 # Structured docs/ layout: disallow flat docs/*.md other than docs/README.md
 for f in sorted((root / "docs").glob("*.md")):
@@ -206,8 +211,8 @@ for f in link_docs:
 # Performance invariants: one entry per PERF marker ID, and each line link lands on its marker.
 invariants = root / "docs/architecture/performance-invariants.md"
 markers = {}
-for f in [root / "bin/agent", root / "bin/branch", root / "bin/harness-doctor", root / "bin/claude-lookups.mjs",
-          *sorted((root / "bin/retrieval").glob("*.py")), *sorted((root / "tests").glob("*.py"))]:
+for f in [root / "bin/agent", *sorted((root / "lib").glob("*.py")),
+          *sorted((root / "lib").glob("*.mjs")), *sorted((root / "tests").glob("*.py"))]:
     for lineno, line in enumerate(f.read_text(encoding="utf-8").splitlines(), 1):
         for ident in re.findall(r"PERF: ([A-Z]+\d+)", line):
             markers.setdefault(ident, []).append((f.resolve(), lineno))
@@ -248,13 +253,12 @@ stale_re = re.compile(r'\b(' + '|'.join(re.escape(r) for r in removed) + r')\b')
 scan_paths = (
     list(md_all)
     + sorted((root / ".opencode/compact").glob("*.ts"))
+    + sorted((root / "lib").glob("*.py"))
+    + sorted((root / "lib").glob("*.mjs"))
     + [
         root / "AGENTS.md.template",
         root / ".opencode/opencode.jsonc",
-        root / "bin/branch",
         root / "bin/agent",
-        root / "bin/harness-doctor",
-        root / "bin/sync-harness",
         root / "install.sh",
     ]
 )
@@ -278,7 +282,7 @@ for name, spec in agents.items():
         if not target.exists():
             errors.append(f"opencode.jsonc missing system file for {name}: {m.group(1)}")
 
-# Workflow lazy-load guard: keep workflows out of lead.md/startup prompts; emit shallow list via bin/sync-harness
+# Workflow lazy-load guard: keep workflows out of lead.md/startup prompts; emit shallow list via bin/agent harness sync
 lead_md_text = (root / "docs/agents/roles/lead.md").read_text(encoding="utf-8")
 lead_sys = agents.get("lead", {}).get("system", "")
 agents_tpl_text = (root / "AGENTS.md.template").read_text(encoding="utf-8")
@@ -286,7 +290,8 @@ if "workflows/" in lead_md_text or "workflows/" in lead_sys or "workflows/" in a
     errors.append("startup path (lead.md, opencode.jsonc, AGENTS.md.template) must not list or preload docs/agents/workflows/")
 if "roles/lead.md" not in lead_sys or "docs/agents/roles/lead.md" not in agents_tpl_text:
     errors.append("lead startup path must load docs/agents/roles/lead.md in both opencode.jsonc and AGENTS.md.template")
-sync_bin = str((root / "bin/sync-harness").resolve())
+agent_bin = str((root / "bin/agent").resolve())
+sync_cmd = [agent_bin, "harness", "sync"]
 with tempfile.TemporaryDirectory() as sync_td:
     wf_copy_dir = pathlib.Path(sync_td) / ".agent-harness" / "docs" / "agents" / "workflows"
     wf_copy_dir.mkdir(parents=True, exist_ok=True)
@@ -294,33 +299,33 @@ with tempfile.TemporaryDirectory() as sync_td:
     for wf in wf_files:
         (wf_copy_dir / wf.name).write_text(wf.read_text(encoding="utf-8"), encoding="utf-8")
     sync_env_base = {"PATH": "/usr/bin:/bin", "HOME": sync_td}
-    sync_plain = subprocess.run([sync_bin, ".agent-harness"], cwd=sync_td, capture_output=True, text=True, env={**sync_env_base, "AGENT_HARNESS_NO_SYNC": "1"})
+    sync_plain = subprocess.run([*sync_cmd, ".agent-harness"], cwd=sync_td, capture_output=True, text=True, env={**sync_env_base, "AGENT_HARNESS_NO_SYNC": "1"})
     if sync_plain.returncode != 0:
-        errors.append(f"bin/sync-harness plain mode failed: rc={sync_plain.returncode}")
+        errors.append(f"bin/agent harness sync plain mode failed: rc={sync_plain.returncode}")
     else:
         for wf in wf_files:
             first = wf.read_text(encoding="utf-8").splitlines()[0].lstrip("# ").strip()
             expected_path = f".agent-harness/docs/agents/workflows/{wf.name}"
             if first not in sync_plain.stdout or expected_path not in sync_plain.stdout:
-                errors.append(f"bin/sync-harness missing '{first}' ({expected_path}) in: {sync_plain.stdout!r}")
-    sync_sub = subprocess.run([sync_bin, ".agent-harness"], cwd=sync_td, capture_output=True, text=True, env={**sync_env_base, "AGENT_ROLE": "worker"})
+                errors.append(f"bin/agent harness sync missing '{first}' ({expected_path}) in: {sync_plain.stdout!r}")
+    sync_sub = subprocess.run([*sync_cmd, ".agent-harness"], cwd=sync_td, capture_output=True, text=True, env={**sync_env_base, "AGENT_ROLE": "worker"})
     if sync_sub.returncode != 0 or sync_sub.stdout.strip() != "":
-        errors.append(f"bin/sync-harness must stay silent for subagents, got rc={sync_sub.returncode} out={sync_sub.stdout!r}")
-    sync_json = subprocess.run([sync_bin, "--json", ".agent-harness"], cwd=sync_td, capture_output=True, text=True, env={**sync_env_base, "AGENT_HARNESS_NO_SYNC": "1"})
+        errors.append(f"bin/agent harness sync must stay silent for subagents, got rc={sync_sub.returncode} out={sync_sub.stdout!r}")
+    sync_json = subprocess.run([*sync_cmd, "--json", ".agent-harness"], cwd=sync_td, capture_output=True, text=True, env={**sync_env_base, "AGENT_HARNESS_NO_SYNC": "1"})
     if sync_json.returncode != 0 or sync_json.stdout.strip() != "{}":
-        errors.append(f"bin/sync-harness --json must emit '{{}}', got rc={sync_json.returncode} out={sync_json.stdout!r}")
+        errors.append(f"bin/agent harness sync --json must emit '{{}}', got rc={sync_json.returncode} out={sync_json.stdout!r}")
 
     # Cloud detection: silent locally, one line in a cloud, override first, never for subagents.
     cloud_doc = pathlib.Path(sync_td) / ".agent-harness/docs/agents/rules/cloud.md"
     def sync_run(env, *flags, target=".agent-harness"):
-        run = subprocess.run([sync_bin, *flags, target], cwd=sync_td, capture_output=True, text=True,
+        run = subprocess.run([*sync_cmd, *flags, target], cwd=sync_td, capture_output=True, text=True,
                              env={**sync_env_base, "AGENT_HARNESS_NO_SYNC": "1", **env})
         if run.returncode != 0 or run.stderr:
-            errors.append(f"bin/sync-harness {flags} {env}: rc={run.returncode} err={run.stderr!r}")
+            errors.append(f"bin/agent harness sync {flags} {env}: rc={run.returncode} err={run.stderr!r}")
         return run.stdout
     claude = {"CLAUDE_CODE_REMOTE": "true"}
     if sync_run(claude) != sync_plain.stdout or sync_run(claude, "--json") != "{}\n":
-        errors.append("bin/sync-harness must not point to a missing cloud.md")
+        errors.append("bin/agent harness sync must not point to a missing cloud.md")
     cloud_doc.parent.mkdir(parents=True)
     shutil.copy(root / "docs/agents/rules/cloud.md", cloud_doc)
     note = "Cloud session. Lead only: read .agent-harness/docs/agents/rules/cloud.md before dispatch."
@@ -330,17 +335,17 @@ with tempfile.TemporaryDirectory() as sync_td:
         ({**claude, "HARNESS_CLOUD": "0"}, False), ({**claude, "HARNESS_CLOUD": ""}, True), ({**claude, "HARNESS_CLOUD": "yes"}, True),
     ):
         if sync_run(env) != sync_plain.stdout + (note + "\n" if cloud else ""):
-            errors.append(f"bin/sync-harness cloud line wrong for {env}")
+            errors.append(f"bin/agent harness sync cloud line wrong for {env}")
         want = {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": note}} if cloud else {}
         if json.loads(sync_run(env, "--json")) != want:
-            errors.append(f"bin/sync-harness --json cloud output wrong for {env}")
+            errors.append(f"bin/agent harness sync --json cloud output wrong for {env}")
     for sub in ({"AGENT_ROLE": "worker"}, {"CLAUDE_SUBAGENT": "1"}):
         if sync_run({**claude, **sub}) or sync_run({**claude, **sub}, "--json") != "{}\n":
-            errors.append(f"bin/sync-harness cloud line must stay silent for {sub}")
+            errors.append(f"bin/agent harness sync cloud line must stay silent for {sub}")
     for odd in ('quo"te', "back\\slash", "new\nline"):
         shutil.copytree(pathlib.Path(sync_td) / ".agent-harness", pathlib.Path(sync_td) / odd)
         if sync_run(claude, "--json", target=odd) != "{}\n":
-            errors.append(f"bin/sync-harness --json must skip unescapable path {odd!r}")
+            errors.append(f"bin/agent harness sync --json must skip unescapable path {odd!r}")
 
     # Quiet rule: one line in shared.md, repeated verbatim to every agent.
     rules = [l for l in (root / "docs/agents/rules/shared.md").read_text(encoding="utf-8").splitlines() if l.startswith("- **Quiet:** ")]
@@ -352,51 +357,51 @@ with tempfile.TemporaryDirectory() as sync_td:
         shared_copy.write_bytes((root / "docs/agents/rules/shared.md").read_bytes().replace(b"\n", b"\r\n"))
         listing = sync_plain.stdout
         if sync_run({}) != listing + quiet + "\n" or sync_run(claude) != listing + quiet + "\n" + note + "\n":
-            errors.append("bin/sync-harness must print the quiet rule to a new lead")
+            errors.append("bin/agent harness sync must print the quiet rule to a new lead")
         for env, text in (({}, quiet), (claude, quiet + " " + note)):
             want = {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": text}}
             if json.loads(sync_run(env, "--json")) != want:
-                errors.append(f"bin/sync-harness --json quiet rule wrong for {env}")
+                errors.append(f"bin/agent harness sync --json quiet rule wrong for {env}")
         want = {"hookSpecificOutput": {"hookEventName": "SubagentStart", "additionalContext": quiet}}
         for env in ({}, claude, {"AGENT_ROLE": "worker"}, {"CLAUDE_SUBAGENT": "1"}):
             if json.loads(sync_run(env, "--subagent")) != want:
-                errors.append(f"bin/sync-harness --subagent wrong for {env}")
+                errors.append(f"bin/agent harness sync --subagent wrong for {env}")
         shared_copy.unlink()
         if sync_run({}, "--subagent") != "{}\n":
-            errors.append("bin/sync-harness --subagent without shared.md must emit '{}'")
+            errors.append("bin/agent harness sync --subagent without shared.md must emit '{}'")
 
     # Rust detection: silent in non-Rust repos, one line when Cargo.toml exists, override first, never for subagents.
     rust_doc = pathlib.Path(sync_td) / ".agent-harness/docs/agents/rules/rust.md"
     rust_note = "Rust repo. Read .agent-harness/docs/agents/rules/rust.md before Rust builds or briefs."
     if sync_run({"HARNESS_RUST": "1"}) != sync_plain.stdout or sync_run({"HARNESS_RUST": "1"}, "--json") != "{}\n":
-        errors.append("bin/sync-harness must not point to a missing rust.md")
+        errors.append("bin/agent harness sync must not point to a missing rust.md")
     shutil.copy(root / "docs/agents/rules/rust.md", rust_doc)
     if sync_run({}) != sync_plain.stdout or sync_run({}, "--json") != "{}\n":
-        errors.append("bin/sync-harness must stay silent about Rust in non-Rust repos")
+        errors.append("bin/agent harness sync must stay silent about Rust in non-Rust repos")
     for manifest_rel in ("Cargo.toml", "engine/Cargo.toml"):
         manifest = pathlib.Path(sync_td) / manifest_rel
         manifest.parent.mkdir(parents=True, exist_ok=True)
         manifest.write_text("[workspace]\n", encoding="utf-8")
         if sync_run({}) != sync_plain.stdout + rust_note + "\n":
-            errors.append(f"bin/sync-harness rust line missing for {manifest_rel}")
+            errors.append(f"bin/agent harness sync rust line missing for {manifest_rel}")
         want_rust = {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": rust_note}}
         if json.loads(sync_run({}, "--json")) != want_rust:
-            errors.append(f"bin/sync-harness --json rust output wrong for {manifest_rel}")
+            errors.append(f"bin/agent harness sync --json rust output wrong for {manifest_rel}")
         if sync_run({"HARNESS_RUST": "0"}) != sync_plain.stdout or sync_run({"HARNESS_RUST": "0"}, "--json") != "{}\n":
-            errors.append(f"bin/sync-harness HARNESS_RUST=0 must suppress {manifest_rel}")
+            errors.append(f"bin/agent harness sync HARNESS_RUST=0 must suppress {manifest_rel}")
         want_both = {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": note + " " + rust_note}}
         if json.loads(sync_run(claude, "--json")) != want_both:
-            errors.append(f"bin/sync-harness --json cloud+rust output wrong for {manifest_rel}")
+            errors.append(f"bin/agent harness sync --json cloud+rust output wrong for {manifest_rel}")
         for sub in ({"AGENT_ROLE": "worker"}, {"CLAUDE_SUBAGENT": "1"}):
             if sync_run(sub) or sync_run(sub, "--json") != "{}\n":
-                errors.append(f"bin/sync-harness rust line must stay silent for {sub}")
+                errors.append(f"bin/agent harness sync rust line must stay silent for {sub}")
         manifest.unlink()
     if sync_run({"HARNESS_RUST": "1"}) != sync_plain.stdout + rust_note + "\n":
-        errors.append("bin/sync-harness HARNESS_RUST=1 must emit rust line")
+        errors.append("bin/agent harness sync HARNESS_RUST=1 must emit rust line")
     for odd in ('quo"te', "back\\slash", "new\nline"):
         shutil.copy(root / "docs/agents/rules/rust.md", pathlib.Path(sync_td) / odd / "docs/agents/rules/rust.md")
         if sync_run({"HARNESS_RUST": "1"}, "--json", target=odd) != "{}\n":
-            errors.append(f"bin/sync-harness --json must skip unescapable rust path {odd!r}")
+            errors.append(f"bin/agent harness sync --json must skip unescapable rust path {odd!r}")
 
 # Universal startup prompts must not leak Rust/Cargo-specific rules or preload rust.md into non-Rust repos.
 rust_leak_re = re.compile(r"\b(?:CARGO_INCREMENTAL|cargo (?:test|clippy|nextest))\b|rules/rust\.md")
@@ -441,23 +446,25 @@ if shutil.which("node"):
 logic_text = (root / ".opencode/compact/logic.ts").read_text(encoding="utf-8")
 agent_text = (root / "bin/agent").read_text(encoding="utf-8")
 opencode_doc = (root / "docs/agents/providers/opencode.md").read_text(encoding="utf-8")
-branch_text = (root / "bin/branch").read_text(encoding="utf-8")
-metrics_text = (root / "bin/retrieval/metrics.py").read_text(encoding="utf-8")
+metrics_text = (root / "lib/metrics.py").read_text(encoding="utf-8")
 install_text = (root / "install.sh").read_text(encoding="utf-8")
-claude_cfg_sources = install_text + (root / "bin/local-compaction.mjs").read_text(encoding="utf-8")
-for name, number, setting in (("THRESHOLD", "300_000", "autoCompactWindow: 300000"),
+harness_text = (root / "lib/harness.py").read_text(encoding="utf-8")
+claude_cfg_sources = install_text + harness_text
+for name, number, setting in (("THRESHOLD", "300_000", '"autoCompactWindow": 300000'),
                               ("CLOUD_THRESHOLD", "400_000", '"autoCompactWindow": 400000'), ("GPT_THRESHOLD", "250_000", None)):
     if f"const {name} = {number}" not in logic_text or number not in opencode_doc:
         errors.append(f"number parity mismatch: {name} is not {number} in logic.ts and opencode.md")
     if setting is not None and setting not in claude_cfg_sources:
         errors.append(f"number parity mismatch: Claude Code does not set {setting}")
+if '"autoCompactWindow": 300000' not in harness_text:
+    errors.append('number parity mismatch: lib/harness.py does not set "autoCompactWindow": 300000')
 anthropic_doc = (root / "docs/agents/providers/anthropic.md").read_text(encoding="utf-8")
 if (
     "HAIKU_THRESHOLD = 90_000" not in logic_text
     or "90_000" not in opencode_doc
     or "90_000" not in metrics_text
     or '"autoCompactWindow": 90000' not in install_text
-    or "autoCompactWindow: 90000" not in claude_cfg_sources
+    or '"autoCompactWindow": 90000' not in harness_text
     or "90k" not in anthropic_doc
 ):
     errors.append("number parity mismatch: 90k Haiku cliff threshold")
@@ -467,106 +474,72 @@ if cfg.get("tool_output", {}).get("max_bytes") != 8000 or "MAX_BYTES=8000" not i
     errors.append("number parity mismatch: 8000 max bytes")
 
 # CLI smoke checks (isolated tempdir)
-branch_bin = str((root / "bin/branch").resolve())
 agent_bin = str((root / "bin/agent").resolve())
+branch_cmd = [agent_bin, "branch"]
 with tempfile.TemporaryDirectory() as td:
     tmp = pathlib.Path(td)
     subprocess.run(["git", "-C", td, "init", "-q", "-b", "main"], check=True)
 
-    # bin/branch python + awk fallback + open_reject_sha gate + --clears + trailing flags + --sha cursors
-    r_help = subprocess.run([branch_bin, "init", "--help"], cwd=td, capture_output=True, text=True)
+    # bin/agent branch open_reject_sha gate + --clears + trailing flags + --sha cursors
+    r_help = subprocess.run([*branch_cmd, "init", "--help"], cwd=td, capture_output=True, text=True)
     if r_help.returncode != 0 or "usage:" not in r_help.stdout:
-        errors.append(f"bin/branch init --help expected rc=0 with usage, got rc={r_help.returncode}")
-    subprocess.run([branch_bin, "--branch", "a", "init", "c1", "t1", "--depends-on", "x,y", "--resource", "r1"], cwd=td, check=True, stdout=subprocess.DEVNULL)
-    subprocess.run([branch_bin, "--branch", "a", "contract", "s", "m", "sib"], cwd=td, check=True, stdout=subprocess.DEVNULL)
-    subprocess.run([branch_bin, "--branch", "a", "round", "--sha", "111aaaa", "worker", "CHECKPOINT", "w1"], cwd=td, check=True, stdout=subprocess.DEVNULL)
-    subprocess.run([branch_bin, "--branch", "a", "round", "--sha", "222bbbb", "worker", "ESCALATE", "stuck"], cwd=td, check=True, stdout=subprocess.DEVNULL)
-    subprocess.run([branch_bin, "--branch", "a", "round", "--sha", "333cccc", "reviewer", "REJECT", "fix"], cwd=td, check=True, stdout=subprocess.DEVNULL)
+        errors.append(f"bin/agent branch init --help expected rc=0 with usage, got rc={r_help.returncode}")
+    subprocess.run([*branch_cmd, "--branch", "a", "init", "c1", "t1", "--depends-on", "x,y", "--resource", "r1"], cwd=td, check=True, stdout=subprocess.DEVNULL)
+    subprocess.run([*branch_cmd, "--branch", "a", "contract", "s", "m", "sib"], cwd=td, check=True, stdout=subprocess.DEVNULL)
+    subprocess.run([*branch_cmd, "--branch", "a", "round", "--sha", "111aaaa", "worker", "CHECKPOINT", "w1"], cwd=td, check=True, stdout=subprocess.DEVNULL)
+    subprocess.run([*branch_cmd, "--branch", "a", "round", "--sha", "222bbbb", "worker", "ESCALATE", "stuck"], cwd=td, check=True, stdout=subprocess.DEVNULL)
+    subprocess.run([*branch_cmd, "--branch", "a", "round", "--sha", "333cccc", "reviewer", "REJECT", "fix"], cwd=td, check=True, stdout=subprocess.DEVNULL)
     # Second REJECT must preserve earliest un-cleared open_reject_sha (333cccc)
-    subprocess.run([branch_bin, "--branch", "a", "round", "--sha", "355cccc", "reviewer", "REJECT", "still broken"], cwd=td, check=True, stdout=subprocess.DEVNULL)
-    da = json.loads(subprocess.check_output([branch_bin, "--branch", "a", "status"], cwd=td, text=True))
+    subprocess.run([*branch_cmd, "--branch", "a", "round", "--sha", "355cccc", "reviewer", "REJECT", "still broken"], cwd=td, check=True, stdout=subprocess.DEVNULL)
+    da = json.loads(subprocess.check_output([*branch_cmd, "--branch", "a", "status"], cwd=td, text=True))
     if (
         da.get("checkpoint_sha") != "111aaaa"
         or da.get("reviewed_sha") != "355cccc"
         or da.get("open_reject_sha") != "333cccc"
         or "accepted_sha" in da
     ):
-        errors.append(f"bin/branch cursor mismatch after REJECT: {da}")
+        errors.append(f"bin/agent branch cursor mismatch after REJECT: {da}")
     # ACCEPT without --clears, without --sha, or with wrong --clears must fail
     for blocked_acc in (
-        [branch_bin, "--branch", "a", "round", "--sha", "444dddd", "reviewer", "ACCEPT", "skip"],
-        [branch_bin, "--branch", "a", "round", "reviewer", "ACCEPT", "skip-no-sha"],
-        [branch_bin, "--branch", "a", "round", "--sha", "444dddd", "--clears", "355cccc", "reviewer", "ACCEPT", "wrong"],
+        [*branch_cmd, "--branch", "a", "round", "--sha", "444dddd", "reviewer", "ACCEPT", "skip"],
+        [*branch_cmd, "--branch", "a", "round", "reviewer", "ACCEPT", "skip-no-sha"],
+        [*branch_cmd, "--branch", "a", "round", "--sha", "444dddd", "--clears", "355cccc", "reviewer", "ACCEPT", "wrong"],
     ):
         r_blk = subprocess.run(blocked_acc, cwd=td, capture_output=True, text=True)
         if r_blk.returncode != 1:
-            errors.append(f"bin/branch expected rc=1 for un-cleared ACCEPT {blocked_acc[3:]}, got {r_blk.returncode}")
-    list_rej = subprocess.check_output([branch_bin, "list"], cwd=td, text=True)
+            errors.append(f"bin/agent branch expected rc=1 for un-cleared ACCEPT {blocked_acc[4:]}, got {r_blk.returncode}")
+    list_rej = subprocess.check_output([*branch_cmd, "list"], cwd=td, text=True)
     if "REJ=333cccc" not in list_rej:
-        errors.append(f"bin/branch list missing REJ=333cccc: {list_rej!r}")
-    subprocess.run([branch_bin, "--branch", "a", "round", "--sha", "444dddd", "--clears", "333cccc", "reviewer", "ACCEPT", "ok"], cwd=td, check=True, stdout=subprocess.DEVNULL)
-    da2 = json.loads(subprocess.check_output([branch_bin, "--branch", "a", "status"], cwd=td, text=True))
+        errors.append(f"bin/agent branch list missing REJ=333cccc: {list_rej!r}")
+    subprocess.run([*branch_cmd, "--branch", "a", "round", "--sha", "444dddd", "--clears", "333cccc", "reviewer", "ACCEPT", "ok"], cwd=td, check=True, stdout=subprocess.DEVNULL)
+    da2 = json.loads(subprocess.check_output([*branch_cmd, "--branch", "a", "status"], cwd=td, text=True))
     if "open_reject_sha" in da2 or da2.get("accepted_sha") != "444dddd":
-        errors.append(f"bin/branch did not clear open_reject_sha on ACCEPT: {da2}")
-    list_out = subprocess.check_output([branch_bin, "list"], cwd=td, text=True)
+        errors.append(f"bin/agent branch did not clear open_reject_sha on ACCEPT: {da2}")
+    list_out = subprocess.check_output([*branch_cmd, "list"], cwd=td, text=True)
     for needle in ("acc=444dddd", "rev=444dddd", "chk=111aaaa", "deps=x,y\tres=r1"):
         if needle not in list_out:
-            errors.append(f"bin/branch list missing '{needle}': {list_out!r}")
+            errors.append(f"bin/agent branch list missing '{needle}': {list_out!r}")
     if "REJ=" in list_out:
-        errors.append(f"bin/branch list kept stale REJ=: {list_out!r}")
+        errors.append(f"bin/agent branch list kept stale REJ=: {list_out!r}")
 
     for bad_cmd in (
-        [branch_bin, "--branch", "a", "init", "--force", "c", "t", "--bogus"],
-        [branch_bin, "--branch", "a", "init", "--force", "--items", "0", "c", "t"],
-        [branch_bin, "--branch", "a", "round", "--bogus", "worker", "CHECKPOINT", "m"],
-        [branch_bin, "--branch", "a", "round", "--sha", "", "worker", "CHECKPOINT", "m"],
-        [branch_bin, "--branch", "a", "round", "--sha", "-foo", "worker", "CHECKPOINT", "m"],
-        [branch_bin, "--branch", "a", "round", "--sha", 'abc"def', "worker", "CHECKPOINT", "m"],
-        [branch_bin, "--branch", "a", "round", "--sha", "a..b", "worker", "CHECKPOINT", "m"],
-        [branch_bin, "--branch", "a", "round", "--clears", "a..b", "reviewer", "ACCEPT", "m"],
-        [branch_bin, "--branch", "a", "round", "--", "worker", "CHECKPOINT", "m", "extra"],
-        [branch_bin, "--branch", "", "init", "c", "t"],
-        [branch_bin, "init", "--branch", "a b", "c", "t"],
+        [*branch_cmd, "--branch", "a", "init", "--force", "c", "t", "--bogus"],
+        [*branch_cmd, "--branch", "a", "init", "--force", "--items", "0", "c", "t"],
+        [*branch_cmd, "--branch", "a", "round", "--bogus", "worker", "CHECKPOINT", "m"],
+        [*branch_cmd, "--branch", "a", "round", "--sha", "", "worker", "CHECKPOINT", "m"],
+        [*branch_cmd, "--branch", "a", "round", "--sha", "-foo", "worker", "CHECKPOINT", "m"],
+        [*branch_cmd, "--branch", "a", "round", "--sha", 'abc"def', "worker", "CHECKPOINT", "m"],
+        [*branch_cmd, "--branch", "a", "round", "--sha", "a..b", "worker", "CHECKPOINT", "m"],
+        [*branch_cmd, "--branch", "a", "round", "--clears", "a..b", "reviewer", "ACCEPT", "m"],
+        [*branch_cmd, "--branch", "a", "round", "--", "worker", "CHECKPOINT", "m", "extra"],
+        [*branch_cmd, "--branch", "", "init", "c", "t"],
+        [*branch_cmd, "init", "--branch", "a b", "c", "t"],
     ):
         br = subprocess.run(bad_cmd, cwd=td, capture_output=True, text=True)
         if br.returncode != 2:
-            errors.append(f"bin/branch expected rc=2 for {bad_cmd[3:]}, got {br.returncode}")
+            errors.append(f"bin/agent branch expected rc=2 for {bad_cmd[4:]}, got {br.returncode}")
 
-    nopy = tmp / "branch-nopy"
-    nopy.write_text(branch_text.replace("command -v python3 >/dev/null 2>&1", "false"))
-    nopy.chmod(0o755)
-    subprocess.run([str(nopy), "--branch", "c", "init", "--depends-on", "p,\nq", "--resource", "db\nport", "c2", "t2"], cwd=td, check=True, stdout=subprocess.DEVNULL)
-    subprocess.run([str(nopy), "--branch", "c", "contract", "s2", "m2", "sib2"], cwd=td, check=True, stdout=subprocess.DEVNULL)
-    subprocess.run([str(nopy), "--branch", "c", "round", "--sha", "aaa1111", "worker", "CHECKPOINT", "ok"], cwd=td, check=True, stdout=subprocess.DEVNULL)
-    subprocess.run([str(nopy), "--branch", "c", "round", "--sha", "bbb2222", "reviewer", "REJECT", "fix"], cwd=td, check=True, stdout=subprocess.DEVNULL)
-    subprocess.run([str(nopy), "--branch", "c", "round", "--sha", "bbb3333", "reviewer", "REJECT", "still bad"], cwd=td, check=True, stdout=subprocess.DEVNULL)
-    r_nopy_blk = subprocess.run([str(nopy), "--branch", "c", "round", "--sha", "ccc3333", "reviewer", "ACCEPT", "skip"], cwd=td, capture_output=True, text=True)
-    if r_nopy_blk.returncode != 1:
-        errors.append(f"bin/branch awk fallback allowed un-cleared ACCEPT: rc={r_nopy_blk.returncode}")
-    subprocess.run([str(nopy), "--branch", "c", "round", "--sha", "ccc3333", "--clears", "bbb2222", "reviewer", "ACCEPT", "ok"], cwd=td, check=True, stdout=subprocess.DEVNULL)
-    raw_c = subprocess.check_output([str(nopy), "--branch", "c", "status"], cwd=td, text=True)
-    if len(raw_c.splitlines()) != 1:
-        errors.append("bin/branch awk fallback emitted multi-line JSON")
-    dc = json.loads(raw_c)
-    if (
-        dc.get("depends_on") != ["p", "q"]
-        or dc.get("resource") != "db port"
-        or dc.get("checkpoint_sha") != "aaa1111"
-        or dc.get("reviewed_sha") != "ccc3333"
-        or dc.get("accepted_sha") != "ccc3333"
-        or "open_reject_sha" in dc
-    ):
-        errors.append(f"bin/branch awk fallback mismatch: {dc}")
-
-    # Awk fallback must also cleanly update a ledger created by Python (pretty/spaced JSON + del_cursor).
-    subprocess.run([branch_bin, "--branch", "py2awk", "init", "c", "t"], cwd=td, check=True, stdout=subprocess.DEVNULL)
-    subprocess.run([branch_bin, "--branch", "py2awk", "round", "--sha", "111aaaa", "reviewer", "REJECT", "fix"], cwd=td, check=True, stdout=subprocess.DEVNULL)
-    subprocess.run([str(nopy), "--branch", "py2awk", "round", "--sha", "222bbbb", "--clears", "111aaaa", "reviewer", "ACCEPT", "ok"], cwd=td, check=True, stdout=subprocess.DEVNULL)
-    d_p2a = json.loads(subprocess.check_output([str(nopy), "--branch", "py2awk", "status"], cwd=td, text=True))
-    if "open_reject_sha" in d_p2a or d_p2a.get("accepted_sha") != "222bbbb" or len(d_p2a.get("rounds", [])) != 2:
-        errors.append(f"bin/branch awk fallback on Python ledger failed: {d_p2a}")
-
-    # bin/branch prune-remotes (dry-run and --apply against a local bare remote)
+    # bin/agent branch prune-remotes (dry-run and --apply against a local bare remote)
     bare = tmp / "remote.git"
     subprocess.run(["git", "init", "--bare", "-q", str(bare)], check=True)
     pwork = tmp / "pwork"
@@ -580,19 +553,19 @@ with tempfile.TemporaryDirectory() as td:
     subprocess.run(["git", "-C", str(pwork), "checkout", "-q", "-b", "feat/merged"], check=True)
     subprocess.run(["git", "-C", str(pwork), "push", "-q", "origin", "feat/merged"], check=True)
     subprocess.run(["git", "-C", str(pwork), "checkout", "-q", "main"], check=True)
-    pr_dry = subprocess.run([branch_bin, "prune-remotes", "--prefix", "feat/"], cwd=str(pwork), capture_output=True, text=True)
+    pr_dry = subprocess.run([*branch_cmd, "prune-remotes", "--prefix", "feat/"], cwd=str(pwork), capture_output=True, text=True)
     if pr_dry.returncode != 0 or "candidates=1" not in pr_dry.stdout:
-        errors.append(f"bin/branch prune-remotes dry-run failed: {pr_dry!r}")
-    pr_app = subprocess.run([branch_bin, "prune-remotes", "--apply", "--prefix", "feat/"], cwd=str(pwork), capture_output=True, text=True)
+        errors.append(f"bin/agent branch prune-remotes dry-run failed: {pr_dry!r}")
+    pr_app = subprocess.run([*branch_cmd, "prune-remotes", "--apply", "--prefix", "feat/"], cwd=str(pwork), capture_output=True, text=True)
     rem_after = subprocess.check_output(["git", "-C", str(pwork), "ls-remote", "--heads", "origin"], text=True)
     if pr_app.returncode != 0 or "feat/merged" in rem_after or "refs/heads/main" not in rem_after:
-        errors.append(f"bin/branch prune-remotes --apply failed: rc={pr_app.returncode} rem={rem_after!r}")
+        errors.append(f"bin/agent branch prune-remotes --apply failed: rc={pr_app.returncode} rem={rem_after!r}")
 
-    # bin/check-permissions.py JSONC trailing commas, malformed diagnostics, and no-args exit 2
-    cp_bin = str((root / "bin/check-permissions.py").resolve())
+    # lib/permissions.py JSONC trailing commas, malformed diagnostics, and no-args exit 2
+    cp_bin = str((root / "lib/permissions.py").resolve())
     r_cp0 = subprocess.run(["python3", "-B", cp_bin], capture_output=True, text=True)
     if r_cp0.returncode != 2:
-        errors.append(f"bin/check-permissions.py no-args expected rc=2, got {r_cp0.returncode}")
+        errors.append(f"lib/permissions.py no-args expected rc=2, got {r_cp0.returncode}")
     cp_cfg = tmp / "perm.jsonc"
     cp_cfg.write_text(
         '// comment with "http://x" and //\n'
@@ -605,12 +578,12 @@ with tempfile.TemporaryDirectory() as td:
     )
     r_cp1 = subprocess.run(["python3", "-B", cp_bin, str(cp_cfg)], capture_output=True, text=True)
     if r_cp1.returncode != 0:
-        errors.append(f"bin/check-permissions.py failed on valid JSONC with trailing commas: {r_cp1!r}")
+        errors.append(f"lib/permissions.py failed on valid JSONC with trailing commas: {r_cp1!r}")
     cp_bad = tmp / "perm-bad.jsonc"
     cp_bad.write_text('{"permissions": ["not-a-rule"]}\n')
     r_cp2 = subprocess.run(["python3", "-B", cp_bin, str(cp_bad)], capture_output=True, text=True)
     if r_cp2.returncode == 0 or not r_cp2.stderr.strip():
-        errors.append(f"bin/check-permissions.py must diagnose malformed entry: {r_cp2!r}")
+        errors.append(f"lib/permissions.py must diagnose malformed entry: {r_cp2!r}")
 
     # install.sh --global works offline with HARNESS_REPO without a git repo in an isolated HOME
     ghome = tmp / "global-home"
@@ -633,7 +606,7 @@ with tempfile.TemporaryDirectory() as td:
     if r_sed.returncode != 0 or "3: gamma" not in r_sed.stdout:
         errors.append(f"bin/agent read --as=sed -n '$p' failed: {r_sed!r}")
 
-    # bin/branch metrics hostile JSONL + alerts + Haiku >100k tier
+    # bin/agent branch metrics hostile JSONL + alerts + Haiku >100k tier
     mdir = tmp / "target" / "agent-metrics"
     mdir.mkdir(parents=True, exist_ok=True)
     (mdir / "steps.jsonl").write_text(
@@ -648,19 +621,13 @@ with tempfile.TemporaryDirectory() as td:
         + json.dumps({"role": "worker", "band": 2, "blocked": "false"}) + "\n"
         + json.dumps({"role": {"x": 1}, "band": [2], "blocked": False}) + "\n"
     )
-    mout = subprocess.check_output([branch_bin, "metrics"], cwd=td, text=True)
+    mout = subprocess.check_output([*branch_cmd, "metrics"], cwd=td, text=True)
     for needle in ("skipped_lines=1", "bad_fields=5", "bad_route_fields=1", "compactions=1", "stuck=1", "haiku_context=105000", "routes=3 blocked=1", "?:b?=1", "unknown\tsteps=1", "blocked_routes=1", "api_est=$", "billing=unverified"):
         if needle not in mout:
-            errors.append(f"bin/branch metrics missing '{needle}': {mout}")
+            errors.append(f"bin/agent branch metrics missing '{needle}': {mout}")
     haiku_lines = [ln for ln in mout.splitlines() if "claude-haiku-5-5" in ln and "\tsteps=" in ln]
     if not haiku_lines or "api_est=$0.0323" not in haiku_lines[0]:
-        errors.append(f"bin/branch metrics did not use the Haiku >100k tier: {haiku_lines}")
-
-    # bin/branch pure-awk metrics rejects non-exact true strings
-    (mdir / "steps.jsonl").write_text('{"input":10,"output":2,"cacheRead":0,"cacheWrite":0,"compacted":"trueish","stuck":"true_x"}\n')
-    mout_awk = subprocess.check_output([str(nopy), "metrics"], cwd=td, text=True)
-    if "compactions=0 stuck=0" not in mout_awk:
-        errors.append(f"bin/branch awk metrics matched non-exact trueish bool: {mout_awk}")
+        errors.append(f"bin/agent branch metrics did not use the Haiku >100k tier: {haiku_lines}")
 
     for inp, read, write, hit in ((3,118790,20107,"85.5%"), (3,8578,131702,"6.1%"),
                                   (0,0,0,"n/a"), (0,42,None,"n/a")):
@@ -669,13 +636,12 @@ with tempfile.TemporaryDirectory() as td:
             row["cacheWrite"] = write
         zeros = dict(input=0,cacheRead=0,cacheWrite=0,branch="test",model="astra")
         (mdir / "steps.jsonl").write_text(json.dumps(row)+"\n"+(json.dumps(zeros)+"\n")*4)
-        for cmd in (branch_bin, str(nopy)):
-            report = subprocess.check_output([cmd, "metrics"], cwd=td, text=True)
-            raw = f"input={inp} cache_read={read} ({hit} hit) cache_write={write or 0}"
-            if (raw not in report or ("alert: cache_hit=" in report) != (hit=="6.1%")
-                    or (hit=="6.1%" and "alert: cache_hit=6.1%" not in report)
-                    or (cmd==branch_bin and report.count(f"\thit={hit}\t")!=2)):
-                errors.append(f"{cmd} cache accounting: {report}")
+        report = subprocess.check_output([*branch_cmd, "metrics"], cwd=td, text=True)
+        raw = f"input={inp} cache_read={read} ({hit} hit) cache_write={write or 0}"
+        if (raw not in report or ("alert: cache_hit=" in report) != (hit=="6.1%")
+                or (hit=="6.1%" and "alert: cache_hit=6.1%" not in report)
+                or report.count(f"\thit={hit}\t")!=2):
+            errors.append(f"bin/agent branch cache accounting: {report}")
 
     # bin/agent read/find/outline strict <=8000 byte cap & invalid regex error
     minified = tmp / "min.js"
@@ -768,6 +734,7 @@ with tempfile.TemporaryDirectory() as td:
     # Advance upstream with a rule doc change
     (upd_up / ".opencode/compact/stale.ts").unlink()
     shutil.copytree(root / "bin", upd_up / "bin")
+    shutil.copytree(root / "lib", upd_up / "lib")
     legacy = upd_consumer / "bin/peek"
     legacy.parent.mkdir()
     # Pin the original installer bytes independently of the migration check.
@@ -787,6 +754,7 @@ with tempfile.TemporaryDirectory() as td:
     rerun()  # missing local target
     assert obsolete.read_bytes() == original
     (fresh / ".agent-harness/bin").symlink_to((root / "bin").resolve())
+    (fresh / ".agent-harness/lib").symlink_to((root / "lib").resolve())
     # Force comparison errors independently; a mismatch is not an I/O failure.
     stub = tmp / "cmp"
     stub.write_text('#!/bin/sh\nif [ "$3" = "$FAIL_PATH" ]; then exit 2; fi\nexec "$REAL_CMP" "$@"\n')
@@ -847,33 +815,38 @@ with tempfile.TemporaryDirectory() as td:
         direct(("read", "lines", *args), "agent: start and end must be positive integers\n", rc=2, calls=0)
     direct(("read", "lines", "1--2"), "agent: invalid range: 1--2\n", rc=2, calls=0)
 
-    # The doctor reports each installed shim independently, without executing it.
+    # The doctor reports bin_agent canonical in-repo and shim state in consumers without requiring bin_branch.
+    repo_doc = subprocess.run([agent_bin, "harness", "doctor"], cwd=str(root), capture_output=True, text=True)
+    repo_lines = repo_doc.stdout.splitlines()
+    if repo_doc.returncode != 0 or "bin_agent: canonical" not in repo_lines or any(l.startswith("bin_branch:") for l in repo_lines):
+        errors.append(f"in-repo harness doctor expected bin_agent: canonical without bin_branch, got: {repo_doc!r}")
     subprocess.run(["git", "-C", str(fresh), "init", "-q", "-b", "main"], check=True)
     shutil.copytree(root / ".opencode/compact", fresh / ".agent-harness/.opencode/compact")
     shutil.copytree(root / ".opencode/compact", fresh / ".opencode/compact")
     for git_args in (["init","-q"],["add","."],["-c","user.name=T","-c","user.email=t@example.org","commit","-qm","fixture"]):
         subprocess.run(["git",*git_args],cwd=fresh/".agent-harness",check=True)
-    doctor = fresh / ".agent-harness/bin/harness-doctor"
-    def doctor_state(rc, branch, agent, *, rust=False):
-        result = subprocess.run([doctor], cwd=fresh, capture_output=True, text=True)
+    doctor_cmd = [str(fresh / ".agent-harness/bin/agent"), "harness", "doctor"]
+    def doctor_state(rc, agent, *, rust=False):
+        result = subprocess.run(doctor_cmd, cwd=fresh, capture_output=True, text=True)
+        lines = result.stdout.splitlines()
         has_rust = any(line.startswith("rust_tools: ") and ".agent-harness/docs/agents/rules/rust.md" in line
-                       for line in result.stdout.splitlines())
-        if (result.returncode != rc or f"bin_branch: {branch}" not in result.stdout.splitlines()
-                or f"bin_agent: {agent}" not in result.stdout.splitlines() or has_rust != rust):
-            errors.append(f"consumer harness-doctor expected {(rc, branch, agent, rust)!r}, got: {result!r}")
-    doctor_state(0, "thin-shim", "thin-shim", rust=False)
+                       for line in lines)
+        if (result.returncode != rc or any(line.startswith("bin_branch:") for line in lines)
+                or f"bin_agent: {agent}" not in lines or has_rust != rust):
+            errors.append(f"consumer harness doctor expected {(rc, agent, rust)!r}, got: {result!r}")
+    doctor_state(0, "thin-shim", rust=False)
     for manifest_rel in ("Cargo.toml", "engine/Cargo.toml"):
         manifest = fresh / manifest_rel
         manifest.parent.mkdir(parents=True, exist_ok=True)
         manifest.write_text("[workspace]\n", encoding="utf-8")
-        doctor_state(0, "thin-shim", "thin-shim", rust=True)
+        doctor_state(0, "thin-shim", rust=True)
         manifest.unlink()
     replacement.unlink()
-    doctor_state(1, "thin-shim", f"DRIFT (missing {replacement})")
+    doctor_state(1, f"DRIFT (missing {replacement})")
     shutil.copy2(root / "bin/agent", replacement)
-    doctor_state(0, "thin-shim", "copy (in-sync, consider replacing with thin shim)")
+    doctor_state(0, "copy (in-sync, consider replacing with thin shim)")
     replacement.write_bytes(custom)
-    doctor_state(1, "thin-shim", "DRIFT (stale copy of bin/agent)")
+    doctor_state(1, "DRIFT (stale copy of bin/agent)")
     replacement.unlink()
 
     legacy.write_bytes(original)
@@ -919,7 +892,7 @@ silent_re = re.compile(
     r"(>\s*/dev/null(?!\s*\|)|2>\s*/dev/null|\|\|\s*true\b|except\b[^:]*:\s*(?:continue|pass)\b|catch\s*(?:\([^)]*\))?\s*\{\s*\})"
 )
 diff_res = subprocess.run(
-    ["git", "diff", "HEAD", "--unified=0", "--", ".", ":!bin/check-harness", ":!docs/"],
+    ["git", "diff", "HEAD", "--unified=0", "--", ".", ":!tests/check-harness", ":!docs/"],
     capture_output=True,
     text=True,
 )
@@ -944,7 +917,7 @@ else:
     warnings.append(f"diff guard skipped: git diff HEAD exited {diff_res.returncode}")
 
 untracked_res = subprocess.run(
-    ["git", "ls-files", "--others", "--exclude-standard", "--", ".", ":!bin/check-harness", ":!docs/"],
+    ["git", "ls-files", "--others", "--exclude-standard", "--", ".", ":!tests/check-harness", ":!docs/"],
     capture_output=True,
     text=True,
 )

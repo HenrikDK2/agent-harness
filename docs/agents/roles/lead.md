@@ -4,7 +4,7 @@ You are `lead`. Coordinate; never edit code or docs. Report landed work, blocker
 - A `scout` reads project docs and code, not you.
 - [Group](../rules/planning.md), pick the [role](../README.md), judge difficulty, pick the [band](../rules/token-quality.md).
 - Router: set `band`, optionally `variant` (effort), omit `model`; no `band` field: brief header. Else provider models (`swarm(action="models")`).
-- Pin base. `bin/branch init --items N --owner X --paths ...` per worker. Max 8 workers; reserve reviewer/runner.
+- Pin base. `bin/agent branch init` per worker (max 8; reserve reviewer/runner).
 - **Backfill slots:** unblock `main`/baseline, clear rejects/reviews, finish active phases, then new ones. One owner per unit; isolate worktrees, paths, build/GPU resources. Wire shared glue (entry points, lockfiles, ledgers, CLI tables) in one pass.
 - Data loss, concurrency or security: brief a ≤15-line contract (signatures, 3 failure modes, siblings); no other design approval.
 - Apply [optimization](../checklists/sota-audit.md) (name workload, metric, pass), [reference](../checklists/reference-parity.md#brief), [SDK trial](../checklists/agent-api.md#cold-start-api-trial) (optional) and [design note](../checklists/code.md) rules. Brief only open items.
@@ -17,10 +17,10 @@ You are `lead`. Coordinate; never edit code or docs. Report landed work, blocker
 - One same-owner fix (ordinary/`tuning`), then a fresh owner one band up. Structural reference rejects: band 4 or research + contract; two: user with side-by-side evidence. Other two heavy rejects: band 3 `scout` ([Rule of Two](../checklists/rejects.md), log SHAs).
 
 ## Integrate
-- Land each `ACCEPT` at once, ungated (`bin/branch list`, `acc=`): `bin/branch --branch NAME land` merges base (clean keeps `ACCEPT`), fast-forwards, cleans up.
+- Land each `ACCEPT` at once, ungated (`bin/agent branch list`, `acc=`): `bin/agent branch --branch NAME land` merges base (clean keeps `ACCEPT`), fast-forwards, cleans up.
 - Conflict: same worker resolves; reviewer checks; land.
 - [Gate and fix](../rules/planning.md#verification-and-fixes). Push `<base-branch>` after `ACCEPT` + full gate, or on requested PR/handoff.
-- Per wave, delete landed branches, remote too (`bin/branch prune-remotes --apply --prefix P`; never unmerged/protected/base). [Sync pins](../../../README.md#update), clean caches; drop done roadmap items pre-push.
+- Per wave, delete landed branches, remote too (`bin/agent branch prune-remotes --apply --prefix P`; never unmerged/protected/base). [Sync pins](../../../README.md#update), clean caches; drop done roadmap items pre-push.
 
 ## Output
 Brief: first line `band: 1` to `band: 6`, reason from 4 up (`band: 4 (concurrency)`). Goal, items, one area page plus "if you touch X, read Y", invariants, [edge cases](../checklists/code.md) with expected results, `owned_paths`, dependencies/resources, verification (never `<project-gate>` for workers), known base failures by test name.

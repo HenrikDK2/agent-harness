@@ -8,22 +8,17 @@ MAX_MATCHES=100
 
 usage() {
     awk 'BEGIN {
-        print "usage:"
-        print "  bin/agent read FILE [START-END] | read FILE:A-B OTHER:C-D | find REGEX [PATH...] [-i] [-l] [-C N] [-g GLOB] | outline FILE..."
-        print "  bin/agent find --as=grep|egrep|fgrep|rg|git|find ARGS... (that program, its regex and files, output capped)"
-        print "  bin/agent read --as=cat|head|tail|nl|sed ARGS... (the same lines, numbered and capped)"
-        print "  bin/agent index refresh|status|resolve|invalidate [SCOPE] [--file FILE (refresh only)] [--sha FULL]"
-        print "  bin/agent symbol QUERY SCOPE [--source] | section QUERY [SCOPE] [--neighbors] [--subtree]"
-        print "  bin/agent context QUERY SCOPE --budget BYTES"
-        print "  bin/agent run|check [--format cargo-test|check] [--timeout SECONDS] [--force] -- cargo test [ARGS...] (run: runner only; others write the cargo command itself)"
-        print "  bin/agent log list | log find QUERY [ID] | log read ID [START-END...] | log resume [ID]"
-        print "  Plan independent reads together: merge touching ranges; keep distant excerpts exact."
-        print "  bin/agent around NAME... --scope SCOPE (definition, every line that uses it, code around few uses)"
-        print "  bin/agent data FILE [--sql SELECT] (CSV, JSONL, SQLite: columns, types, ranges)"
-        print "  bin/agent get NAME_OR_ID... --scope SCOPE | log read ID A-B C-D | log batch ID:A-B OTHER:C-D"
-        print "  Check each result and continuation. Wait for evidence before choosing dependent reads."
-        print "  Indexed queries and logs: --json --budget 32..8000. Use . for repo scope."
-        print "  bin/agent help for indexed filters and analysis"
+        print "usage: bin/agent CMD ... (use . for repo scope)"
+        print "  read FILE [A-B] | read FILE:A-B OTHER:C-D | find REGEX [PATH...] [-i -l -C N -g GLOB] | outline FILE..."
+        print "  find --as=grep|rg|git|find ARGS... | read --as=cat|head|tail|nl|sed ARGS..."
+        print "  data FILE [--sql SELECT] | tools search|regex|load WORD"
+        print "  run [--format cargo-test|check] [--timeout S] [--force] -- CMD (runner only)"
+        print "  log list|find|read|batch|import|resume ..."
+        print "  branch [--branch NAME] init|contract|round|status|land|list|metrics|prune-remotes ..."
+        print "  index refresh|status|resolve|invalidate|list|watch|watch-status [SCOPE] [--file F] [--sha SHA]"
+        print "  symbol|section|context|text|refs|around|get ... [--scope .] [--json --budget 32..8000]"
+        print "  graph <op> | links [op] | analyze <op> | session <op> | harness sync|doctor"
+        print "  bin/agent help [graph|links|analyze|session|branch|harness|index|log]"
     }'
 }
 
@@ -1532,8 +1527,12 @@ case $cmd in
                 "$outline_awk" < "$file"
         fi
         ;;
+    branch | harness)
+        case $0 in */*) here=${0%/*} ;; *) here=. ;; esac
+        exec python3 -IB "$here/../lib/start.py" "$cmd" "$@"
+        ;;
     *)
         case $0 in */*) here=${0%/*} ;; *) here=. ;; esac
-        exec python3 -IB "$here/retrieval/start.py" cli "$cmd" "$@"
+        exec python3 -IB "$here/../lib/start.py" cli "$cmd" "$@"
         ;;
 esac

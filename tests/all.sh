@@ -7,7 +7,7 @@ tools=${AGENT_TEST_TOOLS:-${XDG_CACHE_HOME:-$HOME/.cache}/agent-harness-tests}
 mkdir -p "$tools"
 [ -x "$tools/venv/bin/python3" ] || python3 -m venv "$tools/venv"
 "$tools/venv/bin/python3" -c 'import tree_sitter, tree_sitter_rust' 2>/dev/null ||
-    "$tools/venv/bin/python3" -m pip install -q -r bin/retrieval/requirements.txt
+    "$tools/venv/bin/python3" -m pip install -q -r lib/requirements.txt
 [ -x "$tools/node_modules/.bin/opencode" ] || npm install --silent --prefix "$tools" @opencode/cli@2.5.1
 PATH=$tools/venv/bin:$tools/node_modules/.bin:$PATH
 export PATH
@@ -17,7 +17,7 @@ case $mode in
     *) echo "usage: sh tests/all.sh [checks|cases]" >&2; exit 2 ;;
 esac
 if [ "$mode" = all ] || [ "$mode" = checks ]; then
-    bin/check-harness
+    tests/check-harness
 fi
 [ "$mode" = all ] || [ "$mode" = cases ] || exit 0
 out=$(mktemp -d "${TMPDIR:-/tmp}/cases.XXXXXX")

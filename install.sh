@@ -11,7 +11,7 @@ usage() {
 Usage: install.sh [options]
 
 Options:
-  (default)    Add/update .agent-harness, copy AGENTS.md, link CLAUDE.md, install shims, create .agents/hooks.json, and wire Claude Code hooks, settings, and subagents
+  (default)    Add/update .agent-harness, copy AGENTS.md, link CLAUDE.md, install bin/agent shim, create .agents/hooks.json, and wire Claude Code hooks, settings, and subagents
   --opencode   Also copy .opencode/ with rewritten .agent-harness paths and install /grill-me
   --global     Clone or update global checkout in ${XDG_CONFIG_HOME:-~/.config}/agent-harness and wire ~/.gemini/config/hooks.json (standalone)
   --update     Update .agent-harness, wire Claude hooks/settings/subagents, migrate .opencode/, and refresh .opencode/compact/ if present
@@ -85,8 +85,11 @@ missing_settings() {
     }
   }')
   list=''
-  case $flat in *'git submodule update --init -- .agent-harness'*) ;; *) list="$list, SessionStart hook" ;; esac
-  case $flat in *'sync-harness --subagent'*) ;; *) list="$list, SubagentStart hook" ;; esac
+  case $flat in *'git submodule update --init -- .agent-harness'*)
+    case $flat in *'agent harness sync'*) ;; *) list="$list, SessionStart hook" ;; esac ;;
+    *) list="$list, SessionStart hook" ;;
+  esac
+  case $flat in *'agent harness sync --subagent'*) ;; *) list="$list, SubagentStart hook" ;; esac
   case $flat in *claude-lookups*) ;; *) list="$list, PreToolUse hook" ;; esac
   for key in skillListingMaxDescChars disableClaudeAiConnectors enableArtifact enableWorkflows autoCompactWindow modelSettings \
              CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH; do
@@ -115,10 +118,11 @@ wire_claude_hook() {
       c81d615cc67ed9c6f4dc0dfab9fdfb493d045ad4 | 9f84fd99e496dec8313b8089db7edce175cece6a | \
       00dce40ba93c2ae238733152641b3c073f1a3cab | 7798ff6a0e11715993cbba37b769da9a57eaac4d | \
       bf501670059f7344e6350ec588cac4834f3ed8f2 | a878799053fa5de88e229c2fc601d049644277fb | \
-      4c7c362f14f6899a28e645f1789d13ac6a978633 | 090248931533c57e431857bcea199d7fc5736107) verb=migrated ;;
+      4c7c362f14f6899a28e645f1789d13ac6a978633 | 090248931533c57e431857bcea199d7fc5736107 | \
+      f49524dde072cc3c1259597d60a91f52393fcfa1) verb=migrated ;;
       *)
         # The owner's file is kept: only the lookup hook is added to it.
-        ! command -v node >/dev/null 2>&1 || node "$HARNESS_DIR/bin/claude-lookups.mjs" --merge "$cfg" ||
+        ! _n=$(command -v node) || node "$HARNESS_DIR/lib/claude-lookups.mjs" --merge "$cfg" ||
           echo "note: lookup hook not added to $cfg" >&2
         missing=$(missing_settings "$cfg")
         [ -z "$missing" ] ||
@@ -151,7 +155,7 @@ wire_claude_hook() {
         "hooks": [
           {
             "type": "command",
-            "command": "h=\"$CLAUDE_PROJECT_DIR\"/.agent-harness/bin/claude-lookups.mjs; [ ! -f \"$h\" ] || ! command -v node >/dev/null || node \"$h\"",
+            "command": "h=\"$CLAUDE_PROJECT_DIR\"/.agent-harness/lib/claude-lookups.mjs; [ ! -f \"$h\" ] || ! command -v node >/dev/null || node \"$h\"",
             "timeout": 10
           }
         ]
@@ -162,7 +166,7 @@ wire_claude_hook() {
         "hooks": [
           {
             "type": "command",
-            "command": "[ -x .agent-harness/bin/sync-harness ] || GIT_TERMINAL_PROMPT=0 git submodule update --init -- .agent-harness >/dev/null 2>&1; .agent-harness/bin/sync-harness",
+            "command": "[ -x .agent-harness/bin/agent ] || GIT_TERMINAL_PROMPT=0 git submodule update --init -- .agent-harness >/dev/null 2>&1; .agent-harness/bin/agent harness sync",
             "timeout": 60
           }
         ]
@@ -173,7 +177,7 @@ wire_claude_hook() {
         "hooks": [
           {
             "type": "command",
-            "command": "\"$CLAUDE_PROJECT_DIR\"/.agent-harness/bin/sync-harness --subagent",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/.agent-harness/bin/agent harness sync --subagent",
             "timeout": 10
           }
         ]
@@ -290,6 +294,50 @@ install_shim() {
   echo "installed shim: $dest"
 }
 
+remove_legacy_branch_shim() {
+  [ ! -L bin ] && [ ! -L bin/branch ] && [ -f bin/branch ] || return 0
+  if _h=$(command -v sha256sum); then
+    sum=$(sha256sum < bin/branch | awk '{print $1}')
+  elif _h=$(command -v shasum); then
+    sum=$(shasum -a 256 < bin/branch | awk '{print $1}')
+  else
+    return 0
+  fi
+  case "$sum" in
+    c8125737cb706e633e9d8176c6a098f3a360aca75c2e7c78cbc44388390add46 | \
+    2440e6695c56f7ea272f58a6cfc0588b03f8be0f91b40b589e9371b73cc110db)
+      rm bin/branch
+      echo "removed: obsolete bin/branch shim (use bin/agent branch)"
+      ;;
+  esac
+}
+
+write_agents_hooks() {
+  mkdir -p .agents
+  cat > .agents/hooks.json <<'EOF'
+{
+  "agent-harness-sync": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": ".agent-harness/bin/agent harness sync --json",
+        "timeout": 10
+      }
+    ]
+  }
+}
+EOF
+  echo "$1: .agents/hooks.json"
+}
+
+migrate_agents_hooks() {
+  cfg=.agents/hooks.json
+  [ ! -L .agents ] && [ ! -L "$cfg" ] && [ -f "$cfg" ] || return 1
+  got=$(git hash-object --no-filters "$cfg" 2>&1) || got=""
+  [ "$got" = dfca9e97e8970bc0652b13cda2df07b4861bcf37 ] || return 1
+  write_agents_hooks migrated
+}
+
 retire_peek() {
   # Verify the generated replacement and its local target without running consumer code.
   if [ ! -L bin ] && [ ! -L bin/peek ] && [ -f bin/peek ] &&
@@ -311,7 +359,7 @@ retire_peek() {
 
 finish_install() {
   if [ -e "$HARNESS_DIR/.git" ]; then
-    "$HARNESS_DIR/bin/harness-doctor"
+    "$HARNESS_DIR/bin/agent" harness doctor
   else
     echo "unverified source archive: no harness SHA; preserving any Peek shim" >&2
   fi
@@ -493,7 +541,7 @@ if [ "$do_global" -eq 1 ]; then
             if (j > 1) printf "\\n"
             printf "%s", enc(parts[j])
         }
-        printf "/bin/sync-harness\047 --json"
+        printf "/bin/agent\047 harness sync --json"
     }')
     cat > "$global_hooks" <<EOF
 {
@@ -520,12 +568,13 @@ if is_submodule && [ ! -e "$HARNESS_DIR/.git" ]; then
 fi
 
 if [ "$do_update" -eq 1 ]; then
-  trap 'rc=$?; if [ "$rc" -ne 0 ]; then echo "Upgrade incomplete. Reconcile reported files, rerun the current installer with --update, then run .agent-harness/bin/harness-doctor." >&2; fi' EXIT
+  trap 'rc=$?; if [ "$rc" -ne 0 ]; then echo "Upgrade incomplete. Reconcile reported files, rerun the current installer with --update, then run .agent-harness/bin/agent harness doctor." >&2; fi' EXIT
   old_sha=$(git -C "$HARNESS_DIR" rev-parse --short HEAD 2>/dev/null || true)
   update_checkout "$HARNESS_DIR"
-  install_shim branch
   install_shim agent
+  remove_legacy_branch_shim
   migrate_permissions
+  migrate_agents_hooks || :
   wire_claude_hook
   install_claude_agents
   if [ "$do_opencode" -eq 1 ]; then
@@ -585,27 +634,13 @@ else
   echo "linked: CLAUDE.md -> AGENTS.md"
 fi
 
-install_shim branch
 install_shim agent
+remove_legacy_branch_shim
 
 if [ -L .agents ] || [ -e .agents/hooks.json ] || [ -L .agents/hooks.json ]; then
-  echo "skip: .agents/hooks.json or linked .agents exists"
+  migrate_agents_hooks || echo "skip: .agents/hooks.json or linked .agents exists"
 else
-  mkdir -p .agents
-  cat > .agents/hooks.json <<'EOF'
-{
-  "agent-harness-sync": {
-    "SessionStart": [
-      {
-        "type": "command",
-        "command": ".agent-harness/bin/sync-harness --json",
-        "timeout": 10
-      }
-    ]
-  }
-}
-EOF
-  echo "created: .agents/hooks.json"
+  write_agents_hooks created
 fi
 
 wire_claude_hook

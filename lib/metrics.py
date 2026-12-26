@@ -235,7 +235,7 @@ def main():
             s = summarize(rows)
             if s["storm"] >= usage.STORM_STEPS:
                 alerts.append(f"write_storm={s['storm']} warm steps in a row resent their context in {name} "
-                              f"({s['span'][0]}..{s['span'][1]}; bin/branch metrics --sessions)")
+                              f"({s['span'][0]}..{s['span'][1]}; bin/agent branch metrics --sessions)")
         if tot["comp"] > 0:
             alerts.append(f"compactions={tot['comp']} (consider splitting large groups earlier)")
         if tot["stuck"] > 0:

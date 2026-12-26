@@ -5,7 +5,7 @@ From the harness root, run ``python3 tests/taskperf.py e5f841f`` and repeat
 with the candidate SHA. Use the same host, PATH, TMPDIR, and pair count
 (default 20); ``--samples`` includes the raw samples. Use Linux with
 pidfd/procfs, Git, awk, and Python 3.12+ on PATH with the already-installed
-pins from bin/retrieval/requirements.txt. Cargo is simulated; no downloads.
+pins from lib/requirements.txt. Cargo is simulated; no downloads.
 
 Cold = empty harness index/artifact cache; warm = immediate replay with the
 same cache, new task session and ledger, no OS cache eviction. Fixture setup,
@@ -195,14 +195,17 @@ def workload(repo, head, archive, env, cold):
             f"pinned Rust parser not active: {index}")
     counts = re.search(r"\bparsed=(\d+) changed=(\d+)", index)
     require(counts and tuple(map(int, counts.groups())) == ((FILES, FILES) if cold else (0, 0)), index)
-    call("branch", "init", "--force", "--paths", f"{SOURCE},{DOC}", GOAL, shlex.join(PASS))
+    legacy = (archive/"bin/branch").is_file()
+    def branch(*args, rc=0, has=()):
+        return call("branch", *args, rc=rc, has=has) if legacy else call("agent", "branch", *args, rc=rc, has=has)
+    branch("init", "--force", "--paths", f"{SOURCE},{DOC}", GOAL, shlex.join(PASS))
     session = ("--session", "auto")
-    lookup = ("range", SOURCE, SPAN, *session)
+    lookup = ("range", SOURCE, SPAN, *session) if legacy else ("analyze", "range", SOURCE, SPAN, *session)
     call("agent", "symbol", "settle_barrier", ".", "--limit", "3", has=(SOURCE, "settle_barrier"))
     call("agent", "section", "Late acknowledgement", ".", "--subtree", has=(DOC, FACT))
     call("agent", *lookup, has=("settle_barrier", "QUARANTINE_TICKS: u64 = 17"))
     call("agent", *lookup, has=("unchanged; --repeat to reread",))
-    call("agent", "note", *session, "--focus", GOAL, "--fact", FACT, "--next", NEXT, has=("saved",))
+    call("agent", *(("note",) if legacy else ("session", "note")), *session, "--focus", GOAL, "--fact", FACT, "--next", NEXT, has=("saved",))
     failure = call("agent", "run", "--format", "cargo-test", "--", *FAIL, rc=101,
                    has=("FAILED log=", "exit=101 signal=0 complete=true", head,
                         "passed=0 failed=1 ignored=0", "assertion failed: late acknowledgement limit"))
@@ -217,9 +220,10 @@ def workload(repo, head, archive, env, cold):
                    has=("PASS log=", "exit=0 signal=0 complete=true", head, "passed=1 failed=0 ignored=0"))
     pass_id = receipt(success)
     # Historical archives predate receipts. Exercise each revision's own protocol.
-    proof = ("--receipt", pass_id) if "--receipt" in (archive/"bin/branch").read_text() else ()
-    call("branch", "round", "--sha", head, *proof, "runner", "PASS", shlex.join(PASS))
-    call("agent", "snapshot", *session, has=(GOAL, FACT, NEXT, f"range {SOURCE} {SPAN}"))
+    branch_src = archive/"bin/branch" if legacy else archive/"lib/branch.py"
+    proof = ("--receipt", pass_id) if "--receipt" in branch_src.read_text() else ()
+    branch("round", "--sha", head, *proof, "runner", "PASS", shlex.join(PASS))
+    call("agent", *(("snapshot",) if legacy else ("session", "snapshot")), *session, has=(GOAL, FACT, NEXT, f"range {SOURCE} {SPAN}"))
     call("agent", "log", "resume", fail_id,
          has=(f"candidate {head}", "blockers: artifact mismatch", "next: resolve blockers"))
     call("agent", "log", "resume", pass_id,
@@ -271,7 +275,8 @@ def main():
                    GIT_COMMITTER_DATE="2026-01-01T00:00:00Z")
         for flag in ("PYTHONPATH", "PYTHONHOME", "RIPGREP_CONFIG_PATH"):
             env.pop(flag, None)
-        with tarfile.open(fileobj=BytesIO(git(origin, offline, "archive", sha, "bin"))) as tar:
+        archive_dirs = ("bin", "lib") if "lib" in git(origin, offline, "ls-tree", "--name-only", sha).decode().splitlines() else ("bin",)
+        with tarfile.open(fileobj=BytesIO(git(origin, offline, "archive", sha, *archive_dirs))) as tar:
             tar.extractall(archive, filter="data")
         (shim / "cargo").write_text(CARGO)
         (shim / "cargo").chmod(0o755)

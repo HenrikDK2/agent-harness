@@ -133,7 +133,7 @@ test("says when bin/agent run is the wrong tool", () => {
 })
 
 test("cargo forms that write elsewhere are not checks", () => {
-  // Same list as adapter() in bin/retrieval/checks.py.
+  // Same list as adapter() in lib/checks.py.
   for (const command of ["cargo clippy --fix", "cargo clippy --fix --allow-dirty", "cargo build --artifact-dir=out", "cargo build --out-dir out", "cargo check @args.txt"])
     assert.equal(supportedCheck(command), false, command)
   assert.equal(supportedCheck("cargo clippy --all-targets"), true)

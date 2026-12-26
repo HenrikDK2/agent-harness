@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import call, patch
 
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"bin/retrieval"))
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"lib"))
 import artifacts
 import cargo
 

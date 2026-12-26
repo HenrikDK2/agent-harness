@@ -361,7 +361,7 @@ test("checkCompactDrift detects subdir/symlink drift; isGitSubmodule ignores wor
   execFileSync("git", ["-C", wtRepo, "worktree", "add", "-q", "-b", "wt", wtHarness])
   const syncMarker = path.join(iso, "sync-ran")
   mkdirSync(path.join(wtHarness, "bin"), { recursive: true })
-  writeFileSync(path.join(wtHarness, "bin", "sync-harness"), `#!/bin/sh\necho ran > ${syncMarker}\n`, { mode: 0o755 })
+  writeFileSync(path.join(wtHarness, "bin", "agent"), `#!/bin/sh\necho "$*" > ${syncMarker}\n`, { mode: 0o755 })
   const prevNoSync = process.env.AGENT_HARNESS_NO_SYNC
   delete process.env.AGENT_HARNESS_NO_SYNC
   const modDir = path.join(consumer, "node_modules", "@opencode", "plugin")
@@ -381,9 +381,9 @@ test("checkCompactDrift detects subdir/symlink drift; isGitSubmodule ignores wor
     close?.()
   }
   await runBare(consumer)
-  assert.equal(readFileSync(syncMarker, "utf8").trim(), "ran")
+  assert.equal(readFileSync(syncMarker, "utf8").trim(), "harness sync")
 
-  // When .gitmodules lists .agent-harness, sync-harness is skipped.
+  // When .gitmodules lists .agent-harness, harness sync is skipped.
   rmSync(syncMarker)
   writeFileSync(path.join(consumer, ".gitmodules"), '[submodule ".agent-harness"]\n\tpath = .agent-harness\n\turl = https://example.invalid/h.git\n')
   await runBare(consumer)
