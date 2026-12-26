@@ -106,7 +106,8 @@ print_workflows() {
       found=1
     fi
     title=""
-    if IFS= read -r first_line < "$wf"; then
+    first_line=""
+    if IFS= read -r first_line < "$wf" || [ -n "$first_line" ]; then
       first_line=${first_line%"$cr"}
       case "$first_line" in
         '#'*)

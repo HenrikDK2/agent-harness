@@ -11,10 +11,10 @@ usage() {
 Usage: install.sh [options]
 
 Options:
-  (default)    Add/update .agent-harness, copy AGENTS.md, link CLAUDE.md, install bin/branch and bin/agent shims, and wire Claude Code hooks and settings
-  --opencode   Also copy .opencode/ with rewritten .agent-harness paths
-  --global     Clone or update global checkout in ${XDG_CONFIG_HOME:-~/.config}/agent-harness
-  --update     Update .agent-harness (or global checkout with --global), wire the Claude hooks and settings and refresh .opencode/compact/ if present
+  (default)    Add/update .agent-harness, copy AGENTS.md, link CLAUDE.md, install shims, create .agents/hooks.json, and wire Claude Code hooks, settings, and subagents
+  --opencode   Also copy .opencode/ with rewritten .agent-harness paths and install /grill-me
+  --global     Clone or update global checkout in ${XDG_CONFIG_HOME:-~/.config}/agent-harness and wire ~/.gemini/config/hooks.json (standalone)
+  --update     Update .agent-harness, wire Claude hooks/settings/subagents, migrate .opencode/, and refresh .opencode/compact/ if present
   -h, --help   Show this help
 EOF
 }
@@ -115,7 +115,7 @@ wire_claude_hook() {
       c81d615cc67ed9c6f4dc0dfab9fdfb493d045ad4 | 9f84fd99e496dec8313b8089db7edce175cece6a | \
       00dce40ba93c2ae238733152641b3c073f1a3cab | 7798ff6a0e11715993cbba37b769da9a57eaac4d | \
       bf501670059f7344e6350ec588cac4834f3ed8f2 | a878799053fa5de88e229c2fc601d049644277fb | \
-      4c7c362f14f6899a28e645f1789d13ac6a978633) verb=migrated ;;
+      4c7c362f14f6899a28e645f1789d13ac6a978633 | 090248931533c57e431857bcea199d7fc5736107) verb=migrated ;;
       *)
         # The owner's file is kept: only the lookup hook is added to it.
         ! command -v node >/dev/null 2>&1 || node "$HARNESS_DIR/bin/claude-lookups.mjs" --merge "$cfg" ||
@@ -136,7 +136,7 @@ wire_claude_hook() {
   "enableArtifact": false,
   "enableWorkflows": false,
   "autoCompactWindow": 400000,
-  "modelSettings": { "claude-haiku-5-5": { "autoCompactWindow": 100000 } },
+  "modelSettings": { "claude-haiku-5-5": { "autoCompactWindow": 90000 } },
   "env": { "CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH": "2" },
   "permissions": {
     "deny": ["mcp__claude-artifacts", "mcp__plugin_claude-platform_docs", "mcp__easel", "NotebookEdit", "WrapUp",
@@ -397,6 +397,12 @@ while [ "$#" -gt 0 ]; do
   shift
 done
 
+if [ "$do_global" -eq 1 ] && { [ "$do_update" -eq 1 ] || [ "$do_opencode" -eq 1 ]; }; then
+  echo "error: --global cannot be combined with --update or --opencode" >&2
+  usage >&2
+  exit 2
+fi
+
 install_opencode() {
   if [ -L .opencode ] || [ -L .opencode/opencode.jsonc ]; then
     echo "skip: linked .opencode"
@@ -404,8 +410,10 @@ install_opencode() {
   fi
   if [ -e .opencode/opencode.jsonc ]; then
     echo "skip: .opencode/opencode.jsonc exists"
-    migrate_permissions
-    sync_opencode_compact
+    if [ "$do_update" -eq 0 ]; then
+      migrate_permissions
+      sync_opencode_compact
+    fi
   else
     mkdir -p .opencode
     for item in "$HARNESS_DIR"/.opencode/*; do
@@ -436,8 +444,57 @@ if [ "$do_global" -eq 1 ]; then
     echo "skip: $global_hooks or linked parent exists"
   else
     mkdir -p "$(dirname "$global_hooks")"
-    sh_dir=$(printf '%s' "$GLOBAL_DIR" | sed "s/'/'\\\\''/g")
-    json_cmd=$(printf "'%s/bin/sync-harness' --json" "$sh_dir" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')
+    json_cmd=$(printf '%sx' "$GLOBAL_DIR" | LC_ALL=C awk '
+    BEGIN {
+        ORS = ""
+        for (i = 1; i < 32; i++) {
+            if (i == 10) continue
+            ctrl[i] = sprintf("%c", i)
+            if (i == 8) rep[i] = "\\b"
+            else if (i == 9) rep[i] = "\\t"
+            else if (i == 12) rep[i] = "\\f"
+            else if (i == 13) rep[i] = "\\r"
+            else rep[i] = sprintf("\\u%04x", i)
+        }
+    }
+    function enc(s,    i, p, out, c, r) {
+        out = ""
+        while ((p = index(s, "\047")) > 0) {
+            out = out substr(s, 1, p - 1) "\047\\\047\047"
+            s = substr(s, p + 1)
+        }
+        s = out s
+        gsub(/\\/, "\\\\", s)
+        gsub(/"/, "\\\"", s)
+        if (s !~ /[\001-\037]/) return s
+        for (i = 1; i < 32; i++) {
+            if (i == 10) continue
+            c = ctrl[i]
+            if (!index(s, c)) continue
+            r = rep[i]
+            out = ""
+            while ((p = index(s, c)) > 0) {
+                out = out substr(s, 1, p - 1) r
+                s = substr(s, p + 1)
+            }
+            s = out s
+        }
+        return s
+    }
+    {
+        if (NR > 1) raw = raw "\n" $0
+        else raw = $0
+    }
+    END {
+        raw = substr(raw, 1, length(raw) - 1)
+        n = split(raw, parts, "\n")
+        printf "\047"
+        for (j = 1; j <= n; j++) {
+            if (j > 1) printf "\\n"
+            printf "%s", enc(parts[j])
+        }
+        printf "/bin/sync-harness\047 --json"
+    }')
     cat > "$global_hooks" <<EOF
 {
   "agent-harness-sync": {

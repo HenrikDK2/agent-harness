@@ -15,7 +15,7 @@ usage() {
         print "  bin/agent index refresh|status|resolve|invalidate [SCOPE] [--file FILE (refresh only)] [--sha FULL]"
         print "  bin/agent symbol QUERY SCOPE [--source] | section QUERY [SCOPE] [--neighbors] [--subtree]"
         print "  bin/agent context QUERY SCOPE --budget BYTES"
-        print "  bin/agent run [--timeout SECONDS] -- cargo test [ARGS...] (runner only; others write the cargo command itself)"
+        print "  bin/agent run|check [--format cargo-test|check] [--timeout SECONDS] [--force] -- cargo test [ARGS...] (run: runner only; others write the cargo command itself)"
         print "  bin/agent log list | log find QUERY [ID] | log read ID [START-END...] | log resume [ID]"
         print "  Plan independent reads together: merge touching ranges; keep distant excerpts exact."
         print "  bin/agent around NAME... --scope SCOPE (definition, every line that uses it, code around few uses)"
@@ -99,7 +99,7 @@ read_many() {
         elif [ -e "$operand" ] && [ ! -f "$operand" ]; then refused="$refused $nth=special"; fi
     done
     LC_ALL=C awk -v refused="$refused " -v max_bytes="$MAX_BYTES" -v max_lines="$MAX_LINES" '
-    function fail(text) { say("agent: " text); failed = 1 }
+    function fail(text) { say("agent: " text); failed = 1; prev_path = "" }
     function say(text) { print text; bytes += length(text) + 1 }
     function readable(path,    got) {
         got = (getline line < path)
@@ -110,9 +110,19 @@ read_many() {
         nul = sprintf("%c", 0)
         sees_nul = !index("a", nul)
         limit = max_bytes - 300
+        prev_path = ""
+        rn = extra = 0
         for (n = 1; n < ARGC; n++) {
             spec = ARGV[n]
-            if (full) { rest = rest " " spec; continue }
+            if (full) {
+                if (length(rest) <= 250) {
+                    rest = rest " " spec
+                    rest_items[++rn] = spec
+                } else {
+                    extra++
+                }
+                continue
+            }
             if (index(refused, " " n "=directory ")) { fail("directory, not a file: " spec); continue }
             if (index(refused, " " n "=special ")) { fail("not a regular file: " spec); continue }
             first = 1
@@ -137,7 +147,10 @@ read_many() {
                 last = dash ? (end_str == "" ? 0 : end_str + 0) : first
                 if (first < 1 || (last && last < first)) { fail("invalid range: " spec); continue }
             }
-            say("@ " path)
+            if (path != prev_path) {
+                say("@ " path)
+                prev_path = path
+            }
             row = shown = 0
             while ((getline line < source) > 0) {
                 row++
@@ -156,7 +169,8 @@ read_many() {
                         }
                     }
                     full = 1
-                    rest = " " path ":" row "-" (last ? last : "")
+                    rest_items[rn = 1] = path ":" row "-" (last ? last : "")
+                    rest = " " rest_items[1]
                     break
                 }
                 say(row ": " line)
@@ -167,7 +181,16 @@ read_many() {
             if (!shown && !full && row < first) fail(path " has " row " line(s)")
         }
         if (full) {
-            if (length(rest) > 250) rest = substr(rest, 1, 230) "..."
+            if (length(rest) > 250) {
+                out_rest = ""
+                for (k = 1; k <= rn; k++) {
+                    if (length(out_rest) + length(rest_items[k]) + 1 > 230) break
+                    out_rest = out_rest " " rest_items[k]
+                }
+                rem = (rn - k + 1) + extra
+                if (out_rest == "") out_rest = substr(rest, 1, 230)
+                rest = out_rest "... (+" rem " unread)"
+            }
             print "... [truncated: capped at " (total >= max_lines ? max_lines " lines" : max_bytes " bytes") "; next: read" rest "]"
         }
         exit failed
@@ -522,6 +545,7 @@ case $cmd in
         case $1 in --as=*) read_as "$@" ;; esac
         # Several FILE or FILE:A-B operands. A literal existing name wins over the suffix.
         many=0
+        span=
         if [ $# -gt 1 ] && [ ! -e "$2" ]; then
             # 10:20 and 10,20 mean 10-20; a lone 10 means from there on.
             case $2 in
@@ -683,13 +707,24 @@ case $cmd in
             len = length(out) + 1
             if (bytes + len > limit) {
                 if (printed == 0) {
+                    prefix_len = length(NR ": ")
                     out = substr(out, 1, limit - 1)
-                    # Never split a UTF-8 character: the rest starts at the next column.
-                    if (match(out, /[\300-\377][\200-\277]*$/)) out = substr(out, 1, RSTART - 1)
+                    # Back up at most 3 bytes for a genuine incomplete trailing UTF-8 sequence.
+                    if (match(out, /[\300-\377][\200-\277]*$/)) {
+                        tail_len = RLENGTH
+                        lead = substr(out, RSTART, 1)
+                        incomplete = (lead ~ /[\302-\337]/ && tail_len < 2) || \
+                                     (lead ~ /[\340-\357]/ && tail_len < 3) || \
+                                     (lead ~ /[\360-\364]/ && tail_len < 4)
+                        if (incomplete && tail_len <= 3 && RSTART > prefix_len + 1) {
+                            out = substr(out, 1, RSTART - 1)
+                        }
+                    }
                     print out
                     printed = 1
-                    rest = sprintf("line %d has %d bytes; pass %d- --column %d to continue", NR, size, NR, \
-                        column + length(out) - length(NR ": "))
+                    next_col = column + length(out) - prefix_len
+                    if (next_col <= column) next_col = column + 1
+                    rest = sprintf("line %d has %d bytes; pass %d- --column %d to continue", NR, size, NR, next_col)
                 } else rest = sprintf("pass %d-%s to continue", NR, capped_lines ? "" : e)
                 exit
             }
@@ -952,7 +987,7 @@ case $cmd in
                     } else {
                         # --heading: a path, its rows, then an empty line. One file has rows only.
                         if ($0 == "") { fresh = 1; next }
-                        if (!/^[0-9]+:/ || (fresh && single == "")) {
+                        if (!(form == "rg" ? /^[0-9]+:[0-9]+:/ : /^[0-9]+:/) || (fresh && single == "")) {
                             if (match($0, /:? ?(binary file matches|WARNING: stopped searching binary file after match) \(found .*\)$/))
                                 binary(single != "" ? single : substr($0, 1, RSTART - 1))
                             else if (fresh) { start_file($0); fresh = 0 }
@@ -1057,7 +1092,11 @@ case $cmd in
             else
                 # A NUL ends each path, so a name such as a:7:b stays whole. Not every awk can read NUL.
                 if [ -n "$single" ]; then name=-h; else name=-H; fi
-                eval 'grep $flags -rnE $name --null '"$globs"' --color=never --exclude-dir=.git --exclude-dir="$harness" -- "$pattern" "$@" 2>"$errf"' | LC_ALL=C tr '\000' '\001' | show_matches grep || find_rc=$?
+                case " $flags " in
+                    *" -F "*) gmode=-rn ;;
+                    *) gmode=-rnE ;;
+                esac
+                eval 'grep $flags $gmode $name --null '"$globs"' --color=never --exclude-dir=.git --exclude-dir="$harness" -- "$pattern" "$@" 2>"$errf"' | LC_ALL=C tr '\000' '\001' | show_matches grep || find_rc=$?
             fi
         }
         search "$@"
@@ -1107,49 +1146,138 @@ case $cmd in
     outline)
         [ $# -ge 1 ] || { usage >&2; exit 2; }
         if [ $# -gt 1 ]; then
-            # Several files: a header each, under one shared cap.
+            refused=
+            nth=0
             for file in "$@"; do
-                printf '@ %s\n' "$file"
-                "$0" outline "$file" 2>&1 || :
-            done | LC_ALL=C awk -v max="$MAX_BYTES" '
-                /^@ / { head = substr($0, 3) }
-                /^agent: / { failed = 1 }
-                { n += length($0) + 1 }
-                n > max - 200 { print "... [truncated in " head "; outline the rest separately]"; exit }
-                { print }
-                END { exit failed }'
-            exit
+                nth=$((nth + 1))
+                if [ ! -e "$file" ]; then refused="$refused $nth=missing"
+                elif [ -d "$file" ]; then refused="$refused $nth=directory"
+                elif [ ! -f "$file" ]; then refused="$refused $nth=special"
+                elif [ ! -r "$file" ]; then refused="$refused $nth=unreadable"
+                fi
+            done
+            multi=1
+            mode=generic
+        else
+            file=$1
+            require_file "$file"
+            refused=
+            multi=0
+            case $file in
+                *.md | *.markdown | *.mdx) mode=md ;;
+                *.rs) mode=rs ;;
+                *.py) mode=py ;;
+                *.go) mode=go ;;
+                *.js | *.jsx | *.ts | *.tsx | *.mjs | *.cjs) mode=js ;;
+                *.sh | *.bash | *.zsh) mode=sh ;;
+                *) mode=generic ;;
+            esac
         fi
-        file=$1
-        require_file "$file"
-        case $file in
-            *.md | *.markdown | *.mdx) mode=md ;;
-            *.rs) mode=rs ;;
-            *.py) mode=py ;;
-            *.go) mode=go ;;
-            *.js | *.jsx | *.ts | *.tsx | *.mjs | *.cjs) mode=js ;;
-            *.sh | *.bash | *.zsh) mode=sh ;;
-            *) mode=generic ;;
-        esac
-        LC_ALL=C awk \
-            -v mode="$mode" \
-            -v max_lines="$MAX_LINES" \
-            -v max_bytes="$MAX_BYTES" '
+        outline_awk='
         BEGIN {
-            in_fence = 0
-            count = 0
-            bytes = 0
-            truncated = 0
             trailer = sprintf("... [truncated: outline capped at %d lines / %d bytes]\n", max_lines, max_bytes)
             limit = max_bytes - length(trailer)
             if (limit < 1) limit = 1
+            multi_limit = max_bytes - 200
+            if (multi_limit < 1) multi_limit = 1
+            total_bytes = 0
+            failed = (refused ~ / [0-9]+=/) ? 1 : 0
+            stop_all = 0
+            reset_file(mode)
+            if (multi) {
+                for (fi = 1; fi < ARGC; fi++) {
+                    path = ARGV[fi]
+                    hdr = "@ " path
+                    if (total_bytes + length(hdr) + 1 > multi_limit) {
+                        print "... [truncated in " path "; outline the rest separately]"
+                        stop_all = 1
+                        break
+                    }
+                    print hdr
+                    total_bytes += length(hdr) + 1
+                    why = ""
+                    if (index(refused, " " fi "=missing ")) why = "file not found: " path
+                    else if (index(refused, " " fi "=directory ")) why = "directory, not a file: " path
+                    else if (index(refused, " " fi "=special ")) why = "not a regular file: " path
+                    else if (index(refused, " " fi "=unreadable ")) why = "file not readable: " path
+                    if (why != "") {
+                        msg = "agent: " why
+                        if (total_bytes + length(msg) + 1 > multi_limit) {
+                            print "... [truncated in " path "; outline the rest separately]"
+                            stop_all = 1
+                            break
+                        }
+                        print msg
+                        total_bytes += length(msg) + 1
+                        failed = 1
+                        continue
+                    }
+                    reset_file(detect_mode(path))
+                    source = path ~ /^\// ? path : "./" path
+                    row = 0
+                    while ((getline fline < source) > 0) {
+                        row++
+                        scan_line(fline, row)
+                        if (truncated || stop_all) break
+                    }
+                    close(source)
+                    if (stop_all) {
+                        print "... [truncated in " path "; outline the rest separately]"
+                        break
+                    }
+                    finish_file(row)
+                    if (stop_all) {
+                        print "... [truncated in " path "; outline the rest separately]"
+                        break
+                    }
+                }
+                exit failed
+            }
         }
-        function emit(line_no, text,    out, len, room) {
+        function detect_mode(path) {
+            if (path ~ /\.(md|markdown|mdx)$/) return "md"
+            if (path ~ /\.rs$/) return "rs"
+            if (path ~ /\.py$/) return "py"
+            if (path ~ /\.go$/) return "go"
+            if (path ~ /\.(js|jsx|ts|tsx|mjs|cjs)$/) return "js"
+            if (path ~ /\.(sh|bash|zsh)$/) return "sh"
+            return "generic"
+        }
+        function reset_file(m) {
+            mode = m
+            in_fence = 0
+            fence = ""
+            count = 0
+            bytes = 0
+            truncated = 0
+            longest = 0
+            inside = 0
+            margin = ""
+            members = ""
+            arms = 0
+            js_obj = 0
+            js_obj_margin = ""
+            js_in_fn = 0
+            js_fn_margin = ""
+            js_pend_nr = 0
+            js_pend_text = ""
+        }
+        function put_line(out,    len, room) {
+            if (multi) {
+                if (total_bytes + length(out) + 1 > multi_limit) {
+                    stop_all = 1
+                    return 0
+                }
+                print out
+                total_bytes += length(out) + 1
+                bytes += length(out) + 1
+                count++
+                return 1
+            }
             if (count >= max_lines) {
                 truncated = 1
                 exit
             }
-            out = line_no ": " text
             len = length(out) + 1
             if (bytes + len > limit) {
                 if (count == 0) {
@@ -1164,113 +1292,233 @@ case $cmd in
             print out
             bytes += len
             count++
+            return 1
+        }
+        function emit(line_no, text) {
+            return put_line(line_no ": " text)
+        }
+        function emit_js_pend() {
+            if (js_pend_nr > 0) {
+                put_line(js_pend_nr ": " js_pend_text)
+                js_pend_nr = 0
+                js_pend_text = ""
+            }
         }
         # One line names the members of a class: "    12 open, 30 close".
         function flush(    len) {
             if (members == "") return
+            if (multi) {
+                put_line(members)
+                members = ""
+                return
+            }
             len = length(members) + 1
             if (count >= max_lines || bytes + len > limit) truncated = 1
             else { print members; bytes += len; count++ }
             members = ""
         }
-        length($0) > longest { longest = length($0) }
-        mode ~ /^(py|rs|js)$/ && /^[^[:space:]})]/ {
-            flush()
-            if (truncated) exit
-            inside = /^(@[^ ]+ )*(export[[:space:]]+)?(default[[:space:]]+)?(abstract[[:space:]]+)?class[[:space:]]/ || (mode == "rs" && /^(pub(\([^)]*\))?[[:space:]]+)?(unsafe[[:space:]]+)?(impl|trait)[[:space:]<]/)
-            margin = ""
+        function is_js_kw(name) {
+            return name ~ /^(if|for|while|switch|catch|else|try|finally|with|do|return|throw|new|case|default)$/
         }
-        inside && /^[[:space:]]+[^[:space:]]/ {
-            text = $0
-            sub(/[^[:space:]].*/, "", text)
-            if (margin == "") margin = text
-            if (text != margin) next
-            text = substr($0, length(margin) + 1)
-            if (mode == "py") {
-                if (!sub(/^(async[[:space:]]+)?def[[:space:]]+/, "", text)) next
-            } else if (mode == "rs") {
-                if (!sub(/^(pub(\([^)]*\))?[[:space:]]+)?(default[[:space:]]+)?(const[[:space:]]+)?(async[[:space:]]+)?(unsafe[[:space:]]+)?(extern[[:space:]]+"[^"]*"[[:space:]]+)?fn[[:space:]]+/, "", text)) next
-            } else {
-                while (sub(/^(public|private|protected|static|override|abstract|readonly|async|get|set)[[:space:]]+/, "", text)) ;
-                sub(/^\*[[:space:]]*/, "", text)
-                if (text !~ /^[#A-Za-z_$][A-Za-z0-9_$]*[[:space:]]*(<[^(]*>)?\(/ || text ~ /;[[:space:]]*$/) next
+        function finish_file(nr) {
+            if (!truncated && !stop_all) {
+                flush()
+                emit_js_pend()
             }
-            match(text, /^[#A-Za-z_$][A-Za-z0-9_$]*/)
-            if (RLENGTH > 0) members = (members == "" ? "    " : members ", ") NR " " substr(text, 1, RLENGTH)
-            next
-        }
-        NR == 1 && mode == "generic" && /^#!.*sh/ { mode = "sh" }
-        mode == "md" {
-            # No {n,m} intervals: mawk 1.3.4 aborts on them.
-            if (match($0, /^ ? ? ?(```+|~~~+)/)) {
-                mark=substr($0,1,RLENGTH)
-                sub(/^ +/,"",mark)
-                if (!in_fence) { fence=mark; in_fence=1 }
-                else if (index(mark,fence)==1 && substr($0,RLENGTH+1) ~ /^[ \t]*$/) in_fence=0
-                next
-            }
-            if (!in_fence && $0 ~ /^##?#?#?#?#?[[:space:]]+/) {
-                emit(NR, $0)
-            }
-            next
-        }
-        mode == "rs" {
-            if ($0 ~ /^(pub(\([^)]*\))?[[:space:]]+)?(async[[:space:]]+|const[[:space:]]+|unsafe[[:space:]]+|extern[[:space:]]+("[^"]*"[[:space:]]+)?)?(fn|struct|enum|trait|impl|mod|type|const|static|macro_rules!)[[:space:]<]/) {
-                emit(NR, $0)
-            }
-            next
-        }
-        mode == "py" {
-            if ($0 ~ /^(async[[:space:]]+)?(def|class)[[:space:]]+[A-Za-z_]/) {
-                emit(NR, $0)
-            }
-            next
-        }
-        mode == "go" {
-            if ($0 ~ /^(package|func|type|const|var)[[:space:]]+/) {
-                emit(NR, $0)
-            }
-            next
-        }
-        mode == "js" {
-            if ($0 ~ /^(export[[:space:]]+)?(default[[:space:]]+)?(async[[:space:]]+|abstract[[:space:]]+)?(function|class|interface|type|enum)[[:space:]]+/ ||
-                $0 ~ /^(export[[:space:]]+)?const[[:space:]]+[A-Za-z_$][A-Za-z0-9_$]*[[:space:]]*=[[:space:]]*(async[[:space:]]*)?(\(|function([[:space:]]|\())/) {
-                emit(NR, $0)
-            }
-            next
-        }
-        # A top-level case is how scripts name their subcommands.
-        mode == "sh" && /^case[[:space:]].*[[:space:]]in[[:space:]]*$/ { arms = 1; margin = ""; next }
-        mode == "sh" && /^esac/ { arms = 0; next }
-        mode == "sh" && arms && match($0, /^[[:space:]]*[A-Za-z_-][A-Za-z0-9_ |-]*\)/) {
-            text = $0
-            sub(/[^[:space:]].*/, "", text)
-            if (margin == "") margin = text "x"
-            if (text "x" == margin) emit(NR, substr($0, 1, RLENGTH))
-            next
-        }
-        mode == "sh" {
-            if ($0 ~ /^[A-Za-z_][A-Za-z0-9_]*[[:space:]]*\(\)[[:space:]]*\{?/ ||
-                $0 ~ /^function[[:space:]]+[A-Za-z_][A-Za-z0-9_]*/) {
-                emit(NR, $0)
-            }
-            next
-        }
-        {
-            if ($0 ~ /^##?#?#?#?#?[[:space:]]+/ ||
-                $0 ~ /^(pub(\([^)]*\))?[[:space:]]+)?(async[[:space:]]+)?(fn|func|def|class|struct|enum|trait|impl|interface|type|mod|export)[[:space:]]+/ ||
-                $0 ~ /^[A-Za-z_][A-Za-z0-9_]*[[:space:]]*\(\)[[:space:]]*\{/) {
-                emit(NR, $0)
-            }
-        }
-        END {
-            if (!truncated) flush()
+            if (stop_all) return
             if (truncated) {
-                printf "%s", trailer
+                if (multi) put_line(sprintf("... [truncated: outline capped at %d lines / %d bytes]", max_lines, max_bytes))
+                else printf "%s", trailer
             } else if (!count) {
-                printf "no outline: no top-level definitions in %d lines%s\n", NR, (longest > 2000 ? "; longest has " longest " bytes" : "")
+                if (multi) put_line(sprintf("no outline: no top-level definitions in %d lines%s", nr, (longest > 2000 ? "; longest has " longest " bytes" : "")))
+                else printf "no outline: no top-level definitions in %d lines%s\n", nr, (longest > 2000 ? "; longest has " longest " bytes" : "")
             }
-        }' < "$file"
+        }
+        function scan_line(line, nr,    text, mark, indent, body, name) {
+            if (length(line) > longest) longest = length(line)
+            if (mode ~ /^(py|rs|js)$/ && line ~ /^[^[:space:]})]/) {
+                flush()
+                emit_js_pend()
+                if (truncated || stop_all) {
+                    if (!multi) exit
+                    return
+                }
+                inside = (line ~ /^(@[^ ]+ )*(export[[:space:]]+)?(default[[:space:]]+)?(abstract[[:space:]]+)?class[[:space:]]/) || (mode == "rs" && line ~ /^(pub(\([^)]*\))?[[:space:]]+)?(unsafe[[:space:]]+)?(impl|trait)[[:space:]<]/)
+                margin = ""
+                js_obj = 0
+                js_obj_margin = ""
+                js_in_fn = 0
+                js_fn_margin = ""
+            }
+            if (inside && line ~ /^[[:space:]]+[^[:space:]]/) {
+                text = line
+                sub(/[^[:space:]].*/, "", text)
+                if (margin == "") margin = text
+                if (text != margin) return
+                text = substr(line, length(margin) + 1)
+                if (mode == "py") {
+                    if (!sub(/^(async[[:space:]]+)?def[[:space:]]+/, "", text)) return
+                } else if (mode == "rs") {
+                    if (!sub(/^(pub(\([^)]*\))?[[:space:]]+)?(default[[:space:]]+)?(const[[:space:]]+)?(async[[:space:]]+)?(unsafe[[:space:]]+)?(extern[[:space:]]+"[^"]*"[[:space:]]+)?fn[[:space:]]+/, "", text)) return
+                } else {
+                    while (sub(/^(public|private|protected|static|override|abstract|readonly|async|get|set)[[:space:]]+/, "", text)) ;
+                    sub(/^\*[[:space:]]*/, "", text)
+                    if (text !~ /^[#A-Za-z_$][A-Za-z0-9_$]*[[:space:]]*(<[^(]*>)?\(/ || text ~ /;[[:space:]]*$/) return
+                }
+                match(text, /^[#A-Za-z_$][A-Za-z0-9_$]*/)
+                if (RLENGTH > 0) members = (members == "" ? "    " : members ", ") nr " " substr(text, 1, RLENGTH)
+                return
+            }
+            if (nr == 1 && mode == "generic" && line ~ /^#!.*sh/) mode = "sh"
+            if (mode == "md") {
+                # No {n,m} intervals: mawk 1.3.4 aborts on them.
+                if (match(line, /^ ? ? ?(```+|~~~+)/)) {
+                    mark = substr(line, 1, RLENGTH)
+                    sub(/^ +/, "", mark)
+                    if (!in_fence) { fence = mark; in_fence = 1 }
+                    else if (index(mark, fence) == 1 && substr(line, RLENGTH + 1) ~ /^[ \t]*$/) in_fence = 0
+                    return
+                }
+                if (!in_fence && line ~ /^##?#?#?#?#?[[:space:]]+/) emit(nr, line)
+                return
+            }
+            if (mode == "rs") {
+                if (line ~ /^(pub(\([^)]*\))?[[:space:]]+)?(async[[:space:]]+|const[[:space:]]+|unsafe[[:space:]]+|extern[[:space:]]+("[^"]*"[[:space:]]+)?)?(fn|struct|enum|trait|impl|mod|type|const|static|macro_rules!)[[:space:]<]/) emit(nr, line)
+                return
+            }
+            if (mode == "py") {
+                if (line ~ /^(async[[:space:]]+)?(def|class)[[:space:]]+[A-Za-z_]/) emit(nr, line)
+                return
+            }
+            if (mode == "go") {
+                if (line ~ /^(package|func|type|const|var)[[:space:]]+/) emit(nr, line)
+                return
+            }
+            if (mode == "js") {
+                if (!inside && js_obj) {
+                    if (line ~ /^}[),;[:space:]]*$/) {
+                        emit_js_pend()
+                        js_obj = 0
+                        js_obj_margin = ""
+                        js_in_fn = 0
+                        js_fn_margin = ""
+                        return
+                    }
+                    if (line ~ /^[[:space:]]+[^[:space:]]/) {
+                        indent = line
+                        sub(/[^[:space:]].*/, "", indent)
+                        if (js_obj_margin == "") js_obj_margin = indent
+                        body = substr(line, length(indent) + 1)
+                        if (js_in_fn) {
+                            if (indent == js_obj_margin && body ~ /^}[),;[:space:]]*$/) {
+                                emit_js_pend()
+                                js_in_fn = 0
+                                js_fn_margin = ""
+                                return
+                            }
+                            if (length(indent) > length(js_obj_margin)) {
+                                if (js_fn_margin == "") js_fn_margin = indent
+                                if (indent == js_fn_margin) {
+                                    if (js_pend_nr > 0 && body ~ /^}[),;[:space:]]*$/) {
+                                        put_line(js_pend_nr "-" nr ": " js_pend_text)
+                                        js_pend_nr = 0
+                                        js_pend_text = ""
+                                        return
+                                    }
+                                    if ((body ~ /^const[[:space:]]+[A-Za-z_$][A-Za-z0-9_$]*[[:space:]]*=[[:space:]]*(async[[:space:]]*)?(<[^>]*>[[:space:]]*)?(\(|function([[:space:]]|\()|[A-Za-z_$][A-Za-z0-9_$]*[[:space:]]*=>)/ &&
+                                         (body ~ /=>/ || body ~ /=[[:space:]]*(async[[:space:]]*)?function([[:space:]]|\()/ || body ~ /\([[:space:]]*$/)) ||
+                                        body ~ /^(async[[:space:]]+)?function\*?[[:space:]]+[A-Za-z_$][A-Za-z0-9_$]*[[:space:]]*(<[^>]*>)?\(/) {
+                                        emit_js_pend()
+                                        if (body ~ /\{[[:space:]]*$/) {
+                                            js_pend_nr = nr
+                                            js_pend_text = line
+                                        } else {
+                                            emit(nr, line)
+                                        }
+                                        return
+                                    }
+                                }
+                                return
+                            }
+                        }
+                        if (indent == js_obj_margin) {
+                            if (body ~ /^[A-Za-z_$][A-Za-z0-9_$]*[[:space:]]*:[[:space:]]*(async[[:space:]]*)?(<[^>]*>[[:space:]]*)?(\(|function([[:space:]]|\()|[A-Za-z_$][A-Za-z0-9_$]*[[:space:]]*=>)/) {
+                                emit(nr, line)
+                                if (body ~ /\{[[:space:]]*$/) { js_in_fn = 1; js_fn_margin = "" }
+                                return
+                            }
+                            text = body
+                            sub(/^(async|get|set)[[:space:]]+/, "", text)
+                            sub(/^\*[[:space:]]*/, "", text)
+                            if (text ~ /^[A-Za-z_$][A-Za-z0-9_$]*[[:space:]]*(<[^>]*>)?\(/ && text !~ /;[[:space:]]*$/) {
+                                match(text, /^[A-Za-z_$][A-Za-z0-9_$]*/)
+                                name = substr(text, 1, RLENGTH)
+                                if (!is_js_kw(name)) {
+                                    emit(nr, line)
+                                    if (body ~ /\{[[:space:]]*$/) { js_in_fn = 1; js_fn_margin = "" }
+                                    return
+                                }
+                            }
+                        }
+                    }
+                    return
+                }
+                if (line ~ /^(export[[:space:]]+)?(default[[:space:]]+)?(async[[:space:]]+|abstract[[:space:]]+)?(function|class|interface|type|enum)[[:space:]]+/ ||
+                    line ~ /^(export[[:space:]]+)?const[[:space:]]+[A-Za-z_$][A-Za-z0-9_$]*[[:space:]]*=[[:space:]]*(async[[:space:]]*)?(<[^>]*>[[:space:]]*)?(\(|function([[:space:]]|\()|[A-Za-z_$][A-Za-z0-9_$]*[[:space:]]*=>)/) {
+                    emit(nr, line)
+                    return
+                }
+                if (line ~ /^(export[[:space:]]+)?default[[:space:]]+([A-Za-z_$][A-Za-z0-9_$.]*\()?[[:space:]]*\{[[:space:]]*$/ ||
+                    line ~ /^(export[[:space:]]+)?(const|let|var)[[:space:]]+[A-Za-z_$][A-Za-z0-9_$]*[[:space:]]*=[[:space:]]*([A-Za-z_$][A-Za-z0-9_$.]*\()?[[:space:]]*\{[[:space:]]*$/) {
+                    emit(nr, line)
+                    js_obj = 1
+                    js_obj_margin = ""
+                    js_in_fn = 0
+                    js_fn_margin = ""
+                    return
+                }
+                return
+            }
+            # A top-level case is how scripts name their subcommands.
+            if (mode == "sh" && line ~ /^case[[:space:]].*[[:space:]]in[[:space:]]*$/) { arms = 1; margin = ""; return }
+            if (mode == "sh" && line ~ /^esac/) { arms = 0; return }
+            if (mode == "sh" && arms && match(line, /^[[:space:]]*[A-Za-z_-][A-Za-z0-9_ |-]*\)/)) {
+                text = line
+                sub(/[^[:space:]].*/, "", text)
+                if (margin == "") margin = text "x"
+                if (text "x" == margin) emit(nr, substr(line, 1, RLENGTH))
+                return
+            }
+            if (mode == "sh") {
+                if (line ~ /^[A-Za-z_][A-Za-z0-9_]*[[:space:]]*\(\)[[:space:]]*\{?/ ||
+                    line ~ /^function[[:space:]]+[A-Za-z_][A-Za-z0-9_]*/) emit(nr, line)
+                return
+            }
+            if (line ~ /^##?#?#?#?#?[[:space:]]+/ ||
+                line ~ /^(pub(\([^)]*\))?[[:space:]]+)?(async[[:space:]]+)?(fn|func|def|class|struct|enum|trait|impl|interface|type|mod|export)[[:space:]]+/ ||
+                line ~ /^[A-Za-z_][A-Za-z0-9_]*[[:space:]]*\(\)[[:space:]]*\{/) emit(nr, line)
+        }
+        !multi { scan_line($0, NR) }
+        END {
+            if (!multi) finish_file(NR)
+        }'
+        if [ "$multi" -eq 1 ]; then
+            LC_ALL=C awk \
+                -v multi=1 \
+                -v mode=generic \
+                -v refused="$refused " \
+                -v max_lines="$MAX_LINES" \
+                -v max_bytes="$MAX_BYTES" \
+                "$outline_awk" "$@"
+        else
+            LC_ALL=C awk \
+                -v multi=0 \
+                -v mode="$mode" \
+                -v refused="" \
+                -v max_lines="$MAX_LINES" \
+                -v max_bytes="$MAX_BYTES" \
+                "$outline_awk" < "$file"
+        fi
         ;;
     *)
         case $0 in */*) here=${0%/*} ;; *) here=. ;; esac

@@ -6,10 +6,11 @@ set -eu
 case $0 in */*) here=${0%/*} ;; *) here=. ;; esac
 
 resolve_work_root() {
-    if top=$(git rev-parse --show-toplevel 2>/dev/null) && [ -n "$top" ]; then
+    if top=$(git rev-parse --show-toplevel 2>&1) && [ -n "$top" ]; then
         printf '%s\n' "$top"
     else
-        (cd "$here/.." && pwd)
+        echo "branch: not inside a git repository (run from inside a git checkout)" >&2
+        exit 2
     fi
 }
 
@@ -34,7 +35,7 @@ branch_hash() {
     elif command -v shasum >/dev/null 2>&1; then
         printf '%s' "$1" | shasum -a 256 | cut -c1-8
     elif command -v python3 >/dev/null 2>&1; then
-        python3 -c 'import hashlib,sys; print(hashlib.sha256(sys.argv[1].encode("utf-8")).hexdigest()[:8])' "$1"
+        python3 -IBc 'import hashlib,sys; print(hashlib.sha256(sys.argv[1].encode("utf-8")).hexdigest()[:8])' "$1"
     else
         echo "branch: need sha256sum, shasum, or python3 to hash branch name" >&2
         exit 1
@@ -43,7 +44,44 @@ branch_hash() {
 
 # Pure awk string escaper (used only if python3 is unavailable)
 esc() {
-    printf '%s' "$1" | awk 'BEGIN{ORS=""} {gsub(/\\/,"\\\\"); gsub(/"/,"\\\""); gsub(/\t/,"\\t"); gsub(/\r/,"\\r"); printf "%s%s", (NR>1?"\\n":""), $0}'
+    printf '%sx' "$1" | LC_ALL=C awk '
+    BEGIN {
+        ORS = ""
+        for (i = 1; i < 32; i++) {
+            if (i == 10) continue
+            ctrl[i] = sprintf("%c", i)
+            if (i == 8) rep[i] = "\\b"
+            else if (i == 9) rep[i] = "\\t"
+            else if (i == 12) rep[i] = "\\f"
+            else if (i == 13) rep[i] = "\\r"
+            else rep[i] = sprintf("\\u%04x", i)
+        }
+    }
+    function enc(s,    i, p, out, c, r) {
+        gsub(/\\/, "\\\\", s)
+        gsub(/"/, "\\\"", s)
+        if (s !~ /[\001-\037]/) return s
+        for (i = 1; i < 32; i++) {
+            if (i == 10) continue
+            c = ctrl[i]
+            if (!index(s, c)) continue
+            r = rep[i]
+            out = ""
+            while ((p = index(s, c)) > 0) {
+                out = out substr(s, 1, p - 1) r
+                s = substr(s, p + 1)
+            }
+            s = out s
+        }
+        return s
+    }
+    {
+        if (NR > 1) print enc(prev) "\\n"
+        prev = $0
+    }
+    END {
+        if (NR > 0) print enc(substr(prev, 1, length(prev) - 1))
+    }'
 }
 
 usage() {
@@ -113,12 +151,90 @@ setup_ledger() {
     ledger="$branches_dir/${safe_prefix}-${short_hash}.json"
 }
 
+tmp=""
+lock_dir=""
+cleanup() {
+    [ -z "$tmp" ] || rm -f "$tmp"
+    if [ -n "$lock_dir" ]; then
+        rm -f "$lock_dir/pid"
+        _rd=$(rmdir "$lock_dir" 2>&1) || :
+        lock_dir=""
+    fi
+}
+
 acquire_lock() {
     mkdir -p "$branches_dir"
     if _f=$(command -v flock); then
         exec 9>>"$1"
         flock -x 9
+        return 0
     fi
+    ld="$1.d"
+    start_s=$(date +%s)
+    use_subsec=1
+    while :; do
+        if _merr=$(mkdir "$ld" 2>&1); then
+            if _perr=$( ( set -C; printf '%s\n' "$$" > "$ld/pid" ) 2>&1 ); then
+                lock_dir="$ld"
+                trap cleanup EXIT
+                trap 'exit 130' INT
+                trap 'exit 143' TERM
+                return 0
+            fi
+            continue
+        fi
+        if [ ! -d "$ld" ]; then
+            case $_merr in
+                *"File exists"*|*"file exists"*|*"EEXIST"*) continue ;;
+            esac
+            echo "branch: failed to acquire lock $ld: $_merr" >&2
+            exit 1
+        fi
+        if holder=$(cat "$ld/pid" 2>&1); then
+            :
+        else
+            holder=""
+        fi
+        case $holder in
+            ''|*[!0-9]*)
+                now_s=$(date +%s)
+                if [ $((now_s - start_s)) -ge 5 ] && [ ! -f "$ld/pid" ]; then
+                    tomb="$ld.stale.$$.$now_s"
+                    if _mv=$(mv "$ld" "$tomb" 2>&1); then
+                        rm -rf "$tomb"
+                    fi
+                    continue
+                fi
+                ;;
+            *)
+                if ! _kerr=$(kill -0 "$holder" 2>&1); then
+                    case $_kerr in
+                        *"not permitted"*|*"Permission denied"*|*"EPERM"*) ;;
+                        *)
+                            tomb="$ld.stale.$$.$(date +%s)"
+                            if _mv=$(mv "$ld" "$tomb" 2>&1); then
+                                rm -rf "$tomb"
+                            fi
+                            continue
+                            ;;
+                    esac
+                fi
+                ;;
+        esac
+        now_s=$(date +%s)
+        if [ $((now_s - start_s)) -ge 30 ]; then
+            echo "branch: timed out waiting for lock $ld" >&2
+            exit 1
+        fi
+        if [ "$use_subsec" -eq 1 ]; then
+            if ! _sl=$(sleep 0.05 2>&1); then
+                use_subsec=0
+                sleep 1
+            fi
+        else
+            sleep 1
+        fi
+    done
 }
 
 has_python() {
@@ -246,13 +362,15 @@ case $cmd in
         fi
         ts=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
         tmp=$(mktemp "$ledger.XXXXXX")
-        trap 'rm -f "$tmp"' EXIT INT TERM
+        trap cleanup EXIT
+        trap 'exit 130' INT
+        trap 'exit 143' TERM
         if has_python; then
-            python3 -IB - "$branch" "$ts" "$claim" "$verify" "$checklist" "$depends_on" "$resource" "$items" "$owner_trimmed" "$solo_trimmed" "$paths" "$work_root" "$branches_dir" "$ledger" "$force" > "$tmp" <<'PY'
+            python3 -IB - "$branch" "$ts" "$claim" "$verify" "$checklist" "$depends_on" "$resource" "$items" "$owner_trimmed" "$solo_trimmed" "$paths" "$work_root" "$branches_dir" "$ledger" "$force" "$tmp" <<'PY'
 import glob, json, os, sys
 # A byte that is not UTF-8 would make the ledger unreadable.
-sys.argv = [a.encode("utf-8", "surrogateescape").decode("utf-8", "replace") for a in sys.argv]
-branch, ts, claim, verify, checklist, depends_on, resource, items, owner, solo_reason, paths, work_root, branches_dir, self_ledger, force_str = sys.argv[1:16]
+sys.argv[1:12] = [a.encode("utf-8", "surrogateescape").decode("utf-8", "replace") for a in sys.argv[1:12]]
+branch, ts, claim, verify, checklist, depends_on, resource, items, owner, solo_reason, paths, work_root, branches_dir, self_ledger, force_str, tmp_path = sys.argv[1:17]
 def norm(p):
     p = p.replace("\r", " ").replace("\n", " ").strip()
     while p.startswith("./") or p.startswith("/"):
@@ -307,7 +425,11 @@ if plist:
     obj["paths"] = plist
 obj["contract"] = None
 obj["rounds"] = []
-print(json.dumps(obj, ensure_ascii=False, separators=(",", ":")))
+with open(tmp_path, "w", encoding="utf-8") as out:
+    out.write(json.dumps(obj, ensure_ascii=False, separators=(",", ":")) + "\n")
+    out.flush()
+    os.fsync(out.fileno())
+os.replace(tmp_path, self_ledger)
 PY
         else
             extra=""
@@ -356,8 +478,9 @@ PY
             fi
             printf '{"branch":"%s","worktree":"%s","created":"%s","claim":"%s","verify":"%s","checklist":"%s",%s"contract":null,"rounds":[]}\n' \
                 "$(esc "$branch")" "$(esc "$work_root")" "$ts" "$(esc "$claim")" "$(esc "$verify")" "$(esc "$checklist")" "$extra" > "$tmp"
+            mv "$tmp" "$ledger"
         fi
-        mv "$tmp" "$ledger"
+        tmp=""
         echo "branch: initialized $ledger"
         ;;
     contract)
@@ -369,12 +492,14 @@ PY
         sigs=$1; modes=$2; sibs=$3
         ts=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
         tmp=$(mktemp "$ledger.XXXXXX")
-        trap 'rm -f "$tmp"' EXIT INT TERM
+        trap cleanup EXIT
+        trap 'exit 130' INT
+        trap 'exit 143' TERM
         if has_python; then
-            python3 -IB - "$ledger" "$ts" "$sigs" "$modes" "$sibs" > "$tmp" <<'PY'
-import json, sys
-sys.argv[2:] = [a.encode("utf-8", "surrogateescape").decode("utf-8", "replace") for a in sys.argv[2:]]
-ledger, ts, sigs, modes, sibs = sys.argv[1:6]
+            python3 -IB - "$ledger" "$ts" "$sigs" "$modes" "$sibs" "$tmp" <<'PY'
+import json, os, sys
+sys.argv[2:6] = [a.encode("utf-8", "surrogateescape").decode("utf-8", "replace") for a in sys.argv[2:6]]
+ledger, ts, sigs, modes, sibs, tmp_path = sys.argv[1:7]
 def damaged(why):
     sys.exit(f"branch: damaged ledger {ledger} ({why}); repair it, or start again with init --force")
 try:
@@ -390,7 +515,11 @@ obj["contract"] = {
     "failure_modes": modes,
     "siblings": sibs,
 }
-print(json.dumps(obj, ensure_ascii=False, separators=(",", ":")))
+with open(tmp_path, "w", encoding="utf-8") as out:
+    out.write(json.dumps(obj, ensure_ascii=False, separators=(",", ":")) + "\n")
+    out.flush()
+    os.fsync(out.fileno())
+os.replace(tmp_path, ledger)
 PY
         else
             contract_json=$(printf '{"ts":"%s","signatures":"%s","failure_modes":"%s","siblings":"%s"}' \
@@ -413,8 +542,9 @@ PY
                 }
                 print
             }' "$ledger" > "$tmp"
+            mv "$tmp" "$ledger"
         fi
-        mv "$tmp" "$ledger"
+        tmp=""
         echo "branch: saved contract"
         ;;
     round)
@@ -503,7 +633,9 @@ PY
         fi
         ts=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
         tmp=$(mktemp "$ledger.XXXXXX")
-        trap 'rm -f "$tmp"' EXIT INT TERM
+        trap cleanup EXIT
+        trap 'exit 130' INT
+        trap 'exit 143' TERM
         mkdir -p "$metrics_dir"
         if has_python; then
             python3 -IB - "$ledger" "$ts" "$agent" "$verdict" "$summary" "$sha" "$clears" "$receipt" "$here/retrieval" "$tmp" "$branch" "$metrics_dir/rounds.jsonl" <<'PY'
@@ -603,8 +735,11 @@ if sha:
     row["sha"] = sha
 if clears:
     row["clears"] = clears
-with open(rounds_log, "a", encoding="utf-8") as rfh:
-    rfh.write(json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n")
+try:
+    with open(rounds_log, "a", encoding="utf-8") as rfh:
+        rfh.write(json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n")
+except OSError as error:
+    print(f"branch: warning: could not append to {rounds_log}: {error}", file=sys.stderr)
 PY
         else
             cur_open=$(awk '{
@@ -795,16 +930,27 @@ PY
                     rend = find_end_array(rrest)
                     if (rend == 1) {
                         print substr(line, 1, rstart - 1) rep substr(rrest, rend)
+                        updated = 1
                         next
                     }
                     if (rend > 1) {
                         print substr(line, 1, rstart + rend - 2) "," rep substr(rrest, rend)
+                        updated = 1
                         next
                     }
+                    bad = 1
+                    exit 1
                 }
                 print line
+            }
+            END {
+                if (bad || !updated) {
+                    printf "branch: damaged ledger (missing or truncated rounds array); repair it, or start again with init --force\n" > "/dev/stderr"
+                    exit 1
+                }
             }' "$ledger" > "$tmp"
             mv "$tmp" "$ledger"
+            tmp=""
             sha_json=""
             clears_json=""
             [ -n "$sha" ] && sha_json=",\"sha\":\"$(esc "$sha")\""
@@ -812,16 +958,37 @@ PY
             printf '{"ts":"%s","branch":"%s","agent":"%s","verdict":"%s"%s%s}\n' \
                 "$ts" "$(esc "$branch")" "$(esc "$agent")" "$(esc "$verdict")" "$sha_json" "$clears_json" >> "$metrics_dir/rounds.jsonl"
         fi
+        tmp=""
         echo "branch: logged round ($agent -> $verdict${sha:+ @ $sha}${clears:+ clears $clears})"
         ;;
     status)
         case ${1:-} in -h|--help) usage; exit 0 ;; esac
         [ $# -eq 0 ] || { usage >&2; exit 2; }
-        setup_ledger
-        [ -f "$ledger" ] || { echo "branch: no ledger at $ledger" >&2; exit 1; }
         if has_python; then
-            python3 -IB "$here/retrieval/start.py" resume "$ledger"
+            python3 -IB - "$here/retrieval" "$branches_dir" "$work_root" "${branch_override:-}" <<'PY'
+import hashlib, json, os, re, subprocess, sys
+modules, branches_dir, work_root, branch_arg = sys.argv[1:5]
+sys.path.insert(0, modules)
+from resume import status
+if branch_arg:
+    branch_bytes = os.fsencode(branch_arg)
+else:
+    run = subprocess.run(["git", "-C", work_root, "rev-parse", "--abbrev-ref", "HEAD"], capture_output=True)
+    branch_bytes = run.stdout.rstrip(b"\n") if run.returncode == 0 else b"unknown"
+safe = re.sub(rb"[^A-Za-z0-9._-]", b"_", branch_bytes).decode("ascii") or "unknown"
+short_hash = hashlib.sha256(branch_bytes).hexdigest()[:8]
+ledger = os.path.join(branches_dir, f"{safe}-{short_hash}.json")
+if not os.path.isfile(ledger):
+    sys.exit(f"branch: no ledger at {ledger}")
+try:
+    state = status(ledger)
+except (OSError, ValueError) as error:
+    sys.exit(f"branch: {error}")
+print(json.dumps(state, ensure_ascii=False, separators=(",", ":")))
+PY
         else
+            setup_ledger
+            [ -f "$ledger" ] || { echo "branch: no ledger at $ledger" >&2; exit 1; }
             if grep -q '"verified_sha":' "$ledger"; then
                 echo "branch: verification requires python3" >&2
                 exit 1
@@ -832,9 +999,9 @@ PY
     land)
         base=main
         case ${1:-} in -h|--help) usage; exit 0 ;; esac
-        if [ $# -ge 2 ] && [ "$1" = --base ]; then
+        if [ "${1:-}" = --base ]; then
+            [ $# -ge 2 ] && [ -n "$2" ] || { echo "branch: --base needs a branch name" >&2; exit 2; }
             base=$2
-            [ -n "$base" ] || { echo "branch: --base needs a branch name" >&2; exit 2; }
             shift 2
         fi
         [ $# -eq 0 ] || { usage >&2; exit 2; }

@@ -15,17 +15,17 @@ export GIT_OPTIONAL_LOCKS=0
 
 work_root=""
 common_root=""
-if rev=$(git rev-parse --show-toplevel --git-common-dir 2>&1) && [ -n "$rev" ]; then
-    work_root=${rev%%
-*}
-    cdir=${rev#*
-}
-    case $cdir in
-        /*) abs_cdir=$cdir ;;
-        *) abs_cdir=$work_root/$cdir ;;
-    esac
-    if parent=$(cd "$abs_cdir/.." 2>&1 && pwd); then
-        common_root=$parent
+if work_root=$(git rev-parse --show-toplevel 2>&1) && [ -n "$work_root" ]; then
+    if cdir=$(git rev-parse --git-common-dir 2>&1) && [ -n "$cdir" ]; then
+        case $cdir in
+            /*) abs_cdir=$cdir ;;
+            *) abs_cdir=$work_root/$cdir ;;
+        esac
+        if [ "${abs_cdir##*/}" = ".git" ] && parent=$(cd "$abs_cdir/.." 2>&1 && pwd); then
+            common_root=$parent
+        else
+            common_root=$work_root
+        fi
     else
         common_root=$work_root
     fi
@@ -87,9 +87,11 @@ else
         compact_ok=1
     else
         has_link=0
-        for f in "$local_compact"/* "$local_compact"/.[!.]* "$local_compact"/..?*; do
-            [ -L "$f" ] && { has_link=1; break; }
-        done
+        if found_links=$(find "$local_compact" -type l 2>&1); then
+            [ -z "$found_links" ] || has_link=1
+        else
+            has_link=1
+        fi
         if [ "$has_link" -eq 0 ] && _diff=$(diff -qr "$harness_compact" "$local_compact" 2>&1); then
             compact_ok=1
         fi
@@ -107,6 +109,8 @@ else
                 drifted="${drifted}${drifted:+ }missing:$base"
             elif [ -L "$target" ] || [ -d "$target" ] || [ -L "$f" ] || [ -d "$f" ]; then
                 if [ -L "$target" ] || [ -L "$f" ]; then
+                    drifted="${drifted}${drifted:+ }link:$base"
+                elif _sublinks=$(find "$target" -type l 2>&1) && [ -n "$_sublinks" ]; then
                     drifted="${drifted}${drifted:+ }link:$base"
                 elif ! _sub=$(diff -qr "$f" "$target" 2>&1); then
                     drifted="${drifted}${drifted:+ }diff:$base"

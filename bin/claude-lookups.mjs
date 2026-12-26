@@ -2,13 +2,106 @@
 // through bin/agent to send instead. It only refuses, never rewrites or approves, so what runs passes Claude
 // Code's permission check as any command does. Anything unexpected lets the command run.
 // "--merge FILE" adds the hook to an owner's settings.json and keeps everything else in it.
-import { existsSync, lstatSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs"
+import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs"
 import path from "node:path"
 
 /** install.sh writes the same command into a settings.json that it creates. */
 const HOOK = 'h="$CLAUDE_PROJECT_DIR"/.agent-harness/bin/claude-lookups.mjs; [ ! -f "$h" ] || ! command -v node >/dev/null || node "$h"'
-// PERF: HOOK1 — fast prefilter skips TS imports and bin/agent probe for non-lookup commands.
+// PERF: HOOK1 — fast prefilter skips imports for non-lookups; private .mjs strip cache skips Node TS parsing on warm lookups.
 const MAYBE_LOOKUP = /\b(?:rg|ripgrep|[efz]?grep|ag|ack|find|fd|tree|cat|zcat|g?sed|head|tail|less|more|bat(?:cat)?|nl|tac)\b/
+
+const ownSafe = (st, dir) => {
+  const uid = typeof process.getuid === "function" ? process.getuid() : null
+  if (uid !== null && st.uid !== uid) return false
+  if ((st.mode & 0o022) !== 0) return false
+  return dir ? st.isDirectory() && !st.isSymbolicLink() : st.isFile() && !st.isSymbolicLink()
+}
+
+const ensureSafeDir = dir => {
+  if (!existsSync(dir)) mkdirSync(dir, {recursive: true, mode: 0o700})
+  return ownSafe(lstatSync(dir), true)
+}
+
+const writeAtomic = (dest, content) => {
+  const tmp = `${dest}.${process.pid}.${Math.random().toString(36).slice(2, 8)}.tmp`
+  try {
+    writeFileSync(tmp, content, {mode: 0o600, flag: "wx"})
+    renameSync(tmp, dest)
+  } catch (error) {
+    try { unlinkSync(tmp) } catch { /* best-effort cleanup */ }
+    throw error
+  }
+}
+
+const statSig = st => `${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`
+
+const hashKey = text => {
+  let h1 = 0xcbf29ce484222325n
+  let h2 = 0x100000001b3n
+  for (let i = 0; i < text.length; i++) {
+    h1 ^= BigInt(text.charCodeAt(i))
+    h1 = (h1 * 0x100000001b3n) & 0xffffffffffffffffn
+    h2 = ((h2 << 5n) - h2 + BigInt(text.charCodeAt(i))) & 0xffffffffffffffffn
+  }
+  return h1.toString(16).padStart(16, "0") + h2.toString(16).padStart(16, "0")
+}
+
+const resolveCachedModules = async () => {
+  const compactDir = path.resolve(import.meta.dirname, "../.opencode/compact")
+  const tsLookupsPath = path.join(compactDir, "lookups.ts")
+  const tsGuardPath = path.join(compactDir, "shell-guard.ts")
+  const fallback = {
+    lookupsUrl: new URL("../.opencode/compact/lookups.ts", import.meta.url).href,
+    guardUrl: new URL("../.opencode/compact/shell-guard.ts", import.meta.url).href,
+  }
+  try {
+    const base = process.env.XDG_CACHE_HOME || (process.env.HOME && path.join(process.env.HOME, ".cache"))
+    if (!base || !path.isAbsolute(base)) return fallback
+    const peekRoot = path.join(base, "agent-peek")
+    if (!ensureSafeDir(peekRoot)) return fallback
+    const cacheRoot = path.join(peekRoot, "claude-lookups")
+    if (!ensureSafeDir(cacheRoot)) return fallback
+    const s1 = statSig(statSync(tsLookupsPath, {bigint: true}))
+    const s2 = statSig(statSync(tsGuardPath, {bigint: true}))
+    const key = hashKey(`${process.versions.node}\0${tsLookupsPath}\0${s1}\0${s2}`)
+    const dir = path.join(cacheRoot, `hook-${key}`)
+    const mjsLookups = path.join(dir, "lookups.mjs")
+    const mjsGuard = path.join(dir, "shell-guard.mjs")
+    const {pathToFileURL} = await import("node:url")
+    if (existsSync(dir) && ownSafe(lstatSync(dir), true)
+      && existsSync(mjsLookups) && ownSafe(lstatSync(mjsLookups), false)
+      && existsSync(mjsGuard) && ownSafe(lstatSync(mjsGuard), false)) {
+      return {lookupsUrl: pathToFileURL(mjsLookups).href, guardUrl: pathToFileURL(mjsGuard).href}
+    }
+    const mod = await import("node:module")
+    if (typeof mod.stripTypeScriptTypes !== "function") return fallback
+    if (!ensureSafeDir(dir)) return fallback
+    const guardSrc = readFileSync(tsGuardPath, "utf8")
+    const lookupsSrc = readFileSync(tsLookupsPath, "utf8")
+    if (statSig(statSync(tsLookupsPath, {bigint: true})) !== s1 || statSig(statSync(tsGuardPath, {bigint: true})) !== s2) {
+      return fallback
+    }
+    const origWarn = process.emitWarning
+    process.emitWarning = (warning, ...rest) => {
+      if (String(warning).includes("stripTypeScriptTypes")) return
+      return origWarn.call(process, warning, ...rest)
+    }
+    let strippedGuard, strippedLookups
+    try {
+      strippedGuard = mod.stripTypeScriptTypes(guardSrc, {mode: "strip"})
+      strippedLookups = mod.stripTypeScriptTypes(lookupsSrc, {mode: "strip"})
+        .replace(/(from\s+["']\.\/shell-guard)\.ts(["'])/g, "$1.mjs$2")
+    } finally {
+      process.emitWarning = origWarn
+    }
+    writeAtomic(mjsGuard, strippedGuard)
+    writeAtomic(mjsLookups, strippedLookups)
+    return {lookupsUrl: pathToFileURL(mjsLookups).href, guardUrl: pathToFileURL(mjsGuard).href}
+  } catch {
+    // Unwritable cache or unsupported Node version: fall back to direct TS import.
+    return fallback
+  }
+}
 
 const hook = async () => {
   const {tool_name, tool_input, cwd} = JSON.parse(readFileSync(0, "utf8"))
@@ -17,13 +110,14 @@ const hook = async () => {
   const root = process.env.CLAUDE_PROJECT_DIR || cwd
   const agent = path.join(root, "bin/agent")
   if (!existsSync(agent)) return
-  const {agentRuns, rewriteLookups, suggestLookups} = await import("../.opencode/compact/lookups.ts")
+  const {lookupsUrl, guardUrl} = await resolveCachedModules()
+  const {agentRuns, rewriteLookups, suggestLookups} = await import(lookupsUrl)
   const where = {root, cwd: cwd || root}
   const plan = rewriteLookups(command, where)
   if (!plan.rewritten) {
     // An option such as "tail -f" keeps a lookup from being rewritten. Without it, the rewrite still says
     // whether the files are in the checkout.
-    const {checkShellCommand, startsMore} = await import("../.opencode/compact/shell-guard.ts")
+    const {checkShellCommand, startsMore} = await import(guardUrl)
     const scan = {commands: [], grouped: false, opaque: false}
     checkShellCommand(command, false, undefined, undefined, scan)
     const bare = scan.commands

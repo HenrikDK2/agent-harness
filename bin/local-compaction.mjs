@@ -6,7 +6,7 @@ import { execFileSync } from "node:child_process"
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs"
 import path from "node:path"
 
-const LOCAL = { autoCompactWindow: 300000, modelSettings: { "claude-haiku-5-5": { autoCompactWindow: 100000 } } }
+const LOCAL = { autoCompactWindow: 300000, modelSettings: { "claude-haiku-5-5": { autoCompactWindow: 90000 } } }
 const FILE = ".claude/settings.local.json"
 const isObject = (value) => typeof value === "object" && value !== null && !Array.isArray(value)
 const git = (cwd, ...args) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim()
