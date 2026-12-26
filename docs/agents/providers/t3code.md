@@ -24,3 +24,8 @@ Multi-provider orchestration host (`T3CODE_THREAD_ID`). Repositories use `AGENTS
 - End your turn and wait for completion wakeups; never poll `task_status`. Use `tool_search` and `tool_call` for deferred tools (`t3_thread_read`, `t3_thread_send`, `task_cancel`, `t3_worktree_list`).
 - Send fix passes to an existing child thread with `t3_thread_send`; stop obsolete delegates with `task_cancel` (never `t3_thread_interrupt` on a child).
 - Register worktree branches with `bin/agent branch --branch <branch> init ...` (auto-resolves the branch's worktree via `git worktree list`, or pass `--worktree <path>`) and land with `bin/agent branch --branch <branch> land`.
+
+## Cache reuse
+
+- Send open-reject re-reviews (`prev..candidate`) to the same reviewer thread via `t3_thread_send` (matching [lead.md](../roles/lead.md)); reserve fresh `delegate_task` for new reviews or expiry/compaction.
+- Non-hooked hosts (Codex/`gpt-6.2-sol`, Antigravity/`gemini-4-neon`): batch turn-1 reads, prefer `bin/agent` (`find`, `read`, `analyze diff`) over raw `cat`/`git diff`, and reuse warm sessions (~4 min) over tiny single-pass threads.
