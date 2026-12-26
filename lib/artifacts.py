@@ -1,22 +1,18 @@
 """Private worktree/session artifacts. Publish only verified immutable pairs."""
-import errno
-import hashlib
-import json
-import os
+import hashlib, json, os, re
 from pathlib import Path
-import re
-import stat
-from store import cache_home, digest, git
-from pages import page, physical
 
 MAX_BYTES = 32*1024*1024
 KEEP = 32
+_HEX32, _SESSION_RE = re.compile("[a-f0-9]{32}"), re.compile(r"[a-zA-Z0-9._-]+")
+_RANGE_RE, _CTRL_RE = re.compile(r"(\d{1,9})(?:-(\d{0,9}))?"), re.compile(r"[\x00-\x1f\x7f]+")
 
 
-def directory(session=""):
-    root = git("rev-parse","--show-toplevel").rstrip(b"\n")
-    name = session or os.environ.get("OPENCODE_SESSION_ID") or "local"
-    return cache_home()/"agent-logs"/digest(root)/digest(name)
+def directory(session="", *, root=None):
+    top = (root if isinstance(root, bytes) else os.fsencode(os.fspath(root))) if root is not None else (
+        os.fsencode(info[0]) if git is _default_git and (info := fast_git_info()) is not None
+        else git("rev-parse","--show-toplevel").rstrip(b"\n"))
+    return cache_home()/"agent-logs"/digest(top)/digest(session or os.environ.get("OPENCODE_SESSION_ID") or "local")
 
 
 def checksum(path):
@@ -28,8 +24,7 @@ def checksum(path):
 
 
 def publish(raw, meta, *, verified=False):
-    import fcntl
-    import uuid
+    import fcntl, uuid
     folder = raw.parent
     if not verified and checksum(raw)!=meta["hash"]:
         raise ValueError("capture checksum mismatch")
@@ -58,10 +53,9 @@ def publish(raw, meta, *, verified=False):
     return key
 
 
-def staging():
-    import tempfile
-    import time
-    folder = directory()
+def staging(*, root=None):
+    import tempfile, time
+    folder = directory(root=root)
     folder.mkdir(mode=0o700,parents=True,exist_ok=True)
     # A killed run leaves its unfinished file. No run lasts two days.
     for left in (*folder.glob("tmp*"),*folder.glob("*.pending")):
@@ -74,7 +68,7 @@ def staging():
 
 
 def load(folder,key,*,sealed=False):
-    if not re.fullmatch("[a-f0-9]{32}",key):
+    if not _HEX32.fullmatch(key):
         raise ValueError("invalid log ID")
     try:
         meta = json.loads((folder/(key+".json")).read_bytes())
@@ -102,7 +96,7 @@ def bounds(spans,last,what):
     """A-B, A- or A as line numbers, all inside the text."""
     result = []
     for text in spans:
-        match = re.fullmatch(r"(\d{1,9})(?:-(\d{0,9}))?",text)
+        match = _RANGE_RE.fullmatch(text)
         if not match:
             raise ValueError(f"expected a range such as 20-30, got {text[:40]}")
         start = int(match[1])
@@ -115,18 +109,23 @@ def bounds(spans,last,what):
 
 def archived(a,op,args):
     """Look up already-captured plugin rows, scoped even in a linked worktree."""
+    import errno, stat
+    from pages import physical
     session = a.handoff or os.environ.get("OPENCODE_SESSION_ID")
-    if not session or not re.fullmatch(r"[a-zA-Z0-9._-]+",session):
+    if not session or not _SESSION_RE.fullmatch(session):
         raise ValueError("use --handoff SESSION")
     if not (op=="list" and not args or op=="find" and len(args) in (1,2) and args[0]
             or op=="read" and args):
         raise ValueError("expected list, find QUERY [ID], or read ID [A-B...]")
-    root = git("rev-parse","--show-toplevel").decode().strip()
-    common = Path(git("rev-parse","--git-common-dir").decode().strip()).resolve().parent
+    if git is _default_git and (info := fast_git_info()) is not None:
+        root, common = info[0], Path(info[1]).parent
+    else:
+        root = git("rev-parse","--show-toplevel").decode().strip()
+        common = Path(git("rev-parse","--git-common-dir").decode().strip()).resolve().parent
     profile = a.kind=="profile"
     path = common/"target"/("agent-metrics/steps.jsonl" if profile else f"agent-records/{session}.jsonl")
     wanted = args[0] if op=="read" else args[1] if len(args)==2 else ""
-    if (op=="read" or len(args)==2) and not re.fullmatch("[a-f0-9]{32}",wanted):
+    if (op=="read" or len(args)==2) and not _HEX32.fullmatch(wanted):
         raise ValueError("invalid log ID")
     needle = args[0].casefold() if op=="find" else ""
     found = False
@@ -168,15 +167,17 @@ def archived(a,op,args):
                     raise ValueError("invalid record output")
                 torn += 1
                 continue
-            text = text.encode("utf-8","replace").decode("utf-8")
+            if not text.isascii():
+                text = text.encode("utf-8","replace").decode("utf-8")
             lines = physical(text)
             partial = not profile and row.get("capture")=="partial"
             capture = "" if profile else " capture=partial" if partial else " capture=host"
             if op=="list":
                 found = True
                 tool_raw = row.get("tool","step")
-                tool = re.sub(r"[\x00-\x1f\x7f]+"," ",(tool_raw if isinstance(tool_raw,str) else str(tool_raw)).encode("utf-8","replace").decode("utf-8"))
-                ts_out = re.sub(r"[\x00-\x1f\x7f]+"," ",ts.encode("utf-8","replace").decode("utf-8")) if isinstance(ts,str) else ts
+                tool_s = tool_raw if isinstance(tool_raw,str) else str(tool_raw)
+                tool = _CTRL_RE.sub(" ",tool_s if tool_s.isascii() else tool_s.encode("utf-8","replace").decode("utf-8"))
+                ts_out = _CTRL_RE.sub(" ",ts if ts.isascii() else ts.encode("utf-8","replace").decode("utf-8")) if isinstance(ts,str) else ts
                 yield f'{key} {ts_out} {tool} lines={len(lines)}{capture}'
             elif op=="read":
                 spans = bounds(args[1:],len(lines),"record")
@@ -188,7 +189,7 @@ def archived(a,op,args):
                 return
             else:
                 for i,line in enumerate(lines,1):
-                    if needle in line.casefold():
+                    if needle in (line.lower() if line.isascii() else line.casefold()):
                         found = True
                         yield f"{key}:{i} "+("[partial] " if partial else "")+line
                 if wanted:
@@ -218,11 +219,11 @@ def entries(folder):
 
 
 def lookup(a):
-    yield from page(rows(a),a.offset,a.limit,getattr(a,"budget",8000),
-                    getattr(a,"json",False),getattr(a,"column",0))
+    from pages import page
+    yield from page(rows(a),a.offset,a.limit,getattr(a,"budget",8000),getattr(a,"json",False),getattr(a,"column",0))
 
 
-def rows(a):
+def rows(a, *, _folder=None):
     if not a.args:
         raise ValueError("log list | find QUERY [ID] | read ID [A-B...]")
     op,*args = a.args
@@ -230,14 +231,13 @@ def rows(a):
         from copy import copy
         if len(args)>32:
             raise ValueError("at most 32 IDs")
+        shared, shared_err = _batch_dir(a.handoff) if not a.kind else (None, None)
         for key in args:
-            part = copy(a)
-            part.args = ["read",*key.split(":")]
+            part = copy(a); part.args = ["read",*key.split(":")]
             yield "@ "+key
-            try:
-                yield from rows(part)
-            except (OSError,ValueError) as error:
-                yield f"error: {error}"
+            if shared_err is not None: yield f"error: {shared_err}"; continue
+            try: yield from rows(part, _folder=shared)
+            except (OSError,ValueError) as error: yield f"error: {error}"
         return
     if op=="import" and len(args)==1:
         kind = a.kind or {".log":"log",".txt":"log",".out":"log",".json":"json",
@@ -274,7 +274,7 @@ def rows(a):
         return
     if a.kind:
         raise ValueError("log --kind record|profile or omit for runs")
-    folder = directory(a.handoff)
+    folder = _folder if _folder is not None else directory(a.handoff)
     if op=="resume" and len(args)<=1:
         from resume import packet
         yield from packet(folder,args[0] if args else "")
@@ -333,9 +333,272 @@ def rows(a):
             continue
         with raw.open("rb") as f:
             for i,line in enumerate(f,1):
-                text = line.removesuffix(b"\n").decode(errors="replace")
-                if needle in text.casefold():
-                    found += 1
-                    yield f"{key}:{i} {text}"
+                if line.isascii():
+                    text = line[:-1].decode("ascii") if line.endswith(b"\n") else line.decode("ascii")
+                    if needle in text.lower():
+                        found += 1
+                        yield f"{key}:{i} {text}"
+                else:
+                    text = line.removesuffix(b"\n").decode(errors="replace")
+                    if needle in text.casefold():
+                        found += 1
+                        yield f"{key}:{i} {text}"
     if not found:
         yield "absent"
+
+
+_GIT_ENV_OVERRIDES = (
+    "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_CEILING_DIRECTORIES",
+    "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+)
+
+
+def digest(value):
+    return hashlib.sha256(value if isinstance(value, bytes) else value.encode()).hexdigest()
+
+
+def _default_git(*args, data=None, max_output=0):
+    from store import git as _store_git
+    return _store_git(*args, data=data, max_output=max_output)
+
+
+git = _default_git
+
+
+def cache_home():
+    """XDG ignores a relative path; following it would write inside the checkout."""
+    base = os.environ.get("XDG_CACHE_HOME", "")
+    if not os.path.isabs(base):
+        base = os.path.join(os.path.expanduser("~"), ".cache")
+    if not os.path.isabs(base):
+        raise ValueError("set HOME or XDG_CACHE_HOME to an absolute path")
+    return Path(base)
+
+
+def _batch_dir(handoff):
+    try:
+        return directory(handoff), None
+    except (OSError, ValueError) as error:
+        return None, error
+
+
+def _is_hex_sha_bytes(data):
+    return len(data) == 40 and all(48 <= b <= 57 or 97 <= b <= 102 for b in data)
+
+
+def _read_regular_bytes(path, limit=65536):
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return None
+    if (st.st_mode & 0o170000) != 0o100000 or st.st_size > limit:
+        return None
+    try:
+        with open(path, "rb") as fh:
+            return fh.read(limit + 1)
+    except OSError:
+        return None
+
+
+def _read_single_line_bytes(path, limit=8192):
+    raw = _read_regular_bytes(path, limit)
+    if raw is None or len(raw) > limit:
+        return None
+    line = raw.rstrip(b"\r\n")
+    if not line or b"\n" in line or b"\r" in line or b"\0" in line:
+        return None
+    return line
+
+
+def _is_bare_git_dir(path):
+    return (
+        os.path.isfile(os.path.join(path, "HEAD"))
+        and os.path.isdir(os.path.join(path, "objects"))
+        and os.path.isdir(os.path.join(path, "refs"))
+    )
+
+
+def _valid_fast_git_config(common_dir, git_dir):
+    if not (os.path.isdir(os.path.join(common_dir, "objects")) and os.path.isdir(os.path.join(common_dir, "refs"))):
+        return False
+    if git_dir != common_dir and os.path.lexists(os.path.join(git_dir, "config.worktree")):
+        return False
+    raw = _read_regular_bytes(os.path.join(common_dir, "config"), 65536)
+    if raw is None or len(raw) > 65536:
+        return False
+    for raw_line in raw.splitlines():
+        line = raw_line.strip().lower()
+        if not line or line[0] in (35, 59):
+            continue
+        if line.startswith((b"[include", b"[extensions")):
+            return False
+        if b"=" in line:
+            key, val = line.split(b"=", 1)
+            key = key.strip()
+            val = val.split(b"#", 1)[0].split(b";", 1)[0].strip()
+            if key == b"bare" and val != b"false":
+                return False
+            if key == b"worktree":
+                return False
+            if key == b"repositoryformatversion" and val != b"0":
+                return False
+        else:
+            key_only = line.split(b"#", 1)[0].split(b";", 1)[0].strip()
+            if key_only == b"bare":
+                return False
+    return True
+
+
+def _read_ref_sha_and_ambiguous(git_dir, common_dir, ref_bytes):
+    if not ref_bytes or b".." in ref_bytes or b"\0" in ref_bytes:
+        return None, True
+    bases = (git_dir, common_dir) if common_dir != git_dir else (git_dir,)
+    sha_bytes = None
+    ref_fs = os.fsdecode(ref_bytes)
+    for base in bases:
+        loose = os.path.join(base, ref_fs)
+        if os.path.lexists(loose):
+            line = _read_single_line_bytes(loose, 256)
+            if line is not None and _is_hex_sha_bytes(line):
+                sha_bytes = line
+                break
+            return None, True
+    short = ref_bytes[11:] if ref_bytes.startswith(b"refs/heads/") else None
+    ambiguous = False
+    conflict_refs = None
+    if short is not None:
+        if not short or short == b"HEAD" or short.startswith((b"heads/", b"tags/", b"remotes/", b"refs/")):
+            ambiguous = True
+        else:
+            short_fs = os.fsdecode(short)
+            for base in bases:
+                if (
+                    os.path.lexists(os.path.join(base, short_fs))
+                    or os.path.lexists(os.path.join(base, "refs", short_fs))
+                    or os.path.lexists(os.path.join(base, "refs", "tags", short_fs))
+                    or os.path.lexists(os.path.join(base, "refs", "remotes", short_fs))
+                    or os.path.lexists(os.path.join(base, "refs", "remotes", short_fs, "HEAD"))
+                ):
+                    ambiguous = True
+                    break
+            if not ambiguous:
+                conflict_refs = (
+                    b"refs/" + short,
+                    b"refs/tags/" + short,
+                    b"refs/remotes/" + short,
+                    b"refs/remotes/" + short + b"/HEAD",
+                )
+    if sha_bytes is None or conflict_refs is not None:
+        for base in bases:
+            packed = os.path.join(base, "packed-refs")
+            if not os.path.isfile(packed):
+                continue
+            try:
+                with open(packed, "rb") as fh:
+                    for line in fh:
+                        if not line or line[0] in (35, 94):
+                            continue
+                        parts = line.rstrip(b"\r\n").split(b" ", 1)
+                        if len(parts) != 2 or not _is_hex_sha_bytes(parts[0]):
+                            continue
+                        rname = parts[1]
+                        if sha_bytes is None and rname == ref_bytes:
+                            sha_bytes = parts[0]
+                        if conflict_refs is not None and rname in conflict_refs:
+                            ambiguous = True
+            except OSError:
+                return None, True
+    return (sha_bytes.decode("ascii") if sha_bytes is not None else None), ambiguous
+
+
+def fast_git_info(start_dir=None):
+    """Pure-Python git root/common-dir/branch/HEAD discovery (falls back to git on overrides or unusual layouts)."""
+    for var in _GIT_ENV_OVERRIDES:
+        if var in os.environ:
+            return None
+    try:
+        cur = os.path.realpath(start_dir) if start_dir is not None else os.getcwd()
+    except OSError:
+        return None
+    while True:
+        if os.path.basename(cur) == ".git" or _is_bare_git_dir(cur):
+            return None
+        dotgit = os.path.join(cur, ".git")
+        try:
+            st = os.lstat(dotgit)
+        except OSError:
+            parent = os.path.dirname(cur)
+            if parent == cur:
+                return None
+            cur = parent
+            continue
+        mode = st.st_mode & 0o170000
+        if mode == 0o120000:
+            return None
+        if mode == 0o040000:
+            if os.path.lexists(os.path.join(dotgit, "commondir")):
+                return None
+            git_dir = common_dir = dotgit
+        elif mode == 0o100000:
+            raw_ptr = _read_regular_bytes(dotgit, 8192)
+            if raw_ptr is None or len(raw_ptr) > 8192:
+                return None
+            if raw_ptr.endswith(b"\n"):
+                raw_ptr = raw_ptr[:-1]
+                if raw_ptr.endswith(b"\r"):
+                    raw_ptr = raw_ptr[:-1]
+            if not raw_ptr.startswith(b"gitdir: "):
+                return None
+            target_b = raw_ptr[8:]
+            if (
+                not target_b
+                or b"\n" in target_b
+                or b"\r" in target_b
+                or b"\0" in target_b
+                or target_b[:1].isspace()
+                or target_b[-1:].isspace()
+            ):
+                return None
+            raw_dir = os.fsdecode(target_b)
+            git_dir = os.path.realpath(raw_dir if os.path.isabs(raw_dir) else os.path.join(cur, raw_dir))
+            if not os.path.isdir(git_dir):
+                return None
+            cpath = os.path.join(git_dir, "commondir")
+            if os.path.lexists(cpath):
+                craw_b = _read_single_line_bytes(cpath)
+                if craw_b is None:
+                    return None
+                craw = os.fsdecode(craw_b.strip())
+                common_dir = os.path.realpath(craw if os.path.isabs(craw) else os.path.join(git_dir, craw))
+                if not os.path.isdir(common_dir):
+                    return None
+            else:
+                common_dir = git_dir
+            if os.path.basename(common_dir) != ".git":
+                return None
+        else:
+            return None
+        if not _valid_fast_git_config(common_dir, git_dir):
+            return None
+        head = _read_single_line_bytes(os.path.join(git_dir, "HEAD"), 1024)
+        if head is None:
+            return None
+        branch = None
+        head_sha = None
+        if head.startswith(b"ref: "):
+            ref_bytes = head[5:].strip()
+            if not ref_bytes.startswith(b"refs/"):
+                return None
+            head_sha, ambiguous = _read_ref_sha_and_ambiguous(git_dir, common_dir, ref_bytes)
+            if head_sha is not None and not ambiguous and ref_bytes.startswith(b"refs/heads/"):
+                try:
+                    branch = ref_bytes[11:].decode("utf-8")
+                except UnicodeDecodeError:
+                    branch = None
+        elif _is_hex_sha_bytes(head):
+            branch = "HEAD"
+            head_sha = head.decode("ascii")
+        else:
+            return None
+        return cur, common_dir, branch, head_sha

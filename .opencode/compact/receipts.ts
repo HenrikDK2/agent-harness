@@ -168,6 +168,8 @@ export function captureKind(event: ToolAfterEvent, output: string): RecordRow["c
     }
   }
   if (explicitComplete) return "host"
+  // PERF: COMP1 — prefilter before line-anchored truncation regex to avoid per-line backtracking on large outputs.
+  if (!/truncated|output saved to/i.test(output)) return "host"
   return /(?:^|\n)(?:\[[^\n]*truncated\b|[^\n]*output truncated\b|[^\n]*truncated (?:to|at|after) \d+|[^\n]*output saved to\b)/i.test(output) ? "partial" : "host"
 }
 

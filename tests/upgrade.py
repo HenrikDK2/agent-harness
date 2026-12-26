@@ -442,7 +442,7 @@ def test_hardening(base: Path) -> None:
                            capture_output=True, text=True)
     assert p_doc.returncode != 0 and "link:sub" in p_doc.stdout, (p_doc.returncode, p_doc.stdout, p_doc.stderr)
 
-    # 5. claude-lookups.mjs caches stripped .mjs under XDG_CACHE_HOME and safely falls back on symlinked cache dir
+    # 5. claude-lookups.mjs caches stripped .mjs under XDG_CACHE_HOME, re-checks launcher dependencies, and safely falls back on symlinked cache dir
     cache_ok = base / "hook-cache-ok"
     payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": "rg foo README.md"}, "cwd": str(ROOT)})
     for _ in range(2):
@@ -452,6 +452,31 @@ def test_hardening(base: Path) -> None:
         assert p_hook.returncode == 2 and "bin/agent" in p_hook.stderr, (p_hook.returncode, p_hook.stderr)
     cached_files = list((cache_ok / "agent-peek/claude-lookups").rglob("lookups.mjs"))
     assert len(cached_files) == 1, cached_files
+    # Backslash-escaped newlines in JSON payload must not be skipped by raw prefilter.
+    esc_payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": "echo ok\ncat README.md"}, "cwd": str(ROOT)})
+    p_esc = subprocess.run(["node", str(ROOT/"lib/claude-lookups.mjs")], cwd=ROOT, input=esc_payload,
+                           env=dict(os.environ, CLAUDE_PROJECT_DIR=str(ROOT), XDG_CACHE_HOME=str(cache_ok)),
+                           capture_output=True, text=True)
+    assert p_esc.returncode == 2 and "bin/agent" in p_esc.stderr, (p_esc.returncode, p_esc.stderr)
+    # Changing a launcher dependency without touching bin/agent must never serve a stale refusal.
+    dep_repo = base / "hook-dep-change"
+    (dep_repo / "bin").mkdir(parents=True)
+    (dep_repo / "README.md").write_text("foo\n", encoding="utf-8")
+    dep_flag = dep_repo / "dep.ok"
+    dep_flag.write_text("1\n", encoding="utf-8")
+    launcher = dep_repo / "bin/agent"
+    launcher.write_text(f"#!/bin/sh\n[ -f '{dep_flag}' ] && echo '--as='\n", encoding="utf-8")
+    launcher.chmod(0o755)
+    dep_payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": "cat README.md"}, "cwd": str(dep_repo)})
+    p_dep1 = subprocess.run(["node", str(ROOT/"lib/claude-lookups.mjs")], cwd=dep_repo, input=dep_payload,
+                            env=dict(os.environ, CLAUDE_PROJECT_DIR=str(dep_repo), XDG_CACHE_HOME=str(cache_ok)),
+                            capture_output=True, text=True)
+    assert p_dep1.returncode == 2, (p_dep1.returncode, p_dep1.stderr)
+    dep_flag.unlink()
+    p_dep2 = subprocess.run(["node", str(ROOT/"lib/claude-lookups.mjs")], cwd=dep_repo, input=dep_payload,
+                            env=dict(os.environ, CLAUDE_PROJECT_DIR=str(dep_repo), XDG_CACHE_HOME=str(cache_ok)),
+                            capture_output=True, text=True)
+    assert p_dep2.returncode == 0 and p_dep2.stderr == "", (p_dep2.returncode, p_dep2.stderr)
     cache_sym = base / "hook-cache-sym"
     cache_sym.mkdir()
     target_dir = base / "hook-sym-target"

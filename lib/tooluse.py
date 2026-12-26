@@ -3,7 +3,7 @@
 No path, argument or file text is printed. Tokens are estimated as bytes/4 and prices
 are API rates, so treat every dollar figure as an estimate.
 """
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 import glob
 import json
@@ -13,6 +13,9 @@ import statistics
 import usage
 
 READ = re.compile(r"Read file (.+), lines (\d+)-(\d+)\n")
+_CMD_ARG = re.compile(r'\{"command":"((?:[^"\\]|\\.)*)')
+_PROG_RE = re.compile(r"[\w.+-]{1,20}")
+_SUB_RE = re.compile(r"[a-z][a-z-]{0,15}")
 CEILINGS = (150_000,200_000,250_000,300_000,400_000)
 # Assumed when no session recorded a compaction: what remains, beside the summary's text.
 KEPT = 17_000
@@ -25,15 +28,19 @@ LEAD = re.compile(rf"""\s*(?:cd(?:\s+(?:{WORD})+)?[ \t]*(?:&&|;|\n)|(?:export\s+
 
 def label(row):
     """The tool, and for shell the program, never its arguments."""
-    tool = row.get("tool") if isinstance(row.get("tool"),str) else "unknown"
+    tool = row.get("tool")
+    if not isinstance(tool,str):
+        return "unknown"
     if tool not in ("shell","bash"):
         return tool
-    found = re.match(r'\{"command":"((?:[^"\\]|\\.)*)',str(row.get("args")))
+    args = row.get("args")
+    found = _CMD_ARG.match(args if isinstance(args,str) else str(args))
     command = found[1] if found else ""
-    try:
-        command = json.loads(f'"{command}"')
-    except ValueError:
-        pass  # A record cut inside an escape is labelled from its raw text.
+    if "\\" in command:
+        try:
+            command = json.loads(f'"{command}"')
+        except ValueError:
+            pass  # A record cut inside an escape is labelled from its raw text.
     at = 0
     while lead := LEAD.match(command,at):
         at = lead.end()
@@ -41,36 +48,39 @@ def label(row):
     if not words:
         return "shell"
     program = words[0].rsplit("/",1)[-1]
-    if not re.fullmatch(r"[\w.+-]{1,20}",program):
+    if not _PROG_RE.fullmatch(program):
         return "shell"
     second = words[1] if len(words)>1 else ""
-    if program in ("git","agent","branch","cargo","npm") and re.fullmatch(r"[a-z][a-z-]{0,15}",second):
+    if program in ("git","agent","branch","cargo","npm") and _SUB_RE.fullmatch(second):
         program += " "+second
     return "shell "+program
 
 
-def visible_again(rows,compacted):
+def visible_again(rows,compacted,*,times=None):
     """Read bytes whose numbered line an earlier read already showed, since the last compaction."""
     seen,total,again = {},0,0
     pending = sorted(compacted)
-    for row in rows:
-        now = usage.seconds(row)
-        while pending and now is not None and pending[0]<=now:
-            pending.pop(0)
-            seen.clear()
+    pidx,plen = 0,len(pending)
+    for idx,row in enumerate(rows):
+        if pidx<plen:
+            now = times[idx] if times is not None else usage.seconds(row)
+            if now is not None and pending[pidx]<=now:
+                while pidx<plen and pending[pidx]<=now:
+                    pidx += 1
+                seen.clear()
         output = row.get("output")
         if row.get("tool")!="read" or row.get("failed") or row.get("capture")!="host" or not isinstance(output,str):
             continue
         header = READ.match(output)
         if not header:
             continue
-        total += len(output.encode())
+        total += len(output) if output.isascii() else len(output.encode())
         lines = seen.setdefault(header[1],{})
         for text in output[header.end():].split("\n"):
             number = text.partition(": ")[0]
             if number.isdigit():
                 if lines.get(number)==text:
-                    again += len(text.encode())+1
+                    again += (len(text) if text.isascii() else len(text.encode()))+1
                 lines[number] = text
     return total,again
 
@@ -95,20 +105,20 @@ class Carry:
     """What one token costs from the step that first sends it until a compaction drops it."""
     def __init__(self,steps):
         self.times,self.send = [],[]
-        rows = [row for row in steps if usage.seconds(row) is not None]
+        rows = [(t,row) for row in steps if (t := usage.seconds(row)) is not None]
         following = 0.0
         for i in range(len(rows)-1,-1,-1):
-            row = rows[i]
+            ts,row = rows[i]
             raw_ctx = row.get("context")
             context = raw_ctx if type(raw_ctx) is int and 0<=raw_ctx<=MAX_INT else 0
             rate = rates(row.get("model"),context,row.get("cacheTtl"))
             known = rate is not None and rate[3] is not None and following is not None
-            self.times.append(usage.seconds(row))
+            self.times.append(ts)
             self.send.append(rate[3]+following if known else None)
             # Nothing sent before a compaction is read by the step after it.
             following = 0.0 if row.get("afterCompaction") else following+rate[2] if known else None
-        for values in (self.times,self.send):
-            values.reverse()
+        self.times.reverse()
+        self.send.reverse()
 
     def price(self,size,at):
         """USD for a result recorded at this time, or None when it cannot be known."""
@@ -139,22 +149,31 @@ def idle(steps):
     return count,extra,unpriced
 
 
-def ceiling(steps,limit,kept):
-    """Replay one session's context growth, compacting at limit. Reading, writing and summaries only."""
-    context,total,compactions,previous = 0,0.0,0,None
+def _prepare_ceiling(steps):
+    prepared = []
+    previous = None
     for row in steps:
         values = _counters(row)
         if values is None:
             continue
-        real = sum(values)
-        rate = rates(row.get("model"),real,row.get("cacheTtl"))
+        real = values[0] + values[1] + values[2]
+        model = row.get("model")
+        ttl = row.get("cacheTtl")
+        rate = rates(model,real,ttl)
         if rate is None or rate[3] is None:
             return None
-        grown = real if previous is None else max(0,real-previous)
-        if previous is not None and row.get("afterCompaction"):
-            grown = 0
+        grown = real if previous is None else (0 if row.get("afterCompaction") else max(0,real-previous))
         previous = real
-        price = rates(row.get("model"),context+grown,row.get("cacheTtl"))
+        prepared.append((grown,model,ttl))
+    return prepared
+
+
+def _ceiling_prepared(prepared,limit,kept):
+    if prepared is None:
+        return None
+    context,total,compactions = 0,0.0,0
+    for grown,model,ttl in prepared:
+        price = rates(model,context+grown,ttl)
         total += (context*price[2]+grown*price[3])/1_000_000
         context += grown
         if context>=limit:
@@ -165,32 +184,53 @@ def ceiling(steps,limit,kept):
     return total,compactions
 
 
+def ceiling(steps,limit,kept):
+    """Replay one session's context growth, compacting at limit. Reading, writing and summaries only."""
+    return _ceiling_prepared(_prepare_ceiling(steps),limit,kept)
+
+
 def load(folder,pattern="*.jsonl"):
     """Records by session. Output text is needed only for reads, so sizes replace the rest."""
     sessions = defaultdict(list)
-    for name in sorted(glob.glob(os.path.join(glob.escape(folder),pattern))):
+    loads = json.loads
+    if pattern == "*.jsonl":
+        try:
+            with os.scandir(folder) as it:
+                names = sorted(e.path for e in it if e.name.endswith(".jsonl") and not e.name.startswith("."))
+        except OSError:
+            names = []
+    else:
+        names = sorted(glob.glob(os.path.join(glob.escape(folder),pattern)))
+    for name in names:
         with open(name,encoding="utf-8",errors="replace") as file:
             for line in file:
                 try:
-                    row = json.loads(line)
+                    row = loads(line)
                 except (json.JSONDecodeError,ValueError,RecursionError):
                     continue
-                if not isinstance(row,dict):
+                if type(row) is not dict:
                     continue
                 output = row.get("output")
                 if isinstance(output,str):
-                    encoded = output.encode("utf-8","replace")
-                    row["size"] = len(encoded)
-                    row["mark"] = hash(output)
-                    if row.get("tool")=="read":
-                        row["output"] = encoded.decode("utf-8")
+                    if output.isascii():
+                        row["size"] = len(output)
+                        row["mark"] = hash(output)
+                        if row.get("tool")!="read":
+                            row.pop("output",None)
                     else:
-                        row.pop("output",None)
+                        encoded = output.encode("utf-8","replace")
+                        row["size"] = len(encoded)
+                        row["mark"] = hash(output)
+                        if row.get("tool")=="read":
+                            row["output"] = encoded.decode("utf-8")
+                        else:
+                            row.pop("output",None)
                 else:
                     row["size"] = None
                     row["mark"] = None
                     row.pop("output",None)
-                sessions[row.get("sessionID") if isinstance(row.get("sessionID"),str) else "unknown"].append(row)
+                sid = row.get("sessionID")
+                sessions[sid if isinstance(sid,str) else "unknown"].append(row)
     return sessions
 
 
@@ -226,13 +266,13 @@ def report(metrics_dir,sessions,compactions=(),*,ended=None):
     for session,rows in records.items():
         steps = sessions.get(session,[])
         latest = {}
-        compacted = ended.get(session,[])
+        compacted = sorted(ended.get(session,()))
         carry = Carry(steps)
-        for row in rows:
+        row_times = [usage.seconds(row) for row in rows]
+        for row,now in zip(rows,row_times):
             entry = totals[label(row)]
             entry["calls"] += 1
             entry["failed"] += row.get("failed") is True
-            now = usage.seconds(row)
             if row["size"] is None:
                 entry["unknown"] += 1
                 continue
@@ -241,15 +281,21 @@ def report(metrics_dir,sessions,compactions=(),*,ended=None):
             key = (tool_val if isinstance(tool_val,str) else repr(tool_val),
                    args_val if isinstance(args_val,str) else json.dumps(args_val,sort_keys=True,default=str))
             old = latest.get(key)
-            if old and old[0]==row["mark"] and not any(old[1]<at<=(now or 0) for at in compacted):
-                entry["repeats"] += 1
-            latest[key] = row["mark"],now or 0
+            now_val = now or 0
+            if old and old[0]==row["mark"]:
+                if not compacted:
+                    entry["repeats"] += 1
+                else:
+                    ci = bisect_right(compacted,old[1])
+                    if ci==len(compacted) or compacted[ci]>now_val:
+                        entry["repeats"] += 1
+            latest[key] = row["mark"],now_val
             price = carry.price(row["size"],now) if now is not None else None
             if price is None:
                 entry["unpriced"] += 1
             else:
                 entry["cost"] += price
-        total,seen = visible_again(rows,compacted)
+        total,seen = visible_again(rows,compacted,times=row_times)
         read_bytes += total
         again += seen
     print(lookups(metrics_dir))
@@ -267,12 +313,13 @@ def report(metrics_dir,sessions,compactions=(),*,ended=None):
     gaps = [idle(steps) for steps in sessions.values()]
     count,extra,unpriced = (sum(values) for values in zip(*gaps)) if gaps else (0,0.0,0)
     print(f"idle gaps that lost the cache: {count}\textra_est={money(None if count and unpriced==count else extra,unpriced)}")
-    after = [sum(usage.counters(r)) for steps in sessions.values() for r in steps if r.get("afterCompaction") and usage.counters(r)]
+    after = [sum(c) for steps in sessions.values() for r in steps if r.get("afterCompaction") and (c := usage.counters(r))]
     kept = int(statistics.median(after)) if after else KEPT
     print(f"compaction ceilings: (simulated from recorded growth; {kept} tokens kept, "
           f"{'recorded median' if after else 'assumed'}; ignores rules a summary loses)")
+    prepared = [_prepare_ceiling(steps) for steps in sessions.values()]
     for limit in CEILINGS:
-        results = [ceiling(steps,limit,kept) for steps in sessions.values()]
+        results = [_ceiling_prepared(p,limit,kept) for p in prepared]
         priced = [r for r in results if r]
         print(f"  {limit}\tcache_est={money(sum(r[0] for r in priced) if priced else None,len(results)-len(priced))}\t"
               f"compactions={sum(r[1] for r in priced) if priced else 'unknown'}")

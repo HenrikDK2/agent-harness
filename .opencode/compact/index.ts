@@ -72,6 +72,7 @@ const safeId = (id: string): string => id.replace(/[^a-zA-Z0-9._-]/g, "_")
 type ReadEvidence = {
   id: string
   hash: string
+  len?: number
   visible: boolean
   policy: boolean
   tool: string
@@ -430,6 +431,15 @@ export default Plugin.define({
     const available = new Map<string,string[]>()
     // Match reviewed OpenCode 2.5.1 prose exactly. Preserve custom descriptions
     // and future host instructions, even for tools with the same name.
+    const descHashes = new Map<string, string>()
+    const descHash = (text: string): string => {
+      const cached = descHashes.get(text)
+      if (cached !== undefined) return cached
+      const h = createHash("sha256").update(text).digest("hex")
+      if (descHashes.size >= 64) descHashes.clear()
+      descHashes.set(text, h)
+      return h
+    }
     const coreDescriptions = new Map<string, [string,string]>([
       ["read",["f32b56eed9b5c4f22f629e86740773a7fbd634b857631e832661a3d0b63970ad",
         "Read text, images, PDFs or directories (one entry per line). Text prefixes `1: ` etc. are reference only. Prefer one large read; page via offset/limit. Search large files with bin/agent find."]],
@@ -499,8 +509,7 @@ export default Plugin.define({
       // Replace OpenCode 2.5.1 prose for all models only when SHA-256 matches exactly.
       for (const [name,[hash,description]] of coreDescriptions) {
         const tool = event.tools[name]
-        if (typeof tool?.description === "string" &&
-            createHash("sha256").update(tool.description).digest("hex") === hash)
+        if (typeof tool?.description === "string" && descHash(tool.description) === hash)
           event.tools[name] = {...tool,description}
       }
       const choices = Object.keys(event.tools).filter(name=>optional.has(name))
@@ -867,7 +876,7 @@ export default Plugin.define({
             ...(diff && {output:{...diff.result.output,output:text}})} as typeof event.result
           setBounded(lastSavedChars,sessionID,(lastSavedChars.get(sessionID) ?? 0)+(diff?.original ?? output).length-text.length)
         } else if (key && id && !duplicate) {
-          setBounded(seen,key,{id,tool,command:agentRead ? command : undefined,hash:digest(output),pathHash,policy,span,visible:false})
+          setBounded(seen,key,{id,tool,command:agentRead ? command : undefined,hash:digest(output),len:output.length,pathHash,policy,span,visible:false})
         }
       } catch (error) {
         console.error(`[agent-compact] record write failed for ${sessionID}`, error)
@@ -979,7 +988,7 @@ export default Plugin.define({
             if (!part || typeof part !== "object") continue
             const entry = byId.get(part.id)
             if (entry && part.name === entry.tool && part.result?.type === "text" && typeof part.result.value === "string") {
-              entry.visible = entry.hash === digest(part.result.value)
+              entry.visible = (entry.len === undefined || entry.len === part.result.value.length) && entry.hash === digest(part.result.value)
               const span = entry.span
               if (entry.visible && entry.pathHash && span) {
                 const previous = covers.get(entry.pathHash) ?? []

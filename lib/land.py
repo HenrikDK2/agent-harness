@@ -3,7 +3,7 @@ import os
 from pathlib import Path
 import sys
 from resume import clean, read
-from store import git
+from artifacts import git
 
 
 def text(*args):

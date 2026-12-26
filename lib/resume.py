@@ -1,13 +1,7 @@
 """Reconcile branch evidence on demand. No saved verification across edits."""
-import json
-import os
-from pathlib import Path
-import shlex
-import re
-import sys
-from artifacts import directory, load
-from checks import adapter
-from store import digest, git
+import json, os, sys
+from artifacts import digest, directory, fast_git_info, git as _default_git, load
+git = _default_git
 
 
 def clean():
@@ -15,6 +9,9 @@ def clean():
 
 
 def verify(ledger,sha,command,key,session=""):
+    from pathlib import Path
+    import shlex
+    from checks import adapter
     root,head,branch = git("rev-parse","--show-toplevel","HEAD","--abbrev-ref","HEAD").decode().rstrip("\n").rsplit("\n",2)
     if not sha or sha!=head or not clean():
         raise ValueError("stale SHA or dirty worktree")
@@ -77,7 +74,8 @@ def recheck(ledger,sha):
 
 def read(path):
     try:
-        state = json.loads(Path(path).read_bytes().decode(errors="replace"))
+        with open(path,"rb") as fh:
+            state = json.loads(fh.read().decode(errors="replace"))
     except (ValueError,RecursionError) as error:
         raise ValueError(f"damaged ledger {path} ({error}); repair it, or start again with init --force") from None
     rounds = state.get("rounds") or [] if isinstance(state,dict) else None
@@ -102,22 +100,27 @@ def status(path):
 
 def current():
     """The ledger bin/agent branch uses for this worktree and branch; tests/startup.py compares both."""
-    common,branch = git("rev-parse","--git-common-dir","--abbrev-ref","HEAD").decode().rstrip("\n").rsplit("\n",1)
+    from pathlib import Path
+    import re
+    if git is _default_git and (info := fast_git_info()) is not None and info[2] is not None:
+        common_parent, branch = Path(info[1]).parent, info[2]
+    else:
+        common,branch = git("rev-parse","--git-common-dir","--abbrev-ref","HEAD").decode().rstrip("\n").rsplit("\n",1)
+        common_parent = Path(common).resolve().parent
     prefix = re.sub(rb"[^A-Za-z0-9._-]",b"_",branch.encode()).decode()[:120] or "unknown"
-    name = prefix+"-"+digest(branch)[:8]+".json"
-    return Path(common).resolve().parent/"target"/"agent"/"branches"/name
+    return common_parent/"target"/"agent"/"branches"/(prefix+"-"+digest(branch)[:8]+".json")
 
 
 def main():
     try:
-        state = status(sys.argv[1])
+        print(json.dumps(status(sys.argv[1]),ensure_ascii=False,separators=(",",":")))
     except (OSError,ValueError) as error:
         sys.exit(f"branch: {error}")
-    print(json.dumps(state,ensure_ascii=False,separators=(",",":")))
 
 
 def packet(folder,key):
-    head = git("rev-parse","--verify","HEAD").decode().strip()
+    info = fast_git_info() if git is _default_git else None
+    head = info[3] if info and info[3] is not None else git("rev-parse","--verify","HEAD").decode().strip()
     # PERF: CLI2 — read the ledger here instead of starting bin/agent branch and a second Python.
     try:
         ledger = status(current())
@@ -155,6 +158,7 @@ def packet(folder,key):
     if verified and not blockers:
         yield ("direct attestation: " if evidence.get("mode")=="direct" else "verified: ")+cmd
         if recorded:
+            import shlex
             yield "log: "+recorded+" --handoff "+shlex.quote(evidence["session"])
     yield "goal: "+str(ledger.get("claim",""))[:240]
     raw_paths = ledger.get("paths")

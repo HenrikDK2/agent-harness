@@ -16,7 +16,15 @@ const SKILL = /^ {2}<skill>\n[\s\S]*?\n {2}<\/skill>(?:\n|$)/
 
 type Part = {type?: string; text?: unknown}
 
-const hash = (text: string): string => createHash("sha256").update(text).digest("hex")
+const hashCache = new Map<string, string>()
+const hash = (text: string): string => {
+  const cached = hashCache.get(text)
+  if (cached !== undefined) return cached
+  const digest = createHash("sha256").update(text).digest("hex")
+  if (hashCache.size >= 64) hashCache.clear()
+  hashCache.set(text, digest)
+  return digest
+}
 
 /** Whether the list holds known skills and nothing else, not even text between them. */
 const onlyUnused = (list: string): boolean => {

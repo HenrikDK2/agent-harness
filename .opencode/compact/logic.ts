@@ -205,13 +205,15 @@ export const anchorNotices = (messages: readonly Message[], anchors: Notices, te
   return next
 }
 
-export const placeNotices = <M extends Message>(messages: readonly M[], anchors: Notices): (M | Message)[] =>
-  messages.flatMap((message, index) => {
+export const placeNotices = <M extends Message>(messages: readonly M[], anchors: Notices): (M | Message)[] => {
+  if (!anchors.size) return [...messages]
+  return messages.flatMap((message, index) => {
     const notice = anchors.get(index)
     if (!notice || notice.hash !== noticeHash(message)) return [message]
     return [message, ...notice.texts.map((text) => (
       { role: "user", content: [{ type: "text", text: `[agent-compact notice] ${text}` }] }))]
   })
+}
 
 const DIAGNOSTIC = /\b(?:error|warn(?:ing)?|fail(?:ed|ure)?|panic(?:ked)?|exception|traceback|denied|receipt)\b|log=|exit[=:]/i
 
@@ -445,15 +447,22 @@ function retainedTail(text: string, prior: string, recover: string, agentRead?: 
 
 // Keep both edges of each run as anchors. Only elide rows whose numbers and
 // entire contents match a visible span. Contained reads use retainedTail or diff.
+const digitsOf = (n: number): number => n < 10 ? 1 : n < 100 ? 2 : n < 1000 ? 3 : n < 10000 ? 4 : n < 100000 ? 5 : String(n).length
+
 export function trimOverlapRead(text: string, covers: readonly string[], recover: string): string | undefined {
   if (text.length < 400 || !covers.length) return
   const now = parseNumberedRead(text)
   if (!now) return
-  const rows = now.raw.map((line, i) => `${now.start+i}: ${line}`)
+  // PERF: COMP1 — compute elided lengths arithmetically and format only emitted rows in trimOverlapRead.
   const spans = covers.map(parseNumberedRead).filter((span): span is NumberedRead =>
     !!span && span.path === now.path).sort((a,b) => a.start - b.start)
   let cursor = now.start
   const out: string[] = []
+  const appendRange = (fromLine: number, toLineExcl: number) => {
+    const parts: string[] = []
+    for (let l = fromLine; l < toLineExcl; l++) parts.push(`${l}: ${now.raw[l - now.start]}`)
+    out.push(parts.join("\n"))
+  }
   for (const span of spans) {
     if (span.start <= now.start && span.end >= now.end) continue
     const end = Math.min(now.end, span.end)
@@ -463,16 +472,24 @@ export function trimOverlapRead(text: string, covers: readonly string[], recover
       while (line <= end && now.raw[line-now.start] === span.raw[line-span.start]) line++
       if (line - start >= 20) {
         const note = `[lines ${start+1}-${line-2}: see latest retained read ${span.start}-${span.end}; ${recover}]`
-        if (rows.slice(start+1-now.start, line-1-now.start).join("\n").length > note.length) {
-          out.push(rows.slice(cursor-now.start, start+1-now.start).join("\n"), note)
-          cursor = line-1
+        const fromIdx = start + 1 - now.start
+        const toIdx = line - 1 - now.start
+        let elidedLen = Math.max(0, toIdx - fromIdx - 1) // newlines between elided rows
+        const threshold = note.length
+        for (let k = fromIdx; k < toIdx && elidedLen <= threshold; k++) {
+          elidedLen += digitsOf(now.start + k) + 2 + now.raw[k]!.length
+        }
+        if (elidedLen > threshold) {
+          appendRange(cursor, start + 1)
+          out.push(note)
+          cursor = line - 1
         }
       }
       line++
     }
   }
   if (!out.length) return
-  out.push(rows.slice(cursor-now.start).join("\n"))
+  appendRange(cursor, now.end + 1)
   const result = now.header + out.join("\n") + now.footer
   if (text.length - result.length >= 400) return result
 }
@@ -487,7 +504,8 @@ function myersDiff(a: readonly string[], b: readonly string[], maxD = MAX_DIFF_E
   const trace: Int32Array[] = []
   let found = -1
   for (let d = 0; d <= limit; d++) {
-    trace.push(v.slice())
+    // PERF: COMP1 — copy only active diagonal window [-d..d] into Myers trace instead of full 2*limit+1 array.
+    trace.push(v.slice(limit - d, limit + d + 1))
     for (let k = -d; k <= d; k += 2) {
       const idx = limit + k
       const xStart = k === -d || (k !== d && v[idx - 1]! < v[idx + 1]!) ? v[idx + 1]! : v[idx - 1]! + 1
@@ -506,8 +524,8 @@ function myersDiff(a: readonly string[], b: readonly string[], maxD = MAX_DIFF_E
   for (let d = found; d > 0; d--) {
     const prev = trace[d]!
     const k = x - y
-    const prevK = k === -d || (k !== d && prev[limit + k - 1]! < prev[limit + k + 1]!) ? k + 1 : k - 1
-    const prevX = prev[limit + prevK]!
+    const prevK = k === -d || (k !== d && prev[d + k - 1]! < prev[d + k + 1]!) ? k + 1 : k - 1
+    const prevX = prev[d + prevK]!
     const prevY = prevX - prevK
     while (x > prevX && y > prevY) {
       x--; y--
@@ -555,11 +573,15 @@ function unifiedDiffStub(text: string, prior: string, recover: string): string |
   const midB = curr.raw.slice(prefix, curr.raw.length - suffix)
   const midOps = myersDiff(midA, midB)
   if (!midOps) return
-  const ops: DiffOp[] = [
-    ...base.raw.slice(0, prefix).map(line => ({ kind: "=" as const, text: line })),
-    ...midOps,
-    ...base.raw.slice(base.raw.length - suffix).map(line => ({ kind: "=" as const, text: line })),
-  ]
+  // PERF: COMP1 — trim unchanged prefix/suffix beyond DIFF_CTX and advance hunk positions in one O(N) pass.
+  const keepPrefix = Math.min(prefix, DIFF_CTX)
+  const skipPrefix = prefix - keepPrefix
+  const keepSuffix = Math.min(suffix, DIFF_CTX)
+  const ops: DiffOp[] = []
+  for (let i = skipPrefix; i < prefix; i++) ops.push({ kind: "=", text: base.raw[i]! })
+  for (let i = 0; i < midOps.length; i++) ops.push(midOps[i]!)
+  const suffixStart = base.raw.length - suffix
+  for (let i = suffixStart; i < suffixStart + keepSuffix; i++) ops.push({ kind: "=", text: base.raw[i]! })
   const changed: number[] = []
   for (let i = 0; i < ops.length; i++) if (ops[i]!.kind !== "=") changed.push(i)
   if (!changed.length) return
@@ -572,14 +594,17 @@ function unifiedDiffStub(text: string, prior: string, recover: string): string |
     else groups.push([lo, hi])
   }
   const hunks: string[] = []
+  let scanIdx = 0
+  let curOld = base.start + skipPrefix
+  let curNew = curr.start + skipPrefix
   for (const [lo, hi] of groups) {
-    let oldPos = base.start
-    let newPos = curr.start
-    for (let i = 0; i < lo; i++) {
-      const k = ops[i]!.kind
-      if (k !== "+") oldPos++
-      if (k !== "-") newPos++
+    while (scanIdx < lo) {
+      const k = ops[scanIdx++]!.kind
+      if (k !== "+") curOld++
+      if (k !== "-") curNew++
     }
+    const oldPos = curOld
+    const newPos = curNew
     let oldCount = 0
     let newCount = 0
     const body: string[] = []

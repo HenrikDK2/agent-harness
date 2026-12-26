@@ -20,6 +20,7 @@ import {
   isMutatingTool,
   isToolFailure,
   nativeReadRange,
+  placeNotices,
   setBounded,
   shouldCompact,
   CLOUD_THRESHOLD,
@@ -566,4 +567,56 @@ test("an insertion still yields a reversible diff, while a pure extension shows 
     assert.ok(stub && isDiffStub(stub))
     assert.equal(applyUnifiedDiffStub(base,stub),text)
   }
+})
+
+test("multi-hunk 2000-line diff stub bounds Myers trace copies, trimOverlapRead preserves digit boundaries, and empty-anchor placeNotices skips Map.get", () => {
+  const mk = (n: number, mut: Record<number, string> = {}) =>
+    `Read file src/big.ts, lines 1-${n}\n` +
+    Array.from({ length: n }, (_, i) => `${i + 1}: ${mut[i] ?? `const item_${i} = compute(${i}, "val");`}`).join("\n")
+  const base = mk(2000)
+  const mut: Record<number, string> = {}
+  for (let k = 0; k < 25; k++) mut[50 + k * 75] = `const updated_${k} = ${k};`
+  const next = mk(2000, mut)
+  const id = "c".repeat(32)
+  let int32Elems = 0
+  const origI32Slice = Int32Array.prototype.slice
+  Int32Array.prototype.slice = function (this: Int32Array, ...args: Parameters<Int32Array["slice"]>) {
+    const res = origI32Slice.apply(this, args)
+    int32Elems += res.length
+    return res
+  }
+  let stub: string | undefined
+  try {
+    stub = firstDelivery("read", undefined, { content: [{ type: "text", text: next }], metadata: { truncated: false } }, next, id, false, [base], base, 0)
+  } finally {
+    Int32Array.prototype.slice = origI32Slice
+  }
+  assert.ok(stub && isDiffStub(stub))
+  assert.equal(applyUnifiedDiffStub(base, stub), next)
+  assert.ok(int32Elems <= 4000, `expected <=4000 Int32Array elements copied, got ${int32Elems}`)
+
+  // trimOverlapRead across 1->2->3->4 digit line-number boundaries preserves anchors and exact byte savings.
+  const cover = mk(1100)
+  const overlap = `Read file src/big.ts, lines 80-1150\n` +
+    Array.from({ length: 1071 }, (_, i) => `${80 + i}: const item_${79 + i} = compute(${79 + i}, "val");`).join("\n")
+  const trimmed = trimOverlapRead(overlap, [cover], `bin/agent log read ${id} --kind record`)
+  assert.ok(trimmed && trimmed.includes("80: const item_79") && trimmed.includes("1100: const item_1099") && trimmed.includes("1150: const item_1149"))
+
+  // placeNotices fast path with empty anchors returns a fresh shallow copy without probing anchors.get().
+  const msgs = [{ role: "user", content: "hi" }, { role: "assistant", content: "ok" }]
+  let mapGets = 0
+  const origGet = Map.prototype.get
+  Map.prototype.get = function (this: Map<unknown, unknown>, key: unknown) {
+    mapGets++
+    return origGet.call(this, key)
+  }
+  let placed: typeof msgs
+  try {
+    placed = placeNotices(msgs, new Map())
+  } finally {
+    Map.prototype.get = origGet
+  }
+  assert.equal(mapGets, 0)
+  assert.notEqual(placed, msgs)
+  assert.deepEqual(placed, msgs)
 })

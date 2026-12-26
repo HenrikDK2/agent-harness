@@ -1,24 +1,30 @@
 """One direct argv, merged streams, bounded disk and elapsed time."""
 from contextlib import contextmanager
-import fcntl
-import hashlib
 import math
 import os
-import re
 from pathlib import Path
-import selectors
 import signal
-import stat
-import subprocess
 import sys
 import time
 import artifacts
-import cargo
-import digest
 import reuse
 from checks import adapter, summary
-from resume import clean
-from store import git, workfile
+from artifacts import fast_git_info, git
+
+
+def _head_sha(root=None):
+    info = fast_git_info(root)
+    if info is not None and info[3] is not None:
+        return info[3]
+    return git("rev-parse","--verify","HEAD").decode().strip()
+
+
+def _is_clean(snap):
+    known = snap.get("clean") if isinstance(snap, dict) else None
+    if known is not None:
+        return known
+    from resume import clean
+    return clean()
 
 
 def authorize(argv,fmt,*,settings=None):
@@ -33,6 +39,7 @@ def authorize(argv,fmt,*,settings=None):
 
 def below(pid):
     """Every process started under this one, so that stopping Cargo also stops its tests."""
+    import subprocess
     rows = subprocess.run(["ps","-A","-o","pid=,ppid="],capture_output=True,text=True).stdout.split("\n")
     children = {}
     for row in rows:
@@ -134,6 +141,8 @@ def _cargo_lock(argv):
     if not _wants_cargo_lock(argv):
         yield
         return
+    import fcntl
+    import stat
     lock_dir = artifacts.cache_home()/"agent-logs"
     fd = -1
     locked = False
@@ -171,6 +180,9 @@ def stream(argv,out,seconds,meta,*,own=True,echo=None):
 
 
 def _stream_unlocked(argv,out,seconds,meta,*,own=True,echo=None):
+    import hashlib
+    import selectors
+    import subprocess
     h = hashlib.sha256()
     size = lines = 0
     last = b""
@@ -216,7 +228,7 @@ def _stream_unlocked(argv,out,seconds,meta,*,own=True,echo=None):
 
 def _cached_hit(inputs,root):
     hit = reuse.lookup(inputs,root=root)
-    if hit and (artifacts.directory()/(hit["log"]+".json")).is_file():
+    if hit and (artifacts.directory(root=root)/(hit["log"]+".json")).is_file():
         return hit
     return {}
 
@@ -225,7 +237,9 @@ def capture(argv,seconds,fmt="cargo-test",*,force=False):
     for number in (signal.SIGTERM,signal.SIGHUP):
         signal.signal(number,ended)    # leave through stop(), not over it
     root = reuse.repo_root()
-    settings = reuse.config(root)
+    head_info = fast_git_info(root)
+    head_before = head_info[3] if head_info is not None else None
+    settings = reuse.config(root, head=head_before)
     kind = authorize(argv,fmt,settings=settings)
     if not math.isfinite(seconds) or not 0<seconds<=86400:
         raise ValueError("timeout must be positive and at most 86400 seconds")
@@ -234,14 +248,16 @@ def capture(argv,seconds,fmt="cargo-test",*,force=False):
     if not force and (hit := _cached_hit(inputs,root)):
         return 0,[f'PASS already passed at {hit["sha"]} log={hit["log"]}',
                   "not run: same files, command and environment; --force reruns"]
-    meta = dict(argv=argv,cwd=os.getcwd(),sha=git("rev-parse","--verify","HEAD").decode().strip(),
-                timeout=False,started=time.time(),format=kind,complete=False,clean=clean())
-    out = artifacts.staging()
+    meta = dict(argv=argv,cwd=os.getcwd(),sha=head_before or _head_sha(root),
+                timeout=False,started=time.time(),format=kind,complete=False,clean=_is_clean(snap))
+    out = artifacts.staging(root=root)
     raw = Path(out.name)
     try:
         with out:
             stream(argv,out,seconds,meta)
         if argv[0]=="bin/run" and not meta["timeout"] and not meta["signal"]:
+            import hashlib, re
+            from store import workfile
             # This wrapper abbreviates output even on failure. Never parse its
             # one-line success as the child process's verification evidence.
             report = raw.read_bytes()
@@ -259,8 +275,13 @@ def capture(argv,seconds,fmt="cargo-test",*,force=False):
                             bytes=len(data),lines=data.count(b"\n")+int(bool(data and not data.endswith(b"\n"))))
             elif not meta["exit"]:
                 raise ValueError("missing fresh wrapper log")
-        meta["clean"] = meta["clean"] and clean() and git("rev-parse","HEAD").decode().strip()==meta["sha"]
-        evidence = cargo.summarize(raw,meta) if kind=="cargo-test" else summary(raw,kind,meta)
+        post_inputs = reuse.fingerprint(argv,"run",root=root,settings=settings,snapshot=snap) if inputs else None
+        meta["clean"] = meta["clean"] and _is_clean(snap if inputs else None) and _head_sha(root)==meta["sha"]
+        if kind=="cargo-test":
+            import cargo
+            evidence = cargo.summarize(raw,meta)
+        else:
+            evidence = summary(raw,kind,meta)
         key = artifacts.publish(raw,meta,verified=True)
     except (OSError,ValueError) as error:
         raise ValueError(f"capture incomplete exit={meta.get('exit','unknown')}: {error}") from error
@@ -268,7 +289,7 @@ def capture(argv,seconds,fmt="cargo-test",*,force=False):
         raw.unlink(missing_ok=True)
     code = meta["exit"]
     rc = 124 if meta["timeout"] else 128-code if code<0 else code or (0 if meta["status"]=="PASS" else 3)
-    if inputs and reuse.fingerprint(argv,"run",root=root,settings=settings,snapshot=snap)==inputs:    # unchanged while it ran
+    if inputs and post_inputs==inputs:    # unchanged while it ran
         reuse.record(inputs,not rc,reuse.at(meta["sha"],meta["clean"]),key,root=root)
     return rc,[f'{meta["status"]} log={key} exit={code} signal={meta["signal"]} complete=true',
                f'{meta["sha"]} passed={meta["passed"]} failed={meta["failed"]} ignored={meta["ignored"]} warnings={meta["warnings"]}',
@@ -280,7 +301,9 @@ def check(argv,seconds=0,*,raw=False,force=False):
     if os.environ.get("OPENCODE_SESSION_ID") and os.environ.get("AGENT_ROLE") not in ("worker","runner"):
         raise ValueError("runner only")
     root = reuse.repo_root()
-    settings = reuse.config(root)
+    head_info = fast_git_info(root)
+    head_before = head_info[3] if head_info is not None else None
+    settings = reuse.config(root, head=head_before)
     cargo_check = argv[:1]==["cargo"] and adapter(argv) in ("cargo-test","build","nextest")
     if not cargo_check and not reuse.bound(argv,settings):
         raise ValueError("takes cargo test, build, check, clippy, nextest run or a committed .agent-checks.json command")
@@ -307,7 +330,7 @@ def check(argv,seconds=0,*,raw=False,force=False):
     # Never a receipt: these checks run on unfinished work.
     meta = dict(argv=argv,cwd=os.getcwd(),sha="",timeout=False,started=time.time(),
                 format="cargo",complete=False,clean=False,status="UNVERIFIED")
-    out = artifacts.staging()
+    out = artifacts.staging(root=root)
     path = Path(out.name)
     try:
         with out:
@@ -318,13 +341,14 @@ def check(argv,seconds=0,*,raw=False,force=False):
     finally:
         path.unlink(missing_ok=True)
     code = 124 if meta["timeout"] else 128-meta["exit"] if meta["exit"]<0 else meta["exit"]
+    import digest
     rows = digest.report(text,argv,code,key)
     if inputs and reuse.fingerprint(argv,"check",root=root,settings=settings,snapshot=snap)==inputs:
         try:
-            head = git("rev-parse","HEAD").decode().strip()
+            head = _head_sha(root)
         except ValueError:
             head = "unborn"
-        reuse.record(inputs,not code,reuse.at(head,clean()),key,root=root)
+        reuse.record(inputs,not code,reuse.at(head,_is_clean(snap)),key,root=root)
     if raw:
         sys.stderr.write(f"[{' '.join(argv[:2])}: {rows[0]}]\n")
     else:

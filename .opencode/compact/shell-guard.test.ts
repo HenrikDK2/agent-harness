@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { checkShellCommand, checkInspection, supportedCheck, wrappedCargo } from "./shell-guard.ts"
+import { checkShellCommand, checkInspection, fillNames, supportedCheck, wrappedCargo } from "./shell-guard.ts"
 
 test("runs read-only inspection that the output cap bounds", () => {
   for (const cmd of [
@@ -509,4 +509,42 @@ test("pytest capture excludes configuration overrides, plugins and explicit outp
       assert.equal(wrappedCargo("bin/agent run --format check -- "+command),undefined,command)
     }
   }
+})
+
+test("fillNames fast path skips '='-free commands with 0 regex/slice calls and sticky scanning bounds slices on multi-stage redirects", () => {
+  const plain = "git status && cargo test -p core"
+  const longChain = Array.from({ length: 15 }, (_, i) => `echo step_${i} >/dev/null`).join(" && ") + " && cat > out.txt <<EOF\nhi\nEOF"
+  const origSlice = String.prototype.slice
+  const origExec = RegExp.prototype.exec
+  let plainSlices = 0
+  let plainExecs = 0
+  let chainSlices = 0
+  String.prototype.slice = function (this: string, ...args: Parameters<String["slice"]>) {
+    plainSlices++
+    return origSlice.apply(this, args)
+  }
+  RegExp.prototype.exec = function (this: RegExp, input: string) {
+    plainExecs++
+    return origExec.call(this, input)
+  }
+  try {
+    assert.equal(fillNames(plain), plain)
+  } finally {
+    String.prototype.slice = origSlice
+    RegExp.prototype.exec = origExec
+  }
+  assert.equal(plainSlices, 0)
+  assert.equal(plainExecs, 0)
+  assert.equal(fillNames("F=src/a.py; sed -i s/a/b/ $F"), "F=src/a.py; sed -i s/a/b/ src/a.py")
+  String.prototype.slice = function (this: string, ...args: Parameters<String["slice"]>) {
+    chainSlices++
+    return origSlice.apply(this, args)
+  }
+  try {
+    assert.deepEqual(checkInspection("shell", { command: longChain }, true), { blocked: false, files: ["out.txt"] })
+  } finally {
+    String.prototype.slice = origSlice
+  }
+  assert.ok(chainSlices <= 60, `expected <=60 slice calls, got ${chainSlices}`)
+  assert.equal(checkInspection("shell", { command: longChain }, false).blocked, true)
 })

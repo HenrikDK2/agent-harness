@@ -154,6 +154,52 @@ class Storms(unittest.TestCase):
     def test_arguments_and_fallback(self):
         self.assertIn("unexpected metrics argument",self.report([],"--bogus",rc=2))
 
+    def test_metrics_and_usage_work_bounds(self):
+        import io
+        from unittest.mock import patch
+        import metrics
+        rows = [
+            dict(ts=f"2026-01-01T00:{i//60:02d}:{i%60:02d}Z", sessionID=f"s{i%4}", branch="main",
+                 model="anthropic/claude-sonnet-5-6", input=100, output=20, cacheRead=50_000,
+                 cacheWrite=500, context=50_600, maskedChars=10)
+            for i in range(40)
+        ]
+        # 1. usage.walk parses timestamps at most once per step and counters once per step.
+        with patch.object(usage, "seconds", wraps=usage.seconds) as sec_fn, \
+             patch.object(usage, "counters", wraps=usage.counters) as cnt_fn:
+            sess_rows = [r for r in rows if r["sessionID"] == "s0"]
+            out = list(usage.walk(sess_rows))
+            self.assertEqual(len(out), len(sess_rows))
+            self.assertLessEqual(sec_fn.call_count, len(sess_rows))
+            self.assertEqual(cnt_fn.call_count, len(sess_rows))
+        # 2. Default metrics extracts each step row once and skips full summarize(); --sessions calls summarize() once per session.
+        with tempfile.TemporaryDirectory() as tmp:
+            mdir = Path(tmp)/"metrics"
+            bdir = Path(tmp)/"branches"
+            mdir.mkdir(); bdir.mkdir()
+            (mdir/"steps.jsonl").write_text("".join(json.dumps(r)+"\n" for r in rows))
+            with patch.object(metrics, "_extract_row", wraps=metrics._extract_row) as ext_fn, \
+                 patch.object(metrics, "summarize", wraps=metrics.summarize) as sum_fn, \
+                 patch.object(sys, "argv", ["metrics", str(mdir), str(bdir)]), \
+                 patch.object(sys, "stdout", io.StringIO()):
+                metrics.main()
+                self.assertEqual(ext_fn.call_count, len(rows))
+                self.assertEqual(sum_fn.call_count, 0)
+            with patch.object(metrics, "summarize", wraps=metrics.summarize) as sum_fn, \
+                 patch.object(sys, "argv", ["metrics", str(mdir), str(bdir), "--sessions"]), \
+                 patch.object(sys, "stdout", io.StringIO()):
+                metrics.main()
+                self.assertEqual(sum_fn.call_count, 4)
+        # 3. Legacy zero values for compacted/stuck must not be counted as invalid fields.
+        b = metrics.new_bucket()
+        metrics.add_row(b, dict(
+            model="anthropic/claude-sonnet-5-6", input=10, output=5, cacheRead=100,
+            cacheWrite=0, context=110, maskedChars=0, compacted=0, stuck=0,
+        ))
+        self.assertEqual(b["bad_fields"], 0)
+        self.assertEqual(b["comp"], 0)
+        self.assertEqual(b["stuck"], 0)
+
 
 if __name__=="__main__":
     unittest.main()
