@@ -32,7 +32,7 @@ def replay(root: Path, work: Path) -> None:
     call("git","init","-q")
     harness = repo/".agent-harness"
     harness.mkdir()
-    for name in ("bin","docs","AGENTS.md.template",".opencode","install.sh"):
+    for name in ("bin","docs","AGENTS.md.template",".opencode","skills","install.sh"):
         (harness/name).symlink_to(root/name)
     call("sh",".agent-harness/install.sh","--opencode")
     (repo/".gitignore").write_text("target/\nnode_modules/\nCargo.lock\n.agent-harness\n.opencode\n")
@@ -92,23 +92,24 @@ def replay(root: Path, work: Path) -> None:
     module = repo/"node_modules/@opencode/plugin"
     module.mkdir(parents=True)
     (module/"index.js").write_text("exports.Plugin = {define: x => x};\n")
-    # Discard the transcript and process. Keep only the first stub and the task keyword.
+    # Exercise first-delivery reduction and record recovery via bin/agent log read.
     stub = call("node","--input-type=module","-e",'''
         import plugin from "./.opencode/compact/index.ts"
         const hooks = {}, hook = (key,fn)=>{hooks[key]=fn}
         const close = await plugin.setup({tool:{hook},session:{hook},event:{subscribe:()=>[]}})
-        const sessionID = "fixture", parts = []
-        for(let i=0;i<15;i++){
-          const output = (i===0?"stride 42":"other")+"λ".repeat(600)
-          const part = {type:"tool-result",id:String(i),tool:"read",output}
-          await hooks["execute.after"]({id:part.id,tool:"read",sessionID,status:"completed",result:{content:output}})
-          parts.push(part)
+        const sessionID = "fixture"
+        const lines = Array.from({length: 500}, (_, i) => i === 0 ? "stride 42 a.txt" : `src/item-${i}.txt`)
+        const output = lines.join("\\n") + "\\n"
+        const event = {
+          id: "call-1", tool: "shell", sessionID, status: "completed",
+          input: { command: "git ls-files" },
+          result: { content: [{ type: "text", text: output }], metadata: { exit: 0, truncated: false } },
         }
-        await hooks.context({sessionID,messages:[{parts}]})
-        console.log(parts[0].output)
+        await hooks["execute.after"](event)
+        console.log(event.result.content[0].text)
         close()
-    ''').splitlines()[-1]
-    assert stub.startswith(b"[masked")
+    ''')
+    assert b"log read " in stub and b"--kind record" in stub
     start = time.perf_counter()
     match = re.search(rb"log read ([a-f0-9]{32})",stub)
     recovery = []

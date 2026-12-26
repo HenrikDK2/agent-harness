@@ -11,7 +11,7 @@ The topic is what comes after `/grill-me`. If nothing does, take it from the con
 
 ## Before every question: read the current docs
 
-Do this before the first question, and again each time the talk moves to a new part of the topic. Never skip it because you think you know.
+Do this directly (no subagents) before the first question, and again each time the talk moves to a new part of the topic. Never skip it because you think you know.
 
 1. **Open the index** of the project's documents and list the pages that could touch this part. Search for the thing itself and for the job it does: what the project already has may carry a name of its own.
 2. **Read those pages in full**, not only their titles or search hits. A page you saw in a list and did not open counts as not read. Include earlier decisions, specs and what was turned down.
@@ -27,7 +27,7 @@ If the user points out something you missed, read it at once, say what it change
 ## Each turn
 
 1. **React** to the last answer in a sentence or two: what it settles, what it rules out, or why you disagree.
-2. **Ask one question with the question tool** (`AskUserQuestion`), never as plain text. Only one question a turn. It must make sense by itself, as the user may see only the dialog: put what you found into the question.
+2. **Ask one question with the host's question tool**, never as plain text. Only one question a turn. It must make sense by itself, as the user may see only the dialog: put what you found into the question.
 3. **Give two to four options that really differ.** In each description: what it gets, what it costs, in plain words. Include one the user may not have thought of, or one that does less, when it is a serious choice.
 4. **Recommend one.** Put it first, end its label with "(Recommended)", and let its description say why it wins.
 

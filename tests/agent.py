@@ -124,7 +124,7 @@ class Consumer(unittest.TestCase):
         self.call("git","init","-q")
         harness = self.repo/".agent-harness"
         harness.mkdir()
-        for name in ("bin","docs","AGENTS.md.template",".opencode"):
+        for name in ("bin","docs","AGENTS.md.template",".opencode","skills"):
             (harness/name).symlink_to(ROOT/name)
         self.call("sh",ROOT/"install.sh","--opencode")
         (self.repo/".gitignore").write_text(".agent-harness\n.opencode\n.claude\n.agents\nCLAUDE.md\nAGENTS.md\ntarget/\n")

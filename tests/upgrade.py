@@ -24,7 +24,7 @@ def snapshot(upstream: Path) -> None:
     """Commit this working tree there, so the tests also run before commit."""
     run(upstream,"git","rm","-qr",".")
     for name in run(ROOT, "git", "ls-files", "-z", "--cached", "--others", "--exclude-standard").decode().split("\0"):
-        if name:
+        if name and os.path.lexists(ROOT/name):
             dest = upstream/name
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT/name, dest, follow_symlinks=False)

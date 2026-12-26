@@ -159,5 +159,35 @@ class NoBindings(Project):
         self.assertFalse(check())
 
 
+class EdgeCases(Project):
+    config = {
+        "never": [command("docs_check")],
+        "checks": [
+            {"run": command("test_a"), "only": ["src.py", "test_a.py"], "comments": COMMENTS},
+        ],
+    }
+
+    def test_never_raw_uncommitted_and_assume_unchanged(self):
+        def run_check(*args):
+            return subprocess.run([str(AGENT), *args], cwd=self.root, env=self.env,
+                                  capture_output=True, text=True, check=True).stdout
+        # never: True must never reuse.
+        self.assertNotIn("already passed", run_check("run", "--format", "check", "--", *command("docs_check")))
+        self.assertNotIn("already passed", run_check("run", "--format", "check", "--", *command("docs_check")))
+        # --raw must bypass reuse cache.
+        self.assertNotIn("already passed", run_check("check", "--", *command("test_a")))
+        self.assertIn("already passed", run_check("check", "--", *command("test_a")))
+        self.assertNotIn("already passed", run_check("check", "--raw", "--", *command("test_a")))
+        # Uncommitted .agent-checks.json must still invalidate when modified.
+        self.write(".agent-checks.json", json.dumps({"checks": []}))
+        self.assertNotIn("already passed", run_check("check", "--", *command("test_a")))
+        self.git("checkout", "--", ".agent-checks.json")
+        self.assertIn("already passed", run_check("check", "--", *command("test_a")))
+        # --assume-unchanged files must not fool reuse snapshot.
+        self.git("update-index", "--assume-unchanged", "src.py")
+        self.write("src.py", "def double(n):\n    return n + n\n")
+        self.assertNotIn("already passed", run_check("check", "--", *command("test_a")))
+
+
 if __name__=="__main__":
     unittest.main()

@@ -16,7 +16,7 @@ For OpenCode:
 curl -fsSL https://raw.githubusercontent.com/HenrikDK2/agent-harness/main/install.sh | sh -s -- --opencode
 ```
 
-Edit `AGENTS.md` to define your project's rules and commands.
+Pass `--global` to install only the global `~/.gemini` hooks and `~/.config/agent-harness` clone without modifying a repo. Edit `AGENTS.md` to define your project's rules and commands.
 
 ## Update
 

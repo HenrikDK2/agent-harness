@@ -16,7 +16,7 @@ Cargo and [committed](../../agents/rules/checks.md#project-bindings) checks of w
 
 Cut results name odd hidden lines or failures. Edits that break syntax add `new syntax error: PATH:LINE`.
 
-[Update](../../../README.md#install) migrates stock permissions. Apply reported differences to custom policies without widening access, then restart OpenCode.
+[Update](../../../README.md#update) migrates stock permissions. Apply reported differences to custom policies without widening access, then restart OpenCode.
 
 On supported hosts, optional schemas stay in host order. `bin/agent tools search models` lists candidates; `bin/agent tools load opencode_models` selects one callable tool per session and role after permission checks.
 

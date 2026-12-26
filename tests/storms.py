@@ -98,7 +98,7 @@ class Storms(unittest.TestCase):
             line = next(l for l in pages.splitlines() if key in l and "$" in l)
             for amount in (fresh,out):
                 self.assertIn(f"${amount:.2f}",line,key)
-            self.assertIn(f"${read:.2f}" if round(read,2)==read else f"${read:.3f}",pages,key)
+            self.assertIn(f"${read:.2f}" if round(read,2)==read else f"${read:.3f}",line,key)
 
     def test_tool_use(self):
         def step(minute,context,**extra):

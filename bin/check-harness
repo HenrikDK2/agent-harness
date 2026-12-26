@@ -9,7 +9,7 @@ cd "$root"
 echo "check-harness: $root"
 
 # 1. Shell syntax checks
-for f in bin/branch bin/agent bin/harness-doctor bin/sync-harness bin/check-harness install.sh; do
+for f in bin/branch bin/agent bin/harness-doctor bin/sync-harness bin/check-harness install.sh tests/all.sh; do
     [ -f "$f" ] && sh -n "$f"
 done
 echo "ok: shell syntax"
@@ -36,7 +36,7 @@ start() { # name, command...
     jobs="$jobs $!:$name"
 }
 start agent python3 -B tests/parallel.py tests/agent.py
-for name in startup storms upgrade reuse; do
+for name in startup storms upgrade reuse capture_perf retrieval_perf policy_perf; do
     start "$name" python3 -B "tests/$name.py"
 done
 failed=
@@ -51,10 +51,6 @@ for job in $jobs; do
     fi
 done
 [ -z "$failed" ] || { echo "failed:$failed" >&2; exit 1; }
-# These measure time, so they run alone.
-for name in capture_perf retrieval_perf policy_perf; do
-    python3 -B "tests/$name.py"
-done
 
 # 3. Docs, links, reachability, word budgets, stale roles, config/number parity, and CLI smoke tests
 python3 - <<'PY'
@@ -133,8 +129,14 @@ for role, (limit, names) in role_reads.items():
 # Links + reachability from docs/agents/README.md
 docs_all = sorted((root / "docs").rglob("*.md"))
 md_all = sorted(set(md_docs) | set(docs_all)) + [root / "README.md"]
+extra_link_docs = (
+    ([root / "AGENTS.md.template"] if (root / "AGENTS.md.template").is_file() else [])
+    + sorted((root / "skills").rglob("*.md"))
+    + sorted((root / ".opencode/commands").glob("*.md"))
+)
+link_docs = md_all + extra_link_docs
 graph = {}
-for f in md_all:
+for f in link_docs:
     rf = f.resolve()
     graph[rf] = set()
     text = f.read_text(encoding="utf-8")
@@ -180,7 +182,7 @@ def anchors(path):
 
 # bin/run is an optional wrapper of the consuming project.
 own_paths = {"bin/run"}
-for f in md_all:
+for f in link_docs:
     text = f.read_text(encoding="utf-8")
     for href, anchor in re.findall(r"\]\(([^)#\s]*)#([^)\s]+)\)", text):
         target = f if not href else f.parent / href
@@ -194,8 +196,8 @@ for f in md_all:
 # Performance invariants: one entry per PERF marker ID, and each line link lands on its marker.
 invariants = root / "docs/architecture/performance-invariants.md"
 markers = {}
-for f in [root / "bin/agent", root / "bin/branch", *sorted((root / "bin/retrieval").glob("*.py")),
-          *sorted((root / "tests").glob("*.py"))]:
+for f in [root / "bin/agent", root / "bin/branch", root / "bin/harness-doctor", root / "bin/claude-lookups.mjs",
+          *sorted((root / "bin/retrieval").glob("*.py")), *sorted((root / "tests").glob("*.py"))]:
     for lineno, line in enumerate(f.read_text(encoding="utf-8").splitlines(), 1):
         for ident in re.findall(r"PERF: ([A-Z]+\d+)", line):
             markers.setdefault(ident, []).append((f.resolve(), lineno))
@@ -211,6 +213,16 @@ for entry in re.split(r"(?m)^## ", invariants.read_text(encoding="utf-8"))[1:]:
         for n in map(int, listed):
             if not any(p == target and abs(m - n) <= 3 for i in ids for p, m in markers.get(i, [])):
                 errors.append(f"performance invariant {title}: no PERF marker near {href}:{n}")
+    guard = next((l for l in body.splitlines() if l.startswith("- **Guard:**")), "")
+    for label, href, start in re.findall(r"\[`([^`]+)`\]\(([^)#]+)#L(\d+)\)", guard):
+        target = (invariants.parent / href).resolve()
+        if not target.is_file():
+            errors.append(f"performance invariant {title}: missing guard target {href}")
+            continue
+        lines = target.read_text(encoding="utf-8").splitlines()
+        n = int(start)
+        if not (1 <= n <= len(lines)) or not any(p == target and abs(m - n) <= 3 for i in ids for p, m in markers.get(i, [])):
+            errors.append(f"performance invariant {title}: guard link {href}:{n} does not match a PERF marker")
 for ident in sorted(documented ^ set(markers)):
     errors.append(f"performance invariant {ident}: marker and documentation entry do not match")
 
@@ -418,16 +430,16 @@ if shutil.which("node"):
 # Number parity (compaction ceilings, 400 lines / 8,000 bytes tool caps)
 logic_text = (root / ".opencode/compact/logic.ts").read_text(encoding="utf-8")
 agent_text = (root / "bin/agent").read_text(encoding="utf-8")
-shared_text = (root / "docs/agents/rules/shared.md").read_text(encoding="utf-8")
 opencode_doc = (root / "docs/agents/providers/opencode.md").read_text(encoding="utf-8")
 branch_text = (root / "bin/branch").read_text(encoding="utf-8")
 metrics_text = (root / "bin/retrieval/metrics.py").read_text(encoding="utf-8")
 install_text = (root / "install.sh").read_text(encoding="utf-8")
+claude_cfg_sources = install_text + (root / "bin/local-compaction.mjs").read_text(encoding="utf-8")
 for name, number, setting in (("THRESHOLD", "300_000", "autoCompactWindow: 300000"),
-                              ("CLOUD_THRESHOLD", "400_000", '"autoCompactWindow": 400000'), ("GPT_THRESHOLD", "250_000", "")):
+                              ("CLOUD_THRESHOLD", "400_000", '"autoCompactWindow": 400000'), ("GPT_THRESHOLD", "250_000", None)):
     if f"const {name} = {number}" not in logic_text or number not in opencode_doc:
         errors.append(f"number parity mismatch: {name} is not {number} in logic.ts and opencode.md")
-    if setting not in install_text + (root / "bin/local-compaction.mjs").read_text(encoding="utf-8"):
+    if setting is not None and setting not in claude_cfg_sources:
         errors.append(f"number parity mismatch: Claude Code does not set {setting}")
 if "HAIKU_THRESHOLD = 90_000" not in logic_text or "90_000" not in opencode_doc or "90_000" not in metrics_text:
     errors.append("number parity mismatch: 90k Haiku cliff threshold")
@@ -487,6 +499,8 @@ with tempfile.TemporaryDirectory() as td:
 
     for bad_cmd in (
         [branch_bin, "--branch", "a", "init", "--force", "c", "t", "--bogus"],
+        [branch_bin, "--branch", "a", "init", "--force", "--items", "0", "c", "t"],
+        [branch_bin, "--branch", "a", "round", "--bogus", "worker", "CHECKPOINT", "m"],
         [branch_bin, "--branch", "a", "round", "--sha", "", "worker", "CHECKPOINT", "m"],
         [branch_bin, "--branch", "a", "round", "--sha", "-foo", "worker", "CHECKPOINT", "m"],
         [branch_bin, "--branch", "a", "round", "--sha", 'abc"def', "worker", "CHECKPOINT", "m"],
@@ -525,6 +539,81 @@ with tempfile.TemporaryDirectory() as td:
         or "open_reject_sha" in dc
     ):
         errors.append(f"bin/branch awk fallback mismatch: {dc}")
+
+    # Awk fallback must also cleanly update a ledger created by Python (pretty/spaced JSON + del_cursor).
+    subprocess.run([branch_bin, "--branch", "py2awk", "init", "c", "t"], cwd=td, check=True, stdout=subprocess.DEVNULL)
+    subprocess.run([branch_bin, "--branch", "py2awk", "round", "--sha", "111aaaa", "reviewer", "REJECT", "fix"], cwd=td, check=True, stdout=subprocess.DEVNULL)
+    subprocess.run([str(nopy), "--branch", "py2awk", "round", "--sha", "222bbbb", "--clears", "111aaaa", "reviewer", "ACCEPT", "ok"], cwd=td, check=True, stdout=subprocess.DEVNULL)
+    d_p2a = json.loads(subprocess.check_output([str(nopy), "--branch", "py2awk", "status"], cwd=td, text=True))
+    if "open_reject_sha" in d_p2a or d_p2a.get("accepted_sha") != "222bbbb" or len(d_p2a.get("rounds", [])) != 2:
+        errors.append(f"bin/branch awk fallback on Python ledger failed: {d_p2a}")
+
+    # bin/branch prune-remotes (dry-run and --apply against a local bare remote)
+    bare = tmp / "remote.git"
+    subprocess.run(["git", "init", "--bare", "-q", str(bare)], check=True)
+    pwork = tmp / "pwork"
+    pwork.mkdir()
+    subprocess.run(["git", "-C", str(pwork), "init", "-q", "-b", "main"], check=True)
+    (pwork / "f.txt").write_text("v1\n")
+    subprocess.run(["git", "-C", str(pwork), "add", "f.txt"], check=True)
+    subprocess.run(["git", "-C", str(pwork), "-c", "user.name=T", "-c", "user.email=t@t", "commit", "-qm", "c1"], check=True)
+    subprocess.run(["git", "-C", str(pwork), "remote", "add", "origin", str(bare)], check=True)
+    subprocess.run(["git", "-C", str(pwork), "push", "-q", "origin", "main"], check=True)
+    subprocess.run(["git", "-C", str(pwork), "checkout", "-q", "-b", "feat/merged"], check=True)
+    subprocess.run(["git", "-C", str(pwork), "push", "-q", "origin", "feat/merged"], check=True)
+    subprocess.run(["git", "-C", str(pwork), "checkout", "-q", "main"], check=True)
+    pr_dry = subprocess.run([branch_bin, "prune-remotes", "--prefix", "feat/"], cwd=str(pwork), capture_output=True, text=True)
+    if pr_dry.returncode != 0 or "candidates=1" not in pr_dry.stdout:
+        errors.append(f"bin/branch prune-remotes dry-run failed: {pr_dry!r}")
+    pr_app = subprocess.run([branch_bin, "prune-remotes", "--apply", "--prefix", "feat/"], cwd=str(pwork), capture_output=True, text=True)
+    rem_after = subprocess.check_output(["git", "-C", str(pwork), "ls-remote", "--heads", "origin"], text=True)
+    if pr_app.returncode != 0 or "feat/merged" in rem_after or "refs/heads/main" not in rem_after:
+        errors.append(f"bin/branch prune-remotes --apply failed: rc={pr_app.returncode} rem={rem_after!r}")
+
+    # bin/check-permissions.py JSONC trailing commas, malformed diagnostics, and no-args exit 2
+    cp_bin = str((root / "bin/check-permissions.py").resolve())
+    r_cp0 = subprocess.run(["python3", "-B", cp_bin], capture_output=True, text=True)
+    if r_cp0.returncode != 2:
+        errors.append(f"bin/check-permissions.py no-args expected rc=2, got {r_cp0.returncode}")
+    cp_cfg = tmp / "perm.jsonc"
+    cp_cfg.write_text(
+        '// comment with "http://x" and //\n'
+        '{"plugins": ["./compact",], "permissions": ['
+        '{"action": "shell", "resource": "*bin/agent run *", "effect": "deny",},'
+        '], "agents": {"runner": {"permissions": ['
+        '{"action": "shell", "resource": "*bin/agent run --format cargo-test *", "effect": "ask",},'
+        '{"action": "shell", "resource": "*bin/agent run --format check *", "effect": "ask",},'
+        '],},},}\n'
+    )
+    r_cp1 = subprocess.run(["python3", "-B", cp_bin, str(cp_cfg)], capture_output=True, text=True)
+    if r_cp1.returncode != 0:
+        errors.append(f"bin/check-permissions.py failed on valid JSONC with trailing commas: {r_cp1!r}")
+    cp_bad = tmp / "perm-bad.jsonc"
+    cp_bad.write_text('{"permissions": ["not-a-rule"]}\n')
+    r_cp2 = subprocess.run(["python3", "-B", cp_bin, str(cp_bad)], capture_output=True, text=True)
+    if r_cp2.returncode == 0 or not r_cp2.stderr.strip():
+        errors.append(f"bin/check-permissions.py must diagnose malformed entry: {r_cp2!r}")
+
+    # install.sh --global works offline with HARNESS_REPO without a git repo in an isolated HOME
+    ghome = tmp / "global-home"
+    ghome.mkdir()
+    r_glob = subprocess.run(["sh", str((root / "install.sh").resolve()), "--global"], cwd=str(ghome),
+                            env=dict(os.environ, HOME=str(ghome), HARNESS_REPO=str(root.resolve()), GIT_ALLOW_PROTOCOL="file"),
+                            capture_output=True, text=True)
+    if r_glob.returncode != 0 or not (ghome / ".gemini/config/hooks.json").is_file():
+        errors.append(f"install.sh --global failed: {r_glob!r}")
+
+    # bin/agent edge cases: find --glob before pattern, :N-0 rejected, read --as=sed '$p'
+    (pwork / "sample.py").write_text("alpha\nbeta\ngamma\n")
+    r_fg = subprocess.run([agent_bin, "find", "--glob", "*.py", "beta", "."], cwd=str(pwork), capture_output=True, text=True)
+    if r_fg.returncode != 0 or "beta" not in r_fg.stdout:
+        errors.append(f"bin/agent find --glob before pattern failed: {r_fg!r}")
+    r_z0 = subprocess.run([agent_bin, "read", "sample.py:1-0"], cwd=str(pwork), capture_output=True, text=True)
+    if r_z0.returncode != 1 or "invalid range" not in r_z0.stdout:
+        errors.append(f"bin/agent read FILE:1-0 expected rc=1 invalid range, got {r_z0!r}")
+    r_sed = subprocess.run([agent_bin, "read", "--as=sed", "-n", "$p", "sample.py"], cwd=str(pwork), capture_output=True, text=True)
+    if r_sed.returncode != 0 or "3: gamma" not in r_sed.stdout:
+        errors.append(f"bin/agent read --as=sed -n '$p' failed: {r_sed!r}")
 
     # bin/branch metrics hostile JSONL + alerts + Haiku >100k tier
     mdir = tmp / "target" / "agent-metrics"

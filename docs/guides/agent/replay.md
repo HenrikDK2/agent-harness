@@ -8,7 +8,6 @@ Run these before claiming a change is faster or smaller. Use one idle machine, c
 | Command latency and output against a commit | `python3 tests/command_perf.py --base REF` |
 | Retrieval, capture, recovery and resume, cold and warm | `python3 tests/taskperf.py SHA` |
 | Failing Cargo test: direct or captured | `python3 tests/cargo_replay.py` |
-| Direct reads against indexed queries | `python3 tests/anima.py CHECKOUT` (the repository with its pinned commits; needs the [Rust pins](../../../bin/retrieval/requirements.txt)) |
 | Prompt and tool bytes per role in installed OpenCode | `python3 tests/surface.py` |
 | Requests and bytes per task | `python3 tests/surface.py --tasks --batch` |
 | Prefix stays cacheable between turns | `python3 tests/surface.py --cache --paired --manifest NEW.jsonl` |

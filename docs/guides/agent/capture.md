@@ -28,7 +28,7 @@ OpenCode workers write `cargo test -p NAME` plainly, without `tail` or `head`; t
 
 ## After compaction
 
-Run the masked result’s `log read ID --kind record` (lost ID: `log list --kind record`). Records hold only host-visible text. Partial captures, missing call IDs and failed writes stay unmasked. Check originals for host omissions.
+Run a reduced result’s `log read ID --kind record` (lost ID: `log list --kind record`). Records hold only host-visible text. Partial captures, missing call IDs and failed writes stay verbatim. Check originals for host omissions.
 
 For more rows, repeat queries with the printed `next` flags. Keep the log set fixed while paging.
 

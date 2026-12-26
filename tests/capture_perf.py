@@ -218,6 +218,48 @@ class CapturePerf(unittest.TestCase):
                         f"{key}:2 Straße",f"{key}:3 strasse"]
                     self.assertEqual(lines,expected)
 
+    def test_retrieval_edge_cases(self):
+        import io, zipfile
+        import checks, digest, extract, links
+        # Bare --> without location text must not raise TypeError in digest.
+        rendered = digest.report("error[E0308]: mismatch\n  --> \n", ["cargo", "check"], 1, "a" * 32)
+        self.assertIn("error[E0308]: mismatch", rendered)
+        # ANSI-colored TAP output must still parse counts cleanly.
+        with TemporaryDirectory() as tmp:
+            log = Path(tmp)/"tap.raw"
+            log.write_text("\x1b[32m# tests 3\n# pass 3\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\x1b[0m\n", encoding="utf-8")
+            meta = {"exit": 0, "timeout": False, "id": "a" * 32, "lines": 6, "bytes": 80}
+            checks.summary(log, "tap", meta)
+        self.assertEqual((meta["status"], meta["passed"], meta["failed"]), ("PASS", 3, 0))
+        # Markdown links inside fenced code blocks must be ignored; query strings stripped.
+        class StubDB:
+            def __init__(self, sources):
+                self._sources = sources
+                self.files = set(sources)
+            def prefetch(self, _paths):
+                pass
+            def source(self, path):
+                return self._sources[path]
+        md_lines = ["# Title", "```", "[fake](missing.md)", "```", "[real](docs/guide.md?v=1#sec)"]
+        items = [
+            {"id": "1" * 16, "lang": "markdown", "path": "README.md", "name": "Title", "start": 1, "body": len(md_lines)},
+            {"id": "2" * 16, "lang": "markdown", "path": "docs/guide.md", "name": "Sec", "start": 1, "body": 1},
+        ]
+        found = list(links.links(StubDB({"README.md": md_lines, "docs/guide.md": ["# Sec"]}), items, "links", "README.md"))
+        self.assertTrue(any("docs/guide.md#sec" in row for row in found), found)
+        self.assertFalse(any("missing.md" in row for row in found), found)
+        with self.assertRaises(ValueError):
+            list(links.links(StubDB({}), [], "backlinks", ""))
+        # Zip-bomb DOCX member exceeding extract.MAX must stop at the expanded size limit.
+        with self.assertRaisesRegex(ValueError, "expanded size limit"):
+            extract._read_bounded(io.BytesIO(b"A" * 100), 50)
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("word/document.xml", "A" * (extract.MAX + 1024))
+        text, issue = extract.extract(buf.getvalue(), "docx")
+        self.assertEqual(text, "")
+        self.assertIn("expanded size limit", issue)
+
 
 if __name__=="__main__":
     unittest.main()

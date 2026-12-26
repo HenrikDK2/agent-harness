@@ -6,7 +6,7 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[1]
-# PERF: PROMPT1 — measured 4953 raw UTF-8 bytes across the three runner includes.
+# PERF: PROMPT1 — ceiling of 4953 raw UTF-8 bytes across the runner includes.
 # This excludes host-added text and is a ceiling, not a wire/token measurement.
 MAX_PROMPT_BYTES = 4953
 REQUIRED = {

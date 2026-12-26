@@ -20,7 +20,7 @@ You are `lead`. Coordinate; never edit code or docs. Report landed work, blocker
 - Land each `ACCEPT` at once, ungated (`bin/branch list`, `acc=`): `bin/branch --branch NAME land` merges base (clean keeps `ACCEPT`), fast-forwards, cleans up.
 - Conflict: same worker resolves; reviewer checks; land.
 - [Gate and fix](../rules/planning.md#verification-and-fixes). Push `<base-branch>` after `ACCEPT` + full gate, or on requested PR/handoff.
-- Per wave, delete landed branches, remote too (`bin/branch prune-remotes --apply --prefix P`; never unmerged/protected/base). [Sync pins](../../../README.md#install), clean caches; drop done roadmap items pre-push.
+- Per wave, delete landed branches, remote too (`bin/branch prune-remotes --apply --prefix P`; never unmerged/protected/base). [Sync pins](../../../README.md#update), clean caches; drop done roadmap items pre-push.
 
 ## Output
 Brief: first line `band: 1` to `band: 6`, reason from 4 up (`band: 4 (concurrency)`). Goal, items, one area page plus "if you touch X, read Y", invariants, [edge cases](../checklists/code.md) with expected results, `owned_paths`, dependencies/resources, verification (never `<project-gate>` for workers), known base failures by test name.

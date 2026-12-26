@@ -57,7 +57,7 @@ PRE_CACHE = "528af47a1b09a1a77032dbf393df804b313af3bc"
 WARM_BASE = "0029f266db81c41c7358ff80f8841d104586bd5f"
 PHASE4 = "65ba5a1792571638ab58fb9f6806c2c0e6121008"
 PHASE5 = "ab9769e2522de907f5573c66125a9ba2781fa0c1"
-INSTALL = ("bin","docs","AGENTS.md.template",".opencode","install.sh")
+INSTALL = ("bin","docs","AGENTS.md.template",".opencode","skills","install.sh")
 ASTRA = "gpt-6.3-astra"
 SUMMARY = """## Objective
 - Check fetch
@@ -444,7 +444,7 @@ fi
             check_surface(role,names)
             if task is None:
                 # Reviewed short text, and no MCP tools without a configured server.
-                expected = {"read":191,"shell":305,"skill":81}
+                expected = {"read":191,"shell":420,"skill":81}
                 assert {n:server.described[n] for n in expected if n in names}=={n:v for n,v in expected.items() if n in names}
                 assert role=="lead" or not [n for n in names if "_mcp_" in n or n=="skill"],names
         if task:
@@ -558,10 +558,13 @@ def byte_categories(size,items,previous,summary):
 def policy_sections(message,summary):
     """Count escaped content, assigning separators to the preceding section."""
     text = message["content"]
-    markers = [("shared","# Shared rules"),("shell","# Shared shell rules"),("runner","Runner: execute"),
+    markers = [("shared","# Shared rules")]
+    if "# Shared shell rules" in text:
+        markers.append(("shell","# Shared shell rules"))
+    markers.extend([("runner","Runner: execute"),
                ("model","# Your Model"),("skills","Skills provide"),("source","Instructions from:"),
                ("startup","# <project> agent rules"),("bindings","## Project bindings"),("work","## Work\n"),
-               ("extensions","## Project extensions\n"),("environment","Today's date:")]
+               ("extensions","## Project extensions\n"),("environment","Today's date:")])
     # Older plugins stripped tools, and this line with them, from summaries.
     if not summary or "Optional host tools:" in text:
         markers.append(("discovery","Optional host tools:"))
@@ -1256,7 +1259,7 @@ def cache_suite(server,cases):
 if __name__=="__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("roles",nargs="*",help="roles for the original surface probe (default: all)")
-    parser.add_argument("--tasks",action="store_true",help="run the four installed runner workloads instead")
+    parser.add_argument("--tasks",action="store_true",help="run the seven installed runner workloads instead")
     parser.add_argument("--cache",action="store_true",help="Responses loopback A/B; positional names select scripts")
     parser.add_argument("--paired",action="store_true",help="compare cache scripts against 0029f26")
     parser.add_argument("--manifest",type=Path,help="write ordered Responses item sizes and hashes as JSONL")
