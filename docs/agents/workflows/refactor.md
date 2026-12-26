@@ -9,7 +9,7 @@ User-triggered, lazy-loaded and resumable. Never auto-start.
 - Preserve intended behavior, contracts, data compatibility, visual fidelity, performance and unique regression protection.
 - Lead recommends worker allocation and confirms limits. Create a persistent project-specific `/goal` preserving every applicable requirement, restriction and completion condition.
 - “Stop audits”: finish fixes. “Report only”: no edits. “Stop all work”: stop safely.
-- Keep state and evidence gitignored, outside build outputs.
+- Keep state, `roadmap.md` and evidence gitignored, outside build outputs.
 
 ## 1. Audit
 
@@ -54,15 +54,21 @@ Audit against [integrity](../checklists/integrity.md), preserving legitimate sec
 - Duplicate fixtures, test binaries and unnecessary build work.
 - Stale, inaccurate, duplicated and temporary documentation.
 
-Record coverage, evidence, findings and unchecked areas. Unknown, skipped and unexamined areas are not clean.
+Record coverage, evidence, findings and unchecked areas in a gitignored `roadmap.md` (in the refactor state directory, outside build outputs). Unknown, skipped and unexamined areas are not clean.
 
-Repeat independent audit passes, challenge earlier conclusions and deduplicate by root cause. Continue until a complete pass finds no new actionable issues, or the requested finding target is reached. Finish active audits and retain every finding.
+Always add every discovered audit issue and unchecked area to `roadmap.md` immediately; never drop an item silently. Keep `roadmap.md` token-friendly:
+- Top summary line: `Counts: open=N in_progress=N fixed=N disproven=N deferred=N unchecked=N` so status is readable in one line.
+- One compact table row per root cause: `| ID | Status | Area/Paths | Issue | Proof/SHA |` using short IDs (`R-01`, ...) and statuses (`open`, `in_progress`, `fixed`, `disproven`, `deferred`, `unchecked`).
+- No prose narratives, code blocks or pasted logs; cite `path:line`, commit SHAs or `log ID`s.
+- Lead owns `roadmap.md` updates (no parallel edits); workers report IDs, SHAs and evidence. Update rows in place instead of rewriting sections.
+
+Repeat independent audit passes, challenge earlier conclusions and deduplicate by root cause in `roadmap.md`. Continue until a complete pass finds no new actionable issues, or the requested finding target is reached. Finish active audits and retain every finding.
 
 No implementation before discovery is complete.
 
 ## 2. Group and fix
 
-Group all findings by root cause, shared architecture, files, dependencies and rebuild costs. Rank by impact, effort and risk.
+Group all open `roadmap.md` items by root cause, shared architecture, files, dependencies and rebuild costs. Rank by impact, effort and risk; update item statuses as batches move.
 
 Use as many capable workers as can make genuinely independent progress. Respect ownership, resource limits and dependencies. Reuse productive owners, avoid micro-splitting and integrate shared glue once.
 
@@ -115,9 +121,9 @@ Preserve intended behavior, release optimization, quality and existing checks. R
 
 ## Completion
 
-Continue fixing and reviewing until every collected finding is verified fixed, disproven with evidence or explicitly deferred by the user.
+Continue fixing and reviewing until every `roadmap.md` item is `fixed`, `disproven` with evidence or `deferred` by the user, with zero `open`, `in_progress` or `unchecked` items remaining.
 
-Add newly discovered implementation issues to the existing queue. Reinspect affected areas only when changes invalidate previous evidence. Never restart completed repository-wide discovery.
+Add newly discovered implementation or review issues to `roadmap.md` immediately. Reinspect affected areas only when changes invalidate previous evidence. Never restart completed repository-wide discovery.
 
 Finish when the agreed scope or finding target is satisfied, all required reviews and gates pass, and no unresolved regressions remain.
 
