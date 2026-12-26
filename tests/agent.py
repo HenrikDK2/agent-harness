@@ -2287,6 +2287,84 @@ class Crates(unittest.TestCase):
             (self.stub/"cargo").write_text(f"#!/bin/sh\n{script}\n")
             self.assertIn(problem, self.crates(code=1), script)
 
+    def test_duplicate_metadata_entries_and_keys_are_rejected(self):
+        package = dict(id="a", name="a", manifest_path="/w/a/Cargo.toml", targets=[])
+        dup_pkg = dict(workspace_root="/w", workspace_members=["a"], packages=[package, dict(package, name="b")])
+        dup_member = dict(workspace_root="/w", workspace_members=["a", "a"], packages=[package])
+        dup_top_key = ('{"workspace_root":"/w","workspace_root":"/x","workspace_members":["a"],'
+                       '"packages":[{"id":"a","name":"a","manifest_path":"/w/a/Cargo.toml","targets":[]}]}')
+        dup_nested_key = ('{"workspace_root":"/w","workspace_members":["a"],'
+                          '"packages":[{"id":"a","name":"a","name":"b","manifest_path":"/w/a/Cargo.toml","targets":[]}]}')
+        for raw_json, expected in (
+            (json.dumps(dup_pkg), "duplicate package id"),
+            (json.dumps(dup_member), "duplicate workspace member"),
+            (dup_top_key, "duplicate JSON key 'workspace_root'"),
+            (dup_nested_key, "duplicate JSON key 'name'"),
+        ):
+            (self.stub/"metadata.json").write_text(raw_json)
+            output = self.crates(code=1, raw=True)
+            self.assertIn("unexpected cargo metadata output", output, expected)
+            self.assertIn(expected, output, expected)
+
+    def test_noisy_stderr_is_bounded_without_temp_files(self):
+        empty_tmp = self.tmp/"empty-tmp"
+        empty_tmp.mkdir()
+        self.env["TMPDIR"] = str(empty_tmp)
+        # 256 KiB exceeds both the 8 KiB cap and typical OS pipe buffers: must drain cleanly with zero temp files.
+        (self.stub/"cargo").write_text(
+            "#!/bin/sh\n"
+            "printf 'ERR_START\\n' >&2\n"
+            "head -c 262144 /dev/zero | tr '\\0' 'E' >&2\n"
+            "printf '\\nERR_TAIL\\n' >&2\n"
+            "exit 101\n"
+        )
+        output = self.crates(code=1)
+        self.assertIn("ERR_START", output)
+        self.assertNotIn("ERR_TAIL", output)
+        self.assertIn("cargo metadata failed (exit 101)", output)
+        self.assertLessEqual(len(output.encode()), 8192)
+        self.assertEqual(list(empty_tmp.iterdir()), [])
+        # Noisy stderr on exit 0 also drains without blocking or writing temp files.
+        self.crate("ok", "ok")
+        (self.stub/"cargo").write_text(
+            "#!/bin/sh\n"
+            "head -c 262144 /dev/zero | tr '\\0' 'W' >&2\n"
+            'cat "$STUB/metadata.json"\n'
+        )
+        self.assertEqual(self.crates(), "ok -> ok -> []\n")
+        self.assertEqual(list(empty_tmp.iterdir()), [])
+
+    def test_deep_malformed_root_with_outside_member_has_no_relpath_amplification(self):
+        deep_root = "/a" * 32768
+        self.assertEqual(len(deep_root), 65536)
+        members = []
+        packages = []
+        for idx in range(50):
+            member_id = f"ext-{idx:02}"
+            members.append(member_id)
+            packages.append(dict(id=member_id, name=member_id, manifest_path=f"/outside/m{idx:02}/Cargo.toml", targets=[]))
+        long_id = "ext-long"
+        members.append(long_id)
+        packages.append(dict(id=long_id, name=long_id, manifest_path="/outside/" + "z" * 5000 + "/Cargo.toml", targets=[]))
+        metadata = dict(workspace_root=deep_root, workspace_members=members, packages=packages)
+        with patch.object(sys, "path", [str(ROOT/"lib"), *sys.path]):
+            from crates import MAX_OUTSIDE_PATH, _workspace_crates
+            with patch("os.path.relpath", side_effect=AssertionError("relpath must not run")):
+                crates = _workspace_crates(metadata)
+        self.assertEqual(len(crates), 51)
+        by_name = {crate["name"]: crate for crate in crates}
+        for idx in range(50):
+            path = by_name[f"ext-{idx:02}"]["path"]
+            self.assertEqual(path, f"/outside/m{idx:02}")
+            self.assertNotIn("..", path)
+        self.assertEqual(len(by_name[long_id]["path"]), MAX_OUTSIDE_PATH)
+        self.assertTrue(by_name[long_id]["path"].endswith("..."))
+        (self.stub/"metadata.json").write_text(json.dumps(metadata))
+        output = self.crates(raw=True)
+        self.assertLessEqual(len(output.encode()), 8000)
+        self.assertNotIn("../", output)
+        self.assertIn("/outside/m00 -> ext-00 -> [] (autotests unknown: Cargo.toml is outside the workspace root)", output)
+
     def test_unreadable_manifests_are_reported(self):
         linked = self.crate("linked", "linked", package="autotests = false\n")
         linked.rename(linked.with_name("real.toml"))
@@ -2298,9 +2376,7 @@ class Crates(unittest.TestCase):
         self.crate("large", "large", package="#" * (1 << 20))
         self.crate("latin", "latin").write_bytes(b"# \xff\n")
         rows = dict(line.split(" -> [] ") for line in self.crates().splitlines())
-        parse = "(autotests unknown: cannot parse Cargo.toml)" if sys.version_info >= (3, 11) else None
-        if parse:
-            self.assertEqual(rows.pop("broken -> broken"), parse)
+        self.assertEqual(rows["broken -> broken"], "(autotests unknown: cannot parse Cargo.toml)")
         self.assertEqual(rows["folder -> folder"], "(autotests unknown: Cargo.toml is not a regular file)")
         self.assertEqual(rows["large -> large"], "(autotests unknown: Cargo.toml is over 1 MiB)")
         self.assertEqual(rows["latin -> latin"], "(autotests unknown: Cargo.toml is not UTF-8)")
@@ -2347,21 +2423,57 @@ class Crates(unittest.TestCase):
     def test_fallback_without_tomllib(self):
         with patch.object(sys, "path", [str(ROOT/"lib"), *sys.path]):
             from crates import _scan_autotests_disabled
-        for disabled, manifest in (
+        cases = (
             (True, '[package]\nname = "a"\nautotests = false\n'),
             (True, '# head\n[ package ]  # note\n  autotests=false # why\n'),
             (True, '"autotests" = true\n[workspace]\n[package]\nautotests = false\n'),
             (True, 'package.autotests = false\n'),
+            (True, '"package".\'autotests\' = false\n'),
+            (True, '[package]\n"autotests" = false\n'),
+            (True, "[package]\n'autotests' = false\n"),
+            (True, '[package]\n"\\u0061utotests" = false\n'),
+            (True, '["\\u0070ackage"]\n"\\U00000061utotests" = false\n'),
+            (True, 'package = { name = "a", autotests = false }\n'),
             (True, '[package]\ndescription = """\n[workspace]\n"""\nautotests = false\n'),
+            (True, '[package]\ndescription = """\n\\"\\"\\" still in string\n"""\nautotests = false\n'),
+            (True, '[package]\ndescription = """line \\\n  cont""""\nautotests = false\n'),
+            (True, "[package]\ndescription = '''\n[workspace]\n\\'''\nautotests = false\n"),
+            (True, '[package]\ndescription = "ends with backslash \\\\"\nautotests = false\n'),
+            (True, '[package.metadata]\nautotests = true\n[package]\nautotests = false # eof'),
+            (True, '[package]\nkeywords = [\n  "autotests = true",\n  # [workspace]\n]\nautotests = false\n'),
+            (False, '[package]\nmetadata.autotests = false\n'),
             (False, '[package]\nautotests = true\n'),
+            (False, '[package]\nautotests = "false"\n'),
             (False, '[package]\n# autotests = false\nautotests = true # autotests = false\n'),
             (False, '[workspace]\nautotests = false\n'),
+            (False, '[workspace]\npackage.autotests = false\n'),
             (False, '[package.metadata]\nautotests = false\n'),
+            (False, '[package]\nmetadata = { autotests = false }\n'),
             (False, '[[bin]]\nautotests = false\n'),
+            (False, '[[package]]\nautotests = false\n'),
             (False, '[package]\ndescription = """\nautotests = false\n"""\n'),
+            (False, "[package]\ndescription = '''\nautotests = false\n'''\n"),
+            (False, '[package]\ndescription = "quoted \\" # [package] autotests = false"\n'),
+            (False, "[package]\ndescription = 'literal \\'\nautotests = true\n"),
             (False, ""),
-        ):
-            self.assertIs(_scan_autotests_disabled(manifest), disabled, manifest)
+        )
+        tomllib = None
+        if sys.version_info >= (3, 11):
+            import tomllib
+        mismatches = []
+        for disabled, manifest in cases:
+            got = _scan_autotests_disabled(manifest)
+            if got is not disabled:
+                mismatches.append((manifest, disabled, got))
+            if tomllib is not None:
+                package = tomllib.loads(manifest).get("package")
+                want = isinstance(package, dict) and package.get("autotests") is False
+                if got is not want:
+                    mismatches.append(("tomllib-parity", manifest, want, got))
+        self.assertEqual(mismatches, [])
+        for malformed in ("[package\n", '[package]\nname = "unclosed\n', "[package]\na = " + "[" * 200 + "]" * 200):
+            with self.assertRaises(ValueError, msg=malformed):
+                _scan_autotests_disabled(malformed)
         # Without tomllib the command still answers.
         with patch.dict(sys.modules, {"tomllib": None}):
             from crates import _autotests_disabled
