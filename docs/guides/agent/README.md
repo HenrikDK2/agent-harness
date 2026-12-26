@@ -8,6 +8,7 @@ bin/agent outline src/lib.rs src/main.rs
 bin/agent read src/lib.rs 12-36 80-95
 bin/agent read src/lib.rs:12-36 src/main.rs:1-20
 bin/agent data rows.csv --sql 'SELECT max(ms) FROM data'
+bin/agent crates [FILTER]  # crate test targets; needs cargo
 ```
 
 Needs a POSIX shell, awk, and rg or grep.

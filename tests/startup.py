@@ -115,6 +115,17 @@ class Startup(unittest.TestCase):
         self.assertNotRegex(loaded_target("branch","status"),"cli|argparse")
         self.assertEqual(loaded_target("harness","sync","--json"),"[]")
         self.assertEqual(loaded_target("harness","doctor",cwd=ROOT),"[]")
+        lazy = ("import sys; sys.path.insert(0,sys.argv[1]); import crates; crates.main(['--help'])\n"
+                "print(sorted({'argparse','json','subprocess','tomllib'} & set(sys.modules)))")
+        self.assertEqual(self.call("python3","-IB","-c",lazy,str(self.lib)).splitlines()[-1],"[]")
+        tools = self.tmp/"cargo-stub"
+        tools.mkdir()
+        (tools/"cargo").write_text('#!/bin/sh\necho \'{"packages":[],"workspace_members":[],"workspace_root":"/"}\'\n')
+        (tools/"cargo").chmod(0o755)
+        self.env["PATH"] = str(tools)+":"+self.env["PATH"]
+        self.assertEqual(loaded_target("crates"),"[]")
+        self.assertEqual(self.call(self.bin/"agent","crates"),"no workspace crates\n")
+        self.assertIn("crates",self.compiled())
 
     def test_resume_reads_the_ledger_branch_uses(self):
         code = "import sys; sys.path.insert(0,sys.argv[1]); from resume import current; print(current())"
