@@ -1,15 +1,12 @@
 """Unified session sync (with local Claude compaction merge) and harness doctor."""
-import glob
-import hashlib
-import json
 import os
-from pathlib import Path
-import platform
-import secrets
-import shutil
-import stat
-import subprocess
 import sys
+
+_GIT_ENV_OVERRIDES = (
+    "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_CEILING_DIRECTORIES",
+    "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+)
 
 AGENT_SHIM_SHA256 = "decaece0b68d123825531b33c0e7c06812ac64e7321c2aa6219eaef608187861"
 LEGACY_BRANCH_SHIM_SHA256S = frozenset({
@@ -82,9 +79,14 @@ def _is_rust_repo(project_root):
 
 def _format_workflows(base):
     wf_dir = _join_doc(base, "docs/agents/workflows")
-    if not os.path.isdir(wf_dir):
+    try:
+        with os.scandir(wf_dir) as it:
+            files = sorted(
+                entry.path for entry in it
+                if entry.name.endswith(".md") and not entry.name.startswith(".") and entry.is_file()
+            )
+    except OSError:
         return ""
-    files = sorted(p for p in glob.glob(os.path.join(glob.escape(wf_dir), "*.md")) if os.path.isfile(p))
     if not files:
         return ""
     lines = ["Workflows (lazy-loaded):"]
@@ -150,11 +152,13 @@ def _emit_context(event_name, context):
     if not context:
         print("{}")
         return
+    import json
     payload = {"hookSpecificOutput": {"hookEventName": event_name, "additionalContext": context}}
     print(json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
 
 
 def _read_regular_text(path):
+    import stat
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     fd = os.open(path, flags)
     try:
@@ -171,6 +175,10 @@ def _read_regular_text(path):
 
 def _apply_local_compaction(target):
     """Merge local Claude compaction defaults into the main checkout's settings.local.json."""
+    import json
+    import secrets
+    import stat
+    import subprocess
     try:
         proc = subprocess.run(
             ["git", "-C", target, "rev-parse", "--git-common-dir"],
@@ -256,6 +264,7 @@ def _apply_local_compaction(target):
 def _sync_fetch(harness_dir):
     if os.environ.get("AGENT_HARNESS_NO_SYNC") == "1" or not os.path.exists(os.path.join(harness_dir, ".git")):
         return
+    import subprocess
     env_status = dict(os.environ, GIT_OPTIONAL_LOCKS="0")
     try:
         st_proc = subprocess.run(
@@ -330,13 +339,18 @@ def _cmd_sync(args):
     elif subagent:
         harness_dir = script_parent
     else:
-        repo_root = ""
-        try:
-            proc = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, stdin=subprocess.DEVNULL)
-            if proc.returncode == 0:
-                repo_root = os.fsdecode(proc.stdout.rstrip(b"\n"))
-        except OSError:
+        info = _fast_git_roots()
+        if info is not None:
+            repo_root = info[0]
+        else:
+            import subprocess
             repo_root = ""
+            try:
+                proc = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, stdin=subprocess.DEVNULL)
+                if proc.returncode == 0:
+                    repo_root = os.fsdecode(proc.stdout.rstrip(b"\n"))
+            except OSError:
+                repo_root = ""
         if repo_root and os.path.isdir(os.path.join(repo_root, ".agent-harness")):
             harness_dir = os.path.join(repo_root, ".agent-harness")
             project_root = repo_root
@@ -383,6 +397,7 @@ def _cmd_sync(args):
 
 
 def _open_regular_ro(path):
+    import stat
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     fd = os.open(path, flags)
     try:
@@ -396,6 +411,7 @@ def _open_regular_ro(path):
 
 
 def _sha256_regular(path):
+    import hashlib
     fd, _ = _open_regular_ro(path)
     digest = hashlib.sha256()
     with os.fdopen(fd, "rb") as fh:
@@ -432,6 +448,7 @@ def _files_equal(path_a, path_b):
 
 
 def _walk_tree(root):
+    import stat
     entries = {}
     has_link = False
     has_special = False
@@ -479,6 +496,7 @@ def _dir_drift_kind(src_dir, dst_dir):
 
 
 def _compact_drift(harness_compact, local_compact):
+    import stat
     drifted = []
     try:
         src_names = sorted(os.listdir(harness_compact))
@@ -543,6 +561,27 @@ def _compact_drift(harness_compact, local_compact):
     return drifted
 
 
+def _git_roots_fallback():
+    import subprocess
+    git_env = dict(os.environ, GIT_OPTIONAL_LOCKS="0")
+    try:
+        top_proc = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True, env=git_env)
+        if top_proc.returncode == 0 and top_proc.stdout.strip():
+            work_root = top_proc.stdout.rstrip("\n")
+            cdir_proc = subprocess.run(["git", "rev-parse", "--git-common-dir"], capture_output=True, text=True, env=git_env)
+            if cdir_proc.returncode == 0 and cdir_proc.stdout.strip():
+                cdir = cdir_proc.stdout.rstrip("\n")
+                abs_cdir = cdir if os.path.isabs(cdir) else os.path.join(work_root, cdir)
+                trimmed = abs_cdir.rstrip("/")
+                if os.path.basename(trimmed) == ".git":
+                    return work_root, os.path.realpath(os.path.dirname(trimmed))
+            return work_root, work_root
+    except OSError:
+        pass
+    cwd = os.getcwd()
+    return cwd, cwd
+
+
 def _cmd_doctor(args):
     if args and args[0] in ("-h", "--help"):
         print("usage: bin/agent harness doctor")
@@ -551,40 +590,8 @@ def _cmd_doctor(args):
         print(f"harness doctor: unexpected argument '{args[0]}'", file=sys.stderr)
         return 2
 
-    git_env = dict(os.environ, GIT_OPTIONAL_LOCKS="0")
-    work_root = ""
-    common_root = ""
-    try:
-        top_proc = subprocess.run(
-            ["git", "rev-parse", "--show-toplevel"],
-            capture_output=True,
-            text=True,
-            env=git_env,
-        )
-        if top_proc.returncode == 0 and top_proc.stdout.strip():
-            work_root = top_proc.stdout.rstrip("\n")
-            cdir_proc = subprocess.run(
-                ["git", "rev-parse", "--git-common-dir"],
-                capture_output=True,
-                text=True,
-                env=git_env,
-            )
-            if cdir_proc.returncode == 0 and cdir_proc.stdout.strip():
-                cdir = cdir_proc.stdout.rstrip("\n")
-                abs_cdir = cdir if os.path.isabs(cdir) else os.path.join(work_root, cdir)
-                trimmed = abs_cdir.rstrip("/")
-                if os.path.basename(trimmed) == ".git":
-                    common_root = os.path.realpath(os.path.dirname(trimmed))
-                else:
-                    common_root = work_root
-            else:
-                common_root = work_root
-        else:
-            work_root = os.getcwd()
-            common_root = work_root
-    except OSError:
-        work_root = os.getcwd()
-        common_root = work_root
+    fast = _fast_git_roots()
+    work_root, common_root = fast if fast is not None else _git_roots_fallback()
 
     script_root = _script_root()
     if os.path.isdir(os.path.join(work_root, ".agent-harness")):
@@ -600,19 +607,10 @@ def _cmd_doctor(args):
     exit_code = 0
     sha = "unknown"
     if os.path.exists(os.path.join(harness_dir, ".git")):
-        try:
-            head_proc = subprocess.run(
-                ["git", "-C", harness_dir, "rev-parse", "--verify", "HEAD"],
-                capture_output=True,
-                text=True,
-                env=git_env,
-            )
-            got = head_proc.stdout.strip()
-            if head_proc.returncode == 0 and got:
-                sha = got
-            else:
-                exit_code = 1
-        except OSError:
+        got = _fast_head_sha(harness_dir) or _git_head_fallback(harness_dir)
+        if got:
+            sha = got
+        else:
             exit_code = 1
     else:
         exit_code = 1
@@ -649,7 +647,7 @@ def _cmd_doctor(args):
             if not os.path.islink(cfg) and os.path.isfile(cfg):
                 import permissions
 
-                if not permissions.inspect(Path(cfg)):
+                if not permissions.inspect(cfg):
                     exit_code = 1
             else:
                 print(f"opencode_config: missing or non-regular {cfg}")
@@ -696,6 +694,7 @@ def _cmd_doctor(args):
             print(f"t3_config: DRIFT (linked {t3_cfg})")
             exit_code = 1
         else:
+            import json
             try:
                 t3_raw, _ = _read_regular_text(t3_cfg)
                 t3_data = json.loads(t3_raw)
@@ -728,6 +727,8 @@ def _cmd_doctor(args):
     # 3. Warn on local modifications inside .agent-harness/ and report project overlays
     if not in_harness_repo:
         if os.path.exists(os.path.join(harness_dir, ".git")):
+            import subprocess
+            git_env = dict(os.environ, GIT_OPTIONAL_LOCKS="0")
             try:
                 dirty_proc = subprocess.run(
                     ["git", "-C", harness_dir, "status", "--porcelain"],
@@ -759,10 +760,16 @@ def _cmd_doctor(args):
             overlays.append("docs/agents/rules/project.md")
         for sub in ("roles", "checklists"):
             sub_dir = os.path.join(work_root, "docs", "agents", sub)
-            if os.path.isdir(sub_dir):
-                for fp in sorted(glob.glob(os.path.join(glob.escape(sub_dir), "*.md"))):
-                    if os.path.isfile(fp):
-                        overlays.append(f"docs/agents/{sub}/{os.path.basename(fp)}")
+            try:
+                with os.scandir(sub_dir) as it:
+                    names = sorted(
+                        entry.name for entry in it
+                        if entry.name.endswith(".md") and not entry.name.startswith(".") and entry.is_file()
+                    )
+                for name in names:
+                    overlays.append(f"docs/agents/{sub}/{name}")
+            except OSError:
+                pass
         if overlays:
             print(f"project_overlays: {' '.join(overlays)}")
         else:
@@ -770,6 +777,8 @@ def _cmd_doctor(args):
 
     # 4. In Rust repos only, report optional build-speed tools without failing the check
     if _is_rust_repo(work_root):
+        import platform
+        import shutil
         def tool_state(cmd, label):
             return f"{label}=ok" if shutil.which(cmd) else f"{label}=missing"
 
@@ -784,6 +793,129 @@ def _cmd_doctor(args):
         )
 
     return exit_code
+
+
+def _git_head_fallback(harness_dir):
+    import subprocess
+    git_env = dict(os.environ, GIT_OPTIONAL_LOCKS="0")
+    try:
+        head_proc = subprocess.run(["git", "-C", harness_dir, "rev-parse", "--verify", "HEAD"], capture_output=True, text=True, env=git_env)
+        got = head_proc.stdout.strip()
+        return got if head_proc.returncode == 0 and got else None
+    except OSError:
+        return None
+
+
+def _is_hex_sha(text):
+    return len(text) in (40, 64) and all(c in "0123456789abcdef" for c in text)
+
+
+def _fast_git_roots():
+    for var in _GIT_ENV_OVERRIDES:
+        if var in os.environ:
+            return None
+    try:
+        cur = os.getcwd()
+    except OSError:
+        return None
+    while True:
+        if os.path.basename(cur) == ".git":
+            return None
+        dotgit = os.path.join(cur, ".git")
+        try:
+            st = os.lstat(dotgit)
+        except OSError:
+            parent = os.path.dirname(cur)
+            if parent == cur:
+                return None
+            cur = parent
+            continue
+        mode = st.st_mode & 0o170000
+        if mode == 0o120000:
+            return None
+        if mode == 0o040000:
+            return cur, cur
+        if mode == 0o100000:
+            try:
+                with open(dotgit, "r", encoding="utf-8") as fh:
+                    ptr = fh.read().strip()
+            except OSError:
+                return None
+            if not ptr.startswith("gitdir:"):
+                return None
+            raw_dir = ptr[7:].strip()
+            git_dir = os.path.realpath(raw_dir if os.path.isabs(raw_dir) else os.path.join(cur, raw_dir))
+            try:
+                with open(os.path.join(git_dir, "commondir"), "r", encoding="utf-8") as fh:
+                    craw = fh.read().strip()
+                common_dir = os.path.realpath(craw if os.path.isabs(craw) else os.path.join(git_dir, craw))
+            except OSError:
+                common_dir = git_dir
+            common_root = os.path.dirname(common_dir) if os.path.basename(common_dir) == ".git" else cur
+            return cur, common_root
+        return None
+
+
+def _fast_head_sha(repo_dir):
+    for var in _GIT_ENV_OVERRIDES:
+        if var in os.environ:
+            return None
+    dotgit = os.path.join(repo_dir, ".git")
+    try:
+        st = os.lstat(dotgit)
+    except OSError:
+        return None
+    mode = st.st_mode & 0o170000
+    if mode == 0o120000:
+        return None
+    if mode == 0o040000:
+        git_dir = common_dir = dotgit
+    elif mode == 0o100000:
+        try:
+            with open(dotgit, "r", encoding="utf-8") as fh:
+                ptr = fh.read().strip()
+        except OSError:
+            return None
+        if not ptr.startswith("gitdir:"):
+            return None
+        raw_dir = ptr[7:].strip()
+        git_dir = os.path.realpath(raw_dir if os.path.isabs(raw_dir) else os.path.join(repo_dir, raw_dir))
+        try:
+            with open(os.path.join(git_dir, "commondir"), "r", encoding="utf-8") as fh:
+                craw = fh.read().strip()
+            common_dir = os.path.realpath(craw if os.path.isabs(craw) else os.path.join(git_dir, craw))
+        except OSError:
+            common_dir = git_dir
+    else:
+        return None
+    try:
+        with open(os.path.join(git_dir, "HEAD"), "r", encoding="utf-8") as fh:
+            head = fh.read().strip()
+    except OSError:
+        return None
+    if head.startswith("ref: "):
+        ref_name = head[5:].strip()
+        for base in (git_dir, common_dir) if common_dir != git_dir else (git_dir,):
+            try:
+                with open(os.path.join(base, ref_name), "r", encoding="utf-8") as fh:
+                    sha = fh.read().strip()
+                if _is_hex_sha(sha):
+                    return sha
+            except OSError:
+                pass
+        for base in (git_dir, common_dir) if common_dir != git_dir else (git_dir,):
+            try:
+                with open(os.path.join(base, "packed-refs"), "r", encoding="utf-8", errors="replace") as fh:
+                    for line in fh:
+                        if not line or line[0] in "#^":
+                            continue
+                        parts = line.rstrip("\r\n").split(" ", 1)
+                        if len(parts) == 2 and parts[1] == ref_name and _is_hex_sha(parts[0]):
+                            return parts[0]
+            except OSError:
+                pass
+        return None
+    return head if _is_hex_sha(head) else None
 
 
 def main(argv=None):

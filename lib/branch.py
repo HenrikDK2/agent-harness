@@ -1,18 +1,8 @@
 """Structured per-branch JSON ledger and harness telemetry (git-worktree safe)."""
 # PERF: CLI2 — one Python process for every branch command and ledger list; tests/startup.py.
-from contextlib import contextmanager
-from datetime import datetime, timezone
-import fcntl
-import fnmatch
-import glob
-import hashlib
 import json
 import os
-from pathlib import Path
-import re
-import subprocess
 import sys
-import tempfile
 
 _USAGE = """\
 usage:
@@ -26,12 +16,110 @@ usage:
   bin/agent branch prune-remotes [--base <branch>] [--keep <glob>]... [--prefix <p>]... [--all-merged] [--apply] [--verbose]
 """
 
-_SHA_RE = re.compile(r"^[A-Za-z0-9._:/-]+$")
-_ITEMS_RE = re.compile(r"^[1-9][0-9]*$")
-_SAFE_PREFIX_RE = re.compile(rb"[^A-Za-z0-9._-]")
 _PROTECTED_BRANCHES = frozenset(
     {"origin", "HEAD", "main", "master", "dev", "develop", "staging", "prod", "production"}
 )
+_GIT_ENV_OVERRIDES = (
+    "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_CEILING_DIRECTORIES",
+    "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+)
+_SAFE_TABLE = bytes(
+    b if (65 <= b <= 90 or 97 <= b <= 122 or 48 <= b <= 57 or b in (46, 95, 45)) else 95
+    for b in range(256)
+)
+
+
+def _is_hex_sha(text):
+    return len(text) in (40, 64) and all(c in "0123456789abcdef" for c in text)
+
+
+def _fast_ref_exists(git_dir, common_dir, ref_name):
+    for base in (git_dir, common_dir) if common_dir != git_dir else (git_dir,):
+        try:
+            with open(os.path.join(base, ref_name), "r", encoding="utf-8") as fh:
+                if _is_hex_sha(fh.read().strip()):
+                    return True
+        except OSError:
+            pass
+    for base in (git_dir, common_dir) if common_dir != git_dir else (git_dir,):
+        try:
+            with open(os.path.join(base, "packed-refs"), "r", encoding="utf-8", errors="replace") as fh:
+                for line in fh:
+                    if not line or line[0] in "#^":
+                        continue
+                    parts = line.rstrip("\r\n").split(" ", 1)
+                    if len(parts) == 2 and parts[1] == ref_name and _is_hex_sha(parts[0]):
+                        return True
+        except OSError:
+            pass
+    return False
+
+
+def _fast_git_info():
+    """Fast pure-Python git worktree/common-root/branch discovery (0 subprocesses)."""
+    for var in _GIT_ENV_OVERRIDES:
+        if var in os.environ:
+            return None
+    try:
+        cur = os.getcwd()
+    except OSError:
+        return None
+    while True:
+        if os.path.basename(cur) == ".git":
+            return None
+        dotgit = os.path.join(cur, ".git")
+        try:
+            st = os.lstat(dotgit)
+        except OSError:
+            parent = os.path.dirname(cur)
+            if parent == cur:
+                return None
+            cur = parent
+            continue
+        mode = st.st_mode & 0o170000
+        if mode == 0o120000:
+            return None
+        if mode == 0o040000:
+            git_dir = common_dir = dotgit
+        elif mode == 0o100000:
+            try:
+                with open(dotgit, "r", encoding="utf-8") as fh:
+                    ptr = fh.read().strip()
+            except OSError:
+                return None
+            if not ptr.startswith("gitdir:"):
+                return None
+            raw_dir = ptr[7:].strip()
+            git_dir = os.path.realpath(raw_dir if os.path.isabs(raw_dir) else os.path.join(cur, raw_dir))
+            try:
+                with open(os.path.join(git_dir, "commondir"), "r", encoding="utf-8") as fh:
+                    craw = fh.read().strip()
+                common_dir = os.path.realpath(craw if os.path.isabs(craw) else os.path.join(git_dir, craw))
+            except OSError:
+                common_dir = git_dir
+        else:
+            return None
+        if not os.path.isfile(os.path.join(git_dir, "HEAD")):
+            return None
+        common_root = os.path.dirname(common_dir) if os.path.basename(common_dir) == ".git" else cur
+        return cur, common_root, git_dir, common_dir
+
+
+def _fast_branch_bytes(git_dir, common_dir):
+    try:
+        with open(os.path.join(git_dir, "HEAD"), "r", encoding="utf-8") as fh:
+            head = fh.read().strip()
+    except OSError:
+        return None
+    if head.startswith("ref: refs/heads/"):
+        ref_name = head[5:].strip()
+        if _fast_ref_exists(git_dir, common_dir, ref_name):
+            return os.fsencode(ref_name[11:])
+        return None
+    if _is_hex_sha(head):
+        return b"HEAD"
+    return None
 
 
 class _Exit(Exception):
@@ -57,6 +145,7 @@ def _norm_path(path):
 
 
 def _utc_now():
+    from datetime import datetime, timezone
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
@@ -69,10 +158,12 @@ def _valid_branch_name(name):
 
 
 def _valid_ref_token(value):
-    return bool(value) and not value.startswith("-") and ".." not in value and bool(_SHA_RE.fullmatch(value))
+    import re
+    return bool(value) and not value.startswith("-") and ".." not in value and bool(re.fullmatch(r"[A-Za-z0-9._:/-]+", value))
 
 
 def _resolve_work_root():
+    import subprocess
     try:
         proc = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True)
     except OSError:
@@ -86,6 +177,7 @@ def _resolve_work_root():
 
 
 def _resolve_common_root(work_root):
+    import subprocess
     try:
         proc = subprocess.run(["git", "-C", work_root, "rev-parse", "--git-common-dir"], capture_output=True)
     except OSError:
@@ -95,47 +187,58 @@ def _resolve_common_root(work_root):
         return work_root
     abs_cdir = raw if os.path.isabs(raw) else os.path.join(work_root, raw)
     try:
-        return str(Path(abs_cdir).resolve().parent)
+        return os.path.dirname(os.path.realpath(abs_cdir))
     except OSError:
         return work_root
 
 
-def _setup_ledger(work_root, branches_dir, branch_override):
+def _setup_ledger(work_root, branches_dir, branch_override, git_dirs=None):
+    import hashlib
     if branch_override:
         branch_bytes = os.fsencode(branch_override)
     else:
-        try:
-            proc = subprocess.run(["git", "-C", work_root, "rev-parse", "--abbrev-ref", "HEAD"], capture_output=True)
-            branch_bytes = proc.stdout.rstrip(b"\n") if proc.returncode == 0 else b"unknown"
-        except OSError:
-            branch_bytes = b"unknown"
-    safe_prefix = _SAFE_PREFIX_RE.sub(b"_", branch_bytes)[:120].decode("ascii") or "unknown"
+        branch_bytes = _fast_branch_bytes(*git_dirs) if git_dirs else None
+        if branch_bytes is None:
+            import subprocess
+            try:
+                proc = subprocess.run(["git", "-C", work_root, "rev-parse", "--abbrev-ref", "HEAD"], capture_output=True)
+                branch_bytes = proc.stdout.rstrip(b"\n") if proc.returncode == 0 else b"unknown"
+            except OSError:
+                branch_bytes = b"unknown"
+    safe_prefix = branch_bytes.translate(_SAFE_TABLE)[:120].decode("ascii") or "unknown"
     short_hash = hashlib.sha256(branch_bytes).hexdigest()[:8]
     ledger = os.path.join(branches_dir, f"{safe_prefix}-{short_hash}.json")
     branch_name = branch_bytes.decode("utf-8", "replace")
     return branch_name, ledger
 
 
-@contextmanager
 def _ledger_lock(lock_path, branches_dir):
-    try:
-        os.makedirs(branches_dir, exist_ok=True)
-        flags = os.O_CREAT | os.O_WRONLY | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
-        fd = os.open(lock_path, flags, 0o666)
-    except OSError as error:
-        print(f"branch: failed to acquire lock {lock_path}: {error}", file=sys.stderr)
-        raise _Exit(1)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
-        yield
-    finally:
+    from contextlib import contextmanager
+    import fcntl
+
+    @contextmanager
+    def _cm():
         try:
-            fcntl.flock(fd, fcntl.LOCK_UN)
+            os.makedirs(branches_dir, exist_ok=True)
+            flags = os.O_CREAT | os.O_WRONLY | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
+            fd = os.open(lock_path, flags, 0o666)
+        except OSError as error:
+            print(f"branch: failed to acquire lock {lock_path}: {error}", file=sys.stderr)
+            raise _Exit(1)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            yield
         finally:
-            os.close(fd)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            finally:
+                os.close(fd)
+
+    return _cm()
 
 
 def _write_json_atomic(path, obj):
+    import tempfile
     directory = os.path.dirname(path)
     tmp_path = None
     try:
@@ -225,7 +328,9 @@ def _resolve_explicit_worktree(raw_wt, work_root):
     return wt_top
 
 
-def _cmd_init(args, work_root, branches_dir, branch_override):
+def _cmd_init(args, work_root, branches_dir, branch_override, git_dirs=None):
+    import glob
+    import re
     force = False
     depends_on = ""
     raw_resources = []
@@ -302,7 +407,7 @@ def _cmd_init(args, work_root, branches_dir, branch_override):
     paths = _clean_text(paths)
     res_list = [cleaned for r in raw_resources if (cleaned := _trim_lines(_clean_text(r)))]
 
-    branch_name, ledger = _setup_ledger(work_root, branches_dir, branch_override)
+    branch_name, ledger = _setup_ledger(work_root, branches_dir, branch_override, git_dirs)
     branch_name = _clean_text(branch_name)
     if worktree_set:
         ledger_worktree = _resolve_explicit_worktree(worktree_override, work_root)
@@ -313,7 +418,7 @@ def _cmd_init(args, work_root, branches_dir, branch_override):
 
     with _ledger_lock(f"{ledger}.lock", branches_dir):
         if items_set:
-            if not _ITEMS_RE.fullmatch(items):
+            if not re.fullmatch(r"[1-9][0-9]*", items):
                 print(f"branch: --items must be a positive integer (got '{items}')", file=sys.stderr)
                 return 2
             if len(items) > 9:
@@ -399,7 +504,7 @@ def _cmd_init(args, work_root, branches_dir, branch_override):
     return 0
 
 
-def _cmd_contract(args, work_root, branches_dir, branch_override):
+def _cmd_contract(args, work_root, branches_dir, branch_override, git_dirs=None):
     if args and args[0] in ("-h", "--help"):
         _print_usage()
         return 0
@@ -407,7 +512,7 @@ def _cmd_contract(args, work_root, branches_dir, branch_override):
         _print_usage(sys.stderr)
         return 2
     sigs, modes, sibs = (_clean_text(x) for x in args)
-    _, ledger = _setup_ledger(work_root, branches_dir, branch_override)
+    _, ledger = _setup_ledger(work_root, branches_dir, branch_override, git_dirs)
     with _ledger_lock(f"{ledger}.lock", branches_dir):
         if not os.path.isfile(ledger):
             print(f"branch: run bin/agent branch init first (missing {ledger})", file=sys.stderr)
@@ -424,7 +529,7 @@ def _cmd_contract(args, work_root, branches_dir, branch_override):
     return 0
 
 
-def _cmd_round(args, work_root, branches_dir, metrics_dir, branch_override):
+def _cmd_round(args, work_root, branches_dir, metrics_dir, branch_override, git_dirs=None):
     receipt = ""
     sha = ""
     clears = ""
@@ -486,7 +591,7 @@ def _cmd_round(args, work_root, branches_dir, metrics_dir, branch_override):
     sha = _clean_text(sha)
     clears = _clean_text(clears)
 
-    branch_name, ledger = _setup_ledger(work_root, branches_dir, branch_override)
+    branch_name, ledger = _setup_ledger(work_root, branches_dir, branch_override, git_dirs)
     branch_name = _clean_text(branch_name)
     ts = _utc_now()
 
@@ -599,14 +704,14 @@ def _cmd_round(args, work_root, branches_dir, metrics_dir, branch_override):
     return 0
 
 
-def _cmd_status(args, work_root, branches_dir, branch_override):
+def _cmd_status(args, work_root, branches_dir, branch_override, git_dirs=None):
     if args and args[0] in ("-h", "--help"):
         _print_usage()
         return 0
     if args:
         _print_usage(sys.stderr)
         return 2
-    _, ledger = _setup_ledger(work_root, branches_dir, branch_override)
+    _, ledger = _setup_ledger(work_root, branches_dir, branch_override, git_dirs)
     if not os.path.isfile(ledger):
         print(f'branch: no ledger at {ledger}; run bin/agent branch list or '
               'bin/agent branch init "<claim>" "<verify_cmd>"', file=sys.stderr)
@@ -622,7 +727,7 @@ def _cmd_status(args, work_root, branches_dir, branch_override):
     return 0
 
 
-def _cmd_land(args, work_root, branches_dir, branch_override):
+def _cmd_land(args, work_root, branches_dir, branch_override, git_dirs=None):
     base = "main"
     if args and args[0] in ("-h", "--help"):
         _print_usage()
@@ -636,7 +741,7 @@ def _cmd_land(args, work_root, branches_dir, branch_override):
     if i != len(args):
         _print_usage(sys.stderr)
         return 2
-    _, ledger = _setup_ledger(work_root, branches_dir, branch_override)
+    _, ledger = _setup_ledger(work_root, branches_dir, branch_override, git_dirs)
     orig_cwd = os.getcwd()
     with _ledger_lock(os.path.join(branches_dir, ".land.lock"), branches_dir):
         from land import land as land_branch
@@ -660,16 +765,19 @@ def _cmd_list(args, branches_dir):
     if args:
         _print_usage(sys.stderr)
         return 2
-    if not os.path.isdir(branches_dir):
+    try:
+        with os.scandir(branches_dir) as it:
+            files = sorted(
+                entry.path for entry in it
+                if entry.name.endswith(".json") and not entry.name.startswith(".") and entry.is_file()
+            )
+    except OSError:
         print(f"branch: no ledgers in {branches_dir}")
         return 0
-    files = sorted(glob.glob(os.path.join(glob.escape(branches_dir), "*.json")))
-    if not files or (len(files) == 1 and not os.path.isfile(files[0])):
+    if not files:
         print(f"branch: no ledgers in {branches_dir}")
         return 0
     for name in files:
-        if not os.path.isfile(name):
-            continue
         try:
             with open(name, "r", encoding="utf-8", errors="replace") as fp:
                 data = json.load(fp)
@@ -746,6 +854,7 @@ def _cmd_metrics(args, metrics_dir, branches_dir):
 
 
 def _git_run(work_root, *git_args, no_prompt=False):
+    import subprocess
     env = dict(os.environ, GIT_TERMINAL_PROMPT="0") if no_prompt else None
     return subprocess.run(["git", "-C", work_root, *git_args], capture_output=True, text=True, env=env)
 
@@ -756,6 +865,7 @@ def _dump_stderr(proc):
 
 
 def _cmd_prune_remotes(args, work_root):
+    import fnmatch
     base = "main"
     apply = False
     all_merged = False
@@ -971,24 +1081,30 @@ def main(argv=None):
                 return 2
             rest = rest[next_idx:]
 
-        work_root = _resolve_work_root()
-        common_root = _resolve_common_root(work_root)
-        branches_dir = os.path.join(common_root, "target", "agent", "branches")
-        metrics_dir = os.path.join(common_root, "target", "agent-metrics")
-
         if cmd in ("-h", "--help"):
             _print_usage()
             return 0
+        info = _fast_git_info()
+        if info is not None:
+            work_root, common_root, git_dir, common_dir = info
+            git_dirs = (git_dir, common_dir)
+        else:
+            work_root = _resolve_work_root()
+            common_root = _resolve_common_root(work_root)
+            git_dirs = None
+        branches_dir = os.path.join(common_root, "target", "agent", "branches")
+        metrics_dir = os.path.join(common_root, "target", "agent-metrics")
+
         if cmd == "init":
-            return _cmd_init(rest, work_root, branches_dir, branch_override)
+            return _cmd_init(rest, work_root, branches_dir, branch_override, git_dirs)
         if cmd == "contract":
-            return _cmd_contract(rest, work_root, branches_dir, branch_override)
+            return _cmd_contract(rest, work_root, branches_dir, branch_override, git_dirs)
         if cmd == "round":
-            return _cmd_round(rest, work_root, branches_dir, metrics_dir, branch_override)
+            return _cmd_round(rest, work_root, branches_dir, metrics_dir, branch_override, git_dirs)
         if cmd == "status":
-            return _cmd_status(rest, work_root, branches_dir, branch_override)
+            return _cmd_status(rest, work_root, branches_dir, branch_override, git_dirs)
         if cmd == "land":
-            return _cmd_land(rest, work_root, branches_dir, branch_override)
+            return _cmd_land(rest, work_root, branches_dir, branch_override, git_dirs)
         if cmd == "list":
             return _cmd_list(rest, branches_dir)
         if cmd == "metrics":

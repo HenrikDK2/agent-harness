@@ -1,22 +1,18 @@
 """Private worktree/session artifacts. Publish only verified immutable pairs."""
-import errno
-import hashlib
-import json
-import os
+import hashlib, json, os, re
 from pathlib import Path
-import re
-import stat
-from store import cache_home, digest, git
-from pages import page, physical
 
 MAX_BYTES = 32*1024*1024
 KEEP = 32
+_HEX32, _SESSION_RE = re.compile("[a-f0-9]{32}"), re.compile(r"[a-zA-Z0-9._-]+")
+_RANGE_RE, _CTRL_RE = re.compile(r"(\d{1,9})(?:-(\d{0,9}))?"), re.compile(r"[\x00-\x1f\x7f]+")
 
 
-def directory(session=""):
-    root = git("rev-parse","--show-toplevel").rstrip(b"\n")
-    name = session or os.environ.get("OPENCODE_SESSION_ID") or "local"
-    return cache_home()/"agent-logs"/digest(root)/digest(name)
+def directory(session="", *, root=None):
+    top = (root if isinstance(root, bytes) else os.fsencode(os.fspath(root))) if root is not None else (
+        os.fsencode(info[0]) if git is _default_git and (info := fast_git_info()) is not None
+        else git("rev-parse","--show-toplevel").rstrip(b"\n"))
+    return cache_home()/"agent-logs"/digest(top)/digest(session or os.environ.get("OPENCODE_SESSION_ID") or "local")
 
 
 def checksum(path):
@@ -28,8 +24,7 @@ def checksum(path):
 
 
 def publish(raw, meta, *, verified=False):
-    import fcntl
-    import uuid
+    import fcntl, uuid
     folder = raw.parent
     if not verified and checksum(raw)!=meta["hash"]:
         raise ValueError("capture checksum mismatch")
@@ -58,10 +53,9 @@ def publish(raw, meta, *, verified=False):
     return key
 
 
-def staging():
-    import tempfile
-    import time
-    folder = directory()
+def staging(*, root=None):
+    import tempfile, time
+    folder = directory(root=root)
     folder.mkdir(mode=0o700,parents=True,exist_ok=True)
     # A killed run leaves its unfinished file. No run lasts two days.
     for left in (*folder.glob("tmp*"),*folder.glob("*.pending")):
@@ -74,7 +68,7 @@ def staging():
 
 
 def load(folder,key,*,sealed=False):
-    if not re.fullmatch("[a-f0-9]{32}",key):
+    if not _HEX32.fullmatch(key):
         raise ValueError("invalid log ID")
     try:
         meta = json.loads((folder/(key+".json")).read_bytes())
@@ -102,7 +96,7 @@ def bounds(spans,last,what):
     """A-B, A- or A as line numbers, all inside the text."""
     result = []
     for text in spans:
-        match = re.fullmatch(r"(\d{1,9})(?:-(\d{0,9}))?",text)
+        match = _RANGE_RE.fullmatch(text)
         if not match:
             raise ValueError(f"expected a range such as 20-30, got {text[:40]}")
         start = int(match[1])
@@ -115,18 +109,23 @@ def bounds(spans,last,what):
 
 def archived(a,op,args):
     """Look up already-captured plugin rows, scoped even in a linked worktree."""
+    import errno, stat
+    from pages import physical
     session = a.handoff or os.environ.get("OPENCODE_SESSION_ID")
-    if not session or not re.fullmatch(r"[a-zA-Z0-9._-]+",session):
+    if not session or not _SESSION_RE.fullmatch(session):
         raise ValueError("use --handoff SESSION")
     if not (op=="list" and not args or op=="find" and len(args) in (1,2) and args[0]
             or op=="read" and args):
         raise ValueError("expected list, find QUERY [ID], or read ID [A-B...]")
-    root = git("rev-parse","--show-toplevel").decode().strip()
-    common = Path(git("rev-parse","--git-common-dir").decode().strip()).resolve().parent
+    if git is _default_git and (info := fast_git_info()) is not None:
+        root, common = info[0], Path(info[1]).parent
+    else:
+        root = git("rev-parse","--show-toplevel").decode().strip()
+        common = Path(git("rev-parse","--git-common-dir").decode().strip()).resolve().parent
     profile = a.kind=="profile"
     path = common/"target"/("agent-metrics/steps.jsonl" if profile else f"agent-records/{session}.jsonl")
     wanted = args[0] if op=="read" else args[1] if len(args)==2 else ""
-    if (op=="read" or len(args)==2) and not re.fullmatch("[a-f0-9]{32}",wanted):
+    if (op=="read" or len(args)==2) and not _HEX32.fullmatch(wanted):
         raise ValueError("invalid log ID")
     needle = args[0].casefold() if op=="find" else ""
     found = False
@@ -168,15 +167,17 @@ def archived(a,op,args):
                     raise ValueError("invalid record output")
                 torn += 1
                 continue
-            text = text.encode("utf-8","replace").decode("utf-8")
+            if not text.isascii():
+                text = text.encode("utf-8","replace").decode("utf-8")
             lines = physical(text)
             partial = not profile and row.get("capture")=="partial"
             capture = "" if profile else " capture=partial" if partial else " capture=host"
             if op=="list":
                 found = True
                 tool_raw = row.get("tool","step")
-                tool = re.sub(r"[\x00-\x1f\x7f]+"," ",(tool_raw if isinstance(tool_raw,str) else str(tool_raw)).encode("utf-8","replace").decode("utf-8"))
-                ts_out = re.sub(r"[\x00-\x1f\x7f]+"," ",ts.encode("utf-8","replace").decode("utf-8")) if isinstance(ts,str) else ts
+                tool_s = tool_raw if isinstance(tool_raw,str) else str(tool_raw)
+                tool = _CTRL_RE.sub(" ",tool_s if tool_s.isascii() else tool_s.encode("utf-8","replace").decode("utf-8"))
+                ts_out = _CTRL_RE.sub(" ",ts if ts.isascii() else ts.encode("utf-8","replace").decode("utf-8")) if isinstance(ts,str) else ts
                 yield f'{key} {ts_out} {tool} lines={len(lines)}{capture}'
             elif op=="read":
                 spans = bounds(args[1:],len(lines),"record")
@@ -188,7 +189,7 @@ def archived(a,op,args):
                 return
             else:
                 for i,line in enumerate(lines,1):
-                    if needle in line.casefold():
+                    if needle in (line.lower() if line.isascii() else line.casefold()):
                         found = True
                         yield f"{key}:{i} "+("[partial] " if partial else "")+line
                 if wanted:
@@ -218,11 +219,11 @@ def entries(folder):
 
 
 def lookup(a):
-    yield from page(rows(a),a.offset,a.limit,getattr(a,"budget",8000),
-                    getattr(a,"json",False),getattr(a,"column",0))
+    from pages import page
+    yield from page(rows(a),a.offset,a.limit,getattr(a,"budget",8000),getattr(a,"json",False),getattr(a,"column",0))
 
 
-def rows(a):
+def rows(a, *, _folder=None):
     if not a.args:
         raise ValueError("log list | find QUERY [ID] | read ID [A-B...]")
     op,*args = a.args
@@ -230,12 +231,13 @@ def rows(a):
         from copy import copy
         if len(args)>32:
             raise ValueError("at most 32 IDs")
+        shared = directory(a.handoff) if not a.kind else None
         for key in args:
             part = copy(a)
             part.args = ["read",*key.split(":")]
             yield "@ "+key
             try:
-                yield from rows(part)
+                yield from rows(part, _folder=shared)
             except (OSError,ValueError) as error:
                 yield f"error: {error}"
         return
@@ -274,7 +276,7 @@ def rows(a):
         return
     if a.kind:
         raise ValueError("log --kind record|profile or omit for runs")
-    folder = directory(a.handoff)
+    folder = _folder if _folder is not None else directory(a.handoff)
     if op=="resume" and len(args)<=1:
         from resume import packet
         yield from packet(folder,args[0] if args else "")
@@ -333,9 +335,134 @@ def rows(a):
             continue
         with raw.open("rb") as f:
             for i,line in enumerate(f,1):
-                text = line.removesuffix(b"\n").decode(errors="replace")
-                if needle in text.casefold():
-                    found += 1
-                    yield f"{key}:{i} {text}"
+                if line.isascii():
+                    text = line[:-1].decode("ascii") if line.endswith(b"\n") else line.decode("ascii")
+                    if needle in text.lower():
+                        found += 1
+                        yield f"{key}:{i} {text}"
+                else:
+                    text = line.removesuffix(b"\n").decode(errors="replace")
+                    if needle in text.casefold():
+                        found += 1
+                        yield f"{key}:{i} {text}"
     if not found:
         yield "absent"
+
+
+_GIT_ENV_OVERRIDES = (
+    "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_CEILING_DIRECTORIES",
+    "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+)
+
+
+def digest(value):
+    return hashlib.sha256(value if isinstance(value, bytes) else value.encode()).hexdigest()
+
+
+def _default_git(*args, data=None, max_output=0):
+    from store import git as _store_git
+    return _store_git(*args, data=data, max_output=max_output)
+
+
+git = _default_git
+
+
+def cache_home():
+    """XDG ignores a relative path; following it would write inside the checkout."""
+    base = os.environ.get("XDG_CACHE_HOME", "")
+    if not os.path.isabs(base):
+        base = os.path.join(os.path.expanduser("~"), ".cache")
+    if not os.path.isabs(base):
+        raise ValueError("set HOME or XDG_CACHE_HOME to an absolute path")
+    return Path(base)
+
+
+def _is_hex_sha(text):
+    return len(text) in (40, 64) and all(ch in "0123456789abcdef" for ch in text)
+
+
+def _read_ref_sha(git_dir, common_dir, ref_name):
+    bases = (git_dir, common_dir) if common_dir != git_dir else (git_dir,)
+    for base in bases:
+        try:
+            with open(os.path.join(base, ref_name), "r", encoding="utf-8") as fh:
+                sha = fh.read().strip()
+            if _is_hex_sha(sha):
+                return sha
+        except OSError:
+            pass
+    for base in bases:
+        try:
+            with open(os.path.join(base, "packed-refs"), "r", encoding="utf-8", errors="replace") as fh:
+                for line in fh:
+                    if not line or line[0] in "#^":
+                        continue
+                    parts = line.rstrip("\r\n").split(" ", 1)
+                    if len(parts) == 2 and parts[1] == ref_name and _is_hex_sha(parts[0]):
+                        return parts[0]
+        except OSError:
+            pass
+    return None
+
+
+def fast_git_info(start_dir=None):
+    """Pure-Python git root/common-dir/branch/HEAD discovery (falls back to git on overrides or unusual layouts)."""
+    for var in _GIT_ENV_OVERRIDES:
+        if var in os.environ:
+            return None
+    try:
+        cur = os.path.realpath(start_dir) if start_dir is not None else os.getcwd()
+    except OSError:
+        return None
+    while True:
+        if os.path.basename(cur) == ".git":
+            return None
+        dotgit = os.path.join(cur, ".git")
+        try:
+            st = os.lstat(dotgit)
+        except OSError:
+            parent = os.path.dirname(cur)
+            if parent == cur:
+                return None
+            cur = parent
+            continue
+        mode = st.st_mode & 0o170000
+        if mode == 0o120000:
+            return None
+        if mode == 0o040000:
+            git_dir = common_dir = dotgit
+        elif mode == 0o100000:
+            try:
+                with open(dotgit, "r", encoding="utf-8") as fh:
+                    ptr = fh.read().strip()
+            except OSError:
+                return None
+            if not ptr.startswith("gitdir:"):
+                return None
+            raw_dir = ptr[7:].strip()
+            git_dir = os.path.realpath(raw_dir if os.path.isabs(raw_dir) else os.path.join(cur, raw_dir))
+            try:
+                with open(os.path.join(git_dir, "commondir"), "r", encoding="utf-8") as fh:
+                    craw = fh.read().strip()
+                common_dir = os.path.realpath(craw if os.path.isabs(craw) else os.path.join(git_dir, craw))
+            except OSError:
+                common_dir = git_dir
+        else:
+            return None
+        try:
+            with open(os.path.join(git_dir, "HEAD"), "r", encoding="utf-8") as fh:
+                head = fh.read().strip()
+        except OSError:
+            return None
+        branch = None
+        head_sha = None
+        if head.startswith("ref: "):
+            ref_name = head[5:].strip()
+            head_sha = _read_ref_sha(git_dir, common_dir, ref_name)
+            if head_sha is not None and ref_name.startswith("refs/heads/"):
+                branch = ref_name[11:]
+        elif _is_hex_sha(head):
+            branch = "HEAD"
+            head_sha = head
+        return cur, common_dir, branch, head_sha
