@@ -28,4 +28,4 @@ For every role with a shell, on files of the checkout and its worktrees.
 
 ## Claude Code
 
-`install.sh` adds a `PreToolUse` [hook](../../../lib/claude-lookups.mjs) on Bash to `.claude/settings.json`. It only refuses lookups, naming the command to send; it never rewrites or approves, so it does not bear on the permission prompt (which may now ask about `bin/agent`). It needs Node 23.6+; without it or `bin/agent`, or if it fails, commands run as written. To keep it out, keep an entry naming `claude-lookups`, such as `: claude-lookups`.
+`install.sh` adds a `PreToolUse` [hook](../../../lib/claude-lookups.mjs) on Bash to `.claude/settings.json`. It only refuses lookups, naming the command to send; it never rewrites or approves, so it does not bear on the permission prompt (which may now ask about `bin/agent`). It needs Node 23.6+; without it or `bin/agent`, or if it fails, commands run as written. To keep it out, keep an entry naming `claude-lookups`, such as `: claude-lookups`. Its `SessionStart` hook matches `"startup|clear|compact"`, skipping redundant `resume`/`fork` syncs.
