@@ -212,7 +212,8 @@ for f in link_docs:
 invariants = root / "docs/architecture/performance-invariants.md"
 markers = {}
 for f in [root / "bin/agent", *sorted((root / "lib").glob("*.py")),
-          *sorted((root / "lib").glob("*.mjs")), *sorted((root / "tests").glob("*.py"))]:
+          *sorted((root / "lib").glob("*.mjs")), *sorted((root / ".opencode/compact").glob("*.ts")),
+          *sorted((root / "tests").glob("*.py"))]:
     for lineno, line in enumerate(f.read_text(encoding="utf-8").splitlines(), 1):
         for ident in re.findall(r"PERF: ([A-Z]+\d+)", line):
             markers.setdefault(ident, []).append((f.resolve(), lineno))

@@ -219,6 +219,7 @@ def fit(kept,key):
 
 
 def report(text, argv, code, key):
+    # PERF: CHK1 — skip ANSI regex and noise regex on plain/prefiltered digest lines; tests/capture_perf.py.
     if _CTRL_STR.search(text) is None:
         lines = text.split("\n")
         has_section = "---- " in text

@@ -9,7 +9,7 @@ Preserve these fast paths; their guards do not rely on timing. The gain is the b
 - **Guard:** [`test_dispatch_cost`](../../tests/agent.py#L206): installed-path launches, outline parity
 
 ## CLI2
-- **Where:** [`start.py:2`](../../lib/start.py#L2), [`cli.py:4`](../../lib/cli.py#L4), [`resume.py:121`](../../lib/resume.py#L121), [`branch.py:2`](../../lib/branch.py#L2)
+- **Where:** [`start.py:2`](../../lib/start.py#L2), [`cli.py:4`](../../lib/cli.py#L4), [`resume.py:124`](../../lib/resume.py#L124), [`branch.py:2`](../../lib/branch.py#L2)
 - **Technique:** Private bytecode cache outside the checkout; imports per command; no option parser for plain `tools` calls; one Python for `log resume`, `branch`, and `branch list`.
 - **Gain:** symbol 57 → 41 ms; `log list` 56 → 41; `tools search` 37 → 19; `log resume` 122 → 56; `branch list` 127 → 37. First call per version still compiles.
 - **Guard:** [`tests/startup.py`](../../tests/startup.py): cache safety, imports, launches, parity
@@ -63,13 +63,13 @@ Preserve these fast paths; their guards do not rely on timing. The gain is the b
 - **Guard:** [`tests/retrieval_perf.py`](../../tests/retrieval_perf.py): nodes looked at, parity with one core, lost workers, lock held per batch
 
 ## REUSE1
-- **Where:** [`reuse.py:195`](../../lib/reuse.py#L195)
+- **Where:** [`reuse.py:193`](../../lib/reuse.py#L193)
 - **Technique:** Cache comment-stripped file digests on disk by tool, script and blob SHA; batch `git ls-files -s -v -z` into one subprocess.
 - **Gain:** `tests/reuse.py` (6 tests): 19.06 → 12.01 s
 - **Guard:** [`tests/reuse.py`](../../tests/reuse.py): comment-only vs code edits, cache invalidation on script change, unchanged reuse
 
 ## DOC1
-- **Where:** [`harness.py:622`](../../lib/harness.py#L622)
+- **Where:** [`harness.py:620`](../../lib/harness.py#L620)
 - **Technique:** Skip in-repo self-comparison and use a single `diff -qr` fast path in consumers before per-file reporting.
 - **Gain:** `bin/agent harness doctor` (in-repo): 269 → 59 ms median
 - **Guard:** [`tests/check-harness`](../../tests/check-harness): consumer parity and drift detection
@@ -139,6 +139,24 @@ Preserve these fast paths; their guards do not rely on timing. The gain is the b
 - **Technique:** Stop formatting crate rows and reading their manifest notes once the full listing exceeds the byte budget. Reuse printable strings as-is.
 - **Gain:** Formatting 400 crates with eight-character target suffixes 29.674 → 3.915 ms median. A 400-crate fixture with oversized target names 1,025.601 → 0.146 ms.
 - **Guard:** [`tests/retrieval_perf.py`](../../tests/retrieval_perf.py): manifest read counts across line and byte caps, UTF-8 truncation and the retained autotests note.
+
+## CHK1
+- **Where:** [`checks.py:147,255`](../../lib/checks.py#L147), [`digest.py:222`](../../lib/digest.py#L222)
+- **Technique:** Prefilter TAP, unittest and digest lines before regex matching; index pytest section headings once per summary; skip ANSI regexes on plain logs while stripping per line when ESC is present.
+- **Gain:** Pure-Python git discovery and capture/digest optimizations cut `branch list` 42%, `branch metrics` 40%, `branch status` 35%, `log resume` 28%, and bound regex work on 10,000-line passing logs.
+- **Guard:** [`tests/capture_perf.py`](../../tests/capture_perf.py): `_FAIL_LINE` call counts, single `_pytest_sections` index pass, `NOISE.match` bound, Unicode/BEL-OSC/git-discovery parity.
+
+## MET1
+- **Where:** [`metrics.py:62,200`](../../lib/metrics.py#L62), [`usage.py:145`](../../lib/usage.py#L145), [`tooluse.py:153,257`](../../lib/tooluse.py#L153)
+- **Technique:** Extract step counters in one pass, parse timestamps lazily during streak walks, share compaction timestamps across `metrics` and `tooluse`, and precompute ceiling step pairs once per session.
+- **Gain:** Bounds timestamp parsing and compaction indexing across large multi-session storm/metrics reports while preserving exact output.
+- **Guard:** [`tests/storms.py`](../../tests/storms.py): shared compaction index, lazy timestamp parsing, and exact metrics/tooluse parity.
+
+## COMP1
+- **Where:** [`hidden.ts:240`](../../.opencode/compact/hidden.ts#L240), [`logic.ts:456,507,576`](../../.opencode/compact/logic.ts#L456), [`receipts.ts:171`](../../.opencode/compact/receipts.ts#L171), [`shell-guard.ts:567`](../../.opencode/compact/shell-guard.ts#L567)
+- **Technique:** Skip assignment lexing when no `=` is present, prefilter receipt truncation checks, compute elided overlap lengths arithmetically, slice only active Myers diagonals and trim unchanged diff prefix/suffix in one pass.
+- **Gain:** Zero assignment-lexer regex calls on plain commands, bounded Myers trace allocation and exact replay parity across all five surface cache scenarios.
+- **Guard:** [`shell-guard.test.ts`](../../.opencode/compact/shell-guard.test.ts), [`hidden.test.ts`](../../.opencode/compact/hidden.test.ts), [`logic.test.ts`](../../.opencode/compact/logic.test.ts), [`receipts.test.ts`](../../.opencode/compact/receipts.test.ts): zero regex/slice work on plain commands, active-window Myers trace, exact diff/receipt parity.
 
 To measure again: [replays](../guides/agent/replay.md).
 

@@ -150,6 +150,7 @@ def idle(steps):
 
 
 def _prepare_ceiling(steps):
+    # PERF: MET1 — precompute per-step ceiling pairs once and reuse compaction index; tests/storms.py.
     prepared = []
     previous = None
     for row in steps:
@@ -253,7 +254,7 @@ def money(value,partial=0):
 
 
 def report(metrics_dir,sessions,compactions=(),*,ended=None):
-    """sessions: steps by session, as metrics.by_session returns them."""
+    """PERF: MET1 — reuse compaction index across sessions as metrics.by_session returns them; tests/storms.py."""
     records = load(os.path.join(os.path.dirname(os.path.normpath(metrics_dir)),"agent-records"))
     if ended is None:
         ended = defaultdict(list)

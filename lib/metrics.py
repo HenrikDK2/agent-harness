@@ -59,6 +59,7 @@ def as_label(val, default="unknown"):
 
 
 def _extract_row(r):
+    # PERF: MET1 — single-pass row extraction and shared compaction index; tests/storms.py.
     rget = r.get
     raw_inp = rget("input")
     if raw_inp is None:
@@ -196,7 +197,7 @@ def compaction_ends(compactions):
 
 
 def by_session(step_rows, compactions, *, ended=None):
-    """Group steps in recorded order, marking the first step after each finished compaction."""
+    """PERF: MET1 — group steps in recorded order with a shared compaction index; tests/storms.py."""
     source = compaction_ends(compactions) if ended is None else ended
     waiting_by = {name: sorted(times) for name, times in source.items() if times}
     cursors = {name: 0 for name in waiting_by}

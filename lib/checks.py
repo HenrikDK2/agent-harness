@@ -144,7 +144,7 @@ def _offsets_to_lines(text: str, offsets: list[int]) -> list[int]:
 
 
 def _pytest_sections(lines: list[str], clean_text: str | None = None, simple_nl: bool = False):
-    """Index pytest section headers once: (line_idx, is_underscore, heading, end_idx)."""
+    """PERF: CHK1 — index pytest section headers once per summary; tests/capture_perf.py."""
     if clean_text is not None and simple_nl:
         raw_offs = _find_line_starts(clean_text, ("_", "="))
         kept_offs = []
@@ -252,6 +252,7 @@ def excerpt(lines: list[str], headlines: list[int], kind: str = "", *, _sections
 
 
 def summary(path: Path, kind: str, meta: dict[str,object]) -> list[str]:
+    # PERF: CHK1 — prefilter TAP/unittest/pytest checks before regexes; tests/capture_perf.py.
     raw_bytes = path.read_bytes()
     raw_text = raw_bytes.decode(errors="replace")
     if len(raw_bytes.translate(None, _CTRL_BYTE_SET)) == len(raw_bytes):

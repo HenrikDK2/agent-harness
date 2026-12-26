@@ -142,8 +142,8 @@ def spike(kind,row):
 
 
 def walk(rows):
-    """Yield (row, class, streak) for one session. A step without counters neither
-    extends nor ends a streak."""
+    """PERF: MET1 — yield (row, class, streak) with lazy timestamp parsing; tests/storms.py.
+    A step without counters neither extends nor ends a streak."""
     previous = None
     prev_ts = None
     prev_ts_parsed = False
