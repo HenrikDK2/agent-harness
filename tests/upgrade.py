@@ -456,6 +456,30 @@ def test_hardening(base: Path) -> None:
                           capture_output=True, text=True)
     assert p_ww.returncode == 2 and not (cache_ww / "agent-peek/claude-lookups").exists()
 
+    # 6. claude-lookups.mjs --merge does not skip when unrelated field mentions "claude-lookups"
+    cfg_sub = base / "settings-sub.json"
+    cfg_sub.write_text('{"description": "do not use claude-lookups", "hooks": {}}\n', encoding="utf-8")
+    p_merge = subprocess.run(["node", str(ROOT/"bin/claude-lookups.mjs"), "--merge", str(cfg_sub)],
+                             cwd=ROOT, capture_output=True, text=True)
+    assert p_merge.returncode == 0, p_merge.stderr
+    merged_sub = json.loads(cfg_sub.read_text(encoding="utf-8"))
+    assert merged_sub["hooks"]["PreToolUse"], merged_sub
+
+    # 7. harness-doctor flags broken symlink .opencode/compact as DRIFT (not skip) and refuses FIFO opencode.jsonc without hanging
+    broken_repo = base / "doctor-broken-link"
+    broken_repo.mkdir()
+    run(broken_repo, "git", "init", "-q", "-b", "main")
+    run(broken_repo, "env", f"HARNESS_REPO={ROOT}", "sh", "-s", "--", script=(ROOT/"install.sh").read_bytes())
+    (broken_repo / ".opencode").mkdir()
+    (broken_repo / ".opencode/compact").symlink_to(broken_repo / "nonexistent")
+    p_bl = subprocess.run([str(ROOT/"bin/harness-doctor")], cwd=broken_repo, capture_output=True, text=True, timeout=5)
+    assert p_bl.returncode != 0 and "DRIFT" in p_bl.stdout, (p_bl.returncode, p_bl.stdout, p_bl.stderr)
+    (broken_repo / ".opencode/compact").unlink()
+    (broken_repo / ".opencode/compact").mkdir()
+    os.mkfifo(broken_repo / ".opencode/opencode.jsonc")
+    p_fifo = subprocess.run([str(ROOT/"bin/harness-doctor")], cwd=broken_repo, capture_output=True, text=True, timeout=5)
+    assert p_fifo.returncode != 0 and "non-regular" in p_fifo.stdout, (p_fifo.returncode, p_fifo.stdout, p_fifo.stderr)
+
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp, ThreadPoolExecutor() as pool:

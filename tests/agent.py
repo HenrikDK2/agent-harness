@@ -2034,6 +2034,91 @@ echo "ok: $* log: $path"
         rec_out = self.agent("log","read",rec_key,"--kind","record","--handoff","local")
         self.assertEqual(rec_out.count("[partial capture]"), 1)
 
+    def test_redteam_regressions(self):
+        import sqlite3, time
+        from contextlib import closing
+        # 1. structure.py: no quadratic ReDoS on dot/colon/backtick lines + CRLF fenced code blocks
+        (self.repo/"redos.js").write_text("a."*15000 + "b\n`" + "\\`"*4000 + "\n")
+        (self.repo/"crlf.md").write_bytes(b"# Top\r\n```py\r\ncode\r\n```\r\n# AfterFence\r\n")
+        t0 = time.monotonic()
+        self.agent("index")
+        self.assertLess(time.monotonic() - t0, 5.0)
+        self.assertIn("AfterFence", self.agent("toc", "--path", "crlf.md"))
+
+        # 2. data.py: WAL symlink opens mode=ro (not immutable=1) and EXPLAIN is rejected
+        wal_dir = self.repo / "wal_real"
+        wal_dir.mkdir()
+        wal_db = wal_dir / "live.db"
+        conn = sqlite3.connect(wal_db)
+        try:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("CREATE TABLE t(x INT)")
+            conn.execute("INSERT INTO t VALUES (1),(2)")
+            conn.commit()
+            link_db = self.repo / "live_link.db"
+            link_db.symlink_to(wal_db)
+            self.assertIn("2", self.agent("data", "live_link.db", "--sql", "SELECT count(*) FROM t"))
+            self.agent("data", "live_link.db", "--sql", "EXPLAIN SELECT * FROM t", fail=True)
+        finally:
+            conn.close()
+
+        # 3. checks.py: Node underscore flag aliases & --redirect-warnings blocked
+        for bad in (
+            ("node", "--test", "--test_reporter=/tmp/evil.mjs", "a.test.mjs"),
+            ("node", "--test", "--experimental_loader=/tmp/evil.mjs", "a.test.mjs"),
+            ("node", "--test", "--test_reporter_destination=/tmp/out", "a.test.mjs"),
+            ("node", "--test", "--redirect-warnings=/tmp/w", "a.test.mjs"),
+            ("cargo", "build", "--timings"),
+            ("cargo", "test", "-V"),
+        ):
+            self.agent("run", "--format", "check", "--", *bad, fail=True)
+
+        # 4. bin/agent: FIFO refused in read --as=cat and -files0-from refused in find --as=find
+        fifo = self.repo / "p.fifo"
+        os.mkfifo(fifo)
+        r_fifo = subprocess.run(["bin/agent", "read", "--as=cat", "p.fifo"], cwd=self.repo, env=self.env,
+                                capture_output=True, text=True, timeout=5)
+        self.assertNotEqual(r_fifo.returncode, 0)
+        self.agent("find", "--as=find", "-files0-from", "/etc/hosts", fail=True)
+        self.agent("find", "--as=git", "grep", "--no-index", "Cat", "lib.py", fail=True)
+        fifo.unlink()
+
+        # 5. artifacts.py: FIFO in agent-records refused without hanging; newline/surrogate sanitized
+        rec_dir = self.repo / "target/agent-records"
+        rec_dir.mkdir(parents=True, exist_ok=True)
+        os.mkfifo(rec_dir / "fifo_s.jsonl")
+        r_arch = subprocess.run(["bin/agent", "log", "list", "--kind", "record", "--handoff", "fifo_s"],
+                                cwd=self.repo, env=self.env, capture_output=True, text=True, timeout=5)
+        self.assertNotEqual(r_arch.returncode, 0)
+        (rec_dir / "fifo_s.jsonl").unlink()
+        evil_row = ('{"sessionID":"san","worktree":' + json.dumps(str(self.repo.resolve()))
+                    + ',"ts":1,"tool":"sh\\nFORGED","output":"ok\\ud800end"}\n').encode()
+        evil_key = hashlib.sha256(evil_row).hexdigest()[:32]
+        (rec_dir / "san.jsonl").write_bytes(evil_row)
+        listed = self.agent("log", "list", "--kind", "record", "--handoff", "san")
+        self.assertEqual(len(listed.strip().splitlines()), 1)
+        read_san = self.agent("log", "read", evil_key, "--kind", "record", "--handoff", "san")
+        self.assertIn("ok", read_san)
+
+        # 6. bin/branch: 260-char branch name works without ENAMETOOLONG
+        long_br = "b" * 260
+        subprocess.run([str(ROOT/"bin/branch"), "--branch", long_br, "init", "c", "t"],
+                       cwd=self.repo, env=self.env, check=True, capture_output=True)
+        st = json.loads(subprocess.check_output([str(ROOT/"bin/branch"), "--branch", long_br, "status"],
+                                                cwd=self.repo, env=self.env, text=True))
+        self.assertEqual(st["branch"], long_br)
+
+        # 7. metrics.py: 10k-deep JSON + 10**400 int + lone surrogate do not crash bin/branch metrics
+        mdir = self.repo / "target/agent-metrics"
+        mdir.mkdir(parents=True, exist_ok=True)
+        (mdir / "steps.jsonl").write_text(
+            "["*10000 + "]"*10000 + "\n"
+            + '{"ts":"2026-01-01T00:00:00Z","session":"s1","model":"sonnet","input":' + str(10**400) + '}\n'
+        )
+        p_met = subprocess.run([str(ROOT/"bin/branch"), "metrics", "--tools"], cwd=self.repo, env=self.env,
+                               capture_output=True, text=True)
+        self.assertEqual(p_met.returncode, 0, p_met.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

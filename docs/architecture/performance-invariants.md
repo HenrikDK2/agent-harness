@@ -3,19 +3,19 @@
 Preserve these fast paths; their guards do not rely on timing. The gain is the baseline a replacement must match.
 
 ## CLI1
-- **Where:** [`bin/agent:867`](../../bin/agent#L867)
+- **Where:** [`bin/agent:879`](../../bin/agent#L879)
 - **Technique:** One outline scan and find cleanup; no `dirname` on Python dispatch.
 - **Gain:** outline 6.36 → 4.55 ms; find 7.45 → 6.47 ms
 - **Guard:** [`test_dispatch_cost`](../../tests/agent.py#L205): installed-path launches, outline parity
 
 ## CLI2
-- **Where:** [`start.py:2`](../../bin/retrieval/start.py#L2), [`cli.py:4`](../../bin/retrieval/cli.py#L4), [`resume.py:120`](../../bin/retrieval/resume.py#L120), [`bin/branch:1024`](../../bin/branch#L1024)
+- **Where:** [`start.py:2`](../../bin/retrieval/start.py#L2), [`cli.py:4`](../../bin/retrieval/cli.py#L4), [`resume.py:121`](../../bin/retrieval/resume.py#L121), [`bin/branch:1192`](../../bin/branch#L1192)
 - **Technique:** Private bytecode cache outside the checkout; imports per command; no option parser for plain `tools` calls; one Python for `log resume` and `branch list`.
 - **Gain:** symbol 57 → 41 ms; `log list` 56 → 41; `tools search` 37 → 19; `log resume` 122 → 56; `branch list` 127 → 37. First call per version still compiles.
 - **Guard:** [`tests/startup.py`](../../tests/startup.py): cache safety, imports, launches, parity
 
 ## RET1
-- **Where:** [`cli.py:342`](../../bin/retrieval/cli.py#L342), [`store.py:407,594`](../../bin/retrieval/store.py#L407)
+- **Where:** [`cli.py:342`](../../bin/retrieval/cli.py#L342), [`store.py:459,648`](../../bin/retrieval/store.py#L459)
 - **Technique:** Validate skipped JSON envelopes in SQLite without Python decoding. Compare ordered manifest JSON against the live row to avoid no-op writes.
 - **Gain:** text 216 → 122 ms; symbol 219 → 172 ms; unchanged index 272 → 0 write blocks
 - **Guard:** [`tests/retrieval_perf.py`](../../tests/retrieval_perf.py): payload reads, parity, missing or invalid coverage, no-op writes, single splitting
@@ -27,7 +27,7 @@ Preserve these fast paths; their guards do not rely on timing. The gain is the b
 - **Guard:** [`tests/policy_perf.py`](../../tests/policy_perf.py): 4,953 raw UTF-8 bytes maximum, include order, required policy
 
 ## CAP1
-- **Where:** [`cargo.py:27`](../../bin/retrieval/cargo.py#L27), [`artifacts.py:249,266`](../../bin/retrieval/artifacts.py#L249)
+- **Where:** [`cargo.py:28`](../../bin/retrieval/cargo.py#L28), [`artifacts.py:269,286`](../../bin/retrieval/artifacts.py#L269)
 - **Technique:** Skip ANSI regex on plain lines; format emitted labels only. Bound range scans, not checksum verification.
 - **Gain:** 100,000 lines: summary 242 → 138 ms; early range 32.5 → 2.9 ms
 - **Guard:** [`tests/capture_perf.py`](../../tests/capture_perf.py): summary parity and work counts, bounded scan, full checksum, corruption rejection, archive scope
@@ -45,25 +45,25 @@ Preserve these fast paths; their guards do not rely on timing. The gain is the b
 - **Guard:** [`tests/agent.py`](../../tests/agent.py): owner lookup work count, context output
 
 ## BATCH2
-- **Where:** [`cli.py:218`](../../bin/retrieval/cli.py#L218), [`store.py:518`](../../bin/retrieval/store.py#L518)
+- **Where:** [`cli.py:218`](../../bin/retrieval/cli.py#L218), [`store.py:572`](../../bin/retrieval/store.py#L572)
 - **Technique:** Resolve exact mixed retrieval keys in one requested-key pass; defer parsing for manifest-only requests.
 - **Gain:** baseline 1,309 ms for 64 `get` over 16,000 declarations; after: n/a
 - **Guard:** [`tests/retrieval_perf.py`](../../tests/retrieval_perf.py): mixed exact results, parser deferral
 
 ## RANK1, ID1, GC1
-- **Where:** [`query.py:75`](../../bin/retrieval/query.py#L75), [`store.py:205`](../../bin/retrieval/store.py#L205), [`cli.py:754`](../../bin/retrieval/cli.py#L754)
+- **Where:** [`query.py:75`](../../bin/retrieval/query.py#L75), [`store.py:229`](../../bin/retrieval/store.py#L229), [`cli.py:758`](../../bin/retrieval/cli.py#L758)
 - **Technique:** Split a row into words only if it holds a stem; hash IDs on demand; no garbage collection in one-shot queries.
 - **Gain:** 7,800 files: symbol 13.8 → 3.5 s; get 3.9 → 2.1 s
 - **Guard:** [`tests/retrieval_perf.py`](../../tests/retrieval_perf.py): words split, IDs hashed, stem parity
 
 ## PARSE1, PARSE2
-- **Where:** [`structure.py:152`](../../bin/retrieval/structure.py#L152), [`rust.py:49`](../../bin/retrieval/rust.py#L49), [`store.py:237`](../../bin/retrieval/store.py#L237)
+- **Where:** [`structure.py:152`](../../bin/retrieval/structure.py#L152), [`rust.py:49`](../../bin/retrieval/rust.py#L49), [`store.py:261`](../../bin/retrieval/store.py#L261)
 - **Technique:** Visit only the syntax nodes that matter; parse on every core (Linux); write in short transactions.
 - **Gain:** 7,800 files on 4 cores: first index 19.9 → 5.3 s
 - **Guard:** [`tests/retrieval_perf.py`](../../tests/retrieval_perf.py): nodes looked at, parity with one core, lost workers, lock held per batch
 
 ## REUSE1
-- **Where:** [`reuse.py:141`](../../bin/retrieval/reuse.py#L141)
+- **Where:** [`reuse.py:195`](../../bin/retrieval/reuse.py#L195)
 - **Technique:** Cache comment-stripped file digests on disk by tool, script and blob SHA; batch `git ls-files -s -v -z` into one subprocess.
 - **Gain:** `tests/reuse.py` (6 tests): 19.06 → 12.01 s
 - **Guard:** [`tests/reuse.py`](../../tests/reuse.py): comment-only vs code edits, cache invalidation on script change, unchanged reuse
