@@ -3,7 +3,10 @@ import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import test from "node:test"
-import { hiddenLines, hiddenNote, wholeDiff } from "./hidden.ts"
+import { execFileSync } from "node:child_process"
+import { readFileSync } from "node:fs"
+import { firstDelivery } from "./logic.ts"
+import { compactUnifiedDiff, hiddenLines, hiddenNote, wholeDiff } from "./hidden.ts"
 
 const rows = (n: number, odd: Record<number,string> = {}) =>
   Array.from({length:n},(_,i)=>odd[i+1] ?? `case ${i+1} want=${i} got=${i} state=ok`)
@@ -66,7 +69,9 @@ test("a diff of up to 20,000 bytes comes whole", () => {
     writeFileSync(file,text)
     const result = {output:{exitCode:1,fullOutputPath:file,output:cut(lines)},metadata:{exit:1,truncated:true},
       content:[{type:"text",text:cut(lines)},{type:"text",text:"Exit code: 1"}]}
-    for (const command of ["git show HEAD","git -C x -c a=b diff --stat","git --no-pager diff HEAD"]) {
+    for (const command of ["git show HEAD","git -C x -c a=b diff --stat","git --no-pager diff HEAD",
+      "seq 100000 101500 > src/n.txt; git add -N src/n.txt; git diff src/n.txt",
+      "cat a; git -C x -c a=b diff --stat; git diff", "cd x && git show HEAD"]) {
       const whole = wholeDiff(command,result)
       assert.equal(whole?.content?.[0]?.text,text,command)
       assert.deepEqual(whole?.content?.[1],{type:"text",text:"Exit code: 1"})
@@ -76,7 +81,8 @@ test("a diff of up to 20,000 bytes comes whole", () => {
     assert.equal(result.metadata.truncated,true)
     for (const command of [
       "cat big.log","echo git show","git log -p","git status; ./git-diff-tool",
-      "cat a; git -C x -c a=b diff --stat; git diff",
+      "echo ok; git diff > out", "echo ok; git show HEAD:file", "echo ok | head; git diff",
+      "(cd x); git diff", "echo $(pwd); git diff", "echo a || git diff", "echo ok; git diff < file",
       "cd x && git diff HEAD | grep -v '^ '",
       "git diff --quiet; echo SECRET",
       "git show --stat HEAD && ls -laR",
@@ -145,6 +151,7 @@ test("excludes git show REV:path from wholeDiff and summarizes diffs larger than
     assert.equal(wholeDiff("git diff", bigResult), undefined)
     const note = hiddenNote(bigResult, "truncated", "git diff")
     assert.match(note, /\[diff summary: 2 files, \+5 -4 \(exceeded 20000B full diff cap\)\]/)
+    assert.equal(hiddenNote(bigResult, "truncated", "echo ok > file; git show HEAD"), note)
     assert.match(note, /src\/a\.ts \+3 -1/)
     assert.match(note, /src\/b\.ts \+2 -3/)
     assert.equal(hiddenNote(bigResult, "truncated", "git show HEAD:src/a.ts"), "")
@@ -172,4 +179,60 @@ test("refuses symlinked fullOutputPath in both wholeDiff and hiddenNote", () => 
   } finally {
     rmSync(folder, { recursive: true })
   }
+})
+
+test("compact hunks apply with Git across split changes, literal headers and missing final newline", t => {
+  const cwd = mkdtempSync(path.join(tmpdir(), "hidden-apply-"))
+  t.after(() => rmSync(cwd,{recursive:true}))
+  const git = (...args:string[]) => execFileSync("git",args,{cwd,encoding:"utf8"})
+  git("init","-q")
+  const file = path.join(cwd,"example")
+  const before = rows(100).map(row => row+"é".repeat(90))
+  before[10] = "-- removed literal"
+  const original = before.join("\n")
+  writeFileSync(file,original)
+  git("add","example")
+  const after = [...before]
+  after.splice(10,1,"++ added literal","extra addition")
+  after.splice(17,2)
+  after.splice(43,0,"added")
+  after.splice(48,1,"edited")
+  after[after.length-1] = "last line"
+  const changed = after.join("\n")
+  writeFileSync(file,changed)
+  const raw = git("diff","--no-color")
+  const compact = compactUnifiedDiff(raw,"read full")
+  assert.ok(compact?.endsWith("\n[diff context trimmed to -U1; full: read full]"))
+  const patch = compact!.slice(0,compact!.lastIndexOf("\n[diff context"))
+  assert.ok(patch.split("@@ -").length > raw.split("@@ -").length)
+  const evidence = (text:string) => text.split("\n").filter(line => /^(?:[-+\\]|diff --git)/.test(line))
+  assert.deepEqual(evidence(patch), evidence(raw))
+  writeFileSync(file,original)
+  execFileSync("git",["apply","-"],{cwd,input:patch})
+  assert.equal(readFileSync(file,"utf8"),changed)
+  const deliver = (command:string,exit=0) => firstDelivery("shell",command,
+    {content:[{type:"text",text:raw}],metadata:{exit,truncated:false}},raw,"a".repeat(32))
+  assert.match(deliver("git show HEAD")!,/full: bin\/agent log read/)
+  assert.match(deliver("git diff")!,/trimmed to -U1/)
+  assert.equal(deliver("git diff",1),undefined)
+  for (const opt of ["-U3","-U 5","--unified=3","--stat","--name-only","--check","| cat","> log","&& echo"])
+    assert.equal(deliver("git diff "+opt),undefined,opt)
+  for (const malformed of [raw.replace("@@ -","@@ -999999999999999999"),raw.replace("@@ -","@@@ -"),raw.slice(0,-100)])
+    assert.equal(compactUnifiedDiff(malformed,"full"),undefined)
+})
+
+test("a truncated diff that fits only after trimming retains mode, rename and all edits", t => {
+  const cwd = mkdtempSync(path.join(tmpdir(),"hidden-limit-"))
+  t.after(() => rmSync(cwd,{recursive:true}))
+  const file = path.join(cwd,"out")
+  const context = " " + "é".repeat(1900) + "\n"
+  const meta = "diff --git a/a b/b\nold mode 100644\nnew mode 100755\nrename from a\nrename to b\n--- a/a\n+++ b/b\n"
+  const raw = meta+"@@ -10,7 +30,7 @@ func\n"+context.repeat(3)+"-before\n+after\n"+context.repeat(3)
+  writeFileSync(file,raw)
+  const result = {output:{fullOutputPath:file},metadata:{exit:0,truncated:true},content:[{text:"cut"}]}
+  const restored = wholeDiff("echo ready && git diff",result)
+  assert.equal(restored?.content?.[0]?.text, meta+"@@ -12,3 +32,3 @@ func\n"+context+"-before\n+after\n"+context+
+    `\n[diff context trimmed to -U1; full: ${file}]`)
+  assert.equal(wholeDiff("git diff --unified=3",result),undefined)
+  assert.equal(wholeDiff("git diff",{...result,metadata:{exit:1,truncated:true}}),undefined)
 })

@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto"
-import { splitSingleCommand } from "./hidden.ts"
+import { canTrimDiff, compactUnifiedDiff, splitSingleCommand } from "./hidden.ts"
+export { compactUnifiedDiff } from "./hidden.ts"
 
 export const THRESHOLD = 300_000
 export const CLOUD_THRESHOLD = 400_000
@@ -301,12 +302,14 @@ export function firstDelivery(
   if (tool === "webfetch" && metadata?.exit !== undefined && metadata.exit !== 0) return
   if (tool === "shell" && !agentRead) agentRead = parseAgentRead(command,text)
   const lookup = tool === "shell" && metadata?.exit === 0 && (agentRead || readOnlyCommand(command))
-  if (!isWholeResult(tool,{result},text) && !(metadata?.truncated === undefined && (lookup || tool === "webfetch"))) return
+  if (!isWholeResult(tool,{result},text) && !(metadata?.truncated === undefined && (lookup || tool === "webfetch" || tool === "shell" && metadata?.exit === 0 && canTrimDiff(command)))) return
   if (content.some(block => block?.type !== "text" || typeof block.text !== "string")) return
   const recover = `bin/agent log read ${receipt} --kind record`
   if (duplicate && ((tool === "read" || agentRead && lookup) && text.length > 120 ||
       (lookup || tool === "webfetch") && Buffer.byteLength(text) > 200)) return `[unchanged; ${recover}]`
   if (tool === "webfetch") return markdownContents(text,receipt,recover)
+  if (tool === "shell" && metadata?.exit === 0 && text.includes("@@ -") && canTrimDiff(command))
+    return compactUnifiedDiff(text, recover)
   if (tool === "shell" && text.length >= MASK_MIN_CHARS && metadata?.exit === 0 && typeof command === "string" &&
       GIT_LIST_RE.test(command)) {
     const grouped = groupPaths(text)

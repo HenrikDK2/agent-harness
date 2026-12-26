@@ -36,7 +36,7 @@ import {
   type ToolSignature,
 } from "./logic.ts"
 import { enclosingNote } from "./enclosing.ts"
-import { hiddenNote, wholeDiff } from "./hidden.ts"
+import { hiddenNote, prepareDiff } from "./hidden.ts"
 import { agentRuns, isLookup, lookupNote, rewriteLookups, suggestLookups } from "./lookups.ts"
 import { NoticeStore, SurfaceStore } from "./notices.ts"
 import {
@@ -734,8 +734,8 @@ export default Plugin.define({
       const raw = event.input ?? ("args" in event ? event.args : undefined)
       const input = raw && typeof raw === "object" ? raw as Record<string, unknown> : undefined
       const argsKey = safeArgsKey(input)
-      const whole = isExecTool(tool) && event.status === "completed" ? wholeDiff(input?.command,event.result) : undefined
-      if (whole) event.result = whole as typeof event.result
+      const diff = tool === "shell" && event.status === "completed" ? prepareDiff(input?.command,event.result) : undefined
+      if (diff) event.result = diff.result as typeof event.result
       const output = extractToolOutput(event)
       const failed = isToolFailure(event, output, isExecTool(tool), input?.command)
 
@@ -809,7 +809,7 @@ export default Plugin.define({
         const revision = sessionHarnessSha.get(sessionID)
         const parsed = agentRead ?? (file && input ? parseNumberedRead(output) : undefined)
         const pathHash = file && digest(file)
-        const exact = eligible && (tool === "webfetch" && (exit === undefined || exit === 0) || command && readOnlyCommand(command)) && Buffer.byteLength(output) > 200
+        const exact = eligible && !diff?.original && (tool === "webfetch" && (exit === undefined || exit === 0) || command && readOnlyCommand(command)) && Buffer.byteLength(output) > 200
         const key = file && input ? digest(parsed ? [file, parsed.start, parsed.end] : nativeReadRange(input)) :
           exact ? digest([tool, output]) : undefined
         const span = parsed && input && (agentRead || Object.keys(input).every(k => k === "path" || k === "offset" || k === "limit") &&
@@ -830,8 +830,8 @@ export default Plugin.define({
           tool,
           args: argsKey,
           failed,
-          chars: output.length,
-          output,
+          chars: (diff?.original ?? output).length,
+          output: diff?.original ?? output,
         })
         if (event.status !== "completed" || failed || !receipt) return
         if (key && (seen !== recentReads.get(sessionID) || policy && revision !== sessionHarnessSha.get(sessionID))) return
@@ -846,7 +846,7 @@ export default Plugin.define({
           const page = parseNumberedRead(entry.cover!)!
           return numberedCover(page, parsed!.path)
         })
-        const text = firstDelivery(
+        const text = diff?.withReceipt?.(receipt) ?? firstDelivery(
           tool, input?.command, event.result, output, receipt,
           Boolean(duplicate) || tool === "read" && visible.some((page,i) => covers[i]!.tool === "shell" && page === output),
           visible, covering?.cover, covering?.diffStreak ?? 0, agentRead,
@@ -856,8 +856,9 @@ export default Plugin.define({
           const existing = Array.isArray((event.result as {content?: unknown[]})?.content)
             ? (event.result as {content: unknown[]}).content.slice(1)
             : []
-          event.result = {...event.result,content:[{type:"text",text},...existing]}
-          setBounded(lastSavedChars,sessionID,(lastSavedChars.get(sessionID) ?? 0)+output.length-text.length)
+          event.result = {...event.result,content:[{type:"text",text},...existing],
+            ...(diff && {output:{...diff.result.output,output:text}})} as typeof event.result
+          setBounded(lastSavedChars,sessionID,(lastSavedChars.get(sessionID) ?? 0)+(diff?.original ?? output).length-text.length)
         } else if (key && id && !duplicate) {
           setBounded(seen,key,{id,tool,command:agentRead ? command : undefined,hash:digest(output),pathHash,policy,span,visible:false})
         }

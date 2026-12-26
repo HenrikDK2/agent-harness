@@ -62,34 +62,115 @@ export const splitSingleCommand = (command: string): string[] | null => {
   return tokens
 }
 
-const isDiffCommand = (command: unknown): boolean => {
-  if (typeof command !== "string") return false
-  const tokens = splitSingleCommand(command)
-  if (!tokens || tokens[0] !== "git") return false
+// Only unquoted ; and && separate stages. A redirect in setup is fine,
+// but the final Git command must write its result directly to the host.
+function finalStage(command: string): string | undefined {
+  let start = 0
+  let quote = ""
+  for (let i = 0; i < command.length; i++) {
+    const char = command[i]!
+    if (char === "\n" || char === "\r") return
+    if (char === quote) { quote = ""; continue }
+    if (quote === "'") continue
+    if (char === "\\") { i++; continue }
+    if (char === "`" || char === "$" && command[i+1] === "(") return
+    if (quote) continue
+    if (char === "'" || char === '"') { quote = char; continue }
+    if ("|()#".includes(char)) return
+    if (char !== "&" && char !== ";") continue
+    if (!command.slice(start,i).trim()) return
+    if (char === "&" && command[++i] !== "&") return
+    start = i+1
+  }
+  if (!quote) return command.slice(start)
+}
+
+function diffArgs(command: unknown): string[] | undefined {
+  if (typeof command !== "string") return
+  const stage = finalStage(command)
+  if (!stage) return
+  const tokens = splitSingleCommand(stage)
+  if (!tokens || tokens[0] !== "git") return
   let i = 1
-  while (i < tokens.length) {
-    const token = tokens[i]!
-    if (token === "-C" || token === "-c") {
-      if (i + 1 >= tokens.length) return false
-      i += 2
-      continue
-    }
-    if (token === "--no-pager") {
-      i += 1
-      continue
-    }
-    break
-  }
+  while (tokens[i] === "-C" || tokens[i] === "-c" || tokens[i] === "--no-pager")
+    i += tokens[i] === "--no-pager" ? 1 : 2
   const sub = tokens[i]
-  if (sub === "diff") return true
-  if (sub !== "show") return false
-  for (let j = i + 1; j < tokens.length; j += 1) {
-    const token = tokens[j]!
+  if (sub !== "diff" && sub !== "show") return
+  const args = tokens.slice(i+1)
+  for (const token of args) {
     if (token === "--") break
-    if (token.startsWith("-")) continue
-    if (token.includes(":")) return false
+    if (sub === "show" && !token.startsWith("-") && token.includes(":")) return
+    if (/^--output(?:=|$)/.test(token)) return
   }
-  return true
+  return args
+}
+
+export function canTrimDiff(command: unknown): boolean {
+  const args = diffArgs(command)
+  return !!args && !args.some(arg => /^-(?:[a-zA-Z]*U|-unified|-stat|-name-only|-check)/.test(arg))
+}
+
+const HUNK = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$/
+const NO_NEWLINE = "\\ No newline at end of file"
+
+// Trust neither the shape nor the advertised lengths. Consume both counts
+// before treating ---/+++ as headers again. One pending context row suffices.
+export function compactUnifiedDiff(text: string, recover: string): string | undefined {
+  const bytes = Buffer.byteLength(text)
+  if (bytes <= 2_000 || bytes > MAX_FILE || !text.includes("@@ -")) return
+  const lines = text.split("\n")
+  const out: string[] = []
+  let index = 0
+  while (index < lines.length) {
+    const line = lines[index++]!
+    if (!line.startsWith("@@")) { out.push(line); continue }
+    const header = HUNK.exec(line)
+    if (!header) return
+    let old = Number(header[1])
+    let next = Number(header[3])
+    const oldLimit = old + Number(header[2] ?? 1)
+    const newLimit = next + Number(header[4] ?? 1)
+    if (!Number.isSafeInteger(oldLimit) || !Number.isSafeInteger(newLimit)) return
+    let oldStart = old
+    let newStart = next
+    let hunk = -1
+    let previousChange = false
+    const finish = () => {
+      if (hunk < 0) return
+      out[hunk] = `@@ -${oldStart},${old-oldStart} +${newStart},${next-newStart} @@${header[5]}`
+      hunk = -1
+    }
+    let changes = false
+    while (old < oldLimit || next < newLimit) {
+      const row = lines[index++]
+      if (!row || !" +-".includes(row[0]!)) return
+      const changed = row[0] !== " "
+      const marker = lines[index] === NO_NEWLINE
+      if (marker) index++
+      const following = lines[index]?.[0]
+      const beforeChange = (old + 1 < oldLimit || next + 1 < newLimit) && (following === "+" || following === "-")
+      if (changed || previousChange || beforeChange || marker) {
+        if (hunk < 0) {
+          oldStart = old
+          newStart = next
+          hunk = out.length
+          out.push("")
+        }
+        out.push(row)
+        if (marker) out.push(NO_NEWLINE)
+      } else finish()
+      if (row[0] !== "+") old++
+      if (row[0] !== "-") next++
+      if (old > oldLimit || next > newLimit) return
+      previousChange = changed
+      changes ||= changed
+    }
+    if (!changes) return
+    finish()
+  }
+  const compact = out.join("\n") + `\n[diff context trimmed to -U1; full: ${recover}]`
+  const saved = bytes - Buffer.byteLength(compact)
+  if (saved >= 400 && saved * 10 >= bytes) return compact
 }
 
 const MAX_SUMMARY_FILES = 40
@@ -175,21 +256,32 @@ const readRegularFile = (file: string, maxBytes: number): { text: string; size: 
   }
 }
 
-/**
- * A cut diff, whole, if it has at most 20,000 bytes: 16,000 and room for the message and the list of files.
- * Undefined: leave the result alone.
- * Reviewers mostly fetched what the cut had hidden one step later, or never saw some changed lines.
- */
-export function wholeDiff(command: unknown, result: unknown): ShellResult | undefined {
+/** Keep the original bytes for the archive even when only -U1 fits the host budget. */
+export function prepareDiff(command: unknown, result: unknown) {
   const {output,metadata,content} = (result ?? {}) as ShellResult
   const file = output?.fullOutputPath
-  if (!isDiffCommand(command) || metadata?.truncated !== true || typeof file !== "string" ||
+  if (metadata?.truncated !== true || typeof file !== "string" || !diffArgs(command) ||
       !Array.isArray(content) || typeof content[0]?.text !== "string") return
-  const loaded = readRegularFile(file, MAX_DIFF)
+  const loaded = readRegularFile(file, MAX_FILE)
   if (!loaded) return
   const {fullOutputPath:_,...rest} = output!
-  return {...(result as ShellResult),output:{...rest,output:loaded.text},metadata:{...metadata,truncated:false},
-    content:[{...content[0],text:loaded.text},...content.slice(1)]}
+  const render = (text: string): ShellResult => ({
+    ...(result as ShellResult), output:{...rest,output:text}, metadata:{...metadata,truncated:false},
+    content:[{...content[0],text},...content.slice(1)],
+  })
+  if (loaded.size <= MAX_DIFF) return {result:render(loaded.text)}
+  if (metadata.exit !== 0 || !canTrimDiff(command)) return
+  const compact = compactUnifiedDiff(loaded.text,file)
+  if (!compact || Buffer.byteLength(compact) > MAX_DIFF) return
+  const body = compact.slice(0,-file.length-1)
+  return {result:render(compact), original:loaded.text, withReceipt:(receipt:string) => {
+    const text = `${body}bin/agent log read ${receipt} --kind record]`
+    return Buffer.byteLength(text) <= MAX_DIFF ? text : compact
+  }}
+}
+
+export function wholeDiff(command: unknown, result: unknown): ShellResult | undefined {
+  return prepareDiff(command,result)?.result
 }
 
 /** For a cut shell result, read the file the host saved. Any doubt means no note. */
@@ -201,7 +293,7 @@ export function hiddenNote(result: unknown, shown: string, command?: unknown): s
   if (metadata?.truncated !== true || typeof file !== "string") return ""
   const loaded = readRegularFile(file, MAX_FILE)
   if (!loaded) return ""
-  if (loaded.size > MAX_DIFF && (command === undefined ? /^diff --git /m.test(loaded.text) : isDiffCommand(command))) {
+  if (loaded.size > MAX_DIFF && (command === undefined ? /^diff --git /m.test(loaded.text) : !!diffArgs(command))) {
     const summary = diffSummary(loaded.text)
     if (summary) return summary
   }

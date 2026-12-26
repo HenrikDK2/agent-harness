@@ -684,3 +684,24 @@ test("long Markdown points to the exact full archive, with up to 60 numbered hea
   for (const raw of ["# x\n".repeat(5).padEnd(8000), "# x\n".repeat(4).padEnd(8001), ("# "+"x".repeat(1500)+"\n").repeat(6)])
     assert.equal(await send("webfetch",{},raw), raw)
 })
+
+test("restoring a large cut diff archives every context row before delivering -U1", async t => {
+  const dir = mkdtempSync(path.join(tmpdir(), "idx-diff-"))
+  t.after(() => rmSync(dir, {recursive:true, force:true}))
+  const {hooks,cleanup} = await loadPlugin({cwd:dir})
+  t.after(cleanup)
+  const file = path.join(dir,"diff")
+  const context = " " + "x".repeat(4000) + "\n"
+  const raw = "diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1,7 +1,7 @@\n"+context.repeat(3)+"-before\n+after\n"+context.repeat(3)
+  writeFileSync(file,raw)
+  const event = {sessionID:"diff",callID:"restore",tool:"shell",input:{command:"git diff"},status:"completed",
+    result:{content:[{type:"text",text:"cut"}],metadata:{exit:0,truncated:true},output:{fullOutputPath:file,output:"cut"}}}
+  await hooks["tool.execute.after"](event)
+  const archive = readFileSync(path.join(dir,"target","agent-records","diff.jsonl"),"utf8")
+  const receipt = createHash("sha256").update(archive).digest("hex").slice(0,32)
+  assert.equal(JSON.parse(archive).output,raw)
+  const shown = event.result.content[0]!.text
+  assert.ok(shown.endsWith(`[diff context trimmed to -U1; full: bin/agent log read ${receipt} --kind record]`))
+  assert.equal(event.result.output.output,shown)
+  assert.equal(event.result.metadata.truncated,false)
+})
