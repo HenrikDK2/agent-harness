@@ -10,10 +10,6 @@ import { applyUnifiedDiffStub, isDiffStub } from "./logic.ts"
 
 const COMPACT_DIR = path.dirname(fileURLToPath(import.meta.url))
 
-// Original OpenCode 2.5.1 skill description matching index.ts SHA-256 check?
-// Instead of guessing host prose, compute the exact test by copying a known hash or checking non-matching text
-// plus checking the real skill description isn't broken. We can verify coreDescriptions widening via a small
-// temp plugin load with the exact host prose from tests/surface.py if present, or verify via the real sha.
 const memoryStorage = () => {
   const rows = new Map<string, any>()
   return {
@@ -704,4 +700,27 @@ test("restoring a large cut diff archives every context row before delivering -U
   assert.ok(shown.endsWith(`[diff context trimmed to -U1; full: bin/agent log read ${receipt} --kind record]`))
   assert.equal(event.result.output.output,shown)
   assert.equal(event.result.metadata.truncated,false)
+})
+
+test("edit and write shorten only the reviewed OpenCode descriptions, preserving schemas and custom prose", async t => {
+  const dir = mkdtempSync(path.join(tmpdir(), "idx-prose-"))
+  t.after(() => rmSync(dir, {recursive:true, force:true}))
+  const {hooks,cleanup} = await loadPlugin({cwd:dir})
+  t.after(cleanup)
+  const edit = "Edit the contents of a file by finding and replacing exact text. When editing text from Read output, preserve the exact indentation (tabs or spaces) and omit the line-number prefix, such as `1: `. Never include the prefix in oldString or newString. Write line breaks as \\n; the file's existing CRLF or LF line endings are matched and preserved. To change line endings themselves, make oldString and newString differ only in \\r; that edit applies to the exact bytes. If there is no exact match, the edit retries while ignoring typographic quote, dash, and space variants, then trailing whitespace on each line. The edit fails if oldString is not found. By default, oldString must identify a UNIQUE location. Multiple matches FAIL unless replaceAll is true. Add more surrounding context to disambiguate, or set replaceAll to true to replace every occurrence. Use replaceAll when the change should apply to every occurrence, such as renaming a variable."
+  const write = "Writes a file to the local filesystem, overwriting if one exists.\n\nMissing parent directories are created automatically.\n\nUse this tool to create new files or overwrite existing files. For partial changes, use the edit tool instead."
+  const schema = {type:"object"}
+  for (const hook of ["session.context","session.generate","session.compaction"]) {
+    const tools = {edit:{description:edit, schema}, write:{description:write, schema}}
+    await hooks[hook]!({sessionID:"prose",agent:"worker",tools,messages:[]})
+    for (const word of ["exact text","indentation","1: ","\\n","CRLF/LF","\\r","oldString","unique","replaceAll: true"])
+      assert.ok(tools.edit.description.includes(word),word)
+    assert.match(tools.write.description,/overwrite a local file.*parent directories.*automatically.*edit for partial changes/)
+    assert.ok(tools.edit.description.length < edit.length && tools.write.description.length < write.length)
+    assert.equal(tools.edit.schema,schema)
+    assert.equal(tools.write.schema,schema)
+    const custom = {edit:{description:edit+" "},write:{description:write+" "}}
+    await hooks[hook]!({sessionID:"prose",agent:"worker",tools:custom,messages:[]})
+    assert.deepEqual(custom,{edit:{description:edit+" "},write:{description:write+" "}})
+  }
 })

@@ -433,6 +433,10 @@ export default Plugin.define({
     const coreDescriptions = new Map<string, [string,string]>([
       ["read",["f32b56eed9b5c4f22f629e86740773a7fbd634b857631e832661a3d0b63970ad",
         "Read text, images, PDFs or directories (one entry per line). Text prefixes `1: ` etc. are reference only. Prefer one large read; page via offset/limit. Search large files with bin/agent find."]],
+      ["edit",["2d71b0c3a25dacc15b17d53795cc2dec2ef6bd07031a32765ccfe716a08a3ecd",
+        "Replace exact text. Preserve indentation and omit `1: ` prefixes. Use `\\n` to preserve CRLF/LF. To change endings, make oldString and newString differ only in `\\r`. oldString must be unique unless `replaceAll: true`."]],
+      ["write",["95008cb3f8ec278237a45d408fc018cab46cc7280bc4b36f58a1ebab0ca78ba8",
+        "Write or overwrite a local file. Missing parent directories are created automatically. Use edit for partial changes."]],
       ["shell",["b8b2953bfbd97f4ab2a574fdfa2070a2102c16b510b414a924a4e16566dc927e",
         "Linux bash. Quote spaces/special chars. Look up with `bin/agent find` (search), `read` (line ranges), `outline` (a file's definitions), `around` (a name's definition+uses); read tool for full files. Independent reads: one turn; batch only if evidence stays exact. Wait on dependencies. Large output clipped; full file saved. Timeouts move jobs to background. Background returns now, notifies later. $OPENCODE_SESSION_ID."]],
       ["skill",["54cd97d5d5285155f2471c4caf1ec1d67dae0abbeb668a2564b979bc21ccb270",
