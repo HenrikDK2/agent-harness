@@ -10,7 +10,8 @@ _NODE_BAD_LONG = ("--require","--import","--loader","--experimental-loader",
 _NODE_BAD_SHORT = ("-r","-e","-p","-c","-C")
 _PYTEST_BAD = re.compile(r"^-[qxlfd]*[ocpsv]|^--(?:override-ini|confcutdir|rootdir|pdb|verbose|show-capture|no-header)(?:=|$)")
 _PYTEST_COUNTS = r"\d{1,18} (?:passed|failed|errors?|skipped|xfailed|xpassed|deselected|warnings?)"
-_PYTEST_BAR = re.compile(r"^={3,} ("+_PYTEST_COUNTS+r"(?:, "+_PYTEST_COUNTS+r")*) in \d+(?:\.\d+)?s ={3,}$")
+_PYTEST_BAR = re.compile(r"^={3,} ("+_PYTEST_COUNTS+r"(?:, "+_PYTEST_COUNTS+r")*) in "
+                         r"\d+(?:\.\d+)?s(?: \(\d+:\d\d:\d\d\))? ={3,}$")
 _NODE_LOCATION = re.compile(r"^test at .+:\d+:\d+$")
 _ANSI = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]|[\x00-\x08\x0b-\x1f\x7f]")
 _CTRL = str.maketrans("","","".join(chr(c) for c in (*range(0,9),*range(11,32),127)))

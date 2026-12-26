@@ -955,6 +955,10 @@ exit 1
         rejected = self.agent("run","--format","check","--","pytest","-dfv",fail=True)
         self.assertIn("unsupported command or format",rejected)
         raw = self.repo.parent/"pytest.txt"
+        raw.write_text("=== 5 passed in 62.10s (0:01:02) ===\n")
+        meta = dict(exit=0,timeout=False)
+        self.assertEqual(summary(raw,"pytest",meta),[])
+        self.assertEqual((meta["status"],meta["passed"]),("PASS",5))
         for text in ("=== 1 passed in 0.1s ===\n=== 1 passed in 0.1s ===",
                      "1 passed in 0.1s","= 1 passed in 0.1s =","=== 0 passed in 0.1s ===",
                      *(f"=== 1 passed, 1 {kind} in 0.1s ===" for kind in
