@@ -13,3 +13,11 @@ Run a check only when its result can differ. Unsure: run. Never skip, loosen or 
 3. After a failure, rerun only what failed; then the package's tests once more only if code changed.
 4. A pass holds while code, command and environment are the same: report it with its commit; don't repeat it. Requirements for exact-SHA evidence still apply.
 5. Before running, delete your stale build output; keep used caches.
+
+## Verification
+
+Run the smallest check that proves the change.
+Workers run affected tests and lint. Reviewers use existing evidence.
+Run the full gate once per completed user task, through one runner,
+after review fixes. Rerun only failed or invalidated checks.
+Never weaken tests, review requirements or mandatory CI.
