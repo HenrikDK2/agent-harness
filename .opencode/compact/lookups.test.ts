@@ -293,3 +293,13 @@ test("preserves full /usr/bin/git path, keeps directory operands with --include,
   const dirInclude = suggestLookups("grep -rn --include='*.txt' beta src .", where)
   assert.match(dirInclude ?? "", /:\(glob\)src\/\*\*\/\*\.txt/)
 })
+
+test("strips legacy tail follow flags (-10f, -cf, +f) when suggesting reads", () => {
+  for (const command of ["tail -10f src/a.txt", "tail -cf src/a.txt", "tail +f src/a.txt"]) {
+    assert.equal(checkInspection("shell", { command }, false).blocked, true, command)
+    const next = suggestLookups(command, where)
+    assert.ok(next, command)
+    assert.doesNotMatch(next, /-10f|-cf|\+f/, command)
+    assert.equal(checkInspection("shell", { command: next }, true).blocked, false, next)
+  }
+})

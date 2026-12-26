@@ -410,7 +410,7 @@ const instead = (context: Context, lookup: Command, agent: string): string | nul
   const files = lookup.words.filter(word => !word.text.startsWith("-"))
   if (["less", "more", "bat", "batcat", "tac"].includes(name)) return files.length ? `${agent} read ${files.map(raw).join(" ")}` : null
   if (name === "tail") {
-    const kept = lookup.words.filter(word => !(/^(?:-[fF]$|--)/.test(word.text) && startsMore(name, [word.text])))
+    const kept = lookup.words.filter(word => !(/^(?:[-+](?!-).*[fF]|--)/.test(word.text) && startsMore(name, [word.text])))
     return files.length && !startsMore(name, texts(kept)) ? `${agent} read --as=tail ${kept.map(raw).join(" ")}` : null
   }
   if (name === "tree") {

@@ -103,7 +103,7 @@ export const formatModelSpec = (spec: ModelSpec): string =>
   spec.variant ? `${spec.providerID}/${spec.id}#${spec.variant}` : `${spec.providerID}/${spec.id}`
 
 const QUOTA_ERROR_RE =
-  /(?:(?:http[/\s]*\d(?:\.\d)?\s+|status[\s:=]+|code[\s:=]+|error[\s:=]+)429\b|\b429\s+(?:too many|rate|quota|resource|error)|rate[_\s-]*limit|quota[_\s-]*(?:exceeded|exhausted|limit)|spend[_\s-]*limit|usage[_\s-]*limit|credit[_\s-]*(?:exhausted|limit|balance)|billing[_\s-]*(?:limit|hard)|insufficient[_\s-]*quota|too many requests|resource_exhausted|overloaded_error)/i
+  /(?:(?:http[/\s]*\d(?:\.\d)?\s+|status[\s:=]+|code[\s:=]+|error[\s:=]+)429\b|(?<!\b(?:line|lines|ln|row|col|column|port|pid|offset|byte|bytes)\s+)(?<!:)\b429\s+(?:too many|rate|quota|resource|error\b)|rate[_\s-]*limit|quota[_\s-]*(?:exceeded|exhausted|limit)|spend[_\s-]*limit|usage[_\s-]*limit|credit[_\s-]*(?:exhausted|limit|balance)|billing[_\s-]*(?:limit|hard)|insufficient[_\s-]*quota|too many requests|resource_exhausted|overloaded_error)/i
 
 export const isQuotaOrRateLimitError = (message: string): boolean =>
   typeof message === "string" && QUOTA_ERROR_RE.test(message)
@@ -444,6 +444,9 @@ export const inferProviderFromError = (
     }
     if (typeof obj.provider === "string" && obj.provider.length > 0) {
       return obj.provider
+    }
+    if (typeof obj.modelID === "string" && obj.modelID.includes("/")) {
+      return obj.modelID.split("/")[0]
     }
     if (typeof obj.id === "string" && obj.id.includes("/")) {
       return obj.id.split("/")[0]

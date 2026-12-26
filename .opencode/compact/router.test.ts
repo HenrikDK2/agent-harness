@@ -245,6 +245,11 @@ test("detects quota, spend-limit, and 429 rate-limit errors", () => {
   assert.equal(isQuotaOrRateLimitError("RESOURCE_EXHAUSTED: quota exceeded"), true)
   assert.equal(isQuotaOrRateLimitError("rate_limit_error: retry after 30s"), true)
   assert.equal(isQuotaOrRateLimitError("error at src/foo.rs:429"), false)
+  assert.equal(isQuotaOrRateLimitError("line 429 error"), false)
+  assert.equal(isQuotaOrRateLimitError("at line 429 error: bad token"), false)
+  assert.equal(isQuotaOrRateLimitError("src/foo.ts:429 error"), false)
+  assert.equal(isQuotaOrRateLimitError("HTTP/1.1 429 Error"), true)
+  assert.equal(isQuotaOrRateLimitError("429 error: too many requests"), true)
   assert.equal(isQuotaOrRateLimitError("429 tests failed"), false)
   assert.equal(isQuotaOrRateLimitError("error[E0308]: mismatched types"), false)
   assert.equal(isQuotaOrRateLimitError("command failed with exit code 1"), false)
@@ -255,6 +260,10 @@ test("infers provider from error or model hint (string, object, or non-string)",
   assert.equal(
     inferProviderFromError("429", null, { providerID: "google", modelID: "gemini-helium" }),
     "google",
+  )
+  assert.equal(
+    inferProviderFromError("429", null, { modelID: "openai/gpt-6.2-sol" }),
+    "openai",
   )
   assert.equal(
     inferProviderFromError("429", null, { provider: "openai", id: "gpt-6.2-sol" }),

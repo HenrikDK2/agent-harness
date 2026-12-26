@@ -89,3 +89,38 @@ test("only entries unused for 30 days expire", async () => {
   await new NoticeStore(stuck).expire()
   assert.equal(calls, 2)
 })
+
+test("retries notice storage after cooldown and resets failure state on recovery", async (t) => {
+  t.mock.method(console, "error", () => {})
+  let now = 1_000
+  let failing = true
+  let calls = 0
+  const backing = memory()
+  const flaky = {
+    ...backing,
+    get: async (key: string) => {
+      calls++
+      if (failing) throw new Error("transient")
+      return backing.get(key)
+    },
+    set: async (key: string, value: any) => {
+      calls++
+      if (failing) throw new Error("transient")
+      return backing.set(key, value)
+    },
+  }
+  const store = new NoticeStore(flaky, 60_000, () => now)
+  // First call fails and enters 60s cooldown.
+  assert.equal((await store.add("s", [say("a")], ["one"])).size, 1)
+  const callsAfterFail = calls
+  // Within cooldown, storage is skipped.
+  now += 30_000
+  assert.equal((await store.add("s", [say("a"), say("b")], ["two"])).size, 2)
+  assert.equal(calls, callsAfterFail)
+  // After cooldown and storage recovery, writes persist again.
+  now += 30_001
+  failing = false
+  assert.equal((await store.add("s", [say("a"), say("b"), say("c")], ["three"])).size, 3)
+  assert.ok(calls > callsAfterFail)
+  assert.equal(backing.rows.has("notices/v1/s"), true)
+})

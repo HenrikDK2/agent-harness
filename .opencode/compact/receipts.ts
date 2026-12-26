@@ -26,10 +26,19 @@ function partial(value: unknown): boolean {
 
 export function captureKind(event: ToolAfterEvent, output: string): RecordRow["capture"] {
   const structured = event.result as {output?:unknown} | undefined
+  let explicitComplete = false
   for (const value of [event,event.result,structured?.output,event.output,event.error]) {
-    if (partial(value) || (value && typeof value === "object" && "metadata" in value && partial(value.metadata)))
-      return "partial"
+    if (partial(value)) return "partial"
+    if (value && typeof value === "object") {
+      if ((value as Record<string, unknown>).truncated === false) explicitComplete = true
+      if ("metadata" in value) {
+        if (partial(value.metadata)) return "partial"
+        if (value.metadata && typeof value.metadata === "object" && (value.metadata as Record<string, unknown>).truncated === false)
+          explicitComplete = true
+      }
+    }
   }
+  if (explicitComplete) return "host"
   return /(?:^|\n)(?:\[[^\n]*truncated\b|[^\n]*output truncated\b|[^\n]*truncated (?:to|at|after) \d+|[^\n]*output saved to\b)/i.test(output) ? "partial" : "host"
 }
 
@@ -68,8 +77,18 @@ export class Archive {
     let offset: number
     try {
       offset = (await fd.stat()).size
-      if (offset+data.length>64*1024*1024) throw Error("session archive full; retaining original output")
-      if ((await fd.write(data)).bytesWritten !== data.length) throw Error("short archive write")
+      let payload = data
+      if (offset > 0) {
+        const last = Buffer.alloc(1)
+        const { bytesRead } = await fd.read(last, 0, 1, offset - 1)
+        if (bytesRead === 1 && last[0] !== 0x0a) {
+          payload = Buffer.concat([Buffer.from("\n"), data])
+          offset += 1
+        }
+      }
+      if (offset - (payload.length - data.length) + payload.length > 64 * 1024 * 1024)
+        throw Error("session archive full; retaining original output")
+      if ((await fd.write(payload)).bytesWritten !== payload.length) throw Error("short archive write")
     } finally {
       await fd.close()
     }

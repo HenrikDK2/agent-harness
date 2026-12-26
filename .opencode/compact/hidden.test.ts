@@ -86,3 +86,57 @@ test("a diff of up to 20,000 bytes comes whole", () => {
     rmSync(folder,{recursive:true})
   }
 })
+
+test("excludes git show REV:path from wholeDiff and summarizes diffs larger than 20KB", () => {
+  const folder = mkdtempSync(path.join(tmpdir(), "hidden-diff-"))
+  try {
+    const file = path.join(folder, "out")
+    const small = "export const x = 1\n".repeat(300)
+    writeFileSync(file, small)
+    const smallResult = {
+      output: { fullOutputPath: file },
+      metadata: { exit: 0, truncated: true },
+      content: [{ type: "text", text: small.slice(0, 100) }],
+    }
+    for (const command of [
+      "git show HEAD:src/a.ts",
+      "git show abc1234:file.py",
+      "git show :0:file.txt",
+      "git -C repo show origin/main:README.md",
+    ]) {
+      assert.equal(wholeDiff(command, smallResult), undefined, command)
+    }
+
+    const hugeDiff = [
+      "diff --git a/src/a.ts b/src/a.ts",
+      "--- a/src/a.ts",
+      "+++ b/src/a.ts",
+      "@@ -1,2 +1,4 @@",
+      "-const old = 1",
+      "+const next = 1",
+      "+// " + "a".repeat(12000),
+      "+// " + "b".repeat(12000),
+      "diff --git a/src/b.ts b/src/b.ts",
+      "--- a/src/b.ts",
+      "+++ b/src/b.ts",
+      "@@ -1,2 +1,1 @@",
+      "-removed 1",
+      "-removed 2",
+      "+added 1",
+    ].join("\n")
+    writeFileSync(file, hugeDiff)
+    const bigResult = {
+      output: { fullOutputPath: file },
+      metadata: { exit: 0, truncated: true },
+      content: [{ type: "text", text: "truncated" }],
+    }
+    assert.equal(wholeDiff("git diff", bigResult), undefined)
+    const note = hiddenNote(bigResult, "truncated", "git diff")
+    assert.match(note, /\[diff summary: 2 files, \+4 -3 \(exceeded 20000B full diff cap\)\]/)
+    assert.match(note, /src\/a\.ts \+3 -1/)
+    assert.match(note, /src\/b\.ts \+1 -2/)
+    assert.equal(hiddenNote(bigResult, "truncated", "git show HEAD:src/a.ts"), "")
+  } finally {
+    rmSync(folder, { recursive: true })
+  }
+})

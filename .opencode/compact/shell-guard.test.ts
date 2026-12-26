@@ -165,3 +165,121 @@ test("blocks execute tool, find/fd escapes, unsafe sed -i, glued shell heredocs,
     assert.equal(checkInspection("shell", {command: cmd}, true).blocked, true, cmd)
   }
 })
+
+test("blocks sed -i glued/combined -e scripts and preserves legitimate sed -i file names", () => {
+  for (const cmd of [
+    "sed -i -e'1e touch pwn' a.txt",
+    "sed -i 's/a/b/' -e'1e touch pwn' a.txt",
+    "sed -i -ne'1e id' a.txt",
+    "sed -i -ie'1e id' a.txt",
+    "sed -i -ze'1e id' a.txt",
+    "sed -i -E 's/a/b/' -e'1e id' a.txt",
+    "sed -i --expression='1e id' a.txt",
+    "sed -i --expression '1e id' a.txt",
+    "sed -i -e's/a/b/'",
+    "sed -i -e",
+  ]) {
+    assert.equal(checkInspection("shell", {command: cmd}, true).blocked, true, cmd)
+    assert.equal(checkInspection("shell", {command: cmd}, false).blocked, true, cmd)
+  }
+  assert.deepEqual(checkInspection("shell", {command: "sed -i -e's/a/b/' a.txt"}, true), {blocked: false, files: ["a.txt"]})
+  assert.deepEqual(checkInspection("shell", {command: "sed -i.ext -e's/a/b/' a.txt"}, true), {blocked: false, files: ["a.txt"]})
+  assert.deepEqual(checkInspection("shell", {command: "sed -i -ne's/a/b/' a.txt"}, true), {blocked: false, files: ["a.txt"]})
+  assert.deepEqual(checkInspection("shell", {command: "sed -i --expression='s/a/b/' a.txt"}, true), {blocked: false, files: ["a.txt"]})
+  assert.equal(checkInspection("shell", {command: "sed -i -e's/a/b/' a.txt"}, false).blocked, true)
+})
+
+test("hardens supportedCheck for node --test flags and cargo metadata --no-deps before --", () => {
+  for (const cmd of [
+    "node --test --require evil.js",
+    "node --test --require=evil.js",
+    "node --test -r evil.js",
+    "node --test -revil.js",
+    "node --test --import evil.mjs",
+    "node --test --loader evil.mjs",
+    "node --test --experimental-loader evil.mjs",
+    "node --test --env-file .env",
+    "node --test --test-reporter spec",
+    "node --test -e 1",
+    "node --test --eval=1",
+    "node --test -p 1",
+    "node --test --print=1",
+    "node --test -c foo.js",
+    "node --test --check foo.js",
+    "node --test -C dev",
+    "node --test --conditions=dev",
+    "cargo metadata",
+    "cargo metadata -- --no-deps",
+  ]) {
+    assert.equal(supportedCheck(cmd), false, cmd)
+  }
+  for (const cmd of [
+    "node --test",
+    "node --test foo.test.ts",
+    "node --test -- --require",
+    "cargo metadata --no-deps",
+    "cargo metadata --format-version 1 --no-deps",
+  ]) {
+    assert.equal(supportedCheck(cmd), true, cmd)
+  }
+})
+
+test("checks wrappers stdbuf/setsid/ionice/chrt and recursively scans env -S/--split-string", () => {
+  for (const cmd of [
+    "stdbuf -o 0 less a.txt",
+    "stdbuf -o0 tail -f app.log",
+    "setsid less a.txt",
+    "ionice -c 3 less a.txt",
+    "ionice -c3 grep -rn foo .",
+    "chrt -r 50 less a.txt",
+    "chrt 10 tail -f app.log",
+    'env -S "less a.txt"',
+    'env --split-string "find . -name x"',
+    'env --split-string="tail -f app.log"',
+    'env -iS "sed -i \'1e id\' a.txt"',
+    "env -S'cat'",
+  ]) {
+    assert.equal(checkInspection("shell", {command: cmd}).blocked, true, cmd)
+  }
+  for (const cmd of [
+    "stdbuf -o 0 echo cat",
+    "setsid echo less",
+    "ionice -c 3 echo rg",
+    "chrt -r 50 echo tail",
+    'env -S "echo ok"',
+    'env -S "cat README.md"',
+  ]) {
+    assert.equal(checkInspection("shell", {command: cmd}).blocked, false, cmd)
+  }
+})
+
+test("rejects interior .. path segments in find and fd", () => {
+  for (const cmd of [
+    "find src/../.. -maxdepth 1",
+    "find a/../b -name '*.ts'",
+    "find src/.. -name '*.ts'",
+    "fd foo src/../..",
+    "fd --search-path=src/../.. foo",
+    "fd --search-path src/.. foo",
+  ]) {
+    assert.equal(checkInspection("shell", {command: cmd}).blocked, true, cmd)
+  }
+})
+
+test("blocks sed -be, GNU --exp=/--fi=, chrt deadline flags, and node --test prefix flags", () => {
+  for (const cmd of [
+    "sed -i -be'1e id' 's/a/b/' a.txt",
+    "sed -i -e 's/a/b/' -be'1e id' a.txt",
+    "sed -i --exp='1e id' 's/a/b/' a.txt",
+    "sed -i --fi=evil.sed 's/a/b/' a.txt",
+    "chrt --sched-runtime 1000 0 less a.txt",
+    "chrt -T 1000 -P 2000 -D 3000 0 tail -f a.txt",
+  ]) {
+    assert.equal(checkInspection("shell", {command: cmd}, true).blocked, true, cmd)
+  }
+  const okSed = checkInspection("shell", {command: "sed -i -l 80 -e 's/a/b/' a.txt"}, true)
+  assert.equal(okSed.blocked, false)
+  assert.deepEqual(okSed.files, ["a.txt"])
+  assert.equal(supportedCheck("node --test --env-file-if-exists=.env a.test.js"), false)
+  assert.equal(supportedCheck("node --test --test-reporter-destination=/tmp/out a.test.js"), false)
+})

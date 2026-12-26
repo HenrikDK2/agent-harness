@@ -45,3 +45,36 @@ test("Archive appends, deduplicates, verifies framing, and rejects corrupted byt
   writeFileSync(file, "not-the-same\n")
   assert.equal(archive.resolve("sess-1", { tool: "shell", callID: "c1" }, out), undefined)
 })
+
+test("captureKind trusts explicit truncated===false when no partial flags exist", () => {
+  const prose = "line 1\n// [output truncated to 4096 bytes]\n// output saved to /tmp/fake"
+  assert.equal(captureKind({ status: "completed", result: { metadata: { truncated: false } } }, prose), "host")
+  assert.equal(captureKind({ status: "completed", result: { truncated: false } }, prose), "host")
+  assert.equal(captureKind({ status: "completed", result: { metadata: { truncated: false, partial: true } } }, prose), "partial")
+  assert.equal(captureKind({ status: "completed", result: { metadata: { truncated: false, complete: false } } }, prose), "partial")
+  assert.equal(captureKind({ status: "completed", result: { metadata: { truncated: false, outputPath: "/tmp/x" } } }, prose), "partial")
+  assert.equal(captureKind({ status: "completed" }, prose), "partial")
+})
+
+test("Archive.append prepends LF after an unterminated trailing line and verifies receipt", async (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), "receipts-torn-"))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const file = path.join(dir, "s.jsonl")
+  writeFileSync(file, '{"torn":true')
+  const archive = new Archive()
+  const out = "recovered line\n".repeat(40)
+  const id = await archive.append(file, {
+    ts: "2026-01-01T00:00:00Z",
+    worktree: dir,
+    sessionID: "sess-torn",
+    tool: "read",
+    args: "{}",
+    failed: false,
+    capture: "host",
+    callID: "c-torn",
+    chars: out.length,
+    output: out,
+  })
+  assert.ok(id && /^[a-f0-9]{32}$/.test(id))
+  assert.equal(archive.resolve("sess-torn", { tool: "read", callID: "c-torn" }, out), id)
+})

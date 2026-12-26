@@ -100,6 +100,86 @@ export const startsMore = (command: string, words: readonly string[]): boolean =
   return !!name && !(command === "git grep" && name === "text") && !!BARRED[command]?.some(long => long.startsWith(name))
 })
 
+const ESCAPES = /^(?:\/|~)|(?:^|\/)\.\.(?:\/|$)/
+
+const SAFE_SED_LONG = new Set([
+  "quiet", "silent", "regexp-extended", "in-place", "separate",
+  "unbuffered", "null-data", "binary", "posix", "sandbox", "follow-symlinks",
+])
+
+const parseSedArgs = (words: string[]): { hasExpr: boolean; scripts: string[]; operands: string[]; invalid: boolean } => {
+  let hasExpr = false
+  let invalid = false
+  const scripts: string[] = []
+  const operands: string[] = []
+  let afterDashDash = false
+  for (let i = 0; i < words.length; i += 1) {
+    const w = words[i]!
+    if (afterDashDash) {
+      operands.push(w)
+      continue
+    }
+    if (w === "--") {
+      afterDashDash = true
+      continue
+    }
+    if (w.startsWith("--")) {
+      const eq = w.indexOf("=")
+      const name = eq < 0 ? w.slice(2) : w.slice(2, eq)
+      if (name.length >= 2 && "expression".startsWith(name)) {
+        hasExpr = true
+        if (eq >= 0) scripts.push(w.slice(eq + 1))
+        else if (i + 1 < words.length) scripts.push(words[++i]!)
+        else invalid = true
+        continue
+      }
+      if (name.length >= 2 && "line-length".startsWith(name)) {
+        if (eq < 0) {
+          if (i + 1 < words.length) i += 1
+          else invalid = true
+        }
+        continue
+      }
+      if (name.length >= 2 && "in-place".startsWith(name)) continue
+      if (eq < 0 && SAFE_SED_LONG.has(name)) continue
+      invalid = true
+      continue
+    }
+    if (w.startsWith("-") && w.length > 1) {
+      const body = w.slice(1)
+      let ok = true
+      for (let j = 0; j < body.length; j += 1) {
+        const ch = body[j]!
+        if (ch === "e") {
+          hasExpr = true
+          const rest = body.slice(j + 1)
+          if (rest.length > 0) scripts.push(rest)
+          else if (i + 1 < words.length) scripts.push(words[++i]!)
+          else invalid = true
+          break
+        }
+        if (ch === "l") {
+          const rest = body.slice(j + 1)
+          if (rest.length === 0) {
+            if (i + 1 < words.length) i += 1
+            else invalid = true
+          }
+          break
+        }
+        if (ch === "i") break // remaining chars in word are optional backup suffix
+        if (!"nErsuzb".includes(ch)) {
+          ok = false
+          break
+        }
+      }
+      if (!ok) invalid = true
+      continue
+    }
+    operands.push(w)
+  }
+  return { hasExpr, scripts, operands, invalid }
+}
+
 export const isBounded = (command: string, {words, fed, writes}: Pick<Segment, "words" | "fed" | "writes">, mayEdit: boolean): boolean => {
   if (writes && !mayEdit) return false
   const flags = words.filter(word => word.startsWith("-") && word.length > 1)
@@ -110,11 +190,11 @@ export const isBounded = (command: string, {words, fed, writes}: Pick<Segment, "
     if (command === "fd") {
       if (has(/^--(?:no-ignore|unrestricted)|^-[a-zA-Z]*[uI]/)) return false
       const paths = plain.slice(1)
-      if (paths.some(p => /^(?:\/|~|\.\.(?:\/|$))/.test(p))) return false
+      if (paths.some(p => ESCAPES.test(p))) return false
       for (let i = 0; i < words.length; i++) {
         const w = words[i]!
         const sp = w === "--search-path" ? words[i + 1] : w.startsWith("--search-path=") ? w.slice(14) : undefined
-        if (sp !== undefined && /^(?:\/|~|\.\.(?:\/|$))/.test(sp)) return false
+        if (sp !== undefined && ESCAPES.test(sp)) return false
       }
       return true
     }
@@ -122,7 +202,7 @@ export const isBounded = (command: string, {words, fed, writes}: Pick<Segment, "
     while (/^-[HLP]$/.test(words[idx] ?? "")) idx += 1
     const starts: string[] = []
     while (idx < words.length && !/^(?:-|\(|!)/.test(words[idx]!)) starts.push(words[idx++]!)
-    if (starts.some(s => /^(?:\/|~|\.\.(?:\/|$))/.test(s))) return false
+    if (starts.some(s => ESCAPES.test(s))) return false
     if (starts.length > 0 && starts.every(s => !WIDE.test(s) && !/^\.\/(?:\.\/)*\.?$/.test(s))) return true
     const depthIdx = words.indexOf("-maxdepth")
     const depthRaw = depthIdx >= 0 ? words[depthIdx + 1] : undefined
@@ -137,11 +217,11 @@ export const isBounded = (command: string, {words, fed, writes}: Pick<Segment, "
   if (command === "sed") {
     if (mayEdit && inPlace(words)) {
       if (has(/^-[^-]*f|^--file/)) return false
-      const hasExpr = words.some(w => w === "-e" || /^--expression(?:=|$)/.test(w))
-      const scripts = hasExpr
-        ? words.flatMap((w, i) => w === "-e" ? (words[i + 1] !== undefined ? [words[i + 1]!] : []) : w.startsWith("--expression=") ? [w.slice(13)] : [])
-        : plain.slice(0, 1)
-      return scripts.length > 0 && scripts.every(sedPrints)
+      const parsed = parseSedArgs(words)
+      if (parsed.invalid) return false
+      const scripts = parsed.hasExpr ? parsed.scripts : parsed.operands.slice(0, 1)
+      const named = parsed.hasExpr ? parsed.operands : parsed.operands.slice(1)
+      return named.length > 0 && scripts.length > 0 && scripts.every(sedPrints)
     }
     if (has(/^(?!-(?:[nErsu]+|e)$|--(?:quiet|silent|regexp-extended)$)/)) return false
     const scripts = words.includes("-e") ? words.filter((_, i) => words[i - 1] === "-e") : plain.slice(0, 1)
@@ -183,7 +263,7 @@ export const fillNames = (command: string): string => {
   return text
 }
 
-const inPlace = (words: string[]): boolean => words.some(word => /^(?:-[nErsuz]*i|--in-place)/.test(word))
+const inPlace = (words: string[]): boolean => words.some(word => /^(?:-[nErsuzb]*i|--in-place)/.test(word))
 
 // What follows a closing word passes its output on.
 const PASSED_ON = /^[ \t]*(?:\|(?!\|)|(?:&|1)?>(?!&\d)(?![ \t]*\/dev\/null))/
@@ -227,6 +307,10 @@ const COMMAND_PREFIXES = new Set([
   "nohup",
   "time",
   "nice",
+  "stdbuf",
+  "setsid",
+  "ionice",
+  "chrt",
   "sudo",
   "timeout",
   "xargs",
@@ -238,6 +322,9 @@ const COMMAND_PREFIXES = new Set([
 const WRAPPER_VALUE_FLAGS: Record<string, ReadonlySet<string>> = {
   git: new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env"]),
   nice: new Set(["-n", "--adjustment"]),
+  stdbuf: new Set(["-i", "-o", "-e", "--input", "--output", "--error"]),
+  ionice: new Set(["-c", "-n", "-p", "-P", "-u", "--class", "--classdata", "--pid", "--pgid", "--uid"]),
+  chrt: new Set(["-p", "--pid", "-T", "-P", "-D", "--sched-runtime", "--sched-period", "--sched-deadline"]),
   env: new Set(["-u", "--unset", "-C", "--chdir", "-S", "--split-string", "-a"]),
   sudo: new Set(["-u", "-g", "-C", "-h", "-p", "-r", "-t", "-T", "-U"]),
   timeout: new Set(["-k", "--kill-after", "-s", "--signal"]),
@@ -324,8 +411,8 @@ export const checkShellCommand = (command: string, mayEdit = false, stages?: Sta
   const note = (command: string, ahead: Segment): void => {
     files.push(...ahead.targets.map(place))
     if (command !== "sed" || !inPlace(ahead.words)) return
-    const operands = ahead.words.filter((word, i) => !word.startsWith("-") && !/^-[ef]$/.test(ahead.words[i - 1] ?? ""))
-    const named = ahead.words.some(word => /^(?:-[ef]|--expression|--file)/.test(word)) ? operands : operands.slice(1)
+    const parsed = parseSedArgs(ahead.words)
+    const named = parsed.hasExpr ? parsed.operands : parsed.operands.slice(1)
     files.push(...named.length ? named.map(plainName).map(place) : [null])
   }
 
@@ -358,6 +445,7 @@ export const checkShellCommand = (command: string, mayEdit = false, stages?: Sta
     let activeWrapper: string | null = null
     let wrapperPositionalToSkip = 0
     let skipNextWord = false
+    let scanNextWord = false
     let piped = false
     // Under sudo, or with output redirected before the command name.
     let refused = false
@@ -591,6 +679,7 @@ export const checkShellCommand = (command: string, mayEdit = false, stages?: Sta
         activeWrapper = null
         wrapperPositionalToSkip = 0
         skipNextWord = false
+        scanNextWord = false
         continue
       }
 
@@ -602,6 +691,7 @@ export const checkShellCommand = (command: string, mayEdit = false, stages?: Sta
         activeWrapper = null
         wrapperPositionalToSkip = 0
         skipNextWord = false
+        scanNextWord = false
         continue
       }
 
@@ -639,6 +729,11 @@ export const checkShellCommand = (command: string, mayEdit = false, stages?: Sta
 
       if (skipNextWord) {
         skipNextWord = false
+        if (scanNextWord) {
+          scanNextWord = false
+          const hit = scan(token)
+          if (hit) return hit
+        }
         continue
       }
 
@@ -668,6 +763,29 @@ export const checkShellCommand = (command: string, mayEdit = false, stages?: Sta
           activeWrapper = null
           wrapperPositionalToSkip = 0
           continue
+        }
+        if (activeWrapper === "env") {
+          if (token === "-S" || token === "--split-string") {
+            skipNextWord = true
+            scanNextWord = true
+            continue
+          }
+          if (token.startsWith("--split-string=")) {
+            const hit = scan(token.slice("--split-string=".length))
+            if (hit) return hit
+            continue
+          }
+          const envSplit = /^-[^-]*S(.*)$/.exec(token)
+          if (envSplit) {
+            if (envSplit[1].length > 0) {
+              const hit = scan(envSplit[1])
+              if (hit) return hit
+            } else {
+              skipNextWord = true
+              scanNextWord = true
+            }
+            continue
+          }
         }
         const valueFlags = WRAPPER_VALUE_FLAGS[activeWrapper]
         if (valueFlags && valueFlags.has(token)) {
@@ -718,7 +836,7 @@ export const checkShellCommand = (command: string, mayEdit = false, stages?: Sta
         if (cmdName === "sudo") refused = true
         if (cmdName === "xargs") redirected = true
         activeWrapper = cmdName
-        wrapperPositionalToSkip = cmdName === "timeout" ? 1 : 0
+        wrapperPositionalToSkip = cmdName === "timeout" || cmdName === "chrt" ? 1 : 0
         continue
       }
 
@@ -790,11 +908,22 @@ export const wrappedCargo = (command: string): string | undefined => {
 export const supportedCheck = (command: string): boolean => {
   if (!/^[A-Za-z0-9_:.,=+/-]+(?: [A-Za-z0-9_:.,=+/-]+)*$/.test(command)) return false
   if (/^git diff (?:--cached --check|--check(?: HEAD)?)$/.test(command)) return true
-  if (/^(?:node --test|python3 -m unittest)(?: |$)/.test(command)) return true
+  if (/^python3 -m unittest(?: |$)/.test(command)) return true
+  if (/^node --test(?: |$)/.test(command)) {
+    for (const arg of command.split(" ").slice(2)) {
+      if (arg === "--") break
+      if (/^(?:--(?:require|import|loader|experimental-loader|env-file(?:-[^=\s]*)?|test-reporter(?:-[^=\s]*)?|eval|print|check|conditions)(?:$|=)|-[repcC])/.test(arg))
+        return false
+    }
+    return true
+  }
   if (command==="cargo fmt --check") return true
-  if (!/^(?:bin\/run )?cargo (?:build|check|clippy|nextest run|metadata(?=.* --no-deps(?: |$)))(?: |$)/.test(command)) return false
-  for (const arg of command.replace(/^bin\/run /,"").split(" ").slice(2)) {
-    if (arg === "--") break
+  if (!/^(?:bin\/run )?cargo (?:build|check|clippy|nextest run|metadata)(?: |$)/.test(command)) return false
+  const args = command.replace(/^bin\/run /,"").split(" ")
+  const sep = args.indexOf("--")
+  const before = sep < 0 ? args.slice(2) : args.slice(2, sep)
+  if (args[1] === "metadata" && !before.includes("--no-deps")) return false
+  for (const arg of before) {
     if (/^(?:--config|--manifest|--target-dir|--lockfile|--no-run|--help|--version|--fix|--artifact-dir|--out-dir|-h$|-Z|-C|\+|@)/.test(arg)) return false
   }
   return true
