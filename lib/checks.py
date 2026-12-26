@@ -12,9 +12,30 @@ _PYTEST_BAD = re.compile(r"^-[qxlfd]*[ocpsv]|^--(?:override-ini|confcutdir|rootd
 _PYTEST_COUNTS = r"\d{1,18} (?:passed|failed|errors?|skipped|xfailed|xpassed|deselected|warnings?)"
 _PYTEST_BAR = re.compile(r"^={3,} ("+_PYTEST_COUNTS+r"(?:, "+_PYTEST_COUNTS+r")*) in "
                          r"\d+(?:\.\d+)?s(?: \(\d+:\d\d:\d\d\))? ={3,}$")
+_PYTEST_BAR_M = re.compile(r"(?m)^={3,} ("+_PYTEST_COUNTS+r"(?:, "+_PYTEST_COUNTS+r")*) in "
+                           r"\d+(?:\.\d+)?s(?: \(\d+:\d\d:\d\d\))? ={3,}$")
+_PYTEST_HEADING = re.compile(r"^[=_]+ .* [=_]+$")
+_PYTEST_HEADING_M = re.compile(r"(?m)^[=_]+ .* [=_]+$")
+_PYTEST_FRAME = re.compile(r"^\s*(.+):\d+:(?:\s|$)")
+_PYTEST_HEAD = re.compile(r"(?m)^(?:FAILED |ERROR )")
 _NODE_LOCATION = re.compile(r"^test at .+:\d+:\d+$")
 _ANSI = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]|[\x00-\x08\x0b-\x1f\x7f]")
 _CTRL = str.maketrans("","","".join(chr(c) for c in (*range(0,9),*range(11,32),127)))
+_CTRL_BYTE_SET = bytes((*range(0,9),*range(11,32),127))
+_FAIL_LINE = re.compile(r"(?i)^\s*(?:error\b|fail(?:ed|ure)?\b|not ok\b|fatal:)|\b[1-9]\d* failed\b")
+_WARN_LINE_M = re.compile(r"(?m)^[^\S\r\n]*warning")
+_BUILD_DONE = re.compile(r"^\s*Finished .+ in \S+")
+_NEXTEST_SUM = re.compile(r"Summary\s+.*?(\d{1,18}) tests? run: (\d{1,18}) passed, 0 skipped\s*$")
+_NEXTEST_HEAD_M = re.compile(r"(?m)^[^\S\r\n]*Summary")
+_TAP_TOTAL_M = re.compile(r"(?m)^([#ℹ]) (tests|pass|fail|cancelled|skipped|todo) (\d{1,18})$")
+_UNITTEST_OK = re.compile(r"Ran (\d{1,18}) tests? in [\d.]+s\s+OK\s*$")
+_YAML_KV = re.compile(r"\w+: ")
+_UT_FAIL = re.compile(r"(?:FAIL|ERROR): ")
+_UT_SEP = re.compile(r"(?:FAIL|ERROR): |={20}")
+_UT_FILE = re.compile(r'\s+File "')
+_UT_EXC = re.compile(r"[\w.]+(?::|$)")
+_UNICODE_NL = ("\x85", "\u2028", "\u2029")
+_FAIL_NEEDLES = ("error", "fail", "not ok", "fatal:")
 
 
 def adapter(argv: list[str]) -> str:
@@ -97,35 +118,84 @@ def spec_details(lines: list[str], at: int) -> list[int]:
     return sorted((found+diff+continuation)[:6])
 
 
-def pytest_details(lines: list[str], at: int) -> list[int]:
+def _find_line_starts(text: str, prefixes: tuple[str, ...]) -> list[int]:
+    starts: set[int] = set()
+    for p in prefixes:
+        if text.startswith(p):
+            starts.add(0)
+        pat = "\n" + p
+        pos = text.find(pat)
+        while pos >= 0:
+            starts.add(pos + 1)
+            pos = text.find(pat, pos + len(pat))
+    return sorted(starts)
+
+
+def _offsets_to_lines(text: str, offsets: list[int]) -> list[int]:
+    res: list[int] = []
+    pos = 0
+    lno = 0
+    for off in offsets:
+        if off > pos:
+            lno += text.count("\n", pos, off)
+            pos = off
+        res.append(lno)
+    return res
+
+
+def _pytest_sections(lines: list[str], clean_text: str | None = None, simple_nl: bool = False):
+    """Index pytest section headers once: (line_idx, is_underscore, heading, end_idx)."""
+    if clean_text is not None and simple_nl:
+        raw_offs = _find_line_starts(clean_text, ("_", "="))
+        kept_offs = []
+        tlen = len(clean_text)
+        for ls in raw_offs:
+            le = clean_text.find("\n", ls)
+            seg = clean_text[ls:tlen if le < 0 else le]
+            if _PYTEST_HEADING.fullmatch(seg):
+                kept_offs.append(ls)
+        starts = _offsets_to_lines(clean_text, kept_offs)
+    else:
+        starts = [i for i, line in enumerate(lines) if _PYTEST_HEADING.fullmatch(line)]
+    sections = []
+    n = len(lines)
+    for k, start in enumerate(starts):
+        line = lines[start]
+        end = starts[k + 1] if k + 1 < len(starts) else n
+        sections.append((start, line.startswith("_"), line.strip("_ "), end))
+    return sections
+
+
+def pytest_details(lines: list[str], at: int, *, _sections=None) -> list[int]:
     target = lines[at].split(" ",1)[1].split(" - ",1)[0].split("::")
     path = target[0]
     names = {target[-1],".".join(target[1:])} if len(target)>1 else {path,"ERROR collecting "+path}
-    frame_re = re.compile(r"^\s*(.+):\d+:(?:\s|$)")
+    frame_match = _PYTEST_FRAME.match
+    sections = _pytest_sections(lines) if _sections is None else _sections
     candidates = []
-    details = []
-    frame = None
-    active = False
-    for i in range(at):
-        line = lines[i]
-        if re.fullmatch(r"[=_]+ .* [=_]+",line):
-            if active and (details or frame is not None):
-                matches_path = frame is not None and frame_re.match(lines[frame])[1].endswith(path)
-                candidates.append((matches_path,details[-5:]+([frame] if frame is not None else [])))
-            heading = line.strip("_ ")
-            active = line.startswith("_") and (
-                heading in names or any(heading.endswith(" of "+name) for name in names))
-            details = []
-            frame = None
-        elif active:
+    for start, is_under, heading, end in sections:
+        if start >= at:
+            break
+        if not is_under:
+            continue
+        if heading not in names and not any(heading.endswith(" of "+name) for name in names):
+            continue
+        stop = min(end, at)
+        details = []
+        frame = None
+        for i in range(start + 1, stop):
+            line = lines[i]
             if line.startswith("E   "):
                 details.append(i)
-            elif frame_re.match(line):
+            elif frame_match(line):
                 frame = i
+        if details or frame is not None:
+            matches_path = frame is not None and frame_match(lines[frame])[1].endswith(path)
+            candidates.append((matches_path, details[-5:] + ([frame] if frame is not None else [])))
     return sorted(max(candidates,key=lambda pair:pair[0])[1]) if candidates else []
 
 
-def details(lines: list[str], at: int, kind: str = "") -> list[int]:
+def details(lines: list[str], at: int, kind: str = "", *, _sections=None) -> list[int]:
     """Rows after a failure headline that say where and why it failed."""
     head = lines[at].lstrip()
     found: list[int] = []
@@ -143,7 +213,7 @@ def details(lines: list[str], at: int, kind: str = "") -> list[int]:
                 block = text in ("error: |-","error: |","error: >-")
                 if not block:
                     found.append(i)
-            elif re.match(r"\w+: ",text):
+            elif _YAML_KV.match(text):
                 block = False
             elif block and text:
                 found.append(i)
@@ -151,16 +221,16 @@ def details(lines: list[str], at: int, kind: str = "") -> list[int]:
     if kind=="tap" and (_NODE_LOCATION.fullmatch(head) or head.startswith("✖ ")):
         return spec_details(lines,at)
     if kind=="pytest" and head.startswith(("FAILED ","ERROR ")):
-        return pytest_details(lines,at)
-    if re.match(r"(?:FAIL|ERROR): ",head):
+        return pytest_details(lines,at,_sections=_sections)
+    if _UT_FAIL.match(head):
         # unittest: the innermost frame and the exception line.
         frame = None
         for i in range(at+1,min(len(lines),at+200)):
-            if re.match(r"(?:FAIL|ERROR): |={20}",lines[i]):
+            if _UT_SEP.match(lines[i]):
                 break
-            if re.match(r'\s+File "',lines[i]):
+            if _UT_FILE.match(lines[i]):
                 frame = i
-            elif frame is not None and re.match(r"[\w.]+(?::|$)",lines[i]):
+            elif frame is not None and _UT_EXC.match(lines[i]):
                 found = [frame,i]
         return found
     if head.startswith("error"):
@@ -168,12 +238,12 @@ def details(lines: list[str], at: int, kind: str = "") -> list[int]:
     return found
 
 
-def excerpt(lines: list[str], headlines: list[int], kind: str = "") -> list[str]:
+def excerpt(lines: list[str], headlines: list[int], kind: str = "", *, _sections=None) -> list[str]:
     """The first eight failures, each with its details, within 3,000 bytes."""
     rows: dict[int,str] = {}
     size = 0
     for at in headlines[:8]:
-        for i in (at,*details(lines,at,kind)):
+        for i in (at,*details(lines,at,kind,_sections=_sections)):
             row = f"{i+1}: {lines[i].rstrip()[:240]}"
             if i in rows or i!=at and size+len(row.encode())>3000:
                 continue
@@ -183,21 +253,74 @@ def excerpt(lines: list[str], headlines: list[int], kind: str = "") -> list[str]
 
 
 def summary(path: Path, kind: str, meta: dict[str,object]) -> list[str]:
-    raw_text = path.read_bytes().decode(errors="replace")
-    clean_text = _ANSI.sub("",raw_text) if "\x1b" in raw_text else raw_text.translate(_CTRL)
-    lines = clean_text.splitlines()
-    failures = [i for i,s in enumerate(lines)
-                if re.search(r"(?i)^\s*(?:error\b|fail(?:ed|ure)?\b|not ok\b|fatal:)|\b[1-9]\d* failed\b",s)]
+    raw_bytes = path.read_bytes()
+    raw_text = raw_bytes.decode(errors="replace")
+    if len(raw_bytes.translate(None, _CTRL_BYTE_SET)) == len(raw_bytes):
+        clean_text = raw_text
+    else:
+        clean_text = _ANSI.sub("",raw_text) if "\x1b" in raw_text else raw_text.translate(_CTRL)
+    is_ascii = clean_text.isascii()
+    simple_nl = is_ascii or not any(ch in clean_text for ch in _UNICODE_NL)
+    lines_cache: list[str] | None = None
+
+    def get_lines() -> list[str]:
+        nonlocal lines_cache
+        if lines_cache is None:
+            if simple_nl:
+                lines_cache = clean_text[:-1].split("\n") if clean_text.endswith("\n") else (
+                    clean_text.split("\n") if clean_text else []
+                )
+            else:
+                lines_cache = clean_text.splitlines()
+        return lines_cache
+
+    def scan_failures() -> list[int]:
+        if not clean_text:
+            return []
+        lo = clean_text.lower()
+        present = [n for n in _FAIL_NEEDLES if n in lo]
+        if not present:
+            return []
+        if is_ascii:
+            cand_offs: set[int] = set()
+            tlen = len(clean_text)
+            for needle in present:
+                pos = lo.find(needle)
+                while pos >= 0:
+                    ls = clean_text.rfind("\n", 0, pos) + 1
+                    cand_offs.add(ls)
+                    ne = clean_text.find("\n", pos)
+                    if ne < 0:
+                        break
+                    pos = lo.find(needle, ne + 1)
+            matched_offs = []
+            fail_search = _FAIL_LINE.search
+            for ls in sorted(cand_offs):
+                le = clean_text.find("\n", ls)
+                if fail_search(clean_text[ls:tlen if le < 0 else le]):
+                    matched_offs.append(ls)
+            return _offsets_to_lines(clean_text, matched_offs)
+        return [i for i,s in enumerate(get_lines()) if _FAIL_LINE.search(s)]
+
+    def count_warnings() -> int:
+        if "warning" not in clean_text:
+            return 0
+        if simple_nl:
+            return sum(1 for _ in _WARN_LINE_M.finditer(clean_text))
+        return sum(s.lstrip().startswith("warning") for s in get_lines())
+
     count = 0
     failed = 0
-    warnings = sum(s.lstrip().startswith("warning") for s in lines)
+    warnings = -1
+    failures: list[int] | None = None
+    sections = None
     if kind=="bound":    # the project's own command: the exit status is the result
-        failures,count = failures if meta["exit"] else [],1
+        failures,count = (scan_failures() if meta["exit"] else []),1
     elif kind=="silent":
         count = int(not raw_text)
     elif kind=="build":
-        last_nonempty = next((s for s in reversed(lines) if s.strip()),"")
-        count = int(bool(re.match(r"^\s*Finished .+ in \S+",last_nonempty)))
+        last_nonempty = next((s for s in reversed(get_lines()) if s.strip()),"")
+        count = int(bool(_BUILD_DONE.match(last_nonempty)))
     elif kind=="metadata":
         try:
             value: object = json.loads(clean_text)
@@ -208,30 +331,68 @@ def summary(path: Path, kind: str, meta: dict[str,object]) -> list[str]:
         except (ValueError,RecursionError):
             count = 0
     elif kind=="nextest":
-        match = re.search(r"Summary\s+.*?(\d{1,18}) tests? run: (\d{1,18}) passed, 0 skipped\s*$",clean_text)
-        if match and match[1]==match[2] and sum(s.lstrip().startswith("Summary") for s in lines)==1:
-            count = int(match[1])
+        match = _NEXTEST_SUM.search(clean_text)
+        if match and match[1]==match[2]:
+            sum_count = sum(1 for _ in _NEXTEST_HEAD_M.finditer(clean_text)) if simple_nl else sum(
+                s.lstrip().startswith("Summary") for s in get_lines()
+            )
+            if sum_count==1:
+                count = int(match[1])
     elif kind=="tap":
-        totals = re.findall(r"(?m)^([#ℹ]) (tests|pass|fail|cancelled|skipped|todo) (\d{1,18})$",clean_text)
+        if "#" in clean_text or "ℹ" in clean_text:
+            totals = []
+            tlen = len(clean_text)
+            for ls in _find_line_starts(clean_text, ("# ", "ℹ ")):
+                le = clean_text.find("\n", ls)
+                m = _TAP_TOTAL_M.match(clean_text, ls, tlen if le < 0 else le)
+                if m:
+                    totals.append(m.groups())
+        else:
+            totals = []
         values = {name:value for _,name,value in totals}
         valid = len(totals)==len(values)==6 and len({prefix for prefix,_,_ in totals})==1
-        spec = "✖ failing tests:" in lines
+        spec = "✖ failing tests:" in clean_text and "✖ failing tests:" in get_lines()
         if spec:
+            lines = get_lines()
             start = lines.index("✖ failing tests:")+1
             failures = [i-1 if i>start and _NODE_LOCATION.fullmatch(lines[i-1]) else i
                         for i in range(start,len(lines)) if lines[i].startswith("✖ ")]
         else:
-            failures = sorted(set(failures) | {i for i,s in enumerate(lines) if s.startswith("✖ ")})
+            failures = scan_failures()
+            if "✖ " in clean_text:
+                crosses = _offsets_to_lines(clean_text, _find_line_starts(clean_text, ("✖ ",))) if simple_nl else [
+                    i for i,s in enumerate(get_lines()) if s.startswith("✖ ")
+                ]
+                if crosses:
+                    failures = sorted(set(failures) | set(crosses))
         if valid:
             failed = int(values["fail"])
         if valid and not spec and all(values[k]=="0" for k in ("fail","cancelled","skipped","todo")):
             if values["tests"]==values["pass"]:
                 count = int(values["pass"])
-                if not meta["exit"]:
+                if not meta["exit"] and failures:
+                    lines = get_lines()
                     failures = [i for i in failures if lines[i].lstrip().startswith(("not ok","✖ "))]
     elif kind=="pytest":
-        totals = [m[1] for line in lines if (m := _PYTEST_BAR.fullmatch(line))]
-        headlines = [i for i,s in enumerate(lines) if s.startswith(("FAILED ","ERROR "))]
+        if "===" in clean_text:
+            if simple_nl:
+                totals = []
+                tlen = len(clean_text)
+                for ls in _find_line_starts(clean_text, ("===",)):
+                    le = clean_text.find("\n", ls)
+                    m = _PYTEST_BAR.fullmatch(clean_text[ls:tlen if le < 0 else le])
+                    if m:
+                        totals.append(m[1])
+            else:
+                totals = [m[1] for line in get_lines() if (m := _PYTEST_BAR.fullmatch(line))]
+        else:
+            totals = []
+        if "FAILED " in clean_text or "ERROR " in clean_text:
+            headlines = _offsets_to_lines(clean_text, _find_line_starts(clean_text, ("FAILED ", "ERROR "))) if simple_nl else [
+                i for i,s in enumerate(get_lines()) if s.startswith(("FAILED ","ERROR "))
+            ]
+        else:
+            headlines = []
         if len(totals)==1:
             counts = [field.split() for field in totals[0].split(", ")]
             values = {word.removesuffix("s") if word in ("errors","warnings") else word:int(num)
@@ -241,12 +402,30 @@ def summary(path: Path, kind: str, meta: dict[str,object]) -> list[str]:
                 failed = values.get("failed",0)+values.get("error",0)
                 if not failed and not any(values.get(k,0) for k in ("skipped","xfailed","xpassed","deselected")):
                     count = values.get("passed",0)
-        failures = headlines or ([] if not meta["exit"] and count else failures)
+        failures = headlines or ([] if not meta["exit"] and count else scan_failures())
+        if failures:
+            sections = _pytest_sections(get_lines(), clean_text, simple_nl)
     elif kind=="unittest":
-        match = re.search(r"Ran (\d{1,18}) tests? in [\d.]+s\s+OK\s*$",clean_text)
-        if match and len(re.findall(r"(?m)^Ran ",clean_text))==1:
-            count = int(match[1])
+        if simple_nl:
+            ran_count = clean_text.count("\nRan ") + int(clean_text.startswith("Ran "))
+            if ran_count == 1:
+                rpos = 0 if clean_text.startswith("Ran ") else clean_text.find("\nRan ") + 1
+                match = _UNITTEST_OK.search(clean_text, rpos)
+                if match:
+                    count = int(match[1])
+        else:
+            match = _UNITTEST_OK.search(clean_text)
+            if match and len(re.findall(r"(?m)^Ran ", clean_text)) == 1:
+                count = int(match[1])
+    if failures is None:
+        failures = scan_failures()
+    if warnings < 0:
+        warnings = count_warnings()
     failed = max(failed,len(failures))
     status = "TIMEOUT" if meta["timeout"] else "FAILED" if meta["exit"] or failed else "PASS" if count else "UNKNOWN"
     meta.update(status=status,passed=count,failed=failed,ignored=0,warnings=warnings)
-    return excerpt(lines,failures,kind) or ([s[:240] for s in lines[-3:]] if status!="PASS" else [])
+    if failures:
+        return excerpt(get_lines(),failures,kind,_sections=sections)
+    if status=="PASS":
+        return []
+    return [s[:240] for s in get_lines()[-3:]]

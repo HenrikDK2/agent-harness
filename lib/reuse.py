@@ -1,15 +1,13 @@
 """Passing checks, keyed by their inputs. A doubt means no key, and no key means the check runs."""
-import fcntl
 import fnmatch
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
-import shutil
 import stat
 import subprocess
-from store import cache_home, digest, git
+from artifacts import cache_home, digest, fast_git_info, git
 
 # Read from HEAD: an uncommitted edit must not narrow what counts.
 CONFIG = ".agent-checks.json"
@@ -21,16 +19,12 @@ MAX_SYMLINK_TARGET = 32*1024*1024
 
 
 def repo_root():
-    return Path(git("rev-parse","--show-toplevel").decode().rstrip("\n"))
+    info = fast_git_info()
+    return Path(info[0]) if info is not None else Path(git("rev-parse","--show-toplevel").decode().rstrip("\n"))
 
 
-def config(root=None):
-    try:
-        args = ("-C",str(root),"show","HEAD:"+CONFIG) if root is not None else ("show","HEAD:"+CONFIG)
-        data = json.loads(git(*args))
-    except ValueError:
-        return {}
-    return data if isinstance(data,dict) else {}
+def config(root=None, *, head=None):
+    return _load_config(root, head)
 
 
 def bound(argv, settings=None):
@@ -93,12 +87,12 @@ def _check_submodule(sub, oid):
         raise ValueError("submodule HEAD mismatch")
 
 
-def raw_files(root, extra):
-    top = ("-C",str(root))
+def raw_files(root, extra, *, state_out=None):
+    ls_out, st_out = _git_ls_and_status(root)
     found = {}
     gitlinks = {}
     symlinks = set()
-    for row in git(*top,"ls-files","-s","-v","-z").decode().split("\0"):
+    for row in ls_out.decode().split("\0"):
         if not row:
             continue
         tag = row[:1]
@@ -110,7 +104,9 @@ def raw_files(root, extra):
             gitlinks[path] = meta.split()[1]
         elif meta.startswith("120000 "):
             symlinks.add(path)
-    status = git(*top,"status","--porcelain","-z","--untracked-files=all","--no-renames","--ignore-submodules=none").decode()
+    status = st_out.decode()
+    if state_out is not None:
+        state_out["clean"] = True if not status else (False if not gitlinks else None)
     for row in status.split("\0"):
         if row:
             rel = row[3:]
@@ -135,6 +131,7 @@ def raw_files(root, extra):
 def _strip_cmd_id(root, strip, all_files):
     if not strip:
         return ""
+    import shutil
     exe = shutil.which(strip[0]) or strip[0]
     try:
         info = os.stat(exe)
@@ -163,6 +160,7 @@ def _load_strip_cache(path):
 
 
 def _save_strip_cache(path, data):
+    import fcntl
     if len(data)>STRIP_KEEP:
         for k in list(data.keys())[:-STRIP_KEEP]:
             data.pop(k,None)
@@ -235,6 +233,7 @@ def files(root,rule,extra,*,all_files=None):
 
 
 def tools(argv):
+    import shutil
     import sys
     names = {argv[0]} | ({"cargo","rustc"} if "cargo" in argv else set())
     found = []
@@ -271,7 +270,10 @@ def fingerprint(argv,mode,*,root=None,settings=None,snapshot=None):
         extra = settings.get("inputs",[])
         if not isinstance(extra,list) or not all(isinstance(g,str) for g in extra):
             return None
-        all_raw = raw_files(root,extra)
+        state_out = {}
+        all_raw = raw_files(root,extra,state_out=state_out)
+        if snapshot is not None:
+            snapshot["clean"] = state_out.get("clean")
         # Fast post-run verification: if raw files, cwd, env, and settings are identical, the key is identical.
         if (snapshot is not None and snapshot.get("key")
                 and snapshot.get("raw")==all_raw and snapshot.get("env")==env
@@ -315,6 +317,7 @@ def lookup(key,*,root=None):
 def record(key,passed,sha,log,*,root=None):
     if not key:
         return
+    import fcntl
     where = folder(root)
     where.mkdir(mode=0o700,parents=True,exist_ok=True)
     temporary = where/f"{key}.{os.getpid()}.tmp"
@@ -341,3 +344,66 @@ def record(key,passed,sha,log,*,root=None):
                     old.unlink(missing_ok=True)
     finally:
         temporary.unlink(missing_ok=True)
+
+
+def _load_config(root, head):
+    if head is None and root is not None:
+        info = fast_git_info(root)
+        if info is not None:
+            head = info[3]
+    cache_file = None
+    if head and root is not None:
+        try:
+            cfg_dir = cache_home()/"agent-passes"/"configs"
+            cache_file = cfg_dir/(digest(os.fsencode(str(root)))+".json")
+            if not cfg_dir.is_symlink() and not cache_file.is_symlink():
+                cached = json.loads(cache_file.read_bytes())
+                if isinstance(cached,dict) and cached.get("head")==head and isinstance(cached.get("data"),dict):
+                    return cached["data"]
+        except (OSError,ValueError):
+            pass
+    try:
+        args = ("-C",str(root),"show","HEAD:"+CONFIG) if root is not None else ("show","HEAD:"+CONFIG)
+        raw = json.loads(git(*args))
+        data = raw if isinstance(raw,dict) else {}
+    except ValueError:
+        data = {}
+    if cache_file is not None:
+        try:
+            cfg_dir = cache_file.parent
+            cfg_dir.mkdir(mode=0o700,parents=True,exist_ok=True)
+            if not cfg_dir.is_symlink() and not cache_file.is_symlink():
+                tmp = cache_file.with_name(f"{cache_file.name}.{os.getpid()}.tmp")
+                try:
+                    tmp.write_text(json.dumps({"head":head,"data":data},separators=(",",":")),encoding="utf-8")
+                    os.replace(tmp,cache_file)
+                finally:
+                    tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+    return data
+
+
+def _git_ls_and_status(root):
+    top = ("-C",str(root))
+    env = dict(os.environ,GIT_NO_LAZY_FETCH="1",GIT_TERMINAL_PROMPT="0",GIT_LITERAL_PATHSPECS="1",GIT_OPTIONAL_LOCKS="0")
+    p_ls = subprocess.Popen(
+        ["git","--no-replace-objects",*top,"ls-files","-s","-v","-z"],
+        stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,env=env,
+    )
+    p_st = subprocess.Popen(
+        ["git","--no-replace-objects",*top,"status","--porcelain","-z","--untracked-files=all","--no-renames","--ignore-submodules=none"],
+        stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,env=env,
+    )
+    try:
+        ls_out, ls_err = p_ls.communicate()
+        st_out, st_err = p_st.communicate()
+    except BaseException:
+        p_ls.kill(); p_st.kill()
+        p_ls.wait(); p_st.wait()
+        raise
+    if p_ls.returncode:
+        raise ValueError(ls_err.decode(errors="replace")[:200] or "Git object unavailable")
+    if p_st.returncode:
+        raise ValueError(st_err.decode(errors="replace")[:200] or "Git object unavailable")
+    return ls_out, st_out
