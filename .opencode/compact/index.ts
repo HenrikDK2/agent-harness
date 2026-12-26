@@ -20,6 +20,7 @@ import {
   isToolFailure,
   isWholeResult,
   nativeReadRange,
+  parseNumberedRead,
   noticeHash,
   placeNotices,
   setBounded,
@@ -52,7 +53,8 @@ import { boundWalks } from "./walks.ts"
 
 const execFileAsync = promisify(execFile)
 const MAX_EDIT_SNAPSHOTS = 16
-const MAX_COVER_FILES = 6
+export const MAX_COVER_FILES = 32
+const MAX_COVERS_PER_FILE = 4
 
 const addBounded = <T>(set: Set<T>, key: T, maxSize = MAX_SESSION_ENTRIES): void => {
   if (set.has(key)) set.delete(key)
@@ -64,7 +66,16 @@ const addBounded = <T>(set: Set<T>, key: T, maxSize = MAX_SESSION_ENTRIES): void
 }
 
 const safeId = (id: string): string => id.replace(/[^a-zA-Z0-9._-]/g, "_")
-type ReadEvidence = {id:string; hash:string; visible:boolean; pathHash?:string; cover?:string; diffStreak?:number}
+type ReadEvidence = {
+  id: string
+  hash: string
+  visible: boolean
+  policy: boolean
+  pathHash?: string
+  span?: {start:number; end:number}
+  cover?: string
+  diffStreak?: number
+}
 
 // Older plugin hosts also emit these session events.
 const legacyFailure = (type: string): boolean => type === "session.error" || type === "session.retry"
@@ -734,19 +745,18 @@ export default Plugin.define({
         )
       }
 
-      // Native reads still run after shell commands. Require byte-identical
-      // returned content; explicit editing tools invalidate only their edited path(s).
+      // Known edits retain the visible base for a diff. Exact duplicates also
+      // require the newly executed output to match the archived bytes.
       if (isMutatingTool(tool) && tool !== "shell" && tool !== "bash") {
         const deletedPatch = (tool === "patch" || tool === "apply_patch") && typeof input?.patchText === "string"
           ? Array.from(input.patchText.matchAll(/^\*\*\* Delete File: (.+)$/gm), m => m[1]!.trim())
           : []
-        const edited = [...editedFiles(tool, input), ...deletedPatch]
         const seen = recentReads.get(sessionID)
-        if (edited.length && seen) {
-          const drop = new Set(edited.map(file => digest(path.resolve(directory, file))))
+        if (deletedPatch.length && seen) {
+          const drop = new Set(deletedPatch.map(file => digest(path.resolve(directory, file))))
           for (const [k, entry] of seen) if (entry.pathHash && drop.has(entry.pathHash)) seen.delete(k)
           if (!seen.size) recentReads.delete(sessionID)
-        } else {
+        } else if (!deletedPatch.length && !editedFiles(tool, input).length) {
           recentReads.delete(sessionID)
         }
       }
@@ -782,18 +792,22 @@ export default Plugin.define({
       try {
         const id = callID(event)
         const capture = captureKind(event,output)
-        // Required policy reads may be requested again verbatim after an update.
-        const key = tool === "read" && typeof input?.path === "string" && id && !failed && capture === "host" &&
-          !/(^|\/)(?:AGENTS\.md|CLAUDE\.md|docs\/agents\/.*)$/.test(input.path)
-          ? digest(nativeReadRange(input)) : undefined
+        const file = tool === "read" && typeof input?.path === "string" && id && !failed && capture === "host"
+          ? path.resolve(directory, input.path) : undefined
+        const policy = !!file && /(^|\/)(?:AGENTS\.md|CLAUDE\.md|docs\/agents\/.*)$/.test(file)
+        const revision = sessionHarnessSha.get(sessionID)
+        const parsed = file && input ? parseNumberedRead(output) : undefined
+        const pathHash = file && digest(file)
+        const key = file && input ? digest(parsed ? [file, parsed.start, parsed.end] : nativeReadRange(input)) : undefined
+        const span = parsed && input && Object.keys(input).every(k => k === "path" || k === "offset" || k === "limit") &&
+          parsed.path === input.path && parsed.start === (input.offset ?? 1)
+          ? {start:parsed.start, end:parsed.end} : undefined
+        // Share one map across parallel appends. A compaction or invalidation
+        // during the write must never put the discarded map back.
         const seen = recentReads.get(sessionID) ?? new Map<string,ReadEvidence>()
-        const prior = key && seen.get(key)
-        const duplicate = prior && prior.visible ? archive.resolve(sessionID,{tool,callID:prior.id},output) : undefined
-        // Complete native reads (with optional offset/limit) whose header matches,
-        // whole pages of longer files included, may cover later sub-ranges or diff stubs.
-        const pathHash = key && input && Object.keys(input).every(k => k === "path" || k === "offset" || k === "limit") &&
-          isWholeResult(tool,event,output) && output.startsWith(`Read file ${input.path}, lines ${input.offset ?? 1}-`)
-          ? digest(path.resolve(directory, input.path)) : undefined
+        if (key) setBounded(recentReads,sessionID,seen)
+        const prior = key ? seen.get(key) : undefined
+        const duplicate = prior?.visible ? archive.resolve(sessionID,{tool,callID:prior.id},output) : undefined
         const receipt = duplicate ?? await archive.append(path.join(recordsDir, `${safeId(sessionID)}.jsonl`), {
           callID: id,
           capture,
@@ -807,12 +821,15 @@ export default Plugin.define({
           output,
         })
         if (event.status !== "completed" || failed || !receipt) return
-        const covering = pathHash && !duplicate
-          ? (prior?.cover ? prior : Array.from(seen.values()).find(entry=>entry.pathHash===pathHash && entry.cover))
-          : undefined
+        if (key && (seen !== recentReads.get(sessionID) || policy && revision !== sessionHarnessSha.get(sessionID))) return
+        const covers = span && !duplicate ? [...seen.values()].filter(entry =>
+          entry.pathHash === pathHash && entry.cover && entry.span &&
+          entry.span.start <= span.end && entry.span.end >= span.start) : []
+        const covering = covers.find(entry => entry.span!.start === span!.start ||
+          entry.span!.start <= span!.start && entry.span!.end >= span!.end)
         const text = firstDelivery(
           tool, input?.command, event.result, output, receipt,
-          Boolean(duplicate), covering?.cover, covering?.cover, covering?.diffStreak ?? 0,
+          Boolean(duplicate), covers.map(entry => entry.cover!), covering?.cover, covering?.diffStreak ?? 0,
         )
         if (text) {
           if (covering && isDiffStub(text)) covering.diffStreak = (covering.diffStreak ?? 0) + 1
@@ -822,8 +839,7 @@ export default Plugin.define({
           event.result = {...event.result,content:[{type:"text",text},...existing]}
           setBounded(lastSavedChars,sessionID,(lastSavedChars.get(sessionID) ?? 0)+output.length-text.length)
         } else if (key && id && !duplicate) {
-          setBounded(seen,key,{id,hash:digest(output),pathHash,visible:false,diffStreak:0},60)
-          setBounded(recentReads,sessionID,seen)
+          setBounded(seen,key,{id,hash:digest(output),pathHash,policy,span,visible:false})
         }
       } catch (error) {
         console.error(`[agent-compact] record write failed for ${sessionID}`, error)
@@ -849,7 +865,10 @@ export default Plugin.define({
       const covered = summarizing.get(sessionID)
       const compacted = covered !== undefined && Array.isArray(event.messages) && event.messages.length > 0 &&
         noticeHash(event.messages[0]) !== covered
-      if (compacted) summarizing.delete(sessionID)
+      if (compacted) {
+        summarizing.delete(sessionID)
+        recentReads.delete(sessionID)
+      }
       if (compacted && event.agent !== "scout") {
         let text = "After compaction check bin/agent log resume against HEAD before reusing verification."
         if (resolvedHarnessDir) {
@@ -895,6 +914,10 @@ export default Plugin.define({
               additions.push(`[harness-stale] local=${currentSha.slice(0, 7)} origin=${remoteHarnessSha.slice(0, 7)}: use current installer --update (README)`)
             }
             const prevSha = sessionHarnessSha.get(sessionID)
+            if (prevSha !== currentSha) {
+              const entries = recentReads.get(sessionID)
+              if (entries) for (const [key,entry] of entries) if (entry.policy) entries.delete(key)
+            }
             if (!prevSha) {
               setBounded(sessionHarnessSha, sessionID, currentSha, MAX_SESSION_ENTRIES)
             } else if (prevSha !== currentSha) {
@@ -923,24 +946,26 @@ export default Plugin.define({
           entry.cover = undefined
         }
         // Retain references to up to MAX_COVER_FILES visible complete reads per session.
-        const covers = new Map<string, ReadEvidence>()
+        const covers = new Map<string, ReadEvidence[]>()
         for (const message of event.messages) {
           if (!message || typeof message !== "object" || message.role !== "tool" || !Array.isArray(message.content)) continue
           for (const part of message.content) {
             if (!part || typeof part !== "object") continue
             const entry = byId.get(part.id)
-            if (entry && part.name === "read" && part.result?.type === "text") {
+            if (entry && part.name === "read" && part.result?.type === "text" && typeof part.result.value === "string") {
               entry.visible = entry.hash === digest(part.result.value)
-              if (entry.visible && entry.pathHash) {
-                const prev = covers.get(entry.pathHash)
-                if (prev && prev !== entry) prev.cover = undefined
+              const span = entry.span
+              if (entry.visible && entry.pathHash && span) {
+                const previous = covers.get(entry.pathHash) ?? []
+                const disjoint = previous.filter(old => old.span!.end < span.start || old.span!.start > span.end)
                 entry.cover = part.result.value
-                setBounded(covers, entry.pathHash, entry, MAX_COVER_FILES)
+                disjoint.push(entry)
+                setBounded(covers, entry.pathHash, disjoint.slice(-MAX_COVERS_PER_FILE), MAX_COVER_FILES)
               }
             }
           }
         }
-        const keptCovers = new Set(covers.values())
+        const keptCovers = new Set([...covers.values()].flat())
         for (const entry of byId.values()) {
           if (!keptCovers.has(entry)) entry.cover = undefined
         }

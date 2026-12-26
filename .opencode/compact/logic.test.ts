@@ -5,6 +5,7 @@ import {
   HAIKU_THRESHOLD,
   applyUnifiedDiffStub,
   firstDelivery,
+  trimOverlapRead,
   isCompleteNumberedRead,
   isDiffStub,
   THRESHOLD,
@@ -126,7 +127,7 @@ test("only complete, byte-identical numbered tails can point into a visible read
     tail.replace("8-80","9-80"),tail+"\nextra",source])
     assert.equal(send(change,source),undefined)
   for (const warning of ["FAIL","error","log=abc","receipt"])
-    assert.equal(send(tail.replace("value 45",warning),source.replace("value 45",warning)),undefined)
+    assert.equal(send(tail.replace("value 45",warning),source.replace("value 45",warning)), send(tail,source))
 })
 
 test("extracts OpenCode V2 execute.after outputs and detects failures without leading space", () => {
@@ -384,7 +385,7 @@ test("retainedTail collapses strict interior sub-ranges only when byte-identical
   )
 })
 
-test("unifiedDiffStub emits compact lossless diff stubs for >=1200 char files and respects streak limit", () => {
+test("unifiedDiffStub emits compact lossless diff stubs for >=600 char files and respects streak limit", () => {
   const id = "d".repeat(32)
   const rawBase = Array.from({ length: 80 }, (_, i) => {
     if (i === 5) return "+literal plus error line"
@@ -422,10 +423,10 @@ test("unifiedDiffStub emits compact lossless diff stubs for >=1200 char files an
     undefined,
   )
 
-  // Small file (< 1200 chars) does not emit diff stub.
-  const smallBase = make(rawBase.slice(0, 15))
-  const smallNext = make([...rawBase.slice(0, 14), "changed"])
-  assert.ok(smallNext.length < 1200)
+  // Small file (< 600 chars) does not emit diff stub.
+  const smallBase = make(rawBase.slice(0, 10))
+  const smallNext = make([...rawBase.slice(0, 9), "changed"])
+  assert.ok(smallNext.length < 600)
   assert.equal(
     firstDelivery("read", null, { content: [{ type: "text", text: smallNext }], metadata: { truncated: false } }, smallNext, id, false, smallBase, smallBase, 0),
     undefined,
@@ -488,4 +489,50 @@ test("a page's footer survives a retained tail and a diff stub", () => {
   // A footer with another number is not a footer, so the stub is not valid.
   const stub = deliver(numbered(1, edited) + more(81), base, true)!
   assert.equal(applyUnifiedDiffStub(base, stub.replace("offset: 81", "offset: 82")), undefined)
+})
+
+test("diff stubs round-trip interior pages, boundary edits and numbered literals", () => {
+  const rows = rowsOf(180)
+  const base = numbered(13, rows) + more(193)
+  for (const offset of [0, 1, 53, 100]) {
+    const start = 13 + offset
+    for (const position of [0, 19, 79]) {
+      for (const change of ["", " \t\r", "😀", "+", "-", "@@ -1 +1 @@", "[Output truncated. Continue reading with offset: 23]"]) {
+        const changed = rows.slice(offset, offset+80)
+        changed[position] = change
+        changed.splice(30, 0, "new")
+        changed.splice(60, 1)
+        const text = numbered(start, changed) + more(start + changed.length)
+        const stub = deliver(text, base, true)
+        assert.ok(stub && isDiffStub(stub))
+        assert.equal(applyUnifiedDiffStub(base, stub), text)
+        assert.equal(applyUnifiedDiffStub(base, stub.replace(/ \+\d+,/, " +999,")), undefined)
+      }
+    }
+  }
+  const short = rows.slice(0, 19)
+  short[10] = "changed"
+  const text = numbered(13, short)
+  const stub = deliver(text, base)
+  assert.ok(text.length >= 600 && text.length < 1200 && stub && stub.length < 0.55 * text.length)
+  assert.equal(applyUnifiedDiffStub(base, stub), text)
+})
+
+test("overlap elides only long matching runs, preserving changes, unread rows and footer", () => {
+  const rows = rowsOf(130)
+  const covers = [numbered(1, rows.slice(0,60)), numbered(75, rows.slice(74,94))]
+  const changed = rows.slice(10)
+  changed[22] += " "
+  const raw = numbered(11, changed) + more(131)
+  const trimmed = trimOverlapRead(raw, covers.reverse(), "recover")!
+  assert.ok(trimmed.endsWith(more(131)))
+  assert.equal(trimmed.match(/see latest/g)?.length, 3)
+  assert.ok(trimmed.includes("33: " + changed[22] + "\n"))
+  const restored = trimmed.replace(/^\[lines (\d+)-(\d+): see latest retained read \d+-\d+; recover\]$/gm,
+    (_, start, end) => rows.slice(+start-1, +end).map((row, i) => `${+start+i}: ${row}`).join("\n"))
+  assert.equal(restored, raw)
+  assert.equal(trimOverlapRead(raw, [numbered(75, rows.slice(74,93))], "recover"), undefined)
+  assert.equal(trimOverlapRead(raw, [numbered(75, rows.slice(74,94),"other")], "recover"), undefined)
+  const tiny = Array(30).fill("a")
+  assert.equal(trimOverlapRead(numbered(1,tiny), [numbered(1,tiny.slice(0,20))], "recover"), undefined)
 })

@@ -91,7 +91,7 @@ async function loadPlugin(opts: {
     else process.env.AGENT_HARNESS_NO_SYNC = prevNoSync
     process.chdir(prevCwd)
   }
-  return { hooks, emit, cleanup }
+  return { hooks, emit, cleanup, maxCoverFiles: mod.MAX_COVER_FILES as number }
 }
 
 const makeRead = (file: string, start: number, lines: string[]) =>
@@ -348,15 +348,16 @@ test("cacheLifetime falls back to the OpenAI retention setting", async (t) => {
   assert.deepEqual(Object.fromEntries(rows.map((row) => [row.sessionID, row.cacheTtl])), { a: 86400, b: 300, c: undefined })
 })
 
-test("multi-file cover keeps 6 files, survives prompt, invalidates edited path only, and stops diff streak at 4", async (t) => {
+test("multi-file cover keeps 32 files, survives edits, invalidates deleted paths, and stops diff streak at 4", async (t) => {
   const dir = mkdtempSync(path.join(tmpdir(), "idx-cover-"))
   t.mock.method(console, "log", () => {})
-  const { hooks, cleanup } = await loadPlugin({ cwd: dir })
+  const { hooks, cleanup, maxCoverFiles } = await loadPlugin({ cwd: dir })
   t.after(() => {
     cleanup()
     rmSync(dir, { recursive: true, force: true })
   })
 
+  assert.equal(maxCoverFiles, 32)
   assert.equal("session.prompt" in hooks, false)
 
   const makeLines = (tag: string, count = 70) =>
@@ -379,14 +380,13 @@ test("multi-file cover keeps 6 files, survives prompt, invalidates edited path o
     return { raw: text, shown }
   }
 
-  // Read 7 files with explicit limit; file0 should be evicted when file6 becomes visible.
-  const files = Array.from({ length: 7 }, (_, i) => ({ name: `src/f${i}.ts`, lines: makeLines(`f${i}`) }))
-  for (let i = 0; i < 7; i++) {
+  const files = Array.from({ length: maxCoverFiles + 1 }, (_, i) => ({ name: `src/f${i}.ts`, lines: makeLines(`f${i}`) }))
+  for (let i = 0; i < files.length; i++) {
     await readFile(`r${i}`, files[i]!.name, files[i]!.lines, 70)
     await hooks["session.context"]({ sessionID: "s-cov", agent: "worker", messages })
   }
 
-  // file1 (still in top 6) interior sub-range collapses; file0 (evicted) stays full.
+  // file1 (still visible) interior sub-range collapses; file0 (evicted) stays full.
   const sub1 = makeRead(files[1]!.name, 10, files[1]!.lines.slice(9, 55))
   const evSub1: any = {
     sessionID: "s-cov",
@@ -435,6 +435,13 @@ test("multi-file cover keeps 6 files, survives prompt, invalidates edited path o
   // Diff-stub streak emits 4 stubs against f3's base read, then emits full text on the 5th change.
   const base3 = makeRead(files[3]!.name, 1, files[3]!.lines)
   for (let s = 1; s <= 5; s++) {
+    await hooks["tool.execute.after"]({
+      sessionID: "s-cov", tool: ["patch", "apply_patch", "edit", "write", "patch"][s-1],
+      callID: `edit${s}`, status: "completed",
+      input: s === 3 || s === 4 ? { path: "src/f3.ts" } :
+        { patchText: `*** Begin Patch\n*** ${s === 2 ? "Add" : "Update"} File: src/f3.ts\n*** End Patch` },
+      result: { content: [{ type: "text", text: "ok" }] },
+    })
     const mutated = [...files[3]!.lines]
     mutated[20] = `const f3_20 = ${200 + s} // mutated edit ${s}`
     const res = await readFile(`d${s}`, files[3]!.name, mutated, 70)
@@ -552,4 +559,40 @@ test("checkCompactDrift detects subdir/symlink drift; isGitSubmodule ignores wor
   if (prevNoSync === undefined) delete process.env.AGENT_HARNESS_NO_SYNC
   else process.env.AGENT_HARNESS_NO_SYNC = prevNoSync
   assert.ok(readFileSync(path.join(customWork, "target", "agent-records", "s-custom.jsonl"), "utf8").includes("c-custom"))
+})
+
+test("four disjoint pages survive parallel appends and policy duplicates expire with the harness", async t => {
+  const dir = mkdtempSync(path.join(tmpdir(), "idx-pages-"))
+  t.after(() => rmSync(dir, {recursive:true, force:true}))
+  const git = path.join(dir, ".agent-harness", ".git")
+  mkdirSync(git, {recursive:true})
+  const head = path.join(git, "HEAD")
+  writeFileSync(head, "a".repeat(40) + "\n")
+  t.mock.method(console, "warn", () => {})
+  const {hooks, cleanup} = await loadPlugin({cwd:dir})
+  t.after(cleanup)
+  const sessionID = "pages"
+  const messages: unknown[] = []
+  const context = () => hooks["session.context"]({sessionID, messages})
+  const read = async (id:string, start:number, count:number, limit=count, file="example") => {
+    const text = makeRead(file,start,Array.from({length:count},(_,i)=>"warning content ".repeat(3)+(i+start)))
+    const event = {tool:"read", input:{path:file,offset:start,limit}, callID:id, sessionID, status:"completed",
+      result:{content:[{type:"text",text}],metadata:{truncated:false}}}
+    await hooks["tool.execute.after"](event)
+    const value = event.result.content[0]!.text
+    messages.push({role:"tool",content:[{id,name:"read",result:{type:"text",value}}]})
+    return value
+  }
+  await context()
+  await Promise.all([1,31,61,91,121].map(start => read(String(start),start,30)))
+  await read("policy",1,30,30,"docs/agents/a.md")
+  await context()
+  const combined = await read("overlap",1,160)
+  assert.equal(combined.match(/see latest retained/g)?.length,4)
+  assert.ok(combined.includes("2: warning"))
+  assert.match(await read("again",1,30,500,"docs/agents/a.md"), /^\[unchanged/)
+  writeFileSync(head, "b".repeat(40) + "\n")
+  await context()
+  assert.match(await read("updated",1,30,30,"docs/agents/a.md"), /^Read file/)
+  assert.match(await read("ordinary",31,30,999), /^\[unchanged/)
 })

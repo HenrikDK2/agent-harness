@@ -237,7 +237,7 @@ const isOnelineLog = (text: string): boolean => {
   const lines = text.trim().split("\n").filter(Boolean)
   return lines.length > 0 && lines.every(line => COMMIT_LINE_RE.test(line))
 }
-const DIFF_STUB_MIN_CHARS = 1200
+const DIFF_STUB_MIN_CHARS = 600
 const MAX_DIFF_STREAK = 4
 const MAX_DIFF_EDIT_DIST = 120
 const DIFF_CTX = 2
@@ -257,7 +257,7 @@ export function firstDelivery(
   text: string,
   receipt?: string,
   duplicate = false,
-  coveringRead?: string,
+  coveringRead?: string | readonly string[],
   diffBase?: string,
   diffStreak = 0,
 ): string | undefined {
@@ -276,9 +276,14 @@ export function firstDelivery(
   const commitLog = tool === "shell" && metadata?.exit === 0 && typeof command === "string" && GIT_COMMIT_LOG_RE.test(command)
   const isLogCmd = commitLog && /\blog --oneline\b/.test(command)
   const skipDiag = commitLog && (!isLogCmd || isOnelineLog(text))
-  if (tool === "read" && coveringRead && text.length >= MASK_MIN_CHARS && !DIAGNOSTIC.test(text)) {
-    const sub = retainedTail(text, coveringRead, recover)
-    if (sub) return sub
+  if (tool === "read" && coveringRead) {
+    const covers = typeof coveringRead === "string" ? [coveringRead] : coveringRead
+    if (text.length >= MASK_MIN_CHARS) for (const cover of covers) {
+      const sub = retainedTail(text, cover, recover)
+      if (sub) return sub
+    }
+    const overlap = trimOverlapRead(text, covers, recover)
+    if (overlap) return overlap
   }
   if (tool === "read" && diffBase && diffStreak < MAX_DIFF_STREAK && text.length >= DIFF_STUB_MIN_CHARS) {
     const stub = unifiedDiffStub(text, diffBase, recover)
@@ -302,7 +307,7 @@ type NumberedRead = {
 }
 const READ_FOOTER_RE = /^\[Output truncated\. Continue reading with offset: (\d+)\]$/
 
-function parseNumberedRead(text: string): NumberedRead | undefined {
+export function parseNumberedRead(text: string): NumberedRead | undefined {
   const match = READ_HEADER_RE.exec(text)
   if (!match) return
   const start = Number(match[2])
@@ -358,6 +363,40 @@ function retainedTail(text: string, prior: string, recover: string): string | un
   if (result.length + MASK_MIN_CHARS / 2 < text.length) return result
 }
 
+// Keep both edges of each run as anchors. Only elide rows whose numbers and
+// entire contents match a visible span. Contained reads use retainedTail or diff.
+export function trimOverlapRead(text: string, covers: readonly string[], recover: string): string | undefined {
+  if (text.length < 400 || !covers.length) return
+  const now = parseNumberedRead(text)
+  if (!now) return
+  const rows = now.raw.map((line, i) => `${now.start+i}: ${line}`)
+  const spans = covers.map(parseNumberedRead).filter((span): span is NumberedRead =>
+    !!span && span.path === now.path).sort((a,b) => a.start - b.start)
+  let cursor = now.start
+  const out: string[] = []
+  for (const span of spans) {
+    if (span.start <= now.start && span.end >= now.end) continue
+    const end = Math.min(now.end, span.end)
+    let line = Math.max(cursor, span.start)
+    while (line <= end) {
+      const start = line
+      while (line <= end && now.raw[line-now.start] === span.raw[line-span.start]) line++
+      if (line - start >= 20) {
+        const note = `[lines ${start+1}-${line-2}: see latest retained read ${span.start}-${span.end}; ${recover}]`
+        if (rows.slice(start+1-now.start, line-1-now.start).join("\n").length > note.length) {
+          out.push(rows.slice(cursor-now.start, start+1-now.start).join("\n"), note)
+          cursor = line-1
+        }
+      }
+      line++
+    }
+  }
+  if (!out.length) return
+  out.push(rows.slice(cursor-now.start).join("\n"))
+  const result = now.header + out.join("\n") + now.footer
+  if (text.length - result.length >= 400) return result
+}
+
 type DiffOp = { kind: "=" | "-" | "+"; text: string }
 
 function myersDiff(a: readonly string[], b: readonly string[], maxD = MAX_DIFF_EDIT_DIST): DiffOp[] | null {
@@ -410,10 +449,20 @@ function myersDiff(a: readonly string[], b: readonly string[], maxD = MAX_DIFF_E
   return ops
 }
 
+// Hunk coordinates stay absolute even for an interior page. Use the same
+// window to produce and apply a stub, without treating unread rows as deletions.
+function diffWindow(base: NumberedRead, start: number, end: number) {
+  if (start === base.start && end >= base.end) return base
+  if (start < base.start || end > base.end || end < start) return
+  return { start, raw: base.raw.slice(start - base.start, end - base.start + 1) }
+}
+
 function unifiedDiffStub(text: string, prior: string, recover: string): string | undefined {
   const curr = parseNumberedRead(text)
-  const base = parseNumberedRead(prior)
-  if (!curr || !base || curr.path !== base.path || curr.start !== base.start) return
+  const retained = parseNumberedRead(prior)
+  if (!curr || !retained || curr.path !== retained.path) return
+  const base = diffWindow(retained, curr.start, curr.end)
+  if (!base) return
   let prefix = 0
   const maxPrefix = Math.min(base.raw.length, curr.raw.length)
   while (prefix < maxPrefix && base.raw[prefix] === curr.raw[prefix]) prefix++
@@ -461,17 +510,19 @@ function unifiedDiffStub(text: string, prior: string, recover: string): string |
     }
     hunks.push(`@@ -${oldPos},${oldCount} +${newPos},${newCount} @@\n${body.join("\n")}`)
   }
-  const stub = `${curr.header}[diff vs retained read ${base.start}-${base.end}; ${recover}]\n${hunks.join("\n")}${curr.footer}`
-  return stub.length < text.length * 0.3 ? stub : undefined
+  const stub = `${curr.header}[diff vs retained read ${retained.start}-${retained.end}; ${recover}]\n${hunks.join("\n")}${curr.footer}`
+  return stub.length < text.length * 0.55 ? stub : undefined
 }
 
 /** Reconstructs the exact numbered native read from a visible base read and a diff stub. */
 export function applyUnifiedDiffStub(prior: string, stub: string): string | undefined {
-  const base = parseNumberedRead(prior)
+  const retained = parseNumberedRead(prior)
   const header = DIFF_STUB_RE.exec(stub)
-  if (!base || !header || header[1] !== base.path || Number(header[2]) !== base.start) return
-  if (Number(header[4]) !== base.start || Number(header[5]) !== base.end) return
+  if (!retained || !header || header[1] !== retained.path) return
+  if (Number(header[4]) !== retained.start || Number(header[5]) !== retained.end) return
   const newEnd = Number(header[3])
+  const base = diffWindow(retained, Number(header[2]), newEnd)
+  if (!base || !Number.isSafeInteger(newEnd)) return
   const lines = stub.slice(header[0].length).split("\n")
   // Every line of a hunk starts with a sign, so this can only be the footer.
   const footer = Number(READ_FOOTER_RE.exec(lines.at(-1)!)?.[1]) === newEnd + 1 ? `\n${lines.pop()!}` : ""
@@ -486,6 +537,7 @@ export function applyUnifiedDiffStub(prior: string, stub: string): string | unde
     const newCount = Number(hunk[4])
     if (oldStart < oldIdx || oldStart > base.raw.length) return
     while (oldIdx < oldStart) out.push(base.raw[oldIdx++]!)
+    if (Number(hunk[3]) !== base.start + out.length) return
     i++
     let seenOld = 0
     let seenNew = 0
@@ -508,10 +560,11 @@ export function applyUnifiedDiffStub(prior: string, stub: string): string | unde
         return
       }
     }
+    if (seenOld !== oldCount || seenNew !== newCount) return
   }
   while (oldIdx < base.raw.length) out.push(base.raw[oldIdx++]!)
   if (out.length !== newEnd - base.start + 1) return
-  return `Read file ${base.path}, lines ${base.start}-${newEnd}\n${out.map((line, idx) => `${base.start + idx}: ${line}`).join("\n")}${footer}`
+  return `Read file ${retained.path}, lines ${base.start}-${newEnd}\n${out.map((line, idx) => `${base.start + idx}: ${line}`).join("\n")}${footer}`
 }
 
 // Deterministic loop guard: flags repeated identical failing tool calls.
