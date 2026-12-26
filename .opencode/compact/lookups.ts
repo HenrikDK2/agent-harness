@@ -419,8 +419,11 @@ const instead = (context: Context, lookup: Command, agent: string): string | nul
       ? `${inCheckout} -- ${raw(folder)}` : inCheckout
   }
   if (name === "find") {
-    if (words.some(word => /^-(?:exec|ok|delete|fprint|fls)/.test(word))) return null
-    const starts = words.slice(0, words.findIndex(word => /^(?:-|\(|!)/.test(word)) >>> 0)
+    if (words.some(word => /^-(?:exec|ok|delete|fprint|fls|files0-from(?:=|$)|follow$|L$)/.test(word))) return null
+    let i = 0
+    while (/^-[HLP]$/.test(words[i] ?? "")) i += 1
+    const starts: string[] = []
+    while (i < words.length && !/^(?:-|\(|!)/.test(words[i]!)) starts.push(words[i++]!)
     if (starts.some(start => !inside(context, lookup.dir ?? "", start))) return null
     return listNames(context, lookup) ?? `${agent} find --as=find ${lookup.words.map(raw).join(" ")}`
   }

@@ -210,14 +210,19 @@ export function groupPaths(text: string): string | null {
   const paths = text.replace(/\n$/,"").split("\n")
   if (new Set(paths).size !== paths.length) return null
   const folders = new Map<string,string[]>()
+  const seen = new Set<string>()
   for (const file of paths) {
     // Git quotes unusual names. Spaces would make the short form ambiguous.
     if (!file || /[\s"]/.test(file) || file.endsWith("/")) return null
     const cut = file.lastIndexOf("/")+1
     const folder = file.slice(0,cut) || "./"
+    const name = file.slice(cut)
+    const key = `${folder}\0${name}`
+    if (seen.has(key)) return null
+    seen.add(key)
     const names = folders.get(folder)
-    if (names) names.push(file.slice(cut))
-    else folders.set(folder,[file.slice(cut)])
+    if (names) names.push(name)
+    else folders.set(folder,[name])
   }
   return `[${paths.length} files by folder]\n${Array.from(folders,([folder,names])=>`${folder} ${names.join(" ")}`).join("\n")}`
 }
@@ -226,6 +231,11 @@ const GROUPED_MAX = 3600
 const GIT_PREFIX = String.raw`git(?: (?:-C [\w./-]+|--no-pager))*`
 const GIT_LIST_RE = new RegExp(`^${GIT_PREFIX} (?:ls-files|ls-tree)(?: [\\w./:@^~=-]+)*$`)
 const GIT_COMMIT_LOG_RE = new RegExp(`^${GIT_PREFIX} (?:shortlog|rev-list|log --oneline)(?: [\\w./:@^~=-]+)*$`)
+const COMMIT_LINE_RE = /^[0-9a-f]{7,40} /i
+const isOnelineLog = (text: string): boolean => {
+  const lines = text.trim().split("\n").filter(Boolean)
+  return lines.length > 0 && lines.every(line => COMMIT_LINE_RE.test(line))
+}
 const DIFF_STUB_MIN_CHARS = 1200
 const MAX_DIFF_STREAK = 4
 const MAX_DIFF_EDIT_DIST = 120
@@ -263,6 +273,8 @@ export function firstDelivery(
     if (grouped && grouped.length <= GROUPED_MAX) return grouped.length < text.length ? grouped : undefined
   }
   const commitLog = tool === "shell" && metadata.exit === 0 && typeof command === "string" && GIT_COMMIT_LOG_RE.test(command)
+  const isLogCmd = commitLog && /\blog --oneline\b/.test(command)
+  const skipDiag = commitLog && (!isLogCmd || isOnelineLog(text))
   if (tool === "read" && coveringRead && text.length >= MASK_MIN_CHARS && !DIAGNOSTIC.test(text)) {
     const sub = retainedTail(text, coveringRead, recover)
     if (sub) return sub
@@ -272,7 +284,7 @@ export function firstDelivery(
     if (stub) return stub
   }
   if (tool !== "shell" || text.length < MASK_MIN_CHARS || metadata.exit !== 0 || typeof command !== "string") return
-  if (!commitLog && (DIAGNOSTIC.test(text) || !GIT_LIST_RE.test(command))) return
+  if ((!skipDiag && DIAGNOSTIC.test(text)) || (!commitLog && !GIT_LIST_RE.test(command))) return
   const summary = `${text.slice(0,200)}\n[… ${text.length} chars total; ${recover} …]\n${text.slice(-160)}`
   return summary.length < text.length ? summary : undefined
 }

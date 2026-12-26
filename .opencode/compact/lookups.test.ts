@@ -303,3 +303,17 @@ test("strips legacy tail follow flags (-10f, -cf, +f) when suggesting reads", ()
     assert.equal(checkInspection("shell", { command: next }, true).blocked, false, next)
   }
 })
+
+test("suggestLookups refuses find with leading -H/-L/-P flags outside checkout or barred -L/-follow/-files0-from flags", () => {
+  for (const command of [
+    "find -L /etc -name passwd",
+    "find -H /etc -name passwd",
+    "find -L -P /etc -name passwd",
+    "find -L src -name '*.txt'",
+    "find src -follow -name '*.txt'",
+    "find src -files0-from=/tmp/list",
+    "find src -files0-from /tmp/list",
+  ]) {
+    assert.equal(suggestLookups(command, where), undefined, command)
+  }
+})

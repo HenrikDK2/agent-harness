@@ -13,6 +13,7 @@ import {
   detectStuck,
   extractReadKey,
   extractToolOutput,
+  groupPaths,
   isExecTool,
   isMutatingTool,
   isToolFailure,
@@ -424,6 +425,17 @@ test("unifiedDiffStub emits compact lossless diff stubs for >=1200 char files an
   assert.ok(smallNext.length < 1200)
   assert.equal(
     firstDelivery("read", null, { content: [{ type: "text", text: smallNext }], metadata: { truncated: false } }, smallNext, id, false, smallBase, smallBase, 0),
+    undefined,
+  )
+})
+
+test("groupPaths avoids ./ collisions and git log keeps DIAGNOSTIC on non-log output", () => {
+  assert.equal(groupPaths("./a.ts\na.ts\n"), null)
+
+  const id = "e".repeat(32)
+  const fakeLog = "error: something broke fatally\n" + "more diagnostic details\n".repeat(40)
+  assert.equal(
+    firstDelivery("shell", "git log --oneline -n 20", { content: [{ type: "text", text: fakeLog }], metadata: { exit: 0, truncated: false } }, fakeLog, id),
     undefined,
   )
 })

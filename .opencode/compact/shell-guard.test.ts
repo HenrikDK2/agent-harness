@@ -283,3 +283,212 @@ test("blocks sed -be, GNU --exp=/--fi=, chrt deadline flags, and node --test pre
   assert.equal(supportedCheck("node --test --env-file-if-exists=.env a.test.js"), false)
   assert.equal(supportedCheck("node --test --test-reporter-destination=/tmp/out a.test.js"), false)
 })
+
+test("blocks ANSI-C quote inversion, line continuations, case arms, and split-quoted heredoc delimiters", () => {
+  for (const cmd of [
+    "echo $'\\''; sed -i s/a/b/ x # '",
+    "echo $'\\''; find / # '",
+    "echo $'\\x61\\\\'; find /",
+    "echo $(echo $'\\''); find /",
+    "ca\\\nt",
+    "ca\\\nt > out",
+    "ca\\\r\nt",
+    "se\\\nd -i s/a/b/ src/a.txt",
+    "fi\\\nnd /",
+    "ag\\\nent run --format check -- cargo check",
+    "case x in x) cat ;; esac",
+    "case x in x) find / ;; esac",
+    "case x in x) sed -i s/a/b/ src/a.txt ;; esac",
+    "case x in a) echo ok ;& b) find / ;;& c) less x ;; esac",
+    "case x in (a|b) find / ;; esac",
+    "case x in x) (echo a) && find / ;; esac",
+    "case x in x) case y in y) find / ;; esac ;; esac",
+    "case x in x) cargo test | tail ;; esac",
+    "cat <<'E'OF\nEOF\nfind /",
+    "cat <<E\\OF\nEOF\nfind /",
+    'cat <<""EOF\nEOF\nfind /',
+    "cat <<$'E'OF\nEOF\nfind /",
+  ]) {
+    assert.equal(checkInspection("shell", { command: cmd }).blocked, true, cmd)
+  }
+  for (const cmd of [
+    "case x in x) echo ok ;; esac",
+    "case x in esac",
+    "cat <<'E'OF\n$(find /)\nEOF",
+  ]) {
+    assert.equal(checkInspection("shell", { command: cmd }).blocked, false, cmd)
+  }
+  assert.deepEqual(
+    checkInspection("shell", { command: "sed -i \\\n s/a/b/ src/a.txt" }, true),
+    { blocked: false, files: ["src/a.txt"] },
+  )
+})
+
+test("normalizes node --test underscore aliases and rejects -V/--timings in cargo checks and tests", () => {
+  for (const cmd of [
+    "node --test --test_reporter=spec a.test.ts",
+    "node --test --experimental_loader=evil.mjs a.test.ts",
+    "node --test --test_reporter_destination=/tmp/out a.test.ts",
+    "node --test --env_file=.env a.test.ts",
+    "node --test --env_file_if_exists=.env a.test.ts",
+    "node --test --redirect-warnings=/tmp/w a.test.ts",
+    "node --test --redirect_warnings=/tmp/w a.test.ts",
+    "cargo check -V",
+    "cargo build --timings",
+    "cargo clippy --timings=html",
+    "cargo test -V",
+    "cargo test --timings",
+    "cargo test --timings=html,json",
+  ]) {
+    assert.equal(supportedCheck(cmd) || (cmd.startsWith("cargo test") && wrappedCargo(`bin/agent run --format cargo-test -- ${cmd}`) !== undefined), false, cmd)
+  }
+  assert.equal(wrappedCargo("bin/agent run --format cargo-test -- cargo test -V"), undefined)
+  assert.equal(wrappedCargo("bin/agent run --format cargo-test -- cargo test --timings"), undefined)
+  assert.equal(wrappedCargo("bin/agent run --format cargo-test -- cargo test --timings=html"), undefined)
+})
+
+test("restricts git -c/-C/--git-dir/--work-tree/--config-env/--no-index on git grep", () => {
+  for (const cmd of [
+    "git -c core.fsmonitor=/tmp/pwn grep needle",
+    "git -ccore.fsmonitor=/tmp/pwn grep needle",
+    "git --config-env core.fsmonitor=EVIL grep needle",
+    "git --config-env=core.fsmonitor=EVIL grep needle",
+    "git -C /etc grep needle",
+    "git -C .. grep needle",
+    "git -C/etc grep needle",
+    "git --git-dir=/tmp/repo/.git grep needle",
+    "git --work-tree=/etc grep needle",
+    "git grep --no-index needle",
+  ]) {
+    assert.equal(checkInspection("shell", { command: cmd }).blocked, true, cmd)
+  }
+  for (const cmd of [
+    "git -c color.ui=always grep needle",
+    "git -c core.quotepath=false grep needle",
+    "git -c core.quotePath=false grep needle",
+    "git -C repo grep needle",
+    "git -c user.name=tester -c user.email=t@example.invalid commit -m msg",
+  ]) {
+    assert.equal(checkInspection("shell", { command: cmd }).blocked, false, cmd)
+  }
+})
+
+test("tightens fd, find, grep fed+WIDE, function, and coproc checks", () => {
+  for (const cmd of [
+    "fd -xecho .",
+    "fd -Xecho .",
+    "fd -x/bin/sh .",
+    "fd --base-directory /etc needle",
+    "fd --base-directory=../other needle",
+    "fd -L needle src",
+    "fd --follow needle src",
+    "find -L src -name '*.ts'",
+    "find src -follow -name '*.ts'",
+    "find src -files0-from=/tmp/list",
+    "find src -files0-from /tmp/list",
+    "echo ok | grep -r x /",
+    "xargs -P 4 grep -r x /",
+    "echo ok | grep -r x .",
+    "function foo { find /; }",
+    "function foo() { find /; }",
+    "foo() { find /; }",
+    "coproc find /",
+    "coproc BG { find /; }",
+    "coproc BG (find /)",
+  ]) {
+    assert.equal(checkInspection("shell", { command: cmd }).blocked, true, cmd)
+  }
+  for (const cmd of [
+    "find src -xdev -name '*.ts'",
+    "echo ok | grep -rn x src",
+    "function foo { echo ok; }",
+    "coproc echo ok",
+  ]) {
+    assert.equal(checkInspection("shell", { command: cmd }).blocked, false, cmd)
+  }
+})
+
+test("hardens fillNames, comment/fd handling in segment, and stateful pipefail tracking", () => {
+  for (const cmd of [
+    'echo "\nF=src/a.txt;\n" && sed -i s/a/b/ $F',
+    "echo '\nF=src/a.txt;\n' && sed -i s/a/b/ $F",
+    "cat <<'E'\nF=src/a.txt;\nE\nsed -i s/a/b/ $F",
+    "sed -i s/a/b/ # comment",
+  ]) {
+    assert.equal(checkInspection("shell", { command: cmd }, true).blocked, true, cmd)
+  }
+  assert.deepEqual(
+    checkInspection("shell", { command: "sed -i s/a/b/ src/a.txt # comment" }, true),
+    { blocked: false, files: ["src/a.txt"] },
+  )
+  assert.deepEqual(checkInspection("shell", { command: "cat a.txt >&20" }, true), { blocked: false })
+
+  for (const cmd of [
+    'echo "set -o pipefail"; cargo test | tail',
+    "set -o pipefail; set +o pipefail; cargo test | tail",
+    "(set -o pipefail); cargo test | tail",
+    "cargo test | tail; set -o pipefail",
+    "false && set -o pipefail; cargo test | tail",
+  ]) {
+    assert.equal(checkInspection("shell", { command: cmd }).blocked, true, cmd)
+  }
+  for (const cmd of [
+    "set -o pipefail; cargo test | tail",
+    "set -euo pipefail && cargo test | tail",
+    "(set -o pipefail; cargo test | tail)",
+  ]) {
+    assert.equal(checkInspection("shell", { command: cmd }).blocked, false, cmd)
+  }
+})
+
+test("blocks review-reported bypasses in git substitution flags, case esac|foo, ANSI-C unicode, coproc compound, mid-word #, scoped pipefail, fed grep -r, and fd digit flags", () => {
+  for (const cmd of [
+    // 1. Empty-token skipNextWord / pendingGitFlag bypass + $ in git path flags
+    'git -c "$(echo core.fsmonitor=/tmp/pwn)" grep needle',
+    'git -c "`echo core.fsmonitor=/tmp/pwn`" grep needle',
+    'git -C "$DIR" grep needle',
+    'git -C "$(echo repo)" grep needle',
+    'git --work-tree="$DIR" grep needle',
+    'git --git-dir="$DIR" grep needle',
+    // 2. case esac in (esac | foo)
+    "case esac in (esac | foo) find / ;; esac",
+    // 3. ANSI-C \uHHHH and \UHHHHHHHH escapes
+    "$'fi\\u006ed' /",
+    "$'fi\\U0000006ed' /",
+    // 4. coproc NAME with compound command keyword
+    "coproc BG case x in x) find / ;; esac",
+    "coproc BG if true; then find /; fi",
+    // 6. set -o pipefail inside unexecuted branches/loops/case arms/functions must not leak
+    "if false; then set -o pipefail; fi; cargo test | tail",
+    "if false; then set -o pipefail; else cargo test | tail; fi",
+    "for x in; do set -o pipefail; done; cargo test | tail",
+    "case x in a) set -o pipefail ;; b) cargo test | tail ;; esac",
+    "case x in a) set -o pipefail ;; esac; cargo test | tail",
+    "foo() { set -o pipefail; }; cargo test | tail",
+    "function foo { set -o pipefail; }; cargo test | tail",
+    // 7. grep -r with stdin and no operands still recurses "."
+    "echo ok | grep -r x",
+    "echo ok | grep -r -e x",
+    // 8. fd combined digit+flag forms
+    "fd -0x echo .",
+    "fd -1u needle src",
+    "fd -0L needle src",
+  ]) {
+    assert.equal(checkInspection("shell", { command: cmd }).blocked, true, cmd)
+  }
+  // 5. Mid-word # in collectTopLevelAssignments must not start a comment and spoof files
+  assert.equal(
+    checkInspection("shell", { command: "echo foo#'\nF=src/a.txt;\n' && sed -i s/a/b/ $F" }, true).blocked,
+    true,
+  )
+  // Valid counterparts stay allowed
+  for (const cmd of [
+    'git -c "color.ui=always" grep needle',
+    "if true; then set -o pipefail; cargo test | tail; fi",
+    "set -o pipefail; if false; then echo ok; fi; cargo test | tail",
+    "echo ok | grep -n x",
+    "fd -0 needle src",
+  ]) {
+    assert.equal(checkInspection("shell", { command: cmd }).blocked, false, cmd)
+  }
+})

@@ -1,34 +1,95 @@
-import { readFileSync, statSync } from "node:fs"
+import { closeSync, constants, fstatSync, openSync, readFileSync } from "node:fs"
 
 const MAX_FILE = 8*1024*1024
 const MAX_LINES = 8
 const MAX_CHARS = 160
 const MAX_DIFF = 20_000
-const DIFF_CMD = /(?:^|[\n;&|(])[ \t]*git(?:[ \t]+(?:-[Cc][ \t]+\S+|--no-pager))*[ \t]+(diff|show)\b([^\n;&|)]*)/g
 const FAILING = /\b(?:error|fail(?:ed|ure)?|panic(?:ked)?|exception|traceback|fatal)\b|\b[A-Z]\w*Error\b/i
+
+const splitSingleCommand = (command: string): string[] | null => {
+  const tokens: string[] = []
+  let i = 0
+  const len = command.length
+  while (i < len) {
+    while (i < len && (command[i] === " " || command[i] === "\t")) i += 1
+    if (i >= len) break
+    let token = ""
+    while (i < len) {
+      const ch = command[i]!
+      if (ch === " " || ch === "\t") break
+      if (ch === "\n" || ch === "\r" || ch === ";" || ch === "|" || ch === "&" || ch === "(" || ch === ")" || ch === "`" || ch === "<" || ch === ">") {
+        return null
+      }
+      if (ch === "$" && command[i + 1] === "(") return null
+      if (ch === "\\") {
+        if (i + 1 >= len || command[i + 1] === "\n" || command[i + 1] === "\r") return null
+        token += command[i + 1]
+        i += 2
+        continue
+      }
+      if (ch === "'") {
+        i += 1
+        while (i < len && command[i] !== "'") {
+          token += command[i]
+          i += 1
+        }
+        if (i >= len) return null
+        i += 1
+        continue
+      }
+      if (ch === '"') {
+        i += 1
+        while (i < len && command[i] !== '"') {
+          if (command[i] === "`" || (command[i] === "$" && command[i + 1] === "(")) return null
+          if (command[i] === "\\") {
+            if (i + 1 >= len) return null
+            token += command[i + 1]
+            i += 2
+            continue
+          }
+          token += command[i]
+          i += 1
+        }
+        if (i >= len) return null
+        i += 1
+        continue
+      }
+      token += ch
+      i += 1
+    }
+    tokens.push(token)
+  }
+  return tokens
+}
 
 const isDiffCommand = (command: unknown): boolean => {
   if (typeof command !== "string") return false
-  DIFF_CMD.lastIndex = 0
-  let match: RegExpExecArray | null
-  while ((match = DIFF_CMD.exec(command)) !== null) {
-    if (match[1] === "diff") return true
-    const rawArgs = (match[2] ?? "").trim()
-    if (!rawArgs) return true
-    const tokens = rawArgs.match(/'[^']*'|"[^"]*"|\S+/g) ?? []
-    let blob = false
-    for (const raw of tokens) {
-      if (raw === "--") break
-      const token = raw.replace(/^['"]|['"]$/g, "")
-      if (token.startsWith("-")) continue
-      if (token.includes(":")) {
-        blob = true
-        break
-      }
+  const tokens = splitSingleCommand(command)
+  if (!tokens || tokens[0] !== "git") return false
+  let i = 1
+  while (i < tokens.length) {
+    const token = tokens[i]!
+    if (token === "-C" || token === "-c") {
+      if (i + 1 >= tokens.length) return false
+      i += 2
+      continue
     }
-    if (!blob) return true
+    if (token === "--no-pager") {
+      i += 1
+      continue
+    }
+    break
   }
-  return false
+  const sub = tokens[i]
+  if (sub === "diff") return true
+  if (sub !== "show") return false
+  for (let j = i + 1; j < tokens.length; j += 1) {
+    const token = tokens[j]!
+    if (token === "--") break
+    if (token.startsWith("-")) continue
+    if (token.includes(":")) return false
+  }
+  return true
 }
 
 const MAX_SUMMARY_FILES = 40
@@ -50,8 +111,8 @@ const diffSummary = (full: string): string => {
       continue
     }
     if (!inHunk) continue
-    if (line.startsWith("+") && !line.startsWith("+++")) current.added += 1
-    else if (line.startsWith("-") && !line.startsWith("---")) current.removed += 1
+    if (line.startsWith("+")) current.added += 1
+    else if (line.startsWith("-")) current.removed += 1
   }
   if (!files.length) return ""
   const totalAdded = files.reduce((sum, f) => sum + f.added, 0)
@@ -99,6 +160,21 @@ type ShellResult = {
   content?: {text?: unknown}[]
 }
 
+const readRegularFile = (file: string, maxBytes: number): { text: string; size: number } | undefined => {
+  let fd: number | undefined
+  try {
+    fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+    const stat = fstatSync(fd)
+    if (!stat.isFile() || stat.size > maxBytes) return
+    return { text: readFileSync(fd, "utf8"), size: stat.size }
+  } catch {
+    /* Unreadable, missing, or symlinked fullOutputPath: leave truncated result intact. */
+    return
+  } finally {
+    if (fd !== undefined) closeSync(fd)
+  }
+}
+
 /**
  * A cut diff, whole, if it has at most 20,000 bytes: 16,000 and room for the message and the list of files.
  * Undefined: leave the result alone.
@@ -109,17 +185,11 @@ export function wholeDiff(command: unknown, result: unknown): ShellResult | unde
   const file = output?.fullOutputPath
   if (!isDiffCommand(command) || metadata?.truncated !== true || typeof file !== "string" ||
       !Array.isArray(content) || typeof content[0]?.text !== "string") return
-  try {
-    const stat = statSync(file)
-    if (!stat.isFile() || stat.size > MAX_DIFF) return
-    const text = readFileSync(file,"utf8")
-    const {fullOutputPath:_,...rest} = output!
-    return {...(result as ShellResult),output:{...rest,output:text},metadata:{...metadata,truncated:false},
-      content:[{...content[0],text},...content.slice(1)]}
-  } catch {
-    /* Unreadable fullOutputPath: leave truncated result intact. */
-    return
-  }
+  const loaded = readRegularFile(file, MAX_DIFF)
+  if (!loaded) return
+  const {fullOutputPath:_,...rest} = output!
+  return {...(result as ShellResult),output:{...rest,output:loaded.text},metadata:{...metadata,truncated:false},
+    content:[{...content[0],text:loaded.text},...content.slice(1)]}
 }
 
 /** For a cut shell result, read the file the host saved. Any doubt means no note. */
@@ -129,17 +199,11 @@ export function hiddenNote(result: unknown, shown: string, command?: unknown): s
   const first = Array.isArray(content) ? content[0]?.text : undefined
   const file = output?.fullOutputPath
   if (metadata?.truncated !== true || typeof file !== "string") return ""
-  try {
-    const stat = statSync(file)
-    if (!stat.isFile() || stat.size > MAX_FILE) return ""
-    const full = readFileSync(file,"utf8")
-    if (stat.size > MAX_DIFF && (command === undefined ? /^diff --git /m.test(full) : isDiffCommand(command))) {
-      const summary = diffSummary(full)
-      if (summary) return summary
-    }
-    return hiddenLines(full,typeof first === "string" ? first : shown,metadata.exit)
-  } catch {
-    /* Unreadable fullOutputPath: omit hidden-lines note. */
-    return ""
+  const loaded = readRegularFile(file, MAX_FILE)
+  if (!loaded) return ""
+  if (loaded.size > MAX_DIFF && (command === undefined ? /^diff --git /m.test(loaded.text) : isDiffCommand(command))) {
+    const summary = diffSummary(loaded.text)
+    if (summary) return summary
   }
+  return hiddenLines(loaded.text,typeof first === "string" ? first : shown,metadata.exit)
 }
