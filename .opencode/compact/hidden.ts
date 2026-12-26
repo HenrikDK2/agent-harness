@@ -146,12 +146,14 @@ export function compactUnifiedDiff(text: string, recover: string): string | unde
     let changes = false
     while (old < oldLimit || next < newLimit) {
       const row = lines[index++]
-      if (!row || !" +-".includes(row[0]!)) return
-      const changed = row[0] !== " "
+      if (!row) return
+      const c0 = row.charCodeAt(0)
+      if (c0 !== 32 && c0 !== 43 && c0 !== 45) return
+      const changed = c0 !== 32
       const marker = lines[index] === NO_NEWLINE
       if (marker) index++
-      const following = lines[index]?.[0]
-      const beforeChange = (old + 1 < oldLimit || next + 1 < newLimit) && (following === "+" || following === "-")
+      const following = lines[index]?.charCodeAt(0)
+      const beforeChange = (old + 1 < oldLimit || next + 1 < newLimit) && (following === 43 || following === 45)
       if (marker && !changed && !previousChange) trailingMarker = true
       if (changed || previousChange || beforeChange) {
         if (hunk < 0) {
@@ -163,8 +165,8 @@ export function compactUnifiedDiff(text: string, recover: string): string | unde
         out.push(row)
         if (marker) out.push(NO_NEWLINE)
       } else finish()
-      if (row[0] !== "+") old++
-      if (row[0] !== "-") next++
+      if (c0 !== 43) old++
+      if (c0 !== 45) next++
       if (old > oldLimit || next > newLimit) return
       previousChange = changed
       changes ||= changed
@@ -215,8 +217,13 @@ const diffSummary = (full: string): string => {
 }
 
 // Numbers, hashes and spacing vary from line to line. The rest is a line's shape.
-const shape = (line: string): string =>
-  line.replace(/\b[0-9a-f]{7,}\b/gi,"#").replace(/\d+(?:\.\d+)?/g,"#").replace(/\s+/g," ").trim().slice(0,200)
+const HEX_OR_NUM = /\b[0-9a-f]{7,}\b|\d+(?:\.\d+)?/gi
+const MULTI_WS = /[ \t]{2}|\t|\r|\f|\v|\u00a0/
+const shape = (line: string): string => {
+  const masked = line.replace(HEX_OR_NUM, "#")
+  const norm = MULTI_WS.test(masked) ? masked.replace(/\s+/g, " ").trim() : masked.trim()
+  return norm.length > 200 ? norm.slice(0, 200) : norm
+}
 
 /** The few lines the host's cut hides that differ from the many: "line: text", or nothing worth saying. */
 export function hiddenLines(full: string, shown: string, exit?: number): string {
@@ -228,21 +235,51 @@ export function hiddenLines(full: string, shown: string, exit?: number): string 
   let end = lines.length
   for (let i = visible.length-1; end > start && i >= start && lines[end-1] === visible[i]; i--) end--
   if (end-start < 20) return ""
+  // PERF: COMP1 — skip blank-line shaping and avoid per-line object arrays in hiddenLines.
   const counts = new Map<string,number>()
   const shapes = new Array<string>(lines.length)
   for (let i = 0; i < lines.length; i++) {
-    const key = shape(lines[i]!)
+    const text = lines[i]!
+    if (!text.trim()) { shapes[i] = ""; continue }
+    const key = shape(text)
     shapes[i] = key
     counts.set(key,(counts.get(key) ?? 0)+1)
   }
-  const hidden = lines.slice(start,end).map((text,i) => ({text,at:start+i+1,key:shapes[start+i]!})).filter(row => row.text.trim())
-  const rare = hidden.filter(row => counts.get(row.key)! <= 2)
+  let hiddenCount = 0
+  const rare: {text: string; at: number}[] = []
+  let tooManyRare = false
+  for (let i = start; i < end; i++) {
+    const key = shapes[i]!
+    if (!key) continue
+    hiddenCount++
+    if (!tooManyRare && counts.get(key)! <= 2) {
+      if (rare.length < MAX_LINES) rare.push({text: lines[i]!, at: i + 1})
+      else tooManyRare = true
+    }
+  }
   // Prose and code are all rare lines. Only regular output has exceptions.
-  const regular = rare.length <= MAX_LINES && rare.length*20 <= hidden.length
-  const picked = regular ? rare : exit ? hidden.filter(row => FAILING.test(row.text)) : []
-  if (!picked.length) return ""
-  const rows = picked.slice(0,MAX_LINES).map(({text,at}) => `${at}: ${text.trimEnd().slice(0,MAX_CHARS)}`)
-  const more = picked.length > rows.length ? ` (first ${rows.length} of ${picked.length})` : ""
+  const regular = !tooManyRare && rare.length*20 <= hiddenCount
+  let picked: {text: string; at: number}[]
+  let totalPicked = 0
+  if (regular) {
+    picked = rare
+    totalPicked = rare.length
+  } else if (exit) {
+    picked = []
+    for (let i = start; i < end; i++) {
+      if (!shapes[i]) continue
+      const text = lines[i]!
+      if (FAILING.test(text)) {
+        totalPicked++
+        if (picked.length < MAX_LINES) picked.push({text, at: i + 1})
+      }
+    }
+  } else {
+    return ""
+  }
+  if (!totalPicked) return ""
+  const rows = picked.map(({text,at}) => `${at}: ${text.trimEnd().slice(0,MAX_CHARS)}`)
+  const more = totalPicked > rows.length ? ` (first ${rows.length} of ${totalPicked})` : ""
   return `[hidden lines ${start+1}-${end}: ${regular ? "all alike except" : "failures"}${more}]\n${rows.join("\n")}`
 }
 
