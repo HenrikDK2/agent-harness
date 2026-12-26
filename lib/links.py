@@ -2,7 +2,6 @@
 from collections import defaultdict
 import posixpath
 import re
-from urllib.parse import unquote
 
 
 ANCHOR_ID = re.compile(r"\{#([^}]+)\}\s*$")
@@ -44,8 +43,10 @@ def links(db, items, op, target):
     references = {}
     for path in paths:
         lines = sources[path] = db.source(path)
-        references[path] = {m[1].casefold(): m[2] for line in lines if (m := REF_DEF.match(line.rstrip("\r")))}
+        references[path] = {m[1].casefold(): m[2] for line in lines
+                            if "]:" in line and (m := REF_DEF.match(line.rstrip("\r")))}
     fences = {}
+    unquote = None
     yield "heuristic Markdown links; missing links do not rule out impact"
     for r in sections:
         path = r["path"]
@@ -64,21 +65,31 @@ def links(db, items, op, target):
                 if fence_close is None:
                     fence_close = fences[fence] = re.compile(r" {0,3}" + fence[0] + r"{%d,}[ \t]*\r?" % len(fence))
                 continue
-            destinations = [a or b for a, b in INLINE_LINK.findall(line)]
-            for label, ref in REF_LINK.findall(line):
-                key = (ref or label).casefold()
-                destinations.append(references[path].get(key, "[undefined:" + key + "]"))
+            # PERF: LINK1 — skip link regexes on prose and decode only encoded destinations;
+            # tests/retrieval_perf.py.
+            inline = "](" in line
+            refs = "][" in line
+            if not (inline or refs):
+                continue
+            destinations = [a or b for a, b in INLINE_LINK.findall(line)] if inline else []
+            if refs:
+                for label, ref in REF_LINK.findall(line):
+                    key = (ref or label).casefold()
+                    destinations.append(references[path].get(key, "[undefined:" + key + "]"))
             for dest in destinations:
                 if SCHEME.match(dest):
                     continue
                 raw_rel, _, raw_frag = dest.partition("#")
-                relative = unquote(raw_rel.split("?", 1)[0])
-                fragment = unquote(raw_frag)
+                relative, fragment = raw_rel.split("?", 1)[0], raw_frag
+                if "%" in relative or "%" in fragment:
+                    if unquote is None:
+                        from urllib.parse import unquote
+                    relative, fragment = unquote(relative), unquote(fragment)
                 if relative.startswith("/"):
                     file = posixpath.normpath(relative.lstrip("/"))
                 else:
                     file = posixpath.normpath(posixpath.join(posixpath.dirname(path), relative)) if relative else path
-                candidates = anchors[file, fragment] if fragment else []
+                candidates = anchors.get((file, fragment), ()) if fragment else ()
                 if fragment:
                     if need_inbound:
                         inbound.update(s["id"] for s in candidates)

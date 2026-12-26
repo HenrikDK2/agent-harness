@@ -38,33 +38,48 @@ def item(name, qualified, kind, start, end, signature="", doc="", parent=""):
 
 
 def sections(lines, lang):
-    stack, rows, fence, levels = [], [], "", {}
+    # PERF: PARSE3 — select heading patterns per document and fence patterns per opener;
+    # tests/retrieval_perf.py.
+    stack, rows, levels = [], [], {}
+    fence = None
+    heading = {
+        "markdown": r" {0,3}(#{1,6})[ \t]+(.+)",
+        "html": r"<h([1-6])\b[^>]*>(.*?)</h\1>",
+        "godot": r"^(\[)([^]]+)\]",
+        "org": r"^(\*+) (.+)",
+        "asciidoc": r"^(=+) (.+)",
+    }.get(lang)
+    if heading:
+        pattern = re.compile(heading, re.I if lang=="html" else 0)
+        match_heading = pattern.search if lang=="html" else pattern.match
+    else:
+        match_heading = None
+    markdown = lang=="markdown"
+    if markdown:
+        fence_open = re.compile(r" {0,3}(`{3,}|~{3,})").match
+    underline_pattern = (re.compile(r"([=\-])\1+").fullmatch if markdown else
+                         re.compile(r"""([=\-~^":+#*])\1{2,}""").fullmatch if lang=="rst" else None)
+    strip_hashes = re.compile(r"\s+#+$").sub
     for i, line in enumerate(lines, 1):
-        if lang == "markdown":
+        if markdown:
             if fence:
-                if re.fullmatch(r" {0,3}" + fence[0] + "{%d,}" % len(fence) + r"[ \t]*\r?", line):
-                    fence = ""
+                if fence(line):
+                    fence = None
                 continue
-            mark = re.match(r" {0,3}(`{3,}|~{3,})", line)
+            mark = fence_open(line)
             if mark:
-                fence = mark[1]
+                chars = mark[1]
+                fence = re.compile(r" {0,3}" + chars[0] + "{%d,}" % len(chars) + r"[ \t]*\r?").fullmatch
                 continue
-            m = re.match(r" {0,3}(#{1,6})[ \t]+(.+)", line)
-        elif lang == "html":
-            m = re.search(r"<h([1-6])\b[^>]*>(.*?)</h\1>", line, re.I)
-        elif lang=="godot":
-            m = re.match(r"^(\[)([^]]+)\]",line)
-        else:
-            m = re.match({"org": r"^(\*+) (.+)", "asciidoc": r"^(=+) (.+)"}.get(lang, r"(?!)"), line)
+        m = match_heading(line) if match_heading else None
         if m:
             level = int(m[1]) if lang == "html" else len(m[1])
-            title = re.sub(r"\s+#+$", "", m[2]).strip()
-        elif i < len(lines) and line.strip() and lang in ("markdown", "rst"):
+            title = strip_hashes("",m[2]).strip()
+        elif underline_pattern and i < len(lines) and (title := line.strip()):
             underline = lines[i].strip()
-            if not re.fullmatch(r"([=\-])\1+" if lang == "markdown" else r"""([=\-~^":+#*])\1{2,}""", underline):
+            if not underline_pattern(underline):
                 continue
-            level = (1 if underline[0] == "=" else 2) if lang == "markdown" else levels.setdefault(underline[0], len(levels)+1)
-            title = line.strip()
+            level = (1 if underline[0] == "=" else 2) if markdown else levels.setdefault(underline[0], len(levels)+1)
         else:
             continue
         while stack and stack[-1][0] >= level:

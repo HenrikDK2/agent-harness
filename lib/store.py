@@ -389,12 +389,15 @@ class Store:
         directory = cache_home()/"agent-peek"
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.db = sqlite3.connect(directory/"index.sqlite", timeout=30)
-        self.db.executescript("""
-            CREATE TABLE IF NOT EXISTS cache(id TEXT PRIMARY KEY, payload TEXT);
-            CREATE TABLE IF NOT EXISTS manifests(id TEXT PRIMARY KEY, files TEXT);
-            CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, state TEXT);
-            CREATE TABLE IF NOT EXISTS renditions(id TEXT PRIMARY KEY, body TEXT);
-        """)
+        # PERF: RET2 — one schema lookup on warm opens; tests/retrieval_perf.py.
+        if self.db.execute("""SELECT count(*) FROM sqlite_master WHERE type IN ('table','view')
+            AND name COLLATE NOCASE IN ('cache','manifests','sessions','renditions')""").fetchone()[0] != 4:
+            self.db.executescript("""
+                CREATE TABLE IF NOT EXISTS cache(id TEXT PRIMARY KEY, payload TEXT);
+                CREATE TABLE IF NOT EXISTS manifests(id TEXT PRIMARY KEY, files TEXT);
+                CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, state TEXT);
+                CREATE TABLE IF NOT EXISTS renditions(id TEXT PRIMARY KEY, body TEXT);
+            """)
         self._data_version = self.db.execute("PRAGMA data_version").fetchone()[0]
         row = self.db.execute("SELECT files FROM manifests WHERE id=?", (self.key,)).fetchone()
         try:
@@ -475,7 +478,11 @@ class Store:
                     key_name = f"{path} (non-UTF-8 #{n})"
                     n += 1
                 new[key_name] = {"issue": "name is not UTF-8"}
-        changed = sorted(p for p in set(new) | set(self.files) if new.get(p) != self.files.get(p))
+        # PERF: RET2 — unchanged manifests need no set of all paths or empty parsing batch;
+        # tests/retrieval_perf.py.
+        changed = [] if new == self.files else sorted(
+            p for p in new.keys() | self.files.keys() if new.get(p) != self.files.get(p)
+        )
         if check:
             for path in changed:
                 self._drop_raw(path)
@@ -483,7 +490,8 @@ class Store:
         for path in self.files:
             if path not in new:
                 self._drop_raw(path)
-        self.settle()
+        if self.waiting:
+            self.settle()
         same_keys = self.exists and not changed and len(new) == len(self.files) and list(new) == list(self.files)
         self.files = new
         if same_keys and self.db.execute("PRAGMA data_version").fetchone()[0] == self._data_version:

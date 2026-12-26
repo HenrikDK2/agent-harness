@@ -1,21 +1,18 @@
 """Local joins. Keep compiler observations separate from syntactic candidates."""
-import ast
 from collections import Counter, defaultdict
 import os
-from pathlib import Path
 import re
-from query import imports, section_text
 from store import Store, git, shown, workfile
-from structure import BINARY
 
 
 def analyze(db,a,items,records):
-    sections = [r for r in items if r["kind"]=="section"]
-    symbols = [r for r in items if r["kind"]!="section"]
+    # PERF: CLI3 — overview and other manifest analyses do not load query or AST tooling;
+    # tests/startup.py.
     if a.evidence or a.op=="runtime":
         from evidence import locations
         if a.op not in ("refs","runtime") or not a.evidence or not db.sha:
             raise ValueError("use refs ID or runtime with --evidence FILE --sha SHA")
+        symbols = [r for r in items if r["kind"]!="section"]
         kind = "typescript" if a.op=="refs" else "runtime"
         hashes = {p:v["hash"] for p,v in db.files.items() if "hash" in v}
         import json
@@ -49,10 +46,12 @@ def analyze(db,a,items,records):
             for key,count in counts.most_common():
                 yield f"{key} hits={count}"
     elif a.op=="overview":
-        yield f"files={len(records)} documents={len({r['path'] for r in sections})} sections={len(sections)} symbols={len(symbols)}"
+        sections = [r for r in items if r["kind"]=="section"]
+        yield f"files={len(records)} documents={len({r['path'] for r in sections})} sections={len(sections)} symbols={len(items)-len(sections)}"
         for path,rows,edges in records:
             yield f"{path} declarations={len(rows)} edges={len(edges)}"
     elif a.op=="cross":
+        from pathlib import Path
         if len(a.args)!=1:
             raise ValueError("cross OTHER_REPO")
         root = Path.cwd()
@@ -79,6 +78,8 @@ def analyze(db,a,items,records):
                     for dest,key in targets:
                         yield f"{path}:{line} -> {dest} {key}"+(" ambiguous" if len(targets)>1 else "")
     elif a.op=="coverage":
+        from query import section_text
+        symbols = [r for r in items if r["kind"]!="section"]
         names = defaultdict(list)
         for r in symbols:
             names[r["name"]].append(r)
@@ -87,7 +88,9 @@ def analyze(db,a,items,records):
         hits = defaultdict(set)
         ambiguous = set()
         with db.scan():
-            for r in sections:
+            for r in items:
+                if r["kind"]!="section":
+                    continue
                 for name in set(re.findall(r"\b\w+(?:\.\w+)*",section_text(db.source,r))):
                     if len(names.get(name,()))==1:
                         hits[names[name][0]["id"]].add(r["id"])
@@ -98,13 +101,17 @@ def analyze(db,a,items,records):
             ids = sorted(hits[r["id"]])
             yield f'{r["id"]} {r["q"]} '+(" ".join(ids) or "undocumented?")
     elif a.op=="taxonomy":
+        from query import section_text
         yield "heuristic terms, tags and roles"
         with db.scan():
-            for r in sections:
+            for r in items:
+                if r["kind"]!="section":
+                    continue
                 body = section_text(db.source,r)
                 for term in re.findall(r"(?mi)^(?:tags?|roles?|term):\s*([^\n]+)|^(.+?)\n: ",body):
                     yield r["id"]+" "+(term[0] or term[1])
     elif a.op=="layers":
+        from query import imports
         from store import within
         rules = []
         for pair in a.args:
@@ -122,6 +129,7 @@ def analyze(db,a,items,records):
                 yield f"{json.dumps(path)} -> {json.dumps(target)};"+(" // violation" if forbidden else "")
         yield "}"
     elif a.op=="provenance":
+        from structure import BINARY
         if not db.sha:
             raise ValueError("pin --sha for blame")
         wanted = set(a.args)
@@ -133,6 +141,7 @@ def analyze(db,a,items,records):
             start = row["start"]
             yield shown(git("blame","-l","-L",f"{start},{start}",db.sha,"--",row["path"])).rstrip()
     else:
+        import ast
         import warnings
         if a.op=="ast":
             if len(a.args)!=1 or not isinstance(cls:=getattr(ast,a.args[0],None),type) or not issubclass(cls,ast.AST):

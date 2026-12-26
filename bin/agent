@@ -7,15 +7,13 @@ MAX_BYTES=8000
 MAX_MATCHES=100
 
 usage() {
-    awk 'BEGIN {
-        print "usage: bin/agent CMD ... (use . for repo scope)"
-        print "  direct: read, find, outline, data, crates, tools"
-        print "  read and find also take --as=PROGRAM"
-        print "  query: symbol, section, context, text, refs, around, get"
-        print "  groups: index, graph, links, analyze, session, log, branch, harness"
-        print "  checks: run, check"
-        print "more: bin/agent help <cmd>"
-    }'
+    printf '%s\n' 'usage: bin/agent CMD ... (use . for repo scope)' \
+        '  direct: read, find, outline, data, crates, tools' \
+        '  read and find also take --as=PROGRAM' \
+        '  query: symbol, section, context, text, refs, around, get' \
+        '  groups: index, graph, links, analyze, session, log, branch, harness' \
+        '  checks: run, check' \
+        'more: bin/agent help <cmd>'
 }
 
 read_usage='bin/agent read FILE [A-B] | read FILE:A-B OTHER:C-D'
@@ -112,7 +110,8 @@ read_many() {
         if [ -d "$operand" ]; then refused="$refused $nth=directory"
         elif [ -e "$operand" ] && [ ! -f "$operand" ]; then refused="$refused $nth=special"; fi
     done
-    LC_ALL=C awk -v refused="$refused " -v max_bytes="$MAX_BYTES" -v max_lines="$MAX_LINES" '
+    # PERF: CLI4 — run terminal awk in place; tests/startup.py.
+    LC_ALL=C exec awk -v refused="$refused " -v max_bytes="$MAX_BYTES" -v max_lines="$MAX_LINES" '
     function fail(text) { say("agent: " text); failed = 1; prev_path = "" }
     function say(text) { print text; bytes += length(text) + 1 }
     function quote(s) {
@@ -921,9 +920,7 @@ case $cmd in
         trap 'exit 2' HUP INT TERM
         # Rows are held until the end so every matching file is represented when a cap applies.
         # Lines are cut to 300 bytes around the match, or 240 if the result would not fit.
-        show_matches() {
-            AGENT_FIND_FILE="$single" AGENT_GREP_MATCHES="${match_command-}" LC_ALL=C awk -v form="$1" -v max="$MAX_MATCHES" -v max_bytes="$MAX_BYTES" \
-                -v before="$before" -v after="$after" -v counts="$counts" '
+        find_awk='
                 function window(text, col, width,    size, from, part) {
                     size = length(text)
                     if (size <= width) return text
@@ -1183,26 +1180,33 @@ case $cmd in
                     }
                     note_binary()
                 }'
-        }
         # Tracked folders such as .github count. An installed harness does only when named.
         case " $*" in *.agent-harness*) harness=.git ;; *) harness=.agent-harness ;; esac
         if [ "$have_rg" -eq 0 ]; then
             case $glob in *[/{]* | !*) echo "agent: without rg, -g takes a file name pattern such as *.py" >&2; exit 2 ;; esac
         fi
         # $flags holds only the fixed words above, so it may split.
-        search() {
-            find_rc=0
-            if [ -n "$pattern" ]; then set -- -e "$pattern" -- "$@"; else set -- -- "$@"; fi
+        search_input() {
             if [ "$have_rg" -eq 1 ]; then
+                # PERF: CLI4 — exec the search in the left pipeline process; tests/startup.py.
                 # Sorted output keeps identical calls identical; parallel traversal does not.
                 if [ -n "$single" ]; then
-                    eval 'rg --no-config $flags -n --no-filename --no-heading --column --color=never '"$patterns"' "$@" 2>"$errf"' | show_matches rg || find_rc=$?
+                    eval 'exec rg --no-config $flags -n --no-filename --no-heading --column --color=never '"$patterns"' "$@" 2>"$errf"'
                 else
                     # --binary: a match behind a NUL byte is named, not dropped.
-                    eval 'rg --no-config $flags -n --heading --column --sort=path --hidden --binary '"$globs"' -g "!.git" -g "!$harness" --color=never '"$patterns"' "$@" 2>"$errf"' | show_matches rg || find_rc=$?
+                    eval 'exec rg --no-config $flags -n --heading --column --sort=path --hidden --binary '"$globs"' -g "!.git" -g "!$harness" --color=never '"$patterns"' "$@" 2>"$errf"'
                 fi
             else
                 # A NUL ends each path, so a name such as a:7:b stays whole. Not every awk can read NUL.
+                eval 'exec grep $flags $dialect -rnb $name --null '"$globs"' --color=never --exclude-dir=.git --exclude-dir="$harness" '"$patterns"' "$@" 2>"$errf"' | LC_ALL=C tr '\000' '\001'
+            fi
+        }
+        search() {
+            find_rc=0
+            if [ -n "$pattern" ]; then set -- -e "$pattern" -- "$@"; else set -- -- "$@"; fi
+            form=rg
+            if [ "$have_rg" -eq 0 ]; then
+                form=grep
                 if [ -n "$single" ]; then name=-h; else name=-H; fi
                 case " $flags " in
                     *" -F "*) dialect= ;;
@@ -1215,8 +1219,11 @@ case $cmd in
                     match_command="$match_command -e $quoted"
                 fi
                 match_command="$match_command --"
-                eval 'grep $flags $dialect -rnb $name --null '"$globs"' --color=never --exclude-dir=.git --exclude-dir="$harness" '"$patterns"' "$@" 2>"$errf"' | LC_ALL=C tr '\000' '\001' | show_matches grep || find_rc=$?
             fi
+            # A simple command lets the shell launch awk directly and keeps cleanup in this shell.
+            search_input "$@" | AGENT_FIND_FILE="$single" AGENT_GREP_MATCHES="${match_command-}" LC_ALL=C awk \
+                -v form="$form" -v max="$MAX_MATCHES" -v max_bytes="$MAX_BYTES" \
+                -v before="$before" -v after="$after" -v counts="$counts" "$find_awk" || find_rc=$?
         }
         search "$@"
         if [ "$find_rc" -eq 1 ] && [ -z "$patterns" ]; then
@@ -1622,8 +1629,9 @@ case $cmd in
         END {
             if (!multi) finish_file(NR)
         }'
+        # PERF: CLI4 — both outline modes finish in their single awk; tests/startup.py.
         if [ "$multi" -eq 1 ]; then
-            LC_ALL=C awk \
+            LC_ALL=C exec awk \
                 -v multi=1 \
                 -v mode=generic \
                 -v refused="$refused " \
@@ -1631,7 +1639,7 @@ case $cmd in
                 -v max_bytes="$MAX_BYTES" \
                 "$outline_awk" "$@"
         else
-            LC_ALL=C awk \
+            LC_ALL=C exec awk \
                 -v multi=0 \
                 -v mode="$mode" \
                 -v refused="" \

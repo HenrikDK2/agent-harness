@@ -633,6 +633,8 @@ def _autotests_note(root,steps):
 
 def _visible(text):
     """Keep a name on one line: control characters, line separators and lone surrogates become escapes."""
+    if text.isprintable():
+        return text
     return "".join(char if char.isprintable() else char.encode("unicode_escape").decode() for char in text)
 
 
@@ -644,13 +646,21 @@ def _row(crate):
 
 def _capped(crates):
     total = len(crates)
+    rows = []
     if total<=MAX_LINES:
-        rows = [_row(crate) for crate in crates]
-        lines = [row["listing"]+row["note"] for row in rows]
-        if sum(len(line.encode())+1 for line in lines)<=MAX_BYTES:
+        # PERF: CRATES1 — stop formatting and opening manifests once the full listing cannot fit;
+        # tests/retrieval_perf.py.
+        used, lines = 0, []
+        for crate in crates:
+            row = _row(crate)
+            rows.append(row)
+            line = row["listing"]+row["note"]
+            lines.append(line)
+            used += len(line.encode())+1
+            if used>MAX_BYTES:
+                break
+        else:
             return lines
-    else:
-        rows = []
     room = MAX_BYTES-len(CUT.format(lines=MAX_LINES,bytes=MAX_BYTES,shown=total,total=total))-1
     shown = []
     first = None
