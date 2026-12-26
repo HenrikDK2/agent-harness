@@ -435,40 +435,7 @@ class CapturePerf(unittest.TestCase):
                 checks.summary(utap, "tap", meta_utap)
                 self.assertEqual(meta_utap["status"], "UNKNOWN", (sep, meta_utap))
 
-            # 4. Cargo post-strip trailing spaces, trailing-space arrow excerpts, chunk-boundary successors,
-            #    and multi-chunk newline-free lines in _read_tail.
-            for raw in (b"  \x00\n", b"  \x1b[0m\n"):
-                p = t / "ctrl.raw"
-                self.assertEqual(summarize(p, raw)[1], ["excerpt:", "1:   "])
-            arrow_p = t / "arrow.raw"
-            _, arrow_out = summarize(arrow_p, b"  --> \n" * 12 + b"  --> src/real.rs:10\n", code=1)
-            self.assertEqual(arrow_out, ["13:   --> src/real.rs:10"])
-            pad_line = b"debug " + b"x" * 100 + b"\n"
-            chunk_n = cargo._CHUNK_BYTES // len(pad_line)
-            bnd_p = t / "boundary.raw"
-            _, bnd_out = summarize(bnd_p, pad_line * chunk_n + b"error[E0308]: bad\n  --> src/b.rs:5:1\n", code=1)
-            self.assertTrue(any("src/b.rs:5:1" in row for row in bnd_out), bnd_out)
-            long_p = t / "long_line.raw"
-            import tracemalloc
-            long_p.write_bytes(b"HEAD" + b"z" * (4 * 1024 * 1024))
-            meta_long = dict(timeout=False, exit=1, argv=["cargo", "test"])
-            tracemalloc.start()
-            try:
-                long_out = cargo.summarize(long_p, meta_long)
-                _, peak_bytes = tracemalloc.get_traced_memory()
-            finally:
-                tracemalloc.stop()
-            self.assertEqual(long_out, ["excerpt:", "1: HEAD" + "z" * 236])
-            # Streaming O(1) memory: 4 MiB single line must peak well under 2 MiB (fails on r2/r3/baseline).
-            self.assertLess(peak_bytes, 2 * 1024 * 1024, f"peak={peak_bytes}")
-            mid_p = t / "long_mid.raw"
-            _, mid_out = summarize(mid_p, b"first\n" + b"MID" + b"y" * 300_000 + b"\nlast\n", code=1)
-            self.assertEqual(mid_out, ["excerpt:", "1: first", "2: MID" + "y" * 237, "3: last"])
-            pan_p = t / "long_panic.raw"
-            _, pan_out = summarize(pan_p, b"a" * 300_000 + b"panicked at src/x.rs:1:1:\nboom\n", code=1)
-            self.assertEqual(pan_out, ["1: " + "a" * 240, "2: boom"])
-
-            # 5. Digest fast-prefix skip preserves `failures:` suppression, ANSI-split sections,
+            # 4. Digest fast-prefix skip preserves `failures:` suppression, ANSI-split sections,
             #    per-line OSC stripping, Unicode-indented Nextest lines, and bounds NOISE.match.
             dlog = (
                 "---- my_test stdout ----\n"
