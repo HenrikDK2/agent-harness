@@ -2066,7 +2066,7 @@ echo "ok: $* log: $path"
         self.agent("analyze","runtime","--sha",self.sha,"--evidence","trace",fail=True)
 
     def test_doc_impact_section_references(self):
-        (self.repo/"manual.md").write_text("# Manual\n## Thermal Guide\nDetails.\n## Build {#custom}\n")
+        (self.repo/"manual.md").write_text("# Manual\n## Thermal Guide\nDetails.\n## Build {#custom}\n## !!!\n")
         (self.repo/"b.md").write_text("# B\n[thermal](manual.md#thermal-guide)\n[build](manual.md#custom)\n")
         (self.repo/"a.md").write_text("# A\n[b](b.md#b)\n")
         fresh = self.agent("links","doc-impact","Thermal Guide").splitlines()
@@ -2092,6 +2092,27 @@ echo "ok: $* log: $path"
             error = self.agent("links","doc-impact",target,fail=True)
             self.assertIn("bin/agent section <name>",error)
             self.assertIn("bin/agent analyze toc <file>",error)
+        for target in ((),("",),("  ",),("#",)):
+            with self.subTest(target=target):
+                result = subprocess.run(["bin/agent","links","doc-impact",*target],cwd=self.repo,env=self.env,
+                                        capture_output=True,text=True)
+                self.assertEqual((result.returncode,result.stdout),(2,""))
+                self.assertIn("bin/agent links doc-impact SECTION",result.stderr)
+
+        args = ("links","doc-impact","Thermal Guide")
+        result = subprocess.run(["bin/agent",*args,"--budget","32","--json"],cwd=self.repo,env=self.env,
+                                capture_output=True,text=True)
+        self.assertEqual((result.returncode,result.stdout),(2,""))
+        self.assertEqual(json.loads(result.stderr),
+                         dict(error="agent: increase --budget BYTES (minimum 48)\n",truncated=False))
+        self.assertEqual(self.agent(*args,"--budget","32"),impact[0]+"\n… truncated\n")
+        self.assertEqual(self.agent(*args,"--budget","34").splitlines(),impact)
+        for options in (("--budget","48"),("--limit","1")):
+            with self.subTest(options=options):
+                result = json.loads(self.agent(*args,*options,"--json"))
+                self.assertEqual(result,dict(text=impact[0]+"\n",truncated=True))
+        result = json.loads(self.agent(*args,"--offset","2","--budget","32","--json"))
+        self.assertEqual(result,dict(text="",truncated=False))
 
     def test_concise_cli_help_and_usage(self):
         for group,verb in (("graph","callers"),("links","doc-impact"),("analyze","cite"),
@@ -2140,6 +2161,8 @@ echo "ok: $* log: $path"
 
         for verdict in ("pass","accept","done"):
             self.assertIn(f"verdict must be uppercase PASS, ACCEPT, or DONE (got {verdict!r})",receipt(verdict))
+        self.assertEqual(self.agent("branch","round","--receipt","0"*32,"worker","pass","msg",fail=True),
+                         "branch: receipt requires runner verification\n")
         self.assertIn(f"missing --sha SHA (HEAD is {self.sha})",receipt("PASS"))
         stale_sha = "1"*40
         self.assertIn(f"stale --sha {stale_sha} (HEAD is {self.sha})",receipt("PASS","--sha",stale_sha))

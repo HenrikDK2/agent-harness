@@ -751,7 +751,7 @@ def _cmd_round(args, work_root, branches_dir, metrics_dir, branch_override, git_
         success_verdicts = ("PASS", "ACCEPT", "DONE")
         success = agent == "runner" and verdict in success_verdicts
         if receipt and not success:
-            if verdict not in success_verdicts and verdict.upper() in success_verdicts:
+            if agent == "runner" and verdict not in success_verdicts and verdict.upper() in success_verdicts:
                 print(f"branch: verdict must be uppercase PASS, ACCEPT, or DONE (got {verdict!r})", file=sys.stderr)
             else:
                 print("branch: receipt requires runner verification", file=sys.stderr)

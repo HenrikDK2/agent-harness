@@ -21,6 +21,9 @@ def slug(name):
 
 
 def section_id(sections, anchors, target):
+    slug_target = target.removeprefix("#")
+    if not slug_target.strip():
+        raise ValueError("use bin/agent links doc-impact SECTION (ID, heading or file#anchor)")
     if re.fullmatch(r"[0-9a-fA-F]{16}", target):
         hits = [r for r in sections if r["id"] == target.lower()]
     else:
@@ -31,7 +34,7 @@ def section_id(sections, anchors, target):
         hits = anchors.get((posixpath.normpath(path.lstrip("/")), anchor), ()) if path and anchor else ()
         if not hits:
             hits = [r for r in sections if target in (r["q"], r["name"], ANCHOR_ID.sub("", r["name"]).rstrip())
-                    or target.removeprefix("#") == slug(r["name"])]
+                    or slug_target == slug(r["name"])]
     if len(hits) == 1:
         return hits[0]["id"]
     if hits:

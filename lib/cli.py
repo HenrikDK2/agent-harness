@@ -458,15 +458,34 @@ def render(rows, budget):
     return result.decode()
 
 
-def present(rows,budget,machine,error=False):
-    text = render(rows,budget)
+def present(rows,budget,machine,error=False,*,id_limit=None):
+    truncation = "… truncated\n"
+    if id_limit is None:
+        text = render(rows,budget)
+        cut = machine and text.endswith(truncation)
+    else:
+        from itertools import islice
+        # A JSON line escapes its newline and shares the enclosing object.
+        overhead = len(b'{"text":"","truncated":false}\n') if machine else 0
+        row_size = 18 if machine else 17
+        end = min(id_limit,399,(budget-overhead)//row_size)
+        ids = list(islice(rows,end+1))
+        if ids and not end:
+            from pages import BudgetTooSmall
+            raise BudgetTooSmall(f"increase --budget BYTES (minimum {overhead+row_size})")
+        cut = len(ids)>end
+        if cut and not machine:
+            end = min(end,398,(budget-len(truncation.encode()))//row_size)
+        text = "".join(row+"\n" for row in ids[:end])
+        if cut and not machine:
+            text += truncation
     if not machine:
         return text
     import json
     def encode(value,cut):
         return json.dumps({"error" if error else "text":value,"truncated":cut},
                           ensure_ascii=False,separators=(",",":"))+"\n"
-    output = encode(text,text.endswith("… truncated\n"))
+    output = encode(text,cut)
     if len(output.encode())<=budget:
         return output
     lo,hi = 0,len(text)
@@ -736,9 +755,7 @@ def retrieve(db, a):
         results = links(db,items,a.op," ".join(a.args))
         if a.op=="doc-impact":
             from itertools import islice
-            # Keep complete IDs within the output budget, including JSON's escaped newlines.
-            room = (a.budget-len(b'{"text":"","truncated":false}\n'))//18 if a.json else a.budget//17
-            yield from islice(results,a.offset,a.offset+min(a.limit,room,399))
+            yield from islice(results,a.offset,None)
         else:
             yield next(results)
             yield from page(list(results),a)
@@ -1106,13 +1123,14 @@ def main():
         here = os.getcwd()
         args = plain(sys.argv[1:]) or arguments()
         budget = min(8000,max(32,args.budget))
+        id_limit = args.limit if args.op=="doc-impact" else None
         try:
-            text = present(run(args),budget,args.json)
+            text = present(run(args),budget,args.json,id_limit=id_limit)
         except failures() as error:
             if not repaired(error):
                 raise
             os.chdir(here)
-            text = present(run(plain(sys.argv[1:]) or arguments()),budget,args.json)
+            text = present(run(plain(sys.argv[1:]) or arguments()),budget,args.json,id_limit=id_limit)
         sys.stdout.write(text)
     except KeyboardInterrupt:
         sys.exit(130)
@@ -1121,7 +1139,7 @@ def main():
         want_json = sys.argv[1:2] not in (["run"],["check"],["data"]) and "--json" in head
         hint = error.hint if isinstance(error,Ambiguous) else ""
         pages = sys.modules.get("pages")
-        if not want_json and pages and isinstance(error, pages.BudgetTooSmall):
+        if pages and isinstance(error, pages.BudgetTooSmall) and (not want_json or head[:2]==["links","doc-impact"]):
             budget = max(budget, 128)
         sys.stderr.write(present(["agent: "+str(error)+hint],budget,want_json,True))
         sys.exit(2)
