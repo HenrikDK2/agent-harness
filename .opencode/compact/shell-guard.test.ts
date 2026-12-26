@@ -492,3 +492,21 @@ test("blocks review-reported bypasses in git substitution flags, case esac|foo, 
     assert.equal(checkInspection("shell", { command: cmd }).blocked, false, cmd)
   }
 })
+
+test("pytest capture excludes configuration overrides, plugins and explicit output modes", () => {
+  for (const prefix of ["pytest", "python3 -m pytest"]) {
+    for (const args of ["", " -q", " --quiet tests/test_a.py::test_case"," -k example -m slow",
+      " --tb=short", " --tb=line", " --tb=no", " --capture=fd tests"]) {
+      const command = prefix + args
+      assert.equal(supportedCheck(command),true,command)
+      assert.equal(wrappedCargo("bin/agent run --format check -- "+command),command)
+    }
+    for (const args of ["-o x=1","-ox=1","--override-ini=x=1","-c foo","-cfoo","--confcutdir .",
+      "--rootdir=.","-p plugin","-pplugin","-s","-qs","--capture=no","--capture no","--pdb","-v","-vv",
+      "--verbose","--tb=long","--tb=full","--tb long","--show-capture=all","--no-header","tests; echo"]) {
+      const command = prefix+" "+args
+      assert.equal(supportedCheck(command),false,command)
+      assert.equal(wrappedCargo("bin/agent run --format check -- "+command),undefined,command)
+    }
+  }
+})
