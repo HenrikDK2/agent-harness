@@ -65,6 +65,7 @@ ANALYZE_OPS = ("diff", "churn", "hotspots", "complexity", "layers", "ast", "cove
                "cite", "provenance", "range", "symbols", "toc", "docs", "tree", "search",
                "bundle", "plan", "pack", "entries")
 SESSION_OPS = ("note", "snapshot", "stats", "purge")
+QUERY_OPS = ("symbol", "section", "context", "text", "refs", "around", "get")
 
 GROUPS = {
     "graph": GRAPH_OPS,
@@ -82,6 +83,39 @@ MOVED = {
 }
 
 TOPIC_HELP = {
+    "query": "bin/agent query symbol|section|context|text|refs|around|get ...\n"
+             "  These commands also work directly. Use bin/agent help <cmd> for arguments.",
+    "symbol": "bin/agent symbol NAME [SCOPE] [--path PATH] [--source]\n"
+              "  Find code declarations by name or ID.",
+    "section": "bin/agent section HEADING [SCOPE] [--path PATH] [--source|--subtree|--neighbors]\n"
+               "  Find document sections by heading or ID.",
+    "context": "bin/agent context QUERY [SCOPE] --budget BYTES [--path PATH]\n"
+               "  Pack related indexed source into a byte budget.",
+    "text": "bin/agent text WORDS [--path PATH] [--scope SCOPE]\n"
+            "  Find indexed lines containing text.",
+    "refs": "bin/agent refs IDENTIFIER [--path PATH] [--scope SCOPE]\n"
+            "  Find indexed lines mentioning an identifier.",
+    "around": "bin/agent around NAME... [--path PATH] [--budget BYTES]\n"
+              "  Show a declaration and where its name appears.",
+    "get": "bin/agent get NAME_OR_ID... [--path PATH] [--subtree]\n"
+           "  Read the source of indexed declarations or sections.",
+    "tools": "bin/agent tools search|regex|load WORD\n"
+             "  Discover optional tools on hosts exposing AGENT_AVAILABLE.",
+    "read": "bin/agent read FILE [A-B] | read FILE:A-B OTHER:C-D\n"
+            "  Example: bin/agent read README.md 1-20",
+    "find": "bin/agent find REGEX [PATH...] [-i -F -w -l -C N -g GLOB]\n"
+            "  Example: bin/agent find -e TODO -e FIXME lib/",
+    "outline": "bin/agent outline FILE...\n"
+               "  Example: bin/agent outline README.md lib/cli.py",
+    "data": 'bin/agent data FILE [--sql "SELECT ..."] [--limit N] [--budget BYTES]\n'
+            "  Inspect columns or query CSV, TSV, JSON, JSONL or SQLite. Use data as the table for flat files.",
+    "run": "bin/agent run [--format cargo-test|check] [--timeout SECONDS] [--force] -- COMMAND\n"
+           "  Capture supported Cargo and git diff --check commands, node --test, pytest,\n"
+           "  python3 -m unittest or python3 -m pytest.",
+    "check": "bin/agent check [--raw] [--timeout SECONDS] [--force] -- COMMAND\n"
+             "  Run a Cargo check or a command from a committed .agent-checks.json.",
+    "crates": "bin/agent crates [FILTER]\n"
+              "  List Rust workspace crates and their test targets.",
     "graph": (
         "graph: call, import, type, and dependency queries (--scope . --path P --depth 1..5 --json)\n"
         "  bin/agent graph callers|callees|impact|hierarchy|implementations NAME [PATH]\n"
@@ -97,7 +131,8 @@ TOPIC_HELP = {
     ),
     "analyze": (
         "analyze: diffs, history, structure, listings, and evidence (--scope . --path P --sha SHA --json)\n"
-        "  bin/agent analyze diff BASE --sha HEAD [--callers] | churn|hotspots | overview|coverage|complexity|layers|audit\n"
+        "  bin/agent analyze diff [BASE] | diff --staged | diff BASE --sha HEAD [--callers] [--source]\n"
+        "  bin/agent analyze churn|hotspots | overview|coverage|complexity|layers|audit\n"
         "  bin/agent analyze ast NODE | cross OTHER_REPO | runtime --evidence FILE | taxonomy | columns|endpoints\n"
         "  bin/agent analyze cite|provenance ID... --sha SHA | range PATH A-B | docs|tree [--nested] | toc|symbols\n"
         "  bin/agent analyze search|plan|pack QUERY | bundle ID... | entries"
@@ -116,7 +151,7 @@ TOPIC_HELP = {
     "log": (
         "log: inspect captured run logs and archives (--handoff SESSION --column N --budget BYTES --json)\n"
         "  bin/agent log list | find QUERY [ID] | read ID [A-B...] | batch ID:A-B OTHER:C-D\n"
-        "  bin/agent log import FILE --kind log|profile|json|jsonl | resume [ID]"
+        "  bin/agent log import FILE [--kind log|profile|json|jsonl] | resume [ID]"
     ),
     "branch": (
         "branch: branch ledger, contracts, rounds, landing, and metrics ([--branch NAME])\n"
@@ -131,20 +166,13 @@ TOPIC_HELP = {
 }
 
 OVERVIEW_HELP = (
-    "usage: bin/agent CMD ... (direct: read, find, outline; runner: run; data; tools)\n"
-    "groups:\n"
-    "  index    refresh|status|resolve|invalidate|list|watch|watch-status [SCOPE]\n"
-    "  query    symbol|section|context|text|refs|around|get ...\n"
-    "  graph    callers|callees|impact|imports|importers|hierarchy|implementations|related|deps|cycles|coupling|dead|importance\n"
-    "  links    [list]|backlinks|broken|orphans|doc-impact\n"
-    "  analyze  diff|churn|hotspots|complexity|layers|ast|coverage|overview|taxonomy|audit|cross|runtime|\n"
-    "           columns|endpoints|cite|provenance|range|symbols|toc|docs|tree|search|bundle|plan|pack|entries\n"
-    "  session  note|snapshot|stats|purge\n"
-    "  log      list|find|read|batch|import|resume\n"
-    "  branch   init|contract|round|status|land|list|metrics|prune-remotes\n"
-    "  harness  sync|doctor\n"
-    "common flags: --scope . --path P --kind K --field all|name|qualified|signature|doc --limit N --offset N --budget 32..8000 --json --sha SHA --session NAME\n"
-    "more: bin/agent help [graph|links|analyze|session|branch|harness|index|log]"
+    "usage: bin/agent CMD ... (use . for repo scope)\n"
+    "  direct: read, find, outline, data, crates, tools\n"
+    "  read and find also take --as=PROGRAM\n"
+    "  query: symbol, section, context, text, refs, around, get\n"
+    "  groups: index, graph, links, analyze, session, log, branch, harness\n"
+    "  checks: run, check\n"
+    "more: bin/agent help <cmd>"
 )
 
 
@@ -164,13 +192,10 @@ def rewrite_argv(argv):
     if cmd in MOVED:
         sys.stderr.write(f"agent: moved: use bin/agent {MOVED[cmd]}\n")
         sys.exit(2)
-    if cmd in ("index", "log") and len(argv) >= 2 and argv[1] in ("-h", "--help"):
+    if cmd in TOPIC_HELP and len(argv) >= 2 and argv[1] in ("-h", "--help"):
         sys.stdout.write(TOPIC_HELP[cmd] + "\n")
         sys.exit(0)
-    if cmd in GROUPS:
-        if len(argv) >= 2 and argv[1] in ("-h", "--help"):
-            sys.stdout.write(TOPIC_HELP[cmd] + "\n")
-            sys.exit(0)
+    if cmd in GROUPS or cmd == "query":
         if cmd == "links":
             if len(argv) == 1 or argv[1].startswith("-"):
                 return ["links", *argv[1:]]
@@ -183,10 +208,10 @@ def rewrite_argv(argv):
         if len(argv) == 1:
             sys.stderr.write(TOPIC_HELP[cmd] + "\n")
             sys.exit(2)
-        if argv[1] not in GROUPS[cmd]:
+        if argv[1] not in (QUERY_OPS if cmd == "query" else GROUPS[cmd]):
             sys.stderr.write(f"agent: unknown {cmd} command: {argv[1]}\n{TOPIC_HELP[cmd]}\n")
             sys.exit(2)
-        return argv[1:]
+        return rewrite_argv(argv[1:]) if cmd == "query" else argv[1:]
     return argv
 
 
@@ -206,7 +231,7 @@ def arguments():
     p.add_argument("--field",choices=["all","name","qualified","signature","doc"],default="all")
     for opt, default in (("offset",0), ("limit",30), ("budget",4000),("depth",None)):
         p.add_argument("--"+opt, type=int, default=default)
-    for opt in ("nested", "subtree", "preview","fuzzy","source","callers","repeat","neighbors","json"):
+    for opt in ("nested", "subtree", "preview","fuzzy","source","callers","repeat","neighbors","json","staged"):
         p.add_argument("--"+opt, action="store_true")
     a = p.parse_intermixed_args(argv)
     a.public = a.op
@@ -216,7 +241,12 @@ def arguments():
     a.roomy = a.op=="around" and len(a.args)==1 and not budget_set
     if a.op=="around" and len(a.args) in (1,2) and not budget_set:
         a.budget = 7800
-    a.stretch = a.limit==30 and not has_flag(argv, "--limit")
+    default_limit = not has_flag(argv, "--limit")
+    a.stretch = a.limit==30 and default_limit
+    if a.op=="log" and a.args[:1]==["read"] and len(a.args)>=3 and default_limit:
+        a.limit = 400
+    if a.staged and (a.op!="diff" or a.sha or a.args):
+        raise ValueError("--staged takes only analyze diff without BASE or --sha")
     if a.op in NAMED and len(a.args)>1 and not a.path and not a.evidence and (
             a.args[-1]=="." or "/" in a.args[-1] and os.path.exists(a.args[-1])):
         a.path = a.args.pop()
@@ -356,6 +386,10 @@ def exact_matches(items, names):
     return matches
 
 
+class Ambiguous(ValueError):
+    hint = "; pass an ID or --path"
+
+
 def one(matches, name):
     ids, aliases = matches[name]
     hits = ids or aliases
@@ -364,7 +398,8 @@ def one(matches, name):
     if len(code)==1:
         hits = code
     if len(hits) > 1:
-        raise ValueError("ambiguous: "+"; ".join(f'{r["id"]} {r["path"]}:{r["start"]} {r["kind"]} {r["q"]}' for r in hits))
+        raise Ambiguous("ambiguous: "+"; ".join(
+            f'{r["id"]} {r["path"]}:{r["start"]} {r["kind"]} {r["q"]}' for r in hits))
     if hits:
         return hits[0]
     raise ValueError("absent: "+name)
@@ -491,8 +526,13 @@ def retrieve(db, a):
         citations = []
         for key in a.args:
             row = one(matches,key)
-            if key!=row["id"] or row["lang"] in BINARY:
+            if row["lang"] in BINARY:
                 raise ValueError("use exact IDs with physical source lines")
+            if key!=row["id"]:
+                from shlex import quote
+                scope = f" --scope {quote(db.scope)}" if db.scope else ""
+                raise ValueError(f"use exact IDs with physical source lines; for {key} use: "
+                                 f"bin/agent analyze cite {row['id']} --sha {db.sha}{scope}")
             path = row["path"]
             import json
             citations.append(json.dumps(dict(id=key,path=path,sha=db.sha,hash=files[path]["hash"],
@@ -517,11 +557,20 @@ def retrieve(db, a):
                 v["issue"] and (not v.get("lang") or (v["lang"] in DOCS)==docs) for v in files.values()):
                 yield PARTIAL
             if a.neighbors:
+                seen = set()
                 for r in chosen:
                     same = [s for s in items if s["path"]==r["path"]]
                     pos = same.index(r)
-                    for s in same[max(0,pos-1):pos+2]:
-                        yield describe(s)
+                    parent_q = r["q"].rpartition(" > ")[0] if docs else ""
+                    parent = next((s for s in reversed(same[:pos]) if parent_q and s["q"]==parent_q
+                                   and s["start"]<=r["start"]<=s["end"]),None)
+                    neighbors = same[max(0,pos-1):pos+2]
+                    if parent:
+                        neighbors.insert(0,parent)
+                    for s in neighbors:
+                        if not docs or s["id"] not in seen:
+                            yield describe(s)
+                            seen.add(s["id"])
                 if not a.source and not a.subtree:
                     return
             yield from ranges(db, [(r["path"],r["start"],r["end"] if a.subtree else r.get("body",r["end"])) for r in chosen])
@@ -654,9 +703,10 @@ def retrieve(db, a):
 
 def run(a):
     if a.op=="tools":
-        from discovery import search
         if "AGENT_AVAILABLE" not in os.environ:
-            raise ValueError("unsupported host or command; use bin/agent tools search WORD")
+            raise ValueError("optional tool discovery requires AGENT_AVAILABLE (only available on hosts exposing "
+                             "optional tools); usage: bin/agent tools search|regex|load WORD")
+        from discovery import search
         if not 32<=a.budget<=8000 or not 1<=a.limit<=400 or not 0<=a.offset<=sys.maxsize-401:
             raise ValueError("budget 32..8000, limit 1..400, offset >=0")
         if len(a.args)!=2:
@@ -683,6 +733,10 @@ def run(a):
         raise ValueError("budget 32..8000, limit 1..400, offset >=0")
     if a.path:
         safe(a.path)
+    if a.op=="diff" and not a.sha:
+        from changes import local_changes
+        yield from local_changes(a)
+        return
     if a.op in ("index","refresh") and len(a.args)>1:
         raise ValueError("one scope or file only")
     if a.args and a.op in ("list","links","resolve","invalidate","status","docs","toc","symbols","tree","entries","snapshot","note","audit"):
@@ -749,7 +803,9 @@ def run(a):
         return
     first = not db.exists and a.op != "index"
     if first and (a.hash or a.evidence or a.op in ("status","refresh","resolve","cite")):
-        raise ValueError("absent index: run bin/agent index refresh with matching scope and SHA")
+        from shlex import quote
+        pin = f" --sha {db.sha}" if db.sha else ""
+        raise ValueError(f"absent index: run bin/agent index refresh {quote(db.scope or '.')}{pin}")
     from structure import VERSION
     indexing = a.op in ("index","refresh")
     # Pinned evidence and status report a changed tree. Other queries follow it.
@@ -838,12 +894,14 @@ def main():
     os.umask(0o077)
     budget = 4000
     try:
+        if len(sys.argv)==3 and sys.argv[1] in TOPIC_HELP and sys.argv[2] in ("-h","--help"):
+            rewrite_argv(sys.argv[1:])
         if sys.argv[1:2]==["run"]:
             from capture import capture
             from checks import adapter
             p = parser(prog="bin/agent run",usage="bin/agent run [--format cargo-test|check] [--timeout SECONDS] [--force] -- COMMAND",
                        epilog="COMMAND: cargo test, build, check, clippy, nextest run or fmt --check; git diff --check; "
-                              "node --test; python3 -m unittest. Run anything else directly.")
+                              "node --test; python3 -m unittest; pytest or python3 -m pytest. Run anything else directly.")
             p.add_argument("--format",choices=["cargo-test","check"])
             p.add_argument("--timeout",type=float,default=900)
             p.add_argument("--force",action="store_true",help="run even if these inputs already passed")
@@ -853,7 +911,7 @@ def main():
                 raise ValueError("expected "+p.usage)
             kind = adapter(argv)
             from reuse import bound
-            if not kind and not bound(argv) and argv[0] not in ("cargo","bin/run","git","node","python3"):
+            if not kind and not bound(argv) and argv[0] not in ("cargo","bin/run","git","node","python3","pytest"):
                 raise ValueError("run this command directly; bin/agent run takes "+p.epilog.split(": ")[1].split(". ")[0])
             rc,rows = capture(argv,opts.timeout,opts.format or ("cargo-test" if kind=="cargo-test" else "check"),force=opts.force)
             sys.stdout.write(render(rows,budget))
@@ -871,10 +929,13 @@ def main():
             from data import run as data
             p = parser(prog="bin/agent data",description="Columns and types of a CSV, JSONL or SQLite file, or one read-only SELECT.")
             p.add_argument("file")
+            p.add_argument("extra_sql",nargs="*")
             p.add_argument("--sql",default="",help="one SELECT; the table is data, or the SQLite file's own tables")
             p.add_argument("--limit",type=int,default=30)
             p.add_argument("--budget",type=int,default=4000)
-            opts = p.parse_args(sys.argv[2:])
+            opts = p.parse_intermixed_args(sys.argv[2:])
+            if opts.extra_sql:
+                raise ValueError('pass SQL with --sql: bin/agent data FILE --sql "SELECT ..."')
             if not 32<=opts.budget<=8000 or not 1<=opts.limit<=400:
                 raise ValueError("budget 32..8000, limit 1..400")
             budget = opts.budget
@@ -900,5 +961,6 @@ def main():
     except failures() as error:
         head, _ = split_dash(sys.argv[1:])
         want_json = sys.argv[1:2] not in (["run"],["check"],["data"]) and "--json" in head
-        sys.stderr.write(present(["agent: "+str(error)],budget,want_json,True))
+        hint = error.hint if isinstance(error,Ambiguous) else ""
+        sys.stderr.write(present(["agent: "+str(error)+hint],budget,want_json,True))
         sys.exit(2)

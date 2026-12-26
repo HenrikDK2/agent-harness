@@ -91,6 +91,31 @@ class Startup(unittest.TestCase):
                 seen.append((run.returncode,run.stdout,run.stderr))
             self.assertEqual(*seen,args)
 
+    def test_cache_subtrees_are_excluded_from_worktree_indexes(self):
+        cache = self.repo/"scratch"
+        cache.mkdir()
+        alias = self.tmp/"cache-alias"
+        alias.symlink_to(cache,target_is_directory=True)
+        self.env["XDG_CACHE_HOME"] = str(alias)
+        logs = cache/"agent-logs"
+        logs.mkdir()
+        (logs/"capture.log").write_text("captured\n")
+        self.call("git","add","scratch/agent-logs/capture.log")
+        self.call("git","-c","user.name=t","-c","user.email=t@example.com","commit","-qm","tracked log")
+        (cache/"agent-peek-example.py").write_text("def example(): pass\n")
+        self.call(self.bin/"agent","index","refresh",".")
+        self.assertTrue((cache/"agent-peek/index.sqlite").exists())
+        self.assertTrue(list((cache/"agent-peek/pyc").rglob("*.pyc")))
+        out = self.call(self.bin/"agent","index","status",".")
+        self.assertIn("files=2",out)
+        self.assertIn("scratch/agent-peek-example.py",out)
+        self.assertNotIn("scratch/agent-peek/",out)
+        self.assertNotIn("scratch/agent-logs/",out)
+        sha = self.call("git","rev-parse","HEAD").strip()
+        self.call(self.bin/"agent","index","refresh",".","--sha",sha)
+        self.assertIn("scratch/agent-logs/capture.log",
+                      self.call(self.bin/"agent","index","status",".","--sha",sha))
+
     def test_commands_import_only_what_they_use(self):
         code = ("import sys; sys.path.insert(0,sys.argv.pop(1)); import cli\n"
                 "try: cli.main()\nexcept SystemExit: pass\n"
@@ -99,6 +124,16 @@ class Startup(unittest.TestCase):
             return self.call("python3","-IB","-c",code,str(self.lib),*args).splitlines()[-1]
         self.assertEqual(loaded("tools","load","opencode_models"),"[]")
         self.assertEqual(loaded("tools","search","models"),"[]")
+        for topic in ("query","symbol","section","context","text","refs","around","get","tools",
+                      "read","find","outline","data","run","check","crates","graph","links","analyze",
+                      "session","index","log","branch","harness"):
+            help_text = self.call(self.bin/"agent","help",topic)
+            self.assertIn(f"bin/agent {topic}",help_text)
+            self.assertEqual(loaded("help",topic),"[]")
+            if topic in ("query","symbol","section","context","text","refs","around","get","tools"):
+                for flag in ("-h","--help"):
+                    self.assertEqual(self.call(self.bin/"agent",topic,flag),help_text)
+                    self.assertEqual(loaded(topic,flag),"[]")
         self.assertNotRegex(loaded("log","list"),"shutil|uuid|difflib")
         tcode = ("import sys; sys.path.insert(0,sys.argv.pop(1)); target = sys.argv.pop(1)\n"
                  "mod = __import__(target)\n"
@@ -126,6 +161,20 @@ class Startup(unittest.TestCase):
         self.assertEqual(loaded_target("crates"),"[]")
         self.assertEqual(self.call(self.bin/"agent","crates"),"no workspace crates\n")
         self.assertIn("crates",self.compiled())
+
+    def test_query_alias(self):
+        self.call(self.bin/"agent","index","refresh",".")
+        for args in (("symbol","Pet"),("section","Pet"),("context","Pet","--budget","900"),
+                     ("text","Pet"),("refs","Pet"),("around","Pet"),("get","Pet")):
+            self.assertEqual(self.call(self.bin/"agent","query",*args),self.call(self.bin/"agent",*args))
+        usage = self.call(self.bin/"agent","help","query")
+        for args in ((),("unknown",)):
+            run = subprocess.run([self.bin/"agent","query",*args],cwd=self.repo,env=self.env,
+                                 capture_output=True,text=True)
+            self.assertEqual((run.returncode,run.stdout),(2,""))
+            self.assertTrue(run.stderr.endswith(usage),run.stderr)
+            if args:
+                self.assertIn("unknown query command: unknown",run.stderr)
 
     def test_resume_reads_the_ledger_branch_uses(self):
         code = "import sys; sys.path.insert(0,sys.argv[1]); from resume import current; print(current())"

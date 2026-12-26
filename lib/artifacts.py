@@ -240,16 +240,18 @@ def rows(a):
                 yield f"error: {error}"
         return
     if op=="import" and len(args)==1:
-        if a.handoff or a.kind not in ("log","profile","json","jsonl"):
+        kind = a.kind or {".log":"log",".txt":"log",".out":"log",".json":"json",
+                          ".jsonl":"jsonl",".ndjson":"jsonl"}.get(Path(args[0]).suffix.lower())
+        if a.handoff or kind not in ("log","profile","json","jsonl"):
             raise ValueError("import into current session; specify --kind log|profile|json|jsonl")
         from store import workfile
         data = workfile(args[0],MAX_BYTES)
         if len(data)>MAX_BYTES:
             raise ValueError("oversize import")
         text = data.decode()
-        if a.kind=="json":
+        if kind=="json":
             json.loads(text)
-        if a.kind in ("profile","jsonl"):
+        if kind in ("profile","jsonl"):
             for line in text.split("\n"):
                 if line:
                     json.loads(line)
@@ -258,7 +260,7 @@ def rows(a):
             try:
                 out.write(data)
                 out.flush()
-                key = publish(raw,dict(complete=True,hash=digest(data),status="IMPORTED",format=a.kind,
+                key = publish(raw,dict(complete=True,hash=digest(data),status="IMPORTED",format=kind,
                                       sha=git("rev-parse","HEAD").decode().strip(),argv=[args[0]],
                                       lines=data.count(b"\n")+int(bool(data and not data.endswith(b"\n"))),
                                       bytes=len(data)))

@@ -353,6 +353,10 @@ def query(db,sql,limit):
             text = "read-only: --sql takes one SELECT"
         elif text=="interrupted":
             text = f"query stopped after {SECONDS} seconds"
+        elif "no such table:" in text:
+            names = db.execute("SELECT name FROM sqlite_master WHERE type IN ('table','view') "
+                               "AND name NOT LIKE 'sqlite_%' ORDER BY name")
+            text += "; available tables: "+(", ".join(cell(name) for name, in names) or "(none)")
         raise ValueError(text) from None
     yield from formatted
     if more:

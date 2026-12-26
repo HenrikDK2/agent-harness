@@ -608,7 +608,8 @@ def _cmd_status(args, work_root, branches_dir, branch_override):
         return 2
     _, ledger = _setup_ledger(work_root, branches_dir, branch_override)
     if not os.path.isfile(ledger):
-        print(f"branch: no ledger at {ledger}", file=sys.stderr)
+        print(f'branch: no ledger at {ledger}; run bin/agent branch list or '
+              'bin/agent branch init "<claim>" "<verify_cmd>"', file=sys.stderr)
         return 1
     from resume import status as resume_status
 

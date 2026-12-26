@@ -3,10 +3,10 @@
 Local index; no network or model.
 
 - Protect `${XDG_CACHE_HOME:-~/.cache}/agent-peek/index.sqlite` like source: signatures, locations, docstrings, extracted text and notes. Invalidation removes manifests and orphan parses. `purge --session NAME` removes indexed reading history for this scope only.
-- Git supplies tracked and nonignored untracked paths. Deleted paths disappear on refresh. Each root/scope/commit has its own manifest. Identical SHA-256, parser version and language share parsing. Queries build a missing index and refresh changed files; `status` and pinned hashes only report. No transaction freezes concurrent writers. Pin commits for repeatable reads.
+- Git supplies tracked and nonignored untracked paths. Worktree scans skip the agent index and log directories. Deleted paths disappear on refresh. Each root/scope/commit has its own manifest. Identical SHA-256, parser version and language share parsing. Queries build a missing index and refresh changed files. `status` and pinned hashes only report. Pin commits for repeatable reads.
 - `status` lists hashes and issues. Binary, oversized (>2,000,000 bytes), symlink and unsupported inputs have incomplete coverage. Long lines may support text only. Narrow the scope to bound CPU and memory. IDs depend on path, kind, qualified name and occurrence; re-resolve after moves or duplicate reordering.
 - Python uses AST locations. Rust uses the [pinned parser](../../../lib/requirements.txt) when installed. Other adapters and fallback Rust use patterns. `AST` and `syntax` describe syntax; macros and dispatch can hide links. Markdown supports ATX, Setext and fenced examples. Other adapters have [gaps](parity/documents.md).
-- Default 4,000 bytes; maximum 8,000 and 400 lines (diffs: 20,000 bytes). Partial? Page or request ranges. Manifest changes reset supplied facts, misses and read reuse.
+- Default 4,000 bytes. Maximum 8,000 bytes and 400 lines (host edit diffs: 20,000 bytes). Page or request ranges. Manifest changes reset facts, misses and corpus-wide reuse. File reads stay reusable while their hashes match.
 
 ## OpenCode
 

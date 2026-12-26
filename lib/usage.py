@@ -18,7 +18,7 @@ RATES = (
     ("gemini-3.8-flash",None,(.75,3.75,.075,None),None),
     ("gemini-3.5-flash-lite",None,(.30,2.50,.03,None),None),
 )
-CLAUDE = ("opus","sonnet","haiku")
+CLAUDE = ("opus","sonnet","haiku","fable")
 PLANS = ("claude-agent/","google-ai-plan/")
 
 # Keep these and classify() in step with .opencode/compact/logic.ts; both run

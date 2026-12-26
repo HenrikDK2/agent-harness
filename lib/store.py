@@ -34,12 +34,27 @@ def digest(value):
     return hashlib.sha256(value if isinstance(value, bytes) else value.encode()).hexdigest()
 
 
-def git(*args, data=None):
-    result = subprocess.run(["git", "--no-replace-objects", *args], input=data, capture_output=True,
-                            env=dict(os.environ, GIT_NO_LAZY_FETCH="1", GIT_TERMINAL_PROMPT="0", GIT_LITERAL_PATHSPECS="1"))
-    if result.returncode:
-        raise ValueError(result.stderr.decode(errors="replace")[:200] or "Git object unavailable")
-    return result.stdout
+def git(*args, data=None, max_output=0):
+    argv = ["git","--no-replace-objects",*args]
+    env = dict(os.environ,GIT_NO_LAZY_FETCH="1",GIT_TERMINAL_PROMPT="0",GIT_LITERAL_PATHSPECS="1")
+    if max_output:
+        # A patch can contain much more text than the caller has room to display.
+        from tempfile import TemporaryFile
+        with TemporaryFile() as errors, subprocess.Popen(argv,stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,stderr=errors,env=env) as proc:
+            output = proc.stdout.read(max_output+1)
+            if len(output)>max_output:
+                proc.kill()
+                return output
+            code = proc.wait()
+            errors.seek(0)
+            stderr = errors.read(800)
+    else:
+        proc = subprocess.run(argv,input=data,capture_output=True,env=env)
+        code,output,stderr = proc.returncode,proc.stdout,proc.stderr
+    if code:
+        raise ValueError(stderr.decode(errors="replace")[:200] or "Git object unavailable")
+    return output
 
 
 def commit(value):
@@ -185,7 +200,11 @@ def readable(raw):
         return False
 
 
-def inventory(sha, scope):
+def repo_root():
+    return Path(os.fsdecode(git("rev-parse","--show-toplevel").removesuffix(b"\n"))).resolve()
+
+
+def inventory(sha, scope, *, root=None):
     paths = [safe(scope)] if scope else []
     if sha:
         for entry in git("ls-tree", "-rlz", sha, "--", *paths).split(b"\0"):
@@ -195,9 +214,22 @@ def inventory(sha, scope):
                 yield shown(name), ("?" if not readable(name) else
                                     oid.decode() if mode.startswith(b"100") and int(size) <= LIMIT else "-")
     else:
+        root = root or repo_root()
+        excluded = []
+        try:
+            cache = cache_home().resolve()
+        except ValueError:
+            cache = None
+        if cache is not None:
+            for directory in ("agent-peek","agent-logs"):
+                folder = (cache/directory).resolve()
+                if folder != root and folder.is_relative_to(root):
+                    excluded.append(os.fsencode(folder.relative_to(root))+b"/")
+        prefixes = tuple(excluded)
         names = git("ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", *paths)
         for name in sorted(set(names.split(b"\0")) - {b""}):
-            yield shown(name), "" if readable(name) else "?"
+            if not name.startswith(prefixes):
+                yield shown(name), "" if readable(name) else "?"
 
 
 def blobs(entries):
@@ -349,11 +381,11 @@ def _valid_manifest(files):
 
 class Store:
     def __init__(self, sha="", scope=""):
-        root = Path(os.fsdecode(git("rev-parse", "--show-toplevel").removesuffix(b"\n"))).resolve()
-        os.chdir(root)
+        self.root = repo_root()
+        os.chdir(self.root)
         self.sha = commit(sha) if sha else ""
         self.scope = safe(scope) if scope else ""
-        self.key = json.dumps([str(root), sha, scope])
+        self.key = json.dumps([str(self.root), sha, scope])
         directory = cache_home()/"agent-peek"
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.db = sqlite3.connect(directory/"index.sqlite", timeout=30)
@@ -404,7 +436,7 @@ class Store:
         invalid = []
         dirs = OrderedDict() if not self.sha else None
         try:
-            for path, oid in inventory(self.sha, single or self.scope):
+            for path, oid in inventory(self.sha, single or self.scope, root=self.root):
                 if single and path != single:
                     raise ValueError("expected a single file")
                 if oid == "?":
