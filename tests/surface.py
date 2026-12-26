@@ -303,7 +303,11 @@ def probe(role,server,baseline,task: Task | None = None,
             if baseline:
                 ref = server.base if pinned else PRE_CACHE
                 paths = INSTALL if pinned else (".opencode/compact",)
-                data = subprocess.check_output(["git","archive",ref,*paths],cwd=ROOT)
+                archive_paths = subprocess.check_output(
+                    ["git","ls-tree","--name-only",ref,"--",*paths],cwd=ROOT,text=True).splitlines()
+                if not archive_paths:
+                    raise RuntimeError(f"No install paths {paths} in {ref}")
+                data = subprocess.check_output(["git","archive",ref,*archive_paths],cwd=ROOT)
                 with tarfile.open(fileobj=io.BytesIO(data)) as tar:
                     tar.extractall(harness,filter="data")
             server.trace = Path(work)/"trace"
@@ -1022,11 +1026,21 @@ def check_plan(s,repo,final,records):
         assert out[1:]==(["".join(excerpts)] if s.arm=="planned" else excerpts)
 
 
-# The shell tool's description, exact in each arm: (bytes, sha256). Plain ASCII, so its growth is also
-# what each request's JSON grew by.
-SHELL_PINNED = (305,"d437a005abc7d55cb6b89af2e57f8ad044f8354d7382ecfd5d82f9fd7981dc1c")
-SHELL_SENT = (420,"41c67258d2c31c45a53ee2dffe2e8bffa5c7639332ac7b124f8307f679e966a3")
-SHELL_GREW = SHELL_SENT[0]-SHELL_PINNED[0]
+# For each changed Phase 4 description, pin the base and current values as
+# (JSON bytes inside the quotes, SHA-256 of the UTF-8 text).
+PHASE4_DESCRIPTIONS = {
+    "shell": ((305,"d437a005abc7d55cb6b89af2e57f8ad044f8354d7382ecfd5d82f9fd7981dc1c"),
+              (420,"41c67258d2c31c45a53ee2dffe2e8bffa5c7639332ac7b124f8307f679e966a3")),
+    "edit": ((952,"2d71b0c3a25dacc15b17d53795cc2dec2ef6bd07031a32765ccfe716a08a3ecd"),
+             (218,"a8a03c6d4357124424934a2719d09ed55f39a0ab72d6c4ac8a137e298f6aa0e3")),
+    "write": ((236,"95008cb3f8ec278237a45d408fc018cab46cc7280bc4b36f58a1ebab0ca78ba8"),
+              (116,"605bb6e423610acb4fa1090b1fcdaebe0c87d8824fef53f440471801420ec6ab")),
+}
+
+
+def phase4_schema_delta(tools):
+    names = {t["name"] for t in tools}
+    return sum(sent[0]-pinned[0] for name,(pinned,sent) in PHASE4_DESCRIPTIONS.items() if name in names)
 
 
 def without_shipped(developer,server):
@@ -1057,18 +1071,26 @@ def paired_shape(server):
         if not summary:
             data = without_skills(data,server.arm)
         settings = {k:v for k,v in data.items() if k not in ("tools","input","prompt_cache_key")}
-        tools = [{k:v for k,v in t.items() if k!="description" or
-                  t["name"] not in ("patch","read","shell","skill")} for t in data.get("tools",[])]
         developer,*history = data["input"]
         policy = without_shipped(developer,server)
+        tools = [dict(t) for t in data.get("tools",[])]
         if server.base==PHASE4:
-            tools = [dict(t) for t in data.get("tools",[])]
             if not summary:
-                # Check both exact descriptions before comparing all other schema fields.
-                shell, = [t for t in tools if t["name"]=="shell"]
-                description = shell.pop("description").encode()
-                length,expected = SHELL_PINNED if server.arm in ("base","together") else SHELL_SENT
-                assert len(description)==length and hashlib.sha256(description).hexdigest()==expected
+                # Check exact descriptions before comparing all other schema fields.
+                for name,(pinned,sent) in PHASE4_DESCRIPTIONS.items():
+                    matches = [t for t in tools if t["name"]==name]
+                    # The host can offer patch in place of edit and write.
+                    if not matches and name!="shell":
+                        continue
+                    tool, = matches
+                    description = tool.pop("description")
+                    length,expected = pinned if server.arm in ("base","together") else sent
+                    assert len(canonical(description))-2==length,(name,server.arm)
+                    assert hashlib.sha256(description.encode()).hexdigest()==expected,(name,server.arm)
+        else:
+            for tool in tools:
+                if tool["name"] in ("patch","read","shell","skill","edit","write"):
+                    tool.pop("description",None)
         # Receipts and session IDs vary. Check exact calls and evidence;
         # verify_cache validates the actual output and recovery in each arm.
         # The index parser's version number is the one intended text change since the base.
@@ -1244,11 +1266,13 @@ def cache_suite(server,cases):
                         assert together[2][-1]==history[:3]+history[3::2]+history[4::2]
                         assert size==base_size and total<base_total
                     elif arm=="planned":
-                        assert size==base_size+SHELL_GREW and total<base_total
+                        assert size==base_size+phase4_schema_delta(initial["tools"]) and total<base_total
                         compare_plan(case,original,fixed["shape"])
                     elif server.base==PHASE4:
-                        requests = sum(not c[2] for c in server.captures)
-                        assert size==base_size+SHELL_GREW and total==base_total+requests*(SHELL_GREW+policy-base_policy)
+                        delta = sum(phase4_schema_delta(data["tools"])+policy-base_policy
+                                    for data,_,summary,_ in server.captures if not summary)
+                        assert size==base_size+phase4_schema_delta(initial["tools"])
+                        assert total==base_total+delta
                     else:
                         assert size<base_size and total<base_total
                 if arm not in ("planned","together"):
