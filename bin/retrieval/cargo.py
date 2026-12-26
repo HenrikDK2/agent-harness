@@ -2,10 +2,11 @@
 from collections import deque
 import re
 
-RESULT = re.compile(r"^test result: (ok|FAILED)\. (\d+) passed; (\d+) failed; (\d+) ignored;")
+RESULT = re.compile(r"^test result: (ok|FAILED)\. (\d{1,18}) passed; (\d{1,18}) failed; (\d{1,18}) ignored;")
 EVIDENCE = re.compile(r"^error\b|^\s*(left|right):")
-START = re.compile(r"^running (\d+) tests?$")
-ANSI = re.compile(r"\x1b\[[\d;]*m")
+START = re.compile(r"^running (\d{1,18}) tests?$")
+ANSI = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]|[\x00-\x08\x0b-\x1f\x7f]")
+_CTRL = str.maketrans("","","".join(chr(c) for c in (*range(0,9),*range(11,32),127)))
 
 
 def _label(i,line):
@@ -26,8 +27,7 @@ def summarize(path,meta):
         for i,raw in enumerate(stream,1):
             # PERF: CAP1 — skip ANSI regex on plain lines and format only emitted labels; tests/capture_perf.py.
             line = raw.decode(errors="replace").rstrip()
-            if "\x1b[" in line:
-                line = ANSI.sub("",line)
+            line = ANSI.sub("",line) if "\x1b" in line else line.translate(_CTRL)
             if line:
                 tail.append((i,line[:240]))
             # PERF: CAP2 — gate regex work on literal candidates; tests/capture_perf.py.

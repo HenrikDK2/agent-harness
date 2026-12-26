@@ -434,9 +434,13 @@ def retrieve(db, a):
         def result(score,r):
             preview = ""
             if a.preview:
+                import re
                 body = db.source(r["path"])[r["start"]-1:r.get("body",r["end"])]
                 text = " ".join(body)
-                start = max(0,text.casefold().find(" ".join(a.args).casefold())-45)
+                needle = " ".join(a.args)
+                hit = re.search(re.escape(needle),text,re.I) if needle else None
+                pos = hit.start() if hit else max(0,text.find(needle))
+                start = max(0,pos-45)
                 preview = " | "+text[start:start+128]
             return ("low-confidence " if score<50 and a.op!="entries" else "")+describe(r)+preview
         yield from page([result(score,r) for score,r in hits[a.offset:a.offset+a.limit+(16 if a.stretch else 1)]],a,a.offset if hits else 0)

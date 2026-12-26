@@ -2,7 +2,8 @@
 from collections import Counter
 import re
 
-ANSI = re.compile(r"\x1b\[[\d;]*m")
+ANSI = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]|[\x00-\x08\x0b-\x1f\x7f]")
+_CTRL = str.maketrans("","","".join(chr(c) for c in (*range(0,9),*range(11,32),127)))
 NOISE = re.compile(r"""
     \s*$ | running\ \d+\ tests?$ | test\ .*\.\.\.\ (?:ok|ignored\b.*)$ | test\ result:\ | failures:$
     | \s+(?:Compiling|Checking|Fresh|Dirty|Finished|Downloading|Downloaded|Updating|Locking|Adding|Blocking|Building
@@ -13,8 +14,8 @@ NOISE = re.compile(r"""
     | error:\ could\ not\ compile | error:\ aborting\ due\ to | ─+$ | \s*Nextest\ run\ ID | \s+(?:stdout|stderr)\ ─+$
     """,re.X)
 DIAGNOSTIC = re.compile(r"(error|warning)(?:\[[^\]]+\])?: ")
-RESULT = re.compile(r"test result: \w+\. (\d+) passed; (\d+) failed(?:; (\d+) ignored)?(?:;.*? (\d+) filtered)?")
-NEXTEST = re.compile(r"\s+Summary .*?(\d+) tests? run: (\d+) passed(?:.*?, (\d+) failed)?(?:.*?, (\d+) skipped)?")
+RESULT = re.compile(r"test result: \w+\. (\d{1,18}) passed; (\d{1,18}) failed(?:; (\d{1,18}) ignored)?(?:;.*? (\d{1,18}) filtered)?")
+NEXTEST = re.compile(r"\s+Summary .*?(\d{1,18}) tests? run: (\d{1,18}) passed(?:.*?, (\d{1,18}) failed)?(?:.*?, (\d{1,18}) skipped)?")
 SECTION = re.compile(r"---- (.+) std(?:out|err) ----$")
 # Nextest prints the harness's own output below its line, indented.
 FAIL = re.compile(r"\s+(?:FAIL|TIMEOUT|ABORT|SIG[A-Z]+) \[.*?\] +(.+)$")
@@ -135,7 +136,7 @@ def fit(kept,key):
 
 
 def report(text, argv, code, key):
-    lines = [ANSI.sub("",line) if "\x1b[" in line else line for line in text.split("\n")]
+    lines = [ANSI.sub("",line) if "\x1b" in line else line.translate(_CTRL) for line in text.split("\n")]
     total,kept = digest(lines,lint="clippy" in argv)
     rows = fit(kept,key)
     tested = argv[1:2]==["test"] or "nextest" in argv

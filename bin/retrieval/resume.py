@@ -103,7 +103,8 @@ def status(path):
 def current():
     """The ledger bin/branch uses for this worktree and branch; tests/startup.py compares both."""
     common,branch = git("rev-parse","--git-common-dir","--abbrev-ref","HEAD").decode().rstrip("\n").rsplit("\n",1)
-    name = re.sub(rb"[^A-Za-z0-9._-]",b"_",branch.encode()).decode()+"-"+digest(branch)[:8]+".json"
+    prefix = re.sub(rb"[^A-Za-z0-9._-]",b"_",branch.encode()).decode()[:120] or "unknown"
+    name = prefix+"-"+digest(branch)[:8]+".json"
     return Path(common).resolve().parent/"target"/"agent"/"branches"/name
 
 
@@ -126,7 +127,7 @@ def packet(folder,key):
     blockers = []
     if not clean():
         blockers.append("dirty worktree")
-    if reject:
+    if isinstance(reject,str) and reject:
         blockers.append("open reject "+reject)
     cmd = ledger.get("verified_cmd")
     verified = (ledger.get("verified_sha")==head and isinstance(cmd,str) and bool(cmd.strip())
@@ -156,6 +157,8 @@ def packet(folder,key):
         if recorded:
             yield "log: "+recorded+" --handoff "+shlex.quote(evidence["session"])
     yield "goal: "+str(ledger.get("claim",""))[:240]
-    yield "files: "+", ".join(ledger.get("paths",[])[:8])
+    raw_paths = ledger.get("paths")
+    paths = [p for p in raw_paths if isinstance(p,str)] if isinstance(raw_paths,list) else []
+    yield "files: "+", ".join(paths[:8])
     yield "next: "+("resolve blockers" if blockers else
                    "land" if accepted else "request pinned review")

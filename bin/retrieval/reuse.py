@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 from store import cache_home, digest, git
 
@@ -16,6 +17,7 @@ VOLATILE = re.compile(r"PWD|OLDPWD|SHLVL|_|COLUMNS|LINES|TERM.*|SSH_.*|OPENCODE.
 TIMED = re.compile(r"(?i)bench|perf|timing")
 KEEP = 500
 STRIP_KEEP = 2000
+MAX_SYMLINK_TARGET = 32*1024*1024
 
 
 def repo_root():
@@ -34,27 +36,68 @@ def config(root=None):
 def bound(argv, settings=None):
     """A command the project committed as a check, for any language or build tool."""
     data = config() if settings is None else settings
-    return next((c for c in data.get("checks",[]) if c.get("run")==argv),{})
+    if not isinstance(data,dict):
+        raise ValueError(f"invalid {CONFIG}: expected object")
+    checks = data.get("checks",[])
+    if not isinstance(checks,list) or not all(isinstance(c,dict) for c in checks):
+        raise ValueError(f"invalid {CONFIG}: checks must be a list of objects")
+    return next((c for c in checks if c.get("run")==argv),{})
 
 
 def matches(path,globs):
     return any(fnmatch.fnmatchcase(path,g) for g in globs)
 
 
+def _content_with_target(full):
+    link = os.fsencode(os.readlink(full))
+    fd = os.open(full,os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size>MAX_SYMLINK_TARGET:
+            raise ValueError("cannot hash symlink target")
+        h = hashlib.sha256()
+        total = 0
+        with os.fdopen(fd,"rb",closefd=False) as fh:
+            for chunk in iter(lambda: fh.read(65536),b""):
+                total += len(chunk)
+                if total>MAX_SYMLINK_TARGET:
+                    raise ValueError("symlink target exceeds limit")
+                h.update(chunk)
+    finally:
+        os.close(fd)
+    link_sha = hashlib.sha1(b"blob %d\0"%len(link)+link).hexdigest()
+    target_mode = "100755" if info.st_mode & 0o100 else "100644"
+    return f"120000 {link_sha} 0 -> {target_mode} {h.hexdigest()}"
+
+
 def content(full):
     """What `git ls-files -s` would list, so committing a file does not change its hash."""
     if full.is_symlink():
-        mode,data = "120000",os.fsencode(os.readlink(full))
-    elif full.is_file():
+        return _content_with_target(full)
+    if full.is_file():
         mode,data = "100755" if full.stat().st_mode & 0o100 else "100644",full.read_bytes()
     else:
         raise ValueError("cannot hash a directory")
     return f"{mode} {hashlib.sha1(b'blob %d\0'%len(data)+data).hexdigest()} 0"
 
 
+def _check_submodule(sub, oid):
+    if sub.is_symlink():
+        raise ValueError("symlink submodule")
+    if not os.path.lexists(sub/".git"):
+        return
+    if git("-C",str(sub),"status","--porcelain","-z","--untracked-files=all","--ignore-submodules=none"):
+        raise ValueError("dirty submodule")
+    head = git("-C",str(sub),"rev-parse","--verify","HEAD").decode().strip()
+    if head!=oid:
+        raise ValueError("submodule HEAD mismatch")
+
+
 def raw_files(root, extra):
     top = ("-C",str(root))
     found = {}
+    gitlinks = {}
+    symlinks = set()
     for row in git(*top,"ls-files","-s","-v","-z").decode().split("\0"):
         if not row:
             continue
@@ -63,17 +106,28 @@ def raw_files(root, extra):
             raise ValueError("git hides changes to some files")
         meta,path = row[2:].split("\t",1)
         found[path] = meta
-    status = git(*top,"status","--porcelain","-z","--untracked-files=all","--no-renames").decode()
+        if meta.startswith("160000 "):
+            gitlinks[path] = meta.split()[1]
+        elif meta.startswith("120000 "):
+            symlinks.add(path)
+    status = git(*top,"status","--porcelain","-z","--untracked-files=all","--no-renames","--ignore-submodules=none").decode()
     for row in status.split("\0"):
         if row:
-            path = root/row[3:]
+            rel = row[3:]
+            path = root/rel
+            symlinks.discard(rel)
             if path.exists() or path.is_symlink():
-                found[row[3:]] = content(path)
+                found[rel] = content(path)
             else:
-                found.pop(row[3:],None)
+                found.pop(rel,None)
+                gitlinks.pop(rel,None)
+    for rel,oid in gitlinks.items():
+        _check_submodule(root/rel,oid)
+    for rel in symlinks:
+        found[rel] = content(root/rel)
     for glob in extra:    # inputs that Git ignores
         for full in root.glob(glob):
-            if full.is_file():
+            if full.is_file() or full.is_symlink():
                 found[full.relative_to(root).as_posix()] = content(full)
     return found
 
@@ -207,11 +261,16 @@ def fingerprint(argv,mode,*,root=None,settings=None,snapshot=None):
             root = repo_root()
         if settings is None:
             settings = config(root)
-        if TIMED.search(" ".join(argv)) or any(argv[:len(p)]==p for p in settings.get("never",[])):
+        never = settings.get("never",[])
+        if not isinstance(never,list):
+            return None
+        if TIMED.search(" ".join(argv)) or any(argv[:len(p)]==p for p in never):
             return None
         rel_cwd = os.path.relpath(os.getcwd(),root)
         env = sorted((k,v) for k,v in os.environ.items() if not VOLATILE.fullmatch(k))
         extra = settings.get("inputs",[])
+        if not isinstance(extra,list) or not all(isinstance(g,str) for g in extra):
+            return None
         all_raw = raw_files(root,extra)
         # Fast post-run verification: if raw files, cwd, env, and settings are identical, the key is identical.
         if (snapshot is not None and snapshot.get("key")

@@ -37,6 +37,10 @@ class Session:
         self.current = digest(json.dumps(db.files,sort_keys=True))
         self.state = None
 
+    @staticmethod
+    def _str_list(value):
+        return [x for x in value if isinstance(x,str)] if isinstance(value,list) else []
+
     def _load(self):
         row = self.db.db.execute("SELECT state FROM sessions WHERE id=?", (self.key,)).fetchone()
         try:
@@ -45,12 +49,21 @@ class Session:
                 state = {}
         except (ValueError,TypeError):
             state = {}
+        edits = self._str_list(state.get("edits"))
+        focus = state["focus"] if isinstance(state.get("focus"),str) else ""
+        nxt = state["next"] if isinstance(state.get("next"),str) else ""
         if state.get("version")!=self.current:
-            state = dict(version=self.current,reads={},failed=[],edits=state.get("edits",[]) if isinstance(state.get("edits"),list) else [],
-                         focus=state.get("focus","") if isinstance(state.get("focus"),str) else "",
-                         next=state.get("next","") if isinstance(state.get("next"),str) else "",
-                         facts=[],calls=0,suppressed=0)
-        return state
+            return dict(version=self.current,reads={},failed=[],edits=edits,
+                        focus=focus,next=nxt,facts=[],calls=0,suppressed=0)
+        raw_reads = state.get("reads")
+        reads = ({k:v for k,v in raw_reads.items() if isinstance(k,str) and isinstance(v,str)}
+                 if isinstance(raw_reads,dict) else {})
+        calls = state.get("calls")
+        suppressed = state.get("suppressed")
+        return dict(version=self.current,reads=reads,failed=self._str_list(state.get("failed")),
+                    edits=edits,focus=focus,next=nxt,facts=self._str_list(state.get("facts")),
+                    calls=calls if type(calls) is int and calls>=0 else 0,
+                    suppressed=suppressed if type(suppressed) is int and suppressed>=0 else 0)
 
     def update(self,a,result,*,complete):
         self.db.db.execute("BEGIN IMMEDIATE")
@@ -79,7 +92,8 @@ class Session:
             elif a.op in ("get","range","context","pack","search","text","plan","refs"):
                 s["calls"] = s.get("calls",0)+1
                 label = (a.op+" "+" ".join(a.args))[:120]
-                if "absent" in result.splitlines():
+                lines = result.splitlines()
+                if lines==["absent"] or (a.op=="refs" and len(lines)==2 and lines[1]=="absent"):
                     s["failed"] = (s["failed"]+[label])[-6:]
                 elif complete:
                     # Legacy keys could represent evidence clipped by the outer frame.

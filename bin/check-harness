@@ -87,6 +87,16 @@ def strip_jsonc_comments(text):
             while i < n and text[i] != "\n":
                 i += 1
             continue
+        if c == "/" and i + 1 < n and text[i + 1] == "*":
+            i += 2
+            while i < n and not (text[i] == "*" and i + 1 < n and text[i + 1] == "/"):
+                if text[i] == "\n":
+                    out.append("\n")
+                i += 1
+            if i >= n:
+                raise ValueError("unclosed block comment")
+            i += 2
+            continue
         out.append(c)
         i += 1
     return "".join(out)

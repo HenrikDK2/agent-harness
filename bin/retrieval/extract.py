@@ -67,7 +67,7 @@ def extract(data: bytes, lang: str) -> tuple[str,str]:
                            "epub":r".*\.x?html?"}[lang]
                 names = [n for n in archive.namelist() if re.fullmatch(pattern,n,re.I)]
                 if lang=="pptx":
-                    names.sort(key=lambda n:int(re.findall(r"\d+",n)[-1]))
+                    names.sort(key=lambda n: (len(d := re.findall(r"\d+", n)[-1].lstrip("0")), d))
                 remaining = MAX
                 for name in names:
                     try:

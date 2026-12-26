@@ -6,8 +6,10 @@ import re
 
 _NODE_BAD_LONG = ("--require","--import","--loader","--experimental-loader",
                   "--env-file","--test-reporter","--eval","--print",
-                  "--check","--conditions")
+                  "--check","--conditions","--redirect-warnings","--test-reporter-destination")
 _NODE_BAD_SHORT = ("-r","-e","-p","-c","-C")
+_ANSI = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]|[\x00-\x08\x0b-\x1f\x7f]")
+_CTRL = str.maketrans("","","".join(chr(c) for c in (*range(0,9),*range(11,32),127)))
 
 
 def adapter(argv: list[str]) -> str:
@@ -15,8 +17,8 @@ def adapter(argv: list[str]) -> str:
     if args[:1]==["cargo"] and len(args)>1:
         cargo_opts = args[2:args.index("--",2)] if "--" in args[2:] else args[2:]
         for arg in cargo_opts:
-            if arg=="-h" or arg.startswith(("--config","--manifest","--target-dir","--lockfile","--no-run",
-                                            "--help","--version","--fix","--artifact-dir","--out-dir","-Z","-C","+","@")):
+            if arg in ("-h","-V") or arg.startswith(("--config","--manifest","--target-dir","--lockfile","--no-run",
+                                            "--help","--version","--fix","--artifact-dir","--out-dir","--timings","-Z","-C","+","@")):
                 return ""
         if args[1]=="test":
             return "cargo-test"
@@ -36,9 +38,10 @@ def adapter(argv: list[str]) -> str:
     if args[:2]==["node","--test"]:
         node_opts = args[2:args.index("--",2)] if "--" in args[2:] else args[2:]
         for arg in node_opts:
+            flag = arg.split("=",1)[0].replace("_","-")
             if (arg.startswith(_NODE_BAD_SHORT)
-                    or arg.startswith(("--env-file-","--test-reporter-"))
-                    or any(arg==f or arg.startswith(f+"=") for f in _NODE_BAD_LONG)):
+                    or flag.startswith(("--env-file","--test-reporter"))
+                    or flag in _NODE_BAD_LONG):
                 return ""
         return "tap"
     if args[:3]==["python3","-m","unittest"]:
@@ -101,7 +104,7 @@ def excerpt(lines: list[str], headlines: list[int]) -> list[str]:
 
 def summary(path: Path, kind: str, meta: dict[str,object]) -> list[str]:
     raw_text = path.read_bytes().decode(errors="replace")
-    clean_text = re.sub(r"\x1b\[[\d;]*m","",raw_text) if "\x1b[" in raw_text else raw_text
+    clean_text = _ANSI.sub("",raw_text) if "\x1b" in raw_text else raw_text.translate(_CTRL)
     lines = clean_text.splitlines()
     failures = [i for i,s in enumerate(lines)
                 if re.search(r"(?i)^\s*(?:error\b|fail(?:ed|ure)?\b|not ok\b|fatal:)|\b[1-9]\d* failed\b",s)]
@@ -123,11 +126,11 @@ def summary(path: Path, kind: str, meta: dict[str,object]) -> list[str]:
         except (ValueError,RecursionError):
             count = 0
     elif kind=="nextest":
-        match = re.search(r"Summary\s+.*?(\d+) tests? run: (\d+) passed, 0 skipped\s*$",clean_text)
+        match = re.search(r"Summary\s+.*?(\d{1,18}) tests? run: (\d{1,18}) passed, 0 skipped\s*$",clean_text)
         if match and match[1]==match[2] and sum(s.lstrip().startswith("Summary") for s in lines)==1:
             count = int(match[1])
     elif kind=="tap":
-        totals = re.findall(r"(?m)^# (tests|pass|fail|cancelled|skipped|todo) (\d+)$",clean_text)
+        totals = re.findall(r"(?m)^# (tests|pass|fail|cancelled|skipped|todo) (\d{1,18})$",clean_text)
         values = dict(totals)
         if len(totals)==len(values)==6 and all(values[k]=="0" for k in ("fail","cancelled","skipped","todo")):
             if values["tests"]==values["pass"]:
@@ -135,7 +138,7 @@ def summary(path: Path, kind: str, meta: dict[str,object]) -> list[str]:
                 if not meta["exit"]:
                     failures = [i for i in failures if lines[i].lstrip().startswith("not ok")]
     elif kind=="unittest":
-        match = re.search(r"Ran (\d+) tests? in [\d.]+s\s+OK\s*$",clean_text)
+        match = re.search(r"Ran (\d{1,18}) tests? in [\d.]+s\s+OK\s*$",clean_text)
         if match and len(re.findall(r"(?m)^Ran ",clean_text))==1:
             count = int(match[1])
     status = "TIMEOUT" if meta["timeout"] else "FAILED" if meta["exit"] or failures else "PASS" if count else "UNKNOWN"

@@ -1,9 +1,11 @@
 """Private worktree/session artifacts. Publish only verified immutable pairs."""
+import errno
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import stat
 from store import cache_home, digest, git
 from pages import page, physical
 
@@ -82,7 +84,9 @@ def load(folder,key,*,sealed=False):
         raise ValueError("incomplete or changed artifact") from None
     raw = folder/(key+".raw")
     try:
-        valid_hash = isinstance(meta,dict) and meta.get("id")==key and meta.get("complete") is True and checksum(raw)==meta.get("hash")
+        valid_hash = (isinstance(meta,dict) and meta.get("id")==key and meta.get("complete") is True
+                      and type(meta.get("lines")) is int and meta["lines"]>=0
+                      and checksum(raw)==meta.get("hash"))
     except FileNotFoundError:
         valid_hash = False
     if not valid_hash:
@@ -127,7 +131,19 @@ def archived(a,op,args):
     needle = args[0].casefold() if op=="find" else ""
     found = False
     torn = 0
-    with path.open("rb") as stream:
+    try:
+        fd = os.open(path,os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError as error:
+        if error.errno==errno.ELOOP:
+            raise ValueError("not a regular file") from None
+        raise
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError("not a regular file")
+    except BaseException:
+        os.close(fd)
+        raise
+    with os.fdopen(fd,"rb") as stream:
         for raw in stream:
             # A torn unrelated row must not strand a later confirmed receipt.
             if wanted and digest(raw)[:32]!=wanted:
@@ -144,7 +160,7 @@ def archived(a,op,args):
             if row.get("sessionID")!=session or row.get("worktree")!=root:
                 continue
             key = wanted or digest(raw)[:32]
-            text = raw.decode().strip() if profile else row.get("output")
+            text = raw.decode(errors="replace").strip() if profile else row.get("output")
             ts = row.get("ts")
             bad_ts = op=="list" and (isinstance(ts,bool) or not isinstance(ts,(int,float,str)))
             if not isinstance(text,str) or bad_ts:
@@ -152,12 +168,16 @@ def archived(a,op,args):
                     raise ValueError("invalid record output")
                 torn += 1
                 continue
+            text = text.encode("utf-8","replace").decode("utf-8")
             lines = physical(text)
             partial = not profile and row.get("capture")=="partial"
             capture = "" if profile else " capture=partial" if partial else " capture=host"
             if op=="list":
                 found = True
-                yield f'{key} {row["ts"]} {row.get("tool","step")} lines={len(lines)}{capture}'
+                tool_raw = row.get("tool","step")
+                tool = re.sub(r"[\x00-\x1f\x7f]+"," ",(tool_raw if isinstance(tool_raw,str) else str(tool_raw)).encode("utf-8","replace").decode("utf-8"))
+                ts_out = re.sub(r"[\x00-\x1f\x7f]+"," ",ts.encode("utf-8","replace").decode("utf-8")) if isinstance(ts,str) else ts
+                yield f'{key} {ts_out} {tool} lines={len(lines)}{capture}'
             elif op=="read":
                 spans = bounds(args[1:],len(lines),"record")
                 if partial:

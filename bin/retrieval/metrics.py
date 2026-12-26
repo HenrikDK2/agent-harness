@@ -7,12 +7,13 @@ import sys
 import usage
 
 SESSIONS = 20
+MAX_INT = 10**18
 
 
 def as_int(val):
     if val is None:
         return 0, False
-    if type(val) is int and val >= 0:
+    if type(val) is int and 0 <= val <= MAX_INT:
         return val, False
     return 0, True
 
@@ -33,7 +34,7 @@ def load_jsonl(path):
                     rows.append(obj)
                 else:
                     skipped += 1
-            except json.JSONDecodeError:
+            except (json.JSONDecodeError, ValueError, RecursionError):
                 skipped += 1
     return rows, skipped
 
@@ -287,7 +288,7 @@ def main():
             if not isinstance(d, dict):
                 continue
             it = d.get("items")
-            if type(it) is int and it > 0:
+            if type(it) is int and 0 < it <= MAX_INT:
                 item_counts.append(it)
     if item_counts:
         avg_items = sum(item_counts) / len(item_counts)

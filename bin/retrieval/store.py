@@ -116,9 +116,33 @@ class Damaged(ValueError):
 
     def repair(self):
         self.db.db.rollback()
+        bad = {self.key} if self.key else set()
+        sample = {}
+        for path, info in self.db.files.items():
+            if "key" in info and info["key"] not in sample:
+                sample[info["key"]] = (path, info)
+        keys = list(sample)
+        for start in range(0, len(keys), CACHE_CHUNK):
+            chunk = keys[start:start + CACHE_CHUNK]
+            marks = ",".join("?" * len(chunk))
+            rows = dict(self.db.db.execute(f"SELECT id, payload FROM cache WHERE id IN ({marks})", chunk))
+            for key in chunk:
+                if key in bad:
+                    continue
+                if key not in rows:
+                    bad.add(key)
+                    continue
+                try:
+                    self.db._decode_record(*sample[key], rows[key])
+                except Damaged:
+                    bad.add(key)
         self.db.db.execute("DELETE FROM manifests WHERE id=?", (self.db.key,))
-        self.db.db.execute("DELETE FROM cache WHERE id=?", (self.key,))
-        self.db.db.execute("DELETE FROM renditions WHERE id=?", (self.key,))
+        bad_list = list(bad)
+        for start in range(0, len(bad_list), CACHE_CHUNK):
+            chunk = bad_list[start:start + CACHE_CHUNK]
+            marks = ",".join("?" * len(chunk))
+            self.db.db.execute(f"DELETE FROM cache WHERE id IN ({marks})", chunk)
+            self.db.db.execute(f"DELETE FROM renditions WHERE id IN ({marks})", chunk)
         self.db.db.commit()
         self.db.db.close()
 
@@ -306,6 +330,23 @@ def workers(jobs, count):
                 pass
 
 
+def _valid_manifest(files):
+    if not isinstance(files, dict):
+        return False
+    for path, entry in files.items():
+        if not isinstance(path, str) or not isinstance(entry, dict):
+            return False
+        issue = entry.get("issue")
+        if not isinstance(issue, str):
+            return False
+        if "key" in entry:
+            if not all(isinstance(entry.get(k), str) for k in ("key", "lang", "hash", "oid")):
+                return False
+        elif not issue:
+            return False
+    return True
+
+
 class Store:
     def __init__(self, sha="", scope=""):
         root = Path(os.fsdecode(git("rev-parse", "--show-toplevel").removesuffix(b"\n"))).resolve()
@@ -326,7 +367,7 @@ class Store:
         row = self.db.execute("SELECT files FROM manifests WHERE id=?", (self.key,)).fetchone()
         try:
             self.files = json.loads(row[0]) if row else {}
-            if not isinstance(self.files, dict) or not all(isinstance(v, dict) for v in self.files.values()):
+            if not _valid_manifest(self.files):
                 raise ValueError
         except (ValueError, TypeError):
             row, self.files = None, {}    # the source files replace it
@@ -360,14 +401,14 @@ class Store:
         if single:
             new.pop(safe(single), None)
         pending = []
+        invalid = []
         dirs = OrderedDict() if not self.sha else None
         try:
             for path, oid in inventory(self.sha, single or self.scope):
                 if single and path != single:
                     raise ValueError("expected a single file")
                 if oid == "?":
-                    self._drop_raw(path)
-                    new[path] = {"issue": "name is not UTF-8"}
+                    invalid.append(path)
                 elif oid == "-":
                     self._drop_raw(path)
                     new[path] = {"issue": "oversize or non-file"}
@@ -391,6 +432,17 @@ class Store:
         oids = dict(pending)
         for path, raw in blobs(pending):
             self.add(new, path, raw, oids[path], check, force=bool(single))
+        for path in sorted(invalid):
+            if path not in new:
+                self._drop_raw(path)
+                new[path] = {"issue": "name is not UTF-8"}
+            else:
+                key_name = f"{path} (non-UTF-8)"
+                n = 2
+                while key_name in new:
+                    key_name = f"{path} (non-UTF-8 #{n})"
+                    n += 1
+                new[key_name] = {"issue": "name is not UTF-8"}
         changed = sorted(p for p in set(new) | set(self.files) if new.get(p) != self.files.get(p))
         if check:
             for path in changed:
@@ -501,8 +553,10 @@ class Store:
         info = self.files[path]
         if info["lang"] in BINARY:
             row = self.db.execute("SELECT body FROM renditions WHERE id=?",(info["key"],)).fetchone()
-            if not row or not isinstance(row[0],str):
+            if not row:
                 raise ValueError("missing rendition; invalidate and refresh")
+            if not isinstance(row[0],str):
+                raise ValueError("changed rendition; invalidate and refresh")
             checksum,sep,text = row[0].partition("\n")
             if not sep or checksum!=digest(text):
                 raise ValueError("changed rendition; invalidate and refresh")

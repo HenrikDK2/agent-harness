@@ -42,7 +42,7 @@ def sections(lines, lang):
     for i, line in enumerate(lines, 1):
         if lang == "markdown":
             if fence:
-                if re.fullmatch(r" {0,3}" + fence[0] + "{%d,}" % len(fence) + r"[ \t]*", line):
+                if re.fullmatch(r" {0,3}" + fence[0] + "{%d,}" % len(fence) + r"[ \t]*\r?", line):
                     fence = ""
                 continue
             mark = re.match(r" {0,3}(`{3,}|~{3,})", line)
@@ -61,7 +61,7 @@ def sections(lines, lang):
             title = re.sub(r"\s+#+$", "", m[2]).strip()
         elif i < len(lines) and line.strip() and lang in ("markdown", "rst"):
             underline = lines[i].strip()
-            if not re.fullmatch(r"([=\-])\1*" if lang == "markdown" else r"""([=\-~^":+#*])\1{2,}""", underline):
+            if not re.fullmatch(r"([=\-])\1+" if lang == "markdown" else r"""([=\-~^":+#*])\1{2,}""", underline):
                 continue
             level = (1 if underline[0] == "=" else 2) if lang == "markdown" else levels.setdefault(underline[0], len(levels)+1)
             title = line.strip()
@@ -211,18 +211,54 @@ DECL = re.compile(r"^\s*(?:(?:pub(?:\([^)]*\))?|async|export|default|unsafe|stat
                   r"(fn|func|function|class|type|struct|interface|enum|trait|impl|const|mod|var|let|def|static)"
                   r"\b(?:<[^>]*>)?\s+(?:\([^)]*\)\s*)?([a-zA-Z_$][\w$]*)")
 IMPORT = re.compile(r"^\s*(?:pub\s+)?(?:use|import|from|require)\b(.*)")
-CALL = re.compile(r"(\b[\w.]+(?:::\w+)*)\s*!?\(")
+CALL = re.compile(r"(?<![\w.:])\.?(\w+(?:\.\w+)*(?:::\w+)*)\s*!?\(")
+
+
+def _strip_strings(line, script):
+    quotes = ('"', "'", "`") if script else ('"',)
+    out = []
+    dead = None
+    i, n = 0, len(line)
+    while i < n:
+        ch = line[i]
+        if ch == "/" and i + 1 < n and line[i + 1] == "/":
+            break
+        if ch in quotes:
+            seen = dead.get(ch) if dead else None
+            j = i + 1
+            walked = []
+            closed = False
+            while j < n:
+                if seen and j in seen:
+                    break
+                walked.append(j)
+                cj = line[j]
+                if cj == "\\":
+                    j += 2
+                    continue
+                if cj == ch:
+                    i = j + 1
+                    closed = True
+                    break
+                j += 1
+            if closed:
+                continue
+            if dead is None:
+                dead = {}
+            dead.setdefault(ch, set()).update(walked)
+        out.append(ch)
+        i += 1
+    return "".join(out)
 
 
 def lexical(lines, lang):
     rows, edges, stack, depth, unbalanced = [], [], [], 0, False
     script = lang in ("ts","js")
-    strings = re.compile(r'"(?:\\.|[^"\\])*"'+(r"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`" if script else "")+"|//.*")
     # Open ( and [ in the current declaration. Only JS and TS need them: their
     # parameters and initializers span lines and often have no closing semicolon.
     nest = 0
     for i, line in enumerate(lines, 1):
-        code = strings.sub('', line)
+        code = _strip_strings(line, script)
         owner = stack[-1][1]["q"] if stack else ""
         imp = IMPORT.match(line)
         if imp:
@@ -257,9 +293,11 @@ def lexical(lines, lang):
                 edges.append((owner, "base", m[2] if kind == "impl" else base[1], i))
             if script and kind in ("var","let","const","type","function") or "{" in code or kind not in ("var","let","const","static","type") and not code.rstrip().endswith((";", ",")):
                 stack.append((depth, row))
-        for call in CALL.finditer(code, m.end() if m else 0):
-            if call[1] not in ("if", "for", "while", "match", "pub"):
-                edges.append((owner, "call", call[1], i))
+        start = m.end() if m else 0
+        if "(" in code[start:]:
+            for call in CALL.finditer(code, start):
+                if call[1] not in ("if", "for", "while", "match", "pub"):
+                    edges.append((owner, "call", call[1], i))
         depth += code.count("{") - code.count("}")
         if depth < 0:
             unbalanced = True

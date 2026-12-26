@@ -83,6 +83,14 @@ def rates(model,context,ttl=None):
     return usage.rates(model,context,ttl)
 
 
+MAX_INT = 10**18
+
+
+def _counters(row):
+    values = usage.counters(row)
+    return values if values and all(v<=MAX_INT for v in values) else None
+
+
 class Carry:
     """What one token costs from the step that first sends it until a compaction drops it."""
     def __init__(self,steps):
@@ -91,7 +99,8 @@ class Carry:
         following = 0.0
         for i in range(len(rows)-1,-1,-1):
             row = rows[i]
-            context = row.get("context") if type(row.get("context")) is int else 0
+            raw_ctx = row.get("context")
+            context = raw_ctx if type(raw_ctx) is int and 0<=raw_ctx<=MAX_INT else 0
             rate = rates(row.get("model"),context,row.get("cacheTtl"))
             known = rate is not None and rate[3] is not None and following is not None
             self.times.append(usage.seconds(row))
@@ -115,7 +124,10 @@ def idle(steps):
     for row,kind,_ in usage.walk(steps):
         if kind!="idle":
             continue
-        fresh,read,write = usage.counters(row)
+        values = _counters(row)
+        if values is None:
+            continue
+        fresh,read,write = values
         rate = rates(row.get("model"),fresh+read+write,row.get("cacheTtl"))
         if not usage.spike("warm",row):
             continue
@@ -131,7 +143,7 @@ def ceiling(steps,limit,kept):
     """Replay one session's context growth, compacting at limit. Reading, writing and summaries only."""
     context,total,compactions,previous = 0,0.0,0,None
     for row in steps:
-        values = usage.counters(row)
+        values = _counters(row)
         if values is None:
             continue
         real = sum(values)
@@ -161,14 +173,22 @@ def load(folder,pattern="*.jsonl"):
             for line in file:
                 try:
                     row = json.loads(line)
-                except ValueError:
+                except (json.JSONDecodeError,ValueError,RecursionError):
                     continue
                 if not isinstance(row,dict):
                     continue
                 output = row.get("output")
-                row["size"] = len(output.encode()) if isinstance(output,str) else None
-                row["mark"] = hash(output) if isinstance(output,str) else None
-                if row.get("tool")!="read":
+                if isinstance(output,str):
+                    encoded = output.encode("utf-8","replace")
+                    row["size"] = len(encoded)
+                    row["mark"] = hash(output)
+                    if row.get("tool")=="read":
+                        row["output"] = encoded.decode("utf-8")
+                    else:
+                        row.pop("output",None)
+                else:
+                    row["size"] = None
+                    row["mark"] = None
                     row.pop("output",None)
                 sessions[row.get("sessionID") if isinstance(row.get("sessionID"),str) else "unknown"].append(row)
     return sessions

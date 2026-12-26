@@ -63,13 +63,26 @@ def stop(proc):
     proc.wait()
 
 
+def _child_env(argv):
+    cmd = os.path.basename(argv[0]) if argv else ""
+    strip = ()
+    if cmd=="node":
+        strip = ("NODE_OPTIONS",)
+    elif cmd in ("python3","python"):
+        strip = ("PYTHONSTARTUP","PYTHONINSPECT","PYTHONUSERBASE")
+    if not strip or not any(k in os.environ for k in strip):
+        return None
+    return {k:v for k,v in os.environ.items() if k not in strip}
+
+
 def stream(argv,out,seconds,meta,*,own=True,echo=None):
     h = hashlib.sha256()
     size = lines = 0
     last = b""
     end = time.monotonic()+seconds
     with selectors.DefaultSelector() as selector, subprocess.Popen(
-            argv,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,start_new_session=own) as proc:
+            argv,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,
+            start_new_session=own,env=_child_env(argv)) as proc:
         try:
             selector.register(proc.stdout,selectors.EVENT_READ)
             while True:

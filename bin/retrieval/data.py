@@ -2,17 +2,51 @@
 from itertools import islice
 import csv
 import json
+import math
 from pathlib import Path
 import re
 import sqlite3
 import time
 
 MAX_LOAD = 50_000_000
+MAX_SQL_LENGTH = 16_000_000
 SECONDS = 20
 CELL = 200
 INT = re.compile(r"[+-]?(?:0|[1-9]\d{0,17})")
 FLOAT = re.compile(r"[+-]?(?:(?:0|[1-9]\d*)(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?")
 DATE = re.compile(r"\d{4}-\d\d-\d\d(?:[T ]\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:?\d\d)?)?")
+
+
+def _safe_int(raw):
+    return raw if len(raw)>4000 else int(raw)
+
+
+def _int_text(value):
+    if isinstance(value,int) and not isinstance(value,bool):
+        try:
+            return str(value)
+        except ValueError:
+            return f"<{value.bit_length()}-bit int>"
+    return str(value)
+
+
+def _is_select(sql):
+    i, n = 0, len(sql)
+    while i<n:
+        if sql[i].isspace():
+            i += 1
+        elif sql.startswith("--",i):
+            nl = sql.find("\n",i+2)
+            i = n if nl==-1 else nl+1
+        elif sql.startswith("/*",i):
+            end = sql.find("*/",i+2)
+            if end==-1:
+                return False
+            i = end+2
+        else:
+            break
+    word = re.match(r"[A-Za-z_]+",sql[i:])
+    return bool(word and word[0].upper() in ("SELECT","WITH"))
 
 
 def printable(text):
@@ -31,7 +65,7 @@ def cell(value):
         return "NULL"
     if isinstance(value,bytes):
         return f"<{len(value)} bytes>"
-    text = str(value)
+    text = _int_text(value)
     if text in ("","NULL"):
         return json.dumps(text)
     text = text.replace("\\","\\\\").replace("\t","\\t").replace("\r","\\r").replace("\n","\\n").replace("\0","\\0")
@@ -104,6 +138,8 @@ class Column:
         except (ValueError,OverflowError):
             return
         # Ranges stay meaningful only while every value compares the same way.
+        if isinstance(key,float) and math.isnan(key):
+            return
         if first:
             self.low = self.high = key
         elif isinstance(key,str)!=isinstance(self.low,str):
@@ -124,9 +160,9 @@ class Column:
             text += f" null={self.nulls}"
         if self.kinds:
             text += f" distinct={len(self.values)}{'+' if self.capped else ''}"
-            if len(self.values)<=6 and not self.capped and all(len(str(v))<=30 for v in self.values):
+            if len(self.values)<=6 and not self.capped and all(len(_int_text(v))<=30 for v in self.values):
                 text += " values="+", ".join(sorted(cell(v) for v in self.values))
-            else:
+            elif self.low is not None:
                 text += f" range={cell(self.low)[:60]} … {cell(self.high)[:60]}"
         return text
 
@@ -174,7 +210,7 @@ def json_rows(path):
         if path.suffix.lower()==".json":
             if path.stat().st_size>MAX_LOAD:
                 raise ValueError(f"over {MAX_LOAD//1_000_000} MB; convert it to JSONL")
-            value = json.load(file)
+            value = json.load(file,parse_int=_safe_int)
             if not isinstance(value,list):
                 raise ValueError("JSON must be an array of objects; use read")
             yield from ((i,v) for i,v in enumerate(value,1))
@@ -182,7 +218,7 @@ def json_rows(path):
         for i,line in enumerate(file,1):
             if line.strip():
                 try:
-                    yield i,json.loads(line)
+                    yield i,json.loads(line,parse_int=_safe_int)
                 except (ValueError,RecursionError):
                     yield i,None
 
@@ -268,7 +304,7 @@ def load(path):
         if from_text:
             return lambda v: v if v!="" else None
         return lambda v: (json.dumps(v,ensure_ascii=False) if isinstance(v,(dict,list)) else
-                          str(v) if isinstance(v,int) and not -2**63<=v<2**63 else printable(v) if isinstance(v,str) else v)
+                          _int_text(v) if isinstance(v,int) and not -2**63<=v<2**63 else printable(v) if isinstance(v,str) else v)
     converters = [convert(i) for i in range(len(unique))]
     db = sqlite3.connect(":memory:")
     db.execute("CREATE TABLE data ("+",".join(map(quote,unique))+")")
@@ -285,13 +321,16 @@ def sqlite_uri(path):
         return None
     # Opening a WAL database creates helper files beside it, even read-only. Without a
     # -wal file nobody has it open for writing, so it can be read as a plain file.
-    idle = 2 in head[18:20] and not path.with_name(path.name+"-wal").exists()
-    return path.resolve().as_uri()+("?immutable=1" if idle else "?mode=ro")
+    real = path.resolve()
+    idle = 2 in head[18:20] and not real.with_name(real.name+"-wal").exists()
+    return real.as_uri()+("?immutable=1" if idle else "?mode=ro")
 
 
 def query(db,sql,limit):
+    if not _is_select(sql):
+        raise ValueError("read-only: --sql takes one SELECT")
     db.set_authorizer(allow)
-    db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH,2*MAX_LOAD)
+    db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH,MAX_SQL_LENGTH)
     deadline = time.monotonic()+SECONDS
     db.set_progress_handler(lambda: time.monotonic()>deadline,10000)
     try:
@@ -299,7 +338,13 @@ def query(db,sql,limit):
         if cursor.description is None:
             raise ValueError("--sql takes one SELECT")
         yield "\t".join(cell(c[0]) for c in cursor.description)
-        rows = list(islice(cursor,limit+1))
+        formatted = []
+        more = False
+        for i,row in enumerate(islice(cursor,limit+1)):
+            if i==limit:
+                more = True
+                break
+            formatted.append("\t".join(map(cell,row)))
     except sqlite3.Warning as error:
         raise ValueError(str(error)) from None
     except sqlite3.DatabaseError as error:
@@ -309,11 +354,10 @@ def query(db,sql,limit):
         elif text=="interrupted":
             text = f"query stopped after {SECONDS} seconds"
         raise ValueError(text) from None
-    for row in rows[:limit]:
-        yield "\t".join(map(cell,row))
-    if len(rows)>limit:
+    yield from formatted
+    if more:
         yield f"more rows: --limit up to 400, or LIMIT/OFFSET ({limit} shown)"
-    elif not rows:
+    elif not formatted:
         yield "no rows"
 
 
@@ -344,14 +388,17 @@ def describe(path,db=None):
         return allow(action,name,extra,database,trigger)
     db.set_authorizer(allow_describe)
     db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH,1_000_000)
+    deadline = time.monotonic()+SECONDS
+    db.set_progress_handler(lambda: time.monotonic()>deadline,10000)
     for name,sort in db.execute("SELECT name,type FROM sqlite_master WHERE type IN ('table','view') "
                                 "AND name NOT LIKE 'sqlite_%' ORDER BY name").fetchall():
-        deadline = time.monotonic()+SECONDS
-        db.set_progress_handler(lambda d=deadline: time.monotonic()>d,10000)
-        try:
-            count = f"{db.execute('SELECT count(*) FROM '+quote(name)).fetchone()[0]} rows"
-        except sqlite3.DatabaseError as error:
-            count = f"rows unknown ({error})"
+        if sort=="view":
+            count = "view"
+        else:
+            try:
+                count = f"{db.execute('SELECT count(*) FROM '+quote(name)).fetchone()[0]} rows"
+            except sqlite3.DatabaseError as error:
+                count = f"rows unknown ({error})"
         yield f"{sort} {cell(name)}: {count}"
         try:
             columns = db.execute("SELECT * FROM pragma_table_info(?)",(name,)).fetchall()

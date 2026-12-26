@@ -14,9 +14,8 @@ def private():
     parent = os.path.join(base,"agent-peek")
     path = os.path.join(parent,"pyc")
     try:
-        os.makedirs(parent,0o700,exist_ok=True)
-        os.makedirs(path,0o700,exist_ok=True)
         for folder in (parent,path):
+            os.makedirs(folder,0o700,exist_ok=True)
             info = os.lstat(folder)
             if info.st_uid!=os.geteuid() or info.st_mode & 0o170022 != 0o040000:
                 return None

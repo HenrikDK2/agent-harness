@@ -18,6 +18,8 @@ def page(rows: Iterable[str], offset: int, limit: int, budget: int, machine: boo
             return len(json.dumps(line, ensure_ascii=False).encode())  # quotes cost as much as escaped LF
         return len(line.encode()) + 1
 
+    if limit <= 0:
+        return
     if machine:
         budget -= len(b'{"text":"","truncated":false}\n')
     if column < 0:

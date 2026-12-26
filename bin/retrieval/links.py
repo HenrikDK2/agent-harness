@@ -38,7 +38,7 @@ def links(db, items, op, target):
     references = {}
     for path in paths:
         lines = sources[path] = db.source(path)
-        references[path] = {m[1].casefold(): m[2] for line in lines if (m := REF_DEF.match(line))}
+        references[path] = {m[1].casefold(): m[2] for line in lines if (m := REF_DEF.match(line.rstrip("\r")))}
     fences = {}
     yield "heuristic Markdown links; missing links do not rule out impact"
     for r in sections:
@@ -56,7 +56,7 @@ def links(db, items, op, target):
                 fence = mark[1]
                 fence_close = fences.get(fence)
                 if fence_close is None:
-                    fence_close = fences[fence] = re.compile(r" {0,3}" + fence[0] + r"{%d,}[ \t]*" % len(fence))
+                    fence_close = fences[fence] = re.compile(r" {0,3}" + fence[0] + r"{%d,}[ \t]*\r?" % len(fence))
                 continue
             destinations = [a or b for a, b in INLINE_LINK.findall(line)]
             for label, ref in REF_LINK.findall(line):
@@ -65,8 +65,9 @@ def links(db, items, op, target):
             for dest in destinations:
                 if SCHEME.match(dest):
                     continue
-                relative, _, fragment = unquote(dest).partition("#")
-                relative = relative.split("?", 1)[0]
+                raw_rel, _, raw_frag = dest.partition("#")
+                relative = unquote(raw_rel.split("?", 1)[0])
+                fragment = unquote(raw_frag)
                 if relative.startswith("/"):
                     file = posixpath.normpath(relative.lstrip("/"))
                 else:

@@ -3,11 +3,16 @@ import {createRequire} from "node:module"
 import {execFileSync} from "node:child_process"
 import {createHash} from "node:crypto"
 import {readFileSync} from "node:fs"
-import {relative} from "node:path"
+import {isAbsolute,relative} from "node:path"
 
 const [modulePath,...rawFiles] = process.argv.slice(2)
 const cwd = process.cwd()
-const files = rawFiles.map(f => relative(cwd,f))
+const files = rawFiles.map(f => {
+  const rel = relative(cwd,f)
+  if (!rel || rel === ".." || rel.startsWith("../") || isAbsolute(rel))
+    throw Error(`file outside repository: ${f}`)
+  return rel
+})
 const fileSet = new Set(files)
 if (!files.length) throw Error("use clean checkout and explicit files")
 const ts = createRequire(import.meta.url)(modulePath)
