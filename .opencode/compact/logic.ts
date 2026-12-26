@@ -318,19 +318,18 @@ export function firstDelivery(
   const commitLog = tool === "shell" && metadata?.exit === 0 && typeof command === "string" && GIT_COMMIT_LOG_RE.test(command)
   const isLogCmd = commitLog && /\blog --oneline\b/.test(command)
   const skipDiag = commitLog && (!isLogCmd || isOnelineLog(text))
-  if ((tool === "read" || lookup && agentRead) && coveringRead) {
-    const covers = typeof coveringRead === "string" ? [coveringRead] : coveringRead
+  const covers = typeof coveringRead === "string" ? [coveringRead] : coveringRead
+  if ((tool === "read" || lookup && agentRead) && covers) {
     for (const cover of covers) {
       const sub = retainedTail(text, cover, recover, agentRead)
       if (sub) return sub
     }
-    const overlap = tool === "read" && trimOverlapRead(text, covers, recover)
-    if (overlap) return overlap
   }
   if (tool === "read" && diffBase && diffStreak < MAX_DIFF_STREAK && text.length >= DIFF_STUB_MIN_CHARS) {
     const stub = unifiedDiffStub(text, diffBase, recover)
     if (stub) return stub
   }
+  if (tool === "read" && covers) return trimOverlapRead(text, covers, recover)
   if (tool !== "shell" || text.length < MASK_MIN_CHARS || metadata?.exit !== 0 || typeof command !== "string") return
   if ((!skipDiag && DIAGNOSTIC.test(text)) || (!commitLog && !GIT_LIST_RE.test(command))) return
   const summary = `${text.slice(0,200)}\n[… ${text.length} chars total; ${recover} …]\n${text.slice(-160)}`
@@ -398,8 +397,8 @@ export function parseAgentRead(command: unknown, text: string): NumberedRead | u
 }
 
 /** Represent verified shell rows in the same format as a native cover. */
-export function numberedCover(page: NumberedRead, file: string): string {
-  return `Read file ${file}, lines ${page.start}-${page.end}\n` +
+export function numberedCover(page: NumberedRead): string {
+  return `Read file ${page.path}, lines ${page.start}-${page.end}\n` +
     page.raw.map((line,i) => `${page.start+i}: ${line}`).join("\n")
 }
 
@@ -550,7 +549,8 @@ function unifiedDiffStub(text: string, prior: string, recover: string): string |
   let suffix = 0
   const maxSuffix = Math.min(base.raw.length - prefix, curr.raw.length - prefix)
   while (suffix < maxSuffix && base.raw[base.raw.length - 1 - suffix] === curr.raw[curr.raw.length - 1 - suffix]) suffix++
-  if (prefix === base.raw.length && prefix === curr.raw.length) return
+  // Pure extensions use trimOverlapRead to show new numbered rows verbatim.
+  if (prefix === base.raw.length) return
   const midA = base.raw.slice(prefix, base.raw.length - suffix)
   const midB = curr.raw.slice(prefix, curr.raw.length - suffix)
   const midOps = myersDiff(midA, midB)

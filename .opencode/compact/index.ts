@@ -16,9 +16,9 @@ import {
   extractToolOutput,
   isDiffStub,
   isExecTool,
+  hasPartialFlags,
   isMutatingTool,
   isToolFailure,
-  isWholeResult,
   nativeReadRange,
   parseNumberedRead,
   parseAgentRead,
@@ -738,7 +738,7 @@ export default Plugin.define({
       const raw = event.input ?? ("args" in event ? event.args : undefined)
       const input = raw && typeof raw === "object" ? raw as Record<string, unknown> : undefined
       const argsKey = safeArgsKey(input)
-      const diff = tool === "shell" && event.status === "completed" ? prepareDiff(input?.command,event.result) : undefined
+      const diff = isExecTool(tool) && event.status === "completed" ? prepareDiff(input?.command,event.result) : undefined
       if (diff) event.result = diff.result as typeof event.result
       const output = extractToolOutput(event)
       const failed = isToolFailure(event, output, isExecTool(tool), input?.command)
@@ -801,7 +801,7 @@ export default Plugin.define({
       try {
         const id = callID(event)
         const capture = captureKind(event,output)
-        const eligible = id && !failed && capture === "host" && event.status === "completed"
+        const eligible = id && !failed && capture === "host" && event.status === "completed" && !hasPartialFlags(event)
         const exit = (event.result as {metadata?:{exit?:unknown}})?.metadata?.exit
         const shell = eligible && tool === "shell" && exit === 0
         const command = shell && typeof input?.command === "string" ? input.command : undefined
@@ -817,7 +817,7 @@ export default Plugin.define({
         const key = file && input ? digest(parsed ? [file, parsed.start, parsed.end] : nativeReadRange(input)) :
           exact ? digest([tool, output]) : undefined
         const span = parsed && input && (agentRead || Object.keys(input).every(k => k === "path" || k === "offset" || k === "limit") &&
-          parsed.path === input.path && parsed.start === (input.offset ?? 1))
+          path.resolve(directory,parsed.path) === file && parsed.start === (input.offset ?? 1))
           ? {start:parsed.start, end:parsed.end} : undefined
         // Share one map across parallel appends. A compaction or invalidation
         // during the write must never put the discarded map back.
@@ -842,13 +842,13 @@ export default Plugin.define({
         const covers = span && !duplicate ? [...seen.values()].filter(entry =>
           entry.pathHash === pathHash && entry.cover && entry.span &&
           entry.span.start <= span.end && entry.span.end >= span.start) : []
-        const covering = covers.find(entry => entry.tool === "read" && (entry.span!.start === span!.start ||
-          entry.span!.start <= span!.start && entry.span!.end >= span!.end))
+        const covering = span && covers.find(entry => entry.tool === "read" && entry.span &&
+          (entry.span.start === span.start || entry.span.start <= span.start && entry.span.end >= span.end))
         // Match relative spellings only after verifying the resolved path hash.
         const visible = covers.map(entry => {
-          if (!agentRead && entry.tool === "read") return entry.cover!
-          const page = parseNumberedRead(entry.cover!)!
-          return numberedCover(page, parsed!.path)
+          const cover = entry.cover!
+          if (!parsed || !agentRead && entry.tool === "read") return cover
+          return cover.replace(/^Read file .+, lines /, () => `Read file ${parsed.path}, lines `)
         })
         const text = diff?.withReceipt?.(receipt) ?? firstDelivery(
           tool, input?.command, event.result, output, receipt,
@@ -940,13 +940,11 @@ export default Plugin.define({
             }
             const prevSha = sessionHarnessSha.get(sessionID)
             if (prevSha !== currentSha) {
+              setBounded(sessionHarnessSha, sessionID, currentSha)
               const entries = recentReads.get(sessionID)
               if (entries) for (const [key,entry] of entries) if (entry.policy) entries.delete(key)
             }
-            if (!prevSha) {
-              setBounded(sessionHarnessSha, sessionID, currentSha, MAX_SESSION_ENTRIES)
-            } else if (prevSha !== currentSha) {
-              setBounded(sessionHarnessSha, sessionID, currentSha, MAX_SESSION_ENTRIES)
+            if (prevSha && prevSha !== currentSha) {
               const changedRaw = await gitOutputAsync(resolvedHarnessDir, [
                 "diff",
                 "--name-only",
@@ -984,7 +982,7 @@ export default Plugin.define({
                 const previous = covers.get(entry.pathHash) ?? []
                 const disjoint = previous.filter(old => old.span!.end < span.start || old.span!.start > span.end)
                 const page = entry.command && parseAgentRead(entry.command,part.result.value)
-                entry.cover = page ? numberedCover(page, page.path) : part.result.value
+                entry.cover = page ? numberedCover(page) : part.result.value
                 disjoint.push(entry)
                 setBounded(covers, entry.pathHash, disjoint.slice(-MAX_COVERS_PER_FILE), MAX_COVER_FILES)
               }

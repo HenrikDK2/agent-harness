@@ -210,6 +210,8 @@ test("compact hunks apply with Git across split changes, literal headers and mis
   writeFileSync(file,original)
   execFileSync("git",["apply","-"],{cwd,input:patch})
   assert.equal(readFileSync(file,"utf8"),changed)
+  const trailing = "@@ -101,4 +101,4 @@\n-old\n+new\n one\n two\n three\n\\ No newline at end of file\n"
+  assert.ok(compactUnifiedDiff(raw+trailing,"full")?.includes(trailing))
   const deliver = (command:string,exit=0) => firstDelivery("shell",command,
     {content:[{type:"text",text:raw}],metadata:{exit,truncated:false}},raw,"a".repeat(32))
   assert.match(deliver("git show HEAD")!,/full: bin\/agent log read/)

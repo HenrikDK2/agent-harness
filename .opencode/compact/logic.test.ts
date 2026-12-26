@@ -552,3 +552,18 @@ test("exit 1 only means no matches for a plain bin/agent find with no diagnostic
     "bin/agent find x && pwd","bin/agent find x || false","bin/agent find x | false","bin/agent find $(exit 1)"])
     assert.equal(failed(command),true,command)
 })
+
+test("an insertion still yields a reversible diff, while a pure extension shows numbered new rows", () => {
+  const rows = rowsOf(80)
+  const base = numbered(100,rows)
+  const extension = deliver(numbered(100,[...rows,"new"]),base)
+  assert.ok(extension?.endsWith("\n180: new") && extension.includes("see latest retained"))
+  for (const index of [0,20,45,79]) {
+    const changed = [...rows]
+    changed.splice(index,0,"new")
+    const text = numbered(100,changed)+more(181)
+    const stub = deliver(text,base)
+    assert.ok(stub && isDiffStub(stub))
+    assert.equal(applyUnifiedDiffStub(base,stub),text)
+  }
+})

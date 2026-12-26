@@ -88,7 +88,7 @@ function finalStage(command: string): string | undefined {
 function diffArgs(command: unknown): string[] | undefined {
   if (typeof command !== "string") return
   const stage = finalStage(command)
-  if (!stage) return
+  if (!stage || stage.includes("$")) return
   const tokens = splitSingleCommand(stage)
   if (!tokens || tokens[0] !== "git") return
   let i = 1
@@ -135,6 +135,9 @@ export function compactUnifiedDiff(text: string, recover: string): string | unde
     let newStart = next
     let hunk = -1
     let previousChange = false
+    const bodyStart = index
+    const outputStart = out.length
+    let trailingMarker = false
     const finish = () => {
       if (hunk < 0) return
       out[hunk] = `@@ -${oldStart},${old-oldStart} +${newStart},${next-newStart} @@${header[5]}`
@@ -149,7 +152,8 @@ export function compactUnifiedDiff(text: string, recover: string): string | unde
       if (marker) index++
       const following = lines[index]?.[0]
       const beforeChange = (old + 1 < oldLimit || next + 1 < newLimit) && (following === "+" || following === "-")
-      if (changed || previousChange || beforeChange || marker) {
+      if (marker && !changed && !previousChange) trailingMarker = true
+      if (changed || previousChange || beforeChange) {
         if (hunk < 0) {
           oldStart = old
           newStart = next
@@ -167,6 +171,13 @@ export function compactUnifiedDiff(text: string, recover: string): string | unde
     }
     if (!changes) return
     finish()
+    // Never detach a no-newline marker from its row or invent a hunk
+    // containing only context. Keep that uncommon hunk intact.
+    if (trailingMarker) {
+      out.length = outputStart
+      out.push(line)
+      for (let i = bodyStart; i < index; i++) out.push(lines[i]!)
+    }
   }
   const compact = out.join("\n") + `\n[diff context trimmed to -U1; full: ${recover}]`
   const saved = bytes - Buffer.byteLength(compact)
