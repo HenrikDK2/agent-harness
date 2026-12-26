@@ -449,11 +449,24 @@ class CapturePerf(unittest.TestCase):
             _, bnd_out = summarize(bnd_p, pad_line * chunk_n + b"error[E0308]: bad\n  --> src/b.rs:5:1\n", code=1)
             self.assertTrue(any("src/b.rs:5:1" in row for row in bnd_out), bnd_out)
             long_p = t / "long_line.raw"
-            _, long_out = summarize(long_p, b"HEAD" + b"z" * 200_000, code=1)
+            import tracemalloc
+            long_p.write_bytes(b"HEAD" + b"z" * (4 * 1024 * 1024))
+            meta_long = dict(timeout=False, exit=1, argv=["cargo", "test"])
+            tracemalloc.start()
+            try:
+                long_out = cargo.summarize(long_p, meta_long)
+                _, peak_bytes = tracemalloc.get_traced_memory()
+            finally:
+                tracemalloc.stop()
             self.assertEqual(long_out, ["excerpt:", "1: HEAD" + "z" * 236])
+            # Streaming O(1) memory: 4 MiB single line must peak well under 2 MiB (fails on r2/r3/baseline).
+            self.assertLess(peak_bytes, 2 * 1024 * 1024, f"peak={peak_bytes}")
             mid_p = t / "long_mid.raw"
-            _, mid_out = summarize(mid_p, b"first\n" + b"MID" + b"y" * 200_000 + b"\nlast\n", code=1)
+            _, mid_out = summarize(mid_p, b"first\n" + b"MID" + b"y" * 300_000 + b"\nlast\n", code=1)
             self.assertEqual(mid_out, ["excerpt:", "1: first", "2: MID" + "y" * 237, "3: last"])
+            pan_p = t / "long_panic.raw"
+            _, pan_out = summarize(pan_p, b"a" * 300_000 + b"panicked at src/x.rs:1:1:\nboom\n", code=1)
+            self.assertEqual(pan_out, ["1: " + "a" * 240, "2: boom"])
 
             # 5. Digest fast-prefix skip preserves `failures:` suppression, ANSI-split sections,
             #    per-line OSC stripping, Unicode-indented Nextest lines, and bounds NOISE.match.
@@ -476,7 +489,8 @@ class CapturePerf(unittest.TestCase):
             rep_ansi = digest.report(ansi_split, ["cargo", "test"], 101, "a" * 32)
             self.assertFalse(any("test foo ... FAILED" in r for r in rep_ansi), rep_ansi)
             self.assertTrue(any("---- foo stdout ----" in r for r in rep_ansi), rep_ansi)
-            unclosed_osc = "\x1b]0;unclosed title\nerror[E0308]: mismatched types\n  --> src/lib.rs:1:1\n\x1b[0m\n"
+            # Unclosed OSC on line 1 with BEL (\x07) on a later line must NOT swallow line 2's diagnostic (fails on 6e8d0b7).
+            unclosed_osc = "\x1b]0;unclosed title\nerror[E0308]: mismatched types\n  --> src/lib.rs:1:1\n\x07\n"
             rep_osc = digest.report(unclosed_osc, ["cargo", "check"], 101, "a" * 32)
             self.assertTrue(any("error[E0308]: mismatched types" in r for r in rep_osc), rep_osc)
             uni_nextest = "\u00a0FAIL [0.1s] crate::t\n    boom\n\u2000Summary [0.1s] 1 test run: 0 passed, 1 failed\n"
@@ -638,16 +652,24 @@ class CapturePerf(unittest.TestCase):
                 self.assertIsNone(harness._fast_head_sha(str(symref)))
                 self.assertEqual(harness._git_head_fallback(str(symref)), sha2)
 
-                # 7. Malformed `.git` pointer missing mandatory space (`gitdir:/path`) must be rejected.
-                nospace = t / "gitdir_nospace"
-                nospace.mkdir()
-                (nospace / ".git").write_text(f"gitdir:{symref / '.git'}\n")
-                os.chdir(nospace)
-                self.assertIsNone(artifacts.fast_git_info())
-                self.assertIsNone(branch._fast_git_info())
-                self.assertIsNone(harness._fast_git_roots())
-                with patch.object(sys, "stderr", io.StringIO()):
-                    self.assertEqual(branch.main(["status"]), 2)
+                # 7. Malformed `.git` pointers (missing space or extra leading/trailing whitespace) must be rejected like Git.
+                target_git = symref / ".git"
+                for idx, raw_ptr in enumerate((
+                    f"gitdir:{target_git}\n",
+                    f"gitdir:  {target_git}\n",
+                    f"gitdir: \t{target_git}\n",
+                    f"gitdir: {target_git} \n",
+                    f"gitdir: {target_git}\t\n",
+                )):
+                    bad_ptr_dir = t / f"gitdir_bad_{idx}"
+                    bad_ptr_dir.mkdir()
+                    (bad_ptr_dir / ".git").write_text(raw_ptr)
+                    os.chdir(bad_ptr_dir)
+                    self.assertIsNone(artifacts.fast_git_info(), raw_ptr)
+                    self.assertIsNone(branch._fast_git_info(), raw_ptr)
+                    self.assertIsNone(harness._fast_git_roots(), raw_ptr)
+                    with patch.object(sys, "stderr", io.StringIO()):
+                        self.assertEqual(branch.main(["status"]), 2, raw_ptr)
             finally:
                 os.chdir(orig_cwd)
 

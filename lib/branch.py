@@ -181,12 +181,26 @@ def _fast_git_info():
                 return None
             git_dir = common_dir = dotgit
         elif mode == 0o100000:
-            ptr = _read_single_line_bytes(dotgit)
-            if ptr is None or not ptr.startswith(b"gitdir: "):
+            raw_ptr = _read_regular_bytes(dotgit, 8192)
+            if raw_ptr is None or len(raw_ptr) > 8192:
                 return None
-            raw_dir = os.fsdecode(ptr[8:].strip())
-            if not raw_dir:
+            if raw_ptr.endswith(b"\n"):
+                raw_ptr = raw_ptr[:-1]
+                if raw_ptr.endswith(b"\r"):
+                    raw_ptr = raw_ptr[:-1]
+            if not raw_ptr.startswith(b"gitdir: "):
                 return None
+            target_b = raw_ptr[8:]
+            if (
+                not target_b
+                or b"\n" in target_b
+                or b"\r" in target_b
+                or b"\0" in target_b
+                or target_b[:1].isspace()
+                or target_b[-1:].isspace()
+            ):
+                return None
+            raw_dir = os.fsdecode(target_b)
             git_dir = os.path.realpath(raw_dir if os.path.isabs(raw_dir) else os.path.join(cur, raw_dir))
             if not os.path.isdir(git_dir):
                 return None
