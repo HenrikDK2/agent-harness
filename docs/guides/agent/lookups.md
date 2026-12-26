@@ -2,7 +2,7 @@
 
 One command per need, from the checkout root ([more](README.md)):
 
-- Search text: `bin/agent find REGEX PATH...`
+- Search text: `bin/agent find REGEX PATH...` or `bin/agent find -e FIRST -e SECOND PATH...`. Capped multi-file results prioritize source matches ahead of lockfiles and minified assets.
 - Line ranges: `bin/agent read FILE 12-36 80-95`
 - A file's definitions: `bin/agent outline FILE...`
 - A name's definition and uses: `bin/agent around NAME --scope DIR`

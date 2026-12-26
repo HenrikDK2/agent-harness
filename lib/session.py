@@ -52,16 +52,22 @@ class Session:
         edits = self._str_list(state.get("edits"))
         focus = state["focus"] if isinstance(state.get("focus"),str) else ""
         nxt = state["next"] if isinstance(state.get("next"),str) else ""
-        if state.get("version")!=self.current:
-            return dict(version=self.current,reads={},failed=[],edits=edits,
-                        focus=focus,next=nxt,facts=[],calls=0,suppressed=0)
+        same = state.get("version")==self.current
         raw_reads = state.get("reads")
-        reads = ({k:v for k,v in raw_reads.items() if isinstance(k,str) and isinstance(v,str)}
-                 if isinstance(raw_reads,dict) else {})
+        reads = {}
+        if isinstance(raw_reads,dict):
+            for key,entry in raw_reads.items():
+                if isinstance(entry,str) and same:
+                    reads[key] = {"label": entry,"corpus": self.current}
+                elif isinstance(entry,dict) and isinstance(entry.get("label"),str):
+                    hashes = entry.get("files")
+                    if same or isinstance(hashes,dict) and hashes and all(
+                            isinstance(h,str) and h==self.db.files.get(p,{}).get("hash") for p,h in hashes.items()):
+                        reads[key] = entry
         calls = state.get("calls")
         suppressed = state.get("suppressed")
-        return dict(version=self.current,reads=reads,failed=self._str_list(state.get("failed")),
-                    edits=edits,focus=focus,next=nxt,facts=self._str_list(state.get("facts")),
+        return dict(version=self.current,reads=reads,failed=self._str_list(state.get("failed")) if same else [],
+                    edits=edits,focus=focus,next=nxt,facts=self._str_list(state.get("facts")) if same else [],
                     calls=calls if type(calls) is int and calls>=0 else 0,
                     suppressed=suppressed if type(suppressed) is int and suppressed>=0 else 0)
 
@@ -87,7 +93,7 @@ class Session:
             elif a.op=="snapshot":
                 result = "\n".join(f"{k}: {json.dumps(s[k],ensure_ascii=False)}"
                                    for k in ("focus","next","facts","edits","failed"))
-                result += "\nreads: "+", ".join(list(s["reads"].values())[-6:])+"\n"
+                result += "\nreads: "+", ".join(entry["label"] for entry in list(s["reads"].values())[-6:])+"\n"
                 s["reads"].clear()  # Compaction may discard previously delivered bodies.
             elif a.op in ("get","range","context","pack","search","text","plan","refs"):
                 s["calls"] = s.get("calls",0)+1
@@ -101,7 +107,14 @@ class Session:
                     if key in s["reads"] and not a.repeat:
                         result = "unchanged; --repeat to reread\n"
                         s["suppressed"] = s.get("suppressed",0)+1
-                    s["reads"][key] = label
+                    hashes = {}
+                    if a.op in ("get","range"):
+                        for line in lines:
+                            if line.startswith("@ "):
+                                path,sep,number = line[2:].rpartition(":")
+                                if sep and number.isdecimal() and (h := self.db.files.get(path,{}).get("hash")):
+                                    hashes[path] = h
+                    s["reads"][key] = dict(label=label,files=hashes) if hashes else dict(label=label,corpus=self.current)
                     if len(s["reads"])>60:
                         del s["reads"][next(iter(s["reads"]))]
             self.db.db.execute("INSERT OR REPLACE INTO sessions VALUES (?,?)",(self.key,json.dumps(s)))

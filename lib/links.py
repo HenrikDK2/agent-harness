@@ -31,6 +31,12 @@ def links(db, items, op, target):
     for r in sections:
         anchors[r["path"], slug(r["name"])].append(r)
     need_inbound = op == "orphans"
+    headings = defaultdict(list)
+    if need_inbound:
+        for r in sections:
+            headings[r["path"]].append(r)
+        for path,rows in headings.items():
+            headings[path] = [r["id"] for r in rows if " > " not in r["q"]] or [rows[0]["id"]]
     need_reverse = op == "doc-impact"
     inbound = set()
     reverse = defaultdict(set)
@@ -80,6 +86,8 @@ def links(db, items, op, target):
                         src_id = r["id"]
                         for s in candidates:
                             reverse[s["id"]].add(src_id)
+                elif need_inbound and file in db.files:
+                    inbound.update(headings.get(file,()))
                 if op in ("orphans", "doc-impact"):
                     continue
                 state = ("outside or missing" if file not in db.files else

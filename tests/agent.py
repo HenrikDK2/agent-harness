@@ -144,7 +144,9 @@ class Consumer(unittest.TestCase):
         self.call("bin/agent","run",fail=True)
         (self.repo/"app.rs").write_text('use crate::abc;\nmod a {\n/// Feed a pet\npub fn feed() { eat(); }\n}\nmod b {\nfn feed() {}\n}\n')
         status = self.agent("index","refresh",".")
-        self.assertIn("ambiguous",self.agent("symbol","feed",".","--source",fail=True))
+        ambiguous = self.agent("symbol","feed",".","--source",fail=True)
+        self.assertIn("ambiguous:",ambiguous)
+        self.assertIn("; pass an ID or --path",ambiguous)
         entries = self.agent("symbol","feed",".","--lang","rust")
         ids = [r.split()[0] for r in entries.splitlines() if "app.rs:" in r]
         self.assertEqual(len(ids),2)
@@ -219,12 +221,16 @@ class Consumer(unittest.TestCase):
             (("find","[","lib.py"),["awk","awk","rm"],True),
             (("outline","script"),["awk"],False),
             (("help",),[],False),
+            *[((cmd,flag),[],False) for cmd in ("read","find","outline") for flag in ("-h","--help")],
         ]:
             trace.write_text("")
             output = self.agent(*args,fail=fail)
             self.assertEqual(trace.read_text().splitlines(),expected,args)
-            if args[0]=="outline":
+            if args==("outline","script"):
                 self.assertEqual(output,"3: run() {\n")
+            elif args[-1] in ("-h","--help"):
+                self.assertIn(f"bin/agent {args[0]} ",output)
+                self.assertIn("Example:",output)
         # Arms of a top-level case are a script's subcommands. Nested ones are not.
         script.write_text("#!/bin/sh\ncase $1 in\n    go | run)\n        case $2 in\n            deep) ;;\n        esac\n"
                           "        ;;\n    *) echo no ;;\nesac\nlast() {\n}\n")
@@ -295,11 +301,13 @@ class Consumer(unittest.TestCase):
         self.assertEqual(rows[4],"2:needle here")
         self.assertLess(len(out.encode()),1300)
         self.assertNotIn("\ufffd",out)
-        # One named file keeps the flat form and still shows a match deep in a line.
+        # A single file uses the same header and still shows a match deep in a line.
         out = self.agent("find","needle","wide.js")
-        self.assertTrue(out.startswith("wide.js:1:..."))
-        self.assertIn("needle",out.splitlines()[0])
-        self.assertEqual(self.agent("find","purr","lib.py"),"lib.py:3:    def purr(self):\n")
+        self.assertTrue(out.startswith("@ wide.js\n1:..."))
+        match = out.splitlines()[1]
+        self.assertIn("needle",match)
+        self.assertLessEqual(len(match.split(" [line of")[0].encode()),308)
+        self.assertEqual(self.agent("find","purr","lib.py"),"@ lib.py\n3:    def purr(self):\n")
         # A small result is complete. A capped one still names every file and counts the rest.
         self.assertEqual(self.agent("find","hit","f00.txt","f01.txt").splitlines(),
                          ["@ f00.txt",*(f"{n+1}:hit 0 {n}" for n in range(3)),
@@ -354,7 +362,7 @@ class Consumer(unittest.TestCase):
                 (self.repo/"odd").mkdir(exist_ok=True)
                 (self.repo/"odd"/name).write_text("oddity\n")
                 self.assertEqual(self.agent("find","oddity","odd"),f"@ odd/{name}\n1:oddity\n")
-                self.assertEqual(self.agent("find","oddity",f"odd/{name}"),f"odd/{name}:1:oddity\n")
+                self.assertEqual(self.agent("find","oddity",f"odd/{name}"),f"@ odd/{name}\n1:oddity\n")
                 (self.repo/"odd"/name).unlink()
         self.env["PATH"] = path
         # The user's own rg settings do not hide matches.
@@ -369,6 +377,58 @@ class Consumer(unittest.TestCase):
         self.assertEqual(self.agent("find","zebra"),"@ ./late.py\n1:zebra\n"+note)
         self.assertEqual(self.agent("find","zebra","-C","1","-g","nul*"),note.replace("./late.py, ",""))
         self.assertEqual(self.agent("find","zebra","nul.py"),"... [binary files also match, not shown: nul.py]\n")
+
+    def test_find_patterns_and_priorities(self):
+        (self.repo/"-sample").write_text("it's a match\nother match\nno\n")
+        (self.repo/"it's long").write_text("é"*350+"it's a match"+"é"*350+"\n"+"λ"*350+"other match\n")
+        path = self.env["PATH"]
+        for tools in (path,self.without("rg")):
+            self.env["PATH"] = tools
+            expected = "@ -sample\n1:it's a match\n2:other match\n"
+            self.assertEqual(self.agent("find","-e","it's","-e","^other","--","-sample"),expected)
+            self.assertEqual(self.agent("find","it's","-e","^other","--","-sample"),expected)
+            wide = self.agent("find","-F","-e","it's","-e","other","it's long")
+            self.assertIn("it's a match",wide)
+            self.assertIn("other match",wide)
+            self.assertNotIn("\ufffd",wide)
+            self.assertLess(len(wide.encode()),720)
+            for args in (("-e",),("-e","", "-sample")):
+                self.assertIn("non-empty pattern",self.agent("find",*args,fail=True))
+            self.assertIn("unsupported option",self.agent("find","other","--unknown","--","-sample",fail=True))
+        self.env["PATH"] = path
+        low = ("Cargo.lock","package-lock.json","pnpm-lock.yaml","yarn.lock","flake.lock",
+               "poetry.lock","uv.lock","Gemfile.lock","composer.lock","a.min.js","b.min.css","c.map")
+        for name in low:
+            (self.repo/name).write_text("rankhit\n")
+        (self.repo/"z.txt").write_text("rankhit\n")
+        expected = [f"@ ./{name}" for name in (*low,"z.txt")]+["1:rankhit"]*(len(low)+1)
+        self.assertEqual(sorted(self.agent("find","rankhit").splitlines()),sorted(expected))
+        for name in low:
+            (self.repo/name).write_text("rankhit\n"*25)
+        (self.repo/"z.txt").write_text("rankhit\n"*92)
+        out = self.agent("find","rankhit")
+        self.assertTrue(out.startswith("@ ./z.txt\n"))
+        self.assertIn("92:rankhit",out)
+        self.assertIn("@ ./Cargo.lock",out)
+        self.assertLessEqual(len(out.encode()),8000)
+        self.assertTrue(self.agent("find","rankhit","-C","1").startswith("@ ./z.txt\n"))
+        self.assertIn("92 ./z.txt",self.agent("find","rankhit","-l","-C","1"))
+        (self.repo/"z.txt").unlink()
+        self.assertIn("@ ./Cargo.lock",self.agent("find","rankhit"))
+        (self.repo/"Cargo.lock").write_text("rankhit\n"*21000)
+        (self.repo/"z.txt").write_text("rankhit\n")
+        self.assertTrue(self.agent("find","rankhit").startswith("@ ./z.txt\n1:rankhit\n"))
+
+    def test_direct_option_separator_and_read_diagnostic(self):
+        (self.repo/"-h").write_text("# Literal\nbody\n")
+        self.assertEqual(self.agent("read","--","-h"),"1: # Literal\n2: body\n")
+        self.assertEqual(self.agent("outline","--","-h"),"1: # Literal\n")
+        self.assertIn("@ -h\n1: # Literal\n",self.agent("read","--","-h","README.md"))
+        out = subprocess.run(["bin/agent","read","--bad"],cwd=self.repo,env=self.env,capture_output=True,text=True)
+        self.assertEqual((out.returncode,out.stdout,out.stderr),(2,"",
+                         "agent: unsupported option: --bad; usage: bin/agent read FILE [A-B] | read FILE:A-B OTHER:C-D\n"))
+        (self.repo/"--bad").write_text("existing\n")
+        self.assertEqual(self.agent("read","--bad"),"1: existing\n")
 
     def test_index_survives_odd_files(self):
         # One damaged file or odd name is reported; it never stops the other files.
@@ -645,10 +705,17 @@ const list = [
             db.execute("PRAGMA journal_mode=WAL")
             db.execute("CREATE TABLE t(id INTEGER PRIMARY KEY, v TEXT NOT NULL)")
             db.executemany("INSERT INTO t(v) VALUES (?)",[("a",),("b",)])
+            db.execute("CREATE VIEW alpha AS SELECT id FROM t")
         db.close()
         before = {p.name:p.read_bytes() for p in base.iterdir()}
         self.assertIn("table t: 2 rows\n  id INTEGER key\n  v TEXT not null",data("db/c.db"))
         self.assertIn("b\t1\n",data("db/c.db","--sql","SELECT v,count(*) FROM t GROUP BY 1 ORDER BY 1 DESC"))
+        self.assertIn("no such table: missing; available tables: alpha, t",
+                      data("db/c.db","--sql","SELECT * FROM missing",fail=True))
+        self.assertIn("no such table: absent; available tables: data",
+                      data("a.csv","--sql","SELECT * FROM absent",fail=True))
+        self.assertIn('pass SQL with --sql: bin/agent data FILE --sql "SELECT ..."',
+                      data("a.csv","SELECT * FROM data",fail=True))
         for sql in ("DELETE FROM t","ATTACH 'db/x.db' AS x","PRAGMA user_version=3","SELECT 1; SELECT 2",
                     "CREATE TEMP TABLE z(a)","SELECT load_extension('x')","VACUUM INTO 'db/z.db'"):
             self.assertRegex(data("db/c.db","--sql",sql,fail=True),r"^agent: .+\n$",sql)
@@ -830,6 +897,98 @@ exit 1
             self.assertIn(part,out)
         self.assertNotIn("noise",out)
 
+    def test_node_spec_summaries_and_failure_blocks(self):
+        stub = self.repo.parent/"node"
+        stub.write_text('#!/bin/sh\nprintf "%s\n" "$OUTPUT"\nexit "$CODE"\n')
+        stub.chmod(0o755)
+        self.env["PATH"] = str(stub.parent)+":"+self.env["PATH"]
+        counts = "ℹ tests 2\nℹ pass 2\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0"
+        def capture(output,code=0,status="PASS"):
+            self.env.update(OUTPUT=output,CODE=str(code))
+            result = self.agent("run","--force","--format","check","--","node","--test",fail=status!="PASS")
+            self.assertTrue(result.startswith(status+" log="),result)
+            return result
+        out = capture("error is a test title\n✔ error is handled (0.1ms)\n"+counts)
+        self.assertIn("passed=2",out)
+        for invalid in (counts.replace("ℹ pass","# pass"),counts+"\nℹ pass 2",
+                        counts.rsplit("\n",1)[0],counts.replace("ℹ pass 2","ℹ pass 1"),
+                        counts.replace("ℹ skipped 0","ℹ skipped 1")):
+            capture(invalid,status="UNKNOWN")
+        fail = counts.replace("ℹ pass 2","ℹ pass 0").replace("ℹ fail 0","ℹ fail 2")
+        out = capture(f"✖ adds (0.1ms)\n{fail}\n\n✖ failing tests:\n\n"
+                      "test at test.mjs:4:1\n✖ adds (0.1ms)\n"
+                      "  AssertionError [ERR_ASSERTION]: Expected values\n  + actual - expected\n  + 1\n  - 2\n"
+                      "    at hidden (node:internal/test_runner/test:1:1)\n    at add (test.mjs:4:11)\n"
+                      "    at extra (test.mjs:7:1)\n    actual: 1,\n    expected: 2",code=1,status="FAILED")
+        for expected in ("failed=2","test at test.mjs:4:1","✖ adds","AssertionError","+ 1",
+                         "at add (test.mjs:4:11)","actual: 1","expected: 2"):
+            self.assertIn(expected,out)
+        self.assertEqual(out.count("✖ adds"),1)
+        self.assertNotIn("node:internal",out)
+        self.assertNotIn("at extra",out)
+        self.assertIn("3 !== 4",capture(f"{fail}\n✖ failing tests:\n\n"
+                      "test at test.mjs:4:1\n✖ adds\n  AssertionError: Expected values to be strictly equal:\n"
+                      "\n  3 !== 4\n\n    at add (test.mjs:4:11)\n    actual: 3,\n    expected: 4",
+                      code=1,status="FAILED"))
+
+    def test_pytest_adapter_and_summaries(self):
+        import sys
+        sys.path.insert(0,str(ROOT/"lib"))
+        from checks import adapter, summary
+        for prefix in (["pytest"],["python3","-m","pytest"]):
+            self.assertEqual(adapter(prefix+["test_math.py"]),"pytest")
+            self.assertEqual(adapter(prefix+["--","-v"]),"pytest")
+            self.assertEqual(adapter(prefix+["-q","--capture=sys","--tb=short"]),"pytest")
+            self.assertEqual(adapter(["bin/run",*prefix]),"")
+            for args in (["-o","foo=bar"],["-lv"],["-ls"],["-lp","plugin"],["-fv"],["-ds"],["-dfv"],
+                         ["-qxlc","x"],["--verbose"],["--pdb"],["--capture=no"],["--capture","no"],
+                         ["--tb","full"],["--tb=long"],["--override-ini=x"],["--confcutdir=x"],
+                         ["--rootdir","x"],["--no-header"],["--show-capture=all"]):
+                self.assertEqual(adapter(prefix+args),"",args)
+        stub = self.repo.parent/"pytest"
+        stub.write_text("#!/bin/sh\nprintf '%s\\n' '================ 2 passed, 1 warning in 0.02s ================'\n")
+        stub.chmod(0o755)
+        self.env["PATH"] = str(stub.parent)+":"+self.env["PATH"]
+        result = self.agent("run","--format","check","--","pytest")
+        self.assertIn("PASS log=",result)
+        self.assertIn("warnings=1",result)
+        rejected = self.agent("run","--format","check","--","pytest","-dfv",fail=True)
+        self.assertIn("unsupported command or format",rejected)
+        raw = self.repo.parent/"pytest.txt"
+        raw.write_text("=== 5 passed in 62.10s (0:01:02) ===\n")
+        meta = dict(exit=0,timeout=False)
+        self.assertEqual(summary(raw,"pytest",meta),[])
+        self.assertEqual((meta["status"],meta["passed"]),("PASS",5))
+        for text in ("=== 1 passed in 0.1s ===\n=== 1 passed in 0.1s ===",
+                     "1 passed in 0.1s","= 1 passed in 0.1s =","=== 0 passed in 0.1s ===",
+                     *(f"=== 1 passed, 1 {kind} in 0.1s ===" for kind in
+                       ("skipped","xfailed","xpassed","deselected","error","errors","failed"))):
+            raw.write_text(text)
+            meta = dict(exit=0,timeout=False)
+            summary(raw,"pytest",meta)
+            self.assertNotEqual(meta["status"],"PASS",text)
+        raw.write_text("========== FAILURES ==========\n"
+                       "__________ TestMath.test_add __________\n"
+                       "E   assert 3 == 4\n"
+                       "test_math.py:2: in test_add\n"
+                       "helpers.py:9: AssertionError\n"
+                       "__________ ERROR collecting test_import.py __________\n"
+                       "E   ModuleNotFoundError: example\n"
+                       "test_import.py:1: ModuleNotFoundError\n"
+                       "========== short test summary info ==========\n"
+                       "FAILED test_math.py::TestMath::test_add - assert 3 == 4\n"
+                       "ERROR test_import.py - ModuleNotFoundError: example\n"
+                       "========== 1 failed, 1 error in 0.10s ==========\n")
+        meta = dict(exit=1,timeout=False)
+        excerpt = "\n".join(summary(raw,"pytest",meta))
+        self.assertEqual(meta["failed"],2)
+        for text in ("FAILED test_math.py","ERROR test_import.py","E   assert 3 == 4",
+                     "helpers.py:9: AssertionError","test_import.py:1: ModuleNotFoundError"):
+            self.assertIn(text,excerpt)
+        self.assertNotIn("test_math.py:2:",excerpt)
+        raw.write_text("ERROR\n")
+        self.assertEqual(summary(raw,"pytest",dict(exit=2,timeout=False)),["1: ERROR"])
+
     def test_capture(self):
         stub = self.repo.parent/"cargo"
         stub.write_text("""#!/bin/sh
@@ -951,6 +1110,22 @@ esac
         for cmd in [("analyze","range","lib.py","1-3"),("symbol","actual","--source"),("get","actual")]:
             self.assertEqual(self.agent(*cmd,*pinned),"scoped\n@ lib.py:1\n"+blob)
         self.assertIn("lib.py:3 return 42",self.agent("text","return",*pinned))
+
+    def test_actionable_index_cite_and_host_hints(self):
+        refresh = f"bin/agent index refresh lib.py --sha {self.sha}"
+        self.assertIn(f"absent index: run {refresh}",
+                      self.agent("index","status","lib.py","--sha",self.sha,fail=True))
+        self.agent("index","refresh",".","--sha",self.sha)
+        hint = self.agent("analyze","cite","purr","--sha",self.sha,fail=True)
+        self.assertRegex(hint,rf"use exact IDs with physical source lines; for purr use: "
+                              rf"bin/agent analyze cite [0-9a-f]{{16}} --sha {self.sha}")
+        exact = hint.split("bin/agent analyze cite ")[1].split()
+        self.assertEqual(json.loads(self.agent("analyze","cite",*exact).splitlines()[-1])["path"],"lib.py")
+        self.env.pop("AGENT_AVAILABLE",None)
+        self.assertIn("requires AGENT_AVAILABLE",self.agent("tools","search","models",fail=True))
+        status = self.agent("branch","status",fail=True)
+        self.assertIn("branch: no ledger at ",status)
+        self.assertIn('run bin/agent branch list or bin/agent branch init "<claim>" "<verify_cmd>"',status)
 
     def test_archive_pages(self):
         self.env["OPENCODE_SESSION_ID"]="pages"
@@ -1216,6 +1391,39 @@ esac
         result = self.agent("analyze","diff",second,"--sha",third,"--source","--callers")
         for word in ("changed","added","removed","rename?","return 42","caller?"):
             self.assertIn(word,result)
+        missing = self.agent("analyze","diff",self.sha,"--sha",third,"--scope","new.py",fail=True)
+        self.assertIn(f"index base with matching scope and parser; run "
+                      f"bin/agent index refresh new.py --sha {self.sha}",missing)
+
+    def test_local_diffs(self):
+        self.src.write_text(self.src.read_text().replace("42","43"))
+        self.call("git","add","lib.py")
+        self.src.write_text(self.src.read_text().replace("43","44"))
+        (self.repo/"README.md").unlink()
+        worktree = self.agent("analyze","diff")
+        self.assertIn("M lib.py\n",worktree)
+        self.assertIn("D README.md\n",worktree)
+        self.assertIn("+        return 44",worktree)
+        self.assertIn("@@",worktree)
+        self.assertNotIn("changed ",worktree)
+        staged = self.agent("analyze","diff","--staged")
+        self.assertIn("M lib.py\n",staged)
+        self.assertIn("+        return 43",staged)
+        self.assertNotIn("README.md",staged)
+        self.assertNotIn("return 44",staged)
+        self.agent("index","refresh","lib.py","--sha",self.sha)
+        worktree = self.agent("analyze","diff",self.sha,"--scope","lib.py")
+        self.assertIn("changed ",worktree)
+        self.assertIn("+        return 44",worktree)
+        self.assertNotIn("README.md",worktree)
+        renamed = self.agent("analyze","diff","HEAD","--path","README.md")
+        self.assertIn("D README.md",renamed)
+        self.assertNotIn("lib.py",renamed)
+        short = self.agent("analyze","diff","--budget","75")
+        self.assertLessEqual(len(short.encode()),75)
+        self.assertIn("truncated",short)
+        for args in ((self.sha,),("--sha",self.sha)):
+            self.assertIn("--staged takes only",self.agent("analyze","diff","--staged",*args,fail=True))
 
     def test_session(self):
         self.agent("index")
@@ -1237,6 +1445,27 @@ esac
         self.assertIn("43",q("get","purr"))
         self.assertNotIn("returns 42",q("session","snapshot"))
         self.assertIn("project",self.agent("index","resolve"))
+
+    def test_session_keeps_file_reads_across_unrelated_changes(self):
+        self.agent("index")
+        def q(*args):
+            return self.agent(*args,"--session","files")
+        q("get","purr")
+        q("analyze","range","lib.py","1-2")
+        q("text","return")
+        q("text","absent-word")
+        q("session","note","--fact","temporary fact")
+        self.assertIn("unchanged",q("get","purr"))
+        (self.repo/"README.md").write_text("# Changed\n")
+        stats = q("session","stats")
+        self.assertIn("calls=5 suppressed=1 recent misses=0 cached reads=2",stats)
+        self.assertIn("unchanged",q("get","purr"))
+        self.assertIn("unchanged",q("analyze","range","lib.py","1-2"))
+        self.assertIn("return 42",q("text","return"))
+        self.src.write_text(self.src.read_text()+"# Unread line in the same file\n")
+        self.assertIn("return 42",q("get","purr"))
+        self.assertIn("class Base",q("analyze","range","lib.py","1-2"))
+        self.assertIn("facts: []",q("session","snapshot"))
 
     @unittest.skipUnless(shutil.which("node"),"Node unavailable")
     def test_installed_guard(self):
@@ -1353,9 +1582,9 @@ echo 'test result: ok. 1 passed; 0 failed; 0 ignored;'
             const fs = await import("node:fs")
             const file = "target/agent-records/test.jsonl"
             const output = "recover λ".repeat(120)
-            const after = async (callID, truncated=false, path="x") => {
+            const after = async (callID, truncated=false, path="x", text=output) => {
               const event = {sessionID:"test",tool:"read",id:callID,input:{path},status:"completed",
-                result:{content:[{type:"text",text:output}],metadata:{truncated}}}
+                result:{content:[{type:"text",text}],metadata:{truncated}}}
               await hooks["execute.after"](event)
               return event.result.content[0].text
             }
@@ -1377,8 +1606,8 @@ echo 'test result: ok. 1 passed; 0 failed; 0 ignored;'
             assert.deepEqual(parts.slice(0,4).map(p=>p.output),[output,output,output,output+"!"])
             assert.equal(parts[4].output,output)
             assert.equal(await after("fresh"),output)
-            const visible = id=>hooks.context({sessionID:"test",messages:[{role:"tool",content:[
-              {type:"tool-result",name:"read",id,result:{type:"text",value:output}}]}]})
+            const visible = (id,value=output)=>hooks.context({sessionID:"test",messages:[{role:"tool",content:[
+              {type:"tool-result",name:"read",id,result:{type:"text",value}}]}]})
             await visible("fresh")
             const stub = await after("repeat")
             assert.match(stub,/bin\\/agent log read [a-f0-9]{32} --kind record/)
@@ -1398,12 +1627,12 @@ echo 'test result: ok. 1 passed; 0 failed; 0 ignored;'
             assert.equal(await after("required",false,"AGENTS.md"),output)
             await visible("required")
             assert.match(await after("required-again",false,"AGENTS.md"),/^\\[unchanged; bin\\/agent log read [a-f0-9]{32} --kind record\\]$/)
-            const changedPolicy = {sessionID:"test",tool:"read",id:"required-changed",input:{path:"AGENTS.md"},status:"completed",
-              result:{content:[{type:"text",text:output+"!"}],metadata:{truncated:false}}}
-            await hooks["execute.after"](changedPolicy)
-            assert.equal(changedPolicy.result.content[0].text,output+"!")
+            assert.equal(await after("required-changed",false,"AGENTS.md",output+"!"),output+"!")
+            await visible("required-changed",output+"!")
+            assert.match(await after("required-changed-again",false,"AGENTS.md",output+"!"),
+              /^\\[unchanged; bin\\/agent log read [a-f0-9]{32} --kind record\\]$/)
             await hooks.context({sessionID:"test",messages:[]})
-            assert.equal(await after("required-after-clear",false,"AGENTS.md"),output)
+            assert.equal(await after("required-after-clear",false,"AGENTS.md",output+"!"),output+"!")
             const session = {sessionID:"test",agent:"runner"}
             const tools = {shell:{},opencode_models:{},opencode_read_mcp_resource:{}}
             await hooks.context({...session,tools,system:[],messages:[]})
@@ -1763,6 +1992,30 @@ echo "ok: $* log: $path"
         self.agent("log","import","lib.py","--kind","json",fail=True)
         self.agent("log","import","../other","--kind","log",fail=True)
 
+    def test_import_suffixes_and_explicit_log_ranges(self):
+        examples = {"log":("log","x\n"*410),"txt":("log","text\n"),"out":("log","stdout\n"),
+                    "JSON":("json",'{"value":1}'),"jsonl":("jsonl",'{"item":1}\n'),
+                    "ndjson":("jsonl",'{"item":2}\n')}
+        for suffix,(kind,body) in examples.items():
+            path = "artifact."+suffix
+            (self.repo/path).write_text(body)
+            key = self.agent("log","import",path).split("log=")[1].strip()
+            self.assertEqual(json.loads(self.agent("log","read",key))["format"],kind)
+            if suffix=="log":
+                result = self.agent("log","read",key,"1-410")
+                self.assertTrue(result.endswith("398: x\nnext --offset 398\n"))
+                self.assertTrue(self.agent("log","read",key,"1-410","--limit","30").endswith("next --offset 30\n"))
+                self.assertLessEqual(len(self.agent("log","read",key,"1-410","--budget","64").encode()),64)
+        for path in ("bad.json","bad.ndjson"):
+            (self.repo/path).write_text("not JSON\n")
+            self.assertIn("Expecting value",self.agent("log","import",path,fail=True))
+            key = self.agent("log","import",path,"--kind","log").split("log=")[1].strip()
+            self.assertEqual(json.loads(self.agent("log","read",key))["format"],"log")
+        for path in ("plain","unknown.custom"):
+            (self.repo/path).write_text("text\n")
+            self.assertIn("specify --kind",self.agent("log","import",path,fail=True))
+        self.assertIn("current session",self.agent("log","import","artifact.log","--handoff","other",fail=True))
+
     def test_analysis(self):
         (self.repo/"a.md").write_text("# A\n[pet][id]\n[id]: README.md#pet\nroles: admin\n`Cat.purr`\n")
         (self.repo/"b.md").write_text("# B\n[a](a.md#a)\n")
@@ -1922,6 +2175,19 @@ echo "ok: $* log: $path"
         self.assertIn("absent.md",self.agent("links","broken"))
         self.assertIn("Cat",self.agent("links","orphans","--path","README.md"))
         self.assertIn("duplicate",self.agent("analyze","audit"))
+
+    def test_section_parent_and_whole_file_link_targets(self):
+        (self.repo/"topics.md").write_text("# Root\n## First\n## Second\n### Nested\n### Last\n"
+                                         "# More\n## More details\n")
+        out = self.agent("section","Last","--neighbors")
+        headings = [row.split(" section ")[-1] for row in out.splitlines() if " section " in row]
+        self.assertEqual(headings[:3],["Root > Second","Root > Second > Nested","Root > Second > Last"])
+        self.assertEqual(self.agent("section","First","--neighbors").count(" section Root\n"),1)
+        (self.repo/"guide.md").write_text("# Guide\n[read](topics.md)\n")
+        out = self.agent("links","orphans")
+        self.assertNotRegex(out,r"topics\.md:\d+ (?:Root|More)\n")
+        self.assertIn("Root > Second",out)
+        self.assertIn("More > More details",out)
 
     def test_hardening_regressions(self):
         import sqlite3

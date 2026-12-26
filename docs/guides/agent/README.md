@@ -3,7 +3,7 @@
 From the checkout root, without an index:
 
 ```sh
-bin/agent find 'fn render' src -i -g '*.rs' -C 3
+bin/agent find -e 'fn render' -e 'fn draw' src -g '*.rs'
 bin/agent outline src/lib.rs src/main.rs
 bin/agent read src/lib.rs 12-36 80-95
 bin/agent read src/lib.rs:12-36 src/main.rs:1-20
@@ -11,9 +11,9 @@ bin/agent data rows.csv --sql 'SELECT max(ms) FROM data'
 bin/agent crates [FILTER]  # crate test targets; needs cargo
 ```
 
-Needs a POSIX shell, awk, and rg or grep.
+Needs a POSIX shell, awk, and rg or grep. Use `--` before dash-prefixed paths.
 
-Plan independent reads together; merge touching ranges. Batch distant [log excerpts](capture.md) or indexed names. Check every result for errors and truncation. Wait for results that decide later reads.
+Batch independent reads and [log excerpts](capture.md). Merge touching ranges and check results for truncation.
 
 ## Repeated questions
 
@@ -30,12 +30,12 @@ bin/agent index refresh . --file src/lib.rs
 
 Replace `.` to index less; first query builds missing indexes. `--scope src` limits analysis, `index status`, `resolve`, `invalidate`. `--path`, `--kind`, `--field`, `--limit`, `--offset` narrow results.
 
-- Groups: `graph <op>` (callers, impact, deps, dead), `links <op>` (list, backlinks, broken, orphans, doc-impact), `analyze <op>` (diff, symbols, toc, tree, cite, range, overview, complexity, layers, cross, runtime), `session <op>` (note, stats, snapshot, purge), `branch <op>`, `harness <sync|doctor>`.
+- Groups include `graph <op>`, `links <op>`, `analyze <op>`, `session <op>`, `branch <op>` and `harness <sync|doctor>`.
 - Browse `analyze tree`, `analyze symbols`, `analyze docs`, `analyze toc --nested`. Search bodies with `text PHRASE` or `refs NAME`.
 - `--source` for unique exact names. `section ID --neighbors` / `--subtree`; `get NAME_OR_ID... --scope src` batches excerpts.
-- Index commits: `index refresh . --sha FULL_SHA`; run `analyze diff BASE_SHA --sha HEAD_SHA --callers`. Confirm with pinned Git review.
+- Compare tracked worktree changes with `analyze diff [BASE]` or staged changes with `analyze diff --staged`. For two commits, index each with `index refresh . --sha FULL_SHA` and run `analyze diff BASE_SHA --sha HEAD_SHA --callers`.
 - `analyze cite ID --sha SHA` gives physical coordinates; replay with `analyze range PATH START-END --sha SHA --hash HASH`.
-- `bin/agent --help` covers entry points; `bin/agent help` lists indexed queries.
+- `bin/agent help <cmd>` shows command usage. Indexed queries also accept `bin/agent query <cmd> ...`.
 
 ## Local analysis
 

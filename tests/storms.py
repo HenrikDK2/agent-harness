@@ -38,6 +38,11 @@ class Storms(unittest.TestCase):
                 self.assertEqual([i for i,(_,_,streak) in enumerate(steps)
                                   if streak==usage.STORM_STEPS and before[i]<streak],case["alerts"])
 
+    def test_bare_claude_model_lifetimes(self):
+        for model in ("sonnet","opus","haiku","fable"):
+            self.assertEqual(usage.lifetime({"model":model}),300,model)
+            self.assertEqual(usage.lifetime({"model":model,"cacheTtl":3600}),3600,model)
+
     def test_reconstructed_trace(self):
         """Built from reported totals, not recorded: replace it with the real rows when available."""
         rows = [json.loads(line) for line in (FIXTURES/"storm-reconstruction.fixture.jsonl").read_text().splitlines()]

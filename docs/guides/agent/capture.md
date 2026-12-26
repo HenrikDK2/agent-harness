@@ -10,13 +10,13 @@ bin/agent log list
 bin/agent log find 'panicked at'
 ```
 
-`--format check` covers other Cargo checks, Git diff --check, Node --test (TAP) and Python unittest in [exact forms](../../../lib/checks.py), and [committed ones](../../agents/rules/checks.md#project-bindings). `bin/run cargo` needs its fresh child log.
+`--format check` captures supported Cargo checks, `git diff --check`, `node --test` (TAP and spec), `python3 -m unittest`, `pytest` and `python3 -m pytest`. The [adapter](../../../lib/checks.py) and [committed bindings](../../agents/rules/checks.md#project-bindings) define accepted commands. `bin/run cargo` needs its fresh child log.
 
-`log read ID` shows metadata; excerpts: `log read ID 20-30 47-49` or `log batch ID:20-30 OTHER_ID:47-49`; check every range. `--handoff SESSION` selects another session in this worktree (default outside OpenCode: `local`). `log import PATH --kind jsonl` takes UTF-8 log, json, jsonl or profile files. Search: `log find WORD ID... --scope jsonl`. Imports cannot verify.
+`log read ID` shows metadata. Read ranges with `log read ID 20-30 47-49` or `log batch ID:20-30 OTHER_ID:47-49`. `--handoff SESSION` selects another session in this worktree. `log import PATH` infers log, JSON or JSONL from the extension. Override with `--kind`. Search with `log find WORD ID... --scope jsonl`. Imports cannot verify.
 
 Private logs: `${XDG_CACHE_HOME:-~/.cache}/agent-logs`, per worktree and session; 32 captures, 32 MiB each. Overflow stops execution; failed capture yields no receipt. Logs may hold secrets.
 
-Failures keep exit codes; signals 128 + signal, timeout 124. Missing summaries, ignored tests or zero passes block verification. Check required suites, prerequisites. Unsupported checks require approved direct verification. Never retry silently. [Unchanged checks aren't rerun](../../agents/rules/checks.md#the-command-wrapper).
+Failures keep exit codes. Signals return 128 + signal, timeouts 124. Missing summaries, ignored tests or zero passes block verification. Unsupported checks require approved direct verification. [Unchanged checks aren't rerun](../../agents/rules/checks.md#the-command-wrapper).
 
 ## Checks while editing
 
