@@ -2,8 +2,10 @@
 """Report missing capture rules without rewriting custom JSONC."""
 import json
 from fnmatch import fnmatchcase
+import os
 from pathlib import Path
 import re
+import stat
 import sys
 
 JSONC_COMMENT = re.compile(r'("(?:\\.|[^"\\])*")|//[^\n]*|/\*.*?\*/', flags=re.S)
@@ -21,7 +23,17 @@ def inspect(path: Path) -> bool:
              ("agents.runner.permissions", "*bin/agent run --format cargo-test *", "ask"),
              ("agents.runner.permissions", "*bin/agent run --format check *", "ask"))
     try:
-        config: object = json.loads(strip_jsonc(path.read_text(encoding="utf-8")))
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise ValueError("not a regular file")
+            with os.fdopen(fd, "r", encoding="utf-8") as handle:
+                fd = -1
+                raw = handle.read()
+        finally:
+            if fd >= 0:
+                os.close(fd)
+        config: object = json.loads(strip_jsonc(raw))
     except (OSError, ValueError):
         print(f"{path}: custom JSONC could not be parsed; verify manually", file=sys.stderr)
         return False

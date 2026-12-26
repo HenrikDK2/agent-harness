@@ -24,9 +24,10 @@ def trees():
     found,main = {},""
     for block in text("worktree","list","--porcelain").split("\n\n"):
         rows = dict(line.split(" ",1) for line in block.split("\n") if " " in line)
-        main = main or rows["worktree"]
+        wt = os.path.realpath(rows["worktree"])
+        main = main or wt
         if "branch" in rows:
-            found[rows["branch"].removeprefix("refs/heads/")] = rows["worktree"]
+            found[rows["branch"].removeprefix("refs/heads/")] = wt
     return main,found
 
 
@@ -85,9 +86,20 @@ def land(path,base):
             git("fetch","--quiet","origin",base)
         except ValueError:
             unseen = f" (origin did not answer, so its {base} may have moved)"
-    if not exists("refs/heads/"+base) or found.get(branch)!=ledger.get("worktree"):
+    wt_path = found.get(branch)
+    ledger_wt = ledger.get("worktree")
+    if not exists("refs/heads/"+base) or not wt_path or not ledger_wt:
         raise ValueError(f"needs a local {base} and {branch} checked out in {ledger.get('worktree')}")
-    tree = found[branch]
+    tree = wt_path
+    if os.path.realpath(wt_path)!=os.path.realpath(ledger_wt):
+        real_ledger = os.path.realpath(ledger_wt)
+        dotgit = os.path.join(real_ledger,".git")
+        main_git = os.path.join(main,".git")
+        target = os.path.realpath(main_git) if os.path.exists(main_git) else main
+        if wt_path==main and os.path.islink(dotgit) and os.path.isdir(dotgit) and os.path.realpath(dotgit)==target:
+            tree = main = real_ledger
+        else:
+            raise ValueError(f"needs a local {base} and {branch} checked out in {ledger.get('worktree')}")
     # Recorded evidence only counts in the worktree it came from.
     os.chdir(tree)
     head = text("rev-parse","HEAD")

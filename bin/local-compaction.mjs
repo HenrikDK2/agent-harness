@@ -41,13 +41,22 @@ try {
     }
     mkdirSync(path.dirname(file), { recursive: true })
     const mode = existsSync(file) ? statSync(file).mode : 0o600
-    const draft = `${file}.${process.pid}.tmp`
-    try {
-      writeFileSync(draft, `${JSON.stringify(merged, null, 2)}\n`, { mode })
-      renameSync(draft, file)
-    } catch (error) {
-      try { unlinkSync(draft) } catch { /* best-effort cleanup */ }
-      throw error
+    const content = `${JSON.stringify(merged, null, 2)}\n`
+    for (let i = 0; ; i++) {
+      const draft = `${file}.${process.pid}.${Math.random().toString(36).slice(2, 10)}.tmp`
+      try {
+        writeFileSync(draft, content, { mode, flag: "wx" })
+      } catch (error) {
+        if (error?.code === "EEXIST" && i < 8) continue
+        throw error
+      }
+      try {
+        renameSync(draft, file)
+        break
+      } catch (error) {
+        try { unlinkSync(draft) } catch { /* best-effort cleanup */ }
+        throw error
+      }
     }
   }
 } catch {

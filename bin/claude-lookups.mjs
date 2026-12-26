@@ -22,14 +22,22 @@ const ensureSafeDir = dir => {
   return ownSafe(lstatSync(dir), true)
 }
 
-const writeAtomic = (dest, content) => {
-  const tmp = `${dest}.${process.pid}.${Math.random().toString(36).slice(2, 8)}.tmp`
-  try {
-    writeFileSync(tmp, content, {mode: 0o600, flag: "wx"})
-    renameSync(tmp, dest)
-  } catch (error) {
-    try { unlinkSync(tmp) } catch { /* best-effort cleanup */ }
-    throw error
+const writeAtomic = (dest, content, mode = 0o600) => {
+  for (let i = 0; ; i++) {
+    const tmp = `${dest}.${process.pid}.${Math.random().toString(36).slice(2, 10)}.tmp`
+    try {
+      writeFileSync(tmp, content, {mode, flag: "wx"})
+    } catch (error) {
+      if (error?.code === "EEXIST" && i < 8) continue
+      throw error
+    }
+    try {
+      renameSync(tmp, dest)
+      return
+    } catch (error) {
+      try { unlinkSync(tmp) } catch { /* best-effort cleanup */ }
+      throw error
+    }
   }
 }
 
@@ -138,25 +146,19 @@ const hook = async () => {
 const isObject = value => value !== null && typeof value === "object" && !Array.isArray(value)
 
 const merge = file => {
-  if (lstatSync(file).isSymbolicLink()) throw new Error("refusing symlinked settings file")
+  const st = lstatSync(file)
+  if (st.isSymbolicLink()) throw new Error("refusing symlinked settings file")
   const text = readFileSync(file, "utf8")
-  // An entry that names this file is the owner's, whatever its command does.
-  if (text.includes("claude-lookups")) return
   const settings = JSON.parse(text)
   if (!isObject(settings)) return
   const hooks = settings.hooks === undefined ? (settings.hooks = {}) : settings.hooks
   if (!isObject(hooks) || hooks.PreToolUse !== undefined && !Array.isArray(hooks.PreToolUse)) return
+  // An entry that names this file is the owner's, whatever its command does.
+  if (Array.isArray(hooks.PreToolUse) && JSON.stringify(hooks.PreToolUse).includes("claude-lookups")) return
   hooks.PreToolUse ??= []
   hooks.PreToolUse.push({matcher: "Bash", hooks: [{type: "command", command: HOOK, timeout: 10}]})
   const indent = /^([ \t]+)"/m.exec(text)?.[1] ?? 2
-  const next = `${file}.${process.pid}.tmp`
-  try {
-    writeFileSync(next, `${JSON.stringify(settings, null, indent)}\n`, {mode: statSync(file).mode})
-    renameSync(next, file)
-  } catch (error) {
-    try { unlinkSync(next) } catch { /* best-effort cleanup */ }
-    throw error
-  }
+  writeAtomic(file, `${JSON.stringify(settings, null, indent)}\n`, st.mode & 0o777)
   console.log(`merged: PreToolUse lookup hook into ${file}`)
 }
 

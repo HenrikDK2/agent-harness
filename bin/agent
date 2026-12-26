@@ -101,6 +101,11 @@ read_many() {
     LC_ALL=C awk -v refused="$refused " -v max_bytes="$MAX_BYTES" -v max_lines="$MAX_LINES" '
     function fail(text) { say("agent: " text); failed = 1; prev_path = "" }
     function say(text) { print text; bytes += length(text) + 1 }
+    function quote(s) {
+        if (s ~ /^[A-Za-z0-9._\/:@%+=,-]+$/) return s
+        gsub(/\047/, "\047\\\047\047", s)
+        return "\047" s "\047"
+    }
     function readable(path,    got) {
         got = (getline line < path)
         close(path)
@@ -116,8 +121,9 @@ read_many() {
             spec = ARGV[n]
             if (full) {
                 if (length(rest) <= 250) {
-                    rest = rest " " spec
-                    rest_items[++rn] = spec
+                    qspec = quote(spec)
+                    rest = rest " " qspec
+                    rest_items[++rn] = qspec
                 } else {
                     extra++
                 }
@@ -169,7 +175,7 @@ read_many() {
                         }
                     }
                     full = 1
-                    rest_items[rn = 1] = path ":" row "-" (last ? last : "")
+                    rest_items[rn = 1] = quote(path ":" row "-" (last ? last : ""))
                     rest = " " rest_items[1]
                     break
                 }
@@ -275,7 +281,7 @@ refuse() {
 # find acts on an action wherever it stands, also after "--".
 no_actions() {
     for arg in "$@"; do
-        case $arg in -exec | -execdir | -ok | -okdir | -delete | -fprint | -fprint0 | -fprintf | -fls) refuse "$arg" ;; esac
+        case $arg in -exec | -execdir | -ok | -okdir | -delete | -fprint | -fprint0 | -fprintf | -fls | -files0-from | -files0-from=* | -follow | -L) refuse "$arg" ;; esac
     done
 }
 
@@ -285,7 +291,7 @@ no_actions() {
 no_options() {
     case $1 in
         rg) barred='pre hostname-bin' letters= flags=.0FHILPSUVabchilnopqsuvwxz values=ABCEMTdefgjmrt ;;
-        git) barred='open-files-in-pager ext-grep textconv' letters=O flags=0123456789EFGHILPWachilnopqrvwz values=ABCefm ;;
+        git) barred='open-files-in-pager ext-grep textconv no-index' letters=O flags=0123456789EFGHILPWachilnopqrvwz values=ABCefm ;;
         tail) barred='follow retry' letters=fF flags=0123456789qvz values=cns ;;
     esac
     prog=$1
@@ -497,6 +503,12 @@ read_as() {
     if [ "${prog##*/}" = sed ]; then
         sed_reads "$@" || { echo "agent: read --as=sed takes -n and line ranges such as 10,20p" >&2; exit 2; }
     fi
+    for arg in "$@"; do
+        if [ -e "$arg" ] && [ ! -f "$arg" ] && [ ! -d "$arg" ]; then
+            echo "agent: not a regular file: $arg" >&2
+            exit 1
+        fi
+    done
     exec "$prog" "$@"
 }
 

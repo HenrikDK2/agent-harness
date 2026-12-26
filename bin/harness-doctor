@@ -76,7 +76,7 @@ local_compact="$work_root/.opencode/compact"
 harness_compact="$harness_dir/.opencode/compact"
 cfg=$work_root/.opencode/opencode.jsonc
 
-if [ ! -e "$local_compact" ] && [ ! -e "$cfg" ]; then
+if [ ! -e "$local_compact" ] && [ ! -L "$local_compact" ] && [ ! -e "$cfg" ] && [ ! -L "$cfg" ]; then
     echo "compact_parity: skip (not installed)"
 elif [ -L "$work_root/.opencode" ] || [ -L "$local_compact" ] || [ ! -d "$local_compact" ] || [ ! -d "$harness_compact" ]; then
     echo "opencode_compact: DRIFT (missing $local_compact)"
@@ -86,13 +86,13 @@ else
     if [ "$local_compact" = "$harness_compact" ]; then
         compact_ok=1
     else
-        has_link=0
-        if found_links=$(find "$local_compact" -type l 2>&1); then
-            [ -z "$found_links" ] || has_link=1
+        has_special=0
+        if found_special=$(find "$local_compact" "$harness_compact" ! -type f ! -type d 2>&1); then
+            [ -z "$found_special" ] || has_special=1
         else
-            has_link=1
+            has_special=1
         fi
-        if [ "$has_link" -eq 0 ] && _diff=$(diff -qr "$harness_compact" "$local_compact" 2>&1); then
+        if [ "$has_special" -eq 0 ] && _diff=$(diff -qr "$harness_compact" "$local_compact" 2>&1); then
             compact_ok=1
         fi
     fi
@@ -107,13 +107,25 @@ else
             target="$local_compact/$base"
             if [ ! -e "$target" ] && [ ! -L "$target" ]; then
                 drifted="${drifted}${drifted:+ }missing:$base"
-            elif [ -L "$target" ] || [ -d "$target" ] || [ -L "$f" ] || [ -d "$f" ]; then
-                if [ -L "$target" ] || [ -L "$f" ]; then
-                    drifted="${drifted}${drifted:+ }link:$base"
-                elif _sublinks=$(find "$target" -type l 2>&1) && [ -n "$_sublinks" ]; then
-                    drifted="${drifted}${drifted:+ }link:$base"
-                elif ! _sub=$(diff -qr "$f" "$target" 2>&1); then
+            elif [ -L "$target" ] || [ -L "$f" ]; then
+                drifted="${drifted}${drifted:+ }link:$base"
+            elif { [ ! -f "$target" ] && [ ! -d "$target" ]; } || { [ ! -f "$f" ] && [ ! -d "$f" ]; }; then
+                drifted="${drifted}${drifted:+ }special:$base"
+            elif [ -d "$target" ] || [ -d "$f" ]; then
+                if [ ! -d "$target" ] || [ ! -d "$f" ]; then
                     drifted="${drifted}${drifted:+ }diff:$base"
+                elif _subspecial=$(find "$target" "$f" ! -type f ! -type d 2>&1); then
+                    if [ -n "$_subspecial" ]; then
+                        if _sublinks=$(find "$target" "$f" -type l 2>&1) && [ -n "$_sublinks" ]; then
+                            drifted="${drifted}${drifted:+ }link:$base"
+                        else
+                            drifted="${drifted}${drifted:+ }special:$base"
+                        fi
+                    elif ! _sub=$(diff -qr "$f" "$target" 2>&1); then
+                        drifted="${drifted}${drifted:+ }diff:$base"
+                    fi
+                else
+                    drifted="${drifted}${drifted:+ }special:$base"
                 fi
             elif ! cmp -s "$f" "$target"; then
                 drifted="${drifted}${drifted:+ }diff:$base"
@@ -123,14 +135,25 @@ else
             [ -e "$f" ] || [ -L "$f" ] || continue
             base=${f##*/}
             if [ ! -e "$harness_compact/$base" ] && [ ! -L "$harness_compact/$base" ]; then
-                drifted="${drifted}${drifted:+ }extra:$base"
+                if [ -L "$f" ]; then
+                    drifted="${drifted}${drifted:+ }link:$base"
+                elif [ ! -f "$f" ] && [ ! -d "$f" ]; then
+                    drifted="${drifted}${drifted:+ }special:$base"
+                else
+                    drifted="${drifted}${drifted:+ }extra:$base"
+                fi
             fi
         done
         echo "opencode_compact: DRIFT (${drifted:-layout})"
         exit_code=1
     fi
     if [ -f "$harness_dir/.opencode/opencode.jsonc" ]; then
-        python3 -IB "$harness_dir/bin/check-permissions.py" "$cfg" || exit_code=1
+        if [ ! -L "$cfg" ] && [ -f "$cfg" ]; then
+            python3 -IB "$harness_dir/bin/check-permissions.py" "$cfg" || exit_code=1
+        else
+            echo "opencode_config: missing or non-regular $cfg"
+            exit_code=1
+        fi
     fi
 fi
 

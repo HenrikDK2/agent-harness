@@ -145,7 +145,7 @@ setup_ledger() {
     else
         branch=$(git -C "$work_root" rev-parse --abbrev-ref HEAD 2>&1) || branch="unknown"
     fi
-    safe_prefix=$(printf '%s' "$branch" | LC_ALL=C tr -c 'A-Za-z0-9._-' '_')
+    safe_prefix=$(printf '%s' "$branch" | LC_ALL=C tr -c 'A-Za-z0-9._-' '_' | LC_ALL=C cut -c1-120)
     [ -n "$safe_prefix" ] || safe_prefix="unknown"
     short_hash=$(branch_hash "$branch")
     ledger="$branches_dir/${safe_prefix}-${short_hash}.json"
@@ -153,13 +153,38 @@ setup_ledger() {
 
 tmp=""
 lock_dir=""
+reap_dir=""
 cleanup() {
     [ -z "$tmp" ] || rm -f "$tmp"
+    if [ -n "$reap_dir" ]; then
+        rm -f "$reap_dir/pid"
+        _rr=$(rmdir "$reap_dir" 2>&1) || :
+        reap_dir=""
+    fi
     if [ -n "$lock_dir" ]; then
         rm -f "$lock_dir/pid"
         _rd=$(rmdir "$lock_dir" 2>&1) || :
         lock_dir=""
     fi
+}
+
+dir_inode() {
+    if _ls=$(ls -di "$1" 2>&1); then
+        printf '%s\n' "$_ls" | awk 'NR==1 { print $1 }'
+    fi
+}
+
+pid_dead() {
+    case $1 in
+        ''|*[!0-9]*) return 1 ;;
+    esac
+    if _kerr=$(kill -0 "$1" 2>&1); then
+        return 1
+    fi
+    case $_kerr in
+        *"not permitted"*|*"Permission denied"*|*"EPERM"*) return 1 ;;
+    esac
+    return 0
 }
 
 acquire_lock() {
@@ -170,16 +195,28 @@ acquire_lock() {
         return 0
     fi
     ld="$1.d"
+    reap="$1.reap"
     start_s=$(date +%s)
+    seen_nopid_id=""
+    seen_nopid_since=0
+    reap_seen_id=""
+    reap_seen_since=0
     use_subsec=1
     while :; do
         if _merr=$(mkdir "$ld" 2>&1); then
+            lock_dir="$ld"
+            trap cleanup EXIT
+            trap 'exit 130' INT
+            trap 'exit 143' TERM
             if _perr=$( ( set -C; printf '%s\n' "$$" > "$ld/pid" ) 2>&1 ); then
-                lock_dir="$ld"
-                trap cleanup EXIT
-                trap 'exit 130' INT
-                trap 'exit 143' TERM
                 return 0
+            fi
+            lock_dir=""
+            _rd=$(rmdir "$ld" 2>&1) || :
+            now_s=$(date +%s)
+            if [ $((now_s - start_s)) -ge 30 ]; then
+                echo "branch: timed out waiting for lock $ld: $_perr" >&2
+                exit 1
             fi
             continue
         fi
@@ -195,32 +232,101 @@ acquire_lock() {
         else
             holder=""
         fi
+        want_reap=0
         case $holder in
             ''|*[!0-9]*)
                 now_s=$(date +%s)
-                if [ $((now_s - start_s)) -ge 5 ] && [ ! -f "$ld/pid" ]; then
-                    tomb="$ld.stale.$$.$now_s"
-                    if _mv=$(mv "$ld" "$tomb" 2>&1); then
-                        rm -rf "$tomb"
+                cur_id=$(dir_inode "$ld")
+                if [ -n "$cur_id" ] && [ "$cur_id" = "$seen_nopid_id" ]; then
+                    if [ $((now_s - seen_nopid_since)) -ge 5 ]; then
+                        want_reap=1
                     fi
-                    continue
+                else
+                    seen_nopid_id=$cur_id
+                    seen_nopid_since=$now_s
                 fi
                 ;;
             *)
-                if ! _kerr=$(kill -0 "$holder" 2>&1); then
-                    case $_kerr in
-                        *"not permitted"*|*"Permission denied"*|*"EPERM"*) ;;
-                        *)
-                            tomb="$ld.stale.$$.$(date +%s)"
-                            if _mv=$(mv "$ld" "$tomb" 2>&1); then
-                                rm -rf "$tomb"
-                            fi
-                            continue
-                            ;;
-                    esac
+                seen_nopid_id=""
+                if pid_dead "$holder"; then
+                    want_reap=1
                 fi
                 ;;
         esac
+        if [ "$want_reap" -eq 1 ]; then
+            if _rerr=$(mkdir "$reap" 2>&1); then
+                reap_dir="$reap"
+                trap cleanup EXIT
+                trap 'exit 130' INT
+                trap 'exit 143' TERM
+                if _rperr=$( ( set -C; printf '%s\n' "$$" > "$reap/pid" ) 2>&1 ); then
+                    reap_seen_id=""
+                    reaped=0
+                    if [ -d "$ld" ]; then
+                        if holder2=$(cat "$ld/pid" 2>&1); then
+                            :
+                        else
+                            holder2=""
+                        fi
+                        case $holder2 in
+                            ''|*[!0-9]*)
+                                now_s=$(date +%s)
+                                cur_id2=$(dir_inode "$ld")
+                                if [ ! -f "$ld/pid" ] && [ -n "$cur_id2" ] && [ "$cur_id2" = "$seen_nopid_id" ] && [ $((now_s - seen_nopid_since)) -ge 5 ]; then
+                                    tomb="$ld.stale.$$.$now_s"
+                                    if _mv=$(mv "$ld" "$tomb" 2>&1); then
+                                        rm -rf "$tomb"
+                                        reaped=1
+                                        seen_nopid_id=""
+                                    fi
+                                fi
+                                ;;
+                            *)
+                                if pid_dead "$holder2"; then
+                                    tomb="$ld.stale.$$.$(date +%s)"
+                                    if _mv=$(mv "$ld" "$tomb" 2>&1); then
+                                        rm -rf "$tomb"
+                                        reaped=1
+                                        seen_nopid_id=""
+                                    fi
+                                fi
+                                ;;
+                        esac
+                    else
+                        reaped=1
+                    fi
+                    rm -f "$reap/pid"
+                    _rr=$(rmdir "$reap" 2>&1) || :
+                    reap_dir=""
+                    if [ "$reaped" -eq 1 ]; then
+                        continue
+                    fi
+                else
+                    reap_dir=""
+                    _rr=$(rmdir "$reap" 2>&1) || :
+                fi
+            elif [ -d "$reap" ]; then
+                now_s=$(date +%s)
+                if rholder=$(cat "$reap/pid" 2>&1); then
+                    :
+                else
+                    rholder=""
+                fi
+                rid=$(dir_inode "$reap")
+                if [ -n "$rid" ] && [ "$rid" = "$reap_seen_id" ]; then
+                    if [ $((now_s - reap_seen_since)) -ge 10 ] && { [ -z "$rholder" ] || pid_dead "$rholder" || case $rholder in *[!0-9]*) : ;; *) false ;; esac; }; then
+                        rtomb="$reap.stale.$$.$now_s"
+                        if _rmv=$(mv "$reap" "$rtomb" 2>&1); then
+                            rm -rf "$rtomb"
+                            reap_seen_id=""
+                        fi
+                    fi
+                else
+                    reap_seen_id=$rid
+                    reap_seen_since=$now_s
+                fi
+            fi
+        fi
         now_s=$(date +%s)
         if [ $((now_s - start_s)) -ge 30 ]; then
             echo "branch: timed out waiting for lock $ld" >&2
@@ -434,13 +540,40 @@ PY
         else
             extra=""
             if [ -n "$depends_on" ]; then
-                deps_json=$(printf '%s' "$depends_on" | awk -v RS=',' '{
-                    gsub(/\r|\n/, " ")
+                deps_json=$(printf '%s' "$depends_on" | LC_ALL=C awk -v RS=',' '
+                BEGIN {
+                    for (i = 1; i < 32; i++) {
+                        ctrl[i] = sprintf("%c", i)
+                        if (i == 8) rep[i] = "\\b"
+                        else if (i == 9) rep[i] = "\\t"
+                        else if (i == 10) rep[i] = "\\n"
+                        else if (i == 12) rep[i] = "\\f"
+                        else if (i == 13) rep[i] = "\\r"
+                        else rep[i] = sprintf("\\u%04x", i)
+                    }
+                }
+                function enc(s,    i, p, out, c, r) {
+                    gsub(/\\/, "\\\\", s)
+                    gsub(/"/, "\\\"", s)
+                    if (s !~ /[\001-\037]/) return s
+                    for (i = 1; i < 32; i++) {
+                        c = ctrl[i]
+                        if (!index(s, c)) continue
+                        r = rep[i]
+                        out = ""
+                        while ((p = index(s, c)) > 0) {
+                            out = out substr(s, 1, p - 1) r
+                            s = substr(s, p + 1)
+                        }
+                        s = out s
+                    }
+                    return s
+                }
+                {
                     gsub(/^[[:space:]]+|[[:space:]]+$/, "")
-                    gsub(/\\/,"\\\\"); gsub(/"/,"\\\""); gsub(/\t/,"\\t")
                     if (length($0) > 0) {
                         if (n++ > 0) printf ","
-                        printf "\"%s\"", $0
+                        printf "\"%s\"", enc($0)
                     }
                 }')
                 [ -n "$deps_json" ] && extra="${extra}\"depends_on\":[${deps_json}],"
@@ -459,7 +592,36 @@ PY
                 extra="${extra}\"solo_reason\":\"$(esc "$solo_trimmed")\","
             fi
             if [ -n "$paths" ]; then
-                paths_json=$(printf '%s' "$paths" | awk -v RS=',' '{
+                paths_json=$(printf '%s' "$paths" | LC_ALL=C awk -v RS=',' '
+                BEGIN {
+                    for (i = 1; i < 32; i++) {
+                        ctrl[i] = sprintf("%c", i)
+                        if (i == 8) rep[i] = "\\b"
+                        else if (i == 9) rep[i] = "\\t"
+                        else if (i == 10) rep[i] = "\\n"
+                        else if (i == 12) rep[i] = "\\f"
+                        else if (i == 13) rep[i] = "\\r"
+                        else rep[i] = sprintf("\\u%04x", i)
+                    }
+                }
+                function enc(s,    i, p, out, c, r) {
+                    gsub(/\\/, "\\\\", s)
+                    gsub(/"/, "\\\"", s)
+                    if (s !~ /[\001-\037]/) return s
+                    for (i = 1; i < 32; i++) {
+                        c = ctrl[i]
+                        if (!index(s, c)) continue
+                        r = rep[i]
+                        out = ""
+                        while ((p = index(s, c)) > 0) {
+                            out = out substr(s, 1, p - 1) r
+                            s = substr(s, p + 1)
+                        }
+                        s = out s
+                    }
+                    return s
+                }
+                {
                     gsub(/\r|\n/, " ")
                     gsub(/^[[:space:]]+|[[:space:]]+$/, "")
                     while (substr($0, 1, 2) == "./" || substr($0, 1, 1) == "/") {
@@ -468,10 +630,9 @@ PY
                     }
                     sub(/\/+$/, "")
                     if ($0 == "" || $0 == ".") next
-                    gsub(/\\/,"\\\\"); gsub(/"/,"\\\""); gsub(/\t/,"\\t")
                     if (length($0) > 0) {
                         if (n++ > 0) printf ","
-                        printf "\"%s\"", $0
+                        printf "\"%s\"", enc($0)
                     }
                 }')
                 [ -n "$paths_json" ] && extra="${extra}\"paths\":[${paths_json}],"
@@ -526,7 +687,7 @@ PY
                 "$ts" "$(esc "$sigs")" "$(esc "$modes")" "$(esc "$sibs")")
             # Safe literal splice using index() + substr() — never interprets '&' or '\n'
             CONTRACT_JSON="$contract_json" awk '
-            BEGIN { rep = ENVIRON["CONTRACT_JSON"] }
+            BEGIN { rep = ENVIRON["CONTRACT_JSON"]; updated = 0 }
             {
                 key = "\"contract\":"
                 pos = index($0, key)
@@ -537,10 +698,17 @@ PY
                     if (rpos > 0) {
                         after = substr(rest, rpos)
                         print before rep after
+                        updated = 1
                         next
                     }
                 }
                 print
+            }
+            END {
+                if (!updated) {
+                    printf "branch: damaged or unsupported ledger format\n" > "/dev/stderr"
+                    exit 1
+                }
             }' "$ledger" > "$tmp"
             mv "$tmp" "$ledger"
         fi
@@ -975,7 +1143,7 @@ if branch_arg:
 else:
     run = subprocess.run(["git", "-C", work_root, "rev-parse", "--abbrev-ref", "HEAD"], capture_output=True)
     branch_bytes = run.stdout.rstrip(b"\n") if run.returncode == 0 else b"unknown"
-safe = re.sub(rb"[^A-Za-z0-9._-]", b"_", branch_bytes).decode("ascii") or "unknown"
+safe = re.sub(rb"[^A-Za-z0-9._-]", b"_", branch_bytes)[:120].decode("ascii") or "unknown"
 short_hash = hashlib.sha256(branch_bytes).hexdigest()[:8]
 ledger = os.path.join(branches_dir, f"{safe}-{short_hash}.json")
 if not os.path.isfile(ledger):
