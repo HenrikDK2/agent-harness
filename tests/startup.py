@@ -130,7 +130,7 @@ class Startup(unittest.TestCase):
         self.assertEqual(loaded("tools","load","opencode_models"),"[]")
         self.assertEqual(loaded("tools","search","models"),"[]")
         for topic in ("query","symbol","section","context","text","refs","around","get","tools",
-                      "read","find","outline","data","run","check","crates","graph","links","analyze",
+                      "read","find","outline","data","run","check","cargo-lock","crates","graph","links","analyze",
                       "session","index","log","branch","harness"):
             help_text = self.call(self.bin/"agent","help",topic)
             self.assertIn(f"bin/agent {topic}",help_text)
@@ -155,6 +155,8 @@ class Startup(unittest.TestCase):
         self.assertNotRegex(loaded_target("branch","status"),"cli|argparse")
         self.assertEqual(loaded_target("harness","sync","--json"),"[]")
         self.assertEqual(loaded_target("harness","doctor",cwd=ROOT),"[]")
+        self.assertEqual(loaded_target("harness","check-paths","--help",cwd=ROOT),"[]")
+        self.assertEqual(loaded_target("cargo_lock","--help"),"[]")
         lazy = ("import sys; sys.path.insert(0,sys.argv[1]); import crates; crates.main(['--help'])\n"
                 "print(sorted({'argparse','json','subprocess','tomllib'} & set(sys.modules)))")
         self.assertEqual(self.call("python3","-IB","-c",lazy,str(self.lib)).splitlines()[-1],"[]")

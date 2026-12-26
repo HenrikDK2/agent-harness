@@ -23,6 +23,7 @@ _USAGE = """\
 usage:
   bin/agent harness sync [--json|--subagent] [dir]
   bin/agent harness doctor
+  bin/agent harness check-paths [FILE...]
 """
 
 
@@ -592,15 +593,8 @@ def _cmd_doctor(args):
 
     fast = _fast_git_roots()
     work_root, common_root = fast if fast is not None else _git_roots_fallback()
-
-    script_root = _script_root()
-    if os.path.isdir(os.path.join(work_root, ".agent-harness")):
-        harness_dir = os.path.join(work_root, ".agent-harness")
-    elif os.path.isdir(os.path.join(common_root, ".agent-harness")):
-        harness_dir = os.path.join(common_root, ".agent-harness")
-    elif os.path.realpath(script_root) == os.path.realpath(work_root):
-        harness_dir = script_root
-    else:
+    harness_dir = _locate_harness(work_root, common_root)
+    if not harness_dir:
         print("harness-doctor: could not locate .agent-harness", file=sys.stderr)
         return 1
 
@@ -775,10 +769,44 @@ def _cmd_doctor(args):
         else:
             print("project_overlays: none")
 
-    # 4. In Rust repos only, report optional build-speed tools without failing the check
+    # 4. Report optional search tool availability and stale harness doc paths
+    import shutil
+    if shutil.which("rg"):
+        print("tools: rg=ok")
+    else:
+        print("tools: rg=missing (install ripgrep for bin/agent find and .opencode/compact lookup tests)")
+
+    harness_docs_dir = os.path.join(harness_dir, "docs", "agents")
+    if os.path.isdir(harness_docs_dir):
+        doc_index = _harness_doc_index(harness_dir)
+        scan_files = _doctor_path_files(work_root, in_harness_repo)
+        if scan_files:
+            findings = []
+            for path in scan_files:
+                rel = os.path.relpath(path, work_root)
+                text = None
+                try:
+                    text, _ = _read_regular_text(path)
+                except (OSError, ValueError):
+                    text = None
+                if text is None:
+                    continue
+                for lineno, raw, suggestions in _find_stale_harness_paths(
+                    text, harness_dir, work_root=work_root, doc_index=doc_index
+                ):
+                    hint = f" -> {', '.join(suggestions)}" if suggestions else ""
+                    findings.append(f"{rel}:{lineno}: {raw}{hint}")
+            if findings:
+                print(
+                    f"warn: harness_paths: stale references ({'; '.join(findings)}; "
+                    "run bin/agent harness check-paths)"
+                )
+            else:
+                print("harness_paths: ok")
+
+    # 5. In Rust repos only, report optional build-speed tools without failing the check
     if _is_rust_repo(work_root):
         import platform
-        import shutil
         def tool_state(cmd, label):
             return f"{label}=ok" if shutil.which(cmd) else f"{label}=missing"
 
@@ -999,6 +1027,205 @@ def _fast_head_sha(repo_dir):
     return head.decode("ascii") if _is_hex_sha_bytes(head) else None
 
 
+def _locate_harness(work_root, common_root):
+    script_root = _script_root()
+    if os.path.isdir(os.path.join(work_root, ".agent-harness")):
+        return os.path.join(work_root, ".agent-harness")
+    if os.path.isdir(os.path.join(common_root, ".agent-harness")):
+        return os.path.join(common_root, ".agent-harness")
+    if os.path.realpath(script_root) == os.path.realpath(work_root):
+        return script_root
+    return ""
+
+
+def _harness_doc_index(harness_dir):
+    import posixpath
+    import stat
+
+    base = os.path.join(harness_dir, "docs", "agents")
+    rel_set = set()
+    by_basename = {}
+    if os.path.islink(base) or not os.path.isdir(base):
+        return rel_set, by_basename
+    stack = [("", base)]
+    while stack:
+        rel_dir, full_dir = stack.pop()
+        try:
+            with os.scandir(full_dir) as it:
+                entries = list(it)
+        except OSError:
+            entries = []
+        for entry in entries:
+            rel = f"{rel_dir}/{entry.name}" if rel_dir else entry.name
+            st = None
+            try:
+                st = os.lstat(entry.path)
+            except OSError:
+                st = None
+            if st is None or stat.S_ISLNK(st.st_mode):
+                continue
+            if stat.S_ISDIR(st.st_mode):
+                stack.append((rel, entry.path))
+            elif stat.S_ISREG(st.st_mode) and entry.name.endswith(".md"):
+                rel_set.add(rel)
+                name = posixpath.basename(rel)
+                by_basename.setdefault(name, []).append(rel)
+    for name in by_basename:
+        by_basename[name].sort()
+    return rel_set, by_basename
+
+
+def _doctor_path_files(work_root, in_harness_repo):
+    import stat
+
+    found = []
+    agents_md = os.path.join(work_root, "AGENTS.md")
+    if os.path.isfile(agents_md) and not os.path.islink(agents_md):
+        found.append(agents_md)
+    claude_dir = os.path.join(work_root, ".claude")
+    claude_agents = os.path.join(claude_dir, "agents")
+    if not os.path.islink(claude_dir) and not os.path.islink(claude_agents) and os.path.isdir(claude_agents):
+        try:
+            with os.scandir(claude_agents) as it:
+                entries = sorted(it, key=lambda e: e.name)
+        except OSError:
+            entries = []
+        for entry in entries:
+            if not entry.name.endswith(".md"):
+                continue
+            st = None
+            try:
+                st = os.lstat(entry.path)
+            except OSError:
+                st = None
+            if st is not None and stat.S_ISREG(st.st_mode):
+                found.append(entry.path)
+    if not in_harness_repo:
+        docs_root = os.path.join(work_root, "docs")
+        agents_docs = os.path.join(docs_root, "agents")
+        if not os.path.islink(docs_root) and not os.path.islink(agents_docs) and os.path.isdir(agents_docs):
+            stack = [agents_docs]
+            while stack:
+                cur = stack.pop()
+                try:
+                    with os.scandir(cur) as it:
+                        entries = sorted(it, key=lambda e: e.name)
+                except OSError:
+                    entries = []
+                for entry in entries:
+                    st = None
+                    try:
+                        st = os.lstat(entry.path)
+                    except OSError:
+                        st = None
+                    if st is None or stat.S_ISLNK(st.st_mode):
+                        continue
+                    if stat.S_ISDIR(st.st_mode):
+                        stack.append(entry.path)
+                    elif stat.S_ISREG(st.st_mode) and entry.name.endswith(".md"):
+                        found.append(entry.path)
+    return found
+
+
+def _find_stale_harness_paths(text, harness_dir, *, work_root=None, doc_index=None):
+    import posixpath
+    import re
+
+    rel_set, by_basename = _harness_doc_index(harness_dir) if doc_index is None else doc_index
+    pattern = re.compile(
+        r"(?P<explicit>(?:\.\./|\./)*(?P<bundled>\.agent-harness/)?docs/agents/(?P<erel>[A-Za-z0-9_./<>{},*-]+\.md))(?![A-Za-z0-9_-])"
+        r"|(?:^|(?<=[\s`'\"(\[,:]))(?P<short>(?:\.\./|\./)*(?P<srel>(?:rules|roles|checklists|workflows|providers)/[A-Za-z0-9_.<>{},*-]+\.md))(?![A-Za-z0-9_-])"
+    )
+    findings = []
+    for lineno, line in enumerate(text.splitlines(), 1):
+        for match in pattern.finditer(line):
+            if match.group("explicit") is not None:
+                raw = match.group("explicit")
+                bundled = bool(match.group("bundled"))
+                rel = match.group("erel")
+                is_short = False
+            else:
+                raw = match.group("short")
+                bundled = False
+                rel = match.group("srel")
+                is_short = True
+            if any(ch in rel for ch in "<>{}*") or ".." in rel.split("/"):
+                continue
+            rel = posixpath.normpath(rel)
+            if rel in rel_set:
+                continue
+            if not bundled:
+                if rel == "rules/project.md":
+                    continue
+                if work_root:
+                    local_doc = os.path.join(work_root, "docs", "agents", rel)
+                    if not os.path.islink(local_doc) and os.path.isfile(local_doc):
+                        continue
+                    if is_short:
+                        local_short = os.path.join(work_root, rel)
+                        if not os.path.islink(local_short) and os.path.isfile(local_short):
+                            continue
+            suggestions = by_basename.get(posixpath.basename(rel), [])
+            findings.append((lineno, raw, suggestions))
+    return findings
+
+
+def _cmd_check_paths(args):
+    files = []
+    parsing_opts = True
+    for arg in args:
+        if parsing_opts and arg in ("-h", "--help"):
+            print("usage: bin/agent harness check-paths [FILE...]")
+            return 0
+        if parsing_opts and arg == "--":
+            parsing_opts = False
+            continue
+        if parsing_opts and arg.startswith("-") and arg != "-":
+            print(f"harness check-paths: unknown option '{arg}'", file=sys.stderr)
+            return 2
+        files.append(arg)
+
+    fast = _fast_git_roots()
+    work_root, common_root = fast if fast is not None else _git_roots_fallback()
+    harness_dir = _locate_harness(work_root, common_root)
+    if not harness_dir:
+        harness_dir = _script_root()
+    if not os.path.isdir(os.path.join(harness_dir, "docs", "agents")):
+        print(f"harness check-paths: could not locate docs/agents under {harness_dir}", file=sys.stderr)
+        return 1
+
+    doc_index = _harness_doc_index(harness_dir)
+    sources = []
+    if not files:
+        sources.append(("<stdin>", sys.stdin.read()))
+    else:
+        for item in files:
+            if item == "-":
+                sources.append(("<stdin>", sys.stdin.read()))
+                continue
+            try:
+                content, _ = _read_regular_text(item)
+            except (OSError, ValueError) as error:
+                print(f"harness check-paths: {item}: {error}", file=sys.stderr)
+                return 2
+            sources.append((item, content))
+
+    findings = []
+    for label, content in sources:
+        for lineno, raw, suggestions in _find_stale_harness_paths(
+            content, harness_dir, work_root=work_root, doc_index=doc_index
+        ):
+            hint = f" (did you mean {', '.join(suggestions)}?)" if suggestions else ""
+            findings.append(f"{label}:{lineno}: stale harness path '{raw}'{hint}")
+
+    if findings:
+        for line in findings:
+            print(line, file=sys.stderr)
+        return 1
+    print("harness_paths: ok")
+    return 0
+
+
 def main(argv=None):
     args = list(sys.argv[1:] if argv is None else argv)
     if not args:
@@ -1012,6 +1239,8 @@ def main(argv=None):
         return _cmd_sync(rest)
     if cmd == "doctor":
         return _cmd_doctor(rest)
+    if cmd == "check-paths":
+        return _cmd_check_paths(rest)
     print(f"harness: unknown subcommand '{cmd}'", file=sys.stderr)
     sys.stderr.write(_USAGE)
     return 2

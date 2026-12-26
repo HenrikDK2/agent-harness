@@ -165,6 +165,8 @@ TOPIC_HELP = {
            "  python3 -m unittest or python3 -m pytest.",
     "check": "bin/agent check [--raw] [--timeout SECONDS] [--force] -- COMMAND\n"
              "  Run a Cargo check or a command from a committed .agent-checks.json.",
+    "cargo-lock": "bin/agent cargo-lock [--exclusive] [--slots N] [--] CMD...\n"
+                  "  Run a command under the shared Cargo build lock (2 light slots on >=12 cores).",
     "crates": "bin/agent crates [FILTER]\n"
               "  List Rust workspace crates and their test targets.",
     "graph": (
@@ -212,7 +214,8 @@ TOPIC_HELP = {
     "harness": (
         "harness: sync and verify harness files\n"
         "  bin/agent harness sync [--json|--subagent] [DIR]\n"
-        "  bin/agent harness doctor"
+        "  bin/agent harness doctor\n"
+        "  bin/agent harness check-paths [FILE...]"
     ),
 }
 
@@ -222,7 +225,7 @@ OVERVIEW_HELP = (
     "  read and find also take --as=PROGRAM\n"
     "  query: symbol, section, context, text, refs, around, get\n"
     "  groups: index, graph, links, analyze, session, log, branch, harness\n"
-    "  checks: run, check\n"
+    "  checks: run, check, cargo-lock\n"
     "more: bin/agent help <cmd>"
 )
 

@@ -77,9 +77,170 @@ def _is_cargo_cmd(argv):
     return bool(argv) and (os.path.basename(argv[0])=="cargo" or (len(argv)>=2 and argv[0]=="bin/run" and argv[1]=="cargo"))
 
 
+_SCCACHE_BASEDIRS_CACHE = {}
+_SCCACHE_VERBATIM_BASE = frozenset({
+    "CARGO_MANIFEST_DIR",
+    "CARGO_MANIFEST_PATH",
+    "CARGO_TARGET_TMPDIR",
+    "OUT_DIR",
+    "SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS",
+})
+
+
+def _sccache_supports_basedirs(wrapper):
+    import re
+    import shutil
+    import subprocess
+
+    path = wrapper if os.path.sep in wrapper else shutil.which(wrapper)
+    if not path:
+        return False
+    real = os.path.realpath(path)
+    try:
+        st = os.stat(real)
+    except OSError:
+        return False
+    cache_key = (real, st.st_mtime_ns, st.st_size)
+    if cache_key in _SCCACHE_BASEDIRS_CACHE:
+        return _SCCACHE_BASEDIRS_CACHE[cache_key]
+    try:
+        proc = subprocess.run(
+            [real, "--version"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    if proc.returncode != 0:
+        return False
+    match = re.match(r"^sccache\s+(\d+)\.(\d+)\.", proc.stdout.strip())
+    supported = bool(match) and (int(match.group(1)), int(match.group(2))) >= (0, 21)
+    _SCCACHE_BASEDIRS_CACHE[cache_key] = supported
+    return supported
+
+
+def _worktree_root():
+    info = fast_git_info()
+    if info is not None:
+        raw = info[0]
+    else:
+        try:
+            raw = git("rev-parse", "--show-toplevel").decode().rstrip("\n")
+        except (OSError, ValueError):
+            return None
+    if not raw:
+        return None
+    root = os.path.realpath(raw)
+    if not root or os.pathsep in root:
+        return None
+    try:
+        cwd = os.path.realpath(os.getcwd())
+    except OSError:
+        return None
+    prefix = root if root.endswith(os.sep) else root + os.sep
+    if cwd == root or cwd.startswith(prefix):
+        return root
+    return None
+
+
+def _basedirs_within(raw_basedirs, worktree):
+    if not worktree or not raw_basedirs:
+        return False
+    entries = [entry for entry in raw_basedirs.split(os.pathsep) if entry]
+    if not entries:
+        return False
+    prefix = worktree if worktree.endswith(os.sep) else worktree + os.sep
+    for entry in entries:
+        real = os.path.realpath(entry)
+        if real != worktree and not real.startswith(prefix):
+            return False
+    return True
+
+
+def _has_remap_for(flags, worktree):
+    eq_prefix = f"--remap-path-prefix={worktree}="
+    val_prefix = f"{worktree}="
+    for index, flag in enumerate(flags):
+        if flag.startswith(eq_prefix):
+            return True
+        if flag == "--remap-path-prefix" and index + 1 < len(flags) and flags[index + 1].startswith(val_prefix):
+            return True
+    return False
+
+
+def _toml_has_rustflags(path):
+    try:
+        with open(path, "rb") as fh:
+            raw = fh.read()
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    if sys.version_info >= (3, 11):
+        import tomllib
+
+        try:
+            data = tomllib.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            return True
+        build = data.get("build")
+        if isinstance(build, dict) and "rustflags" in build:
+            return True
+        target = data.get("target")
+        if isinstance(target, dict):
+            return any(isinstance(spec, dict) and "rustflags" in spec for spec in target.values())
+        return False
+    import re
+
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return True
+    section = ""
+    for line in text.splitlines():
+        stripped = line.split("#", 1)[0].strip()
+        if not stripped:
+            continue
+        sec_match = re.match(r"^\[([^\]]+)\]$", stripped)
+        if sec_match:
+            section = sec_match.group(1).strip()
+            continue
+        if re.match(r"^(?:build|target\.[^=]+)\.rustflags\s*=", stripped):
+            return True
+        if (section == "build" or section.startswith("target.")) and re.match(r"^rustflags\s*=", stripped):
+            return True
+    return False
+
+
+def _cargo_config_has_rustflags():
+    if os.environ.get("CARGO_BUILD_RUSTFLAGS"):
+        return True
+    if any(k.startswith("CARGO_TARGET_") and k.endswith("_RUSTFLAGS") and v for k, v in os.environ.items()):
+        return True
+    try:
+        cur = os.path.realpath(os.getcwd())
+    except OSError:
+        return True
+    candidates = []
+    while True:
+        candidates.append(os.path.join(cur, ".cargo", "config.toml"))
+        candidates.append(os.path.join(cur, ".cargo", "config"))
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            break
+        cur = parent
+    cargo_home = os.environ.get("CARGO_HOME") or os.path.join(os.path.expanduser("~"), ".cargo")
+    candidates.append(os.path.join(cargo_home, "config.toml"))
+    candidates.append(os.path.join(cargo_home, "config"))
+    return any(_toml_has_rustflags(path) for path in candidates)
+
+
 def _cargo_auto_env():
     import shutil
     add = {}
+    drop = set()
     if "RUSTC_WRAPPER" not in os.environ and "CARGO_BUILD_RUSTC_WRAPPER" not in os.environ:
         found = shutil.which("sccache")
         if found:
@@ -91,7 +252,7 @@ def _cargo_auto_env():
     else:
         wrapper = os.environ.get("CARGO_BUILD_RUSTC_WRAPPER","")
     if "sccache" not in os.path.basename(wrapper):
-        return add
+        return add, drop
     if "CARGO_INCREMENTAL" not in os.environ:
         add["CARGO_INCREMENTAL"] = "0"
     if not os.environ.get("SCCACHE_CACHE_SIZE"):
@@ -99,12 +260,42 @@ def _cargo_auto_env():
         probe = base
         while not probe.exists() and probe.parent!=probe:
             probe = probe.parent
+        free_gib = None
         try:
             free_gib = shutil.disk_usage(probe).free // (1024**3)
         except OSError:
-            return add
-        add["SCCACHE_CACHE_SIZE"] = f"{min(50, max(2, free_gib // 2))}G"
-    return add
+            free_gib = None
+        if free_gib is not None:
+            add["SCCACHE_CACHE_SIZE"] = f"{min(50, max(2, free_gib // 2))}G"
+    worktree = _worktree_root()
+    inherited_basedirs = os.environ.get("SCCACHE_BASEDIRS", "")
+    basedirs_ok = _basedirs_within(inherited_basedirs, worktree) if inherited_basedirs else False
+    if inherited_basedirs and not basedirs_ok:
+        drop.add("SCCACHE_BASEDIRS")
+    if worktree and _sccache_supports_basedirs(wrapper):
+        if not basedirs_ok:
+            add["SCCACHE_BASEDIRS"] = worktree
+            drop.discard("SCCACHE_BASEDIRS")
+        remap = f"--remap-path-prefix={worktree}=/workspace"
+        if "CARGO_ENCODED_RUSTFLAGS" in os.environ:
+            existing_encoded = os.environ["CARGO_ENCODED_RUSTFLAGS"]
+            flags = [flag for flag in existing_encoded.split("\x1f") if flag]
+            if not _has_remap_for(flags, worktree):
+                add["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join([*flags, remap])
+        elif "RUSTFLAGS" in os.environ:
+            flags = os.environ["RUSTFLAGS"].split()
+            if not _has_remap_for(flags, worktree):
+                add["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join([*flags, remap])
+                drop.add("RUSTFLAGS")
+        elif not _cargo_config_has_rustflags():
+            add["CARGO_ENCODED_RUSTFLAGS"] = remap
+        final_keys = (set(os.environ) - drop) | set(add)
+        existing_raw = os.environ.get("SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS", "")
+        existing_entries = {part for part in existing_raw.split(",") if part}
+        verbatim = ",".join(sorted(_SCCACHE_VERBATIM_BASE | final_keys | existing_entries))
+        if verbatim != existing_raw:
+            add["SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS"] = verbatim
+    return add, drop
 
 
 def _child_env(argv):
@@ -114,10 +305,11 @@ def _child_env(argv):
         strip = ("NODE_OPTIONS",)
     elif cmd in ("python3","python"):
         strip = ("PYTHONSTARTUP","PYTHONINSPECT","PYTHONUSERBASE")
-    add = _cargo_auto_env() if _is_cargo_cmd(argv) else {}
-    if (not strip or not any(k in os.environ for k in strip)) and not add:
+    add, drop = _cargo_auto_env() if _is_cargo_cmd(argv) else ({}, set())
+    drop_keys = drop | set(strip)
+    if not any(k in os.environ for k in drop_keys) and not add:
         return None
-    env = {k:v for k,v in os.environ.items() if k not in strip}
+    env = {k:v for k,v in os.environ.items() if k not in drop_keys}
     env.update(add)
     return env
 
@@ -141,37 +333,15 @@ def _cargo_lock(argv):
     if not _wants_cargo_lock(argv):
         yield
         return
-    import fcntl
-    import stat
-    lock_dir = artifacts.cache_home()/"agent-logs"
-    fd = -1
-    locked = False
+    import cargo_lock
     try:
-        try:
-            lock_dir.mkdir(parents=True,exist_ok=True,mode=0o700)
-            if not lock_dir.is_symlink():
-                lock_path = lock_dir/"cargo-build.lock"
-                fd = os.open(lock_path,os.O_CREAT|os.O_RDWR|getattr(os,"O_NOFOLLOW",0)|getattr(os,"O_NONBLOCK",0),0o600)
-                if stat.S_ISREG(os.fstat(fd).st_mode):
-                    fcntl.flock(fd,fcntl.LOCK_EX)
-                    locked = True
-                else:
-                    os.close(fd)
-                    fd = -1
-        except OSError:
-            if fd>=0:
-                os.close(fd)
-                fd = -1
-            locked = False
+        lock_path = cargo_lock.default_lock_path()
+    except ValueError:
         yield
-    finally:
-        if locked and fd>=0:
-            try:
-                fcntl.flock(fd,fcntl.LOCK_UN)
-            finally:
-                os.close(fd)
-        elif fd>=0:
-            os.close(fd)
+        return
+    exclusive = cargo_lock.is_exclusive_cargo(argv)
+    with cargo_lock.acquire_lock(lock_path, exclusive=exclusive, fail_open=True):
+        yield
 
 
 def stream(argv,out,seconds,meta,*,own=True,echo=None):

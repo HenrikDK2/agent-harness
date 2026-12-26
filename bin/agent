@@ -12,7 +12,7 @@ usage() {
         '  read and find also take --as=PROGRAM' \
         '  query: symbol, section, context, text, refs, around, get' \
         '  groups: index, graph, links, analyze, session, log, branch, harness' \
-        '  checks: run, check' \
+        '  checks: run, check, cargo-lock' \
         'more: bin/agent help <cmd>'
 }
 
@@ -1653,7 +1653,7 @@ case $cmd in
                 "$outline_awk" < "$file"
         fi
         ;;
-    branch | harness | crates)
+    branch | harness | crates | cargo-lock)
         case $0 in */*) here=${0%/*} ;; *) here=. ;; esac
         exec python3 -IB "$here/../lib/start.py" "$cmd" "$@"
         ;;

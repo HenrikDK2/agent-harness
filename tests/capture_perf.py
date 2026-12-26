@@ -377,6 +377,380 @@ class CapturePerf(unittest.TestCase):
                 self.assertIsNone(capture._child_env(["cargo", "test"]))
                 self.assertIsNone(capture._child_env(["node", "--test"]))
 
+    def test_cargo_lock_two_slots_and_exclusive_drain(self):
+        import fcntl, threading
+        import capture, cargo_lock
+        for argv, want in (
+            (["cargo", "check", "-p", "a"], False),
+            (["cargo", "test", "-p", "a", "--lib"], False),
+            (["cargo", "nextest", "run", "-p", "a"], False),
+            (["cargo", "clippy", "-pa", "--tests"], False),
+            (["cargo", "fmt", "--check"], False),
+            (["cargo", "metadata", "--no-deps"], False),
+            (["bin/run", "cargo", "check", "--package=a"], False),
+            (["cargo", "+nightly", "--offline", "check", "-p", "a"], False),
+            (["cargo", "test", "-p", "a", "--", "--workspace"], False),
+            (["cargo", "test", "--workspace"], True),
+            (["cargo", "test", "--all"], True),
+            (["cargo", "bench", "-p", "a"], True),
+            (["cargo", "test", "-p", "a", "--bench", "b"], True),
+            (["cargo", "test", "-p", "a", "--bench=b"], True),
+            (["cargo", "test", "-p", "a", "--benches"], True),
+            (["cargo", "build"], True),
+            (["cargo", "check"], True),
+            (["cargo", "test"], True),
+            (["cargo", "nextest", "run", "--workspace"], True),
+            (["node", "--test"], True),
+        ):
+            self.assertEqual(cargo_lock.is_exclusive_cargo(argv), want, argv)
+
+        base_env = {k: v for k, v in os.environ.items() if k not in ("HARNESS_CARGO_LOCK", "HARNESS_CARGO_LOCK_FILE", "HARNESS_CLOUD", "CLAUDE_CODE_REMOTE", "HARNESS_CARGO_SLOTS")}
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cache = root / "cache"
+            lock_path = cache / "agent-logs/cargo-build.lock"
+            with patch.dict(os.environ, {**base_env, "XDG_CACHE_HOME": str(cache), "HARNESS_CARGO_SLOTS": "2"}, clear=True):
+                both_entered = threading.Barrier(3, timeout=5)
+                release = threading.Event()
+                errors = []
+                def light_worker(argv):
+                    try:
+                        with capture._cargo_lock(argv):
+                            both_entered.wait()
+                            release.wait(timeout=5)
+                    except BaseException as err:
+                        errors.append(err)
+                t1 = threading.Thread(target=light_worker, args=(["cargo", "check", "-p", "a"],))
+                t2 = threading.Thread(target=light_worker, args=(["cargo", "test", "-p", "b"],))
+                t1.start(); t2.start()
+                both_entered.wait()
+                release_checked = False
+                if not errors:
+                    gate_fd = os.open(lock_path, os.O_RDWR)
+                    try:
+                        with self.assertRaises(BlockingIOError):
+                            fcntl.flock(gate_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        fcntl.flock(gate_fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                        fcntl.flock(gate_fd, fcntl.LOCK_UN)
+                    finally:
+                        os.close(gate_fd)
+                    for idx in (1, 2):
+                        sfd = os.open(cache / f"agent-logs/cargo-build.lock.{idx}", os.O_RDWR)
+                        try:
+                            with self.assertRaises(BlockingIOError):
+                                fcntl.flock(sfd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        finally:
+                            os.close(sfd)
+                    release_checked = True
+                release.set()
+                t1.join(5); t2.join(5)
+                self.assertEqual(errors, [])
+                self.assertTrue(release_checked)
+
+                for excl_cmd in (["cargo", "test", "--workspace"], ["cargo", "bench", "-p", "a"], ["cargo", "build"]):
+                    with capture._cargo_lock(excl_cmd):
+                        gate_fd = os.open(lock_path, os.O_RDWR)
+                        try:
+                            with self.assertRaises(BlockingIOError):
+                                fcntl.flock(gate_fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                            with self.assertRaises(BlockingIOError):
+                                fcntl.flock(gate_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        finally:
+                            os.close(gate_fd)
+
+            # Symlinked slot files are refused without modifying targets.
+            for slot_name in ("cargo-build.lock.1", "cargo-build.lock.2"):
+                sym_cache = root / f"sym_{slot_name}"
+                (sym_cache / "agent-logs").mkdir(parents=True)
+                victim = root / f"victim_{slot_name}"
+                victim.write_text("orig")
+                (sym_cache / "agent-logs" / slot_name).symlink_to(victim)
+                with patch.dict(os.environ, {**base_env, "XDG_CACHE_HOME": str(sym_cache), "HARNESS_CARGO_SLOTS": "2"}, clear=True):
+                    with capture._cargo_lock(["cargo", "check", "-p", "a"]):
+                        pass_marker = True
+                self.assertTrue(pass_marker)
+                self.assertEqual(victim.read_text(), "orig")
+
+            # FIFO slot file is rejected without calling flock on it.
+            fifo_cache = root / "fifo_slot"
+            (fifo_cache / "agent-logs").mkdir(parents=True)
+            os.mkfifo(fifo_cache / "agent-logs/cargo-build.lock.1")
+            os.mkfifo(fifo_cache / "agent-logs/cargo-build.lock.2")
+            with patch.dict(os.environ, {**base_env, "XDG_CACHE_HOME": str(fifo_cache), "HARNESS_CARGO_SLOTS": "2"}, clear=True):
+                with capture._cargo_lock(["cargo", "check", "-p", "a"]):
+                    self.assertTrue(True)
+
+            # BaseException during the second flock (slot) closes both slot_fd and gate_fd.
+            exc_cache = root / "exc_slot"
+            opened_fds = []
+            closed_fds = []
+            real_open = os.open
+            real_close = os.close
+            real_flock = fcntl.flock
+            calls = []
+            def track_open(path, flags, mode=0o777):
+                fd = real_open(path, flags, mode)
+                if "cargo-build.lock" in str(path):
+                    opened_fds.append(fd)
+                return fd
+            def track_close(fd):
+                if fd in opened_fds:
+                    closed_fds.append(fd)
+                return real_close(fd)
+            def fail_second_flock(fd, op):
+                calls.append(op)
+                if len(calls) == 2:
+                    raise SystemExit(143)
+                return real_flock(fd, op)
+            with patch.dict(os.environ, {**base_env, "XDG_CACHE_HOME": str(exc_cache), "HARNESS_CARGO_SLOTS": "2"}, clear=True), \
+                 patch.object(os, "open", side_effect=track_open), \
+                 patch.object(os, "close", side_effect=track_close), \
+                 patch.object(fcntl, "flock", side_effect=fail_second_flock):
+                with self.assertRaises(SystemExit):
+                    with capture._cargo_lock(["cargo", "check", "-p", "a"]):
+                        self.fail("must not enter lock body")
+            self.assertEqual(len(opened_fds), 2)
+            self.assertEqual(sorted(closed_fds), sorted(opened_fds))
+
+    def test_cargo_lock_cli_concurrency_and_signals(self):
+        import fcntl, selectors, signal, subprocess
+        agent_bin = str(Path(__file__).resolve().parents[1] / "bin/agent")
+        with TemporaryDirectory() as tmp:
+            lock = str(Path(tmp) / "cargo.lock")
+            env = dict(os.environ, HARNESS_CARGO_LOCK_FILE=lock, HARNESS_CARGO_SLOTS="2")
+            jobs = []
+
+            def start(*flags, code="print('ready', flush=True); input()"):
+                child = subprocess.Popen(
+                    [agent_bin, "cargo-lock", *flags, sys.executable, "-c", code],
+                    env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                )
+                jobs.append(child)
+                return child
+
+            def ready(child, message=b"ready\n"):
+                with selectors.DefaultSelector() as selector:
+                    selector.register(child.stdout, selectors.EVENT_READ)
+                    if not selector.select(5):
+                        err_out = child.stderr.read() if child.poll() is not None else b""
+                        self.fail(f"cargo-lock child did not send {message!r} (poll={child.poll()} stderr={err_out!r})")
+                self.assertEqual(child.stdout.readline(), message)
+
+            def finish(child, status=0):
+                child.stdin.write(b"\n")
+                child.stdin.close()
+                self.assertEqual(child.wait(timeout=5), status)
+
+            def expect_held(mode):
+                with open(lock, "a") as gate:
+                    with self.assertRaises(BlockingIOError):
+                        fcntl.flock(gate, mode | fcntl.LOCK_NB)
+
+            try:
+                first, second = start(), start()
+                ready(first)
+                ready(second)
+                exclusive = start("--exclusive")
+                expect_held(fcntl.LOCK_EX)
+                finish(first)
+                expect_held(fcntl.LOCK_EX)
+                finish(second)
+                ready(exclusive)
+                third = start()
+                expect_held(fcntl.LOCK_SH)
+                finish(exclusive)
+                ready(third)
+                finish(third)
+
+                for flags in ([], ["--exclusive"]):
+                    self.assertEqual(
+                        subprocess.call([agent_bin, "cargo-lock", *flags, "sh", "-c", "exit 75"], env=env),
+                        75,
+                    )
+
+                waiting = start(code="""
+import os, signal, sys
+lock = os.environ["HARNESS_CARGO_LOCK_FILE"]
+for fd in os.listdir("/proc/self/fd"):
+    try:
+        path = os.readlink(f"/proc/self/fd/{fd}")
+    except OSError:
+        continue
+    assert path != lock and not path.startswith(lock + "."), path
+def received(signum, _frame):
+    os.write(1, f"{signum}\\n".encode())
+signal.signal(signal.SIGTERM, received)
+signal.signal(signal.SIGINT, received)
+os.write(1, b"ready\\n")
+sys.stdin.readline()
+raise SystemExit(23)
+""")
+                ready(waiting)
+                for signum in (signal.SIGTERM, signal.SIGINT):
+                    waiting.send_signal(signum)
+                    ready(waiting, f"{signum.value}\n".encode())
+                    expect_held(fcntl.LOCK_EX)
+                finish(waiting, status=23)
+
+                for bad_args in (
+                    ["--slots", "0", "true"],
+                    ["--slots", "-1", "true"],
+                    ["--slots", "abc", "true"],
+                    ["--slots"],
+                    ["--bogus", "true"],
+                    [],
+                ):
+                    proc = subprocess.run([agent_bin, "cargo-lock", *bad_args], env=env, capture_output=True, text=True)
+                    self.assertEqual(proc.returncode, 2, (bad_args, proc.stderr))
+
+                victim = Path(tmp) / "victim"
+                victim.write_text("orig")
+                sym_lock = Path(tmp) / "sym.lock"
+                sym_lock.symlink_to(victim)
+                sym_res = subprocess.run(
+                    [agent_bin, "cargo-lock", "true"],
+                    env=dict(env, HARNESS_CARGO_LOCK_FILE=str(sym_lock)),
+                    capture_output=True, text=True,
+                )
+                self.assertEqual(sym_res.returncode, 1, sym_res.stderr)
+                self.assertEqual(victim.read_text(), "orig")
+            finally:
+                for child in jobs:
+                    if child.poll() is None:
+                        child.stdin.close()
+                        child.wait(timeout=5)
+                    child.stdout.close()
+                    child.stderr.close()
+
+    def test_cargo_auto_env_cross_worktree_sccache(self):
+        import shutil, subprocess
+        import capture
+        orig_cwd = os.getcwd()
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "work tree"
+            repo.mkdir()
+            other = root / "other-wt"
+            other.mkdir()
+            empty_cargo_home = root / "cargo-home"
+            empty_cargo_home.mkdir()
+            subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+            sc021 = root / "sccache-021"
+            sc021.write_text("#!/bin/sh\necho 'sccache 0.21.0'\n")
+            sc021.chmod(0o755)
+            sc019 = root / "sccache-019"
+            sc019.write_text("#!/bin/sh\necho 'sccache 0.19.0'\n")
+            sc019.chmod(0o755)
+            base_env = {
+                "PATH": os.environ.get("PATH", ""),
+                "HOME": str(root),
+                "XDG_CACHE_HOME": str(root / "cache"),
+                "CARGO_HOME": str(empty_cargo_home),
+                "CARGO_MANIFEST_DIR": str(repo / "crates/a"),
+                "CARGO_BIN_EXE_tool": str(repo / "target/debug/tool"),
+            }
+            fake_du = shutil._ntuple_diskusage(100 * (1024**3), 0, 20 * (1024**3))
+            real_repo = str(repo.resolve())
+            remap = f"--remap-path-prefix={real_repo}=/workspace"
+            try:
+                capture._SCCACHE_BASEDIRS_CACHE.clear()
+                os.chdir(repo)
+
+                # sccache 0.21.0 sets basedirs, verbatim env deps, and remap via CARGO_ENCODED_RUSTFLAGS.
+                with patch.dict(os.environ, {**base_env, "RUSTC_WRAPPER": str(sc021)}, clear=True), \
+                     patch.object(shutil, "disk_usage", return_value=fake_du):
+                    env = capture._child_env(["cargo", "build"])
+                self.assertEqual(env["SCCACHE_BASEDIRS"], real_repo)
+                self.assertEqual(env["CARGO_ENCODED_RUSTFLAGS"], remap)
+                self.assertEqual(env["CARGO_INCREMENTAL"], "0")
+                verbatim = set(env["SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS"].split(","))
+                for key in ("CARGO_MANIFEST_DIR", "CARGO_MANIFEST_PATH", "OUT_DIR", "CARGO_TARGET_TMPDIR", "CARGO_BIN_EXE_tool"):
+                    self.assertIn(key, verbatim)
+
+                # Idempotency: re-running with the produced env returns None.
+                with patch.dict(os.environ, env, clear=True), \
+                     patch.object(shutil, "disk_usage", return_value=fake_du):
+                    self.assertIsNone(capture._child_env(["cargo", "build"]))
+
+                # disk_usage failure skips SCCACHE_CACHE_SIZE without skipping basedirs/remap.
+                with patch.dict(os.environ, {**base_env, "RUSTC_WRAPPER": str(sc021)}, clear=True), \
+                     patch.object(shutil, "disk_usage", side_effect=OSError("no statvfs")):
+                    env_no_du = capture._child_env(["cargo", "build"])
+                self.assertNotIn("SCCACHE_CACHE_SIZE", env_no_du)
+                self.assertEqual(env_no_du["SCCACHE_BASEDIRS"], real_repo)
+                self.assertEqual(env_no_du["CARGO_ENCODED_RUSTFLAGS"], remap)
+
+                # Inherited SCCACHE_BASEDIRS outside worktree is replaced on 0.21 and stripped on 0.19.
+                for stale_dir in (str(other), str(root)):
+                    with patch.dict(os.environ, {**base_env, "RUSTC_WRAPPER": str(sc021), "SCCACHE_BASEDIRS": stale_dir}, clear=True), \
+                         patch.object(shutil, "disk_usage", return_value=fake_du):
+                        env_fix = capture._child_env(["cargo", "build"])
+                    self.assertEqual(env_fix["SCCACHE_BASEDIRS"], real_repo)
+                    with patch.dict(os.environ, {**base_env, "RUSTC_WRAPPER": str(sc019), "SCCACHE_BASEDIRS": stale_dir}, clear=True), \
+                         patch.object(shutil, "disk_usage", return_value=fake_du):
+                        env_old = capture._child_env(["cargo", "build"])
+                    self.assertNotIn("SCCACHE_BASEDIRS", env_old)
+                    self.assertNotIn("SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS", env_old)
+                    self.assertNotIn("CARGO_ENCODED_RUSTFLAGS", env_old)
+
+                # Existing RUSTFLAGS promotes cleanly into CARGO_ENCODED_RUSTFLAGS and is dropped; duplicate skipped.
+                with patch.dict(os.environ, {**base_env, "RUSTC_WRAPPER": str(sc021), "RUSTFLAGS": "-C opt-level=1"}, clear=True), \
+                     patch.object(shutil, "disk_usage", return_value=fake_du):
+                    env_rf = capture._child_env(["cargo", "build"])
+                self.assertNotIn("RUSTFLAGS", env_rf)
+                self.assertEqual(env_rf["CARGO_ENCODED_RUSTFLAGS"], f"-C\x1fopt-level=1\x1f{remap}")
+
+                # Duplicate RUSTFLAGS leaves RUSTFLAGS intact in a worktree path without spaces.
+                plain_repo = root / "worktree"
+                plain_repo.mkdir()
+                subprocess.run(["git", "init", "-q", "-b", "main", str(plain_repo)], check=True)
+                plain_real = str(plain_repo.resolve())
+                plain_remap = f"--remap-path-prefix={plain_real}=/workspace"
+                os.chdir(plain_repo)
+                with patch.dict(os.environ, {**base_env, "RUSTC_WRAPPER": str(sc021), "RUSTFLAGS": plain_remap}, clear=True), \
+                     patch.object(shutil, "disk_usage", return_value=fake_du):
+                    env_rf_dup = capture._child_env(["cargo", "build"])
+                self.assertEqual(env_rf_dup["RUSTFLAGS"], plain_remap)
+                self.assertNotIn("CARGO_ENCODED_RUSTFLAGS", env_rf_dup)
+                os.chdir(repo)
+
+                # Existing CARGO_ENCODED_RUSTFLAGS appends remap once (and skips duplicate with spaces).
+                existing_enc = "-C\x1flink-arg=-fuse-ld=mold"
+                with patch.dict(os.environ, {**base_env, "RUSTC_WRAPPER": str(sc021), "CARGO_ENCODED_RUSTFLAGS": existing_enc}, clear=True), \
+                     patch.object(shutil, "disk_usage", return_value=fake_du):
+                    env_enc = capture._child_env(["cargo", "build"])
+                self.assertEqual(env_enc["CARGO_ENCODED_RUSTFLAGS"], f"{existing_enc}\x1f{remap}")
+                with patch.dict(os.environ, {**base_env, "RUSTC_WRAPPER": str(sc021), "CARGO_ENCODED_RUSTFLAGS": f"{existing_enc}\x1f{remap}"}, clear=True), \
+                     patch.object(shutil, "disk_usage", return_value=fake_du):
+                    env_enc_dup = capture._child_env(["cargo", "build"])
+                self.assertEqual(env_enc_dup["CARGO_ENCODED_RUSTFLAGS"], f"{existing_enc}\x1f{remap}")
+
+                # .cargo/config.toml with target or build rustflags prevents clobbering via CARGO_ENCODED_RUSTFLAGS.
+                cfg = repo / ".cargo/config.toml"
+                cfg.parent.mkdir()
+                for body in (
+                    '[target.x86_64-unknown-linux-gnu]\nrustflags = ["-Clink-arg=-fuse-ld=mold"]\n',
+                    '[build]\nrustflags = ["-Dwarnings"]\n',
+                ):
+                    cfg.write_text(body)
+                    with patch.dict(os.environ, {**base_env, "RUSTC_WRAPPER": str(sc021)}, clear=True), \
+                         patch.object(shutil, "disk_usage", return_value=fake_du):
+                        env_cfg = capture._child_env(["cargo", "build"])
+                    self.assertNotIn("CARGO_ENCODED_RUSTFLAGS", env_cfg, body)
+                    self.assertEqual(env_cfg["SCCACHE_BASEDIRS"], real_repo)
+                cfg.unlink()
+
+                # Outside any git worktree, inherited SCCACHE_BASEDIRS is still dropped.
+                os.chdir(other)
+                with patch.dict(os.environ, {**base_env, "RUSTC_WRAPPER": str(sc021), "SCCACHE_BASEDIRS": real_repo}, clear=True), \
+                     patch.object(shutil, "disk_usage", return_value=fake_du):
+                    env_out = capture._child_env(["cargo", "build"])
+                self.assertNotIn("SCCACHE_BASEDIRS", env_out)
+                self.assertNotIn("CARGO_ENCODED_RUSTFLAGS", env_out)
+            finally:
+                os.chdir(orig_cwd)
+                capture._SCCACHE_BASEDIRS_CACHE.clear()
+
     def test_checks_and_digest_work_bounds_and_parity(self):
         import checks, digest
         with TemporaryDirectory() as tmp:

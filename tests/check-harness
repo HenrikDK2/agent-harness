@@ -208,6 +208,15 @@ for f in link_docs:
             if re.fullmatch(r"(?:bin|tests|\.opencode)/[\w./-]*\w", word) and word not in own_paths and not (root / word).exists():
                 errors.append(f"stale path in {f}: {word}")
 
+# Verify all repo docs pass bin/agent harness check-paths.
+cp_res = subprocess.run(
+    [str((root / "bin/agent").resolve()), "harness", "check-paths", *(str(p) for p in link_docs)],
+    capture_output=True,
+    text=True,
+)
+if cp_res.returncode != 0:
+    errors.append(f"harness check-paths failed: {cp_res.stderr.strip() or cp_res.stdout.strip()}")
+
 # Performance invariants: one entry per PERF marker ID, and each line link lands on its marker.
 invariants = root / "docs/architecture/performance-invariants.md"
 markers = {}
@@ -898,6 +907,87 @@ with tempfile.TemporaryDirectory() as td:
     doctor_state(0, "copy (in-sync, consider replacing with thin shim)")
     replacement.write_bytes(custom)
     doctor_state(1, "DRIFT (stale copy of bin/agent)")
+    replacement.unlink()
+
+    # Doctor reports rg=ok when present and rg=missing when absent (both rc=0).
+    shutil.copy2(root / "bin/agent", replacement)
+    replacement.chmod(0o755)
+    rg_bin_dir = tmp / "with-rg"
+    rg_bin_dir.mkdir()
+    rg_stub = rg_bin_dir / "rg"
+    rg_stub.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    rg_stub.chmod(0o755)
+    no_rg_dir = tmp / "no-rg"
+    no_rg_dir.mkdir()
+    for tool in ("python3", "git", "sh"):
+        found = shutil.which(tool)
+        if found:
+            (no_rg_dir / tool).symlink_to(found)
+    doc_with_rg = subprocess.run(doctor_cmd, cwd=fresh, capture_output=True, text=True,
+                                 env={**os.environ, "PATH": f"{rg_bin_dir}:{no_rg_dir}"})
+    if doc_with_rg.returncode != 0 or "tools: rg=ok" not in doc_with_rg.stdout.splitlines():
+        errors.append(f"harness doctor expected tools: rg=ok, got: {doc_with_rg!r}")
+    doc_no_rg = subprocess.run(doctor_cmd, cwd=fresh, capture_output=True, text=True,
+                               env={**os.environ, "PATH": str(no_rg_dir)})
+    if doc_no_rg.returncode != 0 or not any(l.startswith("tools: rg=missing") for l in doc_no_rg.stdout.splitlines()):
+        errors.append(f"harness doctor expected tools: rg=missing, got: {doc_no_rg!r}")
+
+    # check-paths rejects stale harness paths via stdin and file args, accepts valid and project.md.
+    stale_brief = tmp / "stale-brief.md"
+    stale_text = (
+        "Read rules/code.md\n"
+        "Also .agent-harness/docs/agents/rules/code.md\n"
+        "And .agent-harness/docs/agents/rules/project.md\n"
+        "Missing docs/agents/roles/missing.md\n"
+    )
+    stale_brief.write_text(stale_text, encoding="utf-8")
+    for label, cmd, data in (
+        ("stdin", [agent_bin, "harness", "check-paths"], stale_text),
+        ("file", [agent_bin, "harness", "check-paths", str(stale_brief)], None),
+    ):
+        cp_bad = subprocess.run(cmd, cwd=str(root), input=data, capture_output=True, text=True)
+        if cp_bad.returncode != 1:
+            errors.append(f"harness check-paths ({label}) expected rc=1, got: {cp_bad!r}")
+        for needle in (
+            "rules/code.md",
+            "did you mean checklists/code.md",
+            ".agent-harness/docs/agents/rules/code.md",
+            ".agent-harness/docs/agents/rules/project.md",
+            "docs/agents/roles/missing.md",
+        ):
+            if needle not in cp_bad.stderr:
+                errors.append(f"harness check-paths ({label}) missing '{needle}' in: {cp_bad.stderr!r}")
+    cp_ok = subprocess.run(
+        [agent_bin, "harness", "check-paths"],
+        cwd=str(root),
+        input="Read checklists/code.md, docs/agents/rules/project.md, docs/agents/roles/<role>.md.\n",
+        capture_output=True,
+        text=True,
+    )
+    if cp_ok.returncode != 0 or "harness_paths: ok" not in cp_ok.stdout:
+        errors.append(f"harness check-paths valid input failed: {cp_ok!r}")
+
+    # Doctor flags stale harness doc paths in consumer AGENTS.md and .claude/agents/*.md.
+    shutil.copytree(root / "docs/agents", fresh / ".agent-harness/docs/agents")
+    subprocess.run(["git", "-C", str(fresh / ".agent-harness"), "add", "docs"], check=True)
+    subprocess.run(["git", "-C", str(fresh / ".agent-harness"), "-c", "user.name=T", "-c", "user.email=t@example.org", "commit", "-qm", "docs"], check=True)
+    orig_agents = (fresh / "AGENTS.md").read_text(encoding="utf-8")
+    (fresh / "AGENTS.md").write_text(orig_agents + "\nSee .agent-harness/docs/agents/rules/code.md\n", encoding="utf-8")
+    (fresh / ".claude/agents").mkdir(parents=True, exist_ok=True)
+    (fresh / ".claude/agents/worker.md").write_text("Read .agent-harness/docs/agents/rules/code.md\n", encoding="utf-8")
+    doc_stale = subprocess.run(doctor_cmd, cwd=fresh, capture_output=True, text=True)
+    if (
+        doc_stale.returncode != 0
+        or "warn: harness_paths: stale references" not in doc_stale.stdout
+        or "AGENTS.md:" not in doc_stale.stdout
+        or ".claude/agents/worker.md:" not in doc_stale.stdout
+    ):
+        errors.append(f"harness doctor did not warn on stale consumer paths: {doc_stale!r}")
+    (fresh / "AGENTS.md").write_text(orig_agents, encoding="utf-8")
+    (fresh / ".claude/agents/worker.md").write_text("Read .agent-harness/docs/agents/checklists/code.md\n", encoding="utf-8")
+    doc_fixed = subprocess.run(doctor_cmd, cwd=fresh, capture_output=True, text=True)
+    if doc_fixed.returncode != 0 or "harness_paths: ok" not in doc_fixed.stdout:
+        errors.append(f"harness doctor expected harness_paths: ok after fix: {doc_fixed!r}")
     replacement.unlink()
 
     legacy.write_bytes(original)

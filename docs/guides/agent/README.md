@@ -9,6 +9,7 @@ bin/agent read src/lib.rs 12-36 80-95
 bin/agent read src/lib.rs:12-36 src/main.rs:1-20
 bin/agent data rows.csv --sql 'SELECT max(ms) FROM data'
 bin/agent crates [FILTER]  # crate test targets; needs cargo
+bin/agent cargo-lock [--exclusive] CMD...  # shared build lock
 ```
 
 Needs a POSIX shell, awk, and rg or grep. Use `--` before dash-prefixed paths.
@@ -30,7 +31,7 @@ bin/agent index refresh . --file src/lib.rs
 
 Replace `.` to index less; first query builds missing indexes. `--scope src` limits analysis, `index status`, `resolve`, `invalidate`. `--path`, `--kind`, `--field`, `--limit`, `--offset` narrow results.
 
-- Groups include `graph <op>`, `links <op>`, `analyze <op>`, `session <op>`, `branch <op>` and `harness <sync|doctor>`.
+- Groups include `graph <op>`, `links <op>`, `analyze <op>`, `session <op>`, `branch <op>` and `harness <sync|doctor|check-paths>`.
 - Browse `analyze tree`, `analyze symbols`, `analyze docs`, `analyze toc --nested`. Search bodies with `text PHRASE` or `refs NAME`.
 - `--source` for unique exact names. `section ID --neighbors` / `--subtree`; `get NAME_OR_ID... --scope src` batches excerpts.
 - Compare tracked worktree changes with `analyze diff [BASE]` or staged changes with `analyze diff --staged`. For two commits, index each with `index refresh . --sha FULL_SHA` and run `analyze diff BASE_SHA --sha HEAD_SHA --callers`.
