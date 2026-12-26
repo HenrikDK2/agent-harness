@@ -1,4 +1,6 @@
 """One direct argv, merged streams, bounded disk and elapsed time."""
+from contextlib import contextmanager
+import fcntl
 import hashlib
 import math
 import os
@@ -6,6 +8,7 @@ import re
 from pathlib import Path
 import selectors
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -63,6 +66,40 @@ def stop(proc):
     proc.wait()
 
 
+def _is_cargo_cmd(argv):
+    return bool(argv) and (os.path.basename(argv[0])=="cargo" or (len(argv)>=2 and argv[0]=="bin/run" and argv[1]=="cargo"))
+
+
+def _cargo_auto_env():
+    import shutil
+    add = {}
+    if "RUSTC_WRAPPER" not in os.environ and "CARGO_BUILD_RUSTC_WRAPPER" not in os.environ:
+        found = shutil.which("sccache")
+        if found:
+            add["RUSTC_WRAPPER"] = found
+    if "RUSTC_WRAPPER" in add:
+        wrapper = add["RUSTC_WRAPPER"]
+    elif "RUSTC_WRAPPER" in os.environ:
+        wrapper = os.environ["RUSTC_WRAPPER"]
+    else:
+        wrapper = os.environ.get("CARGO_BUILD_RUSTC_WRAPPER","")
+    if "sccache" not in os.path.basename(wrapper):
+        return add
+    if "CARGO_INCREMENTAL" not in os.environ:
+        add["CARGO_INCREMENTAL"] = "0"
+    if not os.environ.get("SCCACHE_CACHE_SIZE"):
+        base = Path(os.environ.get("SCCACHE_DIR") or artifacts.cache_home()/"sccache")
+        probe = base
+        while not probe.exists() and probe.parent!=probe:
+            probe = probe.parent
+        try:
+            free_gib = shutil.disk_usage(probe).free // (1024**3)
+        except OSError:
+            return add
+        add["SCCACHE_CACHE_SIZE"] = f"{min(50, max(2, free_gib // 2))}G"
+    return add
+
+
 def _child_env(argv):
     cmd = os.path.basename(argv[0]) if argv else ""
     strip = ()
@@ -70,12 +107,70 @@ def _child_env(argv):
         strip = ("NODE_OPTIONS",)
     elif cmd in ("python3","python"):
         strip = ("PYTHONSTARTUP","PYTHONINSPECT","PYTHONUSERBASE")
-    if not strip or not any(k in os.environ for k in strip):
+    add = _cargo_auto_env() if _is_cargo_cmd(argv) else {}
+    if (not strip or not any(k in os.environ for k in strip)) and not add:
         return None
-    return {k:v for k,v in os.environ.items() if k not in strip}
+    env = {k:v for k,v in os.environ.items() if k not in strip}
+    env.update(add)
+    return env
+
+
+def _wants_cargo_lock(argv):
+    if not _is_cargo_cmd(argv):
+        return False
+    override = os.environ.get("HARNESS_CARGO_LOCK","")
+    if override=="0":
+        return False
+    if override=="1":
+        return True
+    cloud = os.environ.get("HARNESS_CLOUD","")
+    if cloud=="1" or (cloud!="0" and os.environ.get("CLAUDE_CODE_REMOTE")=="true"):
+        return False
+    return True
+
+
+@contextmanager
+def _cargo_lock(argv):
+    if not _wants_cargo_lock(argv):
+        yield
+        return
+    lock_dir = artifacts.cache_home()/"agent-logs"
+    fd = -1
+    locked = False
+    try:
+        try:
+            lock_dir.mkdir(parents=True,exist_ok=True,mode=0o700)
+            if not lock_dir.is_symlink():
+                lock_path = lock_dir/"cargo-build.lock"
+                fd = os.open(lock_path,os.O_CREAT|os.O_RDWR|getattr(os,"O_NOFOLLOW",0)|getattr(os,"O_NONBLOCK",0),0o600)
+                if stat.S_ISREG(os.fstat(fd).st_mode):
+                    fcntl.flock(fd,fcntl.LOCK_EX)
+                    locked = True
+                else:
+                    os.close(fd)
+                    fd = -1
+        except OSError:
+            if fd>=0:
+                os.close(fd)
+                fd = -1
+            locked = False
+        yield
+    finally:
+        if locked and fd>=0:
+            try:
+                fcntl.flock(fd,fcntl.LOCK_UN)
+            finally:
+                os.close(fd)
+        elif fd>=0:
+            os.close(fd)
 
 
 def stream(argv,out,seconds,meta,*,own=True,echo=None):
+    with _cargo_lock(argv):
+        _stream_unlocked(argv,out,seconds,meta,own=own,echo=echo)
+
+
+def _stream_unlocked(argv,out,seconds,meta,*,own=True,echo=None):
     h = hashlib.sha256()
     size = lines = 0
     last = b""

@@ -260,6 +260,123 @@ class CapturePerf(unittest.TestCase):
         self.assertEqual(text, "")
         self.assertIn("expanded size limit", issue)
 
+    def test_cargo_lock_serialization_and_safety(self):
+        import fcntl, os, shutil, threading
+        import capture
+        base_env = {k: v for k, v in os.environ.items() if k not in ("HARNESS_CARGO_LOCK", "HARNESS_CLOUD", "CLAUDE_CODE_REMOTE")}
+        # 1. Env matrix: off-cloud defaults ON, cloud skips, explicit overrides win, non-cargo skips
+        cases = [
+            (["cargo", "test"], {}, True),
+            (["bin/run", "cargo", "check"], {}, True),
+            (["node", "--test"], {}, False),
+            (["cargo", "test"], {"CLAUDE_CODE_REMOTE": "true"}, False),
+            (["cargo", "test"], {"HARNESS_CLOUD": "1"}, False),
+            (["cargo", "test"], {"CLAUDE_CODE_REMOTE": "true", "HARNESS_CLOUD": "0"}, True),
+            (["cargo", "test"], {"HARNESS_CLOUD": "1", "HARNESS_CARGO_LOCK": "1"}, True),
+            (["cargo", "test"], {"HARNESS_CARGO_LOCK": "0"}, False),
+        ]
+        for argv, extra, want in cases:
+            with patch.dict(os.environ, {**base_env, **extra}, clear=True):
+                self.assertEqual(capture._wants_cargo_lock(argv), want, (argv, extra))
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # 2. Deterministic mutual exclusion via Event + LOCK_NB probe (no wall-clock sleep)
+            ok_cache = root / "ok"
+            with patch.dict(os.environ, {**base_env, "XDG_CACHE_HOME": str(ok_cache)}, clear=True):
+                entered = threading.Event()
+                release = threading.Event()
+                holder2_done = threading.Event()
+                def holder1():
+                    with capture._cargo_lock(["cargo", "build"]):
+                        entered.set()
+                        release.wait(timeout=5)
+                def holder2():
+                    with capture._cargo_lock(["cargo", "test"]):
+                        holder2_done.set()
+                t1 = threading.Thread(target=holder1)
+                t1.start()
+                self.assertTrue(entered.wait(timeout=2))
+                # While holder1 holds the lock, a non-blocking LOCK_NB probe on a separate fd must raise BlockingIOError.
+                probe_fd = os.open(ok_cache / "agent-logs/cargo-build.lock", os.O_RDWR)
+                try:
+                    with self.assertRaises(BlockingIOError):
+                        fcntl.flock(probe_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                finally:
+                    os.close(probe_fd)
+                t2 = threading.Thread(target=holder2)
+                t2.start()
+                release.set()
+                t1.join(5); t2.join(5)
+                self.assertTrue(holder2_done.is_set())
+
+            # 3. Symlinked lock_dir and lock_path are refused without writing through symlink
+            victim_dir = root / "victim_dir"
+            victim_dir.mkdir()
+            sym_cache = root / "sym_dir"
+            sym_cache.mkdir()
+            (sym_cache / "agent-logs").symlink_to(victim_dir)
+            with patch.dict(os.environ, {**base_env, "XDG_CACHE_HOME": str(sym_cache)}, clear=True):
+                with capture._cargo_lock(["cargo", "check"]):
+                    pass
+            self.assertEqual(list(victim_dir.iterdir()), [])
+
+            victim_file = root / "victim.txt"
+            victim_file.write_text("orig")
+            sym_file = root / "sym_file"
+            (sym_file / "agent-logs").mkdir(parents=True)
+            (sym_file / "agent-logs/cargo-build.lock").symlink_to(victim_file)
+            with patch.dict(os.environ, {**base_env, "XDG_CACHE_HOME": str(sym_file)}, clear=True):
+                with capture._cargo_lock(["cargo", "check"]):
+                    pass
+            self.assertEqual(victim_file.read_text(), "orig")
+
+            # 4. FIFO at lock_path is rejected via S_ISREG without calling flock or blocking
+            fifo_cache = root / "fifo_cache"
+            (fifo_cache / "agent-logs").mkdir(parents=True)
+            os.mkfifo(fifo_cache / "agent-logs/cargo-build.lock")
+            with patch.dict(os.environ, {**base_env, "XDG_CACHE_HOME": str(fifo_cache)}, clear=True), \
+                 patch.object(fcntl, "flock") as mock_flock:
+                with capture._cargo_lock(["cargo", "check"]):
+                    pass
+                mock_flock.assert_not_called()
+
+            # 5. BaseException during flock closes fd without leaking
+            exc_cache = root / "exc_cache"
+            closed = []
+            real_close = os.close
+            def track_close(fd):
+                closed.append(fd)
+                return real_close(fd)
+            with patch.dict(os.environ, {**base_env, "XDG_CACHE_HOME": str(exc_cache)}, clear=True), \
+                 patch.object(fcntl, "flock", side_effect=SystemExit(143)), \
+                 patch.object(os, "close", side_effect=track_close):
+                with self.assertRaises(SystemExit):
+                    with capture._cargo_lock(["cargo", "check"]):
+                        pass
+            self.assertEqual(len(closed), 1)
+
+            # 6. Auto sccache + CARGO_INCREMENTAL=0 + disk-scaled SCCACHE_CACHE_SIZE (2G..50G)
+            clean_env = {k: v for k, v in base_env.items() if k not in ("SCCACHE_CACHE_SIZE", "RUSTC_WRAPPER", "CARGO_BUILD_RUSTC_WRAPPER", "CARGO_INCREMENTAL")}
+            for free_gib, expected in ((65, "32G"), (200, "50G"), (6, "3G"), (1, "2G")):
+                with patch.dict(os.environ, {**clean_env, "XDG_CACHE_HOME": str(root)}, clear=True), \
+                     patch.object(shutil, "which", return_value="/usr/bin/sccache"), \
+                     patch.object(shutil, "disk_usage", return_value=shutil._ntuple_diskusage(100*(1024**3), 0, free_gib*(1024**3))):
+                    env = capture._child_env(["cargo", "test"])
+                    self.assertEqual(env["RUSTC_WRAPPER"], "/usr/bin/sccache")
+                    self.assertEqual(env["CARGO_INCREMENTAL"], "0")
+                    self.assertEqual(env["SCCACHE_CACHE_SIZE"], expected)
+            # Explicit RUSTC_WRAPPER="" opts out (even if CARGO_BUILD_RUSTC_WRAPPER is set); explicit overrides preserved
+            with patch.dict(os.environ, {**clean_env, "RUSTC_WRAPPER": "", "CARGO_BUILD_RUSTC_WRAPPER": "sccache"}, clear=True), \
+                 patch.object(shutil, "which", return_value="/usr/bin/sccache"):
+                self.assertIsNone(capture._child_env(["cargo", "test"]))
+            with patch.dict(os.environ, {**clean_env, "RUSTC_WRAPPER": "sccache", "SCCACHE_CACHE_SIZE": "25G", "CARGO_INCREMENTAL": "1"}, clear=True):
+                self.assertIsNone(capture._child_env(["cargo", "test"]))
+            with patch.dict(os.environ, clean_env, clear=True), \
+                 patch.object(shutil, "which", return_value=None):
+                self.assertIsNone(capture._child_env(["cargo", "test"]))
+                self.assertIsNone(capture._child_env(["node", "--test"]))
+
 
 if __name__=="__main__":
     unittest.main()
