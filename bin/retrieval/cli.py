@@ -33,6 +33,29 @@ def relative(path):
     return "" if path=="." else path
 
 
+# Ops that read raw source/manifest/git/session state directly rather than AST structure.
+NON_AST = {"around", "text", "columns", "endpoints", "churn", "hotspots", "range", "docs", "tree", "audit", "note", "snapshot", "stats"}
+
+
+def split_dash(argv):
+    split = argv.index("--") if "--" in argv else len(argv)
+    return argv[:split], argv[split+1:]
+
+
+def has_flag(argv, name):
+    return any(x == name or x.startswith(name + "=") for x in argv)
+
+
+def find_budget(argv, default=4000):
+    budget = default
+    for i, arg in enumerate(argv):
+        if arg == "--budget" and i + 1 < len(argv) or arg.startswith("--budget="):
+            raw = argv[i + 1] if arg == "--budget" else arg.split("=", 1)[1]
+            if raw.isdigit():
+                budget = min(8000, max(32, int(raw)))
+    return budget
+
+
 def arguments():
     p = parser(prog="bin/agent",description=__doc__, epilog=(
         "search/plan/pack QUERY, text/refs WORD, bundle ID..., entries, imports/importers, "
@@ -40,11 +63,12 @@ def arguments():
         "dead/importance, churn/hotspots, endpoints/columns, diff BASE --sha HEAD, "
         "backlinks ID, broken, orphans, audit, resolve, note/stats/snapshot --session NAME, "
         "overview, coverage, complexity, ast NODE, taxonomy, provenance ID, cite ID, layers, cross DIR, doc-impact ID, purge --session NAME, "
-        "refs ID --evidence FILE, runtime --evidence FILE, index watch/watch-status, "
+        "refs ID --evidence FILE, runtime --evidence FILE, index refresh --file FILE, index watch/watch-status, "
+        "data FILE [--sql SELECT], run/check -- COMMAND, "
         "log import/batch/list/read/find/resume, tools search/regex/load"))
     p.add_argument("--evidence",default="")
     p.add_argument("--interval",type=float,default=1.0)
-    p.add_argument("op", help="index refresh|status|resolve|invalidate [scope], symbol QUERY SCOPE, section QUERY [SCOPE], context QUERY SCOPE --budget BYTES, list, tree, docs, toc, symbols, get ID..., range FILE A-B")
+    p.add_argument("op", help="index refresh|status|resolve|invalidate|list [scope], symbol QUERY SCOPE, section QUERY [SCOPE], context QUERY SCOPE --budget BYTES, list, tree, docs, toc, symbols, get ID..., range FILE A-B, data FILE")
     p.add_argument("args", nargs="*")
     p.add_argument("--handoff",default="",help="log: explicitly read another session in this worktree")
     p.add_argument("--column",type=int,default=0,help="log: continue inside a long row")
@@ -60,11 +84,13 @@ def arguments():
         sys.exit()
     a = p.parse_intermixed_args()
     a.public = a.op
+    budget_set = has_flag(sys.argv[1:], "--budget")
     # One name leaves room for the code around its uses, still within the 8,000 bytes the host shows.
-    a.roomy = a.op=="around" and len(a.args)==1 and not any(x.split("=")[0]=="--budget" for x in sys.argv)
-    if a.roomy:
+    # Two names also get the full roomy budget for their plain use lists, without adding excerpts.
+    a.roomy = a.op=="around" and len(a.args)==1 and not budget_set
+    if a.op=="around" and len(a.args) in (1,2) and not budget_set:
         a.budget = 7800
-    a.stretch = a.limit==30 and not any(x.split("=")[0]=="--limit" for x in sys.argv)
+    a.stretch = a.limit==30 and not has_flag(sys.argv[1:], "--limit")
     if a.op in NAMED and len(a.args)>1 and not a.path and not a.evidence and (
             a.args[-1]=="." or "/" in a.args[-1] and os.path.exists(a.args[-1])):
         a.path = a.args.pop()
@@ -89,7 +115,7 @@ def arguments():
         if len(a.args)!=1:
             raise ValueError("provide QUERY SCOPE (. for repository); several names: get NAME...")
         if a.op=="context":
-            if not any(x.split("=")[0]=="--budget" for x in sys.argv):
+            if not budget_set:
                 raise ValueError("context requires --budget BYTES")
             a.op = "pack"
         else:
@@ -580,8 +606,13 @@ def run(a):
         yield from page([row[0] for row in db.db.execute("SELECT id FROM manifests ORDER BY id")], a)
         return
     if a.op == "invalidate":
-        db.db.execute("DELETE FROM manifests WHERE id=?", (db.key,))
-        db.db.execute("DELETE FROM cache WHERE id NOT IN (SELECT json_extract(value,'$.key') FROM manifests,json_each(files) WHERE json_extract(value,'$.key') IS NOT NULL)")
+        db.db.execute("""DELETE FROM manifests WHERE id=? OR NOT CASE
+            WHEN typeof(files)='text' AND instr(files,char(0))=0 AND json_valid(files)
+            THEN json_type(files)='object' ELSE 0 END""", (db.key,))
+        db.db.execute("""DELETE FROM cache WHERE id NOT IN (
+            SELECT json_extract(value,'$.key') FROM manifests, json_each(files)
+            WHERE json_valid(files) AND json_type(files)='object'
+              AND json_type(value)='object' AND json_extract(value,'$.key') IS NOT NULL)""")
         db.db.execute("DELETE FROM renditions WHERE id NOT IN (SELECT id FROM cache)")
         db.db.commit()
         yield "invalidated"
@@ -616,10 +647,11 @@ def run(a):
         msg = f"refreshed {len(changed)}: {changed[0]}"
         headers.append(msg)
         yield msg
-    # around names what it could not search; parsing gaps do not limit it.
-    issues = [p+" "+v["issue"] for p,v in db.files.items() if v["issue"]] if a.op!="around" else []
-    if issues:
-        msg = f"incomplete: {len(issues)} heuristic/skipped"
+    # Non-AST ops read source, git, manifest or session directly; parsing gaps do not limit them.
+    non_ast = a.op in NON_AST or a.op=="refs" and not a.evidence
+    issue_count = 0 if non_ast else sum(1 for v in db.files.values() if v["issue"])
+    if issue_count:
+        msg = f"incomplete: {issue_count} heuristic/skipped"
         headers.append(msg)
         yield msg
     elif db.scope:
@@ -685,9 +717,8 @@ def main():
             p.add_argument("--format",choices=["cargo-test","check"])
             p.add_argument("--timeout",type=float,default=900)
             p.add_argument("--force",action="store_true",help="run even if these inputs already passed")
-            split = sys.argv.index("--") if "--" in sys.argv else len(sys.argv)
-            opts,rest = p.parse_known_args(sys.argv[2:split])
-            argv = sys.argv[split+1:]
+            head, argv = split_dash(sys.argv[2:])
+            opts,rest = p.parse_known_args(head)
             if rest or not argv:
                 raise ValueError("expected "+p.usage)
             kind = adapter(argv)
@@ -699,13 +730,13 @@ def main():
             sys.exit(rc)
         if sys.argv[1:2]==["check"]:
             from capture import check
-            split = sys.argv.index("--") if "--" in sys.argv else len(sys.argv)
-            p = parser(prog="bin/agent check",usage="bin/agent check [--raw] [--timeout SECONDS] [--force] -- cargo COMMAND")
+            head, argv = split_dash(sys.argv[2:])
+            p = parser(prog="bin/agent check",usage="bin/agent check [--raw] [--timeout SECONDS] [--force] -- COMMAND (cargo test|build|check|clippy|nextest run or committed .agent-checks.json)")
             p.add_argument("--raw",action="store_true",help="all output, for a filter")
             p.add_argument("--timeout",type=float,default=0)
             p.add_argument("--force",action="store_true",help="run even if these inputs already passed")
-            opts = p.parse_args(sys.argv[2:split])
-            sys.exit(check(sys.argv[split+1:],opts.timeout,raw=opts.raw,force=opts.force))
+            opts = p.parse_args(head)
+            sys.exit(check(argv,opts.timeout,raw=opts.raw,force=opts.force))
         if sys.argv[1:2]==["data"]:
             from data import run as data
             p = parser(prog="bin/agent data",description="Columns and types of a CSV, JSONL or SQLite file, or one read-only SELECT.")
@@ -719,11 +750,7 @@ def main():
             budget = opts.budget
             sys.stdout.write(render(data(opts),budget))
             return
-        for i,arg in enumerate(sys.argv[1:],1):
-            if arg=="--budget" and i+1<len(sys.argv) or arg.startswith("--budget="):
-                raw = sys.argv[i+1] if arg=="--budget" else arg.split("=",1)[1]
-                if raw.isdigit():
-                    budget = min(8000,max(32,int(raw)))
+        budget = find_budget(sys.argv[1:], budget)
         # PERF: GC1 — records are plain trees, so a one-shot query only pays for collection; tests/retrieval_perf.py.
         import gc
         gc.disable()
@@ -741,7 +768,7 @@ def main():
     except KeyboardInterrupt:
         sys.exit(130)
     except failures() as error:
-        head = sys.argv[1:sys.argv.index("--")] if "--" in sys.argv else sys.argv[1:]
+        head, _ = split_dash(sys.argv[1:])
         want_json = sys.argv[1:2] not in (["run"],["check"],["data"]) and "--json" in head
         sys.stderr.write(present(["agent: "+str(error)],budget,want_json,True))
         sys.exit(2)

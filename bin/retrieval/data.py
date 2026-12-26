@@ -55,15 +55,24 @@ def kind(value):
     return "text"
 
 
+_NUM_START = frozenset("+-0123456789.")
+
+
 def text_kind(value):
     """CSV holds only text. A leading zero is an identifier, not a number."""
-    if value=="":
+    if not value:
         return "null"
-    if INT.fullmatch(value):
+    first = value[0]
+    if first.isascii():
+        if first not in _NUM_START:
+            return "text"
+    elif not first.isdigit():
+        return "text"
+    if first != "." and INT.fullmatch(value):
         return "int"
     if FLOAT.fullmatch(value):
         return "float"
-    return "date" if DATE.fullmatch(value) else "text"
+    return "date" if first != "." and DATE.fullmatch(value) else "text"
 
 
 class Column:
@@ -72,6 +81,7 @@ class Column:
         self.nulls = self.count = 0
         self.low = self.high = None
         self.capped = False
+        self.numeric = True
 
     def add(self,value,sort):
         self.count += 1
@@ -80,13 +90,15 @@ class Column:
             return
         first = self.low is None
         self.kinds[sort] = self.kinds.get(sort,0)+1
+        if sort not in ("int","float"):
+            self.numeric = False
         if isinstance(value,(dict,list)):
             value = json.dumps(value,ensure_ascii=False,sort_keys=True)
         if len(self.values)<1000:
             self.values.add(value)
         elif value not in self.values:
             self.capped = True
-        numeric = set(self.kinds)<={"int","float"}
+        numeric = self.numeric
         try:
             key = float(value) if numeric and sort=="float" else int(value) if numeric else str(value)
         except (ValueError,OverflowError):
@@ -210,7 +222,7 @@ def scan(path):
             seen.update(new)
             header.extend(new)
             yield "columns",list(header)
-        yield "row",[(value.get(k),kind(value.get(k))) for k in header]
+        yield "row",[(v := value.get(k), kind(v)) for k in header]
     if bad:
         yield "note",f"{bad} rows are not JSON objects; first is {'item' if path.suffix.lower()=='.json' else 'line'} {first}"
 

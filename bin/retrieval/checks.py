@@ -4,14 +4,19 @@ import json
 import re
 
 
+_NODE_BAD_LONG = ("--require","--import","--loader","--experimental-loader",
+                  "--env-file","--test-reporter","--eval","--print",
+                  "--check","--conditions")
+_NODE_BAD_SHORT = ("-r","-e","-p","-c","-C")
+
+
 def adapter(argv: list[str]) -> str:
     args = argv[1:] if argv[:1]==["bin/run"] else argv
     if args[:1]==["cargo"] and len(args)>1:
-        for arg in args[2:]:
-            if arg=="--":
-                break
-            if arg.startswith(("--config","--manifest","--target-dir","--lockfile","--no-run",
-                               "--help","--version","--fix","--artifact-dir","--out-dir","-h","-Z","-C","+","@")):
+        cargo_opts = args[2:args.index("--",2)] if "--" in args[2:] else args[2:]
+        for arg in cargo_opts:
+            if arg=="-h" or arg.startswith(("--config","--manifest","--target-dir","--lockfile","--no-run",
+                                            "--help","--version","--fix","--artifact-dir","--out-dir","-Z","-C","+","@")):
                 return ""
         if args[1]=="test":
             return "cargo-test"
@@ -21,7 +26,7 @@ def adapter(argv: list[str]) -> str:
             return "nextest"
         if args==argv and args[1:]==["fmt","--check"]:
             return "silent"
-        if args[1]=="metadata" and "--no-deps" in args:
+        if args[1]=="metadata" and "--no-deps" in cargo_opts:
             return "metadata"
     if args!=argv:
         return ""
@@ -29,8 +34,14 @@ def adapter(argv: list[str]) -> str:
                 ["git","diff","--cached","--check"]):
         return "silent"
     if args[:2]==["node","--test"]:
+        node_opts = args[2:args.index("--",2)] if "--" in args[2:] else args[2:]
+        for arg in node_opts:
+            if (arg.startswith(_NODE_BAD_SHORT)
+                    or arg.startswith(("--env-file-","--test-reporter-"))
+                    or any(arg==f or arg.startswith(f+"=") for f in _NODE_BAD_LONG)):
+                return ""
         return "tap"
-    if args[:2]==["python3","-m"] and args[2:3]==["unittest"]:
+    if args[:3]==["python3","-m","unittest"]:
         return "unittest"
     return ""
 

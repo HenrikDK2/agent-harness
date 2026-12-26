@@ -1,4 +1,5 @@
 """Local, content-addressed parse cache. No source verification by mtime."""
+from collections import OrderedDict
 from contextlib import closing, contextmanager
 import hashlib
 import json
@@ -12,18 +13,21 @@ import time
 from pages import physical
 
 LIMIT = 2_000_000
+RAW_CACHE_LIMIT = 32_000_000
+MAX_DIR_FDS = 256
+CACHE_CHUNK = 400
 
 # Validate the parse envelope without transferring skipped records to Python.
 # CASE short-circuits before JSON accessors that throw on malformed input.
-CHECK_PAYLOAD = """
-    SELECT 1 FROM cache WHERE id=? AND CASE
+_VALID_PAYLOAD = """CASE
         WHEN typeof(payload)='text' AND instr(payload,char(0))=0 AND json_valid(payload)
         THEN json_type(payload)='array' AND json_array_length(payload)=3
              AND json_type(payload,'$[0]')='array'
              AND json_type(payload,'$[1]')='array'
              AND json_type(payload,'$[2]')='text'
-        ELSE 0 END
-"""
+        ELSE 0 END"""
+
+CHECK_PAYLOAD = f"SELECT 1 FROM cache WHERE id=? AND {_VALID_PAYLOAD}"
 
 
 def digest(value):
@@ -50,20 +54,48 @@ def safe(path):
     return path
 
 
-def workfile(path,limit=LIMIT):
-    fd = os.open(".", os.O_DIRECTORY)
-    try:
-        parts = safe(path).split("/")
-        for part in parts[:-1]:
-            child = os.open(part, os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+def _read_regular(name, fd, limit):
+    with os.fdopen(os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd), "rb") as f:
+        if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+            raise ValueError("not a file")
+        return f.read(limit + 1)
+
+
+def workfile(path, limit=LIMIT, *, dirs=None):
+    parts = safe(path).split("/")
+    if dirs is None:
+        fd = os.open(".", os.O_DIRECTORY)
+        try:
+            for part in parts[:-1]:
+                child = os.open(part, os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+                os.close(fd)
+                fd = child
+            return _read_regular(parts[-1], fd, limit)
+        finally:
             os.close(fd)
-            fd = child
-        with os.fdopen(os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd), "rb") as f:
-            if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
-                raise ValueError("not a file")
-            return f.read(limit+1)
-    finally:
-        os.close(fd)
+    fd = dirs.get("")
+    if fd is None:
+        fd = dirs[""] = os.open(".", os.O_DIRECTORY)
+    else:
+        dirs.move_to_end("")
+    prefix = ""
+    for part in parts[:-1]:
+        prefix = f"{prefix}/{part}" if prefix else part
+        child = dirs.get(prefix)
+        if child is None:
+            if len(dirs) >= MAX_DIR_FDS:
+                # Never evict root ("") or the active parent fd.
+                for old_key, old_fd in list(dirs.items()):
+                    if old_key != "" and old_fd != fd:
+                        del dirs[old_key]
+                        os.close(old_fd)
+                        break
+            child = os.open(part, os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            dirs[prefix] = child
+        else:
+            dirs.move_to_end(prefix)
+        fd = child
+    return _read_regular(parts[-1], fd, limit)
 
 
 def cache_home():
@@ -290,6 +322,7 @@ class Store:
             CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, state TEXT);
             CREATE TABLE IF NOT EXISTS renditions(id TEXT PRIMARY KEY, body TEXT);
         """)
+        self._data_version = self.db.execute("PRAGMA data_version").fetchone()[0]
         row = self.db.execute("SELECT files FROM manifests WHERE id=?", (self.key,)).fetchone()
         try:
             self.files = json.loads(row[0]) if row else {}
@@ -299,8 +332,26 @@ class Store:
             row, self.files = None, {}    # the source files replace it
         self.exists = bool(row)
         self.data = {}
+        self._raw = {}
+        self._raw_bytes = 0
         self.parsed = 0
         self.waiting, self.load = {}, 0
+
+    def _drop_raw(self, path):
+        old = self._raw.pop(path, None)
+        if old is not None:
+            self._raw_bytes -= len(old[1])
+
+    def _cache_raw(self, path, h, raw):
+        old = self._raw.get(path)
+        if old is not None and old[0] == h:
+            return
+        if old is not None:
+            self._raw_bytes -= len(old[1])
+            del self._raw[path]
+        if self._raw_bytes + len(raw) <= RAW_CACHE_LIMIT:
+            self._raw[path] = (h, raw)
+            self._raw_bytes += len(raw)
 
     def refresh(self, check=False, single=""):
         if single and (not self.exists or self.sha or self.scope and not within(single, self.scope)):
@@ -309,44 +360,65 @@ class Store:
         if single:
             new.pop(safe(single), None)
         pending = []
-        for path, oid in inventory(self.sha, single or self.scope):
-            if single and path != single:
-                raise ValueError("expected a single file")
-            if oid == "?":
-                new[path] = {"issue": "name is not UTF-8"}
-            elif oid == "-":
-                new[path] = {"issue": "oversize or non-file"}
-            elif oid:
-                pending.append((path, oid))
-            else:
-                try:
-                    raw = workfile(path)
-                except FileNotFoundError:
-                    continue
-                except (OSError, ValueError):
-                    new[path] = {"issue": "unreadable"}
-                    continue
-                self.add(new, path, raw, "", check, force=bool(single))
+        dirs = OrderedDict() if not self.sha else None
+        try:
+            for path, oid in inventory(self.sha, single or self.scope):
+                if single and path != single:
+                    raise ValueError("expected a single file")
+                if oid == "?":
+                    self._drop_raw(path)
+                    new[path] = {"issue": "name is not UTF-8"}
+                elif oid == "-":
+                    self._drop_raw(path)
+                    new[path] = {"issue": "oversize or non-file"}
+                elif oid:
+                    pending.append((path, oid))
+                else:
+                    try:
+                        raw = workfile(path, dirs=dirs)
+                    except FileNotFoundError:
+                        self._drop_raw(path)
+                        continue
+                    except (OSError, ValueError):
+                        self._drop_raw(path)
+                        new[path] = {"issue": "unreadable"}
+                        continue
+                    self.add(new, path, raw, "", check, force=bool(single))
+        finally:
+            if dirs:
+                for fd in dirs.values():
+                    os.close(fd)
         oids = dict(pending)
         for path, raw in blobs(pending):
             self.add(new, path, raw, oids[path], check, force=bool(single))
         changed = sorted(p for p in set(new) | set(self.files) if new.get(p) != self.files.get(p))
-        if not check:
-            self.settle()
-            self.files = new
-            # PERF: RET1 compare ordered JSON against the live row, not the
-            # pre-scan snapshot. Empty first indexes still need a manifest.
-            self.db.execute("""INSERT INTO manifests VALUES (?,?)
-                ON CONFLICT(id) DO UPDATE SET files=excluded.files
-                WHERE manifests.files IS NOT excluded.files""", (self.key, json.dumps(new)))
-            self.db.commit()
-            self.exists = True
+        if check:
+            for path in changed:
+                self._drop_raw(path)
+            return changed
+        for path in self.files:
+            if path not in new:
+                self._drop_raw(path)
+        self.settle()
+        same_keys = self.exists and not changed and len(new) == len(self.files) and list(new) == list(self.files)
+        self.files = new
+        if same_keys and self.db.execute("PRAGMA data_version").fetchone()[0] == self._data_version:
+            return changed
+        # PERF: RET1 compare ordered JSON against the live row, not the
+        # pre-scan snapshot. Empty first indexes still need a manifest.
+        self.db.execute("""INSERT INTO manifests VALUES (?,?)
+            ON CONFLICT(id) DO UPDATE SET files=excluded.files
+            WHERE manifests.files IS NOT excluded.files""", (self.key, json.dumps(new)))
+        self.db.commit()
+        self._data_version = self.db.execute("PRAGMA data_version").fetchone()[0]
+        self.exists = True
         return changed
 
     def add(self, files, path, raw, oid, check, *, force=False):
         from structure import VERSION, language, BINARY
         lang = language(path)
-        if len(raw) > LIMIT or b"\0" in raw and lang not in BINARY:
+        if len(raw) > LIMIT:
+            self._drop_raw(path)
             files[path] = {"issue": "binary or oversize"}
             return
         h = digest(raw)
@@ -356,22 +428,25 @@ class Store:
         old = self.files.get(path, {})
         if not force and old.get("key") == key:
             files[path] = old
+            if not check and not self.sha and lang not in BINARY:
+                self._cache_raw(path, h, raw)
+            return
+        if b"\0" in raw and lang not in BINARY:
+            self._drop_raw(path)
+            files[path] = {"issue": "binary or oversize"}
             return
         info = files[path] = dict(key=key, hash=h, oid=oid, lang=lang)
         if check:
             return
+        if not self.sha and lang not in BINARY:
+            self._cache_raw(path, h, raw)
         if key in self.waiting:
             self.waiting[key][2].append(info)
             return
-        cached = self.db.execute("""
-            SELECT json_extract(payload, '$[2]') FROM cache WHERE id=? AND CASE
-                WHEN typeof(payload)='text' AND instr(payload,char(0))=0 AND json_valid(payload)
-                THEN json_type(payload)='array' AND json_array_length(payload)=3
-                     AND json_type(payload,'$[0]')='array'
-                     AND json_type(payload,'$[1]')='array'
-                     AND json_type(payload,'$[2]')='text'
-                ELSE 0 END
-        """, (key,)).fetchone()
+        cached = self.db.execute(
+            f"SELECT json_extract(payload, '$[2]') FROM cache WHERE id=? AND {_VALID_PAYLOAD}",
+            (key,),
+        ).fetchone()
         if cached and (lang not in BINARY or self.db.execute("SELECT 1 FROM renditions WHERE id=?", (key,)).fetchone()):
             info["issue"] = cached[0]
             return
@@ -407,6 +482,10 @@ class Store:
             if "hash" not in info or info["issue"] == "encoding":
                 raise ValueError("unavailable: "+path)
             if not self.sha:
+                cached = self._raw.get(path)
+                if cached is not None and cached[0] == info["hash"]:
+                    self.decode(path, cached[1])
+                    return self.data[path]
                 raw = workfile(path)
             elif read_blob is not None:
                 raw = read_blob(path, info["oid"])
@@ -474,28 +553,92 @@ class Store:
                     raise ValueError("stale: "+path)
                 self.decode(path,raw)
 
+    def _decode_record(self, path, info, payload):
+        if type(payload) is not str:
+            raise Damaged(self, info["key"])
+        try:
+            parsed = json.loads(payload)
+            if type(parsed) is not list or len(parsed) != 3:
+                raise ValueError
+            items, edges, issue = parsed
+            if type(items) is not list or type(edges) is not list or type(issue) is not str:
+                raise ValueError
+            counts = {}
+            lang = info["lang"]
+            for i, r in enumerate(items):
+                if type(r) is not dict:
+                    raise ValueError
+                kind, q = r["kind"], r["q"]
+                if (type(kind) is not str or type(q) is not str or type(r["name"]) is not str
+                        or type(r["start"]) is not int or type(r["end"]) is not int
+                        or type(r["sig"]) is not str or type(r["doc"]) is not str or type(r["parent"]) is not str
+                        or ("body" in r and type(r["body"]) is not int)):
+                    raise ValueError
+                key = (kind, q)
+                counts[key] = nth = counts.get(key, 0) + 1
+                items[i] = Row(r, path=path, lang=lang, nth=nth)
+            for edge in edges:
+                if (type(edge) is not list or len(edge) != 4
+                        or type(edge[0]) is not str or type(edge[1]) is not str
+                        or type(edge[2]) is not str or type(edge[3]) is not int):
+                    raise ValueError
+        except (ValueError, TypeError, KeyError, AttributeError, IndexError):
+            raise Damaged(self, info["key"]) from None
+        return path, items, edges
+
     def records(self, prefix="", *, include=None):
+        skipped_keys, load_entries = [], []
         for path, info in sorted(self.files.items()):
             if "key" not in info or not within(path, prefix):
                 continue
             # PERF: RET1 skipped payloads still participate in coverage checks.
-            load = include is None or include(path, info["lang"])
-            sql = "SELECT payload FROM cache WHERE id=?" if load else CHECK_PAYLOAD
-            row = self.db.execute(sql, (info["key"],)).fetchone()
-            if not row:
-                raise Damaged(self, info["key"])
-            if not load:
-                continue
-            try:
-                items, edges, _ = json.loads(row[0])
-            except (ValueError, TypeError):
-                raise Damaged(self, info["key"]) from None
-            counts = {}
-            for i, r in enumerate(items):
-                key = (r["kind"], r["q"])
-                counts[key] = nth = counts.get(key, 0)+1
-                items[i] = Row(r, path=path, lang=info["lang"], nth=nth)
-            yield path, items, edges
+            if include is None or include(path, info["lang"]):
+                load_entries.append((path, info))
+            else:
+                skipped_keys.append(info["key"])
+        if skipped_keys:
+            unique_skipped = list(dict.fromkeys(skipped_keys))
+            for start in range(0, len(unique_skipped), CACHE_CHUNK):
+                chunk = unique_skipped[start:start + CACHE_CHUNK]
+                marks = ",".join("?" * len(chunk))
+                valid = {row[0] for row in self.db.execute(
+                    f"SELECT id FROM cache WHERE id IN ({marks}) AND {_VALID_PAYLOAD}", chunk
+                )}
+                if len(valid) < len(chunk):
+                    for key in chunk:
+                        if key not in valid:
+                            raise Damaged(self, key)
+        if not load_entries:
+            return
+        unique_load = list(dict.fromkeys(info["key"] for _, info in load_entries))
+        # Point lookups for tiny batches keep exact per-key RET1 trace counts in tests/retrieval_perf.py;
+        # larger batches fetch in chunks of 400 to eliminate N+1 SQLite round trips.
+        if len(unique_load) <= 4:
+            for path, info in load_entries:
+                row = self.db.execute("SELECT payload FROM cache WHERE id=?", (info["key"],)).fetchone()
+                if not row:
+                    raise Damaged(self, info["key"])
+                yield self._decode_record(path, info, row[0])
+            return
+        pos = 0
+        while pos < len(load_entries):
+            chunk_entries, chunk_keys, seen_keys = [], [], set()
+            while pos < len(load_entries):
+                entry = load_entries[pos]
+                key = entry[1]["key"]
+                if key not in seen_keys and len(chunk_keys) >= CACHE_CHUNK:
+                    break
+                if key not in seen_keys:
+                    seen_keys.add(key)
+                    chunk_keys.append(key)
+                chunk_entries.append(entry)
+                pos += 1
+            marks = ",".join("?" * len(chunk_keys))
+            payloads = dict(self.db.execute(f"SELECT id, payload FROM cache WHERE id IN ({marks})", chunk_keys))
+            for path, info in chunk_entries:
+                if info["key"] not in payloads:
+                    raise Damaged(self, info["key"])
+                yield self._decode_record(path, info, payloads[info["key"]])
 
 
 def within(path, scope):

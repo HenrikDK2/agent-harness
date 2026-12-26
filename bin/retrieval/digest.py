@@ -120,7 +120,8 @@ def fit(kept,key):
         cost = sum(len(line.encode())+1 for line in body)
         kind = re.sub(r"`[^`]*`|\d+","",body[0]) if len(body)>1 and DIAGNOSTIC.match(brief) else ""
         alike[kind] += 1
-        if size+cost>FULL or kind and alike[kind]>SAME:
+        limit = 1 if rank==2 else SAME
+        if size+cost>FULL or kind and alike[kind]>limit:
             body = [brief[:200]] if DIAGNOSTIC.match(brief) or SECTION.match(brief) else []
             cost = sum(len(line.encode())+1 for line in body)
             if not body or size+cost>FULL+BRIEF:

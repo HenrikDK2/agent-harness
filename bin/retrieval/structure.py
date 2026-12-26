@@ -1,13 +1,13 @@
 """Extract relative, path-independent ranges. All line numbers are inclusive."""
 import json
 import re
-from pathlib import Path
 
 import rust
 from pages import physical
 
 VERSION = "9-ts0.25.2-rs0.24.0" if rust.available else "9-lexical"
 BINARY = {"docx","pptx","epub","pdf"}
+MAX_DEPTH = 64
 LANGS = {ext: lang for lang, exts in {
     "python": "py pyi", "markdown": "md mdx markdown", "rust": "rs",
     "ts": "ts tsx", "js": "js jsx mjs cjs", "go": "go", "sql": "sql",
@@ -23,12 +23,14 @@ DOCS = {"markdown", "rst", "asciidoc", "org", "html", "text","notebook","json","
 
 
 def language(path):
-    return LANGS.get(Path(path).suffix.lower()[1:], "unknown")
+    name = path.rsplit("/", 1)[-1]
+    stem, dot, ext = name.rpartition(".")
+    return LANGS.get(ext.lower(), "unknown") if dot and stem else "unknown"
 
 
 def item(name, qualified, kind, start, end, signature="", doc="", parent=""):
-    row = dict(name=name, q=qualified, kind=kind, start=start, end=end,
-               sig=signature[:300], doc=doc[:600], parent=parent)
+    row = dict(name=name[:200], q=qualified[:400], kind=kind, start=start, end=end,
+               sig=signature[:300], doc=doc[:600], parent=parent[:400])
     for key in ("name", "q", "sig", "doc", "parent"):
         if not row[key].isascii():  # an escape such as "\ud800" is legal in source but not in output
             row[key] = row[key].encode(errors="backslashreplace").decode()
@@ -81,7 +83,7 @@ def sections(lines, lang):
 def structured(text,lang,lines):
     """Keep physical ranges even when a JSON document is minified."""
     if lang=="yaml":
-        rows, stack = [], []
+        rows, stack, capped = [], [], False
         for i,line in enumerate(lines,1):
             m = re.match(r"^( *)([^\s#:-][^:#]*):(?:\s|$)",line)
             if not m:
@@ -89,13 +91,18 @@ def structured(text,lang,lines):
             indent,name = len(m[1]),m[2].strip("'\" ")
             while stack and stack[-1][0]>=indent:
                 stack.pop()[1]["end"] = i-1
+            if len(stack)>=MAX_DEPTH:
+                capped = True
+                continue
             parent = stack[-1][1]["q"] if stack else ""
             row = item(name, (parent+" > " if parent else "")+name,"section",i,len(lines),parent=parent)
             stack.append((indent,row))
             rows.append(row)
         for n,r in enumerate(rows):
             r["body"] = rows[n+1]["start"]-1 if n+1<len(rows) else len(lines)
-        return rows,[],"heuristic"
+        return rows,[],"heuristic; depth capped" if capped else "heuristic"
+    if re.search(r"\r(?!\n)",text):
+        return [],[],"bare CR; text only"
     obj = json.loads(text)
     if not isinstance(obj,dict):
         return [],[],"unparsed"
@@ -104,31 +111,40 @@ def structured(text,lang,lines):
     breaks = [m.start() for m in re.finditer("\n",text)]
     def line_no(offset):
         return bisect_left(breaks,offset)+1
-    pos = text.index("{")+1
     rows = []
     def skip(i):
         while i<len(text) and text[i] in " \t\r\n,:":
             i+=1
         return i
-    for key in obj:
-        start = skip(pos)
-        _,pos = decoder.raw_decode(text,start)
+    pos = skip(text.index("{")+1)
+    while pos<len(text) and text[pos]!="}":
+        start = pos
+        key,pos = decoder.raw_decode(text,start)
+        if not isinstance(key,str):
+            raise ValueError("invalid key")
         pos = skip(pos)
         if lang=="notebook" and key=="cells":
-            if not isinstance(obj[key],list):
+            if pos>=len(text) or text[pos]!="[":
                 raise ValueError("invalid cells")
-            pos+=1
-            for n in range(len(obj[key])):
-                cell_start = skip(pos)
+            cells_rows = []
+            pos = skip(pos+1)
+            n = 0
+            while pos<len(text) and text[pos]!="]":
+                cell_start = pos
                 cell,pos = decoder.raw_decode(text,cell_start)
                 if not isinstance(cell,dict):
                     raise ValueError("invalid cell")
                 name = str(cell.get("id",n+1))+" "+str(cell.get("cell_type","cell"))
-                rows.append(item(name,name,"section",line_no(cell_start),line_no(pos)))
-            break
+                cells_rows.append(item(name,name,"section",line_no(cell_start),line_no(pos)))
+                n += 1
+                pos = skip(pos)
+            rows = cells_rows
+            pos = skip(pos+1)
+            continue
         _,pos = decoder.raw_decode(text,pos)
         if lang=="json":
             rows.append(item(key,key,"section",line_no(start),line_no(pos)))
+        pos = skip(pos)
     return rows,[], "shared lines" if any(r["end"]>=s["start"] for r,s in zip(rows,rows[1:])) else ""
 
 
@@ -285,8 +301,13 @@ def parse(text, lang):
         if lang=="xml":
             from xml.parsers import expat
             parser = expat.ParserCreate()
-            rows,stack = [],[]
+            rows,stack,depth,capped = [],[],0,False
             def start(name,attrs):
+                nonlocal depth,capped
+                depth += 1
+                if depth>MAX_DEPTH:
+                    capped = True
+                    return
                 parent = stack[-1]["q"] if stack else ""
                 label = attrs.get("id") or attrs.get("name") or name
                 row = item(label,(parent+" > " if parent else "")+label,"section",
@@ -294,7 +315,10 @@ def parse(text, lang):
                 stack.append(row)
                 rows.append(row)
             def end(name):
-                stack.pop()["end"] = min(parser.CurrentLineNumber,len(lines))
+                nonlocal depth
+                if depth<=MAX_DEPTH:
+                    stack.pop()["end"] = min(parser.CurrentLineNumber,len(lines))
+                depth -= 1
             if "<!ENTITY" in text:
                 return [],[],"unsupported entities"
             parser.StartElementHandler,parser.EndElementHandler = start,end
@@ -302,7 +326,8 @@ def parse(text, lang):
                 parser.Parse(text,True)
             except expat.ExpatError:
                 return [],[],"parse-error"
-            return rows,[],"element ranges; shared lines possible"
+            issue = "element ranges; shared lines possible"+("; depth capped" if capped else "")
+            return rows,[],issue
         if lang in ("notebook","json","yaml"):
             return structured(text,lang,lines)
         if lang in DOCS:

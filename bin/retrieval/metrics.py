@@ -116,19 +116,26 @@ def fmt_cost(b):
     return f"${b['cost']:.4f}{'+' if b['has_unpriced'] else ''}"
 
 
-def by_session(step_rows, compactions):
-    """Group steps in recorded order, marking the first step after each finished compaction."""
+def compaction_ends(compactions):
+    """Map session ID to recorded session.compaction.ended timestamps in seconds."""
     ended = defaultdict(list)
     for row in compactions:
-        if row.get("event") == "session.compaction.ended" and usage.seconds(row) is not None:
-            ended[as_label(row.get("sessionID"))].append(usage.seconds(row))
+        if row.get("event") == "session.compaction.ended" and (at := usage.seconds(row)) is not None:
+            ended[as_label(row.get("sessionID"))].append(at)
+    return ended
+
+
+def by_session(step_rows, compactions, *, ended=None):
+    """Group steps in recorded order, marking the first step after each finished compaction."""
+    source = compaction_ends(compactions) if ended is None else ended
+    waiting_by = {name: list(times) for name, times in source.items()}
     sessions = defaultdict(list)
     for row in step_rows:
         name = as_label(row.get("sessionID"))
         now = usage.seconds(row)
-        waiting = ended.get(name)
+        waiting = waiting_by.get(name)
         if waiting and now is not None and min(waiting) <= now:
-            ended[name] = [at for at in waiting if at > now]
+            waiting_by[name] = [at for at in waiting if at > now]
             row = dict(row, afterCompaction=True)
         sessions[name].append(row)
     return sessions
@@ -218,7 +225,9 @@ def main():
         if tot["steps"] >= 5 and pct is not None and pct < 80.0:
             alerts.append(f"cache_hit={fmt_hit(tot)} (<80% target)")
         # A good average hides a storm, so look at each session on its own.
-        sessions = by_session(step_rows, load_jsonl(os.path.join(metrics_dir, "compactions.jsonl"))[0])
+        compactions = load_jsonl(os.path.join(metrics_dir, "compactions.jsonl"))[0]
+        compacted_ends = compaction_ends(compactions)
+        sessions = by_session(step_rows, compactions, ended=compacted_ends)
         for name, rows in sorted(sessions.items()):
             if name == "unknown":
                 continue
@@ -250,7 +259,7 @@ def main():
             print_sessions(sessions)
         if by_tool:
             from tooluse import report
-            report(metrics_dir, sessions, load_jsonl(os.path.join(metrics_dir, "compactions.jsonl"))[0])
+            report(metrics_dir, sessions, ended=compacted_ends)
     else:
         print(f"steps=0 hit=n/a (no {steps_path} yet)")
 

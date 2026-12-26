@@ -13,7 +13,7 @@ import statistics
 import usage
 
 READ = re.compile(r"Read file (.+), lines (\d+)-(\d+)\n")
-CEILINGS = (150_000,200_000,250_000)
+CEILINGS = (150_000,200_000,250_000,300_000,400_000)
 # Assumed when no session recorded a compaction: what remains, beside the summary's text.
 KEPT = 17_000
 SUMMARY = 2_000
@@ -192,14 +192,15 @@ def money(value,partial=0):
     return "unknown" if value is None else f"${value:.4f}{'+' if partial else ''}"
 
 
-def report(metrics_dir,sessions,compactions):
+def report(metrics_dir,sessions,compactions=(),*,ended=None):
     """sessions: steps by session, as metrics.by_session returns them."""
     records = load(os.path.join(os.path.dirname(os.path.normpath(metrics_dir)),"agent-records"))
-    ended = defaultdict(list)
-    for row in compactions:
-        sid = row.get("sessionID")
-        if row.get("event")=="session.compaction.ended" and isinstance(sid,str) and (at := usage.seconds(row)) is not None:
-            ended[sid].append(at)
+    if ended is None:
+        ended = defaultdict(list)
+        for row in compactions:
+            sid = row.get("sessionID")
+            if row.get("event")=="session.compaction.ended" and isinstance(sid,str) and (at := usage.seconds(row)) is not None:
+                ended[sid].append(at)
     totals = defaultdict(Counter)
     read_bytes = again = 0
     for session,rows in records.items():

@@ -60,9 +60,14 @@ def verify(ledger,sha,command,key,session=""):
 
 
 def recheck(ledger,sha):
-    saved = ledger.get("verification") or {}
+    raw_saved = ledger.get("verification")
+    if raw_saved is not None and not isinstance(raw_saved,dict):
+        raise ValueError("invalid verification")
+    saved = raw_saved or {}
     command = ledger["verified_cmd"]
-    row = next((r for r in reversed(ledger["rounds"]) if r.get("agent")=="runner"
+    raw_rounds = ledger.get("rounds")
+    rounds = raw_rounds if isinstance(raw_rounds,list) else []
+    row = next((r for r in reversed(rounds) if isinstance(r,dict) and r.get("agent")=="runner"
                 and r.get("sha")==sha and r.get("verdict") in ("ACCEPT","PASS","DONE")), {})
     if (ledger["verified_sha"]!=sha or row.get("summary")!=command
             or any(row.get(k)!=v for k,v in saved.items())
@@ -130,15 +135,18 @@ def packet(folder,key):
     # An accepted commit may land before the gate has run on it.
     if not verified and not accepted:
         blockers.append("no matching verification")
-    evidence = ledger.get("verification",{})
+    raw_evidence = ledger.get("verification")
+    evidence = raw_evidence if isinstance(raw_evidence,dict) else {}
     recorded = evidence.get("receipt")
     if key and key!=recorded:
         load(folder,key)
         blockers.append("artifact mismatch")
     if ledger.get("verification_error"):
         blockers.append("invalid evidence")
-    last = next((r for r in reversed(ledger.get("rounds",[]))
-                 if r.get("verdict") in ("BLOCKED","REJECT","PASS","DONE","ACCEPT")), {})
+    raw_rounds = ledger.get("rounds")
+    rounds = raw_rounds if isinstance(raw_rounds,list) else []
+    last = next((r for r in reversed(rounds)
+                 if isinstance(r,dict) and r.get("verdict") in ("BLOCKED","REJECT","PASS","DONE","ACCEPT")), {})
     if last.get("verdict")=="BLOCKED":
         blockers.append(str(last.get("summary","blocked"))[:180])
     yield f"candidate {head}"

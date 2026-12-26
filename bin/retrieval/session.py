@@ -35,7 +35,7 @@ class Session:
         self.db = db
         self.key = digest(json.dumps([db.key,name]))
         self.current = digest(json.dumps(db.files,sort_keys=True))
-        self.state = self._load()
+        self.state = None
 
     def _load(self):
         row = self.db.db.execute("SELECT state FROM sessions WHERE id=?", (self.key,)).fetchone()

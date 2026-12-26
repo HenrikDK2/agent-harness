@@ -25,11 +25,11 @@ def checksum(path):
     return h.hexdigest()
 
 
-def publish(raw, meta):
+def publish(raw, meta, *, verified=False):
     import fcntl
     import uuid
     folder = raw.parent
-    if checksum(raw)!=meta["hash"]:
+    if not verified and checksum(raw)!=meta["hash"]:
         raise ValueError("capture checksum mismatch")
     meta["nonce"] = uuid.uuid4().hex
     key = digest(json.dumps(meta,sort_keys=True))[:32]
@@ -81,7 +81,11 @@ def load(folder,key,*,sealed=False):
     except ValueError:
         raise ValueError("incomplete or changed artifact") from None
     raw = folder/(key+".raw")
-    if not isinstance(meta,dict) or meta.get("id")!=key or meta.get("complete") is not True or checksum(raw)!=meta.get("hash"):
+    try:
+        valid_hash = isinstance(meta,dict) and meta.get("id")==key and meta.get("complete") is True and checksum(raw)==meta.get("hash")
+    except FileNotFoundError:
+        valid_hash = False
+    if not valid_hash:
         raise ValueError("incomplete or changed artifact")
     if sealed or "nonce" in meta:
         data = {k:v for k,v in meta.items() if k!="id"}
@@ -156,10 +160,11 @@ def archived(a,op,args):
                 yield f'{key} {row["ts"]} {row.get("tool","step")} lines={len(lines)}{capture}'
             elif op=="read":
                 spans = bounds(args[1:],len(lines),"record")
+                if partial:
+                    yield "[partial capture]"
                 for i,line in enumerate(lines,1):
                     if not spans or any(start<=i<=end for start,end in spans):
-                        prefix = "partial " if partial else ""
-                        yield f"{prefix}{i}: {line}"
+                        yield f"{i}: {line}"
                 return
             else:
                 for i,line in enumerate(lines,1):
@@ -209,7 +214,10 @@ def rows(a):
             part = copy(a)
             part.args = ["read",*key.split(":")]
             yield "@ "+key
-            yield from rows(part)
+            try:
+                yield from rows(part)
+            except (OSError,ValueError) as error:
+                yield f"error: {error}"
         return
     if op=="import" and len(args)==1:
         if a.handoff or a.kind not in ("log","profile","json","jsonl"):
@@ -281,12 +289,24 @@ def rows(a):
                 found += 1
                 yield f"{key} skipped: {error}"
             continue
-        if getattr(a,"sha","") and meta["sha"]!=a.sha or getattr(a,"path","") and meta["argv"][0]!=a.path:
+        sha = meta.get("sha")
+        argv = meta.get("argv")
+        fmt = meta.get("format")
+        bad_list = op=="list" and (not isinstance(sha,str) or not isinstance(argv,list) or not argv
+                                   or not isinstance(meta.get("status"),str) or type(meta.get("lines")) is not int)
+        bad_path = bool(getattr(a,"path","")) and (not isinstance(argv,list) or not argv)
+        if bad_list or bad_path:
+            if len(args)>=2:
+                raise ValueError("incomplete or changed artifact")
+            found += 1
+            yield f"{key} skipped: incomplete or changed artifact"
             continue
-        if getattr(a,"scope","") and meta["format"]!=a.scope:
+        if getattr(a,"sha","") and sha!=a.sha or getattr(a,"path","") and argv[0]!=a.path:
+            continue
+        if getattr(a,"scope","") and fmt!=a.scope:
             continue
         if op=="list":
-            yield f'{key} {meta["sha"]} {meta["status"]} lines={meta["lines"]} {meta["argv"]}'
+            yield f'{key} {sha} {meta["status"]} lines={meta["lines"]} {argv}'
             found += 1
             continue
         with raw.open("rb") as f:

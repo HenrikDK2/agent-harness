@@ -5,78 +5,99 @@ import re
 from urllib.parse import unquote
 
 
+ANCHOR_ID = re.compile(r"\{#([^}]+)\}\s*$")
+SLUG_STRIP = re.compile(r"[^\w -]")
+REF_DEF = re.compile(r"^\s*\[([^]]+)\]:\s*<?([^ >]+)")
+FENCE_OPEN = re.compile(r" {0,3}(`{3,}|~{3,})")
+INLINE_LINK = re.compile(r"\]\((?:<([^>]+)>|([^ )]+))")
+REF_LINK = re.compile(r"\[([^]]+)\]\[([^]]*)\]")
+SCHEME = re.compile(r"\w+:|//")
+
+
 def slug(name):
-    match = re.search(r"\{#([^}]+)\}\s*$",name)
+    match = ANCHOR_ID.search(name)
     if match:
         return match[1]
-    return re.sub(r"[^\w -]","",name.lower()).replace(" ","-")
+    return SLUG_STRIP.sub("", name.lower()).replace(" ", "-")
 
 
-def links(db,items,op,target):
-    if op=="backlinks" and not target:
+def links(db, items, op, target):
+    if op == "backlinks" and not target:
         raise ValueError("backlinks requires a file, anchor, or section ID")
-    sections = [r for r in items if r["lang"]=="markdown"]
+    sections = [r for r in items if r["lang"] == "markdown"]
     paths = {r["path"] for r in sections}
     db.prefetch(paths)
     anchors = defaultdict(list)
     for r in sections:
-        anchors[r["path"],slug(r["name"])].append(r)
+        anchors[r["path"], slug(r["name"])].append(r)
+    need_inbound = op == "orphans"
+    need_reverse = op == "doc-impact"
     inbound = set()
     reverse = defaultdict(set)
+    sources = {}
     references = {}
     for path in paths:
-        references[path] = {m[1].casefold():m[2] for line in db.source(path)
-                            if (m:=re.match(r"^\s*\[([^]]+)\]:\s*<?([^ >]+)",line))}
+        lines = sources[path] = db.source(path)
+        references[path] = {m[1].casefold(): m[2] for line in lines if (m := REF_DEF.match(line))}
+    fences = {}
     yield "heuristic Markdown links; missing links do not rule out impact"
     for r in sections:
         path = r["path"]
         fence = ""
-        for i,line in enumerate(db.source(path)[r["start"]-1:r["body"]],r["start"]):
+        fence_close = None
+        for i, line in enumerate(sources[path][r["start"]-1:r["body"]], r["start"]):
             if fence:
-                if re.fullmatch(r" {0,3}"+fence[0]+r"{%d,}[ \t]*"%len(fence),line):
+                if fence_close.fullmatch(line):
                     fence = ""
+                    fence_close = None
                 continue
-            mark = re.match(r" {0,3}(`{3,}|~{3,})",line)
+            mark = FENCE_OPEN.match(line)
             if mark:
                 fence = mark[1]
+                fence_close = fences.get(fence)
+                if fence_close is None:
+                    fence_close = fences[fence] = re.compile(r" {0,3}" + fence[0] + r"{%d,}[ \t]*" % len(fence))
                 continue
-            destinations = re.findall(r"\]\((?:<([^>]+)>|([^ )]+))",line)
-            destinations = [a or b for a,b in destinations]
-            for label,ref in re.findall(r"\[([^]]+)\]\[([^]]*)\]",line):
+            destinations = [a or b for a, b in INLINE_LINK.findall(line)]
+            for label, ref in REF_LINK.findall(line):
                 key = (ref or label).casefold()
-                destinations.append(references[path].get(key,"[undefined:"+key+"]"))
+                destinations.append(references[path].get(key, "[undefined:" + key + "]"))
             for dest in destinations:
-                if re.match(r"\w+:|//",dest):
+                if SCHEME.match(dest):
                     continue
-                relative,_,fragment = unquote(dest).partition("#")
-                relative = relative.split("?",1)[0]
+                relative, _, fragment = unquote(dest).partition("#")
+                relative = relative.split("?", 1)[0]
                 if relative.startswith("/"):
                     file = posixpath.normpath(relative.lstrip("/"))
                 else:
-                    file = posixpath.normpath(posixpath.join(posixpath.dirname(path),relative)) if relative else path
-                candidates = anchors[file,fragment] if fragment else []
+                    file = posixpath.normpath(posixpath.join(posixpath.dirname(path), relative)) if relative else path
+                candidates = anchors[file, fragment] if fragment else []
                 if fragment:
-                    inbound.update(s["id"] for s in candidates)
-                    for s in candidates:
-                        reverse[s["id"]].add(r["id"])
+                    if need_inbound:
+                        inbound.update(s["id"] for s in candidates)
+                    if need_reverse and candidates:
+                        src_id = r["id"]
+                        for s in candidates:
+                            reverse[s["id"]].add(src_id)
+                if op in ("orphans", "doc-impact"):
+                    continue
                 state = ("outside or missing" if file not in db.files else
                          "missing anchor" if fragment and not candidates else
-                         "ambiguous" if len(candidates)>1 else "linked")
-                if op=="broken" and state=="linked":
+                         "ambiguous" if len(candidates) > 1 else "linked")
+                if op == "broken" and state == "linked":
                     continue
-                if op=="backlinks" and target not in (file,fragment,*[s["id"] for s in candidates]):
+                if op == "backlinks" and target not in (file, fragment) and not any(s["id"] == target for s in candidates):
                     continue
-                if op not in ("orphans","doc-impact"):
-                    yield f"{state} {path}:{i} -> {file}#{fragment}"
-    if op=="doc-impact":
-        if not any(r["id"]==target for r in sections):
+                yield f"{state} {path}:{i} -> {file}#{fragment}"
+    if op == "doc-impact":
+        if not any(r["id"] == target for r in sections):
             raise ValueError("use Markdown section ID")
-        seen,front = {target},{target}
+        seen, front = {target}, {target}
         while front:
-            front = {parent for child in front for parent in reverse[child]}-seen
+            front = {parent for child in front for parent in reverse[child]} - seen
             seen.update(front)
             yield from sorted(front)
-    if op=="orphans":
+    if op == "orphans":
         for r in sections:
             if r["id"] not in inbound:
                 yield f'{r["id"]} {r["path"]}:{r["start"]} {r["q"]}'

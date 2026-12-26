@@ -144,6 +144,7 @@ def files(root,rule,extra,*,all_files=None):
     dirty = False
     for glob,strip in comments.items():
         cmd_id = _strip_cmd_id(root,strip,all_raw)
+        pending = []
         for path in found:
             if path==CONFIG or not matches(path,[glob]):
                 continue
@@ -156,9 +157,21 @@ def files(root,rule,extra,*,all_files=None):
             if isinstance(cached,str):
                 found[path] = cached
                 continue
+            pending.append((path,full,entry_key))
+        def run_strip(item):
+            _path,full,_key = item
             out = subprocess.run(strip,input=full.read_bytes(),capture_output=True,cwd=root,timeout=60)
-            if not out.returncode:
-                stripped = f"{full.stat().st_mode & 0o111} stripped {digest(out.stdout)}"
+            if out.returncode:
+                return None
+            return f"{full.stat().st_mode & 0o111} stripped {digest(out.stdout)}"
+        if len(pending)>1:
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(max_workers=min(4,os.cpu_count() or 1)) as pool:
+                results = list(pool.map(run_strip,pending))
+        else:
+            results = [run_strip(item) for item in pending]
+        for (path,_full,entry_key),stripped in zip(pending,results):
+            if stripped is not None:
                 found[path] = stripped
                 strip_cache[entry_key] = stripped
                 dirty = True

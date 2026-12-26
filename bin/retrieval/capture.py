@@ -153,7 +153,7 @@ def capture(argv,seconds,fmt="cargo-test",*,force=False):
                 raise ValueError("missing fresh wrapper log")
         meta["clean"] = meta["clean"] and clean() and git("rev-parse","HEAD").decode().strip()==meta["sha"]
         evidence = cargo.summarize(raw,meta) if kind=="cargo-test" else summary(raw,kind,meta)
-        key = artifacts.publish(raw,meta)
+        key = artifacts.publish(raw,meta,verified=True)
     except (OSError,ValueError) as error:
         raise ValueError(f"capture incomplete exit={meta.get('exit','unknown')}: {error}") from error
     finally:
@@ -206,7 +206,7 @@ def check(argv,seconds=0,*,raw=False,force=False):
             # Without a limit of its own the check stays in the caller's process group, so a cancelled call stops it too.
             stream(argv,out,seconds or 86400,meta,own=bool(seconds),echo=echo)
         text = path.read_bytes().decode(errors="replace")
-        key = artifacts.publish(path,meta)
+        key = artifacts.publish(path,meta,verified=True)
     finally:
         path.unlink(missing_ok=True)
     code = 124 if meta["timeout"] else 128-meta["exit"] if meta["exit"]<0 else meta["exit"]

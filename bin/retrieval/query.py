@@ -1,5 +1,6 @@
 """Ranked reading plans and evidence-backed context selection."""
 from collections import Counter, defaultdict
+from functools import lru_cache
 from math import log
 import re
 from pathlib import Path
@@ -11,8 +12,16 @@ COMMON = frozenset("a an and are as at by do does for from how if in into is it 
 CAMEL = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 TESTS = re.compile(r"(^|/)(tests?|__tests__|spec)/|(^|/)test_|[._]test\.")
 WORD = re.compile(r"[^\W\d_]+|\d+")
+IDENT = re.compile(r"\w+")
 
 
+def _stem(path):
+    name = path.rsplit("/", 1)[-1]
+    head, dot, _ = name.rpartition(".")
+    return head if dot and head else name
+
+
+@lru_cache(maxsize=4096)
 def stem(word):
     """One form for the plain endings, so 'escaping' finds 'escape'."""
     for end in ("ing","ed","es","s"):
@@ -24,8 +33,9 @@ def stem(word):
     return word[:-1] if len(word)>3 and word[-1]=="e" else word
 
 
+@lru_cache(maxsize=4096)
 def terms(text):
-    return {stem(w.casefold()) for w in WORD.findall(CAMEL.sub(" ",text))}
+    return frozenset(stem(w.casefold()) for w in WORD.findall(CAMEL.sub(" ",text)))
 
 
 def rank(db, items, query, fuzzy=False, field="all"):
@@ -93,13 +103,34 @@ def ranked(source, items, query, fuzzy, field):
 def lines(db, files, pattern, identifier=False, *, allow_empty=False):
     if (not pattern and not allow_empty) or len(pattern)>500:
         raise ValueError("invalid query")
+    if not pattern:
+        with db.scan() as source:
+            for path, info in sorted(files.items()):
+                if "hash" not in info or info["issue"]=="encoding":
+                    continue
+                for i,line in enumerate(source(path),1):
+                    yield path,i,line
+        return
+    needle = pattern.casefold()
+    ascii_needle = pattern.isascii()
+    # In Python re.I, 'i'/'I' also matches dotless 'ı', whose casefold() is 'ı'.
+    # So the casefold prefilter is exact on ASCII lines, and on non-ASCII lines without 'i'.
+    safe_cf = ascii_needle and "i" not in needle
     rx = re.compile((r"(?<!\w)" if identifier else "")+re.escape(pattern)+(r"(?!\w)" if identifier else ""), re.I)
     with db.scan() as source:
         for path, info in sorted(files.items()):
             if "hash" not in info or info["issue"]=="encoding":
                 continue
             for i,line in enumerate(source(path),1):
-                if not pattern or rx.search(line):
+                if line.isascii():
+                    if ascii_needle and needle not in line.casefold():
+                        continue
+                    if not identifier and ascii_needle:
+                        yield path,i,line
+                        continue
+                elif safe_cf and needle not in line.casefold():
+                    continue
+                if rx.search(line):
                     yield path,i,line
 
 
@@ -149,7 +180,7 @@ def surroundings(source, name, hits, owners, room):
 def uses(db, files, records, row, room, limit=0, offset=0, more="", where="", spare=0):
     """Every line that names a symbol, outside its definition. Tests come last, other files are counted.
     A page has 20 lines, or 40 if that shows them all, and never more than room bytes.
-    With spare bytes, a complete list of at most 12 also returns the code around each use."""
+    With spare bytes, a complete list of at most 12 non-import/comment uses also returns surrounding code."""
     from structure import DOCS
     name = row["name"]
     owners = {path:rows for path,rows,_ in records}
@@ -190,11 +221,18 @@ def uses(db, files, records, row, room, limit=0, offset=0, more="", where="", sp
     if end<len(found):
         shown.append(f"+{len(found)-end} more: bin/agent around {name}{more} --offset {end}")
     parts = []
-    if spare and not offset and end==len(found) and 0<end<=12:
-        with db.scan() as source:
-            parts, count = surroundings(source,name,[hit[1:] for hit in found],owners,spare)
-        if parts:
-            shown.append("code around these uses:" if count==len(found) else f"code around the first {count} uses:")
+    if spare and not offset and end==len(found) and found:
+        substantive = sum(
+            not PLAIN.match(line.strip()) and not (
+                not any(r["start"]<=i<=r["end"] for r in owners.get(path,())) and line.strip(" \t,")==name
+            )
+            for _,path,i,line in found
+        )
+        if 0<substantive<=12:
+            with db.scan() as source:
+                parts, count = surroundings(source,name,[hit[1:] for hit in found],owners,spare)
+            if parts:
+                shown.append("code around these uses:" if count==len(found) else f"code around the first {count} uses:")
     return shown, parts
 
 
@@ -261,12 +299,12 @@ def leaf(target):
 def imports(records):
     modules = defaultdict(set)
     for path,_,_ in records:
-        modules[Path(path).stem].add(path)
+        modules[_stem(path)].add(path)
     graph = defaultdict(set)
     for path,_,edges in records:
         for _,kind,target,_ in edges:
             if kind=="import":
-                for word in re.findall(r"\w+",target):
+                for word in IDENT.findall(target):
                     graph[path].update(modules.get(word,()))
         graph[path].discard(path)
     return graph
@@ -319,43 +357,113 @@ def graph_query(op, records, items, target, depth):
         return
     if not target and op!="imports":
         raise ValueError("provide a target")
+    if op=="imports":
+        seen = set()
+        previous_path = ""
+        for path,owner,kind,t,i in edges:
+            if kind!="import" or (target and target not in path) or (path,i,owner,t) in seen:
+                continue
+            seen.add((path,i,owner,t))
+            proof = "AST" if path.endswith((".py",".pyi")) else (
+                "syntax" if path.endswith(".rs") and rust.available else "~")
+            if path!=previous_path:
+                yield "@ "+path
+                previous_path = path
+            yield f"1 {proof} :{i} {owner or '<module>'} {kind} {t}"
+        return
+    stems = {}
+    def stem_of(path):
+        value = stems.get(path)
+        if value is None:
+            value = stems[path] = _stem(path)
+        return value
+    want_call_dst = op in ("callers","impact","related")
+    want_call_src = op in ("callees","related")
+    want_base_dst = op in ("implementations","hierarchy","impact")
+    want_base_src = op=="hierarchy"
+    want_imp = op in ("importers","impact")
+    by_dst = defaultdict(list) if (want_call_dst or want_base_dst) else None
+    by_src = defaultdict(list) if (want_call_src or want_base_src) else None
+    by_imp = defaultdict(list) if want_imp else None
+    leaf_cache = {}
+    def leaf_of(name):
+        value = leaf_cache.get(name)
+        if value is None:
+            value = leaf_cache[name] = leaf(name)
+        return value
+    meta = []
+    for idx,(path,owner,kind,t,i) in enumerate(edges):
+        owner_leaf = leaf_of(owner)
+        t_leaf = leaf_of(t)
+        meta.append((owner_leaf,t_leaf))
+        if kind=="import":
+            if want_imp:
+                for word in set(IDENT.findall(t)):
+                    by_imp[word].append(idx)
+        elif kind=="base":
+            if want_base_dst:
+                by_dst[t].append(idx)
+                if t_leaf!=t:
+                    by_dst[t_leaf].append(idx)
+            if want_base_src:
+                by_src[owner].append(idx)
+                if owner_leaf!=owner:
+                    by_src[owner_leaf].append(idx)
+        else:
+            if want_call_dst:
+                by_dst[t].append(idx)
+                if t_leaf!=t:
+                    by_dst[t_leaf].append(idx)
+            if want_call_src:
+                by_src[owner].append(idx)
+                if owner_leaf!=owner:
+                    by_src[owner_leaf].append(idx)
     frontier = {target}
     if op in ("importers","impact") and any(p==target for p,_,_ in records):
-        frontier.add(Path(target).stem)
+        frontier.add(stem_of(target))
     seen = set()
     previous_path = ""
+    multi_step = op in ("impact","callers","callees","hierarchy","implementations")
     for step in range(1,depth+1):
+        candidates = set()
+        for key in frontier:
+            if by_dst is not None:
+                candidates.update(by_dst.get(key,()))
+            if by_src is not None:
+                candidates.update(by_src.get(key,()))
+            if by_imp is not None:
+                candidates.update(by_imp.get(key,()))
         following = set()
-        for path,owner,kind,t,i in edges:
+        for idx in sorted(candidates):
+            path,owner,kind,t,i = edges[idx]
             if (path,i,owner,t) in seen:
                 continue
-            src = {owner,leaf(owner)}
-            dst = {t,leaf(t)}
-            if kind=="import":
-                match = (op=="imports" and (not target or target in path)) or (
-                    op in ("importers","impact") and frontier.intersection(re.findall(r"\w+",t)))
-            elif kind=="base":
-                match = op in ("implementations","hierarchy","impact") and (dst & frontier or op=="hierarchy" and src & frontier)
-            else:
-                match = (op in ("callers","impact","related") and dst & frontier or
-                         op in ("callees","related") and src & frontier)
-            if match:
-                seen.add((path,i,owner,t))
-                proof = "AST" if path.endswith((".py",".pyi")) else (
-                    "syntax" if path.endswith(".rs") and rust.available else "~")
-                if path!=previous_path:
-                    yield "@ "+path
-                    previous_path = path
-                yield f"{step} {proof} :{i} {owner or '<module>'} {kind} {t}"
-                if op in ("impact","callers","implementations"):
-                    following.update(src-{""})
-                    if op=="impact":
-                        following.add(Path(path).stem)
-                elif op=="callees":
-                    following.update(dst)
-                elif op=="hierarchy":
-                    following.update((src|dst)-{""})
-        if op not in ("impact","callers","callees","hierarchy","implementations"):
+            seen.add((path,i,owner,t))
+            owner_leaf,t_leaf = meta[idx]
+            proof = "AST" if path.endswith((".py",".pyi")) else (
+                "syntax" if path.endswith(".rs") and rust.available else "~")
+            if path!=previous_path:
+                yield "@ "+path
+                previous_path = path
+            yield f"{step} {proof} :{i} {owner or '<module>'} {kind} {t}"
+            if op in ("impact","callers","implementations"):
+                if owner:
+                    following.add(owner)
+                if owner_leaf:
+                    following.add(owner_leaf)
+                if op=="impact":
+                    following.add(stem_of(path))
+            elif op=="callees":
+                following.add(t)
+                following.add(t_leaf)
+            elif op=="hierarchy":
+                if owner:
+                    following.add(owner)
+                if owner_leaf:
+                    following.add(owner_leaf)
+                following.add(t)
+                following.add(t_leaf)
+        if not multi_step:
             return
         frontier = following-frontier
         if not frontier:
