@@ -134,7 +134,34 @@ test("says when bin/agent run is the wrong tool", () => {
 
 test("cargo forms that write elsewhere are not checks", () => {
   // Same list as adapter() in bin/retrieval/checks.py.
-  for (const command of ["cargo clippy --fix", "cargo clippy --fix --allow-dirty", "cargo build --artifact-dir=out", "cargo build --out-dir out"])
+  for (const command of ["cargo clippy --fix", "cargo clippy --fix --allow-dirty", "cargo build --artifact-dir=out", "cargo build --out-dir out", "cargo check @args.txt"])
     assert.equal(supportedCheck(command), false, command)
   assert.equal(supportedCheck("cargo clippy --all-targets"), true)
+  assert.equal(supportedCheck("cargo clippy -- -D warnings"), true)
+})
+
+test("blocks execute tool, find/fd escapes, unsafe sed -i, glued shell heredocs, and conditional cd writes", () => {
+  assert.equal(checkInspection("execute", {command: "less README.md"}).blocked, true)
+  assert.equal(checkInspection("execute", {command: "cargo test"}).blocked, true)
+  for (const cmd of [
+    "find ./. -name '*.ts'",
+    "find /etc -name passwd",
+    "find .. -name '*.rs'",
+    'find . -maxdepth "" -name x',
+    "fd -u needle",
+    "fd --no-ignore needle",
+    "fd needle /etc",
+    "bash<<'EOF'\nless README.md\nEOF",
+  ]) {
+    assert.equal(checkInspection("shell", {command: cmd}).blocked, true, cmd)
+  }
+  for (const cmd of [
+    "sed -i 's/a/b/w /tmp/pwn' a.txt",
+    "sed -i '1e id' a.txt",
+    "sed -i -f evil.sed a.txt",
+    "cd src || cat > a.py <<P\nx\nP",
+    "false && cd src; cat > a.py <<P\nx\nP",
+  ]) {
+    assert.equal(checkInspection("shell", {command: cmd}, true).blocked, true, cmd)
+  }
 })

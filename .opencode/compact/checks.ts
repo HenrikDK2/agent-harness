@@ -1,8 +1,9 @@
 // Cargo checks as agents write them: plain, behind "| tail", after "cd" or "&&". A refusal costs a step
 // and a pipe hides the exit status, so each runs through bin/agent, which reports the status itself.
 import { execFileSync } from "node:child_process"
-import { existsSync, readFileSync } from "node:fs"
+import { existsSync, readFileSync, statSync } from "node:fs"
 import path from "node:path"
+import { readGitHeadQuick } from "./harness-head.ts"
 import { checkShellCommand, fillNames, supportedCargo, supportedCheck, type Stage } from "./shell-guard.ts"
 
 const EDITING = new Set(["worker", "runner"])
@@ -39,15 +40,30 @@ export const captureForm = (command: string): string | undefined => {
   return format && `bin/agent run --format ${format}${timeout}${force} -- ${check}`
 }
 
+const boundCache = new Map<string, {head: string | null; mtimeMs: number; checks: string[]}>()
+
 /** Commands the project committed as checks, for tools the forms above do not cover. Literal words only. */
 const boundChecks = (root: string): string[] => {
-  if (!existsSync(path.join(root, ".agent-checks.json"))) return []
+  const file = path.join(root, ".agent-checks.json")
+  let mtimeMs: number
+  try { mtimeMs = statSync(file).mtimeMs } catch { boundCache.delete(root); return [] }
+  const head = readGitHeadQuick(root)
+  const hit = boundCache.get(root)
+  if (hit && hit.head === head && hit.mtimeMs === mtimeMs) return hit.checks
+  let checks: string[] = []
   try {
     const text = execFileSync("git", ["-C", root, "show", "HEAD:.agent-checks.json"],
-      {encoding: "utf8", stdio: ["ignore", "pipe", "ignore"]})
-    return (JSON.parse(text).checks as {run?: unknown}[]).flatMap(({run}) =>
-      Array.isArray(run) && run.every(word => /^[\w./:,@+=-]+$/.test(String(word))) ? [run.join(" ")] : [])
-  } catch { return [] }
+      {encoding: "utf8", timeout: 2000, stdio: ["ignore", "pipe", "ignore"]})
+    const parsed = JSON.parse(text)
+    if (Array.isArray(parsed?.checks)) {
+      checks = (parsed.checks as {run?: unknown}[]).flatMap(({run}) =>
+        Array.isArray(run) && run.length > 0 && run.every(word => typeof word === "string" && /^[\w./:,@+=-]+$/.test(word))
+          ? [run.join(" ")] : [])
+    }
+  } catch { /* Missing from HEAD or invalid JSON: no bound checks. */ }
+  if (boundCache.size >= 32) boundCache.clear()
+  boundCache.set(root, {head, mtimeMs, checks})
+  return checks
 }
 const BOUND = /^(AGENT_FORCE=1 )?(?:bin\/agent (?:run --format check|check)( --force)? -- )?(.+)$/
 
@@ -94,9 +110,11 @@ export function planChecks(command: string, {role, root, cwd = root, shell = pro
     const at = text.indexOf(wrapper[0])
     const inner = text.slice(at + wrapper[0].length)
     const verdict = checkShellCommand(text)
-    if (verdict.blocked && verdict.command === "agent run" && (editing || !CAPTURED.test(inner)))
-      // The wrapper goes, its --force stays.
-      text = text.slice(0, at) + (/ --force\b/.test(wrapper[0]) ? "AGENT_FORCE=1 " : "") + inner
+    if (verdict.blocked && verdict.command === "agent run" && (editing || !CAPTURED.test(inner))) {
+      // The wrapper goes, its --force (and --timeout for re-wrapped cargo checks) stays.
+      const timeout = editing && /^cargo\b/.test(inner) ? / --timeout(?:=|\s+)(\d+(?:\.\d+)?)\b/.exec(wrapper[0])?.[1] : undefined
+      text = text.slice(0, at) + (/ --force\b/.test(wrapper[0]) ? "AGENT_FORCE=1 " : "") + (timeout ? `timeout ${timeout} ` : "") + inner
+    }
   }
   if (!editing) return {command: text, rest: text, checks: []}
   if (role !== "runner" && supportedCheck(plain(text)) && !buildsCode(plain(text)))

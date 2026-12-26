@@ -291,3 +291,11 @@ test("the reconstructed trace raises one alert with the tokens it had resent", (
   assert.equal(alerts[0].streak, 3)
   assert.equal(alerts[0].tokens, 3 * 138_003)
 })
+
+test("authoritative exit 0 overrides output text failure heuristics, and non-positive cacheTtl falls back to default", () => {
+  assert.equal(isToolFailure({ status: "completed", result: { metadata: { exit: 0 } } }, "FAIL error[E0308]: command failed"), false)
+  assert.equal(isToolFailure({ status: "completed", result: { metadata: { exit: 2 } } }, "ok"), true)
+  const prev: StepRow = { ts: "2026-01-01T00:00:00Z", input: 100, cacheRead: 100, cacheWrite: 0, model: "openai/gpt-6.2-sol" }
+  const next: StepRow = { ts: "2026-01-01T00:01:00Z", input: 100, cacheRead: 100, cacheWrite: 0, model: "openai/gpt-6.2-sol", cacheTtl: -60 }
+  assert.equal(trackStorm({ previous: prev, streak: 0, tokens: 0 }, next).kind, "warm")
+})

@@ -30,7 +30,7 @@ export function captureKind(event: ToolAfterEvent, output: string): RecordRow["c
     if (partial(value) || (value && typeof value === "object" && "metadata" in value && partial(value.metadata)))
       return "partial"
   }
-  return /\btruncated\b|output saved to/i.test(output) ? "partial" : "host"
+  return /(?:^|\n)(?:\[[^\n]*truncated\b|[^\n]*output truncated\b|[^\n]*truncated (?:to|at|after) \d+|[^\n]*output saved to\b)/i.test(output) ? "partial" : "host"
 }
 
 export class Archive {
@@ -92,7 +92,13 @@ export class Archive {
       try {
         const data = Buffer.alloc(size)
         if (offset && (readSync(fd,data,0,1,offset-1) !== 1 || data[0] !== 10)) return
-        if (readSync(fd,data,0,size,offset) === size && hash(data).slice(0,32) === id) return id
+        let got = 0
+        while (got < size) {
+          const n = readSync(fd, data, got, size - got, offset + got)
+          if (n <= 0) return
+          got += n
+        }
+        if (hash(data).slice(0,32) === id) return id
       } finally {
         closeSync(fd)
       }

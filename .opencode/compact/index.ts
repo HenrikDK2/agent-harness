@@ -3,6 +3,7 @@ import { createHash, randomBytes } from "node:crypto"
 import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs"
 import { appendFile, mkdir } from "node:fs/promises"
 import path from "node:path"
+import { promisify } from "node:util"
 import { Plugin } from "@opencode/plugin"
 import { readGitHeadQuick } from "./harness-head.ts"
 import {
@@ -46,6 +47,18 @@ import { checkInspection, wrappedCargo, type Walk } from "./shell-guard.ts"
 import { Archive, callID, captureKind } from "./receipts.ts"
 import { editedFiles, newErrors, shellEdits, snapshot, type Before } from "./syntax.ts"
 import { boundWalks } from "./walks.ts"
+
+const execFileAsync = promisify(execFile)
+const MAX_EDIT_SNAPSHOTS = 16
+
+const addBounded = <T>(set: Set<T>, key: T, maxSize = MAX_SESSION_ENTRIES): void => {
+  if (set.has(key)) set.delete(key)
+  else if (set.size >= maxSize && maxSize > 0) {
+    const oldest = set.values().next()
+    if (!oldest.done) set.delete(oldest.value)
+  }
+  if (maxSize > 0) set.add(key)
+}
 
 const safeId = (id: string): string => id.replace(/[^a-zA-Z0-9._-]/g, "_")
 type ReadEvidence = {id:string; hash:string; visible:boolean; pathHash?:string; cover?:string}
@@ -118,6 +131,21 @@ const gitOutput = (dir: string, args: string[]): string | null => {
   }
 }
 
+const gitOutputAsync = async (dir: string, args: string[], signal?: AbortSignal): Promise<string | null> => {
+  try {
+    const { stdout } = await execFileAsync("git", ["-C", dir, ...args], {
+      encoding: "utf8",
+      timeout: 2000,
+      windowsHide: true,
+      signal,
+    })
+    const out = stdout.trim()
+    return out.length > 0 ? out : null
+  } catch {
+    return null
+  }
+}
+
 const checkCompactDrift = (
   root: string,
   harnessDir: string | null,
@@ -148,7 +176,11 @@ const checkCompactDrift = (
     try {
       const sa = lstatSync(a)
       const sb = lstatSync(b)
-      if (!sa.isFile() || !sb.isFile()) continue
+      if (sa.isFile() !== sb.isFile()) {
+        drifted.push(name)
+        continue
+      }
+      if (!sa.isFile()) continue
       if (!readFileSync(a).equals(readFileSync(b))) drifted.push(name)
     } catch {
       drifted.push(name)
@@ -190,14 +222,15 @@ export default Plugin.define({
     const directory = ctx.location?.directory ?? process.cwd()
     const root = gitOutput(directory, ["rev-parse", "--show-toplevel"]) ?? directory
     const commonRoot = resolveCommonRoot(root)
-    const harnessDir = path.join(root, ".agent-harness")
-    const syncScript = path.join(harnessDir, "bin", "sync-harness")
+    const resolvedHarnessDir = resolveHarnessDir(root, commonRoot)
+    const syncScript = resolvedHarnessDir ? path.join(resolvedHarnessDir, "bin", "sync-harness") : ""
 
     // Skip background update discovery for pinned submodules.
     if (
       process.env.AGENT_HARNESS_NO_SYNC !== "1" &&
+      resolvedHarnessDir &&
       existsSync(syncScript) &&
-      !isGitSubmodule(harnessDir)
+      !isGitSubmodule(resolvedHarnessDir)
     ) {
       await new Promise<void>((resolve) => {
         try {
@@ -224,7 +257,6 @@ export default Plugin.define({
       fallbackOrder: process.env.HARNESS_FALLBACK_ORDER ?? pluginOpts?.fallbackOrder ?? null,
     })
 
-    const resolvedHarnessDir = resolveHarnessDir(root, commonRoot)
     const harnessSha = resolvedHarnessDir ? gitOutput(resolvedHarnessDir, ["rev-parse", "--short", "HEAD"]) : null
     const currentBranch = gitOutput(root, ["rev-parse", "--abbrev-ref", "HEAD"])
     const allowlistLabel =
@@ -237,7 +269,9 @@ export default Plugin.define({
       console.log(banner)
     }
 
+    const controller = new AbortController()
     const pending = new Set<string>()
+    const startedCompactions = new Set<string>()
     // Sessions whose summary hook ran without a started event yet, and each
     // session's newest step since its last compaction.
     const unexplained = new Set<string>()
@@ -265,6 +299,7 @@ export default Plugin.define({
 
     const refreshRemoteHarnessSha = (): void => {
       if (
+        controller.signal.aborted ||
         !resolvedHarnessDir ||
         !existsSync(path.join(resolvedHarnessDir, ".git")) ||
         process.env.AGENT_HARNESS_NO_SYNC === "1" ||
@@ -282,10 +317,11 @@ export default Plugin.define({
           {
             timeout: 3000,
             windowsHide: true,
+            signal: controller.signal,
             env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
           },
           (err, stdout) => {
-            if (err || !stdout) {
+            if (err || !stdout || controller.signal.aborted) {
               remoteCheckInFlight = false
               return
             }
@@ -306,10 +342,10 @@ export default Plugin.define({
               const anc = execFile(
                 "git",
                 ["-C", resolvedHarnessDir, "merge-base", "--is-ancestor", sha, "HEAD"],
-                { timeout: 2000, windowsHide: true },
+                { timeout: 2000, windowsHide: true, signal: controller.signal },
                 (ancErr) => {
                   remoteCheckInFlight = false
-                  remoteHarnessSha = ancErr ? sha : null
+                  if (!controller.signal.aborted) remoteHarnessSha = ancErr ? sha : null
                 },
               )
               anc.unref()
@@ -343,7 +379,7 @@ export default Plugin.define({
     const summarizing = new Map<string,string>()
     // Only offer tools present in this request after role filtering. Never cache a schema.
     const available = new Map<string,string[]>()
-    const selected = new Map<string,string>()
+    const selected = new Map<string,Set<string>>()
     // Match reviewed OpenCode 2.5.1 prose exactly. Preserve custom descriptions
     // and future host instructions, even for tools with the same name.
     const coreDescriptions = new Map<string, [string,string]>([
@@ -403,7 +439,7 @@ export default Plugin.define({
       }
       const key = `${sessionID}:${event.agent}`
       const choices = Object.keys(event.tools).filter(name=>optional.has(name))
-      if (choices.length && event.tools.shell && typeof ctx.permission?.assert==="function" && Array.isArray(event.system)) {
+      if (choices.length && event.tools.shell && typeof ctx.permission?.assert==="function" && Array.isArray(event.system) && !Object.isFrozen(event.system)) {
         setBounded(available,key,choices,MAX_SESSION_ENTRIES)
         // Only shorten host-offered descriptions. Keep parameter schemas,
         // permission filtering and order unchanged across selection.
@@ -420,8 +456,10 @@ export default Plugin.define({
     }
     await ctx.session.hook("prompt", event => { recentReads.delete(event.sessionID) })
     await ctx.session.hook("fork", async event => {
-      const parent = (await ctx.session.get({sessionID:event.sessionID}))?.fork?.sessionID
-      if (parent) await notices.copy(parent,event.sessionID)
+      try {
+        const parent = (await ctx.session.get({sessionID:event.sessionID}))?.fork?.sessionID
+        if (parent) await notices.copy(parent,event.sessionID)
+      } catch { /* Fork lookup failure must never block session creation. */ }
     })
     // Keep-warm pings (config "warming", off by default) only help when they repeat the
     // cached prefix. Shape them like a normal turn, without recording anything.
@@ -442,7 +480,7 @@ export default Plugin.define({
       }
       // The host also calls this to prepare a summary early, and says nothing about
       // which it is. Only a started event means history is being replaced.
-      unexplained.add(event.sessionID)
+      addBounded(unexplained,event.sessionID)
     })
     const archive = new Archive()
     // 0. Token-aware shell guard + band routing before tool execution.
@@ -470,7 +508,7 @@ export default Plugin.define({
       if (optional.has(tool)) {
         const key = `${sessionID}:${event.agent ?? activeRoles.get(sessionID)}`
         const choices = available.get(key)
-        if (choices && (!choices.includes(tool) || selected.get(key) !== tool))
+        if (choices && (!choices.includes(tool) || !selected.get(key)?.has(tool)))
           throw new Error("Tool unavailable; load it first")
       }
       if (event.model !== undefined) {
@@ -478,7 +516,7 @@ export default Plugin.define({
       }
       const editing = editedFiles(tool,input)
       const editID = editing.length ? callID(event) : undefined
-      if (editID) return snapshot(root,editing).then(before=>setBounded(edits,editID,{dir:root,before}))
+      if (editID) return snapshot(directory,editing).then(before=>setBounded(edits,editID,{dir:directory,before},MAX_EDIT_SNAPSHOTS))
 
       const discovery = typeof input?.command === "string" && tool==="shell"
         ? /^bin\/agent tools (search|load|regex) ([\w.^$-]+)$/.exec(input.command) : null
@@ -493,11 +531,14 @@ export default Plugin.define({
           return
         }
         if (!names.includes(name)) throw new Error("Tool unavailable or denied")
-        return ctx.permission.assert({sessionID,agent:role,action:name,resources:["*"],save:[]}).then((decision: unknown)=>{
+        return (async () => {
+          const decision: unknown = await ctx.permission.assert({sessionID,agent:role,action:name,resources:["*"],save:[]})
           if (decision === false || decision === "deny") throw new Error("Tool denied")
-          setBounded(selected,key,name,MAX_SESSION_ENTRIES)
+          const loaded = selected.get(key) ?? new Set<string>()
+          loaded.add(name)
+          setBounded(selected,key,loaded,MAX_SESSION_ENTRIES)
           input.command = `AGENT_AVAILABLE=${name} bin/agent tools load ${name}`
-        })
+        })()
       }
       const role = event.agent ?? activeRoles.get(sessionID)
       const workdir = typeof input?.workdir === "string" ? path.resolve(directory,input.workdir) : directory
@@ -512,33 +553,36 @@ export default Plugin.define({
       const written = checkInspection(tool, asked, true, walks)
       const verdict = written.blocked ? written : checkInspection(tool, asked, false, [])
       const run = async () => {
-        const written = typeof input?.command === "string" ? input.command : ""
-        if (plan && input && plan.command !== input.command) input.command = plan.command
+        const original = typeof input?.command === "string" ? input.command : ""
+        let nextCommand = plan && input ? plan.command : original
+        let skippedWalks: string[] = []
         if (walks.length && input) {
-          const {command,skipped} = await boundWalks(String(input.command),walks,{cwd:workdir,judged:String(asked?.command)})
-            .catch(error => { countLookups(sessionID,role,{refused:1}); throw refusal(String(error?.message ?? error),written,workdir) })
-          if (command !== input.command) input.command = command
-          const id = skipped.length ? callID(event) : undefined
-          if (id) setBounded(skips,id,skipped)
+          const walked = await boundWalks(nextCommand,walks,{cwd:workdir,judged:String(asked?.command)})
+            .catch(error => { countLookups(sessionID,role,{refused:1}); throw refusal(String(error?.message ?? error),original,workdir) })
+          nextCommand = walked.command
+          skippedWalks = walked.skipped
         }
         // Lookups in files of the checkout run through bin/agent, in this same call.
+        let rewrittenRan: string[] | undefined
         if (shell && role && input && typeof input.command === "string" && ctx.permission?.assert) {
           let lookups: ReturnType<typeof rewriteLookups> | undefined
-          try { lookups = rewriteLookups(input.command,{root,cwd:workdir}) } catch { /* As written. */ }
+          try { lookups = rewriteLookups(nextCommand,{root,cwd:workdir}) } catch { /* As written. */ }
           if (lookups?.rewritten && !agentRuns(lookupAgent)) lookups = undefined
           if (lookups?.rewritten) {
             // Each needs the permission it would need as written.
             const decision: unknown = await ctx.permission.assert({sessionID,agent:role,action:"shell",resources:lookups.written,save:[]})
             if (decision === false || decision === "deny") throw new Error("command denied")
-            input.command = lookups.command
-            const id = callID(event)
-            if (id) setBounded(ran,id,lookups.ran)
+            nextCommand = lookups.command
+            rewrittenRan = lookups.ran
           }
           if (lookups) countLookups(sessionID,role,{asked:lookups.asked,rewritten:lookups.rewritten,left:lookups.left})
         }
+        if (input && typeof input.command === "string" && nextCommand !== input.command) input.command = nextCommand
+        const id = callID(event)
+        if (id && skippedWalks.length) setBounded(skips,id,skippedWalks)
+        if (id && rewrittenRan) setBounded(ran,id,rewrittenRan)
         const named = shellEdits(input?.command)
-        const id = named.length ? callID(event) : undefined
-        if (id) setBounded(edits,id,{dir:workdir,before:await snapshot(workdir,named)})
+        if (id && named.length) setBounded(edits,id,{dir:workdir,before:await snapshot(workdir,named)},MAX_EDIT_SNAPSHOTS)
       }
       // A check that runs through bin/agent needs the permission of the command itself.
       const checked = async () => {
@@ -554,11 +598,16 @@ export default Plugin.define({
           const full = path.resolve(workdir,file)
           return full.startsWith(root + path.sep) ? path.relative(root,full) : full
         })
-        return Promise.resolve(ctx.permission.assert({sessionID,agent:role,action:"edit",resources,save:[]}))
-          .catch(() => false).then((decision: unknown) => {
-            if (decision === false || decision === "deny") throw new Error(verdict.reason)
-            return checked()
-          })
+        return (async () => {
+          let decision: unknown = false
+          try {
+            decision = await ctx.permission.assert({sessionID,agent:role,action:"edit",resources,save:[]})
+          } catch {
+            decision = false
+          }
+          if (decision === false || decision === "deny") throw new Error(verdict.reason)
+          return checked()
+        })()
       }
       if (!verdict.blocked && shell) return checked()
       if (verdict.blocked) {
@@ -661,12 +710,12 @@ export default Plugin.define({
           event.result = {...result,content:[...result.content,{type:"text",text}]} as typeof event.result
       }
 
+      const skipped = editID ? skips.get(editID) : undefined
+      if (editID) skips.delete(editID)
+      const wrapped = editID ? ran.get(editID) : undefined
+      if (editID) ran.delete(editID)
       if (isExecTool(tool) && event.status === "completed") {
         const where = typeof input?.workdir === "string" ? path.resolve(directory,input.workdir) : directory
-        const skipped = editID ? skips.get(editID) : undefined
-        if (editID) skips.delete(editID)
-        const wrapped = editID ? ran.get(editID) : undefined
-        if (editID) ran.delete(editID)
         const text = [wrapped && lookupNote(wrapped),enclosingNote(where,input?.command,output),hiddenNote(event.result,output),
           skipped && `Not searched, ignored by Git: ${skipped.slice(0,8).join(", ")}${skipped.length > 8 ? ` and ${skipped.length-8} more` : ""}`].filter(Boolean).join("\n")
         const result = event.result as {content?: unknown} | undefined
@@ -743,8 +792,8 @@ export default Plugin.define({
         let text = "After compaction check bin/agent log resume against HEAD before reusing verification."
         if (resolvedHarnessDir) {
           try {
-            const packet = execFileSync(path.join(resolvedHarnessDir,"bin/agent"),["log","resume","--budget","1200"],
-              {cwd:root,timeout:2500,encoding:"utf8",stdio:["ignore","pipe","pipe"]})
+            const { stdout: packet } = await execFileAsync(path.join(resolvedHarnessDir,"bin/agent"),["log","resume","--budget","1200"],
+              {cwd:root,timeout:2500,encoding:"utf8",windowsHide:true,signal:controller.signal})
             // Do not promote user-controlled claims or log contents into system instructions.
             const head = /^candidate ([a-f0-9]{40,64})\n/.exec(packet)?.[1]
             const receipt = /^candidate [a-f0-9]{40,64}\nblockers: none recorded\nverified: [^\n]+\nlog: ([a-f0-9]{32}) /.exec(packet)?.[1]
@@ -788,14 +837,14 @@ export default Plugin.define({
               setBounded(sessionHarnessSha, sessionID, currentSha, MAX_SESSION_ENTRIES)
             } else if (prevSha !== currentSha) {
               setBounded(sessionHarnessSha, sessionID, currentSha, MAX_SESSION_ENTRIES)
-              const changedRaw = gitOutput(resolvedHarnessDir, [
+              const changedRaw = await gitOutputAsync(resolvedHarnessDir, [
                 "diff",
                 "--name-only",
                 prevSha,
                 currentSha,
                 "--",
                 "docs/agents/",
-              ])
+              ], controller.signal)
               if (changedRaw) {
                 const allFiles = changedRaw.split("\n").map((s) => s.trim()).filter(Boolean)
                 const shown = allFiles.slice(0, 8).map((f) => `.agent-harness/${f}`)
@@ -814,8 +863,9 @@ export default Plugin.define({
         // Retain a reference to at most one complete read per session.
         let latest: ReadEvidence | undefined
         for (const message of event.messages) {
-          if (message.role !== "tool" || !Array.isArray(message.content)) continue
+          if (!message || typeof message !== "object" || message.role !== "tool" || !Array.isArray(message.content)) continue
           for (const part of message.content) {
+            if (!part || typeof part !== "object") continue
             const entry = byId.get(part.id)
             if (entry && part.name === "read" && part.result?.type === "text") {
               entry.visible = entry.hash === digest(part.result.value)
@@ -838,7 +888,6 @@ export default Plugin.define({
 
     // 3. Log per-step telemetry, enforce the compaction ceiling of the model (logic.ts),
     //    and failover on session quota/spend-limit errors.
-    const controller = new AbortController()
     // Update compaction state as events arrive; the slower file writes queue behind it.
     const track = (event: any) => {
       const id = String(event.data?.sessionID ?? "unknown")
@@ -848,10 +897,14 @@ export default Plugin.define({
         unexplained.delete(id)
         newestStep.delete(id)
         if (event.type === "session.compaction.started") {
-          pending.add(id)
+          addBounded(pending,id)
+          addBounded(startedCompactions,id)
           recentReads.delete(id)
           history.delete(id)
-        } else pending.delete(id)
+        } else {
+          pending.delete(id)
+          startedCompactions.delete(id)
+        }
       }
     }
     // Step events omit the configured lifetime, so read it from the model list once per model.
@@ -889,9 +942,9 @@ export default Plugin.define({
         }
 
         if (event.type.startsWith("session.compaction.")) {
-          if (event.type === "session.compaction.started") pending.add(sessionID)
+          if (event.type === "session.compaction.started") addBounded(pending,sessionID)
           else pending.delete(sessionID)
-          if (event.type === "session.compaction.ended") compactedSessions.add(sessionID)
+          if (event.type === "session.compaction.ended") addBounded(compactedSessions,sessionID)
           await appendJsonl(path.join(metricsDir,"compactions.jsonl"),{
             ts:new Date().toISOString(), sessionID, event:event.type, reason:data.reason,
           })
@@ -942,7 +995,7 @@ export default Plugin.define({
         if (!compactNow || pending.has(sessionID)) return
         // Already compacted, or a newer step will decide.
         if (typeof data.assistantMessageID === "string" && newestStep.get(sessionID) !== data.assistantMessageID) return
-        pending.add(sessionID)
+        addBounded(pending,sessionID)
         void appendJsonl(path.join(metricsDir,"compactions.jsonl"),{
           ts:new Date().toISOString(),sessionID,event:"request",reason:"threshold",compactLimit,
         }).catch(error=>console.error("[agent-compact] compaction metric failed",error))
@@ -952,7 +1005,7 @@ export default Plugin.define({
         try {
           await ctx.session.compact({ sessionID })
         } catch (error) {
-          pending.delete(sessionID)
+          if (!startedCompactions.has(sessionID)) pending.delete(sessionID)
           console.error(`[agent-compact] compact failed for ${sessionID}`, error)
         }
       } catch (error) {
@@ -960,14 +1013,23 @@ export default Plugin.define({
       }
     }
     void (async () => {
-      let queue = Promise.resolve()
-      for await (const event of ctx.event.subscribe({
-        types: ["session.step.ended", "session.compaction.started", "session.compaction.ended",
-          "session.compaction.failed", "session.error", "session.retry"] as any,
-        signal: controller.signal,
-      })) {
-        track(event)
-        queue = queue.then(()=>handle(event))
+      const queues = new Map<string, Promise<void>>()
+      try {
+        for await (const event of ctx.event.subscribe({
+          types: ["session.step.ended", "session.compaction.started", "session.compaction.ended",
+            "session.compaction.failed", "session.error", "session.retry"] as any,
+          signal: controller.signal,
+        })) {
+          track(event)
+          const id = String(event.data?.sessionID ?? "unknown")
+          const prev = queues.get(id) ?? Promise.resolve()
+          const next = prev.then(() => handle(event)).finally(() => {
+            if (queues.get(id) === next) queues.delete(id)
+          })
+          queues.set(id, next)
+        }
+      } catch (error) {
+        if (!controller.signal.aborted) console.error("[agent-compact] event stream error", error)
       }
     })()
 

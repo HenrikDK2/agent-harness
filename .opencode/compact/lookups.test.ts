@@ -65,8 +65,15 @@ const searches = [
   "grep -n beta src/a.txt 2>&1 && echo yes", "LC_ALL=C grep -n beta src/a.txt", "timeout 5 grep -n beta src/a.txt",
 ]
 
+const runPool = async <T>(items: readonly T[], limit: number, fn: (item: T) => Promise<void>): Promise<void> => {
+  let next = 0
+  await Promise.all(Array.from({length: Math.min(limit, items.length)}, async () => {
+    while (next < items.length) await fn(items[next++]!)
+  }))
+}
+
 test("a rewritten search prints and reports what the command written did", async () => {
-  await Promise.all(searches.map(async command => {
+  await runPool(searches, 6, async command => {
     const plan = rewrite(command)
     assert.equal(plan.rewritten, 1, command)
     const [old, now] = await Promise.all([later(command), later(plan.command)])
@@ -74,7 +81,7 @@ test("a rewritten search prints and reports what the command written did", async
     assert.equal(sorted(now.stdout), sorted(old.stdout), plan.command)
     assert.equal(now.status, old.status, plan.command)
     assert.equal(now.stderr, old.stderr, plan.command)
-  }))
+  })
 })
 
 const reads = [
@@ -89,13 +96,13 @@ const reads = [
 ]
 
 test("a rewritten read prints the same lines and reports the same status", async () => {
-  await Promise.all(reads.map(async command => {
+  await runPool(reads, 6, async command => {
     const plan = rewrite(command)
     assert.ok(plan.rewritten >= 1, command)
     const [old, now] = await Promise.all([later(command), later(plan.command)])
     assert.equal(bare(now.stdout), bare(old.stdout), plan.command)
     assert.equal(now.status, old.status, plan.command)
-  }))
+  })
 })
 
 test("a range past the end succeeds, as sed does, and says why nothing came", () => {
@@ -270,4 +277,19 @@ test("the guard does not pass, rewrite or suggest such forms", () => {
   }
   for (const command of ["git grep --text beta", "git grep -n beta -- src", "tail -n +2 src/a.txt", "rg --sort-files beta src"])
     assert.equal(checkInspection("shell", {command}, false, []).blocked, false, command)
+})
+
+test("preserves full /usr/bin/git path, keeps directory operands with --include, and keeps env prefixes in pipes", () => {
+  const plan = rewrite("/usr/bin/git grep -n beta src")
+  assert.equal(plan.rewritten, 1)
+  assert.match(plan.command, /find --as=\/usr\/bin\/git grep -n beta src$/)
+  const pipedEnv = rewrite("cat src/a.txt | LC_ALL=C head -2")
+  assert.match(pipedEnv.command, /LC_ALL=C/)
+  const scoped = suggestLookups("grep -rn --include='*.txt' beta src", where)
+  // Bounded already so suggestLookups returns undefined; test on wide+dir pattern via unquoted grep with /usr/bin/git
+  assert.equal(scoped, undefined)
+  const wide = suggestLookups("grep -rn --include='*.txt' beta src ..", where)
+  assert.equal(wide, undefined)
+  const dirInclude = suggestLookups("grep -rn --include='*.txt' beta src .", where)
+  assert.match(dirInclude ?? "", /:\(glob\)src\/\*\*\/\*\.txt/)
 })

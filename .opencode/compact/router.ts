@@ -19,15 +19,6 @@ export type ModelSpec = {
 
 export const ROLE_NAMES: readonly RoleName[] = ["lead", "worker", "reviewer", "runner", "scout"]
 
-export const DEFAULT_FALLBACK_ORDER: readonly ProfileName[] = [
-  "claude-agent",
-  "google-ai-plan",
-  "google-hybrid",
-  "google",
-  "anthropic",
-  "openai",
-]
-
 export const DEFAULT_DEGRADED_COOLDOWN_MS = 15 * 60 * 1000
 
 const m = (providerID: string, id: string, variant?: string): ModelSpec =>

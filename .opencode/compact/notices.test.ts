@@ -78,5 +78,14 @@ test("only entries unused for 30 days expire", async () => {
     storage.rows.set(`notices/v1/${key}`, { ts: Date.now() - age * day, notices: [] })
   await new NoticeStore(storage).expire()
   assert.deepEqual([...storage.rows.keys()], ["notices/v1/b"])
-  await new NoticeStore(storage).load("b")
+  const loaded = await new NoticeStore(storage).load("b")
+  assert.equal(loaded.size, 0)
+  // Stuck pagination cursor cannot infinite-loop expire().
+  let calls = 0
+  const stuck = {
+    ...memory(),
+    scan: async () => { calls++; return { entries: [], next: "same-cursor" } },
+  }
+  await new NoticeStore(stuck).expire()
+  assert.equal(calls, 2)
 })

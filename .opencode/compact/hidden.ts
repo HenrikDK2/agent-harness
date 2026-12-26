@@ -22,12 +22,14 @@ export function hiddenLines(full: string, shown: string, exit?: number): string 
   for (let i = visible.length-1; end > start && i >= start && lines[end-1] === visible[i]; i--) end--
   if (end-start < 20) return ""
   const counts = new Map<string,number>()
-  for (const line of lines) {
-    const key = shape(line)
+  const shapes = new Array<string>(lines.length)
+  for (let i = 0; i < lines.length; i++) {
+    const key = shape(lines[i]!)
+    shapes[i] = key
     counts.set(key,(counts.get(key) ?? 0)+1)
   }
-  const hidden = lines.slice(start,end).map((text,i) => ({text,at:start+i+1})).filter(row => row.text.trim())
-  const rare = hidden.filter(row => counts.get(shape(row.text))! <= 2)
+  const hidden = lines.slice(start,end).map((text,i) => ({text,at:start+i+1,key:shapes[start+i]!})).filter(row => row.text.trim())
+  const rare = hidden.filter(row => counts.get(row.key)! <= 2)
   // Prose and code are all rare lines. Only regular output has exceptions.
   const regular = rare.length <= MAX_LINES && rare.length*20 <= hidden.length
   const picked = regular ? rare : exit ? hidden.filter(row => FAILING.test(row.text)) : []

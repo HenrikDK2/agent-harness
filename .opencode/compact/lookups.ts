@@ -82,12 +82,6 @@ const inside = (context: Context, dir: string, operand: string): boolean => {
 }
 const anyInside = (context: Context, dir: string, files: readonly string[]): boolean => files.some(file => inside(context, dir, file))
 
-/** The words at these texts, matched from the end, where operands usually stand. */
-const pick = (words: readonly Word[], wanted: readonly string[]): Word[] => {
-  const free = [...words]
-  return [...wanted].reverse().map(text => free.splice(free.map(w => w.text).lastIndexOf(text), 1)[0]!).reverse()
-}
-
 type Search = {dir: string; files: string[]; quiet: boolean; binary: boolean; filter: boolean}
 
 const RG_VALUE = /^(?:--(?:glob|iglob|type|type-not|type-add|type-clear|after-context|before-context|context|max-count|regexp|file|max-depth|maxdepth|max-columns|replace|encoding|sort|sortr|color|colors|threads|max-filesize|context-separator|field-match-separator|field-context-separator|path-separator|engine|ignore-file|dfa-size-limit|regex-size-limit)|-[a-zA-Z0-9]*[gtTABCmefdMrEj])$/
@@ -187,9 +181,12 @@ const textFile = (file: string): boolean => {
     if (!statSync(file).isFile()) return false
     const head = Buffer.alloc(32768)
     const handle = openSync(file, "r")
-    const size = readSync(handle, head, 0, head.length, 0)
-    closeSync(handle)
-    return size > 0 && !head.subarray(0, size).includes(0)
+    try {
+      const size = readSync(handle, head, 0, head.length, 0)
+      return size > 0 && !head.subarray(0, size).includes(0)
+    } finally {
+      closeSync(handle)
+    }
   } catch { return false }
 }
 
@@ -298,7 +295,8 @@ export function rewriteLookups(command: string, where: Where, replaced: Map<numb
     if (!piped(lookup)) { add(lookup, "read", false, read, written); continue }
     const next = scan.commands[i + 1]
     const follows = next && lookup.sep === "|" && next.stage === lookup.end + 1 && !replaced.has(next.at)
-    const into = follows ? absorbed(context, lookup, files, next) : null
+    const nextPrefix = follows ? command.slice(next.stage, next.at).trim() : ""
+    const into = follows && !nextPrefix ? absorbed(context, lookup, files, next) : null
     if (next && into?.script) {
       done.add(next)
       const [first, last] = into.script.slice(0, -1).split(",")
@@ -335,7 +333,7 @@ const gitGrep = (context: Context, lookup: Command, agent: string): string | nul
   const {words} = lookup
   const flags: string[] = lookup.name === "egrep" ? ["-E"] : lookup.name === "fgrep" ? ["-F"] : []
   const patterns: string[] = []
-  const include: string[] = []
+  const includeRaw: string[] = []
   const exclude: string[] = []
   const rest: Word[] = []
   for (let i = 0; i < words.length; i += 1) {
@@ -343,7 +341,7 @@ const gitGrep = (context: Context, lookup: Command, agent: string): string | nul
     const long = /^--(include|exclude|exclude-dir)(?:=(.*))?$/.exec(text)
     if (long) {
       const value = long[2] ?? words[++i]?.text ?? ""
-      if (long[1] === "include") include.push(quote(`:(glob)**/${value}`))
+      if (long[1] === "include") includeRaw.push(value)
       else exclude.push(quote(long[1] === "exclude" ? `:(exclude,glob)**/${value}` : `:(exclude,glob)**/${value}/**`))
     } else if (text === "-e" && words[i + 1]) patterns.push(raw(words[++i]!))
     else if (/^-[ABCm]$/.test(text) && words[i + 1]) flags.push(text, raw(words[++i]!))
@@ -363,8 +361,16 @@ const gitGrep = (context: Context, lookup: Command, agent: string): string | nul
   }
   const dir = lookup.dir ?? ""
   if (rest.some(word => !inside(context, dir, word.text))) return null
-  const folders = rest.filter(word => !/^(?:\.\/?|\*)$/.test(word.text)).map(raw)
-  const paths = [...include.length ? include : folders, ...exclude]
+  const folderWords = rest.filter(word => !/^(?:\.\/?|\*)$/.test(word.text))
+  const include = includeRaw.length
+    ? folderWords.length
+      ? folderWords.flatMap(w => {
+          const prefix = w.text.replace(/^\.\//, "").replace(/\/+$/, "")
+          return includeRaw.map(value => quote(`:(glob)${prefix}/**/${value}`))
+        })
+      : includeRaw.map(value => quote(`:(glob)**/${value}`))
+    : folderWords.map(raw)
+  const paths = [...include, ...exclude]
   return [agent, "find --as=git grep --untracked", ...flags, ...patterns.map(p => `-e ${p}`), ...paths.length ? ["--", ...paths] : []].join(" ")
 }
 

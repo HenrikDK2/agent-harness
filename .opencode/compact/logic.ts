@@ -163,7 +163,7 @@ export const isToolFailure = (
   if (event?.status === "error" || Boolean(event?.error)) return true
   if (!inspectOutput) return false
   const exit = (event?.result as {metadata?:{exit?:unknown}})?.metadata?.exit
-  if (typeof exit === "number" && exit !== 0) return true
+  if (typeof exit === "number") return exit !== 0
   return EXEC_FAILURE_RE.test(output) || UPPER_FAIL_RE.test(output)
 }
 
@@ -173,8 +173,15 @@ export type Notices = ReadonlyMap<number, Notice>
 type Message = { role?: unknown; content?: unknown }
 
 // Message IDs differ in a fork and are not sent, so identify a message by what is.
-export const noticeHash = (message: Message): string =>
-  createHash("sha256").update(JSON.stringify([message.role, message.content])).digest("hex")
+export const noticeHash = (message: Message | null | undefined): string => {
+  let payload: string
+  try {
+    payload = JSON.stringify([message?.role, message?.content]) ?? "null"
+  } catch {
+    payload = `${String(message?.role)}:${String(message?.content)}`
+  }
+  return createHash("sha256").update(payload).digest("hex")
+}
 
 // Forget anchors whose message is gone, then anchor new texts to the last message.
 // A retry of the same history keeps the notice it already sent.
@@ -367,7 +374,9 @@ export const classifyStep = (previous: StepRow | undefined, row: StepRow): StepC
   if (!stepCounters(row)) return "unknown"
   if (!previous) return "cold"
   if (row.afterCompaction === true || previous.compacted === true || (previous.model ?? null) !== (row.model ?? null)) return "reset"
-  const lifetime = 1000 * (row.cacheTtl || (/claude/i.test(row.model ?? "") ? 5 : 30) * 60)
+  const ttl = typeof row.cacheTtl === "number" && Number.isFinite(row.cacheTtl) && row.cacheTtl > 0
+    ? row.cacheTtl : (/claude/i.test(row.model ?? "") ? 5 : 30) * 60
+  const lifetime = 1000 * ttl
   return Date.parse(row.ts ?? "") - Date.parse(previous.ts ?? "") >= lifetime ? "idle" : "warm"
 }
 

@@ -81,14 +81,17 @@ export class NoticeStore {
   async expire(now = Date.now()): Promise<void> {
     await this.attempt(async (storage) => {
       let after: string | undefined
-      do {
+      const seen = new Set<string>()
+      for (let pages = 0; pages < 1000; pages++) {
         const page = await storage.scan({ prefix: PREFIX, after })
         for (const { key, value } of page.entries) {
           const row = parse(value)
           if (!row || now - row.ts > KEEP) await storage.remove(key)
         }
+        if (page.next === undefined || seen.has(page.next)) break
+        seen.add(page.next)
         after = page.next
-      } while (after !== undefined)
+      }
     })
   }
 }

@@ -107,9 +107,26 @@ export const isBounded = (command: string, {words, fed, writes}: Pick<Segment, "
   const has = (pattern: RegExp) => flags.some(flag => pattern.test(flag))
   if (command === "find" || command === "fd") {
     if (has(/^-(?:exec|ok|delete|fprint|fls)|^--exec|^-[a-zA-Z]*[xX]$/)) return false
-    if (command === "fd") return true
-    const depth = Number(words[words.indexOf("-maxdepth") + 1])
-    return words.includes("-maxdepth") && depth <= 2 || words.length > 0 && !/^(?:-|\.{0,2}\/*$|~)/.test(words[0])
+    if (command === "fd") {
+      if (has(/^--(?:no-ignore|unrestricted)|^-[a-zA-Z]*[uI]/)) return false
+      const paths = plain.slice(1)
+      if (paths.some(p => /^(?:\/|~|\.\.(?:\/|$))/.test(p))) return false
+      for (let i = 0; i < words.length; i++) {
+        const w = words[i]!
+        const sp = w === "--search-path" ? words[i + 1] : w.startsWith("--search-path=") ? w.slice(14) : undefined
+        if (sp !== undefined && /^(?:\/|~|\.\.(?:\/|$))/.test(sp)) return false
+      }
+      return true
+    }
+    let idx = 0
+    while (/^-[HLP]$/.test(words[idx] ?? "")) idx += 1
+    const starts: string[] = []
+    while (idx < words.length && !/^(?:-|\(|!)/.test(words[idx]!)) starts.push(words[idx++]!)
+    if (starts.some(s => /^(?:\/|~|\.\.(?:\/|$))/.test(s))) return false
+    if (starts.length > 0 && starts.every(s => !WIDE.test(s) && !/^\.\/(?:\.\/)*\.?$/.test(s))) return true
+    const depthIdx = words.indexOf("-maxdepth")
+    const depthRaw = depthIdx >= 0 ? words[depthIdx + 1] : undefined
+    return depthRaw !== undefined && /^\d+$/.test(depthRaw) && Number(depthRaw) <= 2
   }
   if (startsMore(command, words)) return false
   // Lists the files that Git does not ignore.
@@ -118,7 +135,14 @@ export const isBounded = (command: string, {words, fed, writes}: Pick<Segment, "
   if (command === "cat" || command === "nl" || command === "head") return true
   if (command === "tail") return !has(/^-[a-zA-Z0-9]*[fF]|^--(?:follow|retry)/)
   if (command === "sed") {
-    if (mayEdit && inPlace(words)) return true
+    if (mayEdit && inPlace(words)) {
+      if (has(/^-[^-]*f|^--file/)) return false
+      const hasExpr = words.some(w => w === "-e" || /^--expression(?:=|$)/.test(w))
+      const scripts = hasExpr
+        ? words.flatMap((w, i) => w === "-e" ? (words[i + 1] !== undefined ? [words[i + 1]!] : []) : w.startsWith("--expression=") ? [w.slice(13)] : [])
+        : plain.slice(0, 1)
+      return scripts.length > 0 && scripts.every(sedPrints)
+    }
     if (has(/^(?!-(?:[nErsu]+|e)$|--(?:quiet|silent|regexp-extended)$)/)) return false
     const scripts = words.includes("-e") ? words.filter((_, i) => words[i - 1] === "-e") : plain.slice(0, 1)
     return (fed || plain.length > scripts.length) && scripts.length > 0 && scripts.every(sedPrints)
@@ -153,7 +177,8 @@ export const fillNames = (command: string): string => {
     seen.add(name)
     const mentions = command.match(new RegExp(`(?<![\\w$])(?<!\\$\\{)${name}(?!\\w)|\\$\\{[!#]?${name}(?!\\})`, "g"))
     if (mentions?.length !== 1) continue
-    text = text.replace(new RegExp(`(?<![\\\\'])\\$(?:${name}(?!\\w)|\\{${name}\\})`, "g"), () => value)
+    const expand = new RegExp(`'[^']*'|(?<!\\\\)\\$(?:${name}(?!\\w)|\\{${name}\\})`, "g")
+    text = text.replace(expand, (match) => match.startsWith("'") ? match : value)
   }
   return text
 }
@@ -164,7 +189,7 @@ const inPlace = (words: string[]): boolean => words.some(word => /^(?:-[nErsuz]*
 const PASSED_ON = /^[ \t]*(?:\|(?!\|)|(?:&|1)?>(?!&\d)(?![ \t]*\/dev\/null))/
 
 // Lines that hand their heredoc to a shell. Everywhere else a heredoc is text.
-const RUNS_SHELL = /(?:^|[\s/|;&(])(?:(?:ba|da|k|z)?sh|ssh|eval|source)(?=[\s;|&]|$)/
+const RUNS_SHELL = /(?:^|[\s/|;&(])(?:(?:ba|da|k|z)?sh|ssh|eval|source)(?=[\s;|&<]|$)/
 
 // Skips the bodies of the heredocs opened on this line. Returns where the next command starts,
 // and the text a shell would still run: the whole body, or substitutions in an unquoted one.
@@ -340,11 +365,15 @@ export const checkShellCommand = (command: string, mayEdit = false, stages?: Sta
     let source = ""
     let redirected = false
     let wrapperAt = 0
+    let wrapperEnd = 0
     let wrappers = new Set<string>()
     let line = 0
     let heredocs: Heredoc[] = []
+    let prevSep = ""
+    let conditionalCd = false
+    let cdInChain = false
 
-    const readWord = (): { token: string; quoted: boolean; quotedBeforeEq: boolean; seenEq: boolean; hit: string | null } => {
+    const readWord = (scanSubs = true): { token: string; quoted: boolean; quotedBeforeEq: boolean; seenEq: boolean; hit: string | null } => {
       let token = ""
       let quoted = false
       let seenEq = false
@@ -401,15 +430,19 @@ export const checkShellCommand = (command: string, mayEdit = false, stages?: Sta
             }
             if (src[i] === "$" && src[i + 1] === "(") {
               const sub = extractParenSub(src, i + 2)
-              const hit = scan(sub.inner)
-              if (hit) return { token, quoted, quotedBeforeEq, seenEq, hit }
+              if (scanSubs) {
+                const hit = scan(sub.inner)
+                if (hit) return { token, quoted, quotedBeforeEq, seenEq, hit }
+              }
               i = sub.end
               continue
             }
             if (src[i] === "`") {
               const sub = extractBacktickSub(src, i + 1)
-              const hit = scan(sub.inner)
-              if (hit) return { token, quoted, quotedBeforeEq, seenEq, hit }
+              if (scanSubs) {
+                const hit = scan(sub.inner)
+                if (hit) return { token, quoted, quotedBeforeEq, seenEq, hit }
+              }
               i = sub.end
               continue
             }
@@ -422,16 +455,20 @@ export const checkShellCommand = (command: string, mayEdit = false, stages?: Sta
 
         if (c === "$" && src[i + 1] === "(") {
           const sub = extractParenSub(src, i + 2)
-          const hit = scan(sub.inner)
-          if (hit) return { token, quoted, quotedBeforeEq, seenEq, hit }
+          if (scanSubs) {
+            const hit = scan(sub.inner)
+            if (hit) return { token, quoted, quotedBeforeEq, seenEq, hit }
+          }
           i = sub.end
           continue
         }
 
         if (c === "`") {
           const sub = extractBacktickSub(src, i + 1)
-          const hit = scan(sub.inner)
-          if (hit) return { token, quoted, quotedBeforeEq, seenEq, hit }
+          if (scanSubs) {
+            const hit = scan(sub.inner)
+            if (hit) return { token, quoted, quotedBeforeEq, seenEq, hit }
+          }
           i = sub.end
           continue
         }
@@ -480,7 +517,7 @@ export const checkShellCommand = (command: string, mayEdit = false, stages?: Sta
         }
         const at = i
         comment ||= src[i] === "#"
-        const {token} = readWord()
+        const {token} = readWord(false)
         words.push(token)
         if (i === at) i += 1
         else if (!comment) spans.push({text: token, from: at, to: i})
@@ -526,13 +563,26 @@ export const checkShellCommand = (command: string, mayEdit = false, stages?: Sta
           else if (src[i - 1] === "=" || /^\(\s*\)/.test(src.slice(i)) && /[\w-]\s*$/.test(src.slice(0, i))) found.opaque = true
         }
         if (ch === "|" && src[i + 1] !== ch && CHECK.test(source)) hidden = true
+        let sep: string
         if ((ch === "|" || ch === "&") && src[i + 1] === ch) {
+          sep = ch + ch
           i += 2
           piped = false
         } else {
+          sep = ch === "|" && src[i + 1] === "&" ? "|&" : ch
           piped = ch === "|" || (ch === "\n" || ch === "(") && piped && source.trim() === ""
-          i += ch === "|" && src[i + 1] === "&" ? 2 : 1
+          i += sep === "|&" ? 2 : 1
         }
+        if (sep === "||" && cdInChain) {
+          folder = null
+          conditionalCd = false
+          cdInChain = false
+        } else if (sep === ";" || sep === "\n") {
+          if (conditionalCd) folder = null
+          conditionalCd = false
+          cdInChain = false
+        }
+        prevSep = sep
         if (ch === "(") level += 1
         start = i
         wrappers = new Set()
@@ -638,7 +688,7 @@ export const checkShellCommand = (command: string, mayEdit = false, stages?: Sta
           continue
         }
         if (activeWrapper === "git") {
-          if (token === "grep" && found) record("git grep", "git", wrapperAt, wrapperAt + 3, src.slice(wrapperAt + 3, at))
+          if (token === "grep" && found) record("git grep", src.slice(wrapperAt, wrapperEnd), wrapperAt, wrapperEnd, src.slice(wrapperEnd, at))
           else if (token === "grep" && (refused || !isBounded("git grep", segment(), mayEdit))) return "git grep"
           atCommandPos = false
           activeWrapper = null
@@ -652,6 +702,8 @@ export const checkShellCommand = (command: string, mayEdit = false, stages?: Sta
         const {words} = segment()
         // A subshell or a pipe forgets the folder afterwards.
         folder = cmdName !== "cd" || words.length !== 1 || words[0] === "-" || level > 1 || piped ? null : place(plainName(words[0]))
+        if (prevSep === "&&" || prevSep === "||") conditionalCd = true
+        cdInChain = true
       }
       if (cmdName === "agent" && !found) {
         const rest = src.slice(i).trimStart()
@@ -661,6 +713,7 @@ export const checkShellCommand = (command: string, mayEdit = false, stages?: Sta
       if (found && !COMMAND_PREFIXES.has(cmdName)) record(cmdName, src.slice(at, i), at, i, "")
       if (COMMAND_PREFIXES.has(cmdName)) {
         wrapperAt = at
+        wrapperEnd = i
         wrappers.add(cmdName)
         if (cmdName === "sudo") refused = true
         if (cmdName === "xargs") redirected = true
@@ -740,12 +793,16 @@ export const supportedCheck = (command: string): boolean => {
   if (/^(?:node --test|python3 -m unittest)(?: |$)/.test(command)) return true
   if (command==="cargo fmt --check") return true
   if (!/^(?:bin\/run )?cargo (?:build|check|clippy|nextest run|metadata(?=.* --no-deps(?: |$)))(?: |$)/.test(command)) return false
-  return !/ (?:--config|--manifest|--target-dir|--lockfile|--no-run|--help|--version|--fix|--artifact-dir|--out-dir|-h|-Z|-C|\+)/.test(command)
+  for (const arg of command.replace(/^bin\/run /,"").split(" ").slice(2)) {
+    if (arg === "--") break
+    if (/^(?:--config|--manifest|--target-dir|--lockfile|--no-run|--help|--version|--fix|--artifact-dir|--out-dir|-h$|-Z|-C|\+|@)/.test(arg)) return false
+  }
+  return true
 }
 
 export const checkInspection = (tool: string, input?: Record<string, unknown>, mayEdit = false, walks?: Walk[]): ShellGuardResult => {
   if (tool === "grep" || tool === "glob") return denyInspection(tool === "grep" ? tool : "find")
-  if ((tool === "shell" || tool === "bash") && typeof input?.command === "string") {
+  if ((tool === "shell" || tool === "bash" || tool === "execute") && typeof input?.command === "string") {
     const plain = input.command.trim().replace(/[ \t]+/g," ")
     if (supportedCargo(plain) || supportedCheck(plain) && !plain.startsWith("git diff "))
       return denyInspection("agent run")
