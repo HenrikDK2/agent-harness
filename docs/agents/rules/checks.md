@@ -16,8 +16,7 @@ Run a check only when its result can differ. Unsure: run. Never skip, loosen or 
 
 ## Verification
 
-Run the smallest check that proves the change.
-Workers run affected tests and lint. Reviewers use existing evidence.
+Workers run affected tests and lint. Record the commit SHA, exact command, result, and artifact paths together on the first run. Reviewers use that evidence.
 Run the full gate once per completed user task, through one runner,
 after review fixes. Rerun only failed or invalidated checks.
 Never weaken tests, review requirements or mandatory CI.

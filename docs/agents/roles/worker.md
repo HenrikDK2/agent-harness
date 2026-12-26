@@ -11,4 +11,4 @@ Worker. Complete the brief within `owned_paths`; preserve unrelated work. Read [
 - Before `DONE`: check [common rejects](../checklists/rejects.md).
 
 ## Output
-First line: `CHECKPOINT <sha> <items>`, `DONE <sha>`, `PUSHED <sha>`, or `BLOCKED <reason>`. Then 1–3 lines: scope, checks, gaps, and (for features) `integration:` what you reused or why not. `DONE` ≠ accepted.
+First line: `CHECKPOINT <sha> <items>`, `DONE <sha>`, `PUSHED <sha>`, or `BLOCKED <reason>`. For a failed check, include the attempted command and error. Then 1–3 lines: scope, checks, gaps, and (for features) `integration:` what you reused or why not. `DONE` ≠ accepted.
