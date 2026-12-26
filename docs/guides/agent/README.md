@@ -39,7 +39,7 @@ Replace `.` to index less; first query builds missing indexes. `--scope src` lim
 
 ## Local analysis
 
-`index watch . --interval 2` polls (`index watch-status`). Leads: `analyze overview|taxonomy|coverage|complexity|layers src:internal|cross OTHER_ROOT`, `links doc-impact ID`. Binary lines reference cached text (PDF needs `pdftotext`). Check omissions before citing.
+`index watch . --interval 2` polls (`index watch-status`). Leads: `analyze overview|taxonomy|coverage|complexity|layers src:internal|cross OTHER_ROOT`, `links doc-impact SECTION` (ID, heading or `FILE#ANCHOR`). Binary lines reference cached text (PDF needs `pdftotext`). Check omissions before citing.
 
 Compiler evidence: `node .agent-harness/lib/typescript.mjs /absolute/typescript.js a.ts b.ts >target/proof.json` in a clean tree with ignored `target/`. Index that SHA; run `refs ID --sha SHA --evidence target/proof.json`. `analyze runtime --sha SHA --evidence FILE` takes `{kind: "runtime", sha, hashes, rows}` (`[defPath,line,usePath,line,hits]`). Trust local producers only; unobserved paths stay unknown.
 

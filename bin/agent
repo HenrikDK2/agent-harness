@@ -18,9 +18,6 @@ usage() {
 
 read_usage='bin/agent read FILE [A-B] | read FILE:A-B OTHER:C-D'
 case ${1-}:${2-}:$# in
-    read:-h:2 | read:--help:2)
-        printf '%s\n' "$read_usage" '  Example: bin/agent read README.md 1-20'
-        exit 0 ;;
     find:-h:2 | find:--help:2)
         printf '%s\n' 'bin/agent find REGEX [PATH...] [-i -F -w -l -C N -g GLOB]' '  Example: bin/agent find -e TODO -e FIXME lib/'
         exit 0 ;;
@@ -566,6 +563,14 @@ case $cmd in
         exit 0
         ;;
     read)
+        for arg in "$@"; do
+            case $arg in
+                --) break ;;
+                -h | --help)
+                    printf '%s\n' "$read_usage" '  Example: bin/agent read README.md 1-20'
+                    exit 0 ;;
+            esac
+        done
         [ $# -ge 1 ] || { usage >&2; exit 2; }
         case $1 in
             --as=*) read_as "$@" ;;

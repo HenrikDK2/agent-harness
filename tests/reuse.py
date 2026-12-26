@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -148,6 +149,36 @@ class OwnCommand(Project):
         first = subprocess.run(["git","rev-parse","HEAD"],cwd=self.root,capture_output=True,text=True).stdout.strip()
         self.write("docs/a.md","more\n"); self.commit()
         self.assertIn("already passed at "+first,self.check().stdout)
+
+    def test_check_key_ignores_only_codex_trace_variables(self):
+        self.write("check.sh","exit 0\n")
+        self.commit()
+        trace = dict.fromkeys(("CODEX_TOOL_CALL_ID","CODEX_SESSION_ID","CODEX_THREAD_ID","STILRA_SESSION"),"first")
+        env = dict(trace,RUSTFLAGS="-C opt-level=1",CODEX_CI="1")
+        probe = ("import sys; sys.path.insert(0,sys.argv[1]); import reuse; "
+                 "print(reuse.fingerprint(['sh','check.sh'],'check') or '')")
+
+        def pass_key(values):
+            return subprocess.check_output([sys.executable,"-B","-c",probe,AGENT.parent.parent/"lib"],
+                                           cwd=self.root,env=dict(self.env,**values),text=True).strip()
+
+        first = self.check(env=env)
+        self.assertEqual(first.returncode,0,first.stderr)
+        self.assertNotIn("already passed at",first.stdout)
+        key = pass_key(env)
+        self.assertRegex(key,r"^[0-9a-f]{64}$")
+        changed_trace = dict(env,**dict.fromkeys(trace,"second"))
+        self.assertEqual(pass_key(changed_trace),key)
+        reused = self.check(env=changed_trace)
+        self.assertEqual(reused.returncode,0,reused.stderr)
+        self.assertIn("already passed at",reused.stdout)
+        for field,value in (("RUSTFLAGS","-C opt-level=2"),("CODEX_CI","0")):
+            with self.subTest(field=field):
+                different = dict(changed_trace,**{field:value})
+                self.assertNotEqual(pass_key(different),key)
+                checked = self.check(env=different)
+                self.assertEqual(checked.returncode,0,checked.stderr)
+                self.assertNotIn("already passed at",checked.stdout)
 
 
 class NoBindings(Project):
