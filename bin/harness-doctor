@@ -2,34 +2,39 @@
 # harness-doctor: verify .agent-harness checkout, .opencode/compact sync, and CLI shims.
 set -eu
 
+case ${1:-} in
+    -h|--help)
+        echo "usage: harness-doctor"
+        exit 0
+        ;;
+esac
+
 case $0 in */*) here=${0%/*} ;; *) here=. ;; esac
 
-resolve_work_root() {
-    if top=$(git rev-parse --show-toplevel 2>/dev/null) && [ -n "$top" ]; then
-        printf '%s\n' "$top"
+export GIT_OPTIONAL_LOCKS=0
+
+work_root=""
+common_root=""
+if rev=$(git rev-parse --show-toplevel --git-common-dir 2>&1) && [ -n "$rev" ]; then
+    work_root=${rev%%
+*}
+    cdir=${rev#*
+}
+    case $cdir in
+        /*) abs_cdir=$cdir ;;
+        *) abs_cdir=$work_root/$cdir ;;
+    esac
+    if parent=$(cd "$abs_cdir/.." 2>&1 && pwd); then
+        common_root=$parent
     else
-        pwd
+        common_root=$work_root
     fi
-}
+else
+    work_root=$(pwd)
+    common_root=$work_root
+fi
 
-resolve_common_root() {
-    wr=$1
-    if cdir=$(git -C "$wr" rev-parse --git-common-dir 2>/dev/null) && [ -n "$cdir" ]; then
-        case $cdir in
-            /*) abs_cdir=$cdir ;;
-            *) abs_cdir=$wr/$cdir ;;
-        esac
-        if parent=$(cd "$abs_cdir/.." 2>/dev/null && pwd); then
-            printf '%s\n' "$parent"
-            return 0
-        fi
-    fi
-    printf '%s\n' "$wr"
-}
-
-work_root=$(resolve_work_root)
-common_root=$(resolve_common_root "$work_root")
-script_root=$(cd "$here/.." 2>/dev/null && pwd || printf '%s' "$work_root")
+script_root=$(cd "$here/.." 2>&1 && pwd || printf '%s' "$work_root")
 
 if [ -d "$work_root/.agent-harness" ]; then
     harness_dir="$work_root/.agent-harness"
@@ -42,53 +47,86 @@ else
     exit 1
 fi
 
-export GIT_OPTIONAL_LOCKS=0
+hash_file() {
+    if _p=$(command -v sha256sum); then
+        sha256sum < "$1"
+    elif _p=$(command -v shasum); then
+        shasum -a 256 < "$1"
+    else
+        python3 -IBc 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$1"
+    fi
+}
+
 exit_code=0
 sha=unknown
 if [ -e "$harness_dir/.git" ]; then
-    sha=$(git -C "$harness_dir" rev-parse --verify HEAD)
+    if got=$(git -C "$harness_dir" rev-parse --verify HEAD 2>&1) && [ -n "$got" ]; then
+        sha=$got
+    else
+        exit_code=1
+    fi
 else
     exit_code=1
 fi
 echo "harness_head: $sha ($harness_dir)"
 
 # 1. Check .opencode/compact/ parity
+# PERF: DOC1 — skip self-comparison in-repo and use single diff fast path in consumers.
 local_compact="$work_root/.opencode/compact"
 harness_compact="$harness_dir/.opencode/compact"
-drifted=""
-
 cfg=$work_root/.opencode/opencode.jsonc
+
 if [ ! -e "$local_compact" ] && [ ! -e "$cfg" ]; then
     echo "compact_parity: skip (not installed)"
-elif [ ! -d "$local_compact" ] || [ ! -d "$harness_compact" ] || [ -L "$local_compact" ]; then
+elif [ -L "$work_root/.opencode" ] || [ -L "$local_compact" ] || [ ! -d "$local_compact" ] || [ ! -d "$harness_compact" ]; then
     echo "opencode_compact: DRIFT (missing $local_compact)"
     exit_code=1
 else
-    for f in "$harness_compact"/*; do
-        [ -f "$f" ] || continue
-        base=$(basename "$f")
-        if [ ! -f "$local_compact/$base" ]; then
-            drifted="${drifted}${drifted:+ }missing:$base"
-        elif ! cmp -s "$f" "$local_compact/$base"; then
-            drifted="${drifted}${drifted:+ }diff:$base"
+    compact_ok=0
+    if [ "$local_compact" = "$harness_compact" ]; then
+        compact_ok=1
+    else
+        has_link=0
+        for f in "$local_compact"/* "$local_compact"/.[!.]* "$local_compact"/..?*; do
+            [ -L "$f" ] && { has_link=1; break; }
+        done
+        if [ "$has_link" -eq 0 ] && _diff=$(diff -qr "$harness_compact" "$local_compact" 2>&1); then
+            compact_ok=1
         fi
-    done
-    for f in "$local_compact"/*; do
-        [ -f "$f" ] || continue
-        base=$(basename "$f")
-        if [ ! -f "$harness_compact/$base" ]; then
-            drifted="${drifted}${drifted:+ }extra:$base"
-        fi
-    done
-    if [ -z "$drifted" ] && diff -qr --no-dereference "$harness_compact" "$local_compact"; then
+    fi
+    if [ "$compact_ok" -eq 1 ]; then
         echo "compact_parity: ok"
         echo "opencode_compact: in-sync"
     else
-        echo "opencode_compact: DRIFT ($drifted)"
+        drifted=""
+        for f in "$harness_compact"/* "$harness_compact"/.[!.]* "$harness_compact"/..?*; do
+            [ -e "$f" ] || [ -L "$f" ] || continue
+            base=${f##*/}
+            target="$local_compact/$base"
+            if [ ! -e "$target" ] && [ ! -L "$target" ]; then
+                drifted="${drifted}${drifted:+ }missing:$base"
+            elif [ -L "$target" ] || [ -d "$target" ] || [ -L "$f" ] || [ -d "$f" ]; then
+                if [ -L "$target" ] || [ -L "$f" ]; then
+                    drifted="${drifted}${drifted:+ }link:$base"
+                elif ! _sub=$(diff -qr "$f" "$target" 2>&1); then
+                    drifted="${drifted}${drifted:+ }diff:$base"
+                fi
+            elif ! cmp -s "$f" "$target"; then
+                drifted="${drifted}${drifted:+ }diff:$base"
+            fi
+        done
+        for f in "$local_compact"/* "$local_compact"/.[!.]* "$local_compact"/..?*; do
+            [ -e "$f" ] || [ -L "$f" ] || continue
+            base=${f##*/}
+            if [ ! -e "$harness_compact/$base" ] && [ ! -L "$harness_compact/$base" ]; then
+                drifted="${drifted}${drifted:+ }extra:$base"
+            fi
+        done
+        echo "opencode_compact: DRIFT (${drifted:-layout})"
         exit_code=1
     fi
     if [ -f "$harness_dir/.opencode/opencode.jsonc" ]; then
-        python3 -I "$harness_dir/bin/check-permissions.py" "$cfg" || exit_code=1
+        python3 -IB "$harness_dir/bin/check-permissions.py" "$cfg" || exit_code=1
     fi
 fi
 
@@ -101,17 +139,17 @@ for tool in branch agent; do
         exit_code=1
     elif [ "$work_root" = "$harness_dir" ]; then
         echo "bin_$tool: canonical"
-    elif [ ! -f "$local_bin" ]; then
+    elif [ ! -e "$local_bin" ] && [ ! -L "$local_bin" ]; then
         echo "bin_$tool: DRIFT (missing $local_bin)"
         exit_code=1
+    elif [ ! -f "$local_bin" ] || [ ! -x "$local_bin" ] || [ ! -r "$local_bin" ] || [ -L "$local_bin" ] || [ -L "$work_root/bin" ]; then
+        echo "bin_$tool: DRIFT (linked or non-executable shim)"
+        exit_code=1
     else
-        hash=$(sha256sum < "$local_bin")
-        if [ ! -x "$local_bin" ] || [ -L "$local_bin" ] || [ -L "$work_root/bin" ]; then
-            echo "bin_$tool: DRIFT (linked or non-executable shim)"
-            exit_code=1
-        elif [ "$tool:${hash%% *}" = agent:decaece0b68d123825531b33c0e7c06812ac64e7321c2aa6219eaef608187861 ] ||
-             [ "$tool:${hash%% *}" = branch:c8125737cb706e633e9d8176c6a098f3a360aca75c2e7c78cbc44388390add46 ] ||
-             [ "$tool:${hash%% *}" = branch:2440e6695c56f7ea272f58a6cfc0588b03f8be0f91b40b589e9371b73cc110db ]; then
+        hash=$(hash_file "$local_bin")
+        if [ "$tool:${hash%% *}" = agent:decaece0b68d123825531b33c0e7c06812ac64e7321c2aa6219eaef608187861 ] ||
+           [ "$tool:${hash%% *}" = branch:c8125737cb706e633e9d8176c6a098f3a360aca75c2e7c78cbc44388390add46 ] ||
+           [ "$tool:${hash%% *}" = branch:2440e6695c56f7ea272f58a6cfc0588b03f8be0f91b40b589e9371b73cc110db ]; then
             echo "bin_$tool: thin-shim"
         elif cmp -s "$local_bin" "$harness_bin"; then
             echo "bin_$tool: copy (in-sync, consider replacing with thin shim)"
@@ -148,7 +186,7 @@ if [ "$work_root" != "$harness_dir" ]; then
         if [ -d "$work_root/docs/agents/$dir" ]; then
             for f in "$work_root/docs/agents/$dir"/*.md; do
                 [ -f "$f" ] || continue
-                overlays="${overlays}${overlays:+ }docs/agents/$dir/$(basename "$f")"
+                overlays="${overlays}${overlays:+ }docs/agents/$dir/${f##*/}"
             done
         fi
     done
@@ -161,16 +199,22 @@ fi
 
 # 4. In Rust repos only, report optional build-speed tools without failing the check
 is_rust_repo=0
-if [ -f "$work_root/Cargo.toml" ]; then
-    is_rust_repo=1
-else
-    for manifest in "$work_root"/*/Cargo.toml; do
-        if [ -f "$manifest" ]; then
+case "${HARNESS_RUST:-}" in
+    1) is_rust_repo=1 ;;
+    0) is_rust_repo=0 ;;
+    *)
+        if [ -f "$work_root/Cargo.toml" ]; then
             is_rust_repo=1
-            break
+        else
+            for manifest in "$work_root"/*/Cargo.toml; do
+                if [ -f "$manifest" ]; then
+                    is_rust_repo=1
+                    break
+                fi
+            done
         fi
-    done
-fi
+        ;;
+esac
 if [ "$is_rust_repo" -eq 1 ]; then
     tool_state() {
         if _found=$(command -v "$1"); then

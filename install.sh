@@ -43,11 +43,11 @@ sync_opencode_compact() {
         return 1
     done
     cp -R "$HARNESS_DIR/.opencode/compact/." .opencode/compact/
-    for f in .opencode/compact/*; do
-      [ -f "$f" ] || continue
-      base=$(basename "$f")
-      if [ ! -f "$HARNESS_DIR/.opencode/compact/$base" ]; then
-        rm -f "$f"
+    for f in .opencode/compact/* .opencode/compact/.[!.]* .opencode/compact/..?*; do
+      [ -e "$f" ] || [ -L "$f" ] || continue
+      base=${f##*/}
+      if [ ! -e "$HARNESS_DIR/.opencode/compact/$base" ] && [ ! -L "$HARNESS_DIR/.opencode/compact/$base" ]; then
+        rm -rf "$f"
       fi
     done
     echo "updated: .opencode/compact/"
@@ -66,9 +66,12 @@ migrate_permissions() {
         [ "$blob" = 30fd957d87a59d018b758f7d276f6b007c3e6416 ] ||
         [ "$blob" = 9225bb3235290e824ae1c657d7065a87cb557bf7 ]; }; then
     tmp=$(mktemp "$cfg.XXXXXX")
-    sed 's|{file:\.\./docs/agents/|{file:../.agent-harness/docs/agents/|g' "$HARNESS_DIR/$cfg" > "$tmp"
-    mv "$tmp" "$cfg"
-    echo "migrated: $cfg"
+    if sed 's|{file:\.\./docs/agents/|{file:../.agent-harness/docs/agents/|g' "$HARNESS_DIR/$cfg" > "$tmp" && mv "$tmp" "$cfg"; then
+      echo "migrated: $cfg"
+    else
+      rm -f "$tmp"
+      return 1
+    fi
   fi
 }
 
@@ -101,12 +104,12 @@ missing_settings() {
 # A fresh clone (every cloud VM) has an empty submodule folder, so the hook must fetch it before running from it.
 wire_claude_hook() {
   cfg=.claude/settings.json
-  if [ -L .claude ] || [ -L "$cfg" ]; then
-    echo "skip: linked $cfg"
+  if [ -L .claude ] || [ -L "$cfg" ] || [ -d "$cfg" ]; then
+    echo "skip: linked or non-file $cfg"
     return 0
   fi
   verb=created
-  if [ -e "$cfg" ]; then
+  if [ -f "$cfg" ]; then
     # Replace only the settings files that earlier installers generated.
     case $(git hash-object --no-filters "$cfg") in
       c81d615cc67ed9c6f4dc0dfab9fdfb493d045ad4 | 9f84fd99e496dec8313b8089db7edce175cece6a | \
@@ -394,6 +397,29 @@ while [ "$#" -gt 0 ]; do
   shift
 done
 
+install_opencode() {
+  if [ -L .opencode ] || [ -L .opencode/opencode.jsonc ]; then
+    echo "skip: linked .opencode"
+    return 0
+  fi
+  if [ -e .opencode/opencode.jsonc ]; then
+    echo "skip: .opencode/opencode.jsonc exists"
+    migrate_permissions
+    sync_opencode_compact
+  else
+    mkdir -p .opencode
+    for item in "$HARNESS_DIR"/.opencode/*; do
+      case ${item##*/} in commands|skills) continue ;; esac  # install_grill_me
+      cp -R "$item" .opencode/
+    done
+    sed -e 's|{file:\.\./docs/agents/|{file:../.agent-harness/docs/agents/|g' \
+        -e 's|{file:docs/agents/|{file:.agent-harness/docs/agents/|g' \
+        "$HARNESS_DIR/.opencode/opencode.jsonc" > .opencode/opencode.jsonc
+    echo "created: .opencode/"
+  fi
+  install_grill_me
+}
+
 if [ "$do_global" -eq 1 ]; then
   if [ -e "$GLOBAL_DIR/.git" ]; then
     update_checkout "$GLOBAL_DIR"
@@ -406,17 +432,19 @@ if [ "$do_global" -eq 1 ]; then
     echo "cloned: $GLOBAL_DIR"
   fi
   global_hooks="${HOME}/.gemini/config/hooks.json"
-  if [ -e "$global_hooks" ] || [ -L "$global_hooks" ]; then
-    echo "skip: $global_hooks exists"
+  if [ -L "${HOME}/.gemini" ] || [ -L "${HOME}/.gemini/config" ] || [ -e "$global_hooks" ] || [ -L "$global_hooks" ]; then
+    echo "skip: $global_hooks or linked parent exists"
   else
     mkdir -p "$(dirname "$global_hooks")"
+    sh_dir=$(printf '%s' "$GLOBAL_DIR" | sed "s/'/'\\\\''/g")
+    json_cmd=$(printf "'%s/bin/sync-harness' --json" "$sh_dir" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')
     cat > "$global_hooks" <<EOF
 {
   "agent-harness-sync": {
     "SessionStart": [
       {
         "type": "command",
-        "command": "${GLOBAL_DIR}/bin/sync-harness --json",
+        "command": "${json_cmd}",
         "timeout": 10
       }
     ]
@@ -443,7 +471,11 @@ if [ "$do_update" -eq 1 ]; then
   migrate_permissions
   wire_claude_hook
   install_claude_agents
-  if [ -d .opencode/compact ]; then install_grill_me; fi
+  if [ "$do_opencode" -eq 1 ]; then
+    install_opencode
+  elif [ -d .opencode/compact ]; then
+    install_grill_me
+  fi
   new_sha=$(git -C "$HARNESS_DIR" rev-parse --short HEAD 2>/dev/null || true)
   if [ -n "$old_sha" ] && [ -n "$new_sha" ]; then
     if [ "$old_sha" = "$new_sha" ]; then
@@ -499,8 +531,8 @@ fi
 install_shim branch
 install_shim agent
 
-if [ -e .agents/hooks.json ] || [ -L .agents/hooks.json ]; then
-  echo "skip: .agents/hooks.json exists"
+if [ -L .agents ] || [ -e .agents/hooks.json ] || [ -L .agents/hooks.json ]; then
+  echo "skip: .agents/hooks.json or linked .agents exists"
 else
   mkdir -p .agents
   cat > .agents/hooks.json <<'EOF'
@@ -523,21 +555,6 @@ wire_claude_hook
 install_claude_agents
 
 if [ "$do_opencode" -eq 1 ]; then
-  if [ -e .opencode/opencode.jsonc ] || [ -L .opencode/opencode.jsonc ]; then
-    echo "skip: .opencode/opencode.jsonc exists"
-    migrate_permissions
-    sync_opencode_compact
-  else
-    mkdir -p .opencode
-    for item in "$HARNESS_DIR"/.opencode/*; do
-      case ${item##*/} in commands|skills) continue ;; esac  # install_grill_me
-      cp -R "$item" .opencode/
-    done
-    sed -e 's|{file:\.\./docs/agents/|{file:../.agent-harness/docs/agents/|g' \
-        -e 's|{file:docs/agents/|{file:.agent-harness/docs/agents/|g' \
-        "$HARNESS_DIR/.opencode/opencode.jsonc" > .opencode/opencode.jsonc
-    echo "created: .opencode/"
-  fi
-  install_grill_me
+  install_opencode
 fi
 finish_install

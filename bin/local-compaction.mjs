@@ -3,7 +3,7 @@
 // size, so this puts the local size in .claude/settings.local.json, which cloud sessions never read.
 // A size that is there already is the owner's choice.
 import { execFileSync } from "node:child_process"
-import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs"
 import path from "node:path"
 
 const LOCAL = { autoCompactWindow: 300000, modelSettings: { "claude-haiku-5-5": { autoCompactWindow: 100000 } } }
@@ -12,9 +12,10 @@ const isObject = (value) => typeof value === "object" && value !== null && !Arra
 const git = (cwd, ...args) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim()
 
 try {
-  // Worktrees share the file of the main checkout.
-  const common = git(process.argv[2], "rev-parse", "--path-format=absolute", "--git-common-dir")
-  const root = path.basename(common) === ".git" ? path.dirname(common) : process.argv[2]
+  // Worktrees share the file of the main checkout. Resolve relative --git-common-dir for Git <2.31 portability.
+  const target = process.argv[2] || process.cwd()
+  const common = path.resolve(target, git(target, "rev-parse", "--git-common-dir"))
+  const root = path.basename(common) === ".git" ? path.dirname(common) : target
   const file = path.join(root, FILE)
   const linked = [path.dirname(file), file].some((at) => lstatSync(at, { throwIfNoEntry: false })?.isSymbolicLink())
   const settings = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {}
@@ -22,18 +23,32 @@ try {
   if (!linked && isObject(settings) && !("autoCompactWindow" in settings)) {
     const models = isObject(settings.modelSettings) ? settings.modelSettings : {}
     const merged = { ...settings, ...LOCAL, modelSettings: { ...models } }
-    for (const [model, own] of Object.entries(LOCAL.modelSettings)) merged.modelSettings[model] = { ...own, ...models[model] }
+    for (const [model, own] of Object.entries(LOCAL.modelSettings)) {
+      const existing = isObject(models[model]) ? models[model] : {}
+      merged.modelSettings[model] = { ...own, ...existing }
+    }
 
     try {
       git(root, "check-ignore", "-q", FILE)
     } catch {
-      mkdirSync(path.join(common, "info"), { recursive: true })
-      appendFileSync(path.join(common, "info/exclude"), `\n${FILE}\n`)
+      const infoDir = path.join(common, "info")
+      const exclude = path.join(infoDir, "exclude")
+      if (![infoDir, exclude].some((at) => lstatSync(at, { throwIfNoEntry: false })?.isSymbolicLink())) {
+        mkdirSync(infoDir, { recursive: true })
+        const prior = existsSync(exclude) ? readFileSync(exclude, "utf8") : ""
+        if (!prior.split(/\r?\n/).includes(FILE)) appendFileSync(exclude, `\n${FILE}\n`)
+      }
     }
     mkdirSync(path.dirname(file), { recursive: true })
-    const draft = `${file}.${process.pid}`
-    writeFileSync(draft, `${JSON.stringify(merged, null, 2)}\n`)
-    renameSync(draft, file)
+    const mode = existsSync(file) ? statSync(file).mode : 0o600
+    const draft = `${file}.${process.pid}.tmp`
+    try {
+      writeFileSync(draft, `${JSON.stringify(merged, null, 2)}\n`, { mode })
+      renameSync(draft, file)
+    } catch (error) {
+      try { unlinkSync(draft) } catch { /* best-effort cleanup */ }
+      throw error
+    }
   }
 } catch {
   // No git, or a file that is not plain JSON: leave everything as it is.

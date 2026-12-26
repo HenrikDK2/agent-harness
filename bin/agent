@@ -112,6 +112,7 @@ read_many() {
         limit = max_bytes - 300
         for (n = 1; n < ARGC; n++) {
             spec = ARGV[n]
+            if (full) { rest = rest " " spec; continue }
             if (index(refused, " " n "=directory ")) { fail("directory, not a file: " spec); continue }
             if (index(refused, " " n "=special ")) { fail("not a regular file: " spec); continue }
             first = 1
@@ -131,10 +132,11 @@ read_many() {
             if (range != "") {
                 dash = index(range, "-")
                 first = (dash ? substr(range, 1, dash - 1) : range) + 0
-                last = dash ? substr(range, dash + 1) + 0 : first
+                end_str = dash ? substr(range, dash + 1) : ""
+                if (dash && end_str != "" && end_str + 0 < 1) { fail("invalid range: " spec); continue }
+                last = dash ? (end_str == "" ? 0 : end_str + 0) : first
                 if (first < 1 || (last && last < first)) { fail("invalid range: " spec); continue }
             }
-            if (full) { rest = rest " " spec; continue }
             say("@ " path)
             row = shown = 0
             while ((getline line < source) > 0) {
@@ -144,11 +146,14 @@ read_many() {
                 if (last && row > last) break
                 size = length(line) + length(row) + 3
                 if (bytes + size > limit || total >= max_lines) {
-                    if (size > limit) {
-                        say("agent: line " row " has " length(line) " bytes; read it alone")
-                        shown++
-                        total++
-                        continue
+                    if (size > limit && total < max_lines) {
+                        note = "agent: line " row " has " length(line) " bytes; read it alone"
+                        if (bytes + length(note) + 1 <= limit) {
+                            say(note)
+                            shown++
+                            total++
+                            continue
+                        }
                     }
                     full = 1
                     rest = " " path ":" row "-" (last ? last : "")
@@ -203,8 +208,14 @@ find_as() {
             [ "$sub" = grep ] || { echo "agent: --as=git takes grep alone, after -C DIR or --no-pager" >&2; exit 2; }
             # What stands before "grep" was judged above and is no option of grep's.
             (
-                while [ "$1" != grep ]; do shift; done
-                shift
+                while [ $# -gt 0 ]; do
+                    case $1 in
+                        -C | -c) shift 2 ;;
+                        --no-pager | -P | --literal-pathspecs) shift ;;
+                        grep) shift; break ;;
+                        *) break ;;
+                    esac
+                done
                 no_options git "$@"
             ) || exit 2
             ;;
@@ -382,7 +393,12 @@ read_plan() {
                         gsub(/^[ \t]+|[ \t]+$/, "", p)
                         if (p == "") continue
                         if (p ~ /^[0-9]+q$/) { quit = p + 0; continue }
-                        if (p == "$p") { out = out " $"; continue }
+                        if (p == "$p") {
+                            if (last == "$") unordered = 1
+                            last = "$"
+                            out = out " $"
+                            continue
+                        }
                         if (p !~ /^[0-9]+(,([0-9]+|\$|\+[0-9]+))?p$/) { bad = 1; exit }
                         sub(/p$/, "", p)
                         c = index(p, ",")
@@ -405,7 +421,7 @@ read_plan() {
             [ "$ranges" != unordered ] && [ $# -eq 1 ] || return 1
             case $ranges in
                 " $") shape=tail; count=1; from= ;;
-                *'$') case $ranges in " "*" "*) return 1 ;; esac; shape=spans ;;
+                *'$'*) return 1 ;;
                 *) shape=spans; lenient=1 ;;
             esac
             ;;
@@ -548,15 +564,16 @@ case $cmd in
                 exit
             fi
         fi
-        if [ $# -gt 1 ]; then
+        if [ ! -e "$1" ]; then
+            case $1 in *:[0123456789]*) many=1 ;; esac
+        fi
+        if [ "$many" -eq 0 ] && [ $# -gt 1 ]; then
             case $2 in
                 *:[0123456789]*) many=1 ;;
                 -*) ;;
                 *-) [ ! -e "$2" ] || many=1 ;;    # a range without an end, even a misspelt one
                 *[!0123456789-]*) many=1 ;;
             esac
-        elif [ ! -e "$1" ]; then
-            case $1 in *:[0123456789]*) many=1 ;; esac
         fi
         if [ "$many" -eq 1 ]; then
             read_many "$@"
@@ -709,7 +726,6 @@ case $cmd in
         glob=
         globs=
         missed=
-        named=0
         before=0
         after=0
         counts=0
@@ -744,21 +760,27 @@ case $cmd in
                     ;;
             esac
             case $arg in
-                --*)
-                    # A leading --word is more likely the text to look for.
-                    [ -n "$pattern" ] || [ "$arg" = -- ] || { pattern=$arg; continue; }
-                    ;;
-            esac
-            case $arg in
-                -g | --glob | --include | --path | --scope)
+                --glob | --include | --path | --scope)
+                    if [ -z "$pattern" ] && [ "$left" -lt 2 ]; then
+                        pattern=$arg
+                        continue
+                    fi
                     [ "$left" -gt 0 ] || { echo "agent: $arg needs a value" >&2; exit 2; }
                     value=$1
                     shift
                     left=$((left - 1))
                     case $arg in
-                        --path | --scope) set -- "$@" "$value"; named=1 ;;
+                        --path | --scope) set -- "$@" "$value" ;;
                         *) add_glob "$value" ;;
                     esac
+                    continue
+                    ;;
+                -g)
+                    [ "$left" -gt 0 ] || { echo "agent: $arg needs a value" >&2; exit 2; }
+                    value=$1
+                    shift
+                    left=$((left - 1))
+                    add_glob "$value"
                     continue
                     ;;
                 --glob=* | --include=*) add_glob "${arg#*=}"; continue ;;
@@ -770,6 +792,10 @@ case $cmd in
                     fi
                     continue
                     ;;
+                --*)
+                    # An unknown leading --word is more likely the text to look for.
+                    [ -n "$pattern" ] || { pattern=$arg; continue; }
+                    ;;
             esac
             if [ -z "$pattern" ]; then
                 if [ -z "$arg" ]; then
@@ -779,7 +805,6 @@ case $cmd in
                 pattern=$arg
             elif [ -e "$arg" ]; then
                 set -- "$@" "$arg"
-                named=1
             else
                 case $arg in
                     -*) echo "agent: unsupported option: $arg; find takes -i -F -w -l -A N -B N -C N -g GLOB" >&2; exit 2 ;;

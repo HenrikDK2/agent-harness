@@ -99,23 +99,27 @@ common_root=$(resolve_common_root "$work_root")
 branches_dir="$common_root/target/agent/branches"
 metrics_dir="$common_root/target/agent-metrics"
 
-if [ -n "$branch_override" ]; then
-    branch=$branch_override
-else
-    branch=$(git -C "$work_root" rev-parse --abbrev-ref HEAD 2>/dev/null) || branch="unknown"
-fi
+branch=""
+ledger=""
+setup_ledger() {
+    if [ -n "$branch_override" ]; then
+        branch=$branch_override
+    else
+        branch=$(git -C "$work_root" rev-parse --abbrev-ref HEAD 2>&1) || branch="unknown"
+    fi
+    safe_prefix=$(printf '%s' "$branch" | LC_ALL=C tr -c 'A-Za-z0-9._-' '_')
+    [ -n "$safe_prefix" ] || safe_prefix="unknown"
+    short_hash=$(branch_hash "$branch")
+    ledger="$branches_dir/${safe_prefix}-${short_hash}.json"
+}
 
-safe_prefix=$(printf '%s' "$branch" | tr -c 'A-Za-z0-9._-' '_')
-[ -n "$safe_prefix" ] || safe_prefix="unknown"
-short_hash=$(branch_hash "$branch")
-ledger="$branches_dir/${safe_prefix}-${short_hash}.json"
-case $cmd in
-    init|contract|round|land)
-        mkdir -p "$branches_dir"
-        exec 9>>"$ledger.lock"
+acquire_lock() {
+    mkdir -p "$branches_dir"
+    if _f=$(command -v flock); then
+        exec 9>>"$1"
         flock -x 9
-        ;;
-esac
+    fi
+}
 
 has_python() {
     command -v python3 >/dev/null 2>&1
@@ -206,6 +210,8 @@ case $cmd in
             esac
         done
         [ "$pos_args" -ge 2 ] || { usage >&2; exit 2; }
+        setup_ledger
+        acquire_lock "$ledger.lock"
         owner_trimmed=$(printf '%s' "$owner" | awk 'BEGIN{ORS=""} { gsub(/\r/, ""); buf = (NR>1 ? buf " " : "") $0 } END{ gsub(/^[[:space:]]+|[[:space:]]+$/, "", buf); print buf }')
         solo_trimmed=$(printf '%s' "$solo_reason" | awk 'BEGIN{ORS=""} { gsub(/\r/, ""); buf = (NR>1 ? buf " " : "") $0 } END{ gsub(/^[[:space:]]+|[[:space:]]+$/, "", buf); print buf }')
         if [ "$items_set" -eq 1 ]; then
@@ -238,62 +244,48 @@ case $cmd in
             echo "branch: ledger already exists at $ledger; pass --force to overwrite" >&2
             exit 1
         fi
-        mkdir -p "$branches_dir"
-        if [ -n "$paths" ] && [ "$force" -ne 1 ] && has_python; then
-            python3 - "$branches_dir" "$ledger" "$paths" <<'PY' >&2
-import glob, json, os, sys
-branches_dir, self_ledger, raw_paths = sys.argv[1:4]
-def norm(p):
-    p = p.replace("\r", " ").replace("\n", " ").strip()
-    while p.startswith("./") or p.startswith("/"):
-        p = p[2:] if p.startswith("./") else p[1:]
-    p = p.rstrip("/")
-    return "" if p in ("", ".") else p
-mine = [norm(p) for p in raw_paths.split(",") if norm(p)]
-if not mine:
-    sys.exit(0)
-self_abs = os.path.abspath(self_ledger)
-for fp in sorted(glob.glob(os.path.join(branches_dir, "*.json"))):
-    if os.path.abspath(fp) == self_abs:
-        continue
-    try:
-        with open(fp, "r", encoding="utf-8") as fh:
-            d = json.load(fh)
-    except Exception:
-        continue
-    if not isinstance(d, dict):
-        continue
-    raw_theirs = d.get("paths")
-    if not isinstance(raw_theirs, list):
-        continue
-    theirs = [norm(str(p)) for p in raw_theirs if isinstance(p, str) and norm(p)]
-    hits = []
-    for a in mine:
-        for b in theirs:
-            if a == b or a.startswith(b + "/") or b.startswith(a + "/"):
-                hits.append(f"{a}~{b}" if a != b else a)
-    if hits:
-        print(f"branch: warning: path overlap with {d.get('branch', '?')} ({', '.join(sorted(set(hits)))})")
-PY
-        fi
         ts=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
         tmp=$(mktemp "$ledger.XXXXXX")
-        trap 'rm -f "$tmp"' EXIT
+        trap 'rm -f "$tmp"' EXIT INT TERM
         if has_python; then
-            python3 - "$branch" "$ts" "$claim" "$verify" "$checklist" "$depends_on" "$resource" "$items" "$owner_trimmed" "$solo_trimmed" "$paths" "$work_root" > "$tmp" <<'PY'
-import json, sys
+            python3 -IB - "$branch" "$ts" "$claim" "$verify" "$checklist" "$depends_on" "$resource" "$items" "$owner_trimmed" "$solo_trimmed" "$paths" "$work_root" "$branches_dir" "$ledger" "$force" > "$tmp" <<'PY'
+import glob, json, os, sys
 # A byte that is not UTF-8 would make the ledger unreadable.
 sys.argv = [a.encode("utf-8", "surrogateescape").decode("utf-8", "replace") for a in sys.argv]
-branch, ts, claim, verify, checklist, depends_on, resource, items, owner, solo_reason, paths = sys.argv[1:12]
+branch, ts, claim, verify, checklist, depends_on, resource, items, owner, solo_reason, paths, work_root, branches_dir, self_ledger, force_str = sys.argv[1:16]
 def norm(p):
     p = p.replace("\r", " ").replace("\n", " ").strip()
     while p.startswith("./") or p.startswith("/"):
         p = p[2:] if p.startswith("./") else p[1:]
     p = p.rstrip("/")
     return "" if p in ("", ".") else p
+plist = [norm(p) for p in paths.split(",") if norm(p)]
+if plist and force_str != "1":
+    self_abs = os.path.abspath(self_ledger)
+    for fp in sorted(glob.glob(os.path.join(branches_dir, "*.json"))):
+        if os.path.abspath(fp) == self_abs:
+            continue
+        try:
+            with open(fp, "r", encoding="utf-8") as fh:
+                d = json.load(fh)
+        except Exception:
+            continue
+        if not isinstance(d, dict):
+            continue
+        raw_theirs = d.get("paths")
+        if not isinstance(raw_theirs, list):
+            continue
+        theirs = [norm(str(p)) for p in raw_theirs if isinstance(p, str) and norm(p)]
+        hits = []
+        for a in plist:
+            for b in theirs:
+                if a == b or a.startswith(b + "/") or b.startswith(a + "/"):
+                    hits.append(f"{a}~{b}" if a != b else a)
+        if hits:
+            print(f"branch: warning: path overlap with {d.get('branch', '?')} ({', '.join(sorted(set(hits)))})", file=sys.stderr)
 obj = {
     "branch": branch,
-    "worktree": sys.argv[12],
+    "worktree": work_root,
     "created": ts,
     "claim": claim,
     "verify": verify,
@@ -311,7 +303,6 @@ if owner:
     obj["owner"] = owner
 if solo_reason:
     obj["solo_reason"] = solo_reason
-plist = [norm(p) for p in paths.split(",") if norm(p)]
 if plist:
     obj["paths"] = plist
 obj["contract"] = None
@@ -370,14 +361,17 @@ PY
         echo "branch: initialized $ledger"
         ;;
     contract)
-        [ $# -ge 3 ] || { usage >&2; exit 2; }
+        case ${1:-} in -h|--help) usage; exit 0 ;; esac
+        [ $# -eq 3 ] || { usage >&2; exit 2; }
+        setup_ledger
+        acquire_lock "$ledger.lock"
         [ -f "$ledger" ] || { echo "branch: run bin/branch init first (missing $ledger)" >&2; exit 1; }
         sigs=$1; modes=$2; sibs=$3
         ts=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
         tmp=$(mktemp "$ledger.XXXXXX")
-        trap 'rm -f "$tmp"' EXIT
+        trap 'rm -f "$tmp"' EXIT INT TERM
         if has_python; then
-            python3 - "$ledger" "$ts" "$sigs" "$modes" "$sibs" > "$tmp" <<'PY'
+            python3 -IB - "$ledger" "$ts" "$sigs" "$modes" "$sibs" > "$tmp" <<'PY'
 import json, sys
 sys.argv[2:] = [a.encode("utf-8", "surrogateescape").decode("utf-8", "replace") for a in sys.argv[2:]]
 ledger, ts, sigs, modes, sibs = sys.argv[1:6]
@@ -458,6 +452,10 @@ PY
                     esac
                     shift 2
                     ;;
+                -h | --help)
+                    usage
+                    exit 0
+                    ;;
                 --)
                     shift
                     while [ $# -gt 0 ]; do
@@ -470,6 +468,11 @@ PY
                         esac
                         shift
                     done
+                    ;;
+                --*)
+                    echo "branch: unknown option '$1'" >&2
+                    usage >&2
+                    exit 2
                     ;;
                 *)
                     pos_args=$((pos_args + 1))
@@ -484,6 +487,8 @@ PY
             esac
         done
         [ "$pos_args" -ge 3 ] || { usage >&2; exit 2; }
+        setup_ledger
+        acquire_lock "$ledger.lock"
         [ -f "$ledger" ] || { echo "branch: run bin/branch init first (missing $ledger)" >&2; exit 1; }
         agent=$a1; verdict=$a2; summary=$a3
         if [ "$agent" = reviewer ] && [ -z "$sha" ]; then
@@ -498,12 +503,15 @@ PY
         fi
         ts=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
         tmp=$(mktemp "$ledger.XXXXXX")
-        trap 'rm -f "$tmp"' EXIT
+        trap 'rm -f "$tmp"' EXIT INT TERM
+        mkdir -p "$metrics_dir"
         if has_python; then
-            if python3 -IB - "$ledger" "$ts" "$agent" "$verdict" "$summary" "$sha" "$clears" "$receipt" "$here/retrieval" > "$tmp" <<'PY'
-import json, sys
+            python3 -IB - "$ledger" "$ts" "$agent" "$verdict" "$summary" "$sha" "$clears" "$receipt" "$here/retrieval" "$tmp" "$branch" "$metrics_dir/rounds.jsonl" <<'PY'
+import json, os, sys
 sys.argv[2:8] = [a.encode("utf-8", "surrogateescape").decode("utf-8", "replace") for a in sys.argv[2:8]]
 ledger, ts, agent, verdict, summary, sha, clears = sys.argv[1:8]
+receipt, modules, tmp_path, branch_raw, rounds_log = sys.argv[8:13]
+branch_name = branch_raw.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
 def damaged(why):
     sys.exit(f"branch: damaged ledger {ledger} ({why}); repair it, or start again with init --force")
 try:
@@ -536,7 +544,6 @@ rounds = obj.get("rounds")
 if not isinstance(rounds, list):
     rounds = []
 entry = {"ts": ts, "agent": agent, "verdict": verdict, "summary": summary}
-receipt, modules = sys.argv[8:]
 sys.path.insert(0,modules)
 success = agent=="runner" and verdict in ("ACCEPT","PASS","DONE")
 if receipt and not success:
@@ -586,15 +593,19 @@ if clears:
     entry["clears"] = clears
 rounds.append(entry)
 obj["rounds"] = rounds
-print(json.dumps(obj, ensure_ascii=False, separators=(",", ":")))
+with open(tmp_path, "w", encoding="utf-8") as out:
+    out.write(json.dumps(obj, ensure_ascii=False, separators=(",", ":")) + "\n")
+    out.flush()
+    os.fsync(out.fileno())
+os.replace(tmp_path, ledger)
+row = {"ts": ts, "branch": branch_name, "agent": agent, "verdict": verdict}
+if sha:
+    row["sha"] = sha
+if clears:
+    row["clears"] = clears
+with open(rounds_log, "a", encoding="utf-8") as rfh:
+    rfh.write(json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n")
 PY
-            then
-                :
-            else
-                rc=$?
-                rm -f "$tmp"
-                exit "$rc"
-            fi
         else
             cur_open=$(awk '{
                 kpat = "\"open_reject_sha\":\""
@@ -608,13 +619,11 @@ PY
             clear_open=0
             if [ "$agent" = "reviewer" ] && [ "$verdict" = "ACCEPT" ] && [ -n "$cur_open" ]; then
                 if [ -z "$clears" ] || [ "$clears" != "$cur_open" ]; then
-                    rm -f "$tmp"
                     echo "branch: open reject at $cur_open; review from <accepted>..<sha> and pass --clears $cur_open" >&2
                     exit 1
                 fi
                 clear_open=1
             elif [ -n "$clears" ]; then
-                rm -f "$tmp"
                 if [ -z "$cur_open" ]; then
                     echo "branch: --clears passed but no open reject exists" >&2
                     exit 1
@@ -689,6 +698,24 @@ PY
                 }
                 return 0
             }
+            function find_end_array(s,    i, ch, in_str, depth) {
+                in_str = 0; depth = 0
+                for (i = 1; i <= length(s); i++) {
+                    ch = substr(s, i, 1)
+                    if (in_str) {
+                        if (ch == "\\") { i++; continue }
+                        if (ch == "\"") in_str = 0
+                        continue
+                    }
+                    if (ch == "\"") { in_str = 1; continue }
+                    if (ch == "[") depth++
+                    else if (ch == "]") {
+                        if (depth == 0) return i
+                        depth--
+                    }
+                }
+                return 0
+            }
             function set_cursor(ln, ckey, cval,    kpat, kpos, before, rest, qpos, cpos) {
                 kpat = "\"" ckey "\":\""
                 kpos = index(ln, kpat)
@@ -716,6 +743,9 @@ PY
                     qpos = find_end_quote(rest)
                     if (qpos > 0 && substr(rest, qpos, 2) == "\",") {
                         return before substr(rest, qpos + 2)
+                    }
+                    if (qpos > 0 && substr(rest, qpos, 2) == "\"}" && substr(before, length(before), 1) == ",") {
+                        return substr(before, 1, length(before) - 1) "}" substr(rest, qpos + 2)
                     }
                 }
                 return ln
@@ -757,35 +787,24 @@ PY
                 if (svcmd != "") {
                     line = set_cursor(line, "verified_cmd", svcmd)
                 }
-                empty = "\"rounds\":[]"
-                pos = index(line, empty)
-                if (pos > 0) {
-                    print substr(line, 1, pos - 1) "\"rounds\":[" rep "]" substr(line, pos + length(empty))
-                    next
-                }
-                endlen = length(line)
-                if (endlen >= 2 && substr(line, endlen - 1) == "]}") {
-                    print substr(line, 1, endlen - 2) "," rep "]}"
-                    next
+                rkey = "\"rounds\":["
+                rpos = index(line, rkey)
+                if (rpos > 0) {
+                    rstart = rpos + length(rkey)
+                    rrest = substr(line, rstart)
+                    rend = find_end_array(rrest)
+                    if (rend == 1) {
+                        print substr(line, 1, rstart - 1) rep substr(rrest, rend)
+                        next
+                    }
+                    if (rend > 1) {
+                        print substr(line, 1, rstart + rend - 2) "," rep substr(rrest, rend)
+                        next
+                    }
                 }
                 print line
             }' "$ledger" > "$tmp"
-        fi
-        mv "$tmp" "$ledger"
-        mkdir -p "$metrics_dir"
-        if has_python; then
-            python3 - "$ts" "$branch" "$agent" "$verdict" "$sha" "$clears" >> "$metrics_dir/rounds.jsonl" <<'PY'
-import json, sys
-sys.argv = [a.encode("utf-8", "surrogateescape").decode("utf-8", "replace") for a in sys.argv]
-ts, branch, agent, verdict, sha, clears = sys.argv[1:7]
-row = {"ts": ts, "branch": branch, "agent": agent, "verdict": verdict}
-if sha:
-    row["sha"] = sha
-if clears:
-    row["clears"] = clears
-print(json.dumps(row, ensure_ascii=False, separators=(",", ":")))
-PY
-        else
+            mv "$tmp" "$ledger"
             sha_json=""
             clears_json=""
             [ -n "$sha" ] && sha_json=",\"sha\":\"$(esc "$sha")\""
@@ -796,6 +815,9 @@ PY
         echo "branch: logged round ($agent -> $verdict${sha:+ @ $sha}${clears:+ clears $clears})"
         ;;
     status)
+        case ${1:-} in -h|--help) usage; exit 0 ;; esac
+        [ $# -eq 0 ] || { usage >&2; exit 2; }
+        setup_ledger
         [ -f "$ledger" ] || { echo "branch: no ledger at $ledger" >&2; exit 1; }
         if has_python; then
             python3 -IB "$here/retrieval/start.py" resume "$ledger"
@@ -809,16 +831,21 @@ PY
         ;;
     land)
         base=main
+        case ${1:-} in -h|--help) usage; exit 0 ;; esac
         if [ $# -ge 2 ] && [ "$1" = --base ]; then
             base=$2
             [ -n "$base" ] || { echo "branch: --base needs a branch name" >&2; exit 2; }
             shift 2
         fi
         [ $# -eq 0 ] || { usage >&2; exit 2; }
+        setup_ledger
+        acquire_lock "$branches_dir/.land.lock"
         has_python || { echo "branch: land requires python3" >&2; exit 1; }
         python3 -IB "$here/retrieval/start.py" land "$ledger" "$base"
         ;;
     list)
+        case ${1:-} in -h|--help) usage; exit 0 ;; esac
+        [ $# -eq 0 ] || { usage >&2; exit 2; }
         if [ ! -d "$branches_dir" ]; then
             echo "branch: no ledgers in $branches_dir"
             exit 0
@@ -828,7 +855,7 @@ PY
             echo "branch: no ledgers in $branches_dir"
         elif has_python; then
             # PERF: CLI2 — one Python for every ledger; tests/startup.py.
-            python3 - "$@" <<'PY'
+            python3 -IB - "$@" <<'PY'
 import json, os, sys
 for name in sys.argv[1:]:
     if not os.path.isfile(name):
