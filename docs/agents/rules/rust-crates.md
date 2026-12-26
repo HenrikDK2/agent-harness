@@ -37,4 +37,4 @@ crates/<domain>/<crate>/
 
 ## Enforcement
 
-Automate these rules in CI. Apply readability checks to newly written code, excluding unchanged moves and generated code. Track existing architectural debt against the base revision. Reject new violations, growing debt and unapproved exceptions. Preserve behavior, performance, compatibility and test coverage. Verify improvements with representative incremental-build measurements.
+Apply readability checks to newly written code, excluding unchanged moves and generated code. Track existing architectural debt against the base revision. Reject new violations, growing debt and unapproved exceptions. Preserve behavior, performance, compatibility and test coverage. Verify improvements with representative incremental-build measurements.
