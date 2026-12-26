@@ -186,3 +186,168 @@ test("a missing, broken or corrupt surface store never blocks a request", async 
   await new SurfaceStore(storage).expire()
   assert.deepEqual([...storage.rows.keys()], ["surface/v1/good", "notices/v1/keep"])
 })
+
+test("peek returns undefined and load waits while copy is pending", async () => {
+  // Without storage: copy is still async, so peek forces callers to wait on load.
+  const nostore = new SurfaceStore()
+  await nostore.update("parent", () => ({ role: "runner" }))
+  const noStoreCopy = nostore.copy("parent", "child")
+  assert.equal(nostore.peek("child"), undefined)
+  assert.deepEqual(await nostore.load("child"), { role: "runner" })
+  await noStoreCopy
+  assert.deepEqual(nostore.peek("child"), { role: "runner" })
+
+  // With deferred parent load and concurrent copies to the same target.
+  const storage = memory()
+  storage.rows.set("surface/v1/p1", { ts: Date.now(), role: "lead", mcpless: true })
+  storage.rows.set("surface/v1/p2", { ts: Date.now(), role: "runner", mcpless: false })
+  const pendingGets = new Map<string, () => void>()
+  const deferred = {
+    ...storage,
+    get: async (key: string) => {
+      if (key === "surface/v1/p1" || key === "surface/v1/p2") {
+        await new Promise<void>((done) => pendingGets.set(key, done))
+      }
+      return storage.get(key)
+    },
+  }
+  const store = new SurfaceStore(deferred)
+  const firstCopy = store.copy("p1", "child")
+  const secondCopy = store.copy("p2", "child")
+  assert.equal(store.peek("child"), undefined)
+  let settled = false
+  const loading = store.load("child").then((surface) => {
+    settled = true
+    return surface
+  })
+  await new Promise((done) => setImmediate(done))
+  assert.equal(settled, false)
+  assert.equal(store.peek("child"), undefined)
+
+  // Release p1 first: secondCopy is still pending so peek stays undefined and load waits.
+  pendingGets.get("surface/v1/p1")!()
+  await firstCopy
+  await new Promise((done) => setImmediate(done))
+  assert.equal(settled, false)
+  assert.equal(store.peek("child"), undefined)
+
+  // Release p2: load resolves with the newest copied surface and peek is populated.
+  pendingGets.get("surface/v1/p2")!()
+  assert.deepEqual(await loading, { role: "runner", mcpless: false })
+  await secondCopy
+  assert.deepEqual(store.peek("child"), { role: "runner", mcpless: false })
+})
+
+test("cold load re-reads storage after overlapping copy and cache eviction", async () => {
+  // Scenario 1: initial storage.get snapshots empty before copy writes { role: "runner" }, then cache evicts child.
+  {
+    const storage = memory()
+    storage.rows.set("surface/v1/parent", { ts: Date.now(), role: "runner" })
+    let releaseFirstGet: (() => void) | undefined
+    let firstChildGet = true
+    const deferred = {
+      ...storage,
+      get: async (key: string) => {
+        const snapshot = await storage.get(key)
+        if (key === "surface/v1/child" && firstChildGet) {
+          firstChildGet = false
+          await new Promise<void>((done) => { releaseFirstGet = done })
+        }
+        return snapshot
+      },
+    }
+    const store = new SurfaceStore(deferred)
+    const loading = store.load("child")
+    while (!releaseFirstGet) await new Promise((done) => setImmediate(done))
+    await store.copy("parent", "child")
+    for (let i = 0; i <= MAX_SESSION_ENTRIES; i++) await store.load(`evict-empty-${i}`)
+    assert.equal(store.peek("child"), undefined)
+    releaseFirstGet()
+    assert.deepEqual(await loading, { role: "runner" })
+    assert.deepEqual(store.peek("child"), { role: "runner" })
+  }
+
+  // Scenario 2: initial storage.get snapshots an aged (> DAY) row before copy writes { role: "runner" }, then cache evicts child.
+  {
+    const day = 86_400_000
+    const storage = memory()
+    storage.rows.set("surface/v1/parent", { ts: Date.now(), role: "runner" })
+    storage.rows.set("surface/v1/child", { ts: Date.now() - 2 * day, role: "lead" })
+    let releaseFirstGet: (() => void) | undefined
+    let firstChildGet = true
+    const deferred = {
+      ...storage,
+      get: async (key: string) => {
+        const snapshot = await storage.get(key)
+        if (key === "surface/v1/child" && firstChildGet) {
+          firstChildGet = false
+          await new Promise<void>((done) => { releaseFirstGet = done })
+        }
+        return snapshot
+      },
+    }
+    const store = new SurfaceStore(deferred)
+    const loading = store.load("child")
+    while (!releaseFirstGet) await new Promise((done) => setImmediate(done))
+    await store.copy("parent", "child")
+    for (let i = 0; i <= MAX_SESSION_ENTRIES; i++) await store.load(`evict-aged-${i}`)
+    assert.equal(store.peek("child"), undefined)
+    releaseFirstGet()
+    assert.deepEqual(await loading, { role: "runner" })
+    assert.equal(storage.rows.get("surface/v1/child").role, "runner")
+  }
+})
+
+test("load waiting on writes re-checks pending copies before returning cached value", async () => {
+  const storage = memory()
+  storage.rows.set("surface/v1/p1", { ts: Date.now(), role: "lead" })
+  storage.rows.set("surface/v1/p2", { ts: Date.now(), role: "runner" })
+  let releaseInitialWrite: (() => void) | undefined
+  let releaseP2: (() => void) | undefined
+  let firstChildSet = true
+  const deferred = {
+    ...storage,
+    set: async (key: string, value: any) => {
+      if (key === "surface/v1/child" && firstChildSet) {
+        firstChildSet = false
+        await new Promise<void>((done) => { releaseInitialWrite = done })
+      }
+      return storage.set(key, value)
+    },
+    get: async (key: string) => {
+      if (key === "surface/v1/p2") {
+        await new Promise<void>((done) => { releaseP2 = done })
+      }
+      return storage.get(key)
+    },
+  }
+  const store = new SurfaceStore(deferred)
+  const initialWrite = store.update("child", () => ({ role: "scout" }))
+  while (!releaseInitialWrite) await new Promise((done) => setImmediate(done))
+  for (let i = 0; i <= MAX_SESSION_ENTRIES; i++) await store.load(`evict-write-${i}`)
+  assert.equal(store.peek("child"), undefined)
+
+  let settled = false
+  const loading = store.load("child").then((surface) => {
+    settled = true
+    return surface
+  })
+  await new Promise((done) => setImmediate(done))
+
+  const firstCopy = store.copy("p1", "child")
+  const secondCopy = store.copy("p2", "child")
+  // Let copy1 load p1 and populate sessions with { role: "lead" } behind the initial write.
+  await new Promise((done) => setImmediate(done))
+  await new Promise((done) => setImmediate(done))
+  releaseInitialWrite()
+  await initialWrite
+  await firstCopy
+  while (!releaseP2) await new Promise((done) => setImmediate(done))
+  await new Promise((done) => setImmediate(done))
+  assert.equal(settled, false)
+
+  releaseP2()
+  assert.deepEqual(await loading, { role: "runner" })
+  await secondCopy
+  assert.deepEqual(store.peek("child"), { role: "runner" })
+})

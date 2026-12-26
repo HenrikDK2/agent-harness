@@ -742,35 +742,46 @@ test("execute.before throws synchronously without storage or with cached surface
   t.after(first.cleanup)
   await first.hooks["session.context"]!({
     sessionID: "cached",
-    agent: "lead",
+    agent: "runner",
     model: "openai/gpt-6.2-sol",
     messages: [],
     system: [{ type: "text", text: "base" }],
     tools: { shell: { description: "s" }, opencode_models: { description: "m" } },
   })
   assert.throws(
-    () => first.hooks["tool.execute.before"]!({ sessionID: "cached", agent: "lead", tool: "shell", input: { command: "true && grep -rn word / | wc" } }),
+    () => first.hooks["tool.execute.before"]!({ sessionID: "cached", agent: "runner", tool: "shell", input: { command: "true && grep -rn word / | wc" } }),
     /bin\/agent find/,
   )
   await first.hooks["tool.execute.before"]!({
     sessionID: "cached",
-    agent: "lead",
+    agent: "runner",
     tool: "shell",
     callID: "load-1",
     input: { command: "bin/agent tools load opencode_models" },
   })
 
-  // Fresh restart: calling execute.before before session.context still loads persisted role/selected.
-  const second = await loadPlugin({ cwd: dir, storage, mcpList: async () => ({ data: [{ name: "m" }] }), permissionAssert: async () => "allow" })
+  // Fresh restart: calling execute.before before session.context still loads persisted runner role.
+  const seenPermissions: any[] = []
+  const second = await loadPlugin({
+    cwd: dir,
+    storage,
+    mcpList: async () => ({ data: [{ name: "m" }] }),
+    permissionAssert: async (req) => {
+      seenPermissions.push(req)
+      return "allow"
+    },
+  })
   t.after(second.cleanup)
-  await assert.rejects(
-    async () => second.hooks["tool.execute.before"]!({
-      sessionID: "cached",
-      tool: "shell",
-      input: { command: "cargo test --lib" },
-    }),
-    /Runner only/,
-  )
-  assert.equal(storage.rows.get("surface/v1/cached").role, "lead")
-  assert.deepEqual(storage.rows.get("surface/v1/cached").selected, ["lead:opencode_models"])
+  const input = { command: "cargo test --lib" }
+  await second.hooks["tool.execute.before"]!({
+    sessionID: "cached",
+    tool: "shell",
+    input,
+  })
+  assert.equal(input.command, "AGENT_ROLE=runner bin/agent run --format cargo-test -- cargo test --lib")
+  assert.equal(seenPermissions.length, 1)
+  assert.equal(seenPermissions[0].agent, "runner")
+  assert.deepEqual(seenPermissions[0].resources, ["cargo test --lib"])
+  assert.equal(storage.rows.get("surface/v1/cached").role, "runner")
+  assert.deepEqual(storage.rows.get("surface/v1/cached").selected, ["runner:opencode_models"])
 })

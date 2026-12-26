@@ -1459,7 +1459,7 @@ export const wrappedCargo = (command: string): string | undefined => {
 const supportsPytest = (args: string[]): boolean => {
   for (const [i,arg] of args.entries()) {
     if (arg === "--") break
-    if (/^-[qxl]*[ocpsv]/.test(arg) ||
+    if (/^-[qxlfd]*[ocpsv]/.test(arg) ||
         /^--(?:override-ini|confcutdir|rootdir|pdb|verbose|show-capture|no-header)(?:=|$)/.test(arg)) return false
     const [option,value = args[i+1]] = arg.split("=")
     if (option === "--capture" && value === "no" || option === "--tb" && (value === "long" || value === "full")) return false
