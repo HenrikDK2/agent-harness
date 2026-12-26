@@ -9,7 +9,7 @@ cd "$root"
 echo "check-harness: $root"
 
 # 1. Shell syntax checks
-for f in bin/agent tests/check-harness; do
+for f in bin/agent cloud-setup.sh tests/check-harness; do
     [ -f "$f" ] && sh -n "$f"
 done
 echo "ok: shell syntax"

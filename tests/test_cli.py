@@ -223,6 +223,27 @@ class AgentCliTests(unittest.TestCase):
         self.assertEqual(run_guard(json.dumps({"tool_name": "Read", "tool_input": {"file_path": "a"}})).returncode, 0)
         self.assertEqual(run_guard("{not json").returncode, 0)
 
+    def test_cloud_setup_script(self):
+        env = dict(
+            os.environ,
+            HOME=str(self.dir),
+            XDG_CONFIG_HOME=str(self.dir / ".config"),
+            HARNESS_REPO=str(ROOT.resolve()),
+            GIT_ALLOW_PROTOCOL="file",
+            AGENT_HARNESS_NO_SYNC="1",
+        )
+        res = subprocess.run(["sh", str(ROOT / "cloud-setup.sh")], cwd=str(self.dir), capture_output=True, text=True, env=env)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertTrue((self.dir / ".local/bin/agent").is_symlink())
+        settings = json.loads((self.dir / ".claude/settings.json").read_text(encoding="utf-8"))
+        self.assertEqual(settings["autoCompactWindow"], 400000)
+        self.assertIn("harness guard", json.dumps(settings["hooks"]["PreToolUse"]))
+        for role in ("reviewer", "scout", "runner"):
+            self.assertTrue((self.dir / f".claude/agents/{role}.md").is_file())
+        self.assertTrue((self.dir / ".agents/skills/grill-me/SKILL.md").is_file())
+        self.assertTrue((self.dir / ".agents/hooks.json").is_file())
+        self.assertTrue((self.dir / ".codex/AGENTS.md").is_file())
+
     def test_harness_check_paths(self):
         good = self.dir / "good.md"
         good.write_text("See docs/agents/rules/shared.md and roles/lead.md\n", encoding="utf-8")
