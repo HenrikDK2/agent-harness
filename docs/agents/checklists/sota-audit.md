@@ -1,13 +1,12 @@
 # Pre-optimization SOTA audit
 
-Run **only when the user asks for optimization** (broad, area, or pipeline/multi-subsystem). Routine hot-path work follows [performance](performance.md) instead.
+Run **only on user-requested optimization** (broad, area, or multi-subsystem). Routine hot-path work uses [performance](performance.md).
 
-Searches name the exact domain or subsystem (e.g., water, lighting, pathfinding), never project names, capture numbers, personal details or internal paths.
+Web queries name the exact domain/subsystem only — never project names, capture numbers, personal details, or internal paths.
 
-- **Dispatch first:** in parallel with profiling, before grouping or launching writers: a `scout` (`band: 4 (sota-audit)`, `#xhigh`) does Phase 1; then a read-only auditor (`worker`, same band) does Phase 2 with its findings.
-- **Phase 1 — Deep online research (before reading repo code):** search current primary sources, papers, kernel/driver/runtime docs and leading peer implementations for unused techniques across RAM, CPU, GPU/VRAM, I/O and latency.
-- **Phase 2 — Codebase audit (read-only):** compare existing solutions against Phase 1 techniques and profiling data.
-- **Output to `lead`:** (1) techniques already implemented well (skip); (2) missing/suboptimal techniques grouped by Latency, CPU, GPU/VRAM, and RAM/I/O, each with `file:line`, current vs. SOTA approach, expected impact, risk/invariants, and proving check.
-- **Gate:** `lead` folds findings into grouping, design contracts and non-overlapping worker briefs before dispatching writers.
-- **Lock-in (after landing):** lock accepted optimizations with the three layers in [performance.md](performance.md#lock-in--regression-protection).
-- **Rounds (default):** repeat measured rounds until a **full scoped pass finds no safe, measurable improvement above noise** (or the user says stop). Re-profile after each landed round; revert unsupported or regressing changes. Round 1 runs full online research + profiling; later rounds research again only for a new bottleneck or subsystem.
+- **Dispatch first** (parallel with profiling, before writing code): a `scout` (`band: 4 (sota-audit)`, `#xhigh`) runs Phase 1; then a read-only auditor (`worker`, same band) runs Phase 2.
+- **Phase 1 — Online research (before reading repo code):** search primary sources, papers, kernel/driver/runtime docs, and peer implementations for unused techniques across RAM, CPU, GPU/VRAM, I/O, and latency.
+- **Phase 2 — Codebase audit (read-only):** compare current code against Phase 1 techniques and profiling data.
+- **Output to `lead`:** skip already-solid techniques; list missing/suboptimal ones grouped by Latency, CPU, GPU/VRAM, and RAM/I/O with `file:line`, current vs. SOTA approach, expected impact, risk/invariants, and proving check.
+- **Gate & lock-in:** `lead` folds findings into grouping, contracts, and worker briefs. Lock landed wins via [performance.md](performance.md#lock-in--regression-protection).
+- **Rounds:** repeat measured rounds until a full scoped pass finds no safe improvement above noise (or user stops). Re-profile after each landed round; revert regressions. Re-run online research only for new bottlenecks/subsystems.

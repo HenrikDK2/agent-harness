@@ -1,16 +1,13 @@
 # Cloud sub-agents
 
-For `lead` in a cloud session. A VM starts cold and re-reads its rules: it buys parallel CPU, RAM and disk, never tokens.
+For `lead` in a cloud session. Cloud VMs start cold and re-read rules: they buy parallel CPU/RAM/disk, not tokens.
 
 | Work | Runs in |
 | --- | --- |
-| `worker` batches; `runner` with slow builds, suites or benchmarks | Own VM |
-| `scout`, `reviewer`, small checks and fixes | Your VM, as sub-agents (`subagent_type` `scout`, `reviewer`, `runner` if defined) |
+| `worker` batches; slow `runner` builds/suites/benchmarks | Own VM |
+| `scout`, `reviewer`, small checks/fixes | Local sub-agent (`scout`/`reviewer`/`runner` if defined) |
 
-**Spawn (Claude):** `create_session` (claude-code-remote) with `source_url`, `source_revision`, a new `claude/<topic>` as `outcome_branch`, and the [band's](token-quality.md#1-bands) `model` and `effort`. Other hosts: their own cloud spawn tool. Missing, refused or failed: use an ordinary sub-agent; never retry.
-
-**Before:** the VM sees pushed commits only. Base not on the remote: push it as a `claude/<topic>` branch, never ungated `main`.
-
-**Brief:** after the band line write `role: <role>, not lead; spawn no sessions, and no agents except a worker's research scout` (the VM also sees the cloud marker). Add the base SHA, `outcome_branch`, the rule files to read (`worker`: also [cloud-worker](cloud-worker.md), which lets it push that branch; runners never push), and your session ID (`get_session` without an ID) for its `send_message` report: `DONE <sha> <branch>` or `BLOCKED <reason>`.
-
-**After:** end your turn; never poll. Message a running worker only to stop or reject (`priority: now`) or rescope: no acknowledgements or notices to all. Need the list: `list_sessions` with `children: true`. Fetch the branch and check the SHA before review or merge. Send fixes to the same session, not a new one. If GitHub refuses to delete a landed branch, list it for the user; never retry.
+- **Spawn (Claude):** `create_session` (`claude-code-remote`) with `source_url`, `source_revision`, a new `claude/<topic>` `outcome_branch`, and the [band's](token-quality.md#1-bands) `model`/`effort`. Other hosts use their cloud spawn tool. If unavailable or failed, use an ordinary sub-agent; never retry.
+- **Before:** VMs see pushed commits only. Push an unpushed base as `claude/<topic>`, never ungated `main`.
+- **Brief:** after the band line, write `role: <role>, not lead; spawn no sessions, and no agents except a worker's research scout`. Include base SHA, `outcome_branch`, rule files (`worker` also reads [cloud-worker](cloud-worker.md); runners never push), and your session ID (`get_session`) for `send_message` (`DONE <sha> <branch>` or `BLOCKED <reason>`).
+- **After:** end your turn; never poll. Message a running worker only to stop, reject (`priority: now`), or rescope (no acknowledgements). List children with `list_sessions` (`children: true`). Fetch and verify SHA before review/merge; send fixes to the same session. If GitHub blocks deleting a landed branch, list it for the user.
