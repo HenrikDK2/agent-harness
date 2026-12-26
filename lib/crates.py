@@ -134,9 +134,9 @@ def _toml_scalar_patterns():
     if _TOML_SCALAR_RES is None:
         import re
         _TOML_SCALAR_RES = (
-            re.compile(r"(?:[+-]?(?:0|[1-9](?:_?[0-9])*)|0x[0-9A-Fa-f](?:_?[0-9A-Fa-f])*|0o[0-7](?:_?[0-7])*|0b[01](?:_?[01])*)"),
-            re.compile(r"(?:[+-]?(?:inf|nan)|[+-]?(?:0|[1-9](?:_?[0-9])*)(?:\.[0-9](?:_?[0-9])*(?:[eE][+-]?[0-9](?:_?[0-9])*)?|[eE][+-]?[0-9](?:_?[0-9])*))"),
-            re.compile(r"(?:(\d{4})-(\d{2})-(\d{2})(?:[Tt ](\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:([Zz])|([+-])(\d{2}):(\d{2}))?)?|(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?)"),
+            re.compile(r"(?:[+-]?(?:0|[1-9](?:_?[0-9])*)|0x[0-9A-Fa-f](?:_?[0-9A-Fa-f])*|0o[0-7](?:_?[0-7])*|0b[01](?:_?[01])*)",re.ASCII),
+            re.compile(r"(?:[+-]?(?:inf|nan)|[+-]?(?:0|[1-9](?:_?[0-9])*)(?:\.[0-9](?:_?[0-9])*(?:[eE][+-]?[0-9](?:_?[0-9])*)?|[eE][+-]?[0-9](?:_?[0-9])*))",re.ASCII),
+            re.compile(r"(?:([0-9]{4})-([0-9]{2})-([0-9]{2})(?:[Tt ]([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\.[0-9]+)?(?:([Zz])|([+-])([0-9]{2}):([0-9]{2}))?)?|([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\.[0-9]+)?)",re.ASCII),
         )
     return _TOML_SCALAR_RES
 
@@ -411,6 +411,7 @@ def _scan_autotests_disabled(text):
                 elif create_kind=="dotted":
                     if child[0] not in ("dotted","implicit"):
                         raise ValueError("cannot extend defined table with dotted key")
+                    child[0] = "dotted"
                     node = child
                 elif child[0] in ("table","implicit","dotted"):
                     node = child

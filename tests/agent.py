@@ -2482,7 +2482,9 @@ class Crates(unittest.TestCase):
             (True, '[package]\ndescription = "ends with backslash \\\\"\nautotests = false\n'),
             (True, '[package.metadata]\nautotests = true\n[package]\nautotests = false # eof'),
             (True, '[package]\nkeywords = [\n  "autotests = true",\n  # [workspace]\n]\nautotests = false\n'),
-            (True, '[package]\nautotests = false\n[package.metadata]\nnested = ' + '[' * 65 + ']' * 65 + '\n'),
+            (True, '[package]\nautotests = false\n[package.metadata]\nnested = ' + '[' * 65 + '1' + ']' * 65 + '\n'),
+            (True, 'a.b.x = 1\n[a.c]\ny = 2\n[package]\nautotests = false\n'),
+            (True, '[package]\nautotests = false\n[a.b.c]\nz = 1\n[a]\nb.x = 1\n[a.b.d]\ny = 2\n'),
             (True, '[package]\ncount = 1_000\nratio = -3.14e+2\nwhen = 2026-12-26 10:00:00Z\nautotests = false\n'),
             (False, '[package]\nmetadata.autotests = false\n'),
             (False, '[package]\nautotests = true\n'),
@@ -2522,6 +2524,10 @@ class Crates(unittest.TestCase):
             "[package]\nval = 1.\nautotests = false\n",
             "[package]\nname = \"a\"\nname = \"b\"\nautotests = false\n",
             "[package]\nautotests = false\n[package]\nname = \"a\"\n",
+            "[package]\nautotests = false\n[a.b.c]\nz = 1\n[a]\nb.x = 1\n[a.b]\ny = 2\n",
+            "a.b.x = 1\n[a.b]\ny = 2\n[package]\nautotests = false\n",
+            "b.x = 1\n[b]\ny = 2\n[package]\nautotests = false\n",
+            "[package]\nwhen = \u0662\u0660\u0662\u0666-12-26\nautotests = false\n",
             "[package]\na = " + "[" * 200,
         )
         for malformed in invalid_cases:
