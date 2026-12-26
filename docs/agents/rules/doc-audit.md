@@ -1,6 +1,6 @@
 # Documentation policy
 
-Run `tests/check-harness` (harness repo) or `<project-gate>` (consuming repos) first. Skip separate doc-reviewer passes unless explicitly requested; rely on automated checks.
+Run `tests/check-harness` (harness repo) or `<project-gate>` (consuming repos) first. Use `runner` + band 2 `reviewer` only for accuracy, clarity, duplication and missing requirements: after workflow changes or at milestones.
 
 ## Writing
 - Write for humans: say what something does, why it matters and how to use it, in plain, precise language.
