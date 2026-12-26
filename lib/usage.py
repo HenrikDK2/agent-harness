@@ -29,18 +29,44 @@ IDLE_SECONDS = 30*60
 IDLE_SECONDS_ANTHROPIC = 5*60
 CLASSES = ("cold","reset","idle","warm","unknown")
 
+_MODEL_INFO: dict[str, tuple[tuple | None, int]] = {}
+_fromisoformat = datetime.fromisoformat
+
+
+def _model_info(model):
+    cached = _MODEL_INFO.get(model)
+    if cached is not None:
+        return cached
+    name = model.lower()
+    idle = IDLE_SECONDS_ANTHROPIC if ("claude" in name or any(k in name for k in CLAUDE)) else IDLE_SECONDS
+    entry = None
+    if not name.startswith(PLANS):
+        for key,limit,normal,above in RATES:
+            if key in name:
+                is_claude = key in CLAUDE
+                normal_1h = (*normal[:3], 2*normal[0]) if is_claude else normal
+                above_1h = (*above[:3], 2*above[0]) if (is_claude and above is not None) else above
+                entry = (limit, normal, above, normal_1h, above_1h)
+                break
+    res = (entry, idle)
+    if len(_MODEL_INFO) < 512:
+        _MODEL_INFO[model] = res
+    return res
+
 
 def rates(model,context,ttl=None):
     """None when a step has no API price: unknown model or a subscription provider.
     ttl is the step's configured cache lifetime; Claude writes for an hour cost twice the input rate."""
-    name = model.lower() if isinstance(model,str) else ""
-    if name.startswith(PLANS):
+    if not isinstance(model,str):
         return None
-    for key,limit,normal,above in RATES:
-        if key in name:
-            row = above if limit and context>limit else normal
-            return (*row[:3],2*row[0]) if key in CLAUDE and number(ttl) and ttl>=3600 else row
-    return None
+    entry = _model_info(model)[0]
+    if entry is None:
+        return None
+    limit, normal, above, normal_1h, above_1h = entry
+    hour = type(ttl) is int and ttl>=3600
+    if limit and context>limit:
+        return above_1h if hour else above
+    return normal_1h if hour else normal
 
 
 def cost(rate,fresh,output,read,write):
@@ -53,25 +79,36 @@ def number(value):
 
 
 def seconds(row):
+    ts = row.get("ts")
+    if not isinstance(ts,str):
+        return None
     try:
-        return datetime.fromisoformat(str(row.get("ts")).replace("Z","+00:00")).timestamp()
+        return _fromisoformat(ts).timestamp()
     except ValueError:
         return None
 
 
 def counters(row):
     """Uncached input, cache reads and cache writes; None if any is missing."""
-    values = tuple(number(row.get(k)) for k in ("input","cacheRead","cacheWrite"))
-    return None if None in values or not sum(values) else values
+    inp = row.get("input")
+    if type(inp) is not int or inp<0:
+        return None
+    cr = row.get("cacheRead")
+    if type(cr) is not int or cr<0:
+        return None
+    cw = row.get("cacheWrite")
+    if type(cw) is not int or cw<0:
+        return None
+    return (inp,cr,cw) if (inp or cr or cw) else None
 
 
 def lifetime(row):
     """Seconds a cache entry lasts: as configured and recorded, else the provider's default."""
-    if number(row.get("cacheTtl")):
-        return row["cacheTtl"]
+    ttl = row.get("cacheTtl")
+    if type(ttl) is int and ttl>0:
+        return ttl
     model = row.get("model")
-    name = model.lower() if isinstance(model,str) else ""
-    return IDLE_SECONDS_ANTHROPIC if ("claude" in name or any(k in name for k in CLAUDE)) else IDLE_SECONDS
+    return _model_info(model)[1] if isinstance(model,str) else IDLE_SECONDS
 
 
 def classify(previous,row):
@@ -95,8 +132,10 @@ def classify(previous,row):
 
 def spike(kind,row):
     """A warm step that sent a large part of its context again at full price."""
+    if kind!="warm":
+        return False
     values = counters(row)
-    if kind!="warm" or values is None:
+    if values is None:
         return False
     fresh,read,write = values
     return fresh+write>=SPIKE_TOKENS and read*2<fresh+read+write
@@ -105,10 +144,35 @@ def spike(kind,row):
 def walk(rows):
     """Yield (row, class, streak) for one session. A step without counters neither
     extends nor ends a streak."""
-    previous,streak = None,0
+    previous = None
+    prev_ts = None
+    prev_ts_parsed = False
+    streak = 0
     for row in rows:
-        kind = classify(previous,row)
-        if kind!="unknown":
-            streak = streak+1 if spike(kind,row) else 0
-            previous = row
+        values = counters(row)
+        if values is None:
+            yield row,"unknown",streak
+            continue
+        now_ts = None
+        now_parsed = False
+        if previous is None:
+            kind = "cold"
+        elif (row.get("afterCompaction") is True or previous.get("compacted") is True
+              or previous.get("model")!=row.get("model")):
+            kind = "reset"
+        else:
+            if not prev_ts_parsed:
+                prev_ts = seconds(previous)
+                prev_ts_parsed = True
+            now_ts = seconds(row)
+            now_parsed = True
+            kind = "idle" if (prev_ts is not None and now_ts is not None and now_ts-prev_ts>=lifetime(row)) else "warm"
+        if kind=="warm":
+            fresh,read,write = values
+            streak = streak+1 if (fresh+write>=SPIKE_TOKENS and read*2<fresh+read+write) else 0
+        else:
+            streak = 0
+        previous = row
+        prev_ts = now_ts
+        prev_ts_parsed = now_parsed
         yield row,kind,streak
