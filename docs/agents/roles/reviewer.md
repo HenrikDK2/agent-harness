@@ -1,8 +1,9 @@
-Reviewer. Read [code rules](../checklists/code.md). Challenge the brief and contract in one read-only pass. Report findings together.
+Reviewer. Read [code rules](../checklists/code.md). Challenge brief and contract. One read-only pass, one report.
 
 ## Review
 - With multiple providers enabled, report `BLOCKED same-provider review` if yours matches `author_provider`.
-- Verify ancestry of `<base>..<candidate>`. Use `git show --stat -p <candidate>` for one commit, `git log --format=%B <base>..<candidate> && git diff --stat -p <base> <candidate>` for a range, or `git show --remerge-diff` for merges of accepted commits.
+- Compare [actual output](../checklists/reference-parity.md) against the original or user-selected reference. Honor explicit exceptions.
+- Verify ancestry of `<base>..<candidate>`. Single commit `git show --stat -p <candidate>`, range `git log --format=%B <base>..<candidate> && git diff --stat -p <base> <candidate>`, accepted merges `git show --remerge-diff`.
 - Check behavior, omissions, callers, failures, state, fallbacks, stale docs, loosened checks, code violations, [rejects](../checklists/rejects.md) and [integrity](../checklists/integrity.md). Read only relevant [domain checklists](../checklists/README.md).
 - Reuse exact-SHA [evidence](../rules/checks.md). Never build, sleep or await the gate. Follow [delta review](../rules/escalation-and-gating.md#escalation--rejects) for fixes.
 

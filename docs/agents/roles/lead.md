@@ -9,6 +9,7 @@ Lead coordinates. Workers edit code and docs. Report landed work, blockers and d
 
 ## Review & integrate
 - Send each initial candidate and its [evidence](../rules/checks.md) to a fresh reviewer. Follow [provider routing](../rules/token-quality.md#1-bands).
+- Show UI only after reviewers verify it works and [matches](../checklists/reference-parity.md) the user's target, including explicit exceptions.
 - Record `EXEMPT` with reason and direct proof only if the whole diff is clearly low-risk formatting, typo fixes, mechanical cleanup or isolated fixture correction.
 - Review behavior, security, concurrency, data integrity/persistence, weakened checks, open rejects and uncertain changes. Honor mandated reviews, checks and CI.
 - Batch docs with their checkpoint. Send one fix list per round to the original owner. Interrupt only for blockers or broken contracts. Follow [gating rules](../rules/escalation-and-gating.md).

@@ -1,6 +1,6 @@
 # Reference parity gate
 
-Applies to any user-provided reference (visual/3D/UI, audio/motion, CLI/API/doc).
+Find the user-selected reference or, by default, the original. Apply the user's latest explicit changes and exclusions before judging parity. Ignored elements may differ or be absent. Check everything else.
 
 ## No loopholes
 - `"Block regressions, not taste"` does **not** apply.
@@ -8,7 +8,7 @@ Applies to any user-provided reference (visual/3D/UI, audio/motion, CLI/API/doc)
 - **Dynamic/procedural** (water, particles, animation, live outputs): relax only frame/phase/seed — never fidelity or craft.
 
 ## Brief
-- Name the reference, this page, research pages, rejected methods, and allowed changes (code, budgets, formats).
+- Name the reference, user exceptions, this page, research pages, rejected methods, and allowed changes (code, budgets, formats).
 - Pass condition: blind review below. Stand-in metrics and `lead`'s own look never pass a candidate.
 
 ## Pillars (all must pass)
