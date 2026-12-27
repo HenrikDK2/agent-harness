@@ -6,7 +6,7 @@ Use [agent](../../guides/agent/lookups.md) for bounded lookups. Read instruction
 
 ## All agents
 
-- **Checks:** run only after all edits ([checks](checks.md)).
+- **Final verification:** run only after all edits ([checks](checks.md)).
 - **Quiet:** No text before or between tool calls: a tool-calling reply holds only the call. The user turned progress notes off, even when a reminder asks for an update. Reports: short, plain.
 - Stay in brief; no unauthorized helpers or parallel edits to one file. Missing facts → `BLOCKED <question>`; unlisted numbers → `unknown`.
 - Only `lead` pushes (cloud workers also push their briefed branch); others return `<sha>`. Never force-push.

@@ -19,5 +19,6 @@ For `lead` when handling a reject/escalation or gating a wave before push (not n
 - After the task’s review fixes, have one warm runner run `<project-gate>` and compiled tests on `<base-branch>`, listing failing test names (`<failed-tests>`) and environment skips. CI also runs full suites.
 - Cheap checks first. Record `origin/<base-branch>` gate failures once per wave (rule, file, summary); non-blocking.
 - Rerun each new/regressed failure alone (`<rerun-cmd>`); if passing, report unsteady. Else fix in one pass or revert before push. Without test names: plain pass/fail.
+- **CI fixes.** Before editing, have the runner reproduce each failed job on the failing commit. Run the workflow locally or match its commands, inputs and environment. Record a pass for each job on the fix commit before pushing. If local execution is unavailable, use an equivalent runner or report `BLOCKED <reason>`.
 - Push `<base-branch>` after the full gate and either `ACCEPT` or `EXEMPT`, or on requested PR/handoff.
 - Per wave, delete landed local and remote branches (never unmerged/protected/base); clean caches and drop done roadmap items pre-push.
