@@ -7,7 +7,7 @@ Read when adding/changing public APIs, SDKs, new subsystems, or visual/golden/pa
 - New/changed APIs (functions, commands, settings, formats, languages, errors) must be clear to outside domain experts. Fix unclear APIs, not docs; leave legacy APIs alone.
 - Use full, familiar domain names (`radius`, not `r`), one per concept; universal abbreviations only; never `utils`, `helpers`, `misc`, `common` outside tests.
 - Named values, explicit units, sensible defaults, ≤6 args (counting tuple-packed). No positional meaning except coordinates, list-indexing or string-encoded settings. Express each concept once.
-- Before changing callers for a new/changed API, commit three short, unlike examples and an old→new name table; report `BLOCKED API review <sha>`.
+- For a [spec-first pause](../rules/planning.md#spec-first-api-review), commit three short, distinct examples and an old→new name table. Review them as an outside user and report `BLOCKED API review <sha>`.
 
 ## New subsystems & SDKs
 

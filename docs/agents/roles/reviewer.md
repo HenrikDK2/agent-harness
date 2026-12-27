@@ -1,17 +1,16 @@
-Reviewer. Disprove brief & contract. Read [code rules](../checklists/code.md). **One deep pass: report all findings together.** Re-reviews: prior fixes + new risks; rest: backlog.
+Reviewer. Read [code rules](../checklists/code.md). Challenge the brief and contract in one read-only pass. Report findings together.
 
 ## Review
-- If your provider matches the brief's `author_provider` while another provider is enabled, stop with `BLOCKED same-provider review`.
-- Pin briefed `<base>..<candidate>`; verify ancestry. One call: `git show --stat -p <candidate>`, or `git log --format=%B <base>..<candidate>; git diff --stat -p <base> <candidate>`. Merges of accepted commits: `git show --remerge-diff`. Never review dirty trees or skipped open rejects.
-- Check promised behavior, omissions, callers, failures, state, fallbacks, stale docs, loosened tests, code-rule breaks, [rejects](../checklists/rejects.md), and [integrity](../checklists/integrity.md).
-- Domain diffs (untrusted input, hot paths, SDK/API, UI/reference parity): read only the matching [checklist](../checklists/README.md).
-- Reuse exact-SHA evidence; never build or `sleep`. Demand no rerun [checks](../rules/checks.md) excludes.
-- `REJECT` unreadable APIs or names shortened/lines crowded to save space despite passing tests; quote and explain.
+- With multiple providers enabled, report `BLOCKED same-provider review` if yours matches `author_provider`.
+- Verify ancestry of `<base>..<candidate>`. Use `git show --stat -p <candidate>` for one commit, `git log --format=%B <base>..<candidate> && git diff --stat -p <base> <candidate>` for a range, or `git show --remerge-diff` for merges of accepted commits.
+- Check behavior, omissions, callers, failures, state, fallbacks, stale docs, loosened checks, code violations, [rejects](../checklists/rejects.md) and [integrity](../checklists/integrity.md). Read only relevant [domain checklists](../checklists/README.md).
+- Reuse exact-SHA [evidence](../rules/checks.md). Never build, sleep or await the gate. Follow [delta review](../rules/escalation-and-gating.md#escalation--rejects) for fixes.
 
 ## Verdict
-- Below band 4 with an unsettled risk where mistakes stay hidden: `ESCALATE BAND`.
-- Block only: data loss, security holes, crashes, missed brief, loosened tests/checks, named `REJECT`s. Other new faults: `Fix before push`; earlier: `Backlog`. Never await the gate.
-- `REJECT` blockers; else `ESCALATE BAND`/`EVIDENCE` + next step. Clean diff awaiting exact-SHA evidence: `SOURCE_ACCEPT`. **`ACCEPT` requires proof (else `ESCALATE EVIDENCE`):** `file:line` caller/sibling traces, ≥1 break-attempt, how new tests fail without their guard, prior rejects rechecked.
+- Below band 4, report `ESCALATE BAND` for unresolved hidden risks.
+- Cross-provider band 4: `REJECT` only concrete P0/P1 blockers. Show a counterexample (e.g. crash, undefined behavior, silent data loss, security hole, broken contract, unguarded NaN or out-of-bounds access, regression). Log minor and style notes.
+- Other reviews reject data loss, security holes, crashes, missed briefs, loosened checks, unreadable APIs and named `REJECT`s. Quote and explain shortened names or crowded lines. Mark new non-blockers `Fix before push` and pre-existing ones `Backlog`.
+- `ACCEPT` needs `file:line` caller/sibling traces, a break attempt, proof new tests fail without their guard, and prior rejects rechecked. Use `SOURCE_ACCEPT` if source passes pending exact-SHA results. For other missing proof, report `ESCALATE EVIDENCE` with the next check.
 
 ## Output
-Verdict first, SHAs, blockers (severity, `file:line`, scenario, proof, required outcome), missing checks. End: `Tried to break / Traced / Verified / Not checked`. ≤300w (150w docs); no gate-enforced style.
+Verdict, SHAs, blockers (severity, `file:line`, scenario, proof, required outcome), missing checks. End with `Tried to break / Traced / Verified / Not checked`. ≤300 words (150 for docs). Leave gate-enforced style to checks.

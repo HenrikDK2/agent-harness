@@ -4,7 +4,7 @@ For Rust repos (`Cargo.toml`). `lead` includes this in Rust `worker`/`runner` br
 
 ## Worktrees & builds
 - **Per-worktree `target/` only — never share `CARGO_TARGET_DIR`:** shared targets mix `.rlibs` (`E0599`/`E0063`, invalidation). Probe CoW with a non-empty file (`cp --reflink=always`/`cp -Rc`) and skip copy on `ext4` (never `--reflink=auto` or `cp -al`). Reuse per-area worktrees; skip warm copies for non-build tools (`typos`, `rustfmt`, `git`).
-- Enable `sccache` with `CARGO_INCREMENTAL=0`, disk-scaled `SCCACHE_CACHE_SIZE`, and `SCCACHE_BASEDIRS=<worktree>` / `--remap-path-prefix=<worktree>=/workspace`. Serialize concurrent heavy builds with `flock -o` (`--close`).
+- Enable `sccache` with `CARGO_INCREMENTAL=0`, disk-scaled `SCCACHE_CACHE_SIZE`, and `SCCACHE_BASEDIRS=<worktree>` / `--remap-path-prefix=<worktree>=/workspace`. Use `flock -o` (`--close`) for [shared build slots](checks.md#build-slots).
 - `sccache` skips `bin`, `proc-macro`, `clippy-driver`, errors on `CARGO_INCREMENTAL=1`; `-Zthreads=0`/`-Zshare-generics=y` hurt hits. Use `mold` on Linux (`lld` fallback). Pre-warm `sccache` on `main` per wave and align features/`RUSTFLAGS` across dev/gate.
 
 ## Inner loop

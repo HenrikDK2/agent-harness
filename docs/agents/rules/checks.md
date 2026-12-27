@@ -1,18 +1,24 @@
 # Checks
 
-Run a check only when its result can differ. Unsure: run. Never skip, loosen or remove one; the full gate before merge stays.
+Run a check when a change can affect its result or you are unsure. Keep all required checks and the full gate.
 
 ## Before each run
 
-1. Name what changed since that check last passed. Run it only if the change can alter its result. Tests that read source as text count comments.
+1. Name what changed since the last pass. Tests that read source as text count comments.
 2. Use the smallest proof:
    - Docs page: docs check only.
    - Comment only: lint, plus comment examples run as tests.
    - One test: that test, plus lint.
    - Code: the changed package's tests once, after all edits, before the report. Dependents and the full suite belong to the lead's gate.
+   - Code review fix: reuse the warm worktree. Run `fmt`, size and policy checks, strict lint (Rust: `--no-deps`), then affected crate and regression tests.
 3. After a failure, rerun only what failed; then the package's tests once more only if code changed.
 4. A pass holds while code, command and environment are the same: report it with its commit; don't repeat it. Requirements for exact-SHA evidence still apply.
 5. Before running, delete your stale build output; keep used caches.
+
+## Build slots
+
+- Use the shared build lock for builds and tests. Cap slots to host CPU and RAM (1–2 on ≤8 cores). Reserve `--exclusive` for hardware timing or allocation benchmarks. Never raise caps or kill active jobs.
+- Run standalone formatters outside the lock. Batch short static checks that need the lock into one acquisition.
 
 ## Verification
 

@@ -7,6 +7,7 @@ For `lead` when handling a reject/escalation or gating a wave before push (not n
 - Review concurrency, data loss/persistence, and cumulative multi-round diffs at band 4+; if unavailable, report `BLOCKED <band>` and continue disjoint work.
 - `ESCALATE BAND`: dispatch a fresh reviewer one band higher.
 - `ESCALATE EVIDENCE`: run an exact-SHA warm-runner check, then return to the same reviewer. Neither escalation accepts.
+- After a review fix, send `prev..candidate` and open rejects to the same reviewer thread. Recheck prior fixes and risks introduced by the delta.
 - One same-owner fix pass (ordinary/`tuning`), then a fresh owner +1 band. If a worker repeatedly stops at setup without attempting execution, reassign promptly.
 - Structural reference rejects: band 4 or research + contract; after two, escalate to the user with side-by-side evidence.
 - Other two heavy rejects: band 3 `scout` ([Rule of Two](../checklists/rejects.md), log SHAs).
