@@ -9,7 +9,7 @@ Run a check when a change can affect its result or you are unsure. Keep all requ
    - Docs page: docs check only.
    - Comment only: lint, plus comment examples run as tests.
    - One test: that test, plus lint.
-   - Code: iterate with focused checks. Batch overlapping package runs once on the integrated candidate after edits settle. Dependents and the full suite belong to the lead's gate.
+   - Code: iterate with focused checks. Once edits settle, run every changed package’s full tests once. Combine overlapping runs on the integrated candidate. Dependents and the full suite belong to the lead's gate.
    - Code review fix: reuse the warm worktree. Run `fmt`, size and policy checks, strict lint (Rust: `--no-deps`), then affected crate and regression tests.
 3. After a failure, rerun only what failed; then the package's tests once more only if code changed.
 4. A pass holds while code, command and environment are the same: report it with its commit; don't repeat it. Requirements for exact-SHA evidence still apply.
