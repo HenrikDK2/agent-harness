@@ -8,21 +8,20 @@ MAX_MATCHES=100
 
 usage() {
     printf '%s\n' 'usage: agent CMD ...' \
+        '  files [PATH...] [-g GLOB]' \
         '  read FILE [A-B] | read FILE:A-B OTHER:C-D' \
         '  find REGEX [PATH...] [-i -F -w -l -C N -g GLOB]' \
         '  outline FILE...' \
-        '  harness sync [--json|--subagent] [dir]' \
         '  harness guard' \
-        '  harness doctor' \
-        '  harness check-paths [FILE...]' \
-        '  harness landing install GATE' \
-        '  harness landing accept FULL_SHA REVIEW_ID' \
-        '  harness landing gate FULL_SHA' \
-        '  harness landing land FULL_SHA'
+        '  harness check [DIR]' \
+        '  harness doctor'
 }
 
 read_usage='agent read FILE [A-B] | read FILE:A-B OTHER:C-D'
 case ${1-}:${2-}:$# in
+    files:-h:2 | files:--help:2)
+        printf '%s\n' 'agent files [PATH...] [-g GLOB]' '  Example: agent files src/ -g '\''*.py'\'''
+        exit 0 ;;
     find:-h:2 | find:--help:2)
         printf '%s\n' 'agent find REGEX [PATH...] [-i -F -w -l -C N -g GLOB]' '  Example: agent find -e TODO -e FIXME src/'
         exit 0 ;;
@@ -935,6 +934,9 @@ case $cmd in
             if [ "$find_rc" -eq 1 ]; then
                 if [ -n "$single" ]; then echo "agent: no matches" >&2
                 else echo "agent: no matches; files Git ignores are skipped unless named" >&2; fi
+                if [ -n "${pattern-}" ] && [ -e "$pattern" ] && { [ $# -eq 0 ] || { [ $# -eq 1 ] && [ "$1" = "." ]; }; }; then
+                    echo "note: '$pattern' is an existing path; usage: agent find REGEX [PATH...]" >&2
+                fi
             fi
             exit "$find_rc"
         fi
@@ -1319,6 +1321,83 @@ case $cmd in
                 "$outline_awk" < "$file"
         fi
         ;;
+    files)
+        globs=''
+        set -- "$@" --
+        paths_done=0
+        while [ $# -gt 0 ]; do
+            arg=$1
+            shift
+            if [ "$paths_done" -eq 0 ] && [ "$arg" = "--" ]; then
+                paths_done=1
+                break
+            fi
+            case $arg in
+                -g|--glob)
+                    [ $# -gt 0 ] || { echo "agent files: missing argument for $arg" >&2; exit 2; }
+                    quote_word "$1"
+                    globs="$globs $quoted"
+                    shift
+                    ;;
+                -g*)
+                    quote_word "${arg#-g}"
+                    globs="$globs $quoted"
+                    ;;
+                --glob=*)
+                    quote_word "${arg#--glob=}"
+                    globs="$globs $quoted"
+                    ;;
+                *)
+                    set -- "$@" "$arg"
+                    ;;
+            esac
+        done
+        if [ $# -eq 0 ]; then
+            set -- .
+        fi
+        if command -v rg >/dev/null 2>&1; then
+            if [ -n "$globs" ]; then
+                eval "set -- --files --glob '!.git/' --glob '!__pycache__/' --glob '!node_modules/' --glob '!target/' $(for g in $globs; do printf ' --glob %s' "$g"; done) -- \"\$@\""
+            else
+                set -- --files --glob '!.git/' --glob '!__pycache__/' --glob '!node_modules/' --glob '!target/' -- "$@"
+            fi
+            raw_list=$(rg "$@" 2>/dev/null | LC_ALL=C sort || true)
+        else
+            if [ -n "$globs" ]; then
+                find_glob_expr=""
+                for g in $globs; do
+                    if [ -n "$find_glob_expr" ]; then
+                        find_glob_expr="$find_glob_expr -o -name $g"
+                    else
+                        find_glob_expr="-name $g"
+                    fi
+                done
+                raw_list=$(eval "find \"\$@\" \\( -name .git -o -name __pycache__ -o -name node_modules -o -name target \\) -prune -o -type f \\( $find_glob_expr \\) -print" 2>/dev/null | sed 's|^\./||' | LC_ALL=C sort || true)
+            else
+                raw_list=$(find "$@" \
+                    \( -name .git -o -name __pycache__ -o -name node_modules -o -name target \) -prune -o \
+                    -type f -print 2>/dev/null | sed 's|^\./||' | LC_ALL=C sort || true)
+            fi
+        fi
+        printf '%s\n' "$raw_list" | awk -v max_lines="$MAX_LINES" -v max_bytes="$MAX_BYTES" '
+            NF == 0 { next }
+            {
+                n = length($0) + 1
+                if (lines >= max_lines || bytes + n > max_bytes) {
+                    more++
+                    next
+                }
+                print
+                lines++
+                bytes += n
+            }
+            END {
+                if (more > 0) {
+                    printf "... [truncated: %d more file(s); narrow path or pass -g GLOB]\n", more
+                }
+            }
+        '
+        ;;
     harness)
         self=$0
         while [ -L "$self" ]; do
@@ -1331,10 +1410,6 @@ case $cmd in
             esac
         done
         case $self in */*) here=$(cd "${self%/*}" && pwd) ;; *) here=$(pwd) ;; esac
-        if [ "${1-}" = landing ]; then
-            shift
-            exec python3 -IB "$here/../lib/landing.py" "$@"
-        fi
         exec python3 -IB "$here/../lib/harness.py" "$@"
         ;;
     *)

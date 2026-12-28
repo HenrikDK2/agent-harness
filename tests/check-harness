@@ -1,5 +1,5 @@
 #!/bin/sh
-# check-harness: fast audit for shell syntax, CLI/harness unit tests, docs, links, word caps, and config parity.
+# check-harness: shell syntax, CLI unit tests, layout, AGENTS.md char cap, and no hardcoded model names.
 set -eu
 
 case $0 in */*) here=${0%/*} ;; *) here=. ;; esac
@@ -15,263 +15,45 @@ done
 echo "ok: shell syntax"
 
 # 2. Core CLI & harness unit tests
-python3 -B -m unittest tests/test_cli.py tests/test_landing.py
+python3 -B -m unittest tests/test_cli.py
 echo "ok: unit tests"
 
-# 3. Repo layout, docs, links, reachability, word budgets, stale roles, and config parity
+# 3. Minimal layout, AGENTS.md char cap, cap parity, and no hardcoded model names
 python3 - <<'PY'
-import json, pathlib, re, subprocess, sys
-from collections import deque
+import pathlib, re, sys
 
 root = pathlib.Path(".")
 errors = []
-expected_roles = ["lead", "worker", "reviewer", "runner", "scout"]
 
-def strip_jsonc_comments(text):
-    out = []
-    i, n = 0, len(text)
-    in_str = False
-    while i < n:
-        c = text[i]
-        if in_str:
-            out.append(c)
-            if c == "\\" and i + 1 < n:
-                out.append(text[i + 1])
-                i += 2
-                continue
-            if c == '"':
-                in_str = False
-            i += 1
-            continue
-        if c == '"':
-            in_str = True
-            out.append(c)
-            i += 1
-            continue
-        if c == "/" and i + 1 < n and text[i + 1] == "/":
-            while i < n and text[i] != "\n":
-                i += 1
-            continue
-        if c == "/" and i + 1 < n and text[i + 1] == "*":
-            i += 2
-            while i < n and not (text[i] == "*" and i + 1 < n and text[i + 1] == "/"):
-                if text[i] == "\n":
-                    out.append("\n")
-                i += 1
-            if i >= n:
-                raise ValueError("unclosed block comment")
-            i += 2
-            continue
-        out.append(c)
-        i += 1
-    return "".join(out)
-
-# Minimal CLI and harness modules (ignoring __pycache__)
 bin_entries = sorted(p.name for p in (root / "bin").iterdir())
 if bin_entries != ["agent"]:
     errors.append(f"bin/ must contain only ['agent'], got: {bin_entries}")
+
 lib_entries = sorted(p.name for p in (root / "lib").iterdir() if p.name != "__pycache__")
-if lib_entries != ["harness.py", "landing.py"]:
-    errors.append(f"lib/ must contain only ['harness.py', 'landing.py'], got: {lib_entries}")
+if lib_entries != ["harness.py"]:
+    errors.append(f"lib/ must contain only ['harness.py'], got: {lib_entries}")
 
-# Structured docs/ layout: disallow flat docs/*.md other than docs/README.md
-for f in sorted((root / "docs").glob("*.md")):
-    if f.name != "README.md":
-        errors.append(f"flat doc in docs/: {f} (move into a structured docs/<topic>/ subfolder)")
-
-# Word cap (doc-audit.md: fail >400; workflows uncapped)
-md_agent = sorted((root / "docs/agents").rglob("*.md"))
-docs_index = root / "docs/README.md"
-md_docs = list(md_agent) + sorted((root / "docs/guides").rglob("*.md")) + ([docs_index] if docs_index.is_file() else [])
-for f in md_docs:
-    if (root / "docs/agents/workflows") in f.parents:
-        continue
-    words = len(f.read_text(encoding="utf-8").split())
-    if words > 400:
-        errors.append(f"word cap >400: {f} ({words} words)")
-
-# Role startup budgets and no cross-role links
-role_reads = {
-    "scout": (300, "rules/shared.md roles/scout.md"),
-    "runner": (360, "rules/shared.md roles/runner.md"),
-    "reviewer": (650, "rules/shared.md checklists/code.md roles/reviewer.md"),
-    "worker": (720, "rules/shared.md checklists/code.md roles/worker.md rules/cloud-worker.md"),
-    "lead": (1250, "rules/shared.md roles/lead.md rules/planning.md rules/token-quality.md rules/cloud.md"),
-}
-for role, (limit, names) in role_reads.items():
-    files = [root / "docs/agents" / n for n in names.split()]
-    words = sum(len(f.read_text(encoding="utf-8").split()) for f in files)
-    if words > limit:
-        errors.append(f"{role} reads {words} words at start, maximum {limit}")
-    for f in files:
-        for href in re.findall(r'\]\(([^)#]+\.md)', f.read_text(encoding="utf-8")):
-            target = (f.parent / href).resolve()
-            if target.parent.name == "roles" and target.stem != role and role != "lead":
-                errors.append(f"{f.name} ({role} reads it) links into the {target.stem} role")
-
-# Links + reachability from docs/agents/README.md and docs/README.md
-docs_all = sorted((root / "docs").rglob("*.md"))
-md_all = sorted(set(md_docs) | set(docs_all)) + [root / "README.md"]
-extra_link_docs = (
-    ([root / "AGENTS.md.template"] if (root / "AGENTS.md.template").is_file() else [])
-    + sorted((root / "skills").rglob("*.md"))
-    + sorted((root / ".opencode/commands").glob("*.md"))
-)
-link_docs = md_all + extra_link_docs
-graph = {}
-for f in link_docs:
-    rf = f.resolve()
-    graph[rf] = set()
-    text = f.read_text(encoding="utf-8")
-    for m in re.finditer(r'\[[^\]]*\]\(([^)#]+)(?:#[^)]*)?\)', text):
-        href = m.group(1).strip()
-        if href.startswith(("http://", "https://", "mailto:")):
-            continue
-        target = (f.parent / href).resolve()
-        if not target.exists():
-            errors.append(f"broken link: {f} -> {href}")
-        else:
-            graph[rf].add(target)
-
-def check_reachable(start_path, targets, label):
-    seen = {start_path.resolve()}
-    q = deque(seen)
-    while q:
-        for nxt in graph.get(q.popleft(), ()):
-            if nxt not in seen:
-                seen.add(nxt)
-                q.append(nxt)
-    for f in targets:
-        if f.resolve() not in seen:
-            errors.append(f"unreachable from {label}: {f}")
-
-check_reachable(root / "docs/agents/README.md", md_agent, "docs/agents/README.md")
-check_reachable(docs_index, docs_all, "docs/README.md")
-
-# Heading anchors resolve, and repo paths named in backticks exist
-def anchors(path):
-    text = re.sub(r"(?ms)^```.*?^```", "", path.read_text(encoding="utf-8"))
-    return {re.sub(r"[^\w\- ]", "", h.strip().lower()).replace(" ", "-") for h in re.findall(r"(?m)^#{1,6} (.+)$", text)}
-
-own_paths = {"bin/run"}
-for f in link_docs:
-    text = f.read_text(encoding="utf-8")
-    for href, anchor in re.findall(r"\]\(([^)#\s]*)#([^)\s]+)\)", text):
-        target = f if not href else f.parent / href
-        if "://" not in href and target.suffix == ".md" and target.is_file() and anchor not in anchors(target):
-            errors.append(f"broken anchor: {f} -> {href}#{anchor}")
-    for span in re.findall(r"`([^`\n]+)`", text):
-        for word in span.split():
-            if re.fullmatch(r"(?:bin|tests|\.opencode)/[\w./-]*\w", word) and word not in own_paths and not (root / word).exists():
-                errors.append(f"stale path in {f}: {word}")
-
-# All repo docs pass agent harness check-paths
-cp_res = subprocess.run(
-    [str((root / "bin/agent").resolve()), "harness", "check-paths", *(str(p) for p in link_docs)],
-    capture_output=True,
-    text=True,
-)
-if cp_res.returncode != 0:
-    errors.append(f"harness check-paths failed: {cp_res.stderr.strip() or cp_res.stdout.strip()}")
-
-# No stale removed roles
-removed = ["worker-top", "worker-big", "reviewer-light", "reviewer-docs", "researcher"]
-stale_re = re.compile(r'\b(' + '|'.join(re.escape(r) for r in removed) + r')\b')
-for f in [*md_all, root / "AGENTS.md.template", root / ".opencode/opencode.jsonc", root / "bin/agent", root / "lib/harness.py"]:
-    if not f.is_file():
-        continue
-    for lineno, line in enumerate(f.read_text(encoding="utf-8").splitlines(), 1):
-        m = stale_re.search(line)
-        if m:
-            errors.append(f"stale role '{m.group(1)}': {f}:{lineno}")
-
-# OpenCode config parity + {file:...} resolution + tool_output cap parity
-oc_raw = (root / ".opencode/opencode.jsonc").read_text(encoding="utf-8")
-cfg = json.loads(strip_jsonc_comments(oc_raw))
-agents = cfg.get("agents", {})
-if sorted(agents.keys()) != sorted(expected_roles):
-    errors.append(f"opencode.jsonc roles mismatch: got {sorted(agents.keys())}, expected {sorted(expected_roles)}")
-if agents.get("reviewer", {}).get("model") != "claude-agent/sonnet#medium":
-    errors.append("OpenCode reviewer must default to the normal band, claude-agent/sonnet#medium")
-for name, spec in agents.items():
-    for m in re.finditer(r"\{file:([^}]+)\}", spec.get("system", "")):
-        target = (root / ".opencode" / m.group(1)).resolve()
-        if not target.exists():
-            errors.append(f"opencode.jsonc missing system file for {name}: {m.group(1)}")
-
-agent_text = (root / "bin/agent").read_text(encoding="utf-8")
-if cfg.get("tool_output", {}).get("max_lines") != 400 or "MAX_LINES=400" not in agent_text:
-    errors.append("number parity mismatch: 400 max lines")
-if cfg.get("tool_output", {}).get("max_bytes") != 8000 or "MAX_BYTES=8000" not in agent_text:
-    errors.append("number parity mismatch: 8000 max bytes")
-
-# Workflow lazy-load guard & no Rust leaks in universal startup docs
-lead_md_text = (root / "docs/agents/roles/lead.md").read_text(encoding="utf-8")
-gating_md_text = (root / "docs/agents/rules/escalation-and-gating.md").read_text(encoding="utf-8")
-quality_md_text = (root / "docs/agents/rules/token-quality.md").read_text(encoding="utf-8")
-reviewer_routing = quality_md_text.partition("## 2. Reviewer routing")[2].split("\n## ", 1)[0]
-openai_md_text = (root / "docs/agents/providers/openai.md").read_text(encoding="utf-8")
-audit_md_text = (root / "docs/agents/checklists/sota-audit.md").read_text(encoding="utf-8")
-if "#xhigh" in audit_md_text or "band: 4 (sota-audit)" in audit_md_text:
-    errors.append("SOTA audit must not force a band or xhigh effort")
-bands_text = quality_md_text.partition("## 1. Bands")[2].split("\n## ", 1)[0]
-if "#xhigh" in bands_text:
-    errors.append("band definitions must not force xhigh effort")
-efforts = re.findall(r"(?m)^\|\s*([1-6])\s*\|\s*`openai/[^`#]+#([^`]+)`\s*\|", openai_md_text)
-if sorted(efforts) != [(str(band), effort) for band, effort in enumerate(
-        ("medium", "medium", "medium", "high", "medium", "xhigh"), 1)]:
-    errors.append("OpenAI bands must use medium, medium, medium, high, medium, xhigh effort")
-if "provider's band mapping for reviewer model and effort" not in reviewer_routing:
-    errors.append("reviewer model and effort must use the provider's risk-band mapping")
-if not re.search(r"Always review `main` changes\.[^\n]*Elsewhere only[^\n]*Skip reviewer dispatch and record `EXEMPT` with reason and direct proof", lead_md_text):
-    errors.append("main changes must be reviewed; exemptions elsewhere require direct proof")
-if not re.search(
-    r"one immutable squash candidate per batch[^\n]*sole parent[^\n]*new reviewer thread[^\n]*"
-    r"current instructions and original requirements[^\n]*Omit previous batch conversations and verdicts",
-    lead_md_text,
-):
-    errors.append("batch review must start a fresh thread with current requirements and no prior batch context")
-if not re.search(r"Within the batch only[^\n]*git diff <prev> <candidate>[^\n]*same reviewer thread", gating_md_text):
-    errors.append("reviewer thread reuse must be limited to tree diffs within the batch")
-if not re.search(r"sole parent is still the base tip[^\n]*Fast-forward `main` only to the exact `ACCEPT` SHA[^\n]*Outside `main`[^\n]*`ACCEPT` or[^\n]*`EXEMPT`[^\n]*SHA[^\n]*renew exemption proof", gating_md_text):
-    errors.append("landing must fast-forward main to the exact accepted SHA; exemptions elsewhere require renewed proof")
-if "Explicitly select both at dispatch; never inherit mismatched defaults" not in bands_text:
-    errors.append("dispatch must explicitly select model and effort for the band")
-lead_sys = agents.get("lead", {}).get("system", "")
-agents_tpl_text = (root / "AGENTS.md.template").read_text(encoding="utf-8")
-if "workflows/" in lead_md_text or "workflows/" in lead_sys or "workflows/" in agents_tpl_text.split("## Work")[0]:
-    errors.append("startup path must not list or preload docs/agents/workflows/")
-if "roles/lead.md" not in lead_sys or "docs/agents/roles/lead.md" not in agents_tpl_text:
-    errors.append("lead startup path must load docs/agents/roles/lead.md")
-
-rust_leak_re = re.compile(r"\b(?:CARGO_INCREMENTAL|cargo (?:test|clippy|nextest))\b|rules/rust\.md")
-for rel in ("AGENTS.md.template", ".opencode/opencode.jsonc",
-            "docs/agents/rules/shared.md", "docs/agents/rules/planning.md", "docs/agents/checklists/code.md",
-            "docs/agents/roles/lead.md", "docs/agents/roles/worker.md", "docs/agents/roles/reviewer.md",
-            "docs/agents/roles/runner.md", "docs/agents/roles/scout.md"):
-    hit = rust_leak_re.search((root / rel).read_text(encoding="utf-8"))
-    if hit:
-        errors.append(f"universal startup file leaks Rust/Cargo rule ({hit.group(0)}): {rel}")
-
-# Provider tables have bands 1-6
-for prov in ("anthropic.md", "google.md", "openai.md"):
-    p = root / "docs/agents/providers" / prov
-    text = p.read_text(encoding="utf-8")
-    for band in range(1, 7):
-        if not re.search(rf'(?m)^\|\s*{band}\s*\|\s*`', text):
-            errors.append(f"provider table missing band {band}: {p}")
-
-# Quiet rule exists as one clean line in shared.md
-shared_text = (root / "docs/agents/rules/shared.md").read_text(encoding="utf-8")
-if "[optimization.md](optimization.md)" not in shared_text:
-    errors.append("shared rules must link to optimization guidance")
-rules = [l for l in (root / "docs/agents/rules/shared.md").read_text(encoding="utf-8").splitlines() if l.startswith("- **Quiet:** ")]
-if len(rules) != 1 or set(rules[0]) & set('"\\\t'):
-    errors.append(f"shared.md needs one '- **Quiet:** ' line without quotes, backslashes or tabs: {rules}")
+agents_md = root / "AGENTS.md"
+if not agents_md.is_file():
+    errors.append("missing AGENTS.md")
+else:
+    text = agents_md.read_text(encoding="utf-8")
+    if len(text) > 1000:
+        errors.append(f"AGENTS.md must be <= 1000 chars, got {len(text)}")
+    model_re = re.compile(r"\b(?:haiku|sonnet|opus|claude-[a-z0-9.-]+|gemini-[a-z0-9.-]+|gpt-[a-z0-9.-]+)\b", re.I)
+    for rel in ("AGENTS.md", "cloud-setup.sh"):
+        hit = model_re.search((root / rel).read_text(encoding="utf-8"))
+        if hit:
+            errors.append(f"hardcoded model name '{hit.group(0)}' in {rel}")
+    agent_text = (root / "bin/agent").read_text(encoding="utf-8")
+    if "400 lines" not in text or "MAX_LINES=400" not in agent_text:
+        errors.append("number parity mismatch: 400 max lines")
+    if "8,000 bytes" not in text or "MAX_BYTES=8000" not in agent_text:
+        errors.append("number parity mismatch: 8,000 max bytes")
 
 if errors:
     for e in errors:
         print(f"FAIL: {e}", file=sys.stderr)
     sys.exit(1)
-print(f"ok: {len(link_docs)} docs, {len(expected_roles)} roles, links, anchors, caps, and config parity")
+print(f"ok: AGENTS.md ({len(text)} chars), layout, cap parity, no hardcoded model names")
 PY

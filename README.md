@@ -1,31 +1,33 @@
 # agent-harness
 
-Personal global rules, skills, and bounded CLI tools for coding agents, wired via dotfiles.
+Minimal rules, cache hygiene, and bounded lookup CLI for coding agents.
 
-- **Rules & workflows** (`docs/agents/`): role prompts, checklists, workflows, and provider model maps.
-- **[`agent` CLI](docs/guides/agent/README.md)** (`bin/agent`) provides bounded lookups, harness management and local `main` protection.
-- **Skills** (`skills/`): reusable skills such as `/grill-me`.
-- **Optional per-project bindings:** [AGENTS.md.template](AGENTS.md.template).
+- **[`AGENTS.md`](AGENTS.md)**: compact self-contained ruleset (≤ 1,000 chars) covering tool enforcement, tiered model selection (no hardcoded model names), cache hygiene, docs/API standards, performance benchmarking, and engineering discipline.
+- **[`bin/agent`](bin/agent)**: bounded `files`, `read`, `find`, and `outline` (400 lines / 8,000 bytes), plus `agent harness guard` (`PreToolUse` Bash hook blocking raw `cat`/`head`/`tail`/`sed -n`/`grep`/`rg`/`git grep`/Python file readers), `agent harness check` (flags stray scratch files, `time.sleep` in tests, and newly invented env vars), and `agent harness doctor`.
+- **[`cloud-setup.sh`](cloud-setup.sh)**: installs `agent` on `PATH`, enables `agent harness guard` + compaction window in Claude Code, and inlines `AGENTS.md` into `~/.claude/CLAUDE.md`, `~/.gemini/GEMINI.md`, and `$CODEX_HOME/AGENTS.md` for turn-0 loading.
+- **[`.codex/config.toml`](.codex/config.toml)**: Codex compaction/cache window settings.
 
-## Cloud VMs
-
-For Claude Code, Gemini/Antigravity, or Codex cloud setup scripts:
+## Quick usage
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/HenrikDK2/agent-harness/main/cloud-setup.sh | sh
+agent files src -g '*.rs'
+agent find -e 'fn render' -e 'fn draw' src -g '*.rs'
+agent outline src/lib.rs src/main.rs
+agent read src/lib.rs 12-36 80-95
+agent read src/lib.rs:12-36 src/main.rs:1-20
+agent harness guard
+agent harness check
+agent harness doctor
 ```
 
-### Codex Cloud
+## Reusable evaluation suite (2 + 2 agents)
 
-Run setup before opening a new session. Run it from `/workspace` to install instructions there too, for hosts that start above multiple repositories. Setup updates its marked block in `$CODEX_HOME/AGENTS.md` (default `~/.codex/AGENTS.md`), migrates the original two-line header and preserves other instructions. It skips symlinked files with a warning.
-
-`agent harness doctor` reports `codex=managed` when the global markers are present, `absent` for a missing file and `unmanaged` otherwise. This checks installation only. In a fresh task, verify that the [lead](docs/agents/roles/lead.md) dispatches a scout, workers, a reviewer and a runner. Instructions cannot grant tools or enforce permissions.
-
-## Docs
-
-- [Agent guide](docs/agents/README.md)
-- [CLI guide](docs/guides/agent/README.md)
-- [All docs](docs/README.md)
+```sh
+./tests/check-harness
+python3 tests/eval_suite.py setup  --out /tmp/harness-eval
+python3 tests/eval_suite.py verify --out /tmp/harness-eval
+python3 tests/eval_suite.py clean  --out /tmp/harness-eval
+```
 
 ## License
 
