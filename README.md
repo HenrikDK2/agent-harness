@@ -6,6 +6,7 @@ Minimal rules, cache hygiene, and bounded lookup CLI for coding agents.
 - **[`bin/agent`](bin/agent)**: bounded `files`, `read`, `find`, and `outline` (400 lines / 8,000 bytes), plus `agent harness guard` (`PreToolUse` Bash hook blocking raw `cat`/`head`/`tail`/`sed -n`/`grep`/`rg`/`git grep`/Python file readers), `agent harness check` (flags stray scratch files, `time.sleep` in tests, and newly invented env vars), and `agent harness doctor`.
 - **[`cloud-setup.sh`](cloud-setup.sh)**: installs `agent` on `PATH`, enables `agent harness guard` + compaction window in Claude Code, and inlines `AGENTS.md` into `~/.claude/CLAUDE.md`, `~/.gemini/GEMINI.md`, and `$CODEX_HOME/AGENTS.md` for turn-0 loading.
 - **[`.codex/config.toml`](.codex/config.toml)**: Codex compaction/cache window settings.
+- **[`skills/grill-me/SKILL.md`](skills/grill-me/SKILL.md)**: `/grill-me` skill for talking through ideas and design decisions one sharp question at a time.
 
 ## Quick usage
 

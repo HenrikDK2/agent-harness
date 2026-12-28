@@ -13,9 +13,10 @@ else
   git clone --depth 1 --quiet "$HARNESS_REPO" "$H"
 fi
 
-# Put `agent` on PATH
-mkdir -p "$HOME/.local/bin"
+# Put `agent` on PATH and link skills
+mkdir -p "$HOME/.local/bin" "$HOME/.agents/skills"
 ln -sf "$H/bin/agent" "$HOME/.local/bin/agent"
+ln -sfn "$H/skills/grill-me" "$HOME/.agents/skills/grill-me"
 if [ -d /usr/local/bin ] && [ -w /usr/local/bin ]; then
   ln -sf "$H/bin/agent" /usr/local/bin/agent
 fi
