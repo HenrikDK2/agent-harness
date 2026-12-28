@@ -1,6 +1,6 @@
 # Escalation, rejects & wave gating
 
-For `lead` when handling a reject/escalation or gating a wave before push (not needed at startup).
+For leads handling escalations or landing batches.
 
 ## Escalation & rejects
 
@@ -14,10 +14,10 @@ For `lead` when handling a reject/escalation or gating a wave before push (not n
 
 ## Wave gating & fixes
 
-- After review fixes, have one warm runner run `<project-gate>` and compiled tests on the candidate SHA. List failing test names (`<failed-tests>`) and environment skips. CI also runs full suites.
-- Cheap checks first. Record `origin/<base-branch>` gate failures once per wave (rule, file, summary); non-blocking.
-- Rerun each regression alone (`<rerun-cmd>`). Report unsteady passes. Otherwise fix in one pass or drop the failing changes before landing. Without names, report pass/fail.
+- After fixes and review, use one warm runner for one final gate on the clean candidate. Include `<project-gate>` and compiled tests. Follow [local main protection](../../guides/agent/README.md#protect-local-main) where installed. List failures (`<failed-tests>`) and environment skips. CI runs full suites.
+- Cheap checks first. Record baseline failures once per wave (rule, file, summary). Never waive a failed gate.
+- Rerun regressions alone (`<rerun-cmd>`). Report unsteady passes. Otherwise fix together or defer failing changes. Without names, report pass/fail.
 - **CI fixes.** Before editing, have the runner reproduce each failed job on the failing commit. Run the workflow locally or match its commands, inputs and environment. Record a pass for each job on the fix commit before pushing. If local execution is unavailable, use an equivalent runner or report `BLOCKED <reason>`.
-- Recheck exemptions and direct proof on replacement candidates. After the gate passes, verify the candidate's sole parent is still the base tip. Fast-forward `<base-branch>` only to the exact `ACCEPT` or [`EXEMPT`](../roles/lead.md#review--integrate) SHA. Remove the integration worktree after landing.
-- Push `<base-branch>` after the full gate and either `ACCEPT` or `EXEMPT`, or on requested PR/handoff. Never force-push.
-- Per wave, delete landed local and remote branches (never unmerged/protected/base); clean caches and drop done roadmap items pre-push.
+- After a passing gate, verify the sole parent is still the base tip. Fast-forward `main` only to the exact `ACCEPT` SHA. Outside `main`, the exact `ACCEPT` or [`EXEMPT`](../roles/lead.md#review--integrate) SHA may land; renew exemption proof for every replacement.
+- Publish only with explicit user approval. PRs and handoffs never waive landing requirements.
+- Remove the integration worktree after landing. Clean caches and retire completed roadmap items. With approval, delete landed branches only (never protected or base).

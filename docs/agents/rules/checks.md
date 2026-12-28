@@ -23,7 +23,7 @@ Run a check when a change can affect its result or you are unsure. Keep all requ
 ## Verification
 
 Workers run affected tests and lint. Record the commit SHA, exact command, result, and artifact paths together on the first run. Reviewers use that evidence.
-Run the full gate once per completed user task on one warm runner after review fixes. Rerun only failed or invalidated checks.
+Run the full gate once per integrated batch on one warm runner after review fixes. Rerun failed or invalidated checks. Each replacement candidate needs its own passing gate.
 Use targeted automated proof for routine changes. Batch discretionary GUI checks at the end of the roadmap.
 Run required GUI checks when due or when needed to prove the fix.
 Never weaken tests, review requirements or mandatory CI.

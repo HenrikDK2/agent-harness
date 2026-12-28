@@ -3,7 +3,7 @@
 Personal global rules, skills, and bounded CLI tools for coding agents, wired via dotfiles.
 
 - **Rules & workflows** (`docs/agents/`): role prompts, checklists, workflows, and provider model maps.
-- **`agent` CLI** (`bin/agent`): bounded `read`, `find`, and `outline` (400 lines / 8 KB cap), plus `harness` (`sync`, `guard`, `doctor`, `check-paths`).
+- **[`agent` CLI](docs/guides/agent/README.md)** (`bin/agent`) provides bounded lookups, harness management and local `main` protection.
 - **Skills** (`skills/`): reusable skills such as `/grill-me`.
 - **Optional per-project bindings:** [AGENTS.md.template](AGENTS.md.template).
 

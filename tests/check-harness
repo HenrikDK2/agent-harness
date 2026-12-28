@@ -15,7 +15,7 @@ done
 echo "ok: shell syntax"
 
 # 2. Core CLI & harness unit tests
-python3 -B -m unittest tests/test_cli.py
+python3 -B -m unittest tests/test_cli.py tests/test_landing.py
 echo "ok: unit tests"
 
 # 3. Repo layout, docs, links, reachability, word budgets, stale roles, and config parity
@@ -66,13 +66,13 @@ def strip_jsonc_comments(text):
         i += 1
     return "".join(out)
 
-# Minimal layout: bin/ has only agent; lib/ has only harness.py (ignoring __pycache__)
+# Minimal CLI and harness modules (ignoring __pycache__)
 bin_entries = sorted(p.name for p in (root / "bin").iterdir())
 if bin_entries != ["agent"]:
     errors.append(f"bin/ must contain only ['agent'], got: {bin_entries}")
 lib_entries = sorted(p.name for p in (root / "lib").iterdir() if p.name != "__pycache__")
-if lib_entries != ["harness.py"]:
-    errors.append(f"lib/ must contain only ['harness.py'], got: {lib_entries}")
+if lib_entries != ["harness.py", "landing.py"]:
+    errors.append(f"lib/ must contain only ['harness.py', 'landing.py'], got: {lib_entries}")
 
 # Structured docs/ layout: disallow flat docs/*.md other than docs/README.md
 for f in sorted((root / "docs").glob("*.md")):
@@ -223,8 +223,8 @@ if sorted(efforts) != [(str(band), effort) for band, effort in enumerate(
     errors.append("OpenAI bands must use medium, medium, medium, high, medium, xhigh effort")
 if "provider's band mapping for reviewer model and effort" not in reviewer_routing:
     errors.append("reviewer model and effort must use the provider's risk-band mapping")
-if "Skip reviewer dispatch and record `EXEMPT` with reason and direct proof" not in lead_md_text:
-    errors.append("small low-risk batches must document the proof required to skip review")
+if not re.search(r"Always review `main` changes\.[^\n]*Elsewhere only[^\n]*Skip reviewer dispatch and record `EXEMPT` with reason and direct proof", lead_md_text):
+    errors.append("main changes must be reviewed; exemptions elsewhere require direct proof")
 if not re.search(
     r"one immutable squash candidate per batch[^\n]*sole parent[^\n]*new reviewer thread[^\n]*"
     r"current instructions and original requirements[^\n]*Omit previous batch conversations and verdicts",
@@ -233,8 +233,10 @@ if not re.search(
     errors.append("batch review must start a fresh thread with current requirements and no prior batch context")
 if not re.search(r"Within the batch only[^\n]*git diff <prev> <candidate>[^\n]*same reviewer thread", gating_md_text):
     errors.append("reviewer thread reuse must be limited to tree diffs within the batch")
-if not re.search(r"sole parent is still the base tip[^\n]*Fast-forward[^\n]*only to the exact[^\n]*SHA", gating_md_text):
-    errors.append("landing must fast-forward the base tip to the exact accepted or exempt squash SHA")
+if not re.search(r"sole parent is still the base tip[^\n]*Fast-forward `main` only to the exact `ACCEPT` SHA[^\n]*Outside `main`[^\n]*`ACCEPT` or[^\n]*`EXEMPT`[^\n]*SHA[^\n]*renew exemption proof", gating_md_text):
+    errors.append("landing must fast-forward main to the exact accepted SHA; exemptions elsewhere require renewed proof")
+if "Explicitly select both at dispatch; never inherit mismatched defaults" not in bands_text:
+    errors.append("dispatch must explicitly select model and effort for the band")
 lead_sys = agents.get("lead", {}).get("system", "")
 agents_tpl_text = (root / "AGENTS.md.template").read_text(encoding="utf-8")
 if "workflows/" in lead_md_text or "workflows/" in lead_sys or "workflows/" in agents_tpl_text.split("## Work")[0]:
