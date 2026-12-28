@@ -52,7 +52,7 @@
       ]
     },
     "reviewer": {
-      "description": "One-pass diff review of code or docs. The brief's band sets the model. Never builds or edits.",
+      "description": "Independent batch review. The brief's risk band sets model and effort. Never builds or edits.",
       "mode": "subagent",
       "model": "claude-agent/sonnet#medium",
       "steps": 50,

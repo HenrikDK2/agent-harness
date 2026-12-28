@@ -12,9 +12,10 @@ Provider config only; [choose the band](../rules/token-quality.md#1-bands).
 | 6 | `google-ai-plan/gemini-4-neon#xhigh` (fresh agent) | `google-ai-plan/gemini-4-neon#xhigh` | `google/gemini-4-neon#xhigh` |
 
 - Prefer `google-hybrid`: the plan has no `gemini-helium` in OpenCode.
+- For routine Antigravity review, prefer Helium via the hybrid band mapping when available.
 - Check what `gemini-3.5-flash-lite` returns before relying on it.
 - Override the effort with `#variant`.
-- **Antigravity `/swarm`.** `swarm(action="add")` defaults to the coordinator's model. Pass an explicit band model from `swarm(action="models")` (Helium when listed) and follow [worker and reviewer routing](../rules/token-quality.md#1-bands).
+- **Antigravity `/swarm`.** `swarm(action="add")` defaults to the coordinator's model. Use `swarm(action="models")` to select the [work band](../rules/token-quality.md#1-bands) or [reviewer model and effort](../rules/token-quality.md#2-reviewer-routing).
   - Skip `[stall]` wakeups for workers running an active build or test shell.
 
 API rates per 1M (in / out / cache read):

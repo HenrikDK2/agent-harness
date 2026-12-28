@@ -191,6 +191,8 @@ cfg = json.loads(strip_jsonc_comments(oc_raw))
 agents = cfg.get("agents", {})
 if sorted(agents.keys()) != sorted(expected_roles):
     errors.append(f"opencode.jsonc roles mismatch: got {sorted(agents.keys())}, expected {sorted(expected_roles)}")
+if agents.get("reviewer", {}).get("model") != "claude-agent/sonnet#medium":
+    errors.append("OpenCode reviewer must default to the normal band, claude-agent/sonnet#medium")
 for name, spec in agents.items():
     for m in re.finditer(r"\{file:([^}]+)\}", spec.get("system", "")):
         target = (root / ".opencode" / m.group(1)).resolve()
@@ -205,6 +207,23 @@ if cfg.get("tool_output", {}).get("max_bytes") != 8000 or "MAX_BYTES=8000" not i
 
 # Workflow lazy-load guard & no Rust leaks in universal startup docs
 lead_md_text = (root / "docs/agents/roles/lead.md").read_text(encoding="utf-8")
+gating_md_text = (root / "docs/agents/rules/escalation-and-gating.md").read_text(encoding="utf-8")
+quality_md_text = (root / "docs/agents/rules/token-quality.md").read_text(encoding="utf-8")
+reviewer_routing = quality_md_text.partition("## 2. Reviewer routing")[2].split("\n## ", 1)[0]
+if "provider's band mapping for reviewer model and effort" not in reviewer_routing:
+    errors.append("reviewer model and effort must use the provider's risk-band mapping")
+if "Skip reviewer dispatch and record `EXEMPT` with reason and direct proof" not in lead_md_text:
+    errors.append("small low-risk batches must document the proof required to skip review")
+if not re.search(
+    r"one immutable squash candidate per batch[^\n]*sole parent[^\n]*new reviewer thread[^\n]*"
+    r"current instructions and original requirements[^\n]*Omit previous batch conversations and verdicts",
+    lead_md_text,
+):
+    errors.append("batch review must start a fresh thread with current requirements and no prior batch context")
+if not re.search(r"Within the batch only[^\n]*git diff <prev> <candidate>[^\n]*same reviewer thread", gating_md_text):
+    errors.append("reviewer thread reuse must be limited to tree diffs within the batch")
+if not re.search(r"sole parent is still the base tip[^\n]*Fast-forward[^\n]*only to the exact[^\n]*SHA", gating_md_text):
+    errors.append("landing must fast-forward the base tip to the exact accepted or exempt squash SHA")
 lead_sys = agents.get("lead", {}).get("system", "")
 agents_tpl_text = (root / "AGENTS.md.template").read_text(encoding="utf-8")
 if "workflows/" in lead_md_text or "workflows/" in lead_sys or "workflows/" in agents_tpl_text.split("## Work")[0]:

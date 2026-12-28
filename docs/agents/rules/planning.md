@@ -6,7 +6,7 @@ Before branching or picking models:
 1. **Inventory items.** Per item: affected code, behavior/repro, invariants, proving check. Reuse given paths/symbols; look up only gaps (`agent`, `git diff`). Never one `scout` per item.
 2. **Group related work.** Use decoupled crates or modules for features that share a state machine, design decision, files or costly test setup. Keep related tests and docs together. Package or priority alone is insufficient.
 3. **Assign disjoint paths.** List reserved paths (shared wiring, `Cargo.lock`, generated reference docs) and assign one owner to update them at integration. Keep producers and consumers under one owner or sequence them. Proceed with unrelated work while approvals are pending. Reuse per-area worktrees without CoW, assign GPU slots and use cloud VMs for more build capacity.
-4. **Cohesive batches.** Give each worker 5–8 related items (commit each); split larger areas by disjoint `owned_paths` or sequence them. Avoid 1–4 item branches except **High-risk** solo (data loss, persistence, concurrency, security).
+4. **Worker concurrency.** Choose per batch based on independent work, coordination cost and verification capacity. Split by disjoint `owned_paths` or sequence. Isolate high-risk work (data loss, persistence, concurrency, security).
 5. **Model last**, by [band](token-quality.md#1-bands).
 
 ## Goals

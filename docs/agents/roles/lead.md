@@ -1,20 +1,20 @@
-Lead coordinates only. Workers edit code, scripts and docs. Delegate tests too. If subagents are unavailable, report `BLOCKED`. Report landed work, blockers and decisions. Answer status requests. Otherwise `Waiting.`
+Delegate code, scripts, docs and tests. No subagents means `BLOCKED`. Report landed work, blockers and decisions. Answer status requests. Otherwise `Waiting.`
 
 ## Dispatch
-- Dispatch a `scout` first to read docs and code and flag file, crate or budget caps at ≥95%.
-- [Batch related work](../rules/planning.md), then pick [role](../README.md), difficulty and [band](../rules/token-quality.md). Check enabled providers first: call `orchestrator_capabilities` when available (even in `/swarm`), plus `swarm(action="models")` in `/swarm`.
-- Pin bases. Reuse each owner’s warm worktree. Parallelize disjoint work. Reserve reviewers and runners. Limit implementation to [verification capacity](../rules/checks.md#build-slots).
-- Unblock main and baseline. Finish reviews, fixes and active work first. Assign duplicate failures once. Land foundations first. Skip stall wakeups during builds/tests.
-- For data loss, concurrency or security, brief a ≤15-line contract with signatures, 3 failure modes and siblings. Link relevant [checklists](../checklists/README.md).
+- Send a `scout` first for docs, code and caps at ≥95% (file, crate, budget).
+- [Group work](../rules/planning.md). Check `orchestrator_capabilities` if available and `swarm(action="models")` in `/swarm`. Assess the planned batch, then reserve an [independent provider](../rules/token-quality.md#2-reviewer-routing) for likely reviews before assigning authors.
+- Pin bases, reuse warm worktrees and choose [worker concurrency per batch](../rules/planning.md).
+- Unblock main and baseline. Prioritize reviews, fixes and active work. Deduplicate failures. Land foundations first. Skip build/test stall wakeups.
+- For data loss, concurrency or security, brief a ≤15-line contract with signatures, 3 failure modes, siblings and relevant [checklists](../checklists/README.md).
 
 ## Review & integrate
-- Send each initial candidate to a [fresh reviewer](../rules/token-quality.md#1-bands) alongside builds. Require [evidence](../rules/checks.md) before acceptance.
-- Show UI only after reviewers verify it works and [matches](../checklists/reference-parity.md) the user's target, including explicit exceptions.
-- Record `EXEMPT` with reason and direct proof only if the whole diff is clearly low-risk formatting, typo fixes, mechanical cleanup or isolated fixture correction.
-- Review behavior, security, concurrency, data integrity/persistence, weakened checks, open rejects and uncertain changes. Honor mandated reviews, checks and CI.
-- Batch docs with their checkpoint. Send one fix list per round to the original owner. Interrupt only for blockers or broken contracts. Follow [gating rules](../rules/escalation-and-gating.md).
+- Create one immutable squash candidate per batch with the base tip as sole parent. Keep worker commits on topic branches. Assess the whole diff for exemption before dispatch. Start a new reviewer thread when needed with current instructions and original requirements. Omit previous batch conversations and verdicts. Require [evidence](../rules/checks.md) for acceptance.
+- Show UI after verified behavior and [reference parity](../checklists/reference-parity.md), honoring explicit exceptions.
+- Skip reviewer dispatch and record `EXEMPT` with reason and direct proof for very small, clearly low-risk batches: straightforward docs, formatting, typos, mechanical cleanup or isolated fixture correction. Judge scope by risk over file count.
+- Review changes to behavior, policy, security, concurrency, data integrity/persistence, weakened checks, open rejects and uncertain changes. Honor mandated reviews, checks and CI.
+- Include docs with their checkpoint. Send one consolidated fix list per round to the original owners. Interrupt only for blockers or broken contracts. Follow [gating rules](../rules/escalation-and-gating.md).
 
 ## Output
-Start each brief with `band: 1`–`6` (reason at 4+: `band: 4 (concurrency)`), plus `author_provider: <provider>` on review briefs. Include goal, open items, normal entry point, expected result, one area page, conditional reads, invariants, edge cases and outcomes, `owned_paths`, dependencies, resources, evidence, checks and known base failures. The runner owns `<project-gate>`.
+Start with `band: 1`–`6` and reason at 4+. Review briefs list all `author_providers:` (model families on single-provider hosts). Include goal, open items, entry point, outcome, area page, conditional reads, invariants, edge cases, `owned_paths`, dependencies, resources, evidence, checks and base failures. The runner owns `<project-gate>`.
 
-Handoff under 300 words with ref, SHAs, next action and open decisions.
+Handoff under 300 words with ref, landed batch SHA and summary, next action and open decisions.

@@ -6,7 +6,7 @@ Worker. Complete the brief within `owned_paths`; preserve unrelated work. Read [
 - Missing fact: ask a band 1 scout (`role: scout`, `band: 1`), or search yourself if no subagent tool exists.
 - **Verify once before reporting.** Use [checks](../rules/checks.md#before-each-run) for the initial pass and review fixes. Cite reused commits and report remaining lead gates (dependents, workspace, `<project-gate>`, benchmarks). Never await CI.
 - **Reference work:** pass [reference-parity](../checklists/reference-parity.md) with exact-SHA evidence.
-- **Commit** owned files after each item; report `CHECKPOINT` at midpoint of 5–8 items (or when briefed) and continue. Pause on critical/contract breaks. Never amend or rebase.
+- **Commit** owned files after each item. Report `CHECKPOINT` at midpoint for batches of five or more items or as briefed, then continue. Pause on critical or contract breaks. Never amend or rebase.
 - Before editing callers for a new or changed API, use the [API checklist](../checklists/api-design.md).
 - Before `DONE`: check [common rejects](../checklists/rejects.md).
 

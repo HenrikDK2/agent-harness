@@ -1,6 +1,6 @@
 # Documentation policy
 
-Run `tests/check-harness` (harness repo) or `<project-gate>` (consuming repos) first. Use `runner` + band 2 `reviewer` only for accuracy, clarity, duplication, and missing requirements after workflow changes or at milestones.
+Run `tests/check-harness` (harness repo) or `<project-gate>` (consuming repos) first. Apply the [batch review and exemption rules](../roles/lead.md#review--integrate). After workflow changes or at milestones, check accuracy, clarity, duplication and missing requirements.
 
 ## Writing
 - Write plainly for humans: what it does, why it matters, and how to use it.

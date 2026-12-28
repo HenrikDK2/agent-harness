@@ -12,21 +12,14 @@ Read project instructions. Inspect existing capabilities, references and missing
 
 Establish the tool, desired output, ordered targets, comparison criteria, protected files, work branch, supporting tracks and report interval (default 30 minutes).
 
-Recommend the worker count and present the split:
-
-| Worker | Responsibility | Ownership | Dependencies |
-| --- | --- | --- | --- |
-
-Explain the trade-off between speed, quality, token usage and contention. Include reviewer, runner and temporary speed-test capacity.
-
-Ask how many workers the user wants. Wait for approval before dispatch. No fixed or default worker count.
+Choose [worker concurrency](../rules/planning.md) within user limits. Record responsibilities, ownership, dependencies and capacity for verification and speed tests.
 
 ## 2. Persistent goal
 
 Before dispatch, create a project-specific persistent `/goal` containing:
 - Objective and completion criteria.
 - Reference paths, order, grouped views and special requirements.
-- Approved workers, responsibilities and temporary agents.
+- Worker responsibilities, temporary agents and any user limits.
 - Tool design, speed metrics, verification and reporting.
 - Protected files, authorized branches and project-specific limits.
 
@@ -44,7 +37,7 @@ Lead coordinates; never implements or builds.
 
 Match targets sequentially. Multiple views of one subject form one target; every required view must pass.
 
-Assign workers missing abilities, not regions of a target. Agree on shared interfaces, names and measurements first. Use the fewest suitable workers within the approved allocation; reuse owners and isolate paths and resources. Keep supporting tracks separate.
+Assign each worker a missing ability. Agree on shared interfaces, names and measurements first. Reuse owners and isolate paths and resources. Keep supporting tracks separate.
 
 Investigate stalls immediately. Before replacing an owner, require a pushed handover: completed work, next action, failed attempts, traps and commands.
 
@@ -71,7 +64,7 @@ Reject output changes that neither demonstrate a new ability nor reduce the effo
 
 After every three new abilities and before target acceptance, a fresh worker with only the tool and docs recreates part of an unseen reference within a fixed time (default 30 minutes).
 
-Use approved capacity. Measure fidelity, typed values, lines, attempts and elapsed time on comparable workloads. Reduce effort without sacrificing fidelity.
+Stay within user limits. Measure fidelity, typed values, lines, attempts and elapsed time on comparable workloads. Reduce effort without sacrificing fidelity.
 
 If improvement stalls, fix the largest measured bottleneck first, including tool usability, generation, builds or verification.
 
@@ -79,7 +72,7 @@ Keep results outside final output. Archive temporary agents after preserving evi
 
 ## 6. Integration and review
 
-- Integrate reviewed improvements in an isolated worktree. Separate tool and output diffs; reject output-only tuning and shortcuts.
+- Integrate improvements in an isolated worktree before [batch review](../roles/lead.md#review--integrate). Separate tool and output diffs and reject output-only tuning and shortcuts.
 - Runner gates immutable snapshots. Push only passing SHAs to the authorized work branch. Name baseline failures; never hide regressions.
 - Workers continue independent work during checks.
 - Lead compares the integrated result independently, whole, enlarged and from every required view.

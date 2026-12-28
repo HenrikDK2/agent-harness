@@ -110,7 +110,7 @@ Preserve intended behavior, release optimization, quality and existing checks. R
 
 ## 3. Review and verify
 
-- Independent [reviewers](../roles/reviewer.md) deeply audit every immutable candidate against the code rules, migrated consumers, removals, architectural boundaries and equivalence.
+- Use [batch review](../roles/lead.md#review--integrate) to audit code rules, migrated consumers, removals, architectural boundaries and equivalence.
 - Complete the entire review before issuing a verdict. Never stop at the first reject. Trace adjacent code, matching siblings and failure paths; report all findings together.
 - Reject new code-rule or integrity violations, regressions, missing evidence, unsupported gains and incomplete migrations.
 - Return fixes to the same owner where appropriate. Re-review prior fixes and new risks without repeating unchanged work.
