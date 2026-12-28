@@ -4,7 +4,7 @@ Run **only on user-requested optimization** (broad, area, or multi-subsystem). R
 
 Web queries name the exact domain/subsystem only — never project names, capture numbers, personal details, or internal paths.
 
-- **Dispatch first** (parallel with profiling, before writing code): a `scout` (`band: 4 (sota-audit)`, `#xhigh`) runs Phase 1; then a read-only auditor (`worker`, same band) runs Phase 2.
+- **Dispatch first** (parallel with profiling, before writing code): a `scout` runs Phase 1; then a read-only auditor (`worker`) runs Phase 2. Choose each subtask's band by its actual risk.
 - **Phase 1 — Online research (before reading repo code):** search primary sources, papers, kernel/driver/runtime docs, and peer implementations for unused techniques across RAM, CPU, GPU/VRAM, I/O, and latency.
 - **Phase 2 — Codebase audit (read-only):** compare current code against Phase 1 techniques and profiling data.
 - **Output to `lead`:** skip already-solid techniques; list missing/suboptimal ones grouped by Latency, CPU, GPU/VRAM, and RAM/I/O with `file:line`, current vs. SOTA approach, expected impact, risk/invariants, and proving check.
