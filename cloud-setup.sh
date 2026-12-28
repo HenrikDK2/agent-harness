@@ -71,7 +71,7 @@ cat > "$HOME/.gemini/config/hooks.json" <<EOF
 EOF
 
 # Codex / generic ~/.agents
-mkdir -p "$HOME/.agents/skills" "$HOME/.codex"
+mkdir -p "$HOME/.agents/skills"
 ln -sfn "$H/skills/grill-me" "$HOME/.agents/skills/grill-me"
 cat > "$HOME/.agents/hooks.json" <<EOF
 {
@@ -80,9 +80,85 @@ cat > "$HOME/.agents/hooks.json" <<EOF
   }
 }
 EOF
-cat > "$HOME/.codex/AGENTS.md" <<EOF
-Before starting, read in full: \`$H/docs/agents/rules/shared.md\`, \`$H/docs/agents/roles/lead.md\`, \`$H/docs/agents/rules/planning.md\`, \`$H/docs/agents/rules/token-quality.md\`, and \`$H/docs/agents/providers/openai.md\`.
-Use \`agent read\`, \`agent find\`, and \`agent outline\` for bounded lookups.
-EOF
+
+# Install before Codex opens the session. Some Cloud hosts start at a multi-repo root.
+python3 -I - "$H" "${CODEX_HOME:-$HOME/.codex}" <<'PY'
+import os
+from pathlib import Path
+import stat
+import sys
+import tempfile
+
+docs = Path(sys.argv[1]) / "docs/agents"
+begin = "<!-- agent-harness:begin -->"
+end = "<!-- agent-harness:end -->"
+lookups = "Use `agent read`, `agent find`, and `agent outline` for bounded lookups."
+legacy = (f"Before starting, read in full: `{docs}/rules/shared.md`, `{docs}/roles/lead.md`, "
+          f"`{docs}/rules/planning.md`, `{docs}/rules/token-quality.md`, and `{docs}/providers/openai.md`.\n{lookups}\n")
+bootstrap = f"""{begin}
+## Agent harness
+The top-level agent defaults to lead. A delegated agent follows its assigned role only.
+Before task work, run `agent harness doctor`. Read these files in full under `{docs}`:
+- Everyone reads `rules/shared.md`.
+- Lead reads `roles/lead.md`, `rules/planning.md`, `rules/token-quality.md`, `providers/openai.md` and `rules/cloud.md`.
+- Delegated agents read their own `roles/<role>.md` and required checklists. Do not restart lead dispatch.
+Then read the target project's `AGENTS.md` and applicable overlays. {lookups}
+
+### Lead only
+Coordinate. Never implement, edit code, scripts or docs, or run task tests yourself.
+Use subagents. Check available providers and models, send a scout first, then group work and select bands.
+Assign implementation to workers, independent review to a fresh reviewer and the final gate to a runner.
+If delegation is unavailable, report `BLOCKED` instead of doing their work.
+{end}"""
+
+
+def install(directory):
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / "AGENTS.md"
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        info = None
+    if info and not stat.S_ISREG(info.st_mode):
+        print(f"Skipping {path}: expected a regular file", file=sys.stderr)
+        return
+    old = ""
+    if info:
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as source:
+            if not os.path.samestat(info, os.fstat(source.fileno())):
+                raise SystemExit(f"{path} changed during setup")
+            old = source.read().decode()
+    if begin in old or end in old:
+        lines = old.splitlines()
+        if (old.count(begin) != 1 or old.count(end) != 1 or begin not in lines or end not in lines
+                or old.index(begin) > old.index(end)):
+            raise SystemExit(f"Repair ambiguous agent-harness markers in {path} before rerunning setup")
+        new = old[:old.index(begin)] + bootstrap + old[old.index(end) + len(end):]
+    else:
+        new = bootstrap + "\n" + old.removeprefix(legacy)
+    if old == new:
+        return
+    with tempfile.NamedTemporaryFile(dir=directory, delete=False) as staged:
+        try:
+            staged.write(new.encode())
+            staged.flush()
+            if info:
+                os.fchmod(staged.fileno(), stat.S_IMODE(info.st_mode))
+            os.fsync(staged.fileno())
+            if info:
+                current = path.lstat()
+                if not os.path.samestat(info, current) or current.st_ctime_ns != info.st_ctime_ns:
+                    raise SystemExit(f"{path} changed during setup")
+                os.replace(staged.name, path)
+            else:
+                os.link(staged.name, path)
+        finally:
+            Path(staged.name).unlink(missing_ok=True)
+
+
+install(Path(sys.argv[2]))
+if Path.cwd() == Path("/workspace"):
+    install(Path.cwd())
+PY
 
 "$H/bin/agent" harness doctor

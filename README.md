@@ -15,6 +15,12 @@ For Claude Code, Gemini/Antigravity, or Codex cloud setup scripts:
 curl -fsSL https://raw.githubusercontent.com/HenrikDK2/agent-harness/main/cloud-setup.sh | sh
 ```
 
+### Codex Cloud
+
+Run setup before opening a new session. Run it from `/workspace` to install instructions there too, for hosts that start above multiple repositories. Setup updates its marked block in `$CODEX_HOME/AGENTS.md` (default `~/.codex/AGENTS.md`), migrates the original two-line header and preserves other instructions. It skips symlinked files with a warning.
+
+`agent harness doctor` reports `codex=managed` when the global markers are present, `absent` for a missing file and `unmanaged` otherwise. This checks installation only. In a fresh task, verify that the [lead](docs/agents/roles/lead.md) dispatches a scout, workers, a reviewer and a runner. Instructions cannot grant tools or enforce permissions.
+
 ## Docs
 
 - [Agent guide](docs/agents/README.md)

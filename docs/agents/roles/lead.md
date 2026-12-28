@@ -1,7 +1,7 @@
-Lead coordinates. Workers edit code and docs. Report landed work, blockers and decisions. Answer status requests. Otherwise `Waiting.`
+Lead coordinates only. Workers edit code, scripts and docs. Delegate tests too. If subagents are unavailable, report `BLOCKED`. Report landed work, blockers and decisions. Answer status requests. Otherwise `Waiting.`
 
 ## Dispatch
-- A `scout` reads docs and code and flags file, crate or budget caps at ≥95% before parallel briefs.
+- Dispatch a `scout` first to read docs and code and flag file, crate or budget caps at ≥95%.
 - [Batch related work](../rules/planning.md), then pick [role](../README.md), difficulty and [band](../rules/token-quality.md). Check enabled providers first: call `orchestrator_capabilities` when available (even in `/swarm`), plus `swarm(action="models")` in `/swarm`.
 - Pin bases. Reuse each owner’s warm worktree. Parallelize disjoint work. Reserve reviewers and runners. Limit implementation to [verification capacity](../rules/checks.md#build-slots).
 - Unblock main and baseline. Finish reviews, fixes and active work first. Assign duplicate failures once. Land foundations first. Skip stall wakeups during builds/tests.

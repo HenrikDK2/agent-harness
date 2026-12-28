@@ -223,17 +223,26 @@ class AgentCliTests(unittest.TestCase):
         self.assertEqual(run_guard(json.dumps({"tool_name": "Read", "tool_input": {"file_path": "a"}})).returncode, 0)
         self.assertEqual(run_guard("{not json").returncode, 0)
 
-    def test_cloud_setup_script(self):
+    def cloud_setup(self, *, cwd=None, codex_home="", success=True):
         env = dict(
             os.environ,
             HOME=str(self.dir),
+            CODEX_HOME=str(codex_home),
             XDG_CONFIG_HOME=str(self.dir / ".config"),
             HARNESS_REPO=str(ROOT.resolve()),
             GIT_ALLOW_PROTOCOL="file",
             AGENT_HARNESS_NO_SYNC="1",
         )
-        res = subprocess.run(["sh", str(ROOT / "cloud-setup.sh")], cwd=str(self.dir), capture_output=True, text=True, env=env)
-        self.assertEqual(res.returncode, 0, res.stderr)
+        # Isolate host paths even when running as root.
+        setup = (ROOT / "cloud-setup.sh").read_text()
+        setup = setup.replace("/usr/local/bin", str(self.dir / "system-bin"))
+        setup = setup.replace("/workspace", str(self.dir / "workspace"))
+        res = subprocess.run(["sh"], input=setup, cwd=cwd or self.dir, capture_output=True, text=True, env=env)
+        self.assertEqual(res.returncode == 0, success, res.stderr)
+        return res
+
+    def test_cloud_setup_script(self):
+        self.cloud_setup()
         self.assertTrue((self.dir / ".local/bin/agent").is_symlink())
         settings = json.loads((self.dir / ".claude/settings.json").read_text(encoding="utf-8"))
         self.assertEqual(settings["autoCompactWindow"], 400000)
@@ -243,7 +252,74 @@ class AgentCliTests(unittest.TestCase):
         self.assertTrue((self.dir / ".gemini/config/hooks.json").is_file())
         self.assertTrue((self.dir / ".agents/skills/grill-me/SKILL.md").is_file())
         self.assertTrue((self.dir / ".agents/hooks.json").is_file())
-        self.assertTrue((self.dir / ".codex/AGENTS.md").is_file())
+        self.assertFalse((self.dir / "AGENTS.md").exists())
+        text = (self.dir / ".codex/AGENTS.md").read_text()
+        for rule in ("top-level agent defaults to lead", "Delegated agents read their own",
+                     "agent harness doctor", "### Lead only", "Never implement", "run task tests yourself",
+                     "Use subagents", "send a scout first", "select bands", "workers",
+                     "fresh reviewer", "runner", "BLOCKED", "AGENTS.md"):
+            self.assertIn(rule, text)
+        docs = self.dir / ".config/agent-harness/docs/agents"
+        self.assertIn(str(docs), text)
+        for page in ("rules/shared.md", "rules/planning.md", "rules/token-quality.md",
+                     "roles/lead.md", "providers/openai.md", "rules/cloud.md"):
+            self.assertIn(page, text)
+            self.assertTrue((docs / page).is_file())
+
+    def test_cloud_codex_rerun(self):
+        workspace = self.dir / "workspace"
+        workspace.mkdir()
+        local = workspace / "AGENTS.md"
+        custom = b"Custom instructions\r\nLast line"
+        local.write_bytes(custom)
+        home = self.dir / "codex home"
+        home.mkdir()
+        global_file = home / "AGENTS.md"
+        docs = self.dir / ".config/agent-harness/docs/agents"
+        global_file.write_text(
+            f"Before starting, read in full: `{docs}/rules/shared.md`, `{docs}/roles/lead.md`, "
+            f"`{docs}/rules/planning.md`, `{docs}/rules/token-quality.md`, and `{docs}/providers/openai.md`.\n"
+            "Use `agent read`, `agent find`, and `agent outline` for bounded lookups.\n"
+        )
+        self.cloud_setup(cwd=workspace, codex_home=home)
+        self.assertFalse((self.dir / ".codex/AGENTS.md").exists())
+        block = global_file.read_bytes()
+        self.assertEqual(block.count(b"roles/lead.md"), 1)
+        self.assertEqual(local.read_bytes(), block + custom)
+        local.write_bytes(b"Prefix\n" + block.replace(b"Use subagents", b"Outdated") + custom)
+        self.cloud_setup(cwd=workspace, codex_home=home)
+        self.assertEqual(global_file.read_bytes(), block)
+        self.assertEqual(local.read_bytes(), b"Prefix\n" + block + custom)
+        doctor = run_agent("harness", "doctor", cwd=workspace, env={"CODEX_HOME": str(home)})
+        self.assertIn("codex=managed", doctor.stdout)
+
+    def test_cloud_codex_unmanaged(self):
+        home = self.dir / ".codex"
+        home.mkdir()
+        path = home / "AGENTS.md"
+
+        def status(expected):
+            doctor = run_agent("harness", "doctor", cwd=self.dir, env={"CODEX_HOME": "", "HOME": str(self.dir)})
+            self.assertEqual(doctor.returncode, 0, doctor.stderr)
+            self.assertIn(f"codex={expected}", doctor.stdout)
+
+        status("absent")
+        broken = "<!-- agent-harness:begin -->\nInstructions\n"
+        path.write_text(broken)
+        status("unmanaged")
+        self.assertIn("ambiguous", self.cloud_setup(success=False).stderr)
+        self.assertEqual(path.read_text(), broken)
+        target = self.dir / "personal"
+        path.rename(target)
+        path.symlink_to(target)
+        self.assertIn("Skipping", self.cloud_setup().stderr)
+        self.assertTrue(path.is_symlink())
+        self.assertEqual(target.read_text(), broken)
+        path.unlink()
+        os.mkfifo(path)
+        status("unmanaged")
+        self.assertIn("Skipping", self.cloud_setup().stderr)
+        self.assertTrue(path.is_fifo())
 
     def test_harness_check_paths(self):
         good = self.dir / "good.md"

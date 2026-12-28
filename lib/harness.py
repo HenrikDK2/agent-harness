@@ -385,6 +385,20 @@ def _doctor_path_files(work_root, in_harness_repo):
     return found
 
 
+def _codex_status(home):
+    directory = os.environ.get("CODEX_HOME") or os.path.join(home, ".codex")
+    try:
+        lines = _read_regular_text(os.path.join(directory, "AGENTS.md")).splitlines()
+    except FileNotFoundError:
+        return "absent"
+    except (OSError, ValueError):
+        return "unmanaged"
+    begin, end = "<!-- agent-harness:begin -->", "<!-- agent-harness:end -->"
+    if lines.count(begin) == lines.count(end) == 1 and lines.index(begin) < lines.index(end):
+        return "managed"
+    return "unmanaged"
+
+
 def _cmd_doctor(args):
     if args and args[0] in ("-h", "--help"):
         print("usage: agent harness doctor")
@@ -419,6 +433,7 @@ def _cmd_doctor(args):
         ("grill_me", os.path.join(home, ".agents", "skills", "grill-me")),
     )
     host_status = [f"{name}={'ok' if os.path.exists(p) else 'absent'}" for name, p in host_checks]
+    host_status.append(f"codex={_codex_status(home)}")
     print(f"global_hosts: {' '.join(host_status)}")
 
     print(f"tools: rg={'ok' if shutil.which('rg') else 'missing'}")
