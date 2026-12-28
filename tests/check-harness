@@ -212,6 +212,8 @@ quality_md_text = (root / "docs/agents/rules/token-quality.md").read_text(encodi
 reviewer_routing = quality_md_text.partition("## 2. Reviewer routing")[2].split("\n## ", 1)[0]
 openai_md_text = (root / "docs/agents/providers/openai.md").read_text(encoding="utf-8")
 audit_md_text = (root / "docs/agents/checklists/sota-audit.md").read_text(encoding="utf-8")
+if "#xhigh" in audit_md_text or "band: 4 (sota-audit)" in audit_md_text:
+    errors.append("SOTA audit must not force a band or xhigh effort")
 bands_text = quality_md_text.partition("## 1. Bands")[2].split("\n## ", 1)[0]
 if "#xhigh" in bands_text:
     errors.append("band definitions must not force xhigh effort")
@@ -219,8 +221,6 @@ efforts = re.findall(r"(?m)^\|\s*([1-6])\s*\|\s*`openai/[^`#]+#([^`]+)`\s*\|", o
 if sorted(efforts) != [(str(band), effort) for band, effort in enumerate(
         ("medium", "medium", "medium", "high", "medium", "xhigh"), 1)]:
     errors.append("OpenAI bands must use medium, medium, medium, high, medium, xhigh effort")
-if "#xhigh" in audit_md_text or "band: 4 (sota-audit)" in audit_md_text:
-    errors.append("SOTA audit must not force a band or xhigh effort")
 if "provider's band mapping for reviewer model and effort" not in reviewer_routing:
     errors.append("reviewer model and effort must use the provider's risk-band mapping")
 if "Skip reviewer dispatch and record `EXEMPT` with reason and direct proof" not in lead_md_text:
@@ -260,6 +260,9 @@ for prov in ("anthropic.md", "google.md", "openai.md"):
             errors.append(f"provider table missing band {band}: {p}")
 
 # Quiet rule exists as one clean line in shared.md
+shared_text = (root / "docs/agents/rules/shared.md").read_text(encoding="utf-8")
+if "[optimization.md](optimization.md)" not in shared_text:
+    errors.append("shared rules must link to optimization guidance")
 rules = [l for l in (root / "docs/agents/rules/shared.md").read_text(encoding="utf-8").splitlines() if l.startswith("- **Quiet:** ")]
 if len(rules) != 1 or set(rules[0]) & set('"\\\t'):
     errors.append(f"shared.md needs one '- **Quiet:** ' line without quotes, backslashes or tabs: {rules}")

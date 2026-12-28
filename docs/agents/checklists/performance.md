@@ -15,7 +15,7 @@ Every claim needs measured numbers; every item needs a test or metric.
 - Compare with base only with briefed metric and baseline (report units, baseline, candidate, delta, pass). Pin base/candidate SHAs and match hardware, build, settings, and warmup.
 - Run changed tests twice in parallel under load; flag any `>=1 s`.
 
-[Scouts](../roles/scout.md) only for missing facts (never project names/internal paths). [SOTA audit](sota-audit.md) only on user-requested optimization.
+[Scouts](../roles/scout.md) only for missing facts (never project names/internal paths). See [performance research](sota-audit.md) when relevant.
 
 ## Lock-in & regression protection
 1. **Executable guards:** CI tests for allocations, I/O, work/copy counts, flat scaling, and lock-free paths; warm-runner A/B benchmarks when locked hot paths change.
