@@ -8,9 +8,9 @@ MAX_MATCHES=100
 
 usage() {
     printf '%s\n' 'usage: agent CMD ...' \
-        '  files [PATH...] [-g GLOB]' \
+        '  files [PATH...] [-u] [-g GLOB]' \
         '  read FILE [A-B] | read FILE:A-B OTHER:C-D' \
-        '  find REGEX [PATH...] [-i -F -w -l -C N -g GLOB]' \
+        '  find REGEX [PATH...] [-i -F -w -l -u -C N -g GLOB]' \
         '  outline FILE...' \
         '  harness guard' \
         '  harness check [DIR]' \
@@ -20,10 +20,10 @@ usage() {
 read_usage='agent read FILE [A-B] | read FILE:A-B OTHER:C-D'
 case ${1-}:${2-}:$# in
     files:-h:2 | files:--help:2)
-        printf '%s\n' 'agent files [PATH...] [-g GLOB]' '  Example: agent files src/ -g '\''*.py'\'''
+        printf '%s\n' 'agent files [PATH...] [-u] [-g GLOB]' '  Example: agent files src/ -g '\''*.py'\'''
         exit 0 ;;
     find:-h:2 | find:--help:2)
-        printf '%s\n' 'agent find REGEX [PATH...] [-i -F -w -l -C N -g GLOB]' '  Example: agent find -e TODO -e FIXME src/'
+        printf '%s\n' 'agent find REGEX [PATH...] [-i -F -w -l -u -C N -g GLOB]' '  Example: agent find -e TODO -e FIXME src/'
         exit 0 ;;
     outline:-h:2 | outline:--help:2)
         printf '%s\n' 'agent outline FILE...' '  Example: agent outline README.md lib/harness.py'
@@ -473,6 +473,7 @@ case $cmd in
         before=0
         after=0
         counts=0
+        no_ignore=0
         if command -v rg >/dev/null 2>&1; then have_rg=1; glob_flag='-g '; else have_rg=0; glob_flag=--include=; fi
         left=$#
         # Options are the few that rg and grep share. Anything else first is the pattern.
@@ -501,17 +502,19 @@ case $cmd in
                     case $arg in -A*) after=$value ;; -B*) before=$value ;; *) after=$value; before=$value ;; esac
                     continue
                     ;;
-                -*[!EFHIRchilnrw]* | -) ;;
+                -*[!EFHIRchilnrwu]* | -) ;;
                 -*)
                     # Grouped as in grep. Those not named here are what find does anyway.
                     case $arg in *i*) flags="$flags -i" ;; esac
                     case $arg in *F*) flags="$flags -F" ;; esac
                     case $arg in *w*) flags="$flags -w" ;; esac
                     case $arg in *[cl]*) counts=1 ;; esac
+                    case $arg in *u*) no_ignore=1 ;; esac
                     continue
                     ;;
             esac
             case $arg in
+                --no-ignore) no_ignore=1; continue ;;
                 --glob | --include | --path | --scope)
                     if [ -z "$pattern$patterns" ] && [ "$left" -lt 2 ]; then
                         pattern=$arg
@@ -566,7 +569,7 @@ case $cmd in
                 set -- "$@" "$arg"
             else
                 case $arg in
-                    -*) echo "agent: unsupported option: $arg; find takes -e PATTERN -i -F -w -l -A N -B N -C N -g GLOB" >&2; exit 2 ;;
+                    -*) echo "agent: unsupported option: $arg; find takes -e PATTERN -i -F -w -l -u -A N -B N -C N -g GLOB" >&2; exit 2 ;;
                     *[\*\?]*) add_glob "${arg#./}" ;;
                     *) missed=1; missing path "$arg" ;;
                 esac
@@ -857,14 +860,16 @@ case $cmd in
             case $glob in *[/{]* | !*) echo "agent: without rg, -g takes a file name pattern such as *.py" >&2; exit 2 ;; esac
         fi
         # $flags holds only the fixed words above, so it may split.
+        rg_extra=
+        [ "$no_ignore" -eq 1 ] && rg_extra="--no-ignore"
         search_input() {
             if [ "$have_rg" -eq 1 ]; then
                 # Sorted output keeps identical calls identical; parallel traversal does not.
                 if [ -n "$single" ]; then
-                    eval 'exec rg --no-config $flags -n --no-filename --no-heading --column --color=never '"$patterns"' "$@" 2>"$errf"'
+                    eval 'exec rg --no-config $flags $rg_extra -n --no-filename --no-heading --column --color=never '"$patterns"' "$@" 2>"$errf"'
                 else
                     # --binary: a match behind a NUL byte is named, not dropped.
-                    eval 'exec rg --no-config $flags -n --heading --column --sort=path --hidden --binary '"$globs"' -g "!.git" --color=never '"$patterns"' "$@" 2>"$errf"'
+                    eval 'exec rg --no-config $flags $rg_extra -n --heading --column --sort=path --hidden --binary '"$globs"' -g "!.git" --color=never '"$patterns"' "$@" 2>"$errf"'
                 fi
             else
                 # A NUL ends each path, so a name such as a:7:b stays whole. Not every awk can read NUL.
@@ -933,7 +938,7 @@ case $cmd in
         if [ "$find_rc" -ne 0 ]; then
             if [ "$find_rc" -eq 1 ]; then
                 if [ -n "$single" ]; then echo "agent: no matches" >&2
-                else echo "agent: no matches; files Git ignores are skipped unless named" >&2; fi
+                else echo "agent: no matches; gitignored files skipped (pass -u or explicit path)" >&2; fi
                 if [ -n "${pattern-}" ] && [ -e "$pattern" ] && { [ $# -eq 0 ] || { [ $# -eq 1 ] && [ "$1" = "." ]; }; }; then
                     echo "note: '$pattern' is an existing path; usage: agent find REGEX [PATH...]" >&2
                 fi
@@ -1323,6 +1328,7 @@ case $cmd in
         ;;
     files)
         globs=''
+        no_ignore=0
         set -- "$@" --
         paths_done=0
         while [ $# -gt 0 ]; do
@@ -1333,6 +1339,9 @@ case $cmd in
                 break
             fi
             case $arg in
+                -u|--no-ignore)
+                    no_ignore=1
+                    ;;
                 -g|--glob)
                     [ $# -gt 0 ] || { echo "agent files: missing argument for $arg" >&2; exit 2; }
                     quote_word "$1"
@@ -1355,14 +1364,45 @@ case $cmd in
         if [ $# -eq 0 ]; then
             set -- .
         fi
+        # Allow explicitly named paths under target/, node_modules/, or __pycache__/ without needing -u.
+        skip_target=1
+        skip_node=1
+        skip_pycache=1
+        for p in "$@"; do
+            case "/$p/" in
+                */target/*) skip_target=0; no_ignore=1 ;;
+            esac
+            case "/$p/" in
+                */node_modules/*) skip_node=0; no_ignore=1 ;;
+            esac
+            case "/$p/" in
+                */__pycache__/*) skip_pycache=0; no_ignore=1 ;;
+            esac
+        done
+        if [ "$no_ignore" -eq 1 ]; then
+            rg_ignore_opts="--no-ignore"
+        else
+            rg_ignore_opts=""
+        fi
         if command -v rg >/dev/null 2>&1; then
+            rg_excl="--glob '!.git/'"
+            if [ "$no_ignore" -eq 0 ]; then
+                [ "$skip_pycache" -eq 1 ] && rg_excl="$rg_excl --glob '!__pycache__/'"
+                [ "$skip_node" -eq 1 ] && rg_excl="$rg_excl --glob '!node_modules/'"
+                [ "$skip_target" -eq 1 ] && rg_excl="$rg_excl --glob '!target/'"
+            fi
             if [ -n "$globs" ]; then
-                eval "set -- --files --glob '!.git/' --glob '!__pycache__/' --glob '!node_modules/' --glob '!target/' $(for g in $globs; do printf ' --glob %s' "$g"; done) -- \"\$@\""
+                eval "set -- --files $rg_ignore_opts $rg_excl $(for g in $globs; do printf ' --glob %s' "$g"; done) -- \"\$@\""
             else
-                set -- --files --glob '!.git/' --glob '!__pycache__/' --glob '!node_modules/' --glob '!target/' -- "$@"
+                eval "set -- --files $rg_ignore_opts $rg_excl -- \"\$@\""
             fi
             raw_list=$(rg "$@" 2>/dev/null | LC_ALL=C sort || true)
         else
+            if [ "$no_ignore" -eq 1 ]; then
+                prune_expr="-name .git"
+            else
+                prune_expr="-name .git -o -name __pycache__ -o -name node_modules -o -name target"
+            fi
             if [ -n "$globs" ]; then
                 find_glob_expr=""
                 for g in $globs; do
@@ -1372,11 +1412,9 @@ case $cmd in
                         find_glob_expr="-name $g"
                     fi
                 done
-                raw_list=$(eval "find \"\$@\" \\( -name .git -o -name __pycache__ -o -name node_modules -o -name target \\) -prune -o -type f \\( $find_glob_expr \\) -print" 2>/dev/null | sed 's|^\./||' | LC_ALL=C sort || true)
+                raw_list=$(eval "find \"\$@\" \\( $prune_expr \\) -prune -o -type f \\( $find_glob_expr \\) -print" 2>/dev/null | sed 's|^\./||' | LC_ALL=C sort || true)
             else
-                raw_list=$(find "$@" \
-                    \( -name .git -o -name __pycache__ -o -name node_modules -o -name target \) -prune -o \
-                    -type f -print 2>/dev/null | sed 's|^\./||' | LC_ALL=C sort || true)
+                raw_list=$(eval "find \"\$@\" \\( $prune_expr \\) -prune -o -type f -print" 2>/dev/null | sed 's|^\./||' | LC_ALL=C sort || true)
             fi
         fi
         printf '%s\n' "$raw_list" | awk -v max_lines="$MAX_LINES" -v max_bytes="$MAX_BYTES" '

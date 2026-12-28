@@ -54,6 +54,35 @@ class AgentCliTests(unittest.TestCase):
         self.assertEqual(hint.returncode, 1)
         self.assertIn("usage: agent find REGEX [PATH...]", hint.stderr)
 
+    def test_find_and_files_gitignored_no_ignore(self):
+        repo = self.dir / "igrepo"
+        repo.mkdir()
+        subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+        (repo / ".gitignore").write_text("target/\n")
+        sub = repo / "target/clean-renderer"
+        sub.mkdir(parents=True)
+        (sub / "render.rs").write_text("fn clean_draw() {}\n")
+
+        skipped = run_agent("find", "clean_draw", cwd=repo)
+        self.assertEqual(skipped.returncode, 1)
+        self.assertIn("-u", skipped.stderr)
+
+        found_u = run_agent("find", "-u", "clean_draw", cwd=repo)
+        self.assertEqual(found_u.returncode, 0, found_u.stderr)
+        self.assertIn("target/clean-renderer/render.rs", found_u.stdout)
+
+        found_explicit = run_agent("find", "clean_draw", "target/clean-renderer", cwd=repo)
+        self.assertEqual(found_explicit.returncode, 0, found_explicit.stderr)
+        self.assertIn("render.rs", found_explicit.stdout)
+
+        files_explicit = run_agent("files", "target/clean-renderer", cwd=repo)
+        self.assertEqual(files_explicit.returncode, 0, files_explicit.stderr)
+        self.assertIn("target/clean-renderer/render.rs", files_explicit.stdout)
+
+        files_u = run_agent("files", "-u", cwd=repo)
+        self.assertEqual(files_u.returncode, 0, files_u.stderr)
+        self.assertIn("target/clean-renderer/render.rs", files_u.stdout)
+
     def test_outline_python(self):
         f = self.dir / "mod.py"
         f.write_text("class Foo:\n    def bar(self):\n        pass\n")

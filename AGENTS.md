@@ -1,6 +1,6 @@
 # Rules
 ## Commands
-- Inspect (400 lines / 8,000 bytes, batch, no rereads): `agent files [PATH]`, `agent find REGEX [PATH]`, `agent outline FILE`, `agent read FILE:A-B`.
+- Inspect (400 lines / 8,000 bytes, parallel, no rereads): `agent files [PATH]`, `agent find REGEX [PATH]`, `agent outline FILE`, `agent read FILE:A-B`.
 - Finish: run tests, `agent harness check DIR` (fix FAIL), `git status`, `git diff` once; rm scratch.
 
 ## NEVER
