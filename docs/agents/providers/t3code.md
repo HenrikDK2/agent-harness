@@ -5,7 +5,7 @@ Multi-provider host (`T3CODE_THREAD_ID`). Global skills live in `~/.agents/skill
 ## Multi-provider routing
 - Call `orchestrator_capabilities` once per thread before the first dispatch — even in `/swarm` — (again only after an error or user provider change) to inspect enabled `providers`, models, and effort `options` (`reasoningEffort` on `codex`, `effort` on `claudeAgent`, `thought_level` on `antigravity`).
 - Use enabled provider files to select the [work band](../rules/token-quality.md#1-bands) or [reviewer model and effort](../rules/token-quality.md#2-reviewer-routing).
-- Use the cheapest enabled band for `scout` and `runner`.
+- Use the cheapest enabled band for routine `scout` lookups and `runner` checks; choose other subtasks by their actual risk.
 - In `/swarm`, use `delegate_task` or select the routed model from `swarm(action="models")`.
 - Always pass explicit `target: { providerInstanceId, model, options }`. Report unavailable models rather than silently switching.
 

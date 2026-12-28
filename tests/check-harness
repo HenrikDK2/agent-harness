@@ -212,6 +212,9 @@ quality_md_text = (root / "docs/agents/rules/token-quality.md").read_text(encodi
 reviewer_routing = quality_md_text.partition("## 2. Reviewer routing")[2].split("\n## ", 1)[0]
 openai_md_text = (root / "docs/agents/providers/openai.md").read_text(encoding="utf-8")
 audit_md_text = (root / "docs/agents/checklists/sota-audit.md").read_text(encoding="utf-8")
+bands_text = quality_md_text.partition("## 1. Bands")[2].split("\n## ", 1)[0]
+if "#xhigh" in bands_text:
+    errors.append("band definitions must not force xhigh effort")
 efforts = re.findall(r"(?m)^\|\s*([1-6])\s*\|\s*`openai/[^`#]+#([^`]+)`\s*\|", openai_md_text)
 if sorted(efforts) != [(str(band), effort) for band, effort in enumerate(
         ("medium", "medium", "medium", "high", "medium", "xhigh"), 1)]:
