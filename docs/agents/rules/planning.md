@@ -4,9 +4,9 @@ Before branching or picking models:
 
 0. **Ground in docs.** For plans, designs, and `/grill-me` (skip tiny fixes), run one band 1 `scout` over `docs/README.md`, `docs/architecture/`, SDK cards, and code hits. Open plans with ≤3 lines: **Existing state** (`path:line`: reusable APIs, gaps/conflicts). Never ask what docs/code answer.
 1. **Inventory items.** Per item: affected code, behavior/repro, invariants, proving check. Reuse given paths/symbols; look up only gaps (`agent`, `git diff`). Never one `scout` per item.
-2. **Group related work.** Use decoupled crates or modules for features that share a state machine, design decision, files or costly test setup. Keep related tests and docs together. Package or priority alone is insufficient.
+2. **Batch related work.** Group features sharing state, design, files or costly setup. Keep modules decoupled. Include tests and docs. Package or priority alone is insufficient.
 3. **Assign disjoint paths.** List reserved paths (shared wiring, `Cargo.lock`, generated reference docs) and assign one owner to update them at integration. Keep producers and consumers under one owner or sequence them. Proceed with unrelated work while approvals are pending. Reuse per-area worktrees without CoW, assign GPU slots and use cloud VMs for more build capacity.
-4. **Worker concurrency.** Choose per batch based on independent work, coordination cost and verification capacity. Split by disjoint `owned_paths` or sequence. Isolate high-risk work (data loss, persistence, concurrency, security).
+4. **Parallelize independent work** within coordination and verification capacity. Sequence overlapping paths. Isolate high-risk work (data loss, persistence, concurrency, security).
 5. **Model last**, by [band](token-quality.md#1-bands).
 
 ## Goals

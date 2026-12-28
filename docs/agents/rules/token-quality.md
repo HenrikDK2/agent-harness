@@ -1,7 +1,7 @@
 # Token and quality rules
 
 ## 1. Bands
-Roles set instructions; bands set model and effort. Prefer a different worker provider where practical.
+Roles set instructions; bands set model and effort. Explicitly select both at dispatch; never inherit mismatched defaults. Prefer a different worker provider where practical.
 
 Choose each subtask's band, not its parent's band. Start at the lowest likely to pass. Ordinary validation, benchmarks, and checks use their own band; keywords alone do not promote them.
 - **1 (trivial):** lookups, inventories, checks, formatting, clean merges.

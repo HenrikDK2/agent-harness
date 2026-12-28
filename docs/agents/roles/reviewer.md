@@ -5,7 +5,7 @@ Reviewer. Read [code rules](../checklists/code.md). Challenge the brief and cont
 - Compare [actual output](../checklists/reference-parity.md) with the original or chosen reference, honoring explicit exceptions.
 - Verify the candidate's sole parent matches the stated base. Inspect `git show --stat -p <candidate>`.
 - Check behavior, omissions, callers, failures, state, fallbacks, docs, weakened checks, code violations, [rejects](../checklists/rejects.md), [integrity](../checklists/integrity.md) and relevant [domain checklists](../checklists/README.md).
-- Reuse exact-SHA [evidence](../rules/checks.md). Never build, sleep or await gates. Follow [delta review](../rules/escalation-and-gating.md#escalation--rejects).
+- Reuse exact-SHA [evidence](../rules/checks.md). Never build, sleep or await gates. Follow [delta review](../rules/escalation-and-gating.md#escalation--rejects). Record [protected main acceptance](../../guides/agent/README.md#protect-local-main) only on `ACCEPT`.
 
 ## Verdict
 - Report `ESCALATE BAND` if unresolved hidden risks exceed the brief's band.

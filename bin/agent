@@ -14,7 +14,11 @@ usage() {
         '  harness sync [--json|--subagent] [dir]' \
         '  harness guard' \
         '  harness doctor' \
-        '  harness check-paths [FILE...]'
+        '  harness check-paths [FILE...]' \
+        '  harness landing install GATE' \
+        '  harness landing accept FULL_SHA REVIEW_ID' \
+        '  harness landing gate FULL_SHA' \
+        '  harness landing land FULL_SHA'
 }
 
 read_usage='agent read FILE [A-B] | read FILE:A-B OTHER:C-D'
@@ -1327,6 +1331,10 @@ case $cmd in
             esac
         done
         case $self in */*) here=$(cd "${self%/*}" && pwd) ;; *) here=$(pwd) ;; esac
+        if [ "${1-}" = landing ]; then
+            shift
+            exec python3 -IB "$here/../lib/landing.py" "$@"
+        fi
         exec python3 -IB "$here/../lib/harness.py" "$@"
         ;;
     *)

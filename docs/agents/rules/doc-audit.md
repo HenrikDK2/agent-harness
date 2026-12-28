@@ -1,6 +1,6 @@
 # Documentation policy
 
-Run `tests/check-harness` (harness repo) or `<project-gate>` (consuming repos) first. Apply the [batch review and exemption rules](../roles/lead.md#review--integrate). After workflow changes or at milestones, check accuracy, clarity, duplication and missing requirements.
+Apply the [batch review rules](../roles/lead.md#review--integrate). Include `tests/check-harness` (harness repo) or `<project-gate>` (consuming repos) in the final gate. After workflow changes or at milestones, check accuracy, clarity, duplication and missing requirements.
 
 ## Writing
 - Write plainly for humans: what it does, why it matters, and how to use it.
