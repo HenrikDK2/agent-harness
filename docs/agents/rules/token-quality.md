@@ -1,19 +1,19 @@
 # Token and quality rules
 
 ## 1. Bands
-Roles set instructions. Bands set model and effort. Prefer a worker provider different from the lead's where practical.
+Roles set instructions; bands set model and effort. Prefer a different worker provider where practical.
 
-Start at the lowest band expected to pass first try. Go higher for hidden risks.
+Choose each subtask's band, not its parent's band. Start at the lowest likely to pass. Ordinary validation, benchmarks, and checks use their own band; keywords alone do not promote them.
 - **1 (trivial):** lookups, inventories, checks, formatting, clean merges.
 - **2 (easy, check-verified):** renames, splits, migrations, lint/docs batches, small tested fixes.
 - **3 (normal):** features, known-symptom bugs, refactors, claim disproof.
-- **4 (hard / hidden-risk):** `ambiguous`, `sprawling`, `security`, `persistence`, `concurrency`, `crafted-input`, `perceptual-ref`, [`sota-audit`](../checklists/sota-audit.md) (`#xhigh`).
-- **5 (extreme, band 4 likely fails):** multiple band 4 risks; lock-free/numeric/protocol/recovery code tests cannot prove; coupled subsystem redesigns.
+- **4 (hard / hidden-risk):** `ambiguous`, `sprawling`, `security`, `persistence`, `concurrency`, `crafted-input`, `perceptual-ref`.
+- **5 (extreme, band 4 likely fails):** multiple band 4 risks; lock-free/numeric/protocol/recovery code tests cannot prove; coupled redesigns.
 - **6 (escalated):** band 5 failed and reviewer proved why (`band: 6 (failed-5)`).
 
-- **Risk beats cost:** any band 4 tag requires band 4+ (**security always runs at high**). File count sets batching, never band.
-- **Escalate +1 band** only on judgment failure. First clear reject: same owner. Unclear brief: fix the brief.
-- Follow-ups, merges, and lint drop back to their own band.
+- Actual band 4 risks require band 4+ (**security always runs at high**). File count sets batching, never band.
+- **Escalate +1** only for judgment failure. First clear reject: same owner. Fix unclear briefs.
+- Follow-ups, merges, and lint use their own band.
 
 ## 2. Reviewer routing
 
