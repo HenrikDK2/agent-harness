@@ -9,16 +9,16 @@ Find the best solution by talking. The user knows what they want and what they d
 
 The topic is what comes after `/grill-me`. If nothing does, take it from the conversation. If that is unclear too, ask for it in one line.
 
-## Before every question: read the current docs
+## Before every question: know what is there
 
-Do this directly (no subagents) before the first question, and again each time the talk moves to a new part of the topic. Never skip it because you think you know.
+Do this yourself before the first question, and again each time the talk moves to a new part of the topic. Never skip it because you think you know.
 
-1. **Open the index** of the project's documents and list the pages that could touch this part. Search for the thing itself and for the job it does: what the project already has may carry a name of its own.
-2. **Read those pages in full**, not only their titles or search hits. A page you saw in a list and did not open counts as not read. Include earlier decisions, specs and what was turned down.
-3. **Check in the code** that what the page says is built and in use. Documents can be behind.
-4. **Fit the options to what exists.** If the project already has a tool for this, start from it: say its name, what it does today and what it lacks. Never offer an option that ignores it, or that a decision already ruled out, without saying so.
+1. **Find what exists** about this part: documents, notes, earlier decisions, the thing itself. Search for its name and for the job it does, as it may go by another name.
+2. **Read it in full**, not only titles or search hits. Include what was turned down, and why.
+3. **Check that it is true today.** Descriptions can be behind.
+4. **Fit the options to it.** Start from what is there: its name, what it does, what it lacks. Never offer an option that ignores it, or that a decision already ruled out, without saying so.
 
-Say in one line what you found, with the names the project uses. If you found nothing, say that you looked.
+Say in one line what you found. If nothing exists, say that you looked, and use what you know or can look up about how others solved it.
 
 Never ask the user something you could find out. Then list for yourself the decisions the topic depends on, and start with the one that rules out the most others.
 
@@ -53,7 +53,7 @@ Keep the text around the question under about 80 words. Write plainly and explai
 
 ## Not here
 
-No plan, task list, code, file changes or new agents while this runs. Reading and looking things up is fine. If the user asks for work in the middle, ask in one line whether the talk is over.
+No plan, task list, building or changes while this runs. Reading and looking things up is fine. If the user asks for work in the middle, ask in one line whether the talk is over.
 
 ## The end
 

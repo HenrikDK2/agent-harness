@@ -63,13 +63,9 @@ Agents load one only when the work calls for it. You can also ask for one by nam
 | Skill | For |
 | --- | --- |
 | `grill-me` | Talk an idea through, one sharp question at a time |
-| `change-ui` | Change or design a screen, panel or control |
-| `fix-from-screenshot` | Find and fix what is wrong in a screenshot or a short complaint such as "this looks broken", "it is not aligned" or "still not working" |
 | `goal-prompt` | Write a prompt that lets an agent work on a goal for a long time by itself |
-| `learn-from-others` | Find out how the best existing programs or projects solve something, and what fits here |
-| `match-reference` | Make something look the same as a reference picture, 1:1 |
-| `optimize` | Make something faster, smaller or smoother, with proof and no visible loss |
-| `trim` | Make docs, rules or code shorter and clearer without losing anything |
+| `optimize` | Make anything faster, smaller or cheaper, with proof and nothing lost |
+| `docs-trim` | Make docs, rules, notes or instructions shorter and clearer without losing what matters |
 
 ## Reusable evaluation suite (2 + 2 agents)
 
