@@ -46,6 +46,13 @@ def dirty(path, *where):
 
 
 def git_file(path, name):
+    """Where git keeps a file of this one folder. Read directly, as asking git for each one adds up."""
+    link = Path(path, ".git")
+    shared = name.startswith("hooks/")  # The settings may move those.
+    if link.is_dir() and not shared:
+        return link / name
+    if link.is_file() and not shared and (to := link.read_text(errors="surrogateescape").strip()).startswith("gitdir: "):
+        return Path(path, to[8:], name)
     return Path(git("rev-parse", "--path-format=absolute", "--git-path", name, cwd=path))
 
 
@@ -72,10 +79,12 @@ def words_from(value):
 
 class Repo:
     def __init__(self):
-        if git("rev-parse", "--git-dir", fine=True).returncode:
+        places = git("rev-parse", "--path-format=absolute", "--git-common-dir", "--show-toplevel", fine=True)
+        if places.returncode and not places.stdout:
             raise Stop("This is not a git repository. Go to the project, or run `git init` and commit once.")
-        self.here = Path(git("rev-parse", "--show-toplevel"))
-        common = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir"))
+        if places.returncode:
+            raise Stop(f"This folder holds no files of the project: {places.stderr.strip()}")
+        common, self.here = map(Path, places.stdout.splitlines())
         self.home = common / "agent"
         self.file = self.home / "tasks.json"
         self.open_book = None

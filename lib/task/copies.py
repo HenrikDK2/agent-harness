@@ -180,7 +180,8 @@ def own_branch(repo, task, path, strict=False):
     made = git("log", "--format=%ct", "HEAD", f"^{repo.main}", *([f"^{branch}"] if exists and not strict else []), cwd=path).split()
     foreign = any(int(when) < int(task["tries"][0]["at"]) for when in made) and not task.get("mixed")
     if not behind and not foreign:
-        git("checkout", "-q", "--ignore-other-worktrees", "-B", branch, cwd=path)
+        if current != branch:
+            git("checkout", "-q", "--ignore-other-worktrees", "-B", branch, cwd=path)
     elif strict:
         if behind:
             raise Stop(f"Your copy has {current or 'an older commit'} checked out, which lacks work that you saved on {branch}.\n"

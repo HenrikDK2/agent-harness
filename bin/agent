@@ -125,7 +125,10 @@ case $cmd in
         . "$root/lib/$cmd.sh"
         ;;
     task)
-        exec python3 -ISB "$root/lib/task" "$@"
+        # Python keeps its compiled files in the cache, as the installed folder cannot be written. That halves the start.
+        cache=${XDG_CACHE_HOME:-${HOME:+$HOME/.cache}}
+        [ -n "$cache" ] || exec python3 -ISB "$root/lib/task" "$@"
+        exec python3 -IS -X pycache_prefix="$cache/agent-harness-python" "$root/lib/task" "$@"
         ;;
     harness)
         if [ "$*" = guard ]; then

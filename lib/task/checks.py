@@ -168,11 +168,11 @@ def check(repo, task, files, cwd, base):
     if not config["check"]:
         return None
     log = f"check-{cwd.name}.log"
-    state = fingerprint(cwd)
+    before = set(dirty(cwd))
+    state = fingerprint(cwd, before)
     usual = usual_seconds(repo)
     print("agent task: running the project's check" + (f", usually {usual / 60:.0f} min" if usual > 90 else ""), file=sys.stderr)
-    before = set(dirty(cwd))
-    with remember_made(repo, task, cwd):
+    with remember_made(repo, task, cwd, before):
         code, text, took = check_command(repo, task, config, files, cwd, log)
     with repo.book() as book:
         if not code and any(e.get("state") == state and e["code"] for e in book["events"] if e["kind"] == "check"):
@@ -252,10 +252,10 @@ def stand_ins(clean, files, choice=0):
     return list(dict.fromkeys(name for name in found if name))
 
 
-def fingerprint(cwd):
+def fingerprint(cwd, unsaved):
     """The same for the same files, saved or not."""
     seen = hashlib.sha1(git("rev-parse", "HEAD^{tree}", cwd=cwd).encode())
-    for name in dirty(cwd):
+    for name in sorted(unsaved):
         seen.update(name.encode(errors="replace") + ((cwd / name).read_bytes() if (cwd / name).is_file() else b""))
     return seen.hexdigest()
 
@@ -267,11 +267,13 @@ def remark(repo, task, text):
 
 
 @contextlib.contextmanager
-def remember_made(repo, task, cwd):
+def remember_made(repo, task, cwd, before):
     """New files that a check or proof writes are left out of the work."""
-    before, unseen = set(dirty(cwd)), set(ignored(cwd))
+    unseen = set(ignored(cwd))
     yield
-    made, hidden = set(dirty(cwd)) - before - set(rewritten(cwd, before)), set(ignored(cwd)) - unseen
+    made, hidden = set(dirty(cwd)) - before, set(ignored(cwd)) - unseen
+    if made:
+        made -= set(rewritten(cwd, before))
     if made or hidden:
         with repo.book() as book:
             own = find(book, task["id"])
@@ -341,7 +343,7 @@ def keep_pictures(repo, text, cwd, label, fresh=lambda file: True):
 def take_proof(repo, task, cwd, label):
     """Run the proof. Files it creates are remembered, so `done` leaves them out of the work."""
     own, began = task.get("slot") and cwd == repo.slot(task["slot"]), now()
-    with remember_made(repo, task, cwd) if own else contextlib.nullcontext():
+    with remember_made(repo, task, cwd, set(dirty(cwd))) if own else contextlib.nullcontext():
         code, text, _ = run(task["proof"], cwd, repo.config["timeout_minutes"], repo.home / "logs" / f"{task['id']}-{label}.log", task["id"])
     # A reference, or a picture of an earlier run, does not show how it is now. A picture that is itself the work does.
     work = {cwd / name for name in names("diff", "--name-only", repo.main, cwd=cwd)}
