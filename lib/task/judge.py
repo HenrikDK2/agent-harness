@@ -97,12 +97,14 @@ def evidence(task):
         lines += ["  `Before` was taken after the work had begun, so it proves nothing. Look at how it was yourself: git show COMMIT~1:FILE"]
     if (task.get("before") or {}).get("live"):
         lines += [f"  `Before` already had live edits, by this worker or by others: {', '.join(task['before']['live'])}"]
+    if task.get("mixed"):
+        lines += ["  It may hold commits from before the task began. Did the user ask for those?"]
     if task["changed_proof"]:
         lines += [f"  The proof was changed during the work. It was: {'; '.join(task['changed_proof'][-3:])}"]
     if task.get("empty"):
         lines += ["  NO FILE WAS CHANGED in this round. Was it already right, or was the work done in the wrong place?"]
     if task.get("left_out"):
-        lines += [f"  Written by the check or proof, so not on main: {', '.join(task['left_out'])}. Does anything need them?"]
+        lines += [f"  Not on main, as git ignores them or the check or proof wrote them: {', '.join(task['left_out'])}. Does anything need them?"]
     if task.get("unchecked"):
         lines += [f"  {task['unchecked']}"]
     if task.get("left"):

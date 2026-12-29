@@ -4,10 +4,10 @@ from pathlib import Path
 import re
 from shlex import quote
 
-from checks import TIMED_OUT, keep_pictures
+from checks import TIMED_OUT, keep_pictures, stop_running
 from copies import last_sign, release
 from judge import evidence
-from landing import in_the_way, unnamed
+from landing import in_the_way, landed, unnamed
 from repo import CONFIG, DAY, Stop, ago, event, failures, fault_task, find, first_in_line, git, me, new_task, now, short, words_from
 from setup import init, protect
 from worker import SILENT, brief, locked, still_unsaved
@@ -18,7 +18,7 @@ JUST_ASKED = 10 * 60    # A worker that was asked for this recently may still be
 
 def add(repo, args):
     wishes = [words_from(words) for words in args.words]
-    if len(wishes) > 1 and any(" " not in words for words in wishes):
+    if len(wishes) > 1 and any(words.isascii() and " " not in words for words in wishes):
         raise Stop('Put quotes around each wish: agent task add "FIRST WISH" "SECOND WISH"')
     if len(wishes) > 1 and (args.proof or args.top):
         raise Stop("--proof and --top belong to one wish. Add that one by itself.")
@@ -69,7 +69,7 @@ def tell(repo, args):
         # The next judge starts over, with the user's words. The worker still gets what the last one found.
         task.update(helped=now(), issues=[], still=(task["issues"] or [task.get("still", [])])[-1])
         if was != "running":
-            task.update(state="open", told=False, question="", finished=task.get("finished", "") if was == "asking" else "", sent=0)
+            task.update(state="open", told=False, question="", finished=task.get("finished", "") if was in ("asking", "held") else "", sent=0)
             first_in_line(book, task)
         for other in book["tasks"]:
             if other["state"] == "asking" and other.get("about") == task["id"]:  # Its question was about this repair.
@@ -83,7 +83,11 @@ def drop(repo, args):
         raise Stop("Only the user drops a task. Use `stuck` or `ask`.")
     words = words_from(args.words)
     with repo.book() as book:
+        key = find(book, args.id)["id"]
+    stop_running(repo, key)
+    with repo.book() as book:
         task = find(book, args.id)
+        task["landed"] = task["landed"] or landed(repo, task)
         live = unnamed(repo, task, []) if task["state"] == "running" else []
         release(repo, task)
         task.update(state="dropped", dropped=words)
@@ -187,7 +191,7 @@ def improve(repo, book):
         if (name == "daily") in busy:
             continue
         last = next((task for task in reversed(flows) if task["fault"] == name), None)
-        if last and last["state"] == "dropped":
+        if last and last["state"] == "dropped" or name == "no check" and repo.unsaved:
             continue
         if last:
             again = any(each["kind"] == name and each["at"] > last["closed"] for each in book["events"])
@@ -227,11 +231,15 @@ def manage(repo, args):
           "Did the user just write something? First save it in their words, then run `agent task` again:\n"
           '  new:  agent task add "..." "..."     (one per result they would notice)\n'
           '  about a task, an answer, "still wrong":  agent task tell ID "..."\n'
-          '  stop everything:  agent task pause "..."')
+          '  no longer wanted:  agent task drop ID "..."\n'
+          '  stop everything:  agent task pause "..."\n'
+          "  Do their words hold $, quotes or backticks? Then: agent task add - <<'EOF'")
     counts = [f"{states.count(state)} {state}" for state in ("running", "judging", "open", "asking", "held", "accepted") if state in states]
     print("\nNow: " + (", ".join(counts) or ("nothing open" if book["tasks"] else "no tasks yet")))
+    if repo.unsaved:
+        print(f"{CONFIG} has edits that are not on {repo.main}, so they do not count yet. Ask the user to commit them.")
     if book["paused"]:
-        print(f"PAUSED by the user: {book['paused']}\nStart no workers. Finish the steps below, then stop.")
+        print(f"PAUSED by the user: {book['paused']}\nStart no workers. Finish the steps below, then stop. They want to go on? agent task resume")
     if running:
         print(f"Running: {', '.join(running)}\n  One stopped without `done`, `stuck` or `ask`? Tell it to run one. Is it gone? agent task stuck ID \"WHY\" --ended")
     for number, step in enumerate(steps, 1):
@@ -246,21 +254,24 @@ def next_steps(repo, book):
     tasks, folder = book["tasks"], quote(str(repo.checkout or repo.here))
     by = lambda state: [task for task in tasks if task["state"] == state]
     steps = []
-    if by("judging"):
+    if by("judging") and all(task.get("looked") == len(task["tries"]) for task in by("judging")):
+        steps += [f"The judge is looking at {', '.join(str(task['id']) for task in by('judging'))}. Only if that judge is gone, start a new one:\n"
+                  f"     Do what this prints: cd {folder} && agent task judge"]
+    elif by("judging"):
         steps += [f"{len(by('judging'))} waiting for the judge. Send this to the judge you have, or to a new one (strong model, another "
                   f"provider than the workers, new after 20 tasks):\n     Do what this prints: cd {folder} && agent task judge"]
     if fresh := [task for task in by("accepted") if not task.get("told")][:5]:
         steps += ["Accepted. Be the user's critic before you tell them: open the proof and hold it against every word they said.\n"
-                  + "\n".join(f"     {task['id']}: {short(task['words'][-1], 110)}\n        "
-                              + (" ".join((task["after"] or {}).get("pictures", [])) or f"agent task show {task['id']}") for task in fresh)
-                  + '\n     Not what they asked: agent task tell ID "what is wrong".  Right: tell them, then agent task told ID...']
+                  + "\n".join(f"     {task['id']}: {short(task['words'][0], 110)}" + (f"\n        and later: {short(task['words'][-1], 110)}" if len(task["words"]) > 1 else "")
+                              + "\n        " + " ".join([*(task["after"] or {}).get("pictures", []), f"agent task show {task['id']}"]) for task in fresh)
+                  + '\n     Not what they asked: agent task tell ID "The manager, not the user, says: ...".  Right: tell them, then agent task told ID...']
     if any(each["kind"] == "judge refused" and find(book, each["task"])["state"] == "judging" for each in book["events"]):
         steps += ["The judge had the same ID as the worker. Start the judge as a new chat. Do all agents here share one ID? Say so once: agent task init --shared"]
     if by("asking"):
         steps += ["Ask the user all of these in one message, then: agent task tell ID \"ANSWER\"\n"
                   + "\n".join(f"     {task['id']}: {task['question']}" + (f"\n{either(task)}" if task.get("about") else "") for task in by("asking"))]
     if by("held"):
-        steps += ["Tell the user once: finished work waits until this is committed or cleared up. Ask them to write to you then, and run `agent task`.\n"
+        steps += ["Tell the user once: finished work waits until this is committed or cleared up. Ask them to write to you then. Then only run `agent task`, without `tell`.\n"
                   + "\n".join(f"     {task['id']}: {task['reason']}" for task in by("held"))]
     closed = {task["id"] for task in tasks if task["state"] in ("accepted", "dropped")}
     ready = [task for task in by("open") if closed.issuperset(task["needs"])]

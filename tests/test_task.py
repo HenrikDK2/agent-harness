@@ -236,7 +236,7 @@ class TaskTests(TaskCase):
         self.assertIn("1-reference-1.png", said)
         slot = self.env_cache() / "1"
         self.write("got.png", "ours", slot)
-        self.assertIn("1-before-1.png", self.task("proof", "1", "echo saved got.png", cwd=slot, who="w1"))
+        self.assertIn("1-before-1.png", self.task("proof", "1", "touch got.png; echo saved got.png", cwd=slot, who="w1"))
 
     # ---- keeping agents honest and the record safe
 

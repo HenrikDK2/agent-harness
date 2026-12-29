@@ -6,8 +6,8 @@ import re
 import shlex
 import time
 
-from checks import Later, check, remark, rewritten, take_proof, tell_made, wait_for_repair, with_live_files
-from copies import conflicts, fresh_submodules, marked, put_back, set_apart, unfinished
+from checks import Later, check, remark, rewritten, take_proof, tell_made, wait_for_repair
+from copies import conflicts, fresh_submodules, marked, put_back, set_apart, unfinished, with_live_files
 from repo import CONFIG, Stop, dirty, event, find, git, git_file, names, parse_config
 
 SECRET = re.compile(r"(^|/)(\.env(\.(?!example|sample).*)?|credentials\.json|id_(rsa|ed25519)|.*\.(pem|p12|key))$")
@@ -32,6 +32,11 @@ def live_edits(repo):
     return blobs(repo.checkout, dirty(repo.checkout, *repo.config["direct"])) if repo.checkout and repo.config["direct"] else {}
 
 
+def called(task):
+    """The number this worker was given. After a second start it is 3.2, and then 3 alone is refused."""
+    return task.get("called") or task["id"]
+
+
 def live_files(repo, task, given, resumed=False):
     """The files under the live folders that this task changed, from the names the worker gave, now or before it had to wait."""
     if given and not repo.checkout:
@@ -40,6 +45,8 @@ def live_files(repo, task, given, resumed=False):
     for name in given:
         name = os.path.relpath(Path(name).absolute() if repo.here == repo.checkout else repo.checkout / name, repo.checkout)
         if not any(name == folder.rstrip("/") or name.startswith(folder.rstrip("/") + "/") for folder in repo.config["direct"]):
+            if not (repo.checkout / name).exists() and not (repo.slot(task["slot"]) / name).exists():
+                raise Stop(f'There is no file {name}. Is it part of the message? Put all of that in quotes: agent task done {called(task)} "WHAT CHANGED"')
             raise Stop(f"{name} belongs in your own copy, which `done` takes whole. Name only files under: "
                        + (", ".join(repo.config["direct"]) or f"nothing, as {CONFIG} lists no `direct` folders"))
         changed = dirty(repo.checkout, name)
@@ -54,15 +61,15 @@ def live_files(repo, task, given, resumed=False):
                     task.setdefault("by_people", []).append(name)
                     continue
                 raise Stop(f"{name} no longer holds your change, as someone undid it or saved something else. Your version: git show {saved[1]}\n"
-                           f'Put it back, then: agent task done {task["id"]} "WHAT CHANGED" FILE...')
+                           f'Put it back, then: agent task done {called(task)} "WHAT CHANGED" FILE...')
             if git("log", "-1", "--format=%h", f"--since=@{int(task['tries'][0]['at'])}", repo.main, "--", name, cwd=repo.checkout):
                 task.setdefault("by_people", []).append(name)  # Committed since the task began, by the user or with another task.
                 continue
             raise Stop(f"{name} has no changes in {repo.checkout}. Did you undo them yourself? Then leave that name out.")
         if resumed and (saved := (task.get("blobs") or {}).get(name)) and blobs(repo.checkout, [name])[name] != saved:
             raise Stop(f"{name} was changed again while this work waited, maybe by someone who is not done. The version of this task: git show {saved[1]}\n"
-                       f"Compare. When all of it may land: agent task done {task['id']} \"WHAT CHANGED\" {shlex.quote(name)} (and the other files). "
-                       f'Not sure? agent task ask {task["id"]} "..."')
+                       f"Compare. When all of it may land: agent task done {called(task)} \"WHAT CHANGED\" {shlex.quote(name)} (and the other files). "
+                       f'Not sure? agent task ask {called(task)} "..."')
         if blobs(repo.checkout, [name])[name] == (task.get("live") or {}).get(name):
             raise Stop(f"{name} has not changed since this task began. Those edits are someone else's.")
         found.append(name)
@@ -102,12 +109,15 @@ def commit_copy(repo, task, path, message):
         folder = set_apart(repo, task, path, made)
         print(f"Left out, because the check or proof wrote them: {', '.join(made[:20])}. They are now in {folder}\n"
               "Part of the work? Move them back and `git add` them before `done`.")
-    secret = [name for name in new if name not in made and SECRET.search(name)]
+    # A sample key for a test may land once the user has answered about it. The worker and the judge see the answer.
+    agreed = lambda name: f"May I commit {name}?" in " ".join(task["words"])
+    secret = [name for name in new if name not in made and SECRET.search(name) and not agreed(name)]
     if ignored := [name for name in secret if not git("check-ignore", "-q", "--no-index", "--", name, cwd=path, fine=True,
                                                               env={"GIT_LITERAL_PATHSPECS": "0"}).returncode]:
         git("rm", "-q", "--cached", "--", *ignored, cwd=path)
     if secret := [name for name in secret if name not in ignored]:
-        raise Stop("These look like secrets: " + ", ".join(secret) + f'. Add them to .gitignore, or ask the user: agent task ask {task["id"]} "..."')
+        raise Stop("These look like secrets: " + ", ".join(secret) + f'. Not needed on {repo.main}? Add them to .gitignore. '
+                   f'Needed? agent task ask {called(task)} "May I commit {secret[0]}?" and only after a yes: git add -f {shlex.quote(secret[0])}')
     own_repositories(task, path, began, staged)
     if names("diff", "--cached", "--name-only", cwd=path) or git_file(path, "MERGE_HEAD").exists():
         git("commit", "-q", "--no-verify", "--allow-empty", "-m", message, cwd=path)
@@ -129,7 +139,7 @@ def own_repositories(task, path, began, staged):
             raise Stop(f"This would take {name} back to an older version. Not meant? git submodule update -- {name}   Meant? git add {name}")
         if mode == "160000" and not git("branch", "-r", "--contains", commit, cwd=path / name, fine=True).stdout:
             raise Stop(f"{name} is a repository of its own, and its new commit exists only in your copy. It must be pushed there first. "
-                       f'Not allowed to? agent task ask {task["id"]} "May I push {name}?"')
+                       f'Not allowed to? agent task ask {called(task)} "May I push {name}?"')
 
 
 def bring_in_main(repo, task, path, base):
@@ -163,8 +173,17 @@ def land(repo, task, path, message, live):
     raise Stop(f"{repo.main} kept changing. Run the same `done` again.")
 
 
+def look_again(repo, task, live):
+    folder = repo.main_folder()
+    if live and folder != repo.checkout:
+        raise Stop(f"{repo.checkout} has another branch open now, but this task's live files are there. The user must go back to {repo.main} first: "
+                   f'agent task ask {called(task)} "Please check out {repo.main} again in {repo.checkout}."')
+    repo.checkout = folder
+
+
 def attempt(repo, task, path, message, live, locked=False):
     """[proof result], or None when main moved meanwhile."""
+    look_again(repo, task, live)
     base, checked = git("rev-parse", repo.main, cwd=path), task.get("checked_on")
     bring_in_main(repo, task, path, base)
     files = names("diff", "--name-only", base, "HEAD", cwd=path)
@@ -176,8 +195,8 @@ def attempt(repo, task, path, message, live, locked=False):
         if landed(repo, task, since=task["tries"][-1]["at"]):  # An earlier `done` was cut off after landing.
             return [task.get("after")]
         if not task["proof"] and not task.get("by_people"):
-            raise Stop(f"Nothing changed in {path}. Did you edit somewhere else? Move the change there.\n"
-                       f'Already fine without changes? Show it: agent task proof {task["id"]} "COMMAND", then `done` again.')
+            raise Stop(f"Nothing changed in {path}. Did you edit somewhere else? Make the change there, and undo the other one if it was surely yours.\n"
+                       f'Already fine without changes? Show it: agent task proof {called(task)} "COMMAND", then `done` again.')
     wait_for_people(repo, task, message, live, files)
     try:
         with with_live_files(repo, path, live):
@@ -208,7 +227,7 @@ def verify(repo, task, path, files, base):
         moved = ""
         if wrote := rewritten(path, before):
             moved = f"\nThese changed meanwhile, and were put back: {', '.join(wrote[:20])}. The new versions are in {set_apart(repo, task, path, wrote)}"
-        raise Stop(f"The proof fails (exit {shown['code']}):\n{shown['text']}{moved}{tell_made(repo, task)}\nKeep working, or: agent task stuck {task['id']} \"WHY\"")
+        raise Stop(f"The proof fails (exit {shown['code']}):\n{shown['text']}{moved}{tell_made(repo, task)}\nKeep working, or: agent task stuck {called(task)} \"WHY\"")
     not_rewritten(repo, task, path, before)
     return shown
 
@@ -249,7 +268,8 @@ def move(repo, task, path, message, base, files, live):
         raise Stop(new)
     if not files and not live:
         return True
-    wait_for_people(repo, task, message, list(live), files)
+    look_again(repo, task, live)
+    ready = {**live, **wait_for_people(repo, task, message, list(live), files)}
     before = {name: old for name, old in (task.get("live") or {}).items() if name in live and old[1] and old != live[name]}
     parent = base
     if before:
@@ -257,11 +277,11 @@ def move(repo, task, path, message, base, files, live):
     commit = git("commit-tree", tree(path, "HEAD", live), "-p", parent, "-m", f"{message}\n\nTask: {task['id']}", cwd=path)
     if not repo.checkout:
         return not git("update-ref", f"refs/heads/{repo.main}", commit, base, cwd=repo.home, fine=True).returncode
-    stage(repo.checkout, live)  # Git then sees that the live files already are what main becomes.
+    stage(repo.checkout, ready)  # Git then sees that the live files already are what main becomes.
     moved = git("merge", "-q", "--ff-only", "--no-autostash", "--no-overwrite-ignore", commit, cwd=repo.checkout, fine=True)
     if moved.returncode:
-        if live:
-            git("reset", "-q", "--", *live, cwd=repo.checkout, fine=True)
+        if ready:
+            git("reset", "-q", "--", *ready, cwd=repo.checkout, fine=True)
         if git("rev-parse", repo.main, cwd=path) != base:
             return False
         with repo.book() as book:
@@ -327,13 +347,26 @@ def in_use(folder, name):
 
 
 def wait_for_people(repo, task, message, live, files):
+    """The files that are unsaved in the main checkout, but already exactly what this task makes of them. Nothing else may be in the way."""
+    path, same = repo.slot(task["slot"]), {}
     for _ in range(20):  # Another git command usually needs only a moment.
         waits, busy = in_the_way(repo, files)
+        if waits:
+            here = blobs(repo.checkout, waits)
+            same = {name: here[name] for name in waits if here[name] == saved(path, name)}
+            waits = [name for name in waits if name not in same]
         if waits or not busy.startswith("git is busy"):
             break
         time.sleep(0.25)
     if waits or busy:
         hold(repo, task, message, live, waits, busy)
+    return same
+
+
+def saved(path, name):
+    """[mode, object] of a file in the copy's last commit, like `blobs`."""
+    line = git("ls-tree", "HEAD", "--", name, cwd=path).split()
+    return [line[0], line[2]] if line else ["", ""]
 
 
 def hold(repo, task, message, live, waits, why):

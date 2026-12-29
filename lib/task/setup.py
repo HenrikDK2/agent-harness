@@ -49,7 +49,10 @@ def init(repo, args):
     if branch := getattr(args, "main", None):
         if git("rev-parse", "-q", "--verify", f"refs/heads/{branch}", fine=True).returncode:
             raise Stop(f"There is no branch {branch}.")
-        repo.home.mkdir(parents=True, exist_ok=True)
+        with repo.book() as book:
+            begun = [str(task["id"]) for task in book["tasks"] if task["tries"] and task["state"] not in ("judging", "accepted", "dropped")]
+        if begun and branch != repo.main:
+            raise Stop(f"Work on {', '.join(begun)} began on {repo.main}, and would take all of {repo.main} along to {branch}. Finish or drop that first.")
         (repo.home / "main").write_text(branch)
         repo = type(repo)()
         if repo.main != branch:
@@ -74,7 +77,7 @@ timeout_minutes = {DEFAULTS['timeout_minutes']}
 direct = []
 """)
         (repo.home / "settings.toml").write_text(file.read_text())
-        print(f"Wrote {file}. " + (f"Its check is `{guess}`." if guess else "It has no check yet: add the command that tests this project."))
+        print(f"Wrote {file}. " + (f"Its check is `{guess}`." if guess else "It has no check yet: add the command that tests this project, and commit that."))
         save(repo, root)
         if (branch := git("branch", "--show-current", cwd=repo.here)) not in ("", repo.main):
             print(f"Work will go to {repo.main}, not to {branch}, which is open now. Ask the user. Should it be {branch}? "

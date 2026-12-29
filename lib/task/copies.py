@@ -53,6 +53,46 @@ def save_leftovers(path, name):
             git("branch", unused("agent-work/leftover", path), cwd=path)
 
 
+@contextlib.contextmanager
+def with_live_files(repo, path, files):
+    """The worker's copy with the live files on top, as main will be once both have landed. They are noted, in case this is killed."""
+    if files:
+        git_file(path, "agent-live").write_text("\0".join(files), errors="surrogateescape")
+    try:
+        for name in files:
+            source, target = repo.checkout / name, path / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.unlink(missing_ok=True)
+            if source.is_symlink() or source.is_file():
+                shutil.copy2(source, target, follow_symlinks=False)
+        yield
+    finally:
+        clear_live_files(path)
+
+
+def clear_live_files(path):
+    note = git_file(path, "agent-live")
+    if not note.exists():
+        return
+    for name in note.read_text(errors="surrogateescape").split("\0"):
+        if git("cat-file", "-e", f"HEAD:{name}", cwd=path, fine=True).returncode:
+            (path / name).unlink(missing_ok=True)
+        else:
+            git("checkout", "-q", "HEAD", "--", name, cwd=path)
+    note.unlink()
+
+
+def ignored(path):
+    """What git ignores here. A folder counts as one name."""
+    found, folder = [], None
+    for name in sorted(names("ls-files", "--others", "--ignored", "--exclude-standard", "--directory", cwd=path)):
+        if folder and name.startswith(folder):
+            continue
+        found.append(name)
+        folder = name if name.endswith("/") else folder
+    return found
+
+
 def set_aside(path):
     """Keep a copy that git cannot read or save. Returns where its files are now."""
     kept = path.with_name(f"{path.name}-broken-{int(now())}")
@@ -72,6 +112,7 @@ def prepare(repo, path, revision, keep=True):
             lock = git_file(path, "index.lock")
             if lock.exists() and now() - lock.stat().st_mtime > 60:  # From a git that was killed: nobody uses this copy.
                 lock.unlink()
+            clear_live_files(path)
             if keep:
                 save_leftovers(path, "found in a copy nobody was using")
             else:
@@ -115,6 +156,7 @@ def settle(repo, task, clean=False, same=False):
     path, branch = repo.slot(task["slot"]), f"agent-work/{task['id']}"
     if same and (path / ".git").exists():
         with contextlib.suppress(Stop):
+            clear_live_files(path)
             own_branch(repo, task, path)
     if (path / ".git").exists() and git("branch", "--show-current", cwd=path, fine=True).stdout.strip() == branch:
         return
@@ -131,18 +173,23 @@ def own_branch(repo, task, path, strict=False):
     """Agents like to make branches. What they made there moves to the task's branch. What was not made for this task
     never does: `done` refuses it (strict), and otherwise it is kept on a branch of its own."""
     branch, current = f"agent-work/{task['id']}", git("branch", "--show-current", cwd=path)
-    if current == branch or unfinished(path):
+    if unfinished(path) or current == branch and not strict:
         return
     exists = not git("rev-parse", "-q", "--verify", f"refs/heads/{branch}", cwd=path, fine=True).returncode
     behind = exists and git("merge-base", "--is-ancestor", branch, "HEAD", cwd=path, fine=True).returncode
-    made = git("log", "--format=%ct", "HEAD", f"^{repo.main}", *([f"^{branch}"] if exists else []), cwd=path).split()
-    foreign = any(int(when) < int(task["tries"][0]["at"]) for when in made)
+    made = git("log", "--format=%ct", "HEAD", f"^{repo.main}", *([f"^{branch}"] if exists and not strict else []), cwd=path).split()
+    foreign = any(int(when) < int(task["tries"][0]["at"]) for when in made) and not task.get("mixed")
     if not behind and not foreign:
         git("checkout", "-q", "--ignore-other-worktrees", "-B", branch, cwd=path)
     elif strict:
-        raise Stop(f"Your copy has {current or 'an older commit'} checked out, "
-                   + ("which holds commits from before this task." if foreign else f"which lacks work that you saved on {branch}.")
-                   + f"\nGo back: git checkout {branch}\nThen run the same `done` again. Need something from the other place? git cherry-pick COMMIT")
+        if behind:
+            raise Stop(f"Your copy has {current or 'an older commit'} checked out, which lacks work that you saved on {branch}.\n"
+                       f"Go back: git checkout {branch}\nThen run the same `done` again. Need something from the other place? git cherry-pick COMMIT")
+        with repo.book() as book:
+            find(book, task["id"])["mixed"] = True
+        raise Stop(f"Your copy holds commits from before this task, so someone else's: git log {repo.main}..HEAD\n"
+                   f"Leave them out: git checkout -B {branch} {repo.main}, then git cherry-pick only your own commits, then run the same `done` again.\n"
+                   "Did the user ask for exactly those commits? Then only run `done` again. The judge is told.")
     elif foreign or dirty(path) or made:
         git("checkout", "-q", "-b", unused(f"{branch}-other", path), cwd=path)
 
@@ -153,6 +200,7 @@ def release(repo, task):
     task["slot"] = None
     if path and (path / ".git").exists():
         try:
+            clear_live_files(path)
             own_branch(repo, task, path)
             save_leftovers(path, f"task {task['id']}")
             git("checkout", "-q", "--detach", cwd=path)

@@ -7,7 +7,7 @@ import subprocess
 import time
 import unittest
 
-from task_case import AGENT, TaskCase
+from task_case import AGENT, CHECKED, TaskCase
 
 
 class TroubleTests(TaskCase):
@@ -614,7 +614,8 @@ class TroubleTests(TaskCase):
         run = self.background("done", "1", "x", cwd=slot, who="w1")
         self.until(lambda: list((self.repo / ".git/agent/logs").glob("running-1-*")))
         self.task("drop", "1", "never mind")
-        self.assertIn("nothing was put on main", run.communicate()[0])
+        run.communicate()
+        self.assertIn("is dropped, not running. Report that and stop", self.task("done", "1", "x", cwd=slot, who="w1", code=1))
         self.assertEqual((self.one()["state"], (self.repo / "a.txt").read_text()), ("dropped", "one\n"))
 
     def test_live_work_lands_after_a_repair(self):
@@ -1238,7 +1239,7 @@ class TroubleTests(TaskCase):
         said = self.task().replace(str(self.repo), "/project")
         self.assertEqual(said.count("Start a new worker"), 1)
         self.assertEqual(said.count("Do what this prints: cd /project && agent task start"), 2)
-        self.assertLess(len(said), 1150)
+        self.assertLess(len(said), 1300)
 
     def test_the_judge_knows_when_it_is_finished(self):
         self.task("add", "Change a", "Change b")
@@ -1326,16 +1327,17 @@ class TroubleTests(TaskCase):
         self.assertIn("Other work saved for this task: agent-work/1-other", self.task("start", "1", who="w1"))
         self.assertEqual((slot / "a.txt").read_text(), "half\n")
 
-    def test_a_copy_whose_check_still_runs_is_not_reused(self):
-        self.config('check = "sleep 2; false"\n')
+    def test_dropping_a_task_stops_its_check(self):
+        self.config('check = "sleep 20; false"\n')
         self.task("add", "Change a", "Change b")
         slot = self.begin()
         self.write("a.txt", "x\n", slot)
         run = self.background("done", "1", "x", cwd=slot, who="w1")
         self.until(lambda: list((self.repo / ".git/agent/logs").glob("running-1-*")))
         self.task("drop", "1", "never mind")
-        self.assertNotEqual(self.begin(2, "w2"), slot)
         run.communicate()
+        self.assertEqual(run.returncode, 128 + signal.SIGTERM)
+        self.begin(2, "w2")
 
     def test_a_failing_proof_names_what_it_put_back(self):
         self.task("add", "Change a", "--proof", "echo new > b.txt; false")
@@ -1401,6 +1403,208 @@ class TroubleTests(TaskCase):
         self.begin()
         self.assertNotIn("Is that you?", self.task("start", "1", who="w2", code=1))
         self.assertIn("Is that you?", self.task("start", "1", code=1))
+
+    # ---- found by the eighth review
+
+    def test_a_restarted_worker_gets_its_own_number(self):
+        self.task("add", "Change a", "--proof", "false")
+        self.task("start", "1")
+        self.task("stuck", "1", "no idea")
+        self.assertIn("agent task done 1.2", self.task("start", "1"))
+        self.write("a.txt", "x\n", self.env_cache() / "1")
+        self.assertIn("agent task stuck 1.2", self.task("done", "1.2", "x", code=1))
+        self.assertIn("behind `agent task done`", self.task("stuck", "1", "x", code=1))
+
+    def test_the_manager_sees_the_whole_wish(self):
+        self.task("add", "Export every row")
+        self.finish()
+        self.verdict(1, "yes")
+        self.task("tell", "1", "also make it bold")
+        self.finish(1, "w2", "bold\n")
+        self.assertNotIn("The judge is looking", self.task())
+        self.task("judge", who="j")
+        self.assertIn("The judge is looking at 1", self.task())
+        self.task("judge", "1", "yes", *CHECKED, who="j")
+        said = self.task()
+        self.assertIn("1: Export every row\n        and later: also make it bold", said)
+        self.assertIn("agent task show 1", said)
+
+    def test_the_screen_covers_what_users_say(self):
+        said = self.task("add", "让按钮变成蓝色", "修复登录页面") + self.task("pause", "lunch") + self.task()
+        for part in ("Added task 1, 2", "agent task resume", "agent task drop ID", "add - <<'EOF'"):
+            self.assertIn(part, said)
+
+    def test_forgotten_quotes(self):
+        self.task("add", "Change a")
+        slot = self.begin()
+        self.write("a.txt", "x\n", slot)
+        self.assertIn("in quotes: agent task done 1", self.task("done", "1", "Made", "Save", "blue", cwd=slot, who="w1", code=1))
+        said = self.task("tell", "1", "still", "wrong", code=1)
+        self.assertIn("one pair of quotes", said)
+        self.assertLess(len(said), 250)
+
+    def test_switching_branches_during_a_check(self):
+        self.config(f'check = "git -C {self.repo} switch -qc feature; true"\n')
+        self.task("add", "Change a", "Change b")
+        slot = self.begin()
+        self.write("a.txt", "work\n", slot)
+        was = self.git("rev-parse", "HEAD")
+        self.task("done", "1", "x", cwd=slot, who="w1")
+        self.assertEqual((self.git("show", "main:a.txt"), self.git("rev-parse", "feature")), ("work\n", was))
+        slot = self.begin(2, "w2")
+        self.write("b.txt", "work\n", slot)
+        self.write("switch.sh", f"git -C {self.repo} switch -q main\n", slot.parent)
+        self.task("proof", "2", "true", cwd=slot, who="w2")
+        self.book(lambda book: book["tasks"][1].update(proof=f"git -C {self.repo} switch -q main"))
+        self.task("done", "2", "x", cwd=slot, who="w2")
+        self.assertEqual((self.git("status", "--porcelain"), self.git("show", "main:b.txt")), ("", "work\n"))
+
+    def test_the_users_stash_is_not_the_workers(self):
+        self.write("a.txt", "private\n")
+        self.git("stash")
+        kept = self.git("rev-parse", "stash")
+        self.task("add", "Change b")
+        slot = self.begin()
+        self.git("stash", "pop", cwd=slot)
+        said = self.task("done", "1", "x", cwd=slot, who="w1", code=1)
+        self.assertIn(f"git stash store -m 'given back' {kept.strip()}", said)
+
+    def test_a_merged_branch_of_someone_else(self):
+        old = {**self.env, "GIT_COMMITTER_DATE": "2020-01-01T00:00:00"}
+        self.git("checkout", "-qb", "wip")
+        self.write("wip.txt", "half\n")
+        self.git("add", ".")
+        subprocess.run(["git", "commit", "-qm", "wip"], cwd=self.repo, env=old, check=True)
+        self.git("checkout", "-q", "main")
+        self.task("add", "Change a")
+        slot = self.begin()
+        self.git("merge", "-q", "wip", cwd=slot)
+        self.assertIn("from before this task", self.task("done", "1", "x", cwd=slot, who="w1", code=1))
+        self.task("done", "1", "x", cwd=slot, who="w1")
+        self.assertIn("Did the user ask for those", self.task("judge", who="j"))
+
+    def test_main_does_not_change_under_begun_work(self):
+        self.git("branch", "release")
+        self.task("add", "Change a")
+        self.begin()
+        self.assertIn("Finish or drop that first", self.task("init", "--main", "release", code=1))
+
+    def test_ignored_new_files_are_named(self):
+        self.write(".gitignore", "lib/\nshot.png\n*.key\n")
+        self.git("add", ".")
+        self.git("commit", "-qm", "ignore")
+        self.task("add", "Change a", "--proof", "echo > shot.png")
+        slot = self.begin()
+        self.task("proof", "1", cwd=slot, who="w1")
+        self.write("src/lib/util", "x\n", slot)
+        self.write("a.txt", "x\n", slot)
+        said = self.task("done", "1", "x", cwd=slot, who="w1", code=1)
+        self.assertIn("will not land: src/\n", said)
+        self.git("add", "-f", "src/lib/util", cwd=slot)
+        self.task("done", "1", "x", cwd=slot, who="w1")
+        self.assertTrue((self.repo / "src/lib/util").exists())
+
+    def test_a_sample_key_the_user_agreed_to(self):
+        self.task("add", "Test the login")
+        slot = self.begin()
+        self.write("test.pem", "x\n", slot)
+        self.assertIn("May I commit test.pem", self.task("done", "1", "x", cwd=slot, who="w1", code=1))
+        self.git("add", "-f", "test.pem", cwd=slot)
+        self.task("done", "1", "x", cwd=slot, who="w1", code=1)
+        self.task("ask", "1", "May I commit test.pem?", cwd=slot, who="w1")
+        self.task("tell", "1", "yes")
+        slot = self.begin(1, "w2")
+        self.task("done", "1", "x", cwd=slot, who="w2")
+        self.assertEqual(self.git("ls-files", "test.pem"), "test.pem\n")
+
+    def test_the_same_edit_in_main_is_not_in_the_way(self):
+        self.task("add", "Change a")
+        self.write("a.txt", "work\n")
+        self.write("new.txt", "work\n")
+        slot = self.begin()
+        self.write("a.txt", "work\n", slot)
+        self.write("new.txt", "work\n", slot)
+        self.task("done", "1", "x", cwd=slot, who="w1")
+        self.assertEqual((self.git("status", "--porcelain"), self.git("show", "main:new.txt")), ("", "work\n"))
+
+    def test_uncommitted_settings_are_mentioned(self):
+        self.config('check = ""\n')
+        self.write(".agent.toml", 'check = "true"\n')
+        self.task("add", "Change a")
+        said = self.task()
+        self.assertIn("do not count yet", said)
+        self.assertNotIn("Fix the way of working", said)
+
+    def test_lines_that_moved_are_not_new(self):
+        code = ("import sys; sys.path.insert(0, sys.argv[1]); from checks import added, problems\n"
+                "old = 'src/a.ts(12,5): error TS1\\n  12:5  error  bad\\nt.py::test_old FAILED [ 50%]\\n\u25cf old broken'\n"
+                "new = 'src/a.ts(13,5): error TS1\\n  13:5  error  bad\\nt.py::test_old FAILED [ 66%]\\n\u25cf add works'\n"
+                "print(added(problems(new, '.'), problems(old, '.')))")
+        self.assertEqual(self.call(["python3", "-c", code, AGENT.removesuffix("bin/agent") + "lib/task"], None, None, 0), "['\u25cf add works']\n")
+
+    def test_nothing_a_proof_starts_stays(self):
+        self.task("add", "Change a")
+        slot = self.begin()
+        self.task("proof", "1", "sleep 47.13 & true", cwd=slot, who="w1")
+        self.assertNotIn("sleep 47.13", subprocess.run(["ps", "-A", "-o", "args="], capture_output=True, text=True).stdout)
+
+    def test_a_reference_is_not_a_result(self):
+        self.write("ref.png", "x")
+        self.write("logo.png", "x")
+        self.git("add", ".")
+        self.git("commit", "-qm", "pictures")
+        self.task("add", "New logo")
+        slot = self.begin()
+        self.write("logo.png", "y", slot)
+        os.utime(slot / "ref.png", (1, 1))
+        os.utime(slot / "logo.png", (1, 1))
+        self.task("proof", "1", "true ref.png logo.png", cwd=slot, who="w1")
+        self.assertEqual(len(self.one()["before"]["pictures"]), 1)
+
+    def test_live_files_left_by_a_killed_proof(self):
+        self.task("add", "Change a")
+        slot = self.begin()
+        self.write("content/x.txt", "a draft\n")
+        run = self.background("proof", "1", "sleep 30", cwd=slot, who="w1")
+        self.until(lambda: list((self.repo / ".git/agent/logs").glob("running-1-*")) and (slot / "content/x.txt").exists())
+        run.kill()
+        run.communicate()
+        (self.repo / "content/x.txt").unlink()
+        self.write("a.txt", "x\n", slot)
+        self.task("done", "1", "x", cwd=slot, who="w1")
+        self.assertEqual(self.git("show", "--format=", "--name-only"), "a.txt\n")
+
+    def test_the_same_start_twice(self):
+        self.task("add", "Change a")
+        runs = [self.background("start", "1", cwd=self.repo, who="w1") for _ in range(2)]
+        for run in runs:
+            run.communicate()
+        self.assertIn(0, [run.returncode for run in runs])
+        self.assertEqual((self.one()["state"], self.one()["slot"]), ("running", 1))
+        self.write("a.txt", "x\n", self.env_cache() / "1")
+        self.task("done", "1", "x", who="w1")
+
+    def test_a_list_that_cannot_be_read(self):
+        self.task("add", "Change a")
+        for name in ("tasks.json", "tasks.bak"):
+            self.write(f".git/agent/{name}", "{")
+        self.assertIn("cannot be read", self.task("add", "Another", code=1))
+
+    def test_a_done_that_was_killed_after_landing(self):
+        self.task("add", "Change a")
+        slot = self.begin()
+        self.write("a.txt", "x\n", slot)
+        before = self.book()
+        self.task("done", "1", "x", cwd=slot, who="w1")
+        self.write(".git/agent/tasks.json", json.dumps(before))
+        self.assertIn("waits for the judge", self.task("stuck", "1", "gone", "--ended", who="m"))
+        self.assertEqual(self.one()["state"], "judging")
+        self.assertIn("still on main", self.task("drop", "1", "never mind"))
+
+    def test_a_start_that_was_killed(self):
+        self.task("add", "Change a")
+        self.book(lambda book: book["tasks"][0].update(state="running", slot=1, tries=[{"who": "", "at": time.time(), "why": ""}], seen=time.time()))
+        self.assertIn("TASK 1", self.task("start", "1"))
 
 
 if __name__ == "__main__":

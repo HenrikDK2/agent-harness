@@ -10,9 +10,10 @@ import shutil
 import signal
 import subprocess
 import sys
+import time
 
 import copies
-from copies import set_apart
+from copies import ignored, set_apart
 from repo import CONFIG, DEFAULTS, Stop, dirty, event, fault_task, find, git, names, now, read_config, repairing, short
 
 TIMED_OUT = 124
@@ -21,13 +22,13 @@ MISSING = re.compile(r"No module named|Cannot find module|command not found|\bsh
 RAN = re.compile(r"\b(\d+ (passed|failed|tests?)|FAIL|FAILED|PASS)\b")
 IMAGE = re.compile(r"[^\s'\"()<>=\[\]]+\.(?:png|jpe?g|webp|gif|svg)\b", re.I)
 PROBLEM = re.compile(r"error|fail|panic|warning|exception|not ok|traceback|fatal|abort|killed|cannot|unable|denied|missing|"
-                     r"undefined|unresolved|not found|no module|no such|refused|✗|✘", re.I)
+                     r"undefined|unresolved|not found|no module|no such|refused|✗|✘|✕|×|●", re.I)
 BAD = r"(?:errors?|warnings?|problems?|fail\w*)"
 COUNT = re.compile(rf"\b(\d+)(?= (?:\w+ )?(?:{BAD}|tests?|pass\w*|ignored|skipped|measured|filtered|ok)\b)", re.I)
 BAD_COUNT = re.compile(rf"\b(\d+) (?:\w+ )?{BAD}\b", re.I)
 # What differs between two runs of the same code: places, times, addresses. Other numbers can be names: case_1, case_2.
 VARIES = re.compile(r"\d{4}-\d\d-\d\d[T ]\d\d:\d\d(?::\d\d)?\S*|\b\d\d:\d\d:\d\d\b|(?:/tmp|/var/folders)/[^\s:'\"]+|(?<=' \()\d+(?=\) panicked)|"
-                    r"(?<=pid )\d+|(?<=pid=)\d+|(?<=:)\d+(?::\d+)?\b|(?<=line )\d+|\b\d+(?:\.\d+)?(?= ?(?:ms|s|secs?|seconds?|m|min|minutes?)\b)|0x[0-9a-f]+", re.I)
+                    r"\(\d+,\d+\)|^\s*\d+(?=:\d)|\[ *\d+%\]|(?<=pid )\d+|(?<=pid=)\d+|(?<=:)\d+(?::\d+)?\b|(?<=line )\d+|\b\d+(?:\.\d+)?(?= ?(?:ms|s|secs?|seconds?|m|min|minutes?)\b)|0x[0-9a-f]+", re.I)
 
 
 class Later(Exception):
@@ -37,7 +38,8 @@ class Later(Exception):
 def run(command, cwd, minutes, log, key):
     """Exit code, output and seconds. A command that hangs is stopped with everything it started."""
     log.parent.mkdir(parents=True, exist_ok=True)
-    began, waited, note = now(), 0, log.parent / f"running-{key}-{os.getpid()}"
+    # This clock stands still while the computer sleeps.
+    began, waited, note = time.monotonic(), 0, log.parent / f"running-{key}-{os.getpid()}"
     for old in log.parent.glob("running-*"):
         stop_orphan(old)
     with open(log, "w+b") as out:
@@ -46,7 +48,7 @@ def run(command, cwd, minutes, log, key):
         try:
             note.write_text(f"{process.pid} {started(process.pid)}\n{os.getpid()} {started(os.getpid())}")
             while True:
-                step = max(0, min(60, began + waited + minutes * 60 - now()))
+                step = max(0, min(60, began + waited + minutes * 60 - time.monotonic()))
                 try:
                     code = process.wait(step)
                     break
@@ -54,7 +56,7 @@ def run(command, cwd, minutes, log, key):
                     os.utime(note)  # A sign of life, so a long check does not look like a silent worker.
                     if waited < 5 * minutes * 60 and waits_for_lock(process.pid):
                         waited += step
-                    elif now() - began - waited >= minutes * 60:
+                    elif time.monotonic() - began - waited >= minutes * 60:
                         kill(process.pid)
                         process.wait()
                         code = TIMED_OUT
@@ -66,15 +68,18 @@ def run(command, cwd, minutes, log, key):
             process.wait()
             raise
         finally:
+            kill(process.pid)  # What it left running would answer the next run, such as an old server.
             note.unlink(missing_ok=True)
         out.seek(0)
-        return code, out.read().decode(errors="replace"), now() - began - waited
+        return code, out.read().decode(errors="replace"), time.monotonic() - began - waited
 
 
 def waits_for_lock(group):
     """Whether it stands in line for a lock, such as one build at a time. That is not the check being slow."""
-    listed = subprocess.run(["ps", "-A", "-o", "pgid=,comm="], capture_output=True, text=True).stdout.splitlines()
-    return any(line.split()[0] == str(group) and os.path.basename(line.split()[-1]) == "flock" for line in listed if line.strip())
+    listed = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,pgid=,comm="], capture_output=True, text=True).stdout.splitlines()
+    listed = [line.split(None, 3) for line in listed if line.strip()]
+    parents = {parent for _, parent, _, _ in listed}  # With a child, it has the lock and runs the command.
+    return any(of == str(group) and os.path.basename(name.strip()) == "flock" and pid not in parents for pid, _, of, name in listed)
 
 
 def kill(group):
@@ -95,6 +100,19 @@ def stop_orphan(note):
         if when and started(int(pid)) == when:
             kill(int(pid))
         note.unlink(missing_ok=True)
+
+
+def stop_running(repo, key):
+    """Stop the check or proof of a dropped task. `agent task` itself cleans up behind it."""
+    for note in (repo.home / "logs").glob(f"running-{key}-*"):
+        with contextlib.suppress(OSError, ValueError):
+            owner, since = note.read_text().splitlines()[1].split(" ", 1)
+            if started(int(owner)) == since:
+                os.kill(int(owner), signal.SIGTERM)
+                for _ in range(100):
+                    if started(int(owner)) != since:
+                        break
+                    time.sleep(0.1)
 
 
 # ---------------------------------------------------------------- comparing with main
@@ -154,8 +172,8 @@ def check(repo, task, files, cwd, base):
     usual = usual_seconds(repo)
     print("agent task: running the project's check" + (f", usually {usual / 60:.0f} min" if usual > 90 else ""), file=sys.stderr)
     before = set(dirty(cwd))
-    code, text, took = check_command(repo, task, config, files, cwd, log)
-    remember_made(repo, task, cwd, before)
+    with remember_made(repo, task, cwd):
+        code, text, took = check_command(repo, task, config, files, cwd, log)
     with repo.book() as book:
         if not code and any(e.get("state") == state and e["code"] for e in book["events"] if e["kind"] == "check"):
             event(book, "flaky")
@@ -248,12 +266,17 @@ def remark(repo, task, text):
         find(book, task["id"])["unchecked"] = text
 
 
-def remember_made(repo, task, cwd, before):
-    """New files that a check or proof wrote are left out of the work."""
-    if made := set(dirty(cwd)) - before - set(rewritten(cwd, before)):
+@contextlib.contextmanager
+def remember_made(repo, task, cwd):
+    """New files that a check or proof writes are left out of the work."""
+    before, unseen = set(dirty(cwd)), set(ignored(cwd))
+    yield
+    made, hidden = set(dirty(cwd)) - before - set(rewritten(cwd, before)), set(ignored(cwd)) - unseen
+    if made or hidden:
         with repo.book() as book:
             own = find(book, task["id"])
             own["made"] = sorted(made.union(own.get("made", [])))
+            own["ignored"] = sorted(hidden.union(own.get("ignored", [])))
 
 
 def tell_made(repo, task):
@@ -302,12 +325,12 @@ def wait_for_repair(repo, task, fault, text):
 
 # ---------------------------------------------------------------- proofs
 
-def keep_pictures(repo, text, cwd, label):
+def keep_pictures(repo, text, cwd, label, fresh=lambda file: True):
     """Copies of the pictures a text names, so they stay as they were."""
     kept, folder = [], repo.home / "pictures"
     for name in dict.fromkeys(IMAGE.findall(text)):
         source = Path(cwd, name.removeprefix("file://")).expanduser()
-        if source.is_file() and len(kept) < 6 and source.stat().st_size < 30e6:
+        if source.is_file() and fresh(source) and len(kept) < 6 and source.stat().st_size < 30e6:
             folder.mkdir(parents=True, exist_ok=True)
             target = folder / f"{label}-{len(kept) + 1}{source.suffix.lower()}"
             shutil.copyfile(source, target)
@@ -317,34 +340,10 @@ def keep_pictures(repo, text, cwd, label):
 
 def take_proof(repo, task, cwd, label):
     """Run the proof. Files it creates are remembered, so `done` leaves them out of the work."""
-    own = task.get("slot") and cwd == repo.slot(task["slot"])
-    before = set(dirty(cwd)) if own else set()
-    code, text, _ = run(task["proof"], cwd, repo.config["timeout_minutes"], repo.home / "logs" / f"{task['id']}-{label}.log", task["id"])
-    if own:
-        remember_made(repo, task, cwd, before)
-    return {"code": code, "text": copies.tail(text), "pictures": keep_pictures(repo, text + " " + task["proof"], cwd, f"{task['id']}-{label}")}
-
-
-@contextlib.contextmanager
-def with_live_files(repo, path, files):
-    """The worker's copy with the live files on top, as main will be once both have landed."""
-    try:
-        for name in files:
-            source, target = repo.checkout / name, path / name
-            target.parent.mkdir(parents=True, exist_ok=True)
-            if source.is_symlink() or source.is_file():
-                target.unlink(missing_ok=True)
-                shutil.copy2(source, target, follow_symlinks=False)
-            else:
-                target.unlink(missing_ok=True)
-        yield
-    finally:
-        without_live_files(path, files)
-
-
-def without_live_files(path, files):
-    for name in files:
-        if git("cat-file", "-e", f"HEAD:{name}", cwd=path, fine=True).returncode:
-            (path / name).unlink(missing_ok=True)
-        else:
-            git("checkout", "-q", "HEAD", "--", name, cwd=path)
+    own, began = task.get("slot") and cwd == repo.slot(task["slot"]), now()
+    with remember_made(repo, task, cwd) if own else contextlib.nullcontext():
+        code, text, _ = run(task["proof"], cwd, repo.config["timeout_minutes"], repo.home / "logs" / f"{task['id']}-{label}.log", task["id"])
+    # A reference, or a picture of an earlier run, does not show how it is now. A picture that is itself the work does.
+    work = {cwd / name for name in names("diff", "--name-only", repo.main, cwd=cwd)}
+    fresh = lambda file: file.stat().st_mtime > began - 0.05 or file in work
+    return {"code": code, "text": copies.tail(text), "pictures": keep_pictures(repo, text + " " + task["proof"], cwd, f"{task['id']}-{label}", fresh)}

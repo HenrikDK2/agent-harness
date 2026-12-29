@@ -42,8 +42,10 @@ Use - as the words to read them from standard input."""
 
 class Parser(argparse.ArgumentParser):
     def error(self, message):
-        name = self.prog.split()[-1]
-        lines = [line for line in USAGE.splitlines() if line.startswith(f"agent task {name}")]
+        name = sys.argv[1] if len(sys.argv) > 1 else ""
+        if "unrecognized" in message:
+            message += ". Put all the words in one pair of quotes."
+        lines = [line for line in USAGE.splitlines() if name and line.startswith(f"agent task {name}")]
         raise Stop(f"{message}\n" + ("\n".join(lines) or USAGE))
 
 

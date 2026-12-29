@@ -83,8 +83,12 @@ class Repo:
         cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
         self.slots = cache / "agent-harness" / f"{name}-{hashlib.sha1(str(common).encode()).hexdigest()[:8]}"
         self.main = self.main_branch()
-        self.checkout = next((path for path, branch in self.trees() if (branch or self.busy_with(path)) == self.main), None)
+        self.checkout = self.main_folder()
         self.config = self.settings()
+
+    def main_folder(self):
+        """Where main is checked out now. People switch branches while a check runs."""
+        return next((path for path, branch in self.trees() if (branch or self.busy_with(path)) == self.main), None)
 
     def trees(self):
         path = None
@@ -127,6 +131,7 @@ class Repo:
         # Until it is committed, the file may be on a branch that nobody has open now.
         text = shown.stdout if not shown.returncode else (file if file.is_file() else good).read_text() if file.is_file() or good.is_file() else ""
         self.known = bool(text)
+        self.unsaved = not shown.returncode and file.is_file() and file.read_text() != shown.stdout
         try:
             found = parse_config(text)
         except Stop as why:
@@ -190,14 +195,16 @@ class Repo:
             return
         with self.lock("tasks"):
             book = {"next": 1, "paused": "", "tasks": [], "events": [], "known": {}}
-            for file in (self.file, self.file.with_suffix(".bak")):
+            files = [file for file in (self.file, self.file.with_suffix(".bak")) if file.exists()]
+            for file in files:
                 try:
                     book.update(json.loads(file.read_text()))
                     break
-                except FileNotFoundError:
-                    continue
                 except ValueError:
-                    print(f"agent task: {file} is damaged, using the copy before it", file=sys.stderr)
+                    print(f"agent task: {file} is damaged", file=sys.stderr)
+            else:
+                if files:
+                    raise Stop(f"The list of tasks cannot be read. Tell the user. To begin a new list, they move these away: {' '.join(map(str, files))}")
             before, self.open_book = json.dumps(book), book
             try:
                 yield book
