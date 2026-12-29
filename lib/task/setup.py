@@ -46,6 +46,15 @@ def init(repo, args):
             book["shared"] = True
         print("Noted: all agents here have the same ID. Never let a worker judge its own work. Now run: agent task")
         return
+    if branch := getattr(args, "main", None):
+        if git("rev-parse", "-q", "--verify", f"refs/heads/{branch}", fine=True).returncode:
+            raise Stop(f"There is no branch {branch}.")
+        repo.home.mkdir(parents=True, exist_ok=True)
+        (repo.home / "main").write_text(branch)
+        repo = type(repo)()
+        if repo.main != branch:
+            raise Stop(f'{CONFIG} says main = "{repo.main}", and that counts. Change it there.')
+        print(f"Finished work now goes to {branch}.")
     root = repo.checkout or repo.here
     file = root / CONFIG
     repo.home.mkdir(parents=True, exist_ok=True)
@@ -69,7 +78,7 @@ direct = []
         save(repo, root)
         if (branch := git("branch", "--show-current", cwd=repo.here)) not in ("", repo.main):
             print(f"Work will go to {repo.main}, not to {branch}, which is open now. Ask the user. Should it be {branch}? "
-                  f'Put this in {CONFIG}: main = "{branch}"')
+                  f"Then run: agent task init --main {branch}")
     install_hook(repo, root)
     print("Ready. Now run: agent task")
 

@@ -36,7 +36,7 @@ agent task tell ID "USER'S WORDS"          an answer, a correction, or "still wr
 agent task drop ID "USER'S WORDS"          the user no longer wants it
 agent task pause "USER'S WORDS" | resume   start nothing new
 agent task show [ID]                       the list, or everything about one task
-agent task init [--shared]                 set up this repository. --shared: all agents here have the same ID
+agent task init [--shared] [--main BRANCH] set up this repository. --shared: all agents here have the same ID. --main: where work goes
 Use - as the words to read them from standard input."""
 
 
@@ -83,7 +83,9 @@ def parser():
     command("pause", pause, "words")
     command("resume", resume)
     command("show", show).add_argument("id", nargs="?")
-    command("init", init).add_argument("--shared", action="store_true")
+    made = command("init", init)
+    made.add_argument("--shared", action="store_true")
+    made.add_argument("--main")
     return top
 
 

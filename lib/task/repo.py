@@ -104,14 +104,17 @@ class Repo:
         return ""
 
     def main_branch(self):
-        named = ""
+        # Every folder reads the same file, saved or not, so that a worker's copy cannot see another branch than the manager.
+        common, saved, named = self.home.parent, self.home / "main", ""
         with contextlib.suppress(Stop):
-            named = read_config(self.here / CONFIG).get("main")
-        saved = self.home / "main"
+            if common.name == ".git" or not self.worker_slot:
+                named = read_config((common.parent if common.name == ".git" else self.here) / CONFIG).get("main")
         # The current branch is a guess for a repository that was never set up. In a worker's copy it is the task's.
         guess = "" if self.worker_slot else git("branch", "--show-current")
         for name in (named, saved.read_text() if saved.is_file() else "", "main", "master", guess):
             if name and not git("rev-parse", "-q", "--verify", f"refs/heads/{name}", fine=True).returncode:
+                if name == named and self.home.is_dir():
+                    saved.write_text(name)
                 return name
         if not git("rev-parse", "-q", "--verify", "HEAD", fine=True).returncode:
             raise Stop(f'No branch is checked out here, so it is not clear where work goes. Name it in {CONFIG}: main = "BRANCH"')
@@ -159,6 +162,11 @@ class Repo:
                 else:
                     fcntl.flock(handle, fcntl.LOCK_EX)
             yield
+
+    def is_free(self, name):
+        with contextlib.suppress(Stop), self.lock(name, busy="in use"):
+            return True
+        return False
 
     def wait(self, handle, task):
         print("agent task: waiting for another task to land or be compared with main", file=sys.stderr)
@@ -280,6 +288,8 @@ def fault_task(book, name, text):
                         "Is `agent` itself at fault? Then ask the user.", top=True, fault=name)
     if task["state"] in ("accepted", "dropped"):
         task["words"][1:] = [f"It came back: {text}"]
-        task.update(state="open", told=False, helped=now())
+        # A new round. What proved the last one says nothing about this one.
+        task.update(state="open", told=False, helped=now(), proof="", before=None, after=None, landed=[], tries=[], issues=[], still=[],
+                    changed_proof=[], message="", restarted=0, looked=None)
         first_in_line(book, task)
     return task

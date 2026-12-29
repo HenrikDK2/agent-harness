@@ -110,9 +110,12 @@ def fresh_submodules(repo, path):
                 print(f"agent task: could not get submodule {name}", file=sys.stderr)
 
 
-def settle(repo, task, clean=False):
+def settle(repo, task, clean=False, same=False):
     """Put the task's own branch in its copy. Safe to repeat after a crash at any point."""
     path, branch = repo.slot(task["slot"]), f"agent-work/{task['id']}"
+    if same and (path / ".git").exists():
+        with contextlib.suppress(Stop):
+            own_branch(repo, task, path)
     if (path / ".git").exists() and git("branch", "--show-current", cwd=path, fine=True).stdout.strip() == branch:
         return
     prepare(repo, path, repo.main)
@@ -124,18 +127,24 @@ def settle(repo, task, clean=False):
     fresh_submodules(repo, path)
 
 
-def own_branch(task, path):
-    """Agents like to make branches. Whatever they are on, the work belongs to the task's branch."""
-    branch = f"agent-work/{task['id']}"
-    if git("branch", "--show-current", cwd=path) == branch or unfinished(path):
+def own_branch(repo, task, path, strict=False):
+    """Agents like to make branches. What they made there moves to the task's branch. What was not made for this task
+    never does: `done` refuses it (strict), and otherwise it is kept on a branch of its own."""
+    branch, current = f"agent-work/{task['id']}", git("branch", "--show-current", cwd=path)
+    if current == branch or unfinished(path):
         return
-    if not git("rev-parse", "-q", "--verify", f"refs/heads/{branch}", cwd=path, fine=True).returncode:
-        if git("merge-base", "--is-ancestor", branch, "HEAD", cwd=path, fine=True).returncode:
-            git("branch", unused(f"{branch}-before", path), branch, cwd=path)
-        git("branch", "-f", branch, "HEAD", cwd=path)
-        git("checkout", "-q", "--ignore-other-worktrees", branch, cwd=path)
-    else:
-        git("checkout", "-q", "-b", branch, cwd=path)
+    exists = not git("rev-parse", "-q", "--verify", f"refs/heads/{branch}", cwd=path, fine=True).returncode
+    behind = exists and git("merge-base", "--is-ancestor", branch, "HEAD", cwd=path, fine=True).returncode
+    made = git("log", "--format=%ct", "HEAD", f"^{repo.main}", *([f"^{branch}"] if exists else []), cwd=path).split()
+    foreign = any(int(when) < int(task["tries"][0]["at"]) for when in made)
+    if not behind and not foreign:
+        git("checkout", "-q", "--ignore-other-worktrees", "-B", branch, cwd=path)
+    elif strict:
+        raise Stop(f"Your copy has {current or 'an older commit'} checked out, "
+                   + ("which holds commits from before this task." if foreign else f"which lacks work that you saved on {branch}.")
+                   + f"\nGo back: git checkout {branch}\nThen run the same `done` again. Need something from the other place? git cherry-pick COMMIT")
+    elif foreign or dirty(path) or made:
+        git("checkout", "-q", "-b", unused(f"{branch}-other", path), cwd=path)
 
 
 def release(repo, task):
@@ -144,7 +153,7 @@ def release(repo, task):
     task["slot"] = None
     if path and (path / ".git").exists():
         try:
-            own_branch(task, path)
+            own_branch(repo, task, path)
             save_leftovers(path, f"task {task['id']}")
             git("checkout", "-q", "--detach", cwd=path)
         except Stop:

@@ -95,6 +95,8 @@ def evidence(task):
         lines += ["  Nobody showed how it was before. Is this proof really about what the user said?"]
     if (task.get("before") or {}).get("late"):
         lines += ["  `Before` was taken after the work had begun, so it proves nothing. Look at how it was yourself: git show COMMIT~1:FILE"]
+    if (task.get("before") or {}).get("live"):
+        lines += [f"  `Before` already had live edits, by this worker or by others: {', '.join(task['before']['live'])}"]
     if task["changed_proof"]:
         lines += [f"  The proof was changed during the work. It was: {'; '.join(task['changed_proof'][-3:])}"]
     if task.get("empty"):

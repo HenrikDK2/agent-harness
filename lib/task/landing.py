@@ -6,7 +6,7 @@ import re
 import shlex
 import time
 
-from checks import Later, check, remark, rewritten, take_proof, wait_for_repair, with_live_files
+from checks import Later, check, remark, rewritten, take_proof, tell_made, wait_for_repair, with_live_files
 from copies import conflicts, fresh_submodules, marked, put_back, set_apart, unfinished
 from repo import CONFIG, Stop, dirty, event, find, git, git_file, names, parse_config
 
@@ -97,6 +97,8 @@ def commit_copy(repo, task, path, message):
             find(book, task["id"])["made"] = task["made"] = [name for name in task["made"] if name not in wanted]
     if made := [name for name in task.get("made", []) if name in new]:
         git("rm", "-q", "--cached", "--", *made, cwd=path)
+        if new := tell_made(repo, task):
+            raise Stop(new.strip() + "\nThen run the same `done` again.")
         folder = set_apart(repo, task, path, made)
         print(f"Left out, because the check or proof wrote them: {', '.join(made[:20])}. They are now in {folder}\n"
               "Part of the work? Move them back and `git add` them before `done`.")
@@ -118,6 +120,10 @@ def own_repositories(task, path, began, staged):
     for line in git("diff", "--cached", "--raw", "--abbrev=40", "--no-renames", began, cwd=path).splitlines():
         about, _, name = line.partition("\t")
         _, mode, was, commit, _ = about.split()
+        if mode == "160000" and not was.strip("0") and git("config", "-f", ".gitmodules", "--get-regexp", r"\.path$", f"^{re.escape(name)}$",
+                                                           cwd=path, fine=True).returncode:
+            git("reset", "-q", "--", name, cwd=path)
+            raise Stop(f"{name} is another git repository inside your copy. Move it out of the copy. Part of the work? Then add it with `git submodule add`.")
         if mode == "160000" and name not in staged and not git("merge-base", "--is-ancestor", commit, was, cwd=path / name, fine=True).returncode:
             git("reset", "-q", "--", name, cwd=path)
             raise Stop(f"This would take {name} back to an older version. Not meant? git submodule update -- {name}   Meant? git add {name}")
@@ -199,8 +205,10 @@ def verify(repo, task, path, files, base):
         return None
     shown = take_proof(repo, task, path, "after")
     if shown["code"]:
-        set_apart(repo, task, path, rewritten(path, before))
-        raise Stop(f"The proof fails (exit {shown['code']}):\n{shown['text']}\nKeep working, or: agent task stuck {task['id']} \"WHY\"")
+        moved = ""
+        if wrote := rewritten(path, before):
+            moved = f"\nThese changed meanwhile, and were put back: {', '.join(wrote[:20])}. The new versions are in {set_apart(repo, task, path, wrote)}"
+        raise Stop(f"The proof fails (exit {shown['code']}):\n{shown['text']}{moved}{tell_made(repo, task)}\nKeep working, or: agent task stuck {task['id']} \"WHY\"")
     not_rewritten(repo, task, path, before)
     return shown
 
@@ -218,7 +226,7 @@ def not_rewritten(repo, task, path, before):
     if set(written) - set(known):
         raise Stop(f"These changed while the check ran, by it or by you: {', '.join(written[:20])}. The new versions are in {folder}, and "
                    "your copy is as before.\nDo they belong to the work (a lock file, for example)? Then move them back and `git add` them. "
-                   "Either way, run the same `done` again.")
+                   f"Either way, run the same `done` again.{tell_made(repo, task)}")
 
 
 def heard(repo, task):

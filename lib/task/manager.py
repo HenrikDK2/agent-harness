@@ -59,6 +59,8 @@ def tell(repo, args):
     with repo.book() as book:
         task = find(book, args.id)
         was = task["state"]
+        if was == "asking" and task.get("about"):
+            raise Stop(f"What did the user decide?\n{either(task)}")
         task["words"].append(f"Asked: {task['question']}\nThe user answered: {words}" if was == "asking" else words)
         task.setdefault("reference", []).extend(keep_pictures(repo, words, Path.cwd(), f"{task['id']}-reference{len(task['words'])}"))
         if was in ("accepted", "judging"):
@@ -66,17 +68,12 @@ def tell(repo, args):
             event(book, "user rejected", task=task["id"])
         # The next judge starts over, with the user's words. The worker still gets what the last one found.
         task.update(helped=now(), issues=[], still=(task["issues"] or [task.get("still", [])])[-1])
-        if repair := find(book, task["about"]) if was == "asking" and task.get("about") else None:
-            repair["words"].append(f"The user wants it after all: {words}")
-            repair.update(state="open", told=False, helped=now(), sent=0)
-            first_in_line(book, repair)
-            task.update(about=None, needs=[*task["needs"], repair["id"]])
         if was != "running":
             task.update(state="open", told=False, question="", finished=task.get("finished", "") if was == "asking" else "", sent=0)
             first_in_line(book, task)
         for other in book["tasks"]:
             if other["state"] == "asking" and other.get("about") == task["id"]:  # Its question was about this repair.
-                other.update(state="open", question="", about=None, needs=[*other["needs"], task["id"]])
+                other.update(state="open", question="", about=None, needs=[*(n for n in other["needs"] if n != task["id"]), task["id"]])
     print(f"Task {task['id']} has it" + (". Its worker is running: send them the same words now." if was == "running"
                                          else " and is first in line. Now run: agent task"))
 
@@ -261,7 +258,7 @@ def next_steps(repo, book):
         steps += ["The judge had the same ID as the worker. Start the judge as a new chat. Do all agents here share one ID? Say so once: agent task init --shared"]
     if by("asking"):
         steps += ["Ask the user all of these in one message, then: agent task tell ID \"ANSWER\"\n"
-                  + "\n".join(f"     {task['id']}: {task['question']}" for task in by("asking"))]
+                  + "\n".join(f"     {task['id']}: {task['question']}" + (f"\n{either(task)}" if task.get("about") else "") for task in by("asking"))]
     if by("held"):
         steps += ["Tell the user once: finished work waits until this is committed or cleared up. Ask them to write to you then, and run `agent task`.\n"
                   + "\n".join(f"     {task['id']}: {task['reason']}" for task in by("held"))]
@@ -279,6 +276,11 @@ def next_steps(repo, book):
         steps += ["Start a new worker for each task. Its whole message is the line `Do what this prints: ...`\n" + "\n".join(start_line(task, folder) for task in starting)
                   + "\n     (You cannot start agents? Run the command yourself, and let another agent judge.)"]
     return steps
+
+
+def either(task):
+    return (f"     Repair it: agent task tell {task['about']} \"THEIR WORDS\"\n"
+            f"     Drop it:   agent task drop {task['id']} \"THEIR WORDS\"")
 
 
 def start_line(task, folder):

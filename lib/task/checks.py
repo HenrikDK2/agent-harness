@@ -37,7 +37,7 @@ class Later(Exception):
 def run(command, cwd, minutes, log, key):
     """Exit code, output and seconds. A command that hangs is stopped with everything it started."""
     log.parent.mkdir(parents=True, exist_ok=True)
-    began, note = now(), log.parent / f"running-{key}-{os.getpid()}"
+    began, waited, note = now(), 0, log.parent / f"running-{key}-{os.getpid()}"
     for old in log.parent.glob("running-*"):
         stop_orphan(old)
     with open(log, "w+b") as out:
@@ -46,12 +46,15 @@ def run(command, cwd, minutes, log, key):
         try:
             note.write_text(f"{process.pid} {started(process.pid)}\n{os.getpid()} {started(os.getpid())}")
             while True:
+                step = max(0, min(60, began + waited + minutes * 60 - now()))
                 try:
-                    code = process.wait(max(0, min(60, began + minutes * 60 - now())))
+                    code = process.wait(step)
                     break
                 except subprocess.TimeoutExpired:
                     os.utime(note)  # A sign of life, so a long check does not look like a silent worker.
-                    if now() - began >= minutes * 60:
+                    if waited < 5 * minutes * 60 and waits_for_lock(process.pid):
+                        waited += step
+                    elif now() - began - waited >= minutes * 60:
                         kill(process.pid)
                         process.wait()
                         code = TIMED_OUT
@@ -65,7 +68,13 @@ def run(command, cwd, minutes, log, key):
         finally:
             note.unlink(missing_ok=True)
         out.seek(0)
-        return code, out.read().decode(errors="replace"), now() - began
+        return code, out.read().decode(errors="replace"), now() - began - waited
+
+
+def waits_for_lock(group):
+    """Whether it stands in line for a lock, such as one build at a time. That is not the check being slow."""
+    listed = subprocess.run(["ps", "-A", "-o", "pgid=,comm="], capture_output=True, text=True).stdout.splitlines()
+    return any(line.split()[0] == str(group) and os.path.basename(line.split()[-1]) == "flock" for line in listed if line.strip())
 
 
 def kill(group):
@@ -200,7 +209,8 @@ def check(repo, task, files, cwd, base):
         folder = set_apart(repo, task, cwd, wrote)
     shown = "\n".join("  " + line[:220] for line in new[:20]) or copies.tail(text)
     return (f"{shown}\nEverything: {repo.home / 'logs' / log}"
-            + (f"\nThese changed while the check ran, and were put back: {', '.join(wrote[:10])}. The new versions are in {folder}" if wrote else ""))
+            + (f"\nThese changed while the check ran, and were put back: {', '.join(wrote[:10])}. The new versions are in {folder}" if wrote else "")
+            + tell_made(repo, task))
 
 
 def cannot_start(text):
@@ -244,6 +254,16 @@ def remember_made(repo, task, cwd, before):
         with repo.book() as book:
             own = find(book, task["id"])
             own["made"] = sorted(made.union(own.get("made", [])))
+
+
+def tell_made(repo, task):
+    """Say once which new files will be left out."""
+    with repo.book() as book:
+        own = find(book, task["id"])
+        new = [name for name in own.get("made", []) if name not in own.get("told_made", [])]
+        own["told_made"] = [*own.get("told_made", []), *new]
+    return (f"\nNew files, written while the check or proof ran: {short(', '.join(new), 600)}\n"
+            "Part of the work? `git add` them now. Otherwise `done` leaves them out.") if new else ""
 
 
 def rewritten(cwd, before):
