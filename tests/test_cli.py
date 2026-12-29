@@ -180,6 +180,32 @@ class AgentCliTests(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("AGENTS.md:    ok", r.stdout)
 
+    def test_workflows_list(self):
+        r = run_agent("workflows")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        want_path = str(ROOT / "workflows/reference-matching.md")
+        self.assertIn("reference-matching: Reference Matching", r.stdout)
+        self.assertIn(want_path, r.stdout)
+        self.assertNotIn("Develop one general-purpose tool", r.stdout)
+
+        r_list = run_agent("workflows", "list")
+        self.assertEqual(r_list.returncode, 0, r_list.stderr)
+        self.assertEqual(r_list.stdout, r.stdout)
+
+        r_help = run_agent("workflows", "--help")
+        self.assertEqual(r_help.returncode, 0, r_help.stderr)
+        self.assertIn("agent workflows", r_help.stdout)
+
+        r_bad = run_agent("workflows", "extra")
+        self.assertEqual(r_bad.returncode, 2)
+        self.assertIn("usage: agent workflows", r_bad.stderr)
+
+        link = self.dir / "agent-link"
+        link.symlink_to(AGENT)
+        r_sym = subprocess.run([str(link), "workflows"], cwd=self.dir, capture_output=True, text=True)
+        self.assertEqual(r_sym.returncode, 0, r_sym.stderr)
+        self.assertEqual(r_sym.stdout, r.stdout)
+
     def test_cloud_setup_script(self):
         origin = self.dir / "origin-harness"
         origin.mkdir()

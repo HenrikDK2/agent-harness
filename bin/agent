@@ -12,6 +12,7 @@ usage() {
         '  read FILE [A-B] | read FILE:A-B OTHER:C-D' \
         '  find REGEX [PATH...] [-i -F -w -l -u -C N -g GLOB]' \
         '  outline FILE...' \
+        '  workflows [list]' \
         '  harness guard' \
         '  harness check [DIR]' \
         '  harness doctor'
@@ -28,7 +29,25 @@ case ${1-}:${2-}:$# in
     outline:-h:2 | outline:--help:2)
         printf '%s\n' 'agent outline FILE...' '  Example: agent outline README.md lib/harness.py'
         exit 0 ;;
+    workflows:-h:2 | workflows:--help:2)
+        printf '%s\n' 'agent workflows [list]' '  List available opt-in workflows without reading them.'
+        exit 0 ;;
 esac
+
+harness_root() {
+    self=$0
+    while [ -L "$self" ]; do
+        target=$(readlink "$self")
+        case $target in
+            /*) self=$target ;;
+            *)
+                case $self in */*) self=${self%/*}/$target ;; *) self=$target ;; esac
+                ;;
+        esac
+    done
+    case $self in */*) here=$(cd "${self%/*}" && pwd) ;; *) here=$(pwd) ;; esac
+    cd "$here/.." && pwd
+}
 
 is_pos_int() {
     case $1 in
@@ -1436,19 +1455,36 @@ case $cmd in
             }
         '
         ;;
-    harness)
-        self=$0
-        while [ -L "$self" ]; do
-            target=$(readlink "$self")
-            case $target in
-                /*) self=$target ;;
-                *)
-                    case $self in */*) self=${self%/*}/$target ;; *) self=$target ;; esac
-                    ;;
-            esac
+    workflows)
+        case ${1-} in
+            "" | list) [ $# -le 1 ] || { echo "usage: agent workflows [list]" >&2; exit 2; } ;;
+            *) echo "usage: agent workflows [list]" >&2; exit 2 ;;
+        esac
+        wf_dir="$(harness_root)/workflows"
+        if [ ! -d "$wf_dir" ]; then
+            echo "agent: workflows directory not found: $wf_dir" >&2
+            exit 1
+        fi
+        found=0
+        for wf in "$wf_dir"/*.md; do
+            [ -f "$wf" ] || continue
+            found=1
+            base=${wf##*/}
+            name=${base%.md}
+            title=$(LC_ALL=C awk '
+                NR <= 20 && /^#[[:space:]]+/ {
+                    sub(/^#[[:space:]]+/, "")
+                    print
+                    exit
+                }
+            ' "$wf")
+            printf '%s: %s (%s)\n' "$name" "${title:-$name}" "$wf"
         done
-        case $self in */*) here=$(cd "${self%/*}" && pwd) ;; *) here=$(pwd) ;; esac
-        exec python3 -IB "$here/../lib/harness.py" "$@"
+        [ "$found" -eq 1 ] || echo "agent: no workflows found in $wf_dir" >&2
+        exit 0
+        ;;
+    harness)
+        exec python3 -IB "$(harness_root)/lib/harness.py" "$@"
         ;;
     *)
         echo "agent: unknown command: $cmd" >&2

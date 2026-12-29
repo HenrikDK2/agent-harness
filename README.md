@@ -7,6 +7,7 @@ Minimal rules, cache hygiene, and bounded lookup CLI for coding agents.
 - **[`cloud-setup.sh`](cloud-setup.sh)**: installs `agent` on `PATH`, enables `agent harness guard` + compaction window in Claude Code, and inlines `AGENTS.md` into `~/.claude/CLAUDE.md`, `~/.gemini/GEMINI.md`, and `$CODEX_HOME/AGENTS.md` for turn-0 loading.
 - **[`.codex/config.toml`](.codex/config.toml)**: Codex compaction/cache window settings.
 - **[`skills/grill-me/SKILL.md`](skills/grill-me/SKILL.md)**: `/grill-me` skill for talking through ideas and design decisions one sharp question at a time.
+- **[`workflows/`](workflows/)**: opt-in workflows (not loaded by default); list them with `agent workflows`.
 
 ## Quick usage
 
@@ -16,6 +17,7 @@ agent find -e 'fn render' -e 'fn draw' src -g '*.rs'
 agent outline src/lib.rs src/main.rs
 agent read src/lib.rs 12-36 80-95
 agent read src/lib.rs:12-36 src/main.rs:1-20
+agent workflows
 agent harness guard
 agent harness check
 agent harness doctor
