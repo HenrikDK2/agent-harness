@@ -5,9 +5,9 @@ import re
 from shlex import quote
 
 from checks import keep_pictures, rewritten, stop_orphan, take_proof, tell_made, usual_seconds
-from copies import ignored, last_sign, own_branch, prepare, release, set_apart, settle, tidy, unused, with_live_files
+from copies import ignored, last_sign, origin, own_branch, prepare, release, set_apart, settle, tidy, unused, with_live_files
 from landing import blobs, checking_files, commit_copy, heard, land, landed, landed_files, live_edits, live_files, unnamed
-from repo import Stop, ago, dirty, event, failures, find, git, git_in, me, names, now, short, words_from
+from repo import Stop, ago, dirty, event, failures, find, git, git_file, git_in, me, names, now, short, words_from
 from results import page
 
 IN_USE = "A command is already running for task {}. Wait until that one finishes."
@@ -30,9 +30,12 @@ def brief(repo, task):
     if task["issues"] or task.get("still"):
         lines += ["The judge listed these. Fix every one:"]
         lines += [f"  {number}. {issue}" for number, issue in enumerate(task["issues"][-1] if task["issues"] else task["still"], 1)]
-    if (path / ".git").exists() and (earlier := sorted({*names("diff", "--name-only", f"{repo.main}...HEAD", cwd=path), *dirty(path)})):
+    if merging := (path / ".git").exists() and git_file(path, "MERGE_HEAD").exists():
+        lines += [f"A merge of {repo.main} is half done in your copy. All that it brought belongs to others: keep it. Edit the files in conflict into one, then run `done`."]
+    begun = "MERGE_HEAD" if merging else origin(task, path, repo.main)[:12] if (path / ".git").exists() else ""
+    if begun and (earlier := sorted({*names("diff", "--name-only", begun, cwd=path), *names("ls-files", "--others", "--exclude-standard", cwd=path)})):
         lines += [f"Already changed in your copy, by you or by an earlier worker: {short(', '.join(earlier), 300)}",
-                  f"  Look at it: {git_in(path)} diff {repo.main}...   and   {git_in(path)} status. Keep only what is right and undo the rest there, as `done` takes all of it."]
+                  f"  Look at it: {git_in(path)} diff {begun}   and new files: {git_in(path)} status. Keep only what is right and undo the rest there, as `done` takes all of it."]
     if len(task["tries"]) > 1 and (live := unnamed(repo, task, [])):
         lines += [f"Changed in {repo.checkout} since this task began, by an earlier worker or by someone else: {short(', '.join(live), 300)}"]
     if saved := git("for-each-ref", "--format=%(refname:short)", f"refs/heads/agent-work/{task['id']}-*", cwd=repo.home).split():
@@ -210,7 +213,7 @@ def proof(repo, args):
         if repo.is_free(f"done-{folder.name}"):
             tidy(folder)
         mine_now = dirty(folder)
-        late = first and bool(mine_now or names("diff", "--name-only", f"{repo.main}...HEAD", cwd=folder))
+        late = first and bool(task["landed"] or mine_now or names("diff", "--name-only", f"{repo.main}...HEAD", cwd=folder))
         live = [name for name in unnamed(repo, task, []) if name not in mine_now]
     with repo.lock(f"done-{folder.name}", busy=IN_USE.format(task["id"])) if running else repo.lock("base"):
         if not running:
@@ -240,7 +243,7 @@ def done(repo, args):
         resumed = not args.words and bool(task.get("finished"))
         if resumed:  # Everything was said the first time.
             args.words, args.files, args.others = task["finished"], task.get("files", []), True
-            args.files = [str(repo.checkout / name) for name in args.files] if repo.checkout else []
+            args.files = [str(repo.checkout / name) if repo.checkout else name for name in args.files]
     message = re.sub(r"(?im)^\s*co-authored-by:.*\n?", "", words_from(args.words)).strip()
     if not message:
         raise Stop("Say what changed.")

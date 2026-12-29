@@ -24,6 +24,16 @@ def unused(name, cwd):
     return free
 
 
+def within(commit, tip, path):
+    return not git("merge-base", "--is-ancestor", commit, tip, cwd=path, fine=True).returncode
+
+
+def origin(task, path, main):
+    """The state of main that this copy is built on, also when the user has removed that from main since."""
+    brought = next((each for each in reversed(task.get("brought", [])) if within(each, "HEAD", path)), "")
+    return brought if brought and not within(brought, main, path) else git("merge-base", main, "HEAD", cwd=path)
+
+
 def conflicts(path):
     return names("diff", "--name-only", "--diff-filter=U", cwd=path)
 
@@ -49,9 +59,11 @@ def save_leftovers(path, name, branch="agent-work/leftover"):
         git("add", "-A", "--sparse", cwd=path)
         if left := names("diff", "--name-only", "--ignore-submodules=none", cwd=path):
             raise Stop(f"Unsaved work inside {', '.join(left)}, which is a repository of its own")
-        git("commit", "-q", "--no-verify", "-m", f"Unfinished: {name}", cwd=path)
+        git("commit", "-q", "--no-verify", "--allow-empty", "-m", f"Unfinished: {name}", cwd=path)
         if not git("branch", "--show-current", cwd=path):
             git("branch", unused(branch, path), cwd=path)
+    if git_file(path, "sequencer").exists():  # Else the next task here cannot pick commits.
+        git("cherry-pick", "--quit", cwd=path, fine=True)
 
 
 def behind_link(folder, name):
@@ -82,7 +94,7 @@ def with_live_files(repo, path, files):
             source, target = repo.checkout / name, path / name
             if not behind_link(repo.checkout, name) and (source.is_symlink() or source.is_file()):
                 target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(source, target, follow_symlinks=False)
+                shutil.copy(source, target, follow_symlinks=False)  # With the time of now, so that builds see the change.
         yield
     finally:
         tidy(path)
@@ -195,6 +207,9 @@ def settle(repo, task, clean=False, same=False):
     if exists and clean:  # Keep the old try to look at.
         git("branch", "-m", branch, unused(f"{branch}-try", path), cwd=path)
         exists = False
+    if not exists:
+        with repo.book() as book:
+            find(book, task["id"])["brought"] = [git("rev-parse", "HEAD", cwd=path)]
     git("checkout", "-q", "--ignore-other-worktrees", *([] if exists else ["-b"]), branch, cwd=path)
     fresh_submodules(repo, path, must=True)
 
@@ -203,8 +218,9 @@ def own_branch(repo, task, path, strict=False):
     """Agents like to make branches. What they made there moves to the task's branch. What was not made for this task
     never does: `done` refuses it (strict), and otherwise it is kept on a branch of its own."""
     branch, current = f"agent-work/{task['id']}", git("branch", "--show-current", cwd=path)
-    operation = unfinished(path)
-    if strict and (operation in ("rebase", "bisect") or git_file(path, "sequencer").exists()):  # Only some of the commits are there now.
+    operation, steps = unfinished(path), git_file(path, "sequencer/todo")
+    if strict and (operation in ("rebase", "bisect") or steps.exists()):  # Only some of the commits are there now.
+        operation = operation or ("revert" if steps.read_text().startswith("revert") else "cherry-pick")
         go_on = "" if operation == "bisect" else (f"Solve what is in conflict, then: {git_in(path)} add -A && {git_in(path)} -c core.editor=true {operation} --continue\n"
                                                   "Repeat that until it is finished. Or ")
         raise Stop(f"A {operation} is half done in your copy, so part of your work is missing there.\n{go_on}undo it: "
@@ -213,7 +229,7 @@ def own_branch(repo, task, path, strict=False):
         return
     exists = not git("rev-parse", "-q", "--verify", f"refs/heads/{branch}", cwd=path, fine=True).returncode
     behind = exists and git("merge-base", "--is-ancestor", branch, "HEAD", cwd=path, fine=True).returncode
-    made = git("log", "--format=%ct", "HEAD", f"^{repo.main}", *([f"^{branch}"] if exists and not strict else []), cwd=path).split()
+    made = git("log", "--format=%ct", "HEAD", f"^{repo.main}", f"^{origin(task, path, repo.main)}", *([f"^{branch}"] if exists and not strict else []), cwd=path).split()
     foreign = any(int(when) < int(task["tries"][0]["at"]) for when in made) and not task.get("mixed")
     if not behind and not foreign:
         if current != branch:

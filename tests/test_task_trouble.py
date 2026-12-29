@@ -1870,8 +1870,9 @@ class TroubleTests(TaskCase):
             "print(new('PASS: 1  FAIL: 1', 'PASS: 0  FAIL: 2'), new('ok 1 - a', 'ok 1 - a\\nok 2 - shows 2 errors'))\n"
             "print(new('== 1 failed, 4 passed in 58.90s ==', '== 1 failed, 4 passed in 61.20s (0:01:01) =='))\n"
             "print(new('[gw0] [ 50%] FAILED t.py::test_old', '[gw3] [ 75%] FAILED t.py::test_old'), new('Failed Old [1 ms]', 'Failed Old [< 1 ms]'))\n"
-            "print(len(problems('make: *** [Makefile:2: check] Error 1', '/x')), len(problems('make: *** missing separator', '/x')))"),
-            "True False\nFalse\nFalse False\n0 1\n")
+            "print(len(problems('make: *** [Makefile:2: check] Error 1', '/x')), len(problems('make: *** missing separator', '/x')))\n"
+            "print(new('error: old', 'error: old\\ntest result: ok. 1 passed; 0 failed; 0 ignored'), new('✖ old', '✖ other'))"),
+            "True False\nFalse\nFalse False\n1 1\nFalse True\n")
 
     def test_a_process_has_one_beginning(self):
         self.assertEqual(self.python("import os; from repo import started\nseen = set()\n"
@@ -1979,7 +1980,140 @@ class TroubleTests(TaskCase):
         self.assertNotIn("same ID", self.task())
         self.verdict(1, "no", "1 still wrong")
         self.task("stuck", "1", "cannot do it", who="w3")
-        self.assertIn("still wrong; cannot do it", self.task("show", "1"))
+        self.assertIn("still wrong (was: wrong colour); cannot do it", self.task("show", "1"))
+
+    # ---- found by the twelfth review
+
+    def test_what_the_user_took_back_can_conflict(self):
+        self.task("add", "Change a")
+        slot = self.begin()
+        self.write("a.txt", "bug\n", slot)
+        self.write("new.txt", "mine\n", slot)
+        self.write("b.txt", "oops\n")
+        self.git("commit", "-qam", "user")
+        self.task("done", "1", "x", cwd=slot, who="w1", code=1)
+        self.git("reset", "-q", "--hard", "HEAD~1")
+        self.write("a.txt", "user\n")
+        self.git("commit", "-qam", "user again")
+        self.write("a.txt", "agent\n", slot)
+        self.assertIn("Both versions", self.task("done", "1", "x", cwd=slot, who="w1", code=1))
+        self.task("stuck", "1", "tired", cwd=slot, who="w1")
+        slot = self.begin(1, "w2")
+        self.assertIn("Both versions", self.task("done", "1", "x", cwd=slot, who="w2", code=1) if (slot / "new.txt").exists() else "")
+        self.write("a.txt", "both\n", slot)
+        self.task("done", "1", "x", cwd=slot, who="w2")
+        self.assertEqual(self.git("show", "main:a.txt", "main:b.txt", "main:new.txt"), "both\none\nmine\n")
+
+    def test_rejected_work_the_user_removed_stays_away(self):
+        self.task("add", "Change a")
+        self.finish(text="ugly\n")
+        self.verdict(1, "no", "ugly")
+        slot = self.begin(1, "w2")
+        self.git("reset", "-q", "--hard", "HEAD~1")
+        self.write("b.txt", "nice\n", slot)
+        self.task("done", "1", "x", cwd=slot, who="w2")
+        self.assertEqual(self.git("show", "main:a.txt", "main:b.txt"), "one\nnice\n")
+
+    def test_half_a_merge_names_only_own_files(self):
+        self.task("add", "Change a")
+        slot = self.begin()
+        self.write("a.txt", "mine\n", slot)
+        self.write("a.txt", "user\n")
+        self.write("theirs.txt", "x\n")
+        self.git("add", ".")
+        self.git("commit", "-qm", "user")
+        self.task("done", "1", "x", cwd=slot, who="w1", code=1)
+        said = self.task(cwd=slot, who="w1")
+        self.assertIn("half done", said)
+        self.assertIn("earlier worker: a.txt\n", said)
+
+    def test_picking_commits_that_stopped_halfway(self):
+        self.task("add", "Change a")
+        slot = self.begin()
+        self.git("checkout", "-qb", "side", cwd=slot)
+        for text in ("two\n", "three\n"):
+            self.write("a.txt", text, slot)
+            self.git("commit", "-qam", text, cwd=slot)
+        self.git("checkout", "-q", "agent-work/1", cwd=slot)
+        self.write("a.txt", "mine\n", slot)
+        self.git("commit", "-qam", "mine", cwd=slot)
+        self.git("cherry-pick", "main..side", cwd=slot, code=1)
+        self.write("a.txt", "two\n", slot)
+        self.git("commit", "-qam", "solved", cwd=slot)
+        said = self.task("done", "1", "x", cwd=slot, who="w1", code=1)
+        self.assertIn("A cherry-pick is half done", said)
+        self.call(["sh", "-c", next(line for line in said.splitlines() if "--continue" in line).partition("then: ")[2]], None, None, 0)
+        self.task("done", "1", "x", cwd=slot, who="w1")
+        self.assertEqual(self.git("show", "main:a.txt"), "three\n")
+
+    def test_live_files_without_main(self):
+        self.task("add", "Page")
+        slot = self.begin()
+        self.write("content/p.txt", "page\n")
+        self.write("a.txt", "x\n", slot)
+        self.write("a.txt", "draft\n")
+        self.assertIn("unsaved edits", self.task("done", "1", "x", "content/p.txt", cwd=slot, who="w1", code=1))
+        self.git("checkout", "-qb", "wip")
+        self.git("commit", "-qm", "mine", "a.txt")
+        self.task()
+        self.assertIn("Please check out main again", self.task("done", "1", cwd=self.begin(1, "w2"), who="w2", code=1))
+        self.git("checkout", "-q", "main")
+        self.task("done", "1", cwd=slot, who="w2")
+        self.assertEqual(self.git("show", "main:content/p.txt"), "page\n")
+
+    def test_an_ignored_live_file(self):
+        self.write(".git/info/exclude", "*.bin\n")
+        self.task("add", "Picture")
+        slot = self.begin()
+        self.write("content/p.bin", "x")
+        said = self.task("done", "1", "x", "content/p.bin", cwd=slot, who="w1", code=1)
+        self.call(["sh", "-c", said.partition("Part of the work? ")[2].splitlines()[0]], None, None, 0)
+        self.task("done", "1", "x", "content/p.bin", cwd=slot, who="w1")
+        self.assertEqual(self.git("show", "main:content/p.bin"), "x")
+
+    def test_live_files_look_new_to_a_build(self):
+        self.write("content/x.txt", "x\n")
+        os.utime(self.repo / "content/x.txt", (1, 1))
+        self.task("add", "Page")
+        slot = self.begin()
+        self.write("content/x.txt", "y\n")
+        os.utime(self.repo / "content/x.txt", (1, 1))
+        self.assertIn("exit 0", self.task("proof", "1", "test content/x.txt -nt check.sh", cwd=slot, who="w1"))
+
+    def test_added_and_deleted_again(self):
+        self.task("add", "Change a")
+        slot = self.begin()
+        self.write("new.sh", "x\n", slot)
+        self.git("add", "new.sh", cwd=slot)
+        (slot / "new.sh").unlink()
+        self.assertNotIn("broken", self.task("stuck", "1", "no idea", cwd=slot, who="w1"))
+
+    def test_quiet_failures_under_make(self):
+        self.write("quiet.sh", 'grep -l ugly *.txt && { echo "make: *** [Makefile:1: style] Error 1"; exit 1; } || true\n')
+        self.write("b.txt", "ugly\n")
+        self.git("add", ".")
+        self.git("commit", "-qm", "ugly")
+        self.config('check = "sh quiet.sh"\n')
+        self.task("add", "Change a")
+        slot = self.begin()
+        self.write("a.txt", "ugly\n", slot)
+        self.assertIn("without naming a problem", self.task("done", "1", "x", cwd=slot, who="w1", code=1))
+
+    def test_a_check_that_crashes_early(self):
+        self.write("run.sh", "echo 'FAIL: test_old'; grep -q crash a.txt && kill -SEGV $$; exit 1\n")
+        self.git("add", ".")
+        self.git("commit", "-qm", "run")
+        self.config('check = "exec sh run.sh"\n')
+        self.task("add", "Change a")
+        slot = self.begin()
+        self.write("a.txt", "crash\n", slot)
+        self.assertIn("breaks something", self.task("done", "1", "x", cwd=slot, who="w1", code=1))
+
+    def test_before_a_second_try_is_not_before(self):
+        self.task("add", "Change a")
+        self.finish()
+        self.verdict(1, "no", "ugly")
+        self.assertIn("already changed something", self.task("proof", "1", "true", cwd=self.begin(1, "w2"), who="w2"))
 
 
 if __name__ == "__main__":

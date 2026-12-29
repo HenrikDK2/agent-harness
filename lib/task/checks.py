@@ -22,7 +22,7 @@ MISSING = re.compile(r"No module named|Cannot find module|command not found|\bsh
 RAN = re.compile(r"\b(\d+ (passed|failed|tests?)|FAIL|FAILED|PASS)\b")
 IMAGE = re.compile(r"[^\s'\"()<>=\[\]]+\.(?:png|jpe?g|webp|gif|svg)\b", re.I)
 PROBLEM = re.compile(r"error|fail|panic|warning|exception|not ok|traceback|fatal|abort|killed|cannot|unable|denied|missing|"
-                     r"undefined|unresolved|not found|no module|no such|refused|✗|✘|✕|×|●|"
+                     r"undefined|unresolved|not found|no module|no such|refused|✗|✘|✕|✖|×|●|"
                      # A crash, and lines that only say where.
                      r"segmentation|core dumped|\bsig(?:segv|abrt|bus|ill|fpe|kill)\b|exit success|^(?: *--> *)?[^\s:]+\.\w+:\d|^/\S+\.\w+$", re.I)
 BAD = r"(?:errors?|warnings?|problems?|fail\w*)"
@@ -36,9 +36,9 @@ GOOD = re.compile(r"[,;|]? *# (?:pass(?:ed|ing)?|skipped|ignored|pending|todo|de
 # Success, and the progress of a build. The name in such a line may well be `returns_error`.
 FINE = re.compile(r"^(?!.*FAIL).*\bPASSED\b|\.\.\. ok$|^\s*(?:✓|✔|√|ok\b|PASS\b|Passed\b|=== RUN|--- PASS)|Passed +[\d.]+ sec|' passed \(|"
                   r"Failures: 0, Errors: 0\b|^\S+\.py [.FEsxX]+ *(?:\[.*\])?$|^\s*(?:Compiling|Checking|Download(?:ing|ed)) \S+ v\d|"
-                  r"^\s*(?:Running (?:unittests|tests/)|Doc-tests)|^\s*(?:\S*/)?(?:cc|c\+\+|gcc|g\+\+|clang(?:\+\+)?) |"
-                  # What only passes on that a command failed, and not why.
-                  r"^make(?:\[\d+\])?: \*\*\* .*\] Error \d+|^error: Recipe `.*` failed|ELIFECYCLE|[Cc]ommand failed with exit code")
+                  r"^\s*(?:Running (?:unittests|tests/)|Doc-tests)|^\s*(?:\S*/)?(?:cc|c\+\+|gcc|g\+\+|clang(?:\+\+)?) |^test result: ok\.")
+# Only passes on that a command failed, and not why.
+PASSED_ON = re.compile(r"^make(?:\[\d+\])?: \*\*\* .*\] Error \d+|^error: Recipe `.*` failed|ELIFECYCLE|[Cc]ommand failed with exit code")
 FAILED = re.compile(r"\bfail(?:ed|ures?)?:? +[1-9]|\b[1-9]\d* fail(?:ed|ures?)\b", re.I)  # `PASS: 3  FAIL: 1` is no success.
 REPEATED = re.compile(r"([=.*-])\1+")
 
@@ -195,7 +195,9 @@ def check(repo, task, files, cwd, base):
     ours = problems(text, cwd)
     nothing_new = f"{repo.main} already fails its own check. This adds no new problem, but the check did not show that it works."
     differs = lambda other: "" if other in (code, None) else f" It ended with exit {code} here and {other} on {repo.main}: did it stop early?"
-    if ours and code not in (TIMED_OUT, *CANNOT_RUN) and not added(ours, known):
+    named = any(not PASSED_ON.search(line) for _, _, line in ours.values())
+    crashed = code < 0 or 128 < code < 160  # Stopped by a signal, so the rest of the check did not run.
+    if named and not crashed and code not in (TIMED_OUT, *CANNOT_RUN) and not added(ours, known):
         remark(repo, task, nothing_new + differs(book["known"].get("code")))
         return None
     # Is it ours, or was main already like this?
@@ -229,9 +231,9 @@ def check(repo, task, files, cwd, base):
                 old = book["known"]["problems"].get(key, [0, 0, line])
                 book["known"]["problems"][key] = [max(times, old[0]), max(count, old[1]), line]
         new = added(ours, theirs)
-        if not new and code != TIMED_OUT:
+        if not new and code != TIMED_OUT and not (crashed and code != code_main):
             alike = lambda output, folder: [same_words(line, folder) for line in output.splitlines()]
-            if ours or alike(text, cwd) == alike(text_main, clean):
+            if named or alike(text, cwd) == alike(text_main, clean):
                 remark(repo, task, nothing_new + differs(code_main))
                 return None
             needs_repair(repo, task, "main fails", f"{repo.main} fails its own check without naming a problem, so new problems cannot be told "

@@ -7,7 +7,7 @@ import shlex
 import time
 
 from checks import Later, check, fingerprint, remark, rewritten, take_proof, tell_made, wait_for_repair
-from copies import behind_link, conflicts, fresh_submodules, marked, put_back, set_apart, unfinished, unused, with_live_files
+from copies import behind_link, conflicts, fresh_submodules, marked, origin, put_back, set_apart, unfinished, with_live_files, within
 from repo import CONFIG, Stop, dirty, event, find, git, git_file, git_in, names, parse_config
 
 SECRET = re.compile(r"(^|/)(\.env(\.(?!example|sample).*)?|credentials\.json|id_(rsa|ed25519)|.*\.(pem|p12|key))$")
@@ -43,7 +43,8 @@ def called(task):
 def live_files(repo, task, given, resumed=False):
     """The files under the live folders that this task changed, from the names the worker gave, now or before it had to wait."""
     if given and not repo.checkout:
-        raise Stop(f"{repo.main} is not checked out anywhere, so it has no files to name.")
+        raise Stop(f"{repo.main} is not checked out anywhere now, and this task's live files belong there. The user must open it first: "
+                   f'agent task ask {called(task)} "Please check out {repo.main} again, with your unsaved files."')
     found = []
     for name in given:
         name = os.path.relpath(Path(name).absolute() if repo.here == repo.checkout else repo.checkout / name, repo.checkout)
@@ -57,6 +58,10 @@ def live_files(repo, task, given, resumed=False):
             raise Stop(f"{name} is a folder, and others may work in it. Name each file you changed. Changed there now:\n  "
                        + "\n  ".join(shlex.quote(each) for each in changed[:60]))
         if not changed:
+            if (repo.checkout / name).is_file() and not git("check-ignore", "-q", "--", name, cwd=repo.checkout, fine=True,
+                                                            env={"GIT_LITERAL_PATHSPECS": "0"}).returncode:
+                raise Stop(f"Git ignores {name}, so it will not land. Part of the work? {git_in(repo.checkout)} add -f {shlex.quote(name)}\n"
+                           "Then run the same `done` again. Not part of it? Leave that name out.")
             if name in landed_files(repo, landed(repo, task, since=task["tries"][-1]["at"])):
                 continue  # An earlier `done` was cut off after landing.
             if task.get("finished") and (saved := (task.get("blobs") or {}).get(name)):  # It waited meanwhile, and people saved the main checkout.
@@ -99,7 +104,7 @@ def commit_copy(repo, task, path, message):
     staged = set(names("diff", "--cached", "--name-only", cwd=path))
     git("add", "-A", "--sparse", cwd=path)
     # Compare with where the task began: an earlier try may have saved such files on the branch.
-    began = taken_back(task, path, repo.main) or git("merge-base", repo.main, "HEAD", cwd=path)
+    began = origin(task, path, repo.main)
     new = names("diff", "--cached", "--name-only", "--diff-filter=A", began, cwd=path)
     if wanted := staged.intersection(task.get("made", [])):
         with repo.book() as book:
@@ -149,23 +154,14 @@ def own_repositories(task, path, began, staged):
                        f'Not allowed to? agent task ask {called(task)} "May I push {name}?"')
 
 
-def taken_back(task, path, main):
-    """The commit this copy got from main earlier, if the user has removed it from main since."""
-    brought = task.get("brought")
-    within = lambda tip: not git("merge-base", "--is-ancestor", brought, tip, cwd=path, fine=True).returncode
-    return brought if brought and within("HEAD") and not within(main) else ""
-
-
 def bring_in_main(repo, task, path, base):
-    step = ("merge", "-q", "--no-edit", "--no-autostash", base)
-    if gone := taken_back(task, path, base):  # A merge would put it on main again. So only this task's own changes move on.
-        git("branch", unused(f"agent-work/{task['id']}-before", path), cwd=path)
-        work = git("commit-tree", "HEAD^{tree}", "-p", gone, "-m", f"Work of task {task['id']}", cwd=path)
-        git("checkout", "-q", "--ignore-other-worktrees", "-B", f"agent-work/{task['id']}", base, cwd=path)
-        step = ("cherry-pick", "--keep-redundant-commits", work)
-    failed = git(*step, cwd=path, fine=True).returncode
+    source, begun = base, origin(task, path, base)
+    if not within(begun, base, path):  # The user removed it from main since, and a plain merge would put it back.
+        tree_of = lambda commit: git("rev-parse", f"{commit}^{{tree}}", cwd=path)
+        source = begun if tree_of(begun) == tree_of(base) else git("commit-tree", tree_of(base), "-p", begun, "-m", f"{repo.main} as it is now", cwd=path)
+    failed = git("merge", "-q", "--no-edit", "--no-autostash", source, cwd=path, fine=True).returncode
     with repo.book() as book:
-        find(book, task["id"])["brought"] = task["brought"] = base
+        find(book, task["id"])["brought"] = task["brought"] = [*(task.get("brought", []) if failed else []), source]
     if not failed:
         fresh_submodules(repo, path)
         return

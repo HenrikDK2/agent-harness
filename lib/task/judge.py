@@ -56,6 +56,7 @@ def answer(repo, book, task, args):
         raise Stop("`no` needs every issue, each in its own quotes. `yes` takes none: with an open issue it is a no.")
     if task["issues"] and args.verdict == "no":
         only_known(task, issues)
+        issues = [in_full(issue, task["issues"][-1]) for issue in issues]
     task.update(checked=args.checked.strip(), judged=len(task["landed"]))
     event(book, "judged", task=task["id"], yes=args.verdict == "yes")
     if args.verdict == "yes":
@@ -77,6 +78,14 @@ def only_known(task, issues):
         raise Stop(f"This is a second look. Begin each issue with the number of an earlier one (1 to {count}), or `broke:` if "
                    "the new change caused it.\nAnything else was there before. Add it as its own task instead:\n"
                    + "\n".join(f"  agent task add {quote(issue)}" for issue in late))
+
+
+def in_full(issue, earlier):
+    """`2 is still there` says nothing to the next worker, so add what 2 was."""
+    if not (number := re.match(r"(\d+)[\s.:)-]*", issue)):
+        return issue
+    was = earlier[int(number[1]) - 1]
+    return f"{issue[number.end():] or 'still wrong'} (was: {was.partition(' (was: ')[2] or was + ')'}"
 
 
 def evidence(task):
