@@ -2245,6 +2245,48 @@ class TroubleTests(TaskCase):
         self.call(["sh", "-c", f"{AGENT} {command}"], slot, "w2", 0)
         self.assertEqual(self.git("show", "main:content/other.txt", "main:content/p.txt"), "more\npage\n")
 
+    # ---- found by the fifteenth review
+
+    def test_what_a_stopped_check_wrote_does_not_land(self):
+        go = self.repo.parent / "go"
+        self.config(f'check = "echo built > report.txt; echo two > b.txt; [ -e {go} ] || {{ touch {go}2; exec sleep 30; }}"\n')
+        self.task("add", "Change a")
+        slot = self.begin()
+        self.write("a.txt", "x\n", slot)
+        run = self.background("done", "1", "x", cwd=slot, who="w1")
+        self.until((self.repo.parent / "go2").exists)
+        run.terminate()
+        self.assertIn("were put back: b.txt", run.communicate()[0])
+        go.touch()
+        said = [self.task("done", "1", "x", cwd=slot, who="w1", code=None) for _ in range(3)]
+        self.assertEqual(self.git("show", "--format=", "--name-only", "main"), "a.txt\n", said)
+
+    def test_more_words_of_test_tools(self):
+        self.assertEqual(self.python(
+            "from checks import added, problems\n"
+            "print(len(problems('''[ RUN      ] Parser.ReturnsError\\n[       OK ] Parser.ReturnsError (0 ms)\\nreturns error ... ok (0ms)\\n>>> A=halt_on_error=1''', '/x')))\n"
+            "new = lambda main, ours: bool(added(problems(ours, '/x'), problems(main, '/x')))\n"
+            "print(new('FAILED (failures=1)', 'FAILED (failures=1, skipped=1)'), new('FAILED (failures=1)', 'FAILED (failures=1, expected failures=2)'),\n"
+            "      new('FAILED (failures=1)', 'FAILED (failures=2)'))"), "0\nFalse False True\n")
+
+    def test_a_judge_who_forgets_the_numbers(self):
+        self.task("add", "Change a")
+        self.finish()
+        self.verdict(1, "no", "no capital")
+        self.finish(1, "w2", "two\n")
+        self.assertIn("Begin each issue you still see with its number", self.task("judge", who="j"))
+        said = self.task("judge", "1", "no", "still no capital", *CHECKED, who="j", code=1)
+        self.assertLess(said.index("Begin it with its number"), said.index("agent task add"))
+
+    def test_nothing_is_saved_before_the_branch_is_known(self):
+        self.git("rm", "-q", ".agent.toml")
+        self.git("commit", "-qm", "none")
+        for name in ("settings.toml", "main"):
+            (self.repo / ".git/agent" / name).unlink(missing_ok=True)
+        self.git("checkout", "-qb", "feature")
+        self.assertNotIn("Ask the user to commit", self.task("add", "Change a"))
+        self.assertIn("Ask the user to commit", self.task("init", "--main", "main"))
+
 
 if __name__ == "__main__":
     unittest.main()

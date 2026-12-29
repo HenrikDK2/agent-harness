@@ -22,6 +22,8 @@ def judge(repo, args):
     print("You are the judge. Trust pictures, output and the running result, never the report. Judge only what is listed.\n")
     for task in waiting:
         print(evidence(task) + "\n")
+    if any(task["issues"] for task in waiting):
+        print("Is there a list of issues from last time? Begin each issue you still see with its number there, and new damage with `broke:`.\n")
     print("Find EVERY issue before you answer: go through each thing the user asked for, then what the change could have broken.\n"
           "Do not stop at the first. Issues you leave out now cannot be raised later. Then, once per task:\n"
           '  agent task judge ID yes --checked "everything you looked at"\n'
@@ -75,10 +77,10 @@ def only_known(task, issues):
     late = [issue for issue in issues if not re.match(r"broke:", issue, re.I)
             and not (re.match(r"\d+", issue) and 1 <= int(re.match(r"\d+", issue)[0]) <= count)]
     if late:
-        raise Stop(f"This is a second look. Begin each issue with the number of an earlier one (1 to {count}), or `broke:` if "
-                   "the new change caused it.\nAnything else was there before. Add it as its own task instead:\n"
-                   + "\n".join(f"  agent task add {quote(issue)}" for issue in late)
-                   + "\nThen answer about this task again: `no` with the issues that are left, or `yes` when none is.")
+        raise Stop(f"This is a second look. An earlier issue that is still there? Begin it with its number (1 to {count}). Did the new change "
+                   "cause it? Begin it with `broke:`. Then answer about this task again.\n"
+                   "Only what is neither was there before. That is a task of its own. Add it, and then still answer about this one:\n"
+                   + "\n".join(f"  agent task add {quote(issue)}" for issue in late))
 
 
 def in_full(issue, earlier):

@@ -26,7 +26,7 @@ PROBLEM = re.compile(r"error|fail|panic|warning|exception|not ok|traceback|fatal
                      # A crash, and lines that only say where.
                      r"segmentation|core dumped|\bsig(?:segv|abrt|bus|ill|fpe|kill)\b|exit success|^(?: *--> *)?[^\s:]+\.\w+:\d|^/\S+\.\w+$", re.I)
 BAD = r"(?:errors?|warnings?|problems?|fail\w*)"
-LABEL = r"\b(?:errors|warnings|problems|failures|failed|fail)(?::? +|=)"
+LABEL = r"(?<!expected )\b(?:errors|warnings|problems|failures|failed|fail)(?::? +|=)"
 BAD_COUNT = re.compile(rf"\b(?P<one>\d+) (?:\w+ )?{BAD}\b|{LABEL}(?P<other>\d+)\b", re.I)
 TALLY = re.compile(rf"[,;|]? *(?:# (?:\w+ )?{BAD}\b|{LABEL}#)", re.I)  # `2 failed, 1 error` becomes `1 failed` when some are fixed.
 # What differs between two runs of the same code: times, folders, addresses, and every number that stands alone.
@@ -34,9 +34,9 @@ TALLY = re.compile(rf"[,;|]? *(?:# (?:\w+ )?{BAD}\b|{LABEL}#)", re.I)  # `2 fail
 VARIES = re.compile(r"(?<=/nix/store/)[0-9a-z]{32}|\d{4}-\d\d-\d\d[T ]\d\d:\d\d(?::\d\d)?\S*|(?:/tmp|/var/folders)/[^\s:'\"]+|0x[0-9a-f]+|"
                     r"(?:< ?)?\b(?:\d+(?:\.\d+)? ?(?:h|m|min|minutes?|s|secs?|seconds?|ms|[µun]s)\b ?)+(?:\(\d+:\d\d:\d\d\) ?)?|\[gw\d+\]", re.I)
 NUMBER = re.compile(r"\w\[[^\]]*\]|\b\d+(?:\.\d+)?\b")
-GOOD = re.compile(r"[,;|]? *# (?:pass(?:ed|ing)?|skipped|ignored|pending|todo|deselected|total)\b", re.I)  # The first test that passes adds this.
+GOOD = re.compile(r"[,;|]? *# (?:pass(?:ed|ing)?|skipped|ignored|pending|todo|deselected|total)\b|[,;|]? *\b(?:skipped|expected failures)=#", re.I)  # The first test that passes adds this.
 # Success, and the progress of a build. The name in such a line may well be `returns_error`.
-FINE = re.compile(r"^(?!.*FAIL).*\bPASSED\b|\.\.\. ok$|^\s*(?:✓|✔|√|▶|ok\b|PASS\b|Passed\b|Start +\d+: |=== (?:RUN|PAUSE|CONT|NAME)|--- PASS)|Passed +[\d.]+ sec| OK +[\d.]+ ?s\b|' passed \(|"
+FINE = re.compile(r"^(?!.*FAIL).*\bPASSED\b|\.\.\. ok(?: \(\d[^)]*\))?$|^\[ +(?:RUN|OK) +\]|^>>> |^\s*(?:✓|✔|√|▶|ok\b|PASS\b|Passed\b|Start +\d+: |=== (?:RUN|PAUSE|CONT|NAME)|--- PASS)|Passed +[\d.]+ sec| OK +[\d.]+ ?s\b|' passed \(|"
                   r"Failures: 0, Errors: 0\b|^\S+\.py [.FEsxX]+ *(?:\[.*\])?$|^\s*(?:Compiling|Checking|Download(?:ing|ed)) \S+ v\d|"
                   r"^\s*(?:Running (?:unittests|tests/)|Doc-tests)|^\s*(?:\S*/)?(?:cc|c\+\+|gcc|g\+\+|clang(?:\+\+)?) |^test result: ok\.")
 # Only passes on that a command failed, and not why.
@@ -292,16 +292,21 @@ def remark(repo, task, text):
 @contextlib.contextmanager
 def remember_made(repo, task, cwd, before):
     """New files that a check or proof writes are left out of the work."""
-    unseen = set(ignored(cwd))
-    yield
-    made, hidden = set(dirty(cwd)) - before, set(ignored(cwd)) - unseen
-    if made:
-        made -= set(rewritten(cwd, before))
-    if made or hidden:
-        with repo.book() as book:
-            own = find(book, task["id"])
-            own["made"] = sorted(made.union(own.get("made", [])))
-            own["ignored"] = sorted(hidden.union(own.get("ignored", [])))
+    unseen, ended = set(ignored(cwd)), False
+    try:
+        yield
+        ended = True
+    finally:  # Also when it is stopped from outside, or the next `done` would take these files for the worker's.
+        made, hidden = set(dirty(cwd)) - before, set(ignored(cwd)) - unseen
+        wrote = rewritten(cwd, before) if made else []
+        made -= set(wrote)
+        if made or hidden:
+            with repo.book() as book:
+                own = find(book, task["id"])
+                own["made"] = sorted(made.union(own.get("made", [])))
+                own["ignored"] = sorted(hidden.union(own.get("ignored", [])))
+        if wrote and not ended:
+            print(f"These changed while it ran, and were put back: {', '.join(wrote[:10])}. The new versions are in {set_apart(repo, task, cwd, wrote)}", file=sys.stderr)
 
 
 def tell_made(repo, task):

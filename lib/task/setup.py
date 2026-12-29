@@ -84,8 +84,9 @@ direct = []
 """)
         (repo.home / "settings.toml").write_text(file.read_text())
         print(f"Wrote {file}. " + (f"Its check is `{guess}`." if guess else "It has no check yet. A worker gets the task to find one."))
-        save(repo, root)
-        if (branch := git("branch", "--show-current", cwd=repo.here)) not in ("", repo.main):
+        if (branch := git("branch", "--show-current", cwd=repo.here)) in ("", repo.main):
+            save(repo, root)
+        else:  # The answer saves them.
             with repo.book() as book:
                 book["paused"] = (f"Finished work would go to {repo.main}, but {branch} is open. Ask the user which one it should be, then run "
                                   f"agent task init --main {branch}   or   agent task init --main {repo.main}")
