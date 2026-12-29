@@ -10,7 +10,7 @@ Develop one general-purpose tool that matches every reference 1:1 with increasin
 
 Read project instructions. Inspect existing capabilities, references and missing functionality.
 
-Establish the tool, desired output, ordered targets, comparison criteria, protected files, work branch, supporting tracks and report interval (default 30 minutes).
+Establish the tool, desired output, ordered targets, comparison criteria, diagnostic ruler (fast probe vs. full capture), effort budgets (typed values, lines, edit rounds, rebuild time), protected files, work branch, supporting tracks and report interval (default 30 minutes).
 
 Choose [worker concurrency](../rules/planning.md) within user limits. Record responsibilities, ownership, dependencies and capacity for verification and speed tests.
 
@@ -37,7 +37,7 @@ Lead coordinates; never implements or builds.
 
 Match targets sequentially. Multiple views of one subject form one target; every required view must pass.
 
-Assign each worker a missing ability. Agree on shared interfaces, names and measurements first. Reuse owners and isolate paths and resources. Keep supporting tracks separate.
+Assign each worker a cohesive missing ability or authoring bottleneck rather than isolated micro-patches. Agree on shared interfaces, names and measurements first. Reuse owners, consolidate overlapping primitives and isolate paths and resources. Keep supporting tracks separate.
 
 Investigate stalls immediately. Before replacing an owner, require a pushed handover: completed work, next action, failed attempts, traps and commands.
 
@@ -45,34 +45,40 @@ Workers report to lead; reviewers and runners remain independent.
 
 ## 4. Tool and worker loop
 
-- **Extend before creating.** Reuse existing primitives, commands, APIs and components. Never add concepts solely for one target or object category.
-- Use plain names, optional settings, sensible defaults and one expression per concept. Lead reviews new terminology and interfaces before widespread adoption.
-- References are rulers: measure, never copy their contents into the output.
+- **Extend before creating.** Reuse existing primitives, commands, APIs and components. Never add concepts solely for one target or object category. One ergonomic rule beats three new flags; fold or remove overlapping concepts.
+- **Derive over typing.** Prefer plain names, optional settings, inferred defaults and relational constraints (align, ground, mirror, ratios, tokens) over raw coordinates or magic numbers. Lead reviews new terminology and interfaces before widespread adoption.
+- **Keep a concise canonical cookbook** (short copy-paste patterns for core abilities) so fresh workers discover existing features instead of reinventing them.
+- **Instrument first.** References are rulers: measure, never copy their contents into the output. Maintain one fast command producing side-by-side views, enlarged worst-gap crops, overlays/diffs (silhouette, edges, depth/normals or color/luminance where applicable) and numeric measurements. Use **fast localized probes** (seconds: low-res, crop or sub-part) for iteration; reserve **full multi-view parity captures** for checkpoints, integration and acceptance.
+- **Lock stages coarse-to-fine:** (1) proportions, silhouette and placement, (2) primary forms, hierarchy and joins, (3) lighting, material response and contrast, (4) micro-detail and finish. Never polish stage N+1 while stage N fails.
 
 Each worker repeats:
 
-1. Generate output beside the target with equivalent views, sizes, lighting and inputs. Pin settings, references and SHA.
-2. Identify the largest noticeable difference and the missing tool capability. Two failed tuning attempts mean an ability is missing.
-3. Extend the nearest existing feature; use it in a few plain lines. No arbitrary numerical tuning, point-by-point repairs or target-specific tricks.
-4. Prove the capability on two unlike cases made from scratch, including other views where available.
-5. Compare again. Fix major differences before minor ones.
-6. Checkpoint: SHA, capability, three worst gaps, workarounds, checks, omissions and before/after counts of typed values, lines, attempts and minutes.
+1. Measure and probe the target with the fast ruler (measure → compute → set rule, never nudge → rebuild → squint). Pin settings, references and SHA.
+2. Identify the largest failing stage gap or authoring bottleneck. **Two failed tuning attempts, excessive typed values or lines for one part, or a slow inner rebuild** mean a tool, default, constraint or diagnostic capability is missing.
+3. Extend the nearest existing feature; use it in a few plain lines with derived values. No arbitrary numerical tuning, point-by-point repairs or target-specific tricks.
+4. **Delete and regenerate** the affected part from zero with the improved tool (no carried-over manual tweaks). Prove the capability on two unlike cases made from scratch, including other views and one cheap **perturbation** (shift light, angle, scale or seed) so brittle hacks fail immediately.
+5. Re-run the fast probe. Keep stage N clean before moving to stage N+1.
+6. Checkpoint: SHA, capability added, concepts removed/merged, three worst gaps, workarounds, checks, omissions and before/after counts of **first-pass fidelity**, typed values, lines, edit rounds, rebuild time and elapsed minutes.
 
-Reject output changes that neither demonstrate a new ability nor reduce the effort required for equivalent fidelity.
+Reject output changes that neither demonstrate a new ability nor reduce clean-sheet creation effort for equivalent fidelity.
 
 ## 5. Speed test
 
-After every three new abilities and before target acceptance, a fresh worker with only the tool and docs recreates part of an unseen reference within a fixed time (default 30 minutes).
+After every three new abilities, whenever polish time exceeds twice draft time, and before target acceptance, a fresh worker with only the tool and canonical docs/cookbook recreates a clean slice (or full target) from an unseen reference within a fixed time (default 30 minutes).
 
-Stay within user limits. Measure fidelity, typed values, lines, attempts and elapsed time on comparable workloads. Reduce effort without sacrificing fidelity.
+Split the run into:
+- **Draft pass:** clean-sheet output **before any tuning** → measure **first-pass fidelity**, typed values, lines and time.
+- **Polish pass:** edit rounds and minutes spent closing remaining gaps.
 
-If improvement stalls, fix the largest measured bottleneck first, including tool usability, generation, builds or verification.
+Stay within user limits and compare on comparable workloads. If a fresh worker misses an existing feature and reinvents it, fix naming, defaults or docs—do not blame the worker.
+
+If improvement stalls, fix the largest measured bottleneck first, including the creation model, defaults, diagnostics, generation, builds or verification.
 
 Keep results outside final output. Archive temporary agents after preserving evidence.
 
 ## 6. Integration and review
 
-- Integrate improvements in an isolated worktree before [batch review](../roles/lead.md#review--integrate). Separate tool and output diffs and reject output-only tuning and shortcuts.
+- Integrate improvements in an isolated worktree before [batch review](../roles/lead.md#review--integrate). Separate tool and output diffs, track tool surface growth (new vs. merged/removed concepts), require clean-sheet rebuild evidence for authoring improvements and reject output-only tuning and shortcuts.
 - Runner gates immutable snapshots. Push only passing SHAs to the authorized work branch. Name baseline failures; never hide regressions.
 - Workers continue independent work during checks.
 - Lead compares the integrated result independently, whole, enlarged and from every required view.
@@ -86,9 +92,10 @@ Fix comparison sizes, views and enlargement beforehand.
 
 A target matches only when:
 - A fresh reviewer, unaware of the changes, and lead independently find no visible differences in any required view.
+- At least one cheap perturbation (light, angle, scale or seed) holds up without brittle collapse.
 - Full parity gate and required checks pass.
 - No unresolved workaround remains.
-- Typed values and time are no worse than at the previous target.
+- First-pass fidelity, edit rounds, typed values, lines and time improve or stay no worse than at the previous target on comparable workloads.
 
 Close enough is not a match.
 
@@ -96,7 +103,7 @@ Show evidence and advance without waiting. Reopen on user feedback. Retest match
 
 ## 8. Reporting and limits
 
-At the requested interval, show target/result (whole and enlarged), three worst gaps, new capabilities, speed metrics and workarounds. Check everything yourself first.
+At the requested interval, show target/result (whole and enlarged), three worst gaps, new capabilities (and merged/removed concepts), speed metrics (including first-pass fidelity and edit rounds) and workarounds. Check everything yourself first.
 
 No praise or filler. Otherwise contact the user only for necessary decisions. This cadence overrides Quiet.
 
