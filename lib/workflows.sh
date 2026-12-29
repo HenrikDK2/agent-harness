@@ -4,7 +4,7 @@ case ${1-} in
     "" | list) [ $# -le 1 ] || { echo "usage: agent workflows [list]" >&2; exit 2; } ;;
     *) echo "usage: agent workflows [list]" >&2; exit 2 ;;
 esac
-wf_dir="$(harness_root)/workflows"
+wf_dir=$(CDPATH= cd "$root" && pwd)/workflows
 if [ ! -d "$wf_dir" ]; then
     echo "agent: workflows directory not found: $wf_dir" >&2
     exit 1

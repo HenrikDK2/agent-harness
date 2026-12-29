@@ -35,7 +35,8 @@ case ${1-}:${2-}:$# in
         exit 0 ;;
 esac
 
-harness_root() {
+# Sets $root without starting a process, except to follow a link.
+find_root() {
     self=$0
     while [ -L "$self" ]; do
         target=$(readlink "$self")
@@ -46,8 +47,7 @@ harness_root() {
                 ;;
         esac
     done
-    case $self in */*) here=$(CDPATH= cd "${self%/*}" && pwd) ;; *) here=$(pwd) ;; esac
-    cd "$here/.." && pwd
+    case $self in */*) root=${self%/*}/.. ;; *) root=./.. ;; esac
 }
 
 is_pos_int() {
@@ -119,19 +119,34 @@ case $cmd in
     read | find) [ -f /dev/stdin ] || exec 0>/dev/null ;;
 esac
 
+find_root
 case $cmd in
     -h | --help | help)
         usage
         exit 0
         ;;
     read | find | outline | files | workflows)
-        . "$(harness_root)/lib/$cmd.sh"
+        . "$root/lib/$cmd.sh"
         ;;
     task)
-        exec python3 -IB "$(harness_root)/lib/task.py" "$@"
+        exec python3 -ISB "$root/lib/task.py" "$@"
         ;;
     harness)
-        exec python3 -IB "$(harness_root)/lib/harness.py" "$@"
+        if [ "$*" = guard ]; then
+            # This runs before every shell command, so Python starts only for a word the guard knows.
+            input=$(cat)
+            case $input in
+                *[!A-Za-z0-9_]grep[!A-Za-z0-9_]* | *[!A-Za-z0-9_][ef]grep[!A-Za-z0-9_]* | *[!A-Za-z0-9_]rg[!A-Za-z0-9_]* | \
+                *[!A-Za-z0-9_]ag[!A-Za-z0-9_]* | *[!A-Za-z0-9_]ack[!A-Za-z0-9_]* | *[!A-Za-z0-9_]cat[!A-Za-z0-9_]* | \
+                *[!A-Za-z0-9_]head[!A-Za-z0-9_]* | *[!A-Za-z0-9_]tail[!A-Za-z0-9_]* | *[!A-Za-z0-9_]nl[!A-Za-z0-9_]* | \
+                *[!A-Za-z0-9_]bat[!A-Za-z0-9_]* | *[!A-Za-z0-9_]batcat[!A-Za-z0-9_]* | *[!A-Za-z0-9_]sed[!A-Za-z0-9_]* | \
+                *[!A-Za-z0-9_]gsed[!A-Za-z0-9_]* | *[!A-Za-z0-9_]python[!A-Za-z0-9_]* | *[!A-Za-z0-9_]python3[!A-Za-z0-9_]*) ;;
+                *) exit 0 ;;
+            esac
+            printf '%s\n' "$input" | python3 -ISB "$root/lib/harness.py" guard
+            exit
+        fi
+        exec python3 -ISB "$root/lib/harness.py" "$@"
         ;;
     *)
         echo "agent: unknown command: $cmd" >&2

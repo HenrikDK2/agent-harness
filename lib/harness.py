@@ -2,8 +2,6 @@
 
 import os
 import re
-import shutil
-import subprocess
 import sys
 
 USAGE = """\
@@ -35,6 +33,8 @@ def _cmd_doctor(args):
     if args and args[0] in ("-h", "--help"):
         print("usage: agent harness doctor")
         return 0
+    import shutil
+
     root = _harness_root()
     agents_md = os.path.join(root, "AGENTS.md")
     agent_bin = os.path.join(root, "bin", "agent")
@@ -149,6 +149,8 @@ def _cmd_guard(args):
 
 def _cmd_check(args):
     """Deterministic pre-finish check on a git working tree."""
+    import subprocess
+
     if args and args[0] in ("-h", "--help"):
         print("usage: agent harness check [DIR]")
         return 0

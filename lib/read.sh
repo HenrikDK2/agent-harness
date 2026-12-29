@@ -11,7 +11,7 @@ read_many() {
         if [ -d "$operand" ]; then refused="$refused $nth=directory"
         elif [ -e "$operand" ] && [ ! -f "$operand" ]; then refused="$refused $nth=special"; fi
     done
-    # PERF: CLI4 — run terminal awk in place; tests/startup.py.
+    # PERF: awk replaces this shell instead of running under it.
     LC_ALL=C exec awk -v refused="$refused " -v max_bytes="$MAX_BYTES" -v max_lines="$MAX_LINES" '
     function fail(text) { say("agent: " text); failed = 1; prev_path = "" }
     function say(text) { print text; bytes += length(text) + 1 }
@@ -236,8 +236,7 @@ if ! is_pos_int "$start" || { [ "$open_end" -eq 0 ] && ! is_pos_int "$end"; }; t
     exit 2
 fi
 # Read via stdin: awk operands can be assignments, options, or "-".
-read_rc=0
-AGENT_READ_FILE="$file" LC_ALL=C awk \
+AGENT_READ_FILE="$file" LC_ALL=C exec awk \
     -v s="$start" \
     -v e="$end" \
     -v column="$column" \
@@ -328,7 +327,11 @@ NR > last {
 END {
     if (invalid) exit 2
     if (binary) {
-        if (!printed) exit 3
+        if (!printed) {
+            "wc -c < \"$AGENT_READ_FILE\"" | getline size
+            printf "agent: binary file, %d bytes: %s\n", size, ENVIRON["AGENT_READ_FILE"] > "/dev/stderr"
+            exit 1
+        }
         printf "... [stopped: binary data at line %d]\n", binary
     } else if (short_line != "") {
         printf "agent: line %d has %d bytes\n", first, short_line
@@ -339,9 +342,4 @@ END {
     } else if (printed == 0) {
         printf "agent: %s has %d line(s) (requested %s-%s)\n", ENVIRON["AGENT_READ_FILE"], NR, s, e
     }
-}' < "$file" || read_rc=$?
-if [ "$read_rc" -eq 3 ]; then
-    echo "agent: binary file, $(($(wc -c < "$file"))) bytes: $file" >&2
-    exit 1
-fi
-exit "$read_rc"
+}' < "$file"

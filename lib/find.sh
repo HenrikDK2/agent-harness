@@ -138,8 +138,12 @@ if [ $# -eq 0 ]; then
 fi
 single=
 if [ $# -eq 1 ] && [ ! -d "$1" ]; then single=$1; fi
-errf=$(mktemp "${TMPDIR:-/tmp}/agent.XXXXXX")
-# PERF: CLI1 — one cleanup on every exit.
+# PERF: the shell makes its own private file; mktemp is only for a name already taken.
+errf=${TMPDIR:-/tmp}/agent.$$
+umask 077
+set -C
+{ true >"$errf"; } 2>/dev/null || errf=$(mktemp "${TMPDIR:-/tmp}/agent.XXXXXX")
+set +C
 trap 'rm -f "$errf"' EXIT
 trap 'exit 2' HUP INT TERM
 # Rows are held until the end so every matching file is represented when a cap applies.
@@ -186,14 +190,16 @@ find_awk='
             nf++
             name[nf] = path
             low[nf] = plain ~ /(^|\/)(Cargo\.lock|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|flake\.lock|poetry\.lock|uv\.lock|Gemfile\.lock|composer\.lock)$/ || plain ~ /\.(min\.js|min\.css|map)$/
-            if (low[nf]) low_files++
-            else if (low_files) priority_needed = 1
             held[nf] = count[nf] = 0
         }
         function binary(path) {
             if (path in opaque) return
             opaque[path] = 1
-            if (++no <= 3) opaques = opaques (no > 1 ? ", " : "") (length(path) > 60 ? "..." substr(path, length(path) - 56) : path)
+            opaque_name[++no] = path
+        }
+        function name_binary(i, path) {
+            path = opaque_name[i]
+            if (i <= 3) opaques = opaques (i > 1 ? ", " : "") (length(path) > 60 ? "..." substr(path, length(path) - 56) : path)
         }
         # On its own when nothing else matched, so the result is never empty.
         function note_binary() {
@@ -270,11 +276,28 @@ find_awk='
             }
             return sum
         }
-        function prioritize(    f, p) {
+        # The order of rg --sort=path: folder by folder, so "/" sorts before any other character.
+        function sort_paths(list, rank, n,    i, j, gap, f, key) {
+            for (i = 1; i <= n; i++) {
+                rank[i] = i
+                if (!unsorted) continue
+                key[i] = list[i]
+                gsub(/\//, "\001", key[i])
+                key[i] = "p" key[i]
+            }
+            if (!unsorted) return
+            for (gap = int(n / 2); gap > 0; gap = gap == 2 ? 1 : int(gap / 2.2))
+                for (i = gap + 1; i <= n; i++) {
+                    f = rank[i]
+                    for (j = i; j > gap && key[f] < key[rank[j - gap]]; j -= gap) rank[j] = rank[j - gap]
+                    rank[j] = f
+                }
+        }
+        function prioritize(    i, p) {
             regular = 0
-            for (f = 1; f <= nf; f++) if (!low[f]) order[++regular] = f
+            for (i = 1; i <= nf; i++) if (!low[rank[i]]) order[++regular] = rank[i]
             p = regular
-            for (f = 1; f <= nf; f++) if (low[f]) order[++p] = f
+            for (i = 1; i <= nf; i++) if (low[rank[i]]) order[++p] = rank[i]
         }
         function allocate(start, end,    lo, hi, mid, slots, room) {
             slots = max - printed
@@ -340,8 +363,9 @@ find_awk='
             if (again) next
             total++
             count[nf]++
-            if (!low[nf] && ++regular_total > most) exit
-            if (counts || held[nf] >= max || kept[low[nf]] >= 5000) next
+            if (!low[nf] && ++regular_total > most) { redo = unsorted; exit }
+            if (counts || held[nf] >= max) next
+            if (kept[low[nf]] >= 5000) { if (unsorted) { redo = 1; exit } next }
             head = ""
             col = 1
             if (match($0, /^[0-9]+:/)) {
@@ -362,9 +386,18 @@ find_awk='
         }
         END {
             if (match_pipe != "") close(match_pipe)
+            # Which rows were seen would depend on chance: the caller searches again in order.
+            if (redo) exit 9
+            sort_paths(opaque_name, rank, no)
+            for (i = 1; i <= no; i++) name_binary(rank[i])
             if (no) limit -= length(opaques) + 60
             if (!total) { note_binary(); exit !no }
-            for (f = 1; f <= nf; f++) order[f] = f
+            sort_paths(name, rank, nf)
+            for (i = 1; i <= nf; i++) {
+                order[i] = rank[i]
+                if (low[rank[i]]) low_files++
+                else if (low_files) priority_needed = 1
+            }
             if (counts) {
                 for (f = 1; f <= nf; f++) count_bytes += length(count[f] " " name[f]) + 1
                 if (single == "" && count_bytes > limit) prioritize()
@@ -412,12 +445,11 @@ rg_extra=
 [ "$no_ignore" -eq 1 ] && rg_extra="--no-ignore"
 search_input() {
     if [ "$have_rg" -eq 1 ]; then
-        # Sorted output keeps identical calls identical; parallel traversal does not.
         if [ -n "$single" ]; then
             eval 'exec rg --no-config $flags $rg_extra -n --no-filename --no-heading --column --color=never '"$patterns"' "$@" 2>"$errf"'
         else
             # --binary: a match behind a NUL byte is named, not dropped.
-            eval 'exec rg --no-config $flags $rg_extra -n --heading --column --sort=path --hidden --binary '"$globs"' -g "!.git" --color=never '"$patterns"' "$@" 2>"$errf"'
+            eval 'exec rg --no-config $flags $rg_extra -n --heading --column $sort --hidden --binary '"$globs"' -g "!.git" --color=never '"$patterns"' "$@" 2>"$errf"'
         fi
     else
         # A NUL ends each path, so a name such as a:7:b stays whole. Not every awk can read NUL.
@@ -426,8 +458,13 @@ search_input() {
 }
 search() {
     find_rc=0
+    one_folder=0
+    [ $# -ne 1 ] || one_folder=9
     if [ -n "$pattern" ]; then set -- -e "$pattern" -- "$@"; else set -- -- "$@"; fi
     form=rg
+    # PERF: rg sorts on one core only. For one folder it searches on all, and awk sorts the files.
+    sort=
+    [ "$have_rg" -eq 1 ] && [ -z "$single" ] && [ $# -le "$one_folder" ] || sort=--sort=path
     if [ "$have_rg" -eq 0 ]; then
         form=grep
         if [ -n "$single" ]; then name=-h; else name=-H; fi
@@ -443,10 +480,18 @@ search() {
         fi
         match_command="$match_command --"
     fi
+    run_search "$@"
+    if [ "$find_rc" -eq 9 ]; then
+        find_rc=0
+        sort=--sort=path
+        run_search "$@"
+    fi
+}
+run_search() {
     # A simple command lets the shell launch awk directly and keeps cleanup in this shell.
     search_input "$@" | AGENT_FIND_FILE="$single" AGENT_GREP_MATCHES="${match_command-}" LC_ALL=C awk \
         -v form="$form" -v max="$MAX_MATCHES" -v max_bytes="$MAX_BYTES" \
-        -v before="$before" -v after="$after" -v counts="$counts" "$find_awk" || find_rc=$?
+        -v before="$before" -v after="$after" -v counts="$counts" -v unsorted="$((!${#sort}))" "$find_awk" || find_rc=$?
 }
 search "$@"
 if [ "$find_rc" -eq 1 ] && [ -z "$patterns" ]; then

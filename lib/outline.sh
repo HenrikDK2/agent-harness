@@ -359,7 +359,7 @@ function scan_line(line, nr,    text, mark, indent, body, name) {
 END {
     if (!multi) finish_file(NR)
 }'
-# PERF: CLI4 — both outline modes finish in their single awk; tests/startup.py.
+# PERF: awk replaces this shell instead of running under it.
 if [ "$multi" -eq 1 ]; then
     LC_ALL=C exec awk \
         -v multi=1 \
