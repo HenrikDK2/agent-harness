@@ -83,6 +83,27 @@ class AgentCliTests(unittest.TestCase):
         self.assertEqual(files_u.returncode, 0, files_u.stderr)
         self.assertIn("target/clean-renderer/render.rs", files_u.stdout)
 
+    def test_through_links(self):
+        for name, target in (("one", AGENT), ("two", "one")):
+            (self.dir / name).symlink_to(target)
+        (self.dir / "a.txt").write_text("x\n")
+        for name in ("one", "two"):
+            r = subprocess.run([str(self.dir / name), "read", "a.txt"], cwd=self.dir, capture_output=True, text=True)
+            self.assertEqual((r.returncode, r.stdout), (0, "1: x\n"), r.stderr)
+
+    def test_files_names_with_spaces_and_missing_folders(self):
+        (self.dir / "a b.txt").write_text("x\n")
+        self.assertIn("a b.txt", run_agent("files", "-g", "a b*", cwd=self.dir).stdout)
+        self.assertIn("not found: nope", run_agent("files", "nope", cwd=self.dir).stderr)
+
+    def test_find_order_is_stable(self):
+        for name in ("a/b.txt", "a.txt", "a-b/c.txt", "z.txt", "B.txt"):
+            (self.dir / name).parent.mkdir(exist_ok=True)
+            (self.dir / name).write_text("needle\n")
+        said = run_agent("find", "needle", cwd=self.dir).stdout
+        self.assertEqual([line[2:].removeprefix("./") for line in said.splitlines() if line.startswith("@ ")],
+                         ["B.txt", "a/b.txt", "a-b/c.txt", "a.txt", "z.txt"])
+
     def test_outline_python(self):
         f = self.dir / "mod.py"
         f.write_text("class Foo:\n    def bar(self):\n        pass\n")
@@ -179,32 +200,6 @@ class AgentCliTests(unittest.TestCase):
         r = run_agent("harness", "doctor")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("AGENTS.md:    ok", r.stdout)
-
-    def test_workflows_list(self):
-        r = run_agent("workflows")
-        self.assertEqual(r.returncode, 0, r.stderr)
-        want_path = str(ROOT / "workflows/reference-matching.md")
-        self.assertIn("reference-matching: Reference Matching", r.stdout)
-        self.assertIn(want_path, r.stdout)
-        self.assertNotIn("Develop one general-purpose tool", r.stdout)
-
-        r_list = run_agent("workflows", "list")
-        self.assertEqual(r_list.returncode, 0, r_list.stderr)
-        self.assertEqual(r_list.stdout, r.stdout)
-
-        r_help = run_agent("workflows", "--help")
-        self.assertEqual(r_help.returncode, 0, r_help.stderr)
-        self.assertIn("agent workflows", r_help.stdout)
-
-        r_bad = run_agent("workflows", "extra")
-        self.assertEqual(r_bad.returncode, 2)
-        self.assertIn("usage: agent workflows", r_bad.stderr)
-
-        link = self.dir / "agent-link"
-        link.symlink_to(AGENT)
-        r_sym = subprocess.run([str(link), "workflows"], cwd=self.dir, capture_output=True, text=True)
-        self.assertEqual(r_sym.returncode, 0, r_sym.stderr)
-        self.assertEqual(r_sym.stdout, r.stdout)
 
     def test_cloud_setup_script(self):
         origin = self.dir / "origin-harness"

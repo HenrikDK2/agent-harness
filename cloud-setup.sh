@@ -16,7 +16,10 @@ fi
 # Put `agent` on PATH and link skills
 mkdir -p "$HOME/.local/bin" "$HOME/.agents/skills"
 ln -sf "$H/bin/agent" "$HOME/.local/bin/agent"
-ln -sfn "$H/skills/grill-me" "$HOME/.agents/skills/grill-me"
+for skill in "$H"/skills/*/; do
+  skill=${skill%/}
+  ln -sfn "$skill" "$HOME/.agents/skills/${skill##*/}"
+done
 if [ -d /usr/local/bin ] && [ -w /usr/local/bin ]; then
   ln -sf "$H/bin/agent" /usr/local/bin/agent
 fi

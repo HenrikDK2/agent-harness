@@ -1,0 +1,210 @@
+"""Bringing finished work to main: merged, checked, proven, and never over someone's unsaved edits."""
+
+import os
+from pathlib import Path
+import re
+import shlex
+
+from checks import check, take_proof, with_live_files
+from copies import conflicts, marked, put_back, unfinished
+from repo import CONFIG, Stop, dirty, event, git, git_file, names, parse_config
+
+SECRET = re.compile(r"(^|/)(\.env(\.(?!example|sample).*)?|credentials\.json|id_(rsa|ed25519)|.*\.(pem|p12|key))$")
+
+
+# ---------------------------------------------------------------- files edited straight in the main checkout
+
+def blobs(folder, files):
+    """{name: [mode, object]} of the files as they are now, stored in git. A deleted file has no object."""
+    found = {}
+    for name in files:
+        file = folder / name
+        found[name] = ["100755" if os.access(file, os.X_OK) else "100644", git("hash-object", "-w", "--", name, cwd=folder)] if file.is_file() else ["", ""]
+    return found
+
+
+def live_edits(repo):
+    """The unsaved edits that exist in the live folders before a task begins, so they are never taken for its work."""
+    return blobs(repo.checkout, dirty(repo.checkout, *repo.config["direct"])) if repo.checkout and repo.config["direct"] else {}
+
+
+def live_files(repo, task, given):
+    """The files under the live folders that this task changed, from the names the worker gave."""
+    if given and not repo.checkout:
+        raise Stop(f"{repo.main} is not checked out anywhere, so it has no files to name.")
+    found = []
+    for name in given:
+        name = os.path.relpath(Path(name).absolute() if repo.here == repo.checkout else repo.checkout / name, repo.checkout)
+        if not any(name == folder.rstrip("/") or name.startswith(folder.rstrip("/") + "/") for folder in repo.config["direct"]):
+            raise Stop(f"{name} belongs in your own copy, which `done` takes whole. Name only files under: "
+                       + (", ".join(repo.config["direct"]) or f"nothing, as {CONFIG} lists no `direct` folders"))
+        changed = dirty(repo.checkout, name)
+        if not changed:
+            raise Stop(f"{name} has no changes in {repo.checkout}.")
+        now, before = blobs(repo.checkout, changed), task.get("live") or {}
+        own = [each for each in changed if now[each] != before.get(each)]
+        if not own:
+            raise Stop(f"{name} has not changed since this task began. Those edits are someone else's.")
+        found += own
+    return list(dict.fromkeys(found))
+
+
+# ---------------------------------------------------------------- the worker's copy
+
+def commit_copy(repo, task, path, message):
+    """Everything in the copy belongs to the task, except files its proof wrote and conflicts nobody decided."""
+    open_conflicts = conflicts(path)
+    if both := marked(path, open_conflicts):
+        raise Stop("Still in conflict: " + ", ".join(both) + ". Edit both versions into one, then run `done` again.")
+    if undecided := [name for name in open_conflicts if name in task.get("choose", [])]:
+        raise Stop("Git cannot join these, so choose. Your version: git checkout --ours -- FILE.  Main's: git checkout --theirs -- FILE.  "
+                   "Or write a new one, or delete it. Then: git add FILE\n  " + "\n  ".join(undecided))
+    staged = set(names("diff", "--cached", "--name-only", cwd=path))
+    git("add", "-A", cwd=path)
+    if made := [name for name in task.get("made", []) if name not in staged and name in names("diff", "--cached", "--name-only", "--diff-filter=A", cwd=path)]:
+        git("rm", "-q", "--cached", "--", *made, cwd=path)
+        print("Left out, because the proof wrote them: " + ", ".join(made) + ". Part of the work? `git add` them and run `done` again.")
+    if secret := [name for name in names("diff", "--cached", "--name-only", "--diff-filter=A", cwd=path) if SECRET.search(name)]:
+        raise Stop("These look like secrets: " + ", ".join(secret) + f'. Add them to .gitignore, or ask the user: agent task ask {task["id"]} "..."')
+    if names("diff", "--cached", "--name-only", cwd=path) or git_file(path, "MERGE_HEAD").exists():
+        git("commit", "-q", "--no-verify", "--allow-empty", "-m", message, cwd=path)
+
+
+def bring_in_main(repo, task, path, base):
+    if not git("merge", "-q", "--no-edit", "--no-autostash", base, cwd=path, fine=True).returncode:
+        return
+    clash = conflicts(path)
+    if not clash:
+        raise Stop(f"Git could not bring in {repo.main}. Run `git merge {repo.main}` in {path} to see why.")
+    choose = [name for name in clash if name not in marked(path, clash)]
+    with repo.book() as book:
+        event(book, "conflict", task=task["id"])
+        next(each for each in book["tasks"] if each["id"] == task["id"])["choose"] = choose
+    raise Stop(f"{repo.main} changed the same lines. Both versions are now in your files:\n  " + "\n  ".join(clash)
+               + "\nEdit them into one that keeps both intentions, then run the same `done` again.")
+
+
+# ---------------------------------------------------------------- landing
+
+def land(repo, task, path, message, live):
+    """The proof's result, once the change is on main."""
+    result = attempt(repo, task, path, message, live)
+    if result:
+        return result[0]
+    # Main moved during the check, so check again on top of it. This time others wait, so it happens at most once.
+    with repo.lock("landing"):
+        for _ in range(5):
+            if result := attempt(repo, task, path, message, live, locked=True):
+                return result[0]
+    raise Stop(f"{repo.main} kept changing. Run the same `done` again.")
+
+
+def attempt(repo, task, path, message, live, locked=False):
+    """[proof result], or None when main moved meanwhile."""
+    base = git("rev-parse", repo.main, cwd=path)
+    bring_in_main(repo, task, path, base)
+    files = names("diff", "--name-only", base, "HEAD", cwd=path)
+    if both := [name for name in marked(path, files) if "<<<<<<< " not in git("show", f"{base}:{name}", cwd=path, fine=True).stdout]:
+        raise Stop("Still both versions of a conflict in: " + ", ".join(both) + ". Edit them into one, then run `done` again.")
+    if CONFIG in files and (path / CONFIG).is_file():
+        parse_config((path / CONFIG).read_text())
+    if not files and not live:
+        if landed(repo, task, since=task["tries"][-1]["at"]):  # An earlier `done` was cut off after landing.
+            return [task.get("after")]
+        if not task["proof"]:
+            raise Stop(f"Nothing changed in {path}. Did you edit somewhere else? Move the change there.\n"
+                       f'Already fine without changes? Show it: agent task proof {task["id"]} "COMMAND", then `done` again.')
+    wait_for_people(repo, task, message, live, files)
+    with with_live_files(repo, path, live):
+        now = blobs(path, live)
+        shown = verify(repo, task, path, files + live, base)
+    if locked:
+        return [shown] if move(repo, task, path, message, base, files, now) else None
+    with repo.lock("landing"):
+        return [shown] if move(repo, task, path, message, base, files, now) else None
+
+
+def verify(repo, task, path, files, base):
+    if files and (broken := check(repo, task, files, path, base)):
+        raise Stop(f"The change breaks something that works on {repo.main}:\n{broken}\nFix it, then run the same `done` again.")
+    if not task["proof"]:
+        return None
+    shown = take_proof(repo, task, path, "after")
+    if shown["code"]:
+        raise Stop(f"The proof fails (exit {shown['code']}):\n{shown['text']}\nKeep working, or: agent task stuck {task['id']} \"WHY\"")
+    return shown
+
+
+def move(repo, task, path, message, base, files, live):
+    """Put one commit on main. False when main moved meanwhile."""
+    if git("rev-parse", repo.main, cwd=path) != base:
+        return False
+    if not files and not live:
+        return True
+    wait_for_people(repo, task, message, list(live), files)
+    before = {name: old for name, old in (task.get("live") or {}).items() if name in live and old[1] and old != live[name]}
+    parent = base
+    if before:
+        parent = git("commit-tree", tree(path, base, before), "-p", base, "-m", f"Unsaved edits from before task {task['id']}", cwd=path)
+    commit = git("commit-tree", tree(path, "HEAD", live), "-p", parent, "-m", f"{message}\n\nTask: {task['id']}", cwd=path)
+    if not repo.checkout:
+        return not git("update-ref", f"refs/heads/{repo.main}", commit, base, cwd=repo.home, fine=True).returncode
+    stage(repo.checkout, live)  # Git then sees that the live files already are what main becomes.
+    moved = git("merge", "-q", "--ff-only", "--no-autostash", "--no-overwrite-ignore", commit, cwd=repo.checkout, fine=True)
+    if moved.returncode:
+        if live:
+            git("reset", "-q", "--", *live, cwd=repo.checkout, fine=True)
+        if git("rev-parse", repo.main, cwd=path) != base:
+            return False
+        hold(repo, task, message, list(live), [], moved.stderr.strip())
+    return True
+
+
+def tree(path, start, changes):
+    index = {"GIT_INDEX_FILE": str(git_file(path, "agent-index"))}
+    git("read-tree", start, cwd=path, env=index)
+    stage(path, changes, index)
+    return git("write-tree", cwd=path, env=index)
+
+
+def stage(folder, changes, index=None):
+    for name, (mode, blob) in changes.items():
+        git("update-index", *(["--add", "--cacheinfo", f"{mode},{blob},{name}"] if blob else ["--force-remove", "--", name]), cwd=folder, env=index)
+
+
+def landed(repo, task, since=None):
+    """This task's commits on main, oldest first."""
+    since = task["added"] if since is None else since
+    return git("log", "--reverse", "--format=%h", f"--grep=^Task: {task['id']}$", f"--since=@{int(since)}", repo.main, cwd=repo.home).split()
+
+
+def checking_files(repo, files):
+    """The changed files that decide how work is checked."""
+    words = re.split(r"[\s;&|]+", " ".join(shlex.split(repo.config["check"] + " " + repo.config["daily"], posix=False)))
+    return [name for name in files if name == CONFIG or name in [word.strip("'\"").removeprefix("./") for word in words]]
+
+
+# ---------------------------------------------------------------- waiting for people
+
+def in_the_way(repo, files):
+    """What in the main checkout must be saved or finished first: file names, and a half-done git operation."""
+    if not repo.checkout:
+        return [], ""
+    unsaved = set(dirty(repo.checkout))
+    tracked = set(names("ls-files", cwd=repo.checkout)) if files else set()
+    return [name for name in files if name in unsaved or name not in tracked and (repo.checkout / name).exists()], unfinished(repo.checkout)
+
+
+def wait_for_people(repo, task, message, live, files):
+    waits, operation = in_the_way(repo, files)
+    if waits or operation:
+        hold(repo, task, message, live, waits, f"a {operation} is half done" if operation else "")
+
+
+def hold(repo, task, message, live, waits, why):
+    """Keep finished work until people have saved theirs. It continues by itself after that."""
+    reason = f"{repo.checkout} has unsaved edits in: {', '.join(waits[:10])}" if waits else f"{repo.checkout} is not ready: {why}"
+    with repo.book() as book:
+        event(book, "main has edits", task=task["id"])
+        put_back(repo, book, task["id"], "held", finished=message, files=live, waits=waits, reason=reason)
+    raise Stop(f"{reason}\nThat is someone else's work: do not touch it. Yours is finished and kept, and lands when that is saved. Report and stop.")

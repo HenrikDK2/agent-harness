@@ -15,13 +15,10 @@ done
 echo "ok: shell syntax"
 
 # 2. Core CLI & harness unit tests
-python3 -B -m unittest tests/test_cli.py &
-cli=$!
-python3 -B -m unittest tests/test_task.py
-wait "$cli"
+tests/parallel.py
 echo "ok: unit tests"
 
-# 3. Minimal layout, AGENTS.md char cap, cap parity, and no hardcoded model names
+# 3. Minimal layout, skills, AGENTS.md char cap, cap parity, and no hardcoded model names
 python3 - <<'PY'
 import pathlib, re, sys
 
@@ -33,7 +30,7 @@ if bin_entries != ["agent"]:
     errors.append(f"bin/ must contain only ['agent'], got: {bin_entries}")
 
 lib_entries = sorted(p.name for p in (root / "lib").iterdir() if p.name != "__pycache__")
-lib_want = ["files.sh", "find.sh", "harness.py", "outline.sh", "read.sh", "task.py", "workflows.sh"]
+lib_want = ["files.sh", "find.sh", "harness.py", "outline.sh", "read.sh", "task"]
 if lib_entries != lib_want:
     errors.append(f"lib/ must contain only {lib_want}, got: {lib_entries}")
 
@@ -54,6 +51,11 @@ else:
         errors.append("number parity mismatch: 400 max lines")
     if "8,000 bytes" not in text or "MAX_BYTES=8000" not in agent_text:
         errors.append("number parity mismatch: 8,000 max bytes")
+
+for folder in sorted((root / "skills").iterdir()):
+    head = re.match(r"---\nname: (.+)\ndescription: (.+)\n---\n", (folder / "SKILL.md").read_text(encoding="utf-8"))
+    if not head or head[1] != folder.name:
+        errors.append(f"{folder}/SKILL.md must begin with its folder's name and a description")
 
 if errors:
     for e in errors:

@@ -13,7 +13,6 @@ usage() {
         '  find REGEX [PATH...] [-i -F -w -l -u -C N -g GLOB]' \
         '  outline FILE...' \
         '  task                 work without supervision: what to do now' \
-        '  workflows [list]' \
         '  harness guard' \
         '  harness check [DIR]' \
         '  harness doctor'
@@ -29,9 +28,6 @@ case ${1-}:${2-}:$# in
         exit 0 ;;
     outline:-h:2 | outline:--help:2)
         printf '%s\n' 'agent outline FILE...' '  Example: agent outline README.md lib/harness.py'
-        exit 0 ;;
-    workflows:-h:2 | workflows:--help:2)
-        printf '%s\n' 'agent workflows [list]' '  List available opt-in workflows without reading them.'
         exit 0 ;;
 esac
 
@@ -125,11 +121,11 @@ case $cmd in
         usage
         exit 0
         ;;
-    read | find | outline | files | workflows)
+    read | find | outline | files)
         . "$root/lib/$cmd.sh"
         ;;
     task)
-        exec python3 -ISB "$root/lib/task.py" "$@"
+        exec python3 -ISB "$root/lib/task" "$@"
         ;;
     harness)
         if [ "$*" = guard ]; then

@@ -1,84 +1,14 @@
-"""agent task, against throwaway repositories: what each role sees, and everything that can go wrong."""
+"""agent task, against throwaway repositories: what each role sees in the normal way of working."""
 
-import json
 import os
-from pathlib import Path
 import subprocess
-import tempfile
 import time
 import unittest
 
-ROOT = Path(__file__).resolve().parent.parent
-AGENT = str(ROOT / "bin/agent")
-CHECKED = ("--checked", "the output and the change")
+from task_case import CHECKED, TaskCase
 
 
-class TaskTests(unittest.TestCase):
-    check = "sh check.sh {files}"
-
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        base = Path(self.tmp.name)
-        self.repo = base / "app"
-        self.repo.mkdir()
-        self.env = {key: value for key, value in os.environ.items() if key not in ("T3CODE_THREAD_ID", "CLAUDECODE")}
-        self.env.update(HOME=str(base), XDG_CACHE_HOME=str(base / "cache"), GIT_CONFIG_NOSYSTEM="1",
-                        GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
-        self.git("init", "-q", "-b", "main")
-        # The "project": every line that says bug is a problem, whatever the language.
-        self.write("check.sh", 'for f in "$@"; do grep -Hn bug "$f" | sed "s/^/error: /"; done | { ! grep . ; }\n')
-        self.write("a.txt", "one\n")
-        self.write("b.txt", "one\n")
-        self.write(".agent.toml", f'check = "{self.check}"\nworkers = 2\ntimeout_minutes = 1\ndirect = ["content/"]\n')
-        self.git("add", ".")
-        self.git("commit", "-qm", "first")
-        self.task("init")
-
-    # ---- helpers
-
-    def git(self, *args, cwd=None, who=None, code=0):
-        return self.call(["git", *args], cwd, who, code)
-
-    def task(self, *args, cwd=None, who=None, code=0, stdin=None):
-        return self.call([AGENT, "task", *args], cwd, who, code, stdin)
-
-    def call(self, command, cwd, who, code, stdin=None):
-        env = {**self.env, **({"T3CODE_THREAD_ID": who} if who else {})}
-        run = subprocess.run(command, cwd=cwd or self.repo, env=env, capture_output=True, text=True, input=stdin)
-        said = run.stdout + run.stderr
-        self.assertEqual(run.returncode, code, f"{command}\n{said}")
-        self.assertNotIn("Traceback", said)
-        return said
-
-    def write(self, name, text, cwd=None):
-        file = (cwd or self.repo) / name
-        file.parent.mkdir(parents=True, exist_ok=True)
-        file.write_text(text)
-
-    def book(self, change=None):
-        file = self.repo / ".git/agent/tasks.json"
-        book = json.loads(file.read_text())
-        if change:
-            change(book)
-            file.write_text(json.dumps(book))
-        return book
-
-    def one(self, key=1):
-        return next(each for each in self.book()["tasks"] if each["id"] == key)
-
-    def begin(self, key=1, who="w1", *more):
-        self.task("start", str(key), *more, who=who)
-        return self.env_cache() / str(self.one(key)["slot"])
-
-    def env_cache(self):
-        return next((Path(self.env["XDG_CACHE_HOME"]) / "agent-harness").iterdir())
-
-    def finish(self, key=1, who="w1", text="fixed\n", *more, file="a.txt"):
-        slot = self.begin(key, who, *more)
-        self.write(file, text, slot)
-        self.task("done", str(key), "Fix it", cwd=slot, who=who)
-
+class TaskTests(TaskCase):
     # ---- the normal way
 
     def test_from_wish_to_told(self):
@@ -110,6 +40,8 @@ class TaskTests(unittest.TestCase):
         self.task("add", "Make a right")
         self.finish()
         self.assertIn("cannot judge", self.task("judge", "1", "yes", *CHECKED, who="w1", code=1))
+        self.assertIn("See it first", self.task("judge", "1", "yes", *CHECKED, who="j", code=1))
+        self.task("judge", who="j")
         self.assertIn("say what you looked at", self.task("judge", "1", "yes", who="j", code=1))
         self.assertIn("every issue", self.task("judge", "1", "no", *CHECKED, who="j", code=1))
         self.assertIn("with an open issue it is a no", self.task("judge", "1", "yes", "but this", *CHECKED, who="j", code=1))
@@ -120,7 +52,7 @@ class TaskTests(unittest.TestCase):
         slot = self.env_cache() / "1"
         self.write("a.txt", "longer\n", slot)
         self.task("done", "1", "Again", cwd=slot, who="w2")
-        said = self.task("judge", "1", "no", "also ugly", *CHECKED, who="j", code=1)
+        said = self.verdict(1, "no", "also ugly", code=1)
         self.assertIn("second look", said)
         self.assertIn('agent task add "also ugly"', said)
         self.task("judge", "1", "no", "2: still wrong", "broke: b is gone", *CHECKED, who="j")
@@ -139,14 +71,14 @@ class TaskTests(unittest.TestCase):
         self.assertIn("strongest model", self.task())
         slot = self.begin(1, "w3", "--why", "start clean")
         self.assertEqual((slot / "a.txt").read_text(), "one\n")
-        self.assertIn("task/1-try2", self.task("show", "1"))
+        self.assertIn("task/1-try", self.task("show", "1"))
         self.task("stuck", "1", "c", cwd=slot, who="w3")
         self.task("stuck", "1", "d", cwd=self.begin(1, "w4", "--why", "x"), who="w4")
         self.assertIn("Trying again will not help", self.task("start", "1", "--why", "y", code=1))
         self.task("add", "The missing part", "--before", "1")
         self.assertIn("needs 2 first", self.task("start", "1", "--why", "y", code=1))
         self.finish(2, "w5")
-        self.task("judge", "2", "yes", *CHECKED, who="j")
+        self.verdict(2, "yes")
         self.begin(1, "w6", "--why", "the part exists now")
 
     # ---- the project's check
@@ -180,7 +112,9 @@ class TaskTests(unittest.TestCase):
         self.assertIn("Reject it if checking became weaker", self.task("judge", who="j"))
         self.write(".agent.toml", 'chekc = "true"\n')
         self.git("commit", "-qam", "typo")
-        self.assertIn("line 1 is wrong", self.task(code=1))
+        said = self.task()
+        self.assertIn("line 1 is wrong", said)
+        self.assertIn("Using the last settings that worked", said)
 
     def test_a_hanging_check_is_stopped_with_its_children(self):
         self.write(".agent.toml", 'check = "sleep 987 & wait"\ntimeout_minutes = 0\n')
@@ -188,7 +122,8 @@ class TaskTests(unittest.TestCase):
         self.task("add", "Change a")
         slot = self.begin()
         self.write("a.txt", "x\n", slot)
-        self.assertIn("stopped after 0 minutes", self.task("done", "1", "x", cwd=slot, who="w1", code=1))
+        self.assertIn("Task 2 repairs that first", self.task("done", "1", "x", cwd=slot, who="w1", code=1))
+        self.assertIn("task start 2", self.task())
         self.assertEqual(subprocess.run(["pgrep", "-fx", "sleep 987"], capture_output=True).stdout, b"")
 
     def test_a_new_project_is_set_up_by_the_first_wish(self):
@@ -248,8 +183,13 @@ class TaskTests(unittest.TestCase):
         self.write("a.txt", "the user is typing\n")
         self.assertIn("unsaved edits", self.task("done", "1", "x", cwd=slot, who="w1", code=1))
         self.assertEqual((self.repo / "a.txt").read_text(), "the user is typing\n")
-        self.git("checkout", "a.txt")
-        self.task("done", "1", "x", cwd=slot, who="w1")
+        self.assertIn("Tell the user once", self.task())
+        self.git("commit", "-qam", "the user saves")
+        self.assertIn("task start 1", self.task())
+        self.assertIn("The work is finished", self.task("start", "1", who="w2"))
+        self.assertIn("changed the same lines", self.task("done", "1", "x", cwd=slot, who="w2", code=1))
+        self.write("a.txt", "the user is typing, agent\n", slot)
+        self.task("done", "1", "x", cwd=slot, who="w2")
 
     def test_live_content_is_committed_alone(self):
         self.task("add", "New song")
@@ -268,7 +208,7 @@ class TaskTests(unittest.TestCase):
         self.task("add", "Barrel looks like plastic")
         self.assertIn("looks like task 1", self.task("add", "The barrel looks like plastic", code=1))
         self.finish()
-        self.task("judge", "1", "yes", *CHECKED, who="j")
+        self.verdict(1, "yes")
         self.task("tell", "1", "still plastic")
         said = self.task("start", "1", who="w2")
         self.assertIn("still plastic", said)

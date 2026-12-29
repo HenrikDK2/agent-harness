@@ -1,0 +1,122 @@
+"""The workers' own copies of the code, and the branches that keep unfinished work."""
+
+import contextlib
+import os
+import re
+
+from repo import Stop, dirty, find, git, git_file, names, now
+
+
+def tail(text, lines=12):
+    kept = [line[:220] for line in text.splitlines() if line.strip()][-lines:]
+    return "\n".join("  " + line for line in kept)
+
+
+def unused(name, cwd):
+    """The name itself, or with the first free number behind it."""
+    number, free = 1, name
+    while not git("rev-parse", "-q", "--verify", f"refs/heads/{free}", cwd=cwd, fine=True).returncode:
+        number += 1
+        free = f"{name}-{number}"
+    return free
+
+
+def conflicts(path):
+    return names("diff", "--name-only", "--diff-filter=U", cwd=path)
+
+
+def unfinished(path):
+    """The git operation that is half done in a folder, if any."""
+    steps = {"MERGE_HEAD": "merge", "rebase-merge": "rebase", "rebase-apply": "rebase", "CHERRY_PICK_HEAD": "cherry-pick", "REVERT_HEAD": "revert"}
+    return next((name for file, name in steps.items() if git_file(path, file).exists()), "")
+
+
+def save_leftovers(path, name):
+    """Commit whatever is unfinished in a copy, so nothing is ever lost."""
+    if operation := unfinished(path):
+        # Keep the half-made result on a branch of its own. The work itself goes back to before the merge.
+        index = {"GIT_INDEX_FILE": str(git_file(path, "agent-index"))}
+        git("read-tree", "HEAD", cwd=path, env=index)
+        git("add", "-A", cwd=path, env=index)
+        commit = git("commit-tree", git("write-tree", cwd=path, env=index), "-p", "HEAD", "-m", f"Half a {operation}: {name}", cwd=path)
+        git("branch", unused("task/half-merged", path), commit, cwd=path)
+        git(operation, "--abort", cwd=path)
+    if dirty(path):
+        git("add", "-A", cwd=path)
+        git("commit", "-q", "--no-verify", "-m", f"Unfinished: {name}", cwd=path)
+        if not git("branch", "--show-current", cwd=path):
+            git("branch", unused("task/leftover", path), cwd=path)
+
+
+def prepare(repo, path, revision):
+    """A clean copy at `revision`. Ignored files such as build caches stay, which keeps builds fast."""
+    if (path / ".git").exists():
+        try:
+            lock = git_file(path, "index.lock")
+            if lock.exists() and now() - lock.stat().st_mtime > 60:  # From a git that was killed: nobody uses this copy.
+                lock.unlink()
+            save_leftovers(path, "found in a copy nobody was using")
+            git("checkout", "-q", "--detach", revision, cwd=path)
+            return
+        except Stop:
+            path.rename(path.with_name(f"{path.name}-broken-{int(now())}"))
+    elif path.exists():
+        path.rename(path.with_name(f"{path.name}-broken-{int(now())}"))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    git("worktree", "prune", cwd=repo.home)
+    git("worktree", "add", "-q", "--force", "--detach", path, revision, cwd=repo.home)
+
+
+def settle(repo, task, clean=False):
+    """Put the task's own branch in its copy. Safe to repeat after a crash at any point."""
+    path, branch = repo.slot(task["slot"]), f"task/{task['id']}"
+    if (path / ".git").exists() and git("branch", "--show-current", cwd=path, fine=True).stdout.strip() == branch:
+        return
+    prepare(repo, path, repo.main)
+    exists = not git("rev-parse", "-q", "--verify", f"refs/heads/{branch}", cwd=path, fine=True).returncode
+    if exists and clean:  # Keep the old try to look at.
+        git("branch", "-m", branch, unused(f"{branch}-try", path), cwd=path)
+        exists = False
+    git("checkout", "-q", "--ignore-other-worktrees", *([] if exists else ["-b"]), branch, cwd=path)
+
+
+def release(repo, task):
+    """Free the copy. The unfinished work stays on the task's branch."""
+    path = repo.slot(task["slot"]) if task.get("slot") else None
+    task["slot"] = None
+    if path and (path / ".git").exists():
+        with contextlib.suppress(Stop):  # A broken copy is replaced when the next task needs it.
+            save_leftovers(path, f"task {task['id']}")
+            git("checkout", "-q", "--detach", cwd=path)
+
+
+def put_back(repo, book, key, state, needs=None, **more):
+    """Finished work that cannot land yet. It is not a failed try."""
+    task = find(book, key)
+    release(repo, task)
+    task.update(state=state, **more)
+    if needs and needs not in task["needs"]:
+        task["needs"].append(needs)
+
+
+def last_sign(repo, task):
+    """When this task last showed life: a command, a running check, or an edit in its copy."""
+    latest, path = task.get("seen", 0), repo.slot(task["slot"])
+    with contextlib.suppress(OSError):
+        latest = max(latest, (repo.home / "logs" / f"running-{path.name}").stat().st_mtime)
+    with contextlib.suppress(OSError, Stop):
+        for name in dirty(path):
+            with contextlib.suppress(OSError):
+                latest = max(latest, os.stat(path / name).st_mtime)
+    return latest
+
+
+def marked(path, files):
+    """Files that still hold both versions of a conflict."""
+    found = []
+    for name in files:
+        with contextlib.suppress(OSError):
+            text = (path / name).read_text(errors="replace")
+            if re.search(r"^<{7} ", text, re.M) and re.search(r"^>{7} ", text, re.M):
+                found.append(name)
+    return found

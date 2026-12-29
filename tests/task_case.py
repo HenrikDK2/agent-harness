@@ -1,0 +1,86 @@
+"""What the tests of agent task share."""
+
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import time
+import unittest
+
+ROOT = Path(__file__).resolve().parent.parent
+AGENT = str(ROOT / "bin/agent")
+CHECKED = ("--checked", "the output and the change")
+
+
+class TaskCase(unittest.TestCase):
+    """A throwaway project whose check finds the word bug, in any kind of file."""
+
+    check = "sh check.sh {files}"
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        base = Path(self.tmp.name)
+        self.repo = base / "app"
+        self.repo.mkdir()
+        self.env = {key: value for key, value in os.environ.items() if key not in ("T3CODE_THREAD_ID", "CLAUDECODE")}
+        self.env.update(HOME=str(base), XDG_CACHE_HOME=str(base / "cache"), GIT_CONFIG_NOSYSTEM="1",
+                        GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
+        self.git("init", "-q", "-b", "main")
+        # The "project": every line that says bug is a problem, whatever the language.
+        self.write("check.sh", 'for f in "$@"; do grep -Hn bug "$f" | sed "s/^/error: /"; done | { ! grep . ; }\n')
+        self.write("a.txt", "one\n")
+        self.write("b.txt", "one\n")
+        self.write(".agent.toml", f'check = "{self.check}"\nworkers = 2\ntimeout_minutes = 1\ndirect = ["content/"]\n')
+        self.git("add", ".")
+        self.git("commit", "-qm", "first")
+        self.task("init")
+
+    # ---- helpers
+
+    def git(self, *args, cwd=None, who=None, code=0):
+        return self.call(["git", *args], cwd, who, code)
+
+    def task(self, *args, cwd=None, who=None, code=0, stdin=None):
+        return self.call([AGENT, "task", *args], cwd, who, code, stdin)
+
+    def call(self, command, cwd, who, code, stdin=None):
+        env = {**self.env, **({"T3CODE_THREAD_ID": who} if who else {})}
+        run = subprocess.run(command, cwd=cwd or self.repo, env=env, capture_output=True, text=True, input=stdin)
+        said = run.stdout + run.stderr
+        self.assertEqual(run.returncode, code, f"{command}\n{said}")
+        self.assertNotIn("Traceback", said)
+        return said
+
+    def write(self, name, text, cwd=None):
+        file = (cwd or self.repo) / name
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(text)
+
+    def book(self, change=None):
+        file = self.repo / ".git/agent/tasks.json"
+        book = json.loads(file.read_text())
+        if change:
+            change(book)
+            file.write_text(json.dumps(book))
+        return book
+
+    def one(self, key=1):
+        return next(each for each in self.book()["tasks"] if each["id"] == key)
+
+    def begin(self, key=1, who="w1", *more):
+        self.task("start", str(key), *more, who=who)
+        return self.env_cache() / str(self.one(key)["slot"])
+
+    def env_cache(self):
+        return next((Path(self.env["XDG_CACHE_HOME"]) / "agent-harness").iterdir())
+
+    def finish(self, key=1, who="w1", text="fixed\n", *more, file="a.txt"):
+        slot = self.begin(key, who, *more)
+        self.write(file, text, slot)
+        self.task("done", str(key), "Fix it", cwd=slot, who=who)
+
+    def verdict(self, key, answer, *issues, code=0, who="j"):
+        self.task("judge", who=who)
+        return self.task("judge", str(key), answer, *issues, *CHECKED, who=who, code=code)

@@ -1,0 +1,231 @@
+"""What the manager does: write down the user's words, hand out work, and doubt every result."""
+
+import difflib
+from pathlib import Path
+
+from checks import TIMED_OUT, keep_pictures
+from copies import last_sign, release
+from judge import evidence
+from landing import in_the_way
+from repo import CONFIG, DAY, Stop, event, failures, fault_task, find, first_in_line, git, me, new_task, now, short, words_from
+from setup import init
+from worker import SILENT, brief
+
+SLOW_CHECK = 10 * 60
+JUST_ASKED = 10 * 60    # A worker that was asked for this recently may still be starting.
+
+
+def add(repo, args):
+    words = words_from(args.words)
+    if not ((repo.checkout or repo.here) / CONFIG).exists():
+        init(repo, args)
+    with repo.book() as book:
+        for task in book["tasks"]:
+            if not args.new and task["state"] != "dropped" and difflib.SequenceMatcher(
+                    None, words.lower(), task["words"][0].lower()).ratio() > 0.85:
+                raise Stop(f"That looks like task {task['id']} ({task['state']}): {short(task['words'][0])}\n"
+                           f'Still wrong or more to say: agent task tell {task["id"]} "..."\nReally different: add --new')
+        parent = find(book, args.before) if args.before else None
+        task = new_task(book, words, args.proof or "", args.top)
+        task["reference"] = keep_pictures(repo, words, Path.cwd(), f"{task['id']}-reference")
+        if parent:
+            parent["needs"].append(task["id"])
+            book["tasks"].remove(task)
+            book["tasks"].insert(book["tasks"].index(parent), task)
+    print(f"Added task {task['id']}.")
+    if not parent:
+        print(f'More than a few hours of work? Split it: agent task add "PART" --before {task["id"]}')
+
+
+def tell(repo, args):
+    if repo.worker_slot:
+        raise Stop(f'Only the manager passes on the user\'s words. You can use: agent task ask {args.id} "..."')
+    words = words_from(args.words)
+    with repo.book() as book:
+        task = find(book, args.id)
+        was = task["state"]
+        task["words"].append(words)
+        task.setdefault("reference", []).extend(keep_pictures(repo, words, Path.cwd(), f"{task['id']}-reference{len(task['words'])}"))
+        if was in ("accepted", "judging"):
+            task["tries"][-1]["failed"] = f"the user said: {words}"
+            event(book, "user rejected", task=task["id"])
+        task.update(helped=now(), issues=[])  # The next judge starts over, with the user's words.
+        if was != "running":
+            task.update(state="open", told=False, question="", finished="", sent=0)
+            first_in_line(book, task)
+    print(f"Task {task['id']} has it" + (". Its worker is running: send them the same words now." if was == "running"
+                                         else " and is first in line. Now run: agent task"))
+
+
+def drop(repo, args):
+    if repo.worker_slot:
+        raise Stop("Only the user drops a task. Use `stuck` or `ask`.")
+    words = words_from(args.words)
+    with repo.book() as book:
+        task = find(book, args.id)
+        release(repo, task)
+        task.update(state="dropped", dropped=words)
+    print(f"Dropped task {task['id']}. If a worker had it, stop that worker.")
+    if task["landed"]:
+        print(f"Its earlier work is still on {repo.main}. Unwanted too? agent task add \"Undo {' '.join(task['landed'])}\"")
+
+
+def pause(repo, args):
+    with repo.book() as book:
+        book["paused"] = words_from(args.words)
+    print("Paused. Running tasks finish, nothing new starts. Later: agent task resume")
+
+
+def resume(repo, args):
+    with repo.book() as book:
+        book["paused"] = ""
+    print("Resumed. Now run: agent task")
+
+
+def told(repo, args):
+    with repo.book() as book:
+        for key in args.ids:
+            task = find(book, key)
+            if task["state"] != "accepted":
+                raise Stop(f"Task {key} is {task['state']}, not accepted. Do not tell the user it is done.")
+            task["told"] = True
+    print("Noted. Now run: agent task")
+
+
+def show(repo, args):
+    with repo.book() as book:
+        if not args.id:
+            for task in book["tasks"]:
+                if task["state"] not in ("accepted", "dropped"):
+                    more = f" needs {', '.join(map(str, task['needs']))}" if task["needs"] else ""
+                    print(f"{task['id']:>4} {task['state']:8} {len(failures(task)) or ' '} {short(task['words'][-1], 100)}{more}")
+            finished = [str(task["id"]) for task in book["tasks"] if task["state"] == "accepted"]
+            print(f"Accepted: {', '.join(finished[-40:]) or 'none'}\nPictures and results: {repo.home / 'results.html'}")
+            return
+        task = find(book, args.id)
+    print(f"{task['state'].upper()}\n{evidence(task)}")
+    for why in failures(task):
+        print(f"  Failed: {why}")
+    if old := git("branch", "--list", "--format=%(refname:short)", cwd=repo.home).split("\n"):
+        mine = [name for name in old if name == f"task/{task['id']}" or name.startswith(f"task/{task['id']}-")]
+        print("  Unfinished work: " + " ".join(mine) if mine else "", end="\n" if mine else "")
+    if task.get("checked"):
+        print(f"  The judge looked at: {task['checked']}")
+
+
+# ---------------------------------------------------------------- repairing the way of working itself
+
+def faults(repo, book):
+    """What is wrong with the way of working, from the record alone: (name, what to do about it)."""
+    recent = [each for each in book["events"] if each["at"] > now() - DAY]
+    of = lambda kind: [each for each in recent if each["kind"] == kind]
+    passed, judged = [each["seconds"] for each in of("check") if not each["code"]][-5:], of("judged")[-10:]
+    usual = sorted(passed)[len(passed) // 2] if len(passed) >= 3 else 0
+    if of("main fails"):
+        yield "main fails", f"{repo.main} fails its own check, so every worker meets problems they did not cause. First: {of('main fails')[-1]['text']}"
+    if usual > SLOW_CHECK or sum(each["code"] == TIMED_OUT for each in of("check")) >= 2:
+        yield "slow check", (f"The check takes {usual / 60:.0f} minutes" if usual else "The check runs out of time") + (
+            ", which slows every task. Find the slow part, and test only what {files} can affect.")
+    if len(of("flaky")) >= 2:
+        yield "flaky check", "The check failed and then passed on the same code. Find the test that does this and make it reliable."
+    if len(of("conflict")) >= 4:
+        yield "conflicts", f"Workers keep changing the same lines ({len(of('conflict'))} conflicts in a day). Split the shared file, or put tasks in order with --before."
+    if len(of("silent")) >= 3:
+        yield "silent workers", f"{len(of('silent'))} workers disappeared in a day. Find out why: allowance used up, crashes, or tasks that are too large."
+    if len(judged) >= 6 and sum(not each["yes"] for each in judged) * 2 > len(judged):
+        yield "often rejected", "More than half of the finished work is rejected. Read the issues, and add the rule or proof that would have caught them earlier."
+    if repo.config["daily"]:
+        yield "daily", f"Run `{repo.config['daily']}` on {repo.main} and repair what it finds."
+
+
+def improve(repo, book):
+    """Turn the worst fault into a task. One at a time, so improving never crowds out the work itself."""
+    flows = [task for task in book["tasks"] if task.get("fault")]
+    if any(task["state"] not in ("accepted", "dropped") for task in flows):
+        return
+    for name, text in faults(repo, book):
+        last = next((task for task in reversed(flows) if task["fault"] == name), None)
+        if last and last["state"] == "dropped":
+            continue
+        if last:
+            again = any(each["kind"] == name and each["at"] > last["closed"] for each in book["events"])
+            if now() - last["closed"] < DAY and not again:
+                continue
+        fault_task(book, name, text)
+        return
+
+
+# ---------------------------------------------------------------- the manager's screen
+
+def manage(repo, args):
+    with repo.book() as book:
+        own = next((task for task in book["tasks"] if task["state"] == "running" and (
+            task["slot"] == repo.worker_slot if repo.worker_slot else me(book) and task["tries"][-1]["who"] == me(book))), None)
+        if own or repo.worker_slot:
+            print(brief(repo, own) if own else "Your task is finished or was given back. Report and stop.")
+            return
+        if me(book):
+            book["managers"] = [*book["managers"][-50:], me(book)]
+        improve(repo, book)
+        for task in [each for each in book["tasks"] if each["state"] == "held"]:
+            if not any(in_the_way(repo, task["waits"])):
+                task.update(state="open", sent=0)
+                first_in_line(book, task)
+        steps, waiting = next_steps(repo, book)
+        states = [task["state"] for task in book["tasks"] if not task.get("told")]
+    print("YOU ARE THE MANAGER. You never edit, build or search code. Workers do that.\n\n"
+          "FIRST, did the user just write something? Write it down before anything else, in their words, then run `agent task` again:\n"
+          '     something new:         agent task add "..."          (one per result they would notice, small related things together)\n'
+          '     about an older task:   agent task tell ID "..."      (a complaint, an answer, "still wrong")\n'
+          '     wants everything to stop: agent task pause "..."')
+    counts = [f"{states.count(state)} {state}" for state in ("running", "judging", "open", "asking", "held", "accepted") if state in states]
+    print("\nNow: " + (", ".join(counts) or ("nothing open" if book["tasks"] else "no tasks yet")))
+    if book["paused"]:
+        print(f"PAUSED by the user: {book['paused']}\nStart no workers. Finish the steps below, then stop.")
+    if waiting:
+        print(f"Workers were asked to start {', '.join(waiting)} just now. Do not start them again.")
+    for number, step in enumerate(steps, 1):
+        print(f"\n{number}. {step}")
+    if any("Start a new worker" in step for step in steps):
+        print("\n(You cannot start agents? Then run the worker's command yourself, and let another agent judge.)")
+    print("\n" + ("Do all steps now, in one go, then" if steps else "Nothing for you to do. So")
+          + " end your turn. No waiting or polling. Run `agent task` again when a worker or the user writes.\n"
+          "A worker's report is a claim. Only what is accepted, and what you then compared yourself, is done.")
+
+
+def next_steps(repo, book):
+    """What the manager does now, and the tasks whose worker was asked for just before."""
+    tasks, folder = book["tasks"], repo.checkout or repo.here
+    by = lambda state: [task for task in tasks if task["state"] == state]
+    steps = []
+    if by("judging"):
+        steps += [f"{len(by('judging'))} waiting for the judge. Message the judge you already have, or start one (a strong model, another "
+                  f"provider than the workers, new after 20 tasks):\n     cd {folder} && agent task judge     and do what it prints"]
+    if fresh := [task for task in by("accepted") if not task.get("told")][:5]:
+        steps += ["Accepted. Be the user's critic before you tell them: open the proof and hold it against every word they said.\n"
+                  + "\n".join(f"     {task['id']}: {short(task['words'][-1], 110)}\n        "
+                              + (" ".join((task["after"] or {}).get("pictures", [])) or f"agent task show {task['id']}") for task in fresh)
+                  + '\n     Not what they asked: agent task tell ID "what is wrong".  Right: tell them, then agent task told ID...']
+    if by("asking"):
+        steps += ["Ask the user all of these in one message, then: agent task tell ID \"ANSWER\"\n"
+                  + "\n".join(f"     {task['id']}: {task['question']}" for task in by("asking"))]
+    if by("held"):
+        steps += ["Tell the user once: finished work waits until these unsaved edits are committed or undone. It continues by itself after that.\n"
+                  + "\n".join(f"     {task['id']}: {task['reason']}" for task in by("held"))]
+    closed = {task["id"] for task in tasks if task["state"] in ("accepted", "dropped")}
+    ready = [task for task in by("open") if closed.issuperset(task["needs"])]
+    silent = [task for task in by("running") if now() - last_sign(repo, task) > SILENT]
+    asked = [task for task in ready + silent if now() - task.get("sent", 0) < JUST_ASKED]
+    free = 0 if book["paused"] else max(0, repo.config["workers"] - len(by("running")) - len([task for task in asked if task in ready]))
+    for task in [task for task in silent if task not in asked] + [task for task in ready if task not in asked][:free]:
+        task["sent"] = now()
+        steps += [start_step(task, folder)]
+    return steps, [str(task["id"]) for task in asked]
+
+
+def start_step(task, folder):
+    tries = 0 if task.get("finished") else len(failures(task))
+    hard = tries >= 2
+    return (f"Start a new worker ({'strongest model, another provider than before' if hard else 'mid-tier model'}) with exactly this message:\n"
+            f"     cd {folder} && agent task start {task['id']}" + (' --why "..."' if hard else "") + "     and do what it prints\n"
+            f"     ({short(task['words'][0], 110)})" + (f"\n     It failed {tries} times. Work out why first: agent task show {task['id']}" if hard else ""))

@@ -1,0 +1,104 @@
+"""agent task: get work done without supervision, in any language.
+
+One list per git repository. Each task keeps the user's words, gets its own copy of the
+code, must pass the project's check, lands on main as one commit, and is judged by
+someone who did not make it. Everything is on disk, so any agent can stop at any time.
+
+  repo      the repository, its settings and the list of tasks
+  copies    the workers' copies of the code and their branches
+  checks    the project's check and the proofs
+  landing   bringing finished work to main
+  worker, judge, manager    the commands of each role
+  setup, results            first use, and the page with pictures
+"""
+
+import argparse
+import signal
+import sys
+
+from judge import judge
+from manager import add, drop, manage, pause, resume, show, tell, told
+from repo import Repo, Stop
+from setup import init
+from worker import ask, done, proof, start, stuck
+
+USAGE = """\
+agent task                                 what to do now. Always start here
+agent task add "USER'S WORDS" [--proof "CMD"] [--before ID] [--top]
+agent task start ID [--why "NEW APPROACH"] get a task and your own copy of the code
+agent task proof ID ["CMD"]                show how it is now. Run it after every change
+agent task done ID "WHAT CHANGED" [FILE...]   check it and put it on main
+agent task judge [ID yes|no "ISSUE"... --checked "WHAT YOU LOOKED AT"]
+agent task told ID...                      you compared it yourself and told the user
+agent task stuck ID "WHY"                  give up this try. Your work is kept
+agent task ask ID "QUESTION"               only the user can decide this
+agent task tell ID "USER'S WORDS"          an answer, a correction, or "still wrong"
+agent task drop ID "USER'S WORDS"          the user no longer wants it
+agent task pause "USER'S WORDS" | resume   start nothing new
+agent task show [ID]                       the list, or everything about one task
+agent task init                            set up this repository
+Use - as the words to read them from standard input."""
+
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        name = self.prog.split()[-1]
+        lines = [line for line in USAGE.splitlines() if line.startswith(f"agent task {name}")]
+        raise Stop(f"{message}\n" + ("\n".join(lines) or USAGE))
+
+
+def parser():
+    top = Parser(prog="agent task", add_help=False)
+    commands = top.add_subparsers(dest="name", parser_class=Parser)
+
+    def command(name, action, *words):
+        made = commands.add_parser(name, prog=f"agent task {name}", add_help=False)
+        made.set_defaults(action=action)
+        for word in words:
+            made.add_argument(word)
+        return made
+
+    made = command("add", add, "words")
+    made.add_argument("--proof")
+    made.add_argument("--before")
+    made.add_argument("--top", action="store_true")
+    made.add_argument("--new", action="store_true")
+    command("start", start, "id").add_argument("--why")
+    command("proof", proof, "id").add_argument("command", nargs="?")
+    command("done", done, "id", "words").add_argument("files", nargs="*")
+    made = command("judge", judge)
+    made.add_argument("id", nargs="?")
+    made.add_argument("verdict", nargs="?")
+    made.add_argument("issues", nargs="*")
+    made.add_argument("--checked")
+    command("told", told).add_argument("ids", nargs="+")
+    command("stuck", stuck, "id", "words")
+    command("ask", ask, "id", "words")
+    command("tell", tell, "id", "words")
+    command("drop", drop, "id", "words")
+    command("pause", pause, "words")
+    command("resume", resume)
+    command("show", show).add_argument("id", nargs="?")
+    command("init", init)
+    return top
+
+
+def main(argv):
+    sys.stdout.reconfigure(errors="backslashreplace")
+    for each in (signal.SIGTERM, signal.SIGHUP):  # Clean up, and stop what was started, when the caller gives up.
+        signal.signal(each, lambda number, frame: sys.exit(128 + number))
+    if argv and argv[0] in ("-h", "--help", "help"):
+        print(USAGE)
+        return 0
+    try:
+        args = parser().parse_args(argv)
+        getattr(args, "action", manage)(Repo(), args)
+        return 0
+    except Stop as why:
+        print(f"agent task: {why}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -1,0 +1,246 @@
+"""The repository, its settings, and the list of tasks on disk."""
+
+import ast
+import contextlib
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import time
+
+CONFIG = ".agent.toml"
+DEFAULTS = {"check": "", "daily": "", "workers": 4, "timeout_minutes": 30, "direct": [], "main": ""}
+DAY = 24 * 3600
+
+
+class Stop(Exception):
+    """A refusal. The text says what to do instead."""
+
+
+def git(*args, cwd=None, fine=False, env=None):
+    """What git printed. With `fine`, the finished process instead, whatever its exit code."""
+    run = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, errors="surrogateescape",
+                         env={**os.environ, "AGENT_TASK": "1", "GIT_LITERAL_PATHSPECS": "1", **(env or {})})
+    if fine:
+        return run
+    if run.returncode:
+        raise Stop(f"git {args[0]} failed: {(run.stderr or run.stdout).strip()}")
+    return run.stdout.rstrip("\n")
+
+
+def names(*args, cwd):
+    """File names from a git command, whatever characters they hold. A rename counts as both names."""
+    renames = ["--no-renames"] if args[0] in ("diff", "show") else []
+    return [name for name in git(args[0], "-z", *renames, *args[1:], cwd=cwd).split("\0") if name.strip("\n")]
+
+
+def dirty(path, *where):
+    """Files with unsaved changes, new ones included."""
+    listed = git("status", "--porcelain", "-z", "-uall", "--no-renames", "--", *where, cwd=path)
+    return [entry[3:] for entry in listed.split("\0") if entry]
+
+
+def git_file(path, name):
+    return Path(git("rev-parse", "--path-format=absolute", "--git-path", name, cwd=path))
+
+
+def now():
+    return time.time()
+
+
+def ago(at):
+    minutes = int((now() - at) / 60)
+    return f"{minutes} min" if minutes < 120 else f"{minutes // 60} h"
+
+
+def short(text, limit=160):
+    text = " ".join(text.split())
+    return text if len(text) <= limit else text[:limit - 1] + "…"
+
+
+def words_from(value):
+    text = (sys.stdin.read() if value == "-" else value or "").strip()
+    if not text:
+        raise Stop('Say it in words. For example: agent task add "USER\'S WORDS"')
+    return text
+
+
+class Repo:
+    def __init__(self):
+        if git("rev-parse", "--git-dir", fine=True).returncode:
+            raise Stop("This is not a git repository. Go to the project, or run `git init` and commit once.")
+        self.here = Path(git("rev-parse", "--show-toplevel"))
+        common = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir"))
+        self.home = common / "agent"
+        self.file = self.home / "tasks.json"
+        self.open_book = None
+        name = common.parent.name if common.name == ".git" else common.stem
+        cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+        self.slots = cache / "agent-harness" / f"{name}-{hashlib.sha1(str(common).encode()).hexdigest()[:8]}"
+        self.main = self.main_branch()
+        self.checkout = next((path for path, branch in self.trees() if branch == self.main), None)
+        self.config = self.settings()
+
+    def trees(self):
+        path = None
+        for line in git("worktree", "list", "--porcelain").splitlines():
+            if line.startswith("worktree "):
+                path = Path(line[9:])
+            elif line.startswith("branch refs/heads/"):
+                yield path, line[18:]
+
+    def main_branch(self):
+        named = ""
+        with contextlib.suppress(Stop):
+            named = read_config(self.here / CONFIG).get("main")
+        saved = self.home / "main"
+        # The current branch is a guess for a repository that was never set up. In a worker's copy it is the task's.
+        guess = "" if self.worker_slot else git("branch", "--show-current")
+        for name in (named, saved.read_text() if saved.is_file() else "", "main", "master", guess):
+            if name and not git("rev-parse", "-q", "--verify", f"refs/heads/{name}", fine=True).returncode:
+                return name
+        raise Stop("This repository has no commits yet. Commit once (`git commit --allow-empty -m Start`), then try again.")
+
+    def settings(self):
+        """Main's settings, so a task cannot loosen the check that judges it."""
+        shown, good = git("show", f"{self.main}:{CONFIG}", fine=True), self.home / "settings.toml"
+        file = (self.checkout or self.here) / CONFIG
+        text = shown.stdout if not shown.returncode else file.read_text() if file.is_file() else ""
+        try:
+            found = parse_config(text)
+        except Stop as why:
+            if not good.is_file():
+                raise
+            print(f"agent task: {why}\nUsing the last settings that worked. Fix {CONFIG} on {self.main}.", file=sys.stderr)
+            return {**DEFAULTS, **parse_config(good.read_text())}
+        if self.home.is_dir() and (not good.is_file() or good.read_text() != text):
+            good.write_text(text)
+        return {**DEFAULTS, **found}
+
+    def slot(self, number):
+        return self.slots / str(number)
+
+    @property
+    def worker_slot(self):
+        """The copy this command runs in, or None for a manager, a judge or a person."""
+        inside = self.here.parent == self.slots and self.here.name.isdigit()
+        return int(self.here.name) if inside else None
+
+    @contextlib.contextmanager
+    def lock(self, name, busy=""):
+        """One at a time. With `busy`, refuse with that text instead of waiting."""
+        self.home.mkdir(parents=True, exist_ok=True)
+        with open(self.home / f"{name}.lock", "w") as handle:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | (fcntl.LOCK_NB if busy else 0))
+            except BlockingIOError:
+                raise Stop(busy) from None
+            yield
+
+    @contextlib.contextmanager
+    def book(self):
+        """The list. Changes are saved when the outermost block ends without an error."""
+        if self.open_book is not None:
+            yield self.open_book
+            return
+        with self.lock("tasks"):
+            book = {"next": 1, "paused": "", "tasks": [], "events": [], "known": {}, "managers": []}
+            for file in (self.file, self.file.with_suffix(".bak")):
+                try:
+                    book.update(json.loads(file.read_text()))
+                    break
+                except FileNotFoundError:
+                    continue
+                except ValueError:
+                    print(f"agent task: {file} is damaged, using the copy before it", file=sys.stderr)
+            before, self.open_book = json.dumps(book), book
+            try:
+                yield book
+            finally:
+                self.open_book = None
+            if json.dumps(book) != before:
+                book["events"] = book["events"][-400:]
+                fresh = self.file.with_suffix(".new")
+                with open(fresh, "w") as out:
+                    json.dump(book, out, indent=1)
+                    out.flush()
+                    os.fsync(out.fileno())
+                if self.file.exists():
+                    shutil.copy2(self.file, self.file.with_suffix(".bak"))
+                fresh.replace(self.file)
+
+
+def parse_config(text):
+    """`name = value` lines, where values look the same in TOML and Python."""
+    found = {}
+    for number, line in enumerate(text.splitlines(), 1):
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        name, _, value = (part.strip() for part in line.partition("="))
+        try:
+            found[name] = ast.literal_eval(value)
+            good = name in DEFAULTS and type(found[name]) is type(DEFAULTS[name])
+        except (ValueError, SyntaxError):
+            good = False
+        if not good:
+            raise Stop(f"{CONFIG} line {number} is wrong: {line}\nIt knows: " + ", ".join(DEFAULTS))
+    return found
+
+
+def read_config(file):
+    return parse_config(file.read_text()) if file.is_file() else {}
+
+
+# ---------------------------------------------------------------- tasks
+
+def find(book, key):
+    key = str(key).lstrip("#Tt")
+    for task in book["tasks"]:
+        if str(task["id"]) == key:
+            return task
+    raise Stop(f"There is no task {key}. See `agent task show`.")
+
+
+def new_task(book, words, proof="", top=False, **more):
+    task = {"id": book["next"], "words": [words], "state": "open", "proof": proof, "changed_proof": [], "issues": [],
+            "tries": [], "needs": [], "slot": None, "before": None, "after": None, "landed": [], "added": now(), **more}
+    book["next"] += 1
+    book["tasks"].insert(0 if top else len(book["tasks"]), task)
+    return task
+
+
+def first_in_line(book, task):
+    book["tasks"].remove(task)
+    book["tasks"].insert(0, task)
+
+
+def failures(task):
+    return [each["failed"] for each in task["tries"] if each.get("failed")]
+
+
+def event(book, kind, **more):
+    book["events"].append({"at": now(), "kind": kind, **more})
+
+
+def me(book):
+    """This agent's own ID where the app gives one. Empty when unknown, or when helpers share their manager's ID."""
+    own = os.environ.get("T3CODE_THREAD_ID", "")
+    return "" if own in book["managers"] else own
+
+
+def fault_task(book, name, text):
+    """The open task that repairs this fault in the way of working, made or reopened when there is none."""
+    task = next((each for each in reversed(book["tasks"]) if each.get("fault") == name), None)
+    if not task:
+        return new_task(book, f"Fix the way of working: {text}\nChange the cause, not the symptom. Never loosen a check to get past it. "
+                        "Is `agent` itself at fault? Then ask the user.", top=True, fault=name)
+    if task["state"] in ("accepted", "dropped"):
+        task["words"][1:] = [f"It came back: {text}"]
+        task.update(state="open", told=False, helped=now())
+        first_in_line(book, task)
+    return task

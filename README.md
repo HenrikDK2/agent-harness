@@ -4,11 +4,10 @@ Minimal rules, cache hygiene, and bounded lookup CLI for coding agents.
 
 - **[`AGENTS.md`](AGENTS.md)**: compact self-contained ruleset (≤ 1,000 chars) covering tool enforcement, tiered model selection (no hardcoded model names), cache hygiene, docs/API standards, performance benchmarking, and engineering discipline.
 - **[`bin/agent`](bin/agent)**: bounded `files`, `read`, `find`, and `outline` (400 lines / 8,000 bytes), plus `agent harness guard` (`PreToolUse` Bash hook blocking raw `cat`/`head`/`tail`/`sed -n`/`grep`/`rg`/`git grep`/Python file readers), `agent harness check` (flags stray scratch files, `time.sleep` in tests, and newly invented env vars), and `agent harness doctor`.
-- **[`agent task`](lib/task.py)**: work without supervision, in any language. See below.
+- **[`agent task`](lib/task/)**: work without supervision, in any language. See below.
 - **[`cloud-setup.sh`](cloud-setup.sh)**: installs `agent` on `PATH`, enables `agent harness guard` + compaction window in Claude Code, and inlines `AGENTS.md` into `~/.claude/CLAUDE.md`, `~/.gemini/GEMINI.md`, and `$CODEX_HOME/AGENTS.md` for turn-0 loading.
 - **[`.codex/config.toml`](.codex/config.toml)**: Codex compaction/cache window settings.
-- **[`skills/grill-me/SKILL.md`](skills/grill-me/SKILL.md)**: `/grill-me` skill for talking through ideas and design decisions one sharp question at a time.
-- **[`workflows/`](workflows/)**: opt-in workflows (not loaded by default); list them with `agent workflows`.
+- **[`skills/`](skills/)**: help for work that comes back often. See below.
 
 ## Quick usage
 
@@ -19,7 +18,6 @@ agent outline src/lib.rs src/main.rs
 agent read src/lib.rs 12-36 80-95
 agent read src/lib.rs:12-36 src/main.rs:1-20
 agent task
-agent workflows
 agent harness guard
 agent harness check
 agent harness doctor
@@ -52,10 +50,26 @@ Then tell any agent, in your own words: **"Run `agent task` and do what it print
 | Only you can decide | Asks you everything in one message. Other work continues |
 | You say it is still wrong | `agent task tell ID "..."` reopens it, first in line |
 | Main was already broken | Blames a change only for new problems, and adds a task to repair main |
+| Your unsaved edits are in the way | Finished work waits, tells you which files, and lands by itself after you save |
 | The way of working is the problem | Slow or flaky checks, conflicts, vanished workers and many rejections become a task by themselves, one at a time |
 | You say stop | `agent task pause "..."`. Nothing new starts |
 
-Settings are four lines in `.agent.toml`. The list, logs and `results.html` are in `.git/agent/`. To turn it off, delete `.agent.toml` and `.git/hooks/reference-transaction`.
+Settings are a few lines in `.agent.toml`. The list, logs and `results.html` are in `.git/agent/`. To turn it off, delete `.agent.toml` and `.git/hooks/reference-transaction`. `daily` is a larger check that runs once a day; what it finds becomes a task.
+
+## Skills
+
+Agents load one only when the work calls for it. You can also ask for one by name.
+
+| Skill | For |
+| --- | --- |
+| `grill-me` | Talk an idea through, one sharp question at a time |
+| `change-ui` | Change or design a screen, panel or control |
+| `fix-from-screenshot` | Find and fix what is wrong in a screenshot or a short complaint such as "this looks broken", "it is not aligned" or "still not working" |
+| `goal-prompt` | Write a prompt that lets an agent work on a goal for a long time by itself |
+| `learn-from-others` | Find out how the best existing programs or projects solve something, and what fits here |
+| `match-reference` | Make something look the same as a reference picture, 1:1 |
+| `optimize` | Make something faster, smaller or smoother, with proof and no visible loss |
+| `trim` | Make docs, rules or code shorter and clearer without losing anything |
 
 ## Reusable evaluation suite (2 + 2 agents)
 
