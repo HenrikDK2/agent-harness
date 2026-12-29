@@ -256,6 +256,7 @@ def release(repo, task):
         try:
             tidy(path)
             own_branch(repo, task, path)
+            set_apart(repo, task, path, [name for name in task.get("made", []) if not names("ls-files", "--", name, cwd=path)])
             save_leftovers(path, f"task {task['id']}", f"agent-work/{task['id']}")
             git("checkout", "-q", "--detach", cwd=path)
         except Stop:

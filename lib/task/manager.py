@@ -179,7 +179,7 @@ def faults(repo, book):
     if len(of("flaky")) >= 2:
         yield "flaky check", "The check failed and then passed on the same code. Find the test that does this and make it reliable."
     if len(of("conflict")) >= 4:
-        yield "conflicts", f"Workers keep changing the same lines ({len(of('conflict'))} conflicts in a day). Split the shared file, or put tasks in order with --before."
+        yield "conflicts", f"Workers keep changing the same lines ({len(of('conflict'))} conflicts in a day). Split the shared file."
     if len(of("silent")) >= 3:
         yield "silent workers", f"{len(of('silent'))} workers disappeared in a day. Find out why: allowance used up, crashes, or tasks that are too large."
     if len(judged) >= 6 and sum(not each["yes"] for each in judged) * 2 > len(judged):

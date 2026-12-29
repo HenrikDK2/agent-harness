@@ -36,6 +36,9 @@ def brief(repo, task):
     if begun and (earlier := sorted({*names("diff", "--name-only", begun, cwd=path), *names("ls-files", "--others", "--exclude-standard", cwd=path)})):
         lines += [f"Already changed in your copy, by you or by an earlier worker: {short(', '.join(earlier), 300)}",
                   f"  Look at it: {git_in(path)} diff {begun}   and new files: {git_in(path)} status. Keep only what is right and undo the rest there, as `done` takes all of it."]
+    if apart := [name for name in task.get("made", []) if (repo.home / "left-out" / str(task["id"]) / name).exists()]:
+        lines += [f"Written by the check or proof, so moved to {repo.home / 'left-out' / str(task['id'])}: {short(', '.join(apart), 300)}",
+                  f"  Part of the work? Move them back and add them: {git_in(path)} add FILE"]
     if len(task["tries"]) > 1 and (live := unnamed(repo, task, [])):
         lines += [f"Changed in {repo.checkout} since this task began, by an earlier worker or by someone else: {short(', '.join(live), 300)}"]
     if saved := git("for-each-ref", "--format=%(refname:short)", f"refs/heads/agent-work/{task['id']}-*", cwd=repo.home).split():
@@ -56,7 +59,7 @@ def brief(repo, task):
     lines += ["3. Change only what the user asked for. Run the proof again after each change. Two guesses failed? Research first.",
               f'4. agent task done {key} "WHAT CHANGED"      runs the checks and puts it on {repo.main}']
     if minutes > 1.5:
-        lines += [f"   It {'takes about' if usual_seconds(repo) else 'may take up to'} {minutes:.0f} min. Allow it that long, or run it in the background."]
+        lines += [f"   It {'takes about' if usual_seconds(repo) else 'may take up to'} {minutes:.0f} min, and several times that while others are landing. Never stop it. Run it in the background if you can."]
     lines += ["", f'Blocked, or cannot solve it: agent task stuck {key} "WHY".  Only the user can decide: agent task ask {key} "QUESTION".',
               f"Do not start agents, commit to {repo.main}, use `git stash` (the user shares it), or wait for the judge. After `done`, report in five lines: what works now,",
               "the proof, and everything you did not test or are unsure about. Lost? Run `agent task` in your copy."]
@@ -96,7 +99,7 @@ def start(repo, args):
                                + ("" if me(book) and task["tries"][-1]["who"] else
                                   f"\nIs that you? Then go on in your copy: cd {quote(str(repo.slot(task['slot'])))} && agent task"))
                 if book["paused"]:
-                    raise Stop(f"Paused: {book['paused']}. Start nothing until `agent task resume`.")
+                    raise Stop(f"Paused: {book['paused']}. Report that and stop.")
                 event(book, "silent", task=key)
                 task["tries"][-1]["ended"] = "went silent"
                 begin(book, task, args)
@@ -144,7 +147,7 @@ def begin(book, task, args):
 def may_start(repo, book, task, failed, args):
     key = task["id"]
     if book["paused"]:
-        raise Stop(f"Paused: {book['paused']}. Start nothing until `agent task resume`.")
+        raise Stop(f"Paused: {book['paused']}. Report that and stop.")
     if task["state"] != "open":
         raise Stop(f"Task {key} is {task['state']}. Report that and stop.")
     if waits := [n for n in task["needs"] if find(book, n)["state"] not in ("accepted", "dropped")]:
@@ -278,7 +281,6 @@ def done(repo, args):
             files = landed_files(repo, commits)
             task["kept"] = ""
             left_out = sorted({each for each in [*task.get("made", []), *task.get("rewrote", [])] if (path / each).exists() and each in task.get("made", []) or (repo.home / "left-out" / str(key) / each).exists()})
-            set_apart(repo, task, path, [each for each in task.get("made", []) if git("ls-files", "--", each, cwd=path) == ""])
             left_out = [name for name in left_out if name not in files] + [name for name in task.get("skipped", []) if name in ignored(path)]
             head = git("rev-parse", "HEAD", cwd=path)
             release(repo, task)

@@ -203,7 +203,7 @@ class Repo:
         return False
 
     def wait(self, handle, task):
-        print("agent task: waiting for another task to land or be compared with main", file=sys.stderr)
+        print("agent task: waiting for another task to land or be compared with main. That can take several checks. Do not stop this", file=sys.stderr)
         alive = self.home / "logs" / f"running-{task['id']}-{os.getpid()}"
         alive.parent.mkdir(exist_ok=True)
         try:

@@ -106,7 +106,8 @@ def commit_copy(repo, task, path, message):
     # Compare with where the task began: an earlier try may have saved such files on the branch.
     began = origin(task, path, repo.main)
     new = names("diff", "--cached", "--name-only", "--diff-filter=A", began, cwd=path)
-    if wanted := staged.intersection(task.get("made", [])):
+    committed = names("diff", "--name-only", "--diff-filter=A", began, "HEAD", cwd=path)  # By the worker. The tool never saves such files.
+    if wanted := staged.union(committed).intersection(task.get("made", [])):
         with repo.book() as book:
             find(book, task["id"])["made"] = task["made"] = [name for name in task["made"] if name not in wanted]
     if made := [name for name in task.get("made", []) if name in new]:
@@ -117,14 +118,15 @@ def commit_copy(repo, task, path, message):
         print(f"Left out, because the check or proof wrote them: {', '.join(made[:20])}. They are now in {folder}\n"
               f"Part of the work? Move them back to {path} and add them: {git_in(path)} add FILE")
     # A sample key for a test may land once the user has answered about it. The worker and the judge see the answer.
-    agreed = lambda name: f"May I commit {name}?" in " ".join(task["words"])
+    answer = lambda name: re.findall(rf"May I commit {re.escape(name)}\?.*?\nThe user answered:\W*([^\n]*)", "\n".join(task["words"]), re.S)[-1:]
+    agreed = lambda name: re.match("yes|ok|sure|fine|go ahead", "".join(answer(name)), re.I)
     secret = [name for name in new if name not in made and SECRET.search(name) and not agreed(name)]
     if ignored := [name for name in secret if not git("check-ignore", "-q", "--no-index", "--", name, cwd=path, fine=True,
                                                               env={"GIT_LITERAL_PATHSPECS": "0"}).returncode]:
         git("rm", "-q", "--cached", "--", *ignored, cwd=path)
     if secret := [name for name in secret if name not in ignored]:
         raise Stop("These look like secrets: " + ", ".join(secret) + f'. Not needed on {repo.main}? Add them to .gitignore. '
-                   f'Needed? agent task ask {called(task)} "May I commit {secret[0]}?" and only after a yes: {git_in(path)} add -f {shlex.quote(secret[0])}')
+                   f'Needed? agent task ask {called(task)} "May I commit {secret[0]}? (yes or no)" and only after a yes: {git_in(path)} add -f {shlex.quote(secret[0])}')
     own_repositories(task, path, began, staged)
     if names("diff", "--cached", "--name-only", cwd=path) or git_file(path, "MERGE_HEAD").exists():
         git("commit", "-q", "--no-verify", "--allow-empty", "-m", message, cwd=path)

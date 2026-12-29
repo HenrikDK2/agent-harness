@@ -2287,6 +2287,62 @@ class TroubleTests(TaskCase):
         self.assertNotIn("Ask the user to commit", self.task("add", "Change a"))
         self.assertIn("Ask the user to commit", self.task("init", "--main", "main"))
 
+    # ---- found by the sixteenth review
+
+    def test_what_a_proof_wrote_stays_out_after_a_worker_gave_up(self):
+        self.task("add", "Change a", "--proof", "echo > shot.log; echo > server.pem; grep x a.txt")
+        slot = self.begin()
+        self.task("proof", "1", cwd=slot, who="w1")
+        self.task("stuck", "1", "too hard", cwd=slot, who="w1")
+        said = self.task("start", "1", who="w2")
+        self.assertIn("Written by the check or proof, so moved to", said)
+        self.assertNotIn("Already changed in your copy", said)
+        self.write("a.txt", "x\n", slot)
+        self.assertIn("server.pem", self.task("done", "1.2", "x", cwd=slot, who="w2", code=None))
+        self.task("done", "1.2", "x", cwd=slot, who="w2", code=None)
+        self.assertEqual(self.git("show", "--format=", "--name-only", "main"), "a.txt\n")
+
+    def test_a_written_file_that_the_worker_committed(self):
+        self.task("add", "Change a", "--proof", "echo > golden.txt; echo > server.pem")
+        slot = self.begin()
+        self.task("proof", "1", cwd=slot, who="w1")
+        self.git("add", "-A", cwd=slot)
+        self.git("commit", "-qm", "x", cwd=slot)
+        self.assertIn("look like secrets: server.pem", self.task("done", "1", "x", cwd=slot, who="w1", code=1))
+        self.git("rm", "-qf", "server.pem", cwd=slot)
+        said = self.task("done", "1", "x", cwd=slot, who="w1")
+        self.assertNotIn("golden.txt", said)
+        self.assertEqual(self.git("ls-files", "golden.txt", "server.pem"), "golden.txt\n")
+
+    def test_a_key_the_user_said_no_to(self):
+        self.task("add", "Test the login")
+        for number, (answer, code) in enumerate((("No. Never commit a key, ok?", 1), ("Yes, it is only a test", 0)), 1):
+            slot = self.begin(1, f"w{number}")
+            self.write("test.pem", "x\n", slot)
+            self.task("ask", "1", "May I commit test.pem? (yes or no)", cwd=slot, who=f"w{number}")
+            self.task("tell", "1", answer)
+            slot = self.begin(1, f"v{number}")
+            self.task("done", "1", "x", cwd=slot, who=f"v{number}", code=code)
+            if code:
+                self.task("stuck", "1", "no key", cwd=slot, who=f"v{number}")
+
+    def test_old_problems_that_look_new(self):
+        self.assertEqual(self.python(
+            "from checks import added, cannot_start, problems\n"
+            "new = lambda main, ours: bool(added(problems(ours, '/x'), problems(main, '/x')))\n"
+            "print(new('There were 2 failures:', 'There was 1 failure:'), new('There was 1 failure:', 'There were 2 failures:'))\n"
+            "print(new('warning: `c` (lib) generated 2 warnings (run `cargo fix --lib` to apply 1 suggestion)', 'warning: `c` (lib) generated 1 warning'))\n"
+            "print(new('Unexpected failures: 1', 'Unexpected failures: 3'))\n"
+            "print(cannot_start(\"a.ts(1,20): error TS2307: Cannot find module 'old'\"), cannot_start(\"Error: Cannot find module 'x'\\n  code: 'MODULE_NOT_FOUND'\"))"),
+            "False True\nFalse\nTrue\nFalse True\n")
+
+    def test_a_worker_is_not_told_to_end_a_pause(self):
+        self.task("add", "Change a")
+        self.task("pause", "I need the machine")
+        said = self.task("start", "1", who="w1", code=1)
+        self.assertIn("I need the machine. Report that and stop", said)
+        self.assertNotIn("resume", said)
+
 
 if __name__ == "__main__":
     unittest.main()

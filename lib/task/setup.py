@@ -7,8 +7,8 @@ from copies import unfinished
 from repo import CONFIG, DEFAULTS, Stop, git, git_file
 
 CHECKS = (("Cargo.toml", "cargo test --quiet --no-fail-fast"), ("go.mod", "go test ./..."), ("pyproject.toml", "python3 -m pytest -q"),
-          ("pom.xml", "mvn -q -fae test"), ("mix.exs", "mix test"), ("build.gradle", "./gradlew test"),
-          ("build.gradle.kts", "./gradlew test"), ("spec/spec_helper.rb", "bundle exec rspec"), ("test/test_helper.rb", "bundle exec rake test"))
+          ("pom.xml", "mvn -q -fae test"), ("mix.exs", "mix test"), ("build.gradle", "./gradlew test --continue"),
+          ("build.gradle.kts", "./gradlew test --continue"), ("spec/spec_helper.rb", "bundle exec rspec"), ("test/test_helper.rb", "bundle exec rake test"))
 # A new copy has no packages yet. Later ones get them again only when the list has changed.
 PACKAGES = (("package-lock.json", "{ [ node_modules/.package-lock.json -nt package-lock.json ] || npm ci; } && npm test"),
             ("pnpm-lock.yaml", "pnpm install --frozen-lockfile && pnpm test"), ("yarn.lock", "yarn install --frozen-lockfile && yarn test"))
