@@ -6,7 +6,7 @@ import re
 import shutil
 import sys
 
-from repo import DAY, Stop, dirty, find, git, git_file, names, now
+from repo import DAY, Stop, dirty, find, git, git_file, git_in, names, now
 
 
 def tail(text, lines=12):
@@ -45,7 +45,7 @@ def save_leftovers(path, name):
         git("branch", unused("agent-work/half-merged", path), commit, cwd=path)
         git(operation, "reset" if operation == "bisect" else "--abort", cwd=path)
     if dirty(path):
-        git("add", "-A", cwd=path)
+        git("add", "-A", "--sparse", cwd=path)
         if left := names("diff", "--name-only", "--ignore-submodules=none", cwd=path):
             raise Stop(f"Unsaved work inside {', '.join(left)}, which is a repository of its own")
         git("commit", "-q", "--no-verify", "-m", f"Unfinished: {name}", cwd=path)
@@ -67,10 +67,14 @@ def with_live_files(repo, path, files):
                 shutil.copy2(source, target, follow_symlinks=False)
         yield
     finally:
-        clear_live_files(path)
+        tidy(path)
 
 
-def clear_live_files(path):
+def tidy(path):
+    """What a killed command left in a copy: git's lock, and live files that belong to the main checkout."""
+    lock = git_file(path, "index.lock")
+    if lock.exists() and now() - lock.stat().st_mtime > 60:
+        lock.unlink()
     note = git_file(path, "agent-live")
     if not note.exists():
         return
@@ -109,14 +113,11 @@ def prepare(repo, path, revision, keep=True):
     """A clean copy at `revision`. Ignored files such as build caches stay, which keeps builds fast."""
     if (path / ".git").exists():
         try:
-            lock = git_file(path, "index.lock")
-            if lock.exists() and now() - lock.stat().st_mtime > 60:  # From a git that was killed: nobody uses this copy.
-                lock.unlink()
-            clear_live_files(path)
+            tidy(path)
             if keep:
                 save_leftovers(path, "found in a copy nobody was using")
             else:
-                git("add", "-A", cwd=path)
+                git("add", "-A", "--sparse", cwd=path)
             git("checkout", "-q", *([] if keep else ["--force"]), "--detach", revision, cwd=path)
             fresh_submodules(repo, path)
             return
@@ -142,12 +143,23 @@ def set_apart(repo, task, path, files):
     return folder
 
 
-def fresh_submodules(repo, path):
+def fresh_submodules(repo, path, must=False):
     """The submodules that the main checkout uses, at the commits this copy names. Only for a copy with nothing unsaved."""
     if (path / ".gitmodules").is_file() and repo.checkout:
         used = [line[1:].split()[1] for line in git("submodule", "status", cwd=repo.checkout, fine=True).stdout.splitlines() if line[:1] != "-"]
         for name in used:
-            if git("submodule", "update", "-q", "--init", "--recursive", "--", name, cwd=path, fine=True).returncode:
+            update = lambda: git("submodule", "update", "-q", "--init", "--recursive", "--", name, cwd=path, fine=True)
+            if not update().returncode:
+                continue
+            # A commit that nobody pushed yet is still in the copy where it was made.
+            commit = git("rev-parse", "-q", "--verify", f"HEAD:{name}", cwd=path, fine=True).stdout.strip()
+            for other in repo.slots.glob(f"*/{name}/.git"):
+                if other.parent != path / name and not git("cat-file", "-e", commit, cwd=other.parent, fine=True).returncode:
+                    git("fetch", "-q", other.parent, commit, cwd=path / name, fine=True)
+                    break
+            if (failed := update()).returncode:
+                if must and (path / name / ".git").exists():  # Else `done` would take the submodule back to where it is now.
+                    raise Stop(f"Could not get the right commit of submodule {name}: {failed.stderr.strip()[-300:]}\nTell the user.")
                 print(f"agent task: could not get submodule {name}", file=sys.stderr)
 
 
@@ -156,7 +168,7 @@ def settle(repo, task, clean=False, same=False):
     path, branch = repo.slot(task["slot"]), f"agent-work/{task['id']}"
     if same and (path / ".git").exists():
         with contextlib.suppress(Stop):
-            clear_live_files(path)
+            tidy(path)
             own_branch(repo, task, path)
     if (path / ".git").exists() and git("branch", "--show-current", cwd=path, fine=True).stdout.strip() == branch:
         return
@@ -166,7 +178,7 @@ def settle(repo, task, clean=False, same=False):
         git("branch", "-m", branch, unused(f"{branch}-try", path), cwd=path)
         exists = False
     git("checkout", "-q", "--ignore-other-worktrees", *([] if exists else ["-b"]), branch, cwd=path)
-    fresh_submodules(repo, path)
+    fresh_submodules(repo, path, must=True)
 
 
 def own_branch(repo, task, path, strict=False):
@@ -185,11 +197,11 @@ def own_branch(repo, task, path, strict=False):
     elif strict:
         if behind:
             raise Stop(f"Your copy has {current or 'an older commit'} checked out, which lacks work that you saved on {branch}.\n"
-                       f"Go back: git checkout {branch}\nThen run the same `done` again. Need something from the other place? git cherry-pick COMMIT")
+                       f"Go back: {git_in(path)} checkout {branch}\nThen run the same `done` again. Need something from the other place? {git_in(path)} cherry-pick COMMIT")
         with repo.book() as book:
             find(book, task["id"])["mixed"] = True
-        raise Stop(f"Your copy holds commits from before this task, so someone else's: git log {repo.main}..HEAD\n"
-                   f"Leave them out: git checkout -B {branch} {repo.main}, then git cherry-pick only your own commits, then run the same `done` again.\n"
+        raise Stop(f"Your copy holds commits from before this task, so someone else's: {git_in(path)} log {repo.main}..HEAD\n"
+                   f"Leave them out: {git_in(path)} checkout -B {branch} {repo.main}, then {git_in(path)} cherry-pick only your own commits, then run the same `done` again.\n"
                    "Did the user ask for exactly those commits? Then only run `done` again. The judge is told.")
     elif foreign or dirty(path) or made:
         git("checkout", "-q", "-b", unused(f"{branch}-other", path), cwd=path)
@@ -201,7 +213,7 @@ def release(repo, task):
     task["slot"] = None
     if path and (path / ".git").exists():
         try:
-            clear_live_files(path)
+            tidy(path)
             own_branch(repo, task, path)
             save_leftovers(path, f"task {task['id']}")
             git("checkout", "-q", "--detach", cwd=path)

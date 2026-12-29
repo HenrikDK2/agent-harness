@@ -56,7 +56,7 @@ def answer(repo, book, task, args):
         raise Stop("`no` needs every issue, each in its own quotes. `yes` takes none: with an open issue it is a no.")
     if task["issues"] and args.verdict == "no":
         only_known(task, issues)
-    task["checked"] = args.checked.strip()
+    task.update(checked=args.checked.strip(), judged=len(task["landed"]))
     event(book, "judged", task=task["id"], yes=args.verdict == "yes")
     if args.verdict == "yes":
         task.update(state="accepted", told=False, closed=now(), issues=[], still=[])
@@ -83,6 +83,8 @@ def evidence(task):
     lines = [f"TASK {task['id']}. The user said:"] + ["  " + words.replace("\n", "\n  ") for words in task["words"]]
     if task["landed"]:
         lines += [f"  On main, oldest first. See all of it: git show {' '.join(task['landed'][-10:])}"]
+    if 0 < task.get("judged", 0) < len(task["landed"]):
+        lines += [f"  New since the last verdict: git show {' '.join(task['landed'][task['judged']:])}"]
     lines += [f"  Claimed: {short(task.get('message', ''), 300)}"]
     if task.get("reference"):
         lines += ["  Reference: " + " ".join(task["reference"])]

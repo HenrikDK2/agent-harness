@@ -8,7 +8,10 @@ from repo import CONFIG, DEFAULTS, Stop, git, git_file
 
 CHECKS = (("Cargo.toml", "cargo test --quiet --no-fail-fast"), ("go.mod", "go test ./..."), ("pyproject.toml", "python3 -m pytest -q"),
           ("pom.xml", "mvn -q -fae test"), ("mix.exs", "mix test"), ("build.gradle", "./gradlew test"),
-          ("build.gradle.kts", "./gradlew test"), ("Gemfile", "bundle exec rake test"))
+          ("build.gradle.kts", "./gradlew test"), ("spec/spec_helper.rb", "bundle exec rspec"), ("test/test_helper.rb", "bundle exec rake test"))
+# A new copy has no packages yet. Later ones get them again only when the list has changed.
+PACKAGES = (("package-lock.json", "{ [ node_modules -nt package-lock.json ] || npm ci; } && npm test"),
+            ("pnpm-lock.yaml", "pnpm install --frozen-lockfile && pnpm test"), ("yarn.lock", "yarn install --frozen-lockfile && yarn test"))
 HOOK = """#!/bin/sh
 # agent task: agents change MAIN only through `agent task done`. People are never stopped.
 [ "$1" = prepared ] && [ -z "${AGENT_TASK:-}" ] && [ -n "${T3CODE_THREAD_ID:-}${CLAUDECODE:-}" ] || exit 0
@@ -31,7 +34,7 @@ def guess_check(root):
     if package.is_file():
         try:
             if "no test specified" not in (json.loads(package.read_text()).get("scripts", {}).get("test") or "no test specified"):
-                return "npm test"
+                return next((command for name, command in PACKAGES if (root / name).is_file()), "npm test")
         except (ValueError, AttributeError):
             pass
     if found := next((command for name, command in CHECKS if (root / name).is_file()), ""):
@@ -57,6 +60,9 @@ def init(repo, args):
         repo = type(repo)()
         if repo.main != branch:
             raise Stop(f'{CONFIG} says main = "{repo.main}", and that counts. Change it there.')
+        with repo.book() as book:
+            if "init --main" in book["paused"]:
+                book["paused"] = ""
         print(f"Finished work now goes to {branch}.")
     root = repo.checkout or repo.here
     file = root / CONFIG
@@ -80,8 +86,10 @@ direct = []
         print(f"Wrote {file}. " + (f"Its check is `{guess}`." if guess else "It has no check yet: add the command that tests this project, and commit that."))
         save(repo, root)
         if (branch := git("branch", "--show-current", cwd=repo.here)) not in ("", repo.main):
-            print(f"Work will go to {repo.main}, not to {branch}, which is open now. Ask the user. Should it be {branch}? "
-                  f"Then run: agent task init --main {branch}")
+            with repo.book() as book:
+                book["paused"] = (f"work would go to {repo.main}, but {branch} is open. Ask the user which one it should be, then run "
+                                  f"agent task init --main {branch}   or   agent task init --main {repo.main}")
+            print(f"Paused: {book['paused']}")
     install_hook(repo, root)
     print("Ready. Now run: agent task")
 

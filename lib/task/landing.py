@@ -8,7 +8,7 @@ import time
 
 from checks import Later, check, remark, rewritten, take_proof, tell_made, wait_for_repair
 from copies import conflicts, fresh_submodules, marked, put_back, set_apart, unfinished, with_live_files
-from repo import CONFIG, Stop, dirty, event, find, git, git_file, names, parse_config
+from repo import CONFIG, Stop, dirty, event, find, git, git_file, git_in, names, parse_config
 
 SECRET = re.compile(r"(^|/)(\.env(\.(?!example|sample).*)?|credentials\.json|id_(rsa|ed25519)|.*\.(pem|p12|key))$")
 
@@ -92,10 +92,9 @@ def commit_copy(repo, task, path, message):
     if both := marked(path, open_conflicts):
         raise Stop("Still in conflict: " + ", ".join(both) + ". Edit both versions into one, then run `done` again.")
     if undecided := [name for name in open_conflicts if name in task.get("choose", [])]:
-        raise Stop("Git cannot join these, so choose. Your version: git checkout --ours -- FILE.  Main's: git checkout --theirs -- FILE.  "
-                   "Or write a new one, or delete it. Then: git add FILE\n  " + "\n  ".join(undecided))
+        raise Stop(pick(path, undecided))
     staged = set(names("diff", "--cached", "--name-only", cwd=path))
-    git("add", "-A", cwd=path)
+    git("add", "-A", "--sparse", cwd=path)
     # Compare with where the task began: an earlier try may have saved such files on the branch.
     began = git("merge-base", repo.main, "HEAD", cwd=path)
     new = names("diff", "--cached", "--name-only", "--diff-filter=A", began, cwd=path)
@@ -108,7 +107,7 @@ def commit_copy(repo, task, path, message):
             raise Stop(new.strip() + "\nThen run the same `done` again.")
         folder = set_apart(repo, task, path, made)
         print(f"Left out, because the check or proof wrote them: {', '.join(made[:20])}. They are now in {folder}\n"
-              "Part of the work? Move them back and `git add` them before `done`.")
+              f"Part of the work? Move them back to {path} and add them: {git_in(path)} add FILE")
     # A sample key for a test may land once the user has answered about it. The worker and the judge see the answer.
     agreed = lambda name: f"May I commit {name}?" in " ".join(task["words"])
     secret = [name for name in new if name not in made and SECRET.search(name) and not agreed(name)]
@@ -117,10 +116,15 @@ def commit_copy(repo, task, path, message):
         git("rm", "-q", "--cached", "--", *ignored, cwd=path)
     if secret := [name for name in secret if name not in ignored]:
         raise Stop("These look like secrets: " + ", ".join(secret) + f'. Not needed on {repo.main}? Add them to .gitignore. '
-                   f'Needed? agent task ask {called(task)} "May I commit {secret[0]}?" and only after a yes: git add -f {shlex.quote(secret[0])}')
+                   f'Needed? agent task ask {called(task)} "May I commit {secret[0]}?" and only after a yes: {git_in(path)} add -f {shlex.quote(secret[0])}')
     own_repositories(task, path, began, staged)
     if names("diff", "--cached", "--name-only", cwd=path) or git_file(path, "MERGE_HEAD").exists():
         git("commit", "-q", "--no-verify", "--allow-empty", "-m", message, cwd=path)
+
+
+def pick(path, files):
+    return (f"Git cannot join these, so choose. Yours: {git_in(path)} checkout --ours -- FILE   Main's: the same with --theirs. "
+            f"Or write a new one, or delete it. Then: {git_in(path)} add FILE\n  " + "\n  ".join(files))
 
 
 def own_repositories(task, path, began, staged):
@@ -136,7 +140,7 @@ def own_repositories(task, path, began, staged):
             raise Stop(f"{name} is another git repository inside your copy. Move it out of the copy. Part of the work? Then add it with `git submodule add`.")
         if mode == "160000" and name not in staged and not git("merge-base", "--is-ancestor", commit, was, cwd=path / name, fine=True).returncode:
             git("reset", "-q", "--", name, cwd=path)
-            raise Stop(f"This would take {name} back to an older version. Not meant? git submodule update -- {name}   Meant? git add {name}")
+            raise Stop(f"This would take {name} back to an older version. Not meant? {git_in(path)} submodule update -- {name}   Meant? {git_in(path)} add {name}")
         if mode == "160000" and not git("branch", "-r", "--contains", commit, cwd=path / name, fine=True).stdout:
             raise Stop(f"{name} is a repository of its own, and its new commit exists only in your copy. It must be pushed there first. "
                        f'Not allowed to? agent task ask {called(task)} "May I push {name}?"')
@@ -148,13 +152,14 @@ def bring_in_main(repo, task, path, base):
         return
     clash = conflicts(path)
     if not clash:
-        raise Stop(f"Git could not bring in {repo.main}. Run `git merge {repo.main}` in {path} to see why.")
+        raise Stop(f"Git could not bring in {repo.main}. See why: {git_in(path)} merge {repo.main}")
     choose = [name for name in clash if name not in marked(path, clash)]
     with repo.book() as book:
         event(book, "conflict", task=task["id"])
         find(book, task["id"])["choose"] = choose
-    raise Stop(f"{repo.main} changed the same lines. Both versions are now in your files:\n  " + "\n  ".join(clash)
-               + "\nEdit them into one that keeps both intentions, then run the same `done` again.")
+    joined = [name for name in clash if name not in choose]
+    raise Stop(f"{repo.main} changed the same lines or files.\n" + (f"Both versions are now in these files in {path}. Edit them into one that keeps both intentions:\n  "
+               + "\n  ".join(joined) + "\n" if joined else "") + (pick(path, choose) + "\n" if choose else "") + "Then run the same `done` again.")
 
 
 # ---------------------------------------------------------------- landing
@@ -244,7 +249,7 @@ def not_rewritten(repo, task, path, before):
         current["rewrote"] = sorted({*known, *written})
     if set(written) - set(known):
         raise Stop(f"These changed while the check ran, by it or by you: {', '.join(written[:20])}. The new versions are in {folder}, and "
-                   "your copy is as before.\nDo they belong to the work (a lock file, for example)? Then move them back and `git add` them. "
+                   "your copy is as before.\nDo they belong to the work (a lock file, for example)? Then move them back and run {git_in(path)} add FILE. "
                    f"Either way, run the same `done` again.{tell_made(repo, task)}")
 
 
@@ -288,6 +293,9 @@ def move(repo, task, path, message, base, files, live):
             put_back(repo, book, task["id"], "asking", question=f"The work is finished, but git refuses to put it on {repo.main} in "
                      f"{repo.checkout}: {moved.stderr.strip()[:500]} Can you clear that up?")
         raise Stop(f"Git refuses to update {repo.main}. The user is asked. Your work is kept. Report and stop.")
+    for name in files:  # Else the user's next commit takes a submodule back.
+        if (repo.checkout / name / ".git").exists() and git("submodule", "update", "-q", "--recursive", "--", name, cwd=repo.checkout, fine=True).returncode:
+            print(f"The submodule {name} in {repo.checkout} is still the old one. Tell the user to run: git submodule update")
     return True
 
 

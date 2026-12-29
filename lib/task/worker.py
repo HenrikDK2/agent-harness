@@ -1,12 +1,13 @@
 """What a worker does: start, prove, finish, or give back."""
 
+from pathlib import Path
 import re
 from shlex import quote
 
 from checks import keep_pictures, rewritten, stop_orphan, take_proof, tell_made, usual_seconds
-from copies import clear_live_files, ignored, last_sign, own_branch, prepare, release, set_apart, settle, unused, with_live_files
+from copies import ignored, last_sign, own_branch, prepare, release, set_apart, settle, tidy, unused, with_live_files
 from landing import blobs, checking_files, commit_copy, heard, land, landed, landed_files, live_edits, live_files, unnamed
-from repo import Stop, ago, dirty, event, failures, find, git, me, names, now, short, words_from
+from repo import Stop, ago, dirty, event, failures, find, git, git_in, me, names, now, short, words_from
 from results import page
 
 IN_USE = "A command is already running for task {}. Wait until that one finishes."
@@ -53,7 +54,7 @@ def brief(repo, task):
               f'4. agent task done {key} "WHAT CHANGED"      runs the checks and puts it on {repo.main}']
     if minutes > 1.5:
         lines += [f"   It {'takes about' if usual_seconds(repo) else 'may take up to'} {minutes:.0f} min. Allow it that long, or run it in the background."]
-    lines += ["", f'Cannot solve it: agent task stuck {key} "WHY".  Only the user can decide: agent task ask {key} "QUESTION".',
+    lines += ["", f'Blocked, or cannot solve it: agent task stuck {key} "WHY".  Only the user can decide: agent task ask {key} "QUESTION".',
               f"Do not start agents, commit to {repo.main}, use `git stash` (the user shares it), or wait for the judge. After `done`, report in five lines: what works now,",
               "the proof, and everything you did not test or are unsure about. Lost? Run `agent task` in your copy."]
     return "\n".join(lines)
@@ -92,7 +93,7 @@ def start(repo, args):
                                + ("" if me(book) and task["tries"][-1]["who"] else
                                   f"\nIs that you? Then go on in your copy: cd {quote(str(repo.slot(task['slot'])))} && agent task"))
                 if book["paused"]:
-                    raise Stop(f"Paused by the user: {book['paused']}. Start nothing until `agent task resume`.")
+                    raise Stop(f"Paused: {book['paused']}. Start nothing until `agent task resume`.")
                 event(book, "silent", task=key)
                 task["tries"][-1]["ended"] = "went silent"
                 begin(book, task, args)
@@ -115,7 +116,8 @@ def start(repo, args):
             settle(repo, task, clean, same)
             before = ignored(repo.slot(task["slot"]))
         with repo.book() as book:
-            find(book, key).setdefault("ignored", before)
+            own = find(book, key)
+            own["ignored"] = own.get("ignored", before) if same else before
     except BaseException:
         if len(task["tries"]) == tries:  # The task was already this worker's, and still is.
             raise
@@ -139,7 +141,7 @@ def begin(book, task, args):
 def may_start(repo, book, task, failed, args):
     key = task["id"]
     if book["paused"]:
-        raise Stop(f"Paused by the user: {book['paused']}. Start nothing until `agent task resume`.")
+        raise Stop(f"Paused: {book['paused']}. Start nothing until `agent task resume`.")
     if task["state"] != "open":
         raise Stop(f"Task {key} is {task['state']}. Report that and stop.")
     if waits := [n for n in task["needs"] if find(book, n)["state"] not in ("accepted", "dropped")]:
@@ -206,7 +208,7 @@ def proof(repo, args):
     late, live, folder = False, [], repo.slot(task["slot"]) if running else repo.slots / "base"
     if running:
         if repo.is_free(f"done-{folder.name}"):
-            clear_live_files(folder)
+            tidy(folder)
         mine_now = dirty(folder)
         late = first and bool(mine_now or names("diff", "--name-only", f"{repo.main}...HEAD", cwd=folder))
         live = [name for name in unnamed(repo, task, []) if name not in mine_now]
@@ -248,7 +250,7 @@ def done(repo, args):
         raise Stop(new)
     key, path, task["called"] = task["id"], repo.slot(task["slot"]), args.id
     with repo.lock(f"done-{path.name}", busy=IN_USE.format(key)):
-        clear_live_files(path)
+        tidy(path)
         lost_stashes(repo, task)
         live = live_files(repo, task, args.files, resumed)
         if resumed and (edits := live_edits(repo)) and (new := [name for name in unnamed(repo, task, live) if edits.get(name) != (task.get("live_now") or {}).get(name)]):
@@ -300,12 +302,14 @@ def done(repo, args):
 
 def not_ignored(repo, task, path):
     """A new file that git ignores works in the copy, but never reaches main. Say so once."""
-    if new := [name for name in ignored(path) if name not in task.get("ignored", [])]:
+    known = {*task.get("ignored", []), *(ignored(repo.checkout) if repo.checkout else [])}
+    kinds = {Path(name).name for name in known}  # Another `target` or `__pycache__` is no news.
+    if new := [name for name in ignored(path) if name not in known and Path(name).name not in kinds]:
         with repo.book() as book:
             own = find(book, task["id"])
             own.update(ignored=[*own.get("ignored", []), *new], skipped=[*own.get("skipped", []), *new])
         raise Stop(f"Git ignores these new files, so they will not land: {short(', '.join(new), 600)}\n"
-                   "Part of the work? git add -f FILE. Either way, run the same `done` again.")
+                   f"Part of the work? {git_in(path)} add -f FILE. Either way, run the same `done` again.")
 
 
 def lost_stashes(repo, task):

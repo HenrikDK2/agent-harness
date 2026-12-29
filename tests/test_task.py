@@ -222,7 +222,7 @@ class TaskTests(TaskCase):
         self.task("pause", "stop for now")
         self.assertIn("PAUSED", self.task())
         self.assertNotIn("agent task start", self.task())
-        self.assertIn("Paused by the user", self.task("start", "1", code=1))
+        self.assertIn("Paused: ", self.task("start", "1", code=1))
         self.task("resume")
         self.task("drop", "1", "never mind")
         self.assertIn("Nothing for you to do", self.task())

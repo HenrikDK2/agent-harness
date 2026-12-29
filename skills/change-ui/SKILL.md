@@ -9,7 +9,7 @@ Change what was asked, and nothing beside it. "Improve the panel" is not a reque
 
 1. **Look first.** Open the real screen and read the project's design rules. List what it already has for this: controls, spacing, colors, words. Use those before making new ones.
 2. **Say what the user is trying to do there**, and what gets in the way now. Steps, clicks, things to read.
-3. **New layout or new control? Show a mockup before building.** In the real window at real size, beside what stays the same, with real text. Offer two that really differ. Small repairs need none.
+3. **New layout or new control? Show a mockup before building.** In the real window at real size, beside what stays the same, with real text. Offer two that really differ. Small repairs need none. In a task, ask with `agent task ask ID "Which one? a.png b.png"`.
 4. **Build it**, then compare with the approved mockup, enlarged.
 5. **Go through this list in the running program:**
    - Text centered in its field, edges lined up, equal gaps

@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+from shlex import quote
 import shutil
 import subprocess
 import sys
@@ -24,7 +25,9 @@ class Stop(Exception):
 
 def git(*args, cwd=None, fine=False, env=None, given=None):
     """What git printed. With `fine`, the finished process instead, whatever its exit code."""
-    run = subprocess.run(["git", *PLAIN, *args], cwd=cwd, capture_output=True, text=True, errors="surrogateescape", input=given,
+    # The project's hooks are for people. They run when main moves, not for the bookkeeping in the copies.
+    hooks = [] if args[0] == "rev-parse" or "--ff-only" in args else ["-c", "core.hooksPath=/dev/null"]
+    run = subprocess.run(["git", *PLAIN, *hooks, *args], cwd=cwd, capture_output=True, text=True, errors="surrogateescape", input=given,
                          env={**os.environ, "AGENT_TASK": "1", "GIT_LITERAL_PATHSPECS": "1", **(env or {})})
     if fine:
         return run
@@ -54,6 +57,15 @@ def git_file(path, name):
     if link.is_file() and not shared and (to := link.read_text(errors="surrogateescape").strip()).startswith("gitdir: "):
         return Path(path, to[8:], name)
     return Path(git("rev-parse", "--path-format=absolute", "--git-path", name, cwd=path))
+
+
+def git_in(path):
+    """How a printed git command begins, so it cannot hit the user's files when run from the wrong folder."""
+    return f"git -C {quote(str(path))}"
+
+
+def started(pid):
+    return " ".join(subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True).stdout.split())
 
 
 def now():
@@ -184,9 +196,10 @@ class Repo:
 
     def wait(self, handle, task):
         print("agent task: waiting for another task to land or be compared with main", file=sys.stderr)
-        alive = self.home / "logs" / f"running-{task['id']}-waiting"
+        alive = self.home / "logs" / f"running-{task['id']}-{os.getpid()}"
         alive.parent.mkdir(exist_ok=True)
         try:
+            alive.write_text(f"0 -\n{os.getpid()} {started(os.getpid())}")  # Like a running check, so `drop` stops this too.
             while True:
                 alive.touch()
                 try:
@@ -304,8 +317,11 @@ def fault_task(book, name, text):
                         "Is `agent` itself at fault? Then ask the user.", top=True, fault=name)
     if task["state"] in ("accepted", "dropped"):
         task["words"][1:] = [f"It came back: {text}"]
+        # Back within a day: that repair did not work, and counts as a failed try. The daily check always comes back.
+        rounds = [each for each in task["tries"] if each.get("back")] if name != "daily" and now() - task.get("closed", 0) < DAY else None
+        tries = [] if rounds is None else [*rounds, {"who": "", "at": now(), "why": "", "back": True, "failed": f"accepted, but it came back: {short(text)}"}]
         # A new round. What proved the last one says nothing about this one.
-        task.update(state="open", told=False, helped=now(), proof="", before=None, after=None, landed=[], tries=[], issues=[], still=[],
+        task.update(state="open", told=False, judged=0, proof="", before=None, after=None, landed=[], tries=tries, issues=[], still=[],
                     changed_proof=[], message="", restarted=0, looked=None)
         first_in_line(book, task)
     return task

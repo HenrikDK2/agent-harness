@@ -42,8 +42,8 @@ def add(repo, args):
                 book["tasks"].remove(task)
                 book["tasks"].insert(book["tasks"].index(parent), task)
     print(f"Added task {', '.join(added)}. Now run: agent task")
-    if not parent:
-        print('Is one of them more than a few hours of work? First split it: agent task add "PART" "PART" --before ID')
+    if not parent and len(wishes) == 1:
+        print('Is it more than a few hours of work? First split it: agent task add "PART" "PART" --before ID')
 
 
 def same_wish(one, other):
@@ -84,33 +84,36 @@ def drop(repo, args):
     words = words_from(args.words)
     with repo.book() as book:
         key = find(book, args.id)["id"]
-    stop_running(repo, key)
+        parts = only_for(book, find(book, key))
+    for each in (key, *parts):
+        stop_running(repo, each)
     with repo.book() as book:
         task = find(book, args.id)
         task["landed"] = task["landed"] or landed(repo, task)
         live = unnamed(repo, task, []) if task["state"] == "running" else []
         release(repo, task)
         task.update(state="dropped", dropped=words)
-        parts = drop_parts(repo, book, task, words)
+        for part in (find(book, each) for each in parts):
+            release(repo, part)
+            part.update(state="dropped", dropped=words)
     if live:
         print(still_unsaved(repo, live))
     print(f"Dropped task {task['id']}. If a worker had it, stop that worker.")
     if parts:
-        print(f"Dropped its parts too: {', '.join(parts)}. Stop their workers as well.")
+        print(f"Dropped its parts too: {', '.join(map(str, parts))}. Stop their workers as well.")
     if task["landed"]:
         print(f"Its earlier work is still on {repo.main}. Unwanted too? agent task add \"Undo {' '.join(task['landed'])}\"")
 
 
-def drop_parts(repo, book, whole, words):
-    """The unfinished parts that only this task needed."""
-    needed = {n for task in book["tasks"] if task["state"] not in ("accepted", "dropped") for n in task["needs"]}
-    parts = []
-    for task in book["tasks"]:
-        if task["id"] in whole["needs"] and task["id"] not in needed and not task.get("fault") and task["state"] not in ("judging", "accepted", "dropped"):
-            release(repo, task)
-            task.update(state="dropped", dropped=words)
-            parts += [str(task["id"]), *drop_parts(repo, book, task, words)]
-    return parts
+def only_for(book, whole):
+    """The unfinished parts that only this task needs, and their parts."""
+    gone = [whole]
+    for task in gone:
+        for part in (find(book, n) for n in task["needs"]):
+            needed = any(part["id"] in each["needs"] for each in book["tasks"] if each not in gone and each["state"] not in ("accepted", "dropped"))
+            if part not in gone and not needed and not part.get("fault") and part["state"] not in ("judging", "accepted", "dropped"):
+                gone.append(part)
+    return [task["id"] for task in gone[1:]]
 
 
 def pause(repo, args):
@@ -233,20 +236,19 @@ def manage(repo, args):
           '  about a task, an answer, "still wrong":  agent task tell ID "..."\n'
           '  no longer wanted:  agent task drop ID "..."\n'
           '  stop everything:  agent task pause "..."\n'
-          "  Do their words hold $, quotes or backticks? Then: agent task add - <<'EOF'")
+          "  Do their words hold $, quotes or backticks? Then: agent task tell ID - <<'EOF'   or, one at a time: agent task add - <<'EOF'")
     counts = [f"{states.count(state)} {state}" for state in ("running", "judging", "open", "asking", "held", "accepted") if state in states]
     print("\nNow: " + (", ".join(counts) or ("nothing open" if book["tasks"] else "no tasks yet")))
     if repo.unsaved:
         print(f"{CONFIG} has edits that are not on {repo.main}, so they do not count yet. Ask the user to commit them.")
     if book["paused"]:
-        print(f"PAUSED by the user: {book['paused']}\nStart no workers. Finish the steps below, then stop. They want to go on? agent task resume")
+        print(f"PAUSED: {book['paused']}\nStart no workers. Finish the steps below, then stop. They want to go on? agent task resume")
     if running:
         print(f"Running: {', '.join(running)}\n  One stopped without `done`, `stuck` or `ask`? Tell it to run one. Is it gone? agent task stuck ID \"WHY\" --ended")
     for number, step in enumerate(steps, 1):
         print(f"\n{number}. {step}")
     print("\n" + ("Do all steps now, then" if steps else "Nothing for you to do. So")
-          + " end your turn. Never wait or poll. Run `agent task` again when a worker, the judge or the user writes.\n"
-          "A worker's report is only a claim. Done is what was accepted and what you then compared yourself.")
+          + " end your turn. Never wait or poll. Run `agent task` again when a worker, the judge or the user writes.")
 
 
 def next_steps(repo, book):

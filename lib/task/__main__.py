@@ -105,6 +105,9 @@ def main(argv):
     except Stop as why:
         print(f"agent task: {why}", file=sys.stderr)
         return 1
+    except OSError as why:
+        print(f"agent task: {why}\nThe computer refuses this: no permission, or a full disk. Nothing you can fix with another command. Tell the user.", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

@@ -2,7 +2,7 @@
 
 Minimal rules, cache hygiene, and bounded lookup CLI for coding agents.
 
-- **[`AGENTS.md`](AGENTS.md)**: compact self-contained ruleset (≤ 1,000 chars) covering tool enforcement, tiered model selection (no hardcoded model names), cache hygiene, docs/API standards, performance benchmarking, and engineering discipline.
+- **[`AGENTS.md`](AGENTS.md)**: compact self-contained ruleset (≤ 1,000 chars) covering tool enforcement, tiered model selection (no hardcoded model names), cache hygiene, performance benchmarking, and engineering discipline.
 - **[`bin/agent`](bin/agent)**: bounded `files`, `read`, `find`, and `outline` (400 lines / 8,000 bytes), plus `agent harness guard` (`PreToolUse` Bash hook blocking raw `cat`/`head`/`tail`/`sed -n`/`grep`/`rg`/`git grep`/Python file readers), `agent harness check` (flags stray scratch files, `time.sleep` in tests, and newly invented env vars), and `agent harness doctor`.
 - **[`agent task`](lib/task/)**: work without supervision, in any language. See below.
 - **[`cloud-setup.sh`](cloud-setup.sh)**: installs `agent` on `PATH`, enables `agent harness guard` + compaction window in Claude Code, and inlines `AGENTS.md` into `~/.claude/CLAUDE.md`, `~/.gemini/GEMINI.md`, and `$CODEX_HOME/AGENTS.md` for turn-0 loading.
@@ -54,7 +54,7 @@ Then tell any agent, in your own words: **"Run `agent task` and do what it print
 | The way of working is the problem | Slow or flaky checks, conflicts, vanished workers and many rejections become a task by themselves, one at a time |
 | You say stop | `agent task pause "..."`. Nothing new starts |
 
-Settings are a few lines in `.agent.toml`. The list, logs and `results.html` are in `.git/agent/`. To turn it off, delete `.agent.toml`, `.git/agent/settings.toml` and `.git/hooks/reference-transaction`. `daily` is a larger check that runs once a day; what it finds becomes a task.
+Settings are a few lines in `.agent.toml`. The list, logs and `results.html` are in `.git/agent/`. To turn it off, run `git rm .agent.toml` and commit, then delete `.git/agent/settings.toml` and `.git/hooks/reference-transaction`. `daily` is a larger check that runs once a day; what it finds becomes a task.
 
 ## Skills
 

@@ -14,7 +14,7 @@ import time
 
 import copies
 from copies import ignored, set_apart
-from repo import CONFIG, DEFAULTS, Stop, dirty, event, fault_task, find, git, names, now, read_config, repairing, short
+from repo import CONFIG, DEFAULTS, Stop, dirty, event, fault_task, find, git, git_in, names, now, read_config, repairing, short, started
 
 TIMED_OUT = 124
 CANNOT_RUN = (126, 127)     # What a shell answers when the command itself is missing.
@@ -22,13 +22,18 @@ MISSING = re.compile(r"No module named|Cannot find module|command not found|\bsh
 RAN = re.compile(r"\b(\d+ (passed|failed|tests?)|FAIL|FAILED|PASS)\b")
 IMAGE = re.compile(r"[^\s'\"()<>=\[\]]+\.(?:png|jpe?g|webp|gif|svg)\b", re.I)
 PROBLEM = re.compile(r"error|fail|panic|warning|exception|not ok|traceback|fatal|abort|killed|cannot|unable|denied|missing|"
-                     r"undefined|unresolved|not found|no module|no such|refused|✗|✘|✕|×|●", re.I)
+                     r"undefined|unresolved|not found|no module|no such|refused|✗|✘|✕|×|●|"
+                     # A crash, and lines that only say where.
+                     r"segmentation|core dumped|\bsig(?:segv|abrt|bus|ill|fpe|kill)\b|exit success|^(?: *--> *)?[^\s:]+\.\w+:\d|^/\S+\.\w+$", re.I)
 BAD = r"(?:errors?|warnings?|problems?|fail\w*)"
-COUNT = re.compile(rf"\b(\d+)(?= (?:\w+ )?(?:{BAD}|tests?|pass\w*|ignored|skipped|measured|filtered|ok)\b)", re.I)
-BAD_COUNT = re.compile(rf"\b(\d+) (?:\w+ )?{BAD}\b", re.I)
-# What differs between two runs of the same code: places, times, addresses. Other numbers can be names: case_1, case_2.
-VARIES = re.compile(r"\d{4}-\d\d-\d\d[T ]\d\d:\d\d(?::\d\d)?\S*|\b\d\d:\d\d:\d\d\b|(?:/tmp|/var/folders)/[^\s:'\"]+|(?<=' \()\d+(?=\) panicked)|"
-                    r"\(\d+,\d+\)|^\s*\d+(?=:\d)|\[ *\d+%\]|(?<=pid )\d+|(?<=pid=)\d+|(?<=:)\d+(?::\d+)?\b|(?<=line )\d+|\b\d+(?:\.\d+)?(?= ?(?:ms|s|secs?|seconds?|m|min|minutes?)\b)|0x[0-9a-f]+", re.I)
+BAD_COUNT = re.compile(rf"\b(\d+) (?:\w+ )?{BAD}\b|\b(?:errors|warnings|problems|failures|failed|fail):? +(\d+)\b", re.I)
+# What differs between two runs of the same code: times, folders, addresses, and every number that stands alone.
+# A number in a name stays, as in case_1, E0308 or test_add[2-3].
+VARIES = re.compile(r"\d{4}-\d\d-\d\d[T ]\d\d:\d\d(?::\d\d)?\S*|(?:/tmp|/var/folders)/[^\s:'\"]+|0x[0-9a-f]+|"
+                    r"\b(?:\d+(?:\.\d+)? ?(?:h|m|min|minutes?|s|secs?|seconds?|ms|[µun]s)\b ?)+", re.I)
+NUMBER = re.compile(r"\w\[[^\]]*\]|\b\d+(?:\.\d+)?\b")
+GOOD = re.compile(r"[,;|]? *# (?:pass(?:ed|ing)?|skipped|ignored|pending|todo|deselected|total)\b", re.I)  # The first test that passes adds this.
+REPEATED = re.compile(r"([=.*-])\1+")
 
 
 class Later(Exception):
@@ -87,10 +92,6 @@ def kill(group):
         os.killpg(group, signal.SIGKILL)
 
 
-def started(pid):
-    return " ".join(subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True).stdout.split())
-
-
 def stop_orphan(note):
     """Stop what an `agent task` that was itself killed left running. Only if it is surely the same process."""
     with contextlib.suppress(OSError, ValueError):
@@ -105,7 +106,7 @@ def stop_orphan(note):
 def stop_running(repo, key):
     """Stop the check or proof of a dropped task. `agent task` itself cleans up behind it."""
     for note in (repo.home / "logs").glob(f"running-{key}-*"):
-        with contextlib.suppress(OSError, ValueError):
+        with contextlib.suppress(OSError, ValueError, IndexError):
             owner, since = note.read_text().splitlines()[1].split(" ", 1)
             if started(int(owner)) == since:
                 os.kill(int(owner), signal.SIGTERM)
@@ -119,7 +120,9 @@ def stop_running(repo, key):
 
 def same_words(text, cwd):
     """A line without what differs between two runs or two folders."""
-    return VARIES.sub("#", COUNT.sub("#", text.replace(str(cwd), ""))).strip()
+    text = VARIES.sub("#", text.replace(str(cwd), ""))
+    text = NUMBER.sub(lambda found: found[0] if "[" in found[0] else "#", text)
+    return " ".join(REPEATED.sub(r"\1", GOOD.sub("", text)).split())
 
 
 def problems(text, cwd):
@@ -129,7 +132,7 @@ def problems(text, cwd):
         if PROBLEM.search(line):
             entry = found.setdefault(same_words(line, cwd), [0, 0, line.strip()])
             entry[0] += 1
-            entry[1] = max([entry[1], *map(int, BAD_COUNT.findall(line))])
+            entry[1] = max([entry[1], *(int(one or other) for one, other in BAD_COUNT.findall(line))])
     return found
 
 
@@ -288,7 +291,7 @@ def tell_made(repo, task):
         new = [name for name in own.get("made", []) if name not in own.get("told_made", [])]
         own["told_made"] = [*own.get("told_made", []), *new]
     return (f"\nNew files, written while the check or proof ran: {short(', '.join(new), 600)}\n"
-            "Part of the work? `git add` them now. Otherwise `done` leaves them out.") if new else ""
+            f"Part of the work? {git_in(repo.slot(own['slot']))} add FILE. Otherwise `done` leaves them out.") if new else ""
 
 
 def rewritten(cwd, before):
@@ -342,10 +345,11 @@ def keep_pictures(repo, text, cwd, label, fresh=lambda file: True):
 
 def take_proof(repo, task, cwd, label):
     """Run the proof. Files it creates are remembered, so `done` leaves them out of the work."""
+    before = set(dirty(cwd))
     own, began = task.get("slot") and cwd == repo.slot(task["slot"]), now()
-    with remember_made(repo, task, cwd, set(dirty(cwd))) if own else contextlib.nullcontext():
+    with remember_made(repo, task, cwd, before) if own else contextlib.nullcontext():
         code, text, _ = run(task["proof"], cwd, repo.config["timeout_minutes"], repo.home / "logs" / f"{task['id']}-{label}.log", task["id"])
     # A reference, or a picture of an earlier run, does not show how it is now. A picture that is itself the work does.
-    work = {cwd / name for name in names("diff", "--name-only", repo.main, cwd=cwd)}
+    work = {cwd / name for name in before.union(names("diff", "--name-only", repo.main, cwd=cwd)).difference(task.get("made", []))}
     fresh = lambda file: file.stat().st_mtime > began - 0.05 or file in work
     return {"code": code, "text": copies.tail(text), "pictures": keep_pictures(repo, text + " " + task["proof"], cwd, f"{task['id']}-{label}", fresh)}

@@ -1,5 +1,6 @@
 """agent task when things go wrong. Every test is a way work was once lost, blocked, or accepted while bad."""
 
+import fcntl
 import json
 import os
 import signal
@@ -500,7 +501,7 @@ class TroubleTests(TaskCase):
     def test_repairs_never_wait_for_each_other(self):
         self.config('check = "exit 1; $(cat a.txt)"\n')
         self.task("add", "Change a", "--proof", "true")
-        self.config('check = "echo $$; exit 1"\n')
+        self.config('check = "echo a$$; exit 1"\n')
         slot = self.begin()
         self.write("a.txt", "x\n", slot)
         self.assertIn("Task 2 repairs that", self.task("done", "1", "x", cwd=slot, who="w1", code=1))
@@ -957,6 +958,7 @@ class TroubleTests(TaskCase):
         self.git("commit", "-qm", "not set up")
         self.git("checkout", "-qb", "feature")
         self.assertIn("make check", self.task("add", "Change a"))
+        self.task("init", "--main", "main")
         slot = self.begin()
         self.write("a.txt", "bug\n", slot)
         self.assertIn("breaks something", self.task("done", "1", "x", cwd=slot, who="w1", code=1))
@@ -1018,7 +1020,7 @@ class TroubleTests(TaskCase):
         holder = subprocess.Popen(["flock", str(lock), "sleep", "2"])
         self.until(lambda: subprocess.run(["flock", "-n", str(lock), "true"]).returncode)
         run = self.background("done", "1", "x", cwd=slot, who="w1")
-        self.until(lambda: list((self.repo / ".git/agent/logs").glob("running-1-waiting")))
+        self.until(lambda: list((self.repo / ".git/agent/logs").glob("running-1-*")))
         self.book(lambda book: book["tasks"][0].update(seen=1))
         os.utime(slot / "a.txt", (1, 1))
         self.assertNotIn("task start 1", self.task())
@@ -1221,7 +1223,7 @@ class TroubleTests(TaskCase):
         self.git("checkout", "-qb", "dev")
         said = self.task("init")
         self.assertIn("no check yet", said)
-        self.assertIn("Work will go to main, not to dev", said)
+        self.assertIn("agent task init --main dev", said)
 
     # ---- fewer calls and words
 
@@ -1605,6 +1607,159 @@ class TroubleTests(TaskCase):
         self.task("add", "Change a")
         self.book(lambda book: book["tasks"][0].update(state="running", slot=1, tries=[{"who": "", "at": time.time(), "why": ""}], seen=time.time()))
         self.assertIn("TASK 1", self.task("start", "1"))
+
+    # ---- found by the ninth review
+
+    def test_numbers_and_crashes_in_real_output(self):
+        same = [("Tests: 1 failed, 1 passed, 2 total", "Tests: 1 failed, 2 passed, 3 total"), ("5 examples, 1 failure", "6 examples, 1 failure"),
+                ("Tests run: 5, Failures: 1", "Tests run: 6, Failures: 1"), ("Found 1 error in 1 file (checked 5 source files)", "Found 1 error in 1 file (checked 6 source files)"),
+                ("==== 1 failed in 0.1s ====", "=== 1 failed, 1 passed in 1m 2s ==="), ("1 failure in 0.004 (0.005) seconds", "1 failure in 0.1 (0.2) seconds"),
+                ("a.py:3:1: F401 `os` imported but unused", "a.py:9:1: F401 `os` imported but unused")]
+        new = [("Tests run: 5, Failures: 1", "Tests run: 6, Failures: 2"), ("FAILED t.py::test_add[1-2]", "FAILED t.py::test_add[2-2]"), ("1 failed", "2 failed"),
+               ("error: test failed, to rerun pass --lib", "error: test failed, to rerun pass --lib\n  process didn't exit successfully: `x` (signal: 11, SIGSEGV)"),
+               ("a.py:3:1: F401 `os` imported but unused", "b.py:3:1: F401 `os` imported but unused"), ("error[E0308]: x", "error[E0309]: x"),
+               ("warning: unused\n  --> src/a.rs:9:5", "warning: unused\n  --> src/b.rs:9:5"), ("error: x", "error: x\nSegmentation fault (core dumped)")]
+        code = ("import sys, json; sys.path.insert(0, sys.argv[1]); from checks import added, problems\n"
+                "print(json.dumps([bool(added(problems(b, '.'), problems(a, '.'))) for a, b in json.loads(sys.argv[2])]))")
+        said = self.call(["python3", "-c", code, AGENT.removesuffix("bin/agent") + "lib/task", json.dumps(same + new)], None, None, 0)
+        self.assertEqual(json.loads(said), [False] * len(same) + [True] * len(new))
+
+    def test_dropping_stops_a_waiting_done_and_the_parts(self):
+        self.config('check = "sleep 20; false"\n')
+        self.task("add", "Whole")
+        self.task("add", "Part", "--before", "1")
+        slot = self.begin(2, "w2")
+        self.write("a.txt", "x\n", slot)
+        run = self.background("done", "2", "x", cwd=slot, who="w2")
+        self.until(lambda: list((self.repo / ".git/agent/logs").glob("running-2-*")))
+        self.assertIn("parts too: 2", self.task("drop", "1", "no"))
+        run.communicate()
+        self.assertEqual(run.returncode, 128 + signal.SIGTERM)
+        self.task("add", "Another")
+        slot = self.begin(3, "w3")
+        self.write("a.txt", "x\n", slot)
+        with open(self.repo / ".git/agent/landing.lock", "w") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            self.config('check = ""\n')
+            run = self.background("done", "3", "x", cwd=slot, who="w3")
+            self.until(lambda: list((self.repo / ".git/agent/logs").glob("running-3-*")))
+            self.write(".git/agent/logs/running-3-1", "")
+            self.task("drop", "3", "no")
+            run.communicate()
+        self.assertEqual(run.returncode, 128 + signal.SIGTERM)
+
+    def test_a_new_picture_is_the_result(self):
+        self.task("add", "New icon")
+        slot = self.begin()
+        self.write("icon.png", "x", slot)
+        os.utime(slot / "icon.png", (1, 1))
+        self.assertIn("1-before-1.png", self.task("proof", "1", "ls icon.png", cwd=slot, who="w1"))
+
+    def test_known_build_folders_are_no_news(self):
+        self.write(".gitignore", "cache/\n")
+        self.write("deep/a", "a")
+        self.git("add", ".")
+        self.git("commit", "-qm", "ignore")
+        self.write("cache/x", "x")
+        self.task("add", "Change a")
+        slot = self.begin()
+        self.write("a.txt", "x\n", slot)
+        self.write("deep/cache/x", "x", slot)
+        self.assertNotIn("ignores", self.task("done", "1", "x", cwd=slot, who="w1"))
+
+    def test_a_picture_in_conflict_names_the_copy(self):
+        (self.repo / "p.bin").write_bytes(b"\0one")
+        self.git("add", ".")
+        self.git("commit", "-qm", "bin")
+        self.task("add", "Change p")
+        slot = self.begin()
+        (slot / "p.bin").write_bytes(b"\0two")
+        (self.repo / "p.bin").write_bytes(b"\0three")
+        self.git("commit", "-qam", "theirs")
+        said = self.task("done", "1", "x", cwd=slot, who="w1", code=1)
+        self.assertIn(f"git -C {slot} checkout --ours", said)
+        self.assertNotIn("Both versions", said)
+
+    def test_the_branch_is_asked_before_work_starts(self):
+        self.git("rm", "-q", ".agent.toml") if (self.repo / ".agent.toml").exists() else None
+        self.git("commit", "-qm", "none", "--allow-empty")
+        self.git("checkout", "-qb", "feature")
+        self.task("add", "Change a")
+        self.assertIn("init --main feature", self.task("start", "1", code=1))
+        self.task("init", "--main", "feature")
+        self.begin()
+
+    def test_a_repair_that_does_not_help_ends_with_the_user(self):
+        code = ("import sys; sys.path.insert(0, sys.argv[1]); from repo import fault_task, now; from worker import locked\n"
+                "book = {'next': 1, 'tasks': []}; seen = []\n"
+                "for name in ('slow check', 'daily'):\n"
+                "    for _ in range(5):\n"
+                "        task = fault_task(book, name, 'x'); seen.append(locked(book, task)); task.update(state='accepted', closed=now())\n"
+                "print(seen)")
+        said = self.call(["python3", "-c", code, AGENT.removesuffix("bin/agent") + "lib/task"], None, None, 0)
+        self.assertEqual(said, f"{[False] * 4 + [True] + [False] * 5}\n")
+
+    def test_no_permission_is_said_plainly(self):
+        self.task("add", "Change a")
+        lock = self.repo / ".git/agent/tasks.lock"
+        lock.chmod(0o400)
+        said = self.task(code=1)
+        lock.chmod(0o600)
+        self.assertIn("Tell the user", said)
+        self.assertNotIn("Traceback", said)
+
+    def test_the_judge_sees_what_is_new(self):
+        self.task("add", "Change a")
+        self.finish()
+        self.task("judge", who="j")
+        self.task("judge", "1", "no", "wrong", "--checked", "all", who="j")
+        self.finish(1, "w2", "again\n")
+        said = self.task("judge", who="j")
+        self.assertIn(f"New since the last verdict: git show {self.git('rev-parse', '--short', 'main').strip()}", said)
+
+    def test_a_failing_hook_and_an_old_lock(self):
+        hook = self.repo / ".git/hooks/post-checkout"
+        self.write(".git/hooks/post-checkout", "#!/bin/sh\nexit 1\n")
+        hook.chmod(0o755)
+        self.task("add", "Change a")
+        slot = self.begin()
+        self.write("a.txt", "x\n", slot)
+        lock = self.repo / ".git/worktrees/1/index.lock"
+        lock.touch()
+        os.utime(lock, (1, 1))
+        self.task("done", "1", "x", cwd=slot, who="w1")
+
+    def test_a_submodule_commit_moves_to_another_copy(self):
+        self.with_submodule()
+        self.task("add", "Change sub", "Change b")
+        slot = self.begin()
+        self.write("sub/new.txt", "x\n", slot)
+        self.git("add", ".", cwd=slot / "sub")
+        self.git("commit", "-qm", "inner", cwd=slot / "sub")
+        self.write("a.txt", "x\n", slot)
+        self.assertIn("must be pushed", self.task("done", "1", "x", cwd=slot, who="w1", code=1))
+        self.task("ask", "1", "May I push sub?", cwd=slot, who="w1")
+        self.assertEqual(self.begin(2, "w2"), slot)
+        self.task("tell", "1", "yes")
+        other = self.begin(1, "w3")
+        self.assertNotEqual(other, slot)
+        self.assertTrue((other / "sub/new.txt").exists())
+        self.git("push", "-q", "origin", "HEAD:refs/heads/next", cwd=other / "sub")
+        self.git("fetch", "-q", cwd=other / "sub")
+        self.task("done", "1", "x", cwd=other, who="w3")
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        self.assertTrue((self.repo / "sub/new.txt").exists())
+
+    def test_guessed_checks(self):
+        code = ("import sys, pathlib; sys.path.insert(0, sys.argv[1]); from setup import guess_check; print(guess_check(pathlib.Path(sys.argv[2])))")
+        guess = lambda: self.call(["python3", "-c", code, AGENT.removesuffix("bin/agent") + "lib/task", str(self.repo)], None, None, 0)
+        self.write("Gemfile", "")
+        self.assertEqual(guess(), "\n")
+        self.write("spec/spec_helper.rb", "")
+        self.assertEqual(guess(), "bundle exec rspec\n")
+        self.write("package.json", '{"scripts": {"test": "jest"}}')
+        self.write("package-lock.json", "{}")
+        self.assertIn("npm ci", guess())
 
 
 if __name__ == "__main__":

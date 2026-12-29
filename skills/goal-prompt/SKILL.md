@@ -19,6 +19,6 @@ Write these parts, in this order:
 6. **When stuck**: two failed tries means a new approach. What to decide alone, and what to ask.
 7. **Report**: when, and what. Results with proof, what is not tested, what is next.
 
-In a project with `.agent.toml`, add the parts as tasks with `agent task add`, and let the prompt be: "Run `agent task` and do what it prints."
+In a project with `.agent.toml`, the prompt is a task: once the user agrees, save all of it with `agent task add -`. The hand-over is then only: "Run `agent task` and do what it prints."
 
 Check it: could a stranger start in five minutes? Could they claim it is done while the user disagrees? Then "Done when" is too weak. Cut every sentence that changes nothing.

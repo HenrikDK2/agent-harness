@@ -31,6 +31,6 @@ Never polish a later stage while an earlier one is off.
 
 ## Done
 
-- No visible difference in any view, whole or enlarged, judged by someone who did not make it.
+- No visible difference in any view, whole or enlarged, judged by someone who did not make it (in a task: the judge, later).
 - It holds when you change light, angle or scale a little.
 - Show the user reference and result side by side, and the largest gap that is left. Never say "matches" without the picture.
