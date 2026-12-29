@@ -39,9 +39,11 @@ def verdict(repo, args):
             event(book, "judge refused", task=task["id"])
         else:
             answer(repo, book, task, args)
+        left = sum(each["state"] == "judging" for each in book["tasks"])
     if refused:
         raise Stop("Someone who worked on it cannot judge it. Report that to the manager and stop.")
-    print(f"Task {task['id']}: {args.verdict}. More waiting? agent task judge. None? Report your verdicts to the manager and stop.")
+    print(f"Task {task['id']}: {args.verdict}. " + (f"{left} still to judge. Not seen yet? agent task judge" if left else
+          "None left. Report your verdicts to the manager and stop."))
 
 
 def answer(repo, book, task, args):

@@ -336,7 +336,7 @@ class TroubleTests(TaskCase):
         self.task("add", "Make a button")
         self.assertIn("task start 1", self.task(who="m"))
         said = self.task(who="m")
-        self.assertIn("Skip it if you have already started that worker", said)
+        self.assertIn("so skip it if already started", said)
         self.begin()
         self.assertNotIn("task start 1", self.task(who="m"))
 
@@ -1110,7 +1110,7 @@ class TroubleTests(TaskCase):
         self.task("add", "Change a")
         slot = self.begin()
         self.write("a.txt", "half\n", slot)
-        self.assertIn("Running: 1 (last sign of life 0 min ago)", self.task(who="m"))
+        self.assertIn("Running: 1 (active 0 min ago)", self.task(who="m"))
         self.assertIn("not from a worker's copy", self.task("stuck", "1", "x", "--ended", cwd=slot, who="w2", code=1))
         self.task("stuck", "1", "it stopped", "--ended", who="m")
         self.assertIn("by an earlier worker: a.txt", self.task("start", "1", who="w2"))
@@ -1218,6 +1218,31 @@ class TroubleTests(TaskCase):
         said = self.task("init")
         self.assertIn("no check yet", said)
         self.assertIn("Work will go to main, not to dev", said)
+
+    # ---- fewer calls and words
+
+    def test_several_wishes_in_one_call(self):
+        said = self.task("add", "Make it blue", "Add a menu", "Fix the login")
+        self.assertIn("Added task 1, 2, 3. Now run: agent task", said)
+        self.assertIn("quotes around each wish", self.task("add", "Make", "it", "red", code=1))
+        self.assertIn("Nothing added", self.task("add", "Something else", "Add a menu", code=1))
+        self.assertIn("belong to one wish", self.task("add", "One more", "Two more", "--proof", "true", code=1))
+        self.task("add", "First part", "Second part", "--before", "3")
+        self.assertEqual([each["id"] for each in self.book()["tasks"]], [1, 2, 4, 5, 3])
+
+    def test_the_managers_screen_stays_short(self):
+        self.task("add", "Make it blue", "Add a menu")
+        said = self.task().replace(str(self.repo), "/project")
+        self.assertEqual(said.count("Start a new worker"), 1)
+        self.assertEqual(said.count("Do what this prints: cd /project && agent task start"), 2)
+        self.assertLess(len(said), 1150)
+
+    def test_the_judge_knows_when_it_is_finished(self):
+        self.task("add", "Change a", "Change b")
+        self.finish(1, "w1")
+        self.finish(2, "w2", file="b.txt")
+        self.assertIn("1 still to judge", self.verdict(1, "yes"))
+        self.assertIn("None left", self.verdict(2, "yes"))
 
 
 if __name__ == "__main__":

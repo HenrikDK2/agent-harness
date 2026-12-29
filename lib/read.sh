@@ -93,7 +93,7 @@ read_many() {
                     rest = " " rest_items[1]
                     break
                 }
-                say(row ": " line)
+                say(line == "" ? "" : row ": " line)
                 shown++
                 total++
             }
@@ -295,7 +295,7 @@ NR > last {
         if (column > size) { short_line = size; exit }
         $0 = substr($0, column)
     } else column = 1
-    out = NR ": " $0
+    out = $0 == "" ? "" : NR ": " $0    # An empty line needs no number: its neighbours have one.
     len = length(out) + 1
     if (bytes + len > limit) {
         if (printed == 0) {

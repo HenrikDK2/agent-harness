@@ -28,6 +28,12 @@ class AgentCliTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def test_empty_lines_carry_no_number(self):
+        a = self.dir / "gaps.txt"
+        a.write_text("one\n\n  \nfour\n")
+        self.assertEqual(run_agent("read", str(a)).stdout, "1: one\n\n3:   \n4: four\n")
+        self.assertTrue(run_agent("read", f"{a}:1-4", f"{a}:2-3").stdout.endswith("1: one\n\n3:   \n4: four\n\n3:   \n"))
+
     def test_read_bounded_and_multi_target(self):
         a = self.dir / "a.txt"
         b = self.dir / "b.txt"

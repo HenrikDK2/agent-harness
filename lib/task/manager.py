@@ -17,25 +17,33 @@ JUST_ASKED = 10 * 60    # A worker that was asked for this recently may still be
 
 
 def add(repo, args):
-    words = words_from(args.words)
+    wishes = [words_from(words) for words in args.words]
+    if len(wishes) > 1 and any(" " not in words for words in wishes):
+        raise Stop('Put quotes around each wish: agent task add "FIRST WISH" "SECOND WISH"')
+    if len(wishes) > 1 and (args.proof or args.top):
+        raise Stop("--proof and --top belong to one wish. Add that one by itself.")
     if not repo.known:
         init(repo, args)
     protect(repo)
     with repo.book() as book:
-        for task in book["tasks"]:
-            if not args.new and task["state"] != "dropped" and same_wish(words, task["words"][0]):
-                raise Stop(f"That is the same as task {task['id']} ({task['state']}): {short(task['words'][0])}\n"
-                           f'Another one: add --new\nThe same, and still wrong or more to say: agent task tell {task["id"]} "..."')
+        for words in wishes:
+            for task in book["tasks"]:
+                if not args.new and task["state"] != "dropped" and same_wish(words, task["words"][0]):
+                    raise Stop(f"Nothing added. This is the same as task {task['id']} ({task['state']}): {short(task['words'][0])}\n"
+                               f'Another one: add --new\nThe same, and still wrong or more to say: agent task tell {task["id"]} "..."')
         parent = find(book, args.before) if args.before else None
-        task = new_task(book, words, args.proof or "", args.top)
-        task["reference"] = keep_pictures(repo, words, Path.cwd(), f"{task['id']}-reference")
-        if parent:
-            parent["needs"].append(task["id"])
-            book["tasks"].remove(task)
-            book["tasks"].insert(book["tasks"].index(parent), task)
-    print(f"Added task {task['id']}.")
+        added = []
+        for words in wishes:
+            task = new_task(book, words, args.proof or "", args.top)
+            task["reference"] = keep_pictures(repo, words, Path.cwd(), f"{task['id']}-reference")
+            added.append(str(task["id"]))
+            if parent:
+                parent["needs"].append(task["id"])
+                book["tasks"].remove(task)
+                book["tasks"].insert(book["tasks"].index(parent), task)
+    print(f"Added task {', '.join(added)}. Now run: agent task")
     if not parent:
-        print(f'More than a few hours of work? Split it: agent task add "PART" --before {task["id"]}')
+        print('Is one of them more than a few hours of work? First split it: agent task add "PART" "PART" --before ID')
 
 
 def same_wish(one, other):
@@ -216,26 +224,24 @@ def manage(repo, args):
                 task.update(state="open", sent=0)
                 first_in_line(book, task)
         steps = next_steps(repo, book)
-        running = [f"{task['id']} (last sign of life {ago(last_sign(repo, task))} ago)" for task in book["tasks"] if task["state"] == "running"]
+        running = [f"{task['id']} (active {ago(last_sign(repo, task))} ago)" for task in book["tasks"] if task["state"] == "running"]
         states = [task["state"] for task in book["tasks"] if not task.get("told")]
-    print("Were you told to start or judge a task? Then run only that command. Otherwise:\n\nYOU ARE THE MANAGER. You never edit, build or search code. Workers do that.\n\n"
-          "FIRST, did the user just write something? Write it down before anything else, in their words, then run `agent task` again:\n"
-          '     something new:         agent task add "..."          (one per result they would notice, small related things together)\n'
-          '     about an older task:   agent task tell ID "..."      (a complaint, an answer, "still wrong")\n'
-          '     wants everything to stop: agent task pause "..."')
+    print("Told to start or judge a task? Run only that command. Otherwise YOU ARE THE MANAGER: never edit, build or search code. Workers do that.\n\n"
+          "Did the user just write something? First save it in their words, then run `agent task` again:\n"
+          '  new:  agent task add "..." "..."     (one per result they would notice)\n'
+          '  about a task, an answer, "still wrong":  agent task tell ID "..."\n'
+          '  stop everything:  agent task pause "..."')
     counts = [f"{states.count(state)} {state}" for state in ("running", "judging", "open", "asking", "held", "accepted") if state in states]
     print("\nNow: " + (", ".join(counts) or ("nothing open" if book["tasks"] else "no tasks yet")))
     if book["paused"]:
         print(f"PAUSED by the user: {book['paused']}\nStart no workers. Finish the steps below, then stop.")
     if running:
-        print(f"Running: {', '.join(running)}\n     A worker ended without `done`, `stuck` or `ask`? Tell it to run one of them. Is it gone? agent task stuck ID \"WHY\" --ended")
+        print(f"Running: {', '.join(running)}\n  One stopped without `done`, `stuck` or `ask`? Tell it to run one. Is it gone? agent task stuck ID \"WHY\" --ended")
     for number, step in enumerate(steps, 1):
         print(f"\n{number}. {step}")
-    if any("Start a new worker" in step for step in steps):
-        print("\n(You cannot start agents? Then run the worker's command yourself, and let another agent judge.)")
-    print("\n" + ("Do all steps now, in one go, then" if steps else "Nothing for you to do. So")
-          + " end your turn. No waiting or polling. Run `agent task` again when a worker, the judge or the user writes.\n"
-          "A worker's report is a claim. Only what is accepted, and what you then compared yourself, is done.")
+    print("\n" + ("Do all steps now, then" if steps else "Nothing for you to do. So")
+          + " end your turn. Never wait or poll. Run `agent task` again when a worker, the judge or the user writes.\n"
+          "A worker's report is only a claim. Done is what was accepted and what you then compared yourself.")
 
 
 def next_steps(repo, book):
@@ -244,8 +250,8 @@ def next_steps(repo, book):
     by = lambda state: [task for task in tasks if task["state"] == state]
     steps = []
     if by("judging"):
-        steps += [f"{len(by('judging'))} waiting for the judge. Message the judge you already have, or start one (a strong model, another "
-                  f"provider than the workers, new after 20 tasks):\n     cd {folder} && agent task judge     and do what it prints"]
+        steps += [f"{len(by('judging'))} waiting for the judge. Send this to the judge you have, or to a new one (strong model, another "
+                  f"provider than the workers, new after 20 tasks):\n     Do what this prints: cd {folder} && agent task judge"]
     if fresh := [task for task in by("accepted") if not task.get("told")][:5]:
         steps += ["Accepted. Be the user's critic before you tell them: open the proof and hold it against every word they said.\n"
                   + "\n".join(f"     {task['id']}: {short(task['words'][-1], 110)}\n        "
@@ -269,16 +275,18 @@ def next_steps(repo, book):
     silent = [] if book["paused"] else [task for task in by("running") if now() - last_sign(repo, task) > SILENT]
     ready.sort(key=lambda task: now() - task.get("sent", 0) >= JUST_ASKED)  # Those already asked for keep their place.
     free = 0 if book["paused"] else max(0, repo.config["workers"] - len(by("running")))
-    for task in silent + ready[:free]:
-        again = now() - task.get("sent", 0) < JUST_ASKED
-        task["sent"] = task["sent"] if again else now()
-        steps += [("You saw this step before. Skip it if you have already started that worker. " if again else "") + start_step(task, folder)]
+    if starting := silent + ready[:free]:
+        steps += ["Start a new worker for each task. Its whole message is the line `Do what this prints: ...`\n" + "\n".join(start_line(task, folder) for task in starting)
+                  + "\n     (You cannot start agents? Run the command yourself, and let another agent judge.)"]
     return steps
 
 
-def start_step(task, folder):
+def start_line(task, folder):
     tries = 0 if task.get("finished") else len(failures(task))
     hard = tries >= 2
-    return (f"Start a new worker ({'strongest model, another provider than before' if hard else 'mid-tier model'}) with exactly this message:\n"
-            f"     cd {folder} && agent task start {task['id']}" + (' --why "..."' if hard else "") + "     and do what it prints\n"
-            f"     ({short(task['words'][0], 110)})" + (f"\n     It failed {tries} times. Work out why first: agent task show {task['id']}" if hard else ""))
+    again = now() - task.get("sent", 0) < JUST_ASKED
+    task["sent"] = task["sent"] if again else now()
+    return ((f"     Task {task['id']} failed {tries} times. Work out why first: agent task show {task['id']}\n" if hard else "")
+            + f"     Task {task['id']}, {'strongest model, another provider than before' if hard else 'mid-tier model'}"
+            + (", asked for before, so skip it if already started" if again else "") + f": {short(task['words'][0], 80)}\n"
+            f"       Do what this prints: cd {folder} && agent task start {task['id']}" + (' --why "..."' if hard else ""))
