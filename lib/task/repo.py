@@ -65,7 +65,7 @@ def short(text, limit=160):
 def words_from(value):
     text = (sys.stdin.read() if value == "-" else value or "").strip()
     if not text:
-        raise Stop('Say it in words. For example: agent task add "USER\'S WORDS"')
+        raise Stop("Say it in words, in quotes behind the command.")
     return text
 
 
@@ -147,9 +147,13 @@ class Repo:
         self.home.mkdir(parents=True, exist_ok=True)
         with open(self.home / f"{name}.lock", "w") as handle:
             try:
-                fcntl.flock(handle, fcntl.LOCK_EX | (fcntl.LOCK_NB if busy else 0))
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
-                raise Stop(busy) from None
+                if busy:
+                    raise Stop(busy) from None
+                if name != "tasks":
+                    print("agent task: waiting for another task to land or be compared with main", file=sys.stderr)
+                fcntl.flock(handle, fcntl.LOCK_EX)
             yield
 
     @contextlib.contextmanager

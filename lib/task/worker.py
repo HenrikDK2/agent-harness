@@ -4,9 +4,9 @@ import re
 from shlex import quote
 
 from checks import keep_pictures, take_proof, usual_seconds, without_live_files
-from copies import last_sign, release, settle
-from landing import blobs, checking_files, commit_copy, land, landed, landed_files, live_edits, live_files, unnamed
-from repo import Stop, ago, event, failures, find, git, me, names, now, short, words_from
+from copies import last_sign, release, settle, unused
+from landing import blobs, checking_files, commit_copy, land, landed, landed_files, live_edits, live_files, set_apart, unnamed
+from repo import Stop, ago, dirty, event, failures, find, git, me, names, now, short, words_from
 from results import page
 
 SILENT = 2 * 3600       # A worker without any sign of life for this long has lost its task.
@@ -28,6 +28,9 @@ def brief(repo, task):
     if task["issues"] or task.get("still"):
         lines += ["The judge listed these. Fix every one:"]
         lines += [f"  {number}. {issue}" for number, issue in enumerate(task["issues"][-1] if task["issues"] else task["still"], 1)]
+    if len(task["tries"]) > 1 and (path / ".git").exists() and (earlier := names("diff", "--name-only", f"{repo.main}...HEAD", cwd=path)):
+        lines += [f"Your copy still holds what that worker changed: {short(', '.join(earlier), 300)}",
+                  f"  Look at it (git diff {repo.main}...HEAD). Keep only what is right and undo the rest, as `done` takes all of it."]
     if task.get("kept"):
         lines += [f"Files of an earlier try that git could not save: {task['kept']}"]
     if task["tries"][-1].get("why"):
@@ -114,7 +117,7 @@ def may_start(repo, book, task, failed, args):
     if locked(book, task):
         raise Stop(f"Task {key} failed {len(failed)} times:\n{listed}\nTrying again will not help. Find what is missing and add it as "
                    f'smaller tasks: agent task add "PART" --before {key}\nOr let the user choose: agent task ask {key} "..."')
-    if not (args.why or "").strip():
+    if not re.search(r"\w", args.why or ""):
         raise Stop(f"Task {key} failed {len(failed)} times:\n{listed}\nSay why, and what will be different: "
                    f'agent task start {key} --why "..."')
 
@@ -164,16 +167,20 @@ def proof(repo, args):
         if not task["proof"]:
             raise Stop(f'Say how to see it: agent task proof {task["id"]} "COMMAND"')
         first = task["before"] is None
-    late = False
+    late, folder = False, repo.here
+    if running and not repo.worker_slot:  # Shells often fall back to the main checkout. Only live content is proven there.
+        copy = repo.slot(task["slot"])
+        if not unnamed(repo, task, []) or dirty(copy) or names("diff", "--name-only", f"{repo.main}...HEAD", cwd=copy):
+            folder = copy
     if first and running:
         path = repo.slot(task["slot"])
         late = bool(names("status", "--porcelain", cwd=path) or names("diff", "--name-only", f"{repo.main}...HEAD", cwd=path)
                     or repo.checkout and live_edits(repo) != (task.get("live") or {}))
-    shown = {**take_proof(repo, task, repo.here, "before" if first else "now"), "late": late}
+    shown = {**take_proof(repo, task, folder, "before" if first else "now"), "late": late}
     if first:
         with repo.book() as book:
             find(book, args.id)["before"] = shown
-    print(("BEFORE" if first else "NOW") + f"  exit {shown['code']}\n{shown['text']}")
+    print(("BEFORE" if first else "NOW") + f"  exit {shown['code']}  in {folder}\n{shown['text']}")
     if shown["pictures"]:
         print("Open: " + " ".join(shown["pictures"] + task.get("reference", [])))
     if late:
@@ -211,16 +218,31 @@ def done(repo, args):
             commits = landed(repo, task)
             files = landed_files(repo, commits)
             task["kept"] = ""
+            left_out = sorted({each for each in task.get("made", []) if (path / each).exists() or (repo.home / "left-out" / str(key) / each).exists()})
+            set_apart(repo, task, path, [each for each in task.get("made", []) if git("ls-files", "--", each, cwd=path) == ""])
+            head = git("rev-parse", "HEAD", cwd=path)
             release(repo, task)
-            task.update(state="judging", left=left[:20], still=[], files=[], blobs={}, after=shown, message=message, seen=now(), landed=commits, made=[], choose=[],
+            task.update(state="judging", left_out=left_out[:20], empty=not landed(repo, task, since=task["tries"][-1]["at"]), left=left[:20], still=[], files=[], blobs={}, after=shown, message=message, seen=now(), landed=commits, made=[], choose=[],
                         finished="", check_changed=sorted(set(checking_files(repo, files))))
             task.pop("live", None)
             page(repo, book)
-        git("branch", "-D", f"task/{key}", cwd=repo.home, fine=True)
+        tip = git("rev-parse", "-q", "--verify", f"refs/heads/task/{key}", cwd=repo.home, fine=True).stdout.strip()
+        if tip == head:
+            git("branch", "-D", f"task/{key}", cwd=repo.home, fine=True)
+        elif tip:
+            late = unused(f"task/{key}-late", repo.home)
+            git("branch", "-m", f"task/{key}", late, cwd=repo.home, fine=True)
+            print(f"NOT on {repo.main}: files that changed while `done` was running. They are on branch {late}: "
+                  + short(", ".join(names("diff", "--name-only", head, tip, cwd=repo.home)), 300))
     print(f"Task {key} is on {repo.main}: {' '.join(commits) or 'no files changed'}. The judge looks at it later.")
     if task.get("unchecked"):
         print(task["unchecked"])
     print("Report now in five lines: what works, the proof, and everything not tested or unsure. Then stop.")
+
+
+def still_unsaved(repo, live):
+    return (f"Not saved, and still in {repo.checkout}, from this task or from someone else: {short(', '.join(live), 600)}. "
+            "Say so in your report. Undo only what you surely changed yourself.")
 
 
 def stuck(repo, args):
@@ -240,6 +262,7 @@ def give_back(repo, args, state):
         if repo.worker_slot and task["slot"] != repo.worker_slot or task["state"] == "running" and not_yours(book, task, args.id):
             raise Stop(f"Task {task['id']} is not yours.")
         task["kept"] = ""
+        live = unnamed(repo, task, []) if task["state"] == "running" else []
         release(repo, task)
         saved = task["kept"] or f"branch task/{task['id']}"
         task.update(state=state, finished="")
@@ -251,5 +274,7 @@ def give_back(repo, args, state):
                 task["tries"].append({"who": me(book), "at": now(), "why": ""})
             task["tries"][-1]["failed"] = words
             event(book, "stuck", task=task["id"])
+    if live:
+        print(still_unsaved(repo, live))
     print(f"Saved. The work so far is in {saved}. "
           + ("Others continue while the user decides." if state == "asking" else "Someone will take a new approach.") + " Report and stop.")

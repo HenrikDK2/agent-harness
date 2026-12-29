@@ -23,7 +23,8 @@ BAD = r"(?:errors?|warnings?|problems?|fail\w*)"
 COUNT = re.compile(rf"\b(\d+)(?= (?:\w+ )?(?:{BAD}|tests?|pass\w*|ignored|skipped|measured|filtered|ok)\b)", re.I)
 BAD_COUNT = re.compile(rf"\b(\d+) (?:\w+ )?{BAD}\b", re.I)
 # What differs between two runs of the same code: places, times, addresses. Other numbers can be names: case_1, case_2.
-VARIES = re.compile(r"(?<=:)\d+(?::\d+)?\b|(?<=line )\d+|\b\d+(?:\.\d+)?(?= ?(?:ms|s|secs?|seconds?|m|min|minutes?)\b)|0x[0-9a-f]+", re.I)
+VARIES = re.compile(r"\d{4}-\d\d-\d\d[T ]\d\d:\d\d(?::\d\d)?\S*|\b\d\d:\d\d:\d\d\b|(?:/tmp|/var/folders)/[^\s:'\"]+|(?<=' \()\d+(?=\) panicked)|"
+                    r"(?<=pid )\d+|(?<=pid=)\d+|(?<=:)\d+(?::\d+)?\b|(?<=line )\d+|\b\d+(?:\.\d+)?(?= ?(?:ms|s|secs?|seconds?|m|min|minutes?)\b)|0x[0-9a-f]+", re.I)
 
 
 class Later(Exception):
@@ -161,7 +162,7 @@ def check(repo, task, files, cwd, base):
         copies.prepare(repo, clean, base, keep=False)
         print("agent task: the check failed. Checking whether main fails the same way", file=sys.stderr)
         # A name that only the change has would make main look broken.
-        old = [name for name in files if os.path.lexists(clean / name)] if "{files}" in config["check"] else files
+        old = stand_ins(clean, files) if "{files}" in config["check"] else files
         code_main, text_main = 0, ""
         if old or code in CANNOT_RUN:
             code_main, text_main, _ = check_command(repo, task, config, old, clean, "check-main.log")
@@ -192,6 +193,22 @@ def check(repo, task, files, cwd, base):
     shown = "\n".join("  " + line[:220] for line in new[:20]) or copies.tail(text)
     return (f"{shown}\nEverything: {repo.home / 'logs' / log}"
             + (f"\nThe check itself changed: {', '.join(wrote[:10])}. Keep that only if it belongs to the work." if wrote else ""))
+
+
+def stand_ins(clean, files):
+    """The names main has. For a new file, the nearest one of its kind, so that main's check does the same steps."""
+    if all(os.path.lexists(clean / name) for name in files):
+        return files
+    kinds = {}
+    for name in names("ls-files", cwd=clean):
+        kinds.setdefault((os.path.dirname(name), Path(name).suffix), name)
+    found = []
+    for name in files:
+        folder, kind = os.path.dirname(name), Path(name).suffix
+        while not os.path.lexists(clean / name) and folder and (folder, kind) not in kinds:
+            folder = os.path.dirname(folder)
+        found.append(name if os.path.lexists(clean / name) else kinds.get((folder, kind)))
+    return list(dict.fromkeys(name for name in found if name))
 
 
 def fingerprint(cwd):
@@ -234,6 +251,14 @@ def needs_repair(repo, task, fault, text):
 
 
 def wait_for_repair(repo, task, fault, text):
+    with repo.book() as book:
+        dropped = next((each for each in reversed(book["tasks"]) if each.get("fault") == fault), {"state": ""})
+        if dropped["state"] == "dropped":
+            copies.put_back(repo, book, task["id"], "asking", finished=find(book, task["id"]).get("said", ""),
+                            question=f"{text} You dropped the repair, task {dropped['id']}. This work cannot land without it. "
+                                     f"Repair it after all (agent task tell {dropped['id']}), or drop this one too?")
+    if dropped["state"] == "dropped":
+        raise Stop(f"{text}\nThe user dropped the repair of that, so the user is asked. Your work is kept. Report and stop.")
     with repo.book() as book:
         repair = fault_task(book, fault, text)
         copies.put_back(repo, book, task["id"], "open", needs=repair["id"], finished=find(book, task["id"]).get("said", ""))

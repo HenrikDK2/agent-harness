@@ -207,7 +207,7 @@ class TaskTests(TaskCase):
 
     def test_the_users_words_win(self):
         self.task("add", "Barrel looks like plastic")
-        self.assertIn("looks like task 1", self.task("add", "The barrel looks like plastic", code=1))
+        self.assertIn("same as task 1", self.task("add", "The barrel looks like plastic", code=1))
         self.finish()
         self.verdict(1, "yes")
         self.task("tell", "1", "still plastic")
@@ -254,7 +254,7 @@ class TaskTests(TaskCase):
         self.assertIn("look like secrets", self.task("done", "1", "x", cwd=slot, who="w1", code=1))
         self.assertIn("There is no task 9", self.task("start", "9", code=1))
         self.assertIn("agent task start ID", self.task("start", code=1))
-        self.assertIn("agent task add", self.task("add", " ", code=1))
+        self.assertIn("Say it in words", self.task("add", " ", code=1))
         self.assertIn("agent task judge", self.task("fly", code=1))
         self.assertIn("not a git repository", self.task(cwd=self.repo.parent, code=1))
 

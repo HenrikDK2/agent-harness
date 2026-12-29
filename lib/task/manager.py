@@ -1,16 +1,16 @@
 """What the manager does: write down the user's words, hand out work, and doubt every result."""
 
-import difflib
 from pathlib import Path
+import re
 from shlex import quote
 
 from checks import TIMED_OUT, keep_pictures
 from copies import last_sign, release
 from judge import evidence
-from landing import in_the_way
+from landing import in_the_way, unnamed
 from repo import CONFIG, DAY, Stop, event, failures, fault_task, find, first_in_line, git, me, new_task, now, short, words_from
 from setup import init, protect
-from worker import SILENT, brief, locked
+from worker import SILENT, brief, locked, still_unsaved
 
 SLOW_CHECK = 10 * 60
 JUST_ASKED = 10 * 60    # A worker that was asked for this recently may still be starting.
@@ -23,10 +23,9 @@ def add(repo, args):
     protect(repo)
     with repo.book() as book:
         for task in book["tasks"]:
-            if not args.new and task["state"] != "dropped" and difflib.SequenceMatcher(
-                    None, words.lower(), task["words"][0].lower()).ratio() > 0.85:
-                raise Stop(f"That looks like task {task['id']} ({task['state']}): {short(task['words'][0])}\n"
-                           f'Still wrong or more to say: agent task tell {task["id"]} "..."\nReally different: add --new')
+            if not args.new and task["state"] != "dropped" and same_wish(words, task["words"][0]):
+                raise Stop(f"That is the same as task {task['id']} ({task['state']}): {short(task['words'][0])}\n"
+                           f'Another one: add --new\nThe same, and still wrong or more to say: agent task tell {task["id"]} "..."')
         parent = find(book, args.before) if args.before else None
         task = new_task(book, words, args.proof or "", args.top)
         task["reference"] = keep_pictures(repo, words, Path.cwd(), f"{task['id']}-reference")
@@ -39,6 +38,12 @@ def add(repo, args):
         print(f'More than a few hours of work? Split it: agent task add "PART" --before {task["id"]}')
 
 
+def same_wish(one, other):
+    """The same words, apart from order and little ones. A single other word can be another wish: level 2, level 3."""
+    words = lambda text: set(re.findall(r"\w+", text.lower())) - {"the", "a", "an", "please", "still", "is", "are"}
+    return words(one) == words(other)
+
+
 def tell(repo, args):
     if repo.worker_slot:
         raise Stop(f'Only the manager passes on the user\'s words. You can use: agent task ask {args.id} "..."')
@@ -46,7 +51,7 @@ def tell(repo, args):
     with repo.book() as book:
         task = find(book, args.id)
         was = task["state"]
-        task["words"].append(words)
+        task["words"].append(f"Asked: {task['question']}\nThe user answered: {words}" if was == "asking" else words)
         task.setdefault("reference", []).extend(keep_pictures(repo, words, Path.cwd(), f"{task['id']}-reference{len(task['words'])}"))
         if was in ("accepted", "judging"):
             task["tries"][-1]["failed"] = f"the user said: {words}"
@@ -66,8 +71,11 @@ def drop(repo, args):
     words = words_from(args.words)
     with repo.book() as book:
         task = find(book, args.id)
+        live = unnamed(repo, task, []) if task["state"] == "running" else []
         release(repo, task)
         task.update(state="dropped", dropped=words)
+    if live:
+        print(still_unsaved(repo, live))
     print(f"Dropped task {task['id']}. If a worker had it, stop that worker.")
     if task["landed"]:
         print(f"Its earlier work is still on {repo.main}. Unwanted too? agent task add \"Undo {' '.join(task['landed'])}\"")
@@ -172,12 +180,13 @@ def manage(repo, args):
             if own and not repo.worker_slot:
                 print("\nYou did not start this task, but a helper of yours did? Then all of you share one ID. Say so once: agent task init --shared")
             return
-        improve(repo, book)
+        if ((repo.checkout or repo.here) / CONFIG).exists():
+            improve(repo, book)
         for task in [each for each in book["tasks"] if each["state"] == "held"]:
             if not any(in_the_way(repo, task["waits"])):
                 task.update(state="open", sent=0)
                 first_in_line(book, task)
-        steps, waiting = next_steps(repo, book)
+        steps = next_steps(repo, book)
         states = [task["state"] for task in book["tasks"] if not task.get("told")]
     print("Were you told to start or judge a task? Then run only that command. Otherwise:\n\nYOU ARE THE MANAGER. You never edit, build or search code. Workers do that.\n\n"
           "FIRST, did the user just write something? Write it down before anything else, in their words, then run `agent task` again:\n"
@@ -188,8 +197,6 @@ def manage(repo, args):
     print("\nNow: " + (", ".join(counts) or ("nothing open" if book["tasks"] else "no tasks yet")))
     if book["paused"]:
         print(f"PAUSED by the user: {book['paused']}\nStart no workers. Finish the steps below, then stop.")
-    if waiting:
-        print(f"Workers were asked to start {', '.join(waiting)} just now. Do not start them again.")
     for number, step in enumerate(steps, 1):
         print(f"\n{number}. {step}")
     if any("Start a new worker" in step for step in steps):
@@ -200,7 +207,7 @@ def manage(repo, args):
 
 
 def next_steps(repo, book):
-    """What the manager does now, and the tasks whose worker was asked for just before."""
+    """What the manager does now."""
     tasks, folder = book["tasks"], quote(str(repo.checkout or repo.here))
     by = lambda state: [task for task in tasks if task["state"] == state]
     steps = []
@@ -228,12 +235,13 @@ def next_steps(repo, book):
                   f"     Read why: agent task show {task['id']}\n     Then add what is missing as smaller tasks: agent task add \"PART\" --before {task['id']}\n"
                   f"     Or let the user choose: agent task ask {task['id']} \"...\""]
     silent = [] if book["paused"] else [task for task in by("running") if now() - last_sign(repo, task) > SILENT]
-    asked = [task for task in ready + silent if now() - task.get("sent", 0) < JUST_ASKED]
-    free = 0 if book["paused"] else max(0, repo.config["workers"] - len(by("running")) - len([task for task in asked if task in ready]))
-    for task in [task for task in silent if task not in asked] + [task for task in ready if task not in asked][:free]:
-        task["sent"] = now()
-        steps += [start_step(task, folder)]
-    return steps, [str(task["id"]) for task in asked]
+    ready.sort(key=lambda task: now() - task.get("sent", 0) >= JUST_ASKED)  # Those already asked for keep their place.
+    free = 0 if book["paused"] else max(0, repo.config["workers"] - len(by("running")))
+    for task in silent + ready[:free]:
+        again = now() - task.get("sent", 0) < JUST_ASKED
+        task["sent"] = task["sent"] if again else now()
+        steps += [("You saw this step before. Skip it if you have already started that worker. " if again else "") + start_step(task, folder)]
+    return steps
 
 
 def start_step(task, folder):

@@ -45,6 +45,8 @@ def save_leftovers(path, name):
         git(operation, "reset" if operation == "bisect" else "--abort", cwd=path)
     if dirty(path):
         git("add", "-A", cwd=path)
+        if left := names("diff", "--name-only", "--ignore-submodules=none", cwd=path):
+            raise Stop(f"Unsaved work inside {', '.join(left)}, which is a repository of its own")
         git("commit", "-q", "--no-verify", "-m", f"Unfinished: {name}", cwd=path)
         if not git("branch", "--show-current", cwd=path):
             git("branch", unused("task/leftover", path), cwd=path)
@@ -53,7 +55,11 @@ def save_leftovers(path, name):
 def set_aside(path):
     """Keep a copy that git cannot read or save. Returns where its files are now."""
     kept = path.with_name(f"{path.name}-broken-{int(now())}")
+    # Locked, so that git keeps what it knows about this copy, such as commits inside submodules.
+    git("checkout", "-q", "--detach", cwd=path, fine=True)
+    git("worktree", "lock", "--reason", "agent task kept it", path, cwd=path, fine=True)
     path.rename(kept)
+    git("worktree", "repair", kept, cwd=kept, fine=True)
     print(f"agent task: git cannot save {path}. Its files are kept in {kept}", file=sys.stderr)
     return str(kept)
 
@@ -70,6 +76,7 @@ def prepare(repo, path, revision, keep=True):
             else:
                 git("add", "-A", cwd=path)
             git("checkout", "-q", *([] if keep else ["--force"]), "--detach", revision, cwd=path)
+            fresh_submodules(repo, path)
             return
         except Stop:
             set_aside(path)
@@ -78,6 +85,16 @@ def prepare(repo, path, revision, keep=True):
     path.parent.mkdir(parents=True, exist_ok=True)
     git("worktree", "prune", cwd=repo.home)
     git("worktree", "add", "-q", "--force", "--detach", path, revision, cwd=repo.home)
+    fresh_submodules(repo, path)
+
+
+def fresh_submodules(repo, path):
+    """The submodules that the main checkout uses, at the commits this copy names. Only for a copy with nothing unsaved."""
+    if (path / ".gitmodules").is_file() and repo.checkout:
+        used = [line[1:].split()[1] for line in git("submodule", "status", cwd=repo.checkout, fine=True).stdout.splitlines() if line[:1] != "-"]
+        for name in used:
+            if git("submodule", "update", "-q", "--init", "--recursive", "--", name, cwd=path, fine=True).returncode:
+                print(f"agent task: could not get submodule {name}", file=sys.stderr)
 
 
 def settle(repo, task, clean=False):
@@ -91,6 +108,7 @@ def settle(repo, task, clean=False):
         git("branch", "-m", branch, unused(f"{branch}-try", path), cwd=path)
         exists = False
     git("checkout", "-q", "--ignore-other-worktrees", *([] if exists else ["-b"]), branch, cwd=path)
+    fresh_submodules(repo, path)
 
 
 def release(repo, task):

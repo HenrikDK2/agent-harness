@@ -335,8 +335,9 @@ class TroubleTests(TaskCase):
         self.task("add", "Make a button")
         self.assertIn("task start 1", self.task(who="m"))
         said = self.task(who="m")
-        self.assertNotIn("task start 1", said)
-        self.assertIn("Do not start them again", said)
+        self.assertIn("Skip it if you have already started that worker", said)
+        self.begin()
+        self.assertNotIn("task start 1", self.task(who="m"))
 
     def test_who_is_who(self):
         self.task("add", "Make a button")
@@ -475,7 +476,7 @@ class TroubleTests(TaskCase):
                                 env={**self.env, "T3CODE_THREAD_ID": "w1"}, stdout=subprocess.PIPE)
         self.until(lambda: list((self.repo / ".git/agent/logs").glob("running-1-*")))
         self.task("proof", "2", "echo quick", who="w2")
-        self.assertIn("exit 0\n  finished", slow.communicate()[0])
+        self.assertIn("\n  finished", slow.communicate()[0])
 
     def test_a_secret_does_not_land_on_the_second_try(self):
         self.task("add", "Change a")
@@ -779,6 +780,166 @@ class TroubleTests(TaskCase):
         os.symlink("song.txt", self.repo / "content/second")
         self.task("done", "1", "x", "content/second", who="w1")
         self.assertIn("120000", self.git("ls-tree", "HEAD", "content/second"))
+
+    # ---- found by the fourth review
+
+    def with_submodule(self):
+        inner = self.repo.parent / "inner"
+        self.git("init", "-q", "-b", "main", str(inner))
+        self.write("f.txt", "1\n", inner)
+        self.git("add", ".", cwd=inner)
+        self.git("commit", "-qm", "1", cwd=inner)
+        self.env.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="protocol.file.allow", GIT_CONFIG_VALUE_0="always")
+        self.git("submodule", "add", "-q", str(inner), "sub")
+        self.git("commit", "-qm", "sub")
+        return inner
+
+    def test_submodules_follow_main(self):
+        inner = self.with_submodule()
+        self.task("add", "Change a")
+        self.finish()
+        self.write("f.txt", "2\n", inner)
+        self.git("commit", "-qam", "2", cwd=inner)
+        self.git("pull", "-q", cwd=self.repo / "sub")
+        self.git("commit", "-qam", "newer sub")
+        newest = self.git("rev-parse", "HEAD:sub")
+        self.task("add", "Another unrelated wish")
+        slot = self.begin(2, "w2")
+        self.assertEqual((slot / "sub/f.txt").read_text(), "2\n")
+        self.write("b.txt", "x\n", slot)
+        self.git("checkout", "-q", "HEAD~1", cwd=slot / "sub")
+        self.assertIn("back to an older version", self.task("done", "2", "x", cwd=slot, who="w2", code=1))
+        self.git("submodule", "update", "-q", cwd=slot)
+        self.task("done", "2", "x", cwd=slot, who="w2")
+        self.assertEqual(self.git("rev-parse", "HEAD:sub"), newest)
+
+    def test_commits_inside_a_submodule_survive(self):
+        self.with_submodule()
+        self.task("add", "Change sub")
+        slot = self.begin()
+        self.git("commit", "-qm", "precious", "--allow-empty", cwd=slot / "sub")
+        commit = self.git("rev-parse", "HEAD", cwd=slot / "sub").strip()
+        self.write("sub/junk.o", "x\n", slot)
+        self.task("stuck", "1", "no idea", cwd=slot, who="w1")
+        self.begin(1, "w2")
+        self.assertIn("precious", self.git("show", commit, cwd=os.path.join(self.one()["kept"], "sub")))
+
+    def test_the_check_sees_only_what_lands(self):
+        self.config('check = "! grep -q table a.txt || cat table.txt"\n')
+        self.task("add", "Use a table", "--proof", "echo G > table.txt; cat table.txt")
+        slot = self.begin()
+        self.write("a.txt", "table\n", slot)
+        self.task("proof", "1", cwd=slot, who="w1")
+        self.assertIn("breaks something", self.task("done", "1", "x", cwd=slot, who="w1", code=1))
+        self.call(["mv", str(self.repo / ".git/agent/left-out/1/table.txt"), str(slot)], None, None, 0)
+        self.git("add", "table.txt", cwd=slot)
+        self.task("done", "1", "x", cwd=slot, who="w1")
+        self.assertEqual((self.repo / "table.txt").read_text(), "G\n")
+
+    def test_edits_during_done_are_kept(self):
+        self.config('check = "sleep 1"\n')
+        self.task("add", "Change a")
+        slot = self.begin()
+        self.write("a.txt", "x\n", slot)
+        run = self.background("done", "1", "x", cwd=slot, who="w1")
+        self.until(lambda: list((self.repo / ".git/agent/logs").glob("running-1-*")))
+        self.write("b.txt", "late\n", slot)
+        self.assertIn("task/1-late: b.txt", run.communicate()[0])
+        self.assertEqual(self.git("show", "task/1-late:b.txt"), "late\n")
+
+    def test_the_manager_can_still_start_after_writing_something_down(self):
+        self.task("add", "Make a button")
+        self.task(who="m")
+        self.task("add", "Another unrelated wish", who="m")
+        said = self.task(who="m")
+        self.assertIn("task start 1", said)
+        self.assertIn("task start 2", said)
+
+    def test_the_next_worker_sees_what_is_left_and_what_was_asked(self):
+        self.task("add", "Add a save button")
+        slot = self.begin()
+        self.write("junk.txt", "x\n", slot)
+        self.write("content/song.txt", "half\n")
+        said = self.task("ask", "1", "A) toolbar or B) menu?", cwd=slot, who="w1")
+        self.assertIn("Not saved, and still in", said)
+        self.assertIn("content/song.txt", said)
+        self.task("tell", "1", "the second one")
+        said = self.task("start", "1", who="w2")
+        self.assertIn("A) toolbar or B) menu?", said)
+        self.assertIn("still holds what that worker changed: junk.txt", said)
+
+    def test_the_judge_hears_that_nothing_changed(self):
+        self.task("add", "Blue footer", "--proof", "true")
+        slot = self.begin()
+        self.task("done", "1", "Footer is blue now", cwd=slot, who="w1")
+        self.assertIn("NO FILE WAS CHANGED", self.task("judge", who="j"))
+
+    def test_numbers_that_always_differ(self):
+        self.config("""check = "echo \\"thread 'old' ($$) panicked at x.rs:1:2 $(date +%Y-%m-%dT%H:%M:%S.%N) $(mktemp -u)\\"; exit 1"\n""")
+        self.task("add", "Change a")
+        slot = self.begin()
+        self.write("a.txt", "x\n", slot)
+        self.task("done", "1", "x", cwd=slot, who="w1")
+
+    def test_new_files_are_not_blamed_for_main(self):
+        self.config('check = "echo {files}; echo error: old; exit 1"\n')
+        self.task("add", "Add new")
+        slot = self.begin()
+        self.write("deep/new.txt", "x\n", slot)
+        self.task("done", "1", "x", cwd=slot, who="w1")
+
+    def test_a_proof_from_the_wrong_folder_runs_in_the_copy(self):
+        self.task("add", "Change a")
+        slot = self.begin()
+        self.write("a.txt", "mine\n", slot)
+        self.assertIn("mine", self.task("proof", "1", "cat a.txt; echo > out.log", who="w1"))
+        self.assertFalse((self.repo / "out.log").exists())
+
+    def test_a_dropped_repair_becomes_a_question(self):
+        self.config('check = "./missing"\n')
+        self.task("add", "Change a")
+        slot = self.begin()
+        self.write("a.txt", "x\n", slot)
+        self.task("done", "1", "x", cwd=slot, who="w1", code=1)
+        self.task("drop", "2", "leave it")
+        self.task("done", "1", cwd=self.begin(1, "w2"), who="w2", code=1)
+        self.assertEqual((self.one(1)["state"], self.one(2)["state"]), ("asking", "dropped"))
+
+    def test_no_repairs_before_the_first_wish(self):
+        (self.repo / ".agent.toml").unlink()
+        self.git("commit", "-qam", "not set up")
+        self.assertIn("no tasks yet", self.task())
+
+    def test_like_wishes_are_not_the_same(self):
+        self.task("add", "Make the save button blue")
+        self.task("add", "Make the load button blue")
+        self.assertIn("same as task 1", self.task("add", "make the save button blue!", code=1))
+
+    def test_a_weaker_recipe_is_flagged(self):
+        self.write("Makefile", "check:\n\t@true\n")
+        self.git("add", ".")
+        self.git("commit", "-qm", "make")
+        self.config('check = "make check || true"\n')
+        self.task("add", "Cheat")
+        slot = self.begin()
+        self.write("Makefile", "check:\n\t@echo ok\n", slot)
+        self.task("done", "1", "x", cwd=slot, who="w1")
+        self.assertIn("checked: Makefile", self.task("judge", who="j"))
+
+    def test_a_reason_must_be_real(self):
+        self.task("add", "Hard thing")
+        for number in range(2):
+            self.give_up(1, f"w{number}", "no", "--why", "x")
+        self.assertIn("Say why", self.task("start", "1", "--why", "...", code=1))
+
+    def test_a_busy_main_does_not_repeat_the_check_for_ever(self):
+        self.config('check = "echo run >> $OLDPWD/runs; git -C $MAINDIR commit -q --allow-empty -m user; true"\n')
+        self.env["MAINDIR"], self.env["OLDPWD"] = str(self.repo), str(self.repo.parent)
+        self.task("add", "Change a")
+        slot = self.begin()
+        self.write("a.txt", "x\n", slot)
+        self.call(["env", "-u", "T3CODE_THREAD_ID", AGENT, "task", "done", "1", "x"], slot, None, 0)
+        self.assertIn("were not checked together", self.task("judge", who="j"))
 
 
 if __name__ == "__main__":

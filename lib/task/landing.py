@@ -4,10 +4,11 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import time
 
-from checks import Later, check, take_proof, wait_for_repair, with_live_files
-from copies import conflicts, marked, put_back, unfinished
+from checks import Later, check, remark, take_proof, wait_for_repair, with_live_files
+from copies import conflicts, fresh_submodules, marked, put_back, unfinished
 from repo import CONFIG, Stop, dirty, event, find, git, git_file, names, parse_config
 
 SECRET = re.compile(r"(^|/)(\.env(\.(?!example|sample).*)?|credentials\.json|id_(rsa|ed25519)|.*\.(pem|p12|key))$")
@@ -49,13 +50,13 @@ def live_files(repo, task, given):
         if not changed:
             if name in landed_files(repo, landed(repo, task, since=task["tries"][-1]["at"])):
                 continue  # An earlier `done` was cut off after landing.
-            if saved := (task.get("blobs") or {}).get(name):  # It waited meanwhile, and people saved the main checkout.
+            if task.get("finished") and (saved := (task.get("blobs") or {}).get(name)):  # It waited meanwhile, and people saved the main checkout.
                 if git("rev-parse", "-q", "--verify", f"HEAD:{name}", cwd=repo.checkout, fine=True).stdout.strip() == saved[1]:
                     task.setdefault("by_people", []).append(name)
                     continue
                 raise Stop(f"{name} no longer holds your change, as someone undid it or saved something else. Your version: git show {saved[1]}\n"
                            f'Put it back, then: agent task done {task["id"]} "WHAT CHANGED" FILE...')
-            raise Stop(f"{name} has no changes in {repo.checkout}.")
+            raise Stop(f"{name} has no changes in {repo.checkout}. Did you undo them yourself? Then leave that name out.")
         if blobs(repo.checkout, [name])[name] == (task.get("live") or {}).get(name):
             raise Stop(f"{name} has not changed since this task began. Those edits are someone else's.")
         found.append(name)
@@ -90,25 +91,40 @@ def commit_copy(repo, task, path, message):
             find(book, task["id"])["made"] = task["made"] = [name for name in task["made"] if name not in wanted]
     if made := [name for name in task.get("made", []) if name in new]:
         git("rm", "-q", "--cached", "--", *made, cwd=path)
-        print("Left out, because the check or proof wrote them: " + ", ".join(made) + ". Part of the work? `git add` them and run `done` again.")
+        folder = set_apart(repo, task, path, made)
+        print(f"Left out, because the check or proof wrote them: {', '.join(made[:20])}. They are now in {folder}\n"
+              "Part of the work? Move them back and `git add` them before `done`.")
     secret = [name for name in new if name not in made and SECRET.search(name)]
     if ignored := [name for name in secret if not git("check-ignore", "-q", "--no-index", "--", name, cwd=path, fine=True,
                                                               env={"GIT_LITERAL_PATHSPECS": "0"}).returncode]:
         git("rm", "-q", "--cached", "--", *ignored, cwd=path)
     if secret := [name for name in secret if name not in ignored]:
         raise Stop("These look like secrets: " + ", ".join(secret) + f'. Add them to .gitignore, or ask the user: agent task ask {task["id"]} "..."')
-    own_repositories(task, path, began)
+    own_repositories(task, path, began, staged)
     if names("diff", "--cached", "--name-only", cwd=path) or git_file(path, "MERGE_HEAD").exists():
         git("commit", "-q", "--no-verify", "--allow-empty", "-m", message, cwd=path)
 
 
-def own_repositories(task, path, began):
+def set_apart(repo, task, path, made):
+    """Take files that a check or proof wrote out of the copy, so the check sees what main will have."""
+    folder = repo.home / "left-out" / str(task["id"])
+    for name in made:
+        if os.path.lexists(path / name):
+            (folder / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(path / name, folder / name)
+    return folder
+
+
+def own_repositories(task, path, began, staged):
     """A submodule's work must be saved where others can get it, or main would point to nothing."""
-    if left := names("diff", "--name-only", cwd=path):  # `git add` takes everything else.
+    if left := names("diff", "--name-only", "--ignore-submodules=none", cwd=path):  # `git add` takes everything else.
         raise Stop(f"These are repositories of their own with unsaved work: {', '.join(left)}. Commit it inside them first.")
     for line in git("diff", "--cached", "--raw", "--abbrev=40", "--no-renames", began, cwd=path).splitlines():
         about, _, name = line.partition("\t")
-        _, mode, _, commit, _ = about.split()
+        _, mode, was, commit, _ = about.split()
+        if mode == "160000" and name not in staged and not git("merge-base", "--is-ancestor", commit, was, cwd=path / name, fine=True).returncode:
+            git("reset", "-q", "--", name, cwd=path)
+            raise Stop(f"This would take {name} back to an older version. Not meant? git submodule update -- {name}   Meant? git add {name}")
         if mode == "160000" and not git("branch", "-r", "--contains", commit, cwd=path / name, fine=True).stdout:
             raise Stop(f"{name} is a repository of its own, and its new commit exists only in your copy. It must be pushed there first. "
                        f'Not allowed to? agent task ask {task["id"]} "May I push {name}?"')
@@ -116,6 +132,7 @@ def own_repositories(task, path, began):
 
 def bring_in_main(repo, task, path, base):
     if not git("merge", "-q", "--no-edit", "--no-autostash", base, cwd=path, fine=True).returncode:
+        fresh_submodules(repo, path)
         return
     clash = conflicts(path)
     if not clash:
@@ -135,7 +152,8 @@ def land(repo, task, path, message, live):
     result = attempt(repo, task, path, message, live)
     if result:
         return result[0]
-    # Main moved during the check, so check again on top of it. This time others wait, so it happens at most once.
+    # Main moved during the check, so check again on top of it. Other tasks wait meanwhile. People do not, so a
+    # commit of theirs that touches none of these files does not start the check yet again.
     with repo.lock("landing"):
         for _ in range(5):
             if result := attempt(repo, task, path, message, live, locked=True):
@@ -145,7 +163,7 @@ def land(repo, task, path, message, live):
 
 def attempt(repo, task, path, message, live, locked=False):
     """[proof result], or None when main moved meanwhile."""
-    base = git("rev-parse", repo.main, cwd=path)
+    base, checked = git("rev-parse", repo.main, cwd=path), task.get("checked_on")
     bring_in_main(repo, task, path, base)
     files = names("diff", "--name-only", base, "HEAD", cwd=path)
     if both := [name for name in marked(path, files) if "<<<<<<< " not in git("show", f"{base}:{name}", cwd=path, fine=True).stdout]:
@@ -162,7 +180,12 @@ def attempt(repo, task, path, message, live, locked=False):
     try:
         with with_live_files(repo, path, live):
             now = blobs(path, live)
-            shown = verify(repo, task, path, files + live, base)
+            if locked and checked and checked[2] and not set(names("diff", "--name-only", checked[0], base, cwd=path)).intersection(files + live):
+                shown = checked[1]
+                remark(repo, task, f"{repo.main} got other commits during the check. They touch none of these files, and were not checked together.")
+            else:
+                shown = verify(repo, task, path, files + live, base)
+                task["checked_on"] = (base, shown, locked)
     except Later as why:
         wait_for_repair(*why.args)
     if locked:
@@ -239,6 +262,8 @@ def landed_files(repo, commits):
 def checking_files(repo, files):
     """The changed files that decide how work is checked: the settings, the scripts they name, and what lies beside those scripts."""
     words = [word.strip("'\"").removeprefix("./") for word in re.split(r"[\s;&|]+", repo.config["check"] + " " + repo.config["daily"])]
+    if re.search(r"\b(make|just|npm|pnpm|yarn|bun)\b", " ".join(words)):  # The command itself is written in these.
+        words += [name for name in files if os.path.basename(name).lower() in ("makefile", "gnumakefile", "justfile", "package.json")]
     beside = {os.path.dirname(word) for word in words if not git("cat-file", "-e", f"{repo.main}:{word}", cwd=repo.home, fine=True).returncode} - {""}
     return [name for name in files if name == CONFIG or name in words or os.path.dirname(name) in beside]
 
