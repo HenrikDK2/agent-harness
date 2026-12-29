@@ -133,7 +133,7 @@ def start(repo, args):
 
 
 def begin(book, task, args):
-    task.update(state="running", seen=now(), sent=0, read=len(task["words"]))
+    task.update(state="running", seen=now(), sent=0, read=len(task["words"]), shaky=bool(task.get("finished") and task.get("shaky")))
     task["tries"].append({"who": me(book), "at": now(), "why": args.why or ""})
     event(book, "start", task=task["id"])
 
@@ -200,7 +200,7 @@ def proof(repo, args):
                 raise Stop(f"Task {task['id']} is {task['state']}. Its proof cannot change now.")
             if task["proof"] and task["tries"] and task["proof"] not in task["changed_proof"]:
                 task["changed_proof"].append(task["proof"])
-            task.update(proof=args.command, before=None)
+            task.update(proof=args.command, before=None, shaky=False, proof_failed="")
         if not task["proof"]:
             raise Stop(f'Say how to see it: agent task proof {task["id"]} "COMMAND"')
         first = task["before"] is None and task["state"] in ("running", "open")
@@ -377,7 +377,7 @@ def give_back(repo, args, state):
         else:
             if not task["tries"]:
                 task["tries"].append({"who": me(book), "at": now(), "why": ""})
-            task["tries"][-1]["failed"] = words
+            task["tries"][-1]["failed"] = "; ".join(filter(None, (task["tries"][-1].get("failed"), words)))
             event(book, "stuck", task=task["id"])
     if live:
         print(still_unsaved(repo, live))

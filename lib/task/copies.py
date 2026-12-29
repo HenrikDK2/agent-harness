@@ -35,7 +35,7 @@ def unfinished(path):
     return next((name for file, name in steps.items() if git_file(path, file).exists()), "")
 
 
-def save_leftovers(path, name):
+def save_leftovers(path, name, branch="agent-work/leftover"):
     """Commit whatever is unfinished in a copy, so nothing is ever lost."""
     if operation := unfinished(path):
         # Keep the half-made result on a branch of its own. The work itself goes back to before the merge.
@@ -43,7 +43,7 @@ def save_leftovers(path, name):
         git("read-tree", "HEAD", cwd=path, env=index)
         git("add", "-A", cwd=path, env=index)
         commit = git("commit-tree", git("write-tree", cwd=path, env=index), "-p", "HEAD", "-m", f"Half a {operation}: {name}", cwd=path)
-        git("branch", unused("agent-work/half-merged", path), commit, cwd=path)
+        git("branch", unused(f"{branch}-half-merged", path), commit, cwd=path)
         git(operation, "reset" if operation == "bisect" else "--abort", cwd=path)
     if dirty(path):
         git("add", "-A", "--sparse", cwd=path)
@@ -51,7 +51,7 @@ def save_leftovers(path, name):
             raise Stop(f"Unsaved work inside {', '.join(left)}, which is a repository of its own")
         git("commit", "-q", "--no-verify", "-m", f"Unfinished: {name}", cwd=path)
         if not git("branch", "--show-current", cwd=path):
-            git("branch", unused("agent-work/leftover", path), cwd=path)
+            git("branch", unused(branch, path), cwd=path)
 
 
 def behind_link(folder, name):
@@ -64,7 +64,7 @@ def clear(path, files):
     for name in sorted(files):  # A link before the names behind it.
         if behind_link(path, name):
             continue
-        with contextlib.suppress(FileNotFoundError, NotADirectoryError, IsADirectoryError):
+        with contextlib.suppress(FileNotFoundError, NotADirectoryError, IsADirectoryError, PermissionError):  # The last is a folder on macOS.
             (path / name).unlink()
         with contextlib.suppress(OSError):
             for parent in list(Path(name).parents)[:-1]:
@@ -203,7 +203,13 @@ def own_branch(repo, task, path, strict=False):
     """Agents like to make branches. What they made there moves to the task's branch. What was not made for this task
     never does: `done` refuses it (strict), and otherwise it is kept on a branch of its own."""
     branch, current = f"agent-work/{task['id']}", git("branch", "--show-current", cwd=path)
-    if unfinished(path) or current == branch and not strict:
+    operation = unfinished(path)
+    if strict and (operation in ("rebase", "bisect") or git_file(path, "sequencer").exists()):  # Only some of the commits are there now.
+        go_on = "" if operation == "bisect" else (f"Solve what is in conflict, then: {git_in(path)} add -A && {git_in(path)} -c core.editor=true {operation} --continue\n"
+                                                  "Repeat that until it is finished. Or ")
+        raise Stop(f"A {operation} is half done in your copy, so part of your work is missing there.\n{go_on}undo it: "
+                   f"{git_in(path)} {operation} {'reset' if operation == 'bisect' else '--abort'}\nThen run the same `done` again.")
+    if operation or current == branch and not strict:
         return
     exists = not git("rev-parse", "-q", "--verify", f"refs/heads/{branch}", cwd=path, fine=True).returncode
     behind = exists and git("merge-base", "--is-ancestor", branch, "HEAD", cwd=path, fine=True).returncode
@@ -233,7 +239,7 @@ def release(repo, task):
         try:
             tidy(path)
             own_branch(repo, task, path)
-            save_leftovers(path, f"task {task['id']}")
+            save_leftovers(path, f"task {task['id']}", f"agent-work/{task['id']}")
             git("checkout", "-q", "--detach", cwd=path)
         except Stop:
             task["kept"] = set_aside(path)

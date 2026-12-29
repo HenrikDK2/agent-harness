@@ -1573,6 +1573,7 @@ class TroubleTests(TaskCase):
         run.communicate()
         (self.repo / "content/x.txt").unlink()
         self.write("a.txt", "x\n", slot)
+        self.book(lambda book: book["tasks"][0].update(proof="true"))
         self.task("done", "1", "x", cwd=slot, who="w1")
         self.assertEqual(self.git("show", "--format=", "--name-only"), "a.txt\n")
 
@@ -1856,6 +1857,129 @@ class TroubleTests(TaskCase):
         self.git("commit", "-qam", "newer sub")
         self.task("add", "Change a")
         self.assertTrue((self.begin() / "sub/mine.txt").exists())
+
+    # ---- found by the eleventh review
+
+    def python(self, code):
+        return self.call(["python3", "-c", "import sys; sys.path.insert(0, sys.argv[1])\n" + code, AGENT.removesuffix("bin/agent") + "lib/task"], None, None, 0)
+
+    def test_what_names_a_problem(self):
+        self.assertEqual(self.python(
+            "from checks import added, problems\n"
+            "new = lambda main, ours: bool(added(problems(ours, '/x'), problems(main, '/x')))\n"
+            "print(new('PASS: 1  FAIL: 1', 'PASS: 0  FAIL: 2'), new('ok 1 - a', 'ok 1 - a\\nok 2 - shows 2 errors'))\n"
+            "print(new('== 1 failed, 4 passed in 58.90s ==', '== 1 failed, 4 passed in 61.20s (0:01:01) =='))\n"
+            "print(new('[gw0] [ 50%] FAILED t.py::test_old', '[gw3] [ 75%] FAILED t.py::test_old'), new('Failed Old [1 ms]', 'Failed Old [< 1 ms]'))\n"
+            "print(len(problems('make: *** [Makefile:2: check] Error 1', '/x')), len(problems('make: *** missing separator', '/x')))"),
+            "True False\nFalse\nFalse False\n0 1\n")
+
+    def test_a_process_has_one_beginning(self):
+        self.assertEqual(self.python("import os; from repo import started\nseen = set()\n"
+                                     "for zone in ('UTC0', 'XYZ-5'):\n    os.environ['TZ'] = zone; seen.add(started(os.getpid()))\nprint(len(seen))"), "1\n")
+
+    def test_another_program_has_the_lock_for_a_moment(self):
+        self.write("a.txt", "x\n")
+        self.python(f"import pathlib, threading; from repo import git\nlock = pathlib.Path({str(self.repo / '.git/index.lock')!r}); lock.touch()\n"
+                    "threading.Timer(0.4, lock.unlink).start(); git('add', 'a.txt')")
+        self.assertEqual(self.git("status", "--porcelain"), "M  a.txt\n")
+
+    def test_what_the_user_took_back_stays_away(self):
+        self.task("add", "Change a")
+        slot = self.begin()
+        self.write("a.txt", "bug\n", slot)
+        self.write("b.txt", "user\n")
+        self.write(".env", "password\n")
+        self.git("add", ".")
+        self.git("commit", "-qm", "mine")
+        self.task("done", "1", "x", cwd=slot, who="w1", code=1)
+        self.git("rm", "-q", "--cached", ".env")
+        self.git("commit", "-q", "--amend", "-m", "mine")
+        (self.repo / ".env").unlink()
+        self.write("a.txt", "x\n", slot)
+        self.task("done", "1", "x", cwd=slot, who="w1")
+        self.assertEqual(self.git("show", "--format=", "--name-only", "main"), "a.txt\n")
+        self.assertEqual(self.git("show", "main:a.txt", "main:b.txt"), "x\nuser\n")
+
+    def test_half_a_rebase_does_not_land(self):
+        self.task("add", "Change a and b")
+        slot = self.begin()
+        for name in ("a.txt", "b.txt"):
+            self.write(name, "mine\n", slot)
+            self.git("commit", "-qam", name, cwd=slot)
+        self.write("a.txt", "user\n")
+        self.git("commit", "-qam", "user")
+        self.git("rebase", "main", cwd=slot, code=None)
+        self.write("a.txt", "both\n", slot)
+        said = self.task("done", "1", "x", cwd=slot, who="w1", code=1)
+        command = next(line for line in said.splitlines() if "--continue" in line).partition("then: ")[2]
+        self.call(["sh", "-c", command], None, None, 0)
+        self.task("done", "1", "x", cwd=slot, who="w1")
+        self.assertEqual(self.git("show", "main:a.txt", "main:b.txt"), "both\nmine\n")
+
+    def test_half_a_merge_is_shown_to_the_next_worker(self):
+        self.task("add", "Change a")
+        slot = self.begin()
+        self.write("a.txt", "mine\n", slot)
+        self.write("a.txt", "user\n")
+        self.git("commit", "-qam", "user")
+        self.task("done", "1", "x", cwd=slot, who="w1", code=1)
+        self.write("a.txt", "both\n", slot)
+        self.task("stuck", "1", "tired", cwd=slot, who="w1")
+        self.assertIn("agent-work/1-half-merged", self.task("start", "1", who="w2"))
+        self.assertEqual(self.git("show", "agent-work/1-half-merged:a.txt"), "both\n")
+
+    def test_agents_do_not_take_main_back(self):
+        server = self.repo.parent / "server.git"
+        self.git("clone", "-q", "--bare", str(self.repo), str(server))
+        self.git("remote", "add", "origin", str(server))
+        self.git("fetch", "-q", "origin")
+        self.git("commit", "-qm", "only here", "--allow-empty")
+        self.assertIn("Not allowed", self.git("reset", "--hard", "origin/main", who="w1", code=128))
+        self.assertEqual(self.git("log", "-1", "--format=%s"), "only here\n")
+
+    def test_settings_go_to_the_branch_the_user_chose(self):
+        self.git("rm", "-q", ".agent.toml")
+        self.git("commit", "-qm", "none")
+        for name in ("settings.toml", "main"):
+            (self.repo / ".git/agent" / name).unlink(missing_ok=True)
+        self.git("checkout", "-qb", "feature")
+        self.task("add", "Change a")
+        self.task("init", "--main", "feature")
+        self.assertIn("check = ", self.git("show", "feature:.agent.toml"))
+
+    def test_a_shaky_proof_stays_shaky_when_main_moves(self):
+        self.task("add", "Change a")
+        slot = self.begin()
+        self.write("a.txt", "x\n", slot)
+        seen = self.repo.parent / "seen"
+        moves = f"cd {self.repo} && AGENT_TASK=1 git commit -q --allow-empty -m mine"
+        proof = f"test -e {seen}2 || {{ test -e {seen} && {{ touch {seen}2; echo y > {self.repo}/b.txt; {moves} -a; }} || {{ touch {seen}; false; }}; }}"
+        self.book(lambda book: book["tasks"][0].update(proof=proof))
+        self.assertIn(f"test -e {seen}2", self.task("done", "1", "x", cwd=slot, who="w1", code=1))
+        self.task("done", "1", "x", cwd=slot, who="w1")
+        self.assertIn("passed on the same files", self.task("judge", who="j"))
+
+    def test_a_corrected_proof_is_not_shaky(self):
+        self.task("add", "Change a")
+        slot = self.begin()
+        self.write("a.txt", "x\n", slot)
+        self.task("proof", "1", "false", cwd=slot, who="w1")
+        self.task("done", "1", "x", cwd=slot, who="w1", code=1)
+        self.task("proof", "1", "true", cwd=slot, who="w1")
+        self.task("done", "1", "x", cwd=slot, who="w1")
+        self.assertNotIn("passed on the same files", self.task("judge", who="j"))
+
+    def test_an_old_refusal_and_two_reasons(self):
+        self.task("add", "Change a")
+        self.finish()
+        self.task("judge", "1", "yes", *CHECKED, who="w1", code=1)
+        self.assertIn("same ID", self.task())
+        self.verdict(1, "no", "wrong colour")
+        self.finish(1, "w2", "again\n")
+        self.assertNotIn("same ID", self.task())
+        self.verdict(1, "no", "1 still wrong")
+        self.task("stuck", "1", "cannot do it", who="w3")
+        self.assertIn("still wrong; cannot do it", self.task("show", "1"))
 
 
 if __name__ == "__main__":

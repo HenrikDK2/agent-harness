@@ -20,8 +20,8 @@ while read -r old new ref; do
     case $new in *[!0]*) ;; *) continue ;; esac
     was=$(git rev-parse -q --verify "$ref")
     [ "$new" = "$was" ] && continue
-    # Work that a server already has may be pulled.
-    [ -z "$(git branch -r --contains "$new" 2>/dev/null)" ] || continue
+    # Work that a server already has may be pulled. Going back to it would drop what is only here.
+    git merge-base --is-ancestor "${was:-$new}" "$new" && [ -n "$(git branch -r --contains "$new" 2>/dev/null)" ] && continue
     echo 'Not allowed: agents change MAIN with `agent task done`. Run `agent task` to see how.' >&2
     echo 'Leave all files as they are, also if this changed some, and report it. They may hold work of the user.' >&2
     exit 1
@@ -90,6 +90,8 @@ direct = []
                 book["paused"] = (f"work would go to {repo.main}, but {branch} is open. Ask the user which one it should be, then run "
                                   f"agent task init --main {branch}   or   agent task init --main {repo.main}")
             print(f"Paused: {book['paused']}")
+    elif branch and file.is_file() and git("cat-file", "-e", f"{repo.main}:{CONFIG}", fine=True).returncode:
+        save(repo, root)
     install_hook(repo, root)
     print("Ready. Now run: agent task")
 

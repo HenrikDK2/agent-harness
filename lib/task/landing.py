@@ -7,7 +7,7 @@ import shlex
 import time
 
 from checks import Later, check, fingerprint, remark, rewritten, take_proof, tell_made, wait_for_repair
-from copies import behind_link, conflicts, fresh_submodules, marked, put_back, set_apart, unfinished, with_live_files
+from copies import behind_link, conflicts, fresh_submodules, marked, put_back, set_apart, unfinished, unused, with_live_files
 from repo import CONFIG, Stop, dirty, event, find, git, git_file, git_in, names, parse_config
 
 SECRET = re.compile(r"(^|/)(\.env(\.(?!example|sample).*)?|credentials\.json|id_(rsa|ed25519)|.*\.(pem|p12|key))$")
@@ -99,7 +99,7 @@ def commit_copy(repo, task, path, message):
     staged = set(names("diff", "--cached", "--name-only", cwd=path))
     git("add", "-A", "--sparse", cwd=path)
     # Compare with where the task began: an earlier try may have saved such files on the branch.
-    began = git("merge-base", repo.main, "HEAD", cwd=path)
+    began = taken_back(task, path, repo.main) or git("merge-base", repo.main, "HEAD", cwd=path)
     new = names("diff", "--cached", "--name-only", "--diff-filter=A", began, cwd=path)
     if wanted := staged.intersection(task.get("made", [])):
         with repo.book() as book:
@@ -149,8 +149,24 @@ def own_repositories(task, path, began, staged):
                        f'Not allowed to? agent task ask {called(task)} "May I push {name}?"')
 
 
+def taken_back(task, path, main):
+    """The commit this copy got from main earlier, if the user has removed it from main since."""
+    brought = task.get("brought")
+    within = lambda tip: not git("merge-base", "--is-ancestor", brought, tip, cwd=path, fine=True).returncode
+    return brought if brought and within("HEAD") and not within(main) else ""
+
+
 def bring_in_main(repo, task, path, base):
-    if not git("merge", "-q", "--no-edit", "--no-autostash", base, cwd=path, fine=True).returncode:
+    step = ("merge", "-q", "--no-edit", "--no-autostash", base)
+    if gone := taken_back(task, path, base):  # A merge would put it on main again. So only this task's own changes move on.
+        git("branch", unused(f"agent-work/{task['id']}-before", path), cwd=path)
+        work = git("commit-tree", "HEAD^{tree}", "-p", gone, "-m", f"Work of task {task['id']}", cwd=path)
+        git("checkout", "-q", "--ignore-other-worktrees", "-B", f"agent-work/{task['id']}", base, cwd=path)
+        step = ("cherry-pick", "--keep-redundant-commits", work)
+    failed = git(*step, cwd=path, fine=True).returncode
+    with repo.book() as book:
+        find(book, task["id"])["brought"] = task["brought"] = base
+    if not failed:
         fresh_submodules(repo, path)
         return
     clash = conflicts(path)
@@ -233,13 +249,13 @@ def verify(repo, task, path, files, base):
     shown, state = take_proof(repo, task, path, "after"), fingerprint(path, before)
     with repo.book() as book:
         own = find(book, task["id"])
-        own["shaky"] = not shown["code"] and own.get("proof_failed") == state
-        own["proof_failed"] = state if shown["code"] or own["shaky"] else ""
+        own["shaky"] = own.get("shaky") or not shown["code"] and own.get("proof_failed") == state
+        own["proof_failed"] = state if shown["code"] else ""
     if shown["code"]:
         moved = ""
         if wrote := rewritten(path, before):
             moved = f"\nThese changed meanwhile, and were put back: {', '.join(wrote[:20])}. The new versions are in {set_apart(repo, task, path, wrote)}"
-        raise Stop(f"The proof fails (exit {shown['code']}):\n{shown['text']}{moved}{tell_made(repo, task)}\nKeep working, or: agent task stuck {called(task)} \"WHY\"")
+        raise Stop(f"The proof fails (exit {shown['code']}): {task['proof']}\n{shown['text']}{moved}{tell_made(repo, task)}\nKeep working, or: agent task stuck {called(task)} \"WHY\"")
     not_rewritten(repo, task, path, before)
     return shown
 

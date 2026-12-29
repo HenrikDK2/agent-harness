@@ -27,8 +27,13 @@ def git(*args, cwd=None, fine=False, env=None, given=None):
     """What git printed. With `fine`, the finished process instead, whatever its exit code."""
     # The project's hooks are for people. They run when main moves, not for the bookkeeping in the copies.
     hooks = [] if args[0] == "rev-parse" or "--ff-only" in args else ["-c", "core.hooksPath=/dev/null"]
-    run = subprocess.run(["git", *PLAIN, *hooks, *args], cwd=cwd, capture_output=True, text=True, errors="surrogateescape", input=given,
-                         env={**os.environ, "AGENT_TASK": "1", "GIT_LITERAL_PATHSPECS": "1", **(env or {})})
+    # Only looking must not lock out others. And when another program has the lock, it usually needs only a moment.
+    for _ in range(20):
+        run = subprocess.run(["git", *PLAIN, *hooks, *args], cwd=cwd, capture_output=True, text=True, errors="surrogateescape", input=given,
+                             env={**os.environ, "AGENT_TASK": "1", "GIT_LITERAL_PATHSPECS": "1", "GIT_OPTIONAL_LOCKS": "0", **(env or {})})
+        if not run.returncode or "index.lock" not in run.stderr:
+            break
+        time.sleep(0.25)
     if fine:
         return run
     if run.returncode:
@@ -65,7 +70,10 @@ def git_in(path):
 
 
 def started(pid):
-    return " ".join(subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True).stdout.split())
+    """When a process began, in the same words for every agent, whatever its language and time zone. Empty when it has ended."""
+    state, *when = subprocess.run(["ps", "-o", "stat=", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True,
+                                  env={**os.environ, "LC_ALL": "C", "TZ": "UTC0"}).stdout.split() or ["Z"]
+    return "" if state.startswith("Z") else " ".join(when)  # Z: ended, but the program that started it did not look yet.
 
 
 def now():

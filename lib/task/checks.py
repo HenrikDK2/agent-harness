@@ -30,13 +30,16 @@ BAD_COUNT = re.compile(rf"\b(\d+) (?:\w+ )?{BAD}\b|\b(?:errors|warnings|problems
 # What differs between two runs of the same code: times, folders, addresses, and every number that stands alone.
 # A number in a name stays, as in case_1, E0308 or test_add[2-3].
 VARIES = re.compile(r"\d{4}-\d\d-\d\d[T ]\d\d:\d\d(?::\d\d)?\S*|(?:/tmp|/var/folders)/[^\s:'\"]+|0x[0-9a-f]+|"
-                    r"\b(?:\d+(?:\.\d+)? ?(?:h|m|min|minutes?|s|secs?|seconds?|ms|[µun]s)\b ?)+", re.I)
+                    r"(?:< ?)?\b(?:\d+(?:\.\d+)? ?(?:h|m|min|minutes?|s|secs?|seconds?|ms|[µun]s)\b ?)+(?:\(\d+:\d\d:\d\d\) ?)?|\[gw\d+\]", re.I)
 NUMBER = re.compile(r"\w\[[^\]]*\]|\b\d+(?:\.\d+)?\b")
 GOOD = re.compile(r"[,;|]? *# (?:pass(?:ed|ing)?|skipped|ignored|pending|todo|deselected|total)\b", re.I)  # The first test that passes adds this.
 # Success, and the progress of a build. The name in such a line may well be `returns_error`.
 FINE = re.compile(r"^(?!.*FAIL).*\bPASSED\b|\.\.\. ok$|^\s*(?:✓|✔|√|ok\b|PASS\b|Passed\b|=== RUN|--- PASS)|Passed +[\d.]+ sec|' passed \(|"
                   r"Failures: 0, Errors: 0\b|^\S+\.py [.FEsxX]+ *(?:\[.*\])?$|^\s*(?:Compiling|Checking|Download(?:ing|ed)) \S+ v\d|"
-                  r"^\s*(?:Running (?:unittests|tests/)|Doc-tests)|^\s*(?:\S*/)?(?:cc|c\+\+|gcc|g\+\+|clang(?:\+\+)?) ")
+                  r"^\s*(?:Running (?:unittests|tests/)|Doc-tests)|^\s*(?:\S*/)?(?:cc|c\+\+|gcc|g\+\+|clang(?:\+\+)?) |"
+                  # What only passes on that a command failed, and not why.
+                  r"^make(?:\[\d+\])?: \*\*\* .*\] Error \d+|^error: Recipe `.*` failed|ELIFECYCLE|[Cc]ommand failed with exit code")
+FAILED = re.compile(r"\bfail(?:ed|ures?)?:? +[1-9]|\b[1-9]\d* fail(?:ed|ures?)\b", re.I)  # `PASS: 3  FAIL: 1` is no success.
 REPEATED = re.compile(r"([=.*-])\1+")
 
 
@@ -62,7 +65,8 @@ def run(command, cwd, minutes, log, key):
                     code = process.wait(step)
                     break
                 except subprocess.TimeoutExpired:
-                    os.utime(note)  # A sign of life, so a long check does not look like a silent worker.
+                    with contextlib.suppress(OSError):
+                        os.utime(note)  # A sign of life, so a long check does not look like a silent worker.
                     if waited < 5 * minutes * 60 and waits_for_lock(process.pid):
                         waited += step
                     elif time.monotonic() - began - waited >= minutes * 60:
@@ -133,7 +137,7 @@ def problems(text, cwd):
     """Lines that name a problem: {line: [times seen, highest number of failures it reports, as printed]}."""
     found = {}
     for line in re.sub(r"\x1b\[[0-9;]*m", "", text).splitlines():
-        if PROBLEM.search(line) and not FINE.search(line):
+        if PROBLEM.search(line) and (FAILED.search(line) or not FINE.search(line)):
             entry = found.setdefault(same_words(line, cwd), [0, 0, line.strip()])
             entry[0] += 1
             entry[1] = max([entry[1], *(int(one or other) for one, other in BAD_COUNT.findall(line))])

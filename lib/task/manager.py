@@ -270,7 +270,8 @@ def next_steps(repo, book):
                   + "\n".join(f"     {task['id']}: {short(task['words'][0], 110)}" + (f"\n        and later: {short(task['words'][-1], 110)}" if len(task["words"]) > 1 else "")
                               + "\n        " + " ".join([*(task["after"] or {}).get("pictures", []), f"agent task show {task['id']}"]) for task in fresh)
                   + '\n     Not what they asked: agent task tell ID "The manager, not the user, says: ...".  Right: tell them, then agent task told ID...']
-    if any(each["kind"] == "judge refused" and find(book, each["task"])["state"] == "judging" for each in book["events"]):
+    refused = [(find(book, each["task"]), each["at"]) for each in book["events"] if each["kind"] == "judge refused"]
+    if any(task["state"] == "judging" and at > task["tries"][-1]["at"] for task, at in refused):
         steps += ["The judge had the same ID as the worker. Start the judge as a new chat. Do all agents here share one ID? Say so once: agent task init --shared"]
     if by("asking"):
         steps += ["Ask the user all of these in one message, then: agent task tell ID \"ANSWER\"\n"
