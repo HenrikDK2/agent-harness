@@ -12,9 +12,10 @@ import subprocess
 import sys
 
 import copies
-from repo import Stop, dirty, event, fault_task, git, now, short
+from repo import CONFIG, DEFAULTS, Stop, dirty, event, fault_task, find, git, names, now, read_config, repairing, short
 
 TIMED_OUT = 124
+CANNOT_RUN = (126, 127)     # What a shell answers when the command itself is missing.
 IMAGE = re.compile(r"[^\s'\"()<>=\[\]]+\.(?:png|jpe?g|webp|gif|svg)\b", re.I)
 PROBLEM = re.compile(r"error|fail|panic|warning|exception|not ok|traceback|fatal|abort|killed|cannot|unable|denied|missing|"
                      r"undefined|unresolved|not found|no module|no such|refused|✗|✘", re.I)
@@ -25,16 +26,17 @@ BAD_COUNT = re.compile(rf"\b(\d+) (?:\w+ )?{BAD}\b", re.I)
 VARIES = re.compile(r"(?<=:)\d+(?::\d+)?\b|(?<=line )\d+|\b\d+(?:\.\d+)?(?= ?(?:ms|s|secs?|seconds?|m|min|minutes?)\b)|0x[0-9a-f]+", re.I)
 
 
-def run(command, cwd, minutes, log):
+def run(command, cwd, minutes, log, key):
     """Exit code, output and seconds. A command that hangs is stopped with everything it started."""
     log.parent.mkdir(parents=True, exist_ok=True)
-    began, note = now(), log.parent / f"running-{cwd.name}"
-    stop_orphan(note)
+    began, note = now(), log.parent / f"running-{key}-{os.getpid()}"
+    for old in log.parent.glob("running-*"):
+        stop_orphan(old)
     with open(log, "w+b") as out:
         process = subprocess.Popen(command, shell=True, cwd=cwd, stdout=out, stderr=subprocess.STDOUT,
                                    stdin=subprocess.DEVNULL, start_new_session=True)
         try:
-            note.write_text(f"{process.pid} {started(process.pid)}")
+            note.write_text(f"{process.pid} {started(process.pid)}\n{os.getpid()} {started(os.getpid())}")
             while True:
                 try:
                     code = process.wait(max(0, min(60, began + minutes * 60 - now())))
@@ -68,11 +70,14 @@ def started(pid):
 
 
 def stop_orphan(note):
-    """Stop what an earlier command left running here when it was itself killed. Only if it is surely the same process."""
+    """Stop what an `agent task` that was itself killed left running. Only if it is surely the same process."""
     with contextlib.suppress(OSError, ValueError):
-        pid, _, when = note.read_text().partition(" ")
+        (pid, when), (owner, since) = (line.split(" ", 1) for line in note.read_text().splitlines())
+        if started(int(owner)) == since:
+            return
         if when and started(int(pid)) == when:
             kill(int(pid))
+        note.unlink(missing_ok=True)
 
 
 # ---------------------------------------------------------------- comparing with main
@@ -98,9 +103,9 @@ def added(ours, theirs):
     return [line for key, (times, count, line) in ours.items() if key not in theirs or times > theirs[key][0] or count > theirs[key][1]]
 
 
-def check_command(repo, files, cwd, log):
+def check_command(repo, task, config, files, cwd, log):
     """The project's check. {files} is every changed name, deleted ones too, in as many runs as the shell can take."""
-    command, minutes = repo.config["check"], repo.config["timeout_minutes"]
+    command, minutes = config["check"], config["timeout_minutes"]
     groups, size = [[]], 0
     for name in map(shlex.quote, files if "{files}" in command else []):
         if size + len(name) > 90_000:
@@ -110,7 +115,7 @@ def check_command(repo, files, cwd, log):
         size += len(name.encode(errors="surrogateescape")) + 1
     code, text, took = 0, "", 0
     for group in groups:
-        one, said, seconds = run(command.replace("{files}", " ".join(group)), cwd, minutes, repo.home / "logs" / log)
+        one, said, seconds = run(command.replace("{files}", " ".join(group)), cwd, minutes, repo.home / "logs" / log, task["id"])
         code, text, took = code or one, text + said, took + seconds
     if len(groups) > 1:
         (repo.home / "logs" / log).write_text(text)
@@ -119,12 +124,20 @@ def check_command(repo, files, cwd, log):
 
 def check(repo, task, files, cwd, base):
     """None when the change adds no problem that main does not already have, else what it broke."""
-    if not repo.config["check"]:
+    config = repo.config
+    with repo.book() as book:
+        repair = repairing(book, task)
+    if repair:  # It may have to change the check itself. The judge is told.
+        config = {**DEFAULTS, **read_config(cwd / CONFIG)}
+    remark(repo, task, "" if config["check"] else "This project has no check, so nothing was tested.")
+    if not config["check"]:
         return None
     log = f"check-{cwd.name}.log"
     usual = usual_seconds(repo)
     print("agent task: running the project's check" + (f", usually {usual / 60:.0f} min" if usual > 90 else ""), file=sys.stderr)
-    code, text, took = check_command(repo, files, cwd, log)
+    before = set(dirty(cwd))
+    code, text, took = check_command(repo, task, config, files, cwd, log)
+    wrote = remember_made(repo, task, cwd, before)
     state = hashlib.sha1((git("rev-parse", "HEAD^{tree}", cwd=cwd) + git("diff", "HEAD", cwd=cwd)).encode(errors="replace")).hexdigest()
     with repo.book() as book:
         if not code and any(e.get("state") == state and e["code"] for e in book["events"] if e["kind"] == "check"):
@@ -134,19 +147,24 @@ def check(repo, task, files, cwd, base):
     if not code:
         return None
     ours = problems(text, cwd)
-    if ours and code != TIMED_OUT and not added(ours, known):
+    nothing_new = f"{repo.main} already fails its own check. This adds no new problem, but the check did not show that it works."
+    if ours and code not in (TIMED_OUT, *CANNOT_RUN) and not added(ours, known):
+        remark(repo, task, nothing_new)
         return None
     # Is it ours, or was main already like this?
     with repo.lock("base"):
         clean = repo.slots / "base"
         copies.prepare(repo, clean, base)
         print("agent task: the check failed. Checking whether main fails the same way", file=sys.stderr)
-        code_main, text_main, _ = check_command(repo, files, clean, "check-main.log")
+        code_main, text_main, _ = check_command(repo, task, config, files, clean, "check-main.log")
     theirs = problems(text_main, clean)
     new = list(line for _, _, line in ours.values())
     if code_main == TIMED_OUT:
         needs_repair(repo, task, "slow check", f"The check does not finish within {repo.config['timeout_minutes']} minutes, even on {repo.main}, "
                      "so nothing can be checked. Make it faster, or test only what {files} can affect.")
+    elif code in CANNOT_RUN and code_main in CANNOT_RUN:
+        needs_repair(repo, task, "check cannot run", f"The check cannot run in a fresh copy of {repo.main}, so nothing can be checked: "
+                     f"{short(copies.tail(text_main, 2), 200)}\nLet the `check` in {CONFIG} first install or build what git does not hold.")
     elif code_main:
         with repo.book() as book:
             event(book, "main fails", text=short(next((line for _, _, line in theirs.values()), copies.tail(text_main, 1)), 200))
@@ -159,11 +177,30 @@ def check(repo, task, files, cwd, base):
         if not new and code != TIMED_OUT:
             alike = lambda output, folder: [same_words(line, folder) for line in output.splitlines()]
             if ours or alike(text, cwd) == alike(text_main, clean):
+                remark(repo, task, nothing_new)
                 return None
             needs_repair(repo, task, "main fails", f"{repo.main} fails its own check without naming a problem, so new problems cannot be told "
                          f"from old ones. It ends with: {short(copies.tail(text_main, 2), 200)}")
     shown = "\n".join("  " + line[:220] for line in new[:20]) or copies.tail(text)
-    return f"{shown}\nEverything: {repo.home / 'logs' / log}"
+    return (f"{shown}\nEverything: {repo.home / 'logs' / log}"
+            + (f"\nThe check itself changed: {', '.join(wrote[:10])}. Keep that only if it belongs to the work." if wrote else ""))
+
+
+def remark(repo, task, text):
+    """What `done` and the judge must know about the check."""
+    with repo.book() as book:
+        find(book, task["id"])["unchecked"] = text
+
+
+def remember_made(repo, task, cwd, before):
+    """New files that a check or proof wrote are left out of the work. Returns the older files it changed."""
+    after = set(dirty(cwd)) - before
+    tracked = set(names("diff", "--name-only", "HEAD", cwd=cwd)) & after
+    if made := after - tracked:
+        with repo.book() as book:
+            own = find(book, task["id"])
+            own["made"] = sorted(made.union(own.get("made", [])))
+    return sorted(tracked)
 
 
 def usual_seconds(repo):
@@ -174,11 +211,11 @@ def usual_seconds(repo):
 
 def needs_repair(repo, task, fault, text):
     """This task is finished but cannot be checked. It waits for the repair, and nobody is blamed."""
-    if task.get("fault") == fault:
-        return
     with repo.book() as book:
+        if repairing(book, task):  # Repairs never wait for each other.
+            return
         repair = fault_task(book, fault, text)
-        copies.put_back(repo, book, task["id"], "open", needs=repair["id"])
+        copies.put_back(repo, book, task["id"], "open", needs=repair["id"], finished=find(book, task["id"]).get("said", ""))
     raise Stop(f"{text}\nTask {repair['id']} repairs that first. Your work is kept and lands after it. Report and stop.")
 
 
@@ -201,12 +238,9 @@ def take_proof(repo, task, cwd, label):
     """Run the proof. Files it creates are remembered, so `done` leaves them out of the work."""
     own = task.get("slot") and cwd == repo.slot(task["slot"])
     before = set(dirty(cwd)) if own else set()
-    code, text, _ = run(task["proof"], cwd, repo.config["timeout_minutes"], repo.home / "logs" / f"{task['id']}-{label}.log")
-    if own and (made := set(dirty(cwd)) - before - set(git("diff", "-z", "--name-only", "HEAD", cwd=cwd).split("\0"))):
-        with repo.book() as book:
-            for each in book["tasks"]:
-                if each["id"] == task["id"]:
-                    each["made"] = sorted(made.union(each.get("made", [])))
+    code, text, _ = run(task["proof"], cwd, repo.config["timeout_minutes"], repo.home / "logs" / f"{task['id']}-{label}.log", task["id"])
+    if own:
+        remember_made(repo, task, cwd, before)
     return {"code": code, "text": copies.tail(text), "pictures": keep_pictures(repo, text + " " + task["proof"], cwd, f"{task['id']}-{label}")}
 
 

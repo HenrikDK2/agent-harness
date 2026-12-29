@@ -3,8 +3,9 @@
 import contextlib
 import os
 import re
+import sys
 
-from repo import Stop, dirty, find, git, git_file, names, now
+from repo import DAY, Stop, dirty, find, git, git_file, names, now
 
 
 def tail(text, lines=12):
@@ -27,7 +28,8 @@ def conflicts(path):
 
 def unfinished(path):
     """The git operation that is half done in a folder, if any."""
-    steps = {"MERGE_HEAD": "merge", "rebase-merge": "rebase", "rebase-apply": "rebase", "CHERRY_PICK_HEAD": "cherry-pick", "REVERT_HEAD": "revert"}
+    steps = {"MERGE_HEAD": "merge", "rebase-merge": "rebase", "rebase-apply": "rebase", "CHERRY_PICK_HEAD": "cherry-pick", "REVERT_HEAD": "revert",
+             "BISECT_START": "bisect"}
     return next((name for file, name in steps.items() if git_file(path, file).exists()), "")
 
 
@@ -40,12 +42,20 @@ def save_leftovers(path, name):
         git("add", "-A", cwd=path, env=index)
         commit = git("commit-tree", git("write-tree", cwd=path, env=index), "-p", "HEAD", "-m", f"Half a {operation}: {name}", cwd=path)
         git("branch", unused("task/half-merged", path), commit, cwd=path)
-        git(operation, "--abort", cwd=path)
+        git(operation, "reset" if operation == "bisect" else "--abort", cwd=path)
     if dirty(path):
         git("add", "-A", cwd=path)
         git("commit", "-q", "--no-verify", "-m", f"Unfinished: {name}", cwd=path)
         if not git("branch", "--show-current", cwd=path):
             git("branch", unused("task/leftover", path), cwd=path)
+
+
+def set_aside(path):
+    """Keep a copy that git cannot read or save. Returns where its files are now."""
+    kept = path.with_name(f"{path.name}-broken-{int(now())}")
+    path.rename(kept)
+    print(f"agent task: git cannot save {path}. Its files are kept in {kept}", file=sys.stderr)
+    return str(kept)
 
 
 def prepare(repo, path, revision):
@@ -59,9 +69,9 @@ def prepare(repo, path, revision):
             git("checkout", "-q", "--detach", revision, cwd=path)
             return
         except Stop:
-            path.rename(path.with_name(f"{path.name}-broken-{int(now())}"))
+            set_aside(path)
     elif path.exists():
-        path.rename(path.with_name(f"{path.name}-broken-{int(now())}"))
+        set_aside(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     git("worktree", "prune", cwd=repo.home)
     git("worktree", "add", "-q", "--force", "--detach", path, revision, cwd=repo.home)
@@ -85,9 +95,11 @@ def release(repo, task):
     path = repo.slot(task["slot"]) if task.get("slot") else None
     task["slot"] = None
     if path and (path / ".git").exists():
-        with contextlib.suppress(Stop):  # A broken copy is replaced when the next task needs it.
+        try:
             save_leftovers(path, f"task {task['id']}")
             git("checkout", "-q", "--detach", cwd=path)
+        except Stop:
+            task["kept"] = set_aside(path)
 
 
 def put_back(repo, book, key, state, needs=None, **more):
@@ -100,14 +112,17 @@ def put_back(repo, book, key, state, needs=None, **more):
 
 
 def last_sign(repo, task):
-    """When this task last showed life: a command, a running check, or an edit in its copy."""
-    latest, path = task.get("seen", 0), repo.slot(task["slot"])
-    with contextlib.suppress(OSError):
-        latest = max(latest, (repo.home / "logs" / f"running-{path.name}").stat().st_mtime)
+    """When this task last showed life: a command, a running check or proof, or an edit in its copy or the live folders."""
+    seen, path = task.get("seen", 0), repo.slot(task["slot"])
+    files = list((repo.home / "logs").glob(f"running-{task['id']}-*"))
     with contextlib.suppress(OSError, Stop):
-        for name in dirty(path):
-            with contextlib.suppress(OSError):
-                latest = max(latest, os.stat(path / name).st_mtime)
+        files += [path / name for name in dirty(path)]
+    if repo.checkout and repo.config["direct"] and now() - seen < DAY / 3:  # Others edit there too, so not for ever.
+        files += [repo.checkout / name for name in dirty(repo.checkout, *repo.config["direct"])]
+    latest = seen
+    for file in files:
+        with contextlib.suppress(OSError):
+            latest = max(latest, file.stat().st_mtime)
     return latest
 
 

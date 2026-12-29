@@ -20,7 +20,7 @@ while read -r old new ref; do
     # Work that a server already has may be pulled.
     [ -z "$(git branch -r --contains "$new" 2>/dev/null)" ] || continue
     echo 'Not allowed: agents change MAIN with `agent task done`. Run `agent task` to see how.' >&2
-    [ -z "$was" ] || echo "Did files change already? Put them back: git read-tree -m -u $new $was" >&2
+    echo 'Leave all files as they are, also if this changed some, and report it. They may hold work of the user.' >&2
     exit 1
 done
 """
@@ -41,6 +41,11 @@ def guess_check(root):
 
 
 def init(repo, args):
+    if getattr(args, "shared", False):
+        with repo.book() as book:
+            book["shared"] = True
+        print("Noted: all agents here have the same ID. Never let a worker judge its own work. Now run: agent task")
+        return
     root = repo.checkout or repo.here
     file = root / CONFIG
     repo.home.mkdir(parents=True, exist_ok=True)
@@ -87,4 +92,4 @@ def install_hook(repo, root):
         hook.parent.mkdir(parents=True, exist_ok=True)
         hook.write_text(HOOK.replace("MAIN", repo.main))
         hook.chmod(0o755)
-        print(f"Agents can now change {repo.main} only with `agent task done`.")
+        print(f"Agents in T3 Code and Claude Code can now change {repo.main} only with `agent task done`. Others are only told so.")

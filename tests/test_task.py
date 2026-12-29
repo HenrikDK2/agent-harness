@@ -54,7 +54,7 @@ class TaskTests(TaskCase):
         self.task("done", "1", "Again", cwd=slot, who="w2")
         said = self.verdict(1, "no", "also ugly", code=1)
         self.assertIn("second look", said)
-        self.assertIn('agent task add "also ugly"', said)
+        self.assertIn("agent task add 'also ugly'", said)
         self.task("judge", "1", "no", "2: still wrong", "broke: b is gone", *CHECKED, who="j")
 
     def test_repeated_failure_needs_a_reason_then_parts(self):
@@ -197,8 +197,9 @@ class TaskTests(TaskCase):
         self.write("content/song.txt", "la\n")
         self.write("content/other.txt", "someone else's\n")
         self.assertIn("belongs in your own copy", self.task("done", "1", "x", "a.txt", who="w1", code=1))
-        self.assertIn("Nothing changed", self.task("done", "1", "x", cwd=slot, who="w1", code=1))
-        self.task("done", "1", "Song", "content/song.txt", who="w1")
+        self.assertIn("did not name them", self.task("done", "1", "x", cwd=slot, who="w1", code=1))
+        self.assertIn("Nothing changed", self.task("done", "1", "x", "--others", cwd=slot, who="w1", code=1))
+        self.task("done", "1", "Song", "content/song.txt", "--others", who="w1")
         self.assertEqual(self.git("show", "--format=", "--name-only").split(), ["content/song.txt"])
         self.assertIn("content/", self.git("status", "--porcelain"))
 

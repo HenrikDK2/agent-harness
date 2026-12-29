@@ -1,10 +1,11 @@
 """What a worker does: start, prove, finish, or give back."""
 
 import re
+from shlex import quote
 
-from checks import take_proof, usual_seconds
+from checks import keep_pictures, take_proof, usual_seconds
 from copies import last_sign, release, settle
-from landing import checking_files, commit_copy, land, landed, live_edits, live_files
+from landing import checking_files, commit_copy, land, landed, landed_files, live_edits, live_files, unnamed
 from repo import Stop, ago, event, failures, find, git, me, names, now, short, words_from
 from results import page
 
@@ -18,19 +19,20 @@ def brief(repo, task):
     if task.get("reference"):
         lines += ["Match these pictures: " + " ".join(task["reference"])]
     if task.get("finished"):
-        given = " ".join(f"'{name}'" for name in task.get("files", []))
         return "\n".join(lines + ["", "The work is finished. It only could not reach main at the time. Run this and fix what it says:",
-                                  f"  cd {path} && agent task done {key} \"{short(task['finished'], 80)}\" {given}".rstrip()])
+                                  f"  cd {quote(str(path))} && agent task done {key}"])
     if tries:
         lines += ["", "Earlier tries failed. Do not repeat them:"] + [f"  {short(why, 400)}" for why in failures(task)[-3:]]
-    if task["issues"]:
+    if task["issues"] or task.get("still"):
         lines += ["The judge listed these. Fix every one:"]
-        lines += [f"  {number}. {issue}" for number, issue in enumerate(task["issues"][-1], 1)]
+        lines += [f"  {number}. {issue}" for number, issue in enumerate(task["issues"][-1] if task["issues"] else task["still"], 1)]
+    if task.get("kept"):
+        lines += [f"Files of an earlier try that git could not save: {task['kept']}"]
     if task["tries"][-1].get("why"):
         lines += [f"The new approach: {task['tries'][-1]['why']}"]
-    lines += ["", f"1. Work in your own copy: cd {path}"]
+    lines += ["", f"1. Work in your own copy: cd {quote(str(path))}"]
     if repo.config["direct"] and repo.checkout:
-        lines += [f"   Except {', '.join(repo.config['direct'])}: edit those in {repo.checkout}, run the proof there, and name the files in `done`."]
+        lines += [f"   Except {', '.join(repo.config['direct'])}: edit those in {repo.checkout}, run the proof there, and name every file in `done`."]
     if task["proof"]:
         lines += [f"2. See the problem first: agent task proof {key}      ({short(task['proof'], 120)})"]
     else:
@@ -100,8 +102,7 @@ def may_start(repo, book, task, failed, args):
     if len(failed) < 2 or task.get("finished"):
         return
     listed = "\n".join(f"  {short(why, 300)}" for why in failed)
-    helped = max([task.get("helped", 0), *(find(book, n).get("closed", 0) for n in task["needs"])]) > task["tries"][-1]["at"]
-    if len(failed) % 4 == 0 and not helped:
+    if locked(book, task):
         raise Stop(f"Task {key} failed {len(failed)} times:\n{listed}\nTrying again will not help. Find what is missing and add it as "
                    f'smaller tasks: agent task add "PART" --before {key}\nOr let the user choose: agent task ask {key} "..."')
     if not (args.why or "").strip():
@@ -109,12 +110,24 @@ def may_start(repo, book, task, failed, args):
                    f'agent task start {key} --why "..."')
 
 
+def locked(book, task):
+    """Every fourth failure stops the task, until the user has said something or a missing part is there."""
+    failed = failures(task)
+    if not failed or len(failed) % 4 or task.get("finished"):
+        return False
+    return max([task.get("helped", 0), *(find(book, n).get("closed", 0) for n in task["needs"])]) <= task["tries"][-1]["at"]
+
+
+def not_yours(book, task):
+    owner = task["tries"][-1]["who"] if task["tries"] else ""
+    return bool(owner and me(book) and owner != me(book))
+
+
 def mine(repo, book, key):
     task = find(book, key)
     if task["state"] != "running":
         raise Stop(f"Task {task['id']} is {task['state']}, not running. Start it first: agent task start {task['id']}")
-    owner = task["tries"][-1]["who"]
-    if owner and me(book) and owner != me(book):
+    if not_yours(book, task):
         raise Stop(f"Another worker has task {task['id']} now. Stop here. Your work is on branch task/{task['id']}.")
     if not (repo.slot(task["slot"]) / ".git").exists():
         raise Stop(f"Your copy {repo.slot(task['slot'])} is gone. Make it again: agent task start {task['id']}")
@@ -154,6 +167,11 @@ def proof(repo, args):
 
 
 def done(repo, args):
+    with repo.book() as book:
+        task = find(book, args.id)
+        if not args.words and task.get("finished"):  # Everything was said the first time.
+            args.words, args.files, args.others = task["finished"], task.get("files", []), True
+            args.files = [str(repo.checkout / name) for name in args.files] if repo.checkout else []
     message = re.sub(r"(?im)^\s*co-authored-by:.*\n?", "", words_from(args.words)).strip()
     if not message:
         raise Stop("Say what changed.")
@@ -162,19 +180,26 @@ def done(repo, args):
     key, path = task["id"], repo.slot(task["slot"])
     with repo.lock(f"done-{path.name}", busy=f"`done` is already running for task {key}. Wait until that one finishes."):
         live = live_files(repo, task, args.files)
+        if (left := unnamed(repo, task, live)) and not args.others:
+            raise Stop("These live files changed since you began, and you did not name them:\n  " + "\n  ".join(quote(name) for name in left[:40])
+                       + "\nYours? Name them behind the message. All of them someone else's? Add --others.")
+        with repo.book() as book:
+            find(book, key).update(said=message, files=live)  # If it has to wait, `done ID` is enough later.
         commit_copy(repo, task, path, message)
         shown = land(repo, task, path, message, live)
         with repo.book() as book:
             task = find(book, key)
             commits = landed(repo, task)
-            files = [name for commit in commits for name in names("show", "--format=", "--name-only", commit, cwd=repo.home)]
+            files = landed_files(repo, commits)
             release(repo, task)
-            task.update(state="judging", after=shown, message=message, seen=now(), landed=commits, made=[], choose=[],
+            task.update(state="judging", left=left[:20], still=[], kept="", after=shown, message=message, seen=now(), landed=commits, made=[], choose=[],
                         finished="", check_changed=sorted(set(checking_files(repo, files))))
             task.pop("live", None)
             page(repo, book)
         git("branch", "-D", f"task/{key}", cwd=repo.home, fine=True)
     print(f"Task {key} is on {repo.main}: {' '.join(commits) or 'no files changed'}. The judge looks at it later.")
+    if task.get("unchecked"):
+        print(task["unchecked"])
     print("Report now in five lines: what works, the proof, and everything not tested or unsure. Then stop.")
 
 
@@ -192,16 +217,19 @@ def give_back(repo, args, state):
         task = find(book, args.id)
         if task["state"] not in ("running", "open"):
             raise Stop(f"Task {task['id']} is {task['state']}.")
-        if repo.worker_slot and task["slot"] != repo.worker_slot:
+        if repo.worker_slot and task["slot"] != repo.worker_slot or task["state"] == "running" and not_yours(book, task):
             raise Stop(f"Task {task['id']} is not yours.")
+        task["kept"] = ""
         release(repo, task)
+        saved = task["kept"] or f"branch task/{task['id']}"
         task.update(state=state, finished="")
         if state == "asking":
-            task["question"] = words
+            shown = keep_pictures(repo, words, repo.here, f"{task['id']}-question")
+            task["question"] = words + (f"  Open: {' '.join(shown)}" if shown else "")
         else:
             if not task["tries"]:
                 task["tries"].append({"who": me(book), "at": now(), "why": ""})
             task["tries"][-1]["failed"] = words
             event(book, "stuck", task=task["id"])
-    print(f"Saved. The work so far is on branch task/{task['id']}. "
+    print(f"Saved. The work so far is in {saved}. "
           + ("Others continue while the user decides." if state == "asking" else "Someone will take a new approach.") + " Report and stop.")

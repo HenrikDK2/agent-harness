@@ -82,7 +82,7 @@ class Repo:
         cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
         self.slots = cache / "agent-harness" / f"{name}-{hashlib.sha1(str(common).encode()).hexdigest()[:8]}"
         self.main = self.main_branch()
-        self.checkout = next((path for path, branch in self.trees() if branch == self.main), None)
+        self.checkout = next((path for path, branch in self.trees() if (branch or self.busy_with(path)) == self.main), None)
         self.config = self.settings()
 
     def trees(self):
@@ -92,6 +92,15 @@ class Repo:
                 path = Path(line[9:])
             elif line.startswith("branch refs/heads/"):
                 yield path, line[18:]
+            elif line == "detached" and path.parent != self.slots:
+                yield path, ""
+
+    def busy_with(self, path):
+        """The branch that a half-done rebase or bisect in this folder will move or return to."""
+        for file in ("rebase-merge/head-name", "rebase-apply/head-name", "BISECT_START"):
+            with contextlib.suppress(OSError, Stop):
+                return git_file(path, file).read_text().strip().removeprefix("refs/heads/")
+        return ""
 
     def main_branch(self):
         named = ""
@@ -230,7 +239,20 @@ def event(book, kind, **more):
 def me(book):
     """This agent's own ID where the app gives one. Empty when unknown, or when helpers share their manager's ID."""
     own = os.environ.get("T3CODE_THREAD_ID", "")
-    return "" if own in book["managers"] else own
+    return "" if book.get("shared") or own in book["managers"] else own
+
+
+def is_manager(book):
+    """Only a manager passes on the user's words, so whoever does is one."""
+    own = os.environ.get("T3CODE_THREAD_ID", "")
+    if own and own not in book["managers"]:
+        book["managers"] = [*book["managers"][-50:], own]
+
+
+def repairing(book, task):
+    """Whether this task repairs the way of working, itself or as a part of one that does."""
+    return bool(task.get("fault")) or any(repairing(book, each) for each in book["tasks"] if task["id"] in each["needs"]
+                                          and each["state"] not in ("accepted", "dropped"))
 
 
 def fault_task(book, name, text):

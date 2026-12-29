@@ -7,7 +7,7 @@ import shlex
 
 from checks import check, take_proof, with_live_files
 from copies import conflicts, marked, put_back, unfinished
-from repo import CONFIG, Stop, dirty, event, git, git_file, names, parse_config
+from repo import CONFIG, Stop, dirty, event, find, git, git_file, names, parse_config
 
 SECRET = re.compile(r"(^|/)(\.env(\.(?!example|sample).*)?|credentials\.json|id_(rsa|ed25519)|.*\.(pem|p12|key))$")
 
@@ -39,14 +39,25 @@ def live_files(repo, task, given):
             raise Stop(f"{name} belongs in your own copy, which `done` takes whole. Name only files under: "
                        + (", ".join(repo.config["direct"]) or f"nothing, as {CONFIG} lists no `direct` folders"))
         changed = dirty(repo.checkout, name)
+        if (repo.checkout / name).is_dir():
+            raise Stop(f"{name} is a folder, and others may work in it. Name each file you changed. Changed there now:\n  "
+                       + "\n  ".join(shlex.quote(each) for each in changed[:60]))
         if not changed:
+            if name in landed_files(repo, landed(repo, task, since=task["tries"][-1]["at"])):
+                continue  # An earlier `done` was cut off after landing.
             raise Stop(f"{name} has no changes in {repo.checkout}.")
-        now, before = blobs(repo.checkout, changed), task.get("live") or {}
-        own = [each for each in changed if now[each] != before.get(each)]
-        if not own:
+        if blobs(repo.checkout, [name])[name] == (task.get("live") or {}).get(name):
             raise Stop(f"{name} has not changed since this task began. Those edits are someone else's.")
-        found += own
+        found.append(name)
+    if secret := [name for name in found if SECRET.search(name)]:
+        raise Stop("These look like secrets: " + ", ".join(secret) + ". Leave them out.")
     return list(dict.fromkeys(found))
+
+
+def unnamed(repo, task, live):
+    """Files in the live folders that changed during this task, but that the worker did not name."""
+    before = task.get("live") or {}
+    return [name for name, blob in live_edits(repo).items() if name not in live and blob != before.get(name)]
 
 
 # ---------------------------------------------------------------- the worker's copy
@@ -61,10 +72,20 @@ def commit_copy(repo, task, path, message):
                    "Or write a new one, or delete it. Then: git add FILE\n  " + "\n  ".join(undecided))
     staged = set(names("diff", "--cached", "--name-only", cwd=path))
     git("add", "-A", cwd=path)
-    if made := [name for name in task.get("made", []) if name not in staged and name in names("diff", "--cached", "--name-only", "--diff-filter=A", cwd=path)]:
+    # Compare with where the task began: an earlier try may have saved such files on the branch.
+    began = git("merge-base", repo.main, "HEAD", cwd=path)
+    new = names("diff", "--cached", "--name-only", "--diff-filter=A", began, cwd=path)
+    if wanted := staged.intersection(task.get("made", [])):
+        with repo.book() as book:
+            find(book, task["id"])["made"] = task["made"] = [name for name in task["made"] if name not in wanted]
+    if made := [name for name in task.get("made", []) if name in new]:
         git("rm", "-q", "--cached", "--", *made, cwd=path)
-        print("Left out, because the proof wrote them: " + ", ".join(made) + ". Part of the work? `git add` them and run `done` again.")
-    if secret := [name for name in names("diff", "--cached", "--name-only", "--diff-filter=A", cwd=path) if SECRET.search(name)]:
+        print("Left out, because the check or proof wrote them: " + ", ".join(made) + ". Part of the work? `git add` them and run `done` again.")
+    secret = [name for name in new if name not in made and SECRET.search(name)]
+    if ignored := [name for name in secret if not git("check-ignore", "-q", "--no-index", "--", name, cwd=path, fine=True,
+                                                              env={"GIT_LITERAL_PATHSPECS": "0"}).returncode]:
+        git("rm", "-q", "--cached", "--", *ignored, cwd=path)
+    if secret := [name for name in secret if name not in ignored]:
         raise Stop("These look like secrets: " + ", ".join(secret) + f'. Add them to .gitignore, or ask the user: agent task ask {task["id"]} "..."')
     if names("diff", "--cached", "--name-only", cwd=path) or git_file(path, "MERGE_HEAD").exists():
         git("commit", "-q", "--no-verify", "--allow-empty", "-m", message, cwd=path)
@@ -79,7 +100,7 @@ def bring_in_main(repo, task, path, base):
     choose = [name for name in clash if name not in marked(path, clash)]
     with repo.book() as book:
         event(book, "conflict", task=task["id"])
-        next(each for each in book["tasks"] if each["id"] == task["id"])["choose"] = choose
+        find(book, task["id"])["choose"] = choose
     raise Stop(f"{repo.main} changed the same lines. Both versions are now in your files:\n  " + "\n  ".join(clash)
                + "\nEdit them into one that keeps both intentions, then run the same `done` again.")
 
@@ -178,10 +199,15 @@ def landed(repo, task, since=None):
     return git("log", "--reverse", "--format=%h", f"--grep=^Task: {task['id']}$", f"--since=@{int(since)}", repo.main, cwd=repo.home).split()
 
 
+def landed_files(repo, commits):
+    return {name for commit in commits for name in names("show", "--format=", "--name-only", commit, cwd=repo.home)}
+
+
 def checking_files(repo, files):
-    """The changed files that decide how work is checked."""
-    words = re.split(r"[\s;&|]+", " ".join(shlex.split(repo.config["check"] + " " + repo.config["daily"], posix=False)))
-    return [name for name in files if name == CONFIG or name in [word.strip("'\"").removeprefix("./") for word in words]]
+    """The changed files that decide how work is checked: the settings, the scripts they name, and what lies beside those scripts."""
+    words = [word.strip("'\"").removeprefix("./") for word in re.split(r"[\s;&|]+", repo.config["check"] + " " + repo.config["daily"])]
+    beside = {os.path.dirname(word) for word in words if not git("cat-file", "-e", f"{repo.main}:{word}", cwd=repo.home, fine=True).returncode} - {""}
+    return [name for name in files if name == CONFIG or name in words or os.path.dirname(name) in beside]
 
 
 # ---------------------------------------------------------------- waiting for people

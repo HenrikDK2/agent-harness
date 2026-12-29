@@ -27,7 +27,7 @@ agent task                                 what to do now. Always start here
 agent task add "USER'S WORDS" [--proof "CMD"] [--before ID] [--top]
 agent task start ID [--why "NEW APPROACH"] get a task and your own copy of the code
 agent task proof ID ["CMD"]                show how it is now. Run it after every change
-agent task done ID "WHAT CHANGED" [FILE...]   check it and put it on main
+agent task done ID "WHAT CHANGED" [FILE...] [--others]   check it and put it on main
 agent task judge [ID yes|no "ISSUE"... --checked "WHAT YOU LOOKED AT"]
 agent task told ID...                      you compared it yourself and told the user
 agent task stuck ID "WHY"                  give up this try. Your work is kept
@@ -38,7 +38,6 @@ agent task pause "USER'S WORDS" | resume   start nothing new
 agent task show [ID]                       the list, or everything about one task
 agent task init                            set up this repository
 Use - as the words to read them from standard input."""
-
 
 
 class Parser(argparse.ArgumentParser):
@@ -66,7 +65,10 @@ def parser():
     made.add_argument("--new", action="store_true")
     command("start", start, "id").add_argument("--why")
     command("proof", proof, "id").add_argument("command", nargs="?")
-    command("done", done, "id", "words").add_argument("files", nargs="*")
+    made = command("done", done, "id")
+    made.add_argument("words", nargs="?")
+    made.add_argument("files", nargs="*")
+    made.add_argument("--others", action="store_true")
     made = command("judge", judge)
     made.add_argument("id", nargs="?")
     made.add_argument("verdict", nargs="?")
@@ -80,7 +82,7 @@ def parser():
     command("pause", pause, "words")
     command("resume", resume)
     command("show", show).add_argument("id", nargs="?")
-    command("init", init)
+    command("init", init).add_argument("--shared", action="store_true")
     return top
 
 

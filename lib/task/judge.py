@@ -1,6 +1,7 @@
 """What the judge does: look at finished work and list every issue in one pass."""
 
 import re
+from shlex import quote
 
 from copies import tail
 from repo import Stop, event, find, first_in_line, me, now, short
@@ -33,28 +34,36 @@ def verdict(repo, args):
         task = find(book, args.id)
         if task["state"] != "judging":
             raise Stop(f"Task {task['id']} is {task['state']}, not waiting for a judge.")
-        if repo.worker_slot or me(book) and me(book) in [each["who"] for each in task["tries"]]:
-            raise Stop("Someone who worked on it cannot judge it. Let another agent run: agent task judge")
-        if task.get("looked") != len(task["tries"]):
-            raise Stop("This work is new since you looked. See it first: agent task judge")
-        if args.verdict not in ("yes", "no") or not (args.checked or "").strip():
-            raise Stop('Answer yes or no, and say what you looked at: agent task judge ID no "issue" "issue" --checked "..."')
-        issues = [issue.strip() for issue in args.issues if issue.strip()]
-        if (args.verdict == "no") != bool(issues):
-            raise Stop("`no` needs every issue, each in its own quotes. `yes` takes none: with an open issue it is a no.")
-        if task["issues"] and args.verdict == "no":
-            only_known(task, issues)
-        task["checked"] = args.checked.strip()
-        event(book, "judged", task=task["id"], yes=args.verdict == "yes")
-        if args.verdict == "yes":
-            task.update(state="accepted", told=False, closed=now(), issues=[])
+        refused = repo.worker_slot or me(book) and me(book) in [each["who"] for each in task["tries"]]
+        if refused:
+            event(book, "judge refused", task=task["id"])
         else:
-            task["issues"].append(issues)
-            task["tries"][-1]["failed"] = "the judge said: " + "; ".join(issues)
-            task["state"] = "open"
-            first_in_line(book, task)
-        page(repo, book)
+            answer(repo, book, task, args)
+    if refused:
+        raise Stop("Someone who worked on it cannot judge it. Report that to the manager and stop.")
     print(f"Task {task['id']}: {args.verdict}. More waiting? agent task judge")
+
+
+def answer(repo, book, task, args):
+    if task.get("looked") != len(task["tries"]):
+        raise Stop("This work is new since you looked. See it first: agent task judge")
+    if args.verdict not in ("yes", "no") or not (args.checked or "").strip():
+        raise Stop('Answer yes or no, and say what you looked at: agent task judge ID no "issue" "issue" --checked "..."')
+    issues = [issue.strip() for issue in args.issues if issue.strip()]
+    if (args.verdict == "no") != bool(issues):
+        raise Stop("`no` needs every issue, each in its own quotes. `yes` takes none: with an open issue it is a no.")
+    if task["issues"] and args.verdict == "no":
+        only_known(task, issues)
+    task["checked"] = args.checked.strip()
+    event(book, "judged", task=task["id"], yes=args.verdict == "yes")
+    if args.verdict == "yes":
+        task.update(state="accepted", told=False, closed=now(), issues=[], still=[])
+    else:
+        task["issues"].append(issues)
+        task["tries"][-1]["failed"] = "the judge said: " + "; ".join(issues)
+        task["state"] = "open"
+        first_in_line(book, task)
+    page(repo, book)
 
 
 def only_known(task, issues):
@@ -65,7 +74,7 @@ def only_known(task, issues):
     if late:
         raise Stop(f"This is a second look. Begin each issue with the number of an earlier one (1 to {count}), or `broke:` if "
                    "the new change caused it.\nAnything else was there before. Add it as its own task instead:\n"
-                   + "\n".join(f'  agent task add "{issue}"' for issue in late))
+                   + "\n".join(f"  agent task add {quote(issue)}" for issue in late))
 
 
 def evidence(task):
@@ -86,10 +95,16 @@ def evidence(task):
         lines += ["  `Before` was taken after the work had begun, so it proves nothing. Look at how it was yourself: git show COMMIT~1:FILE"]
     if task["changed_proof"]:
         lines += [f"  The proof was changed during the work. It was: {'; '.join(task['changed_proof'][-3:])}"]
+    if task.get("unchecked"):
+        lines += [f"  {task['unchecked']}"]
+    if task.get("left"):
+        lines += [f"  The worker says these unsaved files are not part of it: {', '.join(task['left'])}. Is something missing?"]
     if not task["proof"]:
         lines += ["  No proof was given. Look at the change itself, and run it if you can."]
     if task.get("check_changed"):
         lines += [f"  It changes how all work is checked: {', '.join(task['check_changed'])}. Reject it if checking became weaker."]
     if task["issues"]:
         lines += ["  Issues last time. Check that each is gone:"] + [f"    {n}. {issue}" for n, issue in enumerate(task["issues"][-1], 1)]
+    elif task.get("still"):
+        lines += ["  Issues before the user's last words. Check these too:"] + [f"    - {issue}" for issue in task["still"]]
     return "\n".join(line for line in lines if line)

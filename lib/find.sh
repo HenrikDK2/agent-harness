@@ -145,7 +145,7 @@ set -C
 { true >"$errf"; } 2>/dev/null || errf=$(mktemp "${TMPDIR:-/tmp}/agent.XXXXXX")
 set +C
 trap 'rm -f "$errf"' EXIT
-trap 'exit 2' HUP INT TERM
+trap 'exit 2' HUP INT PIPE TERM
 # Rows are held until the end so every matching file is represented when a cap applies.
 # Lines are cut to 300 bytes around the match, or 240 if the result would not fit.
 find_awk='
