@@ -10,7 +10,7 @@ CHECKS = (("Cargo.toml", "cargo test --quiet --no-fail-fast"), ("go.mod", "go te
           ("pom.xml", "mvn -q -fae test"), ("mix.exs", "mix test"), ("build.gradle", "./gradlew test"),
           ("build.gradle.kts", "./gradlew test"), ("spec/spec_helper.rb", "bundle exec rspec"), ("test/test_helper.rb", "bundle exec rake test"))
 # A new copy has no packages yet. Later ones get them again only when the list has changed.
-PACKAGES = (("package-lock.json", "{ [ node_modules -nt package-lock.json ] || npm ci; } && npm test"),
+PACKAGES = (("package-lock.json", "{ [ node_modules/.package-lock.json -nt package-lock.json ] || npm ci; } && npm test"),
             ("pnpm-lock.yaml", "pnpm install --frozen-lockfile && pnpm test"), ("yarn.lock", "yarn install --frozen-lockfile && yarn test"))
 HOOK = """#!/bin/sh
 # agent task: agents change MAIN only through `agent task done`. People are never stopped.

@@ -99,6 +99,8 @@ def evidence(task):
         lines += ["  `Before` was taken after the work had begun, so it proves nothing. Look at how it was yourself: git show COMMIT~1:FILE"]
     if (task.get("before") or {}).get("live"):
         lines += [f"  `Before` already had live edits, by this worker or by others: {', '.join(task['before']['live'])}"]
+    if task.get("shaky"):
+        lines += ["  The proof failed first, and then passed on the same files. Run it several times."]
     if task.get("mixed"):
         lines += ["  It may hold commits from before the task began. Did the user ask for those?"]
     if task["changed_proof"]:

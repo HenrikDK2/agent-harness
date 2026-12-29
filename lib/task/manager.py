@@ -124,6 +124,8 @@ def pause(repo, args):
 
 def resume(repo, args):
     with repo.book() as book:
+        if "init --main" in book["paused"]:
+            raise Stop(f"First: {book['paused']}")
         book["paused"] = ""
     print("Resumed. Now run: agent task")
 
@@ -242,7 +244,8 @@ def manage(repo, args):
     if repo.unsaved:
         print(f"{CONFIG} has edits that are not on {repo.main}, so they do not count yet. Ask the user to commit them.")
     if book["paused"]:
-        print(f"PAUSED: {book['paused']}\nStart no workers. Finish the steps below, then stop. They want to go on? agent task resume")
+        print(f"PAUSED: {book['paused']}\nStart no workers. Finish the steps below, then stop."
+              + ("" if "init --main" in book["paused"] else " They want to go on? agent task resume"))
     if running:
         print(f"Running: {', '.join(running)}\n  One stopped without `done`, `stuck` or `ask`? Tell it to run one. Is it gone? agent task stuck ID \"WHY\" --ended")
     for number, step in enumerate(steps, 1):

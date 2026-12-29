@@ -23,7 +23,7 @@ def brief(repo, task):
     if task.get("reference"):
         lines += ["Match these pictures: " + " ".join(task["reference"])]
     if task.get("finished"):
-        return "\n".join(lines + ["", "The work is finished. It only could not reach main at the time. Did the user say more above since? Do that first. Then run this and fix what it says:",
+        return "\n".join(lines + ["", f"The work is finished. It only could not reach main at the time. Did the user say more above since? Do that first, in {path}. Then run this and fix what it says:",
                                   f"  cd {quote(str(path))} && agent task done {key}"])
     if tries:
         lines += ["", "Earlier tries failed. Do not repeat them:"] + [f"  {short(why, 400)}" for why in failures(task)[-3:]]
@@ -32,7 +32,7 @@ def brief(repo, task):
         lines += [f"  {number}. {issue}" for number, issue in enumerate(task["issues"][-1] if task["issues"] else task["still"], 1)]
     if (path / ".git").exists() and (earlier := sorted({*names("diff", "--name-only", f"{repo.main}...HEAD", cwd=path), *dirty(path)})):
         lines += [f"Already changed in your copy, by you or by an earlier worker: {short(', '.join(earlier), 300)}",
-                  f"  Look at it (git status, git diff {repo.main}...). Keep only what is right and undo the rest, as `done` takes all of it."]
+                  f"  Look at it: {git_in(path)} diff {repo.main}...   and   {git_in(path)} status. Keep only what is right and undo the rest there, as `done` takes all of it."]
     if len(task["tries"]) > 1 and (live := unnamed(repo, task, [])):
         lines += [f"Changed in {repo.checkout} since this task began, by an earlier worker or by someone else: {short(', '.join(live), 300)}"]
     if saved := git("for-each-ref", "--format=%(refname:short)", f"refs/heads/agent-work/{task['id']}-*", cwd=repo.home).split():
@@ -65,7 +65,7 @@ def landed_unseen(repo, book, task):
     if not landed(repo, task, since=task["tries"][-1]["at"]):
         return False
     release(repo, task)
-    task.update(state="judging", landed=landed(repo, task), message=task.get("said", ""), after=None, finished="", still=[], seen=now())
+    task.update(state="judging", landed=landed(repo, task), message=task.get("said", ""), after=None, finished="", seen=now())
     return True
 
 
@@ -80,8 +80,8 @@ def start(repo, args):
         key, failed, tries = task["id"], failures(task), len(task["tries"])
         if other := next((each for each in book["tasks"] if each["state"] == "running" and each is not task
                           and me(book) and each["tries"][-1]["who"] == me(book)), None):
-            raise Stop(f"You still have task {other['id']}. Finish that first: agent task\n"
-                       "Is it another agent's, and do all agents here share one ID? Say so once: agent task init --shared")
+            raise Stop(f"Your ID already has task {other['id']}. Did you not start that one? Then all agents here share one ID. Say so once, and start again: "
+                       "agent task init --shared\nIs it yours? Finish it first: agent task")
         same = task["state"] == "running"
         if same:
             quiet = now() - last_sign(repo, task)
@@ -275,10 +275,10 @@ def done(repo, args):
             task["kept"] = ""
             left_out = sorted({each for each in [*task.get("made", []), *task.get("rewrote", [])] if (path / each).exists() and each in task.get("made", []) or (repo.home / "left-out" / str(key) / each).exists()})
             set_apart(repo, task, path, [each for each in task.get("made", []) if git("ls-files", "--", each, cwd=path) == ""])
-            left_out += [name for name in task.get("skipped", []) if name in ignored(path)]
+            left_out = [name for name in left_out if name not in files] + [name for name in task.get("skipped", []) if name in ignored(path)]
             head = git("rev-parse", "HEAD", cwd=path)
             release(repo, task)
-            task.update(state="judging", left_out=left_out[:20], empty=not landed(repo, task, since=task["tries"][-1]["at"]), left=left[:20], still=[], files=[], blobs={}, rewrote=[], after=shown, message=message, seen=now(), landed=commits, made=[], told_made=[], choose=[],
+            task.update(state="judging", left_out=left_out[:20], empty=not landed(repo, task, since=task["tries"][-1]["at"]), left=left[:20], files=[], blobs={}, rewrote=[], after=shown, message=message, seen=now(), landed=commits, made=[], told_made=[], choose=[],
                         finished="", check_changed=sorted(set(checking_files(repo, files))))
             for name in ("live", "ignored", "skipped", "stashes"):
                 task.pop(name, None)

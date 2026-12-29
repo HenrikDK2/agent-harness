@@ -2,6 +2,7 @@
 
 import contextlib
 import os
+from pathlib import Path
 import re
 import shutil
 import sys
@@ -53,17 +54,34 @@ def save_leftovers(path, name):
             git("branch", unused("agent-work/leftover", path), cwd=path)
 
 
+def behind_link(folder, name):
+    """Whether a folder on the way is a link, so this name is really a file somewhere else."""
+    return any((folder / parent).is_symlink() for parent in Path(name).parents)
+
+
+def clear(path, files):
+    """Remove these files and the folders that they leave empty. A file may become a folder, or the other way round."""
+    for name in sorted(files):  # A link before the names behind it.
+        if behind_link(path, name):
+            continue
+        with contextlib.suppress(FileNotFoundError, NotADirectoryError, IsADirectoryError):
+            (path / name).unlink()
+        with contextlib.suppress(OSError):
+            for parent in list(Path(name).parents)[:-1]:
+                (path / parent).rmdir()
+
+
 @contextlib.contextmanager
 def with_live_files(repo, path, files):
     """The worker's copy with the live files on top, as main will be once both have landed. They are noted, in case this is killed."""
     if files:
         git_file(path, "agent-live").write_text("\0".join(files), errors="surrogateescape")
     try:
+        clear(path, files)
         for name in files:
             source, target = repo.checkout / name, path / name
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.unlink(missing_ok=True)
-            if source.is_symlink() or source.is_file():
+            if not behind_link(repo.checkout, name) and (source.is_symlink() or source.is_file()):
+                target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(source, target, follow_symlinks=False)
         yield
     finally:
@@ -78,10 +96,10 @@ def tidy(path):
     note = git_file(path, "agent-live")
     if not note.exists():
         return
-    for name in note.read_text(errors="surrogateescape").split("\0"):
-        if git("cat-file", "-e", f"HEAD:{name}", cwd=path, fine=True).returncode:
-            (path / name).unlink(missing_ok=True)
-        else:
+    files = note.read_text(errors="surrogateescape").split("\0")
+    clear(path, files)
+    for name in files:
+        if not git("cat-file", "-e", f"HEAD:{name}", cwd=path, fine=True).returncode:
             git("checkout", "-q", "HEAD", "--", name, cwd=path)
     note.unlink()
 
@@ -153,8 +171,8 @@ def fresh_submodules(repo, path, must=False):
                 continue
             # A commit that nobody pushed yet is still in the copy where it was made.
             commit = git("rev-parse", "-q", "--verify", f"HEAD:{name}", cwd=path, fine=True).stdout.strip()
-            for other in repo.slots.glob(f"*/{name}/.git"):
-                if other.parent != path / name and not git("cat-file", "-e", commit, cwd=other.parent, fine=True).returncode:
+            for other in [*repo.slots.glob(f"*/{name}/.git"), repo.checkout / name / ".git"]:
+                if other.exists() and other.parent != path / name and not git("cat-file", "-e", commit, cwd=other.parent, fine=True).returncode:
                     git("fetch", "-q", other.parent, commit, cwd=path / name, fine=True)
                     break
             if (failed := update()).returncode:

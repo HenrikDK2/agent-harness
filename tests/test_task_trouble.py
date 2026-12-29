@@ -712,7 +712,7 @@ class TroubleTests(TaskCase):
         self.task("add", "Another unrelated wish")
         self.task("add", "Third thing that differs")
         self.begin(2, "w2")
-        self.assertIn("You still have task 2", self.task("start", "3", who="w2", code=1))
+        self.assertIn("Your ID already has task 2", self.task("start", "3", who="w2", code=1))
 
     def test_new_files_do_not_make_main_look_broken(self):
         self.config('check = "for f in {files}; do test -f $f || { echo error: no $f; exit 1; }; ! grep -H bug $f || exit 1; done"\n')
@@ -1615,6 +1615,10 @@ class TroubleTests(TaskCase):
                 ("Tests run: 5, Failures: 1", "Tests run: 6, Failures: 1"), ("Found 1 error in 1 file (checked 5 source files)", "Found 1 error in 1 file (checked 6 source files)"),
                 ("==== 1 failed in 0.1s ====", "=== 1 failed, 1 passed in 1m 2s ==="), ("1 failure in 0.004 (0.005) seconds", "1 failure in 0.1 (0.2) seconds"),
                 ("a.py:3:1: F401 `os` imported but unused", "a.py:9:1: F401 `os` imported but unused")]
+        fine = ["test tests::returns_error ... ok", "t.py::test_raises_error PASSED [ 50%]", "--- PASS: TestParseError (0.00s)", "  ✓ throws an error (2 ms)",
+                "Tests run: 3, Failures: 0, Errors: 0, Skipped: 0 - in a.B", "tests/test_errors.py ..F.   [100%]", "   Compiling thiserror v2.0.3", "gcc -Werror -c a.c",
+                "1/2 Test #1: error_codes ......   Passed    0.01 sec", "[gw0] [ 50%] PASSED t.py::test_error", "PASS src/errors.test.js", "ok   pkg/errors 0.1s"]
+        same += [("x FAILED", f"x FAILED\n{line}") for line in fine]
         new = [("Tests run: 5, Failures: 1", "Tests run: 6, Failures: 2"), ("FAILED t.py::test_add[1-2]", "FAILED t.py::test_add[2-2]"), ("1 failed", "2 failed"),
                ("error: test failed, to rerun pass --lib", "error: test failed, to rerun pass --lib\n  process didn't exit successfully: `x` (signal: 11, SIGSEGV)"),
                ("a.py:3:1: F401 `os` imported but unused", "b.py:3:1: F401 `os` imported but unused"), ("error[E0308]: x", "error[E0309]: x"),
@@ -1760,6 +1764,98 @@ class TroubleTests(TaskCase):
         self.write("package.json", '{"scripts": {"test": "jest"}}')
         self.write("package-lock.json", "{}")
         self.assertIn("npm ci", guess())
+
+    # ---- found by the tenth review
+
+    def test_a_live_file_becomes_a_folder_or_a_link(self):
+        self.write("content/x.txt", "x\n")
+        self.write("content/d/one.txt", "1\n")
+        self.write("content/e/one.txt", "other\n")
+        self.git("add", ".")
+        self.git("commit", "-qm", "content")
+        self.task("add", "Change a")
+        slot = self.begin()
+        (self.repo / "content/x.txt").unlink()
+        self.write("content/x.txt/inner.txt", "x\n")
+        (self.repo / "content/d/one.txt").unlink()
+        (self.repo / "content/d").rmdir()
+        (self.repo / "content/d").symlink_to("e")
+        self.write("a.txt", "x\n", slot)
+        self.task("proof", "1", "true", cwd=slot, who="w1")
+        self.assertEqual(self.git("status", "--porcelain", cwd=slot), " M a.txt\n")
+        self.git("checkout", "-q", "a.txt", cwd=slot)
+        self.task("done", "1", "x", "content/x.txt", "content/x.txt/inner.txt", "content/d", "content/d/one.txt", cwd=self.repo, who="w1")
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        self.assertEqual(self.git("ls-tree", "-r", "--name-only", "main", "content/"), "content/d\ncontent/e/one.txt\ncontent/x.txt/inner.txt\n")
+        self.assertEqual(self.git("show", "main:content/d"), "e")
+
+    def test_a_draft_the_user_saves_meanwhile(self):
+        self.write("content/x.txt", "draft1\n")
+        self.task("add", "Level")
+        self.begin()
+        self.book(lambda book: book["tasks"][0]["tries"][0].update(at=time.time() - 5))
+        self.write("content/x.txt", "draft2\n")
+        self.git("add", ".")
+        self.git("commit", "-qm", "mine")
+        self.write("content/x.txt", "draft2\nworker\n")
+        self.task("done", "1", "x", "content/x.txt", who="w1")
+        self.assertNotIn("Unsaved edits", self.git("log", "--format=%s"))
+        self.assertEqual(self.git("show", "--format=", "--numstat"), "1\t0\tcontent/x.txt\n")
+
+    def test_the_user_saves_the_live_file_during_the_check(self):
+        self.task("add", "Level")
+        self.begin()
+        self.write("content/x.txt", "x\n")
+        self.config(f'check = "cd {self.repo}; git add content; AGENT_TASK=1 git commit -qm mine content; true"\ndirect = ["content/"]\n')
+        self.task("done", "1", "x", "content/x.txt", who="w1")
+        self.assertIn("content/x.txt: already committed by the user", self.git("log", "-1", "--format=%s"))
+
+    def test_issues_stay_when_the_user_adds_words(self):
+        self.task("add", "Change a")
+        self.finish()
+        self.verdict(1, "no", "the title is wrong")
+        self.task("tell", "1", "also make it blue")
+        self.finish(1, "w2", "blue\n")
+        self.assertIn("the title is wrong", self.task("judge", who="j"))
+
+    def test_a_proof_that_passes_the_second_time(self):
+        self.task("add", "Change a")
+        slot = self.begin()
+        self.write("a.txt", "x\n", slot)
+        seen = self.repo.parent / "seen"
+        self.book(lambda book: book["tasks"][0].update(proof=f"test -e {seen} || {{ touch {seen}; false; }}"))
+        self.task("done", "1", "x", cwd=slot, who="w1", code=1)
+        self.task("done", "1", "x", cwd=slot, who="w1")
+        self.assertIn("passed on the same files", self.task("judge", who="j"))
+
+    def test_a_rewritten_file_that_was_taken_back(self):
+        self.write("lock.txt", "1\n")
+        self.git("add", ".")
+        self.git("commit", "-qm", "lock")
+        self.config('check = "echo 2 > lock.txt"\n')
+        self.task("add", "Change a")
+        slot = self.begin()
+        self.write("a.txt", "x\n", slot)
+        self.assertIn(f"back to {slot} and run git -C {slot} add", self.task("done", "1", "x", cwd=slot, who="w1", code=1))
+        self.write("lock.txt", "2\n", slot)
+        self.git("add", "lock.txt", cwd=slot)
+        self.assertNotIn("Not on main", self.task("done", "1", "x", cwd=slot, who="w1"))
+
+    def test_the_question_of_the_branch_cannot_be_skipped(self):
+        self.book(lambda book: book.update(paused="ask, then agent task init --main x")) if (self.repo / ".git/agent/tasks.json").exists() else None
+        self.task("add", "Change a")
+        self.book(lambda book: book.update(paused="ask, then agent task init --main x"))
+        self.assertIn("First: ask", self.task("resume", code=1))
+        self.assertNotIn("task resume", self.task())
+
+    def test_a_submodule_commit_the_user_did_not_push(self):
+        self.with_submodule()
+        self.write("sub/mine.txt", "x\n")
+        self.git("add", ".", cwd=self.repo / "sub")
+        self.git("commit", "-qm", "mine", cwd=self.repo / "sub")
+        self.git("commit", "-qam", "newer sub")
+        self.task("add", "Change a")
+        self.assertTrue((self.begin() / "sub/mine.txt").exists())
 
 
 if __name__ == "__main__":

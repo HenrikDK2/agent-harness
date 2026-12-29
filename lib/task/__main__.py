@@ -91,10 +91,15 @@ def parser():
     return top
 
 
+def stopped(number, frame):
+    print("agent task: stopped from outside. Your work is kept. Run `agent task` in your copy: it says whether the task is still yours.", file=sys.stderr)
+    sys.exit(128 + number)
+
+
 def main(argv):
     sys.stdout.reconfigure(errors="backslashreplace")
     for each in (signal.SIGTERM, signal.SIGHUP):  # Clean up, and stop what was started, when the caller gives up.
-        signal.signal(each, lambda number, frame: sys.exit(128 + number))
+        signal.signal(each, stopped)
     if argv and argv[0] in ("-h", "--help", "help"):
         print(USAGE)
         return 0

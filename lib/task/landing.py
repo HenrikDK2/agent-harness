@@ -6,8 +6,8 @@ import re
 import shlex
 import time
 
-from checks import Later, check, remark, rewritten, take_proof, tell_made, wait_for_repair
-from copies import conflicts, fresh_submodules, marked, put_back, set_apart, unfinished, with_live_files
+from checks import Later, check, fingerprint, remark, rewritten, take_proof, tell_made, wait_for_repair
+from copies import behind_link, conflicts, fresh_submodules, marked, put_back, set_apart, unfinished, with_live_files
 from repo import CONFIG, Stop, dirty, event, find, git, git_file, git_in, names, parse_config
 
 SECRET = re.compile(r"(^|/)(\.env(\.(?!example|sample).*)?|credentials\.json|id_(rsa|ed25519)|.*\.(pem|p12|key))$")
@@ -20,6 +20,9 @@ def blobs(folder, files):
     found = {}
     for name in files:
         file = folder / name
+        if behind_link(folder, name):
+            found[name] = ["", ""]
+            continue
         if file.is_symlink():
             found[name] = ["120000", git("hash-object", "-w", "--stdin", cwd=folder, given=os.readlink(file))]
             continue
@@ -50,7 +53,7 @@ def live_files(repo, task, given, resumed=False):
             raise Stop(f"{name} belongs in your own copy, which `done` takes whole. Name only files under: "
                        + (", ".join(repo.config["direct"]) or f"nothing, as {CONFIG} lists no `direct` folders"))
         changed = dirty(repo.checkout, name)
-        if (repo.checkout / name).is_dir():
+        if (repo.checkout / name).is_dir() and not (repo.checkout / name).is_symlink() and name not in changed:
             raise Stop(f"{name} is a folder, and others may work in it. Name each file you changed. Changed there now:\n  "
                        + "\n  ".join(shlex.quote(each) for each in changed[:60]))
         if not changed:
@@ -227,7 +230,11 @@ def verify(repo, task, path, files, base):
     if not task["proof"]:
         not_rewritten(repo, task, path, before)
         return None
-    shown = take_proof(repo, task, path, "after")
+    shown, state = take_proof(repo, task, path, "after"), fingerprint(path, before)
+    with repo.book() as book:
+        own = find(book, task["id"])
+        own["shaky"] = not shown["code"] and own.get("proof_failed") == state
+        own["proof_failed"] = state if shown["code"] or own["shaky"] else ""
     if shown["code"]:
         moved = ""
         if wrote := rewritten(path, before):
@@ -249,7 +256,7 @@ def not_rewritten(repo, task, path, before):
         current["rewrote"] = sorted({*known, *written})
     if set(written) - set(known):
         raise Stop(f"These changed while the check ran, by it or by you: {', '.join(written[:20])}. The new versions are in {folder}, and "
-                   "your copy is as before.\nDo they belong to the work (a lock file, for example)? Then move them back and run {git_in(path)} add FILE. "
+                   f"your copy is as before.\nDo they belong to the work (a lock file, for example)? Then move them back to {path} and run {git_in(path)} add FILE. "
                    f"Either way, run the same `done` again.{tell_made(repo, task)}")
 
 
@@ -275,7 +282,10 @@ def move(repo, task, path, message, base, files, live):
         return True
     look_again(repo, task, live)
     ready = {**live, **wait_for_people(repo, task, message, list(live), files)}
-    before = {name: old for name, old in (task.get("live") or {}).items() if name in live and old[1] and old != live[name]}
+    before = {name: old for name, old in (task.get("live") or {}).items() if name in live and old[1] and old != live[name]
+              and not git("log", "-1", "--format=%h", f"--since=@{int(task['tries'][0]['at']) + 1}", base, "--", name, cwd=path)}  # Or people saved it since.
+    if early := [name for name in live if live[name] == saved(path, name)]:
+        message += f" ({', '.join(early)}: already committed by the user or another task)"
     parent = base
     if before:
         parent = git("commit-tree", tree(path, base, before), "-p", base, "-m", f"Unsaved edits from before task {task['id']}", cwd=path)
@@ -283,6 +293,9 @@ def move(repo, task, path, message, base, files, live):
     if not repo.checkout:
         return not git("update-ref", f"refs/heads/{repo.main}", commit, base, cwd=repo.home, fine=True).returncode
     stage(repo.checkout, ready)  # Git then sees that the live files already are what main becomes.
+    if git("write-tree", cwd=repo.checkout, fine=True).stdout.strip() == git("rev-parse", f"{commit}^{{tree}}", cwd=path):  # No file is left to change.
+        if not git("update-ref", f"refs/heads/{repo.main}", commit, base, cwd=repo.checkout, fine=True).returncode:
+            return True
     moved = git("merge", "-q", "--ff-only", "--no-autostash", "--no-overwrite-ignore", commit, cwd=repo.checkout, fine=True)
     if moved.returncode:
         if ready:
@@ -308,7 +321,7 @@ def tree(path, start, changes):
 
 def stage(folder, changes, index=None):
     for name, (mode, blob) in changes.items():
-        git("update-index", *(["--add", "--cacheinfo", f"{mode},{blob},{name}"] if blob else ["--force-remove", "--", name]), cwd=folder, env=index)
+        git("update-index", *(["--add", "--replace", "--cacheinfo", f"{mode},{blob},{name}"] if blob else ["--force-remove", "--", name]), cwd=folder, env=index)
 
 
 def landed(repo, task, since=None):

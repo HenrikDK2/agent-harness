@@ -33,6 +33,10 @@ VARIES = re.compile(r"\d{4}-\d\d-\d\d[T ]\d\d:\d\d(?::\d\d)?\S*|(?:/tmp|/var/fol
                     r"\b(?:\d+(?:\.\d+)? ?(?:h|m|min|minutes?|s|secs?|seconds?|ms|[µun]s)\b ?)+", re.I)
 NUMBER = re.compile(r"\w\[[^\]]*\]|\b\d+(?:\.\d+)?\b")
 GOOD = re.compile(r"[,;|]? *# (?:pass(?:ed|ing)?|skipped|ignored|pending|todo|deselected|total)\b", re.I)  # The first test that passes adds this.
+# Success, and the progress of a build. The name in such a line may well be `returns_error`.
+FINE = re.compile(r"^(?!.*FAIL).*\bPASSED\b|\.\.\. ok$|^\s*(?:✓|✔|√|ok\b|PASS\b|Passed\b|=== RUN|--- PASS)|Passed +[\d.]+ sec|' passed \(|"
+                  r"Failures: 0, Errors: 0\b|^\S+\.py [.FEsxX]+ *(?:\[.*\])?$|^\s*(?:Compiling|Checking|Download(?:ing|ed)) \S+ v\d|"
+                  r"^\s*(?:Running (?:unittests|tests/)|Doc-tests)|^\s*(?:\S*/)?(?:cc|c\+\+|gcc|g\+\+|clang(?:\+\+)?) ")
 REPEATED = re.compile(r"([=.*-])\1+")
 
 
@@ -129,7 +133,7 @@ def problems(text, cwd):
     """Lines that name a problem: {line: [times seen, highest number of failures it reports, as printed]}."""
     found = {}
     for line in re.sub(r"\x1b\[[0-9;]*m", "", text).splitlines():
-        if PROBLEM.search(line):
+        if PROBLEM.search(line) and not FINE.search(line):
             entry = found.setdefault(same_words(line, cwd), [0, 0, line.strip()])
             entry[0] += 1
             entry[1] = max([entry[1], *(int(one or other) for one, other in BAD_COUNT.findall(line))])
@@ -186,8 +190,9 @@ def check(repo, task, files, cwd, base):
         return None
     ours = problems(text, cwd)
     nothing_new = f"{repo.main} already fails its own check. This adds no new problem, but the check did not show that it works."
+    differs = lambda other: "" if other in (code, None) else f" It ended with exit {code} here and {other} on {repo.main}: did it stop early?"
     if ours and code not in (TIMED_OUT, *CANNOT_RUN) and not added(ours, known):
-        remark(repo, task, nothing_new)
+        remark(repo, task, nothing_new + differs(book["known"].get("code")))
         return None
     # Is it ours, or was main already like this?
     with repo.lock("base", task=task):
@@ -215,6 +220,7 @@ def check(repo, task, files, cwd, base):
             event(book, "main fails", text=short(next((line for _, _, line in theirs.values()), copies.tail(text_main, 1)), 200))
             if book["known"].get("base") != base:
                 book["known"] = {"base": base, "problems": {}}
+            book["known"]["code"] = code_main
             for key, (times, count, line) in theirs.items():
                 old = book["known"]["problems"].get(key, [0, 0, line])
                 book["known"]["problems"][key] = [max(times, old[0]), max(count, old[1]), line]
@@ -222,7 +228,7 @@ def check(repo, task, files, cwd, base):
         if not new and code != TIMED_OUT:
             alike = lambda output, folder: [same_words(line, folder) for line in output.splitlines()]
             if ours or alike(text, cwd) == alike(text_main, clean):
-                remark(repo, task, nothing_new)
+                remark(repo, task, nothing_new + differs(code_main))
                 return None
             needs_repair(repo, task, "main fails", f"{repo.main} fails its own check without naming a problem, so new problems cannot be told "
                          f"from old ones. It ends with: {short(copies.tail(text_main, 2), 200)}")
