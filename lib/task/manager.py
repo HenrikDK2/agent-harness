@@ -18,7 +18,7 @@ JUST_ASKED = 10 * 60    # A worker that was asked for this recently may still be
 
 def add(repo, args):
     words = words_from(args.words)
-    if not ((repo.checkout or repo.here) / CONFIG).exists():
+    if not repo.known:
         init(repo, args)
     protect(repo)
     with repo.book() as book:
@@ -39,8 +39,8 @@ def add(repo, args):
 
 
 def same_wish(one, other):
-    """The same words, apart from order and little ones. A single other word can be another wish: level 2, level 3."""
-    words = lambda text: set(re.findall(r"\w+", text.lower())) - {"the", "a", "an", "please", "still", "is", "are"}
+    """The same words, apart from little ones. A single other word can be another wish: level 2, level 3."""
+    words = lambda text: [word for word in re.findall(r"\w+", text.lower()) if word not in ("the", "a", "an", "please", "still", "is", "are")]
     return words(one) == words(other)
 
 
@@ -61,6 +61,9 @@ def tell(repo, args):
         if was != "running":
             task.update(state="open", told=False, question="", finished="", sent=0)
             first_in_line(book, task)
+        for other in book["tasks"]:
+            if other["state"] == "asking" and other.get("about") == task["id"]:  # Its question was about this repair.
+                other.update(state="open", question="", about=None, needs=[*other["needs"], task["id"]])
     print(f"Task {task['id']} has it" + (". Its worker is running: send them the same words now." if was == "running"
                                          else " and is first in line. Now run: agent task"))
 
@@ -74,11 +77,26 @@ def drop(repo, args):
         live = unnamed(repo, task, []) if task["state"] == "running" else []
         release(repo, task)
         task.update(state="dropped", dropped=words)
+        parts = drop_parts(repo, book, task, words)
     if live:
         print(still_unsaved(repo, live))
     print(f"Dropped task {task['id']}. If a worker had it, stop that worker.")
+    if parts:
+        print(f"Dropped its parts too: {', '.join(parts)}. Stop their workers as well.")
     if task["landed"]:
         print(f"Its earlier work is still on {repo.main}. Unwanted too? agent task add \"Undo {' '.join(task['landed'])}\"")
+
+
+def drop_parts(repo, book, whole, words):
+    """The unfinished parts that only this task needed."""
+    needed = {n for task in book["tasks"] if task["state"] not in ("accepted", "dropped") for n in task["needs"]}
+    parts = []
+    for task in book["tasks"]:
+        if task["id"] in whole["needs"] and task["id"] not in needed and not task.get("fault") and task["state"] not in ("judging", "accepted", "dropped"):
+            release(repo, task)
+            task.update(state="dropped", dropped=words)
+            parts += [str(task["id"]), *drop_parts(repo, book, task, words)]
+    return parts
 
 
 def pause(repo, args):
@@ -118,7 +136,7 @@ def show(repo, args):
     for why in failures(task):
         print(f"  Failed: {why}")
     if old := git("branch", "--list", "--format=%(refname:short)", cwd=repo.home).split("\n"):
-        mine = [name for name in old if name == f"task/{task['id']}" or name.startswith(f"task/{task['id']}-")]
+        mine = [name for name in old if name == f"agent-work/{task['id']}" or name.startswith(f"agent-work/{task['id']}-")]
         print("  Unfinished work: " + " ".join(mine) if mine else "", end="\n" if mine else "")
     if task.get("checked"):
         print(f"  The judge looked at: {task['checked']}")
@@ -152,11 +170,12 @@ def faults(repo, book):
 
 
 def improve(repo, book):
-    """Turn the worst fault into a task. One at a time, so improving never crowds out the work itself."""
+    """Turn the worst fault into a task. One at a time, and the daily check, so improving never crowds out the work itself."""
     flows = [task for task in book["tasks"] if task.get("fault")]
-    if any(task["state"] not in ("accepted", "dropped") for task in flows):
-        return
+    busy = {task["fault"] == "daily" for task in flows if task["state"] not in ("accepted", "dropped")}
     for name, text in faults(repo, book):
+        if (name == "daily") in busy:
+            continue
         last = next((task for task in reversed(flows) if task["fault"] == name), None)
         if last and last["state"] == "dropped":
             continue
@@ -175,12 +194,17 @@ def manage(repo, args):
     with repo.book() as book:
         own = next((task for task in book["tasks"] if task["state"] == "running" and (
             task["slot"] == repo.worker_slot if repo.worker_slot else me(book) and task["tries"][-1]["who"] == me(book))), None)
+        if own and me(book) and own["tries"][-1]["who"] not in ("", me(book)):
+            print(f"Another worker has task {own['id']} now. Stop here, and change nothing more in this folder.")
+            return
+        if own:
+            own["read"] = len(own["words"])
         if own or repo.worker_slot:
             print(brief(repo, own) if own else "Your task is finished or was given back. Report and stop.")
             if own and not repo.worker_slot:
                 print("\nYou did not start this task, but a helper of yours did? Then all of you share one ID. Say so once: agent task init --shared")
             return
-        if ((repo.checkout or repo.here) / CONFIG).exists():
+        if repo.known:
             improve(repo, book)
         for task in [each for each in book["tasks"] if each["state"] == "held"]:
             if not any(in_the_way(repo, task["waits"])):

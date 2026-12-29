@@ -71,7 +71,7 @@ class TaskTests(TaskCase):
         self.assertIn("strongest model", self.task())
         slot = self.begin(1, "w3", "--why", "start clean")
         self.assertEqual((slot / "a.txt").read_text(), "one\n")
-        self.assertIn("task/1-try", self.task("show", "1"))
+        self.assertIn("agent-work/1-try", self.task("show", "1"))
         self.task("stuck", "1", "c", cwd=slot, who="w3")
         self.task("stuck", "1", "d", cwd=self.begin(1, "w4", "--why", "x"), who="w4")
         self.assertIn("Trying again will not help", self.task("start", "1", "--why", "y", code=1))

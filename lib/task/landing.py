@@ -4,11 +4,10 @@ import os
 from pathlib import Path
 import re
 import shlex
-import shutil
 import time
 
-from checks import Later, check, remark, take_proof, wait_for_repair, with_live_files
-from copies import conflicts, fresh_submodules, marked, put_back, unfinished
+from checks import Later, check, remark, rewritten, take_proof, wait_for_repair, with_live_files
+from copies import conflicts, fresh_submodules, marked, put_back, set_apart, unfinished
 from repo import CONFIG, Stop, dirty, event, find, git, git_file, names, parse_config
 
 SECRET = re.compile(r"(^|/)(\.env(\.(?!example|sample).*)?|credentials\.json|id_(rsa|ed25519)|.*\.(pem|p12|key))$")
@@ -56,6 +55,9 @@ def live_files(repo, task, given):
                     continue
                 raise Stop(f"{name} no longer holds your change, as someone undid it or saved something else. Your version: git show {saved[1]}\n"
                            f'Put it back, then: agent task done {task["id"]} "WHAT CHANGED" FILE...')
+            if git("log", "-1", "--format=%h", f"--since=@{int(task['tries'][0]['at'])}", repo.main, "--", name, cwd=repo.checkout):
+                task.setdefault("by_people", []).append(name)  # Committed since the task began, by the user or with another task.
+                continue
             raise Stop(f"{name} has no changes in {repo.checkout}. Did you undo them yourself? Then leave that name out.")
         if blobs(repo.checkout, [name])[name] == (task.get("live") or {}).get(name):
             raise Stop(f"{name} has not changed since this task began. Those edits are someone else's.")
@@ -105,16 +107,6 @@ def commit_copy(repo, task, path, message):
         git("commit", "-q", "--no-verify", "--allow-empty", "-m", message, cwd=path)
 
 
-def set_apart(repo, task, path, made):
-    """Take files that a check or proof wrote out of the copy, so the check sees what main will have."""
-    folder = repo.home / "left-out" / str(task["id"])
-    for name in made:
-        if os.path.lexists(path / name):
-            (folder / name).parent.mkdir(parents=True, exist_ok=True)
-            shutil.move(path / name, folder / name)
-    return folder
-
-
 def own_repositories(task, path, began, staged):
     """A submodule's work must be saved where others can get it, or main would point to nothing."""
     if left := names("diff", "--name-only", "--ignore-submodules=none", cwd=path):  # `git add` takes everything else.
@@ -154,7 +146,7 @@ def land(repo, task, path, message, live):
         return result[0]
     # Main moved during the check, so check again on top of it. Other tasks wait meanwhile. People do not, so a
     # commit of theirs that touches none of these files does not start the check yet again.
-    with repo.lock("landing"):
+    with repo.lock("landing", task=task):
         for _ in range(5):
             if result := attempt(repo, task, path, message, live, locked=True):
                 return result[0]
@@ -190,19 +182,38 @@ def attempt(repo, task, path, message, live, locked=False):
         wait_for_repair(*why.args)
     if locked:
         return [shown] if move(repo, task, path, message, base, files, now) else None
-    with repo.lock("landing"):
+    with repo.lock("landing", task=task):
         return [shown] if move(repo, task, path, message, base, files, now) else None
 
 
 def verify(repo, task, path, files, base):
+    before = set(dirty(path))
     if files and (broken := check(repo, task, files, path, base)):
         raise Stop(f"The change breaks something that works on {repo.main}:\n{broken}\nFix it, then run the same `done` again.")
     if not task["proof"]:
+        not_rewritten(repo, task, path, before)
         return None
     shown = take_proof(repo, task, path, "after")
     if shown["code"]:
         raise Stop(f"The proof fails (exit {shown['code']}):\n{shown['text']}\nKeep working, or: agent task stuck {task['id']} \"WHY\"")
+    not_rewritten(repo, task, path, before)
     return shown
+
+
+def not_rewritten(repo, task, path, before):
+    """A check may rewrite files, such as a lock file. The worker decides once whether that belongs to the work."""
+    written = rewritten(path, before)
+    if not written:
+        return
+    folder = set_apart(repo, task, path, written)
+    with repo.book() as book:
+        current = find(book, task["id"])
+        known = current.get("rewrote", [])
+        current["rewrote"] = sorted({*known, *written})
+    if set(written) - set(known):
+        raise Stop(f"These changed while the check ran, by it or by you: {', '.join(written[:20])}. The new versions are in {folder}, and "
+                   "your copy is as before.\nDo they belong to the work (a lock file, for example)? Then move them back and `git add` them. "
+                   "Either way, run the same `done` again.")
 
 
 def move(repo, task, path, message, base, files, live):

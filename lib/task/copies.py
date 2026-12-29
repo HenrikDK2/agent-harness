@@ -3,6 +3,7 @@
 import contextlib
 import os
 import re
+import shutil
 import sys
 
 from repo import DAY, Stop, dirty, find, git, git_file, names, now
@@ -41,7 +42,7 @@ def save_leftovers(path, name):
         git("read-tree", "HEAD", cwd=path, env=index)
         git("add", "-A", cwd=path, env=index)
         commit = git("commit-tree", git("write-tree", cwd=path, env=index), "-p", "HEAD", "-m", f"Half a {operation}: {name}", cwd=path)
-        git("branch", unused("task/half-merged", path), commit, cwd=path)
+        git("branch", unused("agent-work/half-merged", path), commit, cwd=path)
         git(operation, "reset" if operation == "bisect" else "--abort", cwd=path)
     if dirty(path):
         git("add", "-A", cwd=path)
@@ -49,7 +50,7 @@ def save_leftovers(path, name):
             raise Stop(f"Unsaved work inside {', '.join(left)}, which is a repository of its own")
         git("commit", "-q", "--no-verify", "-m", f"Unfinished: {name}", cwd=path)
         if not git("branch", "--show-current", cwd=path):
-            git("branch", unused("task/leftover", path), cwd=path)
+            git("branch", unused("agent-work/leftover", path), cwd=path)
 
 
 def set_aside(path):
@@ -88,6 +89,18 @@ def prepare(repo, path, revision, keep=True):
     fresh_submodules(repo, path)
 
 
+def set_apart(repo, task, path, files):
+    """Take files that a check or proof wrote out of the copy, so the check sees what main will have. Where they are now."""
+    folder = repo.home / "left-out" / str(task["id"])
+    for name in files:
+        if os.path.lexists(path / name):
+            (folder / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(path / name, folder / name)
+        if not git("cat-file", "-e", f"HEAD:{name}", cwd=path, fine=True).returncode:
+            git("checkout", "-q", "HEAD", "--", name, cwd=path)
+    return folder
+
+
 def fresh_submodules(repo, path):
     """The submodules that the main checkout uses, at the commits this copy names. Only for a copy with nothing unsaved."""
     if (path / ".gitmodules").is_file() and repo.checkout:
@@ -99,7 +112,7 @@ def fresh_submodules(repo, path):
 
 def settle(repo, task, clean=False):
     """Put the task's own branch in its copy. Safe to repeat after a crash at any point."""
-    path, branch = repo.slot(task["slot"]), f"task/{task['id']}"
+    path, branch = repo.slot(task["slot"]), f"agent-work/{task['id']}"
     if (path / ".git").exists() and git("branch", "--show-current", cwd=path, fine=True).stdout.strip() == branch:
         return
     prepare(repo, path, repo.main)

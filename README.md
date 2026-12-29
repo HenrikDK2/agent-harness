@@ -54,7 +54,7 @@ Then tell any agent, in your own words: **"Run `agent task` and do what it print
 | The way of working is the problem | Slow or flaky checks, conflicts, vanished workers and many rejections become a task by themselves, one at a time |
 | You say stop | `agent task pause "..."`. Nothing new starts |
 
-Settings are a few lines in `.agent.toml`. The list, logs and `results.html` are in `.git/agent/`. To turn it off, delete `.agent.toml` and `.git/hooks/reference-transaction`. `daily` is a larger check that runs once a day; what it finds becomes a task.
+Settings are a few lines in `.agent.toml`. The list, logs and `results.html` are in `.git/agent/`. To turn it off, delete `.agent.toml`, `.git/agent/settings.toml` and `.git/hooks/reference-transaction`. `daily` is a larger check that runs once a day; what it finds becomes a task.
 
 ## Skills
 

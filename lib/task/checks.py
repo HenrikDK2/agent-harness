@@ -12,10 +12,12 @@ import subprocess
 import sys
 
 import copies
+from copies import set_apart
 from repo import CONFIG, DEFAULTS, Stop, dirty, event, fault_task, find, git, names, now, read_config, repairing, short
 
 TIMED_OUT = 124
 CANNOT_RUN = (126, 127)     # What a shell answers when the command itself is missing.
+MISSING = re.compile(r"No module named|Cannot find module|command not found|: not found|could not find executable|is not recognized", re.I)
 IMAGE = re.compile(r"[^\s'\"()<>=\[\]]+\.(?:png|jpe?g|webp|gif|svg)\b", re.I)
 PROBLEM = re.compile(r"error|fail|panic|warning|exception|not ok|traceback|fatal|abort|killed|cannot|unable|denied|missing|"
                      r"undefined|unresolved|not found|no module|no such|refused|✗|✘", re.I)
@@ -143,7 +145,7 @@ def check(repo, task, files, cwd, base):
     print("agent task: running the project's check" + (f", usually {usual / 60:.0f} min" if usual > 90 else ""), file=sys.stderr)
     before = set(dirty(cwd))
     code, text, took = check_command(repo, task, config, files, cwd, log)
-    wrote = remember_made(repo, task, cwd, before)
+    remember_made(repo, task, cwd, before)
     with repo.book() as book:
         if not code and any(e.get("state") == state and e["code"] for e in book["events"] if e["kind"] == "check"):
             event(book, "flaky")
@@ -157,21 +159,24 @@ def check(repo, task, files, cwd, base):
         remark(repo, task, nothing_new)
         return None
     # Is it ours, or was main already like this?
-    with repo.lock("base"):
+    with repo.lock("base", task=task):
         clean = repo.slots / "base"
         copies.prepare(repo, clean, base, keep=False)
         print("agent task: the check failed. Checking whether main fails the same way", file=sys.stderr)
         # A name that only the change has would make main look broken.
-        old = stand_ins(clean, files) if "{files}" in config["check"] else files
         code_main, text_main = 0, ""
-        if old or code in CANNOT_RUN:
-            code_main, text_main, _ = check_command(repo, task, config, old, clean, "check-main.log")
+        for choice in range(2):
+            old = stand_ins(clean, files, choice) if "{files}" in config["check"] else files
+            if old or code in CANNOT_RUN:
+                code_main, text_main, _ = check_command(repo, task, config, old, clean, "check-main.log")
+            if not any(name in text_main for name in set(old) - set(files)):
+                break  # Otherwise the stand-in has problems of its own, which could hide those of the new file.
     theirs = problems(text_main, clean)
     new = list(line for _, _, line in ours.values())
     if code_main == TIMED_OUT:
         needs_repair(repo, task, "slow check", f"The check does not finish within {repo.config['timeout_minutes']} minutes, even on {repo.main}, "
                      "so nothing can be checked. Make it faster, or test only what {files} can affect.")
-    elif code in CANNOT_RUN and code_main in CANNOT_RUN:
+    elif code_main and (code in CANNOT_RUN and code_main in CANNOT_RUN or cannot_start(text) and cannot_start(text_main)):
         needs_repair(repo, task, "check cannot run", f"The check cannot run in a fresh copy of {repo.main}, so nothing can be checked: "
                      f"{short(copies.tail(text_main, 2), 200)}\nLet the `check` in {CONFIG} first install or build what git does not hold.")
     elif code_main:
@@ -190,24 +195,31 @@ def check(repo, task, files, cwd, base):
                 return None
             needs_repair(repo, task, "main fails", f"{repo.main} fails its own check without naming a problem, so new problems cannot be told "
                          f"from old ones. It ends with: {short(copies.tail(text_main, 2), 200)}")
+    if wrote := rewritten(cwd, before):
+        folder = set_apart(repo, task, cwd, wrote)
     shown = "\n".join("  " + line[:220] for line in new[:20]) or copies.tail(text)
     return (f"{shown}\nEverything: {repo.home / 'logs' / log}"
-            + (f"\nThe check itself changed: {', '.join(wrote[:10])}. Keep that only if it belongs to the work." if wrote else ""))
+            + (f"\nThese changed while the check ran, and were put back: {', '.join(wrote[:10])}. The new versions are in {folder}" if wrote else ""))
 
 
-def stand_ins(clean, files):
+def cannot_start(text):
+    """A tool that is not installed says so in a few lines. A long output that mentions it comes from a check that did run."""
+    return bool(MISSING.search(text)) and len(text.splitlines()) < 25
+
+
+def stand_ins(clean, files, choice=0):
     """The names main has. For a new file, the nearest one of its kind, so that main's check does the same steps."""
     if all(os.path.lexists(clean / name) for name in files):
         return files
     kinds = {}
     for name in names("ls-files", cwd=clean):
-        kinds.setdefault((os.path.dirname(name), Path(name).suffix), name)
+        kinds.setdefault((os.path.dirname(name), Path(name).suffix), []).append(name)
     found = []
     for name in files:
         folder, kind = os.path.dirname(name), Path(name).suffix
         while not os.path.lexists(clean / name) and folder and (folder, kind) not in kinds:
             folder = os.path.dirname(folder)
-        found.append(name if os.path.lexists(clean / name) else kinds.get((folder, kind)))
+        found.append(name if os.path.lexists(clean / name) else kinds.get((folder, kind), [None])[-choice])
     return list(dict.fromkeys(name for name in found if name))
 
 
@@ -226,14 +238,16 @@ def remark(repo, task, text):
 
 
 def remember_made(repo, task, cwd, before):
-    """New files that a check or proof wrote are left out of the work. Returns the older files it changed."""
-    after = set(dirty(cwd)) - before
-    tracked = set(names("diff", "--name-only", "HEAD", cwd=cwd)) & after
-    if made := after - tracked:
+    """New files that a check or proof wrote are left out of the work."""
+    if made := set(dirty(cwd)) - before - set(rewritten(cwd, before)):
         with repo.book() as book:
             own = find(book, task["id"])
             own["made"] = sorted(made.union(own.get("made", [])))
-    return sorted(tracked)
+
+
+def rewritten(cwd, before):
+    """Files that git knows and that changed since."""
+    return sorted(set(names("diff", "--name-only", "HEAD", cwd=cwd)) - before)
 
 
 def usual_seconds(repo):
@@ -254,7 +268,7 @@ def wait_for_repair(repo, task, fault, text):
     with repo.book() as book:
         dropped = next((each for each in reversed(book["tasks"]) if each.get("fault") == fault), {"state": ""})
         if dropped["state"] == "dropped":
-            copies.put_back(repo, book, task["id"], "asking", finished=find(book, task["id"]).get("said", ""),
+            copies.put_back(repo, book, task["id"], "asking", about=dropped["id"], finished=find(book, task["id"]).get("said", ""),
                             question=f"{text} You dropped the repair, task {dropped['id']}. This work cannot land without it. "
                                      f"Repair it after all (agent task tell {dropped['id']}), or drop this one too?")
     if dropped["state"] == "dropped":

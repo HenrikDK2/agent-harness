@@ -50,7 +50,7 @@ def init(repo, args):
     file = root / CONFIG
     repo.home.mkdir(parents=True, exist_ok=True)
     (repo.home / "main").write_text(repo.main)
-    if not file.exists():
+    if not repo.known:
         guess = guess_check(root)
         file.write_text(f"""# How agents work here. They start with: agent task
 # Must pass before work reaches {repo.main}. Any command. {{files}} becomes the changed files, deleted ones too.
@@ -64,6 +64,7 @@ timeout_minutes = {DEFAULTS['timeout_minutes']}
 # Folders edited straight in the main checkout, for content you watch live.
 direct = []
 """)
+        (repo.home / "settings.toml").write_text(file.read_text())
         print(f"Wrote {file}. " + (f"Its check is `{guess}`." if guess else "It has no check yet: add the command that tests this project."))
         save(repo, root)
     install_hook(repo, root)
@@ -79,13 +80,13 @@ def save(repo, root):
             return
     except Stop as why:
         print(why)
-    print(f"Ask the user to commit {CONFIG}.")
+    print(f"Ask the user to commit {CONFIG} on {repo.main}. It already counts here.")
 
 
 def protect(repo):
     """The hook is not part of a clone, so put it there on first use, and replace an older one."""
     root, hook = repo.checkout or repo.here, repo.home.parent / "hooks" / "reference-transaction"
-    if not (root / CONFIG).exists() or hook.exists() and hook.read_text(errors="replace") == HOOK.replace("MAIN", repo.main):
+    if not repo.known or hook.exists() and hook.read_text(errors="replace") == HOOK.replace("MAIN", repo.main):
         return
     if (not hook.exists() or "agent task" in hook.read_text(errors="replace")) and git_file(root, "hooks/reference-transaction").resolve() == hook.resolve():
         install_hook(repo, root)

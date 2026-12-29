@@ -120,7 +120,9 @@ class Repo:
         """Main's settings, so a task cannot loosen the check that judges it."""
         shown, good = git("show", f"{self.main}:{CONFIG}", fine=True), self.home / "settings.toml"
         file = (self.checkout or self.here) / CONFIG
-        text = shown.stdout if not shown.returncode else file.read_text() if file.is_file() else ""
+        # Until it is committed, the file may be on a branch that nobody has open now.
+        text = shown.stdout if not shown.returncode else (file if file.is_file() else good).read_text() if file.is_file() or good.is_file() else ""
+        self.known = bool(text)
         try:
             found = parse_config(text)
         except Stop as why:
@@ -128,7 +130,7 @@ class Repo:
                 raise
             print(f"agent task: {why}\nUsing the last settings that worked. Fix {CONFIG} on {self.main}.", file=sys.stderr)
             return {**DEFAULTS, **parse_config(good.read_text())}
-        if self.home.is_dir() and (not good.is_file() or good.read_text() != text):
+        if text and self.home.is_dir() and (not good.is_file() or good.read_text() != text):
             good.write_text(text)
         return {**DEFAULTS, **found}
 
@@ -142,8 +144,8 @@ class Repo:
         return int(self.here.name) if inside else None
 
     @contextlib.contextmanager
-    def lock(self, name, busy=""):
-        """One at a time. With `busy`, refuse with that text instead of waiting."""
+    def lock(self, name, busy="", task=None):
+        """One at a time. With `busy`, refuse with that text instead of waiting. The task shows that it is alive meanwhile."""
         self.home.mkdir(parents=True, exist_ok=True)
         with open(self.home / f"{name}.lock", "w") as handle:
             try:
@@ -151,10 +153,25 @@ class Repo:
             except BlockingIOError:
                 if busy:
                     raise Stop(busy) from None
-                if name != "tasks":
-                    print("agent task: waiting for another task to land or be compared with main", file=sys.stderr)
-                fcntl.flock(handle, fcntl.LOCK_EX)
+                if task:
+                    self.wait(handle, task)
+                else:
+                    fcntl.flock(handle, fcntl.LOCK_EX)
             yield
+
+    def wait(self, handle, task):
+        print("agent task: waiting for another task to land or be compared with main", file=sys.stderr)
+        alive = self.home / "logs" / f"running-{task['id']}-waiting"
+        alive.parent.mkdir(exist_ok=True)
+        try:
+            while True:
+                alive.touch()
+                try:
+                    return fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    time.sleep(1)
+        finally:
+            alive.unlink(missing_ok=True)
 
     @contextlib.contextmanager
     def book(self):
