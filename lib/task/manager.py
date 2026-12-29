@@ -244,8 +244,8 @@ def manage(repo, args):
     if repo.unsaved:
         print(f"{CONFIG} has edits that are not on {repo.main}, so they do not count yet. Ask the user to commit them.")
     if book["paused"]:
-        print(f"PAUSED: {book['paused']}\nStart no workers. Finish the steps below, then stop."
-              + ("" if "init --main" in book["paused"] else " They want to go on? agent task resume"))
+        print("PAUSED until step 1 is done. Start no workers." if "init --main" in book["paused"] else
+              f"PAUSED: {book['paused']}\nStart no workers. Finish the steps below, then stop. They want to go on? agent task resume")
     if running:
         print(f"Running: {', '.join(running)}\n  One stopped without `done`, `stuck` or `ask`? Tell it to run one. Is it gone? agent task stuck ID \"WHY\" --ended")
     for number, step in enumerate(steps, 1):
@@ -258,7 +258,7 @@ def next_steps(repo, book):
     """What the manager does now."""
     tasks, folder = book["tasks"], quote(str(repo.checkout or repo.here))
     by = lambda state: [task for task in tasks if task["state"] == state]
-    steps = []
+    steps = [book["paused"]] if "init --main" in book["paused"] else []
     if by("judging") and all(task.get("looked") == len(task["tries"]) for task in by("judging")):
         steps += [f"The judge is looking at {', '.join(str(task['id']) for task in by('judging'))}. Only if that judge is gone, start a new one:\n"
                   f"     Do what this prints: cd {folder} && agent task judge"]

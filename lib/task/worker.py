@@ -258,7 +258,7 @@ def done(repo, args):
         live = live_files(repo, task, args.files, resumed)
         if resumed and (edits := live_edits(repo)) and (new := [name for name in unnamed(repo, task, live) if edits.get(name) != (task.get("live_now") or {}).get(name)]):
             raise Stop("These live files changed since this work was finished:\n  " + "\n  ".join(quote(name) for name in new[:40])
-                       + f'\nYours? agent task done {args.id} "WHAT CHANGED" and every live file of this task, also: {" ".join(map(quote, live))}\n'
+                       + f'\nYours? agent task done {args.id} "WHAT CHANGED" {" ".join(map(quote, [*live, *new]))}\n'
                          f'Someone else\'s? agent task done {args.id} "WHAT CHANGED" {" ".join(map(quote, live))} --others')
         if (left := unnamed(repo, task, live)) and not args.others:
             raise Stop("These live files changed since you began, and you did not name them:\n  " + "\n  ".join(quote(name) for name in left[:40])

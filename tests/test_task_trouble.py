@@ -2202,6 +2202,49 @@ class TroubleTests(TaskCase):
         self.task("done", "1", "Nothing to repair", cwd=slot, who="w2")
         self.assertEqual(self.one()["landed"], [])
 
+    # ---- found by the fourteenth review
+
+    def test_names_of_tests_and_of_builds(self):
+        self.assertEqual(self.python(
+            "from checks import problems\n"
+            "print(len(problems('''▶ error handling\\n    Start 2: error_handling\\n=== PAUSE TestError\\n=== CONT  TestError\\n1/2 p:error_handling OK 0.02s''', '/x')))\n"
+            "print(len(problems('error: cannot build /nix/store/' + 'a1' * 16 + '-t.drv\\nerror: cannot build /nix/store/' + 'b2' * 16 + '-t.drv', '/x')))"), "0\n1\n")
+
+    def test_another_task_that_is_landing_is_no_person(self):
+        self.task("add", "Change a")
+        slot = self.begin()
+        self.write("a.txt", "x\n", slot)
+        with open(self.repo / ".git/agent/landing.lock", "w") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            self.write("a.txt", "half\n")
+            run = self.background("done", "1", "x", cwd=slot, who="w1")
+            self.until(lambda: list((self.repo / ".git/agent/logs").glob("running-1-*")) or run.poll() is not None)
+            self.write("a.txt", "one\n")
+        self.assertIn("is on main", run.communicate()[0])
+
+    def test_the_question_of_the_branch_is_a_step(self):
+        self.task("add", "Change a")
+        self.book(lambda book: book.update(paused="Ask the user, then agent task init --main x"))
+        said = self.task()
+        self.assertIn("1. Ask the user, then", said)
+        self.assertNotIn("Nothing for you to do", said)
+
+    def test_the_command_for_more_live_files_works(self):
+        self.task("add", "Page")
+        slot = self.begin()
+        self.write("content/p.txt", "page\n")
+        self.write("a.txt", "x\n", slot)
+        self.write("a.txt", "draft\n")
+        self.task("done", "1", "x", "content/p.txt", cwd=slot, who="w1", code=1)
+        self.git("checkout", "-q", "a.txt")
+        self.task()
+        slot = self.begin(1, "w2")
+        self.write("content/other.txt", "more\n")
+        said = self.task("done", "1.2", cwd=slot, who="w2", code=1)
+        command = said.partition("Yours? agent ")[2].splitlines()[0]
+        self.call(["sh", "-c", f"{AGENT} {command}"], slot, "w2", 0)
+        self.assertEqual(self.git("show", "main:content/other.txt", "main:content/p.txt"), "more\npage\n")
+
 
 if __name__ == "__main__":
     unittest.main()

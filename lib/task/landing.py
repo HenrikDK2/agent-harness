@@ -217,7 +217,7 @@ def attempt(repo, task, path, message, live, locked=False):
         if not task["proof"] and not task.get("by_people"):
             raise Stop(f"Nothing changed in {path}. Did you edit somewhere else? Make the change there, and undo the other one if it was surely yours.\n"
                        f'Already fine without changes? Show it: agent task proof {called(task)} "COMMAND", then `done` again.')
-    wait_for_people(repo, task, message, live, files)
+    wait_for_people(repo, task, message, live, files, locked)
     try:
         with with_live_files(repo, path, live):
             now = blobs(path, live)
@@ -380,7 +380,7 @@ def in_use(folder, name):
     return os.path.lexists(file)
 
 
-def wait_for_people(repo, task, message, live, files):
+def wait_for_people(repo, task, message, live, files, locked=True):
     """The files that are unsaved in the main checkout, but already exactly what this task makes of them. Nothing else may be in the way."""
     path, same = repo.slot(task["slot"]), {}
     for _ in range(20):  # Another git command usually needs only a moment.
@@ -392,6 +392,9 @@ def wait_for_people(repo, task, message, live, files):
         if waits or not busy.startswith("git is busy"):
             break
         time.sleep(0.25)
+    if (waits or busy) and not locked:  # Maybe it is another task that is landing right now.
+        with repo.lock("landing", task=task):
+            return wait_for_people(repo, task, message, live, files)
     if waits or busy:
         hold(repo, task, message, live, waits, busy)
     return same

@@ -83,11 +83,11 @@ timeout_minutes = {DEFAULTS['timeout_minutes']}
 direct = []
 """)
         (repo.home / "settings.toml").write_text(file.read_text())
-        print(f"Wrote {file}. " + (f"Its check is `{guess}`." if guess else "It has no check yet: add the command that tests this project, and commit that."))
+        print(f"Wrote {file}. " + (f"Its check is `{guess}`." if guess else "It has no check yet. A worker gets the task to find one."))
         save(repo, root)
         if (branch := git("branch", "--show-current", cwd=repo.here)) not in ("", repo.main):
             with repo.book() as book:
-                book["paused"] = (f"work would go to {repo.main}, but {branch} is open. Ask the user which one it should be, then run "
+                book["paused"] = (f"Finished work would go to {repo.main}, but {branch} is open. Ask the user which one it should be, then run "
                                   f"agent task init --main {branch}   or   agent task init --main {repo.main}")
             print(f"Paused: {book['paused']}")
     elif branch and file.is_file() and git("cat-file", "-e", f"{repo.main}:{CONFIG}", fine=True).returncode:
