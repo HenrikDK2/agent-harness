@@ -30,7 +30,7 @@ agent task proof ID ["CMD"]                show how it is now. Run it after ever
 agent task done ID "WHAT CHANGED" [FILE...] [--others]   check it and put it on main
 agent task judge [ID yes|no "ISSUE"... --checked "WHAT YOU LOOKED AT"]
 agent task told ID...                      you compared it yourself and told the user
-agent task stuck ID "WHY"                  give up this try. Your work is kept
+agent task stuck ID "WHY" [--ended]        give up this try. Your work is kept. --ended: its worker is gone
 agent task ask ID "QUESTION"               only the user can decide this
 agent task tell ID "USER'S WORDS"          an answer, a correction, or "still wrong"
 agent task drop ID "USER'S WORDS"          the user no longer wants it
@@ -75,7 +75,7 @@ def parser():
     made.add_argument("issues", nargs="*")
     made.add_argument("--checked")
     command("told", told).add_argument("ids", nargs="+")
-    command("stuck", stuck, "id", "words")
+    command("stuck", stuck, "id", "words").add_argument("--ended", action="store_true")
     command("ask", ask, "id", "words")
     command("tell", tell, "id", "words")
     command("drop", drop, "id", "words")

@@ -124,12 +124,27 @@ def settle(repo, task, clean=False):
     fresh_submodules(repo, path)
 
 
+def own_branch(task, path):
+    """Agents like to make branches. Whatever they are on, the work belongs to the task's branch."""
+    branch = f"agent-work/{task['id']}"
+    if git("branch", "--show-current", cwd=path) == branch or unfinished(path):
+        return
+    if not git("rev-parse", "-q", "--verify", f"refs/heads/{branch}", cwd=path, fine=True).returncode:
+        if git("merge-base", "--is-ancestor", branch, "HEAD", cwd=path, fine=True).returncode:
+            git("branch", unused(f"{branch}-before", path), branch, cwd=path)
+        git("branch", "-f", branch, "HEAD", cwd=path)
+        git("checkout", "-q", "--ignore-other-worktrees", branch, cwd=path)
+    else:
+        git("checkout", "-q", "-b", branch, cwd=path)
+
+
 def release(repo, task):
     """Free the copy. The unfinished work stays on the task's branch."""
     path = repo.slot(task["slot"]) if task.get("slot") else None
     task["slot"] = None
     if path and (path / ".git").exists():
         try:
+            own_branch(task, path)
             save_leftovers(path, f"task {task['id']}")
             git("checkout", "-q", "--detach", cwd=path)
         except Stop:

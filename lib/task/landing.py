@@ -32,8 +32,8 @@ def live_edits(repo):
     return blobs(repo.checkout, dirty(repo.checkout, *repo.config["direct"])) if repo.checkout and repo.config["direct"] else {}
 
 
-def live_files(repo, task, given):
-    """The files under the live folders that this task changed, from the names the worker gave."""
+def live_files(repo, task, given, resumed=False):
+    """The files under the live folders that this task changed, from the names the worker gave, now or before it had to wait."""
     if given and not repo.checkout:
         raise Stop(f"{repo.main} is not checked out anywhere, so it has no files to name.")
     found = []
@@ -59,6 +59,10 @@ def live_files(repo, task, given):
                 task.setdefault("by_people", []).append(name)  # Committed since the task began, by the user or with another task.
                 continue
             raise Stop(f"{name} has no changes in {repo.checkout}. Did you undo them yourself? Then leave that name out.")
+        if resumed and (saved := (task.get("blobs") or {}).get(name)) and blobs(repo.checkout, [name])[name] != saved:
+            raise Stop(f"{name} was changed again while this work waited, maybe by someone who is not done. The version of this task: git show {saved[1]}\n"
+                       f"Compare. When all of it may land: agent task done {task['id']} \"WHAT CHANGED\" {shlex.quote(name)} (and the other files). "
+                       f'Not sure? agent task ask {task["id"]} "..."')
         if blobs(repo.checkout, [name])[name] == (task.get("live") or {}).get(name):
             raise Stop(f"{name} has not changed since this task began. Those edits are someone else's.")
         found.append(name)
@@ -195,6 +199,7 @@ def verify(repo, task, path, files, base):
         return None
     shown = take_proof(repo, task, path, "after")
     if shown["code"]:
+        set_apart(repo, task, path, rewritten(path, before))
         raise Stop(f"The proof fails (exit {shown['code']}):\n{shown['text']}\nKeep working, or: agent task stuck {task['id']} \"WHY\"")
     not_rewritten(repo, task, path, before)
     return shown
@@ -216,6 +221,14 @@ def not_rewritten(repo, task, path, before):
                    "Either way, run the same `done` again.")
 
 
+def heard(repo, task):
+    """What the user said since the worker last looked, once."""
+    with repo.book() as book:
+        current = find(book, task["id"])
+        new, current["read"] = current["words"][current.get("read", 0):], len(current["words"])
+    return "The user has said more since you began:\n  " + "\n  ".join(new) + "\nDo that too, or instead, then run `done` again." if new else ""
+
+
 def move(repo, task, path, message, base, files, live):
     """Put one commit on main. False when main moved meanwhile."""
     if git("rev-parse", repo.main, cwd=path) != base:
@@ -224,6 +237,8 @@ def move(repo, task, path, message, base, files, live):
         current = find(book, task["id"])
         if current["state"] != "running" or len(current["tries"]) != len(task["tries"]):
             raise Stop(f"Task {task['id']} is {current['state']} now, so nothing was put on {repo.main}. Report that and stop.")
+    if new := heard(repo, task):
+        raise Stop(new)
     if not files and not live:
         return True
     wait_for_people(repo, task, message, list(live), files)

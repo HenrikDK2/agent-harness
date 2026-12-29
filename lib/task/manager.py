@@ -8,7 +8,7 @@ from checks import TIMED_OUT, keep_pictures
 from copies import last_sign, release
 from judge import evidence
 from landing import in_the_way, unnamed
-from repo import CONFIG, DAY, Stop, event, failures, fault_task, find, first_in_line, git, me, new_task, now, short, words_from
+from repo import CONFIG, DAY, Stop, ago, event, failures, fault_task, find, first_in_line, git, me, new_task, now, short, words_from
 from setup import init, protect
 from worker import SILENT, brief, locked, still_unsaved
 
@@ -58,8 +58,13 @@ def tell(repo, args):
             event(book, "user rejected", task=task["id"])
         # The next judge starts over, with the user's words. The worker still gets what the last one found.
         task.update(helped=now(), issues=[], still=(task["issues"] or [task.get("still", [])])[-1])
+        if repair := find(book, task["about"]) if was == "asking" and task.get("about") else None:
+            repair["words"].append(f"The user wants it after all: {words}")
+            repair.update(state="open", told=False, helped=now(), sent=0)
+            first_in_line(book, repair)
+            task.update(about=None, needs=[*task["needs"], repair["id"]])
         if was != "running":
-            task.update(state="open", told=False, question="", finished="", sent=0)
+            task.update(state="open", told=False, question="", finished=task.get("finished", "") if was == "asking" else "", sent=0)
             first_in_line(book, task)
         for other in book["tasks"]:
             if other["state"] == "asking" and other.get("about") == task["id"]:  # Its question was about this repair.
@@ -211,6 +216,7 @@ def manage(repo, args):
                 task.update(state="open", sent=0)
                 first_in_line(book, task)
         steps = next_steps(repo, book)
+        running = [f"{task['id']} (last sign of life {ago(last_sign(repo, task))} ago)" for task in book["tasks"] if task["state"] == "running"]
         states = [task["state"] for task in book["tasks"] if not task.get("told")]
     print("Were you told to start or judge a task? Then run only that command. Otherwise:\n\nYOU ARE THE MANAGER. You never edit, build or search code. Workers do that.\n\n"
           "FIRST, did the user just write something? Write it down before anything else, in their words, then run `agent task` again:\n"
@@ -221,12 +227,14 @@ def manage(repo, args):
     print("\nNow: " + (", ".join(counts) or ("nothing open" if book["tasks"] else "no tasks yet")))
     if book["paused"]:
         print(f"PAUSED by the user: {book['paused']}\nStart no workers. Finish the steps below, then stop.")
+    if running:
+        print(f"Running: {', '.join(running)}\n     A worker ended without `done`, `stuck` or `ask`? Tell it to run one of them. Is it gone? agent task stuck ID \"WHY\" --ended")
     for number, step in enumerate(steps, 1):
         print(f"\n{number}. {step}")
     if any("Start a new worker" in step for step in steps):
         print("\n(You cannot start agents? Then run the worker's command yourself, and let another agent judge.)")
     print("\n" + ("Do all steps now, in one go, then" if steps else "Nothing for you to do. So")
-          + " end your turn. No waiting or polling. Run `agent task` again when a worker or the user writes.\n"
+          + " end your turn. No waiting or polling. Run `agent task` again when a worker, the judge or the user writes.\n"
           "A worker's report is a claim. Only what is accepted, and what you then compared yourself, is done.")
 
 
@@ -249,7 +257,7 @@ def next_steps(repo, book):
         steps += ["Ask the user all of these in one message, then: agent task tell ID \"ANSWER\"\n"
                   + "\n".join(f"     {task['id']}: {task['question']}" for task in by("asking"))]
     if by("held"):
-        steps += ["Tell the user once: finished work waits until this is committed or cleared up. It continues by itself after that.\n"
+        steps += ["Tell the user once: finished work waits until this is committed or cleared up. Ask them to write to you then, and run `agent task`.\n"
                   + "\n".join(f"     {task['id']}: {task['reason']}" for task in by("held"))]
     closed = {task["id"] for task in tasks if task["state"] in ("accepted", "dropped")}
     ready = [task for task in by("open") if closed.issuperset(task["needs"])]

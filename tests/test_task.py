@@ -132,7 +132,7 @@ class TaskTests(TaskCase):
         self.git("add", "-A")
         self.git("commit", "-qm", "rust")
         self.assertIn("cargo test", self.task("add", "Anything"))
-        self.assertIn('check = "cargo test --quiet"', (self.repo / ".agent.toml").read_text())
+        self.assertIn('check = "cargo test --quiet --no-fail-fast"', (self.repo / ".agent.toml").read_text())
 
     def test_a_failing_proof_does_not_land(self):
         self.task("add", "Make a say fixed", "--proof", "grep fixed a.txt")

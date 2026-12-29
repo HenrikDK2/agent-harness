@@ -1104,6 +1104,121 @@ class TroubleTests(TaskCase):
         self.task("add", "move the button from left to right")
         self.task("add", "move the button from right to left")
 
+    # ---- found by the sixth review
+
+    def test_a_worker_that_just_ends(self):
+        self.task("add", "Change a")
+        slot = self.begin()
+        self.write("a.txt", "half\n", slot)
+        self.assertIn("Running: 1 (last sign of life 0 min ago)", self.task(who="m"))
+        self.assertIn("not from a worker's copy", self.task("stuck", "1", "x", "--ended", cwd=slot, who="w2", code=1))
+        self.task("stuck", "1", "it stopped", "--ended", who="m")
+        self.assertIn("by an earlier worker: a.txt", self.task("start", "1", who="w2"))
+        self.assertNotIn("Earlier tries failed", self.task(who="w2"))
+
+    def test_files_rewritten_before_a_failing_proof(self):
+        self.config('check = "echo CHECK > b.txt"\n')
+        self.task("add", "Change a", "--proof", "echo PROOF > check.sh; grep good a.txt")
+        slot = self.begin()
+        self.assertIn("The proof rewrote check.sh", self.task("proof", "1", cwd=slot, who="w1"))
+        self.write("a.txt", "bad\n", slot)
+        self.assertIn("The proof fails", self.task("done", "1", "x", cwd=slot, who="w1", code=1))
+        self.write("a.txt", "good\n", slot)
+        self.assertIn("changed while the check ran", self.task("done", "1", "x", cwd=slot, who="w1", code=1))
+        self.task("done", "1", "x", cwd=slot, who="w1")
+        self.assertEqual(self.git("show", "--format=", "--name-only").split(), ["a.txt"])
+
+    def test_waiting_live_work_that_others_changed(self):
+        self.task("add", "Both")
+        slot = self.begin()
+        self.write("a.txt", "agent\n", slot)
+        self.write("content/song.txt", "la\n")
+        self.write("a.txt", "typing\n")
+        self.task("done", "1", "Both", "content/song.txt", cwd=slot, who="w1", code=1)
+        self.write("a.txt", "one\n")
+        self.write("content/song.txt", "la\nhalf done by someone else\n")
+        self.task()
+        slot = self.begin(1, "w2")
+        self.assertIn("changed again while this work waited", self.task("done", "1", cwd=slot, who="w2", code=1))
+        self.task("done", "1", "Both", "content/song.txt", cwd=slot, who="w2")
+
+    def test_repairs_are_checked_without_committed_settings(self):
+        self.git("rm", "-q", "--cached", ".agent.toml")
+        self.write(".gitignore", ".*\n")
+        self.git("add", "-f", ".gitignore")
+        self.git("commit", "-qm", "settings stay here")
+        self.write(".agent.toml", 'check = "sh check.sh {files}"\ndaily = "x"\n')
+        self.task()
+        slot = self.begin()
+        self.write("a.txt", "bug\n", slot)
+        self.assertIn("breaks something", self.task("done", "1", "x", cwd=slot, who="w1", code=1))
+
+    def test_yes_to_a_dropped_repair(self):
+        self.config('check = "./missing"\n')
+        self.task("add", "Change a")
+        slot = self.begin()
+        self.write("a.txt", "x\n", slot)
+        self.task("done", "1", "x", cwd=slot, who="w1", code=1)
+        self.task("drop", "2", "leave it")
+        self.task("done", "1", cwd=self.begin(1, "w2"), who="w2", code=1)
+        self.task("tell", "1", "yes, repair it")
+        one, two = self.one(1), self.one(2)
+        self.assertEqual((one["state"], one["finished"], two["state"]), ("open", "x", "open"))
+        self.assertIn("task start 2", self.task())
+
+    def test_new_words_during_the_check(self):
+        self.config('check = "sleep 1"\n')
+        self.task("add", "Change a")
+        slot = self.begin()
+        self.write("a.txt", "x\n", slot)
+        run = self.background("done", "1", "x", cwd=slot, who="w1")
+        self.until(lambda: list((self.repo / ".git/agent/logs").glob("running-1-*")))
+        self.task("tell", "1", "No! Do not change a")
+        self.assertIn("No! Do not change a", run.communicate()[0])
+        self.assertEqual((self.repo / "a.txt").read_text(), "one\n")
+
+    def test_an_old_failure_that_says_not_found(self):
+        self.config('check = "echo bug: config: not found; exit 1"\n')
+        self.task("add", "Change a")
+        slot = self.begin()
+        self.write("a.txt", "x\n", slot)
+        self.task("done", "1", "x", cwd=slot, who="w1")
+
+    def test_a_worker_makes_its_own_branch(self):
+        self.task("add", "Change a")
+        slot = self.begin()
+        self.git("switch", "-qc", "fix-a", cwd=slot)
+        self.write("a.txt", "half\n", slot)
+        self.git("commit", "-qam", "half", cwd=slot)
+        self.task("stuck", "1", "no idea", cwd=slot, who="w1")
+        self.assertEqual(self.git("show", "agent-work/1:a.txt"), "half\n")
+        slot = self.begin(1, "w2")
+        self.git("switch", "-qc", "fix-b", cwd=slot)
+        self.write("a.txt", "whole\n", slot)
+        self.assertNotIn("NOT on main", self.task("done", "1", "x", cwd=slot, who="w2"))
+        self.assertEqual((self.repo / "a.txt").read_text(), "whole\n")
+
+    def test_personal_git_settings(self):
+        self.git("config", "merge.ff", "only")
+        self.git("config", "commit.gpgsign", "true")
+        self.git("config", "gpg.program", "false")
+        self.task("add", "Change a")
+        slot = self.begin()
+        self.write("a.txt", "x\n", slot)
+        self.git("-c", "commit.gpgsign=false", "commit", "-qm", "main moves", "--allow-empty")
+        self.task("done", "1", "x", cwd=slot, who="w1")
+
+    def test_first_use_on_another_branch_with_npms_example_test(self):
+        (self.repo / ".agent.toml").unlink()
+        (self.repo / ".git/agent/settings.toml").unlink(missing_ok=True)
+        self.write("package.json", '{"scripts": {"test": "echo \\"Error: no test specified\\" && exit 1"}}')
+        self.git("add", "-A")
+        self.git("commit", "-qm", "js")
+        self.git("checkout", "-qb", "dev")
+        said = self.task("init")
+        self.assertIn("no check yet", said)
+        self.assertIn("Work will go to main, not to dev", said)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -15,6 +15,7 @@ import time
 CONFIG = ".agent.toml"
 DEFAULTS = {"check": "", "daily": "", "workers": 4, "timeout_minutes": 30, "direct": [], "main": ""}
 DAY = 24 * 3600
+PLAIN = ("-c", "merge.ff=true", "-c", "commit.gpgsign=false")   # Personal settings that would stop or change what happens here.
 
 
 class Stop(Exception):
@@ -23,7 +24,7 @@ class Stop(Exception):
 
 def git(*args, cwd=None, fine=False, env=None, given=None):
     """What git printed. With `fine`, the finished process instead, whatever its exit code."""
-    run = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, errors="surrogateescape", input=given,
+    run = subprocess.run(["git", *PLAIN, *args], cwd=cwd, capture_output=True, text=True, errors="surrogateescape", input=given,
                          env={**os.environ, "AGENT_TASK": "1", "GIT_LITERAL_PATHSPECS": "1", **(env or {})})
     if fine:
         return run

@@ -17,7 +17,8 @@ from repo import CONFIG, DEFAULTS, Stop, dirty, event, fault_task, find, git, na
 
 TIMED_OUT = 124
 CANNOT_RUN = (126, 127)     # What a shell answers when the command itself is missing.
-MISSING = re.compile(r"No module named|Cannot find module|command not found|: not found|could not find executable|is not recognized", re.I)
+MISSING = re.compile(r"No module named|Cannot find module|command not found|\bsh: .*: not found|executable file not found|is not recognized", re.I)
+RAN = re.compile(r"\b(\d+ (passed|failed|tests?)|FAIL|FAILED|PASS)\b")
 IMAGE = re.compile(r"[^\s'\"()<>=\[\]]+\.(?:png|jpe?g|webp|gif|svg)\b", re.I)
 PROBLEM = re.compile(r"error|fail|panic|warning|exception|not ok|traceback|fatal|abort|killed|cannot|unable|denied|missing|"
                      r"undefined|unresolved|not found|no module|no such|refused|✗|✘", re.I)
@@ -134,7 +135,7 @@ def check(repo, task, files, cwd, base):
     config = repo.config
     with repo.book() as book:
         repair = repairing(book, task)
-    if repair:  # It may have to change the check itself. The judge is told.
+    if repair and (cwd / CONFIG).is_file():  # It may have to change the check itself. The judge is told.
         config = {**DEFAULTS, **read_config(cwd / CONFIG)}
     remark(repo, task, "" if config["check"] else "This project has no check, so nothing was tested.")
     if not config["check"]:
@@ -204,7 +205,7 @@ def check(repo, task, files, cwd, base):
 
 def cannot_start(text):
     """A tool that is not installed says so in a few lines. A long output that mentions it comes from a check that did run."""
-    return bool(MISSING.search(text)) and len(text.splitlines()) < 25
+    return bool(MISSING.search(text)) and not RAN.search(text) and len(text.splitlines()) < 25
 
 
 def stand_ins(clean, files, choice=0):
@@ -270,7 +271,7 @@ def wait_for_repair(repo, task, fault, text):
         if dropped["state"] == "dropped":
             copies.put_back(repo, book, task["id"], "asking", about=dropped["id"], finished=find(book, task["id"]).get("said", ""),
                             question=f"{text} You dropped the repair, task {dropped['id']}. This work cannot land without it. "
-                                     f"Repair it after all (agent task tell {dropped['id']}), or drop this one too?")
+                                     "Repair it after all, or drop this one too?")
     if dropped["state"] == "dropped":
         raise Stop(f"{text}\nThe user dropped the repair of that, so the user is asked. Your work is kept. Report and stop.")
     with repo.book() as book:

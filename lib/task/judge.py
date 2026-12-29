@@ -17,7 +17,7 @@ def judge(repo, args):
         for task in waiting:
             task["looked"] = len(task["tries"])
     if not waiting:
-        print("Nothing to judge. Stop here.")
+        print("Nothing to judge. Report your verdicts to the manager, if you gave any, and stop.")
         return
     print("You are the judge. Trust pictures, output and the running result, never the report. Judge only what is listed.\n")
     for task in waiting:
@@ -41,7 +41,7 @@ def verdict(repo, args):
             answer(repo, book, task, args)
     if refused:
         raise Stop("Someone who worked on it cannot judge it. Report that to the manager and stop.")
-    print(f"Task {task['id']}: {args.verdict}. More waiting? agent task judge")
+    print(f"Task {task['id']}: {args.verdict}. More waiting? agent task judge. None? Report your verdicts to the manager and stop.")
 
 
 def answer(repo, book, task, args):
