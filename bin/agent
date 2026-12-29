@@ -12,6 +12,7 @@ usage() {
         '  read FILE [A-B] | read FILE:A-B OTHER:C-D' \
         '  find REGEX [PATH...] [-i -F -w -l -u -C N -g GLOB]' \
         '  outline FILE...' \
+        '  task                 work without supervision: what to do now' \
         '  workflows [list]' \
         '  harness guard' \
         '  harness check [DIR]' \
@@ -1482,6 +1483,9 @@ case $cmd in
         done
         [ "$found" -eq 1 ] || echo "agent: no workflows found in $wf_dir" >&2
         exit 0
+        ;;
+    task)
+        exec python3 -IB "$(harness_root)/lib/task.py" "$@"
         ;;
     harness)
         exec python3 -IB "$(harness_root)/lib/harness.py" "$@"

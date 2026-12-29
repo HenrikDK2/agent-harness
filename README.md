@@ -4,6 +4,7 @@ Minimal rules, cache hygiene, and bounded lookup CLI for coding agents.
 
 - **[`AGENTS.md`](AGENTS.md)**: compact self-contained ruleset (≤ 1,000 chars) covering tool enforcement, tiered model selection (no hardcoded model names), cache hygiene, docs/API standards, performance benchmarking, and engineering discipline.
 - **[`bin/agent`](bin/agent)**: bounded `files`, `read`, `find`, and `outline` (400 lines / 8,000 bytes), plus `agent harness guard` (`PreToolUse` Bash hook blocking raw `cat`/`head`/`tail`/`sed -n`/`grep`/`rg`/`git grep`/Python file readers), `agent harness check` (flags stray scratch files, `time.sleep` in tests, and newly invented env vars), and `agent harness doctor`.
+- **[`agent task`](lib/task.py)**: work without supervision, in any language. See below.
 - **[`cloud-setup.sh`](cloud-setup.sh)**: installs `agent` on `PATH`, enables `agent harness guard` + compaction window in Claude Code, and inlines `AGENTS.md` into `~/.claude/CLAUDE.md`, `~/.gemini/GEMINI.md`, and `$CODEX_HOME/AGENTS.md` for turn-0 loading.
 - **[`.codex/config.toml`](.codex/config.toml)**: Codex compaction/cache window settings.
 - **[`skills/grill-me/SKILL.md`](skills/grill-me/SKILL.md)**: `/grill-me` skill for talking through ideas and design decisions one sharp question at a time.
@@ -17,11 +18,44 @@ agent find -e 'fn render' -e 'fn draw' src -g '*.rs'
 agent outline src/lib.rs src/main.rs
 agent read src/lib.rs 12-36 80-95
 agent read src/lib.rs:12-36 src/main.rs:1-20
+agent task
 agent workflows
 agent harness guard
 agent harness check
 agent harness doctor
 ```
+
+## Work without supervision
+
+`agent task` is the only command to remember. It always prints the exact next step for whoever runs it.
+
+```sh
+cd my-project
+agent task init                 # once: writes .agent.toml and stops agents from changing main directly
+```
+
+Then tell any agent, in your own words: **"Run `agent task` and do what it prints. I want ..."**
+
+| Who | Does | Cannot |
+| --- | --- | --- |
+| Manager | Writes down your words, starts workers, checks every accepted result against your words before telling you | Count a worker's report as done |
+| Worker | One task in its own copy of the code. Shows the problem, fixes it, shows it again, lands it | Reach main with a new problem or a failing proof |
+| Judge | One shared agent. Lists every issue in one pass, after the work has landed, so nobody waits | Judge its own work, or raise old issues late |
+
+**When things go wrong**
+
+| What happens | What `agent task` does |
+| --- | --- |
+| An agent stops, crashes or loses its memory | The list is on disk. `agent task` prints where it was. After two silent hours another worker continues the same work |
+| The same thing fails twice | Demands a written reason and a new approach, and asks for a stronger model |
+| It fails four times | Refuses more tries until the missing part exists as its own task, or you choose |
+| Only you can decide | Asks you everything in one message. Other work continues |
+| You say it is still wrong | `agent task tell ID "..."` reopens it, first in line |
+| Main was already broken | Blames a change only for new problems, and adds a task to repair main |
+| The way of working is the problem | Slow or flaky checks, conflicts, vanished workers and many rejections become a task by themselves, one at a time |
+| You say stop | `agent task pause "..."`. Nothing new starts |
+
+Settings are four lines in `.agent.toml`. The list, logs and `results.html` are in `.git/agent/`. To turn it off, delete `.agent.toml` and `.git/hooks/reference-transaction`.
 
 ## Reusable evaluation suite (2 + 2 agents)
 

@@ -29,6 +29,7 @@ cat > "$HOME/.claude/settings.json" <<EOF
   "disableClaudeAiConnectors": true,
   "enableArtifact": false,
   "enableWorkflows": false,
+  "attribution": { "commit": "", "pr": "" },
   "autoCompactWindow": 400000,
   "env": { "CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH": "2" },
   "hooks": {
