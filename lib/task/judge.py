@@ -77,15 +77,15 @@ def only_known(task, issues):
     if late:
         raise Stop(f"This is a second look. Begin each issue with the number of an earlier one (1 to {count}), or `broke:` if "
                    "the new change caused it.\nAnything else was there before. Add it as its own task instead:\n"
-                   + "\n".join(f"  agent task add {quote(issue)}" for issue in late))
+                   + "\n".join(f"  agent task add {quote(issue)}" for issue in late)
+                   + "\nThen answer about this task again: `no` with the issues that are left, or `yes` when none is.")
 
 
 def in_full(issue, earlier):
     """`2 is still there` says nothing to the next worker, so add what 2 was."""
     if not (number := re.match(r"(\d+)[\s.:)-]*", issue)):
         return issue
-    was = earlier[int(number[1]) - 1]
-    return f"{issue[number.end():] or 'still wrong'} (was: {was.partition(' (was: ')[2] or was + ')'}"
+    return f"{issue[number.end():] or 'still wrong'} (was: {earlier[int(number[1]) - 1]})"
 
 
 def evidence(task):

@@ -113,7 +113,7 @@ def start(repo, args):
         if not same:
             task["live_now"] = live_edits(repo)
         stashes = git("stash", "list", "--format=%H").split()
-        task.setdefault("stashes", stashes)
+        task["stashes"] = task.get("stashes", stashes) if same else stashes
     try:
         with repo.lock(f"done-{task['slot']}", busy=IN_USE.format(key)):
             settle(repo, task, clean, same)
@@ -208,12 +208,12 @@ def proof(repo, args):
             raise Stop(f'Say how to see it: agent task proof {task["id"]} "COMMAND"')
         first = task["before"] is None and task["state"] in ("running", "open")
     # Never where people work, as a proof may write files. A worker's runs in its copy with the live edits on top, as it will be on main.
-    late, live, folder = False, [], repo.slot(task["slot"]) if running else repo.slots / "base"
+    late, live, folder = first and bool(task["landed"]), [], repo.slot(task["slot"]) if running else repo.slots / "base"
     if running:
         if repo.is_free(f"done-{folder.name}"):
             tidy(folder)
         mine_now = dirty(folder)
-        late = first and bool(task["landed"] or mine_now or names("diff", "--name-only", f"{repo.main}...HEAD", cwd=folder))
+        late = late or first and bool(mine_now or names("diff", "--name-only", f"{repo.main}...HEAD", cwd=folder))
         live = [name for name in unnamed(repo, task, []) if name not in mine_now]
     with repo.lock(f"done-{folder.name}", busy=IN_USE.format(task["id"])) if running else repo.lock("base"):
         if not running:
@@ -273,6 +273,7 @@ def done(repo, args):
         shown = land(repo, task, path, message, live)
         with repo.book() as book:
             task = find(book, key)
+            dropped = task["state"] == "dropped"  # In the moment when it landed.
             commits = landed(repo, task)
             files = landed_files(repo, commits)
             task["kept"] = ""
@@ -281,7 +282,7 @@ def done(repo, args):
             left_out = [name for name in left_out if name not in files] + [name for name in task.get("skipped", []) if name in ignored(path)]
             head = git("rev-parse", "HEAD", cwd=path)
             release(repo, task)
-            task.update(state="judging", left_out=left_out[:20], empty=not landed(repo, task, since=task["tries"][-1]["at"]), left=left[:20], files=[], blobs={}, rewrote=[], after=shown, message=message, seen=now(), landed=commits, made=[], told_made=[], choose=[],
+            task.update(state="dropped" if dropped else "judging", left_out=left_out[:20], empty=not landed(repo, task, since=task["tries"][-1]["at"]), left=left[:20], files=[], blobs={}, rewrote=[], after=shown, message=message, seen=now(), landed=commits, made=[], told_made=[], choose=[],
                         finished="", check_changed=sorted(set(checking_files(repo, files))))
             for name in ("live", "ignored", "skipped", "stashes"):
                 task.pop(name, None)
@@ -294,7 +295,9 @@ def done(repo, args):
             git("branch", "-m", f"agent-work/{key}", late, cwd=repo.home, fine=True)
             print(f"NOT on {repo.main}: files that changed while `done` was running. They are on branch {late}: "
                   + short(", ".join(names("diff", "--name-only", head, tip, cwd=repo.home)), 300))
-    print(f"Task {key} is on {repo.main}: {' '.join(commits) or 'no files changed'}. The judge looks at it later.")
+    print(f"Task {key} is on {repo.main}: {' '.join(commits) or 'no files changed'}. "
+          + (f"But the user dropped it at that moment. Say so in your report. Unwanted there too? agent task add \"Undo {' '.join(commits)}\"" if dropped
+             else "The judge looks at it later."))
     if left_out:
         print(f"Not on {repo.main}, as git ignores them, or as they were written while the check or proof ran: {short(', '.join(left_out), 300)}. "
               f"The last kind is in {repo.home / 'left-out' / str(key)}")
@@ -370,7 +373,8 @@ def give_back(repo, args, state):
         if repo.worker_slot and task["slot"] != repo.worker_slot or task["state"] == "running" and not_yours(book, task, args.id):
             raise Stop(f"Task {task['id']} is not yours.")
         task["kept"] = ""
-        live = unnamed(repo, task, []) if task["state"] == "running" else []
+        ran = task["state"] == "running"
+        live = unnamed(repo, task, []) if ran else []
         release(repo, task)
         saved = task["kept"] or f"branch agent-work/{task['id']}"
         task.update(state=state, finished="")
@@ -384,5 +388,8 @@ def give_back(repo, args, state):
             event(book, "stuck", task=task["id"])
     if live:
         print(still_unsaved(repo, live))
+    if not ran:
+        print("Saved. Were you told to start this task? Then report and stop. The manager runs: agent task")
+        return
     print(f"Saved. The work so far is in {saved}. "
           + ("Others continue while the user decides." if state == "asking" else "Someone will take a new approach.") + " Report and stop.")

@@ -368,7 +368,8 @@ def in_the_way(repo, files):
         busy = f"git is busy there, or was cut off and left {lock}"
     if tracked and git("config", "core.ignorecase", cwd=repo.checkout, fine=True).stdout.strip() == "true":
         tracked = tracked.union(name for name in files if name.lower() in {each.lower() for each in tracked})
-    return [name for name in files if name in unsaved or name not in tracked and in_use(repo.checkout, name)], busy
+    replaced = lambda name: any(str(each) in tracked and (repo.checkout / each).is_symlink() for each in Path(name).parents)  # A link becomes a folder.
+    return [name for name in files if name in unsaved or name not in tracked and not replaced(name) and in_use(repo.checkout, name)], busy
 
 
 def in_use(folder, name):

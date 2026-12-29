@@ -329,7 +329,7 @@ def fault_task(book, name, text):
         rounds = [each for each in task["tries"] if each.get("back")] if name != "daily" and now() - task.get("closed", 0) < DAY else None
         tries = [] if rounds is None else [*rounds, {"who": "", "at": now(), "why": "", "back": True, "failed": f"accepted, but it came back: {short(text)}"}]
         # A new round. What proved the last one says nothing about this one.
-        task.update(state="open", told=False, judged=0, proof="", before=None, after=None, landed=[], tries=tries, issues=[], still=[],
+        task.update(state="open", added=now(), told=False, judged=0, proof="", before=None, after=None, landed=[], tries=tries, issues=[], still=[],
                     changed_proof=[], message="", restarted=0, looked=None)
         first_in_line(book, task)
     return task

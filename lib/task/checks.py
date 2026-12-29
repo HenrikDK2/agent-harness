@@ -26,7 +26,9 @@ PROBLEM = re.compile(r"error|fail|panic|warning|exception|not ok|traceback|fatal
                      # A crash, and lines that only say where.
                      r"segmentation|core dumped|\bsig(?:segv|abrt|bus|ill|fpe|kill)\b|exit success|^(?: *--> *)?[^\s:]+\.\w+:\d|^/\S+\.\w+$", re.I)
 BAD = r"(?:errors?|warnings?|problems?|fail\w*)"
-BAD_COUNT = re.compile(rf"\b(\d+) (?:\w+ )?{BAD}\b|\b(?:errors|warnings|problems|failures|failed|fail):? +(\d+)\b", re.I)
+LABEL = r"\b(?:errors|warnings|problems|failures|failed|fail)(?::? +|=)"
+BAD_COUNT = re.compile(rf"\b(?P<one>\d+) (?:\w+ )?{BAD}\b|{LABEL}(?P<other>\d+)\b", re.I)
+TALLY = re.compile(rf"[,;|]? *(?:# (?:\w+ )?{BAD}\b|{LABEL}#)", re.I)  # `2 failed, 1 error` becomes `1 failed` when some are fixed.
 # What differs between two runs of the same code: times, folders, addresses, and every number that stands alone.
 # A number in a name stays, as in case_1, E0308 or test_add[2-3].
 VARIES = re.compile(r"\d{4}-\d\d-\d\d[T ]\d\d:\d\d(?::\d\d)?\S*|(?:/tmp|/var/folders)/[^\s:'\"]+|0x[0-9a-f]+|"
@@ -134,19 +136,25 @@ def same_words(text, cwd):
 
 
 def problems(text, cwd):
-    """Lines that name a problem: {line: [times seen, highest number of failures it reports, as printed]}."""
+    """Lines that name a problem: {line: [times seen, highest number of each kind that it reports, as printed]}."""
     found = {}
     for line in re.sub(r"\x1b\[[0-9;]*m", "", text).splitlines():
         if PROBLEM.search(line) and (FAILED.search(line) or not FINE.search(line)):
-            entry = found.setdefault(same_words(line, cwd), [0, 0, line.strip()])
+            words = re.sub(r"(# (?:\w+ )?\w+?)s\b", r"\1", TALLY.sub("", same_words(line, cwd)))  # `1 file`, `2 files`
+            entry = found.setdefault(words, [0, {}, line.strip()])
             entry[0] += 1
-            entry[1] = max([entry[1], *(int(one or other) for one, other in BAD_COUNT.findall(line))])
+            entry[1] = most(entry[1], {re.search(BAD, each[0], re.I)[0][:4].lower(): int(each["one"] or each["other"]) for each in BAD_COUNT.finditer(line)})
     return found
+
+
+def most(one, other):
+    return {kind: max(one.get(kind, 0), other.get(kind, 0)) for kind in {**one, **other}}
 
 
 def added(ours, theirs):
     """The problems in ours that theirs does not have, or has fewer of."""
-    return [line for key, (times, count, line) in ours.items() if key not in theirs or times > theirs[key][0] or count > theirs[key][1]]
+    return [line for key, (times, counts, line) in ours.items()
+            if key not in theirs or times > theirs[key][0] or any(count > theirs[key][1].get(kind, 0) for kind, count in counts.items())]
 
 
 def check_command(repo, task, config, files, cwd, log):
@@ -189,7 +197,7 @@ def check(repo, task, files, cwd, base):
         if not code and any(e.get("state") == state and e["code"] for e in book["events"] if e["kind"] == "check"):
             event(book, "flaky")
         event(book, "check", seconds=took, code=code, state=state)
-        known = book["known"].get("problems", {}) if book["known"].get("base") == base else {}
+        known = book["known"].get("lines", {}) if book["known"].get("base") == base else {}
     if not code:
         return None
     ours = problems(text, cwd)
@@ -225,11 +233,11 @@ def check(repo, task, files, cwd, base):
         with repo.book() as book:
             event(book, "main fails", text=short(next((line for _, _, line in theirs.values()), copies.tail(text_main, 1)), 200))
             if book["known"].get("base") != base:
-                book["known"] = {"base": base, "problems": {}}
-            book["known"]["code"] = code_main
-            for key, (times, count, line) in theirs.items():
-                old = book["known"]["problems"].get(key, [0, 0, line])
-                book["known"]["problems"][key] = [max(times, old[0]), max(count, old[1]), line]
+                book["known"] = {"base": base}
+            book["known"]["code"], lines = code_main, book["known"].setdefault("lines", {})
+            for key, (times, counts, line) in theirs.items():
+                old = lines.get(key, [0, {}, line])
+                lines[key] = [max(times, old[0]), most(counts, old[1]), line]
         new = added(ours, theirs)
         if not new and code != TIMED_OUT and not (crashed and code != code_main):
             alike = lambda output, folder: [same_words(line, folder) for line in output.splitlines()]

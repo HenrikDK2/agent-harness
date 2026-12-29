@@ -211,6 +211,7 @@ def settle(repo, task, clean=False, same=False):
         with repo.book() as book:
             find(book, task["id"])["brought"] = [git("rev-parse", "HEAD", cwd=path)]
     git("checkout", "-q", "--ignore-other-worktrees", *([] if exists else ["-b"]), branch, cwd=path)
+    git("clean", "-qfd", cwd=path)  # All work is saved. What is left was ignored for the task before, such as packages, and is not for this one.
     fresh_submodules(repo, path, must=True)
 
 

@@ -2115,6 +2115,93 @@ class TroubleTests(TaskCase):
         self.verdict(1, "no", "ugly")
         self.assertIn("already changed something", self.task("proof", "1", "true", cwd=self.begin(1, "w2"), who="w2"))
 
+    # ---- found by the thirteenth review
+
+    def test_fixing_some_of_many_problems(self):
+        self.assertEqual(self.python(
+            "from checks import added, problems\n"
+            "new = lambda main, ours: bool(added(problems(ours, '/x'), problems(main, '/x')))\n"
+            "for main, ours in (('FAILED (failures=1, errors=1)', 'FAILED (failures=1)'), ('== 1 failed, 1 error in 0.1s ==', '== 1 failed, 1 passed in 0.2s =='),\n"
+            "                   ('Found 2 errors in 2 files (checked 3 source files)', 'Found 1 error in 1 file (checked 3 source files)'),\n"
+            "                   ('Found 2 errors.', 'Found 1 error.'), ('✖ 3 problems (2 errors, 1 warning)', '✖ 1 problem (1 error, 0 warnings)')):\n"
+            "    print(new(main, ours), new(ours, main))\n"
+            "print(new('FAILED (failures=1, errors=1)', 'FAILED (failures=2)'))"), "False True\n" * 5 + "True\n")
+
+    def test_a_third_look_keeps_every_word(self):
+        self.task("add", "Change a")
+        self.finish()
+        self.verdict(1, "no", "no button")
+        self.finish(1, "w2", "two\n")
+        self.assertIn("answer about this task again", self.verdict(1, "no", "ugly", code=1))
+        self.verdict(1, "no", "1 it loses the file")
+        self.finish(1, "w3", "three\n", "--why", "other")
+        self.verdict(1, "no", "1")
+        self.assertIn("still wrong (was: it loses the file (was: no button))", self.task("show", "1"))
+        self.assertIn("already changed something", self.task("proof", "1", "true"))
+
+    def test_files_ignored_for_another_task(self):
+        self.config('check = "true"\nworkers = 1\n')
+        self.task("add", "Packages")
+        self.task("add", "Change a")
+        slot = self.begin()
+        self.write(".gitignore", "pkg/\n", slot)
+        self.write("pkg/x.js", "x\n", slot)
+        self.task("stuck", "1", "no idea", cwd=slot, who="w1")
+        self.finish(2, "w2")
+        self.assertEqual(self.git("show", "--format=", "--name-only", "main"), "a.txt\n")
+
+    def test_a_link_becomes_a_folder(self):
+        self.write("real/x.txt", "x\n")
+        (self.repo / "shared").symlink_to("real")
+        self.git("add", ".")
+        self.git("commit", "-qm", "link")
+        self.task("add", "Change shared")
+        slot = self.begin()
+        (slot / "shared").unlink()
+        self.write("shared/x.txt", "own\n", slot)
+        self.task("done", "1", "x", cwd=slot, who="w1")
+        self.assertEqual((self.git("status", "--porcelain"), (self.repo / "shared/x.txt").read_text(), (self.repo / "real/x.txt").read_text()), ("", "own\n", "x\n"))
+
+    def test_the_users_own_stash_between_two_tries(self):
+        self.write("b.txt", "draft\n")
+        self.git("stash")
+        self.task("add", "Change a")
+        self.task("stuck", "1", "no idea", cwd=self.begin(), who="w1")
+        self.git("stash", "pop")
+        self.finish(1, "w2")
+
+    def test_dropped_in_the_moment_of_landing(self):
+        self.task("add", "Change a")
+        hook = self.repo / ".git/hooks/post-merge"
+        self.write(".git/hooks/post-merge", f"#!/bin/sh\n{AGENT} task drop 1 'never mind'\n")
+        hook.chmod(0o755)
+        slot = self.begin()
+        self.write("a.txt", "x\n", slot)
+        self.assertIn("the user dropped it", self.task("done", "1", "x", cwd=slot, who="w1"))
+        self.assertEqual(self.one()["state"], "dropped")
+
+    def test_a_question_about_a_task_nobody_has(self):
+        self.task("add", "Paint it green")
+        said = self.task("ask", "1", "Which green?")
+        self.assertIn("The manager runs: agent task", said)
+        self.assertNotIn("agent-work", said)
+
+    def test_a_returning_repair_shows_only_its_own_commits(self):
+        self.config('check = "true"\ndaily = "true"\n')
+        self.task()
+        self.finish()
+        self.verdict(1, "yes")
+        days = lambda count: time.time() - count * 24 * 3600
+        self.book(lambda book: [each.update(added=days(4), closed=days(2)) for each in book["tasks"]])
+        self.env["GIT_COMMITTER_DATE"] = f"@{int(days(3))} +0000"
+        self.git("commit", "-q", "--amend", "--no-edit")
+        del self.env["GIT_COMMITTER_DATE"]
+        self.task()
+        slot = self.begin(1, "w2")
+        self.task("proof", "1", "true", cwd=slot, who="w2")
+        self.task("done", "1", "Nothing to repair", cwd=slot, who="w2")
+        self.assertEqual(self.one()["landed"], [])
+
 
 if __name__ == "__main__":
     unittest.main()
