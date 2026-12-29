@@ -82,6 +82,15 @@ def save(repo, root):
     print(f"Ask the user to commit {CONFIG}.")
 
 
+def protect(repo):
+    """The hook is not part of a clone, so put it there on first use, and replace an older one."""
+    root, hook = repo.checkout or repo.here, repo.home.parent / "hooks" / "reference-transaction"
+    if not (root / CONFIG).exists() or hook.exists() and hook.read_text(errors="replace") == HOOK.replace("MAIN", repo.main):
+        return
+    if (not hook.exists() or "agent task" in hook.read_text(errors="replace")) and git_file(root, "hooks/reference-transaction").resolve() == hook.resolve():
+        install_hook(repo, root)
+
+
 def install_hook(repo, root):
     hook = repo.home.parent / "hooks" / "reference-transaction"
     if git_file(root, "hooks/reference-transaction").resolve() != hook.resolve():

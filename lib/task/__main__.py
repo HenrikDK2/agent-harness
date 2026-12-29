@@ -36,7 +36,7 @@ agent task tell ID "USER'S WORDS"          an answer, a correction, or "still wr
 agent task drop ID "USER'S WORDS"          the user no longer wants it
 agent task pause "USER'S WORDS" | resume   start nothing new
 agent task show [ID]                       the list, or everything about one task
-agent task init                            set up this repository
+agent task init [--shared]                 set up this repository. --shared: all agents here have the same ID
 Use - as the words to read them from standard input."""
 
 

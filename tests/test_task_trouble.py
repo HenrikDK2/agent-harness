@@ -218,7 +218,7 @@ class TroubleTests(TaskCase):
         self.write("engine/m.txt", "x\n")
         self.git("add", ".")
         self.git("commit", "-qm", "engine")
-        self.config('check = "echo names: {files}; exit 1"\n')
+        self.config('check = "echo names: {files}"\n')
         self.task("add", "Change a")
         slot = self.begin()
         self.write("é ' \" $x.txt", "x\n", slot)
@@ -342,8 +342,8 @@ class TroubleTests(TaskCase):
         self.task("add", "Make a button")
         self.begin(1, "w1")
         self.assertIn("TASK 1", self.task(who="w1"))  # A worker that is in the wrong folder.
-        self.task(who="shared")
-        self.task("add", "Another unrelated wish", who="shared")
+        self.task("add", "Another unrelated wish")
+        self.task("init", "--shared")
         self.finish(2, "shared")  # Helpers that share the manager's ID can still judge each other.
         self.verdict(2, "yes", who="shared")
 
@@ -597,6 +597,188 @@ class TroubleTests(TaskCase):
         self.write("content/song.txt", "la\n")
         self.book(lambda book: book["tasks"][0].update(seen=time.time() - 3 * 3600))
         self.assertNotIn("task start 1", self.task())
+
+    # ---- found by the third review
+
+    def background(self, *args, cwd, who):
+        return subprocess.Popen([AGENT, "task", *args], cwd=cwd, env={**self.env, "T3CODE_THREAD_ID": who},
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+
+    def test_cancelled_work_does_not_land(self):
+        self.config('check = "sleep 1"\n')
+        self.task("add", "Change a")
+        slot = self.begin()
+        self.write("a.txt", "agent\n", slot)
+        run = self.background("done", "1", "x", cwd=slot, who="w1")
+        self.until(lambda: list((self.repo / ".git/agent/logs").glob("running-1-*")))
+        self.task("drop", "1", "never mind")
+        self.assertIn("nothing was put on main", run.communicate()[0])
+        self.assertEqual((self.one()["state"], (self.repo / "a.txt").read_text()), ("dropped", "one\n"))
+
+    def test_live_work_lands_after_a_repair(self):
+        self.config('check = "./missing"\ndirect = ["content/"]\n')
+        self.task("add", "Song")
+        slot = self.begin()
+        self.write("content/song.txt", "la\n")
+        self.assertIn("Task 2 repairs", self.task("done", "1", "Song", "content/song.txt", cwd=slot, who="w1", code=1))
+        self.config('check = "true"\ndirect = ["content/"]\n')
+        self.task("drop", "2", "I did it")
+        self.task("done", "1", cwd=self.begin(1, "w2"), who="w2")
+        self.assertEqual(self.git("show", "--format=%s", "--name-only").split(), ["Song", "content/song.txt"])
+
+    def test_the_user_commits_what_was_waiting(self):
+        self.task("add", "Both")
+        slot = self.begin()
+        self.write("a.txt", "agent\n", slot)
+        self.write("content/song.txt", "la\n")
+        self.write("a.txt", "typing\n")
+        self.task("done", "1", "Both", "content/song.txt", cwd=slot, who="w1", code=1)
+        self.write("a.txt", "one\n")
+        self.git("add", ".")
+        self.git("commit", "-qm", "the user saves everything")
+        self.task()
+        self.task("done", "1", cwd=self.begin(1, "w2"), who="w2")
+        self.assertIn("content/song.txt: committed by the user", self.task("judge", who="j"))
+
+    def test_waiting_live_work_that_was_undone_can_be_restored(self):
+        self.task("add", "Both")
+        slot = self.begin()
+        self.write("a.txt", "agent\n", slot)
+        self.write("content/song.txt", "la\n")
+        self.write("a.txt", "typing\n")
+        self.task("done", "1", "Both", "content/song.txt", cwd=slot, who="w1", code=1)
+        self.write("a.txt", "one\n")
+        (self.repo / "content/song.txt").unlink()
+        self.task()
+        said = self.task("done", "1", cwd=self.begin(1, "w2"), who="w2", code=1)
+        self.assertEqual(self.git("show", said.split("git show ")[1].split()[0]), "la\n")
+
+    def test_submodule_work_is_not_forgotten(self):
+        inner = self.repo.parent / "inner"
+        self.git("init", "-q", "-b", "main", str(inner))
+        self.write("f.txt", "x\n", inner)
+        self.git("add", ".", cwd=inner)
+        self.git("commit", "-qm", "x", cwd=inner)
+        allow = ("-c", "protocol.file.allow=always")
+        self.git(*allow, "submodule", "add", "-q", str(inner), "sub")
+        self.git("commit", "-qm", "sub")
+        self.task("add", "Change sub")
+        slot = self.begin()
+        self.git(*allow, "submodule", "update", "-q", "--init", cwd=slot)
+        self.write("sub/f.txt", "y\n", slot)
+        self.assertIn("Commit it inside", self.task("done", "1", "x", cwd=slot, who="w1", code=1))
+        self.git("commit", "-qam", "y", cwd=slot / "sub")
+        self.assertIn("must be pushed", self.task("done", "1", "x", cwd=slot, who="w1", code=1))
+        self.git("push", "-q", "origin", "HEAD:refs/heads/side", cwd=slot / "sub")
+        self.task("done", "1", "x", cwd=slot, who="w1")
+
+    def test_a_clone_is_protected(self):
+        self.git("clone", "-q", str(self.repo), str(self.repo.parent / "clone"))
+        clone = self.repo.parent / "clone"
+        self.task(cwd=clone)
+        self.git("commit", "-qm", "x", "--allow-empty", cwd=clone, who="w1", code=128)
+
+    def test_a_cut_off_git_in_main_is_reported_once(self):
+        self.task("add", "Change a")
+        slot = self.begin()
+        self.write("a.txt", "agent\n", slot)
+        lock = self.repo / ".git/index.lock"
+        lock.touch()
+        self.assertIn("index.lock", self.task("done", "1", "x", cwd=slot, who="w1", code=1))
+        self.assertNotIn("task start 1", self.task())
+        lock.unlink()
+        self.assertIn("task start 1", self.task())
+
+    def test_a_replaced_worker_without_an_id_is_refused(self):
+        self.task("add", "Change a")
+        self.task("start", "1")
+        self.assertIn("Is that you?", self.task("start", "1", code=1))
+        self.book(lambda book: book["tasks"][0].update(seen=1))
+        self.assertIn("done 1.2 ", self.task("start", "1"))
+        slot = self.env_cache() / "1"
+        self.write("a.txt", "agent\n", slot)
+        self.assertIn("was started again", self.task("done", "1", "x", cwd=slot, code=1))
+        self.assertIn("Another worker", self.task("done", "1.1", "x", cwd=slot, code=1))
+        self.task("done", "1.2", "x", cwd=slot)
+
+    def test_a_worker_who_adds_cannot_judge_itself(self):
+        self.task("add", "Make a button", who="w1")
+        self.finish()
+        self.assertIn("cannot judge", self.verdict(1, "yes", who="w1", code=1))
+        self.task("add", "Another unrelated wish")
+        self.task("add", "Third thing that differs")
+        self.begin(2, "w2")
+        self.assertIn("You still have task 2", self.task("start", "3", who="w2", code=1))
+
+    def test_new_files_do_not_make_main_look_broken(self):
+        self.config('check = "for f in {files}; do test -f $f || { echo error: no $f; exit 1; }; ! grep -H bug $f || exit 1; done"\n')
+        self.task("add", "Add new")
+        slot = self.begin()
+        self.write("new.txt", "bug\n", slot)
+        self.task("done", "1", "x", cwd=slot, who="w1", code=1)
+        self.assertNotIn("main fails", [each["kind"] for each in self.book()["events"]])
+
+    def test_a_folder_may_become_a_file(self):
+        self.write("d/x.txt", "x\n")
+        self.git("add", ".")
+        self.git("commit", "-qm", "d")
+        self.task("add", "Replace d")
+        slot = self.begin()
+        (slot / "d/x.txt").unlink()
+        (slot / "d").rmdir()
+        self.write("d", "file\n", slot)
+        self.write("d/mine.txt", "the user's\n")
+        self.assertIn("unsaved edits in: d", self.task("done", "1", "x", cwd=slot, who="w1", code=1))
+        (self.repo / "d/mine.txt").unlink()
+        self.task()
+        self.task("done", "1", cwd=self.begin(1, "w2"), who="w2")
+        self.assertTrue((self.repo / "d").is_file())
+
+    def test_a_pause_also_stops_replacements(self):
+        self.task("add", "Change a")
+        self.begin()
+        self.task("pause", "wait")
+        self.book(lambda book: book["tasks"][0].update(seen=1))
+        self.assertNotIn("task start 1", self.task())
+        self.assertIn("Paused", self.task("start", "1", who="w2", code=1))
+
+    def test_no_branch_is_checked_out(self):
+        self.git("branch", "-m", "develop")
+        self.git("checkout", "-q", "--detach")
+        (self.repo / ".git/agent/main").unlink()
+        self.assertIn("No branch is checked out", self.task(code=1))
+
+    def test_a_fixed_new_live_file_is_not_flaky(self):
+        self.task("add", "Song")
+        self.begin()
+        self.write("content/song.txt", "bug\n")
+        self.task("done", "1", "x", "content/song.txt", who="w1", code=1)
+        self.write("content/song.txt", "la\n")
+        self.task("done", "1", "x", "content/song.txt", who="w1")
+        self.assertNotIn("flaky", [each["kind"] for each in self.book()["events"]])
+
+    def test_checks_of_main_leave_no_branches(self):
+        self.config('check = "echo x > report-$$.log; echo error: always; exit 1"\n')
+        self.task("add", "Change a")
+        slot = self.begin()
+        for text in "abc":
+            self.write("a.txt", text, slot)
+            self.write(".agent.toml", f'check = "true {text}"\n', slot)
+            self.book(lambda book: book["known"].clear())
+            self.task("done", "1", "x", cwd=slot, who="w1", code=None)
+            if self.one()["state"] != "running":
+                break
+        self.assertNotIn("leftover", self.git("branch"))
+
+    def test_a_link_among_live_files_stays_a_link(self):
+        self.write("content/song.txt", "la\n")
+        os.symlink("song.txt", self.repo / "content/link")
+        self.task("add", "Song")
+        self.book(lambda book: None)
+        self.begin()
+        os.symlink("song.txt", self.repo / "content/second")
+        self.task("done", "1", "x", "content/second", who="w1")
+        self.assertIn("120000", self.git("ls-tree", "HEAD", "content/second"))
 
 
 if __name__ == "__main__":

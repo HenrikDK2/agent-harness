@@ -21,9 +21,9 @@ class Stop(Exception):
     """A refusal. The text says what to do instead."""
 
 
-def git(*args, cwd=None, fine=False, env=None):
+def git(*args, cwd=None, fine=False, env=None, given=None):
     """What git printed. With `fine`, the finished process instead, whatever its exit code."""
-    run = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, errors="surrogateescape",
+    run = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, errors="surrogateescape", input=given,
                          env={**os.environ, "AGENT_TASK": "1", "GIT_LITERAL_PATHSPECS": "1", **(env or {})})
     if fine:
         return run
@@ -112,6 +112,8 @@ class Repo:
         for name in (named, saved.read_text() if saved.is_file() else "", "main", "master", guess):
             if name and not git("rev-parse", "-q", "--verify", f"refs/heads/{name}", fine=True).returncode:
                 return name
+        if not git("rev-parse", "-q", "--verify", "HEAD", fine=True).returncode:
+            raise Stop(f'No branch is checked out here, so it is not clear where work goes. Name it in {CONFIG}: main = "BRANCH"')
         raise Stop("This repository has no commits yet. Commit once (`git commit --allow-empty -m Start`), then try again.")
 
     def settings(self):
@@ -157,7 +159,7 @@ class Repo:
             yield self.open_book
             return
         with self.lock("tasks"):
-            book = {"next": 1, "paused": "", "tasks": [], "events": [], "known": {}, "managers": []}
+            book = {"next": 1, "paused": "", "tasks": [], "events": [], "known": {}}
             for file in (self.file, self.file.with_suffix(".bak")):
                 try:
                     book.update(json.loads(file.read_text()))
@@ -208,7 +210,8 @@ def read_config(file):
 # ---------------------------------------------------------------- tasks
 
 def find(book, key):
-    key = str(key).lstrip("#Tt")
+    """The task by its number. A worker may add the try, as in 3.2."""
+    key = str(key).lstrip("#Tt").partition(".")[0]
     for task in book["tasks"]:
         if str(task["id"]) == key:
             return task
@@ -237,16 +240,8 @@ def event(book, kind, **more):
 
 
 def me(book):
-    """This agent's own ID where the app gives one. Empty when unknown, or when helpers share their manager's ID."""
-    own = os.environ.get("T3CODE_THREAD_ID", "")
-    return "" if book.get("shared") or own in book["managers"] else own
-
-
-def is_manager(book):
-    """Only a manager passes on the user's words, so whoever does is one."""
-    own = os.environ.get("T3CODE_THREAD_ID", "")
-    if own and own not in book["managers"]:
-        book["managers"] = [*book["managers"][-50:], own]
+    """This agent's own ID where the app gives one. Empty when unknown, or when all agents share one."""
+    return "" if book.get("shared") else os.environ.get("T3CODE_THREAD_ID", "")
 
 
 def repairing(book, task):

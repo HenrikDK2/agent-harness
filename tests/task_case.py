@@ -49,7 +49,8 @@ class TaskCase(unittest.TestCase):
         env = {**self.env, **({"T3CODE_THREAD_ID": who} if who else {})}
         run = subprocess.run(command, cwd=cwd or self.repo, env=env, capture_output=True, text=True, input=stdin)
         said = run.stdout + run.stderr
-        self.assertEqual(run.returncode, code, f"{command}\n{said}")
+        if code is not None:
+            self.assertEqual(run.returncode, code, f"{command}\n{said}")
         self.assertNotIn("Traceback", said)
         return said
 

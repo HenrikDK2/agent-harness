@@ -3,9 +3,9 @@
 import re
 from shlex import quote
 
-from checks import keep_pictures, take_proof, usual_seconds
+from checks import keep_pictures, take_proof, usual_seconds, without_live_files
 from copies import last_sign, release, settle
-from landing import checking_files, commit_copy, land, landed, landed_files, live_edits, live_files, unnamed
+from landing import blobs, checking_files, commit_copy, land, landed, landed_files, live_edits, live_files, unnamed
 from repo import Stop, ago, event, failures, find, git, me, names, now, short, words_from
 from results import page
 
@@ -14,7 +14,9 @@ SILENT = 2 * 3600       # A worker without any sign of life for this long has lo
 
 def brief(repo, task):
     key, path, tries = task["id"], repo.slot(task["slot"]), len(failures(task))
-    lines = [f"TASK {key}" + (f", try {tries + 1}" if tries else ""), "", "The user said:"]
+    if len(task["tries"]) > 1:  # Tells this worker's commands from those of the one before.
+        key = f"{key}.{len(task['tries'])}"
+    lines = [f"TASK {task['id']}" + (f", try {tries + 1}" if tries else ""), "", "The user said:"]
     lines += ["  " + words.replace("\n", "\n  ") for words in task["words"]]
     if task.get("reference"):
         lines += ["Match these pictures: " + " ".join(task["reference"])]
@@ -38,11 +40,11 @@ def brief(repo, task):
     else:
         lines += ["2. Choose a command that shows the result where the user would see it. A test, a number or a picture:",
                   f'   agent task proof {key} "COMMAND"']
-    minutes = usual_seconds(repo) / 60
+    minutes = (usual_seconds(repo) or 60 * repo.config["timeout_minutes"] * bool(repo.config["check"])) / 60
     lines += ["3. Change only what the user asked for. Run the proof again after each change. Two guesses failed? Research first.",
               f'4. agent task done {key} "WHAT CHANGED"      runs the checks and puts it on {repo.main}']
     if minutes > 1.5:
-        lines += [f"   It takes about {minutes:.0f} min. Allow it that long, or run it in the background."]
+        lines += [f"   It {'takes about' if usual_seconds(repo) else 'may take up to'} {minutes:.0f} min. Allow it that long, or run it in the background."]
     lines += ["", f'Cannot solve it: agent task stuck {key} "WHY".  Only the user can decide: agent task ask {key} "QUESTION".',
               f"Do not start agents, commit to {repo.main}, or wait for the judge. After `done`, report in five lines: what works now,",
               "the proof, and everything you did not test or are unsure about. Lost? Run `agent task` in your copy."]
@@ -53,11 +55,18 @@ def start(repo, args):
     with repo.book() as book:
         task = find(book, args.id)
         key, failed, tries = task["id"], failures(task), len(task["tries"])
+        if other := next((each for each in book["tasks"] if each["state"] == "running" and each is not task
+                          and me(book) and each["tries"][-1]["who"] == me(book)), None):
+            raise Stop(f"You still have task {other['id']}. Finish that first: agent task\n"
+                       "Is it another agent's, and do all agents here share one ID? Say so once: agent task init --shared")
         if task["state"] == "running":
             quiet = now() - last_sign(repo, task)
             if not (me(book) and task["tries"][-1]["who"] == me(book) or repo.worker_slot == task["slot"]):
                 if quiet < SILENT:
-                    raise Stop(f"Another worker has task {key} (last sign of life {ago(now() - quiet)} ago). Report that and stop.")
+                    raise Stop(f"Another worker has task {key} (last sign of life {ago(now() - quiet)} ago). Report that and stop.\n"
+                               f"Is that you? Then go on in your copy: cd {quote(str(repo.slot(task['slot'])))} && agent task")
+                if book["paused"]:
+                    raise Stop(f"Paused by the user: {book['paused']}. Start nothing until `agent task resume`.")
                 event(book, "silent", task=key)
                 task["tries"][-1]["ended"] = "went silent"
                 begin(book, task, args)
@@ -118,16 +127,23 @@ def locked(book, task):
     return max([task.get("helped", 0), *(find(book, n).get("closed", 0) for n in task["needs"])]) <= task["tries"][-1]["at"]
 
 
-def not_yours(book, task):
-    owner = task["tries"][-1]["who"] if task["tries"] else ""
-    return bool(owner and me(book) and owner != me(book))
+def not_yours(book, task, key):
+    """Whether someone else has the task now, by the agent's ID, or else by the try it names."""
+    owner, number = task["tries"][-1]["who"] if task["tries"] else "", str(key).partition(".")[2]
+    if number:
+        return number != str(len(task["tries"]))
+    if owner and me(book):
+        return owner != me(book)
+    if len(task["tries"]) > 1:
+        raise Stop(f"Task {task['id']} was started again. Use the number from your own instructions, such as {task['id']}.1. None there? Then stop.")
+    return False
 
 
 def mine(repo, book, key):
     task = find(book, key)
     if task["state"] != "running":
         raise Stop(f"Task {task['id']} is {task['state']}, not running. Start it first: agent task start {task['id']}")
-    if not_yours(book, task):
+    if not_yours(book, task, key):
         raise Stop(f"Another worker has task {task['id']} now. Stop here. Your work is on branch task/{task['id']}.")
     if not (repo.slot(task["slot"]) / ".git").exists():
         raise Stop(f"Your copy {repo.slot(task['slot'])} is gone. Make it again: agent task start {task['id']}")
@@ -184,15 +200,19 @@ def done(repo, args):
             raise Stop("These live files changed since you began, and you did not name them:\n  " + "\n  ".join(quote(name) for name in left[:40])
                        + "\nYours? Name them behind the message. All of them someone else's? Add --others.")
         with repo.book() as book:
-            find(book, key).update(said=message, files=live)  # If it has to wait, `done ID` is enough later.
+            find(book, key).update(said=message, files=live, blobs=blobs(repo.checkout, live) if live else {})  # In case it has to wait.
+        without_live_files(path, dict.fromkeys(live + task.get("files", [])))  # A `done` that was killed may have left them.
+        if people := task.get("by_people"):
+            message += f" ({', '.join(people)}: committed by the user)"
         commit_copy(repo, task, path, message)
         shown = land(repo, task, path, message, live)
         with repo.book() as book:
             task = find(book, key)
             commits = landed(repo, task)
             files = landed_files(repo, commits)
+            task["kept"] = ""
             release(repo, task)
-            task.update(state="judging", left=left[:20], still=[], kept="", after=shown, message=message, seen=now(), landed=commits, made=[], choose=[],
+            task.update(state="judging", left=left[:20], still=[], files=[], blobs={}, after=shown, message=message, seen=now(), landed=commits, made=[], choose=[],
                         finished="", check_changed=sorted(set(checking_files(repo, files))))
             task.pop("live", None)
             page(repo, book)
@@ -217,7 +237,7 @@ def give_back(repo, args, state):
         task = find(book, args.id)
         if task["state"] not in ("running", "open"):
             raise Stop(f"Task {task['id']} is {task['state']}.")
-        if repo.worker_slot and task["slot"] != repo.worker_slot or task["state"] == "running" and not_yours(book, task):
+        if repo.worker_slot and task["slot"] != repo.worker_slot or task["state"] == "running" and not_yours(book, task, args.id):
             raise Stop(f"Task {task['id']} is not yours.")
         task["kept"] = ""
         release(repo, task)

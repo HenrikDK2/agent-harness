@@ -26,6 +26,10 @@ BAD_COUNT = re.compile(rf"\b(\d+) (?:\w+ )?{BAD}\b", re.I)
 VARIES = re.compile(r"(?<=:)\d+(?::\d+)?\b|(?<=line )\d+|\b\d+(?:\.\d+)?(?= ?(?:ms|s|secs?|seconds?|m|min|minutes?)\b)|0x[0-9a-f]+", re.I)
 
 
+class Later(Exception):
+    """What to do once the worker's copy is as it was before the check."""
+
+
 def run(command, cwd, minutes, log, key):
     """Exit code, output and seconds. A command that hangs is stopped with everything it started."""
     log.parent.mkdir(parents=True, exist_ok=True)
@@ -133,12 +137,12 @@ def check(repo, task, files, cwd, base):
     if not config["check"]:
         return None
     log = f"check-{cwd.name}.log"
+    state = fingerprint(cwd)
     usual = usual_seconds(repo)
     print("agent task: running the project's check" + (f", usually {usual / 60:.0f} min" if usual > 90 else ""), file=sys.stderr)
     before = set(dirty(cwd))
     code, text, took = check_command(repo, task, config, files, cwd, log)
     wrote = remember_made(repo, task, cwd, before)
-    state = hashlib.sha1((git("rev-parse", "HEAD^{tree}", cwd=cwd) + git("diff", "HEAD", cwd=cwd)).encode(errors="replace")).hexdigest()
     with repo.book() as book:
         if not code and any(e.get("state") == state and e["code"] for e in book["events"] if e["kind"] == "check"):
             event(book, "flaky")
@@ -154,9 +158,13 @@ def check(repo, task, files, cwd, base):
     # Is it ours, or was main already like this?
     with repo.lock("base"):
         clean = repo.slots / "base"
-        copies.prepare(repo, clean, base)
+        copies.prepare(repo, clean, base, keep=False)
         print("agent task: the check failed. Checking whether main fails the same way", file=sys.stderr)
-        code_main, text_main, _ = check_command(repo, task, config, files, clean, "check-main.log")
+        # A name that only the change has would make main look broken.
+        old = [name for name in files if os.path.lexists(clean / name)] if "{files}" in config["check"] else files
+        code_main, text_main = 0, ""
+        if old or code in CANNOT_RUN:
+            code_main, text_main, _ = check_command(repo, task, config, old, clean, "check-main.log")
     theirs = problems(text_main, clean)
     new = list(line for _, _, line in ours.values())
     if code_main == TIMED_OUT:
@@ -186,6 +194,14 @@ def check(repo, task, files, cwd, base):
             + (f"\nThe check itself changed: {', '.join(wrote[:10])}. Keep that only if it belongs to the work." if wrote else ""))
 
 
+def fingerprint(cwd):
+    """The same for the same files, saved or not."""
+    seen = hashlib.sha1(git("rev-parse", "HEAD^{tree}", cwd=cwd).encode())
+    for name in dirty(cwd):
+        seen.update(name.encode(errors="replace") + ((cwd / name).read_bytes() if (cwd / name).is_file() else b""))
+    return seen.hexdigest()
+
+
 def remark(repo, task, text):
     """What `done` and the judge must know about the check."""
     with repo.book() as book:
@@ -205,7 +221,7 @@ def remember_made(repo, task, cwd, before):
 
 def usual_seconds(repo):
     with repo.book() as book:
-        times = sorted(each["seconds"] for each in book["events"] if each["kind"] == "check" and not each["code"])[-9:]
+        times = sorted(each["seconds"] for each in book["events"] if each["kind"] == "check" and each["code"] not in CANNOT_RUN)[-9:]
     return times[len(times) // 2] if times else 0
 
 
@@ -214,6 +230,11 @@ def needs_repair(repo, task, fault, text):
     with repo.book() as book:
         if repairing(book, task):  # Repairs never wait for each other.
             return
+    raise Later(repo, task, fault, text)
+
+
+def wait_for_repair(repo, task, fault, text):
+    with repo.book() as book:
         repair = fault_task(book, fault, text)
         copies.put_back(repo, book, task["id"], "open", needs=repair["id"], finished=find(book, task["id"]).get("said", ""))
     raise Stop(f"{text}\nTask {repair['id']} repairs that first. Your work is kept and lands after it. Report and stop.")
@@ -251,14 +272,19 @@ def with_live_files(repo, path, files):
         for name in files:
             source, target = repo.checkout / name, path / name
             target.parent.mkdir(parents=True, exist_ok=True)
-            if source.is_file():
-                shutil.copy2(source, target)
+            if source.is_symlink() or source.is_file():
+                target.unlink(missing_ok=True)
+                shutil.copy2(source, target, follow_symlinks=False)
             else:
                 target.unlink(missing_ok=True)
         yield
     finally:
-        for name in files:
-            if git("cat-file", "-e", f"HEAD:{name}", cwd=path, fine=True).returncode:
-                (path / name).unlink(missing_ok=True)
-            else:
-                git("checkout", "-q", "HEAD", "--", name, cwd=path)
+        without_live_files(path, files)
+
+
+def without_live_files(path, files):
+    for name in files:
+        if git("cat-file", "-e", f"HEAD:{name}", cwd=path, fine=True).returncode:
+            (path / name).unlink(missing_ok=True)
+        else:
+            git("checkout", "-q", "HEAD", "--", name, cwd=path)

@@ -8,8 +8,8 @@ from checks import TIMED_OUT, keep_pictures
 from copies import last_sign, release
 from judge import evidence
 from landing import in_the_way
-from repo import CONFIG, DAY, Stop, event, failures, fault_task, find, first_in_line, git, is_manager, me, new_task, now, short, words_from
-from setup import init
+from repo import CONFIG, DAY, Stop, event, failures, fault_task, find, first_in_line, git, me, new_task, now, short, words_from
+from setup import init, protect
 from worker import SILENT, brief, locked
 
 SLOW_CHECK = 10 * 60
@@ -20,9 +20,8 @@ def add(repo, args):
     words = words_from(args.words)
     if not ((repo.checkout or repo.here) / CONFIG).exists():
         init(repo, args)
+    protect(repo)
     with repo.book() as book:
-        if not repo.worker_slot:
-            is_manager(book)
         for task in book["tasks"]:
             if not args.new and task["state"] != "dropped" and difflib.SequenceMatcher(
                     None, words.lower(), task["words"][0].lower()).ratio() > 0.85:
@@ -45,7 +44,6 @@ def tell(repo, args):
         raise Stop(f'Only the manager passes on the user\'s words. You can use: agent task ask {args.id} "..."')
     words = words_from(args.words)
     with repo.book() as book:
-        is_manager(book)
         task = find(book, args.id)
         was = task["state"]
         task["words"].append(words)
@@ -89,7 +87,6 @@ def resume(repo, args):
 
 def told(repo, args):
     with repo.book() as book:
-        is_manager(book)
         for key in args.ids:
             task = find(book, key)
             if task["state"] != "accepted":
@@ -166,6 +163,7 @@ def improve(repo, book):
 # ---------------------------------------------------------------- the manager's screen
 
 def manage(repo, args):
+    protect(repo)
     with repo.book() as book:
         own = next((task for task in book["tasks"] if task["state"] == "running" and (
             task["slot"] == repo.worker_slot if repo.worker_slot else me(book) and task["tries"][-1]["who"] == me(book))), None)
@@ -220,7 +218,7 @@ def next_steps(repo, book):
         steps += ["Ask the user all of these in one message, then: agent task tell ID \"ANSWER\"\n"
                   + "\n".join(f"     {task['id']}: {task['question']}" for task in by("asking"))]
     if by("held"):
-        steps += ["Tell the user once: finished work waits until these unsaved edits are committed or undone. It continues by itself after that.\n"
+        steps += ["Tell the user once: finished work waits until this is committed or cleared up. It continues by itself after that.\n"
                   + "\n".join(f"     {task['id']}: {task['reason']}" for task in by("held"))]
     closed = {task["id"] for task in tasks if task["state"] in ("accepted", "dropped")}
     ready = [task for task in by("open") if closed.issuperset(task["needs"])]
@@ -229,7 +227,7 @@ def next_steps(repo, book):
         steps += [f"Task {task['id']} failed {len(failures(task))} times, so another try will not help: {short(task['words'][0], 110)}\n"
                   f"     Read why: agent task show {task['id']}\n     Then add what is missing as smaller tasks: agent task add \"PART\" --before {task['id']}\n"
                   f"     Or let the user choose: agent task ask {task['id']} \"...\""]
-    silent = [task for task in by("running") if now() - last_sign(repo, task) > SILENT]
+    silent = [] if book["paused"] else [task for task in by("running") if now() - last_sign(repo, task) > SILENT]
     asked = [task for task in ready + silent if now() - task.get("sent", 0) < JUST_ASKED]
     free = 0 if book["paused"] else max(0, repo.config["workers"] - len(by("running")) - len([task for task in asked if task in ready]))
     for task in [task for task in silent if task not in asked] + [task for task in ready if task not in asked][:free]:

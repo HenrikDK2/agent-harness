@@ -14,11 +14,12 @@ else
 fi
 
 # Put `agent` on PATH and link skills
-mkdir -p "$HOME/.local/bin" "$HOME/.agents/skills"
+mkdir -p "$HOME/.local/bin" "$HOME/.agents/skills" "$HOME/.claude/skills"
 ln -sf "$H/bin/agent" "$HOME/.local/bin/agent"
 for skill in "$H"/skills/*/; do
   skill=${skill%/}
   ln -sfn "$skill" "$HOME/.agents/skills/${skill##*/}"
+  ln -sfn "$skill" "$HOME/.claude/skills/${skill##*/}"
 done
 if [ -d /usr/local/bin ] && [ -w /usr/local/bin ]; then
   ln -sf "$H/bin/agent" /usr/local/bin/agent

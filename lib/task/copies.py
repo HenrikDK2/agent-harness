@@ -58,15 +58,18 @@ def set_aside(path):
     return str(kept)
 
 
-def prepare(repo, path, revision):
+def prepare(repo, path, revision, keep=True):
     """A clean copy at `revision`. Ignored files such as build caches stay, which keeps builds fast."""
     if (path / ".git").exists():
         try:
             lock = git_file(path, "index.lock")
             if lock.exists() and now() - lock.stat().st_mtime > 60:  # From a git that was killed: nobody uses this copy.
                 lock.unlink()
-            save_leftovers(path, "found in a copy nobody was using")
-            git("checkout", "-q", "--detach", revision, cwd=path)
+            if keep:
+                save_leftovers(path, "found in a copy nobody was using")
+            else:
+                git("add", "-A", cwd=path)
+            git("checkout", "-q", *([] if keep else ["--force"]), "--detach", revision, cwd=path)
             return
         except Stop:
             set_aside(path)
