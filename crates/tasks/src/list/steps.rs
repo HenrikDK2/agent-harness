@@ -128,12 +128,16 @@ pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result
         let right = usage::best(repo.caller, known, &[]);
         let mut lines = Vec::new();
         let titled = titles::listed(repo.caller);
+        let mut unnamed = Vec::new();
         let (mut climbs, mut stronger) = (false, false);
         for &id in &starting {
             let task = find_mut(book, id)?;
             let step = if task.is("finished") { climb::Step::default() } else { climb::step(task) };
             climbs |= step.level > 0;
             stronger |= step.level >= climb::STRONGER && !step.nearer;
+            if titled && task.str("name").is_empty() {
+                unnamed.push(format!("{id} \"...\""));
+            }
             lines.push(start_line(task, &folder, titled));
         }
         let but = if climbs { " (a failed task: as its line says)" } else { "" };
@@ -145,6 +149,9 @@ pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result
             ""
         };
         let mut lines = lines.join("\n");
+        if !unnamed.is_empty() {
+            lines.push_str(&format!("\n     Name them in 2-5 words, as its title: agent task name {}", unnamed.join(" ")));
+        }
         if stronger {
             lines.push_str("\n     Stronger: the next one up that your start tool offers, of the same provider, else of another. None at all? Not the same again: split the task or change the way; only if neither can be done, ask the user.");
         }
@@ -344,7 +351,7 @@ fn start_line(task: &mut Value, folder: &str, titled: bool) -> String {
         },
         if knows { ". The worker that made it is still there? Send it to that one, as it knows the work" } else { "" },
         if again { ", asked for before, so skip it if already started" } else { "" },
-        first_words(task, 80),
+        if task.str("name").is_empty() { first_words(task, 80) } else { task.text("name") },
         if hard { " --why \"...\"" } else { "" }
     )
 }

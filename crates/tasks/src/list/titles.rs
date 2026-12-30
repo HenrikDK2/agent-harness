@@ -25,8 +25,6 @@ use super::Caller;
 const DAY: Duration = Duration::from_secs(24 * 3600);
 /// Before the second try: a busy T3 refuses once.
 const PAUSE: Duration = Duration::from_secs(3);
-/// Characters of a task's words in a thread's name.
-const MOST_WORDS: usize = 48;
 
 pub(crate) fn listed(caller: &Caller) -> bool {
     !caller.var("T3CODE_THREAD_ID").is_empty()
@@ -41,18 +39,33 @@ pub(crate) fn judge_title(task: &Value) -> String {
     format!("[Judge] {}", said(task))
 }
 
-/// The first words of the task, cut at the end of a word.
-fn said(task: &Value) -> String {
-    let first = task.strs("words").first().copied().unwrap_or("").split('\n').next().unwrap_or("");
-    let whole = first.replace('"', "'").split_whitespace().collect::<Vec<_>>().join(" ");
-    if whole.chars().count() <= MOST_WORDS {
-        return capital(whole.trim_end_matches('.'));
+/// A name has at most this many characters.
+pub(crate) const MOST_NAME: usize = 40;
+/// What the task is about: the name the lead gave it, else the start of its brief's goal, else of the user's words.
+pub(crate) fn said(task: &Value) -> String {
+    if !task.str("name").is_empty() {
+        return task.str("name").to_string();
     }
-    let mut start: String = whole.chars().take(MOST_WORDS).collect();
-    // A word longer than that is cut where it is.
-    let end = start.rfind(' ').unwrap_or_else(|| start.char_indices().last().map_or(0, |(at, _)| at));
-    start.truncate(end);
-    capital(start.trim_end_matches([' ', ',', '.', ';', ':', '-'])) + "…"
+    let goal = task.str("brief").lines().find_map(|line| line.trim_start_matches(|c: char| !c.is_alphanumeric()).strip_prefix("Goal")?.split_once(':'));
+    let goal = goal.map_or("", |(_, rest)| rest.trim_start_matches(|c: char| !c.is_alphanumeric()));
+    let first = if goal.is_empty() { task.strs("words").first().copied().unwrap_or("").trim().split('\n').next().unwrap_or("") } else { goal };
+    first_thought(first)
+}
+
+pub(crate) fn plain(words: &str) -> String {
+    words.replace('"', "'").split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Up to the first comma, semicolon, colon, full stop or "so that"; what is longer than a name is cut at a word.
+fn first_thought(words: &str) -> String {
+    let whole = plain(words);
+    // One word before a comma, as "However", says nothing.
+    let whole = whole.split_once(", ").filter(|(one, _)| !one.contains(' ')).map_or(&whole[..], |(_, rest)| rest);
+    let stop = |&(at, c): &(usize, char)| matches!(c, ',' | ';' | ':' | '.') && matches!(whole[at + 1..].chars().next(), None | Some(' ')) || whole[at..].starts_with(" so that ");
+    let thought = &whole[..whole.char_indices().find(stop).map_or(whole.len(), |(at, _)| at)];
+    let Some((over, _)) = thought.char_indices().nth(MOST_NAME) else { return capital(thought) };
+    let end = thought[..over].rfind(' ').or_else(|| thought.char_indices().nth(MOST_NAME - 1).map(|(at, _)| at)).unwrap_or(over);
+    format!("{}\u{2026}", capital(&thought[..end]))
 }
 
 fn capital(words: &str) -> String {
@@ -75,6 +88,17 @@ pub(crate) fn take(caller: &Caller, book: &mut Value, ids: &[i64], name: String,
     }
     book["threads"][thread.as_str()] = json!({"ids": ids, "judge": judge});
     Some(vec!["name".into(), thread, name])
+}
+
+/// The threads at work on these tasks get the task's name of now.
+pub(crate) fn renamed(book: &Value, ids: &[i64]) -> Vec<Vec<String>> {
+    let Some(threads) = book.get("threads").and_then(Value::as_object) else { return Vec::new() };
+    let at_work = |work: &Value| {
+        let first = work.list("ids").first().and_then(Value::as_i64)?;
+        let task = book.list("tasks").iter().find(|task| task.id() == first).filter(|_| ids.contains(&first))?;
+        Some(if work.is("judge") { judge_title(task) } else { title(task) })
+    };
+    threads.iter().filter_map(|(thread, work)| Some(vec!["name".into(), thread.clone(), at_work(work)?])).collect()
 }
 
 /// For the lead: the threads whose work is over, to settle where T3 did not do that itself.
