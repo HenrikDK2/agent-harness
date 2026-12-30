@@ -469,10 +469,12 @@ fn parse(words: &[String]) -> Result<(Args, Action)> {
 /// A part adds a command once nothing that it reaches is `todo!()`.
 const PORTED: &[&str] = &["--help", "-h", "help", "start", "proof", "done", "judge", "stuck", "ask"];
 
-/// Whether `agent ARGS` is done by this program: `usage`, or a command in `PORTED`.
+/// Whether `agent ARGS` is done by this program: `usage`, or a command in `PORTED`. In a closed room,
+/// `agent task` still goes through the old script, which has the room's door.
 pub fn ported(args: &[Vec<u8>]) -> bool {
     let word = args.get(1).map_or(&b""[..], Vec::as_slice);
-    args[0] == b"usage" || PORTED.iter().any(|command| command.as_bytes() == word)
+    let roomed = std::env::var_os("AGENT_ROOM").is_some_and(|room| !room.is_empty());
+    args[0] == b"usage" || !roomed && PORTED.iter().any(|command| command.as_bytes() == word)
 }
 
 /// `agent task ...` or `agent usage`, in a process that has the caller's folder, environment and files.
