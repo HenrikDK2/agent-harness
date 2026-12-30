@@ -15,4 +15,4 @@ Stage surface: material, colour, light and small detail, seen in its real place,
 Judge:
 - No picture? Then hold it against the user's words, and against the best of its kind in the project.
 - Put ours beside the picture, from the same side and size, and look as a stranger would: does it look right? Measure nothing.
-- Details on an outline that is still wrong are an `outline:` issue, however good they are.
+- Any detail in the picture while the outline is judged is an `outline:` issue, however good it is.

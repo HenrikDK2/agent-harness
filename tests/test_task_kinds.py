@@ -5,7 +5,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from task_case import AGENT, ROOT, TaskCase
+from task_case import AGENT, BRIEF, ROOT, TaskCase
 
 sys.path.insert(0, str(ROOT / "lib/task"))
 from workflows import LOOKS, kinds
@@ -43,28 +43,30 @@ class Kinds(TaskCase):
         self.assertIn("kind of work", self.task("add", "A page", "--as", "website", code=1))
 
     def test_a_short_wish_starts_only_when_the_lead_went_deeper(self):
-        wish, deeper = "Improve build time, and test time", "Builds from nothing take 9 minutes, most of it linking. " * 6
-        self.assertIn("every part it covers", self.task("add", wish, "--as", "speed", brief=False))
+        wish, deeper = "Improve build time, and test time", BRIEF + ". Most of it is linking"
+        self.assertIn("everything it covers", self.task("add", wish, "--as", "speed", brief=False))
         self.assertIn("Go deeper into these", said := self.task())
         self.assertNotIn("agent task start 1", said)
-        self.assertIn("only a line", self.task("start", "1", who="w1", code=1))
-        self.assertIn("Nothing saved", self.task("brief", "1", "Make it fast", code=1))
+        self.assertIn("no brief", self.task("start", "1", who="w1", code=1))
+        for lazy in ("Make it fast. " * 40, BRIEF.replace("Keep:", "And:"), BRIEF.replace("Now: in a.txt", "Now: in nowhere.txt"), "Goal: x\nParts: x\nNow: a.txt\nGood: x\nKeep: x"):
+            self.assertIn("Nothing saved", self.task("brief", "1", lazy, code=1))
+        self.assertIn("a brief of its own", self.task("add", "Make c", "Make d", "--brief", BRIEF, code=1))
         self.task("brief", "1", "-", stdin=deeper)
         self.assertIn("agent task start 1", self.task())
         said = self.task("start", "1", who="w1")
-        self.assertLess(said.index(wish), said.index("most of it linking"))
+        self.assertLess(said.index(wish), said.index("Most of it is linking"))
         self.assertEqual(self.one()["words"], [wish])
 
     def test_the_judge_holds_the_work_against_the_brief_too(self):
         self.task("add", "Make it good")
         self.finish()
-        self.assertIn("how one sees that it is good", self.task("judge", who="j"))
+        self.assertIn("Good: in a.txt", self.task("judge", who="j"))
 
-    def test_simple_long_and_begun_tasks_need_no_brief(self):
+    def test_only_simple_tasks_need_no_brief(self):
         self.task("add", "Delete a.txt", "--as", "small", brief=False)
         self.task("add", "Say more. " * 40, "--as", "fix", brief=False)
         self.task("start", "1", who="w1")
-        self.task("start", "2", who="w2")
+        self.assertIn("no brief", self.task("start", "2", who="w2", code=1))  # Many words are no brief yet.
 
     def test_older_tasks_get_a_kind_before_they_start(self):
         self.task("add", "One", "--as", "fix")
@@ -106,18 +108,22 @@ class Kinds(TaskCase):
         self.verdict(1, "no", "outline: the head is a fifth too wide")
         self.assertIn("Send it to that one", self.task())
         self.draw(1, "better\n")
-        self.verdict(1, "no", "part: the nose is flat")
+        self.assertIn("only the outline yet", self.verdict(1, "no", "part: the nose is flat", code=1))
+        self.verdict(1, "yes")
         self.assertEqual([bool(each.get("failed")) for each in self.one()["tries"]], [True, False])  # The next stage is no failure.
         self.assertIn("NOW: PART", self.task("start", "1", who="w1"))
-        self.draw(1, "nose\n")
-        self.assertEqual(self.main_has(), "one\n")
-        self.verdict(1, "yes")
+        for text in ("nose\n", "skin\n"):  # One yes is not enough for all that is left.
+            self.draw(1, text)
+            self.assertEqual(self.main_has(), "one\n")
+            self.verdict(1, "yes")
         self.until(lambda: self.one()["state"] == "accepted")
-        self.assertEqual(self.main_has(), "nose\n")
+        self.assertEqual(self.main_has(), "skin\n")
         self.assertIn("Accepted by the judge", self.task())
 
     def test_what_the_build_refuses_needs_no_second_look(self):
         self.task("add", "A page", "--as", "screen")
+        self.assertIn("layout, use, finish", self.task("as", "screen", "1", "--from", "skin", code=1))
+        self.task("as", "screen", "1", "--from", "finish")
         self.draw(1, "a bug\n")
         self.verdict(1, "yes")
         self.until(lambda: self.one()["state"] == "open")

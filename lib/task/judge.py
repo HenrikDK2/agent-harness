@@ -30,10 +30,10 @@ def judge(repo, args):
         if how["judge"]:
             print(f"How to judge {how['name']} work:\n" + "\n".join(f"  - {each}" for each in how["judge"]))
         if how["stages"]:
-            print("  - It is made in stages, from large to small. Start at the first, whatever was said before, and stop at the first one that is not right:\n"
+            print("  - It is made in stages, from large to small. Look only at the one named above as NOW, and at whether an earlier one broke:\n"
                   + "\n".join(f'      "{name}: ..."  {what}' for name, what in how["stages"].items())
                   + '\n      "broke: ..."  damage by this change, at any time\n'
-                  "    Name the three largest issues of that one stage at most, the largest first, each with where and how much. Nothing of a later stage: you are asked again then. Yes, when all stages are right. One that this task leaves to others counts as right.")
+                  "    Name the three largest issues of that one stage at most, the largest first, each with where and how much. Nothing of a later stage: `yes` means that this stage is right, and you are asked again after the next one.")
         print()
     if any(task["issues"] and not flow(task)["stages"] for task in waiting):
         print("Is there a list of issues from last time, and are there no stages? Begin each issue you still see with its number there, and new damage with `broke:`.\n")
@@ -76,14 +76,22 @@ def answer(repo, book, task, args):
     further, stages = "", [*flow(task)["stages"]]
     if stages:
         if (stage := first_wrong(stages, issues)) is not None:
-            further = stages[stage] if stage > task.get("stage", 0) else ""
+            if stage > task.get("stage", 0):
+                raise Stop(f"This is only the {stages[task.get('stage', 0)]} yet. Is that right? Then answer yes, and `{stages[stage]}` gets its turn. Is it not? Then name what is wrong with it.")
             task["stage"] = stage
+        elif args.verdict == "yes" and task.get("stage", 0) + 1 < len(stages):  # However sure the judge is, each stage gets a look of its own.
+            task["stage"] = task.get("stage", 0) + 1
+            further = stages[task["stage"]]
     elif task["issues"] and args.verdict == "no":
         only_known(task, issues)
         issues = [in_full(issue, task["issues"][-1]) for issue in issues]
     task.update(checked=args.checked.strip(), judged=len(task["landed"]))
-    event(book, "judged", task=task["id"], yes=args.verdict == "yes" or bool(further))
-    if args.verdict == "yes":
+    event(book, "judged", task=task["id"], yes=args.verdict == "yes")
+    if further:
+        task["tries"][-1]["ended"] = f"All before {further} is right. Now {further}."
+        task.update(state="open", see="", finished="", issues=[], still=[])
+        first_in_line(book, task)
+    elif args.verdict == "yes":
         task.update(issues=[], still=[])
         if task.get("see"):
             task.update(state="queued", passed=True, queued=now(), see="")
@@ -91,10 +99,7 @@ def answer(repo, book, task, args):
             task.update(state="accepted", told=False, closed=now())
     else:
         task["issues"].append(issues)
-        if further:  # No failed try: more of these would ask for another approach.
-            task["tries"][-1]["ended"] = f"All before {further} is right. Now {further}."
-        else:
-            task["tries"][-1]["failed"] = "the judge said: " + "; ".join(issues)
+        task["tries"][-1]["failed"] = "the judge said: " + "; ".join(issues)
         task.update(state="open", see="", finished="")
         first_in_line(book, task)
     page(repo, book)
@@ -137,6 +142,9 @@ def evidence(task):
     if task.get("brief"):
         lines += ["  What the manager added for the worker. A part of it that is missing without a good reason is an issue, unless the user's words say otherwise" + (", or it belongs to a later stage:" if flow(task)["stages"] else ":"),
                   "    " + task["brief"].replace("\n", "\n    ")]
+    if stages := flow(task)["stages"]:
+        name = [*stages][task.get("stage", 0)]
+        lines += [f"  NOW, and only this: {name.upper()}. {stages[name]}"]
     if task["landed"]:
         lines += [f"  On main, oldest first. See all of it: git show {' '.join(task['landed'][-10:])}"]
     if task.get("see"):

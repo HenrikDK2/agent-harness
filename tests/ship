@@ -34,6 +34,7 @@ def activate(sha, folder):
     new.symlink_to(f"{files}/.config/agent-harness")
     os.replace(new, LIVE)
     link_skills()
+    out(str(LIVE / "bin/agent"), "harness", "hooks")
 
 
 def link_skills():

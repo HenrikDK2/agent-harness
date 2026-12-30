@@ -27,15 +27,24 @@ def kinds():
     return {file.stem: read(file.read_text()) for file in sorted(FOLDER.glob("*.md"))}
 
 
-THIN = 300  # Characters. The least that says more than a wish does.
-DEEPER = """Agents do weak work with weak directions. So first look into the project and think. Then write for the worker what a line from the user leaves out:
-  - what they want to reach with it, and for whom
-  - every part it covers, the most important first, also those they did not name but would miss
-  - where that is in the project, how it is now, with numbers where there are any, and what was tried before
-  - how one sees or measures that it is good, and how good it has to be
-  - for something to look at: what is wrong with the outline of the whole, in full. Details get a line at most, as they are made after it
-  - what must stay as it is, and what is likely to go wrong
-Look up what you can, and call a guess a guess. Do not change what they want: their words count above yours. At most a page."""
+PART = 40  # Characters. Less than this says nothing.
+PARTS = {  # A computer checks that each is there, as a lead in a hurry writes one line and calls it a brief.
+    "Goal": "what they want to reach with it, and for whom",
+    "Parts": "everything it covers, the most important first, also what they did not name but would miss. Something to look at? What is wrong with the outline of the whole comes first, in full, and details get a line",
+    "Now": "how it is today and what was tried, with numbers. Look first, and name the files or folders it is about",
+    "Good": "how one sees or measures that it is good, and how good it has to be",
+    "Keep": "what must stay as it is, and what is likely to go wrong",
+}
+DEEPER = "A worker knows only what it is given. So look into the project, think, and write a brief with these parts, each on a line that begins with its name. Call a guess a guess. The user's words count above yours.\n" + "\n".join(f"  {name}: {what}" for name, what in PARTS.items())
+
+
+def lacking(words, there):
+    """The parts of a brief that are missing, too short, or not looked up. `there` says whether a name is a file of the project."""
+    found = dict(zip((parts := re.split(rf"(?m)^\W*({'|'.join(PARTS)})\W*:", words))[1::2], map(str.strip, parts[2::2])))
+    short = [f"{name}: {what}" for name, what in PARTS.items() if len(found.get(name, "")) < PART]
+    if not short and not any(there(name.rstrip(".:")) for name in re.findall(r"[\w./@+-]+", found["Now"])):
+        short = ["Now: names no file or folder that is in this project. Look where it really is"]
+    return short
 
 
 PLAIN = read("# \nLook: after")  # Begun before work had kinds.
@@ -50,8 +59,8 @@ def flow(task):
 
 
 def thin(task):
-    """Whether a worker would get only a line to go by. What is simple needs no more, and one that was begun goes on."""
-    return not (task.get("brief") or task.get("fault") or task["tries"] or flow(task)["look"] == "none") and sum(map(len, task["words"])) < THIN
+    """Whether nobody went deeper into it yet. What is simple needs no more, and one that was begun goes on."""
+    return not (task.get("brief") or task.get("fault") or task["tries"] or flow(task)["look"] == "none")
 
 
 def menu():

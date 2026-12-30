@@ -1,0 +1,73 @@
+"""The computer remembers what the user wrote, and asks an agent that wants to stop."""
+
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+AGENT = str(Path(__file__).resolve().parent.parent / "bin/agent")
+
+
+class Said(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.home = Path(self.tmp.name)
+        self.env = {**os.environ, "HOME": str(self.home), "XDG_STATE_HOME": str(self.home / "state"), "CODEX_HOME": str(self.home / ".codex")}
+
+    def agent(self, *args, given="", code=0):
+        run = subprocess.run([AGENT, "harness", *args], env=self.env, input=given, capture_output=True, text=True)
+        self.assertEqual(run.returncode, code, run.stdout + run.stderr)
+        self.assertNotIn("Traceback", run.stderr)
+        return run.stdout
+
+    def write(self, text, thread="t1"):
+        return self.agent("said", given=json.dumps({"hook_event_name": "UserPromptSubmit", "session_id": thread, "prompt": text}))
+
+    def stop(self, thread="t1", again=False):
+        said = self.agent("said", given=json.dumps({"hook_event_name": "Stop", "session_id": thread, "stop_hook_active": again}))
+        return json.loads(said)["reason"] if said else ""
+
+    def test_an_older_message_is_not_forgotten(self):
+        self.assertEqual(self.write("Fix the head"), "")
+        self.assertEqual(self.stop(), "")  # One message is what it just worked on.
+        self.assertIn("1. Fix the head", self.write("Also the tests are slow"))
+        said = self.stop()
+        self.assertTrue("1. Fix the head" in said and "2. Also the tests are slow" in said)
+        self.assertEqual(self.stop(again=True), "")  # It may wait for something.
+        self.assertEqual(self.stop(), "")  # Not at every turn.
+        self.write("And push it")
+        self.assertIn("1. Fix the head", self.stop())
+        self.agent("said", "t1", "1", "done", code=1)
+        self.assertIn("Still open", self.agent("said", "t1", "1", "The head matches the picture from all sides"))
+        self.assertNotIn("Fix the head", self.write("Thanks"))
+        self.assertIn("no open message 9", self.agent("said", "t1", "9", "it is all there now", code=1))
+
+    def test_programs_and_other_threads_do_not_count(self):
+        self.write("One")
+        self.write("Do what this prints: cd x && agent task start 1")
+        self.write("Delegated task finished. Read the result with task_status")
+        self.write("Two", "other")
+        self.assertEqual(self.stop(), "")
+
+    def test_it_is_never_in_the_way(self):
+        for odd in ("", "x", "[]", "{}", '{"hook_event_name": "Stop"}', '{"hook_event_name": "UserPromptSubmit", "session_id": "a", "prompt": null}'):
+            self.assertEqual(self.agent("said", given=odd), "")
+
+    def test_the_hooks_leave_others_alone(self):
+        file = self.home / ".claude/settings.json"
+        file.parent.mkdir()
+        mine = {"hooks": [{"type": "command", "command": "mine"}]}
+        file.write_text(json.dumps({"model": "x", "hooks": {"Stop": [mine], "SessionStart": [{"hooks": [{"type": "command", "command": "agent harness sync"}]}]}}))
+        for _ in range(2):
+            self.agent("hooks")
+        now = json.loads(file.read_text())
+        self.assertEqual((now["model"], now["hooks"]["Stop"][0], len(now["hooks"]["Stop"])), ("x", mine, 2))
+        self.assertEqual(set(now["hooks"]), {"Stop", "UserPromptSubmit", "PreToolUse"})
+        self.assertFalse((self.home / ".codex").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

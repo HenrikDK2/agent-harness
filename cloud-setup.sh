@@ -36,12 +36,10 @@ cat > "$HOME/.claude/settings.json" <<EOF
   "enableWorkflows": false,
   "attribution": { "commit": "", "pr": "" },
   "autoCompactWindow": 400000,
-  "env": { "CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH": "2" },
-  "hooks": {
-    "PreToolUse": [{ "matcher": "Bash", "hooks": [{ "type": "command", "command": "$H/bin/agent harness guard", "timeout": 5 }] }]
-  }
+  "env": { "CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH": "2" }
 }
 EOF
+"$H/bin/agent" harness hooks >/dev/null
 
 # Inline AGENTS.md into Claude, Gemini, and Codex global instruction files (turn-0 loading).
 python3 -I - "$H/AGENTS.md" "$HOME/.claude/CLAUDE.md" "$HOME/.gemini/GEMINI.md" "${CODEX_HOME:-$HOME/.codex}/AGENTS.md" <<'PY'

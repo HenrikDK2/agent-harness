@@ -38,7 +38,7 @@ def brief(repo, task):
         stage = [*how["stages"]][task.get("stage", 0)]
         lines += ["It is made in stages, from large to small:"] + [f"  {name}: {what}" for name, what in how["stages"].items()]
         lines += [f"  NOW: {stage.upper()}. Leave what belongs to a later stage alone, as it would be made on something that still changes. Hand in as soon as this stage is right. "
-                  "The judge says what comes next. Was it already right before you began? Then do the next one."]
+                  "The judge says what comes next, and sends it back if you did more than this stage."]
     direct = [folder for folder in repo.config["direct"] if repo.checkout and not any(
         each.name and (repo.checkout / each / ".git").exists() for each in (Path(folder), *Path(folder).parents))]
     live = [f"   Except {', '.join(direct)}: edit those in {repo.checkout}"] if direct else []
@@ -206,7 +206,7 @@ def may_start(repo, book, task, failed, args):
     if not kind(task):
         raise Stop(f"Nobody chose yet how task {key} is worked on. The manager does that: agent task as")
     if thin(task):
-        raise Stop(f"Task {key} is only a line so far, too little to do it well. The manager goes deeper first: agent task brief {key}")
+        raise Stop(f"Task {key} has no brief yet, so a worker would have to guess. The manager writes it first: agent task brief {key}")
     if len(failed) < 2 or task.get("finished"):
         return
     listed = "\n".join(f"  {short(why, 300)}" for why in failed)

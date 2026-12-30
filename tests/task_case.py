@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import time
@@ -11,7 +12,7 @@ import unittest
 ROOT = Path(__file__).resolve().parent.parent
 AGENT = str(ROOT / "bin/agent")
 CHECKED = ("--checked", "the output and the change")
-BRIEF = "Where it is, how it is now, and how one sees that it is good. " * 5
+BRIEF = "\n".join(f"{name}: in a.txt, and here is enough about that for someone who knows nothing yet" for name in ("Goal", "Parts", "Now", "Good", "Keep"))
 
 
 class TaskCase(unittest.TestCase):
@@ -46,9 +47,11 @@ class TaskCase(unittest.TestCase):
     def task(self, *args, cwd=None, who=None, code=0, stdin=None, brief=True):
         if args[:1] == ("add",) and "--as" not in args:  # Most tests are about something else.
             args += ("--as", "fix")
-        if args[:1] == ("add",) and "--brief" not in args and brief:
-            args += ("--brief", BRIEF)
-        return self.call([AGENT, "task", *args], cwd, who, code, stdin)
+        said = self.call([AGENT, "task", *args], cwd, who, code, stdin)
+        if args[:1] == ("add",) and brief and (added := re.search(r"Added task ([\d, ]+)", said)):
+            for key in added[1].split(", "):
+                self.call([AGENT, "task", "brief", key, BRIEF], cwd, who, 0)
+        return said
 
     def call(self, command, cwd, who, code, stdin=None):
         env = {**self.env, **({"T3CODE_THREAD_ID": who} if who else {})}
