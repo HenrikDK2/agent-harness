@@ -115,10 +115,10 @@ fn need(hir: &Hir) -> Need {
                     HirKind::Look(_) => {}
                     HirKind::Class(class) => match one_letter(class) {
                         Some(letter) => run.push(letter),
-                        None => trigrams(&mut these, &std::mem::take(&mut run)),
+                        None => these.extend(trigrams(&std::mem::take(&mut run))),
                     },
                     _ => {
-                        trigrams(&mut these, &std::mem::take(&mut run));
+                        these.extend(trigrams(&std::mem::take(&mut run)));
                         let found = need(part);
                         if !matches!(found, Need::Any) {
                             all.push(found);
@@ -126,7 +126,7 @@ fn need(hir: &Hir) -> Need {
                     }
                 }
             }
-            trigrams(&mut these, &run);
+            these.extend(trigrams(&run));
             if !these.is_empty() {
                 all.push(Need::These(these));
             }
@@ -155,16 +155,22 @@ fn one_letter(class: &Class) -> Option<u8> {
 /// Only printable ASCII is kept in filters: it is what patterns are made of, and binary files are then cheap to filter.
 const LETTERS: u32 = 95;
 
-fn code(byte: u8) -> Option<u32> {
-    (b' '..=b'~').contains(&byte).then(|| (byte.to_ascii_lowercase() - b' ') as u32)
+/// What each byte adds to the number of a trigram, by its place in it. Any other byte makes the sum too large to be one.
+static PLACES: [[u32; 256]; 3] = [places(LETTERS * LETTERS), places(LETTERS), places(1)];
+const OTHER: u32 = 1 << 28;
+
+const fn places(times: u32) -> [u32; 256] {
+    let mut table = [OTHER; 256];
+    let mut byte = b' ';
+    while byte <= b'~' {
+        table[byte as usize] = (byte.to_ascii_lowercase() - b' ') as u32 * times;
+        byte += 1;
+    }
+    table
 }
 
-fn trigrams(into: &mut Vec<u32>, run: &[u8]) {
-    for three in run.windows(3) {
-        if let (Some(a), Some(b), Some(c)) = (code(three[0]), code(three[1]), code(three[2])) {
-            into.push((a * LETTERS + b) * LETTERS + c);
-        }
-    }
+fn trigrams(text: &[u8]) -> impl Iterator<Item = u32> + '_ {
+    text.windows(3).map(|three| (0..3).map(|at| PLACES[at][three[at] as usize]).sum()).filter(|&sum| sum < OTHER)
 }
 
 pub struct Filter {
@@ -179,15 +185,8 @@ impl Filter {
     /// `seen` is scratch of `Filter::scratch()` words, all zero, and left all zero.
     pub fn new(data: &[u8], seen: &mut [u64]) -> Filter {
         let mut found = Vec::new();
-        let (mut trigram, mut run) = (0u32, 0);
-        for &byte in data {
-            let Some(letter) = code(byte) else {
-                run = 0;
-                continue;
-            };
-            trigram = (trigram % (LETTERS * LETTERS)) * LETTERS + letter;
-            run += 1;
-            if run >= 3 && seen[trigram as usize / 64] & (1 << (trigram % 64)) == 0 {
+        for trigram in trigrams(data) {
+            if seen[trigram as usize / 64] & (1 << (trigram % 64)) == 0 {
                 seen[trigram as usize / 64] |= 1 << (trigram % 64);
                 found.push(trigram);
             }
@@ -293,6 +292,18 @@ pub fn window(text: &[u8], column: usize, width: usize) -> Vec<u8> {
     out
 }
 
+/// Puts a line end in place of each NUL, eight bytes at once: such files are large.
+fn end_lines(data: &mut [u8]) {
+    const LOW: u64 = u64::MAX / 255 * 0x7F;
+    let mut eights = data.chunks_exact_mut(8);
+    for eight in &mut eights {
+        let word = u64::from_ne_bytes((&*eight).try_into().unwrap_or_default());
+        let zeros = !((word & LOW) + LOW | word | LOW);
+        eight.copy_from_slice(&(word | (zeros >> 7) * u64::from(b'\n')).to_ne_bytes());
+    }
+    eights.into_remainder().iter_mut().filter(|c| **c == 0).for_each(|c| *c = b'\n');
+}
+
 impl Matcher {
     /// Calls `each` with the start of each matching line, its end and the place of the match, until it says no.
     fn lines(&self, data: &[u8], mut each: impl FnMut(usize, usize, usize) -> bool) {
@@ -321,8 +332,9 @@ impl Matcher {
         any
     }
 
-    /// `direct` is how rg reads the files it was given by name, which decides where it notices a NUL.
-    pub fn search(&self, data: &[u8], direct: bool) -> Found {
+    /// `direct` is how rg reads the files it was given by name, which decides where it notices a NUL. What is left of the
+    /// data is of no use: in a binary file each NUL then ends a line.
+    pub fn search(&self, data: &mut [u8], direct: bool) -> Found {
         let nul = memchr::memchr(0, data);
         // Lines from this place on are no longer shown.
         let shown = match nul {
@@ -332,26 +344,26 @@ impl Matcher {
         };
         let mut found = Found::default();
         let (mut line, mut counted, mut noticed) = (1u64, 0, false);
-        self.lines(data, |from, to, column| {
-            noticed |= direct && nul.is_some() && memchr::memchr(0, &data[from..to]).is_some();
+        let text = &*data;
+        self.lines(text, |from, to, column| {
+            noticed |= direct && nul.is_some() && memchr::memchr(0, &text[from..to]).is_some();
             if to >= shown || noticed {
                 return false;
             }
             found.count += 1;
             if found.rows.len() < ROWS {
-                line += memchr::memchr_iter(b'\n', &data[counted..from]).count() as u64;
+                line += memchr::memchr_iter(b'\n', &text[counted..from]).count() as u64;
                 counted = from;
-                let text = &data[from..to];
-                found.rows.push(Row { line, wide: window(text, column + 1, WIDE), thin: window(text, column + 1, THIN) });
+                let row = &text[from..to];
+                found.rows.push(Row { line, wide: window(row, column + 1, WIDE), thin: window(row, column + 1, THIN) });
             }
             true
         });
         if let Some(nul) = nul {
             if !direct || nul < CHUNK || noticed {
                 found.binary = found.count > 0 || noticed || {
-                    let mut plain = data.to_vec();
-                    plain.iter_mut().filter(|c| **c == 0).for_each(|c| *c = b'\n');
-                    self.any(&plain)
+                    end_lines(data);
+                    self.any(data)
                 };
             }
         }

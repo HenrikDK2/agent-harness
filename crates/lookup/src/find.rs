@@ -7,7 +7,6 @@ use super::view::{join, Kind, View};
 use super::walk::{self, Rules, Walk};
 use super::{missing, text, Ctx};
 use ignore::overrides::{Override, OverrideBuilder};
-use std::io::Read;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 const BATCH: usize = 1024;
@@ -177,12 +176,8 @@ enum Searched {
 }
 
 fn look(view: &View, matcher: &Matcher, file: &File, data: &mut Vec<u8>, seen: &mut Vec<u64>) -> Searched {
-    let open = view.open(&file.path);
-    let read = open.and_then(|mut open| {
-        data.clear();
-        open.read_to_end(data)
-    });
-    if let Err(why) = read {
+    data.clear();
+    if let Err(why) = view.open(&file.path).and_then(|open| super::view::read_all(&open, data)) {
         return Searched::Failed(format!("{} (os error {})", super::reason(&why), why.raw_os_error().unwrap_or(0)));
     }
     decode(data);

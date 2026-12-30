@@ -32,7 +32,11 @@ codegen-units = 1
 panic = "abort"
 strip = true
 
-# The search is what runs most, so it is built for speed.
+# The search is what runs most, so it is built for speed. So is what reads the list of tasks at each start of a room.
+[profile.release.package.agent-lookup]
+opt-level = 3
+[profile.release.package.agent-base]
+opt-level = 3
 [profile.release.package.regex-automata]
 opt-level = 3
 [profile.release.package.memchr]
