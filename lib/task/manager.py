@@ -48,7 +48,7 @@ def add(repo, args):
                 book["tasks"].insert(book["tasks"].index(parent), task)
     print(f"Added task {', '.join(added)}. Now run: agent task")
     if not parent and len(wishes) == 1:
-        print('Is it more than a few hours of work? First split it: agent task add "PART" "PART" --before ID')
+        print('More than one result to see, more than three things to check, or more than a few hours? One miss sends all of it back, so first split it: agent task add "PART" "PART" --before ID')
         if task["reference"]:
             print("Must it look like the picture? Then in steps, each judged before the next starts, and each about one thing: the bare form in plain grey, "
                   f'then each main part, then surface and colour, then motion: agent task add "STEP" "STEP" --steps --before {task["id"]}')
@@ -331,8 +331,8 @@ def next_steps(repo, book):
     if starting := silent + ready[:free]:
         steps += ["Start a new worker for each task, on the model named. Only runs things? A cheap one. Its whole message: `Do what this prints: ...`\n" + "\n".join(start_line(task, folder) for task in starting)
                   + "\n     Two get in each other's way? Start one, and: agent task after ID OTHER"
-                  + ("\n     Too much to follow yourself? Give related tasks to a lead: an agent that starts and follows their workers. Make, join and end leads as the work "
-                     "needs. None is permanent, and no task waits for one." if repo.config["workers"] > 6 else "")
+                  + ("\n     Start them yourself. A large system without small tasks? Then let a lead split it: an agent that adds the tasks and ends. None stays to pass "
+                     "messages on, as that can cost more than the work, and two agents never start workers from the same list." if repo.config["workers"] > 6 else "")
                   + "\n     (You cannot start agents? Run the command yourself, and let another agent judge.)"]
     return steps
 
