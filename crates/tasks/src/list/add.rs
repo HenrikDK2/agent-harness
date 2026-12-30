@@ -4,7 +4,7 @@ use serde_json::{json, Value};
 
 use super::checks::keep_pictures;
 use super::real::{given, not_to_match, wants_real, WANT_PHOTO};
-use super::repo::{event, find, find_mut, first_in_line, new_task, now, research_first, short, waits_for, words_from, Fields, Repo};
+use super::repo::{event, find, find_mut, first_in_line, new_task, now, research_first, short, waits_for, waits_for_real, words_from, Fields, Repo};
 use super::setup::{init, protect};
 use super::workflows::{deeper, flow, kind, kinds, lacking, menu, thin};
 use super::{stop, Args, Result};
@@ -398,7 +398,7 @@ pub fn after(repo: &Repo, args: &Args) -> Result<()> {
             if each == id {
                 return stop(format!("Then task {each} would wait for itself."));
             }
-            for more in waits_for(book, find(book, each)?)? {
+            for more in waits_for_real(book, find(book, each)?)? {
                 if !seen.contains(&more) {
                     seen.push(more);
                 }

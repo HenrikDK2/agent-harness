@@ -82,12 +82,21 @@ pub fn unjudged_plan(book: &Value, task: &Value) -> Result<Option<i64>> {
 /// The unfinished tasks that must come before this one: its parts, those the manager put before it, and the plan that added it.
 /// A repair of the way of working waits for its parts alone, as all other work meets its fault until it is done.
 pub fn waits_for(book: &Value, task: &Value) -> Result<Vec<i64>> {
+    unfinished(book, task, crate::real::proves(book, task)?)
+}
+
+/// The same without what only `proves` puts there: that order gives way to the manager's.
+pub fn waits_for_real(book: &Value, task: &Value) -> Result<Vec<i64>> {
+    unfinished(book, task, Vec::new())
+}
+
+fn unfinished(book: &Value, task: &Value, proving: Vec<i64>) -> Result<Vec<i64>> {
     let fault = task.is("fault");
     let mut before: Vec<i64> = Vec::new();
     if !fault {
         before.extend(unjudged_plan(book, task)?);
         before.extend(task.list("behind").iter().filter_map(Value::as_i64));
-        before.extend(crate::real::proves(book, task)?);
+        before.extend(proving);
         before.extend(research_first(book, task)?);
     }
     let mut found: Vec<i64> = Vec::new();

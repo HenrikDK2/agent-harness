@@ -247,7 +247,9 @@ pub fn proves(book: &Value, task: &Value) -> Result<Vec<i64>> {
         Ok(false)
     };
     let mut line: Vec<&Value> = book.list("tasks").iter().collect();
-    line.sort_by_key(|each| each.str("state") == "open");
+    // What is at work first. Then as they stand, those that the manager put after unfinished ones last.
+    let after = |each: &Value| each.list("order").iter().any(|key| find(book, key).is_ok_and(|other| !closed(other)));
+    line.sort_by_key(|each| (each.str("state") == "open", after(each)));
     let mut first = task;
     for each in line {
         if draws(each) && !waits(each)? {

@@ -224,11 +224,12 @@ fn what_can_begin(repo: &Repo, book: &Value) -> Result<(Vec<i64>, Vec<i64>, Vec<
         }
     }
     // A repair of the way of working is first until a worker has it: all other work meets its fault until then.
-    // Of the others, those just asked for keep their place. One that nobody started after that waits behind the rest, or it would block them.
+    // Of the others, one that was asked for and that nobody started waits behind the rest, or it would block them.
+    // Just after asking it only keeps its place in the list, so what is put above it is offered first.
     // One that only is to come after others goes behind the rest, and takes a place that none of them wants.
     let mut order = Vec::new();
     for task in ready {
-        let mut key = (false, false, false, false, 0.0);
+        let mut key = (false, false, false, 0.0);
         if !repairing(book, task) {
             let mut later = false;
             for other in task.list("order") {
@@ -237,12 +238,12 @@ fn what_can_begin(repo: &Repo, book: &Value) -> Result<(Vec<i64>, Vec<i64>, Vec<
                     break;
                 }
             }
-            let old = now() - task.num("sent") >= JUST_ASKED;
-            key = (true, old, old && task.is("sent"), later, if old { task.num("sent") } else { 0.0 });
+            let stale = task.is("sent") && now() - task.num("sent") >= JUST_ASKED;
+            key = (true, stale, later, if stale { task.num("sent") } else { 0.0 });
         }
         order.push((key, task.id()));
     }
-    order.sort_by(|(a, _), (b, _)| (a.0, a.1, a.2, a.3).cmp(&(b.0, b.1, b.2, b.3)).then(a.4.total_cmp(&b.4)));
+    order.sort_by(|(a, _), (b, _)| (a.0, a.1, a.2).cmp(&(b.0, b.1, b.2)).then(a.3.total_cmp(&b.3)));
     let first = |id: i64| find(book, id).is_ok_and(|task| repairing(book, task));
     let mut free = 0;
     if !book.is("paused") && !overloaded(running.len()) {

@@ -211,6 +211,19 @@ class TroubleTests(TaskCase):
         self.assertIn("agent task start 3", said)
         self.assertNotIn("agent task start 1", said)
 
+    def test_what_is_put_on_top_is_offered_before_what_was_only_offered(self):
+        self.task("add", "Paint the door", "Mend the roof", "Sweep a floor", "Wash all windows")
+        self.assertIn("agent task start 2", self.task())
+        self.task("add", "Oil the gate", "--top")
+        said = self.task()
+        self.assertIn("agent task start 5", said)
+        self.assertIn("Task 1 (plain), asked for before", said)
+        self.assertNotIn("agent task start 2", said)
+        self.task("add", "Fix the fence", "--before", "1")
+        said = self.task()
+        self.assertIn("agent task start 6", said)
+        self.assertNotIn("agent task start 1", said)
+
     def test_code_and_live_content_land_together(self):
         self.write("content/l.txt", "old\n")
         self.git("add", ".")

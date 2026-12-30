@@ -254,6 +254,27 @@ class Kinds(TaskCase):
         self.task("start", "2", who="w2")
         self.assertNotIn("Starts after", self.task("show", "3"))  # Both places are taken now.
 
+    def test_only_real_waits_can_make_a_circle(self):
+        """The order that the harness itself put there gives way to the manager's."""
+        self.task("always", "Everything looks photorealistic")
+        self.write("stone.jpg", "a stone")
+        photo = (self.repo / "stone.jpg").as_uri()
+        for what in ("person", "building", "tree"):
+            self.task("add", f"Make a {what}", "--as", "art", "--photo", photo)
+        self.task("after", "3", "2", "--needs", "the shape")
+        # Task 3 needs 2, and only the harness puts 2 behind 1.
+        self.task("after", "1", "3")
+        self.assertIn("would wait for itself", self.task("after", "2", "3", "--needs", "its colour", code=1))
+
+    def test_a_drawing_put_after_others_is_not_the_first_to_be_proven(self):
+        self.task("always", "Everything looks photorealistic")
+        self.write("stone.jpg", "a stone")
+        photo = (self.repo / "stone.jpg").as_uri()
+        for what in ("person", "building", "tree"):
+            self.task("add", f"Make a {what}", "--as", "art", "--photo", photo)
+        self.task("after", "1", "3")
+        self.task("start", "2", who="w2")
+
     def test_only_what_somebody_said_is_to_be_matched(self):
         """The user: "only if a reference exist, and I want it to match"."""
         self.assertIn("waits for you", self.task("add", "A knight like ref.png", "--as", "art"))
