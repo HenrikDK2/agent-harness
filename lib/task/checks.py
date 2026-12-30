@@ -285,7 +285,8 @@ def check(repo, task, files, cwd, base):
                              f"from old ones. It ends with: {short(copies.tail(text_main, 2), 200)}")
     if wrote := rewritten(cwd, before):
         folder = set_apart(repo, task, cwd, wrote)
-    shown = "\n".join("  " + line[:220] for line in new[:20]) or copies.tail(text)
+    telling = [] if all(map(PASSED_ON.search, new)) else new
+    shown = "\n".join("  " + line[:220] for line in telling[:20]) or copies.tail(text)
     return (f"{shown}\nEverything: {repo.home / 'logs' / log}"
             + (f"\nThese changed while the check ran, and were put back: {', '.join(wrote[:10])}. The new versions are in {folder}" if wrote else "")
             + tell_made(repo, task))

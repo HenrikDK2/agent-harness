@@ -306,6 +306,8 @@ def heard(repo, task):
     with repo.book() as book:
         current = find(book, task["id"])
         new, current["read"] = current["words"][current.get("read", 0):], len(current["words"])
+        if not new:
+            current["done_for"] = current["read"]  # Whatever comes after these words is still to do.
     return "The user has said more since you began:\n  " + "\n  ".join(new) + "\nDo that too, or instead, then run `done` again." if new else ""
 
 

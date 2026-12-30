@@ -208,16 +208,17 @@ def set_apart(repo, task, path, files):
 
 
 def fresh_submodules(repo, path, must=False):
-    """The submodules that the main checkout uses, at the commits this copy names. Only for a copy with nothing unsaved."""
-    if (path / ".gitmodules").is_file() and repo.checkout:
-        used = [line[1:].split()[1] for line in git("submodule", "status", cwd=repo.checkout, fine=True).stdout.splitlines() if line[:1] != "-"]
-        for name in used:
+    """The submodules in use, at the commits this copy names. Only for a copy with nothing unsaved."""
+    if (path / ".gitmodules").is_file():  # Also those that only an earlier worker fetched here.
+        used = [line[1:].split()[1] for folder in (repo.checkout, path) if folder
+                for line in git("submodule", "status", cwd=folder, fine=True).stdout.splitlines() if line[:1] != "-"]
+        for name in dict.fromkeys(used):
             update = lambda: git("submodule", "update", "-q", "--init", "--recursive", "--", name, cwd=path, fine=True)
             if not update().returncode:
                 continue
             # A commit that nobody pushed yet is still in the copy where it was made.
             commit = git("rev-parse", "-q", "--verify", f":{name}", cwd=path, fine=True).stdout.strip()
-            for other in [*repo.slots.glob(f"*/{name}/.git"), repo.checkout / name / ".git"]:
+            for other in [*repo.slots.glob(f"*/{name}/.git"), *([repo.checkout / name / ".git"] if repo.checkout else [])]:
                 if other.exists() and other.parent != path / name and not git("cat-file", "-e", commit, cwd=other.parent, fine=True).returncode:
                     git("fetch", "-q", other.parent, commit, cwd=path / name, fine=True)
                     break

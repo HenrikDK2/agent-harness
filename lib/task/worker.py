@@ -32,9 +32,10 @@ def brief(repo, task):
            f"Do not start agents, commit to {repo.main}, use `git stash` (the user shares it), or wait for the judge. After `done`, report in five lines: what works now,",
            "the proof, and everything you did not test or are unsure about. Lost? Run `agent task` in your copy."]
     if task.get("finished"):
-        more = [f"But since then the user said this, so do it first, in {path}:", *("  " + words.replace("\n", "\n  ") for words in task["since"]),
+        since = task["words"][task.get("done_for", len(task["words"])):]
+        more = [f"But since then the user said this, so do it first, in {path}:", *("  " + words.replace("\n", "\n  ") for words in since),
                 f"What the work changed: {git_in(path)} diff {repo.main}..." + "".join(f"   and {(repo.checkout or Path()) / name}" for name in task.get("files", []))]
-        return "\n".join(lines + ["", "The work is finished. It only could not reach main at the time.", *(more if task.get("since") else []), *live,
+        return "\n".join(lines + ["", "The work is finished. It only could not reach main at the time.", *(more if since else []), *live,
                                   "Then run this and fix what it says:", f"  cd {quote(str(path))} && agent task done {key}", *end])
     if tries:
         lines += ["", "Earlier tries failed. Do not repeat them:"] + [f"  {short(why, 400)}" for why in failures(task)[-3:]]
@@ -149,8 +150,7 @@ def start(repo, args):
 
 
 def begin(book, task, args):
-    since = [*task.get("since", []), *task["words"][task.get("read", 0):]] if task.get("finished") else []
-    task.update(state="running", seen=now(), sent=0, read=len(task["words"]), since=since, shaky=bool(task.get("finished") and task.get("shaky")))
+    task.update(state="running", seen=now(), sent=0, read=len(task["words"]), shaky=bool(task.get("finished") and task.get("shaky")))
     task["tries"].append({"who": me(book), "at": now(), "why": args.why or ""})
     brief_words = lambda words: " The user answered: ".join(short(each, 200) for each in words.split("\nThe user answered: "))
     task["built_on"] = [f"{part['id']}: {' / '.join(brief_words(words) for words in [part['words'][0], *part['words'][1:][-4:]])} "

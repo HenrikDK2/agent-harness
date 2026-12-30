@@ -3215,6 +3215,50 @@ exec {shutil.which("git")} "$@"
         self.assertRegex(said, r"But since then the user said this, so do it first, in .*:\n  also green")
         self.assertIn(f"and {self.repo / 'content/x.txt'}", said)
 
+    # ---- found by the thirty-sixth review
+
+    def test_new_words_are_new_until_they_are_done(self):
+        self.task("add", "Make it blue")
+        slot = self.begin()
+        self.write("a.txt", "blue\n", slot)
+        self.write("a.txt", "typing\n")
+        self.task("done", "1", "blue", cwd=slot, who="w1", code=1)
+        self.task("tell", "1", "add 5 more")
+        self.assertIn("do it first", self.task("start", "1", who="w2"))
+        self.task("tell", "1", "and red")
+        self.assertIn(":\n  add 5 more\n  and red\n", self.task(cwd=slot, who="w2"))
+        self.task("done", "1", cwd=slot, who="w2", code=1)
+        self.git("checkout", "--", "a.txt")
+        self.task()
+        said = self.task("start", "1", who="w3")
+        self.assertIn("The work is finished", said)
+        self.assertNotIn("do it first", said)
+
+    def test_a_submodule_that_only_a_worker_fetched(self):
+        self.with_submodule()
+        self.git("submodule", "deinit", "-q", "-f", "sub")
+        self.task("add", "Upgrade sub")
+        self.task("add", "Change a")
+        slot = self.begin()
+        self.git("submodule", "update", "-q", "--init", cwd=slot)
+        self.write("f.txt", "half\n", slot / "sub")
+        self.git("commit", "-qam", "half", cwd=slot / "sub")
+        self.git("push", "-q", "origin", "HEAD:refs/heads/wip", cwd=slot / "sub")
+        self.task("stuck", "1", "too hard", cwd=slot, who="w1")
+        slot = self.begin(2, "w2")
+        self.write("a.txt", "x\n", slot)
+        self.task("done", "2", "x", cwd=slot, who="w2")
+        self.assertEqual(self.git("show", "--format=", "--name-only").split(), ["a.txt"])
+
+    def test_make_does_not_hide_what_failed(self):
+        self.write("Makefile", "test:\n\t@! grep -n bug a.txt\n")
+        self.git("add", ".")
+        self.config('check = "make test"\n')
+        self.task("add", "Change a")
+        slot = self.begin()
+        self.write("a.txt", "a bug\n", slot)
+        self.assertIn("1:a bug", self.task("done", "1", "x", cwd=slot, who="w1", code=1))
+
     def test_names_of_tests_are_no_problems(self):
         self.assertEqual(self.python(
             "from checks import problems\n"
