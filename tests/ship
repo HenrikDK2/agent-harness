@@ -74,13 +74,32 @@ def checked_out(sha):
     return copy, {**os.environ, "CARGO_TARGET_DIR": str(target)}
 
 
+def free_memory():
+    """The part of the memory that is free for new programs."""
+    found = dict(line.split(":", 1) for line in Path("/proc/meminfo").read_text().splitlines())
+    return int(found["MemAvailable"].split()[0]) / int(found["MemTotal"].split()[0])
+
+
 def build(copy, folder, env):
     """The optimized program for both kinds of processor, once each: this one's with tests/build, the other's with nix. Each with its sum, as
     cloud-setup.sh checks it."""
     here = platform.machine()
     other = "aarch64" if here == "x86_64" else "x86_64"
-    subprocess.run(["sh", "tests/build", "ship"], cwd=copy, env=env, check=True)
-    out("nix", "build", "--impure", "--expr", f"(import {copy}/package.nix {{ pkgs = {NIXPKGS}; }}).{other}", "--out-link", str(folder / "built"))
+    nix = ["nix", "build", "--impure", "--expr", f"(import {copy}/package.nix {{ pkgs = {NIXPKGS}; }}).{other}", "--out-link", str(folder / "built")]
+    # Each build ends in a long step on one processor, so side by side they take little more than one. Only with memory to spare:
+    # a third stays free, and the two take well under the tenth above that.
+    beside = subprocess.Popen(nix, cwd=copy) if free_memory() > 0.45 else None
+    try:
+        subprocess.run(["sh", "tests/build", "ship"], cwd=copy, env=env, check=True)
+    except BaseException:
+        if beside:
+            beside.terminate()
+            beside.wait()
+        raise
+    if not beside:
+        out(*nix)
+    elif beside.wait():
+        raise subprocess.CalledProcessError(beside.returncode, nix)
     files = []
     for arch, built in ((here, copy / "bin/agent"), (other, folder / "built/bin/agent")):
         program = folder / f"agent-{arch}-linux"
