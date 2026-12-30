@@ -1,0 +1,189 @@
+"""With a picture to be matched, the outline comes first: no way round it, every view proven, two judges."""
+
+from pathlib import Path
+import sys
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from task_case import TaskCase
+
+# Makes a comparison and an overlay per picture, from the model in a.txt. `how` breaks the last one.
+PROOF = r"""
+import os, sys
+def png(path, text):
+    open(path, "wb").write(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR" + text.encode() + b"IEND\xaeB`\x82")
+how, pictures = sys.argv[1], sys.argv[2:]
+model = open("a.txt").read()
+png("shot.png", model)
+print("shot.png")
+for number, picture in enumerate(pictures, 1):
+    beside, overlay = f"beside{number}.png", f"overlay{number}.png"
+    png(beside, f"beside {number} {model}")
+    png(overlay, f"overlay {number} {model}")
+    if number == len(pictures):
+        if how == "missing":
+            continue
+        if how == "twice":
+            overlay = beside
+        if how == "broken":
+            open(overlay, "w").write("not a picture")
+        if how == "old":
+            os.utime(overlay, (1, 1))
+    print(f"compare: {picture} | {beside} | {overlay}")
+"""
+SAID = "silhouette, proportions, curves, gaps and transitions meet"
+
+
+class Outline(TaskCase):
+    def setUp(self):
+        super().setUp()
+        self.proof = self.repo.parent / "proof.py"
+        self.proof.write_text(PROOF)
+        for name in ("front", "side", "back"):
+            (self.repo / f"{name}.png").write_bytes(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR" + name.encode() + b"IEND\xaeB`\x82")
+
+    def add(self, words="A knight", kind="art", *pictures, **more):
+        liked = ["--like", *(f"{name}.png" for name in pictures or ("front",))]
+        return self.task("add", words, "--as", kind, *liked, **more)
+
+    def shoot(self, key, text, who="w1", how="good", *more):
+        """One round of a worker up to `done`."""
+        slot = self.begin(key, who, *more)
+        self.write("a.txt", text, slot)
+        pictures = self.one(key)["reference"]
+        self.task("proof", str(key), f"python3 {self.proof} {how} {' '.join(pictures)}", cwd=slot, who=who)
+        return slot
+
+    def draw(self, key, text, who="w1", how="good", code=0):
+        why = ["--why", "told"] if sum(bool(each.get("failed")) for each in self.one(key).get("tries", [])) > 1 else []
+        slot = self.shoot(key, text, who, how, *why)
+        return self.task("done", str(key), "Draw it", cwd=slot, who=who, code=code)
+
+    def judge(self, key, answer, *issues, who="j", views=1, code=0):
+        self.task("judge", who=who)
+        said = "; ".join(f"{number}: {SAID}" for number in range(1, views + 1))
+        return self.task("judge", str(key), answer, *issues, "--checked", said or "looked at it", "--worst", "Nothing that anyone would mind here", who=who, code=code)
+
+    def stage(self, key=1):
+        return self.one(key).get("stage", 0)
+
+    def to_outline(self, key=1, views=1):
+        self.draw(key, "tool\n")
+        self.judge(key, "yes", views=views, who="t")
+
+    def approve(self, key=1, views=1):
+        self.to_outline(key, views)
+        self.draw(key, "outline\n", "w2")
+        self.judge(key, "yes", views=views, who="a")
+        self.judge(key, "yes", views=views, who="b")
+
+    def test_1_no_kind_goes_round_the_outline(self):
+        said = self.add("Paint the knight", "fix", code=1)
+        self.assertIn("Nothing added", said)
+        self.assertIn("with --as art", said)
+        self.add()
+        self.assertIn("Nothing added", self.task("add", "Paint it as front.png shows", "--as", "feature", code=1))
+        self.task("add", "Mend the exporter that writes front.png wrong", "--as", "fix", "--apart")
+        self.task("add", "Mend the sound", "--as", "fix")
+        self.assertIn("agent task as art 1", self.task("as", "rework", "1", code=1))
+        self.assertIn("No judge passed this outline", self.task("as", "art", "1", "--from", "surface", code=1))
+        # One from before the rule: the lead hears it, and it does not start.
+        self.book(lambda book: book["tasks"][0].update(kind="fix"))
+        self.assertIn("agent task as art 1", self.task(who="lead"))
+        self.assertIn("agent task as art 1", self.task("start", "1", who="w1", code=1))
+
+    def test_1_detail_work_waits_for_the_outline_and_then_starts_by_itself(self):
+        self.add()
+        self.add("Cloth texture of the knight")
+        self.task("add", "Draw the knight of front.png faster", "--as", "speed")
+        self.task("add", "A page for prices", "--as", "fix")
+        for key in ("2", "3"):
+            said = self.task("start", key, who="w9", code=1)
+            self.assertIn("needs 1 first", said)
+            self.assertIn("outline is not approved", said)
+        self.begin(4, "w8")
+        self.approve()
+        self.assertEqual(self.stage(), 2)
+        self.begin(2, "w9")
+
+    def test_1_a_screen_has_its_layout_as_outline(self):
+        self.add("A start page", "screen")
+        said = self.task("start", "1", who="w1")
+        self.assertIn("From `layout` on", said)
+
+    def test_2_every_view_is_proven_at_every_later_hand_in(self):
+        self.add("A knight", "art", "front", "side", "back")
+        self.to_outline(views=3)
+        for who, how, why in (("w2", "missing", "View 3 is missing"), ("w3", "twice", "the same file"), ("w4", "broken", "cannot be opened"), ("w5", "old", "not made by this run")):
+            self.assertIn(why, self.draw(1, f"{how}\n", who, how, code=1))
+            self.book(lambda book: book["tasks"][0].update(state="open", slot=None))
+        self.draw(1, "outline\n", "w6")
+        self.assertEqual(len(self.one()["after"]["views"]), 6)
+        self.judge(1, "yes", views=3, who="a")
+        self.judge(1, "yes", views=3, who="b")
+        self.assertIn("View 3 is missing", self.draw(1, "part\n", "w7", "missing", code=1))
+
+    def test_3_two_judges_see_each_view_at_the_outline(self):
+        self.add("A knight", "art", "front", "side")
+        self.to_outline(views=2)
+        self.draw(1, "outline\n", "w2")
+        self.assertIn("View 2 is not said", self.judge(1, "yes", views=1, who="a", code=1))
+        self.assertIn("first yes", self.judge(1, "yes", views=2, who="a"))
+        self.assertEqual(self.stage(), 1)
+        self.judge(1, "no", "outline: the shoulder is too wide in view 2", who="b")
+        self.assertEqual(self.stage(), 1)
+        self.draw(1, "better\n", "w3")
+        self.assertIn("first yes", self.judge(1, "yes", views=2, who="c"))
+        self.judge(1, "yes", views=2, who="d")
+        self.assertEqual(self.stage(), 2)
+
+    def test_4_to_7_what_worker_and_judge_are_told(self):
+        self.add()
+        start = self.task("start", "1", who="w1")
+        for part in (
+            "Largest difference first",
+            "all views after every change",
+            "makes another view worse is taken back",
+            "Show the same point in both and `agent task ask`",
+            "form and cost only, in one colour",
+            "flat shades may tell hair, face and clothes apart",
+            "large silhouette parts such as hair match too",
+            "compare: PICTURE | BESIDE | OVERLAY",
+        ):
+            self.assertTrue(part in start, f"the worker is not told: {part}")
+        self.assertNotIn("the clearest or first named wins", start)
+        self.task("stuck", "1", "Never mind, a test", who="w1")
+        self.book(lambda book: book["tasks"][0].update(state="open"))
+        self.draw(1, "tool\n", "w2")
+        said = self.task("judge", who="j")
+        for part in ("Assume nothing", "silhouette and each shape", "in one view is a no, the largest first", "is no yes", "first tried on one typical piece"):
+            self.assertIn(part, said)
+
+    def test_8_a_moved_outline_goes_back(self):
+        self.add()
+        self.approve()
+        for who, issue in (("c", "broke: outline: the back is rounder now"), ("f", "outline: the back is rounder now")):
+            self.draw(1, f"part {who}\n", f"w-{who}")
+            self.judge(1, "no", issue, who=who)
+            self.assertEqual(self.stage(), 1)
+            self.draw(1, f"outline {who}\n", f"v-{who}")
+            self.judge(1, "yes", who=f"{who}1")
+            self.judge(1, "yes", who=f"{who}2")
+            self.assertEqual(self.stage(), 2)
+
+    def test_without_a_picture_to_match_all_is_as_before(self):
+        self.task("add", "A knight with the mood of front.png", "--as", "art")
+        self.book(lambda book: book["tasks"][0].update(state="open", question="", asked_picture=False))
+        slot = self.begin(1, "w1")
+        for stage, who in enumerate(("w1", "w2")):
+            if stage:
+                slot = self.begin(1, who)
+            self.write("a.txt", f"{who}\n", slot)
+            self.task("proof", "1", "cp a.txt shot.png; echo shot.png", cwd=slot, who=who)
+            self.task("done", "1", "Draw it", cwd=slot, who=who)
+            self.assertNotIn("first yes", self.judge(1, "yes", views=0, who=f"j{stage}"))
+        self.assertEqual(self.stage(), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

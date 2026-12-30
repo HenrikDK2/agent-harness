@@ -58,6 +58,13 @@ pub fn hand_in(repo: &Repo, task: &mut Value, path: &Path, message: &str, left: 
             copies::set_apart(repo, task, path, &wrote)?;
         }
         let failed = shown.is("code");
+        if !failed && crate::outline::gated(task) && shown.is("unproven") {
+            return stop(format!(
+                "Each picture to be matched needs its view, made by one run of the proof, one model for all:\n{}\nIts output has for each: {}",
+                shown.str("unproven"),
+                crate::outline::LINE
+            ));
+        }
         if failed || !shown.is("pictures") && (!seen.is_empty() || !workflows::flow(task).stages.is_empty()) {
             let why = if failed {
                 format!("The proof fails:\n{}", shown.str("text"))

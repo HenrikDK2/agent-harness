@@ -290,7 +290,18 @@ fn answer(repo: &Repo, book: &mut Value, id: i64, args: &Args) -> Result<Option<
     issues.retain(|issue| !wished.contains(issue));
     let tries = task.list("tries").len();
     // One pair of eyes lets too much through.
-    if yes && looks && task.list("agreed").first().and_then(Value::as_u64).unwrap_or(0) != tries as u64 {
+    let outline = !super::real::matched(&task).is_empty() && crate::outline::at(&task) == Some(task.int("stage") as usize);
+    if yes && outline {
+        let marks = regex::Regex::new(r"(?:^|[;\n])\s*(\d+)\s*:").expect("a fixed pattern");
+        let found: Vec<_> = marks.captures_iter(checked).filter_map(|each| Some((each.get(0)?, each.get(1)?.as_str().parse::<usize>().ok()?))).collect();
+        for number in 1..=super::real::matched(&task).len() {
+            let said = found.iter().position(|(_, n)| *n == number).map(|at| &checked[found[at].0.end()..found.get(at + 1).map_or(checked.len(), |next| next.0.start())]);
+            if said.is_none_or(|said| said.split_whitespace().count() < 3) {
+                return stop(format!("View {number} is not said. A yes says for each view what you compared: --checked \"{number}: silhouette, proportions, curves, gaps, transitions: ...; ...\". Any difference? Then it is a no."));
+            }
+        }
+    }
+    if yes && (looks || outline) && task.list("agreed").first().and_then(Value::as_u64).unwrap_or(0) != tries as u64 {
         task["agreed"] = json!([tries, me(caller, book)]);
         task["looked"] = Value::Null;
         task["checked"] = checked.into();
@@ -427,7 +438,13 @@ fn named(issue: &str) -> String {
 
 /// The number of the stage these issues belong to. Later ones wait, so nobody works on details while the whole is wrong.
 fn first_wrong(stages: &[&str], issues: &[String]) -> Result<Option<usize>> {
-    let names: Vec<String> = issues.iter().map(|issue| named(issue)).collect();
+    // `broke: outline:` is damage to an approved stage: it goes back there.
+    let stage_of = |issue: &String| {
+        let name = named(issue);
+        let inner = issue.split_once(':').map(|(_, rest)| named(rest.trim_start())).unwrap_or_default();
+        if name == "broke" && stages.contains(&inner.as_str()) { inner } else { name }
+    };
+    let names: Vec<String> = issues.iter().map(stage_of).collect();
     if let Some((_, odd)) = names.iter().zip(issues).find(|(name, _)| *name != "broke" && !stages.contains(&name.as_str())) {
         let listed: Vec<String> = stages.iter().map(|name| format!("`{name}:`")).collect();
         return stop(format!("Begin each issue with its stage, {} or `broke:`. Not so: {}", listed.join(", "), short(odd, 100)));
@@ -511,9 +528,17 @@ pub fn evidence(task: &Value) -> String {
     let matched = super::real::matched(task);
     if !matched.is_empty() {
         lines.push(format!("  Reference, to match, small details too: {}", matched.join(" ")));
-        lines.push("  Ours beside it AND laid half see-through over a copy of it, same view and size, for EACH of these. One is missing? That is an issue.".into());
+        lines.push("  Ours beside it AND laid half see-through over a copy of it, same view and size, for EACH of these.".into());
+        match crate::outline::at(task) {
+            Some(at) if task.int("stage") as usize == at => lines.push(format!("  A yes says per view ({}): \"1: silhouette, proportions, curves, gaps, transitions: ...\"", matched.len())),
+            Some(at) if task.int("stage") as usize > at => lines.push(format!("  A moved outline is `{}:`.", how.outline)),
+            _ => {}
+        }
     }
     lines.extend(pictures_of(task).iter().map(|line| format!("  {line}")));
+    if task.is("apart") && crate::outline::at(task).is_none() {
+        lines.push("  Set apart: a matched thing looks as before. A change of its form or look is a no.".into());
+    }
     if task.is("photos") {
         lines.push("  First: is that really a photo of such a thing? A drawing or a render is a `tool:` issue. Then ours beside it for ONE second: would a stranger know which of the two is not real? Then it is a no, and say what gave it away.".into());
     }

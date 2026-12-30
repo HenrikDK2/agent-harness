@@ -24,8 +24,8 @@ use crate::repo::Repo;
 use crate::{add, builder, control, done, give_back, judge, open, problems, proof, real, repo, screen, setup, show, start, usage, wishes};
 
 pub const USAGE: &str = r#"agent task                                 what to do now. Always start here
-agent task add "WISH" ["WISH"...] --as KIND [--brief "MORE"] [--photo URL | --like PICTURE] [--proof "CMD"] [--before ID] [--steps] [--top] [--new]   in the user's words; --like: only a picture that the user wants matched
-agent task as KIND ID... [--photo URL | --like PICTURE] [--flat] [--from STAGE]  how it is worked on and judged. Without a kind: the list of them
+agent task add "WISH" ["WISH"...] --as KIND [--brief "MORE"] [--photo URL | --like PICTURE] [--proof "CMD"] [--before ID] [--steps] [--top] [--new] [--apart]   in the user's words; --like: only a picture that the user wants matched
+agent task as KIND ID... [--photo URL | --like PICTURE] [--flat] [--from STAGE] [--apart]  how it is worked on and judged. Without a kind: the list of them
 agent task brief ID "GOAL, PARTS, NOW, GOOD, KEEP"   what the worker needs to do it in depth. The user's words stay as they are
 agent task start ID [--why "NEW APPROACH"] get a task and your own copy of the code
 agent task proof ID ["CMD"]                show how it is now. Run it after every change
@@ -262,6 +262,8 @@ pub struct Args {
     pub like: Vec<String>,
     pub photo: Vec<String>,
     pub flat: bool,
+    /// Changes nothing of how a matched thing looks.
+    pub apart: bool,
     pub brief: Option<String>,
     pub proof: Option<String>,
     pub before: Option<String>,
@@ -313,6 +315,7 @@ impl Args {
             "--like" => self.like.push(value),
             "--photo" => self.photo.push(value),
             "--flat" => self.flat = true,
+            "--apart" => self.apart = true,
             "--brief" => self.brief = Some(value),
             "--proof" => self.proof = Some(value),
             "--before" => self.before = Some(value),
@@ -353,8 +356,8 @@ type Action = fn(&Repo, &Args) -> Result<()>;
 struct Command(&'static str, Action, &'static [&'static str], &'static [&'static str]);
 
 const COMMANDS: &[Command] = &[
-    Command("add", add::add, &["words+"], &["--as", "--like+", "--photo+", "--flat!", "--brief", "--proof", "--before", "--steps!", "--top!", "--new!"]),
-    Command("as", add::choose, &["kind?", "ids*"], &["--like+", "--photo+", "--flat!", "--from"]),
+    Command("add", add::add, &["words+"], &["--as", "--like+", "--photo+", "--flat!", "--brief", "--proof", "--before", "--steps!", "--top!", "--new!", "--apart!"]),
+    Command("as", add::choose, &["kind?", "ids*"], &["--like+", "--photo+", "--flat!", "--from", "--apart!"]),
     Command("brief", add::deepen, &["id", "words"], &[]),
     Command("start", start::start, &["id"], &["--why"]),
     Command("proof", proof::proof, &["id", "command?"], &["--here!"]),

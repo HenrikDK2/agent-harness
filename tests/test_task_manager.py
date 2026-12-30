@@ -250,7 +250,7 @@ class Manager(TaskCase):
         self.task("always", "Warm colours", "--for", "looked-at-work", who="lead")
         self.write("wish.png", "wanted", self.repo.parent)
         self.task("add", "Change a")
-        self.task("add", "Make b look so", "--like", str(self.repo.parent / "wish.png"))
+        self.task("add", "Make b look so", "--like", str(self.repo.parent / "wish.png"), "--apart")
         plain, looked = self.task("start", "1", who="w1"), self.task("start", "2", who="w2")
         for said, colours in ((plain, False), (looked, True)):
             self.assertIn("Say it shortly", said)
@@ -335,7 +335,7 @@ class Manager(TaskCase):
             self.write(f".codex/sessions/2026/12/30/rollout-{who}-0000-0000.jsonl", '{"model":"gpt-6.1-terra"}\n', self.repo.parent)
         self.env.pop("CLAUDE_CODE_SESSION_ID", None)
         self.write("wish.png", "wanted", self.repo.parent)
-        self.task("add", "Make it look so", "--like", str(self.repo.parent / "wish.png"))
+        self.task("add", "Make it look so", "--like", str(self.repo.parent / "wish.png"), "--apart")
         as_agent("w1")
         slot = self.begin()
         self.task("proof", "1", "echo made > ours.png; echo ours.png", cwd=slot, who="w1")

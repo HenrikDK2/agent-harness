@@ -11,7 +11,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parent.parent
 AGENT = str(ROOT / "bin/agent")
-CHECKED = ("--checked", "the output and the change")
+CHECKED = ("--checked", "the output and the change; 1: the whole outline meets")
 BRIEF = "\n".join(f"{name}: in a.txt, and here is enough about that for someone who knows nothing yet" for name in ("Goal", "Parts", "Now", "Good", "Keep"))
 
 

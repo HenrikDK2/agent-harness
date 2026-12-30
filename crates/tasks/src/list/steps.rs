@@ -100,7 +100,8 @@ pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result
         if !unknown.is_empty() {
             let mut lines = Vec::new();
             for &id in unknown.iter().take(20) {
-                lines.push(format!("     {id}: {}", first_words(find(book, id)?, 110)));
+                let why = crate::outline::refused(book, find(book, id)?).map_or(String::new(), |why| format!("\n       {}", why.replace('\n', "\n       ")));
+                lines.push(format!("     {id}: {}{why}", first_words(find(book, id)?, 110)));
             }
             let over = if unknown.len() > 20 { format!("\n     and {} more after that", unknown.len() - 20) } else { String::new() };
             steps.push(format!("Choose how each of these is worked on. They start only then: agent task as KIND ID [ID...]\n{}{over}\n   The kinds:\n{}", lines.join("\n"), menu()));
@@ -224,7 +225,7 @@ fn what_can_begin(repo: &Repo, book: &Value) -> Result<(Vec<i64>, Vec<i64>, Vec<
         if !waits_for(book, task)?.is_empty() {
             continue;
         }
-        if kind(task).is_empty() {
+        if kind(task).is_empty() || crate::outline::refused(book, task).is_some() {
             unknown.push(task.id());
         } else if thin(task) {
             bare.push(task.id());

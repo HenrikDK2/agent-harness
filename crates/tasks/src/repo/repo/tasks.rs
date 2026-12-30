@@ -98,6 +98,7 @@ fn unfinished(book: &Value, task: &Value, proving: Vec<i64>) -> Result<Vec<i64>>
         before.extend(task.list("behind").iter().filter_map(Value::as_i64));
         before.extend(proving);
         before.extend(research_first(book, task)?);
+        before.extend(crate::outline::waiting(book, task));
     }
     let mut found: Vec<i64> = Vec::new();
     for each in task.list("needs").iter().filter_map(Value::as_i64).chain(before) {

@@ -38,6 +38,8 @@ pub struct Flow {
     pub needs: String,
     pub result: String,
     pub look: String,
+    /// The stage that is the outline. `waits`: waits for one. `apart`: changes nothing of a thing's look.
+    pub outline: String,
     /// `For:`
     pub purpose: String,
 }
@@ -63,6 +65,7 @@ pub fn read(text: &str) -> Flow {
                 "needs" => &mut flow.needs,
                 "result" => &mut flow.result,
                 "look" => &mut flow.look,
+                "outline" => &mut flow.outline,
                 "for" => &mut flow.purpose,
                 _ => continue,
             };
