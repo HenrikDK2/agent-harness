@@ -320,9 +320,11 @@ def first_in_line(book, task):
 
 
 def waits_for(book, task):
-    """The unfinished tasks that must come before this one: its parts, and those the manager put before it."""
+    """The unfinished tasks that must come before this one: its parts, and those the manager put before it.
+    A repair of the way of working waits for its parts alone, as all other work meets its fault until it is done."""
     from real import proves  # It needs this file.
-    return [each for each in dict.fromkeys([*task["needs"], *task.get("behind", []), *proves(book, task)]) if find(book, each)["state"] not in ("accepted", "dropped")]
+    before = [] if task.get("fault") else [*task.get("behind", []), *proves(book, task)]
+    return [each for each in dict.fromkeys([*task["needs"], *before]) if find(book, each)["state"] not in ("accepted", "dropped")]
 
 
 def failures(task):
