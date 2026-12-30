@@ -26,6 +26,7 @@ use super::brief::brief;
 use super::wishes::labelled;
 use super::printed;
 use super::titles;
+use super::slim;
 
 // ---------------------------------------------------------------- the manager's screen
 
@@ -130,6 +131,7 @@ pub fn manage(repo: &Repo, args: &Args) -> Result<()> {
             improve(repo, book)?;
         }
         settle = titles::put_away(caller, book);
+        slim::add(caller);
         let held: Vec<i64> = tasks(book).iter().filter(|task| task.str("state") == "held").map(|task| task.id()).collect();
         for id in held {
             let waits: Vec<String> = find(book, id)?.strs("waits").iter().map(|name| name.to_string()).collect();
