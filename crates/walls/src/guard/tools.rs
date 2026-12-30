@@ -6,6 +6,7 @@ use super::project::{book, caches, checkout_of, child, listed, parent, thread};
 use super::shell::refuse_command;
 use super::{bytes, join, real};
 use crate::json::Value;
+use crate::room::NOTES;
 use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -59,6 +60,10 @@ fn settings_of_a_checkout(file: &Path) -> bool {
 
 /// Why this edit is refused. The outer nothing: it cannot be decided, and no other file of the same patch is looked at.
 fn refuse_edit(file: &Path, given: &Value) -> Option<Option<Vec<u8>>> {
+    // As in a room: these say which sessions are held, and whether there are walls at all.
+    if real(file).components().any(|part| part.as_os_str() == NOTES) {
+        return Some(Some(b"These notes keep the walls up. They are the harness's own, and no agent writes them.".to_vec()));
+    }
     let copies = real(&caches().join("agent-harness"));
     let Some(root) = checkout_of(&real(&parent(file)), &copies) else { return Some(None) };
     if file.file_name() == Some(OsStr::new(".agent.toml")) {

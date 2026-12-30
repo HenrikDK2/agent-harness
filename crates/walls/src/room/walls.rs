@@ -63,13 +63,13 @@ fn unpack_stash(gitdir: &Path) {
 
 /// Where it is kept whether the room can be made here: for this boot, and apart for each sandbox that this may run in.
 /// All in one folder, which a room cannot write: a note there for another sandbox, or for one that gets its number
-/// later, would take the walls away from whoever runs in it.
+/// later, would take the walls away from whoever runs in it. The guard also notes here where a session began.
 fn walls_notes(folder: &Path) -> PathBuf {
     folder.join(NOTES)
 }
 
 /// The name of that folder. A mount of this name also says that a room made it (`who::walled`).
-pub(super) const NOTES: &str = "agent-harness-walls";
+pub const NOTES: &str = "agent-harness-walls";
 
 /// Where this process keeps that.
 pub fn walls_file() -> PathBuf {

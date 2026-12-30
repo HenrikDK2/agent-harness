@@ -114,12 +114,28 @@ class Guarded(TaskCase):
         self.assertTrue(walled("echo x >> a.txt", "began"))  # As after `cd`, or with a `workdir`.
         self.assertFalse(walled("echo x", "other"))
 
-    def test_a_session_is_held_only_while_the_project_still_counts(self):
-        walled = lambda cwd: " room run " in self.claude("echo x >> a.txt", cwd=cwd, session_id="began").stdout
-        self.assertTrue(walled(str(self.repo)))
-        self.assertTrue(walled(self.tmp.name))  # The settings are there: `cd` takes nothing away.
-        (self.repo / ".agent.toml").unlink()  # The user took the project out.
-        self.assertFalse(walled(self.tmp.name))
+    def test_a_session_stays_held_whatever_it_takes_away(self):
+        """What holds it is where it began, which it cannot change: not the settings, not the note of that, not the tool it uses."""
+        copy = Path(re.search(rf"{re.escape(self.env['XDG_CACHE_HOME'])}/agent-harness/[^/\s]+/\d+", self.task("start", "1", who="w"))[0])
+        walled = lambda cwd, session="worker", **more: " room run " in self.claude("echo x >> a.txt", cwd=str(cwd), session_id=session, **more).stdout
+        away = Path(self.tmp.name)
+        noted = Path(self.env["XDG_CACHE_HOME"]) / "agent-harness-walls/began"
+        self.assertTrue(walled(copy))
+        for command in (f"rm -f .agent.toml {self.repo}/.agent.toml; true", f"rm -rf {noted}; mv {noted} {noted}-old; echo > {noted}/x; for f in {noted}/*; do echo x > $f; done; true"):
+            added = self.added(self.claude(command, cwd=str(copy), session_id="worker"))
+            subprocess.run(["bash", "-c", added], env=self.env, cwd=copy, capture_output=True, timeout=30, check=True)
+            self.assertTrue(walled(away), command)
+        self.assertFalse((copy / ".agent.toml").exists())
+        (note,) = noted.iterdir()
+        patch = lambda body: {"tool_name": "apply_patch", "tool_input": {"command": f"*** Begin Patch\n{body}\n*** End Patch"}}
+        for call in ({"tool_name": "Write", "tool_input": {"file_path": str(note), "content": ""}}, {"tool_name": "Edit", "tool_input": {"file_path": str(note)}}, patch(f"*** Delete File: {note}")):
+            said = self.guard({"session_id": "worker", "cwd": str(copy), **call})
+            self.assertEqual((said.returncode, said.stdout), (2, ""), call)
+        (self.repo / ".agent.toml").unlink()  # By the user, who takes the harness out: that frees a new session, and none that runs.
+        for folder in (away, self.repo, copy):
+            self.assertTrue(walled(folder), folder)
+        self.assertFalse(walled(away, "new"))
+        self.assertFalse(walled(self.repo, "new"))
 
     def test_a_patch_does_not_take_the_settings_away(self):
         self.task(who="lead")

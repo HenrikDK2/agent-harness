@@ -399,13 +399,14 @@ fn cache_folder() -> PathBuf {
 
 /// The project of a call, as `project_of` gives it. The folder may be anywhere, so `cd /tmp` or a `workdir` takes no
 /// walls away: the folder's project, or else one that the command names by path, or else the one that the session began in.
+/// That is noted where no room and no edit can write.
 #[allow(clippy::type_complexity)]
 fn found_project(session: Option<&Value>, cwd: &Path, command: &[u8]) -> Option<Option<(PathBuf, PathBuf)>> {
     let session = session.filter(|session| session.truthy());
     let began = session.map(|session| {
         let name = session.str().map(<[u8]>::to_vec).unwrap_or_else(|| json::dump(session, false));
         let name: String = sha1(&name).iter().map(|word| format!("{word:08x}")).collect();
-        join(&cache_folder(), &format!("began/{name}"))
+        join(&real(&caches()), &format!("{}/began/{name}", crate::room::NOTES))
     });
     let folder = std::env::var_os("CLAUDE_PROJECT_DIR").map(PathBuf::from);
     if let Some((gitdir, slots)) = project_of([folder, Some(cwd.to_path_buf())].into_iter().flatten())? {
@@ -423,14 +424,9 @@ fn found_project(session: Option<&Value>, cwd: &Path, command: &[u8]) -> Option<
         let found = (path(lines.next()?), path(lines.next()?));
         lines.next().is_none().then_some(found)
     });
-    // The note counts only while the project does, by the rule of `project_of`. A bare repository has no checkout to ask.
-    Some(noted.filter(|(gitdir, _)| {
-        if gitdir.file_name().is_some_and(|name| name == ".git") {
-            matches!(project_of([parent(gitdir)]), Some(Some((still, _))) if still == *gitdir)
-        } else {
-            join(gitdir, "agent/tasks.json").is_file()
-        }
-    }))
+    // Not asked for the checkout's `.agent.toml`: who runs already stays held, also when the user takes that away. The list
+    // of tasks is main's own, and no room can write it.
+    Some(noted.filter(|(gitdir, _)| join(gitdir, "agent/tasks.json").is_file()))
 }
 
 /// Whether a file is edited, git or rm is run, or a copy is named: what the bounds are about.
