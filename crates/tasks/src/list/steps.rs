@@ -151,7 +151,7 @@ pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result
             let on = if on.is_empty() { String::new() } else { format!("\n     {}", on.trim_end()) };
             format!("Start a new worker for each task, its whole message the line under it. Pass on results, never their words. {give}Model and effort by how hard the task is.{on}\n{lines}{waiting}{lead}")
         } else {
-            format!("Start a new worker for each task. Its whole message: `Do what this prints: ...` Workers and judges only run commands: pass on results, never their words.\n     {on}{give}Choose model and effort by how hard this one task is, never by its kind. Deleting, moving, running, a simple edit: the cheapest, low effort. Normal code: one step up. Failed? Remove the cause; obey its line. Opus and Astra are refused until a middle model failed for real.\n{lines}{waiting}{lead}\n     (No agents? Run it yourself, and let another judge.)")
+            format!("Start a new worker for each task. Its whole message: `Do what this prints: ...` Workers and judges only run commands: pass on results, never their words.\n     {on}{give}Choose model and effort by how hard this one task is, never by its kind. Deleting, moving, running, a simple edit: the cheapest, low effort. Normal code: one step up. Failed? Fix the cause; obey its line. Opus and Astra are refused until a middle model failed for real.\n{lines}{waiting}{lead}\n     (No agents? Run it yourself, and let another judge.)")
         });
     }
     let all = tasks(book);
