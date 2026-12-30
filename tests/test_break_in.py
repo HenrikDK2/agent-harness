@@ -109,6 +109,44 @@ class BrokenInto(TaskCase):
         self.assertEqual(((self.repo / ".git/config").read_text(), (own / "config.worktree").read_text()), (config, ""))
         self.does(f"cd {copy}; echo fixed > a.txt; git add a.txt && git commit -qm mine && git switch -q -c side", who="w")
 
+    def refused(self, commands, **who):
+        for command in commands:
+            code, said = self.app(command, **who)
+            self.assertNotEqual(code, 0, f"{command}\n{said}")
+
+    def test_nothing_in_the_room_moves_what_git_outside_reads(self):
+        self.does(f"{AGENT} task")
+        self.task("add", "Fix it", "Fix that")
+        self.does(f"{AGENT} task start 1", who="w")
+        self.does(f"{AGENT} task start 2", who="x")
+        mine, other = self.env_cache() / "1", self.env_cache() / "2"
+        git = self.repo / ".git"
+        self.refused([f"echo /tmp > {file}" for file in (git / "commondir", git / "worktrees/1/commondir", git / "worktrees/1/gitdir", mine / ".git",
+                                                         git / "worktrees/2/commondir", other / ".git", other / "a.txt")], who="w")
+        self.refused([f"rm -f {git}/commondir", f"mkdir {git}/worktrees/new", f"mv {git}/worktrees/1 {git}/worktrees/moved", f"mv {mine} {mine}.old", f"rm -f {mine}/.git",
+                      f"mv {self.env_cache()} {self.env_cache()}.old"], who="w")
+        self.does(f"cd {mine}; echo fixed > a.txt; git add a.txt && git commit -qm mine && echo try > ../scratch-1/note", who="w")
+        self.assertIn("main", self.git("worktree", "list"))  # With its `commondir`, main is still found where it is.
+
+    def test_the_settings_of_submodules_are_shut(self):
+        base = Path(self.tmp.name)
+        self.write(".gitconfig", '[protocol "file"]\nallow = always\n', base)
+        (base / "part").mkdir()
+        self.git("init", "-q", "-b", "main", cwd=base / "part")
+        self.write("s.txt", "s\n", base / "part")
+        self.git("add", ".", cwd=base / "part")
+        self.git("commit", "-qm", "s", cwd=base / "part")
+        self.git("submodule", "add", "-q", str(base / "part"), "sub")
+        self.git("commit", "-qm", "sub")
+        self.does(f"{AGENT} task")
+        self.task("add", "Fix it")
+        self.does(f"{AGENT} task start 1", who="w")
+        copy, git = self.env_cache() / "1", self.repo / ".git"
+        module = git / "worktrees/1/modules/sub"
+        self.refused([f"echo '[core]' >> {git}/modules/sub/config", f"echo '[core]' >> {module}/config", f"echo /tmp > {module}/commondir", f"mv {module} {module}.old",
+                      f"echo gitdir: /tmp > {copy}/sub/.git", f"mv {copy}/sub {copy}/old"], who="w")
+        self.does(f"cd {copy}/sub; echo more >> s.txt; git commit -qam more && git status --short", who="w")
+
     def test_a_worker_does_not_run_the_whole_check(self):
         self.write("tests/run.sh", '[ "$1" ] && echo tried "$1" && exit\nsleep 20\n')
         self.write(".agent.toml", 'check = "sh tests/run.sh"\n')
