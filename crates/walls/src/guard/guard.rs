@@ -5,11 +5,10 @@
 //! refuses the call, so that no command runs without the walls.
 
 use crate::json::{self, Value};
-use crate::{client, rules, sys, waste};
+use crate::{rules, sys, waste};
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
-use std::io::{Read, Seek, Write};
-use std::os::fd::AsRawFd;
+use std::io::{Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
@@ -57,39 +56,12 @@ fn join(folder: &Path, name: &str) -> PathBuf {
 
 // ---------------------------------------------------------------- entry
 
-/// `agent harness guard` as the app calls it. Only a call with a word to look at goes on, to the daemon where there is one.
-pub fn run(args: &[Vec<u8>]) -> i32 {
-    // The daemon's own process for this caller: there the input is what `run` left.
-    if std::env::args_os().nth(1).is_some_and(|word| word == "__daemon") {
-        return serve();
-    }
+/// `agent harness guard` as the app calls it. It decides in its own process: asking the daemon costs more than it saves.
+pub fn run() -> i32 {
     let mut input = stdin();
     if !needed(&input) {
         return 0;
     }
-    input.push(b'\n');
-    // Held in memory as its input, so that it can be read again when no daemon answers.
-    let kept = memory_file().and_then(|mut file| {
-        file.write_all(&input)?;
-        file.rewind()?;
-        sys::check(unsafe { libc::dup2(file.as_raw_fd(), 0) })?;
-        Ok(file)
-    });
-    let Ok(mut kept) = kept else { return decide(&input) };
-    client::through_daemon(args).unwrap_or_else(|| {
-        let _ = kept.rewind();
-        serve()
-    })
-}
-
-fn memory_file() -> std::io::Result<File> {
-    let fd = sys::check(unsafe { libc::syscall(libc::SYS_memfd_create, c"guard".as_ptr(), libc::MFD_CLOEXEC) } as i32)?;
-    Ok(unsafe { std::os::fd::FromRawFd::from_raw_fd(fd) })
-}
-
-/// The guard in the daemon, or here after it gave no answer.
-fn serve() -> i32 {
-    let mut input = stdin();
     input.push(b'\n');
     decide(&input)
 }

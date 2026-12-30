@@ -59,7 +59,7 @@ pub fn connect(folder: &Path) -> Option<UnixStream> {
 }
 
 /// Whether the one that listens is this user's daemon and not a process in a room that put a socket of its own there,
-/// which would be told what agents do and could answer the guard for it. Where this process may look at it, it must be
+/// which would be told what agents do and could answer for it. Where this process may look at it, it must be
 /// in the same user namespace; where it may not, it is outside of a room that this process is in.
 fn genuine(stream: &UnixStream) -> bool {
     let Some((pid, uid)) = sys::peer(stream) else { return false };

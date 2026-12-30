@@ -30,7 +30,7 @@ pub fn run(args: &[Vec<u8>]) -> i32 {
             print!("{USAGE}");
             0
         }
-        b"guard" if rest.is_empty() => guard::run(args),
+        b"guard" if rest.is_empty() => guard::run(),
         b"guard" if help => {
             println!("usage: agent harness guard  (reads PreToolUse JSON from stdin)");
             0
