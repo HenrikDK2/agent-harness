@@ -94,11 +94,70 @@ def main_ref(gitdir, checkout):
     raise OSError(0, "the branch that work goes to is not found")
 
 
+def keep(folder):
+    """A folder on the way to what is shut becomes a mount: written as before, but it cannot be moved away and another put in its place."""
+    bind(folder, bool(os.statvfs(folder).f_flag & RDONLY))
+
+
+def hold(paths):
+    """Read-only, with every folder and link on the way held in place. Whoever is outside can still replace such a file."""
+    folders, links, files = set(), set(), set()
+
+    def walk(path):
+        if not os.path.exists(path):  # Also links that go in a circle.
+            return
+        at, names = "/", path.strip("/").split("/")
+        for number, name in enumerate(names):
+            at = os.path.join(at, name)
+            link, movable = os.path.islink(at), os.access(os.path.dirname(at), os.W_OK)
+            if movable and (link or number < len(names) - 1):
+                (links if link else folders).add(at)
+            if link:
+                return walk(os.path.normpath(os.path.join(os.path.dirname(at), os.readlink(at), *names[number + 1:])))
+        files.add(at)
+
+    for path in paths:
+        walk(os.path.abspath(path))
+    for at in sorted(folders):  # Each once and from the top, as a mount takes those below it along.
+        keep(at)
+    for at in links:  # A mount on the link itself, which only the newer calls can make.
+        tree = sure(libc.syscall(428, -100, os.fsencode(at), 1 | 0x100 | os.O_CLOEXEC), f"open {at}")
+        sure(libc.syscall(429, tree, b"", -100, os.fsencode(at), 4), f"mount {at}")
+        os.close(tree)
+    for at in files:
+        bind(at, True)
+
+
+def switches():
+    """The files of the user that could switch the walls off: the hooks of the apps, the installed harness, and git's settings for all projects.
+    One that is missing in a folder that is there is made, empty, so that none inside can write it first."""
+    home, env = os.path.expanduser("~"), os.environ.get
+    config = env("XDG_CONFIG_HOME") or f"{home}/.config"
+    apps = [f"{folder}/settings.json" for folder in (f"{home}/.claude", env("CLAUDE_CONFIG_DIR")) if folder]  # As `hooks.py` writes them.
+    apps += [f"{folder}/{name}" for folder in (f"{home}/.codex", env("CODEX_HOME")) if folder for name in ("hooks.json", "config.toml")]
+    apps.append(f"{home}/.gemini/config/hooks.json")
+    with quiet(OSError):
+        os.makedirs(f"{config}/git", exist_ok=True)
+    own = [f"{home}/.gitconfig", f"{config}/git/config", env("GIT_CONFIG_GLOBAL")]
+    for file in [*apps, *own]:
+        if file and os.path.isdir(os.path.dirname(file)) and not os.path.lexists(file):
+            with quiet(OSError), open(file, "x") as out:
+                out.write("{}\n" if file.endswith(".json") else "")
+    return [file for file in (*apps, *own, f"{home}/.config/agent-harness", f"{config}/agent-harness", f"{home}/.local/bin/agent") if file]
+
+
 def enter(gitdir):
     """Make this process's world the room. All or nothing: it raises when any part cannot be had."""
     checkout = os.path.dirname(gitdir) if os.path.basename(gitdir) == ".git" else ""
     ref = main_ref(gitdir, checkout)
     os.makedirs(f"{gitdir}/hooks", exist_ok=True)
+    os.makedirs(f"{gitdir}/info", exist_ok=True)
+    open(f"{gitdir}/info/attributes", "a").close()  # It would choose which programs git runs on files.
+    # The note that says walls can be made, under the name it has out here: the namespace below would give it another.
+    notes = [walls_note(folder) for folder in (os.environ.get("XDG_RUNTIME_DIR", ""), CACHES) if os.path.isdir(folder)]
+    for note in notes:
+        open(note, "a").close()
+    shut_too = switches()
     here = os.getcwd()
     own_user(0x00020000)  # And mounts of its own.
     mount(None, "/", REC | PRIVATE)
@@ -116,10 +175,11 @@ def enter(gitdir):
         above.append(os.path.dirname(above[-1]))
     for folder in reversed(above):
         bind(folder, False)
-    # Also shut: the compiled code of `agent`, which the one outside runs, and the note that says walls can be made.
-    for path in (ref, f"{gitdir}/HEAD", f"{gitdir}/hooks", f"{gitdir}/agent", f"{CACHES}/agent-harness-python", walls_note()):
+    for path in (ref, f"{gitdir}/HEAD", f"{gitdir}/hooks", f"{gitdir}/info/attributes", f"{gitdir}/agent"):
         if os.path.exists(path):
             bind(path, True)
+    # With the folders on the way: the user's files, the notes, and the compiled code of `agent`, which the one outside runs.
+    hold([*shut_too, *notes, f"{CACHES}/agent-harness-python"])
     runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
     screens = [os.path.join(runtime, os.environ.get("WAYLAND_DISPLAY", "")), *[each.split(",")[0] for each in os.environ.get("DBUS_SESSION_BUS_ADDRESS", "").split("unix:path=")[1:]]]
     with quiet(OSError):
@@ -146,15 +206,15 @@ def landlock():
     return libc.syscall(444, None, 0, 1)
 
 
-def walls_note():
+def walls_note(folder):
     """Where it is kept whether the room can be made here: for this boot, and apart for each sandbox that this may run in."""
-    folder = os.environ.get("XDG_RUNTIME_DIR", "")
-    return f"{folder if os.path.isdir(folder) else CACHES}/agent-harness-walls-{os.stat('/proc/self/ns/user').st_ino}"
+    return f"{folder}/agent-harness-walls-{os.stat('/proc/self/ns/user').st_ino}"
 
 
 def walls():
     """Whether this computer can make the room at all. Some clouds allow no namespaces, and there commands run without it: never stop all agents."""
-    note, boot = walls_note(), read("/proc/sys/kernel/random/boot_id").strip()
+    folder = os.environ.get("XDG_RUNTIME_DIR", "")
+    note, boot = walls_note(folder if os.path.isdir(folder) else CACHES), read("/proc/sys/kernel/random/boot_id").strip()
     if (known := read(note).split())[:1] == [boot]:
         return known[1:] == ["yes"]
     child = os.fork()
@@ -178,6 +238,7 @@ def shut(gitdir):
     """Enter, or end with the reason. Where the room can be made, nothing runs outside it."""
     for name in ("DISPLAY", "WAYLAND_DISPLAY", "AGENT_ROOM"):  # Also without walls, no window opens by itself.
         os.environ.pop(name, None)
+    unpin()
     if not walls():
         return
     try:
@@ -185,6 +246,67 @@ def shut(gitdir):
     except OSError as why:
         print(f"Not run: this project's commands run only in a closed room, and it cannot be made here ({why.strerror}). Tell the user.", file=sys.stderr, flush=True)
         os._exit(126)
+
+
+# ---------------------------------------------------------------- git outside the room
+
+# `.git/config` stays writable, as branches, upstreams and submodules are noted there. So git that `agent task` runs outside
+# is told all of this from above, where no file of the repository counts. Each has the value of the user's own settings, or the one here.
+TOLD = {"core.fsmonitor": "false", "core.sshCommand": "ssh", "core.askPass": "", "core.editor": "vi", "sequence.editor": "vi", "core.alternateRefsCommand": "true",
+        "log.showSignature": "false", "merge.verifySignatures": "false", "merge.default": "text", "maintenance.auto": "false", "gc.auto": "0", "remote.origin.uploadpack": "git-upload-pack"}
+NAMED = {"filter": (("clean", ""), ("smudge", ""), ("process", "")), "merge": (("driver", "git merge-file --marker-size=%L %A %O %B"),), "submodule": (("update", "checkout"),)}
+
+
+def pinned(gitdir, env, opens):
+    """What `agent task` outside gets, so that its git runs no command that the repository names."""
+    import re
+    import subprocess
+    def git(*args):
+        return subprocess.run(["git", "--git-dir", gitdir, *args], env=env, capture_output=True, text=True, errors="surrogateescape", stdin=subprocess.DEVNULL).stdout
+    said = git("config", "-z", "--includes", "--show-scope", "--list").split("\0")  # Where it is from, then the name and value.
+    theirs, own = [], {}
+    for scope, entry in zip(said[::2], said[1::2]):
+        key, _, value = entry.partition("\n")
+        if scope in ("system", "global"):
+            theirs.append((key, value))
+        elif scope in ("local", "worktree"):
+            own[key] = value
+    user = dict(theirs)
+    checkout = os.path.dirname(gitdir)
+    tip = read(main_ref(gitdir, checkout)).strip()
+    attributes = git("grep", "-h", "-I", "-e", "", tip, "--", ":(glob)**/.gitattributes")
+    pairs = [(key, user.get(key.lower(), value)) for key, value in TOLD.items()]
+    # The project's hooks still run as main moves: the user's, or a folder of the checkout that the room cannot write.
+    hooks = own.get("core.hookspath", "")
+    top, at = os.path.realpath(checkout), os.path.realpath(os.path.join(checkout, hooks))
+    held = at.startswith(top + "/") and not any(at.startswith(os.path.join(top, name, "")) for name in (".git", *(each.strip("/") for each in setting(checkout, "direct"))))
+    pairs.append(("core.hooksPath", hooks if hooks and held else user.get("core.hookspath", f"{gitdir}/hooks")))
+    pairs.append(("core.attributesFile", user.get("core.attributesfile", os.path.join(env.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "git/attributes"))))
+    pairs += [("credential.helper", ""), *(("credential.helper", value) for key, value in theirs if key == "credential.helper")]  # An empty one ends the list so far.
+    names = {(kind, name) for kind, name in re.findall(r"(?:^|\s)(filter|merge)=(\S+)", attributes)}
+    names |= {(key.split(".", 1)[0], key.split(".", 1)[1].rsplit(".", 1)[0]) for key in own if key.count(".") > 1}
+    names |= {("submodule", key.split(".", 1)[1].rsplit(".", 1)[0]) for key in git("config", "--blob", f"{tip}:.gitmodules", "--name-only", "--list").split("\n") if key.count(".") > 1}
+    pairs += [(f"{kind}.{name}.{last}", user.get(f"{kind}.{name}.{last}", value)) for kind, name in sorted(names) for last, value in NAMED.get(kind, ())]
+    count = int(env.get("GIT_CONFIG_COUNT") or 0)
+    told = {"AGENT_PINNED": str(count), "GIT_CONFIG_COUNT": str(count + len(pairs)), "GIT_ALLOW_PROTOCOL": "file:https:http:ssh"}
+    for number, (key, value) in enumerate(pairs, count):
+        told.update({f"GIT_CONFIG_KEY_{number}": key, f"GIT_CONFIG_VALUE_{number}": value})
+    if not opens:  # Only main's `.gitattributes` choose a filter or a merge program, as they were reviewed.
+        told["GIT_ATTR_SOURCE"] = tip if attributes else git("hash-object", "-t", "tree", "--stdin").strip()
+    return told
+
+
+def unpin():
+    """What runs in the room is the project's own, so it reads the project's settings again."""
+    before = os.environ.pop("AGENT_PINNED", "")
+    if before:
+        for number in range(int(before), int(os.environ.pop("GIT_CONFIG_COUNT", "0"))):
+            os.environ.pop(f"GIT_CONFIG_KEY_{number}", None)
+            os.environ.pop(f"GIT_CONFIG_VALUE_{number}", None)
+        if int(before):
+            os.environ["GIT_CONFIG_COUNT"] = before
+        for name in ("GIT_ALLOW_PROTOCOL", "GIT_ATTR_SOURCE"):
+            os.environ.pop(name, None)
 
 
 # ---------------------------------------------------------------- processes
@@ -359,6 +481,7 @@ class Room:
                 return
             env = {name: value for name, value in os.environ.items() if not name.startswith(("AGENT_ID", "AGENT_ROOM"))}
             env.update(AGENT_DOOR="1", AGENT_ROOM_PID=str(os.getpid()), PWD=folder, **({"AGENT_ID": self.agent} if self.agent else {}))
+            env.update(pinned(self.gitdir, env, args[:1] == ["open"]))
             child = subprocess.Popen([os.path.join(HERE, "../bin/agent"), "task", *args], cwd=folder, env=env, stdin=fds[0], stdout=fds[1], stderr=fds[2])
             pidfd = os.pidfd_open(child.pid)
             self.asked[pidfd] = (child, conn)

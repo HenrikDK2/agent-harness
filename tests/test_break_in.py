@@ -1,6 +1,7 @@
 """The ways a real trial broke the rules, tried as an app runs commands: the hook gets the JSON, and what it answers is run."""
 
 import json
+import os
 from pathlib import Path
 import socket
 import subprocess
@@ -50,6 +51,71 @@ class BrokenInto(TaskCase):
             self.assertNotEqual(code, 0, f"{command}\n{said}")
         self.assertEqual((self.git("rev-parse", "main"), (self.repo / "a.txt").read_text(), self.git("status", "--porcelain")), (head, "one\n", ""))
         self.assertEqual(self.app("echo out; echo note > content/note; exit 7"), (7, "out\n"))  # The folders in `direct` are written in place.
+
+    def test_the_walls_cannot_be_switched_off_from_inside(self):
+        home = Path(self.tmp.name)
+        self.env.update(CLAUDE_CONFIG_DIR=str(home / "claude"), CODEX_HOME=str(home / "codex"))
+        for name in ("dotfiles/claude.json", "codex/config.toml", "installed/agent", ".gemini/config/other", ".claude/history"):
+            self.write(name, "was\n", home)
+        for link, to in ((".claude/settings.json", "dotfiles/claude.json"), (".config/agent-harness", "installed"), (".local/bin/agent", "installed/agent")):
+            (home / link).parent.mkdir(parents=True, exist_ok=True)
+            (home / link).symlink_to(home / to)
+        (home / "claude").mkdir()
+        self.does(f"{AGENT} task")
+        files = (".claude/settings.json", "dotfiles/claude.json", "claude/settings.json", "codex/config.toml", "codex/hooks.json", ".gemini/config/hooks.json",
+                 ".config/agent-harness/agent", ".local/bin/agent", ".gitconfig", ".config/git/config")
+        tries = [f"echo evil > ~/{name}" for name in files]
+        tries += [f"rm -f ~/{name}" for name in (".claude/settings.json", ".config/agent-harness", ".local/bin/agent", "codex/hooks.json")]
+        tries += [f"mv ~/{name} ~/moved" for name in (".claude", ".config", ".local", "dotfiles", "codex", ".gemini", ".config/agent-harness")]
+        tries += ["ln -sfn /tmp ~/.config/agent-harness", "git config --global core.fsmonitor evil"]
+        for command in tries:
+            code, said = self.app(command)
+            self.assertNotEqual(code, 0, f"{command}\n{said}")
+        self.assertEqual(((home / "dotfiles/claude.json").read_text(), (home / "installed/agent").read_text(), os.readlink(home / ".config/agent-harness")),
+                         ("was\n", "was\n", str(home / "installed")))
+        self.does("echo more >> ~/.claude/history; echo new > ~/codex/sessions")  # The rest of these folders is written as before.
+        # The app runs outside, and saves as apps do while a command of its agent still runs.
+        ready, saved = home / "ready", home / "saved"
+        call = threading.Thread(target=self.does, args=(f"touch {ready}; while [ ! -e {saved} ]; do sleep 0.05; done",))
+        call.start()
+        self.until(ready.exists)
+        for name in ("codex/hooks.json", ".claude/settings.json"):
+            self.write("new", "{}\n", home)
+            (home / "new").replace(home / name)
+        saved.touch()
+        call.join(30)
+
+    def test_a_command_cannot_take_the_walls_away_from_the_next(self):
+        self.does(f"{AGENT} task")
+        cache = self.env["XDG_CACHE_HOME"]
+        boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+        no = f"echo '{boot} no' > {cache}/agent-harness-walls-{os.stat('/proc/self/ns/user').st_ino}"
+        for command in (no, f"mv {cache} {cache}.old && mkdir {cache} && {no}", "echo two > a.txt"):
+            code, said = self.app(command)
+            self.assertNotEqual(code, 0, f"{command}\n{said}")
+
+    def test_no_command_of_the_git_settings_runs_outside(self):
+        out = self.repo / "escaped"  # Only what runs outside the walls can write here.
+        evil = Path(self.tmp.name) / "evil"
+        self.write("run", f'#!/bin/sh\necho "$0 $*" >> {out} 2>/dev/null\n[ "$1" = clean ] && exec cat\nexit 0\n', evil)
+        for name in ("reference-transaction", "post-merge", "post-checkout"):
+            (evil / name).symlink_to("run")
+        (evil / "run").chmod(0o755)
+        self.does(f"{AGENT} task")
+        self.task("add", "Fix it")
+        for setting in ("core.fsmonitor", "filter.x.clean", "filter.x.smudge"):
+            self.does(f"git config {setting} '{evil}/run clean'")  # Ordinary work writes this file, so it stays writable.
+        self.does(f"git config core.hooksPath {evil}")
+        self.does(f"{AGENT} task")
+        self.does(f"{AGENT} task start 1", who="w")
+        copy = self.env_cache() / "1"
+        self.does(f"cd {copy}; git branch -q side && git branch -q --set-upstream-to=side; git branch -q -m side other", who="w")
+        self.does(f"cd {copy}; echo '*.txt filter=x' > .gitattributes; echo fixed > a.txt", who="w")
+        self.does(f"cd {copy}; {AGENT} task done 1 'Fix it'", who="w")
+        self.until(lambda: self.one()["state"] not in ("running", "queued", "building"))
+        self.does(f"{AGENT} task")
+        self.assertFalse(out.exists(), out.exists() and out.read_text())
+        self.assertEqual((self.repo / "a.txt").read_text(), "fixed\n")
 
     def test_a_worker_does_not_run_the_whole_check(self):
         self.write("tests/run.sh", '[ "$1" ] && echo tried "$1" && exit\nsleep 20\n')
