@@ -42,7 +42,8 @@ class QueueTests(TaskCase):
         return {task["id"]: task["state"] for task in self.book()["tasks"]}
 
     def built(self):
-        self.until(lambda: not {"queued", "building"}.intersection(self.states().values()))
+        """All that waited is built, and the builder has ended: it writes a state first, and cleans up after it."""
+        self.until(lambda: not {"queued", "building"}.intersection(self.states().values()) and self.free())
 
     def hand_in(self, **files):
         """One task per file, handed in while the builder is held back, so that they wait together."""
