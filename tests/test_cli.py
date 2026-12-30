@@ -1,4 +1,5 @@
 import contextlib
+import fcntl
 import hashlib
 import importlib.machinery
 import importlib.util
@@ -7,6 +8,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -271,6 +273,24 @@ class AgentCliTests(unittest.TestCase):
         r = run_agent("harness", "doctor")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("AGENTS.md:    ok", r.stdout)
+
+    def test_ship_keeps_its_folder_locked_while_what_it_started_runs(self):
+        script = ("import importlib.machinery, subprocess, sys\n"
+                  "from pathlib import Path\n"
+                  "ship = importlib.machinery.SourceFileLoader('ship', sys.argv[1]).load_module()\n"
+                  "ship.KEPT = Path(sys.argv[2])\n"
+                  "with ship.kept_folder():\n"
+                  "    ship.out('sh', '-c', 'echo $$ >&2; exec sleep 60')\n")
+        release = subprocess.Popen([sys.executable, "-B", "-c", script, str(ROOT / "tests/ship"), str(self.dir)], stderr=subprocess.PIPE, text=True)
+        child = int(release.stderr.readline())
+        release.kill()
+        release.wait(30)
+        release.stderr.close()
+        with open(self.dir / "lock", "w") as lock:
+            with self.assertRaises(BlockingIOError):
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            os.kill(child, signal.SIGKILL)
+            fcntl.flock(lock, fcntl.LOCK_EX)  # It is free once the last one is gone.
 
     def test_ship_swaps_only_what_passed(self):
         """tests/ship with nothing outside: which steps it takes, when one fails and when the config repo is not ready for the program."""

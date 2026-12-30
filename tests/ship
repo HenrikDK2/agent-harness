@@ -25,6 +25,8 @@ STATE, LIVE = Path.home() / ".local/state/agent-harness", Path.home() / ".config
 # The copy that is released from, and beside it what cargo compiled. Always in the same place, or cargo would compile it all anew.
 KEPT = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "agent-harness-build/ship"
 LARGEST = 6e9  # Cargo never removes what is old: beyond this many bytes it starts empty again.
+# The lock of the kept folder, for every program that works there: it stays locked while one of them runs, also when this one was killed.
+HELD = ()
 # A sandbox as an app's own (T3 Code runs in one): a user and mounts below the daemon's.
 BOX = ["unshare", "--user", "--map-current-user", "--mount", "--", "setpriv", "--no-new-privs", "--"]
 NIXPKGS = '(builtins.getFlake "nixpkgs").legacyPackages.${builtins.currentSystem}'
@@ -43,12 +45,13 @@ NIXOS = """  harnessSrc = inputs.agent-harness;
 
 
 def out(*command, cwd=ROOT):
-    return subprocess.run(command, cwd=cwd, check=True, stdout=subprocess.PIPE, text=True).stdout.strip()
+    return subprocess.run(command, cwd=cwd, check=True, stdout=subprocess.PIPE, text=True, pass_fds=HELD).stdout.strip()
 
 
 @contextlib.contextmanager
 def kept_folder():
-    """Only one release at a time has it. The kernel lets go of it however that one ends."""
+    """Only one release at a time has it. The kernel lets go of it once that one and all it started there have ended, however they end."""
+    global HELD
     KEPT.mkdir(parents=True, exist_ok=True)
     with open(KEPT / "lock", "w") as lock:
         try:
@@ -56,13 +59,17 @@ def kept_folder():
         except BlockingIOError:
             print("another release is being built: waiting for it", flush=True)
             fcntl.flock(lock, fcntl.LOCK_EX)
-        yield
+        HELD = (lock.fileno(),)
+        try:
+            yield
+        finally:
+            HELD = ()
 
 
 def checked_out(sha):
     """The commit and nothing else, in the kept copy. Only files that differ from the last release get a new time, which is what cargo goes by."""
     copy = KEPT / "copy"
-    if (copy / ".git").exists() and subprocess.run(["git", "checkout", "-q", "--force", "--detach", sha], cwd=copy).returncode == 0:
+    if (copy / ".git").exists() and subprocess.run(["git", "checkout", "-q", "--force", "--detach", sha], cwd=copy, pass_fds=HELD).returncode == 0:
         out("git", "clean", "-q", "-ffdx", cwd=copy)
     else:
         shutil.rmtree(copy, ignore_errors=True)
@@ -88,9 +95,9 @@ def build(copy, folder, env):
     nix = ["nix", "build", "--impure", "--expr", f"(import {copy}/package.nix {{ pkgs = {NIXPKGS}; }}).{other}", "--out-link", str(folder / "built")]
     # Each build ends in a long step on one processor, so side by side they take little more than one. Only with memory to spare:
     # a third stays free, and the two take well under the tenth above that.
-    beside = subprocess.Popen(nix, cwd=copy) if free_memory() > 0.45 else None
+    beside = subprocess.Popen(nix, cwd=copy, pass_fds=HELD) if free_memory() > 0.45 else None
     try:
-        subprocess.run(["sh", "tests/build", "ship"], cwd=copy, env=env, check=True)
+        subprocess.run(["sh", "tests/build", "ship"], cwd=copy, env=env, check=True, pass_fds=HELD)
     except BaseException:
         if beside:
             beside.terminate()
@@ -229,13 +236,13 @@ def main(config):
         with kept_folder():
             copy, env = checked_out(sha)
             for check in (["sh", "tests/build"], ["tests/check-harness"]):
-                if subprocess.run(check, cwd=copy, env=env).returncode:
+                if subprocess.run(check, cwd=copy, env=env, pass_fds=HELD).returncode:
                     return f"NOT shipped, {check[-1]} fails: {sha[:7]}"
             files = build(copy, Path(folder), env)
             home = os.fsencode(Path.home())
             if named := [each.name for each in files if home in each.read_bytes()]:  # It is downloaded by all.
                 return f"NOT shipped, {named[0]} names the home folder of this computer: {sha[:7]}"
-            if subprocess.run(["bin/agent", "harness", "check", "."], cwd=copy).returncode:  # The optimized program runs, and finds nothing left over.
+            if subprocess.run(["bin/agent", "harness", "check", "."], cwd=copy, pass_fds=HELD).returncode:  # The optimized program runs, and finds nothing left over.
                 return f"NOT shipped, a check fails: {sha[:7]}"
         out("git", "push", "origin", f"{sha}:refs/tags/build-{sha[:12]}")  # Nix fetches it from there. Nothing says yet to take it.
         if failed := activate(sha, Path(folder), Path(folder) / f"agent-{platform.machine()}-linux"):
