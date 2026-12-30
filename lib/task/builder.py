@@ -1,6 +1,7 @@
 """The build queue: workers hand in their work and stop. One builder in the background checks all that waits in one go."""
 
 import contextlib
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -10,6 +11,8 @@ from checks import TIMED_OUT, Later, check, checking_files, problems, rewritten,
 from copies import prepare, put_back, release, settle, submodules, tail, unfinished, unused, within
 from landing import bring_in_main, changed_files, finish, in_the_way, land, landed, still_checked
 from repo import DAY, Stop, event, fault_task, find, first_in_line, git, moved_on, names, now, repairing, short
+
+BEGAN_AS = os.path.realpath(__file__)
 
 
 def waiting(repo):
@@ -82,15 +85,21 @@ def daily(repo, args):
                            + f" on {repo.main}. It says:\n{short(chr(10).join(found) or tail(text), 2000)}\nAll of it: {repo.home / 'logs' / log}")
 
 
+def updated():
+    """Whether a newer `agent` was installed since this process began."""
+    return os.path.realpath(__file__) != BEGAN_AS
+
+
 def build(repo, args):
-    while waiting(repo):  # Look again after letting go of the lock: work may have come in at that moment.
+    while not updated() and waiting(repo):  # Look again after letting go of the lock: work may have come in at that moment.
         with repo.lock("builder"):
             pick_up(repo)
-            while tasks := waiting(repo):
+            while not updated() and (tasks := waiting(repo)):
                 groups = [[task["id"] for task in tasks]]
-                while groups:
+                while groups and not updated():
                     groups += reversed(together(repo, groups.pop()))
         (repo.home / "logs" / "builder.log").write_text("")  # It ended well.
+    start_builder(repo)  # With work always waiting, this one would never end, and the newer `agent` never build.
 
 
 def pick_up(repo):

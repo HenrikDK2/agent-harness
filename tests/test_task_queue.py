@@ -7,7 +7,7 @@ import signal
 import subprocess
 import time
 
-from task_case import AGENT, TaskCase
+from task_case import AGENT, ROOT, TaskCase
 
 
 class QueueTests(TaskCase):
@@ -189,6 +189,29 @@ class QueueTests(TaskCase):
         self.assertEqual(self.runs.read_text(), "a.txt b.txt\n")
         self.assertEqual(self.git("show", "main:content/level.txt") + self.git("show", "main:b.txt"), "new\nx\n")
         self.assertEqual(self.git("status", "--porcelain"), "")
+
+    def test_a_builder_makes_place_for_a_newer_agent(self):
+        base = self.repo.parent
+        installed, marker = base / "installed", base / "newer-builds"
+        for name in ("old", "new"):
+            for part in ("bin", "lib"):
+                shutil.copytree(os.path.join(ROOT, part), base / name / part)
+        with open(base / "new/lib/task/builder.py", "a") as code:
+            code.write(f"\nopen({str(marker)!r}, 'w').close()\n")
+        installed.symlink_to("old")
+        self.go.unlink()
+        self.hand_in(a="x\n", b="x\n")
+        self.call([str(installed / "bin/agent"), "task"], None, None, 0)
+        self.until(self.runs.exists)
+        self.task("add", "Change c")
+        self.finish(3, "w3", "x\n", file="c.txt")
+        installed.unlink()
+        installed.symlink_to("new")
+        self.assertFalse(marker.exists())
+        self.go.touch()
+        self.built()
+        self.assertEqual(self.states(), dict.fromkeys((1, 2, 3), "judging"))
+        self.assertTrue(marker.exists())
 
     def test_a_commit_to_the_same_file_during_a_build(self):
         self.go.unlink()
