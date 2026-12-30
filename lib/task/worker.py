@@ -26,7 +26,11 @@ def brief(repo, task):
     if task.get("built_on"):
         lines += ["Its parts, or what it waited for. What the user said there counts here too. Do only what is still missing:"] + [f"  {part}" for part in task["built_on"]]
     if task.get("reference"):
-        lines += ["Match these pictures: " + " ".join(task["reference"])]
+        lines += ["Match these pictures: " + " ".join(task["reference"]),
+                  "  1. Before any change, draw what you start from, bare and in plain grey if it has a form, from the same side and size as the picture. Look at both. "
+                  "Is that already wrong? Repair it where it is made. Never cover it with corrections.",
+                  "  2. The proof draws ours beside the picture. Change the largest difference first: form, then parts, then surface and colour.",
+                  "  3. Two changes, and it is not clearly closer? Then what you build on, or the tool, is at fault: find out which. Not yours to repair? Use `stuck` and name it."]
     direct = [folder for folder in repo.config["direct"] if repo.checkout and not any(
         each.name and (repo.checkout / each / ".git").exists() for each in (Path(folder), *Path(folder).parents))]
     live = [f"   Except {', '.join(direct)}: edit those in {repo.checkout}"] if direct else []

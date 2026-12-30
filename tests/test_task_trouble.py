@@ -1633,6 +1633,21 @@ class TroubleTests(TaskCase):
         self.task("proof", "1", "true ref.png logo.png", cwd=slot, who="w1")
         self.assertEqual(len(self.one()["before"]["pictures"]), 1)
 
+    def test_what_must_look_like_a_picture_goes_in_steps(self):
+        self.write("ref.png", "x")
+        self.assertIn('--steps --before 1', self.task("add", "Make a knight like ref.png"))
+        self.task("add", "The bare form", "The armour", "The colour", "--steps", "--before", "1")
+        whole = {each["id"]: each for each in self.book()["tasks"]}
+        self.assertEqual([whole[each].get("behind") for each in (2, 3, 4)], [None, [2], [3]])
+        self.assertEqual(whole[4]["reference"], whole[1]["reference"])  # A step has the picture too.
+        self.assertIn("Start it first", self.task("done", "3", "x", code=1))
+        self.assertIn("needs 2 first", self.task("start", "3", code=1))
+        self.assertIn("what you start from", self.task("start", "2", who="w1"))
+        slot = self.env_cache() / str(self.one(2)["slot"])
+        self.write("a.txt", "fixed\n", slot)
+        self.task("done", "2", "Fix it", cwd=slot, who="w1")
+        self.assertIn("Put ours beside it", self.task("judge", who="judge"))
+
     def test_live_files_left_by_a_killed_proof(self):
         self.task("add", "Change a")
         slot = self.begin()

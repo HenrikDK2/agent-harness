@@ -105,7 +105,9 @@ def evidence(task):
         lines += ["  Its parts, or what it waited for. What the user said there counts here too:"] + [f"    {part}" for part in task["built_on"]]
     lines += [f"  Claimed: {short(task.get('message', ''), 300)}"]
     if task.get("reference"):
-        lines += ["  Reference: " + " ".join(task["reference"])]
+        lines += ["  Reference: " + " ".join(task["reference"]),
+                  "  Put ours beside it, from the same side and size. No such picture? That is an issue. Name the largest difference first: form, then parts, then surface and colour. "
+                  "Judge only the step they asked for, as a stranger would: does it look right?"]
     if task["proof"]:
         lines += [f"  Proof: {task['proof']}"]
     for label in ("before", "after"):

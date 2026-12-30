@@ -67,6 +67,7 @@ def parser():
     made.add_argument("words", nargs="+")
     made.add_argument("--proof")
     made.add_argument("--before")
+    made.add_argument("--steps", action="store_true")
     made.add_argument("--top", action="store_true")
     made.add_argument("--new", action="store_true")
     command("start", start, "id").add_argument("--why")

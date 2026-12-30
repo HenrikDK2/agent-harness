@@ -1,5 +1,6 @@
 """What the manager does: write down the user's words, hand out work, and doubt every result."""
 
+import os
 from pathlib import Path
 import re
 from shlex import quote
@@ -36,7 +37,9 @@ def add(repo, args):
         added = []
         for words in wishes:
             task = new_task(book, words, args.proof or "", args.top)
-            task["reference"] = keep_pictures(repo, words, Path.cwd(), f"{task['id']}-reference")
+            task["reference"] = keep_pictures(repo, words, Path.cwd(), f"{task['id']}-reference") or list((parent or {}).get("reference", []))
+            if args.steps and added:
+                task["behind"] = [int(added[-1])]
             added.append(str(task["id"]))
             if parent:
                 parent["needs"].append(task["id"])
@@ -45,6 +48,9 @@ def add(repo, args):
     print(f"Added task {', '.join(added)}. Now run: agent task")
     if not parent and len(wishes) == 1:
         print('Is it more than a few hours of work? First split it: agent task add "PART" "PART" --before ID')
+        if task["reference"]:
+            print("Must it look like the picture? Then in steps, each judged before the next starts, and each about one thing: the bare form in plain grey, "
+                  f'then each main part, then surface and colour, then motion: agent task add "STEP" "STEP" --steps --before {task["id"]}')
 
 
 def same_wish(one, other):
@@ -273,6 +279,8 @@ def manage(repo, args):
         print("PAUSED until step 1 is done. Start no workers." if "init --main" in book["paused"] else
               f"PAUSED: {book['paused']}\nStart no workers. Finish the steps below, then stop. They want to go on? agent task resume")
     if running:
+        if overloaded(len(running)):
+            print("The computer is full, so no new workers now. Those that run finish sooner.")
         print(f"Running: {', '.join(running)}\n  One stopped without `done`, `stuck` or `ask`? Tell it to run one. Is it gone? agent task stuck ID \"WHY\" --ended")
     for number, step in enumerate(steps, 1):
         print(f"\n{number}. {step}")
@@ -315,12 +323,17 @@ def next_steps(repo, book):
     silent = [] if book["paused"] else [task for task in by("running") if now() - last_sign(repo, task) > SILENT]
     # Those just asked for keep their place. One that nobody started after that waits behind the rest, or it would block them.
     ready.sort(key=lambda task: (old := now() - task.get("sent", 0) >= JUST_ASKED, old and task.get("sent", 0)))
-    free = 0 if book["paused"] else max(0, repo.config["workers"] - len(by("running")))
+    free = 0 if book["paused"] or overloaded(len(by("running"))) else max(0, repo.config["workers"] - len(by("running")))
     if starting := silent + ready[:free]:
         steps += ["Start a new worker for each task, on the model named. Only runs things? A cheap one. Its whole message: `Do what this prints: ...`\n" + "\n".join(start_line(task, folder) for task in starting)
                   + "\n     Two get in each other's way? Start one, and: agent task after ID OTHER"
                   + "\n     (You cannot start agents? Run the command yourself, and let another agent judge.)"]
     return steps
+
+
+def overloaded(running):
+    """More work than the computer can do makes all of it slower, and every look at a result too."""
+    return running >= 3 and os.getloadavg()[0] > 1.5 * os.cpu_count()
 
 
 def either(task):
