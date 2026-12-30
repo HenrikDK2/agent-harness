@@ -275,9 +275,11 @@ class AgentCliTests(unittest.TestCase):
         self.assertIn("AGENTS.md:    ok", r.stdout)
 
     def test_ship_keeps_its_folder_locked_while_what_it_started_runs(self):
-        script = ("import importlib.machinery, subprocess, sys\n"
+        script = ("import importlib.machinery, importlib.util, sys\n"
                   "from pathlib import Path\n"
-                  "ship = importlib.machinery.SourceFileLoader('ship', sys.argv[1]).load_module()\n"
+                  "loader = importlib.machinery.SourceFileLoader('ship', sys.argv[1])\n"
+                  "ship = importlib.util.module_from_spec(importlib.util.spec_from_loader('ship', loader))\n"
+                  "loader.exec_module(ship)\n"
                   "ship.KEPT = Path(sys.argv[2])\n"
                   "with ship.kept_folder():\n"
                   "    ship.out('sh', '-c', 'echo $$ >&2; exec sleep 60')\n")
@@ -291,6 +293,51 @@ class AgentCliTests(unittest.TestCase):
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             os.kill(child, signal.SIGKILL)
             fcntl.flock(lock, fcntl.LOCK_EX)  # It is free once the last one is gone.
+
+    def test_ship_releases_exactly_the_commit_from_its_kept_copy(self):
+        loader = importlib.machinery.SourceFileLoader("ship", str(ROOT / "tests/ship"))
+        ship = importlib.util.module_from_spec(importlib.util.spec_from_loader("ship", loader))
+        loader.exec_module(ship)
+        repo, ship.ROOT, ship.KEPT = self.dir / "repo", self.dir / "repo", self.dir / "kept"
+
+        def git(*words):
+            return subprocess.run(["git", *words], cwd=repo, env=OWN, check=True, capture_output=True, text=True).stdout.strip()
+
+        def commit(**files):
+            for name, text in files.items():
+                (repo / name).write_text(text)
+            git("add", ".")
+            git("commit", "-qm", "c")
+            return git("rev-parse", "HEAD")
+
+        def holds(sha):
+            copy, _ = ship.checked_out(sha)
+            found = {str(each.relative_to(copy)): each.read_text() for each in copy.rglob("*") if each.is_file() and each.name != ".git"}
+            self.assertEqual(found, {".gitignore": "ignored\n", "changed": "two\n", "deleted": "here\n", "same": "same\n"})
+            return copy
+
+        repo.mkdir()
+        git("init", "-q")
+        first = commit(**{".gitignore": "ignored\n", "changed": "one\n", "deleted": "here\n", "same": "same\n"})
+        second = commit(changed="two\n")
+        copy, _ = ship.checked_out(first)
+        before = (copy / "same").stat().st_mtime_ns
+        self.assertEqual(holds(second), copy)
+        self.assertEqual((copy / "same").stat().st_mtime_ns, before)  # Cargo goes by the time: what did not change is not built again.
+        (copy / "changed").write_text("edited\n")
+        (copy / "deleted").unlink()
+        (copy / "untracked").write_text("x")
+        (copy / "ignored").write_text("x")
+        holds(second)
+        lock = Path(git("-C", str(copy), "rev-parse", "--absolute-git-dir")) / "index.lock"
+        lock.write_text("")
+        (copy / "changed").write_text("edited\n")
+        holds(second)
+        (copy / ".git").write_text("gitdir: /nowhere\n")
+        holds(second)
+        (copy / ".git").unlink()
+        (copy / ".git").mkdir()
+        holds(second)
 
     def test_ship_swaps_only_what_passed(self):
         """tests/ship with nothing outside: which steps it takes, when one fails and when the config repo is not ready for the program."""

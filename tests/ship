@@ -69,12 +69,13 @@ def kept_folder():
 def checked_out(sha):
     """The commit and nothing else, in the kept copy. Only files that differ from the last release get a new time, which is what cargo goes by."""
     copy = KEPT / "copy"
-    if (copy / ".git").exists() and subprocess.run(["git", "checkout", "-q", "--force", "--detach", sha], cwd=copy, pass_fds=HELD).returncode == 0:
+    # A file, as in every worktree. With a folder there that is no repository, git would go on to one above it, and clean that.
+    if (copy / ".git").is_file() and subprocess.run(["git", "checkout", "-q", "--force", "--detach", sha], cwd=copy, pass_fds=HELD).returncode == 0:
         out("git", "clean", "-q", "-ffdx", cwd=copy)
     else:
         shutil.rmtree(copy, ignore_errors=True)
-        out("git", "worktree", "prune")
-        out("git", "worktree", "add", "--detach", str(copy), sha)
+        out("git", "worktree", "prune", cwd=ROOT)
+        out("git", "worktree", "add", "--detach", str(copy), sha, cwd=ROOT)
     target = KEPT / "target"
     if sum(each.lstat().st_size for each in target.rglob("*")) > LARGEST:
         shutil.rmtree(target)
