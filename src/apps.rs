@@ -32,7 +32,8 @@ fn of(caller: i32) -> Option<i32> {
         }
         let own = group(caller)?;
         let (mut top, mut parent) = (caller, process(caller)?.parent);
-        while parent > 0 {
+        // Never as far up as the first process.
+        while parent > 1 {
             let found = process(parent)?;
             if group(parent)? != own || (found.session == parent && found.terminal != 0) {
                 break;
