@@ -176,33 +176,35 @@ impl Learn {
 }
 
 impl Cached {
-    /// Gives the files below the searched folder that a walk would give, each with its node. False when the remembered
-    /// tree cannot answer and the disk must be walked: what was given until then does not count.
-    pub fn list(&self, path: &[u8], overrides: &Override, hidden: bool, each: &mut impl FnMut(&[u8], usize)) -> bool {
-        self.collect(self.node, &mut path.to_vec(), overrides, hidden, each)
+    /// Gives the files below the searched folder that a walk would give, of those that are `wanted`. False when the
+    /// remembered tree cannot answer and the disk must be walked: what was given until then does not count.
+    /// Without `overrides` only git's own folder is left out.
+    pub fn list<T>(&self, path: &[u8], overrides: Option<&Override>, hidden: bool, wanted: &impl Fn(usize) -> Option<T>, each: &mut impl FnMut(&[u8], T)) -> bool {
+        self.collect(self.node, &mut path.to_vec(), overrides, hidden, wanted, each)
     }
 
-    fn collect(&self, node: usize, path: &mut Vec<u8>, overrides: &Override, hidden: bool, each: &mut impl FnMut(&[u8], usize)) -> bool {
+    fn collect<T>(&self, node: usize, path: &mut Vec<u8>, overrides: Option<&Override>, hidden: bool, wanted: &impl Fn(usize) -> Option<T>, each: &mut impl FnMut(&[u8], T)) -> bool {
         for child in self.tree.children(node) {
-            let kind = self.tree.nodes[child].kind;
-            if kind != Some(Kind::File) && kind != Some(Kind::Folder) {
+            let walk::Node { kind, flags, .. } = self.tree.nodes[child];
+            // Most files cannot match: that is asked first, before their path is made.
+            let found = if kind == Some(Kind::File) { wanted(child) } else { None };
+            if found.is_none() && kind != Some(Kind::Folder) {
+                continue;
+            }
+            let name = self.tree.name(child);
+            if overrides.is_none() && (name == b".git" || !walk::shows(hidden, flags)) {
                 continue;
             }
             let length = path.len();
             if path.last() != Some(&b'/') {
                 path.push(b'/');
             }
-            path.extend_from_slice(self.tree.name(child));
-            let flags = self.tree.nodes[child].flags;
-            let taken = walk::takes(overrides, hidden, path, kind == Some(Kind::Folder), flags);
-            if taken && kind == Some(Kind::File) {
-                each(path, child);
-            } else if taken {
-                // A folder that was not read, asked for after all.
-                if flags & CLOSED != 0 && self.tree.name(child) != b".git" {
-                    return false;
-                }
-                if !self.collect(child, path, overrides, hidden, each) {
+            path.extend_from_slice(name);
+            if overrides.is_none_or(|overrides| walk::takes(overrides, hidden, path, kind == Some(Kind::Folder), flags)) {
+                if let Some(found) = found {
+                    each(path, found);
+                } else if flags & CLOSED != 0 && name != b".git" || !self.collect(child, path, overrides, hidden, wanted, each) {
+                    // A folder that was not read, asked for after all.
                     return false;
                 }
             }

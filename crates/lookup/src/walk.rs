@@ -276,6 +276,11 @@ pub fn takes(overrides: &Override, hidden: bool, path: &[u8], folder: bool, flag
     if !found.is_none() {
         return found.is_whitelist();
     }
+    shows(hidden, flags)
+}
+
+/// The same where no glob names the entry.
+pub fn shows(hidden: bool, flags: u8) -> bool {
     flags & IGNORED == 0 && (flags & WANTED != 0 || hidden || flags & HIDDEN == 0)
 }
 

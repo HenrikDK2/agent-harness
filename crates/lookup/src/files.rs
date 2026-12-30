@@ -67,7 +67,7 @@ pub fn run(ctx: &mut Ctx, args: &[Vec<u8>]) -> i32 {
             }
             if !no_ignore {
                 let before = names.len();
-                if ctx.cached(path).is_some_and(|cached| cached.list(path, &overrides, false, &mut |name, _| take(&mut names, name))) {
+                if ctx.cached(path).is_some_and(|cached| cached.list(path, Some(&overrides), false, &|_| Some(()), &mut |name, ()| take(&mut names, name))) {
                     continue;
                 }
                 names.truncate(before);

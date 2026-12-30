@@ -264,11 +264,8 @@ fn search(ctx: &mut Ctx, o: &Options, paths: &[Vec<u8>], single: bool) -> Outcom
                 let before = files.len();
                 let pick = |files: &mut Vec<File>| {
                     let filters = cached.filters();
-                    cached.list(path, &overrides, true, &mut |name, node| {
-                        if let Some(learn) = filters.candidate(node, &matcher) {
-                            files.push(File { path: name.to_vec(), direct: false, learn });
-                        }
-                    })
+                    let globs = (!o.globs.is_empty()).then_some(&overrides);
+                    cached.list(path, globs, true, &|node| filters.candidate(node, &matcher), &mut |name, learn| files.push(File { path: name.to_vec(), direct: false, learn }))
                 };
                 let unknown = |files: &[File]| files.iter().filter(|file| file.learn.is_some()).count() > MANY_UNKNOWN;
                 let mut listed = pick(&mut files);
