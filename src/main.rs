@@ -1,5 +1,6 @@
 //! `agent`: one program that is the client, the daemon and, where no daemon can be, both.
 
+mod apps;
 mod client;
 mod daemon;
 mod io;

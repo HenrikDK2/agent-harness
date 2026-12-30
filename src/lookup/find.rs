@@ -1,7 +1,8 @@
 //! `agent find`: bounded matches, as rg finds them.
 
 use super::format::Format;
-use super::search::{decode, Found, Matcher};
+use super::index::Learn;
+use super::search::{decode, Filter, Found, Matcher};
 use super::view::{join, Kind, View};
 use super::walk::{self, Rules, Walk};
 use super::{missing, text, Ctx};
@@ -10,6 +11,8 @@ use std::io::Read;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 const BATCH: usize = 1024;
+/// A search that has more files than this to make filters of does it alone, so that others need not read them too.
+const MANY_UNKNOWN: usize = 64;
 
 #[derive(Default)]
 struct Options {
@@ -163,6 +166,8 @@ struct File {
     path: Vec<u8>,
     /// Given by name: rg reads those in another way.
     direct: bool,
+    /// Where to keep a filter of what is read.
+    learn: Option<Learn>,
 }
 
 enum Searched {
@@ -171,7 +176,7 @@ enum Searched {
     Skipped,
 }
 
-fn look(view: &View, matcher: &Matcher, file: &File, data: &mut Vec<u8>) -> Searched {
+fn look(view: &View, matcher: &Matcher, file: &File, data: &mut Vec<u8>, seen: &mut Vec<u64>) -> Searched {
     let open = view.open(&file.path);
     let read = open.and_then(|mut open| {
         data.clear();
@@ -181,6 +186,12 @@ fn look(view: &View, matcher: &Matcher, file: &File, data: &mut Vec<u8>) -> Sear
         return Searched::Failed(format!("{} (os error {})", super::reason(&why), why.raw_os_error().unwrap_or(0)));
     }
     decode(data);
+    if let Some(learn) = &file.learn {
+        if seen.is_empty() {
+            *seen = Filter::scratch();
+        }
+        learn.keep(Filter::new(data, seen));
+    }
     let found = matcher.search(data, file.direct);
     if found.count == 0 && !found.binary {
         Searched::Skipped
@@ -195,12 +206,12 @@ fn search_all(ctx: &Ctx, matcher: &Matcher, files: &[File]) -> Vec<Searched> {
     let next = AtomicUsize::new(0);
     let view = &ctx.view;
     let work = || {
-        let mut data = Vec::new();
+        let (mut data, mut seen) = (Vec::new(), Vec::new());
         let mut done = Vec::new();
         loop {
             let at = next.fetch_add(1, Ordering::Relaxed);
             let Some(file) = files.get(at) else { return done };
-            done.push((at, look(view, matcher, file, &mut data)));
+            done.push((at, look(view, matcher, file, &mut data, &mut seen)));
         }
     };
     let mut all = std::thread::scope(|scope| {
@@ -230,22 +241,49 @@ fn search(ctx: &mut Ctx, o: &Options, paths: &[Vec<u8>], single: bool) -> Outcom
         patterns.push(o.pattern.clone());
     }
     let set = |flag| o.flags.contains(flag);
-    let matcher = match Matcher::new(&patterns, set("-F"), set("-i"), set("-w")) {
-        Ok(matcher) => matcher,
-        Err(why) => return nothing(format!("rg: {why}\n").into_bytes()),
-    };
     let globs = o.globs.iter().cloned().chain([b"!.git".to_vec()]);
     let overrides = match overrides(ctx, if single { Vec::new() } else { globs.collect() }) {
         Ok(overrides) => overrides,
         Err(why) => return nothing(format!("rg: {why}\n").into_bytes()),
     };
+    let matcher = match Matcher::new(&patterns, set("-F"), set("-i"), set("-w")) {
+        Ok(matcher) => matcher,
+        Err(why) => return nothing(format!("rg: {why}\n").into_bytes()),
+    };
 
     let direct = paths.len() <= 10 && paths.iter().all(|path| !ctx.view.is_folder(path));
     let mut files = Vec::new();
+    let mut learning = None;
     for path in paths {
         if !ctx.view.is_folder(path) {
-            files.push(File { path: path.clone(), direct });
+            files.push(File { path: path.clone(), direct, learn: None });
             continue;
+        }
+        if !o.no_ignore {
+            if let Some(cached) = ctx.cached(path) {
+                let before = files.len();
+                let pick = |files: &mut Vec<File>| {
+                    let filters = cached.filters();
+                    cached.list(path, &overrides, true, &mut |name, node| {
+                        if let Some(learn) = filters.candidate(node, &matcher) {
+                            files.push(File { path: name.to_vec(), direct: false, learn });
+                        }
+                    })
+                };
+                let unknown = |files: &[File]| files.iter().filter(|file| file.learn.is_some()).count() > MANY_UNKNOWN;
+                let mut listed = pick(&mut files);
+                if listed && learning.is_none() && unknown(&files[before..]) {
+                    let turn = cached.learning();
+                    // Another may have made them while this one waited.
+                    files.truncate(before);
+                    listed = pick(&mut files);
+                    learning = unknown(&files[before..]).then_some(turn);
+                }
+                if listed {
+                    continue;
+                }
+                files.truncate(before);
+            }
         }
         let mut rules = if o.no_ignore { Rules::none() } else { Rules::above(&ctx.view, &ctx.env, path) };
         let how = Walk { no_ignore: o.no_ignore, only: Some((&overrides, true, path)) };
@@ -254,7 +292,7 @@ fn search(ctx: &mut Ctx, o: &Options, paths: &[Vec<u8>], single: bool) -> Outcom
             let failed = if failed.is_empty() { path.clone() } else { join(path, failed) };
             errors.extend(text(&[b"rg: ", &failed, b": ", why.as_bytes(), b"\n"]));
         }
-        list(&tree, 0, &mut path.clone(), &mut |path| files.push(File { path, direct: false }));
+        list(&tree, 0, &mut path.clone(), &mut |path| files.push(File { path, direct: false, learn: None }));
     }
 
     let single = if single { Some(paths[0].as_slice()) } else { None };
@@ -276,6 +314,7 @@ fn search(ctx: &mut Ctx, o: &Options, paths: &[Vec<u8>], single: bool) -> Outcom
             }
         }
     }
+    drop(learning);
     let matched = format.finish(&ctx.view, &mut ctx.out);
     Outcome { code: if matched { 0 } else { 1 }, errors }
 }

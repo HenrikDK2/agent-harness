@@ -4,6 +4,7 @@ pub mod files;
 pub mod find;
 pub mod format;
 pub mod gitindex;
+pub mod index;
 pub mod search;
 pub mod view;
 pub mod walk;
@@ -41,6 +42,8 @@ pub struct Ctx<'a> {
     pub view: View,
     pub env: Env,
     pub out: Out,
+    /// What the daemon remembers about projects, and the mounts that the caller lives in.
+    pub index: Option<(&'a index::Index, u64)>,
     /// How many more threads may help now.
     pub spare: &'a AtomicUsize,
 }
@@ -54,6 +57,12 @@ impl Ctx<'_> {
             Some(free - got)
         });
         got
+    }
+
+    /// The remembered tree of the project that holds this folder, when the daemon can be sure of it.
+    pub fn cached(&self, folder: &[u8]) -> Option<index::Cached> {
+        let (index, mounts) = self.index?;
+        index.project(&self.view, &self.env, mounts, folder)
     }
 
     pub fn give(&self, got: usize) {
@@ -72,7 +81,7 @@ pub fn far(fd: std::os::fd::RawFd) -> bool {
 /// The lookup in this process, with its own view of the files.
 pub fn local(args: &[Vec<u8>]) -> i32 {
     let spare = AtomicUsize::new(std::thread::available_parallelism().map_or(1, |n| n.get()).min(8) - 1);
-    let mut ctx = Ctx { view: View::own(), env: Env::own(), out: Out::default(), spare: &spare };
+    let mut ctx = Ctx { view: View::own(), env: Env::own(), out: Out::default(), index: None, spare: &spare };
     let code = run(&mut ctx, args);
     ctx.out.print();
     code

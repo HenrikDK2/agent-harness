@@ -1,16 +1,18 @@
 //! One process per user, started by the first request. Lookups run on a small number of threads; every other command
 //! in a process forked from this one, with the caller's folder, environment and open files. No request holds up another.
 
+use crate::apps::Apps;
 use crate::client::{self, DONE, YOURSELF};
+use crate::lookup::index::Index;
 use crate::lookup::view::View;
 use crate::lookup::{self, Ctx, Env, Out};
 use crate::sys;
 use std::ffi::{OsStr, OsString};
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, RawFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::{UnixDatagram, UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -21,6 +23,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const IDLE: Duration = Duration::from_secs(600);
+/// How long it stays after the last app has ended and nothing runs.
+const AFTER_APPS: Duration = Duration::from_secs(3);
 const LARGEST: usize = 4 << 20;
 /// Threads that answer lookups.
 const THREADS: usize = 6;
@@ -122,6 +126,9 @@ struct Daemon {
     /// Lookups that a thread has not answered yet.
     busy: Arc<AtomicUsize>,
     stale: bool,
+    apps: Apps,
+    /// Set when the last app has ended; a request takes it away.
+    deserted: bool,
 }
 
 struct Conn {
@@ -139,6 +146,7 @@ struct Job {
     view: View,
     env: Env,
     args: Vec<Vec<u8>>,
+    mounts: u64,
 }
 
 pub fn main(args: &[Vec<u8>]) -> ! {
@@ -213,13 +221,13 @@ fn yourself(mut stream: &UnixStream) {
     let _ = stream.write_all(&said);
 }
 
-fn work(jobs: Arc<Mutex<Receiver<Job>>>, spare: Arc<AtomicUsize>, busy: Arc<AtomicUsize>) {
+fn work(jobs: Arc<Mutex<Receiver<Job>>>, spare: Arc<AtomicUsize>, busy: Arc<AtomicUsize>, index: Arc<Index>) {
     loop {
         let job = jobs.lock().map(|jobs| jobs.recv());
         let Ok(Ok(job)) = job else { return };
         // A thread at work is one fewer that may help another.
         let took = spare.try_update(Ordering::Relaxed, Ordering::Relaxed, |free| free.checked_sub(1)).is_ok();
-        let mut ctx = Ctx { view: job.view, env: job.env, out: Out::default(), spare: &spare };
+        let mut ctx = Ctx { view: job.view, env: job.env, out: Out::default(), index: Some((&index, job.mounts)), spare: &spare };
         let code = lookup::run(&mut ctx, &job.args);
         answer(&job.stream, &ctx.out, code);
         if took {
@@ -241,15 +249,17 @@ impl Daemon {
         let (lock, listener) = match (options.lock, options.listener) {
             (Some(lock), Some(listener)) => unsafe { (File::from_raw_fd(lock), UnixListener::from_raw_fd(listener)) },
             _ => {
-                let lock = OpenOptions::new().write(true).create(true).truncate(false).mode(0o600).open(options.folder.join("daemon.lock"))?;
-                if !sys::lock(&lock, false) {
+                let path = options.folder.join("daemon.lock");
+                let mut lock = sys::lock_file(&path, false);
+                if lock.is_none() {
                     if UnixStream::connect(&socket).is_ok() {
                         ready(options.ready);
                         return Ok(None);
                     }
                     // The one that holds it is ending.
-                    sys::lock(&lock, true);
+                    lock = sys::lock_file(&path, true);
                 }
+                let lock = lock.ok_or_else(|| io::Error::other("no lock"))?;
                 let _ = fs::remove_file(&socket);
                 (lock, UnixListener::bind(&socket)?)
             }
@@ -268,11 +278,12 @@ impl Daemon {
         let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
         let threads = cores.min(THREADS);
         let spare = Arc::new(AtomicUsize::new(cores.min(8)));
+        let index = Arc::new(Index::new());
         for _ in 0..threads {
-            let (taken, spare, busy) = (taken.clone(), spare.clone(), busy.clone());
-            std::thread::Builder::new().stack_size(1 << 20).spawn(move || work(taken, spare, busy))?;
+            let (taken, spare, busy, index) = (taken.clone(), spare.clone(), busy.clone(), index.clone());
+            std::thread::Builder::new().stack_size(1 << 20).spawn(move || work(taken, spare, busy, index))?;
         }
-        Ok(Some(Daemon { folder: options.folder, listener, lock, idle: options.idle, socket: found, program, own, conns: Vec::new(), jobs, busy, stale: false }))
+        Ok(Some(Daemon { folder: options.folder, listener, lock, idle: options.idle, socket: found, program, own, conns: Vec::new(), jobs, busy, stale: false, apps: Apps::default(), deserted: false }))
     }
 
     fn nothing_runs(&self) -> bool {
@@ -304,14 +315,22 @@ impl Daemon {
                 State::Running { gone: true, .. } => -1,
                 _ => conn.stream.as_raw_fd(),
             }));
+            let conns = waits.len() - 3;
+            waits.extend(self.apps.waits());
             let mut waits: Vec<libc::pollfd> = waits.into_iter().map(|fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 }).collect();
-            let left = if self.nothing_runs() { self.idle.saturating_sub(last.elapsed()).as_millis() as i32 + 1 } else { -1 };
+            // It ends when nothing runs and nothing has come for a while: a short one when every app has ended.
+            let stays = if self.deserted { AFTER_APPS.min(self.idle) } else { self.idle };
+            let left = if self.nothing_runs() { stays.saturating_sub(last.elapsed()).as_millis() as i32 + 1 } else { -1 };
             let count = unsafe { libc::poll(waits.as_mut_ptr(), waits.len() as _, left) };
-            if count == 0 && self.nothing_runs() && last.elapsed() >= self.idle {
+            if count == 0 && self.nothing_runs() && last.elapsed() >= stays {
                 break;
             }
             if count <= 0 {
                 continue;
+            }
+            if self.apps.ended(&waits[3 + conns..]) {
+                self.deserted = true;
+                last = Instant::now();
             }
             if waits[2].revents != 0 {
                 let mut events = [0u8; 4096];
@@ -321,7 +340,7 @@ impl Daemon {
                 }
             }
             // From the last, so that the places of the others stay.
-            for at in (0..self.conns.len()).rev() {
+            for at in (0..conns).rev() {
                 if waits[at + 3].revents != 0 {
                     self.hear(at);
                 }
@@ -344,8 +363,12 @@ impl Daemon {
                         self.hear(self.conns.len() - 1);
                     }
                 }
+                last = Instant::now();
             }
-            last = Instant::now();
+            // A thread or a command that is done: the time counts from there.
+            if waits[1].revents != 0 {
+                last = Instant::now();
+            }
             if self.stale && self.nothing_runs() {
                 self.replace();
             }
@@ -353,11 +376,16 @@ impl Daemon {
         self.leave();
     }
 
-    /// The socket goes before the lock does, so that the next one starts cleanly.
+    /// Nothing is left behind. The socket goes before the lock does, so that the next one starts cleanly.
     fn leave(&self) {
         let socket = self.folder.join("daemon.sock");
         if identity(&socket) == Some(self.socket) {
             let _ = fs::remove_file(socket);
+            // While a client starts a daemon it holds this one, and then it stays.
+            if let Some(_held) = sys::lock_file(&self.folder.join("start.lock"), false) {
+                let _ = fs::remove_file(self.folder.join("start.lock"));
+            }
+            let _ = fs::remove_file(self.folder.join("daemon.lock"));
         }
     }
 
@@ -419,13 +447,15 @@ impl Daemon {
             self.conns.swap_remove(at);
             return;
         };
+        self.apps.saw(pid);
+        self.deserted = self.deserted && !self.apps.any();
         if matches!(request.args.first().map(Vec::as_slice), Some(b"find" | b"files" | b"read" | b"outline")) {
             let conn = self.conns.swap_remove(at);
             match self.view_of(pid, &caller, &request, files) {
                 Some(view) => {
                     let env = Env(request.env.iter().filter_map(|pair| split(pair)).filter(|(name, _)| lookup::ENV.iter().any(|wanted| wanted.as_bytes() == name)).collect());
                     self.busy.fetch_add(1, Ordering::Relaxed);
-                    let _ = self.jobs.send(Job { stream: conn.stream, view, env, args: request.args });
+                    let _ = self.jobs.send(Job { stream: conn.stream, view, env, args: request.args, mounts: caller.mounts });
                 }
                 None => yourself(&conn.stream),
             }
