@@ -283,6 +283,25 @@ class Manager(TaskCase):
         self.assertEqual("1. Two\n2. One", self.task("always", "One").strip())  # A dropped wish leaves no mark behind.
         self.assertEqual(self.book()["always"], ["Two", "One"])
 
+    def test_the_start_text_says_each_thing_once(self):
+        self.task("add", "Make a faster", "--as", "speed")
+        self.task("add", "Why is b so", "--as", "answer")
+        speed, answer = self.task("start", "1", who="w1"), self.task("start", "2", who="w2")
+        for said in (speed, answer):
+            self.assertNotIn("full list of faults", said)  # Speed work says it itself, and an answer repairs nothing.
+            self.assertIn("wait for it in the same call, up to 10 minutes", said)
+        self.assertIn('agent task done 2 "THE RESULT"', answer)
+        slot = self.env_cache() / "1"
+        self.write("a.txt", "new\n", slot)
+        self.task("proof", "1", "cat a.txt", cwd=slot, who="w1")
+        self.task("done", "1", "Faster", cwd=slot, who="w1")
+        self.task("done", "2", "Because", cwd=self.env_cache() / "2", who="w2")
+        judged = self.task("judge", who="j")
+        self.assertNotIn("NO FILE WAS CHANGED", judged)  # An answer is meant to change none.
+        self.task("judge", "1", "no", "Still slow", "--checked", "the output and the change", who="j")
+        again = self.task("start", "1", who="w3")
+        self.assertEqual(again.count("Still slow"), 1, again)
+
     def test_nobody_gives_up_after_a_minute(self):
         self.task("add", "Change a")
         self.task(who="lead")

@@ -83,8 +83,13 @@ pub fn judge(repo: &Repo, args: &Args) -> Result<()> {
     if git_fine(caller, &["cat-file", "-e", &format!("{}:{PAGE}", repo.main)], &repo.home)?.status.success() {
         caller.say(format!("Work that breaks the rules in {PAGE} is a no. {}\n", follow()));
     }
+    let mut researched = HashSet::new();
     for task in &waiting {
-        caller.say(evidence(task));
+        let mut shown = evidence(task);
+        if let Some(text) = judge_research(task).filter(|text| !researched.insert(text.clone())) {
+            shown = shown.replace(&text, "  What is said above on research counts for this task too.");
+        }
+        caller.say(shown);
         if seen(task) {
             let others = beside(&book, task);
             if !others.is_empty() {
@@ -497,7 +502,8 @@ pub fn evidence(task: &Value) -> String {
         let old = task.strs("changed_proof");
         lines.push(format!("  The proof was changed during the work. It was: {}", old[old.len().saturating_sub(3)..].join("; ")));
     }
-    if task.is("empty") {
+    // A result in words is meant to change no file.
+    if task.is("empty") && how.result != "words" {
         lines.push("  NO FILE WAS CHANGED in this round. Was it already right, or was the work done in the wrong place?".into());
     }
     if task.is("left_out") {
@@ -509,7 +515,7 @@ pub fn evidence(task: &Value) -> String {
     if task.is("left") {
         lines.push(format!("  The worker says these unsaved files are not part of it: {}. Is something missing?", task.strs("left").join(", ")));
     }
-    if !task.is("proof") {
+    if !task.is("proof") && !(task.is("empty") && how.result == "words") {
         lines.push("  No proof was given. Look at the change itself, and run it if you can.".into());
     }
     if task.is("check_changed") {

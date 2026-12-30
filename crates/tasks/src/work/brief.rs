@@ -15,6 +15,7 @@ use super::wishes::{for_task, unsorted};
 use super::{Error, Result};
 use super::claim::{last_try, last};
 
+const WAITING: &str = "A command that takes long: wait for it in the same call, up to 10 minutes. In the background only if it takes longer or you have other work meanwhile.";
 const QUIET: &str = "Write only commands. All else, such as what is untested or unsure, goes into `done`, `stuck` or `ask`; your last message is one short line at most.";
 pub fn brief(repo: &Repo, book: &Value, task: &Value) -> Result<String> {
     let caller = repo.caller;
@@ -104,6 +105,7 @@ pub fn brief(repo: &Repo, book: &Value, task: &Value) -> Result<String> {
         String::new(),
         format!("Blocked, or cannot solve it: agent task stuck {key} \"WHY\".  Must someone else decide? agent task ask {key} \"QUESTION\"."),
         format!("Do not start agents, commit to {}, `git stash` (the user shares it) or wait for the judge. Lost? `agent task` in your copy.", repo.main),
+        WAITING.into(),
     ];
     if task.is("finished") {
         let words = task.strs("words");
@@ -123,6 +125,9 @@ pub fn brief(repo: &Repo, book: &Value, task: &Value) -> Result<String> {
         lines.extend(end);
         return Ok(lines.join("\n"));
     }
+    // What the judge said last is listed below, to be fixed.
+    let listed = judged(task).map(|issues| format!("the judge said: {}", issues.join("; ")));
+    let failed: Vec<&str> = failed.into_iter().filter(|why| Some(*why) != listed.as_deref()).collect();
     if !failed.is_empty() {
         lines.push(String::new());
         lines.push("Earlier tries failed. Do not repeat them:".into());
@@ -135,10 +140,7 @@ pub fn brief(repo: &Repo, book: &Value, task: &Value) -> Result<String> {
         lines.push("The work was handed in, but it could not land. Your copy has all of it. Solve this:".into());
         lines.push(format!("  {}", why.replace('\n', "\n  ")));
     }
-    let issues: Vec<&str> = match task.list("issues").last() {
-        Some(latest) => latest.as_array().map_or(&[][..], Vec::as_slice).iter().filter_map(Value::as_str).collect(),
-        None => task.strs("still"),
-    };
+    let issues: Vec<&str> = judged(task).unwrap_or_else(|| task.strs("still"));
     if task.is("issues") || task.is("still") {
         lines.push(if staged { "The judge named what is most wrong now. Fix these, the first one first, and nothing smaller:" } else { "The judge listed these. Fix every one:" }.into());
         lines.extend(issues.iter().enumerate().map(|(number, issue)| format!("  {}. {issue}", number + 1)));
@@ -202,19 +204,25 @@ pub fn brief(repo: &Repo, book: &Value, task: &Value) -> Result<String> {
             lines.push(format!("   Does it not show what the judge listed? Then give one that does: agent task proof {key} \"COMMAND\""));
         }
     } else {
-        let pictures = if staged || !config.seen.is_empty() { ", and prints the paths of the pictures it makes:" } else { ":" };
+        // How work in stages is done says itself that the proof prints them.
+        let pictures = if !staged && !config.seen.is_empty() { ", and prints the paths of the pictures it makes:" } else { ":" };
         lines.push(format!("2. Choose a command that shows the result where the user would see it{pictures}"));
         lines.push(format!("   agent task proof {key} \"COMMAND\""));
     }
     let usual = usual_seconds(repo)?;
     let limit = if config.check.is_empty() { 0.0 } else { 60.0 * config.timeout_minutes as f64 };
     let minutes = if usual != 0.0 { usual } else { limit } / 60.0;
+    let words = how.result == "words";
+    // Speed work says this itself, and a result in words has no faults to repair.
     let how_far = if staged {
-        "Run the proof again after each change."
+        " Run the proof again after each change."
+    } else if words || how.name == "speed" {
+        ""
     } else {
-        "Get the full list of faults from ONE run, repair them all, each tried alone with the smallest command that shows it, and run the whole only once more at the end."
+        " Get the full list of faults from ONE run, repair them all, each tried alone with the smallest command that shows it, and run the whole only once more at the end."
     };
-    lines.push(format!("3. Do all the user asked, in depth, and nothing else. {how_far}"));
+    let all = if staged { "Do all the user asked that belongs to this stage" } else { "Do all the user asked" };
+    lines.push(format!("3. {all}, in depth, and nothing else.{how_far}"));
     if !staged {
         lines.push("   Before `done`, check the result against every sentence above: one thing missing or not shown sends it all back.".into());
     }
@@ -225,13 +233,19 @@ pub fn brief(repo: &Repo, book: &Value, task: &Value) -> Result<String> {
     } else {
         format!("runs the checks and puts it on {}", repo.main)
     };
-    lines.push(format!("4. agent task done {key} \"WHAT CHANGED\"      {goes}"));
+    let what = if words { "THE RESULT" } else { "WHAT CHANGED" };
+    lines.push(format!("4. agent task done {key} \"{what}\"      {goes}"));
     if minutes > 1.5 && !config.queue && !look_first(task) {
         let takes = if usual != 0.0 { "takes about" } else { "may take up to" };
-        lines.push(format!("   It {takes} {minutes:.0} min, and several times that while others are landing. Never stop it. Run it in the background if you can."));
+        lines.push(format!("   It {takes} {minutes:.0} min, and several times that while others are landing. Never stop it."));
     }
     lines.extend(end);
     Ok(lines.join("\n"))
+}
+
+/// The list of the judge's last no.
+fn judged(task: &Value) -> Option<Vec<&str>> {
+    task.list("issues").last().map(|latest| latest.as_array().map_or(&[][..], Vec::as_slice).iter().filter_map(Value::as_str).collect())
 }
 
 /// How the user wants everything done. Whoever does the work or judges it has to see that, not only the manager.
