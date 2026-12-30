@@ -842,7 +842,7 @@ pub fn told(repo: &Repo, args: &Args) -> Result<()> {
 
 pub fn show(repo: &Repo, args: &Args) -> Result<()> {
     let caller = repo.caller;
-    let book = repo.read()?;
+    let book = repo.glance()?;
     if args.id.is_empty() {
         let mut said = String::new();
         for task in tasks(&book).iter().filter(|task| !finished(task)) {
