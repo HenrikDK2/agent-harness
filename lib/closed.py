@@ -470,6 +470,8 @@ def main(argv):
         shut(rest[0])
         for name in ("AGENT_ID", "AGENT_ROOM_PID", "AGENT_ROOM_PATHS"):  # Or the tests of a project that uses the harness take these for theirs.
             os.environ.pop(name, None)
+        if "AGENT_DOOR" in os.environ:
+            os.environ["AGENT_DOOR"] = "check"  # No proof or check is the lead.
         for each in (signal.SIGPIPE, signal.SIGXFSZ):
             signal.signal(each, signal.SIG_DFL)
         os.execv("/bin/sh", ["sh", "-c", rest[1]])
