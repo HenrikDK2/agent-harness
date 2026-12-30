@@ -40,7 +40,7 @@ agent task proof ID ["CMD"]                show how it is now. Run it after ever
 agent task done ID "WHAT CHANGED" [FILE...] [--others]   check it and put it on main
 agent task judge [ID yes|no "ISSUE"... --checked "WHAT YOU LOOKED AT" --worst "WEAKEST THING IN THE PICTURE"]
 agent task told [ID...]                    you told the user about it
-agent task reported KEY                    you told the user of a problem of the harness
+agent task reported [THREAD]               you told the user of the harness's problems, in this thread
 agent task stuck ID "WHY" [--ended]        give up this try. Your work is kept. --ended: its worker is gone
 agent task ask ID "QUESTION" [--only WHY]  the manager decides. --only: the user must: login, money, publish, delete, files
 agent task tell ID "USER'S WORDS"          an answer, a correction, or "still wrong"
@@ -124,7 +124,7 @@ def parser():
     command("pause", pause, "words")
     command("resume", resume)
     command("awake", awake, "key")
-    command("reported", reported, "key")
+    command("reported", reported).add_argument("thread", nargs="?")
     made = command("goal", goal)
     made.add_argument("words", nargs="?")
     made.add_argument("--reached", action="store_true")
@@ -157,6 +157,8 @@ def main(argv):
     try:
         args = parser().parse_args(argv)
         repo = Repo()
+        if repo.known:
+            problems.watch()
         getattr(args, "action", manage)(repo, args)
         return 0
     except Stop as why:
