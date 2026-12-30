@@ -189,14 +189,39 @@ class TroubleTests(TaskCase):
         self.assertNotIn("agent task start 1", self.task())
         self.assertIn("needs 2 first", self.task("start", "1", who="w1", code=1))
 
-    def test_a_repair_comes_first_and_waits_behind_nothing(self):
+    def test_a_repair_waits_for_what_the_manager_puts_it_behind(self):
+        self.task("add", "Paint the door", "Mend the roof", "Make main pass")
+        self.book(lambda book: book["tasks"][2].update(fault="main fails"))
+        self.assertIn("starts after 1", self.task("after", "3", "1"))
+        said = self.task()
+        self.assertNotIn("agent task start 3", said)
+        self.assertIn("agent task start 1", said)  # The others get its places.
+        self.assertIn("agent task start 2", said)
+        self.assertIn("needs 1 first", self.task("start", "3", who="w1", code=1))
+        self.book(lambda book: book["tasks"][0].update(state="accepted"))
+        self.assertIn("agent task start 3", self.task())
+
+    def test_a_worktree_sets_nothing_up(self):
+        main, work = self.repo.parent / "other", self.repo.parent / "other-work"
+        main.mkdir()
+        self.git("init", "-q", "-b", "main", cwd=main)
+        self.write("a.txt", "one\n", main)
+        self.git("add", ".", cwd=main)
+        self.git("commit", "-qm", "first", cwd=main)
+        self.git("worktree", "add", "-q", str(work), cwd=main)
+        for words in (("add", "Fix it"), ("init",), ()):
+            self.assertIn("Nothing is set up here", self.task(*words, cwd=work, code=1))
+        self.assertEqual([path for path in (main / ".git/agent", main / ".git/hooks/reference-transaction", work / ".agent.toml", main / ".agent.toml") if path.exists()], [])
+        self.task("init", cwd=main)
+        self.task(cwd=work)
+
+    def test_a_repair_comes_first_and_an_order_from_before_does_not_hold_it(self):
         self.task("add", "Paint the door", "Mend the roof", "Make main pass")
         self.book(lambda book: book["tasks"][2].update(fault="main fails", behind=[1], order=[2]))  # As a lead once left it.
         said = self.task()
         self.assertLess(said.index("agent task start 3"), said.index("agent task start 1"))
         self.assertIn("all work meets this fault until then", said)
         self.assertNotIn("agent task start 2", said)  # It took one of the two places.
-        self.assertIn("waits behind none", self.task("after", "3", "1", code=1))
         self.book(lambda book: book["tasks"][2].update(needs=[2]))
         self.assertNotIn("agent task start 3", self.task())  # A part of it still comes first.
         self.book(lambda book: book["tasks"][2].update(needs=[]))

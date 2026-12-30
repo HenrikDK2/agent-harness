@@ -4,7 +4,7 @@ use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
-use crate::checks::{check, checking_files, fingerprint, remark, rewritten, rules_changed, take_proof, tell_made, wait_for_repair};
+use crate::checks::{check, checking_files, fingerprint, remark, rewritten, rules_changed, take_proof, tell_made, wait_for_repair, DOUBT};
 use crate::copies::{
     marked, no_link_on_the_way, origin, put_back, set_apart, submodules,
     with_live_files,
@@ -14,7 +14,7 @@ use crate::repo::{
     CONFIG,
 };
 use crate::workflows::flow;
-use crate::{stop, Caller, Error, Result};
+use crate::{stop, Caller, Error, Later, Result};
 use super::*;
 
 // ---------------------------------------------------------------- landing
@@ -177,6 +177,9 @@ fn verify(repo: &Repo, task: &Value, path: &Path, files: &[String], base: &str) 
         found => found?,
     };
     if let Some(broken) = broken.filter(|broken| !broken.is_empty()) {
+        if let Some(text) = broken.strip_prefix(DOUBT) {
+            return Err(Error::Later(Box::new(Later { task: task.clone(), fault: DOUBT.into(), text: text.into() })));
+        }
         let checking = checking_files(repo, files)?;
         let ours = checking.iter().take(5).cloned().collect::<Vec<_>>().join(", ");
         let hint = if ours.is_empty() {
