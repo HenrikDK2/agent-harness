@@ -15,7 +15,7 @@ use std::os::unix::net::{UnixDatagram, UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -121,7 +121,7 @@ struct Daemon {
     jobs: Arc<Jobs>,
     /// Lookups that a thread has not answered yet.
     busy: Arc<AtomicUsize>,
-    stale: bool,
+    stale: Arc<AtomicBool>,
 }
 
 struct Conn {
@@ -220,7 +220,7 @@ struct Jobs {
     added: Condvar,
 }
 
-fn work(jobs: Arc<Jobs>, spare: Arc<AtomicUsize>, busy: Arc<AtomicUsize>) {
+fn work(jobs: Arc<Jobs>, spare: Arc<AtomicUsize>, busy: Arc<AtomicUsize>, stale: Arc<AtomicBool>) {
     loop {
         let Ok(waiting) = jobs.waiting.lock() else { return };
         let Ok(mut waiting) = jobs.added.wait_while(waiting, |waiting| waiting.is_empty()) else { return };
@@ -234,8 +234,11 @@ fn work(jobs: Arc<Jobs>, spare: Arc<AtomicUsize>, busy: Arc<AtomicUsize>) {
         if took {
             spare.fetch_add(1, Ordering::Relaxed);
         }
-        busy.fetch_sub(1, Ordering::Relaxed);
-        wake(ANSWERED);
+        busy.fetch_sub(1, Ordering::SeqCst);
+        // The main loop looks at its time limit by itself; only a new version waits for this moment.
+        if stale.load(Ordering::SeqCst) {
+            wake(ANSWERED);
+        }
     }
 }
 
@@ -276,15 +279,16 @@ impl Daemon {
         let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
         let threads = cores.min(THREADS);
         let spare = Arc::new(AtomicUsize::new(cores.min(8)));
+        let stale = Arc::new(AtomicBool::new(false));
         for _ in 0..threads {
-            let (jobs, spare, busy) = (jobs.clone(), spare.clone(), busy.clone());
-            std::thread::Builder::new().stack_size(1 << 20).spawn(move || work(jobs, spare, busy))?;
+            let (jobs, spare, busy, stale) = (jobs.clone(), spare.clone(), busy.clone(), stale.clone());
+            std::thread::Builder::new().stack_size(1 << 20).spawn(move || work(jobs, spare, busy, stale))?;
         }
-        Ok(Some(Daemon { folder: options.folder, listener, lock, idle: options.idle, socket: found, program, own, conns: Vec::new(), jobs, busy, stale: false }))
+        Ok(Some(Daemon { folder: options.folder, listener, lock, idle: options.idle, socket: found, program, own, conns: Vec::new(), jobs, busy, stale }))
     }
 
     fn nothing_runs(&self) -> bool {
-        self.conns.is_empty() && self.busy.load(Ordering::Relaxed) == 0
+        self.conns.is_empty() && self.busy.load(Ordering::SeqCst) == 0
     }
 
     fn serve(&mut self) {
@@ -313,7 +317,9 @@ impl Daemon {
                 _ => conn.stream.as_raw_fd(),
             }));
             let mut waits: Vec<libc::pollfd> = waits.into_iter().map(|fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 }).collect();
-            let left = if self.nothing_runs() { self.idle.saturating_sub(last.elapsed()).as_millis() as i32 + 1 } else { -1 };
+            // A lookup at work does not say when it ends, so the time limit is set while it runs, too.
+            let spent = if self.nothing_runs() { last.elapsed() } else { Duration::ZERO };
+            let left = if self.conns.is_empty() { self.idle.saturating_sub(spent).as_millis() as i32 + 1 } else { -1 };
             let count = unsafe { libc::poll(waits.as_mut_ptr(), waits.len() as _, left) };
             if count == 0 && self.nothing_runs() && last.elapsed() >= self.idle {
                 break;
@@ -346,7 +352,9 @@ impl Daemon {
             }
             if waits[0].revents != 0 {
                 while let Ok((stream, _)) = self.listener.accept() {
-                    self.stale |= identity(&self.program).is_some_and(|new| Some(new) != identity(Path::new("/proc/self/exe")));
+                    if identity(&self.program).is_some_and(|new| Some(new) != identity(Path::new("/proc/self/exe"))) {
+                        self.stale.store(true, Ordering::SeqCst);
+                    }
                     if stream.set_nonblocking(true).is_ok() {
                         self.conns.push(Conn { stream, state: State::Reading { bytes: Vec::new(), files: Vec::new() } });
                         self.hear(self.conns.len() - 1);
@@ -354,7 +362,7 @@ impl Daemon {
                 }
             }
             last = Instant::now();
-            if self.stale && self.nothing_runs() {
+            if self.stale.load(Ordering::SeqCst) && self.nothing_runs() {
                 self.replace();
             }
         }
@@ -380,7 +388,7 @@ impl Daemon {
             .arg(&self.folder)
             .args(["--listen", &listener.to_string(), "--lock", &lock.to_string()])
             .exec();
-        self.stale = false;
+        self.stale.store(false, Ordering::SeqCst);
     }
 
     fn hear(&mut self, at: usize) {
