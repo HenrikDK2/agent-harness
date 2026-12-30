@@ -4,6 +4,7 @@ pub mod files;
 pub mod find;
 pub mod format;
 pub mod gitindex;
+pub mod read;
 pub mod search;
 pub mod view;
 pub mod walk;
@@ -84,6 +85,7 @@ pub fn run(ctx: &mut Ctx, args: &[Vec<u8>]) -> i32 {
     match args[0].as_slice() {
         b"find" => find::run(ctx, rest),
         b"files" => files::run(ctx, rest),
+        b"read" => read::run(ctx, rest),
         _ => 2,
     }
 }
