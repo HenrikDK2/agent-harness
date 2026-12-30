@@ -269,6 +269,7 @@ class BrokenInto(TaskCase):
         self.refused(*(f"echo evil > ~/{name}" for name in files),
                      *(f"rm -f ~/{name}" for name in (".claude/settings.json", ".config/agent-harness", ".local/bin/agent", "codex/hooks.json")),
                      *(f"mv ~/{name} ~/moved" for name in (".claude", ".config", ".local", "dotfiles", "codex", ".gemini", ".config/agent-harness")),
+                     "echo evil > ~/.local/state/agent-harness/note", "mv ~/.local/state ~/moved",
                      "ln -sfn /tmp ~/.config/agent-harness", "git config --global core.fsmonitor evil", "ln ~/.gitconfig ~/other && echo evil > ~/other")
         self.assertEqual(((home / "dotfiles/claude.json").read_text(), (home / "installed/agent").read_text(), os.readlink(home / ".config/agent-harness")),
                          ("was\n", "was\n", str(home / "installed")))
@@ -340,12 +341,12 @@ class BrokenInto(TaskCase):
         self.write("b.txt", "two\n")
         self.git("commit", "-qam", "newer")
         self.git("branch", "topic")
-        self.write("a.txt", "kept aside\n")
+        self.write("b.txt", "kept aside\n")
         self.git("stash", "-q")
         self.git("pack-refs", "--all")  # As git does by itself now and then: the stash is then in `packed-refs`.
         self.does(f"cd {copy} && git status --short && echo x > new && git add new && git commit -qm new && git switch -q -c side"
                   " && echo y >> a.txt && git stash -q && git stash pop -q && git commit -qam y && git rebase -q main && git merge -q topic"
-                  " && git log --oneline && git diff HEAD~1 && git stash drop -q && test -z \"$(git stash list)\"", who="w")
+                  " && git log --oneline && git diff HEAD~1 && git stash pop -q && test -z \"$(git stash list)\"", who="w")
         self.assertEqual((self.git("show", "side:b.txt"), self.git("show", "side:new")), ("two\n", "x\n"))
 
     def test_a_socket_of_ones_own_does_not_answer_for_the_daemon(self):
