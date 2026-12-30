@@ -10,7 +10,7 @@ Work:
 - In rounds: change the one largest difference, make small quick pictures from every side it has, look at them beside the picture. Judge by eye. Build no tool to compare.
 - Make it on a small file of its own and draw only that, small, all sides in one run. The whole is opened once, at the end.
 - Two rounds, and not clearly closer? Then the start or tool is wrong, not the numbers. Change that. A new way may look worse at first: judge its large form. It fails too? `stuck` with each try and its look, for a fresh worker sees more. Never force it with more and more pieces or hand corrections.
-- No tool here can make it well and cheaply? Then make nothing: `stuck` with "TOOL MISSING: what it must be able to do, what you tried, what each cost". That tool is made first, then this goes on with it.
+- No tool here can make it well and cheaply? Make nothing: `stuck` with "TOOL MISSING: what it must be able to do, what you tried, what each cost". That tool is made first, then this goes on with it.
 - Never touch the picture itself. Look at ours in the same light and from the same side each round.
 - Your proof command puts ours beside any picture and prints the path of what it made. At `outline`, your list too, if any.
 Stage tool: nothing of the whole yet. See the project's tools for this, and make ONE small typical piece with the two or three that fit best (one plank for a ship). Must it look real? Then first finish that piece, material, light and shadow, until nobody can tell it from a photo, and begin nothing else before. Show the pieces beside any picture, each with its cost (triangles or file size, time to make and draw) and how much was set by hand. Say which wins and what the whole will cost with it
@@ -18,9 +18,9 @@ Stage outline: before the first shape, list from knowledge how such a thing is b
 Stage part: the form of each part inside that outline, largest to smallest, first the one people look at first (often a face)
 Stage surface: material, colour, light and small detail, seen where it will be used, at every size and distance people get, moving if it moves
 Judge:
-- No picture? Then hold it against the user's words and the best of its kind in the project.
+- No picture? Hold it against the user's words and the best of its kind in the project.
 - Put ours beside the picture, same side and size, and look as a stranger would: does it look right? Measure nothing against the picture.
-- Unless the task says a picture only gives the feel, what differs from it goes back at its stage, small things too.
+- What differs, small things too, goes back at its stage, unless the task says a picture only gives the feel: then differing is no fault.
 - At `tool`: two real ways tried and counted, on a typical piece, not an easy one? Would a master of this craft make it so? Many pieces assembled by hand, a form the tool cannot really make, too high a cost for the whole, or the whole thing made already, is a `tool:` issue.
 - Later cost counts too: far more than said at `tool`, for what one sees, is an issue of that stage.
 - At `outline`, hold it against the list, if there is one. Any detail in ours while the outline is judged is an `outline:` issue, however good.
