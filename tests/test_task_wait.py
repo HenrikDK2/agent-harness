@@ -43,9 +43,8 @@ class Stage(TaskCase):
     def stop_daemon(self):
         """As when the daemon is gone while a command waits: nothing but that command itself is left to notice its caller."""
         for pid in self.daemons():
-            os.kill(pid, signal.SIGKILL)
             # Gone for good: a group that loses its parent while one in it is held still is ended by the kernel.
-            self.until(lambda: not os.path.exists(f"/proc/{pid}") or Path(f"/proc/{pid}/stat").read_text().rsplit(") ", 1)[1].startswith("Z"))
+            self.kill(pid, signal.SIGKILL)
 
     def served_by_a_copy(self):
         """A daemon from a program of this test's own, which a new one can replace."""
