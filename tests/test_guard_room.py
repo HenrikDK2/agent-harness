@@ -110,7 +110,9 @@ class Guarded(TaskCase):
     def test_what_codex_refuses_by_itself_stays_refused(self):
         # As Codex 0.180.0 did it in a real run outside a project, the same with `never` and with T3's full access.
         refused = ("rm -f a", "rm -rf dir", "sh -c 'rm -f b'", "cd sub && rm -rf c", 'echo "$(rm -f e)"', "X=1 env Y=2 rm --force h",
-                   "if true; then /bin/rm -f a; fi", "sudo rm -f a", "trap 'rm -f a' EXIT", "cat <<E\n$(rm -f a)\nE", "r'm' $X -f a")
+                   "if true; then /bin/rm -f a; fi", "sudo rm -f a", "trap 'rm -f a' EXIT", "cat <<E\n$(rm -f a)\nE", "r'm' $X -f a",
+                   "case x in (a) rm -f b;; esac", "case x in a) ls;; (b|c) rm -f b;; esac", "(case x in (a) ls;; esac); rm -f b",
+                   'echo "$(case x in (a) rm -f b;; esac)"')
         allowed = ("sudo -n true", "time rm -f f", "\\rm -f g", "rm a", "rm -- -f", "echo 'rm -f a'", "grep -r 'x; rm -f' . | wc -l",
                    "cat <<'E'\nrm -f a\nE", "xargs rm -f", "echo hi # ; rm -f a", "git rm -f a")
         for command in refused:

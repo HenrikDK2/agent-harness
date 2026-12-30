@@ -20,9 +20,10 @@ def commands(script):
     the script is nothing but plain words joined by `&&`, `||`, `;`, `|`."""
     found, outer, words, word = [], [], [], []
     plain, redirected, ends, at = True, "", [], 0
+    pattern = False  # A pattern of `case` comes next, whose brackets open and close nothing.
 
     def end_word():
-        nonlocal redirected
+        nonlocal redirected, pattern
         if not word:
             return
         raw, said = "".join(each for each, _ in word), [each for _, each in word]
@@ -34,6 +35,10 @@ def commands(script):
             redirected = ""
         else:
             words.append((raw, said))
+            if raw == "esac":
+                pattern = False
+            elif raw == "in" and len(words) > 2 and words[-3][0] == "case":
+                pattern = True
 
     def end_command():
         end_word()
@@ -62,18 +67,24 @@ def commands(script):
                 word.clear()
             end_word()
             redirected, plain = text, False
+        elif pattern and text == "(" and not word and (not words or words[-1][0] == "in"):
+            plain = False
         elif kind == "open" or kind == "tick" and not (outer and outer[-1][2]):
             word.append((text, None))
             outer.append((list(words), list(word), kind == "tick"))
             words.clear()
             word.clear()
             plain = False
+        elif kind == "close" and (end_word() or pattern):
+            end_command()
+            pattern = False
         elif (kind == "close" or kind == "tick") and outer:
             end_command()
             before, started, _ = outer.pop()
             words[:], word[:] = before, started
         else:  # What joins or ends commands.
             end_command()
+            pattern = pattern or text in (";;", ";&", ";;&")
             plain = plain and text in ("&&", "||", ";", "|", "\n")
             if text == "\n" and ends:
                 for end, expands in ends:
