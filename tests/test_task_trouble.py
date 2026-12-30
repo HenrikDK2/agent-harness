@@ -1220,7 +1220,13 @@ class TroubleTests(TaskCase):
         with open(self.repo / ".git/agent/landing.lock", "w") as held:
             fcntl.flock(held, fcntl.LOCK_EX)
             run = self.background("done", "1", "x", cwd=slot, who="w1")
-            self.until(lambda: list((self.repo / ".git/agent/logs").glob("running-1-*")))
+            # The check before it has a note of its own, which goes before the waiting begins.
+            def waits():
+                try:
+                    return any(note.read_text().startswith("0 -") for note in (self.repo / ".git/agent/logs").glob("running-1-*"))
+                except FileNotFoundError:
+                    return False
+            self.until(waits)
             self.book(lambda book: book["tasks"][0].update(seen=1))
             os.utime(slot / "a.txt", (1, 1))
             said = self.task()
