@@ -36,9 +36,9 @@ Then tell any agent, in your own words: **"Run `agent task` and do what it print
 
 | Who | Does | Cannot |
 | --- | --- | --- |
-| Manager | Writes down your words, starts workers, checks every accepted result against your words before telling you | Count a worker's report as done |
+| Manager | Writes down your words, starts workers, tells you what was accepted. Never tests, so it has time for you | Count a worker's report as done |
 | Worker | One task in its own copy of the code. Shows the problem, fixes it, shows it again, lands it | Reach main with a new problem or a failing proof |
-| Judge | One shared agent. Lists every issue in one pass, after the work has landed, so nobody waits | Judge its own work, or raise old issues late |
+| Judge | One shared agent. Holds the result against your words. Lists every issue in one pass, after the work has landed, so nobody waits | Judge its own work, or raise old issues late |
 
 **When things go wrong**
 
@@ -54,7 +54,7 @@ Then tell any agent, in your own words: **"Run `agent task` and do what it print
 | The way of working is the problem | Slow or flaky checks, conflicts, vanished workers and many rejections become a task by themselves, one at a time |
 | You say stop | `agent task pause "..."`. Nothing new starts |
 
-Settings are a few lines in `.agent.toml`. The list, logs and `results.html` are in `.git/agent/`. To turn it off, run `git rm .agent.toml` and commit, then delete `.git/agent/settings.toml` and `.git/hooks/reference-transaction`. `daily` is a larger check that runs once a day; what it finds becomes a task.
+Settings are a few lines in `.agent.toml`. The list, logs and `results.html` are in `.git/agent/`. To turn it off, run `git rm .agent.toml` and commit, then delete `.git/agent/settings.toml` and `.git/hooks/reference-transaction`. `daily` is a larger check that runs once a day; what it finds becomes a task. Work under `direct` folders does not wait for other work to land, and the other way round. Only `daily` checks the two together.
 
 ## Skills
 

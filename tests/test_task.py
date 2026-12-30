@@ -30,7 +30,9 @@ class TaskTests(TaskCase):
         for part in ("Make a say fixed", "Before: exit 1", "After: exit 0", "Find EVERY issue"):
             self.assertIn(part, said)
         self.task("judge", "1", "yes", *CHECKED, who="j")
-        self.assertIn("Be the user's critic", self.task())
+        said = self.task()
+        self.assertIn("Accepted by the judge. Tell the user", said)
+        self.assertIn("now: Fix it", said)
         self.task("told", "1")
         self.assertIn("Nothing for you to do", self.task())
         self.assertIn("Accepted: 1", self.task("show"))

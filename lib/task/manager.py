@@ -235,7 +235,7 @@ def manage(repo, args):
         steps = next_steps(repo, book)
         running = [f"{task['id']} (active {ago(last_sign(repo, task))} ago)" for task in book["tasks"] if task["state"] == "running"]
         states = [task["state"] for task in book["tasks"] if not task.get("told")]
-    print("Told to start or judge a task? Run only that command. Otherwise YOU ARE THE MANAGER: never edit, build or search code. Workers do that.\n\n"
+    print("Told to start or judge a task? Run only that command. Otherwise YOU ARE THE MANAGER: never edit, build, search or test. Workers and the judge do that.\n\n"
           "Did the user just write something? First save it in their words, then run `agent task` again:\n"
           '  new:  agent task add "..." "..."     (one per result they would notice)\n'
           '  about a task, an answer, "still wrong":  agent task tell ID "..."\n'
@@ -266,13 +266,13 @@ def next_steps(repo, book):
         steps += [f"The judge is looking at {', '.join(str(task['id']) for task in by('judging'))}. Only if that judge is gone, start a new one:\n"
                   f"     Do what this prints: cd {folder} && agent task judge"]
     elif by("judging"):
-        steps += [f"{len(by('judging'))} waiting for the judge. Send this to the judge you have, or to a new one (strong model, another "
+        many = len(by("judging")) > 5  # A judge gets five at a time.
+        steps += [f"{len(by('judging'))} waiting for the judge. Send this to {'two judges, the one you have and' if many else 'the judge you have, or to'} a new one (strong model, another "
                   f"provider than the workers, new after 20 tasks):\n     Do what this prints: cd {folder} && agent task judge"]
     if fresh := [task for task in by("accepted") if not task.get("told")][:5]:
-        steps += ["Accepted. Be the user's critic before you tell them: open the proof and hold it against every word they said.\n"
+        steps += ["Accepted by the judge. Tell the user in one message what changed for them, with the pictures. Then: agent task told ID...\n"
                   + "\n".join(f"     {task['id']}: {short(task['words'][0], 110)}" + (f"\n        and later: {short(task['words'][-1], 110)}" if len(task["words"]) > 1 else "")
-                              + "\n        " + " ".join([*(task["after"] or {}).get("pictures", []), f"agent task show {task['id']}"]) for task in fresh)
-                  + '\n     Not what they asked: agent task tell ID "The manager, not the user, says: ...".  Right: tell them, then agent task told ID...']
+                              + f"\n        now: {short(task.get('message', ''), 200)} " + " ".join((task["after"] or {}).get("pictures", [])) for task in fresh)]
     refused = [(find(book, each["task"]), each["at"]) for each in book["events"] if each["kind"] == "judge refused"]
     if not book.get("shared") and any(task["state"] == "judging" and task.get("looked") != len(task["tries"]) and at > task["tries"][-1]["at"] for task, at in refused):
         steps += ["A judge was refused, as it had the same ID as the worker. Was it a separate agent that did none of the work? Then all of you share one ID. "

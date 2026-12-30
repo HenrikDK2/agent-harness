@@ -25,7 +25,8 @@ def judge(repo, args):
         print(evidence(task) + "\n")
     if any(task["issues"] for task in waiting):
         print("Is there a list of issues from last time? Begin each issue you still see with its number there, and new damage with `broke:`.\n")
-    print("Find EVERY issue before you answer: go through each thing the user asked for, then what the change could have broken.\n"
+    print("You are the last one who looks before the user does. Be their critic: open the proof and hold it against every word they said.\n"
+          "Find EVERY issue before you answer: go through each thing they asked for, then what the change could have broken.\n"
           "Do not stop at the first. Issues you leave out now cannot be raised later. Then, once per task:\n"
           '  agent task judge ID yes --checked "everything you looked at"\n'
           '  agent task judge ID no "issue" "issue" "issue" --checked "everything you looked at"\n'

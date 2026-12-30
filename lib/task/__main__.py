@@ -29,7 +29,7 @@ agent task start ID [--why "NEW APPROACH"] get a task and your own copy of the c
 agent task proof ID ["CMD"]                show how it is now. Run it after every change
 agent task done ID "WHAT CHANGED" [FILE...] [--others]   check it and put it on main
 agent task judge [ID yes|no "ISSUE"... --checked "WHAT YOU LOOKED AT"]
-agent task told ID...                      you compared it yourself and told the user
+agent task told ID...                      you told the user about it
 agent task stuck ID "WHY" [--ended]        give up this try. Your work is kept. --ended: its worker is gone
 agent task ask ID "QUESTION"               only the user can decide this
 agent task tell ID "USER'S WORDS"          an answer, a correction, or "still wrong"

@@ -1,5 +1,6 @@
 """Bringing finished work to main: merged, checked, proven, and never over someone's unsaved edits."""
 
+import contextlib
 import os
 from pathlib import Path
 import re
@@ -203,11 +204,34 @@ def land(repo, task, path, message, live):
         return result[0]
     # Main moved during the check, so check again on top of it. Other tasks wait meanwhile. People do not, so a
     # commit of theirs that touches none of these files does not start the check yet again.
-    with repo.lock("landing", task=task):
+    with in_line(repo, task, path, live):
         for _ in range(5):
             if result := attempt(repo, task, path, message, live, locked=True):
                 return result[0]
     raise Stop(f"{repo.main} kept changing. Run the same `done` again.")
+
+
+def lines(repo, files):
+    """Live files and all others land in two lines, so quick work on content never waits for a long check of code."""
+    return {"landing-live" if any(f"{name}/".startswith(folder.rstrip("/") + "/") for folder in repo.config["direct"]) else "landing" for name in files}
+
+
+@contextlib.contextmanager
+def in_line(repo, task, path, live):
+    files = names("diff", "--name-only", f"{repo.main}...HEAD", cwd=path)
+    with contextlib.ExitStack() as held:
+        for name in sorted(lines(repo, files + live)):
+            held.enter_context(repo.lock(name, task=task))
+        yield
+
+
+def still_checked(repo, path, checked, base, files, now):
+    """Whether what main got since that check cannot matter here: other files, and either after a check that all others
+    waited for, or only from the other line. The daily check sees those together."""
+    if not checked or checked[3] != now:
+        return False
+    since = names("diff", "--name-only", checked[0], base, cwd=path)
+    return not set(since).intersection(files) and (checked[2] or lines(repo, since).isdisjoint(lines(repo, files)) and not checking_files(repo, since))
 
 
 def look_again(repo, task, live):
@@ -234,21 +258,19 @@ def attempt(repo, task, path, message, live, locked=False):
         if not task["proof"] and not task.get("by_people"):
             raise Stop(f"Nothing changed in {path}. Did you edit somewhere else? Make the change there, and undo the other one if it was surely yours.\n"
                        f'Already fine without changes? Show it: agent task proof {called(task)} "COMMAND", then `done` again.')
-    wait_for_people(repo, task, message, live, files, locked)
+    wait_for_people(repo, task, message, live, files, moving=False)
     try:
         with with_live_files(repo, path, live):
             now = blobs(path, live)
-            if locked and checked and checked[2] and not set(names("diff", "--name-only", checked[0], base, cwd=path)).intersection(files + live):
+            if locked and still_checked(repo, path, checked, base, files + live, now):
                 shown = checked[1]
                 remark(repo, task, f"{repo.main} got other commits during the check. They touch none of these files, and were not checked together.", also=True)
             else:
                 shown = verify(repo, task, path, files + live, base)
-                task["checked_on"] = (base, shown, locked)
+                task["checked_on"] = (base, shown, locked, now)
     except Later as why:
         wait_for_repair(*why.args)
-    if locked:
-        return [shown] if move(repo, task, path, message, base, files, now) else None
-    with repo.lock("landing", task=task):
+    with contextlib.nullcontext() if locked else in_line(repo, task, path, live), repo.lock("main", task=task):
         return [shown] if move(repo, task, path, message, base, files, now) else None
 
 
@@ -412,7 +434,7 @@ def in_use(folder, name):
     return os.path.lexists(file)
 
 
-def wait_for_people(repo, task, message, live, files, locked=True):
+def wait_for_people(repo, task, message, live, files, moving=True):
     """The files that are unsaved in the main checkout, but already exactly what this task makes of them. Nothing else may be in the way."""
     path, same = repo.slot(task["slot"]), {}
     for _ in range(20):  # Another git command usually needs only a moment.
@@ -424,8 +446,8 @@ def wait_for_people(repo, task, message, live, files, locked=True):
         if waits or not busy.startswith("git is busy"):
             break
         time.sleep(0.25)
-    if (waits or busy) and not locked:  # Maybe it is another task that is landing right now.
-        with repo.lock("landing", task=task):
+    if (waits or busy) and not moving:  # Maybe it is another task that is landing right now.
+        with repo.lock("main", task=task):
             return wait_for_people(repo, task, message, live, files)
     if waits or busy:
         hold(repo, task, message, live, waits, busy)

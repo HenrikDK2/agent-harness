@@ -1432,7 +1432,7 @@ class TroubleTests(TaskCase):
         self.task("judge", "1", "yes", *CHECKED, who="j")
         said = self.task()
         self.assertIn("1: Export every row\n        and later: also make it bold", said)
-        self.assertIn("agent task show 1", said)
+        self.assertIn("now: Fix it", said)
 
     def test_the_screen_covers_what_users_say(self):
         said = self.task("add", "让按钮变成蓝色", "修复登录页面") + self.task("pause", "lunch") + self.task()
@@ -2217,7 +2217,7 @@ class TroubleTests(TaskCase):
         self.task("add", "Change a")
         slot = self.begin()
         self.write("a.txt", "x\n", slot)
-        with open(self.repo / ".git/agent/landing.lock", "w") as held:
+        with open(self.repo / ".git/agent/main.lock", "w") as held:
             fcntl.flock(held, fcntl.LOCK_EX)
             self.write("a.txt", "half\n")
             run = self.background("done", "1", "x", cwd=slot, who="w1")
@@ -3031,6 +3031,93 @@ exec {shutil.which("git")} "$@"
         said = self.task("done", "1", "x", cwd=slot, who="w1")
         self.assertIn("did not show that it works", said)
         self.assertIn("not checked together", said)
+
+    # ---- two lines: live content and all other work
+
+    def in_two_lines(self, check):
+        """A task on code whose check is still running, with its number of runs, and a live task that lands meanwhile."""
+        runs, go = self.repo.parent / "runs", self.repo.parent / "go"
+        self.write("check.sh", f"case \"$*\" in *a.txt*) echo x >> {runs}; until [ -e {go} ]; do sleep 0.05; done;; esac\n{check}\n")
+        self.git("add", ".")
+        self.git("commit", "-qm", "slow check")
+        self.task("add", "Change a", "Change the level")
+        slot = self.begin(1, "w1")
+        self.write("a.txt", "x\n", slot)
+        run = self.background("done", "1", "x", cwd=slot, who="w1")
+        self.until(runs.exists)
+        return run, runs, go
+
+    def test_content_lands_beside_a_long_check(self):
+        run, runs, go = self.in_two_lines("true")
+        with open(self.repo / ".git/agent/landing.lock", "w") as held:  # As if yet another task checks again.
+            fcntl.flock(held, fcntl.LOCK_EX)
+            slot = self.begin(2, "w2")
+            self.write("content/level.txt", "new\n")
+            self.assertIn("is on main", self.task("done", "2", "Level", "content/level.txt", cwd=slot, who="w2"))
+        go.touch()
+        said = run.communicate()[0]
+        self.assertIn("is on main", said)
+        self.assertEqual(runs.read_text(), "x\n")  # Not checked again.
+        self.assertEqual((self.git("show", "main:a.txt"), self.git("show", "main:content/level.txt")), ("x\n", "new\n"))
+        self.assertIn("not checked together", self.task("judge", who="j"))
+
+    def test_other_code_or_a_new_check_is_checked_again(self):
+        for name in ("b.txt", "check.sh"):
+            with self.subTest(name):
+                self.setUp()
+                run, runs, go = self.in_two_lines("true")
+                self.write(name, (self.repo / name).read_text() + "# more\n")
+                self.git("commit", "-qam", "the user", who=None)
+                go.touch()
+                self.assertIn("is on main", run.communicate()[0])
+                self.assertEqual(runs.read_text(), "x\nx\n")
+
+    def test_content_is_checked_again_when_the_check_changes(self):
+        runs = self.repo.parent / "runs"
+        self.write("check.sh", f"case $PWD in */base) ;; *) echo x >> {runs}; [ $(wc -l < {runs}) -gt 1 ] || "
+                               f"{{ echo '# stricter' >> {self.repo}/check.sh; AGENT_TASK=1 git -C {self.repo} commit -qam stricter; }};; esac\n")
+        self.git("add", ".")
+        self.git("commit", "-qm", "check")
+        self.task("add", "Level")
+        slot = self.begin()
+        self.write("content/level.txt", "new\n")
+        self.task("done", "1", "Level", "content/level.txt", cwd=slot, who="w1")
+        self.assertEqual(runs.read_text(), "x\nx\n")
+
+    def test_live_files_edited_during_the_check_are_checked_again(self):
+        runs = self.repo.parent / "runs"
+        self.write("check.sh", f"case $PWD in */base) ;; *) echo x >> {runs}; [ $(wc -l < {runs}) -gt 1 ] || "
+                               f"{{ echo bug > {self.repo}/content/level.txt; AGENT_TASK=1 git -C {self.repo} commit -q --allow-empty -m other; }};; esac\n"
+                               '! grep "error\\|bug" "$@" | sed "s/^/error: /" | grep .\n')
+        self.git("add", ".")
+        self.git("commit", "-qm", "check")
+        self.task("add", "Level")
+        slot = self.begin()
+        self.write("content/level.txt", "new\n")
+        self.task("done", "1", "Level", "content/level.txt", cwd=slot, who="w1", code=1)
+        self.assertNotIn("content/level.txt", self.git("ls-tree", "-r", "--name-only", "main"))
+
+    def test_much_to_judge_gets_a_second_judge(self):
+        self.task("add", *(f"Change number {n}" for n in range(6)))
+        self.book(lambda book: [each.update(state="judging", tries=[{"who": "w", "at": 1, "why": ""}]) for each in book["tasks"][:5]])
+        self.assertIn("Send this to the judge you have, or to a new one", self.task())
+        self.book(lambda book: book["tasks"][5].update(state="judging", tries=[{"who": "w", "at": 1, "why": ""}]))
+        self.assertIn("Send this to two judges, the one you have and a new one", self.task())
+
+    def test_work_in_both_lines_waits_for_both(self):
+        self.task("add", "Both")
+        slot = self.begin()
+        self.write("a.txt", "x\n", slot)
+        self.write("content/level.txt", "new\n")
+        for name in ("landing", "landing-live"):
+            with open(self.repo / f".git/agent/{name}.lock", "w") as held:
+                fcntl.flock(held, fcntl.LOCK_EX)
+                run = self.background("done", "1", "x", "content/level.txt", cwd=slot, who="w1")
+                with self.assertRaises(subprocess.TimeoutExpired):
+                    run.communicate(timeout=6)
+                run.terminate()
+                run.communicate()
+        self.assertIn("is on main", self.task("done", "1", "x", "content/level.txt", cwd=slot, who="w1"))
 
     # ---- found by the thirtieth review
 
