@@ -244,7 +244,7 @@ class Manager(TaskCase):
         self.assertIn("No windows on my screen", self.task("judge", who="j"))
 
     def test_a_standing_wish_goes_to_those_it_is_marked_for(self):
-        self.task("always", "Say it shortly", who="lead")
+        self.assertIn("pass on in the words", self.task("always", "Say it shortly", who="lead"))
         self.book(lambda book: self.assertNotIn("always_for", book))  # A list as it was before there were marks.
         self.task("always", "Ask before you delete", "--for", "manager-only", who="lead")
         self.task("always", "Warm colours", "--for", "looked-at-work", who="lead")
@@ -265,7 +265,7 @@ class Manager(TaskCase):
         self.assertNotIn("Warm colours", judged)
         self.assertNotIn("Ask before you delete", judged)
         screen = self.task(who="lead")
-        for part in ("- Say it shortly\n", "- Ask before you delete  [manager-only]", "- Warm colours  [looked-at-work]", "a mark says otherwise", "pass it on in the words"):
+        for part in ("- Say it shortly\n", "- Ask before you delete  [manager-only]", "- Warm colours  [looked-at-work]", "a mark says otherwise"):
             self.assertIn(part, screen)
 
     def test_a_wish_gets_its_mark_by_number_and_is_never_lost(self):
@@ -280,7 +280,7 @@ class Manager(TaskCase):
         self.assertEqual("1. One\n2. Two", self.task("always", "2", "--for", "all-work").strip())
         self.task("always", "1", "--for", "manager-only")
         self.assertEqual("1. Two", self.task("always", "--drop", "1").strip())
-        self.assertEqual("1. Two\n2. One", self.task("always", "One").strip())  # A dropped wish leaves no mark behind.
+        self.assertIn("1. Two\n2. One\nNot for all work?", self.task("always", "One"))  # A dropped wish leaves no mark behind.
         self.assertEqual(self.book()["always"], ["Two", "One"])
 
     def test_the_start_text_says_each_thing_once(self):

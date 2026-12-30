@@ -39,8 +39,6 @@ const HELP: &str = concat!(
     "  no longer wanted:  agent task drop ID \"...\"\n",
     "  stop everything:  agent task pause \"...\"\n",
     "  the end goal, or /goal:  agent task goal \"...\"   how they always want it:  agent task always \"...\"\n",
-    "    not for all work? add --for looked-at-work (art, screens, tasks with a picture) or manager-only (only you). Old ones by number: always 2 --for ...\n",
-    "    A wish about one thing (a character, a place) is manager-only: pass it on in the words of each task it concerns.\n",
     "  a picture only for the feel:  agent task feel PICTURE\n",
     "  \"you are the manager\":  save nothing, just begin\n",
     "  \"open the editor\":  agent task open \"THEIR WORDS\" -- COMMAND\n",

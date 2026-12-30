@@ -9,6 +9,8 @@ const MOST_STANDING: usize = 1000;
 const ALL: &str = "all-work";
 const LOOKED: &str = "looked-at-work";
 const MANAGER: &str = "manager-only";
+/// Said where a wish is written, as the manager's screen has no room for it.
+const WHOM: &str = "Not for all work? agent task always NUMBER --for looked-at-work (art, screens, tasks with a picture) or manager-only (only you; also a wish about one thing, which you pass on in the words of its tasks).";
 
 use super::real::{matched, not_to_match};
 use super::repo::{words_from, Fields, Repo};
@@ -41,6 +43,7 @@ pub fn always(repo: &Repo, args: &Args) -> Result<()> {
     if mark.is_some() && words.is_empty() {
         return stop("Which wish? Its words, or its number: agent task always NUMBER --for ...");
     }
+    let mut new = false;
     let said = repo.change(|book| {
         let count = book.list_mut("always").len();
         if let Some(number) = args.drop {
@@ -62,6 +65,7 @@ pub fn always(repo: &Repo, args: &Args) -> Result<()> {
         let kept = book.list_mut("always");
         if !words.is_empty() && !kept.iter().any(|each| each.as_str() == Some(&words)) {
             kept.push(words.as_str().into());
+            new = true;
         }
         if let Some(mark) = mark {
             if !book["always_for"].is_object() {
@@ -77,6 +81,9 @@ pub fn always(repo: &Repo, args: &Args) -> Result<()> {
         Ok(book.strs("always").iter().enumerate().map(|(at, each)| format!("{}. {}", at + 1, labelled(book, each))).collect::<Vec<_>>().join("\n"))
     })?;
     repo.caller.say(if said.is_empty() { "Nothing yet." } else { &said });
+    if new && mark.is_none() {
+        repo.caller.say(WHOM);
+    }
     Ok(())
 }
 
