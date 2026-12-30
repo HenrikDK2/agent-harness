@@ -156,8 +156,8 @@ def commit_copy(repo, task, path, message):
         print(f"The check or proof wrote these, but you added them, so they land too: {', '.join(sorted(wanted)[:20])}")
     if made := [name for name in task.get("made", []) if name in new]:
         git("rm", "-q", "--cached", "--", *made, cwd=path)
-        if new := tell_made(repo, task):
-            raise Stop(new.strip() + "\nThen run the same `done` again.")
+        if unsaid := tell_made(repo, task):  # Not `new`: the search for secrets below reads that.
+            raise Stop(unsaid.strip() + "\nThen run the same `done` again.")
         folder = set_apart(repo, task, path, made)
         print(f"Left out, because the check or proof wrote them: {', '.join(made[:20])}. They are now in {folder}")
     # A sample key for a test may land once the user has answered about it. The worker and the judge see the answer.
