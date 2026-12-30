@@ -157,6 +157,8 @@ def main(argv):
     try:
         args = parser().parse_args(argv)
         repo = Repo()
+        if repo.known:
+            problems.watch()
         getattr(args, "action", manage)(repo, args)
         return 0
     except Stop as why:

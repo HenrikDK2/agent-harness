@@ -56,13 +56,21 @@ def google():
 ASKED = {"Claude": (claude, ".claude.json"), "Codex": (codex, ".codex/auth.json"), "Google": (google, ".gemini/antigravity-cli")}
 
 
+def used(name):
+    """Whether the app of this provider is used on this computer."""
+    sign = ASKED[name][1]
+    if name == "Codex" and os.environ.get("CODEX_HOME"):
+        return (Path(os.environ["CODEX_HOME"]) / Path(sign).name).exists()
+    return (Path.home() / sign).exists()
+
+
 def left():
     """Percent left of the week and of the five hours, for each provider that is used on this computer. None: it has no such limit now."""
     file = Path.home() / ".local/state/agent-harness/usage.json"
     known = {}
     with contextlib.suppress(OSError, ValueError):
         known = json.loads(file.read_text())
-    wanted = [name for name, (_, sign) in ASKED.items() if (Path.home() / sign).exists() and time.time() - known.get(name, {}).get("asked", 0) > FRESH]
+    wanted = [name for name in ASKED if used(name) and time.time() - known.get(name, {}).get("asked", 0) > FRESH]
 
     def answer(name):
         new = {**known.get(name, {}), "asked": time.time()}  # One that does not answer is not asked again at once.
@@ -70,6 +78,9 @@ def left():
             week, hours = ASKED[name][0]()
             if week is not None:
                 new.update(at=time.time(), week=round(week), hours=None if hours is None else round(hours))
+                new.pop("failing", None)
+                return name, new
+        new.setdefault("failing", time.time())  # Since when it could not be read.
         return name, new
     if wanted:
         with ThreadPoolExecutor() as pool:

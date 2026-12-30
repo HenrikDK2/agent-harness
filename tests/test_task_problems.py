@@ -77,8 +77,7 @@ class Problems(TaskCase):
             self.state.write_text(json.dumps(state))
             return self.task(who="other")
 
-        self.assertNotIn("Something is wrong", later(time.time()))  # One message a day.
-        said = later(time.time() - 25 * 3600)
+        said = later(time.time())  # A new fault is told at once.
         for part in ("the thread thread-7", "send this to it", "t3_thread_send", "t3_thread_update", '"pin"', '"unarchive"', "Only if it cannot be brought back", CODEX,
                      "⚠️ HARNESS BROKEN (3): Claude, Codex, walls"):
             self.assertIn(part, said)
@@ -130,6 +129,42 @@ class Problems(TaskCase):
         self.assertNotIn("Codex was started so that", said)
         notes.write_text('{"type":"turn_context","payload":{"turn_id":"t","approval_policy":"on-request"}}\n')
         self.assertIn("Codex was started so that", hook())
+
+    def test_crashes_send_one_message_a_day(self):
+        self.codex(trusted=False)
+        self.task("reported", "thread-7", who="lead")
+        self.task(who="lead")
+        self.task("reported", "thread-7", who="lead")
+        state = json.loads(self.state.read_text())
+        newest = max(file.stat().st_mtime_ns for file in [ROOT / "bin/agent", *ROOT.glob("lib/**/*.py")])
+        state["crashes"] = {"crash-1": {"run": "agent task", "lines": ["x"], "at": "now", "times": 1, "version": f"{ROOT} {newest}"}}
+        for sent, told in ((time.time(), False), (time.time() - 25 * 3600, True)):
+            state["sent"] = sent
+            self.state.write_text(json.dumps(state))
+            self.assertEqual("The harness crashed" in self.task(who="lead"), told)
+
+    def test_an_app_that_does_not_call_the_guard_is_told(self):
+        self.codex(trusted=True)
+        self.env["CODEX_THREAD_ID"] = "session-12345"
+        del self.env["AGENT_DOOR"]
+        said = self.task(who="lead")  # Run open, and the guard saw nothing of this session.
+        self.assertIn(CODEX, said)
+        subprocess.run([AGENT, "harness", "guard"], env=self.env, cwd=self.repo, capture_output=True, text=True, input=json.dumps(
+            {"session_id": "session-12345", "turn_id": "t", "cwd": str(self.repo), "tool_name": "Bash", "tool_input": {"command": "agent task"}}))
+        self.assertNotIn(CODEX, self.task(who="lead"))
+
+    def test_usage_that_cannot_be_read_for_a_day_is_told(self):
+        self.write(".claude.json", "{}", self.home)
+        self.write(".claude/settings.json", "agent harness guard", self.home)
+        for since, told in ((time.time(), False), (time.time() - 25 * 3600, True)):
+            self.write(".local/state/agent-harness/usage.json", json.dumps({"Claude": {"at": 1, "asked": time.time(), "failing": since}}), self.home)
+            self.assertEqual("cannot be read" in self.task(who="lead"), told)
+
+    def test_unreadable_input_is_refused_in_a_project_and_told(self):
+        self.task("add", "Fix it")  # So the hook takes the project's commands.
+        done = subprocess.run([AGENT, "harness", "guard"], env=self.env, cwd=self.repo, capture_output=True, text=True, input="<new form>")
+        self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+        self.assertIn("cannot read one of your apps", self.task(who="lead"))
 
     def test_a_problem_that_comes_back_is_reported_again(self):
         self.codex(trusted=False)

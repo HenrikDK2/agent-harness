@@ -537,6 +537,7 @@ def manage(repo, args):
         book["sessions"] = [key for name in ("CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID") if (key := os.environ.get(name))]  # The hooks know it by these.
         if repo.known:
             improve(repo, book)
+        titles.put_away(book)
         for task in [each for each in book["tasks"] if each["state"] == "held"]:
             if not any(in_the_way(repo, task["waits"])):
                 queue = repo.config["queue"] and not task.get("files")  # Then it needs no worker any more.

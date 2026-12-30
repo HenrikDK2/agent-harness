@@ -15,6 +15,7 @@ from landing import blobs, bring_in_main, commit_copy, finish, heard, land, land
 from real import not_to_match, shown as pictures_of
 from repo import FOLLOW, PAGE, research_first, beside, DEAREST, Stop, ago, dirty, event, failures, find, git, git_file, git_in, me, model, names, new_task, now, short, unopened, waits_for, words_from
 import outlive
+import titles
 import usage
 from workflows import flow, kind, thin
 
@@ -205,6 +206,8 @@ def start(repo, args):
     if clean:
         with repo.book() as book:
             find(book, key)["restarted"] = len(failed)
+    with repo.book() as book:
+        titles.take(book, [key], titles.title(find(book, key)))
     print(brief(repo, book, task))
     if os.environ.get("AGENT_DOOR"):  # The room of this command was made before the copy was given out.
         print("\nYour copy can be written from your next command on, not in the one that ran `start`.")

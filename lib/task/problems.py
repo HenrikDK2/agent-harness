@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import sys
 import time
 import traceback
@@ -15,6 +16,7 @@ sys.path.append(str(Path(__file__).resolve().parent.parent))
 import closed
 from harness import NEVER_ASKS
 from repo import Stop
+import titles
 import usage
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -80,12 +82,28 @@ def cache():
     return Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "agent-harness"
 
 
+def watch():
+    """An agent's command that went through the guard runs in a room, and `agent task` in it reaches out through the door. Neither
+    that, nor did the guard ever see a command of this session: the app does not call it, whatever its settings say."""
+    if "AGENT_ROOM" in os.environ or "AGENT_DOOR" in os.environ:
+        return
+    sessions = [(app, key) for app, variable in (("claude", "CLAUDE_CODE_SESSION_ID"), ("codex", "CODEX_THREAD_ID"))
+                if re.fullmatch(r"[\w-]{8,}", key := os.environ.get(variable, ""))]
+    if len(sessions) != 1:  # One app's agent inside another's: nobody knows whose command this is.
+        return
+    app, session = sessions[0]
+    with contextlib.suppress(OSError):
+        if not (cache() / f"seen-{session}").exists():
+            cache().mkdir(parents=True, exist_ok=True)
+            (cache() / f"unseen-{app}").touch()
+
+
 def problems(state=None):
     """What is really wrong now: a fixed key, a title, what it means for the user, and what they can do."""
     state = read() if state is None else state
     found = []
     for name, app in APPS.items():
-        if not (Path.home() / usage.ASKED[name][1]).exists() or not (why := usage.unguarded(name)):
+        if not usage.used(name) or not (why := usage.unguarded(name) or ("hook" if (cache() / f"unseen-{name.lower()}").exists() else "")):
             continue
         if why == "asks" and (cache() / "codex-asks").read_text(errors="replace") == "unread":
             found.append(("codex-unread", "The harness cannot read how Codex was started", "Codex keeps its own notes in a new form, so the harness cannot tell whether it may ask you, and runs none of its commands in a project.",
@@ -109,6 +127,16 @@ def problems(state=None):
             if time.time() - note.stat().st_mtime < DAY:  # One that still cannot be read notes it again.
                 found.append((f"blind-{who}", f"The safety check cannot read {app}", f"What {app} hands the harness's safety check has changed, so commands of its agents can run unguarded.",
                               "Nothing to do but pass this on to whoever looks after the harness."))
+    with contextlib.suppress(OSError, ValueError, KeyError, TypeError, AttributeError):
+        known = json.loads((folder() / "usage.json").read_text())
+        for name, each in known.items():
+            if usage.used(name) and "at" in each and time.time() - each.get("failing", time.time()) > DAY:
+                found.append((f"usage-{name.lower()}", f"What is left of {APPS[name]} cannot be read",
+                              f"For a day the harness has not been able to read how much of your {name} limit is left, so it may send work to the wrong one.",
+                              f"If you are signed in to {APPS[name]}, pass this on to whoever looks after the harness."))
+    if refusing := titles.refused():
+        found.append(("t3", "Threads are not named or cleared away", f"T3 Code {refusing} answers the harness otherwise than expected, so it no longer names the threads of its workers or clears them away. No work is harmed.",
+                      "Nothing to do but pass this on to whoever looks after the harness. It tries again by itself after the next update of T3 Code."))
     if "AGENT_ROOM" not in os.environ and not closed.walls():  # Inside a room they are there, and no second one can be tried.
         found.append(("walls", "No walls around agents", "This computer cannot wall agents off, so their commands can reach your screen and the main copy of your projects.",
                       "Nothing to do but pass this on to whoever looks after the harness."))
@@ -143,6 +171,10 @@ def name(key, alone):
         if not short:
             return "guard blind" if alone else "guard"
         return short + (" not guarded" if alone else "")
+    if key.startswith("usage-"):
+        return key[6:].title() + (" usage unknown" if alone else " usage")
+    if key == "t3":
+        return "T3 answers wrong" if alone else "T3"
     if key == "codex-unread":
         return "Codex blocked" if alone else "Codex"
     if alone:
@@ -154,7 +186,7 @@ def title(keys):
     """The title of the one thread. It is read in a narrow list, so the worst comes first and it stays short."""
     if not keys:
         return ""  # Nothing is wrong, so there is no thread to see.
-    ranks = (("hook-", "blind-"), "codex-", "walls", "builder", "crash-")
+    ranks = (("hook-", "blind-"), "codex-", "t3", "walls", "builder", "usage-", "crash-")
     keys = sorted(keys, key=lambda key: (next((at for at, start in enumerate(ranks) if key.startswith(start)), 9), key))
     names = list(dict.fromkeys(name(key, len(keys) == 1) for key in keys))
     text = f"⚠️ HARNESS BROKEN{f' ({len(names)})' if len(names) > 1 else ''}: {', '.join(names)}"
@@ -179,9 +211,9 @@ def step(repo, who):
         news = [each for each in found if each[0] not in told]
         thread = state.get("thread") if os.environ.get("T3CODE_THREAD_ID") else None
         now_title = title([*present, *(key for key in told if not key.startswith("crash-"))])
-        # A fault that keeps coming back in new forms sends one message a day. A thread that was put away comes back at once.
+        # A crash that keeps coming back in new forms sends one message a day. All else is told at once, as is what brings a thread back.
         if thread and state.get("title") != "" and time.time() - state.get("sent", 0) < DAY:
-            news = []
+            news = [each for each in news if not each[0].startswith("crash-")]
         holder, since, _, _ = state.get("claim", (who, 0, [], None))
         if not news and (not thread or state.get("title") == now_title) or holder != who and time.time() - since < HELD:
             return []

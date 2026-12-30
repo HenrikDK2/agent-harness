@@ -369,7 +369,8 @@ def notes():
         if re.fullmatch(r"[\w-]{8,}", key := os.environ.get(variable, "")):
             if agent and variable == "CLAUDE_CODE_SESSION_ID":
                 places = (f".claude/projects/*/{{}}/subagents/agent-{agent}.jsonl",)
-            found += [file for place in places for file in Path.home().glob(place.format(key))]
+            moved = os.environ.get("CODEX_HOME") if variable == "CODEX_THREAD_ID" else ""
+            found += [file for place in places for file in (Path(moved).glob(place.removeprefix(".codex/").format(key)) if moved else Path.home().glob(place.format(key)))]
     with contextlib.suppress(OSError):
         return sorted(found, key=lambda file: file.stat().st_mtime, reverse=True)
     return []

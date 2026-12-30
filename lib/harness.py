@@ -142,8 +142,16 @@ def _cmd_guard(args):
 
     try:
         raw = sys.stdin.read()
-        said = json.loads(raw)
+        try:
+            said = json.loads(raw)
+        except ValueError:
+            said = None
         if not isinstance(said, dict):
+            if not raw.strip():
+                return 0
+            _note_blind({}, "unreadable")
+            if _found(None, os.getcwd(), "")[0]:
+                return deny("Not run: the harness's guard cannot read what the app hands it, and this project's commands run only behind its walls. Tell the user.")
             return 0
         given, app = said, "codex" if "turn_id" in said else "claude"
         if call := said.get("toolCall"):  # Antigravity says the same in other words.
@@ -156,6 +164,8 @@ def _cmd_guard(args):
         cwd, what = given.get("cwd") or os.getcwd(), given.get("tool_input") or {}
         bash = given.get("tool_name") == "Bash" and isinstance(what.get("command"), str)
         gitdir, slots = _found(given.get("session_id"), cwd, what["command"] if bash else "")
+        if app != "agy":
+            _note_seen(given.get("session_id"), app)
 
         if gitdir and _paused(gitdir, slots, given, cwd):
             if app == "claude":
@@ -325,7 +335,9 @@ def _codex_never_asks(said):
 def _note_blind(said, app):
     """Without these fields the guard lets everything through, and only this note tells of it. A later call that reads well takes it back."""
     try:
-        if app == "agy":
+        if app == "unreadable":
+            app, blind = "app", True
+        elif app == "agy":
             call = said["toolCall"]
             if call.get("name") != "run_command":
                 return
@@ -340,6 +352,20 @@ def _note_blind(said, app):
         elif os.path.exists(note):
             os.unlink(note)
     except (OSError, KeyError, TypeError, AttributeError):
+        pass
+
+
+def _note_seen(session, app):
+    """For `problems.watch`: this app calls the guard, in this session too."""
+    try:
+        if not re.fullmatch(r"[\w-]{8,}", session or ""):
+            return
+        os.makedirs(_cache(), exist_ok=True)
+        with open(os.path.join(_cache(), "seen-" + session), "w"):
+            pass
+        if os.path.exists(note := os.path.join(_cache(), "unseen-" + app)):
+            os.unlink(note)
+    except (OSError, TypeError):
         pass
 
 
