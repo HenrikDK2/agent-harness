@@ -43,7 +43,7 @@ agent usage            # how much each AI provider has left, and which one works
 ## Making a change live
 
 After committing, run `tests/ship` and let it run in the background. It tests the last commit, pushes it to GitHub and updates this computer.
-If a test fails, nothing changes.
+If a test fails, nothing changes. If the new version does not work once it is live here, the old one comes back.
 
 ## License
 

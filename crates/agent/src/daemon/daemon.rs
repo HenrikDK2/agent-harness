@@ -118,14 +118,19 @@ struct Daemon {
     idle: Duration,
     /// The socket as this daemon made it: when it is gone or another, this daemon ends.
     socket: (u64, u64),
-    /// The path that this daemon was started by. When it leads to another file, a new version was installed.
+    /// The path that this daemon was started by, and the file it led to then. When it leads to another one, a new
+    /// version was installed.
     program: PathBuf,
+    started: Option<(u64, u64)>,
+    /// Where the program is installed, for the daemon of the user's own folder, which all apps share.
+    installed: Option<PathBuf>,
     own: Identity,
     conns: Vec<Conn>,
     jobs: Arc<Jobs>,
     /// Lookups that a thread has not answered yet.
     busy: Arc<AtomicUsize>,
-    stale: bool,
+    /// The program that is to take over, once no request runs here.
+    next: Option<PathBuf>,
     apps: Apps,
     /// Set when the last app has ended; a request takes it away.
     deserted: bool,
@@ -264,6 +269,9 @@ impl Daemon {
         unsafe { libc::umask(0o077) };
         std::env::set_current_dir("/")?;
         let program = std::env::args_os().next().map(PathBuf::from).unwrap_or_default();
+        let started = identity(&program);
+        let user = std::env::var_os("HOME").map(|home| Path::new(&home).join(".cache/agent-harness"));
+        let installed = (user.as_ref() == Some(&options.folder)).then(|| crate::hooks::folder().join("bin/agent"));
         let (socket, _open) = client::short(&options.folder, "daemon.sock")?;
         let (lock, listener) = match (options.lock, options.listener) {
             (Some(lock), Some(listener)) => unsafe { (File::from_raw_fd(lock), UnixListener::from_raw_fd(listener)) },
@@ -301,11 +309,26 @@ impl Daemon {
             let (jobs, spare, busy, index) = (jobs.clone(), spare.clone(), busy.clone(), index.clone());
             std::thread::Builder::new().stack_size(1 << 20).spawn(move || work(jobs, spare, busy, index))?;
         }
-        Ok(Some(Daemon { folder: options.folder, listener, lock, idle: options.idle, socket: found, program, own, conns: Vec::new(), jobs, busy, stale: false, apps: Apps::default(), deserted: false, titles: Vec::new(), titling: None }))
+        Ok(Some(Daemon { folder: options.folder, listener, lock, idle: options.idle, socket: found, program, started, installed, own, conns: Vec::new(), jobs, busy, next: None, apps: Apps::default(), deserted: false, titles: Vec::new(), titling: None }))
     }
 
     fn nothing_runs(&self) -> bool {
         self.conns.is_empty() && self.titling.is_none() && self.busy.load(Ordering::Relaxed) == 0
+    }
+
+    /// Whether no request is under way. Rooms that are watched do not count: they look after themselves until they
+    /// find the next daemon, and with many agents there is always one.
+    fn free(&self) -> bool {
+        self.titling.is_none() && self.busy.load(Ordering::Relaxed) == 0 && self.conns.iter().all(|conn| matches!(conn.state, State::Room(_)))
+    }
+
+    /// The program that is to serve from now on, or nothing while this one is it. The user's own daemon is the installed
+    /// program, whoever started it and from wherever (a build of a copy, a release's check that is gone by now), and
+    /// every daemon follows the path that it was started by.
+    fn successor(&self) -> Option<PathBuf> {
+        let running = identity(Path::new("/proc/self/exe"));
+        let installed = self.installed.as_ref().filter(|&file| *file != self.program && file.is_file() && identity(file) != running);
+        installed.or_else(|| (identity(&self.program) != self.started).then_some(&self.program)).cloned()
     }
 
     fn serve(&mut self) {
@@ -390,8 +413,12 @@ impl Daemon {
                 self.reap();
             }
             if waits[0].revents != 0 {
+                self.next = self.successor();
+                // Before it is taken in: what waits at the socket is for the next one to answer.
+                if self.free() && !self.replace() {
+                    break;
+                }
                 while let Ok((stream, _)) = self.listener.accept() {
-                    self.stale |= identity(&self.program).is_some_and(|new| Some(new) != identity(Path::new("/proc/self/exe")));
                     if stream.set_nonblocking(true).is_ok() {
                         self.conns.push(Conn { stream, state: State::Reading { bytes: Vec::new(), files: Vec::new() } });
                         self.hear(self.conns.len() - 1);
@@ -403,8 +430,8 @@ impl Daemon {
             if waits[1].revents != 0 {
                 last = Instant::now();
             }
-            if self.stale && self.nothing_runs() {
-                self.replace();
+            if self.free() && !self.replace() {
+                break;
             }
         }
         self.leave();
@@ -423,18 +450,20 @@ impl Daemon {
         }
     }
 
-    /// The new version takes over with the same socket and lock: nobody who asks meanwhile is turned away.
-    fn replace(&mut self) {
+    /// The next program takes over with the same socket and lock: nobody who asks meanwhile is turned away. False when
+    /// it cannot and this one's own file is gone, so that it could start nothing any more: then it ends.
+    fn replace(&mut self) -> bool {
+        let Some(program) = self.next.take() else { return true };
         let (listener, lock) = (self.listener.as_raw_fd(), self.lock.as_raw_fd());
         sys::keep_over_exec(listener);
         sys::keep_over_exec(lock);
-        let _ = Command::new(&self.program)
-            .arg0(&self.program)
+        let _ = Command::new(&program)
+            .arg0(&program)
             .arg("__daemon")
             .arg(&self.folder)
             .args(["--listen", &listener.to_string(), "--lock", &lock.to_string()])
             .exec();
-        self.stale = false;
+        identity(&self.program).is_some()
     }
 
     /// Looks at each room that is due. One whose command this ended is taken out.
@@ -614,8 +643,9 @@ impl Daemon {
             self.conns[at].state = State::Running { child, gone: false };
             return true;
         }
-        // A proof or a check of a task that runs here is apart too, has no door, and runs it itself.
-        if room::apart(pid) && !room::below_this(pid) {
+        // A proof or a check of a task that runs here is behind walls too, has no door, and runs it itself. So does a
+        // caller in an app's own sandbox: what runs for it may open no more than it can.
+        if room::walled(pid) && !room::below_this(pid) {
             // Left over in a room whose command has ended: nothing is known of who it is.
             let mut out = Out::default();
             out.parts.push((2, format!("{}\n", room::GONE).into_bytes()));

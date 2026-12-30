@@ -1,10 +1,12 @@
 """When the daemon ends: with the last of the agents' apps that asked it something, and never in the middle of a request.
 An app here is a process that a terminal's shell started: under a terminal of its own, so that the daemon takes it for one."""
 
+import fcntl
 import os
 from pathlib import Path
 import pty
 import select
+import shutil
 import signal
 import socket
 import subprocess
@@ -41,8 +43,18 @@ class App:
         self.pid = int(self.hear.readline())
         case.addCleanup(self.close)
 
-    def call(self, line=f"{AGENT} find one"):
+    def call(self, line=f"{AGENT} find one", seconds=60):
+        self.send(line)
+        return self.answer(seconds)
+
+    def send(self, line):
         print(line, file=self.tell)
+
+    def answered(self, seconds):
+        return ended(self.hear.fileno(), seconds)
+
+    def answer(self, seconds):
+        assert self.answered(seconds), f"no answer in {seconds} seconds"
         return int(self.hear.readline())
 
     def end(self):
@@ -140,6 +152,109 @@ class Daemon(unittest.TestCase):
             app.end()
             self.assertFalse(ended(daemon, 5), "ended with a request open")
         self.assertGone(daemon)
+
+    def test_a_long_request_of_one_agent_does_not_hold_up_another(self):
+        self.env = {name: value for name, value in self.env.items() if not name.startswith(("CLAUDE", "CODEX", "T3CODE"))}
+        self.env.update({f"GIT_{who}_{what}": "t@t" for who in ("AUTHOR", "COMMITTER") for what in ("NAME", "EMAIL")})
+        for command in (["git", "add", "-A"], ["git", "commit", "-qm", "first"], [AGENT, "task", "init"]):
+            subprocess.run(command, cwd=self.folder, env=self.env, check=True, capture_output=True)
+        first, second = App(self), App(self)
+        self.assertEqual(second.call(), 0)
+        with open(self.folder / ".git/agent/tasks.lock", "a") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)  # Whatever writes the list waits for this.
+            first.send(f"{AGENT} task add Fix --as small")
+            self.assertFalse(first.answered(1), "it did not wait")
+            for line in (f"{AGENT} find one", f"{AGENT} read a.txt", f"{AGENT} task show"):
+                self.assertEqual(second.call(line, 5), 0, line)
+            self.assertFalse(first.answered(0), "it did not wait")
+        self.assertEqual(first.answer(30), 0)
+
+
+class Replaced(unittest.TestCase):
+    """The user's own daemon, in the folder that all apps share: it is the installed program, whoever started it."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name).resolve()
+        (self.base / "a.txt").write_text("one\n")
+        self.env = {name: value for name, value in os.environ.items() if not name.startswith(("AGENT_", "XDG_", "GIT_"))}
+        self.env["HOME"] = str(self.base)
+        self.installed = self.base / ".config/agent-harness/bin/agent"
+        self.copy = self.base / "copy/agent"
+        for program in (self.installed, self.copy):
+            self.install(program)
+        self.folder = self.base / ".cache/agent-harness"
+        self.addCleanup(lambda: [os.kill(pid, signal.SIGKILL) for pid in self.daemons()])
+
+    def install(self, program):
+        program.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(AGENT, f"{program}.new")
+        os.replace(f"{program}.new", program)  # As a new version comes: another file under the same name.
+
+    def find(self, program):
+        done = subprocess.run([program, "find", "one", "a.txt"], cwd=self.base, env=self.env, capture_output=True, text=True, timeout=60)
+        self.assertEqual((done.returncode, done.stdout.count("one")), (0, 1), done.stdout + done.stderr)
+
+    def daemons(self):
+        mark = [b"__daemon", os.fsencode(self.folder)]
+        found = []
+        for entry in os.scandir("/proc"):
+            if entry.name.isdigit():
+                try:
+                    if Path(entry.path, "cmdline").read_bytes().split(b"\0")[1:3] == mark and os.readlink(f"{entry.path}/exe"):
+                        found.append(int(entry.name))
+                except OSError:
+                    pass
+        return found
+
+    def serving(self):
+        """The file that the one daemon runs, and whether it is what that name leads to now."""
+        (pid,) = self.daemons()
+        name = os.readlink(f"/proc/{pid}/exe").removesuffix(" (deleted)")
+        return name, os.path.exists(name) and os.stat(f"/proc/{pid}/exe").st_ino == os.stat(name).st_ino
+
+    def test_the_installed_one_takes_over_from_one_started_elsewhere(self):
+        self.find(self.copy)
+        self.assertEqual(self.serving(), (str(self.installed), True))
+
+    def test_the_installed_one_takes_over_from_a_copy_that_is_gone(self):
+        shutil.rmtree(self.installed.parent)
+        self.find(self.copy)
+        self.assertEqual(self.serving(), (str(self.copy), True))
+        shutil.rmtree(self.copy.parent)  # As after a release's check.
+        self.install(self.installed)
+        self.find(self.installed)
+        self.assertEqual(self.serving(), (str(self.installed), True))
+
+    def test_a_new_version_takes_over_while_a_room_is_watched(self):
+        subprocess.run(["git", "init", "-q", "-b", "main"], cwd=self.base, env=self.env, check=True)
+        who = {f"GIT_{each}_{what}": "t@t" for each in ("AUTHOR", "COMMITTER") for what in ("NAME", "EMAIL")}
+        subprocess.run(["git", "commit", "-qm", "first", "--allow-empty"], cwd=self.base, env={**self.env, **who}, check=True)
+        go = self.base / "go"
+        words = [self.installed, "room", "run", self.base / ".git", "", f"echo in; while [ ! -e {go} ]; do sleep 0.05; done"]
+        with subprocess.Popen(words, cwd=self.base, env=self.env, stdout=subprocess.PIPE, text=True) as room:
+            self.addCleanup(room.kill)
+            self.assertEqual(room.stdout.readline(), "in\n")
+            self.install(self.installed)
+            self.assertEqual(self.serving(), (str(self.installed), False))
+            self.find(self.installed)
+            self.assertEqual(self.serving(), (str(self.installed), True))
+            go.touch()
+            self.assertEqual(room.wait(30), 0)
+
+    def test_one_whose_program_is_gone_does_not_go_on(self):
+        self.env["XDG_CACHE_HOME"] = str(self.base / "cache")  # Not the user's own folder: nothing takes over there.
+        self.folder = self.base / "cache/agent-harness"
+        self.find(self.copy)
+        (old,) = self.daemons()
+        pidfd = os.pidfd_open(old)
+        self.addCleanup(os.close, pidfd)
+        shutil.rmtree(self.copy.parent)
+        self.find(self.installed)
+        self.assertTrue(ended(pidfd, 5), "it stayed, and could start nothing")
+        self.find(self.installed)
+        self.assertEqual(self.serving(), (str(self.installed), True))
 
 
 class Unit(unittest.TestCase):

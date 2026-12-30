@@ -7,6 +7,7 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::MetadataExt;
 use super::places::{path_of, text, words_of};
 use super::processes::stat;
+use super::walls::NOTES;
 use super::watch::Watched;
 
 const NS_GET_PARENT: libc::c_ulong = 0xb702;
@@ -15,8 +16,9 @@ fn namespace(pid: &str) -> Option<u64> {
     fs::metadata(format!("/proc/{pid}/ns/user")).ok().map(|found| found.ino())
 }
 
-/// The process that made a room with walls, seen from outside: its user namespace is a direct child of this one's.
-/// Nothing inside a room can make such a namespace, as all there is two levels down.
+/// The process that made a room with walls, seen from outside: it is behind them, and its user namespace is a direct child
+/// of this one's. Nothing inside a room can make such a namespace, as all there is two levels down. An app's own sandbox
+/// is such a child too, with no walls: what starts there is not let in, or this process would run it outside the app's.
 pub fn made_a_room(pid: i32) -> bool {
     let Ok(space) = File::open(format!("/proc/{pid}/ns/user")) else { return false };
     let parent = unsafe { libc::ioctl(space.as_raw_fd(), NS_GET_PARENT as _) };
@@ -33,6 +35,7 @@ pub fn made_a_room(pid: i32) -> bool {
         && held(&pid.to_string()) == held("self")
         && words.get(1).is_some_and(|word| word == b"room")
         && words.get(2).is_some_and(|word| word == b"run")
+        && walled(pid)
 }
 
 /// The room that this process is in: its outermost ancestor that registered, or that visibly made one. Never by what
@@ -48,9 +51,17 @@ pub fn room_of(peer: i32, registered: &[i32]) -> Option<i32> {
     found
 }
 
-/// Whether this process is somewhere below the daemon's own: in a room or another sandbox.
-pub fn apart(peer: i32) -> bool {
-    namespace(&peer.to_string()) != namespace("self")
+/// Whether a room's walls stand between this process and the daemon: they shut the folder of notes, so its mounts list
+/// one more of those than the daemon's own do. An app's own sandbox, or a container, has none, and what is left of a
+/// room keeps them: nothing in there can take a mount off.
+pub fn walled(peer: i32) -> bool {
+    notes_shut(&peer.to_string()) > notes_shut("self")
+}
+
+fn notes_shut(pid: &str) -> usize {
+    let end = format!("/{NOTES}");
+    // The fifth word of a line is where it is mounted.
+    text(format!("/proc/{pid}/mountinfo")).lines().filter(|line| line.split(' ').nth(4).is_some_and(|point| point.ends_with(&end))).count()
 }
 
 /// Whether this process started this one. Nothing left over from a room of an app gets below the daemon.

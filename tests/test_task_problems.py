@@ -30,7 +30,7 @@ class Problems(TaskCase):
 
     def walls(self, can="yes"):
         """What `walls` notes about this computer."""
-        self.write(f"cache/agent-harness-walls-{os.stat('/proc/self/ns/user').st_ino}", f"{Path('/proc/sys/kernel/random/boot_id').read_text().strip()} {can}\n", self.home)
+        self.write(f"cache/agent-harness-walls/{os.stat('/proc/self/ns/user').st_ino}", f"{Path('/proc/sys/kernel/random/boot_id').read_text().strip()} {can}\n", self.home)
 
     def test_no_problem_adds_nothing(self):
         self.state.unlink()
@@ -193,7 +193,7 @@ class Problems(TaskCase):
         self.assertIn("No walls around agents", self.task(who="lead"))
         self.task("reported", who="lead")
         self.assertNotIn("agent task reported", self.task(who="lead"))
-        note = f"cache/agent-harness-walls-{os.stat('/proc/self/ns/user').st_ino}"
+        note = f"cache/agent-harness-walls/{os.stat('/proc/self/ns/user').st_ino}"
         self.assertEqual(json.loads(self.state.read_text())["told"]["walls"], str(self.home / note))  # Where `walls` itself looks.
         boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
         worked = self.home / ".local/state/agent-harness/walls-worked"
