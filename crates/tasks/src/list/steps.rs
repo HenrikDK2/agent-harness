@@ -16,7 +16,7 @@ use super::Result;
 use super::start::locked;
 use super::screen::{summary, first_words};
 use super::read::{finished, tasks, same};
-use super::claim::{last_try, SILENT};
+use super::claim::SILENT;
 use super::climb;
 use super::printed;
 use super::titles;
@@ -126,10 +126,9 @@ pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result
         let right = usage::best(repo.caller, known, &[]);
         let mut lines = Vec::new();
         let titled = titles::listed(repo.caller);
-        let (mut back, mut climbs, mut stronger) = (false, false, false);
+        let (mut climbs, mut stronger) = (false, false);
         for &id in &starting {
             let task = find_mut(book, id)?;
-            back |= refused(task).is_some();
             let level = if task.is("finished") { 0 } else { climb::step(task).level };
             climbs |= level > 0;
             stronger |= level >= climb::STRONGER;
@@ -144,9 +143,6 @@ pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result
             ""
         };
         let mut lines = lines.join("\n");
-        if back {
-            lines.push_str("\n     The harness gives a refused task's worker the judge's points, word for word: don't look them up or repeat them, add only what is new.");
-        }
         if stronger {
             lines.push_str("\n     Stronger: the next one up that your start tool offers, of the same provider, else of another. None at all? Not the same again: split the task or change the way; only if neither can be done, ask the user.");
         }
@@ -307,12 +303,6 @@ pub(crate) fn either(task: &Value) -> String {
     format!("     Repair it: agent task tell {about} \"THEIR WORDS\"\n     Drop it:   agent task drop {id} \"THEIR WORDS\"")
 }
 
-/// What the judge said, where it refused the last try.
-fn refused(task: &Value) -> Option<String> {
-    let points: Vec<&str> = task.list("issues").last()?.as_array()?.iter().filter_map(Value::as_str).collect();
-    last_try(task).str("failed").starts_with("the judge said: ").then(|| points.join("; "))
-}
-
 fn start_line(task: &mut Value, folder: &str, titled: bool) -> String {
     let tries = if task.is("finished") { 0 } else { failures(task).len() };
     let hard = tries >= 2;
@@ -330,9 +320,8 @@ fn start_line(task: &mut Value, folder: &str, titled: bool) -> String {
     }
     let id = task.text("id");
     let named = if titled { format!("\n       title of this call: \"{}\"", titles::title(task)) } else { String::new() };
-    let why = refused(task).map_or_else(String::new, |points| format!("\n       The judge refused it, a worker's turn: {}", short(&points, 150)));
     format!(
-        "{}     Task {id} ({}){}{}{}: {}{why}\n       Do what this prints: cd {folder} && agent task start {id}{}{named}",
+        "{}     Task {id} ({}){}{}{}: {}\n       Do what this prints: cd {folder} && agent task start {id}{}{named}",
         head,
         kind(task),
         if task.str("fault") == "new project" {

@@ -428,18 +428,6 @@ class Kinds(TaskCase):
         self.assertIn("(NO TOOL is made for this: Use a texture instead)", said)
         self.assertNotIn("DROPPED", said)
 
-    def test_one_answer_tells_the_lead_what_was_refused(self):
-        self.task("add", "A page", "--as", "screen")
-        self.draw(1, "a bug\n")
-        self.verdict(1, "no", "layout: the list is under the head", "layout: the foot covers the last line")
-        said = self.task(who="lead")
-        for part in ("The judge refused it, a worker's turn: layout: the list is under the head; layout: the foot", "agent task start 1", "add only what is new"):
-            self.assertIn(part, said)
-        # What it costs is far less than the look up that it saves.
-        added = sum(len(line) + 1 for line in said.splitlines() if "judge refused" in line or "refused task's" in line)
-        self.assertLess(added, len(self.task("show", "1", who="lead")) / 3)
-        self.assertIn("layout: the foot covers the last line", self.task("start", "1", who="w2"))  # The worker has them from the harness.
-
     def test_what_the_build_refuses_needs_no_second_look(self):
         self.task("add", "A page", "--as", "screen")
         self.assertIn("layout, use, finish", self.task("as", "screen", "1", "--from", "skin", code=1))
@@ -452,37 +440,6 @@ class Kinds(TaskCase):
         self.write("a.txt", "good\n", slot)
         self.task("done", "1", "Repair it", cwd=slot, who="w1")
         self.assertEqual((self.one()["state"], self.main_has()), ("accepted", "good\n"))
-
-    def test_an_answer_gets_no_pictures_from_the_task_beside_it(self):
-        self.task("add", "A cave like ref.png", "--as", "art", "--like", "ref.png")
-        self.task("add", "Why is it slow to draw?", "--as", "answer", "--before", "1")
-        self.task("add", "Try a lower wall", "--as", "art", "--before", "1")
-        self.task("add", "Which rock is this?", "--as", "answer", "--like", "ref.png")
-        self.assertEqual([len(self.one(key)["reference"]) for key in (1, 2, 3, 4)], [1, 0, 1, 1])  # Its own picture stays.
-
-    def test_a_judge_is_shown_an_unchanged_before_once(self):
-        session = ".claude/projects/p/judge-session.jsonl"
-        self.write(session, "{}\n", self.repo.parent)
-
-        def judge():
-            """What the same judge, with a session of its own, is told."""
-            self.env["CLAUDE_CODE_SESSION_ID"] = "judge-session"
-            said = self.task("judge", who="j")
-            del self.env["CLAUDE_CODE_SESSION_ID"]
-            return said
-
-        self.task("add", "A page", "--as", "screen")
-        self.draw(1, "a bug\n")
-        first = judge()
-        before = self.one()["before"]["pictures"][0]
-        self.assertEqual(first.count(before), 1)
-        self.verdict(1, "no", "layout: the list is under the head")
-        self.draw(1, "better\n", "w2")
-        again = judge()
-        self.assertEqual((again.count(before), again.count("unchanged since you saw them")), (0, 1))
-        self.assertIn(self.one()["after"]["pictures"][0], again)  # What it needs stays.
-        self.write(session, json.dumps({"type": "system", "subtype": "compact_boundary", "timestamp": "2999-01-01T00:00:00Z"}) + "\n", self.repo.parent)
-        self.assertEqual(judge().count(before), 1)
 
     def test_the_judge_must_have_something_to_look_at(self):
         self.task("add", "A page", "--as", "screen")

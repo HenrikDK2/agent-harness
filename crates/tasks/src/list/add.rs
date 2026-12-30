@@ -76,8 +76,7 @@ pub fn add(repo: &Repo, args: &Args) -> Result<()> {
             let mut task = new_task(book, words, proof, args.top, json!({"kind": work})).clone();
             let id = task.id();
             let mut reference = given(repo, book, &mut task, args, words)?.into_iter().map(Value::from).collect::<Vec<_>>();
-            // An answer is words: it takes no pictures from the task beside it, only its own.
-            if reference.is_empty() && work != "answer" {
+            if reference.is_empty() {
                 if let Some(parent) = parent {
                     let parent = find(book, parent)?;
                     reference = parent.list("reference").to_vec();
