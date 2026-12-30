@@ -80,6 +80,11 @@ impl<'c> Repo<'c> {
         self.home.parent().unwrap_or(&self.home)
     }
 
+    /// Whether the caller is in an added worktree of a repository that has a folder of its own.
+    pub fn in_added_worktree(&self) -> bool {
+        self.common().file_name().is_some_and(|name| name == ".git") && self.common().parent() != Some(&self.here)
+    }
+
     /// Where main is checked out. Python's `repo.checkout`.
     pub fn checkout(&self) -> Option<PathBuf> {
         self.checkout.borrow().clone()

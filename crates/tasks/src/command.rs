@@ -541,6 +541,10 @@ pub fn main(caller: &Caller, words: &[Vec<u8>]) -> i32 {
         let (args, action) = parse(&words)?;
         // The list is all that `show` needs, so it starts no git before it.
         let repo = if args.name == "show" { Repo::look(caller)? } else { Repo::open(caller)? };
+        // A trial in a worktree once set up the user's own checkout.
+        if args.name != "show" && !repo.known.get() && repo.in_added_worktree() {
+            return stop("Nothing is set up here: this project does not use agent task, and only a run in its own folder, not in a worktree, sets it up. Is it meant to? Ask the user. Report this and stop.");
+        }
         if repo.known.get() {
             problems::watch(caller);
         }
