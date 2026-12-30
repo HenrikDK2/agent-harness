@@ -13,7 +13,6 @@ use super::repo::{ago, dearest, event, failures, find, find_mut, research_first,
 use super::repo::text;
 use super::workflows::{flow, kind, thin};
 use super::{checks, climb, signal_fd, stop, stopped, usage, Args, Caller, Error, Result};
-use super::brief::waits_for_verdict;
 use super::done::landed_unseen;
 use super::claim::{last_try, keep, last, set_last_try, in_use, SILENT};
 use super::brief::brief;
@@ -234,11 +233,6 @@ fn verdict_lock(id: i64) -> String {
 /// Whether the worker of this task waits for the judge and then goes on, so it is not for another one.
 pub(crate) fn awaited(repo: &Repo, task: &Value) -> bool {
     matches!(task.str("state"), "judging" | "open") && !task.list("tries").is_empty() && !flow(task).stages.is_empty() && !repo.is_free(&verdict_lock(task.id()))
-}
-
-/// Whether a worker will hand in a stage and go on: then nothing but `agent task wait` tells the manager.
-pub(crate) fn hands_in_again(repo: &Repo, book: &Value) -> bool {
-    book.list("tasks").iter().any(|task| task.str("state") == "running" && waits_for_verdict(task) || awaited(repo, task))
 }
 
 /// How long one command of an app may take, less a little.

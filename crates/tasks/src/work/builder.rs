@@ -13,7 +13,7 @@ use std::process::Stdio;
 
 use super::checks::{self, TIMED_OUT};
 use super::repo::{self, Fields, Repo, CONFIG, DAY};
-use super::start::{after_verdict, awaited, hands_in_again};
+use super::start::after_verdict;
 use super::{copies, landing, results, signal_fd, stop, stopped, workflows, Args, Caller, Error, Result};
 
 /// The tasks in the queue, those that came first in front. None while the user wants all to stand still.
@@ -370,13 +370,8 @@ fn holder(file: &Path) -> Option<i32> {
     })
 }
 
-/// A stage handed in that the manager has not been told to send to a judge.
-fn unsent(repo: &Repo, book: &Value) -> bool {
-    book.list("tasks").iter().any(|task| task.str("state") == "judging" && task.int("offered") != task.list("tries").len() as i64 && awaited(repo, task))
-}
-
-/// `agent task wait`. For a manager: ends when the builder or a worker that hands in stages has something for it, or
-/// when another one is manager. With an id, for that worker.
+/// `agent task wait`. For a manager with nobody at work: ends when the builder has something for it, or when another
+/// one is manager. With an id, for the worker that handed in a stage.
 pub fn wait(repo: &Repo, args: &Args) -> Result<()> {
     if !args.id.is_empty() {
         return after_verdict(repo, args);
@@ -396,11 +391,7 @@ pub fn wait(repo: &Repo, args: &Args) -> Result<()> {
     let (manager, before) = others()?;
     let lock = repo.home.join("builder.lock");
     let mut now = others()?;
-    while now.0 == manager && now.1 == before {
-        let book = repo.read()?;
-        if unsent(repo, &book) || waiting(repo)?.is_empty() && !hands_in_again(repo, &book) {
-            break;
-        }
+    while now.0 == manager && now.1 == before && !waiting(repo)?.is_empty() {
         start_builder(repo)?;
         // Its end wakes this too. One that was just started may not hold the lock yet.
         let builder = holder(&lock).and_then(checks::pidfd);

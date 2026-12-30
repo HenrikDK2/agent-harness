@@ -24,15 +24,11 @@ class Waiting(TaskCase):
         self.task("proof", "1", "cp a.txt shot.png; echo shot.png", cwd=slot, who="w1")
         return self.task("done", "1", "Draw it", cwd=slot, who="w1")
 
-    def background(self, who, *words):
-        run = subprocess.Popen([AGENT, "task", "wait", *words], cwd=self.repo, env={**self.env, "T3CODE_THREAD_ID": who}, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    def waiting(self):
+        run = subprocess.Popen([AGENT, "task", "wait", "1"], cwd=self.repo, env={**self.env, "T3CODE_THREAD_ID": "w1"}, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         self.addCleanup(run.wait)
         self.addCleanup(run.stdout.close)
         self.addCleanup(run.kill)
-        return run
-
-    def waiting(self):
-        run = self.background("w1", "1")
         self.until(lambda: HELD in self.task("start", "1", who="w2", code=1))
         return run
 
@@ -71,13 +67,16 @@ class Waiting(TaskCase):
         self.assertIn("agent task start 1", self.task(who="lead"))
         self.task("start", "1", who="w2")
 
-    def test_the_managers_wait_ends_when_a_stage_is_handed_in(self):
-        self.assertIn("in the background: agent task wait", self.task(who="lead"))
-        run = self.background("lead")
-        with self.assertRaises(subprocess.TimeoutExpired):
-            run.wait(1)
-        self.hand_in("pieces\n")
-        self.assertIn("Now run: agent task", self.said(run))
+    def test_the_worker_tells_the_manager_who_then_sees_the_judges_step(self):
+        said = self.hand_in("pieces\n")
+        self.assertIn('t3_thread_send (thread ID lead, mode auto): "Task 1 is handed in: agent task"', said)
+        self.assertIn("waiting for the judge", self.task(who="lead"))
+
+    def test_where_no_manager_can_be_told_the_worker_stops_as_before(self):
+        self.book(lambda book: book.pop("manager"))
+        said = self.hand_in("pieces\n")
+        self.assertIn("judge looks at it next. Stop", said)
+        self.assertNotIn("agent task wait", said)
 
     def test_the_last_stage_ends_as_before(self):
         self.book(lambda book: book["tasks"][0].update(stage=3))

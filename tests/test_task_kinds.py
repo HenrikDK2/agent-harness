@@ -117,7 +117,7 @@ class Kinds(TaskCase):
         self.task("stuck", "1", "Gone", "--ended")
         self.draw(1, "pieces\n")
         self.verdict(1, "yes")
-        self.assertIn("agent task wait 1", self.draw(1, "outline\n"))
+        self.assertIn("judge looks at it next", self.draw(1, "outline\n"))
         self.assertEqual((self.one()["state"], self.main_has()), ("judging", "one\n"))
         self.assertIn("Not built and not on main yet", self.task("judge", who="j"))
         self.assertIn("its stage", self.verdict(1, "no", "the thumb is thin", code=1))

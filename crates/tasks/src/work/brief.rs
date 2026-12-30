@@ -12,7 +12,7 @@ use super::repo::{beside, failures, follow, git, git_file, git_in, names, quote,
 use super::repo::{path as named, text};
 use super::workflows::{flow, research};
 use super::wishes::{for_task, unsorted};
-use super::{Error, Result};
+use super::{Caller, Error, Result};
 use super::claim::{last_try, last};
 
 const WAITING: &str = "Long command? Wait in the same call, up to 10 minutes; background it only if longer or you have other work.";
@@ -104,7 +104,7 @@ pub fn brief(repo: &Repo, book: &Value, task: &Value) -> Result<String> {
         Some(checkout) if !direct.is_empty() => vec![format!("   Except {}: edit those in {}", direct.join(", "), text(checkout))],
         _ => Vec::new(),
     };
-    let judge = if how.look == "none" || waits_for_verdict(task) { "" } else { " or wait for the judge" };
+    let judge = if how.look == "none" || wakes(caller, book, task).is_some() { "" } else { " or wait for the judge" };
     let end = [
         String::new(),
         format!("Cannot solve it: agent task stuck {key} \"WHY\".  Someone else must decide: agent task ask {key} \"QUESTION\"."),
@@ -275,7 +275,11 @@ pub(crate) fn look_first(task: &Value) -> bool {
     flow(task).look == "first" && !task.is("passed") && !task.is("fault")
 }
 
-/// A stage that is not the last: its worker waits for the verdict in the same turn, and goes on.
-pub(crate) fn waits_for_verdict(task: &Value) -> bool {
-    look_first(task) && (task.int("stage") as usize + 1) < flow(task).stages.len()
+/// For a stage that is not the last: the manager whom this worker can tell of it, as one T3 thread tells another. It
+/// then waits for the verdict in the same turn, and goes on. Anywhere else nobody would send the judge meanwhile.
+pub(crate) fn wakes<'a>(caller: &Caller, book: &'a Value, task: &Value) -> Option<&'a str> {
+    let (manager, mine) = (book.str("manager"), caller.var("T3CODE_THREAD_ID"));
+    let staged = look_first(task) && (task.int("stage") as usize + 1) < flow(task).stages.len();
+    let another = !manager.is_empty() && !manager.starts_with(':') && manager != mine && !manager.starts_with(&format!("{mine}:"));
+    (staged && !book.is("shared") && !mine.is_empty() && another).then_some(manager)
 }
