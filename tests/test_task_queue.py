@@ -214,6 +214,19 @@ class QueueTests(TaskCase):
         self.assertEqual(self.git("show", "main:content/wrong.txt"), "right\n")
         self.assertEqual(self.git("status", "--porcelain"), "")
 
+    def test_work_on_the_check_goes_first(self):
+        self.task("add", "Change file a", "Change file b", "Make the check quick")
+        with open(self.repo / ".git/agent/builder.lock", "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            for key, name in enumerate(("a.txt", "b.txt", "check.sh"), 1):
+                slot = self.begin(key, f"w{key}")
+                self.write(name, "x\n" if key < 3 else (self.repo / name).read_text() + "# quick\n", slot)
+                self.task("done", str(key), "Changed it", cwd=slot, who=f"w{key}")
+        self.task()
+        self.built()
+        self.assertEqual(self.runs.read_text().splitlines()[0], "check.sh")
+        self.assertEqual(self.states(), dict.fromkeys((1, 2, 3), "judging"))
+
     def test_a_builder_makes_place_for_a_newer_agent(self):
         base = self.repo.parent
         installed, marker = base / "installed", base / "newer-builds"

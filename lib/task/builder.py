@@ -123,7 +123,11 @@ def build(repo, args):
             pick_up(repo)
             while not updated() and (tasks := waiting(repo)):
                 light = {task["id"] for task in tasks if task.get("light")}
-                groups = [keys for keys in ([task["id"] for task in tasks if task["id"] not in light], [task["id"] for task in tasks if task["id"] in light]) if keys]
+                rules = [task["id"] for task in tasks if on_the_check(repo, task["id"])]
+                light.difference_update(rules)
+                # Work on the check itself goes before the rest: it may be what makes checking them quick, and they are checked by it later anyway.
+                groups = [keys for keys in ([task["id"] for task in tasks if task["id"] not in light.union(rules)], [task["id"] for task in tasks if task["id"] in light],
+                                            *([key] for key in reversed(rules))) if keys]
                 while groups and not updated():
                     taken = groups.pop()
                     groups += reversed(together(repo, taken))
@@ -132,6 +136,12 @@ def build(repo, args):
                         groups += [new] if (new := sorted(light.difference(*groups))) else []
         (repo.home / "logs" / "builder.log").write_text("")  # It ended well.
     start_builder(repo)  # With work always waiting, this one would never end, and the newer `agent` never build.
+
+
+def on_the_check(repo, key):
+    """Whether this changes how work is checked. Without a common start with main it is told apart later."""
+    changed = git("diff", "-z", "--name-only", "--no-renames", f"{repo.main}...refs/heads/agent-work/{key}", cwd=repo.home, fine=True).stdout
+    return bool(checking_files(repo, [name for name in changed.split("\0") if name]))
 
 
 def pick_up(repo):

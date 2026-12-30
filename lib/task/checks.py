@@ -64,7 +64,8 @@ def run(command, cwd, minutes, log, key):
         stop_orphan(old)
     with open(log, "w+b") as out:
         process = subprocess.Popen(command, shell=True, cwd=cwd, stdout=out, stderr=subprocess.STDOUT,
-                                   stdin=subprocess.DEVNULL, start_new_session=True)
+                                   stdin=subprocess.DEVNULL, start_new_session=True,
+                                   env={name: value for name, value in os.environ.items() if name not in ("DISPLAY", "WAYLAND_DISPLAY")})  # No windows on the user's screen.
         try:
             note.write_text(f"{process.pid} {started(process.pid)}\n{os.getpid()} {started(os.getpid())}")
             while True:

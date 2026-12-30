@@ -13,6 +13,9 @@ import time
 
 HOME = Path.home() / ".local/state/agent-harness/said"
 MOST, LONGEST, ASK_AGAIN = 30, 1500, 20 * 60
+SCREEN = ("DISPLAY", "WAYLAND_DISPLAY")
+# What an agent runs has no way to the user's screen, so it opens no window there. Drawing without a window still works.
+NO_SCREEN = f'[ -z "$CLAUDE_ENV_FILE" ] || echo "unset {" ".join(SCREEN)}" >> "$CLAUDE_ENV_FILE"'
 # Written by programs, not by the user.
 NOT_SAID = re.compile(r"\s*(\[T3 Code: the agent in|Do what this prints|Delegated task finished|<task-notification|\[SYSTEM NOTIFICATION|You cannot stop yet|This session is being continued)")
 
@@ -76,19 +79,29 @@ def main():
     return 0
 
 
+def keep_off_the_screen(file):
+    """Codex has a setting for it. One that the user wrote stays."""
+    text = file.read_text() if file.exists() else ""
+    if file.parent.is_dir() and "shell_environment_policy" not in text:
+        with open(file, "a") as out:
+            out.write(("" if text.endswith("\n") or not text else "\n") + f"\n# No windows on the user's screen.\n[shell_environment_policy]\nexclude = {json.dumps(SCREEN)}\n")
+        print(f"Codex opens no windows: {file}")
+
+
 def install(command, codex=False):
     """Put the hooks into the settings of Claude Code. What others put there stays, and what an older version put there goes.
     Codex runs a hook only after the user approved it there, so it is left alone unless asked for."""
     said = f"{command} harness said || exit 0"  # An older `agent` does not know it, and its error would refuse every message of the user.
     wanted = {"UserPromptSubmit": said, "Stop": said}
-    for file, more in ((Path.home() / ".claude/settings.json", {"PreToolUse": f"{command} harness guard"}),
+    keep_off_the_screen(Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "config.toml")
+    for file, more in ((Path.home() / ".claude/settings.json", {"PreToolUse": f"{command} harness guard", "SessionStart": NO_SCREEN}),
                        (Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "hooks.json", {}))[:1 + codex]:
         if not file.parent.is_dir():
             continue
         settings = json.loads(file.read_text()) if file.exists() and file.read_text().strip() else {}
         hooks = {}
         for event, groups in settings.get("hooks", {}).items():
-            kept = [group for group in groups if not any(re.search(r"\bagent harness \w", each.get("command", "")) for each in group.get("hooks", []))]
+            kept = [group for group in groups if not any(NO_SCREEN == each.get("command") or re.search(r"\bagent harness \w", each.get("command", "")) for each in group.get("hooks", []))]
             hooks.update({event: kept} if kept else {})
         for event, line in {**more, **wanted}.items():
             hooks.setdefault(event, []).append({**({"matcher": "Bash"} if event == "PreToolUse" else {}), "hooks": [{"type": "command", "command": line, "timeout": 10}]})

@@ -210,7 +210,7 @@ class AgentCliTests(unittest.TestCase):
     def test_cloud_setup_script(self):
         origin = self.dir / "origin-harness"
         origin.mkdir()
-        for rel in ("AGENTS.md", "bin/agent", "lib/harness.py", "cloud-setup.sh"):
+        for rel in ("AGENTS.md", "bin/agent", "lib/harness.py", "lib/said.py", "cloud-setup.sh"):
             dst = origin / rel
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / rel, dst)

@@ -10,7 +10,7 @@ from builder import hand_in
 from checks import keep_pictures, rewritten, stop_orphan, take_proof, tell_made, usual_seconds
 from copies import ignored, last_sign, origin, own_branch, prepare, release, set_apart, settle, tidy, with_live_files
 from landing import blobs, bring_in_main, commit_copy, finish, heard, land, landed, live_edits, live_files, unnamed
-from repo import Stop, ago, dirty, event, failures, find, git, git_file, git_in, me, names, now, short, waits_for, words_from
+from repo import Stop, ago, dirty, event, failures, find, git, git_file, git_in, me, names, new_task, now, short, waits_for, words_from
 from results import page
 from workflows import flow, kind, thin
 
@@ -425,6 +425,14 @@ def give_back(repo, args, state):
         if state == "asking":
             shown = keep_pictures(repo, words, repo.here, f"{task['id']}-question")
             task["question"] = words + (f"  Open: {' '.join(shown)}" if shown else "")
+        elif re.match(r"\W*tool missing\b", words, re.I):  # No failed try: the tool comes first, and then this goes on.
+            tool = new_task(book, f"Task {task['id']} cannot be made well with what the project has. Make the tool for it, or improve the closest one, so that it is good and cheap for all work of this sort. {words}", kind="feature", asked_by=task["id"])
+            book["tasks"].remove(tool)
+            book["tasks"].insert(book["tasks"].index(task), tool)
+            task["needs"].append(tool["id"])
+            if task["tries"]:
+                task["tries"][-1]["ended"] = f"Waits for the tool of task {tool['id']}."
+            event(book, "tool missing", task=task["id"])
         else:
             if not task["tries"]:
                 task["tries"].append({"who": me(book), "at": now(), "why": ""})

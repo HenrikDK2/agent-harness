@@ -52,7 +52,7 @@ The lead gives every task a kind, and nothing starts without one. A kind is one 
 | `fix` | What should work and does not | After it landed |
 | `feature` | A command, an API, a service, a rule | After it landed |
 | `screen` | A page, an app window, a form | Before it is built: layout, use, finish |
-| `art` | A model, a texture, a drawing, a place, a motion | Before it is built: the bare outline, then the parts, then the surface. Always beside a picture |
+| `art` | A model, a texture, a drawing, a place, a motion | Before it is built: a small trial of the tools, the bare outline, then the parts, then the surface. Always beside a picture |
 | `speed` | Faster, smaller, cheaper, same result | After it landed |
 | `rework` | Other code, same behaviour | After it landed |
 | `text` | Words that people read | After it landed |

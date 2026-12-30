@@ -99,6 +99,10 @@ class Kinds(TaskCase):
 
     def test_what_people_look_at_is_judged_stage_by_stage_before_it_is_built(self):
         self.task("add", "A knight like ref.png", "--as", "art")
+        self.assertIn("NOW: TOOL", self.task("start", "1", who="w0"))
+        self.task("stuck", "1", "Gone", "--ended")
+        self.draw(1, "pieces\n")
+        self.verdict(1, "yes")
         self.assertIn("judge looks at it next", self.draw(1, "outline\n"))
         self.assertEqual((self.one()["state"], self.main_has()), ("judging", "one\n"))
         self.assertIn("Not built and not on main yet", self.task("judge", who="j"))
@@ -110,7 +114,7 @@ class Kinds(TaskCase):
         self.draw(1, "better\n")
         self.assertIn("only the outline yet", self.verdict(1, "no", "part: the nose is flat", code=1))
         self.verdict(1, "yes")
-        self.assertEqual([bool(each.get("failed")) for each in self.one()["tries"]], [True, False])  # The next stage is no failure.
+        self.assertEqual([bool(each.get("failed")) for each in self.one()["tries"]][-2:], [True, False])  # The next stage is no failure.
         self.assertIn("NOW: PART", self.task("start", "1", who="w1"))
         for text in ("nose\n", "skin\n"):  # One yes is not enough for all that is left.
             self.draw(1, text)
@@ -119,6 +123,18 @@ class Kinds(TaskCase):
         self.until(lambda: self.one()["state"] == "accepted")
         self.assertEqual(self.main_has(), "skin\n")
         self.assertIn("Accepted by the judge", self.task())
+
+    def test_a_missing_tool_is_made_first(self):
+        self.task("add", "A cave like ref.png", "--as", "art")
+        self.task("start", "1", who="w1")
+        self.task("stuck", "1", "TOOL MISSING: flowing layers of stone. Boxes cost 90000 triangles", cwd=self.env_cache() / str(self.one()["slot"]), who="w1")
+        cave, tool = self.one(1), self.one(2)
+        self.assertEqual((cave["state"], cave["needs"], tool["kind"]), ("open", [2], "feature"))
+        self.assertIn("flowing layers", tool["words"][0])
+        self.assertFalse(any(each.get("failed") for each in cave["tries"]))
+        self.assertIn("no brief", self.task("start", "2", who="w2", code=1))  # The lead still looks into it.
+        self.assertIn("agent task start 2", self.task("brief", "2", BRIEF) + self.task())
+        self.assertNotIn("agent task start 1", self.task())
 
     def test_what_the_build_refuses_needs_no_second_look(self):
         self.task("add", "A page", "--as", "screen")

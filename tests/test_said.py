@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import tomllib
 import unittest
 
 AGENT = str(Path(__file__).resolve().parent.parent / "bin/agent")
@@ -67,8 +68,24 @@ class Said(unittest.TestCase):
             self.agent("hooks")
         now = json.loads(file.read_text())
         self.assertEqual((now["model"], now["hooks"]["Stop"][0], len(now["hooks"]["Stop"])), ("x", mine, 2))
-        self.assertEqual(set(now["hooks"]), {"Stop", "UserPromptSubmit", "PreToolUse"})
+        self.assertEqual(set(now["hooks"]), {"Stop", "UserPromptSubmit", "PreToolUse", "SessionStart"})
+        self.assertEqual(len(now["hooks"]["SessionStart"]), 1)
         self.assertFalse((self.home / ".codex").exists())
+
+    def test_agents_have_no_way_to_the_screen(self):
+        file, asked = self.home / ".codex/config.toml", self.home / "env"
+        file.parent.mkdir()
+        (self.home / ".claude").mkdir()
+        file.write_text('model = "x"')
+        for _ in range(2):
+            self.agent("hooks")
+        self.assertEqual(tomllib.loads(file.read_text()), {"model": "x", "shell_environment_policy": {"exclude": ["DISPLAY", "WAYLAND_DISPLAY"]}})
+        start = json.loads((self.home / ".claude/settings.json").read_text())["hooks"]["SessionStart"][0]["hooks"][0]["command"]
+        subprocess.run(start, shell=True, check=True, env={**self.env, "CLAUDE_ENV_FILE": str(asked)})
+        self.assertEqual(asked.read_text(), "unset DISPLAY WAYLAND_DISPLAY\n")
+        file.write_text('[shell_environment_policy]\ninherit = "core"\n')
+        self.agent("hooks")
+        self.assertEqual(file.read_text(), '[shell_environment_policy]\ninherit = "core"\n')
 
 
 if __name__ == "__main__":
