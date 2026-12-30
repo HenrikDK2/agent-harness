@@ -6,7 +6,7 @@ from shlex import quote
 from builder import start_builder
 from copies import tail
 from real import shown as pictures_of
-from repo import beside, DEAREST, Stop, event, find, first_in_line, me, model, now, short, unopened
+from repo import FOLLOW, PAGE, git, beside, DEAREST, Stop, event, find, first_in_line, me, model, now, short, unopened
 from results import page
 from workflows import flow, kind
 
@@ -29,6 +29,8 @@ def judge(repo, args):
     print("You are the judge. Trust pictures, output and the running result, never the report. Judge only what is listed.\n")
     if book.get("always"):
         print("The user wants this in ALL work here. Work that goes against it is a no. What is only about managers, models or reports is not for you:\n" + "\n".join(f"  - {each}" for each in book["always"]) + "\n")
+    if not git("cat-file", "-e", f"{repo.main}:{PAGE}", fine=True).returncode:
+        print(f"Work that breaks the rules in {PAGE} is a no. {FOLLOW}\n")
     for task in waiting:
         print(evidence(task))
         if seen(task) and (others := beside(book, task)):

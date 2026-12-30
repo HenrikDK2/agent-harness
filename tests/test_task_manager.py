@@ -86,6 +86,53 @@ class Manager(TaskCase):
             self.write(".codex/config.toml", f'[hooks.state."{home}/.codex/hooks.json:pre_tool_use:0:0"]\ntrusted_hash = "x"\n', home)
             self.assertEqual(usage.best(known), "Codex")
 
+    def empty(self, **files):
+        """The project as a new one: nothing that git knows is code, and it has no check."""
+        self.git("rm", "-qr", "a.txt", "b.txt", "check.sh")
+        self.write(".agent.toml", 'workers = 2\ntimeout_minutes = 1\n')
+        for name, text in {"README.md": "A game.\n", **files}.items():
+            self.write(name, text)
+        self.git("add", ".")
+        self.git("commit", "-qm", "empty")
+
+    def test_a_new_project_is_researched_before_any_code_and_workers_get_the_page(self):
+        self.empty()
+        self.task("add", "Make the game", "--as", "fix", who="lead", brief=False)
+        self.task("add", "Write the story", "--as", "text", who="lead", brief=False)
+        self.book(lambda book: [task.update(brief="Make it.") for task in book["tasks"]])
+        said = self.task(who="lead")
+        research = next(task for task in self.book()["tasks"] if task.get("fault") == "new project")
+        self.assertEqual((self.book()["tasks"][0]["id"], research["kind"]), (research["id"], "answer"))
+        self.assertIn("first: code waits for it", said)
+        self.assertIn("(it needs: the research on how this project is built)", self.task("show", who="lead"))
+        self.assertNotIn("no check", [task.get("fault") for task in self.book()["tasks"]])
+        self.assertIn("first: the research", self.task("start", "1", who="w1", code=1))
+        self.task("start", "2", who="w2")  # Text is no code.
+        slot = self.begin(research["id"], "w3")
+        self.write("ARCHITECTURE.md", "Parts: core, ui.\nSmall change: 20 seconds\n", slot)
+        self.task("done", str(research["id"]), "Core and ui, checked in two skeletons", cwd=slot, who="w3")
+        self.verdict(research["id"], "yes")
+        self.task(who="lead")
+        self.assertEqual(sum(task.get("fault") == "new project" for task in self.book()["tasks"]), 1)
+        said = self.task("start", "1", who="w1")
+        self.assertIn("Read ARCHITECTURE.md first and keep to it.", said)
+        self.assertIn("build its skeleton and its check first", said)
+        self.took(40)
+        self.task(who="lead")
+        self.assertIn("The check takes 40 seconds", self.repairs()[0]["words"][0])
+
+    def test_a_project_with_code_is_not_researched(self):
+        self.empty(**{"main.c": "int main;\n"})
+        self.task(who="lead")
+        self.assertNotIn("new project", [task.get("fault") for task in self.book()["tasks"]])
+
+    def test_a_dropped_research_stays_dropped(self):
+        self.empty()
+        self.task(who="lead")
+        self.task("drop", "1", "A script of ten lines", who="lead")
+        self.task(who="lead")
+        self.assertEqual([(task["fault"], task["state"]) for task in self.book()["tasks"] if task.get("fault") == "new project"], [("new project", "dropped")])
+
     def took(self, seconds, kind="check"):
         """Three runs that took this long, and nothing older."""
         self.book(lambda book: book.update(events=[{"kind": kind, "at": time.time(), "seconds": seconds, "code": 0}] * 3))

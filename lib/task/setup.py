@@ -89,7 +89,7 @@ queue = false
 cache_gb = {DEFAULTS['cache_gb']}
 """)
         (repo.home / "settings.toml").write_text(file.read_text())
-        print(f"Wrote {file}. " + (f"Its check is `{guess}`." if guess else "It has no check yet. A worker gets the task to find one."))
+        print(f"Wrote {file}. " + (f"Its check is `{guess}`." if guess else "It has no check yet. A worker gets the task to find one, or in a new project the first code brings it."))
         if (branch := git("branch", "--show-current", cwd=repo.here)) in ("", repo.main):
             save(repo, root)
         else:  # The answer saves them.

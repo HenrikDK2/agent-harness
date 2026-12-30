@@ -319,11 +319,22 @@ def first_in_line(book, task):
     book["tasks"].insert(0, task)
 
 
+PAGE = "ARCHITECTURE.md"  # The parts of the project and their rules, as the research of a new one wrote them.
+FOLLOW = f"{PAGE} says the parts of the project, what each may use of the others, where new things go and how long a small change may take."
+
+
+def research_first(book, task):
+    """The open research of a new project, when this task writes code and so waits for it."""
+    from workflows import flow, kind  # It needs this file.
+    research = next((each for each in book["tasks"] if each.get("fault") == "new project" and each["state"] not in ("accepted", "dropped")), None)
+    return research["id"] if research and not repairing(book, task) and flow(task)["result"] != "words" and kind(task) not in ("text", "art") else None
+
+
 def waits_for(book, task):
     """The unfinished tasks that must come before this one: its parts, and those the manager put before it.
     A repair of the way of working waits for its parts alone, as all other work meets its fault until it is done."""
     from real import proves  # It needs this file.
-    before = [] if task.get("fault") else [*task.get("behind", []), *proves(book, task)]
+    before = [] if task.get("fault") else [*task.get("behind", []), *proves(book, task), *filter(None, [research_first(book, task)])]
     return [each for each in dict.fromkeys([*task["needs"], *before]) if find(book, each)["state"] not in ("accepted", "dropped")]
 
 
