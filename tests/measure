@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""What 30 agents at once cost with one `agent` command:  tests/measure AGENT PROJECT [--list tasks.json] [--rounds 5]
+"""What 30 agents at once cost with one `agent` command:  tests/measure AGENT PROJECT [--list tasks.json] [--rounds 5] [--box]
+--box: the callers are in a sandbox as an app's own (T3 Code runs in one), and the daemon stands outside it.
 PROJECT is only read: its tracked files and its list are copied into a folder of their own under /tmp, which goes again.
 Times are per command, from its start to its end. Processor seconds are of all that 30 commands set off, a daemon included."""
 
@@ -11,6 +12,7 @@ from pathlib import Path
 import re
 import resource
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -80,9 +82,38 @@ def memory(pid):
     return found.get("Rss", 0), found.get("Pss", 0)
 
 
+def box():
+    """One sandbox as an app's own, below the daemon's: a user and mounts of its own, and no new rights. Gives back the process that holds it and
+    what brings another into it, as all callers of an app are in the one."""
+    libc = ctypes.CDLL(None)
+    ready, tell = os.pipe()
+    holder = os.fork()
+    if not holder:
+        uid, gid = os.getuid(), os.getgid()
+        os.unshare(os.CLONE_NEWUSER | os.CLONE_NEWNS)
+        for name, said in (("setgroups", "deny"), ("uid_map", f"{uid} {uid} 1"), ("gid_map", f"{gid} {gid} 1")):
+            Path(f"/proc/self/{name}").write_text(said)
+        os.write(tell, b".")
+        signal.pause()
+        os._exit(0)
+    os.close(tell)
+    if os.read(ready, 1) != b".":
+        raise SystemExit("no sandbox can be made here")
+    os.close(ready)
+    spaces = [(os.open(f"/proc/{holder}/ns/{name}", os.O_RDONLY), kind) for name, kind in (("user", os.CLONE_NEWUSER), ("mnt", os.CLONE_NEWNS))]
+
+    def enter():
+        here = os.getcwd()  # Going into other mounts leaves one at their root.
+        for space, kind in spaces:
+            os.setns(space, kind)
+        os.chdir(here)
+        libc.prctl(38, 1, 0, 0, 0)  # PR_SET_NO_NEW_PRIVS
+    return holder, enter
+
+
 class Bench:
-    def __init__(self, base, agent):
-        self.base, self.agent = base, agent
+    def __init__(self, base, agent, enter):
+        self.base, self.agent, self.box = base, agent, enter
         self.env = alone.environment(base)
         (base / "bin").mkdir()
         (base / "bin/agent").symlink_to(agent)  # A hook may name the command, not its path.
@@ -90,8 +121,14 @@ class Bench:
         self.said = base / "said"
         self.said.mkdir()
 
+    def outside(self, cwd):
+        """Before boxed callers come: a daemon outside, or the first of them would start one in its box."""
+        if self.box:
+            subprocess.run([self.agent, "find", "x"], cwd=cwd, env=self.env, capture_output=True, timeout=300)
+
     def run(self, words, cwd, stdin=None, code=0):
-        done = subprocess.run(words, cwd=cwd, env=self.env, input=stdin, capture_output=True, text=True, timeout=300)
+        self.outside(cwd)
+        done = subprocess.run(words, cwd=cwd, env=self.env, input=stdin, capture_output=True, text=True, timeout=300, preexec_fn=self.box)
         if code is not None and done.returncode != code:
             raise SystemExit(f"{words} ended with {done.returncode}:\n{done.stdout}{done.stderr}")
         return done.stdout
@@ -104,12 +141,13 @@ class Bench:
     def start(self, commands):
         """Each command is (words, folder, input). Gives back what `finish` waits for."""
         running = {}
+        self.outside(commands[0][1])
         for number, (words, cwd, stdin) in enumerate(commands):
             source = self.said / f"{number}.in"
             source.write_text(stdin or "")
             with open(source) as given, open(self.said / f"{number}.out", "w") as out:
                 began = time.monotonic()
-                process = subprocess.Popen(words, cwd=cwd, env=self.env, stdin=given, stdout=out, stderr=subprocess.STDOUT)
+                process = subprocess.Popen(words, cwd=cwd, env=self.env, stdin=given, stdout=out, stderr=subprocess.STDOUT, preexec_fn=self.box)
             running[process.pid] = (number, began, process)
         return running
 
@@ -235,13 +273,15 @@ def main():
     parser.add_argument("project", type=Path)
     parser.add_argument("--list", type=Path, help="default: the project's own")
     parser.add_argument("--rounds", type=int, default=5, help="how often each batch of 30 runs")
+    parser.add_argument("--box", action="store_true", help="the callers are in a sandbox, the daemon outside")
     args = parser.parse_args()
     project = args.project.resolve(strict=True)
     listed = (args.list or project / ".git/agent/tasks.json").resolve(strict=True)
     ctypes.CDLL(None).prctl(36, 1)  # A daemon whose parent ends is ours then, so its processor time is not lost.
     with tempfile.TemporaryDirectory(prefix="measure-", ignore_cleanup_errors=True, dir="/tmp") as base:
         base = Path(base).resolve()
-        bench = Bench(base, alone.command(args.agent))
+        holder, enter = box() if args.box else (0, None)
+        bench = Bench(base, alone.command(args.agent), enter)
         try:
             copy = base / "project"
             copy.mkdir()
@@ -269,6 +309,8 @@ def main():
             proofs(bench, listed, rounds)
         finally:
             alone.end(base)
+            if holder:
+                os.kill(holder, signal.SIGKILL)
     return 0
 
 

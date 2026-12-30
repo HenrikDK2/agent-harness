@@ -1,19 +1,26 @@
 #!/usr/bin/env python3
 """Test the last commit in a copy of its own with the quick build, build the program once, optimized, then release it, push the commit and make it live here:
-tests/ship [CONFIG REPO]. Run it in the background and go on editing. A step that fails leaves the old version live. Without sudo, the config repo
+tests/ship [CONFIG REPO]. Run it in the background and go on editing. A step that fails leaves the old version live, also when the new one is swapped
+in and does not work there. Without sudo, the config repo
 (~/nixos) only gets the new version, and only when it builds the program: with the lines in NIXOS."""
 
 import hashlib
+import json
 import os
 from pathlib import Path
 import platform
 import shutil
+import signal
+import socket
+import struct
 import subprocess
 import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parent.parent
 STATE, LIVE = Path.home() / ".local/state/agent-harness", Path.home() / ".config/agent-harness"
+# A sandbox as an app's own (T3 Code runs in one): a user and mounts below the daemon's.
+BOX = ["unshare", "--user", "--map-current-user", "--mount", "--", "setpriv", "--no-new-privs", "--"]
 NIXPKGS = '(builtins.getFlake "nixpkgs").legacyPackages.${builtins.currentSystem}'
 # What a NixOS config needs, so that the program is built from its flake input. It works with the older sources too.
 # `${harness}` then stands for the input, for `bin/agent` and for `xdg.configFile."agent-harness".source`.
@@ -58,14 +65,73 @@ def put(program, source):
 
 
 def release(sha, files):
-    """What cloud-setup.sh downloads. The tag brings the commit there, so the release is there before main says to download it."""
+    """What cloud-setup.sh downloads. The tag has brought the commit there, so the release is there before main says to download it."""
     tag = f"build-{sha[:12]}"
-    out("git", "push", "origin", f"{sha}:refs/tags/{tag}")
     out("gh", "release", "create", tag, *map(str, files), "--verify-tag", "--title", sha[:7], "--notes", "", "--latest")
 
 
+def end_daemon():
+    """The daemon may serve the version before this one, or a build that is gone, and versions before this one would go on doing so: it is told
+    to end, and the next call starts the one that is live."""
+    cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+    try:
+        with socket.socket(socket.AF_UNIX) as stream:
+            stream.connect(str(cache / "agent-harness/daemon.sock"))
+            os.kill(struct.unpack("3i", stream.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[0], signal.SIGTERM)
+    except OSError:
+        pass  # None runs.
+
+
+def trial(program, box):
+    """The program where it runs, in a project of its own: its list, and one refused and one allowed call of the guard. What failed, or nothing."""
+    env = {name: value for name, value in os.environ.items() if not name.startswith(("AGENT_", "CLAUDE", "CODEX", "T3CODE", "GIT_"))}
+    env.update({f"GIT_{who}_{what}": "ship@localhost" for who in ("AUTHOR", "COMMITTER") for what in ("NAME", "EMAIL")})
+    with tempfile.TemporaryDirectory(prefix="trial-") as folder:
+        settings = Path(folder) / ".claude/settings.json"
+        settings.parent.mkdir()
+        settings.write_text(json.dumps({"permissions": {"deny": ["Bash(refused-by-the-trial:*)"]}}))
+
+        def hook(command):
+            return json.dumps({"session_id": "trial", "hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": command},
+                               "cwd": folder, "permission_mode": "bypassPermissions"})
+        guard = [program, "harness", "guard"]
+        for words, given, code, said in ((["git", "init", "-q", "-b", "main"], None, 0, ""), (["git", "commit", "-qm", "first", "--allow-empty"], None, 0, ""),
+                                         ([program, "task", "init"], None, 0, ""), ([program, "task", "add", "Trial", "--as", "small"], None, 0, "Added task 1"),
+                                         ([program, "task", "show", "1"], None, 0, "Trial"), (guard, hook("refused-by-the-trial"), 2, "your settings deny"),
+                                         (guard, hook("true"), 0, "room run")):
+            try:
+                done = subprocess.run([*box, *map(str, words)], cwd=folder, env=env, input=given, capture_output=True, text=True, timeout=60)
+                got, output = done.returncode, done.stdout + done.stderr
+            except (OSError, subprocess.TimeoutExpired) as why:
+                got, output = None, str(why)
+            if got != code or said not in output:
+                return f"`{' '.join(['agent' if word == program else word for word in words])}`{' in a sandbox' if box else ''} ended with {got}: {output.strip()[:500]}"
+
+
+def swap(link, files, source):
+    """Points the live link there, so that every agent has either the one version or the other, and keeps both from the garbage collector."""
+    for name, path in (("files", files), ("source", source)):
+        out("nix-store", "--add-root", str(STATE / name), "--realise", path)
+    new = LIVE.with_name("agent-harness.new")
+    new.unlink(missing_ok=True)
+    new.symlink_to(link)
+    os.replace(new, LIVE)
+    link_skills()
+    out(str(LIVE / "bin/agent"), "harness", "hooks")
+    end_daemon()
+
+
+def tried(new, old):
+    """Swaps in the new version and tries it, here and in a sandbox. When it fails, the old one is back at once, and this says what failed."""
+    swap(*new)
+    failed = trial(LIVE / "bin/agent", []) or trial(LIVE / "bin/agent", BOX)
+    if failed:
+        swap(*old)
+    return failed
+
+
 def activate(sha, folder, program):
-    """Swap one link, so that every agent has either the old version or the new one."""
+    """Makes the commit the live version here, or says why it is not."""
     fetched = out("nix", "flake", "prefetch", "--json", f"github:HenrikDK2/agent-harness/{sha}").split('"storePath":"')[1].split('"')[0]
     source = folder / "source"
     shutil.copytree(fetched, source, symlinks=True)
@@ -79,14 +145,8 @@ def activate(sha, folder, program):
     link.unlink()
     link.symlink_to(source)
     files = out("nix-store", "--add", str(files))
-    for name, path in (("files", files), ("source", source)):
-        out("nix-store", "--add-root", str(STATE / name), "--realise", path)
-    new = LIVE.with_name("agent-harness.new")
-    new.unlink(missing_ok=True)
-    new.symlink_to(f"{files}/.config/agent-harness")
-    os.replace(new, LIVE)
-    link_skills()
-    out(str(LIVE / "bin/agent"), "harness", "hooks")
+    old = os.readlink(LIVE), str((STATE / "files").resolve()), str((STATE / "source").resolve())
+    return tried((f"{files}/.config/agent-harness", files, source), old)
 
 
 def link_skills():
@@ -127,9 +187,11 @@ def main(config):
                 return f"NOT shipped, a check fails: {sha[:7]}"
         finally:
             out("git", "worktree", "remove", "--force", str(copy))  # It holds the built program, which git does not know.
+        out("git", "push", "origin", f"{sha}:refs/tags/build-{sha[:12]}")  # Nix fetches it from there. Nothing says yet to take it.
+        if failed := activate(sha, Path(folder), Path(folder) / f"agent-{platform.machine()}-linux"):
+            return f"NOT shipped, the old version is live again, as {sha[:7]} failed there: {failed}"
         release(sha, files)
         out("git", "push", "origin", f"{sha}:refs/heads/main")
-        activate(sha, Path(folder), Path(folder) / f"agent-{platform.machine()}-linux")
     print(f"live: {sha[:7]}", flush=True)
     if not builds_program(config):
         print(f"{config}: flake.lock is left alone, as it does not build the program yet. It needs these lines, then run tests/ship again:\n{NIXOS}\nwith `${{harness}}` for bin/agent and for xdg.configFile.\"agent-harness\".source.")

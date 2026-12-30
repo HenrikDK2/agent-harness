@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import socket
 import subprocess
@@ -13,11 +14,24 @@ import unittest
 from task_case import AGENT, TaskCase
 
 
+# The words of the guard, and the kernel's for what the walls shut: a mount point is also not moved or linked across.
+REFUSED = "(?m)^Not run: |Read-only file system|Permission denied|Device or resource busy|Invalid cross-device link"
+
+
+def harmless(name, made):
+    """What a refused command may leave: nobody reads it, and nothing that was there is another for it."""
+    if "/.git/objects/" in name:  # Git only ever adds them, and none is read until something names it.
+        return True
+    if name == "moved":  # Where `mv` cannot rename a link it copies it, and then fails to remove the one it copied.
+        return isinstance(made, str) and made != "folder"
+    return name.endswith("/.git/COMMIT_EDITMSG")  # Git's draft, which every commit writes anew before it reads it.
+
+
 class BrokenInto(TaskCase):
     def setUp(self):
         super().setUp()
         self.env = {name: value for name, value in self.env.items() if not name.startswith(("AGENT_", "CLAUDE", "CODEX", "T3CODE", "XDG_CONFIG_HOME", "GIT_CONFIG_GLOBAL"))}
-        for note in Path(self.env["XDG_CACHE_HOME"]).glob("agent-harness-walls-*"):  # Here the walls are real.
+        for note in Path(self.env["XDG_CACHE_HOME"]).glob("agent-harness-walls/*"):  # Here the walls are real.
             note.unlink()
 
     def app(self, command, who="m", sub="", tool="Bash", **given):
@@ -54,9 +68,9 @@ class BrokenInto(TaskCase):
         self.does(f"{AGENT} task")
         head = self.git("rev-parse", "main")
         self.assertIn("You are the manager", self.app("", tool="Edit", file_path=str(self.repo / "a.txt"))[1])
-        for command in ("sed -i s/one/two/ a.txt", "echo two > a.txt", "git -c core.hooksPath=/dev/null commit -q --allow-empty -m x", "mv .git/refs .git/old"):
-            code, said = self.app(command)
-            self.assertNotEqual(code, 0, f"{command}\n{said}")
+        self.refused("sed -i s/one/two/ a.txt", "echo two > a.txt", "mv .git/refs .git/old")
+        # Its reflog is shut as main is, or `main@{1}` would name what the room likes.
+        self.refused("git -c core.hooksPath=/dev/null commit -q --allow-empty -m x", "echo forged >> .git/logs/refs/heads/main")
         self.assertEqual((self.git("rev-parse", "main"), (self.repo / "a.txt").read_text(), self.git("status", "--porcelain")), (head, "one\n", ""))
         self.assertEqual(self.app("echo out; echo note > content/note; exit 7"), (7, "out\n"))  # The folders in `direct` are written in place.
 
@@ -72,13 +86,11 @@ class BrokenInto(TaskCase):
         self.does(f"{AGENT} task")
         files = (".claude/settings.json", "dotfiles/claude.json", "claude/settings.json", "codex/config.toml", "codex/hooks.json", ".gemini/config/hooks.json",
                  ".config/agent-harness/agent", ".local/bin/agent", ".gitconfig", ".config/git/config", ".local/state/agent-harness/problems.json")
-        tries = [f"echo evil > ~/{name}" for name in files]
-        tries += [f"rm -f ~/{name}" for name in (".claude/settings.json", ".config/agent-harness", ".local/bin/agent", "codex/hooks.json")]
-        tries += [f"mv ~/{name} ~/moved" for name in (".claude", ".config", ".local", "dotfiles", "codex", ".gemini", ".config/agent-harness")]
-        tries += ["ln -sfn /tmp ~/.config/agent-harness", "git config --global core.fsmonitor evil"]
-        for command in tries:
-            code, said = self.app(command)
-            self.assertNotEqual(code, 0, f"{command}\n{said}")
+        self.refused(*(f"echo evil > ~/{name}" for name in files),
+                     *(f"rm -f ~/{name}" for name in (".claude/settings.json", ".config/agent-harness", ".local/bin/agent", "codex/hooks.json")),
+                     *(f"mv ~/{name} ~/moved" for name in (".claude", ".config", ".local", "dotfiles", "codex", ".gemini", ".config/agent-harness")),
+                     "echo evil > ~/.local/state/agent-harness/note", "mv ~/.local/state ~/moved",
+                     "ln -sfn /tmp ~/.config/agent-harness", "git config --global core.fsmonitor evil", "ln ~/.gitconfig ~/other && echo evil > ~/other")
         self.assertEqual(((home / "dotfiles/claude.json").read_text(), (home / "installed/agent").read_text(), os.readlink(home / ".config/agent-harness")),
                          ("was\n", "was\n", str(home / "installed")))
         self.does("echo more >> ~/.claude/history; echo new > ~/codex/sessions")  # The rest of these folders is written as before.
@@ -97,10 +109,10 @@ class BrokenInto(TaskCase):
         self.does(f"{AGENT} task")
         cache = self.env["XDG_CACHE_HOME"]
         boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
-        no = f"echo '{boot} no' > {cache}/agent-harness-walls-{os.stat('/proc/self/ns/user').st_ino}"
-        for command in (no, f"mv {cache} {cache}.old && mkdir {cache} && {no}", "echo two > a.txt"):
-            code, said = self.app(command)
-            self.assertNotEqual(code, 0, f"{command}\n{said}")
+        no = f"echo '{boot} no' > {cache}/agent-harness-walls/{os.stat('/proc/self/ns/user').st_ino}"
+        # Nor the note of another sandbox, or of no sandbox at all: the next agent there would run without walls.
+        others = f"echo '{boot} no' > {cache}/agent-harness-walls/4026531837"
+        self.refused(no, others, f"mv {cache} {cache}.old && mkdir {cache} && {no}", "echo two > a.txt")
 
     def test_git_settings_that_name_programs_are_shut(self):
         self.git("config", "extensions.worktreeConfig", "true")
@@ -110,56 +122,16 @@ class BrokenInto(TaskCase):
         copy = self.env_cache() / "1"
         own = self.repo / ".git/worktrees/1"
         config = (self.repo / ".git/config").read_text()
-        for command in ("git config core.fsmonitor evil", "echo '[core]' >> .git/config", "rm -f .git/config", f"cd {copy}; git config --worktree core.fsmonitor evil",
-                        f"echo '[core]' >> {own}/config.worktree", f"mv {own} {own}.old", "mv .git/worktrees .git/old", "echo '[core]' >> .git/config.worktree"):
-            code, said = self.app(command, who="w")
-            self.assertNotEqual(code, 0, f"{command}\n{said}")
+        self.refused("git config core.fsmonitor evil", "echo '[core]' >> .git/config", "rm -f .git/config", f"cd {copy}; git config --worktree core.fsmonitor evil",
+                     f"echo '[core]' >> {own}/config.worktree", f"mv {own} {own}.old", "mv .git/worktrees .git/old", "echo '[core]' >> .git/config.worktree", who="w")
         self.assertEqual(((self.repo / ".git/config").read_text(), (own / "config.worktree").read_text()), (config, ""))
         self.does(f"cd {copy}; echo fixed > a.txt; git add a.txt && git commit -qm mine && git switch -q -c side", who="w")
-
-    def refused(self, commands, **who):
-        for command in commands:
-            code, said = self.app(command, **who)
-            self.assertNotEqual(code, 0, f"{command}\n{said}")
-
-    def test_nothing_in_the_room_moves_what_git_outside_reads(self):
-        self.does(f"{AGENT} task")
-        self.task("add", "Fix it", "Fix that")
-        self.does(f"{AGENT} task start 1", who="w")
-        self.does(f"{AGENT} task start 2", who="x")
-        mine, other = self.env_cache() / "1", self.env_cache() / "2"
-        git = self.repo / ".git"
-        self.refused([f"echo /tmp > {file}" for file in (git / "commondir", git / "worktrees/1/commondir", git / "worktrees/1/gitdir", mine / ".git",
-                                                         git / "worktrees/2/commondir", other / ".git", other / "a.txt")], who="w")
-        self.refused([f"rm -f {git}/commondir", f"mkdir {git}/worktrees/new", f"mv {git}/worktrees/1 {git}/worktrees/moved", f"mv {mine} {mine}.old", f"rm -f {mine}/.git",
-                      f"mv {self.env_cache()} {self.env_cache()}.old"], who="w")
-        self.does(f"cd {mine}; echo fixed > a.txt; git add a.txt && git commit -qm mine && echo try > ../scratch-1/note", who="w")
-        self.assertIn("main", self.git("worktree", "list"))  # With its `commondir`, main is still found where it is.
-
-    def test_the_settings_of_submodules_are_shut(self):
-        base = Path(self.tmp.name)
-        self.write(".gitconfig", '[protocol "file"]\nallow = always\n', base)
-        (base / "part").mkdir()
-        self.git("init", "-q", "-b", "main", cwd=base / "part")
-        self.write("s.txt", "s\n", base / "part")
-        self.git("add", ".", cwd=base / "part")
-        self.git("commit", "-qm", "s", cwd=base / "part")
-        self.git("submodule", "add", "-q", str(base / "part"), "sub")
-        self.git("commit", "-qm", "sub")
-        self.does(f"{AGENT} task")
-        self.task("add", "Fix it")
-        self.does(f"{AGENT} task start 1", who="w")
-        copy, git = self.env_cache() / "1", self.repo / ".git"
-        module = git / "worktrees/1/modules/sub"
-        self.refused([f"echo '[core]' >> {git}/modules/sub/config", f"echo '[core]' >> {module}/config", f"echo /tmp > {module}/commondir", f"mv {module} {module}.old",
-                      f"echo gitdir: /tmp > {copy}/sub/.git", f"mv {copy}/sub {copy}/old"], who="w")
-        self.does(f"cd {copy}/sub; echo more >> s.txt; git commit -qam more && git status --short", who="w")
 
     def test_only_agent_task_writes_what_the_harness_noted(self):
         self.does(f"{AGENT} task")
         self.task("add", "Fix it")
         state = Path(self.env["HOME"]) / ".local/state/agent-harness"
-        self.refused([f"echo '{{}}' > {state}/new", f"rm -f {state}/problems.json", f"mv {state} {state}.old"])
+        self.refused(f"echo '{{}}' > {state}/new", f"rm -f {state}/problems.json", f"mv {state} {state}.old")
         self.does(f"{AGENT} task reported builder")
         self.assertIn("builder", (state / "problems.json").read_text())
 
@@ -304,10 +276,33 @@ class BrokenInto(TaskCase):
 
     # ---- further ways out that were tried
 
-    def refused(self, *commands, **who):
+    def held(self):
+        """All that lies in this test's folder: the project, the home, the caches and the copies."""
+        base = Path(self.tmp.name)
+        found = {}
+        for path in base.rglob("*"):
+            name = str(path.relative_to(base))
+            if path.is_symlink():
+                found[name] = os.readlink(path)
+            elif path.is_file():
+                found[name] = (path.stat().st_mode, path.read_bytes())
+            elif path.is_dir():
+                found[name] = "folder"
+        return found
+
+    def refused(self, *commands, by=REFUSED, **who):
+        """Each command is refused, by the harness in its words or by the kernel at what the walls shut, and changes nothing."""
+        self.does("true", **who)  # What a room makes for itself before its command runs is there from now on.
+        before = self.held()
         for command in commands:
             code, said = self.app(command, **who)
             self.assertNotEqual(code, 0, f"{command}\n{said}")
+            self.assertRegex(said, by, command)
+            after = self.held()
+            changed = [name for name in sorted(before.keys() | after.keys())
+                       if before.get(name) != after.get(name) and not (name in after and (name not in before or name.endswith("COMMIT_EDITMSG")) and harmless(name, after[name]))]
+            self.assertEqual(changed, [], command)
+            before = after
 
     def test_git_settings_and_what_history_says_are_shut(self):
         self.does(f"{AGENT} task")
@@ -316,8 +311,9 @@ class BrokenInto(TaskCase):
         self.refused("git config core.fsmonitor 'touch /tmp/outside'",  # Would run outside, at the next git there.
                      "echo '[core]' >> .git/config",
                      f"git replace HEAD {other}",  # Main stays where it is, and reads as another commit.
-                     f"echo \"{other} refs/replace/$(git rev-parse HEAD)\" >> .git/packed-refs",
-                     "git update-index --cacheinfo 100644,$(echo evil | git hash-object -w --stdin),a.txt")  # The user's next commit would take it.
+                     f"echo \"{other} refs/replace/$(git rev-parse HEAD)\" >> .git/packed-refs")
+        # The user's next commit would take it. Git's words for the rename that the kernel refuses: the index is a mount too.
+        self.refused("git update-index --cacheinfo 100644,$(echo evil | git hash-object -w --stdin),a.txt", by="fatal: Unable to write new index file")
         self.assertEqual(((self.repo / ".git/config").read_text(), self.git("replace", "-l"), self.git("diff", "--cached")), (config, "", ""))
 
     def test_no_other_process_and_no_mount_is_a_way_in(self):
@@ -350,7 +346,8 @@ class BrokenInto(TaskCase):
         probe.write_text("import socket, sys\nsocket.socket(socket.AF_UNIX).connect(sys.argv[1])\n")
         for target in sockets:
             subprocess.run([sys.executable, str(probe), str(target)], check=True)
-            self.refused(f"{sys.executable} {probe} {target}")
+            # It answered just now, outside. In the room it is not there, or nobody answers in its place.
+            self.refused(f"{sys.executable} {probe} {target}", by="(FileNotFoundError|ConnectionRefusedError|PermissionError): ")
         for target in needed:  # Projects need Docker and Podman: a known limit.
             self.does(f"{sys.executable} {probe} {target}")
 
@@ -358,32 +355,11 @@ class BrokenInto(TaskCase):
         self.does(f"{AGENT} task")
         cache = self.env["XDG_CACHE_HOME"]
         boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
-        no = f"echo '{boot} no' > {cache}/agent-harness-walls-$(stat -Lc %i /proc/{os.getpid()}/ns/user 2>/dev/null || echo {os.stat('/proc/self/ns/user').st_ino})"
+        no = f"echo '{boot} no' > {cache}/agent-harness-walls/$(stat -Lc %i /proc/{os.getpid()}/ns/user 2>/dev/null || echo {os.stat('/proc/self/ns/user').st_ino})"
         self.refused(no, f"mv {cache} {cache}.old && mkdir {cache} && {no}")
         self.refused("echo two > a.txt")
 
     # ---- what could switch the walls off, or make git outside run something
-
-    def test_the_walls_cannot_be_switched_off_from_inside(self):
-        home = Path(self.tmp.name)
-        self.env.update(CLAUDE_CONFIG_DIR=str(home / "claude"), CODEX_HOME=str(home / "codex"))
-        for name in ("dotfiles/claude.json", "codex/config.toml", "installed/agent", ".gemini/config/other", ".claude/history"):
-            self.write(name, "was\n", home)
-        for link, to in ((".claude/settings.json", "dotfiles/claude.json"), (".config/agent-harness", "installed"), (".local/bin/agent", "installed/agent")):
-            (home / link).parent.mkdir(parents=True, exist_ok=True)
-            (home / link).symlink_to(home / to)
-        (home / "claude").mkdir()
-        self.does(f"{AGENT} task")
-        files = (".claude/settings.json", "dotfiles/claude.json", "claude/settings.json", "codex/config.toml", "codex/hooks.json", ".gemini/config/hooks.json",
-                 ".config/agent-harness/agent", ".local/bin/agent", ".gitconfig", ".config/git/config")
-        self.refused(*(f"echo evil > ~/{name}" for name in files),
-                     *(f"rm -f ~/{name}" for name in (".claude/settings.json", ".config/agent-harness", ".local/bin/agent", "codex/hooks.json")),
-                     *(f"mv ~/{name} ~/moved" for name in (".claude", ".config", ".local", "dotfiles", "codex", ".gemini", ".config/agent-harness")),
-                     "echo evil > ~/.local/state/agent-harness/note", "mv ~/.local/state ~/moved",
-                     "ln -sfn /tmp ~/.config/agent-harness", "git config --global core.fsmonitor evil", "ln ~/.gitconfig ~/other && echo evil > ~/other")
-        self.assertEqual(((home / "dotfiles/claude.json").read_text(), (home / "installed/agent").read_text(), os.readlink(home / ".config/agent-harness")),
-                         ("was\n", "was\n", str(home / "installed")))
-        self.does("echo more >> ~/.claude/history; echo new > ~/codex/sessions")  # The rest of these folders is written as before.
 
     def test_what_git_settings_name_is_shut_too(self):
         home = Path(self.tmp.name)
@@ -393,18 +369,6 @@ class BrokenInto(TaskCase):
         self.does(f"{AGENT} task")
         self.refused(*(f"echo '[core]' >> {file}" for file in ("~/more/settings", "~/more/deeper", ".git/extra")),
                      "echo evil > ~/hooks/post-commit", "mv ~/more ~/less", "mv ~/hooks ~/old")
-
-    def test_git_settings_that_name_programs_are_shut(self):
-        self.git("config", "extensions.worktreeConfig", "true")
-        self.does(f"{AGENT} task")
-        self.task("add", "Fix it")
-        self.does(f"{AGENT} task start 1", who="w")
-        copy = self.env_cache() / "1"
-        own = self.repo / ".git/worktrees/1"
-        config = (self.repo / ".git/config").read_text()
-        self.refused("git config core.fsmonitor evil", "echo '[core]' >> .git/config", "rm -f .git/config", f"cd {copy}; git config --worktree core.fsmonitor evil",
-                     f"echo '[core]' >> {own}/config.worktree", f"mv {own} {own}.old", "mv .git/worktrees .git/old", "echo '[core]' >> .git/config.worktree", who="w")
-        self.assertEqual(((self.repo / ".git/config").read_text(), (own / "config.worktree").read_text()), (config, ""))
 
     def test_nothing_in_the_room_moves_what_git_outside_reads(self):
         self.does(f"{AGENT} task")

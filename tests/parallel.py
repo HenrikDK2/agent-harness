@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Run every test in its own process, several at once: parallel.py [WORDS IN THE TEST NAME...]"""
 
+import ast
 from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
@@ -19,6 +20,17 @@ def names(suite):
         yield from names(each) if isinstance(each, unittest.TestSuite) else [each.id()]
 
 
+def twice(folder):
+    """A name that one class defines twice: Python keeps the later one, so the earlier one never runs."""
+    for file in sorted(folder.glob("*.py")):
+        for each in ast.walk(ast.parse(file.read_bytes(), str(file))):
+            if isinstance(each, ast.ClassDef):
+                defined = [item.name for item in each.body if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))]
+                defined += [target.id for item in each.body if isinstance(item, ast.Assign) for target in item.targets if isinstance(target, ast.Name)]
+                for name in sorted({name for name in defined if defined.count(name) > 1}):
+                    yield f"{file.name}: {each.name}.{name}"
+
+
 def run(name, limit=LIMIT):
     try:
         done = subprocess.run([sys.executable, "-B", "-m", "unittest", name], cwd=ROOT / "tests", capture_output=True, text=True, timeout=limit, env=ENV)
@@ -29,6 +41,9 @@ def run(name, limit=LIMIT):
 
 def main(words):
     sys.dont_write_bytecode = True
+    if doubled := list(twice(ROOT / "tests")):
+        print(f"FAIL defined twice in one class, so only the later one runs: {', '.join(doubled)}")
+        return 1
     found = [name for name in names(unittest.defaultTestLoader.discover(str(ROOT / "tests"))) if not words or any(word in name for word in words)]
     with ThreadPoolExecutor(os.cpu_count() or 4) as pool:
         results = list(pool.map(run, found))

@@ -62,14 +62,19 @@ fn unpack_stash(gitdir: &Path) {
 }
 
 /// Where it is kept whether the room can be made here: for this boot, and apart for each sandbox that this may run in.
-fn walls_note(folder: &Path) -> PathBuf {
-    let space = fs::metadata("/proc/self/ns/user").map(|found| found.ino()).unwrap_or_default();
-    folder.join(format!("agent-harness-walls-{space}"))
+/// All in one folder, which a room cannot write: a note there for another sandbox, or for one that gets its number
+/// later, would take the walls away from whoever runs in it.
+fn walls_notes(folder: &Path) -> PathBuf {
+    folder.join(NOTES)
 }
+
+/// The name of that folder. A mount of this name also says that a room made it (`who::walled`).
+pub(super) const NOTES: &str = "agent-harness-walls";
 
 /// Where this process keeps that.
 pub fn walls_file() -> PathBuf {
-    walls_note(&set("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|folder| folder.is_dir()).unwrap_or_else(own_caches))
+    let space = fs::metadata("/proc/self/ns/user").map(|found| found.ino()).unwrap_or_default();
+    walls_notes(&set("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|folder| folder.is_dir()).unwrap_or_else(own_caches)).join(space.to_string())
 }
 
 /// Whether this computer can make the room at all. Some clouds allow no namespaces, and there commands run without it:
@@ -146,11 +151,11 @@ pub(super) fn cover(gitdir: &Path, agent: &str, screen: &Screen) -> Result<(), S
     let caches = own_caches();
     fs::create_dir_all(gitdir.join("hooks")).map_err(|why| format!("hooks: {why}"))?;
     let here = std::env::current_dir().map_err(|why| format!("the folder: {why}"))?;
-    // Named after the namespace of whoever asks, so before this one gets its own.
     let runtime = set("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(|| format!("/run/user/{}", sys::uid()).into());
-    let notes: Vec<PathBuf> = [&runtime, &caches].into_iter().filter(|folder| folder.is_dir()).map(|folder| walls_note(folder)).collect();
-    for note in &notes {
-        let _ = OpenOptions::new().append(true).create(true).open(note);
+    // In the caches also where there are none yet: what is left of this room is known by this mount.
+    let notes: Vec<PathBuf> = [&runtime, &caches].into_iter().filter(|&folder| folder.is_dir() || *folder == caches).map(|folder| walls_notes(folder)).collect();
+    for folder in &notes {
+        let _ = fs::create_dir_all(folder);
     }
     unpack_stash(gitdir);
     let user = switches(gitdir);
@@ -182,6 +187,16 @@ pub(super) fn cover(gitdir: &Path, agent: &str, screen: &Screen) -> Result<(), S
     let _ = OpenOptions::new().append(true).create(true).open(gitdir.join("packed-refs"));
     let _ = fs::create_dir_all(gitdir.join("refs/replace"));
     shut.extend(["index", "packed-refs", "refs/replace"].map(|name| gitdir.join(name)));
+    // Main's reflog says what main was, and `main@{1}` is read from it: written, it would name a commit of the room's.
+    // HEAD is shut, so where it names main nothing is committed there, and its log tells of main too.
+    if let Ok(name) = file.strip_prefix(gitdir) {
+        let head = text(gitdir.join("HEAD")).trim().strip_prefix("ref: ").is_some_and(|to| Path::new(to) == name);
+        for log in [Some(gitdir.join("logs").join(name)), head.then(|| gitdir.join("logs/HEAD"))].into_iter().flatten() {
+            let _ = fs::create_dir_all(log.parent().unwrap_or(gitdir));
+            let _ = OpenOptions::new().append(true).create(true).open(&log);
+            shut.push(log);
+        }
+    }
     shut.extend(std::env::current_exe().ok());
     shut.extend(user);
     shut.extend(git.shut);

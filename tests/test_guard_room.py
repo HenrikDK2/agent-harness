@@ -16,7 +16,7 @@ class Guarded(TaskCase):
     def setUp(self):
         super().setUp()
         self.env = {name: value for name, value in self.env.items() if not name.startswith(("AGENT_", "CLAUDE", "CODEX", "T3CODE"))}
-        for note in Path(self.env["XDG_CACHE_HOME"]).glob("agent-harness-walls-*"):  # Here the walls are real.
+        for note in Path(self.env["XDG_CACHE_HOME"]).glob("agent-harness-walls/*"):  # Here the walls are real.
             note.unlink()
         self.task("add", "Fix it")  # The project now has tasks, so the hook takes its commands.
 

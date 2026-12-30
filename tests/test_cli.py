@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -248,7 +249,7 @@ class AgentCliTests(unittest.TestCase):
         sys.dont_write_bytecode = True
         loader.exec_module(ship)
 
-        def shipped(failing="", files=()):
+        def shipped(failing="", files=(), dead=""):
             steps = []
 
             def run(command, **_):
@@ -258,7 +259,7 @@ class AgentCliTests(unittest.TestCase):
             ship.subprocess = type("Faked", (), {"run": staticmethod(run)})
             ship.build = lambda copy, folder: steps.append("build") or list(files)
             ship.release = lambda sha, files: steps.append("release")
-            ship.activate = lambda sha, folder, program: steps.append("swap")
+            ship.activate = lambda sha, folder, program: steps.append("swap") or dead
             return ship.main(self.dir), steps
 
         (self.dir / "agent-harness.nix").write_text("harness = inputs.agent-harness; ln -s ${harness}/bin/agent\n")
@@ -274,11 +275,39 @@ class AgentCliTests(unittest.TestCase):
         program.write_bytes(b"panicked at /cargo/registry/src/lib.rs")
         said, steps = shipped(files=[program])
         self.assertIsNone(said)
-        order = ["sh tests/build", "tests/check-harness", "build", "bin/agent harness check .", "release", f"git push origin {'a' * 40}:refs/heads/main", "swap"]
+        tag, main = f"git push origin {'a' * 40}:refs/tags/build-{'a' * 12}", f"git push origin {'a' * 40}:refs/heads/main"
+        order = ["sh tests/build", "tests/check-harness", "build", "bin/agent harness check .", tag, "swap", "release", main]
         self.assertEqual([each for each in steps if each in order], order)
         self.assertNotIn("nix flake update agent-harness --refresh", steps)
         (self.dir / "agent-harness.nix").write_text('(import "${inputs.agent-harness}/package.nix" { inherit pkgs; }).program\n')
         self.assertIn("nix flake update agent-harness --refresh", shipped()[1])
+        said, steps = shipped(dead="`agent task init` ended with 1")
+        self.assertIn("the old version is live again", said)
+        self.assertIn("agent task init", said)
+        self.assertEqual([each for each in steps if each in ("release", main) or "flake" in each], [])
+
+    def test_ship_tries_the_live_program_and_takes_a_dead_one_back(self):
+        loader = importlib.machinery.SourceFileLoader("ship", str(ROOT / "tests/ship"))
+        ship = importlib.util.module_from_spec(importlib.util.spec_from_loader("ship", loader))
+        sys.dont_write_bytecode = True
+        loader.exec_module(ship)
+        env = {"HOME": str(self.dir), "XDG_CACHE_HOME": str(self.dir / "cache"), "XDG_RUNTIME_DIR": ""}
+        boxes = [[], ship.BOX] if subprocess.run([*ship.BOX, "true"], capture_output=True).returncode == 0 else [[]]
+        with unittest.mock.patch.dict(os.environ, env):
+            self.addCleanup(lambda: unittest.mock.patch.dict(os.environ, env)(ship.end_daemon)())
+            for box in boxes:
+                self.assertIsNone(ship.trial(ROOT / "bin/agent", box))
+            dead = self.dir / "dead"
+            dead.write_text("#!/bin/sh\necho the command that could run this has ended >&2\nexit 1\n")
+            dead.chmod(0o755)
+            self.assertIn("`agent task init` ended with 1: the command", ship.trial(dead, []))
+        swapped = []
+        ship.swap = lambda *to: swapped.append(to)
+        for failed, order in (("", ["new"]), ("it failed", ["new", "old"])):
+            ship.trial = lambda program, box: failed
+            swapped.clear()
+            self.assertEqual(ship.tried(("new",), ("old",)) or "", failed)
+            self.assertEqual(swapped, [(each,) for each in order])
 
     def test_the_release_source_holds_all_the_program_carries(self):
         held = [ROOT / each for each in re.search(r"fileset\.unions \[([^\]]*)\]", (ROOT / "package.nix").read_text())[1].split()]

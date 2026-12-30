@@ -21,7 +21,7 @@ class Waste(TaskCase):
         self.env["PATH"] = f"{tools}:{self.env['PATH']}"
 
     def walled(self):
-        for note in Path(self.env["XDG_CACHE_HOME"]).glob("agent-harness-walls-*"):
+        for note in Path(self.env["XDG_CACHE_HOME"]).glob("agent-harness-walls/*"):
             note.unlink()
 
     def hook(self, command, cwd, who="w1"):
