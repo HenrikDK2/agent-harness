@@ -84,6 +84,9 @@ fn doctor() -> i32 {
     println!("bin/agent:    {}", if runs { "ok" } else { "NOT EXECUTABLE" });
     println!("PATH agent:   {}", on_path("agent").map_or_else(|| "(not on PATH)".into(), |file| file.display().to_string()));
     println!("ripgrep:      {}", on_path("rg").map_or_else(|| "(missing; using grep/find fallback)".into(), |file| file.display().to_string()));
+    // Inside a room they are there, and no second one can be tried.
+    let walls = std::env::var_os("AGENT_ROOM").is_some() || crate::room::walls();
+    println!("walls:        {}", if walls { "ok" } else { "none: this computer cannot make them, so commands run without them" });
     if let Ok(caller) = crate::task::Caller::own() {
         let found = crate::task::problems::problems(&caller);
         println!("problems:     {}", if found.is_empty() { "none" } else { "" });

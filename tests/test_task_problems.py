@@ -19,6 +19,7 @@ class Problems(TaskCase):
         super().setUp()
         self.home = self.repo.parent
         self.env = {name: value for name, value in self.env.items() if name not in ("AGENT_ID", "CODEX_HOME")}
+        self.env["DISPLAY"] = ":0"  # A screen to protect, also where the tests run without one: missing walls are told there.
         self.state = self.home / ".local/state/agent-harness/problems.json"
 
     def codex(self, trusted):
@@ -195,9 +196,12 @@ class Problems(TaskCase):
         note = f"cache/agent-harness-walls-{os.stat('/proc/self/ns/user').st_ino}"
         self.assertEqual(json.loads(self.state.read_text())["told"]["walls"], str(self.home / note))  # Where `walls` itself looks.
         boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+        worked = self.home / ".local/state/agent-harness/walls-worked"
+        self.assertFalse(worked.exists())
         for can, news in (("yes", False), ("no", True)):
             self.write(note, f"{boot} {can}\n", self.home)
             self.assertEqual("No walls" in self.task(who="lead"), news)
+        self.assertTrue(worked.exists())  # Kept: from now on they are missed also where there is no screen (tests/plain-box).
         self.env.update(AGENT_ROOM="door", AGENT_ROOM_PATHS="/nowhere:/nowhere")  # Inside a room, another cannot be tried, and there is no need.
         self.assertNotIn("agent task reported", self.task(who="lead"))
 

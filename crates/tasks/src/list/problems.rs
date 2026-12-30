@@ -240,7 +240,7 @@ pub fn problems(caller: &Caller) -> Vec<Problem> {
         add("t3", "Threads are not named or cleared away", &wrong, "Nothing to do but pass this on to whoever looks after the harness. It tries again by itself once a day.".into());
     }
     // Inside a room they are there, and no second one can be tried.
-    if caller.var_os("AGENT_ROOM").is_none() && !crate::room::walls() {
+    if caller.var_os("AGENT_ROOM").is_none() && crate::room::walls_missed() {
         add("walls", "No walls around agents", "This computer cannot wall agents off, so their commands can reach your screen and the main copy of your projects.",
             "Nothing to do but pass this on to whoever looks after the harness.".into());
     }

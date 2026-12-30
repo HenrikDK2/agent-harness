@@ -75,6 +75,41 @@ pub fn walls_file() -> PathBuf {
 /// Whether this computer can make the room at all. Some clouds allow no namespaces, and there commands run without it:
 /// never stop all agents.
 pub fn walls() -> bool {
+    let can = can_now();
+    if can {
+        remember();
+    }
+    can
+}
+
+/// Unlike the note above, kept for good: this computer made the room once.
+fn worked_file() -> PathBuf {
+    PathBuf::from(set("HOME").unwrap_or_else(|| "/".into())).join(".local/state/agent-harness/walls-worked")
+}
+
+fn remember() {
+    let file = worked_file();
+    if !file.exists() {
+        let _ = fs::create_dir_all(file.parent().unwrap_or(Path::new("/")));
+        let _ = fs::write(&file, "");
+    }
+}
+
+/// Whether there is a screen here that a command without walls could reach: one this process is told of, or one that
+/// runs, as a command without walls is told of none.
+fn screen() -> bool {
+    let runtime = set("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(|| format!("/run/user/{}", sys::uid()).into());
+    let has = |folder: &Path, begins: &str| fs::read_dir(folder).into_iter().flatten().flatten().any(|each| each.file_name().as_bytes().starts_with(begins.as_bytes()));
+    set("DISPLAY").is_some() || set("WAYLAND_DISPLAY").is_some() || has(&runtime, "wayland-") || has(Path::new("/tmp/.X11-unix"), "X")
+}
+
+/// Missing walls are worth a warning where they worked before, or where there is a screen to protect. A cloud's container
+/// that never had them has neither, and nobody can repair it there.
+pub fn walls_missed() -> bool {
+    !walls() && (worked_file().exists() || screen())
+}
+
+fn can_now() -> bool {
     let note = walls_file();
     let folder = note.parent().map(Path::to_path_buf).unwrap_or_default();
     let boot = text("/proc/sys/kernel/random/boot_id").trim().to_string();

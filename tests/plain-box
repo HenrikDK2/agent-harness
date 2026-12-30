@@ -1,14 +1,19 @@
 #!/usr/bin/env python3
 """The program where it gets no help: tests/plain-box [AGENT]
-A container with git, a static shell and AGENT alone: no user namespaces, no Python, no systemd, no rg, and a read-only home.
+A cloud machine that gives nothing: git, a static shell, no user namespaces, no screen, no Python, no systemd, no rg. AGENT
+gets there as on any cloud machine, by cloud-setup.sh from a folder that stands for the release, and then the home is shut.
 It is made with bubblewrap, which nix fetches, as no container tool is needed for it."""
 
 import argparse
+import hashlib
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
+
+ROOT = Path(__file__).resolve().parent.parent
 
 # Run by the shell in the box. `is CODE TEXT COMMAND...` runs a command and looks at how it ends and what it says.
 INSIDE = r'''
@@ -53,40 +58,61 @@ is 0 "Added task 1" agent task add "A word in a.txt" --as small
 is 0 "A word in a.txt" agent task show
 is 2 "forced push" guard "git push -f"
 is 0 "" agent harness check .
-is 0 "" agent harness doctor
+is 0 "AGENTS.md:    ok" agent harness doctor
+is 0 "walls:        none" agent harness doctor
+# Nobody can repair it here, so it is no problem and the lead is not told to warn the user.
+is 0 "problems:     none" agent harness doctor
+unwarned() {
+    said=$(T3CODE_THREAD_ID=lead agent task 2>&1) || return
+    case $said in *wall*) echo "$said"; return 1 ;; esac
+}
+is 0 "" unwarned
+# It is one where there is a screen to protect, or where the walls were there before.
+is 0 "cannot wall agents off" env DISPLAY=:0 agent harness doctor
+mkdir -p /tmp/had/.local/state/agent-harness && : >/tmp/had/.local/state/agent-harness/walls-worked
+is 0 "cannot wall agents off" env HOME=/tmp/had XDG_CONFIG_HOME=/home/u/.config agent harness doctor
 exit $failed
 '''
 
 
 def built(*packages):
-    """The store paths of these packages, and of all that they need."""
+    """The store paths of these packages (NAME or NAME^OUTPUT), and of all that they need."""
     out = lambda *command: subprocess.run(command, check=True, capture_output=True, text=True).stdout.split()
-    paths = [out("nix", "build", "--no-link", "--print-out-paths", f"nixpkgs#{name}^out")[0] for name in packages]
+    paths = [out("nix", "build", "--no-link", "--print-out-paths", f"nixpkgs#{name}" if "^" in name else f"nixpkgs#{name}^out")[0] for name in packages]
     return paths, out("nix-store", "-qR", *paths)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("agent", nargs="?", type=Path, default=Path(__file__).resolve().parent.parent / "bin/agent")
-    args = parser.parse_args()
-    agent = args.agent.resolve(strict=True)
+    parser.add_argument("agent", nargs="?", type=Path, default=ROOT / "bin/agent")
+    agent = parser.parse_args().agent.resolve(strict=True)
     (bwrap,), _ = built("bubblewrap")
-    paths, needed = built("gitMinimal", "pkgsStatic.busybox")
-    git, shell = paths[0], paths[1]
+    (git, shell), needed = built("gitMinimal", "pkgsStatic.busybox")
+    (curl,), for_curl = built("curl^bin")
     with tempfile.TemporaryDirectory(prefix="plain-box-") as folder:
-        work, home = Path(folder) / "work", Path(folder) / "home"
-        work.mkdir()
-        home.mkdir()
-        box = [f"{bwrap}/bin/bwrap", "--unshare-all", "--unshare-user", "--disable-userns", "--die-with-parent", "--new-session", "--clearenv",
-               "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--bind", str(work), "/work", "--ro-bind", str(home), "/home/u",
-               "--symlink", f"{shell}/bin/sh", "/bin/sh", "--symlink", f"{shell}/bin/env", "/usr/bin/env"]
-        for path in needed:
-            box += ["--ro-bind", path, path]
-        box += ["--ro-bind", str(agent), "/opt/bin/agent"]
-        for name, value in {"HOME": "/home/u", "PATH": ":".join(["/opt/bin", f"{git}/bin", f"{shell}/bin"]),
-                            "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}.items():
-            box += ["--setenv", name, value]
-        return subprocess.run([*box, f"{shell}/bin/sh", "-c", INSIDE], timeout=600).returncode
+        work, home, release = (Path(folder) / name for name in ("work", "home", "release"))
+        for each in (work, home, release):
+            each.mkdir()
+        name = f"agent-{os.uname().machine}-linux"
+        shutil.copyfile(agent, release / name)
+        (release / f"{name}.sha256").write_text(f"{hashlib.sha256(agent.read_bytes()).hexdigest()}  {name}\n")
+
+        def box(home_is, paths, tools, more, *command):
+            words = [f"{bwrap}/bin/bwrap", "--unshare-all", "--unshare-user", "--disable-userns", "--die-with-parent", "--new-session", "--clearenv",
+                     "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--bind", str(work), "/work", home_is, str(home), "/home/u",
+                     "--symlink", f"{shell}/bin/sh", "/bin/sh", "--symlink", f"{shell}/bin/env", "/usr/bin/env", *more]
+            for path in paths:
+                words += ["--ro-bind", path, path]
+            for key, value in {"HOME": "/home/u", "PATH": ":".join(["/home/u/.local/bin", f"{git}/bin", f"{shell}/bin", *tools]),
+                               "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}.items():
+                words += ["--setenv", key, value]
+            return subprocess.run([*words, f"{shell}/bin/sh", *command], timeout=600).returncode
+
+        setup = ["--ro-bind", str(release), "/release", "--ro-bind", str(ROOT / "cloud-setup.sh"), "/cloud-setup.sh", "--setenv", "HARNESS_RELEASE", "file:///release"]
+        if box("--bind", sorted({*needed, *for_curl}), [f"{curl}/bin"], setup, "/cloud-setup.sh"):
+            print("FAIL: cloud-setup.sh")
+            return 1
+        return box("--ro-bind", needed, [], [], "-c", INSIDE)
 
 
 if __name__ == "__main__":
