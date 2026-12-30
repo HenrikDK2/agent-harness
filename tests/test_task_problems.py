@@ -66,6 +66,34 @@ class Problems(TaskCase):
         self.assertIn("Harness: No walls around agents", self.task(who="lead"))
         self.task("reported", "walls", who="lead")
         self.assertNotIn("Harness:", self.task(who="lead"))
+        note = f"cache/agent-harness-walls-{os.stat('/proc/self/ns/user').st_ino}"
+        self.assertEqual(json.loads(self.state.read_text())["told"]["walls"], str(self.home / note))  # Where `walls` itself looks.
+        boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+        for can, news in (("yes", False), ("no", True)):
+            self.write(note, f"{boot} {can}\n", self.home)
+            self.assertEqual("Harness: No walls" in self.task(who="lead"), news)
+        self.env.update(AGENT_ROOM="door", AGENT_ROOM_PATHS="/nowhere:/nowhere")  # Inside a room, another cannot be tried, and there is no need.
+        self.assertNotIn("Harness:", self.task(who="lead"))
+
+    def test_a_codex_that_asks_is_told_apart_and_once(self):
+        self.codex(trusted=True)
+        note = self.home / "cache/agent-harness/codex-asks"
+        hook = lambda policy: subprocess.run([AGENT, "harness", "guard"], env=self.env, cwd=self.repo, capture_output=True, text=True, input=json.dumps(
+            {"session_id": "s", "turn_id": "t", "cwd": str(self.repo), "tool_name": "Bash", "tool_input": {"command": "true"}, "permission_mode": policy}))
+        self.task("add", "Fix it")  # So the hook takes the project's commands.
+        hook("default")
+        said = self.task(who="lead")
+        for part in ("Harness: Codex asks about commands", "Run Codex without such questions", "danger-full-access -a never", "agent task reported codex-asks"):
+            self.assertIn(part, said)
+        self.assertNotIn("trust the hook", said)
+        self.task("reported", "codex-asks", who="lead")
+        os.utime(note, (0, 0))  # The hour is over, and nothing shows that Codex stopped asking.
+        self.assertNotIn("Harness:", self.task(who="lead"))
+        hook("default")
+        self.assertNotIn("Harness:", self.task(who="lead"))
+        hook("bypassPermissions")  # It worked inside the walls.
+        hook("default")
+        self.assertIn("Harness: Codex asks about commands", self.task(who="lead"))
 
     def test_a_worker_sees_nothing(self):
         self.task("add", "Change a")

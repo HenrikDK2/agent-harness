@@ -77,7 +77,7 @@ class Manager(TaskCase):
     def test_only_a_provider_with_a_guard_is_named(self):
         home = self.repo.parent
         known = {name: {"week": week, "hours": None} for name, week in (("Claude", 10), ("Codex", 90), ("Google", 80))}
-        with mock.patch.dict(os.environ, {"HOME": str(home), "CODEX_HOME": str(home / ".codex")}):
+        with mock.patch.dict(os.environ, {"HOME": str(home), "CODEX_HOME": str(home / ".codex"), "XDG_CACHE_HOME": str(home / "cache")}):
             self.assertEqual(usage.best(known), "")
             self.write(".claude/settings.json", '{"hooks": "agent harness guard"}', home)
             self.write(".codex/hooks.json", json.dumps({"hooks": {"PreToolUse": [{"hooks": [{"command": "agent harness guard"}]}]}}), home)

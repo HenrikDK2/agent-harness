@@ -13,6 +13,7 @@ import traceback
 
 sys.path.append(str(Path(__file__).resolve().parent.parent))
 import closed
+from harness import NEVER_ASKS
 from repo import Stop
 import usage
 
@@ -79,7 +80,11 @@ def problems(state=None):
     state = read() if state is None else state
     found = []
     for name, app in APPS.items():
-        if not (Path.home() / usage.ASKED[name][1]).exists() or usage.guarded(name):
+        if not (Path.home() / usage.ASKED[name][1]).exists() or not (why := usage.unguarded(name)):
+            continue
+        if why == "asks":
+            found.append(("codex-asks", "Codex asks about commands", "Codex was started so that it asks about commands, so it can run nothing in a project that uses the harness.",
+                          f"{NEVER_ASKS[0].upper()}{NEVER_ASKS[1:]}."))
             continue
         todo = "Run `agent harness hooks` in a terminal, then close the app and open it again."
         if name == "Codex":
@@ -89,7 +94,7 @@ def problems(state=None):
                 todo = "Run `agent harness hooks` in a terminal. Then open Codex, type /hooks, and trust the hook."
         found.append((f"hook-{name.lower()}", f"{app} is not guarded",
                       f"{app} does not run the harness's safety check, so its agents are not guarded and get no work from the harness.", todo))
-    if not closed.walls():
+    if "AGENT_ROOM" not in os.environ and not closed.walls():  # Inside a room they are there, and no second one can be tried.
         found.append(("walls", "No walls around agents", "This computer cannot wall agents off, so their commands can reach your screen and the main copy of your projects.",
                       "Nothing to do but pass this on to whoever looks after the harness."))
     if any(sum(time.time() - at < DAY for at in cuts.values()) > 1 for cuts in state.get("cuts", {}).values()):
@@ -106,7 +111,14 @@ def problems(state=None):
 
 def place(key):
     """Walls can be there in one sandbox and not in another, so only the one that missed them can say that they are back."""
-    return closed.walls_note() if key == "walls" else ""
+    return closed.walls_note(closed.walls_folder()) if key == "walls" else ""
+
+
+def forget(key):
+    """For what only the one who saw it end can say: an hour without a refusal does not mean that Codex stopped asking."""
+    if key in read().get("told", {}):
+        with noted() as state:
+            state["told"].pop(key, None)
 
 
 def step(repo, who):
@@ -120,8 +132,9 @@ def step(repo, who):
         present = {each[0] for each in found}
         for key in [*told, *claims]:
             if key not in present and not key.startswith("crash-") and told.get(key, "") in ("", place(key)):  # It went away, so next time it is news.
-                told.pop(key, None)
                 claims.pop(key, None)
+                if key != "codex-asks":  # See `forget`.
+                    told.pop(key, None)
         for key, title, wrong, todo in found:
             holder, since = claims.get(key, (who, 0))
             if key in told or holder != who and time.time() - since < HELD:

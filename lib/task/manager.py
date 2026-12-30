@@ -524,7 +524,8 @@ def manage(repo, args):
         if not os.environ.get("AGENT_ID"):
             steps += problems.step(repo, me(book).partition(":")[0])
     except Exception as why:
-        problems.crashed("", why)
+        with contextlib.suppress(Exception):  # Also the note of it may fail, as on a full disk.
+            problems.crashed("", why)
     counts = [f"{states.count(state)} {state}" for state in ("running", "queued", "building", "judging", "open", "asking", "held", "accepted") if state in states]
     if not any(state not in ("accepted", "dropped") for state in states):
         print(f"\nHow each kind of work is done differs, so you choose the KIND:\n{menu()}")

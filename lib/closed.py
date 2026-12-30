@@ -211,10 +211,15 @@ def walls_note(folder):
     return f"{folder}/agent-harness-walls-{os.stat('/proc/self/ns/user').st_ino}"
 
 
+def walls_folder():
+    """Where `walls` keeps its note here."""
+    folder = os.environ.get("XDG_RUNTIME_DIR", "")
+    return folder if os.path.isdir(folder) else CACHES
+
+
 def walls():
     """Whether this computer can make the room at all. Some clouds allow no namespaces, and there commands run without it: never stop all agents."""
-    folder = os.environ.get("XDG_RUNTIME_DIR", "")
-    note, boot = walls_note(folder if os.path.isdir(folder) else CACHES), read("/proc/sys/kernel/random/boot_id").strip()
+    note, boot = walls_note(walls_folder()), read("/proc/sys/kernel/random/boot_id").strip()
     if (known := read(note).split())[:1] == [boot]:
         return known[1:] == ["yes"]
     child = os.fork()

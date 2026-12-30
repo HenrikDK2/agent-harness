@@ -14,6 +14,7 @@ commands:
   agent harness hooks                                       put the hooks into Claude Code
 """
 
+NEVER_ASKS = "run Codex without such questions (T3 Code with full access, or `codex -s danger-full-access -a never`)"
 # Paths a command names: absolute ones, under the home folder, and where `cd` or `-C` goes.
 _NAMED_RE = re.compile(r"""(?<![\w./~$}-])(?:/|~/|\$\{?HOME\}?/)[^\s'"`;|&<>()=:,]*|(?:(?<=\bcd )|(?<= -C ))[^\s'"`;|&<>()$~/-][^\s'"`;|&<>()]*""")
 _GUARD_FIND_CMDS = frozenset({"grep", "egrep", "fgrep", "rg", "ag", "ack"})
@@ -184,8 +185,7 @@ def _cmd_guard(args):
             asks = asks and not _codex_never_asks(said)
             _note_codex_asks(asks)
             if asks:
-                return deny("Not run: Codex may ask the user about a command here, which this project's walls would swallow, so run Codex without "
-                            "such questions (T3 Code with full access, or `codex -s danger-full-access -a never`).")
+                return deny(f"Not run: Codex may ask the user about a command here, which this project's walls would swallow, so {NEVER_ASKS}.")
         room = shlex.join([os.path.join(_harness_root(), "bin/agent"), "room", "run", gitdir, agent, command])
         # The room is a process of its own: the names of this shell go in on file 3, and the folder it ended in comes back on file 4.
         # Nothing here may look dangerous to an app: it removes nothing and writes over nothing.
@@ -233,9 +233,13 @@ def _note_codex_asks(asks):
         if asks:
             note.parent.mkdir(parents=True, exist_ok=True)
             note.touch()
-        else:
-            note.unlink(missing_ok=True)
-    except OSError:
+        elif note.exists():
+            note.unlink()
+            # It works inside the walls again, so if it asks another time, the user hears of it again.
+            sys.path[:0] = [os.path.join(_harness_root(), "lib"), os.path.join(_harness_root(), "lib", "task")]
+            import problems
+            problems.forget("codex-asks")
+    except Exception:  # Only a note: the command runs all the same.
         pass
 
 
