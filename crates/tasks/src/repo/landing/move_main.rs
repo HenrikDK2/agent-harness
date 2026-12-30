@@ -207,7 +207,7 @@ pub fn finish(repo: &Repo, was: &Value, path: &Path, message: &str, shown: &Valu
         let head = if head.is_empty() { git(caller, &["rev-parse", "HEAD"], path)? } else { head.to_string() };
         release(repo, &mut task)?;
         if repairing(book, &task) {
-            book["known"] = json!({}); // What it repaired must not pass as an old problem when it comes back.
+            repo.note_known(&json!({}))?; // What it repaired must not pass as an old problem when it comes back.
         }
         let changed: Vec<String> = files.iter().cloned().collect();
         let changes_checks: BTreeSet<String> = checking_files(repo, &changed)?.into_iter().collect();

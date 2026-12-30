@@ -1,5 +1,6 @@
 """A failing main: a run that broke off is no measure, and its repair says what is broken."""
 
+import json
 import time
 
 from task_case import TaskCase
@@ -25,7 +26,8 @@ class BrokenOffTests(TaskCase):
         return self.task("done", "1", "x", cwd=self.slot, who="w1", code=code)
 
     def known(self):
-        return " ".join(self.book()["known"].get("problems", {}))
+        held = self.repo / ".git/agent/known.json"
+        return " ".join(json.loads(held.read_text()).get("problems", {})) if held.exists() else ""
 
     def test_main_breaks_off_once(self):
         self.checked(f"test -f once || {{ : > once; {DIES}; }}")

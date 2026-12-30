@@ -83,7 +83,7 @@ fn faults(repo: &Repo, book: &Value) -> Result<Vec<(&'static str, String)>> {
         found.push(("no check", format!("This project has no check, so nothing is tested. Find how it is tested, and put that command in {CONFIG}.")));
     }
     if let Some(first) = of("main fails").last() {
-        let what = match sorts(&book["known"]["problems"]) {
+        let what = match sorts(&repo.known(book)["problems"]) {
             Some(counts) => format!("{counts}. All of them: {}", repo.home.join(MAIN_PROBLEMS).display()),
             None => format!("First: {}", first.text("text")),
         };

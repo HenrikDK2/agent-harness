@@ -39,7 +39,8 @@ class TroubleTests(TaskCase):
             self.kept = self.one()
         self.write("on-main", f"{first}{main}\n", home)
         self.write("in-copy", f"{first}{ours}\n", home)
-        self.book(lambda book: (book.pop("known", None), book.pop("events", None), book["tasks"].__setitem__(0, self.kept)))
+        (self.repo / ".git/agent/known.json").unlink(missing_ok=True)
+        self.book(lambda book: (book.pop("events", None), book["tasks"].__setitem__(0, self.kept)))
         return self.task("done", "1", "x", cwd=self.slot, who="w1", code=1)
 
     def reported(self, main, ours):
@@ -991,7 +992,7 @@ class TroubleTests(TaskCase):
         for text in "abc":
             self.write("a.txt", text, slot)
             self.write(".agent.toml", f'check = "true {text}"\n', slot)
-            self.book(lambda book: book["known"].clear())
+            (self.repo / ".git/agent/known.json").unlink(missing_ok=True)
             self.task("done", "1", "x", cwd=slot, who="w1", code=None)
             if self.one()["state"] != "running":
                 break
@@ -1015,7 +1016,7 @@ class TroubleTests(TaskCase):
         self.assertEqual(compared(), 2)
         self.book(lambda book: next(each for each in book["tasks"] if each["id"] == 4).update(fault="main fails"))
         self.finish(4, "w4", "again\n", file="b.txt")
-        self.assertEqual(self.book()["known"], {})  # A repair landed, so what it repaired is no old problem any more.
+        self.assertEqual(json.loads((self.repo / ".git/agent/known.json").read_text()), {})  # A repair landed, so what it repaired is no old problem any more.
 
     def test_a_link_among_live_files_stays_a_link(self):
         self.write("content/song.txt", "la\n")

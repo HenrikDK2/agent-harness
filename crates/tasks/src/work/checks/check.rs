@@ -26,7 +26,7 @@ fn known_problems(repo: &Repo, book: &Value, files: &[String], base: &str) -> Re
     let caller = repo.caller;
     let mut fits: BTreeMap<String, bool> = BTreeMap::from([(base.to_string(), true)]);
     let mut known = Map::new();
-    for (key, entry) in book["known"]["problems"].as_object().into_iter().flatten() {
+    for (key, entry) in repo.known(book)["problems"].as_object().into_iter().flatten() {
         let at = entry[3].as_str().unwrap_or("");
         if !fits.contains_key(at) {
             let mut fit = false;
@@ -188,7 +188,7 @@ pub fn check(repo: &Repo, task: &Value, files: &[String], cwd: &Path, base: &str
         if !named || crashed || code == TIMED_OUT || CANNOT_RUN.contains(&code) || !added(&ours, &known).is_empty() {
             return Ok(false);
         }
-        remark(repo, task, &format!("{nothing_new}{}", differs(book["known"]["code"].as_i64())), false)?;
+        remark(repo, task, &format!("{nothing_new}{}", differs(repo.known(&book)["code"].as_i64())), false)?;
         Ok(true)
     };
 
@@ -290,8 +290,10 @@ pub fn check(repo: &Repo, task: &Value, files: &[String], cwd: &Path, base: &str
             let first = firsts(&theirs).next().map_or_else(|| copies::tail(&text_main, 1), String::from);
             let listed = repo.change(|book| {
                 repo::event(book, "main fails", json!({"text": repo::short(&first, 200)}));
-                note_main(&mut book["known"], code_main, &theirs, base);
-                Ok(book["known"]["problems"].as_object().into_iter().flatten().flat_map(|(_, entry)| strings(&entry[2])).collect::<Vec<_>>())
+                let mut known = repo.known(book);
+                note_main(&mut known, code_main, &theirs, base);
+                repo.note_known(&known)?;
+                Ok(known["problems"].as_object().into_iter().flatten().flat_map(|(_, entry)| strings(&entry[2])).collect::<Vec<_>>())
             })?;
             // All of it, for whoever repairs main.
             fs::write(repo.home.join(MAIN_PROBLEMS), listed.join("\n") + "\n")?;
