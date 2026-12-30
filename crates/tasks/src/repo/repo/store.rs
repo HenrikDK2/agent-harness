@@ -330,7 +330,7 @@ impl<'c> Repo<'c> {
 
     fn save(&self, book: &mut Value) -> Result<()> {
         if let Some(events) = book.get_mut("events").and_then(Value::as_array_mut) {
-            events.drain(..events.len().saturating_sub(400));
+            events.drain(..events.len().saturating_sub(1000));
         }
         let fresh = self.file.with_extension("new");
         let mut out = File::create(&fresh)?;

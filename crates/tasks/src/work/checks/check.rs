@@ -163,7 +163,7 @@ pub fn check(repo: &Repo, task: &Value, files: &[String], cwd: &Path, base: &str
             if code == 0 && book.list("events").iter().any(|each| each.str("kind") == "check" && each.str("state") == state && each.is("code")) {
                 repo::event(book, "flaky", json!({}));
             }
-            repo::event(book, "check", json!({"seconds": took, "code": code, "state": state}));
+            repo::event(book, "check", json!({"seconds": took, "code": code, "state": state, "task": task.id()}));
             Ok(())
         })?;
         Ok((code, text))
@@ -246,11 +246,16 @@ pub fn check(repo: &Repo, task: &Value, files: &[String], cwd: &Path, base: &str
         let own = || trouble().any(|(shared, line)| !shared && elsewhere(line));
         code_main != 0 && code_main != TIMED_OUT && blamed.iter().any(|line| elsewhere(line)) && (none_shared() || own() && blamed.iter().any(|line| untouched(line)))
     };
+    let began = repo::now();
     let (mut code_main, mut text_main, mut theirs) = of_main()?;
     if astray(code_main, &theirs) {
         (code_main, text_main, theirs) = of_main()?;
     }
     drop(held);
+    repo.change(|book| {
+        repo::event(book, "main checked", json!({"task": task.id(), "seconds": repo::now() - began}));
+        Ok(())
+    })?;
     let broke = astray(code_main, &theirs);
     let mut new = added(&ours, &theirs);
     if broke && !repair {
