@@ -2,12 +2,13 @@
 
 import contextlib
 from itertools import islice
+import os
 from pathlib import Path
 import re
 from shlex import quote
 
 from builder import hand_in
-from checks import LONG, keep_pictures, last_proof, rewritten, same_again, stop_orphan, take_proof, tell_made, usual_seconds
+from checks import LONG, TIMED_OUT, keep_pictures, last_proof, rewritten, same_again, stop_orphan, take_proof, tell_made, usual_seconds
 from copies import ignored, last_sign, origin, own_branch, prepare, release, set_apart, settle, tidy, with_live_files
 from landing import blobs, bring_in_main, commit_copy, finish, heard, land, landed, live_edits, live_files, unnamed
 from real import not_to_match, shown as pictures_of
@@ -137,6 +138,9 @@ def start(repo, args):
     with repo.book() as book:
         task = find(book, args.id)
         key, failed, tries = task["id"], failures(task), len(task["tries"])
+        if me(book) and book.get("manager", me(book)) != me(book) and not os.environ.get("AGENT_DOOR"):  # Its commands run open.
+            fix = "The user opens Codex once and trusts its hook with /hooks." if os.environ.get("CODEX_THREAD_ID") else "The user runs `agent harness hooks` and starts the app again."
+            raise Stop(f"Not started: the harness's hook did not put this command into the closed room, so nothing would keep you out of main. {fix}")
         if other := next((each for each in book["tasks"] if each["state"] == "running" and each is not task
                           and me(book) and each["tries"][-1]["who"] == me(book)), None):
             raise Stop(f"Your ID already has task {other['id']}. Did you not start that one? Then all agents here share one ID. Say so once, and start again: "
@@ -301,10 +305,19 @@ def once(repo, args):
     if task["before"] is not None and (same := same_again(repo, task, path)):
         print(f"Nothing changed since the last run, so it was not run again. It took {same['seconds']:.0f} s and said:\nexit {same['shown']['code']}\n{same['shown']['text']}")
         return True
-    if last and last["seconds"] >= LONG and task["tries"][-1].get("full") and not flow(task)["stages"]:
-        raise Stop(f"Not run. The whole run takes {last['seconds'] / 60:.0f} min, and this try had its one. Work through ALL that it listed first, each thing tried alone with the smallest command that shows it (one test, one crate, one page). "
-                   f"Its list is still here: {repo.home / 'logs' / str(task['id'])}-now.log and -before.log. All of it right? Then agent task done {args.id} \"WHAT CHANGED\", which runs the whole once more by itself.")
+    if last and last["seconds"] >= LONG and had_its_one(task):
+        raise Stop(f"Not run. The whole run takes {last['seconds'] / 60:.0f} min, and this try had its one. {work_through(repo, task, args)}")
     return False
+
+
+def had_its_one(task):
+    """A try gets one long run, however the command is written."""
+    return bool(task["tries"][-1].get("full")) and not flow(task)["stages"]
+
+
+def work_through(repo, task, args):
+    return ("Work through ALL that it listed first, each thing tried alone with the smallest command that shows it (one test, one crate, one page). "
+            f"Its list is still here: {repo.home / 'logs' / str(task['id'])}-now.log and -before.log. All of it right? Then agent task done {args.id} \"WHAT CHANGED\", which runs the whole once more by itself.")
 
 
 def proof(repo, args):
@@ -325,6 +338,7 @@ def proof(repo, args):
         if not task["proof"]:
             raise Stop(f'Say how to see it: agent task proof {task["id"]} "COMMAND"')
         first = task["before"] is None and task["state"] in ("running", "open")
+        cut = LONG if running and had_its_one(task) else 0
     # Never where people work, as a proof may write files. A worker's runs in its copy with the live edits on top, as it will be on main.
     late, live, folder = first and bool(task["landed"]), [], repo.slot(task["slot"]) if running else repo.slots / "base"
     if running:
@@ -338,11 +352,14 @@ def proof(repo, args):
             prepare(repo, folder, repo.main, keep=False)
         with with_live_files(repo, folder, live):
             before = set(dirty(folder))
-            shown = {**take_proof(repo, task, folder, "before" if first else "now"), "late": late, "live": live[:10] if first else []}
+            shown = {**take_proof(repo, task, folder, "before" if first else "now", cut=cut), "late": late, "live": live[:10] if first else []}
         if running and (wrote := rewritten(folder, before)):
             print(f"The proof rewrote {', '.join(wrote[:20])}. Your files are as before, the new versions are in {set_apart(repo, task, folder, wrote)}")
+    if cut and shown["code"] == TIMED_OUT:
+        print(f"{shown['text']}\nStopped: this try had its one long run. {work_through(repo, task, args)}")
+        sys.exit(TIMED_OUT)
     with repo.book() as book:
-        if running and not first and last_proof(repo, task).get("seconds", 0) >= LONG:
+        if running and last_proof(repo, task).get("seconds", 0) >= LONG:
             find(book, args.id)["tries"][-1]["full"] = True
         find(book, args.id).update(proven=not shown["code"], shown={"pictures": shown["pictures"], "at": now()}, **({"before": shown} if first else {}))
     print(("BEFORE" if first else "NOW") + f"  exit {shown['code']}  in {folder}\n{shown['text']}" + (tell_made(repo, task) if running else ""))

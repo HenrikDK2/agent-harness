@@ -6,18 +6,23 @@ import os
 from pathlib import Path
 import re
 from shlex import quote
+import signal
+import sys
+import time
 
 from builder import start_builder, start_daily
-from checks import TIMED_OUT, keep_pictures, stop_running
+from checks import TIMED_OUT, keep_pictures, stop_orphan, stop_running
 from copies import last_sign, release
 from judge import evidence
 from landing import in_the_way, landed, live_edits, unnamed
 from real import WANT_PHOTO, given, not_to_match, wants_real
-from repo import CONFIG, DAY, ONLY, Stop, ago, event, failures, fault_task, find, first_in_line, git, me, new_task, now, short, waits_for, words_from
+from repo import CONFIG, DAY, ONLY, Stop, ago, event, failures, fault_task, find, first_in_line, git, git_file, me, new_task, now, short, waits_for, words_from
 from setup import init, protect
 import usage
+sys.path.append(str(Path(__file__).resolve().parent.parent))
+import closed
 from workflows import DEEPER, flow, kind, kinds, lacking, menu, thin
-from worker import SILENT, brief, locked, still_unsaved
+from worker import SILENT, brief, landed_unseen, locked, still_unsaved
 
 SLOW_CHECK = 10 * 60
 MOST_STANDING = 1000
@@ -237,17 +242,58 @@ def pause(repo, args):
         if "init --main" in book["paused"]:
             raise Stop(f"Nothing starts already. It waits for this: {book['paused']}")
         book["paused"] = words_from(args.words)
-        keys = [task["id"] for task in book["tasks"] if task["state"] in ("queued", "building")]
-    for key in keys:  # The builder stops at once too. What it was checking keeps its place, and is checked after the pause.
+        running = [task for task in book["tasks"] if task["state"] == "running"]
+        book["stopped"] = [task["tries"][-1]["who"] for task in running if task["tries"]]  # The guard ends these at their next step.
+        keys = [task["id"] for task in book["tasks"] if task["state"] in ("queued", "building")] + [task["id"] for task in running]
+        spare = {book.get("manager"), me(book)}
+    repo.slots.mkdir(parents=True, exist_ok=True)
+    (repo.slots / "paused").touch()  # The hooks look for this before they look at anything else.
+    stop_rooms(repo, spare)
+    # The builder stops at once too, and so do the proofs. What it was checking keeps its place, and is checked after the pause.
+    for key in keys:
         stop_running(repo, key)
-    print("Paused. The builder stands still and nothing new starts. Workers that run go on, so stop those yourself. Later: agent task resume")
+        for note in (repo.home / "logs").glob(f"running-{key}-*"):
+            stop_orphan(note)
+    with repo.book() as book:
+        for task in [task for task in book["tasks"] if task["state"] == "running"]:
+            if not landed_unseen(repo, book, task):
+                if task.get("slot") and (repo.slot(task["slot"]) / ".git").exists():
+                    git_file(repo.slot(task["slot"]), "index.lock").unlink(missing_ok=True)  # Its owner was just stopped.
+                release(repo, task)
+                task["tries"][-1]["ended"] = "paused"
+                task.update(state="open", sent=0)
+    print("Paused. The builder, the proofs and the commands of workers are stopped, and nothing new starts. Their tasks are open again with all work kept. "
+          "A worker ends at its next step, where its app runs the guard. Later: agent task resume")
+
+
+def stop_rooms(repo, spare):
+    """End each command that runs in a room of this project, but those of the manager, and wait until it is gone."""
+    asking = os.environ.get("AGENT_ROOM_PID", "")
+    stopped = []
+    for note in (repo.home / "logs").glob("room-*"):
+        with contextlib.suppress(OSError, ValueError, IndexError):
+            pid = int(note.name[5:])
+            when, _, who = note.read_text().strip().partition(" ")
+            now_there = lambda pid=pid: Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19]
+            if now_there() != when:
+                note.unlink()
+            elif str(pid) != asking and who not in spare:
+                os.kill(pid, signal.SIGTERM)
+                stopped.append((now_there, when))
+    for now_there, when in stopped:
+        with contextlib.suppress(OSError):
+            for _ in range(150):
+                if now_there() != when:
+                    break
+                time.sleep(0.1)
 
 
 def resume(repo, args):
     with repo.book() as book:
         if "init --main" in book["paused"]:
             raise Stop(f"First: {book['paused']}")
-        book["paused"] = ""
+        book["paused"], book["stopped"] = "", []
+    (repo.slots / "paused").unlink(missing_ok=True)
     start_builder(repo)
     print("Resumed. Now run: agent task")
 
@@ -383,6 +429,9 @@ def manage(repo, args):
             return
         book["manager"] = me(book)
         book["sessions"] = [key for name in ("CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID") if (key := os.environ.get(name))]  # The hooks know it by these.
+        if not book.get("said_open") and not closed.walls():
+            book["said_open"] = True
+            print("This computer cannot close off the main checkout and the screen: agents' commands run without those walls.")
         if repo.known:
             improve(repo, book)
         for task in [each for each in book["tasks"] if each["state"] == "held"]:
@@ -558,7 +607,7 @@ def what_can_begin(repo, book):
 
 def stay_awake(book):
     """The user may be away for hours, and an app tells an agent only of its own workers. So the app writes to the manager now and then."""
-    mine, has = me(book), book.get("awake") or {}
+    mine, has = me(book).partition(":")[0], book.get("awake") or {}  # The app wakes a thread.
     idle = all(task["state"] in ("accepted", "dropped") for task in book["tasks"]) and not book.get("goal")
     if idle and has.get("id"):
         return [f"All is done, so stop what wakes you: call the tool `delete_scheduled_task` with {has['id']}, then: agent task awake off"]
@@ -572,7 +621,7 @@ def stay_awake(book):
 
 def awake(repo, args):
     with repo.book() as book:
-        book["awake"] = None if args.key == "off" else {"who": me(book), "id": "" if args.key == "none" else args.key}
+        book["awake"] = None if args.key == "off" else {"who": me(book).partition(":")[0], "id": "" if args.key == "none" else args.key}
     print("Noted. Now run: agent task")
 
 

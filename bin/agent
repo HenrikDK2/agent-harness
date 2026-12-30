@@ -94,6 +94,26 @@ require_file() {
     fi
 }
 
+# Python for a part of the harness that runs often: compiled once, into a folder that no closed room can write.
+python_of() {
+    cache=${XDG_CACHE_HOME:-${HOME:+$HOME/.cache}}
+    [ -n "$cache" ] || exec python3 -ISB "$@"
+    exec python3 -IS -X pycache_prefix="$cache/agent-harness-python" "$@"
+}
+
+# Whether the command in $input is one of a project under `agent task`, so that it has to run in the closed room.
+roomed() {
+    case $input in *'"Bash"'* | *'"run_command"'*) ;; *) return 1 ;; esac
+    said=${input#*\"cwd\":*\"}
+    for at in "${CLAUDE_PROJECT_DIR-}" "${said%%\"*}" "$PWD"; do
+        while [ -n "$at" ] && [ ! -e "$at/.git" ]; do
+            case $at in */*) at=${at%/*} ;; *) at= ;; esac
+        done
+        [ -n "$at" ] && [ -f "$at/.git/agent/tasks.json" ] && return 0
+    done
+    return 1
+}
+
 # Quote a single word for the search eval. This also preserves embedded and trailing newlines.
 quote_word() {
     quoted=
@@ -126,10 +146,20 @@ case $cmd in
         . "$root/lib/$cmd.sh"
         ;;
     task)
+        # In a closed room, `agent task` of its project is run by the process outside. 125: it is about another one.
+        if [ -n "${AGENT_ROOM-}" ]; then
+            case $(pwd -P)/ in
+                "${AGENT_ROOM_PATHS%%:*}"/* | "${AGENT_ROOM_PATHS#*:}"/*)
+                    code=0
+                    "$0" room door "$@" || code=$?
+                    [ "$code" -eq 125 ] || exit "$code" ;;
+            esac
+        fi
         # Python keeps its compiled files in the cache, as the installed folder cannot be written. That halves the start.
-        cache=${XDG_CACHE_HOME:-${HOME:+$HOME/.cache}}
-        [ -n "$cache" ] || exec python3 -ISB "$root/lib/task" "$@"
-        exec python3 -IS -X pycache_prefix="$cache/agent-harness-python" "$root/lib/task" "$@"
+        python_of "$root/lib/task" "$@"
+        ;;
+    room)
+        python_of -c 'import sys; sys.path.append(sys.argv.pop(1)); import closed; sys.exit(closed.main(sys.argv[1:]))' "$root/lib" "$@"
         ;;
     usage)
         exec python3 -ISB "$root/lib/task/usage.py"
@@ -138,16 +168,20 @@ case $cmd in
         if [ "$*" = guard ]; then
             # This runs before every shell command, so Python starts only for a word the guard knows.
             input=$(cat)
-            case $input in
+            # While a project is paused, every tool call is looked at.
+            set -- "${XDG_CACHE_HOME:-${HOME-}/.cache}"/agent-harness/*/paused
+            [ -e "$1" ] || case $input in
                 *[!A-Za-z0-9_]grep[!A-Za-z0-9_]* | *[!A-Za-z0-9_][ef]grep[!A-Za-z0-9_]* | *[!A-Za-z0-9_]rg[!A-Za-z0-9_]* | \
                 *[!A-Za-z0-9_]ag[!A-Za-z0-9_]* | *[!A-Za-z0-9_]ack[!A-Za-z0-9_]* | *[!A-Za-z0-9_]cat[!A-Za-z0-9_]* | \
                 *[!A-Za-z0-9_]head[!A-Za-z0-9_]* | *[!A-Za-z0-9_]tail[!A-Za-z0-9_]* | *[!A-Za-z0-9_]nl[!A-Za-z0-9_]* | \
                 *[!A-Za-z0-9_]bat[!A-Za-z0-9_]* | *[!A-Za-z0-9_]batcat[!A-Za-z0-9_]* | *[!A-Za-z0-9_]sed[!A-Za-z0-9_]* | \
                 *[!A-Za-z0-9_]gsed[!A-Za-z0-9_]* | *[!A-Za-z0-9_]python[!A-Za-z0-9_]* | *[!A-Za-z0-9_]python3[!A-Za-z0-9_]* | \
-                *[!A-Za-z0-9_]git[!A-Za-z0-9_]* | *[!A-Za-z0-9_]rm[!A-Za-z0-9_]* | *'\n'rm[!A-Za-z0-9_]* | *'\n'git[!A-Za-z0-9_]* | */agent-harness/* | *'"Edit"'* | *'"Write"'* | *'"NotebookEdit"'*) ;;
-                *) exit 0 ;;
+                *[!A-Za-z0-9_]git[!A-Za-z0-9_]* | *[!A-Za-z0-9_]rm[!A-Za-z0-9_]* | *'\n'rm[!A-Za-z0-9_]* | *'\n'git[!A-Za-z0-9_]* | */agent-harness/* | *'"Edit"'* | *'"Write"'* | *'"NotebookEdit"'* | *'"apply_patch"'* | *'"write_file"'* | *'"edit_file"'*) ;;
+                *) roomed || exit 0 ;;
             esac
-            printf '%s\n' "$input" | python3 -ISB "$root/lib/harness.py" guard
+            printf '%s\n' "$input" | {
+                python_of -c 'import sys; sys.path.append(sys.argv.pop(1)); import harness; sys.exit(harness.main(["guard"]))' "$root/lib"
+            }
             exit
         fi
         exec python3 -ISB "$root/lib/harness.py" "$@"

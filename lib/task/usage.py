@@ -11,6 +11,7 @@ import re
 import subprocess
 import sys
 import time
+import tomllib
 
 FRESH, OLD = 5 * 60, 2 * 3600  # Seconds. An older answer is asked for again, and a much older one no longer counts.
 RESTS = 10                     # Percent of the five hours.
@@ -81,9 +82,24 @@ def left():
     return {name: each for name, each in known.items() if time.time() - each.get("at", 0) < OLD}
 
 
+def guarded(name):
+    """Whether the app of this provider asks the harness before its agents run a command. Without that, none of its workers can start."""
+    codex = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+    file = {"Claude": Path.home() / ".claude/settings.json", "Codex": codex / "hooks.json", "Google": Path.home() / ".gemini/config/hooks.json"}[name]
+    with contextlib.suppress(OSError, ValueError, KeyError, TypeError, AttributeError):
+        text = file.read_text()
+        if name != "Codex":
+            return "harness guard" in text
+        # Codex skips a hook until the user has trusted it, and notes that in its settings.
+        trusted = tomllib.loads((codex / "config.toml").read_text())["hooks"]["state"]
+        return any(trusted.get(f"{file}:pre_tool_use:{group}:{number}", {}).get("trusted_hash")
+                   for group, each in enumerate(json.loads(text)["hooks"]["PreToolUse"]) for number, hook in enumerate(each["hooks"]) if "harness guard" in hook.get("command", ""))
+    return False
+
+
 def best(known, but=()):
-    """The provider with the most left of its week. Nothing when nobody knows."""
-    some = [name for name, each in known.items() if name not in but and each["week"] > 0 and each["hours"] != 0]
+    """The provider with the most left of its week, of those whose agents are guarded. Nothing when nobody knows."""
+    some = [name for name, each in known.items() if name not in but and guarded(name) and each["week"] > 0 and each["hours"] != 0]
     return max([name for name in some if known[name]["hours"] is None or known[name]["hours"] >= RESTS] or some, key=lambda name: known[name]["week"], default="")
 
 

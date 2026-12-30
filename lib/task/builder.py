@@ -161,15 +161,15 @@ def pick_up(repo):
 
 
 def wait(repo, args):
-    """For a manager with nobody at work: ends when the builder has something for it."""
+    """For a manager with nobody at work: ends when the builder has something for it, or when another one is manager."""
     def others():
         with repo.book() as book:
-            return [(task["id"], task["state"]) for task in book["tasks"] if task["state"] not in ("queued", "building")]
-    before = others()
-    while waiting(repo) and others() == before:
+            return book.get("manager"), [(task["id"], task["state"]) for task in book["tasks"] if task["state"] not in ("queued", "building")]
+    manager, before = others()
+    while (now := others()) == (manager, before) and waiting(repo):
         start_builder(repo)
         time.sleep(2)
-    print("Now run: agent task")
+    print("Now run: agent task" if now[0] == manager else "Another manager has taken over, so there is nothing to do here. End your turn.")
 
 
 def together(repo, keys):

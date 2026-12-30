@@ -28,7 +28,11 @@ class TaskCase(unittest.TestCase):
         self.repo.mkdir()
         self.env = {key: value for key, value in os.environ.items() if key not in ("T3CODE_THREAD_ID", "CLAUDECODE")}
         self.env.update(HOME=str(base), XDG_CACHE_HOME=str(base / "cache"), GIT_CONFIG_NOSYSTEM="1",
-                        GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
+                        GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t",
+                        AGENT_DOOR="1", XDG_RUNTIME_DIR="")  # As if each command came through the closed room, which test_break_in.py tries for real.
+        # Without walls, as in a cloud that has none: many checks here stand in for the user and write to main.
+        boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+        self.write(f"cache/agent-harness-walls-{os.stat('/proc/self/ns/user').st_ino}", f"{boot} no\n", base)
         self.git("init", "-q", "-b", "main")
         # The "project": every line that says bug is a problem, whatever the language.
         self.write("check.sh", 'for f in "$@"; do grep -Hn bug "$f" | sed "s/^/error: /"; done | { ! grep . ; }\n')

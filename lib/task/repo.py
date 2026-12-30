@@ -334,8 +334,10 @@ def event(book, kind, **more):
 
 
 def me(book):
-    """This agent's own ID where the app gives one. Empty when unknown, or when all agents share one."""
-    return "" if book.get("shared") else os.environ.get("T3CODE_THREAD_ID", "")
+    """This agent's own ID where the app gives one: its thread, and behind a colon which subagent of it, as the closed room says it.
+    Empty when unknown, or when all agents share one. Where the thread alone is meant, take the part before the colon."""
+    thread, agent = "" if book.get("shared") else os.environ.get("T3CODE_THREAD_ID", ""), os.environ.get("AGENT_ID", "")
+    return f"{thread}:{agent}" if agent else thread
 
 
 # What the user alone can decide. All else is for the manager, and a worker's question never reaches the user by itself.
@@ -349,8 +351,11 @@ DEAREST = re.compile(r"opus|fable|astra", re.I)  # The strongest model of each p
 def notes():
     """The files in which the app of this agent keeps what it says and does, the last one written in front."""
     found = []
+    agent = os.environ.get("AGENT_ID", "")  # A subagent has a file of its own, and only that one says what it did.
     for variable, places in (("CLAUDE_CODE_SESSION_ID", (".claude/projects/*/{}.jsonl", ".claude/projects/*/{}/subagents/*.jsonl")), ("CODEX_THREAD_ID", (".codex/sessions/*/*/*/*{}.jsonl",))):
         if re.fullmatch(r"[\w-]{8,}", key := os.environ.get(variable, "")):
+            if agent and variable == "CLAUDE_CODE_SESSION_ID":
+                places = (f".claude/projects/*/{{}}/subagents/agent-{agent}.jsonl",)
             found += [file for place in places for file in Path.home().glob(place.format(key))]
     with contextlib.suppress(OSError):
         return sorted(found, key=lambda file: file.stat().st_mtime, reverse=True)
