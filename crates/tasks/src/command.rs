@@ -45,6 +45,7 @@ agent task always ["USER'S WORDS" | --drop N] how the user always wants it done:
 agent task feel PICTURE|FOLDER...          the user wants only its mood, so nobody gets it as something to match
 agent task wait                            ends when the builder has something for the manager. Run it in the background
 agent task show [ID]                       the list, or everything about one task
+agent task help                              the lead's full text and the ALWAYS list again
 agent task init [--shared] [--main BRANCH] set up this repository. --shared: all agents here have the same ID. --main: where work goes
 Use - as the words to read them from standard input."#;
 
@@ -357,6 +358,7 @@ const COMMANDS: &[Command] = &[
     Command("daily", builder::daily, &[], &[]),
     Command("wait", builder::wait, &[], &[]),
     Command("show", show::show, &["id?"], &[]),
+    Command("help", screen::help, &[], &[]),
     Command("init", setup::init, &[], &["--shared!", "--main"]),
 ];
 

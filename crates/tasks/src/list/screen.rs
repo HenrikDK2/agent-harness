@@ -1,5 +1,7 @@
 //! The manager's screen.
 
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::fs;
@@ -20,8 +22,62 @@ use super::steps::{drawn, next_steps, told_line, overloaded};
 use super::repair::improve;
 use super::read::{finished, tasks, same};
 use super::brief::brief;
+use super::printed;
 
 // ---------------------------------------------------------------- the manager's screen
+
+/// The lead's text, whole. A lead that still has it gets two lines.
+const HELP: &str = concat!(
+    "Told to start or judge a task? Run only that. Otherwise YOU ARE THE MANAGER: turn the user's words into what agents can work with, and doubt every result. ",
+    "Read all you need for that, but never edit, build or test.\n\n",
+    "Did the user write? First save it in their words, then run `agent task` again:\n",
+    "  new:  agent task add \"...\" \"...\" --as KIND     (one per result. KIND: agent task as)\n",
+    "  about a task, an answer, \"still wrong\":  agent task tell ID \"...\"\n",
+    "  no longer wanted:  agent task drop ID \"...\"\n",
+    "  stop everything:  agent task pause \"...\"\n",
+    "  the end goal, or /goal:  agent task goal \"...\"   how they always want it:  agent task always \"...\"\n",
+    "  a picture only for the feel:  agent task feel PICTURE\n",
+    "  \"you are the manager\":  save nothing, just begin\n",
+    "  \"open the editor\":  agent task open \"THEIR WORDS\" -- COMMAND\n",
+    "  Words with $, quotes or backticks: agent task tell ID - <<'EOF'   or: agent task add - --as KIND <<'EOF'"
+);
+const HELP_AGAIN: &str = concat!(
+    "YOU ARE THE MANAGER (told to start or judge a task? Run only that). Never edit, build or test, and doubt every result.\n",
+    "The user wrote something? First save it in their words: agent task add, tell, drop, pause, goal, always, feel or open, as your first screen showed. All of it again: agent task help"
+);
+const CLOSING: &str = "end your turn. Never poll or wait. Write no text between tool calls. Nothing to tell the user, and they wrote nothing? Then reply only `Working`. Run `agent task` again when a worker, the judge or the user writes.";
+const CLOSING_AGAIN: &str = "end your turn: no polling, waiting or text between commands. Nothing for the user? Reply only `Working`. Next `agent task` when a worker, the judge or the user writes.";
+
+fn standing_list(always: &[&str]) -> String {
+    format!("ALWAYS, for you and everyone you start:\n{}", always.iter().map(|each| format!("  - {each}")).collect::<Vec<_>>().join("\n"))
+}
+
+/// The name under which the list of standing wishes is noted as printed: another list is another text.
+fn standing_name(always: &[&str]) -> String {
+    let mut sum = DefaultHasher::new();
+    always.hash(&mut sum);
+    format!("always {:x}", sum.finish())
+}
+
+/// `agent task help`: all the lead was told once.
+pub fn help(repo: &Repo, _args: &Args) -> Result<()> {
+    let caller = repo.caller;
+    let wishes = repo.change(|book| {
+        printed::had(caller, book, "lead");
+        let always = book.strs("always");
+        let shown = (!always.is_empty()).then(|| (standing_name(&always), standing_list(&always)));
+        Ok(shown.map(|(name, list)| {
+            printed::had(caller, book, &name);
+            list
+        }))
+    })?;
+    caller.say(HELP);
+    caller.say(format!("\nDo all steps now, then {CLOSING}"));
+    if let Some(list) = wishes {
+        caller.say(format!("\n{list}"));
+    }
+    Ok(())
+}
 
 pub fn manage(repo: &Repo, args: &Args) -> Result<()> {
     let caller = repo.caller;
@@ -87,6 +143,13 @@ pub fn manage(repo: &Repo, args: &Args) -> Result<()> {
             .collect();
         let mut steps = next_steps(repo, book, &known)?;
         steps.extend(stay_awake(repo, book));
+        let again = printed::had(caller, book, "lead");
+        let always = book.strs("always");
+        let always = match (!always.is_empty()).then(|| (standing_name(&always), standing_list(&always))) {
+            Some((name, list)) if !printed::had(caller, book, &name) => list,
+            Some(_) => "ALWAYS: your standing wishes from the first screen still count (agent task help shows them).".into(),
+            None => String::new(),
+        };
         let mut running = Vec::new();
         for task in tasks(book).iter().filter(|task| task.str("state") == "running") {
             let how = if repo.finishing(task) { "in its last check".into() } else { format!("active {} ago", ago(last_sign(repo, task)?)) };
@@ -100,28 +163,16 @@ pub fn manage(repo: &Repo, args: &Args) -> Result<()> {
             put,
             any: !tasks(book).is_empty(),
             goal: if book.is("goal") { book.text("goal") } else { String::new() },
-            always: book.strs("always").iter().map(|each| format!("  - {each}")).collect(),
+            always,
+            again,
             paused: book.text("paused"),
         }))
     })?;
     for line in said {
         caller.say(line);
     }
-    let Some(Screen { mut steps, running, states, put, any, goal, always, paused }) = screen else { return Ok(()) };
-    caller.say(concat!(
-        "Told to start or judge a task? Run only that. Otherwise YOU ARE THE MANAGER: turn the user's words into what agents can work with, and doubt every result. ",
-        "Read all you need for that, but never edit, build or test.\n\n",
-        "Did the user write? First save it in their words, then run `agent task` again:\n",
-        "  new:  agent task add \"...\" \"...\" --as KIND     (one per result. KIND: agent task as)\n",
-        "  about a task, an answer, \"still wrong\":  agent task tell ID \"...\"\n",
-        "  no longer wanted:  agent task drop ID \"...\"\n",
-        "  stop everything:  agent task pause \"...\"\n",
-        "  the end goal, or /goal:  agent task goal \"...\"   how they always want it:  agent task always \"...\"\n",
-        "  a picture only for the feel:  agent task feel PICTURE\n",
-        "  \"you are the manager\":  save nothing, just begin\n",
-        "  \"open the editor\":  agent task open \"THEIR WORDS\" -- COMMAND\n",
-        "  Words with $, quotes or backticks: agent task tell ID - <<'EOF'   or: agent task add - --as KIND <<'EOF'"
-    ));
+    let Some(Screen { mut steps, running, states, put, any, goal, always, again, paused }) = screen else { return Ok(()) };
+    caller.say(if again { HELP_AGAIN } else { HELP });
     start_daily(repo)?;
     let cut_off = start_builder(repo)?;
     if !cut_off.is_empty() {
@@ -155,7 +206,7 @@ pub fn manage(repo: &Repo, args: &Args) -> Result<()> {
         caller.say(format!("GOAL: {goal}"));
     }
     if !always.is_empty() {
-        caller.say(format!("ALWAYS, for you and everyone you start:\n{}", always.join("\n")));
+        caller.say(always);
     }
     if repo.unsaved.get() {
         caller.say(format!("{CONFIG} has edits that are not on {}, so they do not count yet. Ask the user to commit them.", repo.main));
@@ -182,10 +233,13 @@ pub fn manage(repo: &Repo, args: &Args) -> Result<()> {
     for (number, step) in steps.iter().enumerate() {
         caller.say(format!("\n{}. {step}", number + 1));
     }
-    let so = if steps.is_empty() { "Nothing for you to do. So" } else { "Do all steps now, then" };
-    caller.say(format!(
-        "\n{so} end your turn. Never poll or wait. Write no text between tool calls. Nothing to tell the user, and they wrote nothing? Then reply only `Working`. Run `agent task` again when a worker, the judge or the user writes."
-    ));
+    let so = match (steps.is_empty(), again) {
+        (true, false) => "Nothing for you to do. So",
+        (false, false) => "Do all steps now, then",
+        (true, true) => "Nothing for you to do. Then",
+        (false, true) => "Then",
+    };
+    caller.say(format!("\n{so} {}", if again { CLOSING_AGAIN } else { CLOSING }));
     Ok(())
 }
 
@@ -198,7 +252,8 @@ struct Screen {
     put: Vec<String>,
     any: bool,
     goal: String,
-    always: Vec<String>,
+    always: String,
+    again: bool,
     paused: String,
 }
 

@@ -22,6 +22,8 @@ pub(crate) mod give_back;
 pub(crate) mod open;
 #[path = "work/proof.rs"]
 pub(crate) mod proof;
+#[path = "list/printed.rs"]
+pub(crate) mod printed;
 #[path = "list/read.rs"]
 pub(crate) mod read;
 #[path = "list/repair.rs"]

@@ -14,8 +14,7 @@ use super::workflows::flow;
 use super::{Error, Result};
 use super::claim::{last_try, last};
 
-const QUIET: &str = "Write nothing but your commands: what has to be said, such as what you did not test or are unsure about, goes into `done`, `stuck` or `ask`, \
-and your last message is one short line at most.";
+const QUIET: &str = "Write only commands. All else, such as what is untested or unsure, goes into `done`, `stuck` or `ask`; your last message is one short line at most.";
 pub fn brief(repo: &Repo, book: &Value, task: &Value) -> Result<String> {
     let caller = repo.caller;
     let id = task.id();
@@ -67,7 +66,7 @@ pub fn brief(repo: &Repo, book: &Value, task: &Value) -> Result<String> {
             lines.push("Added by an earlier try of this plan. They are yours to keep, order, rewrite, or take back: agent task drop ID \"WHY\"".into());
             lines.extend(own);
         }
-        lines.push("Add your tasks yourself before `done`. One that uses what another makes, or edits the same files, waits for it: agent task after ID OTHER... --needs \"WHAT\". A brief of yours you may rewrite: agent task brief ID.".into());
+        lines.push("One that uses what another makes, or edits the same files, waits for it: agent task after ID OTHER... --needs \"WHAT\". A brief of yours you may rewrite: agent task brief ID.".into());
         if !listed.is_empty() {
             lines.push("On the list already. None of it again, and one of yours that edits the same files waits for it:".into());
             lines.extend_from_slice(last(&listed, 100));
@@ -98,7 +97,7 @@ pub fn brief(repo: &Repo, book: &Value, task: &Value) -> Result<String> {
     let end = [
         String::new(),
         format!("Blocked, or cannot solve it: agent task stuck {key} \"WHY\".  Must someone else decide? agent task ask {key} \"QUESTION\"."),
-        format!("Do not start agents, commit to {}, use `git stash` (the user shares it), or wait for the judge. Lost? Run `agent task` in your copy.", repo.main),
+        format!("Do not start agents, commit to {}, `git stash` (the user shares it) or wait for the judge. Lost? `agent task` in your copy.", repo.main),
     ];
     if task.is("finished") {
         let words = task.strs("words");
@@ -187,10 +186,10 @@ pub fn brief(repo: &Repo, book: &Value, task: &Value) -> Result<String> {
         format!("{each}. The proof includes them.\n   Name each one: agent task done {key} \"WHAT CHANGED\" FILE...   Did others change some there too? Add --others. Edits from before your task stay out by themselves.")
     }));
     lines.push(format!(
-        "   Scratch files, such as a before and after: only in {}. It is deleted when you hand in or stop. Never copy the whole project or its builds, as that fills the disk.",
+        "   Scratch files: only in {}, deleted when you hand in or stop. Never copy the project or its builds.",
         text(&repo.scratch(task.text("slot")))
     ));
-    lines.push("   Test only what you changed. Never run the check or tests of the whole project, or a measurement that keeps others from building: all of them would wait for you.".into());
+    lines.push("   Test only what you changed, never the whole project, with quick builds (optimized is for releases). No measurement that keeps others from building.".into());
     if task.is("proof") {
         lines.push(format!("2. See the problem first: agent task proof {key}      ({})", short(task.str("proof"), 120)));
         if task.is("issues") || task.is("still") {
@@ -207,11 +206,11 @@ pub fn brief(repo: &Repo, book: &Value, task: &Value) -> Result<String> {
     let how_far = if staged {
         "Run the proof again after each change."
     } else {
-        "Get the complete list of what is wrong from ONE run. Then repair all of it, each thing tried alone with the smallest command that shows it. The whole runs once more at the end, not after each repair."
+        "Get the full list of faults from ONE run, repair them all, each tried alone with the smallest command that shows it, and run the whole only once more at the end."
     };
-    lines.push(format!("3. Do all of what the user asked for, in depth, and nothing else. {how_far}"));
+    lines.push(format!("3. Do all the user asked, in depth, and nothing else. {how_far}"));
     if !staged {
-        lines.push("   Before `done`, hold the result against every sentence above, as the judge will. One thing missing or not shown sends all of it back.".into());
+        lines.push("   Before `done`, check the result against every sentence above: one thing missing or not shown sends it all back.".into());
     }
     let goes = if look_first(task) {
         "hands it in. The judge looks before anything is built".to_string()

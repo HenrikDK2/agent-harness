@@ -1,5 +1,7 @@
 //! The command of a judge.
 
+use super::printed;
+use std::collections::HashSet;
 use serde_json::{json, Value};
 
 use super::builder::start_builder;
@@ -15,7 +17,7 @@ pub fn judge(repo: &Repo, args: &Args) -> Result<()> {
         return verdict(repo, args);
     }
     let caller = repo.caller;
-    let (book, waiting) = repo.change(|book| {
+    let (book, waiting, had) = repo.change(|book| {
         let who = me(caller, book);
         let used = model(caller);
         if dearest(&used) && !who.is_empty() && book.get("manager").is_some_and(|manager| manager.as_str() != Some(&who)) {
@@ -34,14 +36,39 @@ pub fn judge(repo: &Repo, args: &Args) -> Result<()> {
             task["looked_by"] = who.as_str().into();
             taken.push(task.clone());
         }
-        Ok((book.clone(), taken))
+        // A judge that shares its ID with the lead, or has none, cannot be told from a new one.
+        let known = !who.is_empty() && book.str("manager") != who;
+        let mut names = vec!["judge".to_string()];
+        if taken.iter().any(seen) {
+            names.push("judge picture".into());
+        }
+        if taken.iter().any(|task| flow(task).stages.is_empty()) {
+            names.push("judge plain".into());
+        }
+        names.extend(taken.iter().map(|task| format!("judge kind {}", kind(task))));
+        names.extend(taken.iter().map(shown_name));
+        names.sort();
+        names.dedup();
+        let mut had = HashSet::new();
+        if !taken.is_empty() {
+            for name in names {
+                if printed::had(caller, book, &name) && known {
+                    had.insert(name);
+                }
+            }
+        }
+        Ok((book.clone(), taken, had))
     })?;
     if waiting.is_empty() {
         caller.say("Nothing to judge. Stop.");
         return Ok(());
     }
-    caller.say("You are the judge. Trust pictures, output and the running result, never the report. Judge only what is listed.");
-    caller.say("Write nothing but your commands: what has to be said goes into the list of your `judge` command, and your last message is one short line at most.\n");
+    if had.contains("judge") {
+        caller.say("Next to judge, by the same rules as your first list.\n");
+    } else {
+            caller.say("You are the judge. Trust pictures, output and the running result, never the report. Judge only what is listed.");
+            caller.say("Write nothing but your commands: what has to be said goes into the list of your `judge` command, and your last message is one short line at most.\n");
+    }
     if book.is("always") {
         let wishes: Vec<String> = book.strs("always").iter().map(|each| format!("  - {each}")).collect();
         caller.say(format!("The user wants this in ALL work here. Work that goes against it is a no. What is only about managers, models or reports is not for you:\n{}\n", wishes.join("\n")));
@@ -69,7 +96,10 @@ pub fn judge(repo: &Repo, args: &Args) -> Result<()> {
             kinds.push((name, flow(task)));
         }
     }
-    for (_, how) in kinds {
+    for (name, how) in kinds {
+        if had.contains(&format!("judge kind {name}")) {
+            continue;
+        }
         if !how.judge.is_empty() {
             let points: Vec<String> = how.judge.iter().map(|each| format!("  - {each}")).collect();
             caller.say(format!("How to judge {} work:\n{}", how.name, points.join("\n")));
@@ -88,26 +118,30 @@ pub fn judge(repo: &Repo, args: &Args) -> Result<()> {
         caller.say("Is there a list of issues from last time, and are there no stages? Begin each issue you still see with its number there, and new damage with `broke:`.\n");
     }
     let plain: Vec<String> = waiting.iter().filter(|task| !staged(task)).map(|task| task.id().to_string()).collect();
-    if !plain.is_empty() {
+    if !plain.is_empty() && !had.contains("judge plain") {
         caller.say(format!(
             "Task {}, without stages: hold it against every word they said, then look for what the change could have broken. Find EVERY issue now, as one you leave out cannot be raised later.\n",
             plain.join(", ")
         ));
     }
-    if waiting.iter().any(|task| kind(task) == "plan") {
+    if waiting.iter().any(|task| kind(task) == "plan") && !had.contains("judge kind plan") {
         caller.say(
             "A plan: what one command repairs, repair yourself, then say yes and name it in --checked. A missing wait: agent task after ID OTHER... --needs \"WHAT\" (name all it waits for). \
              A brief that is wrong, repeats another task or misses a rule: agent task brief ID - <<'EOF' (the whole new brief). No is for what needs the planner: something asked for is missing, or the work is cut wrong.\n",
         );
     }
-    caller.say("What took long was run and written down by the computer, not by the worker. Read that, and try only single things yourself. Never run the whole check, all tests or a whole measurement again.\n");
-    caller.say(
-        "You are the last one who looks before the user does. Be their critic, and open the proof. Then, once per task:\n\
-         \x20 agent task judge ID yes --checked \"everything you looked at\"\n\
-         \x20 agent task judge ID no \"issue\" \"issue\" \"issue\" --checked \"everything you looked at\"\n\
-         Not an issue: taste, extra wishes, and problems that were there before.",
-    );
-    if waiting.iter().any(seen) {
+    if had.contains("judge") {
+        caller.say("  agent task judge ID yes|no ... --checked \"everything you looked at\"");
+    } else {
+        caller.say("What took long was run and written down by the computer, not by the worker. Read that, and try only single things yourself. Never run the whole check, all tests or a whole measurement again.\n");
+        caller.say(
+            "You are the last one who looks before the user does. Be their critic, and open the proof. Then, once per task:\n\
+             \x20 agent task judge ID yes --checked \"everything you looked at\"\n\
+             \x20 agent task judge ID no \"issue\" \"issue\" \"issue\" --checked \"everything you looked at\"\n\
+             Not an issue: taste, extra wishes, and problems that were there before.",
+        );
+    }
+    if waiting.iter().any(seen) && !had.contains("judge picture") {
         caller.say(
             "But in a finished PICTURE everything counts, whoever made it and however long it has been there, as the user sees all of it. Does anything in it go against what the user wants in ALL work, or look cheaper than the reference? \
              Then it is a no: \"wish: WHAT, WHERE\". The right change in a bad picture is a no. \"Better than before\" is a no. When in doubt it is a no.\n\
@@ -115,6 +149,11 @@ pub fn judge(repo: &Repo, args: &Args) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// The name under which a task's evidence is noted as printed to a judge.
+pub(crate) fn shown_name(task: &Value) -> String {
+    format!("shown {}.{}", task.id(), task.list("tries").len())
 }
 
 /// Whether a judge has looked at this try.
@@ -287,14 +326,14 @@ fn answer(repo: &Repo, book: &mut Value, id: i64, args: &Args) -> Result<Option<
             task["closed"] = now().into();
         }
     } else {
-        let failed = format!("the judge said: {}", issues.join("; "));
-        task.list_mut("issues").push(issues.into());
+            let failed = format!("the judge said: {}", issues.join("; "));
+            task.list_mut("issues").push(issues.into());
         if let Some(last) = task.list_mut("tries").last_mut() {
-            last["failed"] = failed.into();
+                last["failed"] = failed.into();
         }
-        task["state"] = "open".into();
-        task["see"] = "".into();
-        task["finished"] = "".into();
+            task["state"] = "open".into();
+            task["see"] = "".into();
+            task["finished"] = "".into();
         first = true;
     }
     *find_mut(book, id)? = task;
@@ -372,8 +411,8 @@ pub fn evidence(task: &Value) -> String {
     let mut lines = vec![format!("TASK {} ({}). The user said:", task.id(), if name.is_empty() { "no kind" } else { &name })];
     lines.extend(task.strs("words").iter().map(|words| format!("  {}", words.replace('\n', "\n  "))));
     if task.is("brief") {
-        let later = if how.stages.is_empty() { ":" } else { ", or it belongs to a later stage:" };
-        lines.push(format!("  What the manager added for the worker. A part of it that is missing without a good reason is an issue, unless the user's words say otherwise{later}"));
+        let later = if how.stages.is_empty() { "" } else { ", or it belongs to a later stage" };
+        lines.push(format!("  Brief (a part missing without good reason is an issue, unless the user's words say otherwise{later}):"));
         lines.push(format!("    {}", task.str("brief").replace('\n', "\n    ")));
     }
     if let Some((stage, what)) = how.stages.get(task.int("stage") as usize) {

@@ -1,8 +1,9 @@
 //! `told` and `show`: what the user has heard, and one task or all of them.
 
 
-use super::judge::evidence;
-use super::repo::{failures, find, find_mut, git, now, short, Fields, Repo};
+use super::judge::{evidence, shown_name};
+use super::printed;
+use super::repo::{failures, find, find_mut, git, me, now, short, Fields, Repo};
 use super::workflows::flow;
 use super::{stop, Args, Result};
 use super::read::{finished, tasks};
@@ -43,7 +44,7 @@ pub fn show(repo: &Repo, args: &Args) -> Result<()> {
                 "{:>4} {:8} {failed} {}{}\n",
                 task.text("id"),
                 task.str("state"),
-                short(task.strs("words").first().copied().unwrap_or(""), 100),
+                short(task.strs("words").first().copied().unwrap_or(""), 70),
                 waiting_for(&book, task)?
             );
         }
@@ -56,7 +57,15 @@ pub fn show(repo: &Repo, args: &Args) -> Result<()> {
     let task = find(&book, &args.id)?;
     let waits = if finished(task) { String::new() } else { waiting_for(&book, task)? };
     let starts = if waits.is_empty() { String::new() } else { format!("\n  Starts{waits}") };
-    caller.say(format!("{}\n{}{starts}", task.str("state").to_uppercase(), evidence(task)));
+    // A judge that was just shown this gets only what its screen did not have.
+    let who = me(caller, &book);
+    let shown = task.str("state") == "judging"
+        && !who.is_empty()
+        && task.str("looked_by") == who
+        && book.str("manager") != who
+        && printed::has(caller, &book, &shown_name(task));
+    let all = if shown { format!("Task {} is as your screen showed it.", task.text("id")) } else { evidence(task) };
+    caller.say(format!("{}\n{all}{starts}", task.str("state").to_uppercase()));
     for why in failures(task) {
         caller.say(format!("  Failed: {why}"));
     }
