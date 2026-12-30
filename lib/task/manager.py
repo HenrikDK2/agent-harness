@@ -325,17 +325,19 @@ def next_steps(repo, book):
     ready.sort(key=lambda task: (old := now() - task.get("sent", 0) >= JUST_ASKED, old and task.get("sent", 0)))
     free = 0 if book["paused"] or overloaded(len(by("running"))) else max(0, repo.config["workers"] - len(by("running")))
     if len(by("running")) >= 3:
-        free = min(free, 2)  # The load shows only after a while. So a few at a time, until the computer is full.
+        free = min(free, 4)  # The load shows only after a while. So a few at a time, until the computer is full.
     if starting := silent + ready[:free]:
         steps += ["Start a new worker for each task, on the model named. Only runs things? A cheap one. Its whole message: `Do what this prints: ...`\n" + "\n".join(start_line(task, folder) for task in starting)
                   + "\n     Two get in each other's way? Start one, and: agent task after ID OTHER"
+                  + ("\n     Too much to follow yourself? Give related tasks to a lead: an agent that starts and follows their workers. Make, join and end leads as the work "
+                     "needs. None is permanent, and no task waits for one." if repo.config["workers"] > 6 else "")
                   + "\n     (You cannot start agents? Run the command yourself, and let another agent judge.)"]
     return steps
 
 
 def overloaded(running):
     """More work than the computer can do makes all of it slower, and every look at a result too."""
-    return running >= 3 and os.getloadavg()[0] > 1.5 * os.cpu_count()
+    return running >= 3 and os.getloadavg()[0] > 2 * os.cpu_count()
 
 
 def either(task):

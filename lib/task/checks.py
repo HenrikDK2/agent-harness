@@ -14,7 +14,7 @@ import time
 
 import copies
 from copies import hide, ignored, inside_submodules, set_apart
-from repo import CONFIG, DEFAULTS, Stop, dirty, event, fault_task, find, git, git_in, names, now, read_config, repairing, short, started
+from repo import CONFIG, DEFAULTS, Stop, dirty, event, fault_task, find, git, git_in, names, now, parse_config, read_config, repairing, short, started
 
 TIMED_OUT = 124
 CANNOT_RUN = (126, 127)     # What a shell answers when the command itself is missing.
@@ -180,7 +180,7 @@ def known_problems(repo, book, files, base):
     for *_, at in lines.values():
         if at not in fits:
             since = names("diff", "--name-only", at, base, cwd=repo.home) if copies.within(at, base, repo.home) else None
-            fits[at] = since is not None and not set(since).intersection(files) and not checking_files(repo, since)
+            fits[at] = since is not None and not set(since).intersection(files) and not rules_changed(repo, at, base, since)
     return {key: entry for key, (*entry, at) in lines.items() if fits[at]}
 
 
@@ -191,6 +191,12 @@ def checking_files(repo, files):
         words += [name for name in files if os.path.basename(name).lower() in ("makefile", "gnumakefile", "justfile", "package.json")]
     beside = {os.path.dirname(word) for word in words if git("cat-file", "-t", f"{repo.main}:{word}", cwd=repo.home, fine=True).stdout.strip() == "blob"} - {""}
     return [name for name in files if name == CONFIG or name in words or os.path.dirname(name) in beside]
+
+
+def rules_changed(repo, old, new, files):
+    """Whether work is checked in another way since. Other settings, such as the number of workers, change no result."""
+    check = lambda at: parse_config(git("show", f"{at}:{CONFIG}", cwd=repo.home, fine=True).stdout).get("check")
+    return any(name != CONFIG or check(old) != check(new) for name in checking_files(repo, files))
 
 
 def check_command(repo, task, config, files, cwd, log):

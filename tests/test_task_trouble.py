@@ -851,9 +851,14 @@ class TroubleTests(TaskCase):
         self.assertEqual(compared(), 1)
         self.finish(2, "w2", file="b.txt")
         self.assertEqual(compared(), 1)
+        self.config((self.repo / ".agent.toml").read_text() + "workers = 9\n")
+        self.task("add", "Change c")
+        self.finish(5, "w5", file="c.txt")  # More workers do not change how work is checked.
+        self.assertEqual(compared(), 1)
+        self.assertIn("a lead", self.task("add", "Change d") + self.task())
         self.finish(3, "w3", "again\n")  # Main got another a.txt since, so the problem may be this file's.
         self.assertEqual(compared(), 2)
-        self.book(lambda book: book["tasks"][3].update(fault="main fails"))
+        self.book(lambda book: next(each for each in book["tasks"] if each["id"] == 4).update(fault="main fails"))
         self.finish(4, "w4", "again\n", file="b.txt")
         self.assertEqual(self.book()["known"], {})  # A repair landed, so what it repaired is no old problem any more.
 

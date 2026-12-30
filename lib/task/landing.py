@@ -7,7 +7,7 @@ import re
 import shlex
 import time
 
-from checks import Later, check, checking_files, fingerprint, remark, rewritten, take_proof, tell_made, wait_for_repair
+from checks import Later, check, checking_files, fingerprint, remark, rewritten, rules_changed, take_proof, tell_made, wait_for_repair
 from copies import behind_link, conflicts, fresh_submodules, ignored, marked, origin, put_back, release, set_apart, submodules, unfinished, unused, with_live_files, within
 from repo import CONFIG, Stop, dirty, event, find, git, git_file, git_in, moved_on, names, now, parse_config, repairing, short
 from results import page
@@ -252,7 +252,7 @@ def still_checked(repo, path, checked, base, files, now):
     if not checked or checked[3] != now:
         return False
     since = names("diff", "--name-only", checked[0], base, cwd=path)
-    return not set(since).intersection(files) and not checking_files(repo, since) and (checked[2] or lines(repo, since).isdisjoint(lines(repo, files)))
+    return not set(since).intersection(files) and not rules_changed(repo, checked[0], base, since) and (checked[2] or lines(repo, since).isdisjoint(lines(repo, files)))
 
 
 def look_again(repo, task, live):
