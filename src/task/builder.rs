@@ -115,6 +115,9 @@ pub fn start_builder(repo: &Repo) -> Result<String> {
         return Ok(String::new());
     }
     let said = fs::read(&log).map_or(String::new(), |text| copies::tail(&String::from_utf8_lossy(&text), 3));
+    if !said.is_empty() {
+        let _ = super::problems::builder_stopped(repo.caller, &repo.home, &log);
+    }
     in_background(repo, "build", &log)?;
     Ok(said)
 }

@@ -793,6 +793,21 @@ pub fn first_in_line(book: &mut Value, id: i64) {
 }
 
 /// The unfinished tasks that must come before this one.
+/// The parts of the project and their rules, as the research of a new one wrote them.
+pub const PAGE: &str = "ARCHITECTURE.md";
+
+pub fn follow() -> String {
+    format!("{PAGE} says the parts of the project, what each may use of the others, where new things go and how long a small change may take.")
+}
+
+/// The open research of a new project, when this task writes code and so waits for it.
+pub fn research_first(book: &Value, task: &Value) -> Result<Option<i64>> {
+    let open = book.list("tasks").iter().find(|each| each.str("fault") == "new project" && !matches!(each.str("state"), "accepted" | "dropped"));
+    let Some(research) = open else { return Ok(None) };
+    let writes = !repairing(book, task) && super::workflows::flow(task).result != "words" && !matches!(super::workflows::kind(task).as_str(), "text" | "art");
+    Ok(writes.then(|| research.id()))
+}
+
 /// A repair of the way of working waits for its parts alone, as all other work meets its fault until it is done.
 pub fn waits_for(book: &Value, task: &Value) -> Result<Vec<i64>> {
     let fault = task.is("fault");
@@ -800,6 +815,7 @@ pub fn waits_for(book: &Value, task: &Value) -> Result<Vec<i64>> {
     if !fault {
         before.extend(task.list("behind").iter().filter_map(Value::as_i64));
         before.extend(super::real::proves(book, task)?);
+        before.extend(research_first(book, task)?);
     }
     let mut found: Vec<i64> = Vec::new();
     for each in task.list("needs").iter().filter_map(Value::as_i64).chain(before) {
@@ -931,6 +947,14 @@ pub fn repairing(book: &Value, task: &Value) -> bool {
 
 /// The open task that repairs this fault in the way of working, made or reopened when there is none.
 pub fn fault_task<'a>(book: &'a mut Value, name: &str, text: &str) -> &'a mut Value {
+    let mut text = text.to_string();
+    // A check is one command with one time, so which part of it is slow only a look can tell.
+    if name == "slow check" {
+        text += "\nLead, before anyone starts it: find out from the times in .git/agent/logs whether building or testing takes it. Testing? Then `agent task drop` this one, \
+                 and add a speed task for the tests. Building? Then this task makes the quick build quick: only what changed is built again, code split into parts that build \
+                 by themselves, one cache for all copies, a quick linker, no optimizing, tools started once. Its proof: the time of the same small change, before and after.";
+    }
+    let text = text.as_str();
     let Some(at) = book.list("tasks").iter().rposition(|task| task.str("fault") == name) else {
         let words = format!("Fix the way of working: {text}\nChange the cause, not the symptom. Never loosen a check to get past it. Is `agent` itself at fault? Then ask the user.");
         return new_task(book, &words, "", true, json!({"fault": name}));
@@ -1235,7 +1259,7 @@ fn own_escapes(list: &str) -> String {
 }
 
 /// As Python's `json.dump(book, indent=1)` writes it: ASCII only.
-fn list_bytes(book: &Value) -> Result<Vec<u8>> {
+pub fn list_bytes(book: &Value) -> Result<Vec<u8>> {
     let mut pretty = Vec::new();
     let format = serde_json::ser::PrettyFormatter::with_indent(b" ");
     serde::Serialize::serialize(book, &mut serde_json::Serializer::with_formatter(&mut pretty, format))?;

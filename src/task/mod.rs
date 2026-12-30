@@ -19,6 +19,7 @@ pub mod judge;
 pub mod landing;
 pub mod manager;
 pub mod outlive;
+pub mod problems;
 pub mod real;
 pub mod repo;
 pub mod results;
@@ -47,6 +48,7 @@ agent task proof ID ["CMD"]                show how it is now. Run it after ever
 agent task done ID "WHAT CHANGED" [FILE...] [--others]   check it and put it on main
 agent task judge [ID yes|no "ISSUE"... --checked "WHAT YOU LOOKED AT" --worst "WEAKEST THING IN THE PICTURE"]
 agent task told [ID...]                    you told the user about it
+agent task reported KEY                    you told the user of a problem of the harness
 agent task stuck ID "WHY" [--ended]        give up this try. Your work is kept. --ended: its worker is gone
 agent task ask ID "QUESTION" [--only WHY]  the manager decides. --only: the user must: login, money, publish, delete, files
 agent task tell ID "USER'S WORDS"          an answer, a correction, or "still wrong"
@@ -363,6 +365,7 @@ const COMMANDS: &[Command] = &[
     Command("pause", manager::pause, &["words"], &[]),
     Command("resume", manager::resume, &[], &[]),
     Command("awake", manager::awake, &["key"], &[]),
+    Command("reported", problems::reported, &["key"], &[]),
     Command("goal", manager::goal, &["words?"], &["--reached!"]),
     Command("always", manager::always, &["words?"], &["--drop"]),
     Command("feel", real::feel, &["pictures+"], &[]),
@@ -511,6 +514,8 @@ pub fn main(caller: &Caller, words: &[Vec<u8>]) -> i32 {
         caller.say(USAGE);
         return 0;
     }
+    let command = words.first().filter(|word| !word.is_empty() && word.chars().all(char::is_alphabetic));
+    problems::note_panics(caller, command.map_or_else(|| "agent task".into(), |word| format!("agent task {word}")));
     let done = catch_signals().map_err(Error::from).and_then(|()| {
         let (args, action) = parse(&words)?;
         // The list is all that `show` needs, so it starts no git before it.

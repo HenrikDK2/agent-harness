@@ -13,13 +13,15 @@ use super::checks::{keep_pictures, last_proof, rewritten, same_again, stop_orpha
 use super::copies::{ignored, last_sign, origin, own_branch, prepare, release, set_apart, settle, tidy, with_live_files};
 use super::landing::{blobs, bring_in_main, commit_copy, finish, heard, land, landed, live_edits, live_files, unnamed};
 use super::real::{not_to_match, shown as pictures_of};
-use super::repo::{ago, beside, dearest, dirty, event, failures, find, find_mut, git, git_file, git_in, me, model, names, new_task, now, quote, short, unopened, waits_for, words_from, Fields, Repo};
+use super::repo::{ago, beside, dearest, dirty, event, failures, find, find_mut, follow, research_first, git, git_file, git_in, me, model, names, new_task, now, quote, short, unopened, waits_for, words_from, Fields, Repo, PAGE};
 use super::repo::{path as named, text};
 use super::workflows::{flow, kind, thin};
 use super::{outlive, stop, usage, Args, Error, Result};
 
 /// Seconds. A worker without any sign of life for this long has lost its task.
 pub const SILENT: f64 = 2.0 * 3600.0;
+const QUIET: &str = "Write nothing but your commands: what has to be said, such as what you did not test or are unsure about, goes into `done`, `stuck` or `ask`, \
+and your last message is one short line at most.";
 /// Nobody has really tried before that. Those who gave up earlier all had an excuse.
 const TOO_SOON: f64 = 10.0 * 60.0;
 
@@ -58,13 +60,17 @@ pub fn brief(repo: &Repo, book: &Value, task: &Value) -> Result<String> {
     // Tells this worker's commands from those of the one before.
     let key = if tries > 1 { format!("{id}.{tries}") } else { id.to_string() };
     let quoted = quote(&text(&path));
-    let mut lines = vec![format!("TASK {id}"), String::new(), "The user said:".into()];
+    let mut lines = vec![format!("TASK {id}"), QUIET.into(), String::new(), "The user said:".into()];
     lines.extend(task.strs("words").iter().map(|words| format!("  {}", words.replace('\n', "\n  "))));
     if task.is("brief") {
         lines.push("What the manager found out for you. It says how far this goes, and the user's words count above it. Is something in it not so? Do what is right, and say it in `done`:".into());
         lines.push(format!("  {}", task.str("brief").replace('\n', "\n  ")));
     }
     lines.extend(wishes(book));
+    if path.join(PAGE).is_file() {
+        let none = if repo.config().check.is_empty() { " There is no check yet: build its skeleton and its check first." } else { "" };
+        lines.push(format!("Read {PAGE} first and keep to it. {}{none}", follow()));
+    }
     if task.is("built_on") {
         lines.push("Its parts, or what it waited for. What the user said there counts here too. Do only what is still missing:".into());
         lines.extend(task.strs("built_on").iter().map(|part| format!("  {part}")));
@@ -111,8 +117,7 @@ pub fn brief(repo: &Repo, book: &Value, task: &Value) -> Result<String> {
     let end = [
         String::new(),
         format!("Blocked, or cannot solve it: agent task stuck {key} \"WHY\".  Must someone else decide? agent task ask {key} \"QUESTION\"."),
-        format!("Do not start agents, commit to {}, use `git stash` (the user shares it), or wait for the judge. Write nothing between your tool calls.", repo.main),
-        "After `done`, report in two lines: the result, and what you did not test or are unsure about. Lost? Run `agent task` in your copy.".into(),
+        format!("Do not start agents, commit to {}, use `git stash` (the user shares it), or wait for the judge. Lost? Run `agent task` in your copy.", repo.main),
     ];
     if task.is("finished") {
         let words = task.strs("words");
@@ -339,7 +344,9 @@ fn may_start(repo: &Repo, book: &Value, task: &Value, failed: &[String], args: &
     }
     let waits = waits_for(book, task)?;
     if !waits.is_empty() {
-        return stop(format!("Task {key} needs {} first.", waits.iter().map(i64::to_string).collect::<Vec<_>>().join(", ")));
+        let research = research_first(book, task)?.is_some_and(|id| waits.contains(&id));
+        let why = if research { ": the research on how this project is built" } else { "" };
+        return stop(format!("Task {key} needs {} first{why}.", waits.iter().map(i64::to_string).collect::<Vec<_>>().join(", ")));
     }
     if kind(task).is_empty() {
         return stop(format!("Nobody chose yet how task {key} is worked on. The manager does that: agent task as"));
@@ -599,6 +606,10 @@ pub fn start(repo: &Repo, args: &Args) -> Result<()> {
         })?;
     }
     caller.say(brief(repo, &book, &task)?);
+    // The room of this command was made before the copy was given out.
+    if !caller.var("AGENT_DOOR").is_empty() {
+        caller.say("\nYour copy can be written from your next command on, not in the one that ran `start`.");
+    }
     Ok(())
 }
 
@@ -868,22 +879,20 @@ pub fn done(repo: &Repo, args: &Args) -> Result<()> {
     let look = look_first(&task) || !task.is("passed") && (!seen.is_empty() || live.iter().any(|name| repo.people_see(name)));
     if look && hand_in(repo, &mut task, &path, &message, &left, &live, true)? {
         caller.say(format!(
-            "Task {key} is handed in, and the judge looks at it next. Report now in two lines: the result, and everything not tested or unsure. \
-             Then stop, but stay available: you may get the next stage, as you know the work."
+            "Task {key} is handed in, and the judge looks at it next. Stop, but stay available: you may get the next stage, as you know the work."
         ));
         return Ok(());
     }
     if queue && hand_in(repo, &mut task, &path, &message, &left, &live, false)? {
         caller.say(format!(
-            "Task {key} is handed in. A builder checks it together with other work and puts it on {}. Report now in two lines: the result, \
-             and everything not tested or unsure. Then stop, and do not wait for it.",
+            "Task {key} is handed in. A builder checks it together with other work and puts it on {}. Stop, and do not wait for it.",
             repo.main
         ));
         return Ok(());
     }
     let result = land(repo, &mut task, &path, &message, &live)?;
     finish(repo, &task, &path, &message, &result, Some(&left), "")?;
-    caller.say("Report now in two lines: the result, and everything not tested or unsure. Then stop.");
+    caller.say("Stop.");
     Ok(())
 }
 
@@ -1116,6 +1125,6 @@ fn give_back(repo: &Repo, args: &Args, state: &str) -> Result<()> {
         return Ok(());
     }
     let next = if state == "asking" { "Others continue while that is decided." } else { "Someone will take a new approach." };
-    caller.say(format!("Saved. The work so far is in {saved}. {next} Report and stop."));
+    caller.say(format!("Saved. The work so far is in {saved}. {next} Stop."));
     Ok(())
 }

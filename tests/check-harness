@@ -30,7 +30,7 @@ if bin_entries != ["agent"]:
     errors.append(f"bin/ must contain only ['agent'], got: {bin_entries}")
 
 lib_entries = sorted(p.name for p in (root / "lib").iterdir() if p.name != "__pycache__")
-lib_want = ["bounds.py", "closed.py", "files.sh", "find.sh", "harness.py", "hooks.py", "outline.sh", "read.sh", "task"]
+lib_want = ["bounds.py", "closed.py", "files.sh", "find.sh", "harness.py", "hooks.py", "outline.sh", "read.sh", "rules.py", "task"]
 if lib_entries != lib_want:
     errors.append(f"lib/ must contain only {lib_want}, got: {lib_entries}")
 
