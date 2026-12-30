@@ -69,16 +69,17 @@ def in_background(repo, name, log):
     log.parent.mkdir(exist_ok=True)
     keep = ["-X", f"pycache_prefix={sys.pycache_prefix}"] if sys.pycache_prefix else ["-B"]
     with open(log, "w") as out:
-        subprocess.Popen([*of_its_own(), sys.executable, "-IS", *keep, str(Path(__file__).parent), name], cwd=repo.checkout or repo.here,
+        subprocess.Popen([*of_its_own(first=name == "build"), sys.executable, "-IS", *keep, str(Path(__file__).parent), name], cwd=repo.checkout or repo.here,
                          stdin=subprocess.DEVNULL, stdout=out, stderr=out, start_new_session=True)
 
 
-def of_its_own():
-    """Closing a thread ends all that systemd counts to it, and a new session does not change that. So give it a scope of its own, under the same limits."""
+def of_its_own(first=False):
+    """Closing a thread ends all that systemd counts to it, and a new session does not change that. So give it a scope of its own, under the same limits.
+    The one builder goes first: finished work waits for it, while ten workers each build something too."""
     with contextlib.suppress(OSError, subprocess.SubprocessError, StopIteration):
         groups = Path("/proc/self/cgroup").read_text().strip().rpartition(":")[2].split("/")
         inside = next(name for name in reversed(groups) if name.endswith(".slice"))
-        scope = ["systemd-run", "--user", "--scope", "--quiet", "--collect", f"--slice={inside}"]
+        scope = ["systemd-run", "--user", "--scope", "--quiet", "--collect", f"--slice={inside}", *(["-p", "CPUWeight=5000"] if first else [])]
         if f"user@{os.getuid()}.service" in groups and not subprocess.run([*scope, "true"], capture_output=True, timeout=10).returncode:
             return scope
     return []
