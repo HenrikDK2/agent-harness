@@ -25,7 +25,7 @@ from worker import ask, done, proof, start, stuck
 
 USAGE = """\
 agent task                                 what to do now. Always start here
-agent task add "WISH" ["WISH"...] [--proof "CMD"] [--before ID] [--top] [--new]   in the user's words
+agent task add "WISH" ["WISH"...] [--proof "CMD"] [--before ID] [--steps] [--top] [--new]   in the user's words
 agent task start ID [--why "NEW APPROACH"] get a task and your own copy of the code
 agent task proof ID ["CMD"]                show how it is now. Run it after every change
 agent task done ID "WHAT CHANGED" [FILE...] [--others]   check it and put it on main

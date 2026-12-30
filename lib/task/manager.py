@@ -324,6 +324,8 @@ def next_steps(repo, book):
     # Those just asked for keep their place. One that nobody started after that waits behind the rest, or it would block them.
     ready.sort(key=lambda task: (old := now() - task.get("sent", 0) >= JUST_ASKED, old and task.get("sent", 0)))
     free = 0 if book["paused"] or overloaded(len(by("running"))) else max(0, repo.config["workers"] - len(by("running")))
+    if len(by("running")) >= 3:
+        free = min(free, 2)  # The load shows only after a while. So a few at a time, until the computer is full.
     if starting := silent + ready[:free]:
         steps += ["Start a new worker for each task, on the model named. Only runs things? A cheap one. Its whole message: `Do what this prints: ...`\n" + "\n".join(start_line(task, folder) for task in starting)
                   + "\n     Two get in each other's way? Start one, and: agent task after ID OTHER"
