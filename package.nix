@@ -18,6 +18,9 @@ let
       src = source;
       cargoLock.lockFile = ./Cargo.lock;
       doCheck = false;
+      # Built on the computer that uses it: no cache has it, and a check for what has to be compiled passes it over.
+      preferLocalBuild = true;
+      allowSubstitutes = false;
       env.RUSTFLAGS = "-C target-feature=+crt-static";
     };
   builds = {
