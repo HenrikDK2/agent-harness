@@ -4,7 +4,7 @@ use serde_json::{json, Value};
 
 use super::checks::keep_pictures;
 use super::real::{given, not_to_match, wants_real, WANT_PHOTO};
-use super::repo::{event, find, find_mut, first_in_line, new_task, now, research_first, short, waits_for, words_from, Fields, Repo};
+use super::repo::{event, find, find_mut, first_in_line, new_task, now, research_first, short, waits_for, waits_for_real, words_from, Fields, Repo};
 use super::setup::{init, protect};
 use super::workflows::{deeper, flow, kind, kinds, lacking, menu, thin};
 use super::{stop, Args, Result};
@@ -78,7 +78,11 @@ pub fn add(repo: &Repo, args: &Args) -> Result<()> {
             let mut reference = given(repo, book, &mut task, args, words)?.into_iter().map(Value::from).collect::<Vec<_>>();
             if reference.is_empty() {
                 if let Some(parent) = parent {
-                    reference = find(book, parent)?.list("reference").to_vec();
+                    let parent = find(book, parent)?;
+                    reference = parent.list("reference").to_vec();
+                    if parent.is("photos") {
+                        task["photos"] = parent["photos"].clone();
+                    }
                 }
             }
             task["reference"] = reference.into();
@@ -190,7 +194,7 @@ fn ask_for_picture(book: &Value, task: &mut Value, said: &mut Vec<String>) -> Re
     task["question"] = if real {
         format!("What should it look like? {WANT_PHOTO}")
     } else {
-        "What should it look like? Find the picture that fits among those of the user and the project: agent task as KIND ID --like PATH. None? Work it out from all that the user wrote and what stands beside it, and say it in detail.".into()
+        "What should it look like? Is there a picture that the user wants matched? agent task as KIND ID --like PATH. None? Work it out from all that the user wrote and what stands beside it, and say it in detail.".into()
     }
     .into();
     said.push(format!(
@@ -394,7 +398,7 @@ pub fn after(repo: &Repo, args: &Args) -> Result<()> {
             if each == id {
                 return stop(format!("Then task {each} would wait for itself."));
             }
-            for more in waits_for(book, find(book, each)?)? {
+            for more in waits_for_real(book, find(book, each)?)? {
                 if !seen.contains(&more) {
                     seen.push(more);
                 }

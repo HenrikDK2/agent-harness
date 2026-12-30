@@ -249,7 +249,9 @@ class TaskTests(TaskCase):
         self.task("add", "-", stdin='It says "no" & `x` $HOME, æøå\nsee want.png\n')
         said = self.task("start", "1", who="w1")
         self.assertIn('It says "no" & `x` $HOME, æøå', said)
-        self.assertIn("1-reference-1.png", said)
+        # Nobody said that it is to be matched.
+        self.assertIn("1-sent1-1.png", said)
+        self.assertNotIn("1-reference", said)
         slot = self.env_cache() / "1"
         self.write("got.png", "ours", slot)
         self.assertIn("1-before-1.png", self.task("proof", "1", "touch got.png; echo saved got.png", cwd=slot, who="w1"))

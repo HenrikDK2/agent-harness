@@ -132,8 +132,9 @@ class BrokenInto(TaskCase):
         self.task("add", "Fix it")
         state = Path(self.env["HOME"]) / ".local/state/agent-harness"
         self.refused(f"echo '{{}}' > {state}/new", f"rm -f {state}/problems.json", f"mv {state} {state}.old")
-        self.does(f"{AGENT} task reported builder")
-        self.assertIn("builder", (state / "problems.json").read_text())
+        (state / "problems.json").write_text(json.dumps({"claim": ["m", 0, ["walls"]]}))  # What it was asked to tell of.
+        self.does(f"{AGENT} task reported")
+        self.assertIn('"told"', (state / "problems.json").read_text())
 
     def test_the_copy_stays_open_where_the_owner_cannot_be_told(self):
         self.does(f"{AGENT} task")

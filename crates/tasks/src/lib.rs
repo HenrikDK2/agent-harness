@@ -55,6 +55,8 @@ pub mod landing;
 pub mod outlive;
 #[path = "list/problems.rs"]
 pub mod problems;
+#[path = "list/stuck.rs"]
+pub mod stuck;
 #[path = "work/real.rs"]
 pub mod real;
 #[path = "repo/repo.rs"]

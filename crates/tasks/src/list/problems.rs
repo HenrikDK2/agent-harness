@@ -1,5 +1,5 @@
-//! What is wrong with the harness itself, and telling the user of it: all of it on this computer in one thread.
-//! Nothing about a project's own check or work belongs here.
+//! What is wrong with the harness itself, a lead that is stuck included, and telling the user of it: all of it on this
+//! computer in one thread. Nothing about a project's own check or work belongs here.
 
 use std::ffi::OsStr;
 use std::fs::{self, File};
@@ -21,6 +21,8 @@ const DAY: f64 = 24.0 * 3600.0;
 const HELD: f64 = 30.0 * 60.0;
 /// Tokens of text on one task: room for a last line. On Anima a task had 527 (middle value of 53).
 const QUIET_ENOUGH: usize = 100;
+/// Only this much is worth the user's time, and only when three tasks in a day have it.
+const MUCH: usize = 500;
 const APPS: [(&str, &str); 3] = [("Claude", "Claude Code"), ("Codex", "Codex"), ("Google", "Google's app (agy)")];
 
 /// The apps whose input the guard may no longer read: the note's name, what to call it, and in a title.
@@ -83,9 +85,9 @@ fn version(caller: &Caller) -> String {
 }
 
 /// `time.strftime("%Y-%m-%d %H:%M")`
-fn minute() -> String {
+pub(crate) fn minute(at: f64) -> String {
     #[allow(deprecated)] // Its size follows the C library that this is built with.
-    let at = now() as libc::time_t;
+    let at = at as libc::time_t;
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
     unsafe { libc::localtime_r(&at, &mut tm) };
     format!("{:04}-{:02}-{:02} {:02}:{:02}", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min)
@@ -93,12 +95,12 @@ fn minute() -> String {
 
 /// An unexpected fault. Only where it happened is kept: what it says can hold the user's words or the content of a file.
 pub fn crashed(caller: &Caller, run: &str, lines: &[String]) -> io::Result<()> {
-    let now = version(caller);
-    let key = format!("crash-{}", &repo::sha1(format!("{now}\n{}", lines.join("\n")).as_bytes())[..8]);
+    let this = version(caller);
+    let key = format!("crash-{}", &repo::sha1(format!("{this}\n{}", lines.join("\n")).as_bytes())[..8]);
     noted(caller, |state| {
         let crashes = map(state, "crashes");
         let times = crashes.shift_remove(&key).map_or(0, |each| each.int("times")) + 1;
-        crashes.insert(key, json!({"run": run, "lines": lines, "at": minute(), "times": times, "version": now}));
+        crashes.insert(key, json!({"run": run, "lines": lines, "at": minute(now()), "times": times, "version": this}));
         let old: Vec<String> = crashes.keys().take(crashes.len().saturating_sub(20)).cloned().collect();
         for each in old {
             crashes.shift_remove(&each);
@@ -155,6 +157,9 @@ pub fn talked(repo: &Repo, task: &Value) {
         return;
     }
     caller.say(format!("You wrote about {text} tokens of text beside your commands on this task. Nobody reads it: write none from here on."));
+    if text <= MUCH {
+        return;
+    }
     let key = format!("{} {}.{}", repo::text(&repo.home), task.id(), task.list("tries").len());
     let _ = noted(caller, |state| {
         let talk = map(state, "talk");
@@ -199,6 +204,9 @@ pub fn problems(caller: &Caller) -> Vec<Problem> {
     let state = read(caller);
     let mut found = Vec::new();
     let mut add = |key: &str, title: &str, wrong: &str, todo: String| found.push(Problem { key: key.into(), title: title.into(), wrong: wrong.into(), todo });
+    for (key, each) in state["stuck"].as_object().into_iter().flatten() {
+        add(key, &format!("The lead of {} is stuck", name(key, true)), each.str("wrong"), each.str("todo").into());
+    }
     for (name, app) in APPS {
         if !usage::signed_in(caller, name) {
             continue;
@@ -268,6 +276,7 @@ pub fn problems(caller: &Caller) -> Vec<Problem> {
         .flat_map(|talk| talk.values())
         .filter(|each| now() - each[0].as_f64().unwrap_or(0.0) < DAY)
         .map(|each| each[1].as_i64().unwrap_or(0))
+        .filter(|&text| text > MUCH as i64)
         .collect();
     if talk.len() > 2 {
         let wrong = format!("In {} tasks within a day, workers wrote about {} tokens of text beside their commands. Nobody reads it, and it uses up your limits.", talk.len(), talk.iter().sum::<i64>());
@@ -306,6 +315,10 @@ fn capital(word: &str) -> String {
 /// A problem in the few words of the thread's title. One that stands alone says more.
 fn name(key: &str, alone: bool) -> String {
     let pick = |one: &str, more: &str| if alone { one.to_string() } else { more.to_string() };
+    // `stuck-HASH-PROJECT`
+    if let Some(project) = key.strip_prefix("stuck-").and_then(|rest| rest.split_once('-')) {
+        return project.1.to_string();
+    }
     if let Some(who) = key.strip_prefix("blind-") {
         let short = BLIND.iter().find(|(each, _, _)| *each == who).map_or("", |(_, _, short)| short);
         return if short.is_empty() { pick("guard blind", "guard") } else { pick(&format!("{short} not guarded"), short) };
@@ -330,16 +343,14 @@ fn name(key: &str, alone: bool) -> String {
 }
 
 /// The title of the one thread. It is read in a narrow list, so the worst comes first and it stays short.
-fn title(mut keys: Vec<String>) -> String {
+fn title(keys: Vec<String>) -> String {
+    let (stuck, mut keys): (Vec<String>, Vec<String>) = keys.into_iter().partition(|key| key.starts_with("stuck-"));
     let rank = |key: &str| {
         let ranks: [&[&str]; 8] = [&["hook-", "blind-"], &["codex-"], &["t3"], &["walls"], &["builder"], &["usage-"], &["crash-"], &["talk"]];
         ranks.iter().position(|starts| starts.iter().any(|start| key.starts_with(start))).unwrap_or(9)
     };
     keys.sort_by(|one, other| rank(one).cmp(&rank(other)).then_with(|| one.cmp(other)));
     keys.dedup();
-    if keys.is_empty() {
-        return String::new(); // Nothing is wrong, so there is no thread to see.
-    }
     let mut names: Vec<String> = Vec::new();
     for key in &keys {
         let name = name(key, keys.len() == 1);
@@ -348,7 +359,18 @@ fn title(mut keys: Vec<String>) -> String {
         }
     }
     let count = if names.len() > 1 { format!(" ({})", names.len()) } else { String::new() };
-    let text = format!("\u{26a0}\u{fe0f} HARNESS BROKEN{count}: {}", names.join(", "));
+    let mut parts = Vec::new();
+    // A lead that does nothing stops all the work of its project, so it comes first.
+    if !stuck.is_empty() {
+        parts.push(format!("LEAD STUCK: {}", stuck.iter().map(|key| name(key, true)).collect::<Vec<_>>().join(", ")));
+    }
+    if !names.is_empty() {
+        parts.push(format!("HARNESS BROKEN{count}: {}", names.join(", ")));
+    }
+    if parts.is_empty() {
+        return String::new(); // Nothing is wrong, so there is no thread to see.
+    }
+    let text = format!("\u{26a0}\u{fe0f} {}", parts.join("; "));
     if text.chars().count() <= 60 {
         text
     } else {
@@ -356,78 +378,171 @@ fn title(mut keys: Vec<String>) -> String {
     }
 }
 
-/// The lead's step about the harness's own problems, or nothing. All of them share one thread on this computer, whose
-/// title says what is wrong now.
+/// What to say now: the keys that are news, and the title of all that is wrong.
+fn untold(state: &mut Value, found: &[Problem], thread: bool) -> (Vec<String>, String) {
+    map(state, "told");
+    if let Some(state) = state.as_object_mut() {
+        // Of the time when the leads opened the thread, or each problem had one: not opened by the harness.
+        state.shift_remove("thread");
+        state.shift_remove("claims");
+    }
+    let present = |key: &str| found.iter().any(|each| each.key == key);
+    let keys: Vec<String> = map(state, "told").keys().cloned().collect();
+    for key in keys {
+        let said = state["told"].get(&key).map_or(String::new(), |said| said.as_str().unwrap_or("?").to_string());
+        // It went away, so next time it is news. See `forget` for Codex, and talk is told once: a quiet day does not cure it.
+        if !present(&key) && !key.starts_with("crash-") && (said.is_empty() || said == place(&key)) && key != "codex-asks" && key != "talk" {
+            map(state, "told").shift_remove(&key);
+        }
+    }
+    let mut news: Vec<String> = found.iter().filter(|each| state["told"].get(&each.key).is_none()).map(|each| each.key.clone()).collect();
+    let kept = map(state, "told").keys().filter(|key| !key.starts_with("crash-") && *key != "talk").cloned();
+    let title = title(found.iter().map(|each| each.key.clone()).chain(kept).collect());
+    // A crash that keeps coming back in new forms sends one message a day. All else is told at once, as is what brings a thread back.
+    if thread && !state.str("title").is_empty() && now() - state.num("sent") < DAY {
+        news.retain(|key| !key.starts_with("crash-"));
+    }
+    (news, title)
+}
+
+fn listed(found: &[Problem], keys: &[String], indent: &str) -> String {
+    let those = found.iter().filter(|each| keys.contains(&each.key));
+    those.enumerate().map(|(number, each)| format!("{indent}{}. {}. {}\n{indent}   What to do: {}\n", number + 1, each.title, each.wrong, each.todo)).collect()
+}
+
+/// A lead that is stuck, or with `None` one that is well again.
+pub(crate) fn stuck(caller: &Caller, project: &Path, is: Option<(&str, &str)>) -> io::Result<()> {
+    let name = project.file_name().unwrap_or_default().to_string_lossy();
+    let key = format!("stuck-{}-{name}", &repo::sha1(project.as_os_str().as_bytes())[..8]);
+    noted(caller, |state| match is {
+        Some((wrong, todo)) => {
+            map(state, "stuck").insert(key, json!({"wrong": wrong, "todo": todo}));
+        }
+        None => {
+            map(state, "stuck").shift_remove(&key);
+        }
+    })
+}
+
+/// In an app with threads the harness tells the user itself: it opens its one warning thread, writes in it, names it
+/// and settles it, and touches no other. `lead` is a thread in whose project and with whose model a new one is made.
+pub(crate) fn warn(server: &mut titles::Server, lead: &str) -> std::result::Result<(), titles::Fail> {
+    let caller = server.caller;
+    let at = folder(caller);
+    fs::create_dir_all(&at)?;
+    let lock = File::create(at.join("warning.lock"))?;
+    if !crate::sys::lock(&lock, true) {
+        return Ok(());
+    }
+    let found = problems(caller);
+    let (mut news, title, mut key) = noted(caller, |state| {
+        let opened = state.str("opened").to_string();
+        let (news, title) = untold(state, &found, !opened.is_empty());
+        (news, title, opened)
+    })?;
+    let busy = |thread: &Value| matches!(thread.str("status"), "running" | "preparing" | "waiting");
+    let mut thread = None;
+    if !key.is_empty() {
+        match server.thread(&key) {
+            Ok(it) if it["archived"] != true => thread = Some(it),
+            // Gone or put into the archive: it is left alone from here on.
+            Ok(_) | Err(titles::Fail::Refused) => key.clear(),
+            Err(why) => return Err(why),
+        }
+    }
+    if title.is_empty() {
+        match &thread {
+            Some(thread) if busy(thread) => return Ok(()), // The user talks with it: the next time.
+            Some(thread) if thread["settled"] != true => {
+                server.command(&["thread", "settle", &key])?;
+            }
+            _ => {}
+        }
+        noted(caller, |state| state["title"] = "".into())?;
+        return Ok(());
+    }
+    let new = thread.is_none();
+    if new {
+        if news.is_empty() {
+            // It was told in a thread that is no more. A new one is opened when there is something new.
+            return Ok(());
+        }
+        news = found.iter().map(|each| each.key.clone()).collect();
+        let lead = server.thread(lead)?;
+        key = titles::new_id()?;
+        server.dispatch(json!({"type": "thread.create", "threadId": key, "projectId": lead["projectId"], "title": title,
+            "modelSelection": {"instanceId": lead["providerInstanceId"], "model": lead["model"]}, "runtimeMode": "approval-required",
+            "interactionMode": "default", "branch": null, "worktreePath": null, "createdBy": "agent", "creationSource": "mcp"}))?;
+        noted(caller, |state| state["opened"] = key.clone().into())?;
+    }
+    if !news.is_empty() && !thread.as_ref().is_some_and(busy) {
+        if thread.as_ref().is_some_and(|thread| thread["settled"] == true) {
+            server.command(&["thread", "unsettle", &key])?;
+        }
+        let message = format!(
+            "The agent harness has this to tell you:\n\n{}\nWrite here if you want it explained. (For the agent that answers: plain words for someone who does not program, change nothing by yourself, and do not run `agent task`.)",
+            listed(&found, &news, "")
+        );
+        // A message whose start is held back, and then let go of: the user reads it, and no model is asked.
+        server.dispatch(json!({"type": "message.dispatch", "threadId": key, "messageId": titles::new_id()?, "text": message, "attachments": [],
+            "dispatchMode": {"type": "defer_start"}, "createdBy": "agent", "creationSource": "mcp"}))?;
+        let held = server.thread(&key)?;
+        server.dispatch(json!({"type": "run.interrupt", "threadId": key, "runId": held["activeRunId"]}))?;
+        noted(caller, |state| {
+            for each in &news {
+                let said = place(each);
+                map(state, "told").insert(each.clone(), said.into());
+            }
+            state["sent"] = now().into();
+        })?;
+    }
+    if thread.is_some_and(|thread| thread.str("title") != title) {
+        server.rename(&key, &title)?;
+    }
+    noted(caller, |state| state["title"] = title.clone().into())?;
+    Ok(())
+}
+
+/// The lead's step about the harness's own problems, where the app has no threads for the harness to tell them in.
 pub fn step(repo: &Repo, who: &str) -> io::Result<Option<String>> {
     let caller = repo.caller;
     let found = problems(caller);
     if found.is_empty() && !folder(caller).join("problems.json").exists() {
         return Ok(None);
     }
-    let who = format!("{} {who}", repo::text(&repo.home));
-    let listed = titles::listed(caller);
-    let (news, thread, now_title) = match noted(caller, |state| {
-        map(state, "told");
-        if let Some(state) = state.as_object_mut() {
-            state.shift_remove("claims"); // Of the time when each problem had a thread.
+    if titles::threads(caller) {
+        let due = noted(caller, |state| {
+            let thread = !state.str("opened").is_empty();
+            let (news, title) = untold(state, &found, thread);
+            !news.is_empty() || thread && state.str("title") != title
+        })?;
+        if due {
+            titles::apart(vec!["warn".into(), caller.var("T3CODE_THREAD_ID").into()]);
         }
-        let present = |key: &str| found.iter().any(|each| each.key == key);
-        let keys: Vec<String> = map(state, "told").keys().cloned().collect();
-        for key in keys {
-            let said = state["told"].get(&key).map_or(String::new(), |said| said.as_str().unwrap_or("?").to_string());
-            // It went away, so next time it is news. See `forget` for Codex, and talk is told once: a quiet day does not cure it.
-            if !present(&key) && !key.starts_with("crash-") && (said.is_empty() || said == place(&key)) && key != "codex-asks" && key != "talk" {
-                map(state, "told").shift_remove(&key);
-            }
-        }
-        let mut news: Vec<&Problem> = found.iter().filter(|each| state["told"].get(&each.key).is_none()).collect();
-        let thread = state["thread"].as_str().filter(|thread| listed && !thread.is_empty()).map(String::from);
-        let kept = map(state, "told").keys().filter(|key| !key.starts_with("crash-") && *key != "talk").cloned();
-        let now_title = title(found.iter().map(|each| each.key.clone()).chain(kept).collect());
-        // A crash that keeps coming back in new forms sends one message a day. All else is told at once, as is what brings a thread back.
-        if thread.is_some() && state["title"].as_str() != Some("") && now() - state["sent"].as_f64().unwrap_or(0.0) < DAY {
-            news.retain(|each| !each.key.starts_with("crash-"));
-        }
+        return Ok(None);
+    }
+    let session = if who.is_empty() { [caller.var("CLAUDE_CODE_SESSION_ID"), caller.var("CODEX_THREAD_ID")].concat() } else { who.to_string() };
+    let who = format!("{} {session}", repo::text(&repo.home));
+    let news = noted(caller, |state| {
+        let (news, _) = untold(state, &found, false);
         let claim = &state["claim"];
         let other = claim[0].as_str().is_some_and(|holder| holder != who) && now() - claim[1].as_f64().unwrap_or(0.0) < HELD;
-        let same = thread.is_none() || state["title"].as_str() == Some(&now_title);
-        if news.is_empty() && same || other {
+        if news.is_empty() || other {
             return None;
         }
-        let keys: Vec<&str> = news.iter().map(|each| each.key.as_str()).collect();
-        state["claim"] = json!([who, now(), keys, now_title]);
-        Some((news, thread, now_title))
-    })? {
-        Some(step) => step,
-        None => return Ok(None),
-    };
-    let pin = "`t3_thread_organize` with action";
-    if news.is_empty() {
-        let thread = thread.unwrap_or_default();
-        return Ok(Some(if now_title.is_empty() {
-            format!("Nothing is wrong with the harness any more, so put its warning thread {thread} away: {pin} \"unpin\", then \"archive\". Say nothing about it.\n   Then: agent task reported")
-        } else {
-            format!("What is wrong with the harness changed. Rename the thread {thread} (`t3_thread_update`) to \"{now_title}\" and pin it ({pin} \"pin\").\n   Then: agent task reported")
-        }));
-    }
-    let list: String = news.iter().enumerate().map(|(number, each)| format!("     {}. {}. {}\n        What to do: {}\n", number + 1, each.title, each.wrong, each.todo)).collect();
-    let message = format!("     The agent harness found problems with itself. Tell me about them in plain words, as I do not program, and answer my questions. Change nothing by yourself, and do not run `agent task`.\n{list}");
-    let new = format!("open ONE new top-level thread with your app's tool for that (in T3 Code `t3_thread_launch`), on the cheapest model, with `title` \"{now_title}\" and as `message`");
-    let how = match &thread {
-        Some(thread) => format!("Bring the thread {thread}, which has the earlier ones, back if it was put away ({pin} \"unarchive\"), send this to it (in T3 Code `t3_thread_send`), rename it (`t3_thread_update`) to \"{now_title}\" and pin it ({pin} \"pin\"). Only if it cannot be brought back: {new}, and pin that one"),
-        None => capital(&new),
-    };
-    let then = if thread.is_some() { String::new() } else { format!("   Then pin it ({pin} \"pin\").\n") };
-    Ok(Some(format!(
-        "Something is wrong with the harness itself, and the user must hear of it. {how}, word for word:\n{message}{then}\
-         \x20  No such tool here? Put all of it, what is wrong and what to do, at the top of your next reply.\n\
-         \x20  Only after that: agent task reported THREAD_ID   (the id of the thread that has it now; with no such tool: agent task reported)\n\
-         \x20  Do not wait for that thread. Go on with the work."
-    )))
+        state["claim"] = json!([who, now(), news]);
+        Some(news)
+    })?;
+    Ok(news.map(|news| {
+        format!(
+            "Something is wrong with the harness itself, and the user must hear of it. Put all of it, what is wrong and what to do, in plain words at the top of your next reply. Change nothing by yourself:\n{}\x20  Only after that: agent task reported",
+            listed(&found, &news, "     ")
+        )
+    }))
 }
 
-/// `agent task reported [THREAD]`
-pub fn reported(repo: &Repo, args: &Args) -> Result<()> {
+/// `agent task reported`
+pub fn reported(repo: &Repo, _args: &Args) -> Result<()> {
     let caller = repo.caller;
     if repo.worker_slot().is_some() || !caller.var("AGENT_ID").is_empty() {
         return stop("Only the lead reports problems of the harness.");
@@ -439,14 +554,8 @@ pub fn reported(repo: &Repo, args: &Args) -> Result<()> {
             let said = place(key);
             map(state, "told").insert(key.clone(), said.into());
         }
-        if !args.key.is_empty() {
-            state["thread"] = args.key.clone().into();
-        }
         if !keys.is_empty() {
             state["sent"] = now().into();
-        }
-        if claim[3].is_string() {
-            state["title"] = claim[3].clone();
         }
     })?;
     caller.say("Noted. Now run: agent task");

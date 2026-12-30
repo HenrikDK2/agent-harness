@@ -14,12 +14,25 @@ home = os.path.dirname(os.path.abspath(__file__))
 def log(*words):
     with open(f"{home}/log", "a") as out:
         out.write(" ".join(words) + "\n")
+def threads():
+    with open(f"{home}/threads.json") as file:
+        return json.load(file)
+def change(key, **new):
+    found = threads()
+    found.setdefault(key, {}).update(new)
+    with open(f"{home}/threads.json", "w") as file:
+        json.dump(found, file)
 if sys.argv[1] != "serve":
     words = sys.argv[1:sys.argv.index("--base-dir")]
     log(*words)
     if words[:2] == ["thread", "show"]:
-        with open(f"{home}/threads.json") as file:
-            print(json.dumps({"thread": json.load(file)[words[2]]}))
+        print(json.dumps({"thread": threads()[words[2]]}))
+    if words[:2] == ["thread", "send"]:
+        if os.path.exists(f"{home}/nosend"):
+            sys.exit(1)
+        change(words[2], status="running", activeRunId="next", settled=False)
+    if words[:2] in (["thread", "settle"], ["thread", "unsettle"]):
+        change(words[2], settled=words[1] == "settle")
     if words[:3] == ["auth", "session", "issue"]:
         print(json.dumps({"sessionId": "s1", "token": "SECRETTOKEN"}))
     sys.exit()
@@ -47,14 +60,27 @@ while True:
         length = int.from_bytes(file.read(2), "big") if length == 126 else length
         mask, body = file.read(4), file.read(length)
         sent = json.loads(bytes(byte ^ mask[at % 4] for at, byte in enumerate(body)))["payload"]
-        log("socket", sent["type"], sent["threadId"], sent["title"])
+        kind, key = sent["type"], sent["threadId"]
+        if kind == "thread.create":
+            model = sent["modelSelection"]
+            change(key, createdBy="user", title=sent["title"], settled=False, archived=False, status="idle", activeRunId=None, pendingRequestCount=0,
+                   projectId=sent["projectId"], providerInstanceId=model["instanceId"], model=model["model"])
+        elif kind == "message.dispatch":
+            change(key, status="preparing", activeRunId="held")
+            with open(f"{home}/said", "a") as out:
+                out.write(sent["text"] + "\n")
+        elif kind == "run.interrupt":
+            change(key, status="interrupted", activeRunId=None)
+        elif key.startswith("agent-harness:"):
+            change(key, title=sent["title"])
+        log("socket", kind, key, sent.get("title") or sent.get("runId") or sent["dispatchMode"]["type"])
         answer = json.dumps({"_tag": "Exit", "requestId": "1", "exit": {"_tag": "Success"}}).encode()
         connection.sendall(bytes([129, len(answer)]) + answer)
     connection.close()
 """
 
 
-class T3Server(TaskCase):
+class WithT3(TaskCase):
     def setUp(self):
         super().setUp()
         self.t3 = self.repo.parent / ".t3"
@@ -68,6 +94,11 @@ class T3Server(TaskCase):
         self.addCleanup(server.kill)
         self.assertEqual(server.stdout.readline(), "up\n")
 
+    def logged(self):
+        return (self.t3 / "log").read_text() if (self.t3 / "log").exists() else ""
+
+
+class T3Server(WithT3):
     def run_it(self, *words):
         (self.t3 / "log").unlink(missing_ok=True)
         done = subprocess.run([AGENT, "__titles", *words], env=self.env, capture_output=True, text=True)

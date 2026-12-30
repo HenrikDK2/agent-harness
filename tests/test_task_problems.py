@@ -40,17 +40,19 @@ class Problems(TaskCase):
         self.assertFalse(self.state.exists())
 
     def test_the_screen_gives_the_step_until_it_is_reported(self):
+        """Where no T3 runs that could show threads: the lead tells the user."""
         self.codex(trusted=False)
         self.walls()
         said = self.task(who="lead")
-        for part in (CODEX, "type /hooks", "t3_thread_launch", '"⚠️ HARNESS BROKEN: Codex not guarded"', '"pin"', "agent task reported THREAD_ID", "word for word"):
+        for part in (CODEX, "type /hooks", "at the top of your next reply", "agent task reported"):
             self.assertIn(part, said)
+        self.assertNotIn("t3_thread", said)
         self.assertIn(CODEX, self.task(who="lead"))  # Not reported yet.
         self.assertIn("Noted", self.task("reported", who="lead"))
         self.assertNotIn(CODEX, self.task(who="lead"))
         self.assertNotIn(CODEX, self.task(who="other"))
 
-    def test_two_leads_at_once_open_one_thread(self):
+    def test_two_leads_at_once_tell_it_once(self):
         self.codex(trusted=False)
         env = lambda who: {**self.env, "T3CODE_THREAD_ID": who}
         both = [subprocess.Popen([AGENT, "task"], cwd=self.repo, env=env(who), stdout=subprocess.PIPE, text=True) for who in ("one", "two")]
@@ -60,7 +62,7 @@ class Problems(TaskCase):
         self.state.write_text(json.dumps(state))
         self.assertIn(CODEX, self.task(who="three"))
 
-    def test_all_problems_share_one_thread(self):
+    def test_all_problems_are_told_together(self):
         self.state.unlink()  # No walls, and with it two apps without the hook.
         self.codex(trusted=False)
         self.write(".claude.json", "{}", self.home)
@@ -68,43 +70,14 @@ class Problems(TaskCase):
         for part in ("1. ", "2. ", "3. ", "No walls around agents", CODEX, "Claude Code is not guarded"):
             self.assertIn(part, said)
         self.assertEqual(said.count("Something is wrong with the harness itself"), 1)
-        self.task("reported", "thread-7", who="lead")
+        self.task("reported", who="lead")
         self.assertNotIn("Something is wrong", self.task(who="lead"))
-
-        def later(sent=None, solved=()):
-            state = json.loads(self.state.read_text())
-            state["told"] = {key: value for key, value in state["told"].items() if key not in ("hook-codex", *solved)}
-            if sent is not None:
-                state["sent"] = sent
-            self.state.write_text(json.dumps(state))
-            return self.task(who="other")
-
-        said = later(time.time())  # A new fault is told at once.
-        for part in ("the thread thread-7", "send this to it", "t3_thread_send", "t3_thread_update", '"pin"', '"unarchive"', "Only if it cannot be brought back", CODEX,
-                     "⚠️ HARNESS BROKEN (3): Claude, Codex, walls"):
-            self.assertIn(part, said)
+        self.codex(trusted=True)  # Solved: nothing to say of it.
+        self.assertNotIn("Something is wrong", self.task(who="lead"))
+        self.codex(trusted=False)  # It is back, and only it is news.
+        said = self.task(who="other")
+        self.assertIn(CODEX, said)
         self.assertNotIn("No walls around", said)
-        self.task("reported", "thread-8", who="other")  # It was gone, so there is a new one.
-        self.assertNotIn("thread-8", self.task(who="other"))
-
-        self.codex(trusted=True)  # Solved: the title follows, without a message.
-        said = self.task(who="other")
-        self.assertIn('Rename the thread thread-8 (`t3_thread_update`) to "⚠️ HARNESS BROKEN (2): Claude, walls"', said)
-        self.task("reported", who="other")
-
-        self.walls()
-        (self.home / ".claude.json").unlink()
-        said = self.task(who="other")
-        for part in ("put its warning thread thread-8 away", '"unpin"', '"archive"'):
-            self.assertIn(part, said)
-        self.assertNotIn("t3_thread_update", said)
-        self.task("reported", who="other")
-        self.assertNotIn("thread-8", self.task(who="other"))
-
-        self.codex(trusted=False)  # A new one brings it back at once.
-        said = self.task(who="other")
-        for part in ("thread thread-8", "send this to it", "⚠️ HARNESS BROKEN: Codex not guarded"):
-            self.assertIn(part, said)
 
     def guard(self, said):
         subprocess.run([AGENT, "harness", "guard"], env=self.env, cwd=self.repo, capture_output=True, text=True, input=json.dumps(said))
@@ -131,19 +104,6 @@ class Problems(TaskCase):
         self.assertNotIn("Codex was started so that", said)
         notes.write_text('{"type":"turn_context","payload":{"turn_id":"t","approval_policy":"on-request"}}\n')
         self.assertIn("Codex was started so that", hook())
-
-    def test_crashes_send_one_message_a_day(self):
-        self.codex(trusted=False)
-        self.task("reported", "thread-7", who="lead")
-        self.task(who="lead")
-        self.task("reported", "thread-7", who="lead")
-        state = json.loads(self.state.read_text())
-        newest = (ROOT / "bin/agent").stat().st_mtime_ns
-        state["crashes"] = {"crash-1": {"run": "agent task", "lines": ["x"], "at": "now", "times": 1, "version": f"{ROOT} {newest}"}}
-        for sent, told in ((time.time(), False), (time.time() - 25 * 3600, True)):
-            state["sent"] = sent
-            self.state.write_text(json.dumps(state))
-            self.assertEqual("The harness crashed" in self.task(who="lead"), told)
 
     def test_an_app_that_does_not_call_the_guard_is_told(self):
         self.codex(trusted=True)
@@ -290,12 +250,16 @@ class Problems(TaskCase):
         self.assertNotIn("beside your commands", self.handed_in(1, 100))
         self.claude(40000, old=True)  # From before the next task.
         self.assertNotIn("beside your commands", self.handed_in(2, 80))
-        for key in (3, 4, 5):
-            self.assertIn("about 500 tokens of text beside your commands", self.handed_in(key, 2000 + key % 4))
+        for key in (3, 4, 5):  # Little: the worker hears of it, the user does not.
+            self.assertIn("about 300 tokens of text beside your commands", self.handed_in(key, 1200 + key % 4))
+        self.assertNotIn("Agents write text", self.task(who="lead"))
+        for key in (6, 7):
+            self.assertIn("about 527 tokens", self.handed_in(key, 2108 + key % 4))
+        self.assertNotIn("Agents write text", self.task(who="lead"))  # Two are no pattern.
+        self.handed_in(8, 2108)
         said = self.task(who="lead")
         self.assertIn("Agents write text nobody reads", said)
         self.assertIn("In 3 tasks within a day", said)
-        self.assertIn("walls, agents talk", said)  # Ranked last.
         self.task("reported", who="lead")
         self.assertNotIn("Agents write text", self.task(who="lead"))
 

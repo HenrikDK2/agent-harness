@@ -13,6 +13,7 @@ use super::builder::{start_builder, start_daily};
 use super::copies::last_sign;
 use super::landing::in_the_way;
 use super::problems;
+use super::stuck;
 use super::repo::{ago, find, find_mut, first_in_line, me, now, short, Fields, Repo, CONFIG, DAY};
 use super::setup::protect;
 use super::usage;
@@ -173,6 +174,12 @@ pub fn manage(repo: &Repo, args: &Args) -> Result<()> {
     })?;
     if let Some(job) = settle {
         titles::apart(job);
+    }
+    if screen.is_some() && caller.var("AGENT_ID").is_empty() {
+        stuck::note(repo);
+    }
+    if let Some(text) = stuck::said(repo) {
+        caller.say(text);
     }
     for line in said {
         caller.say(line);
