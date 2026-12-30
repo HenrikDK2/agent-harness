@@ -10,7 +10,7 @@ use super::landing::unnamed;
 use super::real::{matched, shown as pictures_of};
 use super::repo::{beside, failures, follow, git, git_file, git_in, names, quote, short, Fields, Repo, PAGE};
 use super::repo::{path as named, text};
-use super::workflows::flow;
+use super::workflows::{flow, research};
 use super::{Error, Result};
 use super::claim::{last_try, last};
 
@@ -56,6 +56,10 @@ pub fn brief(repo: &Repo, book: &Value, task: &Value) -> Result<String> {
         lines.push(String::new());
         lines.push(format!("How to do this, as it is {} work:", how.name));
         lines.extend(how.work.iter().map(|each| format!("  - {each}")));
+    }
+    if let Some(text) = research(task, &key).filter(|_| !task.is("finished")) {
+        lines.push(String::new());
+        lines.push(text);
     }
     if how.name == "plan" {
         let line = |each: &Value| format!("  {}: {}", each.id(), short(each.strs("words").first().copied().unwrap_or(""), 90));

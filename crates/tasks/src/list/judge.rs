@@ -11,7 +11,7 @@ use super::copies::tail;
 use super::real::shown as pictures_of;
 use super::repo::{beside, dearest, event, find, find_mut, first_in_line, follow, git_fine, me, model, now, quote, short, unopened, Fields, Repo, PAGE};
 use super::results::page;
-use super::workflows::{flow, kind, Flow};
+use super::workflows::{flow, judge_research, kind, Flow};
 use super::{stop, Args, Result};
 
 pub fn judge(repo: &Repo, args: &Args) -> Result<()> {
@@ -464,6 +464,7 @@ pub fn evidence(task: &Value) -> String {
     if task.is("photos") {
         lines.push("  First: is that really a photo of such a thing? A drawing or a render is a `tool:` issue. Then ours beside it for ONE second: would a stranger know which of the two is not real? Then it is a no, and say what gave it away.".into());
     }
+    lines.extend(judge_research(task));
     if task.is("proof") {
         lines.push(format!("  Proof: {}", task.str("proof")));
     }
