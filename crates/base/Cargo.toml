@@ -1,0 +1,12 @@
+[package]
+name = "agent-base"
+version = "1.0.0"
+edition = "2021"
+publish = false
+
+# The files stay where they were, so work on them on other branches merges as before.
+[lib]
+path = "../../src/base.rs"
+
+[dependencies]
+libc.workspace = true

@@ -1,0 +1,24 @@
+[package]
+name = "agent-tasks"
+version = "1.0.0"
+edition = "2021"
+publish = false
+
+# The files stay where they were, so work on them on other branches merges as before.
+[lib]
+path = "../../src/tasks.rs"
+
+[dependencies]
+agent-base.workspace = true
+agent-walls.workspace = true
+libc.workspace = true
+memchr.workspace = true
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha1_smol.workspace = true
+ureq.workspace = true
+rustls.workspace = true
+
+[features]
+for-tests = []

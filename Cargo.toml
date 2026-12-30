@@ -5,7 +5,11 @@ edition = "2021"
 publish = false
 
 # Only what would be slower or wrong if written anew: regular expressions, ignore rules, fast byte search.
-[dependencies]
+[workspace.dependencies]
+agent-base = { path = "crates/base" }
+agent-lookup = { path = "crates/lookup" }
+agent-walls = { path = "crates/walls" }
+agent-tasks = { path = "crates/tasks" }
 libc = "0.2"
 ignore = "0.4"
 memchr = "2"
@@ -19,9 +23,20 @@ sha1_smol = "1"
 ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 
+# The program is the client and the daemon, on top of the crates: a change builds its own crate and what stands on it.
+[dependencies]
+agent-base.workspace = true
+agent-lookup.workspace = true
+agent-walls.workspace = true
+agent-tasks.workspace = true
+libc.workspace = true
+
+[workspace]
+members = ["crates/*"]
+
 [features]
 # tests/build turns it on for the quick build, never for the released one: AGENT_TEST_LONG shortens what counts as long.
-for-tests = []
+for-tests = ["agent-tasks/for-tests"]
 
 [profile.release]
 opt-level = "z"

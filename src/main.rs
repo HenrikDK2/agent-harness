@@ -1,33 +1,17 @@
 //! `agent`: one program that is the client, the daemon and, where no daemon can be, both.
 
 mod apps;
-mod client;
 mod daemon;
-mod guard;
-mod harness;
-mod hooks;
-mod io;
-mod json;
-mod lookup;
-mod room;
-mod rules;
-mod sys;
-mod task;
+
+pub use agent_base::{io, json, sys};
+pub use agent_lookup::{lookup, USAGE};
+pub use agent_tasks::task;
+pub use agent_walls::{client, guard, harness, hooks, room, rules};
 
 use std::os::unix::ffi::OsStringExt;
 
-pub const USAGE: &str = "usage: agent CMD ...
-  files [PATH...] [-u] [-g GLOB]
-  read FILE [A-B] | read FILE:A-B OTHER:C-D
-  find REGEX [PATH...] [-i -F -w -l -u -C N -g GLOB]
-  outline FILE...
-  task                 work without supervision: what to do now
-  usage                what each provider has left, and which one to use now
-  harness guard
-  harness check [DIR]
-  harness doctor";
-
 fn main() {
+    agent_walls::set_above(agent_walls::Above { yourself: daemon::yourself, answer: daemon::answer, read_request: daemon::read_request, task: task::run });
     sys::standard_files();
     sys::default_sigpipe();
     let args: Vec<Vec<u8>> = std::env::args_os().skip(1).map(|a| a.into_vec()).collect();

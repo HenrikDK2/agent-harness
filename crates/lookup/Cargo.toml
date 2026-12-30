@@ -1,0 +1,18 @@
+[package]
+name = "agent-lookup"
+version = "1.0.0"
+edition = "2021"
+publish = false
+
+# The files stay where they were, so work on them on other branches merges as before.
+[lib]
+path = "../../src/lookups.rs"
+
+[dependencies]
+agent-base.workspace = true
+libc.workspace = true
+ignore.workspace = true
+memchr.workspace = true
+regex.workspace = true
+regex-automata.workspace = true
+regex-syntax.workspace = true

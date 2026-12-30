@@ -5,7 +5,7 @@ let
   here = pkgs.stdenv.hostPlatform.uname.processor;
   source = pkgs.lib.fileset.toSource {
     root = ./.;
-    fileset = pkgs.lib.fileset.unions [ ./Cargo.toml ./Cargo.lock ./src ];
+    fileset = pkgs.lib.fileset.unions [ ./Cargo.toml ./Cargo.lock ./crates ./src ./workflows ];
   };
   build = arch: cross:
     let
