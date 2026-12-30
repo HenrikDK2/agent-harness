@@ -59,6 +59,7 @@ pub fn command(args: &[Vec<u8>]) -> i32 {
         b"files" => lookup(args),
         b"read" => old(args),
         b"outline" => old(args),
+        b"task" | b"usage" if task::ported(args) => client::through_daemon(args).unwrap_or_else(|| task::run(args, std::process::id() as i32)),
         b"task" => old(args),
         b"__alone" => task::outlive::alone(&args[1..]),
         b"usage" => old(args),
