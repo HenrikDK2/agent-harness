@@ -1,6 +1,7 @@
 """agent task, against throwaway repositories: what each role sees in the normal way of working."""
 
 import os
+import re
 import subprocess
 import time
 import unittest
@@ -287,6 +288,54 @@ class TaskTests(TaskCase):
         self.finish()
         self.book(lambda book: book["tasks"][0].update(state="running", slot=1))
         self.assertIn("is on main", self.task("done", "1", "x", cwd=self.env_cache() / "1", who="w1"))
+
+    def test_two_judges_share_the_work(self):
+        self.write(".agent.toml", 'check = ""\nworkers = 9\n')
+        self.git("commit", "-qam", "settings")
+        self.task("add", *(f"Change number {key}" for key in range(1, 8)))
+        for key in range(1, 8):
+            self.finish(key, f"w{key}", file=f"new{key}.txt")
+        shown = lambda who: re.findall(r"^TASK (\d+)", self.task("judge", who=who), re.M)
+        self.assertEqual((shown("j1"), shown("j2")), (list("12345"), list("67")))
+        for key in range(1, 5):
+            self.assertIn("still to judge", self.task("judge", str(key), "yes", *CHECKED, who="j1"))
+        self.assertIn("None left", self.task("judge", "5", "yes", *CHECKED, who="j1"))  # The rest is with the other judge.
+        self.assertEqual(shown("j3"), list("67"))  # That one is gone.
+
+    def test_copies_do_not_fill_the_disk(self):
+        self.write(".gitignore", "target/\n*.log\n")
+        self.write(".agent.toml", 'check = ""\ncache_gb = 0\n')
+        self.git("add", ".")
+        self.git("commit", "-qm", "settings")
+        self.task("add", "Change a", "Change b")
+        slot = self.begin()
+        scratch = slot.parent / "scratch-1"
+        self.write("target/out", "")  # So it is known as a build.
+        self.assertIn(str(scratch), self.task(cwd=slot, who="w1"))
+        self.write("before/a.txt", "one\n", scratch)
+        self.write("target/out", "x" * 9000, slot)
+        self.write("a.txt", "x\n", slot)
+        self.assertTrue((slot / "target").exists() and scratch.exists())
+        self.task("start", "1", who="w1")
+        self.assertTrue((slot / "target").exists())  # It is still at work.
+        self.task("done", "1", "x", cwd=slot, who="w1")
+        self.assertFalse(scratch.exists())
+        self.assertEqual(self.begin(2, "w2"), slot)
+        self.assertFalse((slot / "target").exists())
+        self.assertEqual((slot / "a.txt").read_text(), "x\n")
+
+    def test_a_build_that_fits_stays(self):
+        self.write(".gitignore", "target/\n")
+        self.git("add", ".")
+        self.git("commit", "-qm", "ignore")
+        self.task("add", "Change a", "Change b")
+        self.write("target/out", "")
+        slot = self.begin()
+        self.write("target/out", "x" * 9000, slot)
+        self.write("a.txt", "x\n", slot)
+        self.task("done", "1", "x", cwd=slot, who="w1")
+        self.begin(2, "w2")
+        self.assertTrue((slot / "target/out").exists())
 
 
 if __name__ == "__main__":

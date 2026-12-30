@@ -14,7 +14,7 @@ import sys
 import time
 
 CONFIG = ".agent.toml"
-DEFAULTS = {"check": "", "daily": "", "workers": 4, "timeout_minutes": 30, "direct": [], "queue": False, "main": ""}
+DEFAULTS = {"check": "", "daily": "", "workers": 4, "timeout_minutes": 30, "direct": [], "queue": False, "cache_gb": 10, "main": ""}
 DAY = 24 * 3600
 PLAIN = ("-c", "merge.ff=true", "-c", "commit.gpgsign=false")   # Personal settings that would stop or change what happens here.
 
@@ -175,6 +175,10 @@ class Repo:
 
     def slot(self, number):
         return self.slots / str(number)
+
+    def scratch(self, number):
+        """For what the worker in that copy tries out. It goes when the task leaves the copy."""
+        return self.slots / f"scratch-{number}"
 
     @property
     def worker_slot(self):

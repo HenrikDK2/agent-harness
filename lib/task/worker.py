@@ -1,5 +1,6 @@
 """What a worker does: start, prove, finish, or give back."""
 
+import contextlib
 from itertools import islice
 from pathlib import Path
 import re
@@ -8,7 +9,7 @@ from shlex import quote
 from builder import hand_in
 from checks import keep_pictures, rewritten, stop_orphan, take_proof, tell_made, usual_seconds
 from copies import ignored, last_sign, origin, own_branch, prepare, release, set_apart, settle, tidy, with_live_files
-from landing import blobs, commit_copy, finish, heard, land, landed, live_edits, live_files, unnamed
+from landing import blobs, bring_in_main, commit_copy, finish, heard, land, landed, live_edits, live_files, unnamed
 from repo import Stop, ago, dirty, event, failures, find, git, git_file, git_in, me, names, now, short, words_from
 from results import page
 
@@ -20,7 +21,7 @@ def brief(repo, task):
     key, path, tries = task["id"], repo.slot(task["slot"]), len(failures(task))
     if len(task["tries"]) > 1:  # Tells this worker's commands from those of the one before.
         key = f"{key}.{len(task['tries'])}"
-    lines = [f"TASK {task['id']}" + (f", try {tries + 1}" if tries else ""), "", "The user said:"]
+    lines = [f"TASK {task['id']}", "", "The user said:"]
     lines += ["  " + words.replace("\n", "\n  ") for words in task["words"]]
     if task.get("built_on"):
         lines += ["Its parts, or what it waited for. What the user said there counts here too. Do only what is still missing:"] + [f"  {part}" for part in task["built_on"]]
@@ -41,7 +42,8 @@ def brief(repo, task):
     if tries:
         lines += ["", "Earlier tries failed. Do not repeat them:"] + [f"  {short(why, 400)}" for why in failures(task)[-3:]]
     if task.get("sent_back"):
-        lines += ["The work was handed in, but it could not land. Your copy has all of it. Solve this:", "  " + task["sent_back"].replace("\n", "\n  ")]
+        why = re.sub(rf"(agent task \w+ ){task['id']}(\.\d+)?\b", rf"\g<1>{key}", task["sent_back"].replace(str(repo.slot("build")), str(path)))
+        lines += ["The work was handed in, but it could not land. Your copy has all of it. Solve this:", "  " + why.replace("\n", "\n  ")]
     if task["issues"] or task.get("still"):
         lines += ["The judge listed these. Fix every one:"]
         lines += [f"  {number}. {issue}" for number, issue in enumerate(task["issues"][-1] if task["issues"] else task["still"], 1)]
@@ -62,9 +64,13 @@ def brief(repo, task):
         lines += [f"Files of an earlier try that git could not save: {task['kept']}"]
     if task["tries"][-1].get("why"):
         lines += [f"The new approach: {task['tries'][-1]['why']}"]
-    lines += ["", f"1. Work in your own copy: cd {quote(str(path))}", *(each + ", and name every file in `done`. The proof includes them." for each in live)]
+    lines += ["", f"1. Work in your own copy: cd {quote(str(path))}", *(f"{each}. The proof includes them.\n   Name each one: agent task done {key} \"WHAT CHANGED\" FILE...   Did others change some there too? Add --others." for each in live),
+              f"   Scratch files, such as a before and after: only in {repo.scratch(task['slot'])}. It is deleted when you hand in or stop. "
+              "Never copy the whole project or its builds, as that fills the disk."]
     if task["proof"]:
         lines += [f"2. See the problem first: agent task proof {key}      ({short(task['proof'], 120)})"]
+        if task["issues"] or task.get("still"):
+            lines += [f'   Does it not show what the judge listed? Then give one that does: agent task proof {key} "COMMAND"']
     else:
         lines += ["2. Choose a command that shows the result where the user would see it. A test, a number or a picture:",
                   f'   agent task proof {key} "COMMAND"']
@@ -131,6 +137,10 @@ def start(repo, args):
     try:
         with repo.lock(f"done-{task['slot']}", busy=IN_USE.format(key)):
             settle(repo, task, clean, same)
+            if task.get("sent_back") and not same:  # Main may be why, and then the conflict must be here to be solved.
+                with contextlib.suppress(Stop):
+                    bring_in_main(repo, task, repo.slot(task["slot"]), git("rev-parse", repo.main))
+            repo.scratch(task["slot"]).mkdir(exist_ok=True)
             before = ignored(repo.slot(task["slot"]))
         with repo.book() as book:
             own = find(book, key)
@@ -154,7 +164,7 @@ def start(repo, args):
 
 
 def begin(book, task, args):
-    task.update(state="running", seen=now(), sent=0, read=len(task["words"]), shaky=bool(task.get("finished") and task.get("shaky")))
+    task.update(state="running", seen=now(), sent=0, proven=bool(task.get("finished") and task.get("proven")), read=len(task["words"]), shaky=bool(task.get("finished") and task.get("shaky")))
     task["tries"].append({"who": me(book), "at": now(), "why": args.why or ""})
     brief_words = lambda words: " The user answered: ".join(short(each, 200) for each in words.split("\nThe user answered: "))
     task["built_on"] = [f"{part['id']}: {' / '.join(brief_words(words) for words in [part['words'][0], *part['words'][1:][-4:]])} "
@@ -246,9 +256,8 @@ def proof(repo, args):
             shown = {**take_proof(repo, task, folder, "before" if first else "now"), "late": late, "live": live[:10] if first else []}
         if running and (wrote := rewritten(folder, before)):
             print(f"The proof rewrote {', '.join(wrote[:20])}. Your files are as before, the new versions are in {set_apart(repo, task, folder, wrote)}")
-    if first:
-        with repo.book() as book:
-            find(book, args.id)["before"] = shown
+    with repo.book() as book:
+        find(book, args.id).update(proven=not shown["code"], **({"before": shown} if first else {}))
     print(("BEFORE" if first else "NOW") + f"  exit {shown['code']}  in {folder}\n{shown['text']}" + (tell_made(repo, task) if running else ""))
     if shown["pictures"]:
         print("Open: " + " ".join(shown["pictures"] + task.get("reference", [])))
@@ -275,6 +284,8 @@ def done(repo, args):
     if new := heard(repo, task):
         raise Stop(new)
     key, path, task["called"] = task["id"], repo.slot(task["slot"]), args.id
+    if repo.config["queue"] and not args.files and task["proof"] and not task.get("proven"):  # It would stop the others in the same build.
+        raise Stop(f"The proof has not succeeded in your copy yet. Run it, then `done` again: agent task proof {args.id}")
     with repo.lock(f"done-{path.name}", busy=IN_USE.format(key)):
         tidy(path)
         lost_stashes(repo, task)

@@ -202,7 +202,7 @@ def check(repo, task, files, cwd, base):
     remark(repo, task, "" if config["check"] else "This project has no check, so nothing was tested.")
     if not config["check"]:
         return None
-    log = f"check-{cwd.name}.log"
+    log = f"check-{task['id']}.log"  # By task, so it is still there when the next one is built in the same copy.
     before = set(dirty(cwd))
     state = fingerprint(cwd, before)
     usual = usual_seconds(repo)

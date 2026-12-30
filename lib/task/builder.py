@@ -7,7 +7,7 @@ import sys
 import time
 
 from checks import Later, check, rewritten, take_proof, wait_for_repair
-from copies import prepare, put_back, release, settle, submodules, tail, within
+from copies import prepare, put_back, release, settle, submodules, tail, unfinished, within
 from landing import bring_in_main, changed_files, checking_files, finish, in_the_way, land, still_checked
 from repo import Stop, event, find, first_in_line, git, names, now, repairing
 
@@ -190,13 +190,15 @@ def by_itself(repo, key):
         shown = land(repo, task, path, task["finished"], [])
         finish(repo, key, path, task["finished"], shown)
     except Stop as why:
+        if unfinished(path):  # A conflict. The next worker gets it in their own copy.
+            git("merge", "--abort", cwd=path)
         with repo.book() as book:
             own = find(book, key)
             if own["state"] != "building":  # It waits for people or a repair, or the user said more.
                 return
-            put_back(repo, book, key, "open", finished="", sent=0, sent_back=str(why).replace(str(path), "your copy"))
+            put_back(repo, book, key, "open", finished="", sent=0, sent_back=str(why))
             if len(own["tries"]) > 1 and own["tries"][-2].get("sent_back"):  # Twice in a row is a failed try.
-                own["tries"][-1]["failed"] = own["sent_back"]
+                own["tries"][-1]["failed"] = own["sent_back"].replace(str(path), "the copy")
             own["tries"][-1]["sent_back"] = True
             event(book, "sent back", task=key)
             first_in_line(book, own)

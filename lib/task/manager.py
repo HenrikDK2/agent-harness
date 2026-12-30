@@ -262,7 +262,7 @@ def manage(repo, args):
     for number, step in enumerate(steps, 1):
         print(f"\n{number}. {step}")
     print("\n" + ("Do all steps now, then" if steps else "Nothing for you to do. So")
-          + " end your turn. Never wait or poll. Run `agent task` again when a worker, the judge or the user writes.")
+          + " end your turn. Never poll, or wait in the foreground. Run `agent task` again when a worker, the judge or the user writes.")
 
 
 def next_steps(repo, book):

@@ -190,10 +190,11 @@ def bring_in_main(repo, task, path, base):
         raise Stop(f"Git could not bring in {repo.main}. See why: {git_in(path)} merge {repo.main}")
     choose = [name for name in clash if name not in marked(path, clash)]
     with repo.book() as book:
-        event(book, "conflict", task=task["id"])
+        if not task.get("sent_back"):  # Else the builder has counted it.
+            event(book, "conflict", task=task["id"])
     joined = [name for name in clash if name not in choose]
     raise Stop(f"{repo.main} changed the same lines or files.\n" + (f"Both versions are now in these files in {path}. Edit them into one that keeps both intentions:\n  "
-               + "\n  ".join(joined) + "\n" if joined else "") + (pick(path, choose) + "\n" if choose else "") + "Then run the same `done` again.")
+               + "\n  ".join(joined) + f"\nIs one side right as a whole? Then also: {git_in(path)} add FILE\n" if joined else "") + (pick(path, choose) + "\n" if choose else "") + "Then run the same `done` again.")
 
 
 # ---------------------------------------------------------------- landing

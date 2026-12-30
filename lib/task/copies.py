@@ -154,6 +154,7 @@ def prepare(repo, path, revision, keep=True):
                 git("add", "-A", "--sparse", cwd=path)
             git("checkout", "-q", *([] if keep else ["--force"]), "--detach", revision, cwd=path)
             fresh_submodules(repo, path)
+            trim(path, repo.config["cache_gb"] * 1e9)
             return
         except Stop:
             set_aside(path)
@@ -163,6 +164,33 @@ def prepare(repo, path, revision, keep=True):
     git("worktree", "prune", cwd=repo.home)
     git("worktree", "add", "-q", "--force", "--detach", path, revision, cwd=repo.home)
     fresh_submodules(repo, path)
+
+
+def trim(path, limit):
+    """Old builds and test output, the largest first, until the rest fits. Else every copy grows until the disk is full."""
+    sizes = sorted(((size(path / name), name) for name in ignored(path) if not (path / name / ".git").exists()), reverse=True)
+    total = sum(each for each, _ in sizes)
+    for each, name in sizes:
+        if total <= limit:
+            return
+        remove(path / name)
+        total -= each
+
+
+def size(file):
+    """What it takes on the disk."""
+    found = 0
+    for each in [file, *(Path(folder, name) for folder, _, inside in os.walk(file) for name in inside)] if not file.is_symlink() else []:
+        with contextlib.suppress(OSError):
+            found += each.lstat().st_blocks * 512
+    return found
+
+
+def remove(file):
+    if file.is_dir() and not file.is_symlink():
+        shutil.rmtree(file, ignore_errors=True)
+    else:
+        file.unlink(missing_ok=True)
 
 
 def submodules(path):
@@ -290,6 +318,8 @@ def release(repo, task):
     """Free the copy. The unfinished work stays on the task's branch."""
     path = repo.slot(task["slot"]) if task.get("slot") else None
     task["slot"] = None
+    if path:
+        remove(repo.scratch(path.name))
     if path and (path / ".git").exists():
         try:
             tidy(path)

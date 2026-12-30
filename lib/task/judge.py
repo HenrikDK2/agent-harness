@@ -14,7 +14,8 @@ def judge(repo, args):
         return
     with repo.book() as book:
         waiting = [task for task in book["tasks"] if task["state"] == "judging"]
-        waiting = sorted(waiting, key=lambda task: task.get("looked") == len(task["tries"]))[:5]  # Another judge may have the others.
+        fresh = [task for task in waiting if task.get("looked") != len(task["tries"])]  # Another judge has the others, unless that one is gone.
+        waiting = (fresh or waiting)[:5]
         for task in waiting:
             task.update(looked=len(task["tries"]), looked_by=me(book))
     if not waiting:
@@ -45,7 +46,7 @@ def verdict(repo, args):
                 task["looked"] = None  # Nobody is judging it now.
         else:
             answer(repo, book, task, args)
-        left = sum(each["state"] == "judging" for each in book["tasks"])
+        left = sum(each["state"] == "judging" and (each.get("looked") != len(each["tries"]) or each.get("looked_by") == me(book)) for each in book["tasks"])
     if refused:
         raise Stop("Someone who worked on it cannot judge it. Report that to the manager and stop.")
     print(f"Task {task['id']}: {args.verdict}. " + (f"{left} still to judge. Not seen yet? agent task judge" if left else

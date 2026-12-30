@@ -83,6 +83,8 @@ timeout_minutes = {DEFAULTS['timeout_minutes']}
 direct = []
 # true: `done` only hands work in, and one builder in the background checks all that waits together. For checks that take minutes.
 queue = false
+# Builds and test output that may stay in each copy of the code, in GB. There is one for each worker and two more.
+cache_gb = {DEFAULTS['cache_gb']}
 """)
         (repo.home / "settings.toml").write_text(file.read_text())
         print(f"Wrote {file}. " + (f"Its check is `{guess}`." if guess else "It has no check yet. A worker gets the task to find one."))
