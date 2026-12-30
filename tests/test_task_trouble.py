@@ -2868,7 +2868,7 @@ exec {shutil.which("git")} "$@"
         self.write("ci/check.sh", ". ci/part.sh\n", slot)
         self.write("ci/part.sh", "echo FAILED test_old; exit 1\n", slot)
         self.write(".agent.toml", 'check = "sh ci/check.sh"\n', slot)
-        self.assertIn("old problems can be in that list", self.task("done", "2", "x", cwd=slot, who="w2", code=1))
+        self.assertIn("no loosening", self.task("done", "2", "x", cwd=slot, who="w2", code=1))
 
     def test_summaries_that_tell_of_more_than_failures(self):
         self.assertEqual(self.python(
@@ -2946,6 +2946,51 @@ exec {shutil.which("git")} "$@"
         slot = self.begin()
         self.task("done", "1", "all fine", cwd=slot, who="w1")
         self.assertEqual((self.repo.parent / "runs").read_text(), "x\n")
+
+    # ---- found by the twenty-seventh review
+
+    def test_a_new_check_does_not_blame_main(self):
+        self.config('check = "./missing"\n')
+        self.task("add", "Change a")
+        slot = self.begin()
+        self.write("a.txt", "x\n", slot)
+        self.assertIn("Task 2 repairs", self.task("done", "1", "x", cwd=slot, who="w1", code=1))
+        slot = self.begin(2, "w2")
+        self.write("tools/new.py", "exit('error: too long')\n", slot)
+        self.write(".agent.toml", 'check = "python3 -B tools/new.py"\n', slot)
+        said = self.task("done", "2", "x", cwd=slot, who="w2", code=1)
+        self.assertIn("error: too long", said)
+        self.assertIn("no loosening", said)
+        self.assertNotIn("main fails", [each["kind"] for each in self.book()["events"]])
+
+    def test_a_changed_check_script_explains_old_problems(self):
+        self.write("tools/check.py", "print('ok')\n")
+        self.git("add", ".")
+        self.config('check = "python3 -B tools/check.py tests/"\n')
+        self.task("add", "Check more")
+        slot = self.begin()
+        self.write("tests/a.txt", "x\n", slot)
+        self.write("tools/check.py", "exit('error: too long')\n", slot)
+        self.assertIn("no loosening", self.task("done", "1", "x", cwd=slot, who="w1", code=1))
+
+    def test_a_folder_the_check_is_given_is_no_check(self):
+        self.write("tests/a.txt", "x\n")
+        self.git("add", ".")
+        self.config('check = "ls tests/"\n')
+        self.task("add", "Change a test")
+        slot = self.begin()
+        self.write("tests/a.txt", "y\n", slot)
+        self.task("done", "1", "x", cwd=slot, who="w1")
+        self.assertFalse(self.book()["tasks"][0].get("check_changed"))
+
+    def test_a_live_folder_that_is_gone(self):
+        self.write("live/old/a.txt", "x\n")
+        self.git("add", ".")
+        self.config('check = "true"\ndirect = ["live"]\n')
+        self.task("add", "Remove the old folder")
+        slot = self.begin()
+        shutil.rmtree(self.repo / "live/old")
+        self.assertIn("live/old/a.txt", self.task("done", "1", "x", "live/old", cwd=slot, who="w1", code=1))
 
     def test_names_of_tests_are_no_problems(self):
         self.assertEqual(self.python(

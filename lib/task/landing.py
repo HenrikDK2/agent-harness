@@ -59,7 +59,7 @@ def live_files(repo, task, given, resumed=False):
             raise Stop(f"{inside} is a repository of its own, so `done` takes nothing from there. Undo your own edits there, and make them in your own copy instead, in "
                        f"{repo.slot(task['slot']) / inside}. Commit and push it there. Then run `done` without that name.")
         changed = dirty(repo.checkout, name)
-        if (repo.checkout / name).is_dir() and not (repo.checkout / name).is_symlink() and name not in changed:
+        if name not in changed and (changed or (repo.checkout / name).is_dir() and not (repo.checkout / name).is_symlink()):  # Also a folder that is gone.
             raise Stop(f"{name} is a folder, and others may work in it. Name each file you changed. Changed there now:\n  "
                        + "\n  ".join(shlex.quote(each) for each in changed[:60]))
         if not changed:
@@ -121,8 +121,7 @@ def commit_copy(repo, task, path, message):
         if new := tell_made(repo, task):
             raise Stop(new.strip() + "\nThen run the same `done` again.")
         folder = set_apart(repo, task, path, made)
-        print(f"Left out, because the check or proof wrote them: {', '.join(made[:20])}. They are now in {folder}\n"
-              f"Part of the work? Move them back to {path} and add them: {git_in(path)} add FILE")
+        print(f"Left out, because the check or proof wrote them: {', '.join(made[:20])}. They are now in {folder}")
     # A sample key for a test may land once the user has answered about it. The worker and the judge see the answer.
     answer = lambda name: "".join(re.findall(rf"May I commit {re.escape(name)}\?.*?\nThe user answered:\W*([^\n]*)", "\n".join(task["words"]), re.S)[-1:])
     agreed = re.compile(r"(?!.*\b(?:no|not|never|but|don.?t|instead|except)\b)(?:yes|yeah|yep|ok|okay|sure|fine|go ahead)\b", re.I)
@@ -261,7 +260,9 @@ def verify(repo, task, path, files, base):
         set_apart(repo, task, path, rewritten(path, before))
         raise
     if broken:
-        raise Stop(f"The change breaks something that works on {repo.main}:\n{broken}\nFix it, then run the same `done` again.")
+        hint = ("\nYou changed how work is checked, so problems older than your change can be in that list. Fix those too. Too many? Let the check skip exactly those, "
+                'which is no loosening, and add them as a task: agent task add "Fix ..."') if checking_files(repo, files) else ""
+        raise Stop(f"The change breaks something that works on {repo.main}:\n{broken}{hint}\nFix it, then run the same `done` again.")
     if not task["proof"]:
         not_rewritten(repo, task, path, before)
         return None
@@ -377,7 +378,7 @@ def checking_files(repo, files):
     words = [word.strip("'\"").removeprefix("./") for word in re.split(r"[\s;&|]+", repo.config["check"] + " " + repo.config["daily"])]
     if re.search(r"\b(make|just|npm|pnpm|yarn|bun)\b", " ".join(words)):  # The command itself is written in these.
         words += [name for name in files if os.path.basename(name).lower() in ("makefile", "gnumakefile", "justfile", "package.json")]
-    beside = {os.path.dirname(word) for word in words if not git("cat-file", "-e", f"{repo.main}:{word}", cwd=repo.home, fine=True).returncode} - {""}
+    beside = {os.path.dirname(word) for word in words if git("cat-file", "-t", f"{repo.main}:{word}", cwd=repo.home, fine=True).stdout.strip() == "blob"} - {""}
     return [name for name in files if name == CONFIG or name in words or os.path.dirname(name) in beside]
 
 

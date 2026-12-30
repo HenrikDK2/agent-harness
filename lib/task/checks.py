@@ -263,7 +263,8 @@ def check(repo, task, files, cwd, base):
         needs_repair(repo, task, "check cannot run", f"The check cannot run in a fresh copy of {repo.main}, so nothing can be checked: "
                      f"{short(copies.tail(text_main, 2), 200)}\nLet the `check` in {CONFIG} first install or build what git does not hold.")
     elif code_main:
-        with repo.book() as book:
+        # A repair's new check may only need what main does not have yet. That is no fault of main.
+        with repo.book() if config["check"] == repo.config["check"] else contextlib.nullcontext({"events": [], "known": {}}) as book:
             event(book, "main fails", text=short(next((lines[0] for _, _, lines in theirs.values()), copies.tail(text_main, 1)), 200))
             if book["known"].get("base") != base:
                 book["known"] = {"base": base}
@@ -284,8 +285,6 @@ def check(repo, task, files, cwd, base):
         folder = set_apart(repo, task, cwd, wrote)
     shown = "\n".join("  " + line[:220] for line in new[:20]) or copies.tail(text)
     return (f"{shown}\nEverything: {repo.home / 'logs' / log}"
-            + (f"\n{repo.main} may not have all of your new check, so old problems can be in that list. Fix those too, or let the check skip exactly those and "
-               'add them as a task: agent task add "Fix ..."' if config["check"] != repo.config["check"] else "")
             + (f"\nThese changed while the check ran, and were put back: {', '.join(wrote[:10])}. The new versions are in {folder}" if wrote else "")
             + tell_made(repo, task))
 
