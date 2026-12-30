@@ -289,18 +289,14 @@ def not_rewritten(repo, task, path, before):
     with repo.book() as book:
         current = find(book, task["id"])
         known = current.get("rewrote", [])
-        current["rewrote"] = sorted({*known, *written})
-    # One that belongs to the work may have to change again. The version that the worker already refused may not ask again.
-    text = lambda file: file.read_bytes() if file.is_file() else None
-    refused = repo.home / "left-out" / str(task["id"])
-    again = [name for name in names("diff", "--name-only", origin(task, path, repo.main), "HEAD", cwd=path)
-             if name in written and name in known and text(refused / name) != text(path / name)]
+        # One that belongs to the work may have to change again. Ask that once, as some differ on every run.
+        again = [name for name in names("diff", "--name-only", origin(task, path, repo.main), "HEAD", cwd=path) if name in written and known.count(name) == 1]
+        current["rewrote"] = [*known, *again, *sorted(set(written) - set(known))]
     folder = set_apart(repo, task, path, written)
     if again or set(written) - set(known):
         raise Stop(f"These changed while the check ran, by it or by you: {', '.join(written[:20])}. The new versions are in {folder}, and "
                    f"your copy is as before.\nDo they belong to the work (a lock file, for example)? Then move them back to {path} and run {git_in(path)} add FILE. "
-                   f"Either way, run the same `done` again."
-                   + (f" Different on every run? Leave it as it is on {repo.main}: {git_in(path)} checkout {repo.main} -- FILE" if again else "") + tell_made(repo, task))
+                   f"Either way, run the same `done` again.{tell_made(repo, task)}")
 
 
 def heard(repo, task):

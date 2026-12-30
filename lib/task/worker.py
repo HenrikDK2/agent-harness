@@ -25,9 +25,15 @@ def brief(repo, task):
         lines += ["Its parts, or what it waited for. What the user said there counts here too. Do only what is still missing:"] + [f"  {part}" for part in task["built_on"]]
     if task.get("reference"):
         lines += ["Match these pictures: " + " ".join(task["reference"])]
+    direct = [folder for folder in repo.config["direct"] if repo.checkout and not any(
+        each.name and (repo.checkout / each / ".git").exists() for each in (Path(folder), *Path(folder).parents))]
+    live = [f"   Except {', '.join(direct)}: edit those in {repo.checkout}, and name every file in `done`. The proof includes them."] if direct else []
+    end = ["", f'Blocked, or cannot solve it: agent task stuck {key} "WHY".  Only the user can decide: agent task ask {key} "QUESTION".',
+           f"Do not start agents, commit to {repo.main}, use `git stash` (the user shares it), or wait for the judge. After `done`, report in five lines: what works now,",
+           "the proof, and everything you did not test or are unsure about. Lost? Run `agent task` in your copy."]
     if task.get("finished"):
-        return "\n".join(lines + ["", f"The work is finished. It only could not reach main at the time. Did the user say more above since? Do that first, in {path}. Then run this and fix what it says:",
-                                  f"  cd {quote(str(path))} && agent task done {key}"])
+        return "\n".join(lines + ["", f"The work is finished. It only could not reach main at the time. Did the user say more above since? Do that first, in {path}.", *live,
+                                  "Then run this and fix what it says:", f"  cd {quote(str(path))} && agent task done {key}", *end])
     if tries:
         lines += ["", "Earlier tries failed. Do not repeat them:"] + [f"  {short(why, 400)}" for why in failures(task)[-3:]]
     if task["issues"] or task.get("still"):
@@ -50,10 +56,7 @@ def brief(repo, task):
         lines += [f"Files of an earlier try that git could not save: {task['kept']}"]
     if task["tries"][-1].get("why"):
         lines += [f"The new approach: {task['tries'][-1]['why']}"]
-    lines += ["", f"1. Work in your own copy: cd {quote(str(path))}"]
-    if repo.checkout and (direct := [folder for folder in repo.config["direct"] if not any(
-            each.name and (repo.checkout / each / ".git").exists() for each in (Path(folder), *Path(folder).parents))]):
-        lines += [f"   Except {', '.join(direct)}: edit those in {repo.checkout}, and name every file in `done`. The proof includes them."]
+    lines += ["", f"1. Work in your own copy: cd {quote(str(path))}", *live]
     if task["proof"]:
         lines += [f"2. See the problem first: agent task proof {key}      ({short(task['proof'], 120)})"]
     else:
@@ -64,10 +67,7 @@ def brief(repo, task):
               f'4. agent task done {key} "WHAT CHANGED"      runs the checks and puts it on {repo.main}']
     if minutes > 1.5:
         lines += [f"   It {'takes about' if usual_seconds(repo) else 'may take up to'} {minutes:.0f} min, and several times that while others are landing. Never stop it. Run it in the background if you can."]
-    lines += ["", f'Blocked, or cannot solve it: agent task stuck {key} "WHY".  Only the user can decide: agent task ask {key} "QUESTION".',
-              f"Do not start agents, commit to {repo.main}, use `git stash` (the user shares it), or wait for the judge. After `done`, report in five lines: what works now,",
-              "the proof, and everything you did not test or are unsure about. Lost? Run `agent task` in your copy."]
-    return "\n".join(lines)
+    return "\n".join(lines + end)
 
 
 def landed_unseen(repo, book, task):
@@ -145,7 +145,8 @@ def start(repo, args):
 def begin(book, task, args):
     task.update(state="running", seen=now(), sent=0, read=len(task["words"]), shaky=bool(task.get("finished") and task.get("shaky")))
     task["tries"].append({"who": me(book), "at": now(), "why": args.why or ""})
-    task["built_on"] = [f"{part['id']}: {' / '.join(short(words, 200) for words in [part['words'][0], *part['words'][1:][-4:]])} "
+    brief_words = lambda words: " The user answered: ".join(short(each, 200) for each in words.split("\nThe user answered: "))
+    task["built_on"] = [f"{part['id']}: {' / '.join(brief_words(words) for words in [part['words'][0], *part['words'][1:][-4:]])} "
                         + (f"(DROPPED by the user, so leave it out: {short(part['dropped'], 200)})" if part["state"] == "dropped"
                            else f"(git show {' '.join(part['landed'][-10:])})" if part["landed"] else "(no files changed)")
                         for part in (find(book, n) for n in task["needs"][-20:]) if not part.get("fault")]

@@ -134,7 +134,8 @@ def same_words(text, cwd):
     """A line without what differs between two runs or two folders."""
     text = VARIES.sub("#", text.replace(str(cwd), ""))
     text = NUMBER.sub(lambda found: found[0] if "[" in found[0] else "#", text)
-    return " ".join(REPEATED.sub(r"\1", GOOD.sub("", text)).replace("(#)", "").split())  # Some print the time only of what was slow.
+    text = re.sub(r"([(\[]) +", r"\1", REPEATED.sub(r"\1", GOOD.sub("", text)))  # `[ 66%]` and `[100%]`
+    return " ".join(text.replace("(#)", "").split())  # Some print the time only of what was slow.
 
 
 def problems(text, cwd):

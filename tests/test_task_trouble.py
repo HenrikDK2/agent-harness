@@ -2706,7 +2706,7 @@ class TroubleTests(TaskCase):
         self.git("add", "b.txt", cwd=slot)
         self.write("a.txt", "newer\n", slot)
         self.assertIn("changed while the check ran", self.task("done", "1", "x", cwd=slot, who="w1", code=1))
-        self.task("done", "1", "x", cwd=slot, who="w1")  # Refused, so it does not ask for ever.
+        self.task("done", "1", "x", cwd=slot, who="w1")  # It does not ask for ever.
 
     def test_dropping_what_waits_tells_of_its_live_files(self):
         self.task("add", "Both")
@@ -2763,6 +2763,53 @@ class TroubleTests(TaskCase):
             self.finish(key, f"w{key}", f"{key}\n")
         self.assertNotIn("Wish number 6", self.task("judge", who="j1"))
         self.assertIn("Wish number 6", self.task("judge", who="j2"))
+
+    # ---- found by the twenty-second review
+
+    def test_a_file_that_differs_on_every_run_can_land(self):
+        self.config('check = "(cat a.txt; date +%N) > b.txt"\n')
+        self.task("add", "Change a")
+        slot = self.begin()
+        self.write("a.txt", "new\n", slot)
+        self.write("b.txt", "new\n", slot)
+        for _ in range(2):
+            self.assertIn("changed while the check ran", self.task("done", "1", "x", cwd=slot, who="w1", code=1))
+        self.task("done", "1", "x", cwd=slot, who="w1")
+        self.assertEqual((self.repo / "b.txt").read_text(), "new\n")
+
+    def test_the_answer_about_a_part_is_shown(self):
+        self.task("add", "All of it")
+        self.task("add", "The export", "--before", "1")
+        slot = self.begin(2, "w2")
+        self.task("ask", "2", "Which format? " + "x" * 300, cwd=slot, who="w2")
+        self.task("tell", "2", "semicolons")
+        self.finish(2, "w3")
+        self.verdict(2, "yes")
+        self.assertIn("The user answered: semicolons", self.task("start", "1", who="w1"))
+
+    def test_padding_that_depends_on_the_number_of_tests(self):
+        self.assertEqual(self.python(
+            "from checks import added, problems\n"
+            "for old, new in (('t.py::test_old FAILED   [100%]', 't.py::test_old FAILED   [ 66%]'), ('FAIL [   0.012s] ( 5/12) app old', 'FAIL [  10.012s] (11/18) app old')):\n"
+            "    print(added(problems(new, '/x'), problems(old, '/x')))"), "[]\n" * 2)
+
+    def test_finished_work_comes_with_the_way_out(self):
+        self.task("add", "Both")
+        slot = self.begin()
+        self.write("a.txt", "agent\n", slot)
+        self.write("a.txt", "typing\n")
+        self.task("done", "1", "Both", cwd=slot, who="w1", code=1)
+        self.git("checkout", "--", ".")
+        self.task()
+        said = self.task("start", "1", who="w2")
+        for words in ("The work is finished", "Except content/", 'agent task stuck 1.2 "WHY"'):
+            self.assertIn(words, said)
+
+    def test_older_settings_on_another_branch(self):
+        self.git("branch", "old")
+        self.config("workers = 2\n")
+        self.git("checkout", "-q", "old")
+        self.assertNotIn("edits that are not on main", self.task())
 
 
 if __name__ == "__main__":

@@ -161,7 +161,7 @@ class Repo:
         # Until it is committed, the file may be on a branch that nobody has open now.
         text = shown.stdout if not shown.returncode else (file if file.is_file() else good).read_text() if file.is_file() or good.is_file() else ""
         self.known = bool(text)
-        self.unsaved = not shown.returncode and file.is_file() and file.read_text() != shown.stdout
+        self.unsaved = bool(self.checkout) and not shown.returncode and file.is_file() and file.read_text() != shown.stdout
         try:
             found = parse_config(text)
         except Stop as why:
