@@ -79,7 +79,7 @@ def live_files(repo, task, given, resumed=False):
                           f'Ask if it is still wanted: agent task ask {called(task)} "..."' if kept else ""))
         if resumed and (saved := (task.get("blobs") or {}).get(name)) and blobs(repo.checkout, [name])[name] != saved:
             raise Stop(f"{name} was changed again while this work waited, maybe by someone who is not done. The version of this task: git show {saved[1]}\n"
-                       f"Compare. When all of it may land: agent task done {called(task)} \"WHAT CHANGED\" {shlex.quote(name)} (and the other files). "
+                       f"Compare. When all of it may land: agent task done {called(task)} \"WHAT CHANGED\" {shlex.join(given)}\n"
                        f'Not sure? agent task ask {called(task)} "..."')
         if blobs(repo.checkout, [name])[name] == (task.get("live") or {}).get(name):
             raise Stop(f"{name} has not changed since this task began. Those edits are someone else's.")
