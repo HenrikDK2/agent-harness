@@ -320,6 +320,7 @@ impl Daemon {
             }
             let mut waits = vec![self.listener.as_raw_fd(), signals.as_raw_fd(), watch];
             waits.extend(self.apps.waits());
+            let base = waits.len();
             waits.extend(self.conns.iter().map(|conn| match conn.state {
                 State::Running { gone: true, .. } => -1,
                 _ => conn.stream.as_raw_fd(),
