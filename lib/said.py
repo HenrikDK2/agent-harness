@@ -11,7 +11,7 @@ import re
 import sys
 import time
 
-HOME = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "agent-harness/said"
+HOME = Path.home() / ".local/state/agent-harness/said"
 MOST, LONGEST, ASK_AGAIN = 30, 1500, 20 * 60
 # Written by programs, not by the user.
 NOT_SAID = re.compile(r"\s*(Do what this prints|Delegated task finished|<task-notification|\[SYSTEM NOTIFICATION|You cannot stop yet|This session is being continued)")

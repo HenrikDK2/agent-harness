@@ -15,7 +15,7 @@ class Said(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.home = Path(self.tmp.name)
-        self.env = {**os.environ, "HOME": str(self.home), "XDG_STATE_HOME": str(self.home / "state"), "CODEX_HOME": str(self.home / ".codex")}
+        self.env = {**os.environ, "HOME": str(self.home), "CODEX_HOME": str(self.home / ".codex")}
 
     def agent(self, *args, given="", code=0):
         run = subprocess.run([AGENT, "harness", *args], env=self.env, input=given, capture_output=True, text=True)
