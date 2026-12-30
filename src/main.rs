@@ -4,6 +4,7 @@ mod client;
 mod daemon;
 mod io;
 mod lookup;
+mod room;
 mod sys;
 
 use std::os::unix::ffi::OsStringExt;
@@ -58,7 +59,8 @@ pub fn command(args: &[Vec<u8>]) -> i32 {
         b"files" => lookup(args),
         b"read" => old(args),
         b"outline" => old(args),
-        b"task" => old(args),
+        b"task" => room::door(args).unwrap_or_else(|| old(args)),
+        b"room" => room::main(&args[1..]),
         b"usage" => old(args),
         b"harness" => old(args),
         b"-h" | b"--help" | b"help" => {
