@@ -108,19 +108,19 @@ class Stuck(WithT3):
 
     def test_a_turn_that_hangs_is_stopped_and_told_once(self):
         self.begin_hanging()
-        self.assertEqual(self.acts(self.quiet_for(599)), [])  # Some think for minutes.
-        said = self.look(601)
-        self.assertEqual(self.acts(said), ["socket run.interrupt lead r1", "thread send lead From the harness: you did nothing for 10 minutes, so your turn was started again. Run `agent task` and go on."])
+        self.assertEqual(self.acts(self.quiet_for(899)), [])  # Some think for minutes.
+        said = self.look(901)
+        self.assertEqual(self.acts(said), ["socket run.interrupt lead r1", "thread send lead From the harness: you did nothing for 15 minutes, so your turn was started again. Run `agent task` and go on."])
         self.assertNotIn("SECRETTOKEN", said)
         self.assertIn("auth session revoke s1", said)
-        self.assertEqual(self.acts(self.look(700)), [])
+        self.assertEqual(self.acts(self.look(1000)), [])
 
     def test_still_stuck_after_the_restart_is_told(self):
         self.begin_hanging()
-        self.quiet_for(601)
+        self.quiet_for(901)
         self.session([*HANGS, user("From the harness: ..."), call("b"), result("b")])
         self.thread()
-        warning = self.warned(self.quiet_for(601))
+        warning = self.warned(self.quiet_for(901))
         for part in ("app", "since", "started it again", "send it anything", '"agent task"'):
             self.assertIn(part, self.said())
         self.assertEqual(self.acts(self.look(1300)), [])
@@ -134,18 +134,18 @@ class Stuck(WithT3):
 
     def test_once_within_an_hour(self):
         self.begin_hanging()
-        self.quiet_for(601)
+        self.quiet_for(901)
         self.thread()
         self.session([*HANGS, user("on"), call("b"), result("b")])
         self.lead()  # It helped.
-        said = self.quiet_for(601)
+        said = self.quiet_for(901)
         self.assertNotIn("run.interrupt lead", said)
         self.assertNotIn("thread send", said)
         self.warned(said)
 
     def test_after_an_hour_it_may_be_started_again(self):
         self.begin_hanging()
-        self.quiet_for(601)
+        self.quiet_for(901)
         self.thread()
         self.session([*HANGS, user("on"), call("b"), result("b")])
         self.lead()
@@ -153,12 +153,12 @@ class Stuck(WithT3):
         kept = json.loads(note.read_text())
         kept["restart"]["at"] -= 3700
         note.write_text(json.dumps(kept))
-        self.assertIn("thread send lead", self.quiet_for(601))
+        self.assertIn("thread send lead", self.quiet_for(901))
 
     def test_a_restart_that_fails_is_told_at_once(self):
         self.begin_hanging()
         self.write(".t3/nosend", "", self.repo.parent)
-        said = self.quiet_for(601)
+        said = self.quiet_for(901)
         self.assertIn("socket run.interrupt lead r1", said)
         self.warned(said)
         self.assertIn("could not start it again", self.said())
@@ -166,7 +166,7 @@ class Stuck(WithT3):
     def test_two_looks_at_once_restart_once(self):
         self.begin_hanging()
         self.look()
-        env = {**self.env, "AGENT_TEST_LATER": "601"}
+        env = {**self.env, "AGENT_TEST_LATER": "901"}
         both = [subprocess.Popen([AGENT, "__watch"], env=env) for _ in range(2)]
         for each in both:
             each.wait()
@@ -204,7 +204,7 @@ class Stuck(WithT3):
         with self.subTest("what ran beside it is over"):
             self.session([*background, over])
             self.thread()
-            self.assertIn("thread send lead", self.quiet_for(601))
+            self.assertIn("thread send lead", self.quiet_for(901))
 
     def test_a_paused_project_and_an_empty_list_are_not_stuck(self):
         self.begin_hanging()
@@ -293,7 +293,7 @@ class Stuck(WithT3):
             self.rollout(entries)
             self.assertEqual(self.acts(self.quiet_for(2000)), [])
         self.rollout(hangs)
-        self.assertIn("socket run.interrupt lead r1", self.quiet_for(601))
+        self.assertIn("socket run.interrupt lead r1", self.quiet_for(901))
 
 
 class WarningThread(WithT3):

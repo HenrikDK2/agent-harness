@@ -13,8 +13,8 @@ use serde_json::{json, Value};
 use super::repo::{self, now, Fields, Repo};
 use super::{problems, titles, Caller};
 
-/// Claude Code gives a request up after 10 minutes, and Codex a silent stream after 5: a turn quiet for longer hangs.
-const HANGS: f64 = 10.0 * 60.0;
+/// Healthy leads were silent for up to 12 minutes in an open turn with nothing running: one quiet for longer hangs.
+const HANGS: f64 = 15.0 * 60.0;
 /// One and a half of the lead's wake-ups.
 const GONE: f64 = 30.0 * 60.0;
 /// Seconds after a start again in which no second one is made.
