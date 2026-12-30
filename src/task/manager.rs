@@ -114,6 +114,9 @@ pub fn add(repo: &Repo, args: &Args) -> Result<()> {
                 ));
             }
         }
+        let planning = repo.worker_slot().and_then(|slot| {
+            tasks(book).iter().find(|each| each.str("state") == "running" && each["slot"].as_i64() == Some(slot) && kind(each) == "plan").map(|each| each.id())
+        });
         let mut added: Vec<i64> = Vec::new();
         for words in &wishes {
             let mut task = new_task(book, words, proof, args.top, json!({"kind": work})).clone();
@@ -126,6 +129,9 @@ pub fn add(repo: &Repo, args: &Args) -> Result<()> {
             }
             task["reference"] = reference.into();
             task["brief"] = detail.as_str().into();
+            if let Some(plan) = planning {
+                task["planned_by"] = plan.into();
+            }
             if let (true, Some(previous)) = (args.steps, added.last()) {
                 task["behind"] = json!([previous]);
                 task["uses"] = "the step before it".into();
@@ -190,14 +196,21 @@ fn in_depth(repo: &Repo, words: &str) -> Result<String> {
     Ok(words)
 }
 
+/// Its plan's worker may still set right a task it added: else the plan goes back to repair what one command repairs.
+fn planned(repo: &Repo, book: &Value, task: &Value) -> bool {
+    let slot = repo.worker_slot();
+    task.str("state") == "open"
+        && tasks(book).iter().any(|each| task.get("planned_by").is_some_and(|plan| plan.as_i64() == Some(each.id())) && each.str("state") == "running" && each["slot"].as_i64() == slot)
+}
+
 /// What the manager adds to the user's words, for the worker and the judge. The words themselves stay as they are.
 pub fn deepen(repo: &Repo, args: &Args) -> Result<()> {
-    if repo.worker_slot().is_some() {
-        return stop("Only the manager writes the brief.");
-    }
     let words = in_depth(repo, args.text())?;
     let (id, running) = repo.change(|book| {
         let task = find(book, &args.id)?;
+        if repo.worker_slot().is_some() && !planned(repo, book, task) {
+            return stop("Only the manager writes the brief.");
+        }
         if finished(task) {
             return stop(format!("Task {} is {}.", task.text("id"), task.str("state")));
         }
@@ -293,7 +306,7 @@ pub fn choose(repo: &Repo, args: &Args) -> Result<()> {
 }
 
 /// The same words, apart from little ones. A single other word can be another wish: level 2, level 3.
-fn same_wish(one: &str, other: &str) -> bool {
+pub fn same_wish(one: &str, other: &str) -> bool {
     let words = |text: &str| {
         text.to_lowercase()
             .split(|c| !word(c))
@@ -394,20 +407,24 @@ fn waiting_for(book: &Value, task: &Value) -> Result<String> {
         why = "the research on how this project is built";
     }
     let why = if why.is_empty() { String::new() } else { format!(" (it needs: {})", short(why, 200)) };
-    Ok(format!(" after {}{why}", joined(&waits)))
+    // The research that added it is named once, as research.
+    let research = research_first(book, task)?;
+    let plan = task.get("planned_by").and_then(Value::as_i64).filter(|plan| waits.contains(plan) && Some(*plan) != research);
+    let plan = plan.map_or(String::new(), |plan| format!(" (plan {plan} added it and is not accepted yet)"));
+    Ok(format!(" after {}{plan}{why}", joined(&waits)))
 }
 
 /// Which is offered first. Each worker has its own copy, so a task waits only with a reason. Unlike parts, dropping one leaves the other.
 pub fn after(repo: &Repo, args: &Args) -> Result<()> {
-    if repo.worker_slot().is_some() {
-        return stop("Only the manager orders the tasks.");
-    }
     let why = args.needs.as_deref().map(str::trim);
     if why == Some("") {
         return stop("Refused: each worker has its own copy, and the builder joins them. Give what it uses of the other, or the user's words.");
     }
     let (id, others, waits, running) = repo.change(|book| {
         let id = find(book, &args.id)?.id();
+        if repo.worker_slot().is_some() && !planned(repo, book, find(book, id)?) {
+            return stop("Only the manager orders the tasks.");
+        }
         let others = args.after.iter().map(|each| Ok(find(book, each)?.id())).collect::<Result<Vec<_>>>()?;
         if find(book, id)?.is("fault") && !others.is_empty() {
             return stop(format!("Not done: task {id} repairs the way of working, so it comes before all other work and waits behind none."));
@@ -596,13 +613,18 @@ pub fn open_for_user(repo: &Repo, args: &Args) -> Result<()> {
 
 pub fn drop(repo: &Repo, args: &Args) -> Result<()> {
     let caller = repo.caller;
-    if repo.worker_slot().is_some() {
-        return stop("Only the user drops a task. Use `stuck` or `ask`.");
-    }
     let words = words_from(caller, args.text())?;
     let (alone, parts) = repo.change(|book| {
         let key = find(book, &args.id)?.id();
-        let parts = only_for(book, key)?;
+        let worker = repo.worker_slot().is_some();
+        if worker && !planned(repo, book, find(book, key)?) {
+            return stop("Only the user drops a task. Use `stuck` or `ask`.");
+        }
+        let mut parts = only_for(book, key)?;
+        // A plan's worker takes back only what its plan added.
+        if worker {
+            parts.retain(|&part| find(book, part).is_ok_and(|part| planned(repo, book, part)));
+        }
         let mut alone = Vec::new(); // Others may be in the same check.
         for &each in [key].iter().chain(&parts) {
             if find(book, each)?.str("state") != "queued" {
@@ -614,7 +636,7 @@ pub fn drop(repo: &Repo, args: &Args) -> Result<()> {
     for each in alone {
         stop_running(repo, each);
     }
-    let (id, earlier, live) = repo.change(|book| {
+    let (id, earlier, live, left) = repo.change(|book| {
         let task = find_mut(book, &args.id)?;
         if !task.is("landed") {
             task["landed"] = json!(landed(repo, task, None)?);
@@ -635,7 +657,8 @@ pub fn drop(repo: &Repo, args: &Args) -> Result<()> {
             part["state"] = "dropped".into();
             part["dropped"] = words.as_str().into();
         }
-        Ok((id, earlier, live))
+        let left: Vec<i64> = tasks(book).iter().filter(|each| each.get("planned_by").and_then(Value::as_i64) == Some(id) && each.str("state") == "open").map(|each| each.id()).collect();
+        Ok((id, earlier, live, left))
     })?;
     start_builder(repo)?; // It stopped if it was busy with this one.
     if !live.is_empty() {
@@ -644,6 +667,14 @@ pub fn drop(repo: &Repo, args: &Args) -> Result<()> {
     caller.say(format!("Dropped task {id}. If a worker had it, stop that worker."));
     if !parts.is_empty() {
         caller.say(format!("Dropped its parts too: {}. Stop their workers as well.", joined(&parts)));
+    }
+    if !left.is_empty() && repo.worker_slot().is_none() {
+        let commands: Vec<String> = left.iter().map(|each| format!("agent task drop {each} \"its plan was dropped\"")).collect();
+        caller.say(format!(
+            "It was a plan, and these tasks it added are still open: {}. They no longer wait for it. Unwanted too? {}",
+            joined(&left),
+            commands.join(" && ")
+        ));
     }
     if !earlier.is_empty() {
         caller.say(format!("Its earlier work is still on {}. Unwanted too? agent task add \"Undo {earlier}\" --as rework", repo.main));
@@ -1252,7 +1283,7 @@ fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result<Vec<String
         let found: Vec<String> = fresh.iter().filter(|task| flow(task).result == "words").take(5).map(|task| told_line(task, &short(&task.text("message"), 2000), &[])).collect();
         if !found.is_empty() {
             steps.push(format!(
-                "Accepted by the judge, results in words. They say what to make next? Add those tasks now, each with its kind. Did the user ask this themselves? Then give them the answer in a line or two. After that: agent task told ID...\n{}",
+                "Accepted by the judge, results in words. They say what to make next? Add those not on the list yet, each with its kind. Did the user ask this themselves? Then give them the answer in a line or two. After that: agent task told ID...\n{}",
                 found.join("\n")
             ));
         }

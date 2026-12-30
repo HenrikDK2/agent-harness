@@ -94,6 +94,12 @@ pub fn judge(repo: &Repo, args: &Args) -> Result<()> {
             plain.join(", ")
         ));
     }
+    if waiting.iter().any(|task| kind(task) == "plan") {
+        caller.say(
+            "A plan: what one command repairs, repair yourself, then say yes and name it in --checked. A missing wait: agent task after ID OTHER... --needs \"WHAT\" (name all it waits for). \
+             A brief that is wrong, repeats another task or misses a rule: agent task brief ID - <<'EOF' (the whole new brief). No is for what needs the planner: something asked for is missing, or the work is cut wrong.\n",
+        );
+    }
     caller.say("What took long was run and written down by the computer, not by the worker. Read that, and try only single things yourself. Never run the whole check, all tests or a whole measurement again.\n");
     caller.say(
         "You are the last one who looks before the user does. Be their critic, and open the proof. Then, once per task:\n\

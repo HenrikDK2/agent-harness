@@ -15,6 +15,8 @@ use super::landing::{blobs, bring_in_main, commit_copy, finish, heard, land, lan
 use super::real::{not_to_match, shown as pictures_of};
 use super::repo::{ago, beside, dearest, dirty, event, failures, find, find_mut, follow, research_first, git, git_file, git_in, me, model, names, new_task, now, quote, short, unopened, waits_for, words_from, Fields, Repo, PAGE};
 use super::repo::{path as named, text};
+use super::manager::same_wish;
+use super::problems::talked;
 use super::workflows::{flow, kind, thin};
 use super::{outlive, stop, usage, Args, Error, Result};
 
@@ -91,6 +93,22 @@ pub fn brief(repo: &Repo, book: &Value, task: &Value) -> Result<String> {
         lines.push(String::new());
         lines.push(format!("How to do this, as it is {} work:", how.name));
         lines.extend(how.work.iter().map(|each| format!("  - {each}")));
+    }
+    if how.name == "plan" {
+        let line = |each: &Value| format!("  {}: {}", each.id(), short(each.strs("words").first().copied().unwrap_or(""), 90));
+        let all = book.list("tasks");
+        let ours = |each: &Value| each.get("planned_by").and_then(Value::as_i64) == Some(task.id());
+        let listed: Vec<String> = all.iter().filter(|each| each.id() != task.id() && !ours(each) && !matches!(each.str("state"), "accepted" | "dropped")).map(line).collect();
+        let own: Vec<String> = all.iter().filter(|each| ours(each) && each.str("state") == "open").map(line).collect();
+        if !own.is_empty() {
+            lines.push("Added by an earlier try of this plan. They are yours to keep, order, rewrite, or take back: agent task drop ID \"WHY\"".into());
+            lines.extend(own);
+        }
+        lines.push("Add your tasks yourself before `done`. One that uses what another makes, or edits the same files, waits for it: agent task after ID OTHER... --needs \"WHAT\". A brief of yours you may rewrite: agent task brief ID.".into());
+        if !listed.is_empty() {
+            lines.push("On the list already. None of it again, and one of yours that edits the same files waits for it:".into());
+            lines.extend_from_slice(last(&listed, 100));
+        }
     }
     if staged {
         let stage = &how.stages.get(task.int("stage") as usize).ok_or_else(|| Error::Fault(format!("Task {id} is at a stage that its kind does not have")))?.0;
@@ -796,6 +814,28 @@ pub fn done(repo: &Repo, args: &Args) -> Result<()> {
     let path = repo.slot(task.text("slot"));
     let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
     task["called"] = args.id.as_str().into();
+    if kind(&task) == "plan" {
+        let book = repo.read()?;
+        let there: Vec<&str> = book.list("tasks").iter().filter(|each| each.str("state") != "dropped").filter_map(|each| each.strs("words").first().copied()).collect();
+        let named = Regex::new("agent task add +\"([^\"]+)\"").map_err(|why| Error::Fault(why.to_string()))?;
+        let missing: Vec<String> = named
+            .captures_iter(&message)
+            .filter(|found| !there.iter().any(|each| same_wish(&found[1], each)))
+            .take(10)
+            .map(|found| format!("  {}", short(&found[1], 100)))
+            .collect();
+        if !missing.is_empty() {
+            return stop(format!("These tasks are only written down, not added. Run their lines, then `done` again:\n{}", missing.join("\n")));
+        }
+    }
+    // The judge could not run it.
+    let scratch = Regex::new(&format!(r"\bscratch-{}\b", task.text("slot"))).map_err(|why| Error::Fault(why.to_string()))?;
+    if flow(&task).result == "words" && scratch.is_match(task.str("proof")) {
+        return stop(format!(
+            "Your proof reads your scratch folder, which is deleted when you hand in. Write what it needs into the command itself, or put it in your copy. Then: agent task proof {} \"COMMAND\", and `done` again.",
+            args.id
+        ));
+    }
     let staged = !flow(&task).stages.is_empty();
     if look_first(&task) && staged && !task.is("proof") {
         return stop(format!("The judge has to see it. Give a command that makes pictures of it and prints their paths: agent task proof {} \"COMMAND\"", args.id));
@@ -865,6 +905,7 @@ pub fn done(repo: &Repo, args: &Args) -> Result<()> {
     own_branch(repo, &task, &path, true)?;
     not_ignored(repo, &task, &path)?;
     commit_copy(repo, &mut task, &path, &message)?;
+    talked(repo, &task);
     let changed: Vec<String> = names(caller, &["diff", "--name-only", &format!("{}...HEAD", repo.main)], &path)?.into_iter().filter(|name| repo.people_see(name)).collect();
     let seen = blobs(caller, &path, &changed)?;
     // Changed after the judges said yes.
@@ -1049,7 +1090,7 @@ fn give_back(repo: &Repo, args: &Args, state: &str) -> Result<()> {
         Ok(task) if task.str("state") == "running" => unnamed(repo, task, &[])?,
         _ => Vec::new(),
     };
-    let (ran, saved) = repo.change(|book| {
+    let (ran, saved, task) = repo.change(|book| {
         let mut task = find(book, &args.id)?.clone();
         let id = task.id();
         let now_state = task.str("state").to_string();
@@ -1115,15 +1156,16 @@ fn give_back(repo: &Repo, args: &Args, state: &str) -> Result<()> {
             keep(book, &task)?;
             event(book, "stuck", json!({"task": id}));
         }
-        Ok((ran, saved))
+        Ok((ran, saved, task))
     })?;
     if ran && !unsaved.is_empty() {
         caller.say(still_unsaved(repo, &unsaved));
     }
     if !ran {
-        caller.say("Saved. Were you told to start this task? Then report and stop. The manager runs: agent task");
+        caller.say("Saved. Were you told to start this task? Then stop. The manager runs: agent task");
         return Ok(());
     }
+    talked(repo, &task);
     let next = if state == "asking" { "Others continue while that is decided." } else { "Someone will take a new approach." };
     caller.say(format!("Saved. The work so far is in {saved}. {next} Stop."));
     Ok(())
