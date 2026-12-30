@@ -412,6 +412,21 @@ class QueueTests(TaskCase):
         self.go.touch()
         self.assertIn("Now run: agent task", run.communicate(timeout=60)[0])
 
+    def test_the_wait_of_a_manager_ends_when_another_takes_over(self):
+        self.go.unlink()
+        self.hand_in(a="x\n", b="x\n")
+        self.task(who="one")
+        run = subprocess.Popen([AGENT, "task", "wait"], cwd=self.repo, env={**self.env, "T3CODE_THREAD_ID": "one"}, stdout=subprocess.PIPE, text=True)
+        with self.assertRaises(subprocess.TimeoutExpired):  # It goes on waiting while its manager stays the same.
+            run.wait(1)
+        self.task(who="two")
+        said = run.communicate(timeout=60)[0]
+        self.assertIn("Another manager has taken over", said)
+        self.assertNotIn("Now run: agent task", said)
+        self.assertEqual((self.book()["manager"], self.free()), ("two", False))  # The builder goes on.
+        self.go.touch()
+        self.built()
+
     def test_a_pause_stops_the_builder(self):
         self.go.unlink()
         self.hand_in(a="x\n", b="x\n")

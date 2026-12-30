@@ -51,18 +51,12 @@ class Hooks(unittest.TestCase):
         self.assertIn("You are the manager", guard("Write", "lead", file_path=str(app / "a.py")))
         self.assertIn("in your copy", guard("Edit", file_path="a.py"))
         self.assertEqual(guard("Edit", file_path=str(self.home / "elsewhere.py")), "")
-        for command in ("git stash", "git reset --hard", "git checkout .", "git clean -fd"):
-            self.assertIn("unsaved work", guard("Bash", command=command), command)
-        self.assertEqual(guard("Bash", command="git checkout -b mine && git stash list"), "")
+        for command in ("git stash drop", "git stash clear"):
+            self.assertIn("saved work", guard("Bash", command=command), command)
         task("add", "Fix the door", "--as", "small")
         copy = next(Path(line.split()[-1]) for line in task("start", "1").splitlines() if "/agent-harness/" in line and Path(line.split()[-1]).is_dir())
         self.assertEqual(guard("Edit", file_path=str(copy / "a.py")), "")
-        self.assertEqual(guard("Bash", command=f"git -C {copy} checkout ."), "")
-        (copy / ".agent.toml").write_text('check = "bin/check {files}"\ndaily = "make all"\n')
-        for command in (f"cd {copy} && bin/check a.py", f"cd {copy}; time bin/check", f"cd {copy} && make all"):
-            self.assertIn("whole check", guard("Bash", command=command), command)
-        for command in (f"cd {copy} && bin/checker", f"cd {copy} && make all-of-it", f"cd {copy} && agent read bin/check", "bin/check a.py"):
-            self.assertEqual(guard("Bash", command=command), "", command)
+        self.assertEqual(guard("Bash", command=f"git -C {copy} stash drop"), "")
 
     def test_the_hooks_leave_others_alone(self):
         file = self.home / ".claude/settings.json"

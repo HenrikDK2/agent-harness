@@ -8,7 +8,7 @@ import sys
 import time
 
 from checks import TIMED_OUT, Later, check, checking_files, problems, rewritten, rules_changed, run, take_proof, wait_for_repair
-from copies import prepare, set_apart, put_back, release, settle, submodules, tail, unfinished, unused, within
+from copies import prepare, set_apart, put_back, settle, submodules, tail, unfinished, unused, within
 from landing import judged, blobs, bring_in_main, changed_files, finish, forward, in_the_way, land, landed, saved, still_checked, take_live
 from repo import CONFIG, DAY, Stop, dirty, event, fault_task, find, first_in_line, git, moved_on, names, now, repairing, short
 from results import page
@@ -161,15 +161,15 @@ def pick_up(repo):
 
 
 def wait(repo, args):
-    """For a manager with nobody at work: ends when the builder has something for it."""
+    """For a manager with nobody at work: ends when the builder has something for it, or when another one is manager."""
     def others():
         with repo.book() as book:
-            return [(task["id"], task["state"]) for task in book["tasks"] if task["state"] not in ("queued", "building")]
-    before = others()
-    while waiting(repo) and others() == before:
+            return book.get("manager"), [(task["id"], task["state"]) for task in book["tasks"] if task["state"] not in ("queued", "building")]
+    manager, before = others()
+    while (now := others()) == (manager, before) and waiting(repo):
         start_builder(repo)
         time.sleep(2)
-    print("Now run: agent task")
+    print("Now run: agent task" if now[0] == manager else "Another manager has taken over, so there is nothing to do here. End your turn.")
 
 
 def together(repo, keys):

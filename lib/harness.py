@@ -49,42 +49,122 @@ def _cmd_doctor(args):
     return 0 if os.path.isfile(agents_md) and os.access(agent_bin, os.X_OK) else 1
 
 
+def _cache():
+    return os.path.realpath(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")) + "/agent-harness/"
+
+
+def _project(folders):
+    """The .git of the project under `agent task` around one of these folders, the checkout or a worker's copy, and the folder of its copies."""
+    for folder in folders:
+        at = os.path.realpath(folder) if folder else "/"
+        while at != "/" and not os.path.exists(at + "/.git"):
+            at = os.path.dirname(at)
+        if at == "/":
+            continue
+        gitdir = at + "/.git"
+        if at.startswith(_cache()) and os.path.isfile(gitdir):
+            with open(gitdir) as link:
+                gitdir = os.path.dirname(os.path.dirname(os.path.realpath(os.path.join(at, link.read().partition("gitdir: ")[2].strip()))))
+        elif not os.path.isfile(at + "/.agent.toml"):
+            continue
+        if os.path.isfile(gitdir + "/agent/tasks.json"):
+            import hashlib
+            name = os.path.basename(os.path.dirname(gitdir) if gitdir.endswith("/.git") else gitdir.removesuffix(".git"))
+            return gitdir, _cache() + f"{name}-{hashlib.sha1(gitdir.encode()).hexdigest()[:8]}"
+    return "", ""
+
+
+def _paused(gitdir, slots, given, cwd):
+    """Whether a pause ends this agent here: a worker whose task it stopped, or one that stands in a copy. Never the manager."""
+    import json
+    if not os.path.exists(slots + "/paused"):
+        return False
+    with open(gitdir + "/agent/tasks.json") as file:
+        book = json.load(file)
+    thread, agent = os.environ.get("T3CODE_THREAD_ID", ""), given.get("agent_id", "")
+    who = f"{thread}:{agent}" if agent else thread
+    if who and who == book.get("manager") or not book.get("paused"):
+        return False
+    return bool(who and who in book.get("stopped", [])) or os.path.realpath(cwd).startswith(slots + "/")
+
+
 def _cmd_guard(args):
-    """PreToolUse hook: redirect raw file reads/searches to `agent`, and refuse what is out of bounds."""
+    """PreToolUse hook of each app: refuse what is out of bounds, end a worker while paused, and put a project's commands into the closed room."""
     if args and args[0] in ("-h", "--help"):
         print("usage: agent harness guard  (reads PreToolUse JSON from stdin)")
         return 0
     import json
-    import shlex
 
     try:
         raw = sys.stdin.read()
-        if re.search(r'"tool_name"\s*:\s*"(?:Edit|Write|NotebookEdit)"|(?:\b|\\n)(?:git|rm)\b|/agent-harness/', raw):
+        said = json.loads(raw)
+        if not isinstance(said, dict):
+            return 0
+        given, app = said, "codex" if "turn_id" in said else "claude"
+        if call := said.get("toolCall"):  # Antigravity says the same in other words.
+            app, top, own = "agy", said.get("rootConversationId"), said.get("conversationId")
+            what = call.get("args", {})
+            given = {"tool_name": {"run_command": "Bash", "write_file": "Write", "edit_file": "Edit"}.get(call.get("name"), call.get("name")),
+                     "tool_input": {"command": what.get("CommandLine", ""), "file_path": what.get("Path", "")},
+                     "cwd": what.get("Cwd") or said.get("cwd") or "", "session_id": top, **({"agent_id": own} if own != top else {})}
+        cwd, what = given.get("cwd") or os.getcwd(), given.get("tool_input") or {}
+        bash = given.get("tool_name") == "Bash" and isinstance(what.get("command"), str)
+        gitdir, slots = _project((os.environ.get("CLAUDE_PROJECT_DIR"), cwd))
+
+        def deny(why):
+            if app == "agy":  # It goes on after a failed hook, so a refusal is an answer.
+                print(json.dumps({"decision": "deny", "reason": why}))
+                return 0
+            print(why, file=sys.stderr)
+            return 2
+
+        if gitdir and _paused(gitdir, slots, given, cwd):
+            if app == "claude":
+                print(json.dumps({"continue": False, "stopReason": "Paused. End your turn."}))
+                return 0
+            return deny("Paused. End your turn.")
+        if re.search(r'"(?:Edit|Write|NotebookEdit|apply_patch|write_file|edit_file)"|(?:\b|\\n)(?:git|rm)\b|/agent-harness/', raw):
             sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
             import bounds
 
-            if why := bounds.refuse(json.loads(raw)):
-                print(why, file=sys.stderr)
-                return 2
-        if not raw or not _GUARD_FAST_RE.search(raw):
+            if why := bounds.refuse(given):
+                return deny(why)
+        if not bash:
             return 0
-        payload = json.loads(raw)
-        if not isinstance(payload, dict) or payload.get("tool_name") != "Bash":
+        command = what["command"]
+        if why := _raw_reader(command):
+            return deny(why)
+        if not gitdir or not command.strip():
             return 0
-        tool_input = payload.get("tool_input")
-        command = tool_input.get("command") if isinstance(tool_input, dict) else None
-        if not isinstance(command, str) or not command.strip():
-            return 0
-        if any(tok in command for tok in (">", "<", "$(", "`", "\n")):
-            return 0
-        if re.search(r"\bpython3?\b.*-c\b", command) and _PY_READER_RE.search(command):
-            print("Use 'agent files/find/read' instead of Python file/source readers.", file=sys.stderr)
-            return 2
-        segments = re.split(r"\s*(?:&&|\|\||;)\s*", command)
-    except (OSError, ValueError):
+    except (OSError, ValueError, AttributeError, TypeError):
         return 0
+    import shlex
 
-    for seg in segments:
+    state = f"/tmp/agent-state-{os.urandom(8).hex()}"
+    agent = given.get("agent_id", "") if re.fullmatch(r"[\w-]*", str(given.get("agent_id", ""))) else ""
+    room = shlex.join([os.path.join(_harness_root(), "bin/agent"), "room", "run", gitdir, agent, state, command])
+    # The room is a process of its own: the names of this shell go in with the command, and the folder it ended in comes back.
+    new = ("{ alias -L 2>/dev/null || alias; typeset -f; } >|%(state)s 2>/dev/null\n%(room)s\n__agent=$?; "
+           'if [ -f %(state)s.cwd ]; then read -r __agent_at <%(state)s.cwd && cd -- "$__agent_at"; rm -f %(state)s.cwd; fi; (exit $__agent)') % {"state": state, "room": room}
+    if app == "agy":
+        print(json.dumps({"decision": "allow", "overwrite": {"CommandLine": new}}))
+        return 0
+    # "allow" would answer for the user, so where the app asks them it keeps asking. Codex takes a changed command only with "allow": leave its command alone.
+    asks = given.get("permission_mode") not in (None, "bypassPermissions")
+    if not (asks and app == "codex"):
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "ask" if asks else "allow", "updatedInput": {**what, "command": new}}}))
+    return 0
+
+
+def _raw_reader(command):
+    """Why a command that reads or searches files by hand is refused, or nothing."""
+    if not _GUARD_FAST_RE.search(command) or any(tok in command for tok in (">", "<", "$(", "`", "\n")):
+        return ""
+    if re.search(r"\bpython3?\b.*-c\b", command) and _PY_READER_RE.search(command):
+        return "Use 'agent files/find/read' instead of Python file/source readers."
+    import shlex
+
+    for seg in re.split(r"\s*(?:&&|\|\||;)\s*", command):
         if not seg or "|" in seg:
             continue
         try:
@@ -115,13 +195,11 @@ def _cmd_guard(args):
                 else:
                     break
             if j < len(rest) and rest[j] == "grep":
-                print("Use 'agent find REGEX [PATH...]' instead of raw 'git grep'.", file=sys.stderr)
-                return 2
+                return "Use 'agent find REGEX [PATH...]' instead of raw 'git grep'."
             continue
 
         if prog in _GUARD_FIND_CMDS:
-            print(f"Use 'agent find REGEX [PATH...]' instead of raw '{prog}'.", file=sys.stderr)
-            return 2
+            return f"Use 'agent find REGEX [PATH...]' instead of raw '{prog}'."
 
         if prog in _GUARD_READ_CMDS:
             if prog == "tail" and any(
@@ -129,16 +207,14 @@ def _cmd_guard(args):
                 for a in rest
             ):
                 continue
-            print(f"Use 'agent read FILE [START-END]' (or 'agent outline FILE') instead of raw '{prog}'.", file=sys.stderr)
-            return 2
+            return f"Use 'agent read FILE [START-END]' (or 'agent outline FILE') instead of raw '{prog}'."
 
         if prog in ("python", "python3"):
             if "-c" in rest:
                 c_idx = rest.index("-c")
                 code = rest[c_idx + 1] if c_idx + 1 < len(rest) else ""
                 if _PY_READER_RE.search(code):
-                    print("Use 'agent files/find/read' instead of Python file/source readers.", file=sys.stderr)
-                    return 2
+                    return "Use 'agent files/find/read' instead of Python file/source readers."
             continue
 
         if prog in ("sed", "gsed"):
@@ -148,11 +224,9 @@ def _cmd_guard(args):
             )
             has_i = any(a.startswith("-i") or a.startswith("--in-place") for a in rest)
             if has_n and not has_i:
-                print(f"Use 'agent read FILE START-END' instead of raw '{prog} -n'.", file=sys.stderr)
-                return 2
+                return f"Use 'agent read FILE START-END' instead of raw '{prog} -n'."
             continue
-
-    return 0
+    return ""
 
 
 def _cmd_check(args):

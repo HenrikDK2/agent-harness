@@ -1,4 +1,5 @@
-"""What no agent may do, whatever it was told: throw work away, or edit where others work. `agent harness guard` asks this before a command or an edit."""
+"""What no agent may do, whatever it was told, and what the closed room (closed.py) cannot stop: an edit by the app itself, what leaves
+the computer, and what git may still throw away. `agent harness guard` asks this before a command or an edit."""
 
 import contextlib
 import json
@@ -8,6 +9,8 @@ import re
 import shlex
 import subprocess
 import tomllib
+
+import closed
 
 EDITS = {"Edit": "file_path", "Write": "file_path", "NotebookEdit": "notebook_path"}
 COPIES = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "agent-harness"
@@ -23,21 +26,14 @@ def project(path):
 
 
 def in_a_copy(command, folder):
-    """What a worker may not run. The project's whole check is for the builder, who runs it once for all that waits. In a worker's copy it takes everyone's processor for one change."""
+    """In a worker's copy: nothing of what the user wants only the feel of is matched or copied."""
     top = next((each for each in (folder, *folder.parents) if COPIES.resolve() in each.parents and each.name.isdigit()), None)
-    if not top or not (top / ".agent.toml").is_file():
+    if not top:
         return ""
     with contextlib.suppress(OSError, ValueError, IndexError):
         book = json.loads((Path((top / ".git").read_text().split("gitdir: ")[1].strip()).parent.parent / "agent/tasks.json").read_text())
         if feel := [name for name in book.get("feel", {}) if name in command and not re.match(r"\s*(?:cd \S+ && )?git (?:add|rm|mv|commit)\b", command)]:
             return f"The user wants only the feel of {', '.join(feel)}: nobody matches, compares with or copies it. The words of your task say what it has to be like."
-    settings = tomllib.loads((top / ".agent.toml").read_text())
-    for name in ("check", "daily"):
-        whole, _, some = settings.get(name, "").partition("{files}")
-        words = whole.split()
-        if words and re.search(r"(?:^|[;&|(\n]|\b(?:time|exec|nice|then|do)\s)\s*(?:\./)?" + r"\s+".join(map(re.escape, words)) + (r"(?=[\s;&|)]|$)" if name == "daily" or "{files}" in settings[name] else r"\s*(?=[;&|)\n]|$)"), command):
-            return (f"`{whole.strip()}` is the whole check. The builder runs it once for all work that waits, so never run it yourself. Try only what you changed: one test, one crate, one page. "
-                    "You want its list of what is slow or wrong? The last ones are in .git/agent/logs/check-*.log of the main checkout. Your task is the check itself? Then make it your proof: agent task proof ID \"COMMAND\"")
     return ""
 
 
@@ -65,9 +61,11 @@ def refuse_command(command, folder):
                 return "Never a forced push: it deletes what others pushed. Bring in what is there and push normally."
             if not project(at.resolve()):
                 continue
+            if verb == "stash" and rest and rest[0] in ("drop", "clear"):  # The files are read-only in the room, but what is stashed is not.
+                return f"`git stash {rest[0]}` here throws away saved work of the user and of others. Leave it, and work in your own copy: agent task"
             wipes = {"stash": not rest or rest[0] not in ("list", "show"), "reset": "--hard" in rest, "clean": any(re.match(r"-\w*f|--force", word) for word in rest),
                      "checkout": "." in rest or "-f" in rest or "--force" in rest, "restore": "." in rest and "--staged" not in rest}
-            if wipes.get(verb):
+            if wipes.get(verb) and not closed.walls():  # Elsewhere the files cannot be written at all.
                 return f"`git {verb}` here takes away unsaved work of the user and of others. Name the one file that is yours, or work in your own copy: agent task"
     return ""
 
@@ -92,6 +90,8 @@ def refuse(given):
         what, folder = given["tool_input"], Path(given.get("cwd") or ".")
         if given["tool_name"] == "Bash":
             return refuse_command(what["command"], folder)
+        if given["tool_name"] == "apply_patch":  # Codex edits with this, outside any room.
+            return next(filter(None, (refuse_edit(folder / name, given) for name in re.findall(r"^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)$", what["command"], re.M))), "")
         if given["tool_name"] in EDITS:
             return refuse_edit(folder / what[EDITS[given["tool_name"]]], given)
     return ""

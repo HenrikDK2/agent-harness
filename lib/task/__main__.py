@@ -39,7 +39,7 @@ agent task told [ID...]                    you told the user about it
 agent task stuck ID "WHY" [--ended]        give up this try. Your work is kept. --ended: its worker is gone
 agent task ask ID "QUESTION" [--only WHY]  the manager decides. --only: the user must: login, money, publish, delete, files
 agent task tell ID "USER'S WORDS"          an answer, a correction, or "still wrong"
-agent task after ID [OTHER...]              start it only when those are done. Without others: it waits no more
+agent task after ID [OTHER...] [--needs "WHAT IT USES OF THEM, OR THE USER'S WORDS"]   offer it after those. Only with --needs does it wait for them. Without others: neither
 agent task drop ID "USER'S WORDS"          the user no longer wants it
 agent task pause "USER'S WORDS" | resume   start nothing new
 agent task goal ["USER'S WORDS" | --reached] what the user wants in the end. Work goes on until then
@@ -110,7 +110,9 @@ def parser():
     command("stuck", stuck, "id", "words").add_argument("--ended", action="store_true")
     command("ask", ask, "id", "words").add_argument("--only", choices=ONLY, default="")
     command("tell", tell, "id", "words")
-    command("after", after, "id").add_argument("others", nargs="*")
+    made = command("after", after, "id")
+    made.add_argument("others", nargs="*")
+    made.add_argument("--needs")
     command("drop", drop, "id", "words")
     command("pause", pause, "words")
     command("resume", resume)

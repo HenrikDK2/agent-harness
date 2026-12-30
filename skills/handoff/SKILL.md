@@ -35,7 +35,8 @@ No such tool? Give the message in one code block to paste into a new thread. Not
 
 The work is no longer yours. Change and start nothing more, also when a `/goal` of this thread asks you to go on.
 
-- **Agents or commands you started still run?** They report to you, not to the new thread. Send it each result in a line or two (`t3_thread_send`).
+- **First stop all that only waits or watches**: `agent task wait`, watches on a process or a log. The builder goes on, it belongs to the project: the new manager waits for it, not you.
+- **Agents still work, or commands still make something?** Let them end. They report to you, not to the new thread. Send it each result in a line or two (`t3_thread_send`).
 - **None left?** Archive this thread: `t3_thread_organize` with only `action: archive`, no id. Do it, do not only mention it.
 
 Reply with one line: the link to the new thread.

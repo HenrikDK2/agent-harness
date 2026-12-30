@@ -18,6 +18,7 @@ import copies
 from copies import hide, ignored, inside_submodules, set_apart
 from repo import CONFIG, DEFAULTS, Stop, dirty, event, fault_task, find, git, git_in, names, now, parse_config, read_config, repairing, short, started
 
+AGENT = str(Path(__file__).resolve().parents[2] / "bin/agent")
 TIMED_OUT = 124
 CANNOT_RUN = (126, 127)     # What a shell answers when the command itself is missing.
 MISSING = re.compile(r"No module named|MODULE_NOT_FOUND|command not found|\bsh: .*: not found|executable file not found|is not recognized", re.I)
@@ -65,9 +66,9 @@ def run(command, cwd, minutes, log, key):
     for old in log.parent.glob("running-*"):
         stop_orphan(old)
     with open(log, "w+b") as out:
-        process = subprocess.Popen(command, shell=True, cwd=cwd, stdout=out, stderr=subprocess.STDOUT,
-                                   stdin=subprocess.DEVNULL, start_new_session=True,
-                                   env={name: value for name, value in os.environ.items() if name not in ("DISPLAY", "WAYLAND_DISPLAY")})  # No windows on the user's screen.
+        # In the closed room, whoever runs it: no window on the user's screen, and main as it is.
+        process = subprocess.Popen([AGENT, "room", "only", str(log.parent.parent.parent), command], cwd=cwd, stdout=out, stderr=subprocess.STDOUT,
+                                   stdin=subprocess.DEVNULL, start_new_session=True)
         try:
             note.write_text(f"{process.pid} {started(process.pid)}\n{os.getpid()} {started(os.getpid())}")
             while True:
@@ -85,7 +86,7 @@ def run(command, cwd, minutes, log, key):
                         process.wait()
                         code = TIMED_OUT
                         out.seek(0, os.SEEK_END)
-                        out.write(f"\nerror: stopped after {minutes} minutes\n".encode())
+                        out.write(f"\nerror: stopped after {minutes:g} minutes\n".encode())
                         break
         except BaseException:
             kill(process.pid)
@@ -473,15 +474,16 @@ def same_again(repo, task, cwd):
     return last if last and (not last["shown"]["code"] or last["seconds"] >= LONG) and last["about"] == proof_of(repo, task, cwd) != "" else {}
 
 
-def take_proof(repo, task, cwd, label, again=True):
-    """Run the proof. Files it creates are remembered, so `done` leaves them out of the work."""
+def take_proof(repo, task, cwd, label, again=True, cut=0):
+    """Run the proof. Files it creates are remembered, so `done` leaves them out of the work. With `cut`, it is stopped after that many seconds."""
     if not again and (last := same_again(repo, task, cwd)):
         return {**last["shown"], "pictures": keep_pictures(repo, " ".join(last["shown"]["pictures"]), cwd, f"{task['id']}-{label}")}
     before = set(dirty(cwd))
     own, began = task.get("slot") and cwd == repo.slot(task["slot"]), now()
     unseen = set(ignored(cwd))
     with remember_made(repo, task, cwd, before) if own else contextlib.nullcontext():
-        code, text, seconds = run(task["proof"], cwd, repo.config["timeout_minutes"], repo.home / "logs" / f"{task['id']}-{label}.log", task["id"])
+        minutes = min(repo.config["timeout_minutes"], cut / 60) if cut else repo.config["timeout_minutes"]
+        code, text, seconds = run(task["proof"], cwd, minutes, repo.home / "logs" / f"{task['id']}-{label}.log", task["id"])
     # A reference, or a picture of an earlier run, does not show how it is now. A picture that is itself the work does.
     work = {cwd / name for name in before.union(names("diff", "--name-only", repo.main, cwd=cwd)).difference(task.get("made", []))}
     fresh = lambda file: file.stat().st_mtime > began - 0.05 or file in work
@@ -490,7 +492,7 @@ def take_proof(repo, task, cwd, label, again=True):
         for name in set(ignored(cwd)) - unseen:
             if not (cwd / name / "CACHEDIR.TAG").exists():
                 copies.remove(cwd / name)
-    if own:
+    if own and code != TIMED_OUT:  # A run that was cut off tells nothing about the whole.
         with repo.book() as book:
             made = find(book, task["id"]).get("made", [])
         (repo.home / "logs" / f"{task['id']}-last.json").write_text(json.dumps({"about": proof_of(repo, {**task, "made": made}, cwd), "seconds": seconds, "shown": shown}))

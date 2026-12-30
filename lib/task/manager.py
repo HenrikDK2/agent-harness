@@ -6,18 +6,23 @@ import os
 from pathlib import Path
 import re
 from shlex import quote
+import signal
+import sys
+import time
 
 from builder import start_builder, start_daily
-from checks import TIMED_OUT, keep_pictures, stop_running
+from checks import TIMED_OUT, keep_pictures, stop_orphan, stop_running
 from copies import last_sign, release
 from judge import evidence
 from landing import in_the_way, landed, live_edits, unnamed
 from real import WANT_PHOTO, given, not_to_match, wants_real
-from repo import CONFIG, DAY, ONLY, Stop, ago, event, failures, fault_task, find, first_in_line, git, me, new_task, now, short, waits_for, words_from
+from repo import CONFIG, DAY, ONLY, Stop, ago, event, failures, fault_task, find, first_in_line, git, git_file, me, new_task, now, short, waits_for, words_from
 from setup import init, protect
 import usage
+sys.path.append(str(Path(__file__).resolve().parent.parent))
+import closed
 from workflows import DEEPER, flow, kind, kinds, lacking, menu, thin
-from worker import SILENT, brief, locked, still_unsaved
+from worker import SILENT, brief, landed_unseen, locked, still_unsaved
 
 SLOW_CHECK = 10 * 60
 MOST_STANDING = 1000
@@ -175,10 +180,21 @@ def tell(repo, args):
         print(f"Would a worker know from this line what to do? If not, look into it and write the brief anew: agent task brief {task['id']} - <<'EOF'")
 
 
+def waiting_for(book, task):
+    """What the list says of a task that waits, with the manager's reason where one was given."""
+    if not (waits := waits_for(book, task)):
+        return ""
+    why = task.get("uses") if set(waits) & set(task.get("behind", [])) else ""
+    return f" after {', '.join(map(str, waits))}" + (f" (it needs: {short(why, 200)})" if why else "")
+
+
 def after(repo, args):
-    """Two tasks that get in each other's way go one after the other. Unlike parts, dropping one leaves the other."""
+    """Which is offered first. Each worker has its own copy, so a task waits only with a reason. Unlike parts, dropping one leaves the other."""
     if repo.worker_slot:
         raise Stop("Only the manager orders the tasks.")
+    why = None if args.needs is None else args.needs.strip()
+    if why == "":
+        raise Stop("Refused: each worker has its own copy, and the builder joins them. Give what it uses of the other, or the user's words.")
     with repo.book() as book:
         task, others = find(book, args.id), [find(book, each)["id"] for each in args.others]
         seen = list(others)
@@ -186,10 +202,18 @@ def after(repo, args):
             if each == task["id"]:
                 raise Stop(f"Then task {each} would wait for itself.")
             seen += [more for more in waits_for(book, find(book, each)) if more not in seen]
-        task["behind"] = others
-        waits, running = waits_for(book, task), task["state"] == "running"
-    print(f"Task {task['id']} " + (f"starts after {', '.join(map(str, waits))}." if waits else "waits for no other task.")
-          + (" It is running now, so this counts only if it is given back." if running and waits else ""))
+        # `behind` blocks, as it did in lists from before there was a reason. `order` does not.
+        task.pop("behind", None), task.pop("order", None), task.pop("uses", None)
+        if why:
+            task.update(behind=others, uses=why)
+        elif others:
+            task["order"] = others
+        waits, running = waiting_for(book, task), task["state"] == "running"
+    said = f"Task {task['id']} " + (f"starts{waits}." if waits else "waits for no other task.")
+    if others and not why:
+        said = (f"Task {task['id']} is offered after {', '.join(map(str, others))}, and beside them as soon as a place is free: each worker has its own copy. "
+                'Does it use something of theirs? Then it waits only with --needs "WHAT"' + (f"\nIt still starts{waits}." if waits else ""))
+    print(said + (" It is running now, so this counts only if it is given back." if running and others else ""))
 
 
 def drop(repo, args):
@@ -237,17 +261,58 @@ def pause(repo, args):
         if "init --main" in book["paused"]:
             raise Stop(f"Nothing starts already. It waits for this: {book['paused']}")
         book["paused"] = words_from(args.words)
-        keys = [task["id"] for task in book["tasks"] if task["state"] in ("queued", "building")]
-    for key in keys:  # The builder stops at once too. What it was checking keeps its place, and is checked after the pause.
+        running = [task for task in book["tasks"] if task["state"] == "running"]
+        book["stopped"] = [task["tries"][-1]["who"] for task in running if task["tries"]]  # The guard ends these at their next step.
+        keys = [task["id"] for task in book["tasks"] if task["state"] in ("queued", "building")] + [task["id"] for task in running]
+        spare = {book.get("manager"), me(book)}
+    repo.slots.mkdir(parents=True, exist_ok=True)
+    (repo.slots / "paused").touch()  # The hooks look for this before they look at anything else.
+    stop_rooms(repo, spare)
+    # The builder stops at once too, and so do the proofs. What it was checking keeps its place, and is checked after the pause.
+    for key in keys:
         stop_running(repo, key)
-    print("Paused. The builder stands still and nothing new starts. Workers that run go on, so stop those yourself. Later: agent task resume")
+        for note in (repo.home / "logs").glob(f"running-{key}-*"):
+            stop_orphan(note)
+    with repo.book() as book:
+        for task in [task for task in book["tasks"] if task["state"] == "running"]:
+            if not landed_unseen(repo, book, task):
+                if task.get("slot") and (repo.slot(task["slot"]) / ".git").exists():
+                    git_file(repo.slot(task["slot"]), "index.lock").unlink(missing_ok=True)  # Its owner was just stopped.
+                release(repo, task)
+                task["tries"][-1]["ended"] = "paused"
+                task.update(state="open", sent=0)
+    print("Paused. The builder, the proofs and the commands of workers are stopped, and nothing new starts. Their tasks are open again with all work kept. "
+          "A worker ends at its next step, where its app runs the guard. Later: agent task resume")
+
+
+def stop_rooms(repo, spare):
+    """End each command that runs in a room of this project, but those of the manager, and wait until it is gone."""
+    asking = os.environ.get("AGENT_ROOM_PID", "")
+    stopped = []
+    for note in (repo.home / "logs").glob("room-*"):
+        with contextlib.suppress(OSError, ValueError, IndexError):
+            pid = int(note.name[5:])
+            when, _, who = note.read_text().strip().partition(" ")
+            now_there = lambda pid=pid: Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19]
+            if now_there() != when:
+                note.unlink()
+            elif str(pid) != asking and who not in spare:
+                os.kill(pid, signal.SIGTERM)
+                stopped.append((now_there, when))
+    for now_there, when in stopped:
+        with contextlib.suppress(OSError):
+            for _ in range(150):
+                if now_there() != when:
+                    break
+                time.sleep(0.1)
 
 
 def resume(repo, args):
     with repo.book() as book:
         if "init --main" in book["paused"]:
             raise Stop(f"First: {book['paused']}")
-        book["paused"] = ""
+        book["paused"], book["stopped"] = "", []
+    (repo.slots / "paused").unlink(missing_ok=True)
     start_builder(repo)
     print("Resumed. Now run: agent task")
 
@@ -305,13 +370,13 @@ def show(repo, args):
         if not args.id:
             for task in book["tasks"]:
                 if task["state"] not in ("accepted", "dropped"):
-                    more = f" after {', '.join(map(str, waits))}" if (waits := waits_for(book, task)) else ""
-                    print(f"{task['id']:>4} {task['state']:8} {len(failures(task)) or ' '} {short(task['words'][0], 100)}{more}")
+                    print(f"{task['id']:>4} {task['state']:8} {len(failures(task)) or ' '} {short(task['words'][0], 100)}{waiting_for(book, task)}")
             finished = [str(task["id"]) for task in book["tasks"] if task["state"] == "accepted"]
             print(f"Accepted: {', '.join(finished[-40:]) or 'none'}\nPictures and results: {repo.home / 'results.html'}")
             return
         task = find(book, args.id)
-    print(f"{task['state'].upper()}\n{evidence(task)}")
+        waits = waiting_for(book, task) if task["state"] not in ("accepted", "dropped") else ""
+    print(f"{task['state'].upper()}\n{evidence(task)}" + (f"\n  Starts{waits}" if waits else ""))
     for why in failures(task):
         print(f"  Failed: {why}")
     if old := git("branch", "--list", "--format=%(refname:short)", cwd=repo.home).split("\n"):
@@ -383,6 +448,9 @@ def manage(repo, args):
             return
         book["manager"] = me(book)
         book["sessions"] = [key for name in ("CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID") if (key := os.environ.get(name))]  # The hooks know it by these.
+        if not book.get("said_open") and not closed.walls():
+            book["said_open"] = True
+            print("This computer cannot close off the main checkout and the screen: agents' commands run without those walls.")
         if repo.known:
             improve(repo, book)
         for task in [each for each in book["tasks"] if each["state"] == "held"]:
@@ -488,7 +556,6 @@ def next_steps(repo, book, known):
                   "     " + (f"On {right}, others are refused. Left of the week: {usage.told(known)}. " if (right := usage.best(known)) else "")
                   + "Choose model and effort by how hard this one task is, never by its kind: the cheapest that can do it. Deleting, moving, running, a simple edit: the cheapest, low effort. "
                   "Normal code: one step up. It failed? First remove the cause: no brief, blocked, too large. Opus and Astra are refused until a middle model failed for real.\n" + "\n".join(start_line(task, folder) for task in starting)
-                  + "\n     Two get in each other's way? Start one, and: agent task after ID OTHER"
                   + (f"\n     {more} more wait for a free place." if more else "")
                   + ("\n     Start them yourself. A large system without small tasks? Then let a lead split it: an agent that adds the tasks and ends. None stays to pass "
                      "messages on, as that can cost more than the work, and two agents never start workers from the same list." if repo.config["workers"] > 6 else "")
@@ -549,7 +616,9 @@ def what_can_begin(repo, book):
     ready = [task for task in ready if task not in unknown + bare + stuck]
     silent = [] if book["paused"] else [task for task in running if now() - last_sign(repo, task) > SILENT]
     # Those just asked for keep their place. One that nobody started after that waits behind the rest, or it would block them.
-    ready.sort(key=lambda task: (old := now() - task.get("sent", 0) >= JUST_ASKED, old and task.get("sent", 0)))
+    # One that only is to come after others goes behind the rest, and takes a place that none of them wants.
+    later = lambda task: any(find(book, key)["state"] not in ("accepted", "dropped") for key in task.get("order", []))
+    ready.sort(key=lambda task: (old := now() - task.get("sent", 0) >= JUST_ASKED, old and bool(task.get("sent")), later(task), old and task.get("sent", 0)))
     free = 0 if book["paused"] or overloaded(len(running)) else max(0, repo.config["workers"] - sum(not repo.finishing(task) for task in running))
     if len(running) >= 3:
         free = min(free, 8)  # What they need shows only after a while. So some at a time, until the memory is full.
@@ -558,7 +627,7 @@ def what_can_begin(repo, book):
 
 def stay_awake(book):
     """The user may be away for hours, and an app tells an agent only of its own workers. So the app writes to the manager now and then."""
-    mine, has = me(book), book.get("awake") or {}
+    mine, has = me(book).partition(":")[0], book.get("awake") or {}  # The app wakes a thread.
     idle = all(task["state"] in ("accepted", "dropped") for task in book["tasks"]) and not book.get("goal")
     if idle and has.get("id"):
         return [f"All is done, so stop what wakes you: call the tool `delete_scheduled_task` with {has['id']}, then: agent task awake off"]
@@ -572,7 +641,7 @@ def stay_awake(book):
 
 def awake(repo, args):
     with repo.book() as book:
-        book["awake"] = None if args.key == "off" else {"who": me(book), "id": "" if args.key == "none" else args.key}
+        book["awake"] = None if args.key == "off" else {"who": me(book).partition(":")[0], "id": "" if args.key == "none" else args.key}
     print("Noted. Now run: agent task")
 
 

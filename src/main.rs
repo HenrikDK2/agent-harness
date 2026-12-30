@@ -58,7 +58,7 @@ pub fn command(args: &[Vec<u8>]) -> i32 {
         b"find" => lookup(args),
         b"files" => lookup(args),
         b"read" => old(args),
-        b"outline" => old(args),
+        b"outline" => lookup(args),
         b"task" => old(args),
         b"usage" => old(args),
         b"harness" => old(args),

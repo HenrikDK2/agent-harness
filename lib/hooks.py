@@ -19,22 +19,49 @@ def keep_off_the_screen(file):
         print(f"Codex opens no windows: {file}")
 
 
-def install(command):
-    """Put the hooks into the settings of Claude Code. What others put there stays, and what an older version put there goes."""
-    keep_off_the_screen(Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "config.toml")
-    file = Path.home() / ".claude/settings.json"
-    if not file.parent.is_dir():
-        return 0
-    settings = json.loads(file.read_text()) if file.exists() and file.read_text().strip() else {}
-    hooks = {}
-    for event, groups in settings.get("hooks", {}).items():
-        kept = [group for group in groups if not any(NO_SCREEN == each.get("command") or re.search(r"\bagent harness \w", each.get("command", "")) for each in group.get("hooks", []))]
-        hooks.update({event: kept} if kept else {})
-    for event, only, line in (("PreToolUse", "Bash|Edit|Write|NotebookEdit", f"{command} harness guard"), ("SessionStart", "", NO_SCREEN)):
-        hooks.setdefault(event, []).append({**({"matcher": only} if only else {}), "hooks": [{"type": "command", "command": line, "timeout": 10}]})
-    settings["hooks"] = hooks
+def write(file, settings):
     new = file.with_name(file.name + ".new")
     new.write_text(json.dumps(settings, indent=2) + "\n")
     new.replace(file)
     print(f"Hooks are in {file}")
+
+
+def read(file):
+    return json.loads(file.read_text()) if file.exists() and file.read_text().strip() else {}
+
+
+def guard_the_others():
+    """Codex and Antigravity ask the same guard. Codex asks the user to trust a hook once, by its text and place: so the text never changes and it is never moved."""
+    codex = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+    if codex.is_dir():
+        settings, line = read(codex / "hooks.json"), "agent harness guard"
+        groups = settings.setdefault("hooks", {}).setdefault("PreToolUse", [])
+        if not any(each.get("command") == line for group in groups for each in group.get("hooks", [])):
+            groups.append({"hooks": [{"type": "command", "command": line, "timeout": 10}]})
+            write(codex / "hooks.json", settings)
+            print("Codex runs it only after you opened Codex once and trusted it with /hooks.")
+    google = Path.home() / ".gemini/config"
+    if google.is_dir():
+        settings = read(google / "hooks.json")
+        ours = {"PreToolUse": [{"matcher": ".*", "hooks": [{"type": "command", "command": "agent harness guard", "timeout": 10}]}]}
+        if settings.get("agent-harness") != ours:
+            write(google / "hooks.json", {**settings, "agent-harness": ours})
+
+
+def install(command):
+    """Put the hooks into the settings of the apps. What others put there stays, and what an older version put there goes."""
+    keep_off_the_screen(Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "config.toml")
+    guard_the_others()
+    file = Path.home() / ".claude/settings.json"
+    if not file.parent.is_dir():
+        return 0
+    settings = read(file)
+    hooks = {}
+    for event, groups in settings.get("hooks", {}).items():
+        kept = [group for group in groups if not any(NO_SCREEN == each.get("command") or re.search(r"\bagent harness \w", each.get("command", "")) for each in group.get("hooks", []))]
+        hooks.update({event: kept} if kept else {})
+    for event, line in (("PreToolUse", f"{command} harness guard"), ("SessionStart", NO_SCREEN)):  # Every tool: a paused worker ends at any.
+        hooks.setdefault(event, []).append({"hooks": [{"type": "command", "command": line, "timeout": 10}]})
+    settings["hooks"] = hooks
+    write(file, settings)
     return 0
