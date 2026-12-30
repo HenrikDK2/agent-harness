@@ -5,9 +5,19 @@ Minimal rules, cache hygiene, and bounded lookup CLI for coding agents.
 - **[`AGENTS.md`](AGENTS.md)**: compact self-contained ruleset (≤ 1,000 chars) covering tool enforcement, tiered model selection (no hardcoded model names), cache hygiene, performance benchmarking, and engineering discipline.
 - **[`bin/agent`](bin/agent)**: bounded `files`, `read`, `find`, and `outline` (400 lines / 8,000 bytes), plus `agent harness guard` (`PreToolUse` Bash hook blocking raw `cat`/`head`/`tail`/`sed -n`/`grep`/`rg`/`git grep`/Python file readers, forced pushes, `rm -r` on wildcards, git commands that take away unsaved work, and edits outside of an agent's own copy), `agent harness check` (flags stray scratch files, `time.sleep` in tests, and newly invented env vars), and `agent harness doctor`.
 - **[`agent task`](lib/task/)**: work without supervision, in any language. See below.
-- **[`cloud-setup.sh`](cloud-setup.sh)**: installs `agent` on `PATH`, enables `agent harness guard` + compaction window in Claude Code, and inlines `AGENTS.md` into `~/.claude/CLAUDE.md`, `~/.gemini/GEMINI.md`, and `$CODEX_HOME/AGENTS.md` for turn-0 loading.
+- **[`cloud-setup.sh`](cloud-setup.sh)**: installs on a cloud VM. See below.
 - **[`.codex/config.toml`](.codex/config.toml)**: Codex compaction/cache window settings.
 - **[`skills/`](skills/)**: help for work that comes back often. See below.
+
+## Install
+
+`agent` is one static program (x86_64 and aarch64) that needs only git and your project's shell. On a cloud VM:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/HenrikDK2/agent-harness/main/cloud-setup.sh | sh
+```
+
+It downloads that file from the latest release, checks its sha256, puts it at `~/.local/bin/agent` and runs `agent harness hooks`. On the computer where the harness is worked on, `tests/ship` builds it with nix (`package.nix`), releases it and makes it live.
 
 ## Quick usage
 
@@ -105,7 +115,7 @@ Agents load one only when the work calls for it. You can also ask for one by nam
 
 ```sh
 ./tests/check-harness
-./tests/ship     # in the background: tests the last commit in a copy, pushes it and makes it live on this computer
+./tests/ship     # in the background: builds and tests the last commit in a copy, pushes and releases it and makes it live on this computer
 python3 tests/eval_suite.py setup  --out /tmp/harness-eval
 python3 tests/eval_suite.py verify --out /tmp/harness-eval
 python3 tests/eval_suite.py clean  --out /tmp/harness-eval
