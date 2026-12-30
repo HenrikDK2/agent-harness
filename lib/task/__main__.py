@@ -20,7 +20,7 @@ import sys
 
 from judge import judge
 from builder import build, daily, wait
-from manager import add, after, always, awake, choose, deepen, drop, goal, manage, pause, resume, show, tell, told
+from manager import add, after, always, awake, choose, deepen, drop, goal, manage, open_for_user, pause, resume, show, tell, told
 from real import feel
 from repo import ONLY, Repo, Stop
 from setup import init
@@ -41,6 +41,7 @@ agent task ask ID "QUESTION" [--only WHY]  the manager decides. --only: the user
 agent task tell ID "USER'S WORDS"          an answer, a correction, or "still wrong"
 agent task after ID [OTHER...] [--needs "WHAT IT USES OF THEM, OR THE USER'S WORDS"]   offer it after those. Only with --needs does it wait for them. Without others: neither
 agent task drop ID "USER'S WORDS"          the user no longer wants it
+agent task open "USER'S WORDS" -- COMMAND... open for the user what they asked for, with the screen. Only the lead
 agent task pause "USER'S WORDS" | resume   start nothing new
 agent task goal ["USER'S WORDS" | --reached] what the user wants in the end. Work goes on until then
 agent task always ["USER'S WORDS" | --drop N] how the user always wants it done: models, limits, never this
@@ -114,6 +115,7 @@ def parser():
     made.add_argument("others", nargs="*")
     made.add_argument("--needs")
     command("drop", drop, "id", "words")
+    command("open", open_for_user, "words").add_argument("run", nargs="*")
     command("pause", pause, "words")
     command("resume", resume)
     command("awake", awake, "key")
