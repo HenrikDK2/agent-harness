@@ -240,7 +240,7 @@ def attempt(repo, task, path, message, live, locked=False):
             now = blobs(path, live)
             if locked and checked and checked[2] and not set(names("diff", "--name-only", checked[0], base, cwd=path)).intersection(files + live):
                 shown = checked[1]
-                remark(repo, task, f"{repo.main} got other commits during the check. They touch none of these files, and were not checked together.")
+                remark(repo, task, f"{repo.main} got other commits during the check. They touch none of these files, and were not checked together.", also=True)
             else:
                 shown = verify(repo, task, path, files + live, base)
                 task["checked_on"] = (base, shown, locked)

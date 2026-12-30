@@ -318,10 +318,11 @@ def fingerprint(cwd, unsaved):
     return seen.hexdigest()
 
 
-def remark(repo, task, text):
+def remark(repo, task, text, also=False):
     """What `done` and the judge must know about the check."""
     with repo.book() as book:
-        find(book, task["id"])["unchecked"] = text
+        own = find(book, task["id"])
+        own["unchecked"] = " ".join(dict.fromkeys(filter(None, [own.get("unchecked") if also else "", text])))
 
 
 @contextlib.contextmanager

@@ -3014,6 +3014,21 @@ exec {shutil.which("git")} "$@"
         self.give_up(1, "w1", "too hard")
         self.assertIn("Except live:", self.task("start", "1", who="w2"))
 
+    # ---- found by the twenty-ninth review
+
+    def test_a_check_that_proved_nothing_is_told_when_main_moves(self):
+        runs = self.repo.parent / "runs"
+        self.write("check.sh", f"case $PWD in */base) ;; *) echo x >> {runs}; [ $(wc -l < {runs}) -gt 2 ] || "
+                               f"AGENT_TASK=1 git -C {self.repo} commit -q --allow-empty -m other;; esac\necho 'error: old bug'; exit 1\n")
+        self.git("add", ".")
+        self.config('check = "sh check.sh"\n')
+        self.task("add", "Change a")
+        slot = self.begin()
+        self.write("a.txt", "x\n", slot)
+        said = self.task("done", "1", "x", cwd=slot, who="w1")
+        self.assertIn("did not show that it works", said)
+        self.assertIn("not checked together", said)
+
     def test_names_of_tests_are_no_problems(self):
         self.assertEqual(self.python(
             "from checks import problems\n"
