@@ -39,7 +39,7 @@ GOOD = re.compile(r"[,;|]? *# (?:pass(?:ed|ing)?|skipped|ignored|pending|todo|de
 # Success, and the progress of a build. The name in such a line may well be `returns_error`.
 FINE = re.compile(r"^(?!.*FAIL).*\bPASSED\b|\.\.\. ok(?: \(\d[^)]*\))?$|^\[ +(?:RUN|OK) +\]|^\[ *\d+(?:%|/\d+) ?\] (?:Building|Linking|Built|Generating|Compiling) |^>>> |^\s*(?:✓|✔|√|▶|ok\b|PASS\b|Passed\b|Start +\d+: |=== (?:RUN|PAUSE|CONT|NAME)|--- PASS)|Passed +[\d.]+ sec| OK +[\d.]+ ?s\b|' passed \(|"
                   r"Failures: 0, Errors: 0\b|^\S+\.py [.FEsxX]+ *(?:\[.*\])?$|^\s*(?:Compiling|Checking|Download(?:ing|ed)) \S+ v\d|"
-                  r"^\s*(?:Running (?:unittests|tests/)|Doc-tests)|^\s*(?:\S*/)?(?:cc|c\+\+|gcc|g\+\+|clang(?:\+\+)?) |^test result: ok\.|^\[INFO\] Running |^\?\s.*\[no test files\]$|^\s*[○↓] ")
+                  r"^\s*(?:Running (?:unittests|tests/)|Doc-tests)|^\s*(?:\S*/)?(?:cc|c\+\+|gcc|g\+\+|clang(?:\+\+)?) |^test result: ok\.|^\[INFO\] Running |^\S+\.py: \d+ warnings?$|^\?\s.*\[no test files\]$|^\s*[○↓] ")
 # Only passes on that a command failed, and not why.
 PASSED_ON = re.compile(r"^make(?:\[\d+\])?: \*\*\* .*\] Error \d+|^error: Recipe `.*` failed|ELIFECYCLE|[Cc]ommand failed with exit code")
 FAILED = re.compile(r"\bfail(?:ed|ures?)?:? +[1-9]|\b[1-9]\d* fail(?:ed|ures?)\b", re.I)  # `PASS: 3  FAIL: 1` is no success.
@@ -231,18 +231,25 @@ def check(repo, task, files, cwd, base):
             return None
         clean = repo.slots / "base"
         copies.prepare(repo, clean, base, keep=False)
-        for name in files:  # Or `make` would not build them again there, and say nothing of their old warnings.
-            with contextlib.suppress(OSError):
-                os.utime(clean / name, follow_symlinks=False)
         print("agent task: the check failed. Checking whether main fails the same way", file=sys.stderr)
-        # A name that only the change has would make main look broken.
-        code_main, text_main = 0, ""
-        for choice in range(2):
-            old = stand_ins(clean, files, choice) if "{files}" in config["check"] else files
-            if old or code in CANNOT_RUN:
-                code_main, text_main, _ = check_command(repo, task, config, old, clean, "check-main.log")
-            if not any(name in text_main for name in set(old) - set(files)):
-                break  # Otherwise the stand-in has problems of its own, which could hide those of the new file.
+
+        def on_main(again):
+            for name in again:  # Or `make` would not build them again there, and say nothing of their old warnings.
+                with contextlib.suppress(OSError):
+                    os.utime(clean / name, follow_symlinks=False)
+            code_main, text_main = 0, ""
+            for choice in range(2):  # A name that only the change has would make main look broken.
+                old = stand_ins(clean, files, choice) if "{files}" in config["check"] else files
+                if old or code in CANNOT_RUN:
+                    code_main, text_main, _ = check_command(repo, task, config, old, clean, "check-main.log")
+                if not any(name in text_main for name in set(old) - set(files)):
+                    break  # Otherwise the stand-in has problems of its own, which could hide those of the new file.
+            return code_main, text_main
+
+        code_main, text_main = on_main(files)
+        blamed = added(ours, problems(text_main, clean)) if code_main not in (0, TIMED_OUT) else []
+        if blamed and all(re.search("warning", line, re.I) and not any(os.path.basename(name) in line for name in files) for line in blamed):
+            code_main, text_main = on_main(names("ls-files", cwd=clean))  # Only warnings elsewhere: maybe this copy built what was built there before.
     theirs = problems(text_main, clean)
     new = added(ours, {})
     if code_main == TIMED_OUT:

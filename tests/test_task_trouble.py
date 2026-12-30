@@ -2570,7 +2570,7 @@ class TroubleTests(TaskCase):
         self.task()
         self.assertIn("Someone else did? The version of this task: git show", self.task("done", "1", cwd=self.begin(1, "w2"), who="w2", code=1))
 
-    def test_a_draft_that_was_thrown_away_stays_away(self):
+    def test_a_draft_that_the_worker_corrected_is_kept(self):
         self.write("content/page.txt", "title\nbody\n")
         self.config('direct = ["content/"]\n')
         self.git("add", "-A")
@@ -2578,9 +2578,9 @@ class TroubleTests(TaskCase):
         self.write("content/page.txt", "title\nbody\nDRAFT\n")
         self.task("add", "Change the title")
         slot = self.begin()
-        self.write("content/page.txt", "TITLE\nbody\n")
+        self.write("content/page.txt", "title\nbody\nDraft\n")
         self.task("done", "1", "x", "content/page.txt", cwd=slot, who="w1")
-        self.assertNotIn("DRAFT", self.git("log", "-p", "main"))
+        self.assertIn("DRAFT", self.git("log", "-p", "main"))
 
     def test_a_first_file_of_its_kind_on_a_red_main(self):
         self.config('check = "echo FAILED test_old; : {files}; exit 1"\n')
@@ -2629,6 +2629,45 @@ class TroubleTests(TaskCase):
         self.task("add", "Change a")
         self.assertIn("agent task init --main", self.task("pause", "stop", code=1))
         self.assertIn("agent task init --main", self.task("resume", code=1))
+
+    # ---- found by the twentieth review
+
+    def test_a_source_folder_with_the_name_of_a_build_folder(self):
+        self.write(".gitignore", "build/\n")
+        self.write("tools/run.py", "x\n")
+        self.git("add", ".")
+        self.git("commit", "-qm", "tools")
+        self.write("build/out.o", "x")
+        self.task("add", "Add a helper")
+        slot = self.begin()
+        self.write("tools/build/helper.py", "x\n", slot)
+        self.write("a.txt", "x\n", slot)
+        self.assertIn("will not land: tools/build/", self.task("done", "1", "x", cwd=slot, who="w1", code=1))
+
+    def test_old_warnings_of_files_that_only_the_copy_builds(self):
+        self.write("Makefile", "all: a.o b.o\n%.o: %.txt\n\t@echo $<:1: warning: old\n\t@touch $@\n")
+        self.write(".gitignore", "*.o\n")
+        self.git("add", "-A")
+        self.config('check = "make -s; exit 1"\n')
+        self.task("add", "Add c", "Add d")
+        first, second = self.begin(1, "w1"), self.begin(2, "w2")
+        for key, slot in ((1, first), (2, second)):
+            self.write(f"new{key}.txt", "x\n", slot)
+            self.task("done", str(key), "x", cwd=slot, who=f"w{key}")
+
+    def test_pytest_counts_warnings_per_file(self):
+        self.assertEqual(self.python(
+            "from checks import added, problems\n"
+            "print(added(problems('tests/test_a.py: 13 warnings', '/x'), problems('tests/test_a.py: 12 warnings', '/x')))"), "[]\n")
+
+    def test_the_last_words_about_a_part_are_shown(self):
+        self.task("add", "All of it")
+        self.task("add", "The chart " + "x" * 500, "--before", "1")
+        self.finish(2, "w2", "two\n")
+        self.task("tell", "2", "a bar chart")
+        self.finish(2, "w3", "bar\n")
+        self.verdict(2, "yes")
+        self.assertIn("a bar chart", self.task("start", "1", who="w1"))
 
 
 if __name__ == "__main__":

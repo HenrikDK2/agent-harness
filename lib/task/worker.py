@@ -1,5 +1,6 @@
 """What a worker does: start, prove, finish, or give back."""
 
+from itertools import islice
 from pathlib import Path
 import re
 from shlex import quote
@@ -143,7 +144,7 @@ def start(repo, args):
 def begin(book, task, args):
     task.update(state="running", seen=now(), sent=0, read=len(task["words"]), shaky=bool(task.get("finished") and task.get("shaky")))
     task["tries"].append({"who": me(book), "at": now(), "why": args.why or ""})
-    task["built_on"] = [f"{part['id']}: {short(' / '.join(part['words']), 400)} "
+    task["built_on"] = [f"{part['id']}: {' / '.join(short(words, 200) for words in [part['words'][0], *part['words'][1:][-4:]])} "
                         + (f"(DROPPED by the user, so leave it out: {short(part['dropped'], 200)})" if part["state"] == "dropped"
                            else f"(git show {' '.join(part['landed'][-10:])})" if part["landed"] else "(no files changed)")
                         for part in (find(book, n) for n in task["needs"][-20:]) if not part.get("fault")]
@@ -317,8 +318,15 @@ def done(repo, args):
 def not_ignored(repo, task, path):
     """A new file that git ignores works in the copy, but never reaches main. Say so once."""
     known = {*task.get("ignored", []), *(ignored(repo.checkout) if repo.checkout else [])}
-    kinds = {Path(name).name for name in known}  # Another `target` or `__pycache__` is no news.
-    if new := [name for name in ignored(path) if name not in known and Path(name).name not in kinds]:
+    kinds, sources = {Path(name).name for name in known}, {Path(name).suffix for name in names("ls-files", cwd=path)} - {""}
+
+    def cache(name):
+        """Another `target` or `__pycache__` is no news. A folder `build` with source files in it is."""
+        folder = path / name
+        return Path(name).name in kinds and (folder.name == "node_modules" or (folder / "CACHEDIR.TAG").exists()
+                                             or not any(file.suffix in sources for file in [folder, *islice(folder.rglob("*"), 2000)]))
+
+    if new := [name for name in ignored(path) if name not in known and not cache(name)]:
         with repo.book() as book:
             own = find(book, task["id"])
             own.update(ignored=[*own.get("ignored", []), *new], skipped=[*own.get("skipped", []), *new])
