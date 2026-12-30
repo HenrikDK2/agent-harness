@@ -31,7 +31,7 @@ BAD_COUNT = re.compile(rf"\b(?P<one>\d+) (?!expected )(?:\w+ )?{BAD}\b|{LABEL}(?
 TALLY = re.compile(rf"[,;|]? *(?:# (?:\w+ )?{BAD}\b|{LABEL}#)", re.I)  # `2 failed, 1 error` becomes `1 failed` when some are fixed.
 # What differs between two runs of the same code: times, folders, addresses, and every number that stands alone.
 # A number in a name stays, as in case_1, E0308 or test_add[2-3].
-VARIES = re.compile(r"(?<=/nix/store/)[0-9a-z]{32}|\d{4}-\d\d-\d\d[T ]\d\d[:_]\d\d(?:[:_]\d\d)?\S*|(?:/tmp|/var/folders)/[^\s:'\"]+|0x[0-9a-f]+|"
+VARIES = re.compile(r"(?<=/nix/store/)[0-9a-z]{32}|\d{4}-\d\d-\d\d[T ]\d\d[:_]\d\d(?:[:_]\d\d)?\S*|(?:/tmp|/dev/shm|/var/folders)/[^\s:'\"]+|0x[0-9a-f]+|"
                     r"(?:< ?)?\b(?:\d+(?:\.\d+)? ?(?:h|m|min|minutes?|s|secs?|seconds?|ms|[µun]s)\b ?)+(?:\(\d+:\d\d:\d\d\) ?)?|\[gw\d+\]", re.I)
 NUMBER = re.compile(r"\w\[[^\]]*\]|\b\d+(?:\.\d+)?\b")
 GOOD = re.compile(r"[,;|]? *# (?:pass(?:ed|ing)?|skipped|ignored|pending|todo|deselected|total|xfailed|xpassed|expected fail)\b|"
