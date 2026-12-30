@@ -5,25 +5,26 @@ let
   here = pkgs.stdenv.hostPlatform.uname.processor;
   source = pkgs.lib.fileset.toSource {
     root = ./.;
-    fileset = pkgs.lib.fileset.unions [ ./Cargo.toml ./Cargo.lock ./src ];
+    # The program carries the rules and the skills.
+    fileset = pkgs.lib.fileset.unions [ ./Cargo.toml ./Cargo.lock ./src ./AGENTS.md ./skills ];
   };
   build = arch: cross:
     let
       platform = if arch == here then pkgs.pkgsStatic.rustPlatform else cross.rustPlatform;
     in
-    {
-      name = "agent-${arch}-linux";
-      path = "${platform.buildRustPackage {
-        pname = "agent";
-        version = "1";
-        src = source;
-        cargoLock.lockFile = ./Cargo.lock;
-        doCheck = false;
-        env.RUSTFLAGS = "-C target-feature=+crt-static";
-      }}/bin/agent";
+    platform.buildRustPackage {
+      pname = "agent";
+      version = "1";
+      src = source;
+      cargoLock.lockFile = ./Cargo.lock;
+      doCheck = false;
+      env.RUSTFLAGS = "-C target-feature=+crt-static";
     };
+  builds = {
+    x86_64 = build "x86_64" pkgs.pkgsCross.musl64;
+    aarch64 = build "aarch64" pkgs.pkgsCross.aarch64-multiplatform-musl;
+  };
 in
-pkgs.linkFarm "agent" [
-  (build "x86_64" pkgs.pkgsCross.musl64)
-  (build "aarch64" pkgs.pkgsCross.aarch64-multiplatform-musl)
-]
+# All that is released, or one of: `program` (for this computer, what a NixOS rebuild installs), `x86_64`, `aarch64`.
+pkgs.linkFarm "agent" (pkgs.lib.mapAttrsToList (arch: built: { name = "agent-${arch}-linux"; path = "${built}/bin/agent"; }) builds)
+// builds // { program = builds.${here}; }
