@@ -5,7 +5,11 @@ set -eu
 cd "$(dirname "$0")/.."
 case ${1-} in
     "") profile=quick features=--features=for-tests ;;
-    ship) profile=release features= ;;
+    ship) profile=release features=
+        # It is released for all to download, so it names neither the cargo home nor where the source lay. Its C code too.
+        cargo_home=${CARGO_HOME:-$HOME/.cargo} source=$(pwd -P)
+        export RUSTFLAGS="--remap-path-prefix=$cargo_home=/cargo --remap-path-prefix=$source=/source"
+        export CFLAGS="-ffile-prefix-map=$cargo_home=/cargo -ffile-prefix-map=$source=/source" ;;
     *) echo "usage: tests/build [ship]" >&2; exit 2 ;;
 esac
 # The tools are asked of nix once and kept under a name that changes with this file; nothing is installed.

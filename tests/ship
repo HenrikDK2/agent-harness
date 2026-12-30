@@ -120,6 +120,9 @@ def main(config):
                 if subprocess.run(check, cwd=copy).returncode:
                     return f"NOT shipped, {check[-1]} fails: {sha[:7]}"
             files = build(copy, Path(folder))
+            home = os.fsencode(Path.home())
+            if named := [each.name for each in files if home in each.read_bytes()]:  # It is downloaded by all.
+                return f"NOT shipped, {named[0]} names the home folder of this computer: {sha[:7]}"
             if subprocess.run(["bin/agent", "harness", "check", "."], cwd=copy).returncode:  # The optimized program runs, and finds nothing left over.
                 return f"NOT shipped, a check fails: {sha[:7]}"
         finally:

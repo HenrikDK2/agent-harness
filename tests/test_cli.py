@@ -266,6 +266,13 @@ class AgentCliTests(unittest.TestCase):
             said, steps = shipped(failing)
             self.assertIn("NOT shipped", said, failing)
             self.assertEqual([each for each in steps if each in ("release", "swap") or "push" in each or "flake" in each], [], failing)
+        built, named = ship.build, self.dir / "agent-x86_64-linux"
+        named.write_bytes(b"panicked at " + os.fsencode(Path.home()) + b"/.cargo/registry/src/lib.rs")
+        ship.build = lambda copy, folder: built(copy, folder) + [named]
+        said, steps = shipped()
+        self.assertIn("names the home folder", said)
+        self.assertEqual([each for each in steps if each in ("release", "swap") or "push" in each], [])
+        named.write_bytes(b"panicked at /cargo/registry/src/lib.rs")
         said, steps = shipped()
         self.assertIsNone(said)
         order = ["sh tests/build", "tests/check-harness", "build", "bin/agent harness check .", "release", f"git push origin {'a' * 40}:refs/heads/main", "swap"]
