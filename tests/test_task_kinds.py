@@ -128,6 +128,16 @@ class Kinds(TaskCase):
         self.verdict(1, "yes")
         self.assertEqual([bool(each.get("failed")) for each in self.one()["tries"]][-2:], [True, False])  # The next stage is no failure.
         self.assertIn("NOW: PART", self.task("start", "1", who="w1"))
+        self.draw(1, "blob\n")
+        self.verdict(1, "no", "part: the nose is flat")  # The first no of a new stage: the one before it passed.
+        self.assertEqual(self.one()["tries"][-1]["closer"], "the stage before it passed")
+        self.assertIn("came nearer, the judge says, so no step up", self.task())
+        self.draw(1, "bent\n")
+        said = self.task("judge", who="j")
+        self.assertIn("Beside the last try", said)
+        self.assertIn("1-last-1.png", said)
+        self.verdict(1, "no", "part: the nose is flat", "--closer", "it has a bridge now")
+        self.assertEqual(self.one()["tries"][-1]["closer"], "it has a bridge now")
         for text in ("nose\n", "skin\n"):  # One yes is not enough for all that is left.
             self.draw(1, text)
             self.assertEqual(self.main_has(), "one\n")

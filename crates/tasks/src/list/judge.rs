@@ -6,6 +6,7 @@ use std::collections::HashSet;
 use serde_json::{json, Value};
 
 use super::builder::start_builder;
+use super::checks::keep_pictures;
 use super::give_back::{tool_described, tool_first, tool_missing};
 use super::copies::tail;
 use super::real::shown as pictures_of;
@@ -239,11 +240,18 @@ fn answer(repo: &Repo, book: &mut Value, id: i64, args: &Args) -> Result<Option<
         return stop("Answer yes or no, and say what you looked at: agent task judge ID no \"issue\" \"issue\" --checked \"...\"");
     }
     let yes = verdict == "yes";
+    let closer = args.closer.as_deref().unwrap_or("").trim();
+    if !closer.is_empty() && (yes || !refused_before(&task)) {
+        return stop("`--closer` goes with a no only, on work a judge said no to before: it says what is better than then. Answer without it.");
+    }
     let reference = task.strs("reference");
     let mut pictures = owned(&reference[reference.len().saturating_sub(6)..]);
     pictures.extend(owned(&task["after"].strs("pictures")));
     if seen(&task) {
         pictures.extend(beside(book, &task));
+    }
+    if !closer.is_empty() {
+        pictures.extend(owned(&task.strs("last_pictures")));
     }
     let since = task.list("tries").last().map_or(0.0, |each| each.num("at"));
     let unseen = unopened(caller, &pictures, since).unwrap_or_default();
@@ -341,10 +349,17 @@ fn answer(repo: &Repo, book: &mut Value, id: i64, args: &Args) -> Result<Option<
     } else {
         if missing.is_empty() {
             let failed = format!("the judge said: {}", issues.join("; "));
+            // A stage that passed is progress too.
+            let passed = !stages.is_empty() && task.int("stage") as usize == stage && refused_before(&task) && passed_last(&task);
+            let closer = if closer.is_empty() && passed { "the stage before it passed" } else { closer };
             task.list_mut("issues").push(issues.into());
             if let Some(last) = task.list_mut("tries").last_mut() {
                 last["failed"] = failed.into();
+                if !closer.is_empty() {
+                    last["closer"] = closer.into();
+                }
             }
+            keep_last(repo, &mut task)?;
         } else if !issues.is_empty() {
             task.list_mut("issues").push(issues.into());
         }
@@ -362,6 +377,35 @@ fn answer(repo: &Repo, book: &mut Value, id: i64, args: &Args) -> Result<Option<
     }
     page(repo, book)?;
     Ok(None)
+}
+
+/// What the judge said of the tries before this one.
+fn before(task: &Value) -> impl DoubleEndedIterator<Item = &Value> {
+    let tries = task.list("tries");
+    tries[..tries.len().saturating_sub(1)].iter()
+}
+
+fn refused_before(task: &Value) -> bool {
+    before(task).any(|each| each.str("failed").starts_with("the judge said"))
+}
+
+/// Whether the last verdict before this one passed a stage.
+fn passed_last(task: &Value) -> bool {
+    before(task)
+        .rev()
+        .find(|each| each.str("failed").starts_with("the judge said") || each.str("ended").starts_with("All before "))
+        .is_some_and(|each| each.str("failed").is_empty())
+}
+
+/// The pictures of the try that was just refused, kept for the next judge to put beside the new ones: those, and no older.
+fn keep_last(repo: &Repo, task: &mut Value) -> Result<()> {
+    for old in task.strs("last_pictures") {
+        let _ = std::fs::remove_file(old);
+    }
+    let shown = task["after"].strs("pictures").join(" ");
+    let kept = keep_pictures(repo, &shown, &repo.home, &format!("{}-last", task.id()), &|_| true)?;
+    task["last_pictures"] = kept.into();
+    Ok(())
 }
 
 /// The word before the colon at the start of an issue, in small letters.
@@ -514,6 +558,13 @@ pub fn evidence(task: &Value) -> String {
     }
     if task.is("check_changed") {
         lines.push(format!("  It changes how all work is checked: {}. Reject it if checking became weaker.", task.strs("check_changed").join(", ")));
+    }
+    if refused_before(task) {
+        let last = task.strs("last_pictures").join(" ");
+        let beside = if last.is_empty() { String::new() } else { format!(" Its pictures: {last}") };
+        lines.push(format!(
+            "  Beside the last try: clearly nearer to what is wanted? Then add to a no: --closer \"WHAT is better\". Fewer words, new paperwork, another camera or a fault swapped for another as large is not.{beside}"
+        ));
     }
     if let Some(latest) = task.list("issues").last() {
         lines.push(if how.stages.is_empty() { "  Issues last time. Check that each is gone:" } else { "  Issues last time:" }.into());

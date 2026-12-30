@@ -1,4 +1,5 @@
 //! What a task's next worker runs on: each real failure is a step up, to effort high, then xhigh, then stronger models.
+//! A judge's no that says the work came nearer is none, unless it is the fourth in a row.
 
 use serde_json::{json, Value};
 use std::fs;
@@ -10,6 +11,8 @@ use super::Caller;
 pub(crate) const STRONGER: usize = 3;
 /// However the models are chosen, this many failures are the end.
 const MOST: usize = 8;
+/// This many times in a row "nearer" climbs one step all the same.
+const NEARER: usize = 4;
 
 /// The effort that is asked for at this step.
 fn told(level: usize) -> &'static str {
@@ -48,17 +51,32 @@ pub(crate) struct Step {
     pub model: String,
     /// A stronger one was asked for, and the same failed again: there is none, so no more of it.
     pub end: bool,
+    /// The last one came nearer to what is wanted, so it asks for nothing more.
+    pub nearer: bool,
 }
 
 /// `climbed` holds what a tool task takes over from the tool made before it.
 pub(crate) fn step(task: &Value) -> Step {
     let mut step = Step::default();
     let climbed = task.list("climbed");
+    let (mut row, mut climbs, mut asked) = (0, 0, false);
     for (at, each) in climbed.iter().chain(task.list("tries").iter().filter(|each| real(each))).enumerate() {
         let model = each.str("model");
+        step.failed += usize::from(at >= climbed.len());
+        row = if each.is("closer") { row + 1 } else { 0 };
+        step.nearer = row % NEARER != 0;
+        if step.nearer {
+            (step.end, asked) = (false, false);
+            if !model.is_empty() {
+                step.model = model.into();
+            }
+            continue;
+        }
+        climbs += 1;
         // Where the model is not known, nobody can tell that none is stronger: every fourth failure stops the task.
-        let blind = model.is_empty() && (at + 1) % 4 == 0;
-        step.end = at + 1 >= MOST || blind || step.level >= STRONGER && !model.is_empty() && model == step.model;
+        let blind = model.is_empty() && climbs % 4 == 0;
+        // Getting nearer never stops a task.
+        step.end = row == 0 && (climbs >= MOST || blind || asked && !model.is_empty() && model == step.model);
         // Unknown: what the manager was told.
         let effort = match each.str("effort") {
             "" => told(step.level),
@@ -72,7 +90,7 @@ pub(crate) fn step(task: &Value) -> Step {
         if !model.is_empty() {
             step.model = model.into();
         }
-        step.failed += usize::from(at >= climbed.len());
+        asked = step.level >= STRONGER;
     }
     step
 }
@@ -94,7 +112,11 @@ pub(crate) fn line(task: &Value) -> Option<String> {
         times => format!("failed {times} times"),
     };
     let known = !step.model.is_empty();
-    let what = if step.level < STRONGER {
+    let what = if step.nearer {
+        let on = if known { format!(" ({})", step.model) } else { String::new() };
+        let or = if step.level > 1 { " or its highest" } else { "" };
+        format!("came nearer, the judge says, so no step up: same model{on}, effort {}{or}", told(step.level))
+    } else if step.level < STRONGER {
         let on = if known { format!(" on {}", step.model) } else { String::new() };
         format!("{why}{on}: start a NEW worker, same model, effort {}{}", told(step.level), if step.level > 1 { " or its highest" } else { "" })
     } else {
