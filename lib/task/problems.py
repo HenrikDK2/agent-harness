@@ -1,4 +1,4 @@
-"""What is wrong with the harness itself, and telling the user of it: once for each problem on this computer, in a thread of its own.
+"""What is wrong with the harness itself, and telling the user of it: all of it on this computer in one thread.
 Nothing about a project's own check or work belongs here."""
 
 import contextlib
@@ -121,39 +121,86 @@ def forget(key):
             state["told"].pop(key, None)
 
 
+def name(key, alone):
+    """A problem in the few words of the thread's title. One that stands alone says more."""
+    if key.startswith("hook-"):
+        return key[5:].title() + (" not guarded" if alone else "")
+    if alone:
+        return {"codex-asks": "Codex asks", "walls": "no walls", "builder": "work stuck"}.get(key, "crash")
+    return {"codex-asks": "Codex", "walls": "walls", "builder": "stuck work"}.get(key, "crash")
+
+
+def title(keys):
+    """The title of the one thread. It is read in a narrow list, so the worst comes first and it stays short."""
+    if not keys:
+        return ""  # Nothing is wrong, so there is no thread to see.
+    ranks = ("hook-", "codex-asks", "walls", "builder", "crash-")
+    keys = sorted(keys, key=lambda key: (next((at for at, start in enumerate(ranks) if key.startswith(start)), 9), key))
+    names = list(dict.fromkeys(name(key, len(keys) == 1) for key in keys))
+    text = f"⚠️ HARNESS BROKEN{f' ({len(names)})' if len(names) > 1 else ''}: {', '.join(names)}"
+    return text if len(text) <= 60 else text[:59] + "…"
+
+
 def step(repo, who):
-    """The lead's step for one problem that nobody has reported, or nothing."""
+    """The lead's step about the harness's own problems, or nothing. All of them share one thread on this computer, whose title says
+    what is wrong now."""
     found = problems()
     if not found and not (folder() / "problems.json").exists():
         return []
     who = f"{repo.home} {who}"
     with noted() as state:
-        told, claims = state.setdefault("told", {}), state.setdefault("claims", {})
+        told = state.setdefault("told", {})
+        state.pop("claims", None)  # Of the time when each problem had a thread.
         present = {each[0] for each in found}
-        for key in [*told, *claims]:
-            if key not in present and not key.startswith("crash-") and told.get(key, "") in ("", place(key)):  # It went away, so next time it is news.
-                claims.pop(key, None)
+        for key in [*told]:
+            if key not in present and not key.startswith("crash-") and told[key] in ("", place(key)):  # It went away, so next time it is news.
                 if key != "codex-asks":  # See `forget`.
-                    told.pop(key, None)
-        for key, title, wrong, todo in found:
-            holder, since = claims.get(key, (who, 0))
-            if key in told or holder != who and time.time() - since < HELD:
-                continue
-            claims[key] = [who, time.time()]
-            return ["Something is wrong with the harness itself, and the user must hear of it. Open ONE new top-level thread with your app's tool for that "
-                    f"(in T3 Code `t3_thread_launch`), on the cheapest model, with `title` \"Harness: {title}\" and as `message`, word for word:\n"
-                    "     The agent harness found a problem with itself. Tell me about it in plain words, as I do not program, and answer my questions. "
-                    "Change nothing by yourself, and do not run `agent task`.\n"
-                    f"     What is wrong: {wrong}\n     What to do: {todo}\n"
-                    "   No such tool here? Put what is wrong and what to do on its own line at the top of your next reply.\n"
-                    f"   Only after one of the two: agent task reported {key}\n   Do not wait for that thread. Go on with the work."]
-    return []
+                    del told[key]
+        news = [each for each in found if each[0] not in told]
+        thread = state.get("thread") if os.environ.get("T3CODE_THREAD_ID") else None
+        now_title = title([*present, *(key for key in told if not key.startswith("crash-"))])
+        # A fault that keeps coming back in new forms sends one message a day. A thread that was put away comes back at once.
+        if thread and state.get("title") != "" and time.time() - state.get("sent", 0) < DAY:
+            news = []
+        holder, since, _, _ = state.get("claim", (who, 0, [], None))
+        if not news and (not thread or state.get("title") == now_title) or holder != who and time.time() - since < HELD:
+            return []
+        state["claim"] = [who, time.time(), [each[0] for each in news], now_title]
+    pin = "`t3_thread_organize` with action"
+    if not news and not now_title:
+        return [f'Nothing is wrong with the harness any more, so put its warning thread {thread} away: {pin} "unpin", then "archive". Say nothing about it.\n'
+                "   Then: agent task reported"]
+    if not news:
+        return [f'What is wrong with the harness changed. Rename the thread {thread} (`t3_thread_update`) to "{now_title}" and pin it ({pin} "pin").\n'
+                "   Then: agent task reported"]
+    message = ("     The agent harness found problems with itself. Tell me about them in plain words, as I do not program, and answer my questions. "
+               "Change nothing by yourself, and do not run `agent task`.\n"
+               + "".join(f"     {number}. {headline}. {wrong}\n        What to do: {todo}\n" for number, (_, headline, wrong, todo) in enumerate(news, 1)))
+    new = ("open ONE new top-level thread with your app's tool for that (in T3 Code `t3_thread_launch`), on the cheapest model, with `title` "
+           f'"{now_title}" and as `message`')
+    if thread:
+        how = (f'Bring the thread {thread}, which has the earlier ones, back if it was put away ({pin} "unarchive"), send this to it (in T3 Code `t3_thread_send`), '
+               f'rename it (`t3_thread_update`) to "{now_title}" and pin it ({pin} "pin"). Only if it cannot be brought back: {new}, and pin that one')
+    else:
+        how = new[0].upper() + new[1:]
+    return [f"Something is wrong with the harness itself, and the user must hear of it. {how}, word for word:\n{message}"
+            + ("" if thread else f'   Then pin it ({pin} "pin").\n')
+            + "   No such tool here? Put all of it, what is wrong and what to do, at the top of your next reply.\n"
+            "   Only after that: agent task reported THREAD_ID   (the id of the thread that has it now; with no such tool: agent task reported)\n"
+            "   Do not wait for that thread. Go on with the work."]
 
 
 def reported(repo, args):
     if repo.worker_slot or os.environ.get("AGENT_ID"):
         raise Stop("Only the lead reports problems of the harness.")
     with noted() as state:
-        state.setdefault("told", {})[args.key] = place(args.key)
-        state.get("claims", {}).pop(args.key, None)
+        _, _, keys, said = state.pop("claim", (None, 0, [], None))
+        for key in keys:
+            state.setdefault("told", {})[key] = place(key)
+        if args.thread:
+            state["thread"] = args.thread
+        if keys:
+            state["sent"] = time.time()
+        if said is not None:
+            state["title"] = said
     print("Noted. Now run: agent task")
