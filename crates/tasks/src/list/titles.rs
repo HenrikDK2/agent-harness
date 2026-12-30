@@ -41,12 +41,6 @@ pub(crate) fn judge_title(task: &Value) -> String {
 
 /// A name has at most this many characters.
 pub(crate) const MOST_NAME: usize = 40;
-/// Where a thought goes on: what can be left out from there when the whole is too long.
-const JOINS: [&str; 17] = [" and ", " with ", " without ", " from ", " when ", " while ", " because ", " that ", " which ", " so ", " by ", " on ", " in ", " for ", " to ", " under ", " through "];
-/// No name ends in one of these.
-const SMALL: [&str; 30] = ["a", "an", "the", "of", "to", "and", "or", "with", "for", "in", "on", "at", "is", "are", "be", "should", "it", "its", "their", "my", "your",
-    "this", "that", "than", "as", "by", "from", "but", "not", "no"];
-
 /// What the task is about: the name the lead gave it, else the start of its brief's goal, else of the user's words.
 pub(crate) fn said(task: &Value) -> String {
     if !task.str("name").is_empty() {
@@ -62,36 +56,16 @@ pub(crate) fn plain(words: &str) -> String {
     words.replace('"', "'").split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Up to the first comma, full stop or "so that", within a name's length.
+/// Up to the first comma, semicolon, colon, full stop or "so that"; what is longer than a name is cut at a word.
 fn first_thought(words: &str) -> String {
     let whole = plain(words);
-    let mut rest = whole.as_str();
-    let thought = loop {
-        let stop = rest.char_indices().find(|&(at, c)| {
-            let after = &rest[at + c.len_utf8()..];
-            matches!(c, ',' | ';' | ':' | '.' | '?' | '!') && (after.is_empty() || after.starts_with(' ')) || [" so that ", " (", " - ", " \u{2014} "].iter().any(|mark| rest[at..].starts_with(mark))
-        });
-        let Some((at, c)) = stop else { break rest };
-        let after = rest[at + c.len_utf8()..].trim_start();
-        // One word before a comma, as "However", says nothing.
-        if rest[..at].contains(' ') || after.is_empty() {
-            break &rest[..at];
-        }
-        rest = after;
-    };
-    let fits = |part: &str| part.chars().count() <= MOST_NAME;
-    let mut name = thought;
-    if !fits(name) {
-        let joined = JOINS.iter().flat_map(|join| thought.match_indices(join).map(|(at, _)| &thought[..at])).filter(|part| fits(part) && part.contains(' ')).max_by_key(|part| part.len());
-        name = joined.unwrap_or_else(|| {
-            let end = thought.char_indices().nth(MOST_NAME).map_or(thought.len(), |(at, _)| at);
-            thought[..end].rfind(' ').map_or(&thought[..end], |space| &thought[..space])
-        });
-        while let Some((head, _)) = name.rsplit_once(' ').filter(|(_, last)| SMALL.contains(&last.to_lowercase().as_str())) {
-            name = head;
-        }
-    }
-    capital(name.trim_end_matches([' ', ',', '.', ';', ':', '-']))
+    // One word before a comma, as "However", says nothing.
+    let whole = whole.split_once(", ").filter(|(one, _)| !one.contains(' ')).map_or(&whole[..], |(_, rest)| rest);
+    let stop = |&(at, c): &(usize, char)| matches!(c, ',' | ';' | ':' | '.') && matches!(whole[at + 1..].chars().next(), None | Some(' ')) || whole[at..].starts_with(" so that ");
+    let thought = &whole[..whole.char_indices().find(stop).map_or(whole.len(), |(at, _)| at)];
+    let Some((over, _)) = thought.char_indices().nth(MOST_NAME) else { return capital(thought) };
+    let end = thought[..over].rfind(' ').or_else(|| thought.char_indices().nth(MOST_NAME - 1).map(|(at, _)| at)).unwrap_or(over);
+    format!("{}\u{2026}", capital(&thought[..end]))
 }
 
 fn capital(words: &str) -> String {

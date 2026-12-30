@@ -153,7 +153,7 @@ class Titles(TaskCase):
         self.task("add", 'The "door" stays open and lets the cold in, so the whole house freezes', "--as", "small", brief=False)
         self.task("add", "fix the window.", "--as", "small", brief=False)
         said = self.task(who="lead")
-        self.assertIn('title of this call: "[Small] The \'door\' stays open"', said)
+        self.assertIn('title of this call: "[Small] The \'door\' stays open and lets the cold…"', said)
         self.assertIn('title of this call: "[Small] Fix the window"', said)
         self.assertIn("Where the call takes a title", said)
 
@@ -193,9 +193,9 @@ class Titles(TaskCase):
     def test_the_goal_of_the_brief_names_it_where_the_lead_did_not(self):
         self.task("add", "However, do what the sketch shows")
         goals = {"Match the hair, brows and lashes from all sides": "Match the hair",
-                 "Speed up the head rounds with equal or better fidelity": "Speed up the head rounds",
+                 "Speed up the head rounds with equal or better fidelity": "Speed up the head rounds with equal or…",
                  "Keep the yard dry so that nobody slips": "Keep the yard dry",
-                 "Draw creatures through the existing skin palette at every level": "Draw creatures",
+                 "Draw creatures through the existing skin palette at every level": "Draw creatures through the existing…",
                  "Read v1.2 files": "Read v1.2 files"}
         for goal, name in goals.items():
             self.book(lambda book: book["tasks"][0].update(brief=f"Goal: {goal}\nParts: all"))
