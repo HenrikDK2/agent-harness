@@ -1348,7 +1348,6 @@ class TroubleTests(TaskCase):
 
     def test_the_managers_screen_stays_short(self):
         self.task("add", "Make it blue", "Add a menu")
-        self.book(lambda book: book.update(said_open=True))  # The usual screen: a computer without walls says so once, before it.
         said = self.task().replace(str(self.repo), "/project")
         self.assertEqual(said.count("Start a new worker"), 1)
         self.assertEqual(said.count("Do what this prints: cd /project && agent task start"), 2)

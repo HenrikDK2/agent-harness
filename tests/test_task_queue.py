@@ -153,7 +153,7 @@ class QueueTests(TaskCase):
         self.assertEqual((self.begin(2, "w9") / "b.txt").read_text(), "x\n")
 
     def test_a_builder_that_is_killed(self):
-        for files in ({"a": "x\n", "b": "x\n"}, {"c": "x\n"}):
+        for twice, files in enumerate(({"a": "x\n", "b": "x\n"}, {"c": "x\n"})):
             self.go.unlink()
             self.runs.unlink(missing_ok=True)
             self.hand_in(**files)
@@ -162,7 +162,9 @@ class QueueTests(TaskCase):
             self.kill_builder()
             self.until(self.free)
             self.go.touch()
-            self.assertIn("The builder stopped in the middle", self.task())
+            said = self.task()
+            self.assertIn("The builder stopped in the middle", said)
+            self.assertEqual("Harness: Finished work gets stuck" in said, bool(twice), said)  # Once can happen.
             self.built()
             self.until(self.free)
         self.assertEqual(set(self.states().values()), {"judging"})

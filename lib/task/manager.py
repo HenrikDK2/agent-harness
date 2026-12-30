@@ -8,7 +8,6 @@ import re
 from shlex import quote
 import signal
 import subprocess
-import sys
 import time
 
 from builder import start_builder, start_daily
@@ -19,9 +18,8 @@ from landing import in_the_way, landed, live_edits, unnamed
 from real import WANT_PHOTO, given, not_to_match, wants_real
 from repo import CONFIG, DAY, ONLY, Stop, ago, event, failures, fault_task, find, first_in_line, git, git_file, me, new_task, now, short, waits_for, words_from
 from setup import init, protect
+import problems
 import usage
-sys.path.append(str(Path(__file__).resolve().parent.parent))
-import closed
 from workflows import DEEPER, flow, kind, kinds, lacking, menu, thin
 from worker import SILENT, brief, landed_unseen, locked, still_unsaved
 
@@ -490,9 +488,6 @@ def manage(repo, args):
             return
         book["manager"] = me(book)
         book["sessions"] = [key for name in ("CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID") if (key := os.environ.get(name))]  # The hooks know it by these.
-        if not book.get("said_open") and not closed.walls():
-            book["said_open"] = True
-            print("This computer cannot close off the main checkout and the screen: agents' commands run without those walls.")
         if repo.known:
             improve(repo, book)
         for task in [each for each in book["tasks"] if each["state"] == "held"]:
@@ -518,9 +513,14 @@ def manage(repo, args):
           "  Words with $, quotes or backticks: agent task tell ID - <<'EOF'   or: agent task add - --as KIND <<'EOF'")
     start_daily(repo)
     if cut_off := start_builder(repo):
-        steps += [f"The builder stopped in the middle, and was started again. Tell the user if that happens twice. It said:\n{cut_off}"]
+        steps += [f"The builder stopped in the middle, and was started again. It said:\n{cut_off}"]
     if not running and not steps and {"queued", "building"}.intersection(states):
         steps += ["Nobody works now, but the builder does. Run this in the background, as it ends when there is something for you: agent task wait"]
+    try:  # No work stops because of it.
+        if not os.environ.get("AGENT_ID"):
+            steps += problems.step(repo, me(book).partition(":")[0])
+    except Exception as why:
+        problems.crashed("", why)
     counts = [f"{states.count(state)} {state}" for state in ("running", "queued", "building", "judging", "open", "asking", "held", "accepted") if state in states]
     if not any(state not in ("accepted", "dropped") for state in states):
         print(f"\nHow each kind of work is done differs, so you choose the KIND:\n{menu()}")

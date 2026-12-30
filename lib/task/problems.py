@@ -1,0 +1,146 @@
+"""What is wrong with the harness itself, and telling the user of it: once for each problem on this computer, in a thread of its own.
+Nothing about a project's own check or work belongs here."""
+
+import contextlib
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import sys
+import time
+import traceback
+
+sys.path.append(str(Path(__file__).resolve().parent.parent))
+import closed
+from repo import Stop
+import usage
+
+ROOT = Path(__file__).resolve().parents[2]
+DAY = 24 * 3600
+HELD = 30 * 60  # Seconds that one lead has to report a problem, before another is asked to.
+APPS = {"Claude": "Claude Code", "Codex": "Codex", "Google": "Google's app (agy)"}
+
+
+def folder():
+    return Path.home() / ".local/state/agent-harness"
+
+
+def read():
+    with contextlib.suppress(OSError, ValueError):
+        return json.loads((folder() / "problems.json").read_text())
+    return {}
+
+
+@contextlib.contextmanager
+def noted():
+    """What all projects and leads share. One changes it at a time."""
+    folder().mkdir(parents=True, exist_ok=True)
+    with open(folder() / "problems.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        state = read()
+        before = json.dumps(state)
+        yield state
+        if json.dumps(state) != before:
+            new = folder() / "problems.new"
+            new.write_text(json.dumps(state, indent=1))
+            new.replace(folder() / "problems.json")
+
+
+def version():
+    """Changes with every update of the harness."""
+    newest = max(file.stat().st_mtime_ns for file in [ROOT / "bin/agent", *ROOT.glob("lib/**/*.py")])
+    return f"{ROOT} {newest}"
+
+
+def crashed(command, why):
+    """An unexpected fault. Only where it happened is kept: what it says can hold the user's words or the content of a file."""
+    frames = traceback.extract_tb(why.__traceback__)
+    lines = [f"{Path(each.filename).name}:{each.lineno} in {each.name}" for each in frames][-4:] + [type(why).__name__]
+    now = version()
+    key = "crash-" + hashlib.sha1("\n".join([now, *lines]).encode()).hexdigest()[:8]
+    with noted() as state:
+        crashes = state.setdefault("crashes", {})
+        times = crashes.pop(key, {}).get("times", 0) + 1
+        crashes[key] = {"run": f"agent task {command}".strip(), "lines": lines, "at": time.strftime("%Y-%m-%d %H:%M"), "times": times, "version": now}
+        for old in list(crashes)[:-20]:
+            del crashes[old]
+
+
+def builder_stopped(home, log):
+    """The same stop can be seen twice, so it goes by when the builder last wrote."""
+    with noted() as state:
+        cuts = state.setdefault("cuts", {}).setdefault(str(home), {})
+        cuts.setdefault(str(log.stat().st_mtime_ns), time.time())
+
+
+def problems(state=None):
+    """What is really wrong now: a fixed key, a title, what it means for the user, and what they can do."""
+    state = read() if state is None else state
+    found = []
+    for name, app in APPS.items():
+        if not (Path.home() / usage.ASKED[name][1]).exists() or usage.guarded(name):
+            continue
+        todo = "Run `agent harness hooks` in a terminal, then close the app and open it again."
+        if name == "Codex":
+            hooks = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "hooks.json"
+            todo = "Open Codex, type /hooks, and trust the hook that runs `agent harness guard`."
+            if not hooks.is_file() or "harness guard" not in hooks.read_text(errors="replace"):
+                todo = "Run `agent harness hooks` in a terminal. Then open Codex, type /hooks, and trust the hook."
+        found.append((f"hook-{name.lower()}", f"{app} is not guarded",
+                      f"{app} does not run the harness's safety check, so its agents are not guarded and get no work from the harness.", todo))
+    if not closed.walls():
+        found.append(("walls", "No walls around agents", "This computer cannot wall agents off, so their commands can reach your screen and the main copy of your projects.",
+                      "Nothing to do but pass this on to whoever looks after the harness."))
+    if any(sum(time.time() - at < DAY for at in cuts.values()) > 1 for cuts in state.get("cuts", {}).values()):
+        found.append(("builder", "Finished work gets stuck", "The part that checks and saves finished work stopped in the middle twice within a day. It starts again by itself, but work arrives late.",
+                      "Nothing to do but pass this on to whoever looks after the harness."))
+    if crashes := state.get("crashes"):
+        now = version()
+        for key, each in crashes.items():
+            if each["version"] == now:
+                found.append((key, "The harness crashed", "The harness itself crashed, so a step of the work may not have happened.",
+                              f"Nothing to do but pass this on to whoever looks after the harness: `{each['run']}`, {each['times']} times, last {each['at']}: " + " | ".join(each["lines"])))
+    return found
+
+
+def place(key):
+    """Walls can be there in one sandbox and not in another, so only the one that missed them can say that they are back."""
+    return closed.walls_note() if key == "walls" else ""
+
+
+def step(repo, who):
+    """The lead's step for one problem that nobody has reported, or nothing."""
+    found = problems()
+    if not found and not (folder() / "problems.json").exists():
+        return []
+    who = f"{repo.home} {who}"
+    with noted() as state:
+        told, claims = state.setdefault("told", {}), state.setdefault("claims", {})
+        present = {each[0] for each in found}
+        for key in [*told, *claims]:
+            if key not in present and not key.startswith("crash-") and told.get(key, "") in ("", place(key)):  # It went away, so next time it is news.
+                told.pop(key, None)
+                claims.pop(key, None)
+        for key, title, wrong, todo in found:
+            holder, since = claims.get(key, (who, 0))
+            if key in told or holder != who and time.time() - since < HELD:
+                continue
+            claims[key] = [who, time.time()]
+            return ["Something is wrong with the harness itself, and the user must hear of it. Open ONE new top-level thread with your app's tool for that "
+                    f"(in T3 Code `t3_thread_launch`), on the cheapest model, with `title` \"Harness: {title}\" and as `message`, word for word:\n"
+                    "     The agent harness found a problem with itself. Tell me about it in plain words, as I do not program, and answer my questions. "
+                    "Change nothing by yourself, and do not run `agent task`.\n"
+                    f"     What is wrong: {wrong}\n     What to do: {todo}\n"
+                    "   No such tool here? Put what is wrong and what to do on its own line at the top of your next reply.\n"
+                    f"   Only after one of the two: agent task reported {key}\n   Do not wait for that thread. Go on with the work."]
+    return []
+
+
+def reported(repo, args):
+    if repo.worker_slot or os.environ.get("AGENT_ID"):
+        raise Stop("Only the lead reports problems of the harness.")
+    with noted() as state:
+        state.setdefault("told", {})[args.key] = place(args.key)
+        state.get("claims", {}).pop(args.key, None)
+    print("Noted. Now run: agent task")

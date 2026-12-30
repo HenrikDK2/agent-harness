@@ -176,7 +176,7 @@ class BrokenInto(TaskCase):
         done = run(["bash", "-c", json.loads(answer.stdout)["hookSpecificOutput"]["updatedInput"]["command"]])
         self.assertEqual((done.returncode, done.stderr), (5, ""), done.stdout)
         self.assertTrue(done.stdout.startswith("out\n"), done.stdout)
-        self.assertIn("without those walls", done.stdout)
+        self.assertIn("cannot wall agents off", done.stdout)
         self.assertIn("Now: ", done.stdout)
 
 

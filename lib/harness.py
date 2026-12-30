@@ -46,6 +46,12 @@ def _cmd_doctor(args):
     print(f"bin/agent:    {'ok' if os.access(agent_bin, os.X_OK) else 'NOT EXECUTABLE'}")
     print(f"PATH agent:   {on_path}")
     print(f"ripgrep:      {rg_bin}")
+    sys.path[:0] = [os.path.join(root, "lib"), os.path.join(root, "lib", "task")]
+    import problems
+    found = problems.problems()
+    print("problems:     " + ("" if found else "none"))
+    for _, _, wrong, todo in found:
+        print(f"- {wrong}\n  What to do: {todo}")
     return 0 if os.path.isfile(agents_md) and os.access(agent_bin, os.X_OK) else 1
 
 

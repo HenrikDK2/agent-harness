@@ -10,6 +10,7 @@ import time
 from checks import TIMED_OUT, Later, check, checking_files, problems, rewritten, rules_changed, run, take_proof, wait_for_repair
 from copies import prepare, set_apart, put_back, settle, submodules, tail, unfinished, unused, within
 from landing import judged, blobs, bring_in_main, changed_files, finish, forward, in_the_way, land, landed, saved, still_checked, take_live
+from problems import builder_stopped
 from repo import CONFIG, DAY, Stop, dirty, event, fault_task, find, first_in_line, git, moved_on, names, now, repairing, short
 from results import page
 from workflows import flow
@@ -66,6 +67,9 @@ def start_builder(repo):
     if not waiting(repo) or not repo.is_free("builder"):
         return ""
     said = tail(log.read_text(errors="replace"), 3) if log.exists() else ""
+    if said:
+        with contextlib.suppress(Exception):
+            builder_stopped(repo.home, log)
     in_background(repo, "build", log)
     return said
 
