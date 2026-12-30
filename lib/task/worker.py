@@ -203,6 +203,8 @@ def start(repo, args):
         with repo.book() as book:
             find(book, key)["restarted"] = len(failed)
     print(brief(repo, book, task))
+    if os.environ.get("AGENT_DOOR"):  # The room of this command was made before the copy was given out.
+        print("\nYour copy can be written from your next command on, not in the one that ran `start`.")
 
 
 def begin(book, task, args):

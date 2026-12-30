@@ -54,7 +54,7 @@ def version():
     return f"{ROOT} {newest}"
 
 
-def crashed(command, why):
+def crashed(run, why):
     """An unexpected fault. Only where it happened is kept: what it says can hold the user's words or the content of a file."""
     frames = traceback.extract_tb(why.__traceback__)
     lines = [f"{Path(each.filename).name}:{each.lineno} in {each.name}" for each in frames][-4:] + [type(why).__name__]
@@ -63,7 +63,7 @@ def crashed(command, why):
     with noted() as state:
         crashes = state.setdefault("crashes", {})
         times = crashes.pop(key, {}).get("times", 0) + 1
-        crashes[key] = {"run": f"agent task {command}".strip(), "lines": lines, "at": time.strftime("%Y-%m-%d %H:%M"), "times": times, "version": now}
+        crashes[key] = {"run": run, "lines": lines, "at": time.strftime("%Y-%m-%d %H:%M"), "times": times, "version": now}
         for old in list(crashes)[:-20]:
             del crashes[old]
 

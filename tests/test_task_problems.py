@@ -124,6 +124,16 @@ class Problems(TaskCase):
         agent("show")
         self.assertIn("Harness: The harness crashed", agent().stdout)
 
+    def test_a_fault_of_the_guard_is_reported_without_the_command(self):
+        self.task("add", "Fix it")  # So the hook takes the project's commands.
+        hook = {"session_id": "s", "cwd": str(self.repo), "tool_name": "Bash", "tool_input": {"command": ["PRIVATEWORD"]}}
+        heard = subprocess.run([AGENT, "harness", "guard"], input=json.dumps(hook), env=self.env, cwd=self.repo, capture_output=True, text=True)
+        self.assertEqual(heard.returncode, 2, heard.stderr)
+        said = self.task(who="lead")
+        self.assertIn("`agent harness guard`, 1 times", said)
+        self.assertIn("TypeError", said)
+        self.assertNotIn("PRIVATEWORD", said + self.state.read_text())
+
     def test_doctor_shows_the_same_list(self):
         self.codex(trusted=False)
         said = self.call([AGENT, "harness", "doctor"], None, None, 0)

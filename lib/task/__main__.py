@@ -167,7 +167,7 @@ def main(argv):
         return 1
     except Exception as why:
         with contextlib.suppress(Exception):
-            problems.crashed(argv[0] if argv and argv[0].isalpha() else "", why)
+            problems.crashed(f"agent task {argv[0]}" if argv and argv[0].isalpha() else "agent task", why)
         raise
 
 
