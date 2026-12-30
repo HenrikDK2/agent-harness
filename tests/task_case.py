@@ -87,7 +87,7 @@ class TaskCase(unittest.TestCase):
         end = time.time() + 60
         while not true():
             self.assertLess(time.time(), end, "took too long")
-            subprocess.run(["true"], check=True)
+            time.sleep(0.02)  # Without a pause each waiting test takes a processor, and slows what it waits for.
 
     def left(self, **weeks):
         """What each provider has left of its week, as if just asked."""
