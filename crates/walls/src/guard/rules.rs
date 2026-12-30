@@ -144,64 +144,66 @@ pub fn codex(script: &str, project: &Path) -> Result<Option<String>, Fault> {
 }
 
 /// Codex tells the hook `default` for every way of asking. What this turn really runs with stands in the session's own
-/// file. No file, as with `--ephemeral`, or another form: nobody knows.
-pub fn codex_never_asks(said: &Value) -> bool {
-    turn_never_asks(said).unwrap_or(false)
-}
-
-fn turn_never_asks(said: &Value) -> Option<bool> {
-    let file = File::open(OsStr::from_bytes(said.get("transcript_path")?.str()?)).ok()?;
-    let size = file.metadata().ok()?.len() as usize;
+/// file. None: the file is there, but is no longer written as it was.
+pub fn codex_never_asks(said: &Value) -> Option<bool> {
+    // None at all, as with `--ephemeral`, or a file that cannot be read: nobody knows.
+    let Some(file) = said.get("transcript_path").and_then(Value::str).and_then(|path| File::open(OsStr::from_bytes(path)).ok()) else { return Some(false) };
+    let size = file.metadata().map_or(0, |found| found.len() as usize);
     if size == 0 {
-        return None;
+        return Some(false);
     }
     // Mapped, as it grows to many megabytes and only its end is looked at.
     let start = unsafe { libc::mmap(std::ptr::null_mut(), size, libc::PROT_READ, libc::MAP_PRIVATE, file.as_raw_fd(), 0) };
     if start == libc::MAP_FAILED {
-        return None;
+        return Some(false);
     }
-    let quiet = in_turns(unsafe { std::slice::from_raw_parts(start.cast::<u8>(), size) }, said.get("turn_id")?);
+    let quiet = in_turns(unsafe { std::slice::from_raw_parts(start.cast::<u8>(), size) }, said.get("turn_id"));
     unsafe { libc::munmap(start, size) };
     quiet
 }
 
-fn in_turns(text: &[u8], turn_id: &Value) -> Option<bool> {
+fn in_turns(text: &[u8], turn_id: Option<&Value>) -> Option<bool> {
+    let mark = br#""type":"turn_context""#;
+    memmem::find(text, mark)?;
     let mut at = text.len();
-    while let Some(found) = memmem::rfind(&text[..at], br#""type":"turn_context""#) {
+    while let Some(found) = memmem::rfind(&text[..at], mark) {
         at = found;
         let from = memrchr(b'\n', &text[..at]).map_or(0, |end| end + 1);
         let to = memchr(b'\n', &text[at..]).map_or(text.len(), |end| at + end);
         let line = &text[from..to];
-        std::str::from_utf8(line).ok()?;
-        let said = json::parse(line)?;
+        // Half a line: nobody knows.
+        let Some(said) = std::str::from_utf8(line).ok().and_then(|_| json::parse(line)) else { return Some(false) };
         let turn = said.get("payload")?;
-        if !turn.get("turn_id")?.same(turn_id) {
+        if !turn.get("turn_id")?.same(turn_id?) {
             continue;
         }
         let policy = turn.get("approval_policy")?;
         let off = |name: &str| matches!(policy.get("granular").and_then(|granular| granular.get(name)), Some(Value::Bool(false)));
         let quiet = policy.str() == Some(b"never") || off("sandbox_approval") && off("rules");
-        return Some(quiet && turn.get("sandbox_policy")?.get("type")?.str() == Some(b"danger-full-access"));
+        if !quiet {
+            return Some(false);
+        }
+        return Some(turn.get("sandbox_policy")?.get("type")?.str() == Some(b"danger-full-access"));
     }
-    None
+    Some(false)
 }
 
 /// For `usage.guarded`: Codex, run so that it asks, can run nothing in a project.
-pub fn note_codex_asks(asks: bool, cache: &Path) {
+pub fn note_codex_asks(asks: bool, unread: bool, cache: &Path) {
     let note = cache.join("codex-asks");
     if !asks {
         // It works inside the walls again, so if it asks another time, the user hears of it again.
         if fs::remove_file(note).is_ok() {
             if let Ok(caller) = crate::task::Caller::own() {
                 let _ = crate::task::problems::forget(&caller, "codex-asks");
+                let _ = crate::task::problems::forget(&caller, "codex-unread");
             }
         }
         return;
     }
     let _ = fs::create_dir_all(cache);
-    if let Ok(file) = File::options().append(true).create(true).open(note) {
-        let _ = file.set_modified(std::time::SystemTime::now());
-    }
+    // Written each time, as the age of the note counts.
+    let _ = fs::write(note, if unread { "unread" } else { "" });
 }
 
 // ---------------------------------------------------------------- Claude and Antigravity

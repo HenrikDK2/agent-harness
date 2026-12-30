@@ -20,7 +20,7 @@ pub const RESTS: i64 = 10;
 pub fn left(caller: &Caller) -> Value {
     let file = caller.home().join(".local/state/agent-harness/usage.json");
     let mut known: Map<String, Value> = fs::read(&file).ok().and_then(|said| serde_json::from_slice(&said).ok()).unwrap_or_default();
-    let wanted: Vec<_> = ASKED.iter().filter(|(name, _, sign)| caller.home().join(sign).exists() && now() - known.get(*name).map_or(0.0, |each| each.num("asked")) > FRESH).collect();
+    let wanted: Vec<_> = ASKED.iter().filter(|(name, _, _)| signed_in(caller, name) && now() - known.get(*name).map_or(0.0, |each| each.num("asked")) > FRESH).collect();
     if !wanted.is_empty() {
         let answers: Vec<(String, Value)> = std::thread::scope(|scope| {
             let asked: Vec<_> = wanted
@@ -34,6 +34,11 @@ pub fn left(caller: &Caller) -> Value {
                             new["at"] = now().into();
                             new["week"] = (week.round_ties_even() as i64).into();
                             new["hours"] = hours.map(|hours| hours.round_ties_even() as i64).into();
+                            if let Some(new) = new.as_object_mut() {
+                                new.shift_remove("failing");
+                            }
+                        } else if new.get("failing").is_none() {
+                            new["failing"] = now().into(); // Since when it could not be read.
                         }
                         (name.to_string(), new)
                     })
@@ -62,7 +67,8 @@ pub fn codex_home(caller: &Caller) -> std::path::PathBuf {
 
 /// Whether the app of this provider was ever used here.
 pub fn signed_in(caller: &Caller, name: &str) -> bool {
-    ASKED.iter().any(|(each, _, sign)| *each == name && caller.home().join(sign).exists())
+    let moved = name == "Codex" && caller.var_os("CODEX_HOME").is_some_and(|folder| !folder.is_empty());
+    ASKED.iter().any(|(each, _, sign)| *each == name && if moved { codex_home(caller).join("auth.json") } else { caller.home().join(sign) }.exists())
 }
 
 /// Whether the app of this provider asks the harness before its agents run a command, and can then run it. Without that, none of its workers can start.

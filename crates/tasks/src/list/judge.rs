@@ -1,6 +1,7 @@
 //! The command of a judge.
 
 use super::printed;
+use super::titles;
 use std::collections::HashSet;
 use serde_json::{json, Value};
 
@@ -17,7 +18,7 @@ pub fn judge(repo: &Repo, args: &Args) -> Result<()> {
         return verdict(repo, args);
     }
     let caller = repo.caller;
-    let (book, waiting, had) = repo.change(|book| {
+    let (book, waiting, had, job) = repo.change(|book| {
         let who = me(caller, book);
         let used = model(caller);
         if dearest(&used) && !who.is_empty() && book.get("manager").is_some_and(|manager| manager.as_str() != Some(&who)) {
@@ -57,8 +58,13 @@ pub fn judge(repo: &Repo, args: &Args) -> Result<()> {
                 }
             }
         }
-        Ok((book.clone(), taken, had))
+        let ids: Vec<i64> = taken.iter().map(|task| task.id()).collect();
+        let job = ids.first().and_then(|first| titles::take(caller, book, &ids, format!("#{first} judge"), true));
+        Ok((book.clone(), taken, had, job))
     })?;
+    if let Some(job) = job {
+        titles::apart(job);
+    }
     if waiting.is_empty() {
         caller.say("Nothing to judge. Stop.");
         return Ok(());

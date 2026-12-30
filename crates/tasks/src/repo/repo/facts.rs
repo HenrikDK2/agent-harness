@@ -223,8 +223,12 @@ pub fn notes(caller: &Caller) -> Vec<PathBuf> {
             (true, "") => vec![format!(".claude/projects/*/{key}.jsonl"), format!(".claude/projects/*/{key}/subagents/*.jsonl")],
             (true, _) => vec![format!(".claude/projects/*/{key}/subagents/agent-{agent}.jsonl")],
         };
+        let moved = caller.var_os("CODEX_HOME").filter(|folder| !claude && !folder.is_empty());
         for place in places {
-            found.extend(matching(&caller.home(), &place));
+            found.extend(match moved {
+                Some(folder) => matching(&caller.folder.join(folder), place.trim_start_matches(".codex/")),
+                None => matching(&caller.home(), &place),
+            });
         }
     }
     let mut dated = Vec::new();

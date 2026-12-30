@@ -34,7 +34,7 @@ pub(crate) fn wait_for(fds: &[i32], limit: Duration) -> Result<bool> {
 }
 
 /// The exit code, as Python gives it, or nothing when it still runs after this time.
-fn ended(child: &mut Child, limit: Duration) -> Result<Option<i32>> {
+pub(crate) fn ended(child: &mut Child, limit: Duration) -> Result<Option<i32>> {
     if let Some(end) = pidfd(child.id() as i32) {
         if !wait_for(&[end.as_raw_fd()], limit)? {
             return Ok(None);
@@ -62,7 +62,7 @@ fn asked(repo: &Repo, program: &str, args: &[&str]) -> Result<Option<(i32, Strin
 }
 
 /// A file without a name, in memory.
-fn temporary() -> Result<fs::File> {
+pub(crate) fn temporary() -> Result<fs::File> {
     let fd = unsafe { libc::memfd_create(c"agent".as_ptr(), libc::MFD_CLOEXEC) };
     crate::sys::check(fd)?;
     Ok(unsafe { fs::File::from_raw_fd(fd) })

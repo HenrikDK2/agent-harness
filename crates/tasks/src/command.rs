@@ -32,7 +32,7 @@ agent task proof ID ["CMD"]                show how it is now. Run it after ever
 agent task done ID "WHAT CHANGED" [FILE...] [--others]   check it and put it on main
 agent task judge [ID yes|no "ISSUE"... --checked "WHAT YOU LOOKED AT" --worst "WEAKEST THING IN THE PICTURE"]
 agent task told [ID...]                    you told the user about it
-agent task reported KEY                    you told the user of a problem of the harness
+agent task reported [THREAD]               you told the user of the harness's problems, in this thread
 agent task stuck ID "WHY" [--ended]        give up this try. Your work is kept. --ended: its worker is gone
 agent task ask ID "QUESTION" [--only WHY]  the manager decides. --only: the user must: login, money, publish, delete, files
 agent task tell ID "USER'S WORDS"          an answer, a correction, or "still wrong"
@@ -350,7 +350,7 @@ const COMMANDS: &[Command] = &[
     Command("pause", control::pause, &["words"], &[]),
     Command("resume", control::resume, &[], &[]),
     Command("awake", screen::awake, &["key"], &[]),
-    Command("reported", problems::reported, &["key"], &[]),
+    Command("reported", problems::reported, &["key?"], &[]),
     Command("goal", wishes::goal, &["words?"], &["--reached!"]),
     Command("always", wishes::always, &["words?"], &["--drop"]),
     Command("feel", real::feel, &["pictures+"], &[]),
@@ -511,6 +511,9 @@ pub fn main(caller: &Caller, words: &[Vec<u8>]) -> i32 {
         let (args, action) = parse(&words)?;
         // The list is all that `show` needs, so it starts no git before it.
         let repo = if args.name == "show" { Repo::look(caller)? } else { Repo::open(caller)? };
+        if repo.known.get() {
+            problems::watch(caller);
+        }
         action(&repo, &args).and_then(|()| stopped())
     });
     report(caller, done)

@@ -23,6 +23,7 @@ use super::repair::improve;
 use super::read::{finished, tasks, same};
 use super::brief::brief;
 use super::printed;
+use super::titles;
 
 // ---------------------------------------------------------------- the manager's screen
 
@@ -85,6 +86,7 @@ pub fn manage(repo: &Repo, args: &Args) -> Result<()> {
     let known = usage::left(caller);
     let mut said = Vec::new();
     let mut lead = String::new();
+    let mut settle = None;
     let screen = repo.change(|book| {
         let who = me(caller, book);
         let slot = repo.worker_slot();
@@ -123,6 +125,7 @@ pub fn manage(repo: &Repo, args: &Args) -> Result<()> {
         if repo.known.get() {
             improve(repo, book)?;
         }
+        settle = titles::put_away(caller, book);
         let held: Vec<i64> = tasks(book).iter().filter(|task| task.str("state") == "held").map(|task| task.id()).collect();
         for id in held {
             let waits: Vec<String> = find(book, id)?.strs("waits").iter().map(|name| name.to_string()).collect();
@@ -168,6 +171,9 @@ pub fn manage(repo: &Repo, args: &Args) -> Result<()> {
             paused: book.text("paused"),
         }))
     })?;
+    if let Some(job) = settle {
+        titles::apart(job);
+    }
     for line in said {
         caller.say(line);
     }

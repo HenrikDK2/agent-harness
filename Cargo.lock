@@ -49,6 +49,7 @@ name = "agent-tasks"
 version = "1.0.0"
 dependencies = [
  "agent-base",
+ "agent-client",
  "agent-walls",
  "libc",
  "memchr",

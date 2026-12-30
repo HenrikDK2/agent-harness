@@ -6,6 +6,7 @@ publish = false
 
 [dependencies]
 agent-base.workspace = true
+agent-client.workspace = true
 agent-walls.workspace = true
 libc.workspace = true
 memchr.workspace = true

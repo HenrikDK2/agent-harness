@@ -118,10 +118,12 @@ fn needed(input: &[u8]) -> bool {
     };
     any_paused()
         || WORDS.iter().any(|each| word(each))
-        || ["/agent-harness/", "\"Edit\"", "\"Write\"", "\"NotebookEdit\"", "\"apply_patch\"", "\"write_file\"", "\"edit_file\""].iter().any(|each| holds(each))
+        || ["/agent-harness/", "agent task", "\"Edit\"", "\"Write\"", "\"NotebookEdit\"", "\"apply_patch\"", "\"write_file\"", "\"edit_file\""].iter().any(|each| holds(each))
         // The build tools: in a project without `agent task` too.
         || ["cargo", "cmake", "meson", "ninja", "make", "zig build", "swift ", "dotnet ", "go ", "pytest", "py.test", "npm ", "pnpm ", "yarn "].iter().any(|each| holds(each))
         || roomed(input)
+        // What is no longer JSON goes to the guard, which tells of it.
+        || input.first().is_some_and(|&c| c != b'{')
 }
 
 fn any_paused() -> bool {
@@ -244,7 +246,8 @@ fn judge(raw: &[u8]) -> Option<i32> {
     // Bytes that are no UTF-8 still say which project it is, and in a project they are refused.
     let readable = String::from_utf8_lossy(raw);
     let broken = matches!(readable, std::borrow::Cow::Owned(_));
-    let said @ Value::Obj(_) = json::parse(readable.as_bytes())? else { return None };
+    let Some(said @ Value::Obj(_)) = json::parse(readable.as_bytes()) else { return unreadable(&readable) };
+    note_blind(&said);
     let Call { given, app } = translate(said)?;
     let empty = Value::Obj(Vec::new());
     let cwd = match given.get("cwd").filter(|value| value.truthy()) {
@@ -260,6 +263,9 @@ fn judge(raw: &[u8]) -> Option<i32> {
         None
     };
     let project = found_project(given.get("session_id"), &cwd, command.unwrap_or_default())?;
+    if app != "agy" {
+        note_seen(&given, app);
+    }
 
     if let Some((gitdir, slots)) = &project {
         // In a project no fault lets the call through, not even a crash.
@@ -307,8 +313,9 @@ fn judge(raw: &[u8]) -> Option<i32> {
     // Codex takes a changed command only with "allow". Where it may still ask the user, that would answer for them.
     let mut asks = !matches!(given.get("permission_mode"), None | Some(Value::Null)) && given.get("permission_mode").and_then(Value::str) != Some(b"bypassPermissions");
     if app == "codex" {
-        asks = asks && !rules::codex_never_asks(&given);
-        rules::note_codex_asks(asks, &cache_folder());
+        let quiet = if asks { rules::codex_never_asks(&given) } else { Some(false) };
+        asks = asks && quiet != Some(true);
+        rules::note_codex_asks(asks, quiet.is_none(), &cache_folder());
         if asks {
             return Some(deny(app, b"Not run: Codex may ask the user about a command here, which this project's walls would swallow, so run Codex without such questions (T3 Code with full access, or `codex -s danger-full-access -a never`)."));
         }
@@ -334,6 +341,65 @@ fn judge(raw: &[u8]) -> Option<i32> {
         }
     }
     Some(wrap(&given, what, app, &gitdir, command, asks, ruled).unwrap_or_else(|| fault(app, "UnicodeError")))
+}
+
+/// Input in a form nobody here reads. In a project it is refused.
+fn unreadable(raw: &str) -> Option<i32> {
+    if raw.trim().is_empty() {
+        return Some(0);
+    }
+    mark(&cache_folder().join("blind-app"), true);
+    let cwd = std::env::current_dir().ok()?;
+    matches!(found_project(None, &cwd, b""), Some(Some(_))).then(|| deny("claude", b"Not run: the harness's guard cannot read what the app hands it, and this project's commands run only behind its walls. Tell the user."))
+}
+
+/// A note that is there or not.
+fn mark(note: &Path, there: bool) {
+    if there {
+        let _ = note.parent().map(fs::create_dir_all);
+        let _ = File::create(note);
+    } else {
+        let _ = fs::remove_file(note);
+    }
+}
+
+/// Without these fields the guard lets everything through, and only this note tells of it. A later call that reads well takes it back.
+fn note_blind(said: &Value) {
+    let (app, blind) = match said.get("toolCall").filter(|call| call.truthy()) {
+        Some(call) => {
+            if call.get("name").and_then(Value::str) != Some(b"run_command") {
+                return;
+            }
+            ("agy", call.get("args").and_then(|args| args.get("CommandLine")).is_none())
+        }
+        None => (if said.get("turn_id").is_some() { "codex" } else { "claude" }, said.get("tool_name").is_none()),
+    };
+    let app = if app == "agy" || said.get("session_id").is_some() { app } else { "app" };
+    let note = cache_folder().join(format!("blind-{app}"));
+    if blind || note.exists() {
+        mark(&note, blind);
+    }
+}
+
+/// For `problems::watch`: this app calls the guard, in this session too. A subagent of Codex has an ID of its own for its
+/// commands, while the hook gets its parent's as the session: its own is at the end of the name of its session file.
+fn note_seen(said: &Value, app: &str) {
+    let text = |key: &str| said.get(key).and_then(Value::str).and_then(|text| std::str::from_utf8(text).ok());
+    let own = text("transcript_path").filter(|_| app == "codex").and_then(|path| {
+        let path = path.strip_suffix(".jsonl")?;
+        let id = path.get(path.len().checked_sub(36)?..)?;
+        let uuid = id.bytes().enumerate().all(|(at, c)| if matches!(at, 8 | 13 | 18 | 23) { c == b'-' } else { matches!(c, b'0'..=b'9' | b'a'..=b'f') });
+        uuid.then_some(id)
+    });
+    let sessions: Vec<&str> = text("session_id").into_iter().chain(own).filter(|key| key.chars().count() >= 8 && key.chars().all(|c| is_word(c) || c == '-')).collect();
+    if sessions.is_empty() {
+        return;
+    }
+    let cache = cache_folder();
+    for session in sessions {
+        mark(&cache.join(format!("seen-{session}")), true);
+    }
+    mark(&cache.join(format!("unseen-{app}")), false);
 }
 
 /// A project's command never runs without walls because the guard broke.

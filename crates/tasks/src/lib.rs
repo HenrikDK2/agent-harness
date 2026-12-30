@@ -39,6 +39,8 @@ pub(crate) mod steps;
 #[path = "list/wishes.rs"]
 pub(crate) mod wishes;
 
+#[path = "list/titles.rs"]
+pub mod titles;
 #[path = "work/builder.rs"]
 pub mod builder;
 #[path = "work/checks.rs"]
