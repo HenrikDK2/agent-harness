@@ -7,7 +7,7 @@ import signal
 import subprocess
 import time
 
-from task_case import AGENT, ROOT, TaskCase
+from task_case import AGENT, TaskCase
 
 
 class QueueTests(TaskCase):
@@ -218,11 +218,12 @@ class QueueTests(TaskCase):
         base = self.repo.parent
         installed, marker = base / "installed", base / "newer-builds"
         for name in ("old", "new"):
-            for part in ("bin", "lib"):
-                shutil.copytree(os.path.join(ROOT, part), base / name / part)
-        with open(base / "new/lib/task/builder.py", "a") as code:
-            code.write(f"\nopen({str(marker)!r}, 'w').close()\n")
+            (base / name / "bin").mkdir(parents=True)
+        shutil.copy(AGENT, base / "old/bin/agent")
+        (base / "new/bin/agent").write_text(f'#!/bin/sh\ntouch {marker}\nexec {AGENT} "$@"\n')
+        (base / "new/bin/agent").chmod(0o755)
         installed.symlink_to("old")
+        (base / "cache/agent-harness/daemon.sock").unlink(missing_ok=True)  # The installed one starts the next daemon.
         self.go.unlink()
         self.hand_in(a="x\n", b="x\n")
         self.call([str(installed / "bin/agent"), "task"], None, None, 0)

@@ -66,9 +66,16 @@ pub fn command(args: &[Vec<u8>]) -> i32 {
         b"files" => lookup(args),
         b"read" => lookup(args),
         b"outline" => lookup(args),
-        b"task" | b"usage" if task::ported(args) => client::through_daemon(args).unwrap_or_else(|| task::run(args, std::process::id() as i32)),
-        b"task" => room::door(args).unwrap_or_else(|| old(args)),
+        b"task" => room::door(args).unwrap_or_else(|| {
+            if task::ported(args) {
+                client::through_daemon(args).unwrap_or_else(|| task::run(args, std::process::id() as i32))
+            } else {
+                old(args)
+            }
+        }),
+        b"usage" => client::through_daemon(args).unwrap_or_else(|| task::run(args, std::process::id() as i32)),
         b"room" => room::main(&args[1..]),
+        b"__alone" => task::outlive::alone(&args[1..]),
         b"harness" => harness::run(args),
         b"-h" | b"--help" | b"help" => {
             usage(false);

@@ -226,6 +226,21 @@ pub fn stopped() -> Result<()> {
     }
 }
 
+/// Python's `finally` after a signal: what has to be put right still runs git and writes the list. The signal counts
+/// again afterwards.
+pub fn cleaning<T>(what: impl FnOnce() -> Result<T>) -> Result<T> {
+    let number = SIGNAL.swap(0, Ordering::SeqCst);
+    let mut byte = 0u8;
+    if number != 0 {
+        unsafe { libc::read(signal_fd(), (&raw mut byte).cast(), 1) };
+    }
+    let done = what();
+    if number != 0 {
+        signalled(number);
+    }
+    done
+}
+
 /// The words of one command. What was not given is empty.
 #[derive(Debug, Default)]
 pub struct Args {
@@ -467,7 +482,7 @@ fn parse(words: &[String]) -> Result<(Args, Action)> {
 
 /// The commands of `agent task` that run here ("" is `agent task` alone). The others still run in Python.
 /// A part adds a command once nothing that it reaches is `todo!()`.
-const PORTED: &[&str] = &["--help", "-h", "help"];
+const PORTED: &[&str] = &["--help", "-h", "help", "build", "daily", "wait"];
 
 /// Whether `agent ARGS` is done by this program: `usage`, or a command in `PORTED`. In a closed room,
 /// `agent task` is not: it goes out through the room's door.
