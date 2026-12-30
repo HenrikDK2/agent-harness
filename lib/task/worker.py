@@ -46,7 +46,7 @@ def brief(repo, book, task):
     direct = [folder for folder in repo.config["direct"] if repo.checkout and not any(
         each.name and (repo.checkout / each / ".git").exists() for each in (Path(folder), *Path(folder).parents))]
     live = [f"   Except {', '.join(direct)}: edit those in {repo.checkout}"] if direct else []
-    end = ["", f'Blocked, or cannot solve it: agent task stuck {key} "WHY".  Only the user can decide: agent task ask {key} "QUESTION".',
+    end = ["", f'Blocked, or cannot solve it: agent task stuck {key} "WHY".  Must someone else decide? agent task ask {key} "QUESTION".',
            f"Do not start agents, commit to {repo.main}, use `git stash` (the user shares it), or wait for the judge. Write nothing between your tool calls.",
            "After `done`, report in two lines: the result, and what you did not test or are unsure about. Lost? Run `agent task` in your copy."]
     if task.get("finished"):
@@ -198,7 +198,7 @@ def start(repo, args):
 def begin(book, task, args):
     task.update(state="running", seen=now(), sent=0, proven=bool(task.get("finished") and task.get("proven")), read=len(task["words"]), shaky=bool(task.get("finished") and task.get("shaky")))
     task["tries"].append({"who": me(book), "at": now(), "why": args.why or "", "model": model()})
-    brief_words = lambda words: " The user answered: ".join(short(each, 200) for each in words.split("\nThe user answered: "))
+    brief_words = lambda words: " ".join(short(each, 200) for each in re.split(r"\n(?=The (?:user answered|manager decided): )", words))
     task["built_on"] = [f"{part['id']}: {' / '.join(brief_words(words) for words in [part['words'][0], *part['words'][1:][-4:]])} "
                         + (f"(DROPPED by the user, so leave it out: {short(part['dropped'], 200)})" if part["state"] == "dropped"
                            else f"(git show {' '.join(part['landed'][-10:])})" if part["landed"] else "(no files changed)")
@@ -226,7 +226,7 @@ def may_start(repo, book, task, failed, args):
     listed = "\n".join(f"  {short(why, 300)}" for why in failed)
     if locked(book, task):
         raise Stop(f"Task {key} failed {len(failed)} times:\n{listed}\nTrying again will not help. Find what is missing and add it as "
-                   f'smaller tasks: agent task add "PART" --as KIND --before {key}\nOr let the user choose: agent task ask {key} "..."')
+                   f'smaller tasks: agent task add "PART" --as KIND --before {key}\nOnly the manager can say what is wanted? agent task ask {key} "..."')
     if not re.search(r"\w", args.why or ""):
         raise Stop(f"Task {key} failed {len(failed)} times:\n{listed}\nSay why, and what will be different: "
                    f'agent task start {key} --why "..."')
@@ -445,6 +445,8 @@ def ended(repo, args):
 
 
 def ask(repo, args):
+    if args.only == "wish" and repo.worker_slot:
+        raise Stop("The manager knows what the user wants. Ask without --only.")
     give_back(repo, args, "asking")
 
 
@@ -452,7 +454,7 @@ def give_back(repo, args, state):
     words = words_from(args.words)
     with repo.book() as book:
         task = find(book, args.id)
-        if task["state"] not in ("running", "open"):
+        if task["state"] not in ("running", "open", *(["asking"] if state == "asking" and args.only else [])):
             raise Stop(f"Task {task['id']} is {task['state']}.")
         if repo.worker_slot and task["slot"] != repo.worker_slot or task["state"] == "running" and not_yours(book, task, args.id):
             raise Stop(f"Task {task['id']} is not yours.")
@@ -463,7 +465,7 @@ def give_back(repo, args, state):
                        "  Others build or measure? Do the parts that need no quiet computer first.\n"
                        "  A document asks for the Editor, a window or a live connection? Leave that out, and say so in `done`.\n"
                        "  Too large? Do the most important part completely, hand it in, and say what is left.\n"
-                       "  The project's tools cannot do it: `stuck` with \"TOOL MISSING: ...\". Only the user can decide: agent task ask")
+                       "  The project's tools cannot do it: `stuck` with \"TOOL MISSING: ...\". Someone else must decide: agent task ask")
         task["kept"] = ""
         live = unnamed(repo, task, []) if ran else []
         release(repo, task)
@@ -471,7 +473,7 @@ def give_back(repo, args, state):
         task.update(state=state, finished="")
         if state == "asking":
             shown = keep_pictures(repo, words, repo.here, f"{task['id']}-question")
-            task["question"] = words + (f"  Open: {' '.join(shown)}" if shown else "")
+            task.update(question=words + (f"  Open: {' '.join(shown)}" if shown else ""), only=args.only, put=0)
         elif re.match(r"\W*tool missing\b", words, re.I):  # No failed try: the tool comes first, and then this goes on.
             tool = new_task(book, f"Task {task['id']} cannot be made well with what the project has. Make the tool for it, or improve the closest one, so that it is good and cheap for all work of this sort. {words}", kind="feature", asked_by=task["id"])
             book["tasks"].remove(tool)
@@ -491,4 +493,4 @@ def give_back(repo, args, state):
         print("Saved. Were you told to start this task? Then report and stop. The manager runs: agent task")
         return
     print(f"Saved. The work so far is in {saved}. "
-          + ("Others continue while the user decides." if state == "asking" else "Someone will take a new approach.") + " Report and stop.")
+          + ("Others continue while that is decided." if state == "asking" else "Someone will take a new approach.") + " Report and stop.")

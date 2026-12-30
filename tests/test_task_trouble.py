@@ -1597,7 +1597,7 @@ class TroubleTests(TaskCase):
         self.assertIn("May I commit test.pem", self.task("done", "1", "x", cwd=slot, who="w1", code=1))
         self.git("add", "-f", "test.pem", cwd=slot)
         self.task("done", "1", "x", cwd=slot, who="w1", code=1)
-        self.task("ask", "1", "May I commit test.pem?", cwd=slot, who="w1")
+        self.task("ask", "1", "May I commit test.pem?", "--only", "publish", cwd=slot, who="w1")
         self.task("tell", "1", "yes")
         slot = self.begin(1, "w2")
         self.task("done", "1", "x", cwd=slot, who="w2")
@@ -1835,7 +1835,7 @@ class TroubleTests(TaskCase):
         self.git("commit", "-qm", "inner", cwd=slot / "sub")
         self.write("a.txt", "x\n", slot)
         self.assertIn("must be pushed", self.task("done", "1", "x", cwd=slot, who="w1", code=1))
-        self.task("ask", "1", "May I push sub?", cwd=slot, who="w1")
+        self.task("ask", "1", "May I push sub?", "--only", "publish", cwd=slot, who="w1")
         self.assertEqual(self.begin(2, "w2"), slot)
         self.task("tell", "1", "yes")
         other = self.begin(1, "w3")
@@ -2412,7 +2412,7 @@ class TroubleTests(TaskCase):
         for number, (answer, code) in enumerate((("No. Never commit a key, ok?", 1), ("Yes, it is only a test", 0)), 1):
             slot = self.begin(1, f"w{number}")
             self.write("test.pem", "x\n", slot)
-            self.task("ask", "1", "May I commit test.pem? (yes or no)", cwd=slot, who=f"w{number}")
+            self.task("ask", "1", "May I commit test.pem? (yes or no)", "--only", "publish", cwd=slot, who=f"w{number}")
             self.task("tell", "1", answer)
             slot = self.begin(1, f"v{number}")
             self.task("done", "1", "x", cwd=slot, who=f"v{number}", code=code)
@@ -2506,12 +2506,12 @@ class TroubleTests(TaskCase):
         self.task("add", "Test the login")
         slot = self.begin()
         self.write("test.pem", "x\n", slot)
-        self.task("ask", "1", "May I commit test.pem? (yes or no)", cwd=slot, who="w1")
+        self.task("ask", "1", "May I commit test.pem? (yes or no)", "--only", "publish", cwd=slot, who="w1")
         self.task("tell", "1", "OK, but never commit a key")
         said = self.task("done", "1.2", "x", cwd=self.begin(1, "w2"), who="w2", code=1)
         self.assertIn("the user said: OK, but never commit a key", said)
         self.assertIn('ask 1.2 "May I commit test.pem? (exactly yes or no)"', said)
-        self.task("ask", "1", "May I commit test.pem? (exactly yes or no)", who="w2")
+        self.task("ask", "1", "May I commit test.pem? (exactly yes or no)", "--only", "publish", who="w2")
         self.task("tell", "1", "no")
         self.assertNotIn("agent task ask", self.task("done", "1", "x", cwd=self.begin(1, "w3"), who="w3", code=1))
 
@@ -2878,7 +2878,7 @@ class TroubleTests(TaskCase):
         self.task("tell", "2", "semicolons")
         self.finish(2, "w3")
         self.verdict(2, "yes")
-        self.assertIn("The user answered: semicolons", self.task("start", "1", who="w1"))
+        self.assertIn("The manager decided: semicolons", self.task("start", "1", who="w1"))
 
     def test_padding_that_depends_on_the_number_of_tests(self):
         self.assertEqual(self.python(

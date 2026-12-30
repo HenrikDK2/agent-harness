@@ -8,16 +8,17 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 import time
 
 HOME = Path.home() / ".local/state/agent-harness/said"
-MOST, LONGEST, ASK_AGAIN = 30, 1500, 20 * 60
+MOST, LONGEST, ASK_AGAIN, PUSHES = 30, 1500, 20 * 60, 3
 SCREEN = ("DISPLAY", "WAYLAND_DISPLAY")
 # What an agent runs has no way to the user's screen, so it opens no window there. Drawing without a window still works.
 NO_SCREEN = f'[ -z "$CLAUDE_ENV_FILE" ] || echo "unset {" ".join(SCREEN)}" >> "$CLAUDE_ENV_FILE"'
 # Written by programs, not by the user.
-NOT_SAID = re.compile(r"\s*(\[T3 Code: the agent in|Do what this prints|Delegated task finished|<task-notification|\[SYSTEM NOTIFICATION|You cannot stop yet|This session is being continued)")
+NOT_SAID = re.compile(r"\s*(agent task\s*$|\[T3 Code: the agent in|Do what this prints|Delegated task finished|<task-notification|\[SYSTEM NOTIFICATION|You cannot stop yet|This session is being continued)")
 
 
 @contextlib.contextmanager
@@ -67,6 +68,41 @@ def stopping(key, again, reply):
                 "  1 done: what is there now, so that the user can check it\n  2 open: what is missing, or what it waits for")
 
 
+def manages(key, folder):
+    """What the manager of a project can still do without the user. Nothing for all other agents."""
+    ours = str(Path(__file__).resolve().parent.parent / "bin/agent")
+    with contextlib.suppress(OSError, ValueError, subprocess.SubprocessError):
+        return json.loads(subprocess.run([ours, "task", "left", key], cwd=folder, capture_output=True, text=True, timeout=7).stdout or "{}")
+    return {}
+
+
+def asks(found, text):
+    """What to say to a manager that asks the user about its own work."""
+    if not found or found["asked"] or not re.search(r"\?[*_)\"'”’]*(\s|$)", text):
+        return ""
+    return ("You asked the user something. They are away and said: ask me only what nobody but me can decide, fixes are your job, and a question never stops you. "
+            "So decide it yourself now, for their whole wish, without a known fault or a part put off, and write down what you decided: agent task tell ID \"DECISION\". "
+            "Only a login, money, publishing, deleting something of theirs, their own open files, or a wish that nothing tells: agent task ask ID \"QUESTION\" --only login|money|publish|delete|files|wish")
+
+
+def go_on(key, folder, reply):
+    """A manager neither passes its own work on to the user nor stops while there is some. Asked a few times for the same, it may stop, or it would go on for ever."""
+    found = manages(key, folder)
+    todo = [asked] if (asked := asks(found, re.sub(r"(?s)```.*?```|`[^`\n]*`|(?m:^>.*$)", "", reply or ""))) else []
+    if left := found.get("left"):
+        todo += ["There is work that only you can set going: " + "; ".join(left) + ". Run `agent task` and do every step."]
+    with thread(key) as book:
+        if not todo:
+            book.pop("pushed", None)
+            return ""
+        about, times = book.get("pushed") or ["", 0]
+        book["pushed"] = [todo[-1], times + 1 if about == todo[-1] else 1]
+        if book["pushed"][1] > PUSHES:
+            book["pushed"][1] = 0
+            return ""
+    return "You cannot stop yet. The work goes on while the user is away.\n" + "\n".join(todo)
+
+
 def main():
     with contextlib.suppress(Exception):  # Never in the way of the work itself.
         given = json.loads(sys.stdin.read())
@@ -74,8 +110,11 @@ def main():
             if text := heard(given["session_id"], given["prompt"]):
                 print(text)
         elif given["hook_event_name"] == "Stop":
-            if why := stopping(given["session_id"], given.get("stop_hook_active"), given.get("last_assistant_message")):
+            key, reply = given["session_id"], given.get("last_assistant_message")
+            if why := "\n\n".join(filter(None, (stopping(key, given.get("stop_hook_active"), reply), go_on(key, given.get("cwd") or ".", reply)))):
                 print(json.dumps({"decision": "block", "reason": why}))
+        elif given["hook_event_name"] == "PreToolUse" and (why := asks(manages(given["session_id"], given.get("cwd") or "."), "?")):  # Its question window.
+            print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": why}}))
     return 0
 
 
@@ -92,10 +131,10 @@ def install(command, codex=False):
     """Put the hooks into the settings of Claude Code. What others put there stays, and what an older version put there goes.
     Codex runs a hook only after the user approved it there, so it is left alone unless asked for."""
     said = f"{command} harness said || exit 0"  # An older `agent` does not know it, and its error would refuse every message of the user.
-    wanted = {"UserPromptSubmit": said, "Stop": said}
+    wanted = [("UserPromptSubmit", "", said), ("Stop", "", said)]
     keep_off_the_screen(Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "config.toml")
-    for file, more in ((Path.home() / ".claude/settings.json", {"PreToolUse": f"{command} harness guard", "SessionStart": NO_SCREEN}),
-                       (Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "hooks.json", {}))[:1 + codex]:
+    for file, more in ((Path.home() / ".claude/settings.json", [("PreToolUse", "Bash", f"{command} harness guard"), ("PreToolUse", "AskUserQuestion", said), ("SessionStart", "", NO_SCREEN)]),
+                       (Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "hooks.json", []))[:1 + codex]:
         if not file.parent.is_dir():
             continue
         settings = json.loads(file.read_text()) if file.exists() and file.read_text().strip() else {}
@@ -103,8 +142,8 @@ def install(command, codex=False):
         for event, groups in settings.get("hooks", {}).items():
             kept = [group for group in groups if not any(NO_SCREEN == each.get("command") or re.search(r"\bagent harness \w", each.get("command", "")) for each in group.get("hooks", []))]
             hooks.update({event: kept} if kept else {})
-        for event, line in {**more, **wanted}.items():
-            hooks.setdefault(event, []).append({**({"matcher": "Bash"} if event == "PreToolUse" else {}), "hooks": [{"type": "command", "command": line, "timeout": 10}]})
+        for event, only, line in [*more, *wanted]:
+            hooks.setdefault(event, []).append({**({"matcher": only} if only else {}), "hooks": [{"type": "command", "command": line, "timeout": 10}]})
         settings["hooks"] = hooks
         new = file.with_name(file.name + ".new")
         new.write_text(json.dumps(settings, indent=2) + "\n")

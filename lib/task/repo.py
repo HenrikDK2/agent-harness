@@ -333,6 +333,11 @@ def me(book):
     return "" if book.get("shared") else os.environ.get("T3CODE_THREAD_ID", "")
 
 
+# What the user alone can decide. All else is for the manager, and a worker's question never reaches the user by itself.
+ONLY = {"login": "a login or key that only they have", "money": "it costs money", "publish": "something leaves this computer", "delete": "something of theirs is lost for good",
+        "files": "their own open or unsaved files", "wish": "nothing they ever wrote or showed tells what they want"}
+
+
 DEAREST = re.compile(r"opus|fable|astra", re.I)  # The strongest model of each provider. It costs many times what the middle one does.
 
 

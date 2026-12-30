@@ -20,8 +20,8 @@ import sys
 
 from judge import judge
 from builder import build, daily, wait
-from manager import add, after, always, choose, deepen, drop, goal, manage, pause, resume, show, tell, told
-from repo import Repo, Stop
+from manager import add, after, always, awake, choose, deepen, drop, goal, left, manage, pause, resume, show, tell, told
+from repo import ONLY, Repo, Stop
 from setup import init
 from worker import ask, done, proof, start, stuck
 
@@ -36,7 +36,7 @@ agent task done ID "WHAT CHANGED" [FILE...] [--others]   check it and put it on 
 agent task judge [ID yes|no "ISSUE"... --checked "WHAT YOU LOOKED AT"]
 agent task told ID...                      you told the user about it
 agent task stuck ID "WHY" [--ended]        give up this try. Your work is kept. --ended: its worker is gone
-agent task ask ID "QUESTION"               only the user can decide this
+agent task ask ID "QUESTION" [--only WHY]  the manager decides. --only: the user must: login, money, publish, delete, files
 agent task tell ID "USER'S WORDS"          an answer, a correction, or "still wrong"
 agent task after ID [OTHER...]              start it only when those are done. Without others: it waits no more
 agent task drop ID "USER'S WORDS"          the user no longer wants it
@@ -100,12 +100,14 @@ def parser():
     made.add_argument("--checked")
     command("told", told).add_argument("ids", nargs="+")
     command("stuck", stuck, "id", "words").add_argument("--ended", action="store_true")
-    command("ask", ask, "id", "words")
+    command("ask", ask, "id", "words").add_argument("--only", choices=ONLY, default="")
     command("tell", tell, "id", "words")
     command("after", after, "id").add_argument("others", nargs="*")
     command("drop", drop, "id", "words")
     command("pause", pause, "words")
     command("resume", resume)
+    command("awake", awake, "key")
+    command("left", left, "session")  # Only the hook at the end of a turn says this.
     made = command("goal", goal)
     made.add_argument("words", nargs="?")
     made.add_argument("--reached", action="store_true")

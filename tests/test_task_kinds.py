@@ -85,10 +85,10 @@ class Kinds(TaskCase):
         self.assertNotIn("NOW:", command)
         self.assertIn("NOW: LAYOUT", page)
 
-    def test_art_without_a_picture_asks_the_user_once(self):
-        self.assertIn("waits for the user", self.task("add", "A knight", "--as", "art"))
+    def test_art_without_a_picture_waits_until_the_lead_says_how_it_looks(self):
+        self.assertIn("waits for you", self.task("add", "A knight", "--as", "art"))
         self.assertIn("What should it look like?", self.task())
-        self.task("tell", "1", "You may choose")
+        self.task("tell", "1", "Dented steel, like the gate")
         self.assertEqual(self.one()["state"], "open")
         self.assertIn("three quick", self.task("start", "1", who="w1"))
 

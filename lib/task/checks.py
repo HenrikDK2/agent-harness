@@ -415,7 +415,7 @@ def wait_for_repair(repo, task, fault, text):
     with repo.book() as book:
         dropped = next((each for each in reversed(book["tasks"]) if each.get("fault") == fault), {"state": ""})
         if dropped["state"] == "dropped":
-            copies.put_back(repo, book, task, "asking", about=dropped["id"], finished=find(book, task["id"]).get("said", ""),
+            copies.put_back(repo, book, task, "asking", about=dropped["id"], only="wish", put=0, finished=find(book, task["id"]).get("said", ""),
                             question=f"{text} You dropped the repair, task {dropped['id']}. This work cannot land without it. "
                                      "Repair it after all, or drop this one too?")
     if dropped["state"] == "dropped":

@@ -15,6 +15,19 @@ from task_case import AGENT, TaskCase
 
 
 class Manager(TaskCase):
+    def test_the_app_wakes_the_lead_as_long_as_there_is_work(self):
+        self.assertNotIn("schedule_task", self.task(who="lead"))
+        self.task("add", "One", who="lead")
+        self.assertIn("schedule_task", self.task(who="lead"))
+        self.task("awake", "s-1", who="lead")
+        self.assertNotIn("schedule_task", self.task(who="lead"))
+        self.assertIn("`delete_scheduled_task` with s-1", self.task(who="next"))
+        self.task("awake", "s-2", who="next")
+        self.task("drop", "1", "no longer", who="next")
+        self.assertIn("`delete_scheduled_task` with s-2", self.task(who="next"))
+        self.task("awake", "off", who="next")
+        self.assertNotIn("scheduled_task", self.task(who="next"))
+
     def test_the_dearest_model_only_after_a_middle_one_failed(self):
         def start(key, who, name, code=0):
             session = f"{who}-0000-0000"
@@ -31,6 +44,7 @@ class Manager(TaskCase):
         for who in ("w2", "w3"):  # Once can be an excuse.
             self.assertIn("middle model", start(1, "w1", "gpt-6.3-astra", code=1))
             start(1, who, "claude-sonnet-5-6")
+            self.book(lambda book: book["tasks"][0]["tries"][-1].update(at=time.time() - 3600))
             self.task("stuck", "1", "It does not work", who=who, cwd=self.env_cache() / str(self.one()["slot"]))
         self.assertNotIn("middle model", start(1, "w1", "claude-opus-5-6", code=1))  # Only a reason is missing now.
         start(2, "lead", "claude-opus-5-6")  # Who works alone is not held up.

@@ -73,7 +73,8 @@ To change how a kind of work is done, edit its file. To add one, add a file.
 | An agent stops, crashes or loses its memory | The list is on disk. `agent task` prints where it was. After two silent hours another worker continues the same work |
 | The same thing fails twice | Demands a written reason and a new approach, and asks for a stronger model |
 | It fails four times | Refuses more tries until the missing part exists as its own task, or you choose |
-| Only you can decide | Asks you everything in one message. Other work continues |
+| A worker has a question | The lead decides it. Only a login, money, publishing, deleting, your own open files, or a wish that nothing tells goes to you, once and in one message. All other work continues. In Claude Code, and in Codex with the hook, a lead that asks you anything else is sent back to decide it |
+| You are away for hours | A question holds up only its own task. The lead cannot stop while there is something to decide, start or judge, and the app wakes it every half hour |
 | You say it is still wrong | `agent task tell ID "..."` reopens it, first in line |
 | Main was already broken | Blames a change only for new problems, and adds a task to repair main |
 | Your unsaved edits are in the way | Finished work waits, tells you which files, and lands when you say that you committed them |

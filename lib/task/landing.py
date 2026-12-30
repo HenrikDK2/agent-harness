@@ -49,7 +49,7 @@ def live_files(repo, task, given, resumed=False):
     """The files under the live folders that this task changed, from the names the worker gave, now or before it had to wait."""
     if given and not repo.checkout:
         raise Stop(f"{repo.main} is not checked out anywhere now, and this task's live files belong there. The user must open it first: "
-                   f'agent task ask {called(task)} "Please check out {repo.main} again, with your unsaved files."')
+                   f'agent task ask {called(task)} "Please check out {repo.main} again, with your unsaved files." --only files')
     found = []
     for name in given:
         name = os.path.relpath(Path(name).absolute() if repo.here == repo.checkout else repo.checkout / name, repo.checkout)
@@ -172,7 +172,7 @@ def commit_copy(repo, task, path, message):
         unclear = next((name for name in secret if not denied.match(answer(name))), "")
         raise Stop("These look like secrets: " + ", ".join(secret) + f". Not needed on {repo.main}? Delete them, or add them to .gitignore."
                    + "".join(f"\nAbout {name} the user said: {answer(name)}" for name in secret if answer(name))
-                   + (f'\nNeeded? agent task ask {called(task)} "May I commit {unclear}? (exactly yes or no)" and only after a yes: {git_in(path)} add -f {shlex.quote(unclear)}' if unclear else ""))
+                   + (f'\nNeeded? agent task ask {called(task)} "May I commit {unclear}? (exactly yes or no)" --only publish   and only after a yes: {git_in(path)} add -f {shlex.quote(unclear)}' if unclear else ""))
     own_repositories(task, path, began, staged)
     if names("diff", "--cached", "--name-only", cwd=path) or git_file(path, "MERGE_HEAD").exists():
         git("commit", "-q", "--no-verify", "--allow-empty", "-m", message, cwd=path)
@@ -207,7 +207,7 @@ def own_repositories(task, path, began, staged):
                        + ("" if merging else f"Meant? {git_in(path)} add {name} && {git_in(path)} reset -q --soft {began}\n") + "Then run the same `done` again.")
         if not git("branch", "-r", "--contains", commit, cwd=path / name, fine=True).stdout:
             raise Stop(f"{name} is a repository of its own, and its new commit exists only in your copy. It must be pushed there first. "
-                       f'Not allowed to? agent task ask {called(task)} "May I push {name}?"')
+                       f'Not allowed to? agent task ask {called(task)} "May I push {name}?" --only publish')
 
 
 def bring_in_main(repo, task, path, base):
@@ -276,7 +276,7 @@ def look_again(repo, task, live):
     folder = repo.main_folder()
     if live and folder != repo.checkout:
         raise Stop(f"{repo.checkout} has another branch open now, but this task's live files are there. The user must go back to {repo.main} first: "
-                   f'agent task ask {called(task)} "Please check out {repo.main} again in {repo.checkout}."')
+                   f'agent task ask {called(task)} "Please check out {repo.main} again in {repo.checkout}." --only files')
     repo.checkout = folder
 
 
@@ -406,7 +406,7 @@ def move(repo, task, path, message, base, files, live, mixed=()):
         if not repo.checkout or git("rev-parse", repo.main, cwd=path) != base:
             return False
         with repo.book() as book:
-            put_back(repo, book, task, "asking", finished=find(book, task["id"]).get("said", ""), question=f"The work is finished, but git refuses to put it on {repo.main} in "
+            put_back(repo, book, task, "asking", only="files", put=0, finished=find(book, task["id"]).get("said", ""), question=f"The work is finished, but git refuses to put it on {repo.main} in "
                      f"{repo.checkout}: {moved.stderr.strip()[:500]} Can you clear that up?")
         raise Stop(f"Git refuses to update {repo.main}. The user is asked. Your work is kept. Report and stop.")
     for name in files if repo.checkout else ():  # Else the user's next commit takes a submodule back.

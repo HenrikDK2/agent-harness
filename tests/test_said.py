@@ -47,6 +47,47 @@ class Said(unittest.TestCase):
         said = self.write("Thanks")
         self.assertTrue("Fix the head" not in said and "2. Also the tests are slow" in said)
 
+    def lead(self):
+        """A project with one task, whose manager is this thread."""
+        folder = self.home / "app"
+        folder.mkdir()
+        git = {f"GIT_{who}_{what}": "t@t" for who in ("AUTHOR", "COMMITTER") for what in ("NAME", "EMAIL")}
+        self.env = {**{name: value for name, value in self.env.items() if not name.startswith(("T3CODE", "CLAUDE", "CODEX_THREAD"))}, **git, "CLAUDE_CODE_SESSION_ID": "lead"}
+        (folder / ".agent.toml").write_text('check = "true"\nworkers = 2\n')
+
+        def run(*command):
+            done = subprocess.run(command, cwd=folder, env=self.env, capture_output=True, text=True)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            return done.stdout
+        for command in (("git", "init", "-qb", "main"), ("git", "add", "."), ("git", "commit", "-qm", "first"), (AGENT, "task", "init"), (AGENT, "task")):
+            run(*command)
+
+        def stop(reply="Working", thread="lead"):
+            said = self.agent("said", given=json.dumps({"hook_event_name": "Stop", "session_id": thread, "cwd": str(folder), "last_assistant_message": reply}))
+            return json.loads(said)["reason"] if said else ""
+        return stop, lambda *args: run(AGENT, "task", *args)
+
+    def test_a_lead_decides_itself_and_does_not_stop_while_there_is_work(self):
+        stop, task = self.lead()
+        self.assertEqual(stop(), "")
+        self.assertIn("decide it yourself", stop("The camera is right. Should we repair the motion **too?**"))
+        self.assertEqual(stop("Should we?", thread="other"), "")
+        window = lambda thread: self.agent("said", given=json.dumps({"hook_event_name": "PreToolUse", "session_id": thread, "cwd": str(self.home / "app"), "tool_name": "AskUserQuestion"}))
+        self.assertTrue('"deny"' in window("lead") and not window("other"))
+        self.assertEqual(stop("The query `a?b` works.\n> Really?"), "")
+        task("add", "Fix the door", "--as", "fix")
+        self.assertIn("write the brief of 1", stop())
+        task("ask", "1", "Oak or pine?")
+        self.assertIn("decide 1", stop())
+        self.assertIn("These questions are for YOU", task())
+        task("ask", "1", "May I buy the wood?", "--only", "money")
+        self.assertEqual(stop("May I buy the wood?"), "")
+        self.assertIn("Only the user can decide", task())
+        self.assertIn("asked this already", task())
+        task("tell", "1", "yes")
+        self.assertIn("The user answered: yes", task("show", "1"))
+        self.assertEqual([bool(stop()) for _ in range(4)], [True, True, True, False])  # It may wait for something.
+
     def test_programs_and_other_threads_do_not_count(self):
         self.write("One")
         self.write("Do what this prints: cd x && agent task start 1")
