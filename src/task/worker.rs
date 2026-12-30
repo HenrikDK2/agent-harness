@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use super::builder::hand_in;
-use super::checks::{keep_pictures, last_proof, rewritten, same_again, stop_orphan, take_proof, tell_made, usual_seconds, LONG, TIMED_OUT};
+use super::checks::{keep_pictures, last_proof, rewritten, same_again, stop_orphan, take_proof, tell_made, usual_seconds, long, TIMED_OUT};
 use super::copies::{ignored, last_sign, origin, own_branch, prepare, release, set_apart, settle, tidy, with_live_files};
 use super::landing::{blobs, bring_in_main, commit_copy, finish, heard, land, landed, live_edits, live_files, unnamed};
 use super::real::{not_to_match, shown as pictures_of};
@@ -628,7 +628,7 @@ fn once(repo: &Repo, args: &Args) -> Result<bool> {
             return Ok(true);
         }
     }
-    if last.num("seconds") >= LONG && had_its_one(&task) {
+    if last.num("seconds") >= long() && had_its_one(&task) {
         return stop(format!("Not run. The whole run takes {:.0} min, and this try had its one. {}", last.num("seconds") / 60.0, work_through(repo, &task, args)));
     }
     Ok(false)
@@ -678,7 +678,7 @@ pub fn proof(repo: &Repo, args: &Args) -> Result<()> {
             return stop(format!("Say how to see it: agent task proof {} \"COMMAND\"", task.id()));
         }
         let first = task["before"].is_null() && matches!(task.str("state"), "running" | "open");
-        let cut = if running && had_its_one(task) { LONG } else { 0.0 };
+        let cut = if running && had_its_one(task) { long() } else { 0.0 };
         Ok((task.clone(), running, first, cut))
     })?;
     // Never where people work, as a proof may write files. A worker's runs in its copy with the live edits on top, as it will be on main.
@@ -722,7 +722,7 @@ pub fn proof(repo: &Repo, args: &Args) -> Result<()> {
         return Err(Error::Exit(TIMED_OUT));
     }
     repo.change(|book| {
-        if running && last_proof(repo, &task).num("seconds") >= LONG {
+        if running && last_proof(repo, &task).num("seconds") >= long() {
             set_last_try(find_mut(book, &args.id)?, "full", true.into());
         }
         let own = find_mut(book, &args.id)?;

@@ -20,7 +20,14 @@ use super::{builder, cleaning, copies, signal_fd, stop, stopped, Caller, Error, 
 
 pub const TIMED_OUT: i32 = 124;
 /// Seconds. A run that takes this long is not for trying things out.
-pub const LONG: f64 = 120.0;
+pub fn long() -> f64 {
+    // Only the build that the tests run has this: they cannot wait that long. It only shortens.
+    #[cfg(feature = "for-tests")]
+    if let Some(short) = std::env::var("AGENT_TEST_LONG").ok().and_then(|said| said.parse::<f64>().ok()) {
+        return short.min(120.0);
+    }
+    120.0
+}
 /// A picture's name in a text, whatever the case of the letters. Python's `IMAGE`.
 pub const IMAGE: &str = r#"(?i)[^\s'"()<>=\[\]]+\.(?:png|jpe?g|webp|gif|svg)\b"#;
 /// What a shell answers when the command itself is missing.
@@ -1003,7 +1010,7 @@ pub fn last_proof(repo: &Repo, task: &Value) -> Value {
 /// The result of the last run, when the same run would only cost time: it went well or takes long, and nothing changed since.
 pub fn same_again(repo: &Repo, task: &Value, cwd: &Path) -> Result<Value> {
     let last = last_proof(repo, task);
-    if last.get("about").is_some() && (last["shown"]["code"].as_i64() == Some(0) || last.num("seconds") >= LONG) {
+    if last.get("about").is_some() && (last["shown"]["code"].as_i64() == Some(0) || last.num("seconds") >= long()) {
         let about = proof_of(repo, task, cwd)?;
         if !about.is_empty() && last.str("about") == about {
             return Ok(last);

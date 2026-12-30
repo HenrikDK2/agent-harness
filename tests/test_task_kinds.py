@@ -3,7 +3,6 @@
 import http.server
 import json
 from pathlib import Path
-import shutil
 import sys
 import threading
 import unittest
@@ -192,14 +191,12 @@ class Kinds(TaskCase):
         self.assertEqual((self.main_has(), ran()), ("faster still\n", 3))
 
     def test_a_second_long_run_in_one_try_is_stopped(self):
-        quick = self.repo.parent / "quick"  # A harness where a run counts as long after one second.
-        for part in ("bin", "lib"):
-            shutil.copytree(ROOT / part, quick / part)
-        with open(quick / "lib/task/checks.py", "a") as code:
-            code.write("\nLONG = 1\n")
+        if b"AGENT_TEST_LONG" not in Path(AGENT).read_bytes():
+            self.skipTest("the released program cannot be given a shorter long run; the build of tests/build can")
+        self.env["AGENT_TEST_LONG"] = "1"  # A run counts as long after one second.
         self.task("add", "Change a")
         slot = self.begin()
-        proof = lambda command, code=0: self.call([str(quick / "bin/agent"), "task", "proof", "1", command], slot, "w1", code)
+        proof = lambda command, code=0: self.task("proof", "1", command, cwd=slot, who="w1", code=code)
         proof("sleep 1.2")
         self.assertIn("Stopped: this try had its one long run", proof("sleep 30", code=124))  # `call` also allows no Traceback.
 

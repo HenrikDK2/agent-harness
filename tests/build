@@ -1,16 +1,26 @@
 #!/bin/sh
-# Builds the program as it is shipped (static, musl) and puts it at bin/agent, where the tests run it.
+# Builds the program (static, musl) and puts it at bin/agent, where the tests run it: tests/build [ship]
+# Without a word the build is quick. `ship` is the optimized one, made for a release only.
 set -eu
 cd "$(dirname "$0")/.."
 if [ "${1-}" != inside ]; then
+    kind=${1-}
+    case $kind in
+        "" | ship) ;;
+        *) echo "usage: tests/build [ship]" >&2; exit 2 ;;
+    esac
     set -- nixpkgs#pkgsStatic.rustPlatform.rust.cargo nixpkgs#pkgsStatic.rustPlatform.rust.rustc nixpkgs#pkgsStatic.stdenv.cc
-    exec nix shell "$@" -c sh tests/build inside
+    exec nix shell "$@" -c sh tests/build inside "${kind:-quick}"
 fi
+case $2 in
+    ship) profile=release features= ;;
+    *) profile=quick features=--features=for-tests ;;
+esac
 target=$(uname -m)-unknown-linux-musl
 CC_PREFIX=$(command -v "$(uname -m)-unknown-linux-musl-gcc")
 CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=$CC_PREFIX CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=$CC_PREFIX \
-    cargo build --release --target "$target"
+    cargo build --profile "$profile" $features --target "$target"
 mkdir -p bin
 # In place of the old one, never into it: a program that runs cannot be written over.
-cp "target/$target/release/agent" bin/agent.new
+cp "target/$target/$profile/agent" bin/agent.new
 mv bin/agent.new bin/agent

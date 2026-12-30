@@ -19,6 +19,10 @@ sha1_smol = "1"
 ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 
+[features]
+# tests/build turns it on for the quick build, never for the released one: AGENT_TEST_LONG shortens what counts as long.
+for-tests = []
+
 [profile.release]
 opt-level = "z"
 lto = true
@@ -39,3 +43,11 @@ opt-level = 3
 opt-level = 3
 [profile.release.package.serde_core]
 opt-level = 3
+
+# What tests/build makes by itself: the same program, built quickly. `tests/build ship` makes the release one.
+[profile.quick]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true
+panic = "abort"
