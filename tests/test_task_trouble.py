@@ -3198,9 +3198,22 @@ exec {shutil.which("git")} "$@"
                 self.task()
             self.task("tell", str(number), "also green")
             said = self.task("start", str(number), who=f"v{number}")
-            self.assertIn("After the work was finished, the user said: also green", said)
-            self.assertIn("The work is finished", said)
+            self.assertIn(f"But since then the user said this, so do it first, in {slot}:\n  also green\n", said)
             self.assertIn(f"+blue {number}", self.git("diff", "main...", cwd=slot))
+
+    # ---- found by the thirty-fifth review
+
+    def test_words_said_while_the_work_is_put_aside(self):
+        self.config(f'check = "cd {self.repo}; env -u T3CODE_THREAD_ID {AGENT} task tell 1 \'also green\'; ./missing"\ndirect = ["content/"]\n')
+        self.task("add", "Make it blue")
+        slot = self.begin()
+        self.write("content/x.txt", "blue\n")
+        self.task("done", "1", "blue", "content/x.txt", cwd=slot, who="w1", code=1)
+        self.config('check = "true"\ndirect = ["content/"]\n')
+        self.book(lambda book: next(each for each in book["tasks"] if each["id"] == 2).update(state="accepted"))
+        said = self.task("start", "1", who="w2")
+        self.assertRegex(said, r"But since then the user said this, so do it first, in .*:\n  also green")
+        self.assertIn(f"and {self.repo / 'content/x.txt'}", said)
 
     def test_names_of_tests_are_no_problems(self):
         self.assertEqual(self.python(

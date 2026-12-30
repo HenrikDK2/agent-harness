@@ -61,8 +61,7 @@ def tell(repo, args):
         was = task["state"]
         if was == "asking" and task.get("about"):
             raise Stop(f"What did the user decide?\n{either(task)}")
-        task["words"].append(f"Asked: {task['question']}\nThe user answered: {words}" if was == "asking" else
-                             f"After the work was finished, the user said: {words}" if task.get("finished") and was in ("held", "open") else words)
+        task["words"].append(f"Asked: {task['question']}\nThe user answered: {words}" if was == "asking" else words)
         task.setdefault("reference", []).extend(keep_pictures(repo, words, Path.cwd(), f"{task['id']}-reference{len(task['words'])}"))
         if was in ("accepted", "judging"):
             task["tries"][-1]["failed"] = f"the user said: {words}"
