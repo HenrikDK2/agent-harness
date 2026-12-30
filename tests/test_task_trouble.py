@@ -1604,12 +1604,19 @@ class TroubleTests(TaskCase):
 
     def test_waiting_for_a_lock_is_not_a_slow_check(self):
         lock = self.repo.parent / "build.lock"
+        self.env["AGENT_TEST_MINUTES"] = str(1 / 60)  # The limit is one second, as the daily check runs it.
+        self.task("add", "Change a")  # There is a list from here on.
+
+        def said_of(command):
+            self.config(f'daily = "{command}"\n')
+            self.book(lambda book: book.update(daily=0))
+            self.task("daily")
+            return [task["words"][0] for task in self.book()["tasks"] if task.get("fault") == "daily"]
+
         holder = subprocess.Popen(["flock", str(lock), "sleep", "2"])
         self.until(lambda: subprocess.run(["flock", "-n", str(lock), "true"]).returncode)
-        code = ("import sys; sys.path.insert(0, sys.argv[1]); from pathlib import Path; from checks import run\n"
-                "print([run(c, '.', 1 / 60, Path(sys.argv[2]) / 'x.log', 1)[0] for c in (f'flock {sys.argv[3]} true', 'sleep 3')])")
-        said = self.call(["python3", "-c", code, AGENT.removesuffix("bin/agent") + "lib/task", str(self.repo.parent), str(lock)], None, None, 0)
-        self.assertEqual(said, "[0, 124]\n")
+        self.assertEqual(said_of(f"flock {lock} true"), [])
+        self.assertIn("does not finish within", " ".join(said_of("sleep 3")))
         holder.wait()
 
     def test_live_edits_after_the_work_was_finished(self):

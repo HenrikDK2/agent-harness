@@ -222,11 +222,15 @@ pub fn daily(repo: &Repo, _args: &Args) -> Result<()> {
     let log = repo.home.join("logs").join("check-daily.log");
     copies::prepare(repo, &path, &repo.main, false)?;
     let mut seen = None;
+    let minutes = config.timeout_minutes as f64;
+    // Only in the build for tests: less than a minute, to try what a run that waits for a lock is given.
+    #[cfg(feature = "for-tests")]
+    let minutes = repo.caller.var("AGENT_TEST_MINUTES").parse().unwrap_or(minutes);
     let mut look = |pid| {
         seen = seen.take().or_else(|| checks::wasting(repo, &path, pid, false));
         None
     };
-    let (code, text, _) = checks::run(repo.caller, command, &path, config.timeout_minutes as f64, &log, "daily", Some(&mut look))?;
+    let (code, text, _) = checks::run(repo.caller, command, &path, minutes, &log, "daily", Some(&mut look))?;
     if let Some(why) = seen {
         checks::repair_optimized(repo, &why)?;
     }

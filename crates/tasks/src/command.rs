@@ -505,6 +505,16 @@ pub fn main(caller: &Caller, words: &[Vec<u8>]) -> i32 {
     if words.first().is_some_and(|word| word == caller.var("AGENT_TEST_CRASH")) {
         panic!("PRIVATEWORD");
     }
+    // Only in the build for tests: how each kind of work was read from its file, which no command shows whole.
+    #[cfg(feature = "for-tests")]
+    if !caller.var("AGENT_TEST_KINDS").is_empty() {
+        let read: serde_json::Map<_, _> = crate::workflows::kinds()
+            .iter()
+            .map(|(name, flow)| (name.clone(), serde_json::json!({"name": flow.name, "look": flow.look, "for": flow.purpose, "work": flow.work, "judge": flow.judge})))
+            .collect();
+        caller.say(serde_json::json!({"looks": crate::workflows::LOOKS, "kinds": read}).to_string());
+        return 0;
+    }
     let done = catch_signals().map_err(Error::from).and_then(|()| {
         let (args, action) = parse(&words)?;
         // The list is all that `show` needs, so it starts no git before it.

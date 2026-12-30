@@ -8,10 +8,7 @@ import threading
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from task_case import AGENT, BRIEF, CHECKED, ROOT, TaskCase
-
-sys.path.insert(0, str(ROOT / "lib/task"))
-from workflows import LOOKS, kinds
+from task_case import AGENT, BRIEF, CHECKED, TaskCase
 
 
 class Kinds(TaskCase):
@@ -33,17 +30,25 @@ class Kinds(TaskCase):
     def main_has(self, name="a.txt"):
         return self.git("show", f"main:{name}")
 
+    def kinds(self):
+        """The kinds of work as the program read them, and when its judge can look."""
+        self.env["AGENT_TEST_KINDS"] = "1"
+        read = json.loads(self.task())
+        del self.env["AGENT_TEST_KINDS"]
+        return read["kinds"], read["looks"]
+
     def test_every_workflow_is_complete(self):
-        self.assertEqual({"small", "plan", "fix", "feature", "screen", "art", "speed", "rework", "text", "answer"}, set(kinds()))
-        for name, flow in kinds().items():
+        kinds, looks = self.kinds()
+        self.assertEqual({"small", "plan", "fix", "feature", "screen", "art", "speed", "rework", "text", "answer"}, set(kinds))
+        for name, flow in kinds.items():
             self.assertEqual(flow["name"], name)
-            self.assertIn(flow["look"], LOOKS)
+            self.assertIn(flow["look"], looks)
             self.assertTrue(flow["for"] and flow["work"], name)
             self.assertEqual(bool(flow["judge"]), flow["look"] != "none", name)
 
     def test_nothing_is_added_without_a_kind(self):
         said = self.call([AGENT, "task", "add", "A page for prices"], None, None, 1)
-        for name in kinds():
+        for name in self.kinds()[0]:
             self.assertIn(f"  {name}", said)
         self.assertIn("Accepted: none", self.task("show"))
         self.assertNotIn(" open ", self.task("show"))
