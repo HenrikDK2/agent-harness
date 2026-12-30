@@ -252,6 +252,29 @@ class Kinds(TaskCase):
         self.task("tell", "2", "Still wrong: wrong.png")
         self.assertEqual((len(self.one(2)["sent_pictures"]), len(self.one(2)["reference"])), (1, 1))
 
+    def real_art(self, *which, code=0):
+        return self.task("add", "Make a wall", "--new", "--as", "art", *which, code=code)
+
+    def test_the_copy_of_a_picture_the_user_sent_is_still_theirs(self):
+        self.task("always", "Everything looks photorealistic")
+        self.write("attachments/wall.png", "the wall the user sent")
+        self.real_art("--like", "attachments/wall.png")
+        self.real_art("--like", self.one()["reference"][0])
+        self.assertEqual(len(self.one(2)["reference"]), 1)
+
+    def test_the_copy_of_a_photo_is_not_the_users_picture(self):
+        self.task("always", "Everything looks photorealistic")
+        self.write("stone.jpg", "a stone")
+        self.real_art("--photo", (self.repo / "stone.jpg").as_uri())
+        self.assertIn("a real PHOTO", self.real_art("--like", self.one()["reference"][0], code=1))
+
+    def test_our_own_picture_is_not_the_users(self):
+        self.task("always", "Everything looks photorealistic")
+        self.write("stone.jpg", "a stone")
+        self.real_art("--photo", (self.repo / "stone.jpg").as_uri())
+        self.draw(1, "our wall\n")
+        self.assertIn("a real PHOTO", self.real_art("--like", self.one()["after"]["pictures"][0], code=1))
+
     def test_the_order_that_the_manager_set_holds_for_art(self):
         """The user: a person and a building are to be made side by side."""
         self.task("always", "Everything looks photorealistic")

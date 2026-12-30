@@ -221,7 +221,7 @@ class Manager(TaskCase):
             self.write(file, json.dumps(hooks), self.repo.parent)
         self.write(".codex/config.toml", f'[hooks.state."{self.repo.parent}/.codex/hooks.json:pre_tool_use:0:0"]\ntrusted_hash = "x"\n', self.repo.parent)
         self.task("add", "Change a", "Change b")
-        left(Claude=(88, None), Codex=(83, None), Google=(30, 87))
+        left(Claude=(88, None), Codex=(70, None), Google=(30, 87))
         self.assertIn("On Claude, others are refused", self.task(who="lead"))
         self.assertIn("again on Claude", start(1, "w1", "gpt-6.1-terra", code=1))
         self.assertEqual(self.one()["tries"], [])

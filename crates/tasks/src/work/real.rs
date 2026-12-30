@@ -155,7 +155,9 @@ pub fn given(repo: &Repo, book: &Value, task: &mut Value, args: &Args, words: &s
     let caller = repo.caller;
     not_to_match(book, &args.like.join(" "))?;
     let real = flow(task).needs == "picture" && wants_real(book, task) && !args.flat;
-    let sent = |file: &Path| file.components().any(|part| part.as_os_str() == "attachments");
+    // The harness's own copy of what a task has to match is that picture still. A photo's copy is not.
+    let theirs: Vec<PathBuf> = book.list("tasks").iter().flat_map(matched).filter_map(|each| Path::new(each).canonicalize().ok()).collect();
+    let sent = |file: &Path| file.components().any(|part| part.as_os_str() == "attachments") || theirs.iter().any(|each| each == file);
     if real && args.like.iter().any(|name| !sent(&resolve(caller, name))) {
         return stop(format!("Nothing saved. {WANT_PHOTO}"));
     }
