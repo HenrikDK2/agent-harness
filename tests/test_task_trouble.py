@@ -557,6 +557,59 @@ class TroubleTests(TaskCase):
         self.task("done", "1", "Song", "content/song.txt", cwd=slot, who="w1")
         self.assertEqual(len(self.one()["landed"]), 1)
 
+    def test_odd_names_survive_a_done_that_was_killed(self):
+        odd = ["a b'c.txt", "[x]*.txt", "n\udcff.txt", "two\nlines.txt"]  # The third is not UTF-8.
+        for name in odd:
+            self.write(f"content/{name}", "old\n")
+        self.write("content/x", "the user's\n")  # What [x]* would match as a pattern.
+        self.git("add", ".")
+        self.git("commit", "-qm", "content")
+        self.config('check = "while [ ! -e ../go ]; do sleep 0.1; done"\ndirect = ["content/"]\n')
+        self.task("add", "Change a")
+        slot = self.begin()
+        for name in odd:
+            self.write(f"content/{name}", "new\n")
+            self.write(name, "copy\n", slot)
+        self.write("content/x", "a draft of the user\n")
+        done = ("done", "1", "x", *(f"content/{name}" for name in odd), "--others")
+        run = self.background(*done, cwd=slot, who="w1")
+        notes = lambda: [note.read_text().split("\n") for note in (self.repo / ".git/agent/logs").glob("running-1-*")]
+        self.until(lambda: any(len(note) > 1 and note[1] for note in notes()) or run.poll() is not None)
+        self.assertIsNone(run.poll(), run.poll() is not None and run.communicate())
+        check, own = (int(line.split()[0]) for line in notes()[0][:2])
+        os.kill(own, signal.SIGKILL)  # The `done` itself: nothing of it can tidy up.
+        os.killpg(check, signal.SIGKILL)
+        run.communicate()
+        self.write("go", "", slot.parent)
+        while "already running" in self.task(*done, cwd=slot, who="w1", code=None):  # What was killed may still hold on for a moment.
+            pass
+        for name in odd:
+            self.assertEqual(self.git("show", f"main:content/{name}"), "new\n", name)
+            self.assertEqual(self.git("show", f"main:{name}"), "copy\n", name)
+        self.assertEqual((self.repo / "content/x").read_text(), "a draft of the user\n")
+        self.assertEqual(self.git("status", "--porcelain"), " M content/x\n")
+
+    def test_a_link_on_the_way_is_never_written_through(self):
+        self.write("content/dir/file", "old\n")
+        self.git("add", ".")
+        self.git("commit", "-qm", "content")
+        self.task("add", "Change a")
+        slot = self.begin()
+        self.write("content/dir/file", "new\n")
+        self.write("outside/file", "nobody's to change\n", self.repo.parent)
+        (slot / "content/dir/file").unlink()
+        (slot / "content/dir").rmdir()
+        (slot / "content/dir").symlink_to(self.repo.parent / "outside")
+        self.assertIn("content/dir in your copy is a link", self.task("done", "1", "x", "content/dir/file", cwd=slot, who="w1", code=1))
+        self.assertEqual((self.repo.parent / "outside/file").read_text(), "nobody's to change\n")
+        self.assertEqual((self.repo / "content/dir/file").read_text(), "new\n")
+        (slot / "content/dir").unlink()
+        self.git("checkout", "-q", "HEAD~1", "--", "content/dir", cwd=slot)
+        (self.repo / "content/alias").symlink_to("dir/file")  # A link that is itself the file lands as one.
+        self.task("done", "1", "x", "content/dir/file", "content/alias", cwd=slot, who="w1")
+        self.assertIn("120000", self.git("ls-tree", "main", "content/alias"))
+        self.assertEqual(self.git("show", "main:content/dir/file"), "new\n")
+
     def test_proofs_in_main_do_not_stop_each_other(self):
         self.task("add", "Make a button")
         self.task("add", "Another unrelated wish")

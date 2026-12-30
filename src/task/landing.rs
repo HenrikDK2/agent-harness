@@ -11,7 +11,7 @@ use std::process::Output;
 
 use super::checks::{check, checking_files, fingerprint, remark, rewritten, rules_changed, take_proof, tell_made, wait_for_repair};
 use super::copies::{
-    behind_link, conflicts, fresh_submodules, git_given, git_ok, git_said, ignored, marked, origin, put_back, release, set_apart, submodules, unfinished, unused,
+    behind_link, conflicts, fresh_submodules, git_given, git_ok, git_said, ignored, marked, no_link_on_the_way, origin, put_back, release, set_apart, submodules, unfinished, unused,
     with_live_files, within,
 };
 use super::repo::{
@@ -648,6 +648,7 @@ fn attempt(repo: &Repo, task: &mut Value, path: &Path, message: &str, live: &[St
             ));
         }
     }
+    no_link_on_the_way(repo, path, live)?;
     wait_for_people(repo, task, message, live, &files, false)?;
     let tried = with_live_files(repo, path, live, || {
         let mixed = leave_out_earlier(repo, task, path, live)?;
@@ -898,7 +899,8 @@ pub fn forward(repo: &Repo, path: &Path, commit: &str, base: &str, ready: &[Stri
         let line = git(caller, &["ls-tree", commit, "--", name], path)?;
         let mut words = line.split_whitespace();
         let entry = match (words.next(), words.nth(1)) {
-            (Some(mode), Some(object)) => json!([mode, object]),
+            // A folder where a file was: the file is gone.
+            (Some(mode), Some(object)) if mode != "040000" => json!([mode, object]),
             _ => json!(["", ""]),
         };
         changes.insert(name.clone(), entry);

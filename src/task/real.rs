@@ -4,13 +4,12 @@
 use regex::Regex;
 use serde_json::{json, Map, Value};
 use std::fs;
-use std::io;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Stdio};
 
 use super::checks::{keep_pictures, IMAGE};
 use super::repo::{find, path as named, sha1, text, Fields, Repo};
+use super::web;
 use super::workflows::flow;
 use super::{stop, Args, Caller, Error, Result};
 
@@ -191,91 +190,35 @@ fn kind_of(path: &Path) -> &'static str {
     }
 }
 
-/// `%20` and the like.
-fn decoded(text: &str) -> Vec<u8> {
-    let bytes = text.as_bytes();
-    let (mut found, mut at) = (Vec::new(), 0);
-    while at < bytes.len() {
-        let code = (bytes[at] == b'%').then(|| text.get(at + 1..at + 3)).flatten().and_then(|hex| u8::from_str_radix(hex, 16).ok());
-        found.push(code.unwrap_or(bytes[at]));
-        at += if code.is_some() { 3 } else { 1 };
-    }
-    found
-}
-
-/// Wait for it, or for the signal to stop.
-fn finished(child: &mut Child) -> Result<()> {
-    let found = unsafe { libc::syscall(libc::SYS_pidfd_open, child.id() as libc::pid_t, 0) };
-    if found < 0 {
-        return Err(io::Error::last_os_error().into());
-    }
-    let ended = unsafe { OwnedFd::from_raw_fd(found as i32) };
-    let mut waited = [ended.as_raw_fd(), super::signal_fd()].map(|fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 });
-    loop {
-        if let Err(why) = super::stopped() {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(why);
-        }
-        if unsafe { libc::poll(waited.as_mut_ptr(), 2, -1) } > 0 && waited[0].revents != 0 {
-            return Ok(());
-        }
-    }
-}
-
-/// The picture at that address, kept with the project. The web is asked with `curl`, as this program speaks no TLS.
+/// The picture at that address, kept with the project.
 fn fetch(repo: &Repo, url: &str, name: &str) -> Result<PathBuf> {
-    let folder = repo.home.join("pictures");
-    let file_of = |kind: &str| -> Result<PathBuf> {
-        let Some(end) = kind.strip_prefix("image/") else {
-            return stop(format!("Nothing saved. That address gives {kind}, not a picture. Give the address of the picture itself."));
-        };
-        let end = end.replace("jpeg", "jpg");
-        Ok(folder.join(format!("{name}.{}", end.split('+').next().unwrap_or(""))))
-    };
-    if let Some(local) = url.strip_prefix("file://") {
+    let (kind, data) = if let Some(local) = url.strip_prefix("file://") {
         let local = local.strip_prefix("localhost").unwrap_or(local);
-        let source = PathBuf::from(<std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(decoded(local)));
-        let data = match fs::read(&source) {
-            Ok(data) => data,
-            Err(why) => return unfetched(why),
-        };
-        let file = file_of(kind_of(&source))?;
-        fs::create_dir_all(&folder)?;
-        fs::write(&file, data)?;
-        return Ok(file);
-    }
-    if !url.contains("://") {
-        return unfetched(format!("unknown url type: {url:?}"));
-    }
-    fs::create_dir_all(&folder)?;
-    let part = folder.join(format!("{name}.part"));
-    let mut curl = repo.caller.command("curl");
-    curl.args(["-sSfL", "--proto", "=http,https,ftp", "--connect-timeout", "30", "--speed-time", "30", "--speed-limit", "1", "--max-filesize", "30000000"])
-        .args(["-A", "Mozilla/5.0 (compatible; agent-task)", "-w", "%{content_type}", "-o"])
-        .arg(&part)
-        .args(["--", url])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut child = match curl.spawn() {
-        Ok(child) => child,
-        Err(why) => return unfetched(format!("curl: {why}")),
-    };
-    let done = finished(&mut child).and_then(|()| Ok(child.wait_with_output()?));
-    let fetched = done.and_then(|done| {
-        if !done.status.success() {
-            return unfetched(String::from_utf8_lossy(&done.stderr).trim());
+        let source = PathBuf::from(<std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(web::decoded(local)));
+        let mut data = Vec::new();
+        if let Err(why) = fs::File::open(&source).and_then(|file| file.take(web::LIMIT + 1).read_to_end(&mut data)) {
+            return unfetched(why);
         }
-        let kind = String::from_utf8_lossy(&done.stdout).split(';').next().unwrap_or("").trim().to_ascii_lowercase();
-        let file = file_of(&kind)?;
-        fs::rename(&part, &file)?;
-        Ok(file)
-    });
-    if fetched.is_err() {
-        let _ = fs::remove_file(&part);
+        (kind_of(&source).to_string(), data)
+    } else {
+        match web::get(repo.caller, url) {
+            Ok(found) => found,
+            Err(Error::Fault(why)) => return unfetched(why),
+            Err(other) => return Err(other),
+        }
+    };
+    if data.len() as u64 > web::LIMIT {
+        return stop("Nothing saved. That picture is over 30 MB. Take a smaller one.");
     }
-    fetched
+    let Some(end) = kind.strip_prefix("image/") else {
+        return stop(format!("Nothing saved. That address gives {kind}, not a picture. Give the address of the picture itself."));
+    };
+    let folder = repo.home.join("pictures");
+    let end = end.replace("jpeg", "jpg");
+    let file = folder.join(format!("{name}.{}", end.split('+').next().unwrap_or("")));
+    fs::create_dir_all(&folder)?;
+    fs::write(&file, data)?;
+    Ok(file)
 }
 
 /// Nobody makes a coast who cannot make a stone. Until one thing was accepted as real, only the first task that draws
