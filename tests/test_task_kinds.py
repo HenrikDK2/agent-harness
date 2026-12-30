@@ -332,6 +332,16 @@ class Kinds(TaskCase):
         self.verdict(2, "yes")
         self.assertIn("Add those not on the list yet", self.task())
 
+    def test_a_proof_that_reads_the_scratch_folder_is_no_answer(self):
+        self.task("add", "Which way is faster", "--as", "answer")
+        slot = self.begin()
+        scratch = slot.parent / f"scratch-{slot.name}"
+        self.write("try.sh", "echo 4\n", scratch)
+        self.task("proof", "1", f"sh {scratch}/try.sh", cwd=slot, who="w1", code=None)
+        self.assertIn("deleted when you hand in", self.task("done", "1", "The first", cwd=slot, who="w1", code=1))
+        self.task("proof", "1", "echo 4", cwd=slot, who="w1", code=None)
+        self.task("done", "1", "The first", cwd=slot, who="w1")
+
     def test_no_general_advice_against_the_stages(self):
         self.task("add", "A page", "--as", "screen")
         self.assertNotIn("every sentence", self.task("start", "1", who="w1"))

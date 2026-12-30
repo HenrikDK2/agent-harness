@@ -404,6 +404,10 @@ def done(repo, args):
             there = [each["words"][0] for each in book["tasks"] if each["state"] != "dropped"]
         if missing := [wish for wish in re.findall(r'agent task add +"([^"]+)"', message) if not any(same_wish(wish, each) for each in there)]:
             raise Stop("These tasks are only written down, not added. Run their lines, then `done` again:\n" + "\n".join(f"  {short(each, 100)}" for each in missing[:10]))
+    scratch = repo.scratch(task["slot"]).name
+    if flow(task)["result"] == "words" and re.search(rf"\b{scratch}\b", task["proof"] or ""):  # The judge could not run it.
+        raise Stop("Your proof reads your scratch folder, which is deleted when you hand in. Write what it needs into the command itself, or put it in your copy. "
+                   f'Then: agent task proof {args.id} "COMMAND", and `done` again.')
     if look_first(task) and flow(task)["stages"] and not task["proof"]:
         raise Stop(f'The judge has to see it. Give a command that makes pictures of it and prints their paths: agent task proof {args.id} "COMMAND"')
     if (repo.config["queue"] and not look_first(task) or flow(task)["stages"] and look_first(task)) and task["proof"] and not task.get("proven"):  # It would stop the others in the same build.
