@@ -1,5 +1,6 @@
 """The ways a real trial broke the rules, tried as an app runs commands: the hook gets the JSON, and what it answers is run."""
 
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -431,6 +432,50 @@ class BrokenInto(TaskCase):
                   " && echo y >> a.txt && git stash -q && git stash pop -q && git commit -qam y && git rebase -q main && git merge -q topic"
                   " && git log --oneline && git diff HEAD~1 && git stash pop -q && test -z \"$(git stash list)\"", who="w")
         self.assertEqual((self.git("show", "side:b.txt"), self.git("show", "side:new")), ("two\n", "x\n"))
+
+    def test_a_room_is_shown_only_the_files_of_its_own_copy(self):
+        self.write("same.txt", "needle apple 000\n")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "needle")
+        written = os.stat(self.repo / "same.txt")
+        self.does(f"{AGENT} task")
+        places = {"apple": ("m", self.repo)}
+        for key, who, word in ((1, "w", "berry"), (2, "v", "cedar")):
+            self.task("add", f"Fix {word}")
+            self.does(f"{AGENT} task start {key}", who=who)
+            places[word] = who, self.env_cache() / str(key)
+        for word, (_, top) in places.items():
+            self.write(f"only-{word}.txt", f"needle {word}\n", top)
+
+        def look(word, turn):
+            who, top = places[word]
+            # Another text in each copy and each turn, but of the same size and the same time.
+            self.write("same.txt", f"needle {word} {turn:03}\n", top)
+            os.utime(top / "same.txt", ns=(written.st_atime_ns, written.st_mtime_ns))
+            others = " ".join(f"-e {other}" for other in places if other != word)
+            said = self.does(f"cd {top} && stat -Lc 'room %i' /proc/self/ns/mnt; {AGENT} find needle; {AGENT} read same.txt; {AGENT} files; {AGENT} find {others} || echo none", who=who)
+            self.assertEqual(said.count(f"needle {word} {turn:03}\n"), 2, said)
+            self.assertIn(f"@ only-{word}.txt\n", said)
+            self.assertIn(f"\nonly-{word}.txt\n", said)
+            for other in places:
+                self.assertTrue(other == word or other not in said, said)
+            return re.search(r"room (\d+)", said)[1]
+
+        # The kernel gives the number of an ended room to a later one: until that was so for rooms of different copies.
+        held, again = {}, 0
+        with ThreadPoolExecutor(3) as pool:
+            for turn in range(1, 60):
+                words = [*places][turn % 3:] + [*places][:turn % 3]
+                for word, room in zip(words, pool.map(look, words, [turn] * 3)):
+                    again += held.get(room, word) != word
+                    held[room] = word
+                if turn >= 6 and again >= 5:
+                    break
+        self.assertGreaterEqual(again, 1, "no number was used again")
+        # It was the daemon that answered: it watches the folder of each.
+        watched = "".join(file.read_text() for daemon in self.daemons() for file in Path(f"/proc/{daemon}/fdinfo").iterdir())
+        for _, top in places.values():
+            self.assertIn(f" ino:{top.stat().st_ino:x} ", watched)
 
     def test_a_socket_of_ones_own_does_not_answer_for_the_daemon(self):
         self.does(f"{AGENT} task")

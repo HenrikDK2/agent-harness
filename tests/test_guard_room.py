@@ -3,6 +3,7 @@
 import json
 from pathlib import Path
 import re
+import socket
 import subprocess
 import time
 import unittest
@@ -128,6 +129,39 @@ class Guarded(TaskCase):
             self.assertIn("is not deleted or moved", said.stdout + said.stderr, body)
         said = patch("*** Update File: .agent.toml\n@@")
         self.assertNotIn("is not deleted or moved", said.stdout + said.stderr)
+
+    def test_a_session_in_another_projects_copy_keeps_every_bound_whatever_the_daemon_says(self):
+        other = Path(self.tmp.name) / "other"
+        subprocess.run(["git", "clone", "-q", self.repo, other], env=self.env, check=True)
+        self.task("init", cwd=other)
+        copies = {}
+        for top in (self.repo, other):
+            self.task("add", "Mend it", "--as", "fix", cwd=top)
+            said = self.task("start", str(len(json.loads((top / ".git/agent/tasks.json").read_text())["tasks"])), cwd=top, who="w")
+            copies[top] = Path(re.search(rf"{re.escape(self.env['XDG_CACHE_HOME'])}/agent-harness/[^/\s]+/\d+", said)[0])
+        # One that listens in the daemon's place, as a daemon of another version would, and lets everything through.
+        place = Path(self.env["XDG_CACHE_HOME"]) / "agent-harness/daemon.sock"
+        place.unlink(missing_ok=True)
+        server = socket.socket(socket.AF_UNIX)
+        self.addCleanup(server.close)
+        server.bind(str(place))
+        server.listen(50)
+        server.setblocking(False)
+        for own, foreign in ((self.repo, other), (other, self.repo)):
+            session, copy = f"of {own.name}", copies[foreign]
+            hook = lambda tool, **what: self.guard({"tool_name": tool, "tool_input": what, "session_id": session, "cwd": str(copy), "permission_mode": "bypassPermissions"})
+            self.assertIn(f"{own}/.git", self.added(self.claude("true", session_id=session, cwd=str(own))))
+            self.assertRegex(self.added(hook("Bash", command="echo x > a.txt")), rf" room run '?{re.escape(str(foreign))}/\.git")
+            for command in ("cat a.txt", "grep one a.txt", f"cd {own} && head a.txt", f"git -C {own} reset --hard && sed -n 1p a.txt", "git push --force"):
+                said = hook("Bash", command=command)
+                self.assertEqual((said.returncode, said.stdout), (2, ""), command)
+            for top in (own, foreign):
+                for said in (hook("Edit", file_path=str(top / "a.txt")), hook("Write", file_path=str(top / "new")), hook("apply_patch", command=f"*** Begin Patch\n*** Update File: {top}/a.txt\n*** End Patch")):
+                    self.assertEqual(said.returncode, 2, top)
+                    self.assertIn("the user's own checkout", said.stderr)
+            self.assertEqual(hook("Edit", file_path=str(copy / "a.txt")).returncode, 0)
+        with self.assertRaises(BlockingIOError):
+            server.accept()  # Nobody asked it.
 
     def test_what_codex_refuses_by_itself_stays_refused(self):
         # As Codex 0.180.0 did it in a real run outside a project, the same with `never` and with T3's full access.
