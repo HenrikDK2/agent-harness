@@ -8,8 +8,8 @@ Work:
 - Must it look real? Photos say how real (material, light, edges, wear, shadow), never drawings, renders or our older pictures. The shape is what the task says.
 - Start from the closest thing in the project that looks right, and look at it bare beside any picture, same side. Outline wrong? Remove its details and make the outline anew, never cover it with corrections.
 - Rounds take about a minute, largest difference first: draw clearly different variants on ONE sheet beside any picture; go on with the closest. Parts that don't touch change at once; join their best.
-- An outline to be matched: the computer sorts first. Score 40 to 100 value sets, outline only, against the picture's, a minute at most, and put the best 8 that clearly differ on the sheet. The score sorts, your eye chooses.
-- For the look, or with nothing to match, draw 12 to 16 small ones in the views that matter, then 6 to 8 finer, larger ones around the best, then all views once.
+- For an outline, draw 6 to 8 clearly different ones. Do all variants look alike, and still not like the picture? Then the difference lies in something you do not vary. Name it, and vary that.
+- For the look, draw 12 to 16 small ones in the views that matter, then 6 to 8 finer, larger ones around the best, then all views once.
 - Is a detail too small to see? Show fewer, or two sheets. Over 5 s to draw one? Speed that up first. Use a small file of its own; open the whole once, at the end.
 - Two rounds and not clearly closer? Change the start or tool, not the values. A new way may look worse at first: judge its large form. Fails too? `stuck` with each try and its look. Never force it with more pieces or hand corrections.
 - No tool here can make it well and cheaply? Make nothing: `stuck` with "TOOL MISSING: what it must be able to do, what you tried, what each cost". That tool is made first, then this goes on with it.
