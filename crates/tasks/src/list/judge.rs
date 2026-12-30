@@ -6,6 +6,7 @@ use std::collections::HashSet;
 use serde_json::{json, Value};
 
 use super::builder::start_builder;
+use super::give_back::{tool_described, tool_first, tool_missing};
 use super::copies::tail;
 use super::real::shown as pictures_of;
 use super::repo::{beside, dearest, event, find, find_mut, first_in_line, follow, git_fine, me, model, now, quote, short, unopened, Fields, Repo, PAGE};
@@ -144,6 +145,7 @@ pub fn judge(repo: &Repo, args: &Args) -> Result<()> {
             "You are the last one who looks before the user does. Be their critic, and open the proof. Then, once per task:\n\
              \x20 agent task judge ID yes --checked \"everything you looked at\"\n\
              \x20 agent task judge ID no \"issue\" \"issue\" \"issue\" --checked \"everything you looked at\"\n\
+             No tool here can make it well and cheaply? One issue: \"TOOL MISSING: what it must be able to do, what was tried, what it cost\". Brute force counts, good look or not.\n\
              Not an issue: taste, extra wishes, and problems that were there before.",
         );
     }
@@ -248,9 +250,14 @@ fn answer(repo: &Repo, book: &mut Value, id: i64, args: &Args) -> Result<Option<
     if !unseen.is_empty() {
         return stop(format!("You did not look at these. Open each one, put them beside each other, and only then answer:\n  {}", unseen.join("\n  ")));
     }
-    let mut issues: Vec<String> = args.issues.iter().map(|issue| issue.trim()).filter(|issue| !issue.is_empty()).map(String::from).collect();
+    let issues: Vec<String> = args.issues.iter().map(|issue| issue.trim()).filter(|issue| !issue.is_empty()).map(String::from).collect();
     if (verdict == "no") == issues.is_empty() {
         return stop("`no` needs every issue, each in its own quotes. `yes` takes none: with an open issue it is a no.");
+    }
+    // What no tool here can do is not for the next worker to repair: its tool is made first.
+    let (missing, mut issues): (Vec<String>, Vec<String>) = issues.into_iter().partition(|issue| tool_missing(issue));
+    for each in &missing {
+        tool_described(each)?;
     }
     let stages: Vec<&str> = flow(&task).stages.iter().map(|(name, _)| name.as_str()).collect();
     let is_wish = |issue: &String| issue.get(..5).is_some_and(|start| start.eq_ignore_ascii_case("wish:"));
@@ -332,10 +339,14 @@ fn answer(repo: &Repo, book: &mut Value, id: i64, args: &Args) -> Result<Option<
             task["closed"] = now().into();
         }
     } else {
+        if missing.is_empty() {
             let failed = format!("the judge said: {}", issues.join("; "));
             task.list_mut("issues").push(issues.into());
-        if let Some(last) = task.list_mut("tries").last_mut() {
+            if let Some(last) = task.list_mut("tries").last_mut() {
                 last["failed"] = failed.into();
+            }
+        } else if !issues.is_empty() {
+            task.list_mut("issues").push(issues.into());
         }
             task["state"] = "open".into();
             task["see"] = "".into();
@@ -345,6 +356,9 @@ fn answer(repo: &Repo, book: &mut Value, id: i64, args: &Args) -> Result<Option<
     *find_mut(book, id)? = task;
     if first {
         first_in_line(book, id);
+    }
+    if !missing.is_empty() {
+        tool_first(book, id, &missing.join(" "))?;
     }
     page(repo, book)?;
     Ok(None)
