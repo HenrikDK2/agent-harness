@@ -11,12 +11,15 @@ use std::time::UNIX_EPOCH;
 use serde_json::{json, Map, Value};
 
 use super::repo::{self, now, Fields, Repo};
+use super::spent::spent;
 use super::{stop, usage, Args, Caller, Result};
 
 pub const NEVER_ASKS: &str = "run Codex without such questions (T3 Code with full access, or `codex -s danger-full-access -a never`)";
 const DAY: f64 = 24.0 * 3600.0;
 /// Seconds that one lead has to report a problem, before another is asked to.
 const HELD: f64 = 30.0 * 60.0;
+/// Tokens of text on one task: room for a last line. On Anima a task had 527 (middle value of 53).
+const QUIET_ENOUGH: usize = 100;
 const APPS: [(&str, &str); 3] = [("Claude", "Claude Code"), ("Codex", "Codex"), ("Google", "Google's app (agy)")];
 
 pub struct Problem {
@@ -137,6 +140,27 @@ pub fn builder_stopped(caller: &Caller, home: &Path, log: &Path) -> io::Result<(
     })
 }
 
+/// At the end of a try: what this worker wrote beside its commands. Said to it, and noted when it was more than a line.
+pub fn talked(repo: &Repo, task: &Value) {
+    let caller = repo.caller;
+    let began = task.list("tries").last().map(|last| last.num("at"));
+    // A file of another shape, or none. Nothing is guessed, and no task fails for it.
+    let Some(text) = began.and_then(|began| spent(repo::notes(caller).first()?, began).ok()) else { return };
+    if text <= QUIET_ENOUGH {
+        return;
+    }
+    caller.say(format!("You wrote about {text} tokens of text beside your commands on this task. Nobody reads it: write none from here on."));
+    let key = format!("{} {}.{}", repo::text(&repo.home), task.id(), task.list("tries").len());
+    let _ = noted(caller, |state| {
+        let talk = map(state, "talk");
+        talk.insert(key, json!([now(), text]));
+        let old: Vec<String> = talk.keys().take(talk.len().saturating_sub(20)).cloned().collect();
+        for each in old {
+            talk.shift_remove(&each);
+        }
+    });
+}
+
 /// What is really wrong now: a fixed key, a title, what it means for the user, and what they can do.
 pub fn problems(caller: &Caller) -> Vec<Problem> {
     let state = read(caller);
@@ -175,6 +199,17 @@ pub fn problems(caller: &Caller) -> Vec<Problem> {
     if state["cuts"].as_object().is_some_and(|homes| homes.values().any(often)) {
         add("builder", "Finished work gets stuck", "The part that checks and saves finished work stopped in the middle twice within a day. It starts again by itself, but work arrives late.",
             "Nothing to do but pass this on to whoever looks after the harness.".into());
+    }
+    let talk: Vec<i64> = state["talk"]
+        .as_object()
+        .into_iter()
+        .flat_map(|talk| talk.values())
+        .filter(|each| now() - each[0].as_f64().unwrap_or(0.0) < DAY)
+        .map(|each| each[1].as_i64().unwrap_or(0))
+        .collect();
+    if talk.len() > 2 {
+        let wrong = format!("In {} tasks within a day, workers wrote about {} tokens of text beside their commands. Nobody reads it, and it uses up your limits.", talk.len(), talk.iter().sum::<i64>());
+        add("talk", "Agents write text nobody reads", &wrong, "Nothing to do but pass this on to whoever looks after the harness. Workers are told to write only commands, and each is told when it did not. No app can forbid it.".into());
     }
     if let Some(crashes) = state["crashes"].as_object().filter(|crashes| !crashes.is_empty()) {
         let now = version(caller);
@@ -219,7 +254,8 @@ pub fn step(repo: &Repo, who: &str) -> io::Result<Option<String>> {
             // It went away, so next time it is news.
             if gone && (said.is_empty() || said == place(&key)) {
                 map(state, "claims").shift_remove(&key);
-                if key != "codex-asks" {
+                // Talk is told once: a quiet day does not cure it.
+                if key != "codex-asks" && key != "talk" {
                     map(state, "told").shift_remove(&key);
                 }
             }

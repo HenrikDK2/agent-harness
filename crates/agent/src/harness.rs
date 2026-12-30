@@ -14,7 +14,7 @@ commands:
   agent harness guard
   agent harness check [DIR]
   agent harness doctor
-  agent harness hooks                                       put the hooks into Claude Code
+  agent harness hooks                                       set up the apps: hooks, settings, skills, rules
 ";
 
 /// `args` as `agent` got them, from "harness" on.
@@ -76,8 +76,9 @@ fn on_path(name: &str) -> Option<PathBuf> {
 
 fn doctor() -> i32 {
     let root = program().parent().and_then(Path::parent).map(Path::to_path_buf).unwrap_or_default();
-    let rules = root.join("AGENTS.md").is_file();
-    let runs = may_run(&root.join("bin/agent"));
+    // Beside the program in the repository, else where `hooks` put them.
+    let rules = [&root, &hooks::folder()].iter().any(|folder| folder.join("AGENTS.md").is_file());
+    let runs = may_run(&program());
     println!("harness root: {}", root.display());
     println!("AGENTS.md:    {}", if rules { "ok" } else { "MISSING" });
     println!("bin/agent:    {}", if runs { "ok" } else { "NOT EXECUTABLE" });

@@ -17,7 +17,24 @@ Minimal rules, cache hygiene, and bounded lookup CLI for coding agents.
 curl -fsSL https://raw.githubusercontent.com/HenrikDK2/agent-harness/main/cloud-setup.sh | sh
 ```
 
-It downloads that file from the latest release, checks its sha256, puts it at `~/.local/bin/agent` and runs `agent harness hooks`. On the computer where the harness is worked on, `tests/ship` builds it with nix (`package.nix`), releases it and makes it live.
+It downloads that file from the latest release, checks its sha256, puts it at `~/.local/bin/agent` and runs `agent harness hooks`. That one command sets up every app from what the program carries: the hooks, Claude's settings (yours stay), the skills and the rules in `CLAUDE.md`, `GEMINI.md` and Codex's `AGENTS.md`. In a container that has the program, it is all that is needed.
+
+On the computer where the harness is worked on, `tests/ship` tests the last commit with a quick build, builds the optimized program once, releases it and makes it live. A NixOS config that installs the harness from its flake input builds the program like this, which works with the older sources too:
+
+```nix
+  harnessSrc = inputs.agent-harness;
+  # The source with the program built into it as bin/agent. An older source has a bin/agent of its own.
+  harness =
+    if !builtins.pathExists "${harnessSrc}/package.nix" then harnessSrc
+    else pkgs.runCommand "agent-harness" { } ''
+      cp -r ${harnessSrc} $out
+      chmod -R u+w $out
+      mkdir -p $out/bin
+      cp ${(import "${harnessSrc}/package.nix" { inherit pkgs; }).program}/bin/agent $out/bin/agent
+    '';
+```
+
+and uses `${harness}` for `bin/agent` and for `xdg.configFile."agent-harness".source`.
 
 ## Quick usage
 

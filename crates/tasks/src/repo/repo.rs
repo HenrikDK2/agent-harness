@@ -792,7 +792,6 @@ pub fn first_in_line(book: &mut Value, id: i64) {
     }
 }
 
-/// The unfinished tasks that must come before this one.
 /// The parts of the project and their rules, as the research of a new one wrote them.
 pub const PAGE: &str = "ARCHITECTURE.md";
 
@@ -808,11 +807,23 @@ pub fn research_first(book: &Value, task: &Value) -> Result<Option<i64>> {
     Ok(writes.then(|| research.id()))
 }
 
+/// The plan that added this task, while it is not accepted. Most plans are sent back, so work begun before that is often thrown away.
+/// A dropped plan holds nothing back: the lead hears which tasks it left.
+pub fn unjudged_plan(book: &Value, task: &Value) -> Result<Option<i64>> {
+    if !task.is("planned_by") {
+        return Ok(None);
+    }
+    let plan = task.int("planned_by");
+    Ok((!matches!(find(book, plan)?.str("state"), "accepted" | "dropped")).then_some(plan))
+}
+
+/// The unfinished tasks that must come before this one: its parts, those the manager put before it, and the plan that added it.
 /// A repair of the way of working waits for its parts alone, as all other work meets its fault until it is done.
 pub fn waits_for(book: &Value, task: &Value) -> Result<Vec<i64>> {
     let fault = task.is("fault");
     let mut before: Vec<i64> = Vec::new();
     if !fault {
+        before.extend(unjudged_plan(book, task)?);
         before.extend(task.list("behind").iter().filter_map(Value::as_i64));
         before.extend(super::real::proves(book, task)?);
         before.extend(research_first(book, task)?);
@@ -1054,7 +1065,7 @@ fn civil(days: i64) -> (i64, i64, i64) {
     (year + era * 400 + i64::from(month <= 2), month, day)
 }
 
-fn days(year: i64, month: i64, day: i64) -> i64 {
+pub fn days(year: i64, month: i64, day: i64) -> i64 {
     let year = year - i64::from(month <= 2);
     let era = year.div_euclid(400);
     let of_era = year - era * 400;

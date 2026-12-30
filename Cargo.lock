@@ -71,6 +71,7 @@ dependencies = [
  "libc",
  "memchr",
  "regex",
+ "serde_json",
 ]
 
 [[package]]

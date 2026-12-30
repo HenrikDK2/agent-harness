@@ -30,6 +30,8 @@ pub mod repo;
 pub mod results;
 #[path = "list/setup.rs"]
 pub mod setup;
+#[path = "list/spent.rs"]
+pub mod spent;
 #[path = "list/usage.rs"]
 pub mod usage;
 #[path = "work/web.rs"]

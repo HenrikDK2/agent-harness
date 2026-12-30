@@ -1,4 +1,5 @@
-//! Puts the hooks into the settings of the apps: the guard, and no way to the user's screen (see `agent harness hooks`).
+//! Sets up the apps (see `agent harness hooks`): the hooks with the guard and no way to the user's screen, Claude's
+//! settings, the skills and the rules. All of it is in the program, so a machine needs nothing else.
 
 use crate::guard;
 use crate::json::{self, Value};
@@ -11,6 +12,17 @@ const NO_SCREEN: &str = r#"[ -z "$CLAUDE_ENV_FILE" ] || echo "unset DISPLAY WAYL
 
 /// The line that Codex was asked to trust: it never changes.
 const GUARD: &str = "agent harness guard";
+
+const RULES: &str = include_str!("../../../../AGENTS.md");
+/// Every folder of `skills/` (a test holds that none is missing).
+const SKILLS: [(&str, &str); 3] = [
+    ("goal-prompt", include_str!("../../../../skills/goal-prompt/SKILL.md")),
+    ("grill-me", include_str!("../../../../skills/grill-me/SKILL.md")),
+    ("handoff", include_str!("../../../../skills/handoff/SKILL.md")),
+];
+/// Claude's settings, where the user has said nothing about it.
+const SETTINGS: &str = r#"{"skillListingMaxDescChars": 120, "disableClaudeAiConnectors": true, "enableArtifact": false, "enableWorkflows": false,
+"attribution": {"commit": "", "pr": ""}, "autoCompactWindow": 400000, "env": {"CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH": "2"}}"#;
 
 /// Nothing: the reason is said.
 type Done = Option<()>;
@@ -125,6 +137,7 @@ fn claude(command: &str) -> Done {
         return Some(());
     }
     let mut settings = read(&file)?;
+    add(&mut settings, &json::parse(SETTINGS.as_bytes()).expect("written above"));
     let mut hooks = Value::Obj(Vec::new());
     match settings.get("hooks") {
         Some(Value::Obj(events)) => {
@@ -168,9 +181,105 @@ fn claude(command: &str) -> Done {
     write(&file, &settings)
 }
 
-/// Put the hooks into the settings of the apps. What others put there stays, and what an older version put there goes.
+/// What is not there yet is added. What the user said stays.
+fn add(into: &mut Value, ours: &Value) {
+    let (Value::Obj(into), Value::Obj(ours)) = (into, ours) else { return };
+    for (name, value) in ours {
+        match into.iter_mut().find(|(held, _)| held == name) {
+            Some((_, held)) => add(held, value),
+            None => into.push((name.clone(), value.clone())),
+        }
+    }
+}
+
+/// In one step, so no app reads half of it. A file that was there keeps its rights.
+fn put(file: &Path, text: &str) -> Done {
+    let mut name = file.file_name().unwrap_or_default().to_os_string();
+    name.push(".new");
+    let new = file.with_file_name(name);
+    let done = file.parent().map_or(Ok(()), fs::create_dir_all).and_then(|()| fs::write(&new, text)).and_then(|()| {
+        if let Ok(about) = fs::metadata(file) {
+            fs::set_permissions(&new, about.permissions())?;
+        }
+        fs::rename(&new, file)
+    });
+    told(file, done)
+}
+
+/// Where the harness keeps what the apps read.
+pub fn folder() -> PathBuf {
+    let config = std::env::var_os("XDG_CONFIG_HOME").filter(|at| !at.is_empty()).map_or_else(|| guard::home().join(".config"), PathBuf::from);
+    config.join("agent-harness")
+}
+
+/// The rules and skills in the harness's folder, and a link to each skill where the apps look. A folder that is a link is
+/// looked after by someone else (Nix, `tests/ship`), and what the user has under the name of a skill stays.
+fn skills(harness: &Path) -> Done {
+    if !harness.is_symlink() {
+        let files = SKILLS.iter().map(|(name, text)| (harness.join("skills").join(name).join("SKILL.md"), *text));
+        for (file, text) in files.chain([(harness.join("AGENTS.md"), RULES)]) {
+            if !fs::read(&file).is_ok_and(|held| held == text.as_bytes()) {
+                put(&file, text)?;
+            }
+        }
+    }
+    for apps in [".agents/skills", ".claude/skills", ".gemini/config/skills"] {
+        let apps = guard::home().join(apps);
+        told(&apps, fs::create_dir_all(&apps))?;
+        for (name, _) in SKILLS {
+            let (link, to) = (apps.join(name), harness.join("skills").join(name));
+            match fs::read_link(&link) {
+                // Ours from before, or one that leads nowhere.
+                Ok(old) if old != to && (old.starts_with(harness.join("skills")) || !link.exists()) => told(&link, fs::remove_file(&link))?,
+                Ok(_) => continue,
+                Err(_) if link.symlink_metadata().is_ok() => continue,
+                Err(_) => {}
+            }
+            if to.is_dir() {
+                told(&link, std::os::unix::fs::symlink(&to, &link))?;
+            }
+        }
+    }
+    Some(())
+}
+
+/// The rules in the file that an app reads for all projects, between two marks, beside what the user wrote there.
+/// A link is someone else's to write.
+fn rules(file: &Path) -> Done {
+    const BEGIN: &str = "<!-- agent-harness:begin -->";
+    const END: &str = "<!-- agent-harness:end -->";
+    let old = match fs::symlink_metadata(file) {
+        Ok(about) if !about.is_file() => return Some(()),
+        Ok(_) => told(file, fs::read_to_string(file))?,
+        Err(why) if why.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(why) => return told(file, Err(why)),
+    };
+    let block = format!("{BEGIN}\n{}\n{END}\n", RULES.trim());
+    let new = match old.split_once(BEGIN).and_then(|(head, tail)| Some((head, tail.split_once(END)?.1))) {
+        Some((head, rest)) => {
+            let gap = if head.trim().is_empty() { "" } else { "\n\n" };
+            format!("{}{gap}{block}{}", head.trim_end(), rest.trim_start_matches('\n'))
+        }
+        None if !old.trim().is_empty() => format!("{}\n\n{block}", old.trim_end()),
+        None => block,
+    };
+    if new == old {
+        return Some(());
+    }
+    put(file, &new)
+}
+
+/// Set up the apps. What others put there stays, and what an older version put there goes.
 pub fn install(command: &str) -> i32 {
     let codex = std::env::var_os("CODEX_HOME").filter(|at| !at.is_empty()).map_or_else(|| guard::home().join(".codex"), PathBuf::from);
-    let done = keep_off_the_screen(&codex.join("config.toml")).and_then(|()| guard_the_others(&codex)).and_then(|()| claude(command));
-    i32::from(done.is_none())
+    // In this order: an app gets its hooks where its folder is, and the skills make those of Claude and Gemini.
+    let done = [
+        skills(&folder()),
+        keep_off_the_screen(&codex.join("config.toml")).and_then(|()| guard_the_others(&codex)),
+        claude(command),
+        rules(&guard::home().join(".claude/CLAUDE.md")),
+        rules(&guard::home().join(".gemini/GEMINI.md")),
+        rules(&codex.join("AGENTS.md")),
+    ];
+    i32::from(done.contains(&None))
 }

@@ -8,7 +8,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use super::checks::{keep_pictures, IMAGE};
-use super::repo::{find, path as named, sha1, text, Fields, Repo};
+use super::repo::{find, path as named, sha1, text, Fields, Repo, unjudged_plan};
 use super::web;
 use super::workflows::flow;
 use super::{stop, Args, Caller, Error, Result};
@@ -230,6 +230,9 @@ pub fn proves(book: &Value, task: &Value) -> Result<Vec<i64>> {
         return Ok(Vec::new());
     }
     let waits = |each: &Value| -> Result<bool> {
+        if unjudged_plan(book, each)?.is_some() {
+            return Ok(true);
+        }
         for key in each.list("needs").iter().chain(each.list("behind")) {
             if !closed(find(book, key)?) {
                 return Ok(true);

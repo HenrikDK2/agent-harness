@@ -8,7 +8,27 @@ import tempfile
 import tomllib
 import unittest
 
-AGENT = str(Path(__file__).resolve().parent.parent / "bin/agent")
+ROOT = Path(__file__).resolve().parent.parent
+AGENT = str(ROOT / "bin/agent")
+RULES = f"<!-- agent-harness:begin -->\n{(ROOT / 'AGENTS.md').read_text().strip()}\n<!-- agent-harness:end -->\n"
+SKILLS = sorted(each.name for each in (ROOT / "skills").iterdir())
+SKILL_FOLDERS = (".agents/skills", ".claude/skills", ".gemini/config/skills")
+# What cloud-setup.sh wrote before the program did.
+SETTINGS = {"skillListingMaxDescChars": 120, "disableClaudeAiConnectors": True, "enableArtifact": False, "enableWorkflows": False,
+            "attribution": {"commit": "", "pr": ""}, "autoCompactWindow": 400000, "env": {"CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH": "2"}}
+NO_SCREEN = '[ -z "$CLAUDE_ENV_FILE" ] || echo "unset DISPLAY WAYLAND_DISPLAY" >> "$CLAUDE_ENV_FILE"'
+
+
+def hook(command):
+    return {"type": "command", "command": command, "timeout": 10}
+
+
+CLAUDE_HOOKS = {"PreToolUse": [{"hooks": [hook("agent harness guard")]}], "SessionStart": [{"hooks": [hook(NO_SCREEN)]}]}
+GEMINI_HOOKS = {"agent-harness": {"PreToolUse": [{"matcher": ".*", "hooks": [hook("agent harness guard")]}]}}
+
+
+def text(settings):
+    return json.dumps(settings, indent=2) + "\n"
 
 
 class Hooks(unittest.TestCase):
@@ -16,7 +36,7 @@ class Hooks(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.home = Path(self.tmp.name)
-        self.env = {**os.environ, "HOME": str(self.home), "CODEX_HOME": str(self.home / ".codex")}
+        self.env = {**{name: value for name, value in os.environ.items() if name != "XDG_CONFIG_HOME"}, "HOME": str(self.home), "CODEX_HOME": str(self.home / ".codex")}
 
     def install(self):
         run = subprocess.run([AGENT, "harness", "hooks"], env=self.env, capture_output=True, text=True)
@@ -80,19 +100,100 @@ class Hooks(unittest.TestCase):
         subprocess.run(["pkill", "-KILL", "-f", f"__daemon {self.home}/"])
         guard()
 
+    def there(self):
+        """All in the home: a file's text, or where a link leads."""
+        found = {}
+        for path in sorted(self.home.rglob("*")):
+            if path.is_symlink():
+                found[str(path.relative_to(self.home))] = f"-> {os.readlink(path)}"
+            elif path.is_file():
+                found[str(path.relative_to(self.home))] = path.read_text()
+        return found
+
+    def test_an_empty_home_gets_all_that_the_apps_read(self):
+        del self.env["CODEX_HOME"]
+        harness = ".config/agent-harness"
+        want = {
+            f"{harness}/AGENTS.md": (ROOT / "AGENTS.md").read_text(),
+            **{f"{harness}/skills/{name}/SKILL.md": (ROOT / "skills" / name / "SKILL.md").read_text() for name in SKILLS},
+            **{f"{folder}/{name}": f"-> {self.home}/{harness}/skills/{name}" for folder in SKILL_FOLDERS for name in SKILLS},
+            ".claude/settings.json": text({**SETTINGS, "hooks": CLAUDE_HOOKS}),
+            ".claude/CLAUDE.md": RULES,
+            ".gemini/GEMINI.md": RULES,
+            ".gemini/config/hooks.json": text(GEMINI_HOOKS),
+            ".codex/AGENTS.md": RULES,
+        }
+        self.install()
+        self.assertEqual(self.there(), want)
+        run = subprocess.run([AGENT, "harness", "doctor"], env=self.env, cwd=self.home, capture_output=True, text=True)
+        self.assertIn("AGENTS.md:    ok", run.stdout, run.stderr)
+        # Codex has a folder now, so the second run gives it its hook, as it did before the program.
+        self.install()
+        codex = self.there()
+        self.assertEqual({name: codex[name] for name in want}, want)
+        self.assertEqual(set(codex) - set(want), {".codex/hooks.json", ".codex/config.toml"})
+        self.install()
+        self.assertEqual(self.there(), codex)
+
+    def test_what_the_user_has_survives(self):
+        def write(name, what):
+            file = self.home / name
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text(what)
+        mine = {"hooks": [hook("mine")]}
+        write(".claude/settings.json", json.dumps({"model": "x", "autoCompactWindow": 1000, "attribution": {"pr": "me"}, "env": {"MINE": "1"},
+                                                   "permissions": {"deny": ["X"]}, "hooks": {"Stop": [mine]}}))
+        write(".claude/CLAUDE.md", "# Mine\n\nStay.\n")
+        write(".claude/skills/handoff/SKILL.md", "my own")
+        write(".codex/config.toml", 'model = "x"\n')
+        write(".codex/AGENTS.md", f"before\n\n<!-- agent-harness:begin -->\nold rules\n<!-- agent-harness:end -->\nafter\n")
+        write(".codex/hooks.json", json.dumps({"hooks": {"PreToolUse": [mine]}}))
+        write(".gemini/config/hooks.json", json.dumps({"mine": {"PreToolUse": []}}))
+        write("dotfiles/gemini.md", "linked\n")
+        (self.home / ".gemini/GEMINI.md").symlink_to(self.home / "dotfiles/gemini.md")
+        write("elsewhere/grill-me/SKILL.md", "another")
+        (self.home / ".agents/skills").mkdir(parents=True)
+        (self.home / ".agents/skills/grill-me").symlink_to(self.home / "elsewhere/grill-me")
+        (self.home / ".agents/skills/handoff").symlink_to(self.home / "gone")
+        for _ in range(2):
+            self.install()
+        now = self.there()
+        claude = json.loads(now[".claude/settings.json"])
+        self.assertEqual(claude, {**SETTINGS, "model": "x", "autoCompactWindow": 1000, "attribution": {"commit": "", "pr": "me"}, "env": {"MINE": "1", **SETTINGS["env"]},
+                                  "permissions": {"deny": ["X"]}, "hooks": {"Stop": [mine], **CLAUDE_HOOKS}})
+        self.assertEqual(list(claude)[:6], ["model", "autoCompactWindow", "attribution", "env", "permissions", "hooks"])
+        self.assertEqual(now[".claude/CLAUDE.md"], f"# Mine\n\nStay.\n\n{RULES}")
+        self.assertEqual(now[".codex/AGENTS.md"], f"before\n\n{RULES}after\n")
+        self.assertTrue(now[".codex/config.toml"].startswith('model = "x"\n'))
+        self.assertEqual(json.loads(now[".codex/hooks.json"])["hooks"]["PreToolUse"], [mine, {"hooks": [hook("agent harness guard")]}])
+        self.assertEqual(json.loads(now[".gemini/config/hooks.json"]), {"mine": {"PreToolUse": []}, **GEMINI_HOOKS})
+        self.assertEqual((now[".gemini/GEMINI.md"], now["dotfiles/gemini.md"]), (f"-> {self.home}/dotfiles/gemini.md", "linked\n"))
+        self.assertEqual(now[".claude/skills/handoff/SKILL.md"], "my own")
+        self.assertEqual(now[".agents/skills/grill-me"], f"-> {self.home}/elsewhere/grill-me")
+        self.assertEqual(now[".agents/skills/handoff"], f"-> {self.home}/.config/agent-harness/skills/handoff")
+
+    def test_a_harness_folder_that_is_a_link_is_not_written(self):
+        managed = self.home / "store"
+        (managed / "skills/handoff").mkdir(parents=True)
+        (self.home / ".config").mkdir()
+        (self.home / ".config/agent-harness").symlink_to(managed)
+        self.install()
+        self.assertEqual(sorted(str(each.relative_to(managed)) for each in managed.rglob("*")), ["skills", "skills/handoff"])
+        self.assertEqual(os.listdir(self.home / ".claude/skills"), ["handoff"])  # No link that leads nowhere.
+
     def test_the_hooks_leave_others_alone(self):
         file = self.home / ".claude/settings.json"
         file.parent.mkdir()
         mine = {"hooks": [{"type": "command", "command": "mine"}]}
         old = lambda command: {"hooks": [{"type": "command", "command": command}]}
         file.write_text(json.dumps({"model": "x", "hooks": {"Stop": [mine, old("agent harness said || exit 0")], "SessionStart": [old("agent harness sync")]}}))
-        for _ in range(2):
-            self.install()
+        self.install()
+        self.assertEqual(os.listdir(self.home / ".codex"), ["AGENTS.md"])  # The rules, and no hooks for an app that is not there.
+        self.install()
         now = json.loads(file.read_text())
         self.assertEqual((now["model"], now["hooks"]["Stop"]), ("x", [mine]))
         self.assertEqual(set(now["hooks"]), {"Stop", "PreToolUse", "SessionStart"})
         self.assertEqual((len(now["hooks"]["PreToolUse"]), len(now["hooks"]["SessionStart"])), (1, 1))
-        self.assertFalse((self.home / ".codex").exists())
 
     def test_agents_have_no_way_to_the_screen(self):
         file, asked = self.home / ".codex/config.toml", self.home / "env"

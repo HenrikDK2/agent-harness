@@ -1,8 +1,12 @@
 import hashlib
+import importlib.machinery
+import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -217,6 +221,46 @@ class AgentCliTests(unittest.TestCase):
         r = run_agent("harness", "doctor")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("AGENTS.md:    ok", r.stdout)
+
+    def test_ship_swaps_only_what_passed(self):
+        """tests/ship with nothing outside: which steps it takes, when one fails and when the config repo is not ready for the program."""
+        loader = importlib.machinery.SourceFileLoader("ship", str(ROOT / "tests/ship"))
+        ship = importlib.util.module_from_spec(importlib.util.spec_from_loader("ship", loader))
+        sys.dont_write_bytecode = True
+        loader.exec_module(ship)
+
+        def shipped(failing=""):
+            steps = []
+
+            def run(command, **_):
+                steps.append(" ".join(command))
+                return subprocess.CompletedProcess(command, int(" ".join(command) == failing))
+            ship.out = lambda *command, **_: steps.append(" ".join(map(str, command))) or ("a" * 40 if command[1] == "rev-parse" else " M flake.lock" if command[1] == "status" else "")
+            ship.subprocess = type("Faked", (), {"run": staticmethod(run)})
+            ship.build = lambda copy, folder: steps.append("build") or []
+            ship.release = lambda sha, files: steps.append("release")
+            ship.activate = lambda sha, folder, program: steps.append("swap")
+            return ship.main(self.dir), steps
+
+        (self.dir / "agent-harness.nix").write_text("harness = inputs.agent-harness; ln -s ${harness}/bin/agent\n")
+        for failing in ("git merge-base --is-ancestor origin/main " + "a" * 40, "sh tests/build", "tests/check-harness", "bin/agent harness check ."):
+            said, steps = shipped(failing)
+            self.assertIn("NOT shipped", said, failing)
+            self.assertEqual([each for each in steps if each in ("release", "swap") or "push" in each or "flake" in each], [], failing)
+        said, steps = shipped()
+        self.assertIsNone(said)
+        order = ["sh tests/build", "tests/check-harness", "build", "bin/agent harness check .", "release", f"git push origin {'a' * 40}:refs/heads/main", "swap"]
+        self.assertEqual([each for each in steps if each in order], order)
+        self.assertNotIn("nix flake update agent-harness --refresh", steps)
+        (self.dir / "agent-harness.nix").write_text('(import "${inputs.agent-harness}/package.nix" { inherit pkgs; }).program\n')
+        self.assertIn("nix flake update agent-harness --refresh", shipped()[1])
+
+    def test_the_release_source_holds_all_the_program_carries(self):
+        held = [ROOT / each for each in re.search(r"fileset\.unions \[([^\]]*)\]", (ROOT / "package.nix").read_text())[1].split()]
+        carried = [(code.parent / name).resolve() for code in (ROOT / "crates").rglob("*.rs") for name in re.findall(r'include_(?:str|bytes)!\((?:concat!\()?"([^"]+)"', code.read_text())]
+        self.assertTrue(carried)
+        for file in carried:
+            self.assertTrue(any(file == each or each in file.parents for each in held), f"package.nix leaves out {file}")
 
     def test_cloud_setup_script(self):
         """The download against a local folder that stands for the release. The program that it puts there only says how it was called."""
