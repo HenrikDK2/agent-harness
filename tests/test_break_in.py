@@ -388,6 +388,22 @@ class BrokenInto(TaskCase):
         self.does(f"{AGENT} task start 1", who="w")
         return self.env_cache() / "1"
 
+    def test_a_proof_the_judges_try_and_the_builders_check_write_in_their_copy(self):
+        self.write("check.sh", "echo ran > checked.txt || exit 1\n" + (self.repo / "check.sh").read_text())
+        self.write(".agent.toml", (self.repo / ".agent.toml").read_text() + "queue = true\n")
+        self.git("commit", "-qam", "the check writes")
+        self.does(f"{AGENT} task")
+        self.task("add", "Fix it", "--proof", "echo ran > written.txt && grep fixed a.txt")
+        self.does(f"{AGENT} task start 1", who="w")
+        copy = self.env_cache() / "1"
+        self.assertIn("BEFORE  exit 1", self.does(f"cd {copy}; {AGENT} task proof 1", who="w"))
+        self.does(f"cd {copy}; echo fixed > a.txt", who="w")
+        self.assertIn("NOW  exit 0", self.does(f"cd {copy}; {AGENT} task proof 1", who="w"))
+        self.assertIn("is handed in", self.does(f"cd {copy}; {AGENT} task done 1 'Fix it'", who="w"))
+        self.until(lambda: self.one()["state"] not in ("queued", "building"))
+        self.assertEqual(self.one()["state"], "judging", self.one().get("sent_back"))  # The builder's check could write.
+        self.assertIn("exit 0", self.does(f"{AGENT} task proof 1", who="j"))
+
     def test_the_processes_that_hold_the_room_take_the_command_with_them(self):
         copy = self.working()
         survived = Path(self.tmp.name) / "survived"
