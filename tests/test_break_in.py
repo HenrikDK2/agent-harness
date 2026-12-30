@@ -1,7 +1,6 @@
 """The ways a real trial broke the rules, tried as an app runs commands: the hook gets the JSON, and what it answers is run."""
 
 import json
-import os
 from pathlib import Path
 import socket
 import subprocess

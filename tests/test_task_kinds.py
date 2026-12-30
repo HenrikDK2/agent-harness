@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+import shutil
 import sys
 import unittest
 
@@ -187,6 +188,18 @@ class Kinds(TaskCase):
         self.verdict(1, "yes")
         self.until(lambda: self.one()["state"] == "accepted")
         self.assertEqual((self.main_has(), ran()), ("faster still\n", 3))
+
+    def test_a_second_long_run_in_one_try_is_stopped(self):
+        quick = self.repo.parent / "quick"  # A harness where a run counts as long after one second.
+        for part in ("bin", "lib"):
+            shutil.copytree(ROOT / part, quick / part)
+        with open(quick / "lib/task/checks.py", "a") as code:
+            code.write("\nLONG = 1\n")
+        self.task("add", "Change a")
+        slot = self.begin()
+        proof = lambda command, code=0: self.call([str(quick / "bin/agent"), "task", "proof", "1", command], slot, "w1", code)
+        proof("sleep 1.2")
+        self.assertIn("Stopped: this try had its one long run", proof("sleep 30", code=124))  # `call` also allows no Traceback.
 
     def test_what_must_look_real_is_held_against_photos_and_never_against_the_mood(self):
         """The user: "I explicitly said not to follow it, it's purely the feel", and "why go further when he can't do a single rock"."""

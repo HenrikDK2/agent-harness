@@ -241,7 +241,6 @@ def parts(command):
 
 def whole_check(room, slots, checkout, seen):
     """The project's whole check or daily command, when a process of the room in a worker's copy runs it. The builder runs it once for all that waits."""
-    import re
     import tomllib
     found = {}
     with quiet(OSError, ValueError), open(f"{checkout}/.agent.toml", "rb") as file:

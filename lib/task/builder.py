@@ -8,7 +8,7 @@ import sys
 import time
 
 from checks import TIMED_OUT, Later, check, checking_files, problems, rewritten, rules_changed, run, take_proof, wait_for_repair
-from copies import prepare, set_apart, put_back, release, settle, submodules, tail, unfinished, unused, within
+from copies import prepare, set_apart, put_back, settle, submodules, tail, unfinished, unused, within
 from landing import judged, blobs, bring_in_main, changed_files, finish, forward, in_the_way, land, landed, saved, still_checked, take_live
 from repo import CONFIG, DAY, Stop, dirty, event, fault_task, find, first_in_line, git, moved_on, names, now, repairing, short
 from results import page

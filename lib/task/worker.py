@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 from shlex import quote
+import sys
 
 from builder import hand_in
 from checks import LONG, TIMED_OUT, keep_pictures, last_proof, rewritten, same_again, stop_orphan, take_proof, tell_made, usual_seconds
@@ -13,7 +14,6 @@ from copies import ignored, last_sign, origin, own_branch, prepare, release, set
 from landing import blobs, bring_in_main, commit_copy, finish, heard, land, landed, live_edits, live_files, unnamed
 from real import not_to_match, shown as pictures_of
 from repo import beside, DEAREST, Stop, ago, dirty, event, failures, find, git, git_file, git_in, me, model, names, new_task, now, short, unopened, waits_for, words_from
-from results import page
 import outlive
 import usage
 from workflows import flow, kind, thin
