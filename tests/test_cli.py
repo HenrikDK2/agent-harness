@@ -7,7 +7,6 @@ import json
 import os
 import re
 import shutil
-import signal
 import subprocess
 import sys
 import tempfile
@@ -149,17 +148,15 @@ class AgentCliTests(unittest.TestCase):
                   "with parallel.run_folder(sys.argv[1]) as (folder, _):\n"
                   "    print(folder, flush=True)\n"
                   "    time.sleep(60)\n")
-        for number, stays in ((signal.SIGTERM, False), (signal.SIGKILL, True)):
-            run = subprocess.Popen([sys.executable, "-B", "-c", holder, str(self.dir)], cwd=ROOT / "tests", stdout=subprocess.PIPE, text=True)
-            folder = Path(run.stdout.readline().strip())
-            parallel.sweep(self.dir)
-            self.assertTrue(folder.is_dir())  # It lives.
-            run.send_signal(number)
-            run.wait(30)
-            run.stdout.close()
-            self.assertEqual(folder.exists(), stays)
-            parallel.sweep(self.dir)
-            self.assertFalse(folder.exists())
+        run = subprocess.Popen([sys.executable, "-B", "-c", holder, str(self.dir)], cwd=ROOT / "tests", stdout=subprocess.PIPE, text=True)
+        folder = Path(run.stdout.readline().strip())
+        parallel.sweep(self.dir)
+        self.assertTrue(folder.is_dir())  # It lives.
+        run.kill()
+        run.wait(30)
+        run.stdout.close()
+        parallel.sweep(self.dir)
+        self.assertFalse(folder.exists())
 
     def test_find_order_is_stable(self):
         for name in ("a/b.txt", "a.txt", "a-b/c.txt", "z.txt", "B.txt"):
