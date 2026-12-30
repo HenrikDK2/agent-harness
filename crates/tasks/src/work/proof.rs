@@ -53,8 +53,10 @@ fn had_its_one(task: &Value) -> bool {
 }
 
 fn work_through(repo: &Repo, task: &Value, args: &Args) -> String {
+    // Speed work has a way of its own, which its start text gives.
+    let how = if flow(task).name == "speed" { "as your way of speed work says" } else { "each thing tried alone with the smallest command that shows it (one test, one crate, one page)" };
     format!(
-        "Work through ALL that it listed first, each thing tried alone with the smallest command that shows it (one test, one crate, one page). \
+        "Work through ALL that it listed first, {how}. \
          Its list is still here: {}-now.log and -before.log. All of it right? Then agent task done {} \"WHAT CHANGED\", which runs the whole once more by itself.",
         text(&repo.home.join("logs").join(task.id().to_string())),
         args.id
