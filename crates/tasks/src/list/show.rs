@@ -1,0 +1,74 @@
+//! `told` and `show`: what the user has heard, and one task or all of them.
+
+
+use super::judge::evidence;
+use super::repo::{failures, find, find_mut, git, now, short, Fields, Repo};
+use super::workflows::flow;
+use super::{stop, Args, Result};
+use super::read::{finished, tasks};
+use super::claim::last;
+use super::add::waiting_for;
+
+pub fn told(repo: &Repo, args: &Args) -> Result<()> {
+    repo.change(|book| {
+        for key in &args.ids {
+            let task = find_mut(book, key)?;
+            if task.str("state") != "accepted" {
+                return stop(format!("Task {key} is {}, not accepted. Do not tell the user it is done.", task.str("state")));
+            }
+            task["told"] = true.into();
+        }
+        let mut seen = args.ids.is_empty();
+        for key in &args.ids {
+            seen = seen || flow(find(book, key)?).result != "words";
+        }
+        if seen {
+            book["reported"] = now().into();
+        }
+        Ok(())
+    })?;
+    repo.caller.say("Noted. Now run: agent task");
+    Ok(())
+}
+
+pub fn show(repo: &Repo, args: &Args) -> Result<()> {
+    let caller = repo.caller;
+    let book = repo.glance()?;
+    if args.id.is_empty() {
+        let mut said = String::new();
+        for task in tasks(&book).iter().filter(|task| !finished(task)) {
+            let failed = failures(task).len();
+            let failed = if failed == 0 { " ".into() } else { failed.to_string() };
+            said += &format!(
+                "{:>4} {:8} {failed} {}{}\n",
+                task.text("id"),
+                task.str("state"),
+                short(task.strs("words").first().copied().unwrap_or(""), 100),
+                waiting_for(&book, task)?
+            );
+        }
+        let done: Vec<String> = tasks(&book).iter().filter(|task| task.str("state") == "accepted").map(|task| task.text("id")).collect();
+        let done = last(&done, 40).join(", ");
+        said += &format!("Accepted: {}\nPictures and results: {}", if done.is_empty() { "none" } else { &done }, repo.home.join("results.html").display());
+        caller.say(said);
+        return Ok(());
+    }
+    let task = find(&book, &args.id)?;
+    let waits = if finished(task) { String::new() } else { waiting_for(&book, task)? };
+    let starts = if waits.is_empty() { String::new() } else { format!("\n  Starts{waits}") };
+    caller.say(format!("{}\n{}{starts}", task.str("state").to_uppercase(), evidence(task)));
+    for why in failures(task) {
+        caller.say(format!("  Failed: {why}"));
+    }
+    let id = task.text("id");
+    let (own, tried) = (format!("agent-work/{id}"), format!("agent-work/{id}-"));
+    let old = git(caller, &["branch", "--list", "--format=%(refname:short)"], &repo.home)?;
+    let mine: Vec<&str> = old.split('\n').filter(|name| *name == own || name.starts_with(&tried)).collect();
+    if !mine.is_empty() {
+        caller.say(format!("  Unfinished work: {}", mine.join(" ")));
+    }
+    if task.is("checked") {
+        caller.say(format!("  The judge looked at: {}", task.text("checked")));
+    }
+    Ok(())
+}

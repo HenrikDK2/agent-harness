@@ -1,0 +1,300 @@
+//! What the manager does next: the steps on the screen.
+
+use serde_json::Value;
+use std::collections::HashSet;
+use std::fs;
+use std::time::UNIX_EPOCH;
+
+/// A worker that was asked for this recently may still be starting.
+const JUST_ASKED: f64 = 10.0 * 60.0;
+
+use super::copies::last_sign;
+use super::repo::{failures, find, find_mut, now, quote, repairing, short, waits_for, Fields, Repo, DAY, ONLY};
+use super::usage;
+use super::workflows::{deeper, flow, kind, menu, thin};
+use super::Result;
+use super::start::locked;
+use super::screen::{summary, first_words};
+use super::read::{finished, tasks, same};
+use super::claim::SILENT;
+
+/// What the manager does now. `known` is what each provider has left.
+pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result<Vec<String>> {
+    let folder = quote(&repo.checkout().unwrap_or_else(|| repo.here.clone()).to_string_lossy());
+    let mut steps = Vec::new();
+    let paused = book.text("paused");
+    if paused.contains("init --main") {
+        steps.push(paused.clone());
+    }
+    let news = summary(repo, book)?;
+    let (unknown, bare, stuck, starting, more) = what_can_begin(repo, book)?;
+    {
+        let all = tasks(book);
+        let by = |state: &str| all.iter().filter(|task| task.str("state") == state).collect::<Vec<_>>();
+        let ids = |some: &[&Value]| some.iter().map(|task| task.text("id")).collect::<Vec<_>>().join(", ");
+        let tries = |task: &Value| task.list("tries").len() as i64;
+        let looked = |task: &Value| task.get("looked").is_some_and(|looked| same(looked, tries(task)));
+        let judging = by("judging");
+        if !judging.is_empty() && judging.iter().all(|task| looked(task)) {
+            steps.push(format!("The judge is looking at {}. Only if that judge is gone, start a new one:\n     Do what this prints: cd {folder} && agent task judge", ids(&judging)));
+        } else if !judging.is_empty() {
+            let makers: HashSet<&str> = judging.iter().map(|task| usage::provider(task.list("tries").last().map_or("", |last| last.str("model")))).collect();
+            let other = usage::best(repo.caller, known, &makers.into_iter().collect::<Vec<_>>());
+            let many = judging.len() > 5; // A judge gets five at a time.
+            let second: Vec<&Value> = judging.iter().copied().filter(|task| task.list("agreed").first().is_some_and(|first| same(first, tries(task)))).collect();
+            if !second.is_empty() {
+                steps.push(format!("One judge said yes to {}, but a picture needs two. The second is a NEW agent that has not judged it. Do not say that the first one agreed.", ids(&second)));
+            }
+            steps.push(format!(
+                "{} waiting for the judge. Send this to {} a new one (a middle model such as Sonnet or Terra, medium effort, {}, new after 20 tasks):\n     Do what this prints: cd {folder} && agent task judge",
+                judging.len(),
+                if many { "two judges, the one you have and" } else { "the judge you have, or to" },
+                if other.is_empty() { "another provider than the workers".into() } else { format!("on {other}") }
+            ));
+        }
+        let fresh: Vec<&Value> = by("accepted").into_iter().filter(|task| !task.is("told")).collect();
+        let found: Vec<String> = fresh.iter().filter(|task| flow(task).result == "words").take(5).map(|task| told_line(task, &short(&task.text("message"), 2000), &[])).collect();
+        if !found.is_empty() {
+            steps.push(format!(
+                "Accepted by the judge, results in words. They say what to make next? Add those not on the list yet, each with its kind. Did the user ask this themselves? Then give them the answer in a line or two. After that: agent task told ID...\n{}",
+                found.join("\n")
+            ));
+        }
+        if let Some((lines, ready)) = news {
+            steps.push(format!(
+                "The user wants to see every 20 minutes how it goes. Your reply at the end of this turn is that summary, made from this. At most 10 short lines in plain words, for someone who does not program: what each thing is now, and what is still wrong with it. Open each picture first, and say so when it does not look good yet. Show the pictures as they stand here. No task numbers, and nothing about how. Then: agent task told {}\n{}",
+                ready.iter().map(i64::to_string).collect::<Vec<_>>().join(" "),
+                lines.join("\n")
+            ));
+        }
+        let mut refused = Vec::new();
+        for each in book.list("events").iter().filter(|each| each.str("kind") == "judge refused") {
+            refused.push((find(book, each.text("task"))?, each.num("at")));
+        }
+        if !book.is("shared")
+            && refused.iter().any(|(task, at)| task.str("state") == "judging" && !looked(task) && *at > task.list("tries").last().map_or(0.0, |last| last.num("at")))
+        {
+            steps.push("A judge was refused, as it had the same ID as the worker. Was it a separate agent that did none of the work? Then all of you share one ID. Say so once, and send it again: agent task init --shared\n     Otherwise let another agent judge.".into());
+        }
+        let asking = by("asking");
+        let yours: Vec<String> = asking.iter().filter(|task| !task.is("only")).map(|task| format!("     {}: {}", task.text("id"), task.text("question"))).collect();
+        if !yours.is_empty() {
+            let only = ONLY.iter().map(|(name, why)| format!("{name} ({why})")).collect::<Vec<_>>().join(", ");
+            steps.push(format!(
+                "These questions are for YOU, not for the user. Look at what they rest on, then decide each: agent task tell ID \"DECISION\"\n     Choose what gives the user their whole wish: known faults are repaired before it counts as done, no part is put off, nothing gets simpler.\n     Only these go to the user: {only}. Then: agent task ask ID \"QUESTION\" --only NAME\n{}",
+                yours.join("\n")
+            ));
+        }
+        let held = by("held");
+        if !held.is_empty() {
+            steps.push(format!(
+                "Tell the user once: finished work waits until this is committed or cleared up. Ask them to write to you then. Then only run `agent task`, without `tell`.\n{}",
+                held.iter().map(|task| format!("     {}: {}", task.text("id"), task.text("reason"))).collect::<Vec<_>>().join("\n")
+            ));
+        }
+        if !unknown.is_empty() {
+            let mut lines = Vec::new();
+            for &id in unknown.iter().take(20) {
+                lines.push(format!("     {id}: {}", first_words(find(book, id)?, 110)));
+            }
+            let over = if unknown.len() > 20 { format!("\n     and {} more after that", unknown.len() - 20) } else { String::new() };
+            steps.push(format!("Choose how each of these is worked on. They start only then: agent task as KIND ID [ID...]\n{}{over}\n   The kinds:\n{}", lines.join("\n"), menu()));
+        }
+        if !bare.is_empty() {
+            let mut lines = Vec::new();
+            for &id in bare.iter().take(10) {
+                lines.push(format!("     {id}: {}", first_words(find(book, id)?, 300)));
+            }
+            let over = if bare.len() > 10 { format!("\n     and {} more after that", bare.len() - 10) } else { String::new() };
+            steps.push(format!("Go deeper into these. They start only then. {}\n     agent task brief ID - <<'EOF'\n{}{over}", deeper(), lines.join("\n")));
+        }
+        for &id in &stuck {
+            let task = find(book, id)?;
+            steps.push(format!(
+                "Task {id} failed {} times, so another try will not help: {}\n     Read why: agent task show {id}\n     Then add what is missing as smaller tasks: agent task add \"PART\" --as KIND --before {id}\n     Or change what is wanted, within the user's words: agent task brief {id}",
+                failures(task).len(),
+                first_words(task, 110)
+            ));
+        }
+    }
+    if !starting.is_empty() {
+        let right = usage::best(repo.caller, known, &[]);
+        let mut lines = Vec::new();
+        for &id in &starting {
+            lines.push(start_line(find_mut(book, id)?, &folder));
+        }
+        let on = if right.is_empty() { String::new() } else { format!("On {right}, others are refused. Left of the week: {}. ", usage::told(known)) };
+        let waiting = if more > 0 { format!("\n     {more} more wait for a free place.") } else { String::new() };
+        let lead = if repo.config().workers > 6 {
+            "\n     Start them yourself. A large system without small tasks? Then let a lead split it: an agent that adds the tasks and ends. None stays to pass messages on, as that can cost more than the work, and two agents never start workers from the same list."
+        } else {
+            ""
+        };
+        steps.push(format!(
+            "Start a new worker for each task. Its whole message: `Do what this prints: ...` Workers and judges only run commands: pass on results, never their words.\n     {on}Choose model and effort by how hard this one task is, never by its kind. Deleting, moving, running, a simple edit: the cheapest, low effort. Normal code: one step up. It failed? First remove the cause. Opus and Astra are refused until a middle model failed for real.\n{}{waiting}{lead}\n     (No agents? Run it yourself, and let another judge.)",
+            lines.join("\n")
+        ));
+    }
+    let all = tasks(book);
+    if !book.is("paused") && book.is("goal") && all.iter().all(|task| task.str("state") == "dropped" || task.str("state") == "accepted" && task.is("told")) {
+        steps.push("The list is empty, but the goal may not be reached. See what is missing: agent task add \"Compare the project with the goal, and give the next tasks: ...\" --as plan --new\n     The last such plan found nothing missing? Tell the user, then: agent task goal --reached".into());
+    } else if all.is_empty() {
+        steps.push("Nothing is asked for yet. The user said nothing either? Ask them once what they want to have in the end.".into());
+    }
+    let mut theirs = Vec::new();
+    let mut lines = Vec::new();
+    for task in all.iter().filter(|task| task.str("state") == "asking" && task.is("only") && now() - task.num("put") >= DAY) {
+        theirs.push(task.id());
+        let about = if task.is("about") { format!("\n{}", either(task)) } else { String::new() };
+        lines.push(format!("     {}: {}{about}", task.text("id"), task.text("question")));
+    }
+    if !theirs.is_empty() {
+        steps.push(format!(
+            "Only the user can decide these. Put them into one message, last of all, and go on with everything else: nothing waits for it but the task itself. The answer comes later: agent task tell ID \"ANSWER\"\n{}",
+            lines.join("\n")
+        ));
+        for id in theirs {
+            find_mut(book, id)?["put"] = now().into();
+        }
+    }
+    Ok(steps)
+}
+
+pub(crate) fn told_line(task: &Value, now_so: &str, pictures: &[String]) -> String {
+    let words = task.strs("words");
+    let mut line = format!("     {}: {}", task.text("id"), first_words(task, 110));
+    if words.len() > 1 {
+        line += &format!("\n        and later: {}", short(words[words.len() - 1], 110));
+    }
+    if !now_so.is_empty() {
+        line += &format!("\n        now: {now_so}");
+    }
+    for each in pictures {
+        line += &format!(" ![]({each})");
+    }
+    line
+}
+
+/// The pictures of this task that were made for showing how it is now, newer than this.
+pub(crate) fn drawn(repo: &Repo, names: &[String], task: &Value, since: f64) -> Vec<String> {
+    let start = format!("{}-now-", task.text("id"));
+    let folder = repo.home.join("pictures");
+    names
+        .iter()
+        .filter(|name| name.starts_with(&start))
+        .map(|name| folder.join(name))
+        .filter(|file| fs::metadata(file).and_then(|it| it.modified()).is_ok_and(|at| at.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs_f64() > since))
+        .map(|file| file.to_string_lossy().into_owned())
+        .collect()
+}
+
+/// Open tasks without a kind, without a brief, failed too often, those to start now, and how many wait for a free place.
+#[allow(clippy::type_complexity)]
+fn what_can_begin(repo: &Repo, book: &Value) -> Result<(Vec<i64>, Vec<i64>, Vec<i64>, Vec<i64>, usize)> {
+    let (mut unknown, mut bare, mut stuck, mut ready) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    for task in tasks(book).iter().filter(|task| task.str("state") == "open") {
+        if !waits_for(book, task)?.is_empty() {
+            continue;
+        }
+        if kind(task).is_empty() {
+            unknown.push(task.id());
+        } else if thin(task) {
+            bare.push(task.id());
+        } else if locked(book, task)? {
+            stuck.push(task.id());
+        } else {
+            ready.push(task);
+        }
+    }
+    let running: Vec<&Value> = tasks(book).iter().filter(|task| task.str("state") == "running").collect();
+    let mut starting = Vec::new();
+    if !book.is("paused") {
+        for task in &running {
+            if now() - last_sign(repo, task)? > SILENT {
+                starting.push(task.id());
+            }
+        }
+    }
+    // A repair of the way of working is first until a worker has it: all other work meets its fault until then.
+    // Of the others, those just asked for keep their place. One that nobody started after that waits behind the rest, or it would block them.
+    // One that only is to come after others goes behind the rest, and takes a place that none of them wants.
+    let mut order = Vec::new();
+    for task in ready {
+        let mut key = (false, false, false, false, 0.0);
+        if !repairing(book, task) {
+            let mut later = false;
+            for other in task.list("order") {
+                if !finished(find(book, other.as_i64().unwrap_or_default())?) {
+                    later = true;
+                    break;
+                }
+            }
+            let old = now() - task.num("sent") >= JUST_ASKED;
+            key = (true, old, old && task.is("sent"), later, if old { task.num("sent") } else { 0.0 });
+        }
+        order.push((key, task.id()));
+    }
+    order.sort_by(|(a, _), (b, _)| (a.0, a.1, a.2, a.3).cmp(&(b.0, b.1, b.2, b.3)).then(a.4.total_cmp(&b.4)));
+    let first = |id: i64| find(book, id).is_ok_and(|task| repairing(book, task));
+    let mut free = 0;
+    if !book.is("paused") && !overloaded(running.len()) {
+        free = (repo.config().workers - running.iter().filter(|task| !repo.finishing(task)).count() as i64).max(0) as usize;
+    }
+    if running.len() >= 3 {
+        free = free.min(8); // What they need shows only after a while. So some at a time, until the memory is full.
+    }
+    let more = order.len().saturating_sub(free);
+    starting.extend(order.into_iter().take(free).map(|(_, id)| id));
+    starting.sort_by_key(|&id| !first(id));
+    Ok((unknown, bare, stuck, starting, more))
+}
+
+/// Little memory left makes everything crawl. A busy processor does not: workers mostly think, and builds have a line of their own.
+pub(crate) fn overloaded(running: usize) -> bool {
+    if running < 3 {
+        return false;
+    }
+    let memory = fs::read_to_string("/proc/meminfo").unwrap_or_default();
+    let of = |name: &str| memory.lines().find_map(|line| line.strip_prefix(name)?.strip_prefix(':')?.split_whitespace().next()?.parse::<f64>().ok());
+    if let (Some(left), Some(all)) = (of("MemAvailable"), of("MemTotal")) {
+        if left < 0.33 * all {
+            return true;
+        }
+    }
+    let mut load = [0f64; 1];
+    let processors = unsafe { libc::sysconf(libc::_SC_NPROCESSORS_ONLN) };
+    unsafe { libc::getloadavg(load.as_mut_ptr(), 1) };
+    load[0] > (6 * processors) as f64
+}
+
+pub(crate) fn either(task: &Value) -> String {
+    let (about, id) = (task.text("about"), task.text("id"));
+    format!("     Repair it: agent task tell {about} \"THEIR WORDS\"\n     Drop it:   agent task drop {id} \"THEIR WORDS\"")
+}
+
+fn start_line(task: &mut Value, folder: &str) -> String {
+    let tries = if task.is("finished") { 0 } else { failures(task).len() };
+    let hard = tries >= 2;
+    let knows = task.is("issues") && !hard && !task.is("sent_back");
+    let again = now() - task.num("sent") < JUST_ASKED;
+    if !again {
+        task["sent"] = now().into();
+    }
+    let id = task.text("id");
+    format!(
+        "{}     Task {id} ({}){}{}{}: {}\n       Do what this prints: cd {folder} && agent task start {id}{}",
+        if hard { format!("     Task {id} failed {tries} times. Work out why first: agent task show {id}\n") } else { String::new() },
+        kind(task),
+        if task.str("fault") == "new project" {
+            ", first: code waits for it"
+        } else if task.is("fault") {
+            ", first: all work meets this fault until then"
+        } else {
+            ""
+        },
+        if knows { ". The worker that made it is still there? Send it to that one, as it knows the work" } else { "" },
+        if again { ", asked for before, so skip it if already started" } else { "" },
+        first_words(task, 80),
+        if hard { " --why \"...\"" } else { "" }
+    )
+}

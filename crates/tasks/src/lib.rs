@@ -6,6 +6,37 @@ pub use agent_base::sys;
 pub use agent_walls::{room, waste};
 
 pub mod command;
+#[path = "list/add.rs"]
+pub(crate) mod add;
+#[path = "work/brief.rs"]
+pub(crate) mod brief;
+#[path = "work/claim.rs"]
+pub(crate) mod claim;
+#[path = "list/control.rs"]
+pub(crate) mod control;
+#[path = "work/done.rs"]
+pub(crate) mod done;
+#[path = "work/give_back.rs"]
+pub(crate) mod give_back;
+#[path = "list/open.rs"]
+pub(crate) mod open;
+#[path = "work/proof.rs"]
+pub(crate) mod proof;
+#[path = "list/read.rs"]
+pub(crate) mod read;
+#[path = "list/repair.rs"]
+pub(crate) mod repair;
+#[path = "list/screen.rs"]
+pub(crate) mod screen;
+#[path = "list/show.rs"]
+pub(crate) mod show;
+#[path = "work/start.rs"]
+pub(crate) mod start;
+#[path = "list/steps.rs"]
+pub(crate) mod steps;
+#[path = "list/wishes.rs"]
+pub(crate) mod wishes;
+
 #[path = "work/builder.rs"]
 pub mod builder;
 #[path = "work/checks.rs"]
@@ -16,8 +47,6 @@ pub mod copies;
 pub mod judge;
 #[path = "repo/landing.rs"]
 pub mod landing;
-#[path = "list/manager.rs"]
-pub mod manager;
 #[path = "work/outlive.rs"]
 pub mod outlive;
 #[path = "list/problems.rs"]
@@ -36,8 +65,6 @@ pub mod spent;
 pub mod usage;
 #[path = "work/web.rs"]
 pub mod web;
-#[path = "work/worker.rs"]
-pub mod worker;
 #[path = "list/workflows.rs"]
 pub mod workflows;
 

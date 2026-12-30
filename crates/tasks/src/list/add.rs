@@ -1,0 +1,431 @@
+//! Adding and choosing: the user's words become tasks, and each task gets its kind, brief and order.
+
+use serde_json::{json, Value};
+
+use super::checks::keep_pictures;
+use super::real::{given, not_to_match, wants_real, WANT_PHOTO};
+use super::repo::{event, find, find_mut, first_in_line, new_task, now, research_first, short, waits_for, words_from, Fields, Repo};
+use super::setup::{init, protect};
+use super::workflows::{deeper, flow, kind, kinds, lacking, menu, thin};
+use super::{stop, Args, Result};
+use super::steps::either;
+use super::read::{finished, joined, tasks, same, holds};
+
+const MOST_BRIEF: usize = 5000;
+
+pub fn add(repo: &Repo, args: &Args) -> Result<()> {
+    let caller = repo.caller;
+    let wishes = args.words.iter().map(|words| words_from(caller, words)).collect::<Result<Vec<_>>>()?;
+    let proof = args.proof.as_deref().unwrap_or("");
+    if wishes.len() > 1 && wishes.iter().any(|words| !words.contains(' ')) {
+        return stop("Put quotes around each wish: agent task add \"FIRST WISH\" \"SECOND WISH\"");
+    }
+    if wishes.len() > 1 && (!proof.is_empty() || args.top) {
+        return stop("--proof and --top belong to one wish. Add that one by itself.");
+    }
+    let work = args.kind.as_deref().unwrap_or("");
+    known_kind(work, "Say what kind of work it is, with --as KIND:")?;
+    let written = args.brief.as_deref().filter(|words| !words.is_empty());
+    if wishes.len() > 1 && written.is_some() {
+        return stop("Each task needs a brief of its own. Add them without --brief, and then: agent task brief ID");
+    }
+    let detail = match written {
+        Some(words) => in_depth(repo, words)?,
+        None => String::new(),
+    };
+    if !repo.known.get() {
+        init(repo, args)?;
+    }
+    protect(repo)?;
+    let before = args.before.as_deref().filter(|key| !key.is_empty());
+    let mut said = Vec::new();
+    repo.change(|book| {
+        not_to_match(book, &[detail.as_str(), proof].join(" "))?;
+        for words in &wishes {
+            for task in tasks(book) {
+                let first = task.strs("words").first().copied().unwrap_or("");
+                if !args.new && task.str("state") != "dropped" && same_wish(words, first) {
+                    return stop(format!(
+                        "Nothing added. This is the same as task {id} ({}): {}\nAnother one: add --new\nThe same, and still wrong or more to say: agent task tell {id} \"...\"",
+                        task.str("state"),
+                        short(first, 160),
+                        id = task.text("id")
+                    ));
+                }
+            }
+        }
+        let parent = match before {
+            Some(key) => Some(find(book, key)?.id()),
+            None => None,
+        };
+        // Each such task measures everything again. Ten of them for one slow thing means ten times the same long run.
+        if work == "speed" && !args.new {
+            if let Some(open) = tasks(book).iter().find(|task| kind(task) == "speed" && matches!(task.str("state"), "open" | "running")) {
+                return stop(format!(
+                    "Nothing added. Task {id} already makes things faster: {}\nThe same long run would show this too? Then it is one more line in that list, not a task: agent task tell {id} \"...\"\nSomething else entirely, with a measurement of its own? The same with --new",
+                    short(open.strs("words").first().copied().unwrap_or(""), 200),
+                    id = open.text("id")
+                ));
+            }
+        }
+        let planning = repo.worker_slot().and_then(|slot| {
+            tasks(book).iter().find(|each| each.str("state") == "running" && each["slot"].as_i64() == Some(slot) && kind(each) == "plan").map(|each| each.id())
+        });
+        let mut added: Vec<i64> = Vec::new();
+        for words in &wishes {
+            let mut task = new_task(book, words, proof, args.top, json!({"kind": work})).clone();
+            let id = task.id();
+            let mut reference = given(repo, book, &mut task, args, words)?.into_iter().map(Value::from).collect::<Vec<_>>();
+            if reference.is_empty() {
+                if let Some(parent) = parent {
+                    reference = find(book, parent)?.list("reference").to_vec();
+                }
+            }
+            task["reference"] = reference.into();
+            task["brief"] = detail.as_str().into();
+            if let Some(plan) = planning {
+                task["planned_by"] = plan.into();
+            }
+            if let (true, Some(previous)) = (args.steps, added.last()) {
+                task["behind"] = json!([previous]);
+                task["uses"] = "the step before it".into();
+            }
+            added.push(id);
+            ask_for_picture(book, &mut task, &mut said)?;
+            *find_mut(book, id)? = task;
+            if let Some(parent) = parent {
+                find_mut(book, parent)?.list_mut("needs").push(id.into());
+                let list = book.list_mut("tasks");
+                if let Some(at) = list.iter().position(|task| task.id() == id) {
+                    let task = list.remove(at);
+                    let at = list.iter().position(|task| task.id() == parent).unwrap_or(list.len());
+                    list.insert(at, task);
+                }
+            }
+        }
+        for line in said.drain(..) {
+            caller.say(line);
+        }
+        let task = find(book, added.last().copied().unwrap_or_default())?.clone();
+        Ok((added, task, parent.is_some()))
+    })
+    .map(|(added, task, part)| {
+        caller.say(format!("Added task {}. Now run: agent task", joined(&added)));
+        if thin(&task) {
+            caller.say(format!("It does not start before it has a brief. {}\n  agent task brief ID - <<'EOF'", deeper()));
+        }
+        if !part && wishes.len() == 1 && flow(&task).look != "none" && flow(&task).result != "words" {
+            caller.say(
+                "Several results that have nothing to do with each other? Split it: agent task add \"PART\" \"PART\" --as KIND --before ID\nWhat one run finds, what is in the same files, or what needs the same build stays ONE task, with all of it as a list in the brief.",
+            );
+        }
+    })
+}
+
+fn known_kind(name: &str, say: &str) -> Result<()> {
+    if kinds().iter().any(|(known, _)| known == name) {
+        return Ok(());
+    }
+    stop(format!("{say}\n{}", menu()))
+}
+
+fn word(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+fn in_depth(repo: &Repo, words: &str) -> Result<String> {
+    let words = words_from(repo.caller, words)?;
+    let length = words.chars().count();
+    if length > MOST_BRIEF {
+        return stop(format!("Nothing saved. This brief has {length} characters, and nobody follows more than {MOST_BRIEF}. Split the task, or say less."));
+    }
+    let root = repo.checkout().unwrap_or_else(|| repo.here.clone());
+    let gaps = lacking(&words, &|name| name.chars().count() > 1 && name.chars().any(word) && root.join(name).exists());
+    if !gaps.is_empty() {
+        return stop(format!(
+            "Nothing saved. Missing, or too short to help anyone, each on a line that begins with its name:\n  {}\nSo simple that there is no more to say? Then it is `small`: agent task as small ID",
+            gaps.join("\n  ")
+        ));
+    }
+    Ok(words)
+}
+
+/// Its plan's worker may still set right a task it added: else the plan goes back to repair what one command repairs.
+pub(crate) fn planned(repo: &Repo, book: &Value, task: &Value) -> bool {
+    let slot = repo.worker_slot();
+    task.str("state") == "open"
+        && tasks(book).iter().any(|each| task.get("planned_by").is_some_and(|plan| plan.as_i64() == Some(each.id())) && each.str("state") == "running" && each["slot"].as_i64() == slot)
+}
+
+/// What the manager adds to the user's words, for the worker and the judge. The words themselves stay as they are.
+pub fn deepen(repo: &Repo, args: &Args) -> Result<()> {
+    let words = in_depth(repo, args.text())?;
+    let (id, running) = repo.change(|book| {
+        let task = find(book, &args.id)?;
+        if repo.worker_slot().is_some() && !planned(repo, book, task) {
+            return stop("Only the manager writes the brief.");
+        }
+        if finished(task) {
+            return stop(format!("Task {} is {}.", task.text("id"), task.str("state")));
+        }
+        not_to_match(book, &words)?;
+        let task = find_mut(book, &args.id)?;
+        task["brief"] = words.as_str().into();
+        Ok((task.id(), task.str("state") == "running"))
+    })?;
+    let next = if running { ". Its worker is running: send them the same now." } else { ". Now run: agent task" };
+    repo.caller.say(format!("Task {id} has it{next}"));
+    Ok(())
+}
+
+/// Without a picture nobody can tell whether it is right. The wish is kept, and the user says what it should look like, once.
+fn ask_for_picture(book: &Value, task: &mut Value, said: &mut Vec<String>) -> Result<()> {
+    if flow(task).needs != "picture" || task.is("reference") || task.is("asked_picture") {
+        return Ok(());
+    }
+    let real = wants_real(book);
+    task["state"] = "asking".into();
+    task["asked_picture"] = true.into();
+    task["only"] = "".into();
+    task["question"] = if real {
+        format!("What should it look like? {WANT_PHOTO}")
+    } else {
+        "What should it look like? Find the picture that fits among those of the user and the project: agent task as KIND ID --like PATH. None? Work it out from all that the user wrote and what stands beside it, and say it in detail.".into()
+    }
+    .into();
+    said.push(format!(
+        "Task {id} has no picture to match, so it waits for you. Find one that fits: agent task as {} {id} {}",
+        kind(task),
+        if real { "--photo URL" } else { "--like PATH" },
+        id = task.text("id")
+    ));
+    Ok(())
+}
+
+/// The manager decides how a task is worked on. Nothing starts without that.
+pub fn choose(repo: &Repo, args: &Args) -> Result<()> {
+    let caller = repo.caller;
+    if repo.worker_slot().is_some() {
+        return stop("Only the manager chooses. Use `stuck`, and say which kind it is.");
+    }
+    let Some(work) = args.kind.as_deref().filter(|kind| !kind.is_empty()) else {
+        caller.say(format!("The kinds of work:\n{}", menu()));
+        return Ok(());
+    };
+    known_kind(work, "There is no such kind. These are the kinds of work:")?;
+    let stages: Vec<&str> = kinds().iter().find(|(name, _)| name == work).map_or(Vec::new(), |(_, flow)| flow.stages.iter().map(|(name, _)| name.as_str()).collect());
+    let begin = args.begin.as_deref().filter(|stage| !stage.is_empty());
+    if begin.is_some_and(|stage| !stages.contains(&stage)) {
+        let all = stages.join(", ");
+        return stop(format!("--from takes a stage of {work}: {}.", if all.is_empty() { "it has none" } else { &all }));
+    }
+    if args.ids.is_empty() {
+        return stop("Which task? agent task as KIND ID...");
+    }
+    let mut said = Vec::new();
+    repo.change(|book| {
+        let chosen = args.ids.iter().map(|key| Ok(find(book, key)?.id())).collect::<Result<Vec<_>>>()?;
+        for id in chosen {
+            let mut task = find(book, id)?.clone();
+            if !matches!(task.str("state"), "open" | "asking" | "held") {
+                return stop(format!("Task {id} is {}. Its kind can change only before someone works on it.", task.str("state")));
+            }
+            if task.get("kind").and_then(Value::as_str) != Some(work) {
+                task["kind"] = work.into();
+                task["stage"] = 0.into();
+                task["passed"] = false.into();
+            }
+            if let Some(stage) = begin {
+                task["stage"] = stages.iter().position(|name| *name == stage).unwrap_or(0).into();
+            }
+            let mut reference = task.list("reference").to_vec();
+            reference.extend(given(repo, book, &mut task, args, "")?.into_iter().map(Value::from));
+            task["reference"] = reference.into();
+            if task.str("state") == "asking" && task.is("asked_picture") && (task.is("reference") || flow(&task).needs != "picture") {
+                task["state"] = "open".into();
+                task["question"] = "".into();
+                task["asked_picture"] = false.into();
+            } else if task.str("state") == "open" {
+                ask_for_picture(book, &mut task, &mut said)?;
+            }
+            *find_mut(book, id)? = task;
+        }
+        Ok(())
+    })?;
+    for line in said {
+        caller.say(line);
+    }
+    caller.say(format!("Task {}: {work}. Now run: agent task", args.ids.join(", ")));
+    Ok(())
+}
+
+/// The same words, apart from little ones. A single other word can be another wish: level 2, level 3.
+pub fn same_wish(one: &str, other: &str) -> bool {
+    let words = |text: &str| {
+        text.to_lowercase()
+            .split(|c| !word(c))
+            .filter(|each| !matches!(*each, "" | "the" | "a" | "an" | "please" | "still" | "is" | "are"))
+            .map(str::to_string)
+            .collect::<Vec<_>>()
+    };
+    words(one) == words(other)
+}
+
+pub fn tell(repo: &Repo, args: &Args) -> Result<()> {
+    let caller = repo.caller;
+    if repo.worker_slot().is_some() {
+        return stop(format!("Only the manager passes on the user's words. You can use: agent task ask {} \"...\"", args.id));
+    }
+    let words = words_from(caller, args.text())?;
+    let (id, was, looked) = repo.change(|book| {
+        let mut task = find(book, &args.id)?.clone();
+        let (id, was) = (task.id(), task.str("state").to_string());
+        if was == "asking" && task.is("about") {
+            return stop(format!("What did the user decide?\n{}", either(&task)));
+        }
+        let own = was == "asking" && !task.is("only"); // What the manager decided is no permission from the user.
+        let said = if was == "asking" {
+            format!("Asked: {}\nThe {}: {words}", task.text("question"), if own { "manager decided" } else { "user answered" })
+        } else {
+            words.clone()
+        };
+        task.list_mut("words").push(said.into());
+        // What the user sends with a complaint mostly shows what is wrong, so it is not what this has to look like.
+        let label = format!("{id}-sent{}", task.list("words").len());
+        let kept = keep_pictures(repo, &words, &caller.folder, &label, &|_| true)?;
+        task.list_mut("sent_pictures").extend(kept.into_iter().map(Value::from));
+        if matches!(was.as_str(), "accepted" | "judging") {
+            if let Some(last) = task.list_mut("tries").last_mut() {
+                last["failed"] = format!("the user said: {words}").into();
+            }
+            event(book, "user rejected", json!({"task": id}));
+        }
+        // The next judge starts over, with the user's words. The worker still gets what the last one found.
+        let manager = words.trim_start_matches(|c| !word(c)).to_lowercase().starts_with("the manager, not the user");
+        let helped = if own || manager { task.get("helped").cloned().unwrap_or(json!(0)) } else { json!(now()) }; // Else it could go on for ever.
+        let still = task.list("issues").last().cloned().unwrap_or_else(|| task.get("still").cloned().unwrap_or(json!([])));
+        task["helped"] = helped;
+        task["stage"] = 0.into();
+        task["passed"] = false.into();
+        task["see"] = "".into();
+        task["issues"] = json!([]);
+        task["still"] = still;
+        if was != "running" {
+            let done = if matches!(was.as_str(), "asking" | "held" | "open") { task.get("finished").cloned().unwrap_or(json!("")) } else { json!("") };
+            task["state"] = "open".into();
+            task["slot"] = Value::Null;
+            task["told"] = false.into();
+            task["question"] = "".into();
+            task["finished"] = done;
+            task["sent"] = 0.into();
+        }
+        let looked = flow(&task).look != "none";
+        *find_mut(book, id)? = task;
+        if was != "running" {
+            first_in_line(book, id);
+        }
+        for other in book.list_mut("tasks") {
+            // Its question was about this repair.
+            if other.str("state") == "asking" && other.get("about").is_some_and(|about| same(about, id)) {
+                let mut needs: Vec<Value> = other.list("needs").iter().filter(|need| !same(need, id)).cloned().collect();
+                needs.push(id.into());
+                other["state"] = "open".into();
+                other["question"] = "".into();
+                other["about"] = Value::Null;
+                other["needs"] = needs.into();
+            }
+        }
+        Ok((id, was, looked))
+    })?;
+    let next = if was == "running" {
+        ". Its worker is running: send them the same words now, and that all earlier ones still count."
+    } else {
+        " and is first in line. Now run: agent task"
+    };
+    caller.say(format!("Task {id} has it{next}"));
+    if words.chars().count() < 300 && !matches!(was.as_str(), "asking" | "running") && looked {
+        caller.say(format!("Would a worker know from this line what to do? If not, look into it and write the brief anew: agent task brief {id} - <<'EOF'"));
+    }
+    Ok(())
+}
+
+/// What the list says of a task that waits, with the manager's reason where one was given.
+pub(crate) fn waiting_for(book: &Value, task: &Value) -> Result<String> {
+    let waits = waits_for(book, task)?;
+    if waits.is_empty() {
+        return Ok(String::new());
+    }
+    let behind = waits.iter().any(|&id| holds(task, "behind", id));
+    let mut why = if behind && task.is("uses") { task.str("uses") } else { "" };
+    if why.is_empty() && research_first(book, task)?.is_some_and(|id| waits.contains(&id)) {
+        why = "the research on how this project is built";
+    }
+    let why = if why.is_empty() { String::new() } else { format!(" (it needs: {})", short(why, 200)) };
+    // The research that added it is named once, as research.
+    let research = research_first(book, task)?;
+    let plan = task.get("planned_by").and_then(Value::as_i64).filter(|plan| waits.contains(plan) && Some(*plan) != research);
+    let plan = plan.map_or(String::new(), |plan| format!(" (plan {plan} added it and is not accepted yet)"));
+    Ok(format!(" after {}{plan}{why}", joined(&waits)))
+}
+
+/// Which is offered first. Each worker has its own copy, so a task waits only with a reason. Unlike parts, dropping one leaves the other.
+pub fn after(repo: &Repo, args: &Args) -> Result<()> {
+    let why = args.needs.as_deref().map(str::trim);
+    if why == Some("") {
+        return stop("Refused: each worker has its own copy, and the builder joins them. Give what it uses of the other, or the user's words.");
+    }
+    let (id, others, waits, running) = repo.change(|book| {
+        let id = find(book, &args.id)?.id();
+        if repo.worker_slot().is_some() && !planned(repo, book, find(book, id)?) {
+            return stop("Only the manager orders the tasks.");
+        }
+        let others = args.after.iter().map(|each| Ok(find(book, each)?.id())).collect::<Result<Vec<_>>>()?;
+        if find(book, id)?.is("fault") && !others.is_empty() {
+            return stop(format!("Not done: task {id} repairs the way of working, so it comes before all other work and waits behind none."));
+        }
+        let mut seen = others.clone();
+        let mut at = 0;
+        while at < seen.len() {
+            let each = seen[at];
+            at += 1;
+            if each == id {
+                return stop(format!("Then task {each} would wait for itself."));
+            }
+            for more in waits_for(book, find(book, each)?)? {
+                if !seen.contains(&more) {
+                    seen.push(more);
+                }
+            }
+        }
+        // `behind` blocks, as it did in lists from before there was a reason. `order` does not.
+        let task = find_mut(book, id)?;
+        if let Some(fields) = task.as_object_mut() {
+            for key in ["behind", "order", "uses"] {
+                fields.shift_remove(key);
+            }
+        }
+        if let Some(why) = why {
+            task["behind"] = json!(others);
+            task["uses"] = why.into();
+        } else if !others.is_empty() {
+            task["order"] = json!(others);
+        }
+        let task = find(book, id)?;
+        Ok((id, others, waiting_for(book, task)?, task.str("state") == "running"))
+    })?;
+    let mut said = format!("Task {id} {}", if waits.is_empty() { "waits for no other task.".into() } else { format!("starts{waits}.") });
+    if !others.is_empty() && why.is_none() {
+        said = format!(
+            "Task {id} is offered after {}, and beside them as soon as a place is free: each worker has its own copy. Does it use something of theirs? Then it waits only with --needs \"WHAT\"",
+            joined(&others)
+        );
+        if !waits.is_empty() {
+            said += &format!("\nIt still starts{waits}.");
+        }
+    }
+    if running && !others.is_empty() {
+        said += " It is running now, so this counts only if it is given back.";
+    }
+    repo.caller.say(said);
+    Ok(())
+}
