@@ -13,6 +13,7 @@ usage() {
         '  find REGEX [PATH...] [-i -F -w -l -u -C N -g GLOB]' \
         '  outline FILE...' \
         '  task                 work without supervision: what to do now' \
+        '  usage                what each provider has left, and which one to use now' \
         '  harness guard' \
         '  harness check [DIR]' \
         '  harness doctor'
@@ -129,6 +130,9 @@ case $cmd in
         cache=${XDG_CACHE_HOME:-${HOME:+$HOME/.cache}}
         [ -n "$cache" ] || exec python3 -ISB "$root/lib/task" "$@"
         exec python3 -IS -X pycache_prefix="$cache/agent-harness-python" "$root/lib/task" "$@"
+        ;;
+    usage)
+        exec python3 -ISB "$root/lib/task/usage.py"
         ;;
     harness)
         if [ "$*" = guard ]; then

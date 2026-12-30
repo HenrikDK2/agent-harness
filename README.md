@@ -21,6 +21,7 @@ agent task
 agent harness guard
 agent harness check
 agent harness doctor
+agent usage   # what each provider has left of its week and its 5 hours, and which one works next
 ```
 
 ## Work without supervision

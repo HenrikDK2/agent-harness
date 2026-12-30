@@ -13,6 +13,7 @@ from judge import evidence
 from landing import in_the_way, landed, live_edits, unnamed
 from repo import CONFIG, DAY, Stop, ago, event, failures, fault_task, find, first_in_line, git, me, new_task, now, short, waits_for, words_from
 from setup import init, protect
+import usage
 from workflows import DEEPER, flow, kind, kinds, lacking, menu, thin
 from worker import SILENT, brief, locked, still_unsaved
 
@@ -349,6 +350,7 @@ def improve(repo, book):
 
 def manage(repo, args):
     protect(repo)
+    known = usage.left()
     with repo.book() as book:
         own = next((task for task in book["tasks"] if task["state"] == "running" and (
             task["slot"] == repo.worker_slot if repo.worker_slot else me(book) and task["tries"][-1]["who"] == me(book))), None)
@@ -370,7 +372,7 @@ def manage(repo, args):
                 queue = repo.config["queue"] and not task.get("files")  # Then it needs no worker any more.
                 task.update(state="queued" if queue else "open", sent=0, queued=now())
                 first_in_line(book, task)
-        steps = next_steps(repo, book)
+        steps = next_steps(repo, book, known)
         running = [f"{task['id']} (" + ("in its last check" if repo.finishing(task) else f"active {ago(last_sign(repo, task))} ago") + ")" for task in book["tasks"] if task["state"] == "running"]
         states = [task["state"] for task in book["tasks"] if not task.get("told")]
     print("Told to start or judge a task? Run only that. Otherwise YOU ARE THE MANAGER: turn the user's words into what agents can work with, and doubt every result. "
@@ -411,8 +413,8 @@ def manage(repo, args):
           + " end your turn. Never poll or wait. Write no text between tool calls. Nothing to tell or ask the user, and they wrote nothing? Then reply only `Working`. Run `agent task` again when a worker, the judge or the user writes.")
 
 
-def next_steps(repo, book):
-    """What the manager does now."""
+def next_steps(repo, book, known):
+    """What the manager does now. `known` is what each provider has left."""
     tasks, folder = book["tasks"], quote(str(repo.checkout or repo.here))
     by = lambda state: [task for task in tasks if task["state"] == state]
     steps = [book["paused"]] if "init --main" in book["paused"] else []
@@ -420,9 +422,10 @@ def next_steps(repo, book):
         steps += [f"The judge is looking at {', '.join(str(task['id']) for task in by('judging'))}. Only if that judge is gone, start a new one:\n"
                   f"     Do what this prints: cd {folder} && agent task judge"]
     elif by("judging"):
+        other = usage.best(known, {usage.provider(task["tries"][-1].get("model", "")) for task in by("judging")})
         many = len(by("judging")) > 5  # A judge gets five at a time.
-        steps += [f"{len(by('judging'))} waiting for the judge. Send this to {'two judges, the one you have and' if many else 'the judge you have, or to'} a new one (a middle model such as Sonnet or Terra, medium effort, another "
-                  f"provider than the workers, new after 20 tasks):\n     Do what this prints: cd {folder} && agent task judge"]
+        steps += [f"{len(by('judging'))} waiting for the judge. Send this to {'two judges, the one you have and' if many else 'the judge you have, or to'} a new one (a middle model such as Sonnet or Terra, medium effort, "
+                  f"{'on ' + other if other else 'another provider than the workers'}, new after 20 tasks):\n     Do what this prints: cd {folder} && agent task judge"]
     fresh = [task for task in by("accepted") if not task.get("told")]
     found, made = [task for task in fresh if flow(task)["result"] == "words"], [task for task in fresh if flow(task)["result"] != "words"]
     if now() - book.get("reported", 0) < TELL_EVERY and any(map(by, ("running", "queued", "building", "judging"))):
@@ -464,8 +467,9 @@ def next_steps(repo, book):
         free = min(free, 8)  # What they need shows only after a while. So some at a time, until the memory is full.
     if starting := silent + ready[:free]:
         steps += ["Start a new worker for each task. Its whole message: `Do what this prints: ...`\n"
-                  "     Choose model and effort yourself, by how hard this one task really is and never by its kind: the cheapest that can do it. Deleting, moving, running, a simple edit: the provider's cheapest, low effort. "
-                  "Normal code: one step up. It failed? First remove the cause: no brief, blocked, too large. Only then one step up. Opus and Astra are refused until a middle model failed for real.\n" + "\n".join(start_line(task, folder) for task in starting)
+                  "     " + (f"On {right}, others are refused. Left of the week: {usage.told(known)}. " if (right := usage.best(known)) else "")
+                  + "Choose model and effort by how hard this one task is, never by its kind: the cheapest that can do it. Deleting, moving, running, a simple edit: the cheapest, low effort. "
+                  "Normal code: one step up. It failed? First remove the cause: no brief, blocked, too large. Opus and Astra are refused until a middle model failed for real.\n" + "\n".join(start_line(task, folder) for task in starting)
                   + "\n     Two get in each other's way? Start one, and: agent task after ID OTHER  (ID waits for OTHER)"
                   + (f"\n     {len(ready) - free} more wait for a free place." if len(ready) > free else "")
                   + ("\n     Start them yourself. A large system without small tasks? Then let a lead split it: an agent that adds the tasks and ends. None stays to pass "
@@ -502,7 +506,7 @@ def start_line(task, folder):
     again = now() - task.get("sent", 0) < JUST_ASKED
     task["sent"] = task["sent"] if again else now()
     return ((f"     Task {task['id']} failed {tries} times. Work out why first: agent task show {task['id']}\n" if hard else "")
-            + f"     Task {task['id']} ({kind(task)}){', another provider than before' if hard else ''}"
+            + f"     Task {task['id']} ({kind(task)})"
             + (". The worker that made it is still there? Send it to that one, as it knows the work" if knows else "")
             + (", asked for before, so skip it if already started" if again else "") + f": {short(task['words'][0], 80)}\n"
             f"       Do what this prints: cd {folder} && agent task start {task['id']}" + (' --why "..."' if hard else ""))

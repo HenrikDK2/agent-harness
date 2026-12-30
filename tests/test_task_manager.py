@@ -1,7 +1,9 @@
 """Any thread can become the manager: what the user wants is in the project, not in a conversation."""
 
+import json
 from pathlib import Path
 import sys
+import time
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -28,6 +30,32 @@ class Manager(TaskCase):
             self.task("stuck", "1", "It does not work", who=who, cwd=self.env_cache() / str(self.one()["slot"]))
         self.assertNotIn("middle model", start(1, "w1", "claude-opus-5-6", code=1))  # Only a reason is missing now.
         start(2, "lead", "claude-opus-5-6")  # Who works alone is not held up.
+
+    def test_the_provider_with_the_most_left_works(self):
+        def left(**each):
+            state = {name: {"asked": time.time(), "at": time.time(), "week": week, "hours": hours} for name, (week, hours) in each.items()}
+            self.write(".local/state/agent-harness/usage.json", json.dumps(state), self.repo.parent)
+
+        def start(key, who, name, code=0):
+            session = f"{who}-0000-0000"
+            self.write(f".claude/projects/app/{session}.jsonl", f'{{"message":{{"model":"{name}"}}}}\n', self.repo.parent)
+            self.env["CLAUDE_CODE_SESSION_ID"] = session
+            return self.task("start", str(key), who=who, code=code)
+        self.env.pop("CODEX_THREAD_ID", None)
+        self.task("add", "Change a", "Change b")
+        left(Claude=(88, None), Codex=(83, None), Google=(30, 87))
+        self.assertIn("On Claude, others are refused", self.task(who="lead"))
+        self.assertIn("again on Claude", start(1, "w1", "gpt-6.1-terra", code=1))
+        self.assertEqual(self.one()["tries"], [])
+        left(Claude=(88, 9), Codex=(83, 50), Google=(30, 87))  # Hardly anything of its five hours.
+        self.assertIn("again on Codex", start(1, "w1", "claude-sonnet-5-6", code=1))
+        start(1, "w1", "gpt-6.1-terra")
+        left(Claude=(88, 9), Codex=(0, 50), Google=(30, 0))  # The only one with anything.
+        start(2, "w2", "claude-sonnet-5-6")
+        self.finish(1, "w1")
+        self.write(".claude/projects/app/j-000-0000.jsonl", '{"model":"claude-opus-5-6"}', self.repo.parent)
+        self.env["CLAUDE_CODE_SESSION_ID"] = "j-000-0000"
+        self.assertIn("middle model", self.task("judge", who="j", code=1))
 
     def test_a_new_manager_needs_no_explanation(self):
         self.task("goal", "A shop that sells", who="old")

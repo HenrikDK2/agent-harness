@@ -12,6 +12,7 @@ from copies import ignored, last_sign, origin, own_branch, prepare, release, set
 from landing import blobs, bring_in_main, commit_copy, finish, heard, land, landed, live_edits, live_files, unnamed
 from repo import DEAREST, Stop, ago, dirty, event, failures, find, git, git_file, git_in, me, model, names, new_task, now, short, waits_for, words_from
 from results import page
+import usage
 from workflows import flow, kind, thin
 
 IN_USE = "A command is already running for task {}. Wait until that one finishes."
@@ -113,6 +114,7 @@ def landed_unseen(repo, book, task):
 
 
 def start(repo, args):
+    known = usage.left()
     with repo.book() as book:
         task = find(book, args.id)
         over = task["state"] == "running" and now() - last_sign(repo, task) > SILENT and landed_unseen(repo, book, task)
@@ -142,6 +144,7 @@ def start(repo, args):
                 begin(book, task, args)
         else:
             may_start(repo, book, task, failed, args)
+            right_provider(book, task, known)
             used = {each["slot"] for each in book["tasks"] if each["slot"]}
             places = repo.config["workers"] + sum(map(repo.finishing, book["tasks"]))
             free = [n for n in range(1, places + 1) if n not in used and repo.is_free(f"done-{n}")]  # A dropped task may still run its check there.
@@ -219,6 +222,17 @@ def may_start(repo, book, task, failed, args):
     if not re.search(r"\w", args.why or ""):
         raise Stop(f"Task {key} failed {len(failed)} times:\n{listed}\nSay why, and what will be different: "
                    f'agent task start {key} --why "..."')
+
+
+def right_provider(book, task, known):
+    """Managers start their own kind, whatever they are told. Who had the task before may go on, as another would read everything again."""
+    mine, right = usage.provider(model()), usage.best(known)
+    rests = mine in known and known[mine]["hours"] is not None and known[mine]["hours"] < usage.RESTS
+    if not mine or mine == right or not right or not me(book) or book.get("manager", me(book)) == me(book):
+        return
+    if not rests and (me(book) in [each["who"] for each in task["tries"]] or mine in known and known[right]["week"] - known[mine]["week"] < 2):
+        return
+    raise Stop(f"You run on {mine}, and {right} has the most left ({usage.told(known)}). Do not work on it. Report exactly this and stop: start task {task['id']} again on {right}.")
 
 
 def too_dear(book, task):

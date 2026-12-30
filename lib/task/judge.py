@@ -5,7 +5,7 @@ from shlex import quote
 
 from builder import start_builder
 from copies import tail
-from repo import Stop, event, find, first_in_line, me, now, short
+from repo import DEAREST, Stop, event, find, first_in_line, me, model, now, short
 from results import page
 from workflows import flow, kind
 
@@ -15,6 +15,8 @@ def judge(repo, args):
         verdict(repo, args)
         return
     with repo.book() as book:
+        if DEAREST.search(model()) and me(book) and book.get("manager", me(book)) != me(book):
+            raise Stop(f"You are {model()}, and judging needs no more than a middle model. Look at nothing. Report exactly this and stop: send the same to a new judge on a middle model (Sonnet, Terra, Sol, Neon).")
         waiting = [task for task in book["tasks"] if task["state"] == "judging"]
         fresh = [task for task in waiting if task.get("looked") != len(task["tries"])]  # Another judge has the others, unless that one is gone.
         waiting = (fresh or waiting)[:5]
