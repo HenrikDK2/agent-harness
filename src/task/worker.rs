@@ -3,6 +3,7 @@
 use regex::Regex;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeSet, HashSet};
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
@@ -13,6 +14,7 @@ use super::copies::{ignored, last_sign, origin, own_branch, prepare, release, se
 use super::landing::{blobs, bring_in_main, commit_copy, finish, heard, land, landed, live_edits, live_files, unnamed};
 use super::real::{not_to_match, shown as pictures_of};
 use super::repo::{ago, beside, dearest, dirty, event, failures, find, find_mut, git, git_file, git_in, me, model, names, new_task, now, quote, short, unopened, waits_for, words_from, Fields, Repo};
+use super::repo::{path as named, text};
 use super::workflows::{flow, kind, thin};
 use super::{outlive, stop, usage, Args, Error, Result};
 
@@ -55,7 +57,7 @@ pub fn brief(repo: &Repo, book: &Value, task: &Value) -> Result<String> {
     let tries = task.list("tries").len();
     // Tells this worker's commands from those of the one before.
     let key = if tries > 1 { format!("{id}.{tries}") } else { id.to_string() };
-    let quoted = quote(&path.to_string_lossy());
+    let quoted = quote(&text(&path));
     let mut lines = vec![format!("TASK {id}"), String::new(), "The user said:".into()];
     lines.extend(task.strs("words").iter().map(|words| format!("  {}", words.replace('\n', "\n  "))));
     if task.is("brief") {
@@ -100,10 +102,10 @@ pub fn brief(repo: &Repo, book: &Value, task: &Value) -> Result<String> {
         .direct
         .iter()
         .map(String::as_str)
-        .filter(|folder| checkout.as_ref().is_some_and(|checkout| !Path::new(folder).ancestors().any(|each| each.file_name().is_some() && checkout.join(each).join(".git").exists())))
+        .filter(|folder| checkout.as_ref().is_some_and(|checkout| !named(folder).ancestors().any(|each| each.file_name().is_some() && checkout.join(each).join(".git").exists())))
         .collect();
     let live: Vec<String> = match &checkout {
-        Some(checkout) if !direct.is_empty() => vec![format!("   Except {}: edit those in {}", direct.join(", "), checkout.display())],
+        Some(checkout) if !direct.is_empty() => vec![format!("   Except {}: edit those in {}", direct.join(", "), text(checkout))],
         _ => Vec::new(),
     };
     let end = [
@@ -119,9 +121,9 @@ pub fn brief(repo: &Repo, book: &Value, task: &Value) -> Result<String> {
         lines.push(String::new());
         lines.push("The work is finished. It only could not reach main at the time.".into());
         if !since.is_empty() {
-            lines.push(format!("But since then the user said this, so do it first, in {}:", path.display()));
+            lines.push(format!("But since then the user said this, so do it first, in {}:", text(&path)));
             lines.extend(since.iter().map(|words| format!("  {}", words.replace('\n', "\n  "))));
-            let also: String = task.strs("files").iter().map(|name| format!("   and {}", checkout.clone().unwrap_or_default().join(name).display())).collect();
+            let also: String = task.strs("files").iter().map(|name| format!("   and {}", text(&checkout.clone().unwrap_or_default().join(named(name))))).collect();
             lines.push(format!("What the work changed: {} diff {}...{also}", git_in(&path), repo.main));
         }
         lines.extend(live);
@@ -136,7 +138,7 @@ pub fn brief(repo: &Repo, book: &Value, task: &Value) -> Result<String> {
         lines.extend(last(&failed, 3).iter().map(|why| format!("  {}", short(why, 400))));
     }
     if task.is("sent_back") {
-        let why = task.str("sent_back").replace(&*repo.slot("build").to_string_lossy(), &path.to_string_lossy());
+        let why = task.str("sent_back").replace(&text(&repo.slot("build")), &text(&path));
         let again = Regex::new(&format!(r"(agent task \w+ ){id}(\.\d+)?\b")).map_err(|why| Error::Fault(why.to_string()))?;
         let why = again.replace_all(&why, format!("${{1}}{key}")).into_owned();
         lines.push("The work was handed in, but it could not land. Your copy has all of it. Solve this:".into());
@@ -169,15 +171,15 @@ pub fn brief(repo: &Repo, book: &Value, task: &Value) -> Result<String> {
         }
     }
     let left_out = repo.home.join("left-out").join(id.to_string());
-    let apart: Vec<&str> = task.strs("made").into_iter().filter(|name| left_out.join(name).exists()).collect();
+    let apart: Vec<&str> = task.strs("made").into_iter().filter(|name| left_out.join(named(name)).exists()).collect();
     if !apart.is_empty() {
-        lines.push(format!("Written by the check or proof, so moved to {}: {}", left_out.display(), short(&apart.join(", "), 300)));
+        lines.push(format!("Written by the check or proof, so moved to {}: {}", text(&left_out), short(&apart.join(", "), 300)));
         lines.push(format!("  Part of the work? Move them back and add them: {} add FILE", git_in(&path)));
     }
     if tries > 1 {
         let changed = unnamed(repo, task, &[])?;
         if !changed.is_empty() {
-            let folder = checkout.as_ref().map_or_else(|| "None".into(), |folder| folder.display().to_string());
+            let folder = checkout.as_ref().map_or_else(|| "None".into(), |folder| text(folder));
             lines.push(format!("Changed in {folder} since this task began, by an earlier worker or by someone else: {}", short(&changed.join(", "), 300)));
         }
     }
@@ -200,7 +202,7 @@ pub fn brief(repo: &Repo, book: &Value, task: &Value) -> Result<String> {
     }));
     lines.push(format!(
         "   Scratch files, such as a before and after: only in {}. It is deleted when you hand in or stop. Never copy the whole project or its builds, as that fills the disk.",
-        repo.scratch(task.text("slot")).display()
+        text(&repo.scratch(task.text("slot")))
     ));
     lines.push("   Test only what you changed. Never run the check or tests of the whole project, or a measurement that keeps others from building: all of them would wait for you.".into());
     if task.is("proof") {
@@ -452,7 +454,7 @@ fn mine(repo: &Repo, book: &mut Value, key: &str) -> Result<Value> {
     }
     let slot = repo.slot(task.text("slot"));
     if !slot.join(".git").exists() {
-        return stop(format!("Your copy {} is gone. Make it again: agent task start {id}", slot.display()));
+        return stop(format!("Your copy {} is gone. Make it again: agent task start {id}", text(&slot)));
     }
     let task = find_mut(book, key)?;
     task["seen"] = now().into();
@@ -498,7 +500,7 @@ pub fn start(repo: &Repo, args: &Args) -> Result<()> {
             let owner = last_try(&task).text("who");
             if !(!who.is_empty() && owner == who || repo.worker_slot() == task["slot"].as_i64()) {
                 if quiet < SILENT {
-                    let here = if !who.is_empty() && !owner.is_empty() { String::new() } else { format!("\nIs that you? Then go on in your copy: cd {} && agent task", quote(&slot.to_string_lossy())) };
+                    let here = if !who.is_empty() && !owner.is_empty() { String::new() } else { format!("\nIs that you? Then go on in your copy: cd {} && agent task", quote(&text(&slot))) };
                     return stop(format!("Another worker has task {key} (last sign of life {} ago). Report that and stop.{here}", ago(now() - quiet)));
                 }
                 if book.is("paused") {
@@ -641,7 +643,7 @@ fn work_through(repo: &Repo, task: &Value, args: &Args) -> String {
     format!(
         "Work through ALL that it listed first, each thing tried alone with the smallest command that shows it (one test, one crate, one page). \
          Its list is still here: {}-now.log and -before.log. All of it right? Then agent task done {} \"WHAT CHANGED\", which runs the whole once more by itself.",
-        repo.home.join("logs").join(task.id().to_string()).display(),
+        text(&repo.home.join("logs").join(task.id().to_string())),
         args.id
     )
 }
@@ -708,7 +710,7 @@ pub fn proof(repo: &Repo, args: &Args) -> Result<()> {
                 let wrote = rewritten(caller, &folder, &before)?;
                 if !wrote.is_empty() {
                     let apart = set_apart(repo, &task, &folder, &wrote)?;
-                    caller.say(format!("The proof rewrote {}. Your files are as before, the new versions are in {}", wrote[..wrote.len().min(20)].join(", "), apart.display()));
+                    caller.say(format!("The proof rewrote {}. Your files are as before, the new versions are in {}", wrote[..wrote.len().min(20)].join(", "), text(&apart)));
                 }
             }
             Ok(shown)
@@ -732,7 +734,7 @@ pub fn proof(repo: &Repo, args: &Args) -> Result<()> {
         Ok(())
     })?;
     let made = if running { tell_made(repo, &task)? } else { String::new() };
-    caller.say(format!("{}  exit {code}  in {}\n{}{made}", if first { "BEFORE" } else { "NOW" }, folder.display(), shown.str("text")));
+    caller.say(format!("{}  exit {code}  in {}\n{}{made}", if first { "BEFORE" } else { "NOW" }, text(&folder), shown.str("text")));
     if shown.is("pictures") {
         let mut open = shown.strs("pictures");
         open.extend(task.strs("reference"));
@@ -762,7 +764,7 @@ pub fn done(repo: &Repo, args: &Args) -> Result<()> {
     if resumed {
         // Everything was said the first time.
         said = task.text("finished");
-        files = task.strs("files").iter().map(|name| checkout.as_ref().map_or_else(|| name.to_string(), |folder| folder.join(name).to_string_lossy().into_owned())).collect();
+        files = task.strs("files").iter().map(|name| checkout.as_ref().map_or_else(|| name.to_string(), |folder| text(&folder.join(named(name))))).collect();
         others = true;
     }
     let trailer = Regex::new(r"(?im)^\s*co-authored-by:.*\n?").map_err(|why| Error::Fault(why.to_string()))?;
@@ -886,12 +888,12 @@ pub fn done(repo: &Repo, args: &Args) -> Result<()> {
 }
 
 /// Python's `Path.suffix`.
-fn suffix(path: &Path) -> Option<&str> {
-    path.extension().and_then(|end| end.to_str()).filter(|end| !end.is_empty())
+fn suffix(path: &Path) -> Option<&OsStr> {
+    path.extension().filter(|end| !end.is_empty())
 }
 
 /// Whether a file of this sort is the folder itself or under it, among the first 2000 found there.
-fn holds(folder: &Path, sorts: &HashSet<String>) -> bool {
+fn holds(folder: &Path, sorts: &HashSet<OsString>) -> bool {
     let fits = |path: &Path| suffix(path).is_some_and(|end| sorts.contains(end));
     let mut open: Vec<PathBuf> = vec![folder.to_path_buf()];
     let mut left = 2000;
@@ -922,14 +924,14 @@ fn not_ignored(repo: &Repo, task: &Value, path: &Path) -> Result<()> {
     if let Some(checkout) = repo.checkout() {
         known.extend(ignored(caller, &checkout)?);
     }
-    let kinds: HashSet<String> = known.iter().filter_map(|name| Path::new(name).file_name()).map(|name| name.to_string_lossy().into_owned()).collect();
-    let sources: HashSet<String> = names(caller, &["ls-files"], path)?.iter().filter_map(|name| suffix(Path::new(name)).map(String::from)).collect();
+    let kinds: HashSet<OsString> = known.iter().filter_map(|name| named(name).file_name().map(OsStr::to_os_string)).collect();
+    let sources: HashSet<OsString> = names(caller, &["ls-files"], path)?.iter().filter_map(|name| suffix(&named(name)).map(OsStr::to_os_string)).collect();
     // Another `target` or `__pycache__` is no news. A folder `build` with source files in it is.
     let cache = |name: &str| {
-        let folder = path.join(name);
+        let folder = path.join(named(name));
         let own = folder.file_name().unwrap_or_default();
         own == "__pycache__"
-            || Path::new(name).file_name().is_some_and(|last| kinds.contains(&*last.to_string_lossy())) && (own == "node_modules" || folder.join("CACHEDIR.TAG").exists() || !holds(&folder, &sources))
+            || named(name).file_name().is_some_and(|last| kinds.contains(last)) &&(own == "node_modules" || folder.join("CACHEDIR.TAG").exists() || !holds(&folder, &sources))
     };
     let new: Vec<String> = ignored(caller, path)?.into_iter().filter(|name| !known.contains(name) && !cache(name)).collect();
     if new.is_empty() {
@@ -965,7 +967,7 @@ fn lost_stashes(repo: &Repo, task: &Value) -> Result<()> {
 }
 
 pub fn still_unsaved(repo: &Repo, live: &[String]) -> String {
-    let folder = repo.checkout().map_or_else(|| "None".into(), |folder| folder.display().to_string());
+    let folder = repo.checkout().map_or_else(|| "None".into(), |folder| text(&folder));
     format!("Not saved, and still in {folder}, from this task or from someone else: {}. Say so in your report. Undo only what you surely changed yourself.", short(&live.join(", "), 600))
 }
 
