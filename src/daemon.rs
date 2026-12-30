@@ -689,7 +689,7 @@ fn stand_in(stream: &UnixStream, request: Request, files: [File; 5], asker: i32)
     }
     // What a client sends here is not sent on again.
     let code = match request.args.first().map(Vec::as_slice) {
-        Some(b"task" | b"usage") if crate::task::ported(&request.args) => crate::task::run(&request.args, asker),
+        Some(b"task" | b"usage") => crate::task::run(&request.args, asker),
         _ => crate::command(&request.args),
     };
     let _ = io::stdout().flush();

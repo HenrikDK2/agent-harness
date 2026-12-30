@@ -13,9 +13,7 @@ mod room;
 mod sys;
 mod task;
 
-use std::ffi::OsStr;
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::process::CommandExt;
+use std::os::unix::ffi::OsStringExt;
 
 pub const USAGE: &str = "usage: agent CMD ...
   files [PATH...] [-u] [-g GLOB]
@@ -66,14 +64,8 @@ pub fn command(args: &[Vec<u8>]) -> i32 {
         b"files" => lookup(args),
         b"read" => lookup(args),
         b"outline" => lookup(args),
-        b"task" => room::door(args).unwrap_or_else(|| {
-            if task::ported(args) {
-                client::through_daemon(args).unwrap_or_else(|| task::run(args, std::process::id() as i32))
-            } else {
-                old(args)
-            }
-        }),
-        b"usage" => client::through_daemon(args).unwrap_or_else(|| task::run(args, std::process::id() as i32)),
+        b"task" => room::door(args).unwrap_or_else(|| task_here(args)),
+        b"usage" => task_here(args),
         b"room" => room::main(&args[1..]),
         b"__alone" => task::outlive::alone(&args[1..]),
         b"harness" => harness::run(args),
@@ -101,18 +93,7 @@ fn lookup(args: &[Vec<u8>]) -> i32 {
     served.unwrap_or_else(|| lookup::local(args))
 }
 
-/// The commands of `task` that are not rewritten yet run in Python. This goes with the last of them.
-fn old(args: &[Vec<u8>]) -> i32 {
-    use std::process::Command;
-    let root = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.parent()?.to_path_buf())).unwrap_or_default();
-    // Python keeps its compiled files in the cache, as the installed folder cannot be written. That halves the start.
-    let env = |name| std::env::var(name).ok().filter(|value| !value.is_empty());
-    let mut python = Command::new("python3");
-    match env("XDG_CACHE_HOME").or_else(|| env("HOME").map(|home| home + "/.cache")) {
-        Some(cache) => python.args(["-IS", "-X", &format!("pycache_prefix={cache}/agent-harness-python")]),
-        None => python.arg("-ISB"),
-    };
-    let why = python.arg(root.join("lib/task")).args(args[1..].iter().map(|arg| OsStr::from_bytes(arg))).exec();
-    eprintln!("agent: python3: {why}");
-    127
+/// `agent task` and `agent usage`: the daemon makes them, or where it cannot for this caller, this process.
+fn task_here(args: &[Vec<u8>]) -> i32 {
+    client::through_daemon(args).unwrap_or_else(|| task::run(args, std::process::id() as i32))
 }

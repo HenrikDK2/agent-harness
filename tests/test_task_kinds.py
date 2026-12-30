@@ -1,9 +1,11 @@
 """Each kind of work has its own way. The manager chooses, and `agent task` follows it."""
 
+import http.server
 import json
 from pathlib import Path
 import shutil
 import sys
+import threading
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -234,6 +236,40 @@ class Kinds(TaskCase):
         self.write("wrong.png", "ugly")
         self.task("tell", "2", "Still wrong: wrong.png")
         self.assertEqual((len(self.one(2)["sent_pictures"]), len(self.one(2)["reference"])), (1, 1))
+
+    def test_a_photo_comes_from_the_web_or_from_the_address_itself(self):
+        asked = []
+
+        class Web(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                asked.append((self.path, self.headers["User-Agent"]))
+                self.send_response(302 if "moved" in self.path else 404 if "gone" in self.path else 200)
+                self.send_header("Location", "stone.png")
+                self.send_header("Content-Type", "text/html" if "page" in self.path else "image/png; x=1")
+                self.end_headers()
+                self.wfile.write(bytes(30_000_001) if "huge" in self.path else b"a stone")
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Web)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        web = f"http://127.0.0.1:{server.server_port}"
+        self.task("add", "Make the coast")
+        add = lambda url, code=0: self.task("as", "art", "1", "--photo", url, code=code)
+        add(f"{web}/a/moved")
+        self.assertEqual(asked, [("/a/moved", "Mozilla/5.0 (compatible; agent-task)"), ("/a/stone.png", "Mozilla/5.0 (compatible; agent-task)")])
+        add("data:image/gif;base64,YSBz\ndG9uZQ==")
+        self.assertEqual([Path(file).read_bytes() for file, _ in self.one()["photos"]], [b"a stone"] * 2)
+        self.assertIn("HTTP Error 404", add(f"{web}/gone", 1))
+        self.assertIn("gives text/html, not a picture", add(f"{web}/page", 1))
+        self.assertIn("over 30 MB", add(f"{web}/huge", 1))
+        self.env["http_proxy"] = web
+        add("http://nowhere.invalid/stone.png")
+        self.assertEqual(asked[-1][0], "http://nowhere.invalid/stone.png")
+        self.env["no_proxy"] = ".invalid"
+        self.assertIn("cannot be fetched", add("http://nowhere.invalid/stone.png", 1))
 
     def test_a_missing_tool_is_made_first(self):
         self.task("add", "A cave like ref.png", "--as", "art")

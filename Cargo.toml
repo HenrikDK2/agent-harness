@@ -15,6 +15,9 @@ regex-syntax = "0.8"
 serde = "1"
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 sha1_smol = "1"
+# Only to fetch the photo of a task: TLS compiled in, so that no program has to be installed.
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 
 [profile.release]
 opt-level = "z"

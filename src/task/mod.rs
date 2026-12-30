@@ -24,6 +24,7 @@ pub mod repo;
 pub mod results;
 pub mod setup;
 pub mod usage;
+pub mod web;
 pub mod worker;
 pub mod workflows;
 
@@ -190,7 +191,8 @@ pub fn report(caller: &Caller, result: Result<()>) -> i32 {
 }
 
 // Rust runs no cleanup when a signal ends the process. So SIGTERM and SIGHUP are only noted here, and
-// whoever waits also polls `signal_fd`, then returns `stopped()?`, which cleans up on the way out.
+// whoever waits also polls `signal_fd`, then returns `stopped()?`, which cleans up on the way out. It says so
+// once, like Python's exception: what cleans up runs git too, and must not be stopped by the same signal.
 static SIGNAL: AtomicI32 = AtomicI32::new(0);
 static SIGNAL_PIPE: [AtomicI32; 2] = [AtomicI32::new(-1), AtomicI32::new(-1)];
 
@@ -220,9 +222,13 @@ pub fn signal_fd() -> RawFd {
 }
 
 pub fn stopped() -> Result<()> {
-    match SIGNAL.load(Ordering::SeqCst) {
+    match SIGNAL.swap(0, Ordering::SeqCst) {
         0 => Ok(()),
-        number => Err(Error::Stopped(number)),
+        number => {
+            let mut bytes = [0u8; 16];
+            unsafe { libc::read(signal_fd(), bytes.as_mut_ptr().cast(), bytes.len()) };
+            Err(Error::Stopped(number))
+        }
     }
 }
 
@@ -478,18 +484,6 @@ fn parse(words: &[String]) -> Result<(Args, Action)> {
         return Err(wrong(words, format!("unrecognized arguments: {}", unknown.join(" "))));
     }
     Ok((args, action))
-}
-
-/// The commands of `agent task` that run here ("" is `agent task` alone). The others still run in Python.
-/// A part adds a command once nothing that it reaches is `todo!()`.
-const PORTED: &[&str] = &["--help", "-h", "help", "build", "daily", "wait", "start", "proof", "done", "judge", "stuck", "ask", "after", "told", "awake", "show"];
-
-/// Whether `agent ARGS` is done by this program: `usage`, or a command in `PORTED`. In a closed room,
-/// `agent task` is not: it goes out through the room's door.
-pub fn ported(args: &[Vec<u8>]) -> bool {
-    let word = args.get(1).map_or(&b""[..], Vec::as_slice);
-    let roomed = std::env::var_os("AGENT_ROOM").is_some_and(|room| !room.is_empty());
-    args[0] == b"usage" || !roomed && PORTED.iter().any(|command| command.as_bytes() == word)
 }
 
 /// `agent task ...` or `agent usage`, in a process that has the caller's folder, environment and files.
