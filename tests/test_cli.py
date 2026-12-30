@@ -88,11 +88,11 @@ class AgentCliTests(unittest.TestCase):
 
         files_explicit = run_agent("files", "target/clean-renderer", cwd=repo)
         self.assertEqual(files_explicit.returncode, 0, files_explicit.stderr)
-        self.assertIn("target/clean-renderer/render.rs", files_explicit.stdout)
+        self.assertIn("target/clean-renderer/\n  render.rs\n", files_explicit.stdout)
 
         files_u = run_agent("files", "-u", cwd=repo)
         self.assertEqual(files_u.returncode, 0, files_u.stderr)
-        self.assertIn("target/clean-renderer/render.rs", files_u.stdout)
+        self.assertIn("target/clean-renderer/\n  render.rs\n", files_u.stdout)
 
     def test_through_links(self):
         for name, target in (("one", AGENT), ("two", "one")):
@@ -107,12 +107,32 @@ class AgentCliTests(unittest.TestCase):
         self.assertIn("a b.txt", run_agent("files", "-g", "a b*", cwd=self.dir).stdout)
         self.assertIn("not found: nope", run_agent("files", "nope", cwd=self.dir).stderr)
 
+    def test_files_names_each_folder_once_and_paths_carry_no_dot(self):
+        for name in ("top.txt", "z.txt", "a/one.txt", "a/two.txt", "a/b/three.txt"):
+            (self.dir / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.dir / name).write_text("needle\n")
+        said = run_agent("files", cwd=self.dir).stdout
+        self.assertEqual(said, "top.txt\nz.txt\na/\n  one.txt\n  two.txt\na/b/\n  three.txt\n")
+        self.assertEqual(run_agent("read", "./a/one.txt", cwd=self.dir).stdout, "@ a/one.txt\n1: needle\n")
+        self.assertNotIn("./", run_agent("find", "needle", cwd=self.dir).stdout)
+
+    def test_files_cut_off_counts_files_and_names_no_empty_folder(self):
+        for folder in range(3):
+            (self.dir / f"d{folder}").mkdir()
+            for name in range(200):
+                (self.dir / f"d{folder}/{name:03}").write_text("")
+        lines = run_agent("files", cwd=self.dir).stdout.splitlines()
+        listed = [line for line in lines[:-1] if line.startswith("  ")]
+        self.assertLessEqual(len(lines) - 1, 400)
+        self.assertEqual(lines[-1], f"... [truncated: {600 - len(listed)} more file(s); narrow path or pass -g GLOB]")
+        self.assertTrue(lines[-2].startswith("  "), lines[-3:])
+
     def test_find_order_is_stable(self):
         for name in ("a/b.txt", "a.txt", "a-b/c.txt", "z.txt", "B.txt"):
             (self.dir / name).parent.mkdir(exist_ok=True)
             (self.dir / name).write_text("needle\n")
         said = run_agent("find", "needle", cwd=self.dir).stdout
-        self.assertEqual([line[2:].removeprefix("./") for line in said.splitlines() if line.startswith("@ ")],
+        self.assertEqual([line[2:] for line in said.splitlines() if line.startswith("@ ")],
                          ["B.txt", "a/b.txt", "a-b/c.txt", "a.txt", "z.txt"])
 
     def test_find_shortens_a_binary_file_name_between_letters(self):
@@ -138,14 +158,13 @@ class AgentCliTests(unittest.TestCase):
         (self.dir / "pkg/b.txt").write_text("hi\n")
         r = run_agent("files", str(self.dir))
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("pkg/a.py", r.stdout)
-        self.assertIn("pkg/b.txt", r.stdout)
+        self.assertIn("pkg/\n  a.py\n  b.txt\n", r.stdout)
         self.assertNotIn(".git/config", r.stdout)
         self.assertNotIn("__pycache__", r.stdout)
         rg_glob = run_agent("files", str(self.dir), "-g", "*.py")
         self.assertEqual(rg_glob.returncode, 0, rg_glob.stderr)
-        self.assertIn("pkg/a.py", rg_glob.stdout)
-        self.assertNotIn("pkg/b.txt", rg_glob.stdout)
+        self.assertIn("pkg/\n  a.py\n", rg_glob.stdout)
+        self.assertNotIn("b.txt", rg_glob.stdout)
 
     def test_harness_guard(self):
         def run_guard(payload):

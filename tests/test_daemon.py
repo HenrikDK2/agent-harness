@@ -181,9 +181,17 @@ class Remembered(unittest.TestCase):
 
     def check(self, *names, word=True):
         said, listed = self.found()
-        self.assertEqual(sorted(line[2:] for line in said.splitlines() if line.startswith("@ ")), sorted(f"./{name}" for name in names), said)
+        self.assertEqual(sorted(line[2:] for line in said.splitlines() if line.startswith("@ ")), sorted(names), said)
+        paths, folder = [], ""
+        for line in listed.splitlines():
+            if line.startswith("  "):
+                paths.append(folder + line[2:])
+            elif line.endswith("/"):
+                folder = line
+            else:
+                paths.append(line)
         for name in names:
-            self.assertIn(f"./{name}\n", listed)
+            self.assertIn(name, paths, listed)
 
     def test_each_change_is_seen_by_the_next_call(self):
         put = lambda name, text: (self.folder / name).parent.mkdir(parents=True, exist_ok=True) or (self.folder / name).write_text(text)
@@ -232,11 +240,11 @@ class Remembered(unittest.TestCase):
         copy = self.folder.parent / "copy"
         git("worktree", "add", "-q", str(copy))
         for _ in range(2):
-            self.assertIn("./5.txt", self.run_in(self.folder, "find", "needle"))
-            self.assertIn("./5.txt", self.run_in(copy, "find", "needle"))
+            self.assertIn("@ 5.txt\n", self.run_in(self.folder, "find", "needle"))
+            self.assertIn("@ 5.txt\n", self.run_in(copy, "find", "needle"))
         (copy / "6.txt").write_text("needle\n")
-        self.assertIn("./6.txt", self.run_in(copy, "find", "needle"))
-        self.assertNotIn("./6.txt", self.run_in(self.folder, "find", "needle"))
+        self.assertIn("@ 6.txt\n", self.run_in(copy, "find", "needle"))
+        self.assertNotIn("@ 6.txt\n", self.run_in(self.folder, "find", "needle"))
 
 
 if __name__ == "__main__":

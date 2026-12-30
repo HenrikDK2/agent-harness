@@ -1,6 +1,7 @@
 //! `agent files`: a bounded file list, as `rg --files` gives it.
 
 use super::find::{list, overrides};
+use super::format::shown;
 use super::walk::{self, Rules, Walk};
 use super::{missing, text, Ctx, MAX_BYTES, MAX_LINES};
 
@@ -77,20 +78,39 @@ pub fn run(ctx: &mut Ctx, args: &[Vec<u8>]) -> i32 {
             list(&tree, 0, &mut path.clone(), &mut |name| take(&mut names, &name));
         }
     }
-    let mut lines: Vec<&[u8]> = names.split(|&c| c == b'\n').filter(|line| line.iter().any(|&c| c != b' ' && c != b'\t')).collect();
-    lines.sort_unstable();
+    let lines: Vec<&[u8]> = names.split(|&c| c == b'\n').filter(|line| line.iter().any(|&c| c != b' ' && c != b'\t')).collect();
+    // Each folder is named once, with its files under it; what lies in no folder stands by itself, first.
+    let mut split: Vec<(&[u8], &[u8])> = lines.into_iter().map(|line| parts(shown(line))).collect();
+    split.sort_unstable();
     let (mut count, mut bytes, mut more) = (0, 0, 0);
-    for line in lines {
-        if count >= MAX_LINES || bytes + line.len() + 1 > MAX_BYTES {
+    let mut under: &[u8] = b"";
+    for (folder, name) in split {
+        // A folder is named only where a file of it still fits under it.
+        let head = if folder == under { 0 } else { 1 };
+        let indent: &[u8] = if folder.is_empty() { b"" } else { b"  " };
+        let size = head * (folder.len() + 1) + indent.len() + name.len() + 1;
+        if count + head >= MAX_LINES || bytes + size > MAX_BYTES {
             more += 1;
             continue;
         }
-        ctx.out.line(line);
-        count += 1;
-        bytes += line.len() + 1;
+        if head == 1 {
+            ctx.out.line(folder);
+            under = folder;
+        }
+        ctx.out.line([indent, name].concat());
+        count += head + 1;
+        bytes += size;
     }
     if more > 0 {
         ctx.out.line(format!("... [truncated: {more} more file(s); narrow path or pass -g GLOB]"));
     }
     0
+}
+
+/// The folder of a name, up to its last "/", and the rest.
+fn parts(name: &[u8]) -> (&[u8], &[u8]) {
+    let cut = memchr::memrchr(b'/', name).map_or(0, |at| at + 1);
+    // "./" stays only before a name that would read as an option.
+    let cut = if &name[..cut] == b"./" { 0 } else { cut };
+    name.split_at(cut)
 }
