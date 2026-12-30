@@ -7,6 +7,7 @@ someone who did not make it. Everything is on disk, so any agent can stop at any
   repo      the repository, its settings and the list of tasks
   outlive   proofs that go on without the worker
   usage     what each provider has left
+  problems  what is wrong with the harness itself
   copies    the workers' copies of the code and their branches
   checks    the project's check and the proofs
   landing   bringing finished work to main
@@ -15,11 +16,14 @@ someone who did not make it. Everything is on disk, so any agent can stop at any
 """
 
 import argparse
+import contextlib
 import signal
 import sys
 
 from judge import judge
 from builder import build, daily, wait
+import problems
+from problems import reported
 from manager import add, after, always, awake, choose, deepen, drop, goal, manage, open_for_user, pause, resume, show, tell, told
 from real import feel
 from repo import ONLY, Repo, Stop
@@ -36,6 +40,7 @@ agent task proof ID ["CMD"]                show how it is now. Run it after ever
 agent task done ID "WHAT CHANGED" [FILE...] [--others]   check it and put it on main
 agent task judge [ID yes|no "ISSUE"... --checked "WHAT YOU LOOKED AT" --worst "WEAKEST THING IN THE PICTURE"]
 agent task told [ID...]                    you told the user about it
+agent task reported KEY                    you told the user of a problem of the harness
 agent task stuck ID "WHY" [--ended]        give up this try. Your work is kept. --ended: its worker is gone
 agent task ask ID "QUESTION" [--only WHY]  the manager decides. --only: the user must: login, money, publish, delete, files
 agent task tell ID "USER'S WORDS"          an answer, a correction, or "still wrong"
@@ -119,6 +124,7 @@ def parser():
     command("pause", pause, "words")
     command("resume", resume)
     command("awake", awake, "key")
+    command("reported", reported, "key")
     made = command("goal", goal)
     made.add_argument("words", nargs="?")
     made.add_argument("--reached", action="store_true")
@@ -159,6 +165,10 @@ def main(argv):
     except OSError as why:
         print(f"agent task: {why}\nThe computer refuses this: no permission, or a full disk. Nothing you can fix with another command. Tell the user.", file=sys.stderr)
         return 1
+    except Exception as why:
+        with contextlib.suppress(Exception):
+            problems.crashed(f"agent task {argv[0]}" if argv and argv[0].isalpha() else "agent task", why)
+        raise
 
 
 if __name__ == "__main__":

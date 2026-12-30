@@ -68,6 +68,7 @@ class Waste(TaskCase):
         slot = self.begin()
         self.write("a.txt", "fixed\n", slot)
         self.assertIn("makes an optimized build", self.task("done", "1", "Fix it", cwd=slot, who="w1", code=None))
+        self.assertEqual([each for each in self.book()["events"] if each["kind"] == "proof"], [])  # A stopped proof is not a slow one.
         repair = self.one(2)  # The check ran to its end, and the lead has a step: repair it.
         self.assertIn("optimized build", json.dumps(repair))
         self.assertEqual([each["code"] for each in self.book()["events"] if each["kind"] == "check"], [0])

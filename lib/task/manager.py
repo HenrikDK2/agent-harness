@@ -8,7 +8,6 @@ import re
 from shlex import quote
 import signal
 import subprocess
-import sys
 import time
 
 from builder import start_builder, start_daily
@@ -17,11 +16,10 @@ from copies import last_sign, release, tail
 from judge import evidence
 from landing import in_the_way, landed, live_edits, unnamed
 from real import WANT_PHOTO, given, not_to_match, wants_real
-from repo import CONFIG, DAY, ONLY, Stop, ago, event, failures, fault_task, find, first_in_line, git, git_file, me, new_task, now, short, waits_for, words_from
+from repo import CONFIG, DAY, ONLY, PAGE, Stop, ago, event, failures, fault_task, find, first_in_line, git, git_file, me, new_task, now, repairing, research_first, short, waits_for, words_from
 from setup import init, protect
+import problems
 import usage
-sys.path.append(str(Path(__file__).resolve().parent.parent))
-import closed
 from workflows import DEEPER, flow, kind, kinds, lacking, menu, thin
 from worker import SILENT, brief, landed_unseen, locked, still_unsaved
 
@@ -64,7 +62,7 @@ def add(repo, args):
             task["reference"] = given(repo, book, task, args, words) or list((parent or {}).get("reference", []))
             task["brief"] = deeper
             if args.steps and added:
-                task["behind"] = [int(added[-1])]
+                task.update(behind=[int(added[-1])], uses="the step before it")
             added.append(str(task["id"]))
             ask_for_picture(book, task)
             if parent:
@@ -186,6 +184,7 @@ def waiting_for(book, task):
     if not (waits := waits_for(book, task)):
         return ""
     why = task.get("uses") if set(waits) & set(task.get("behind", [])) else ""
+    why = why or ("the research on how this project is built" if research_first(book, task) in waits else "")
     return f" after {', '.join(map(str, waits))}" + (f" (it needs: {short(why, 200)})" if why else "")
 
 
@@ -198,6 +197,8 @@ def after(repo, args):
         raise Stop("Refused: each worker has its own copy, and the builder joins them. Give what it uses of the other, or the user's words.")
     with repo.book() as book:
         task, others = find(book, args.id), [find(book, each)["id"] for each in args.others]
+        if task.get("fault") and others:
+            raise Stop(f"Not done: task {task['id']} repairs the way of working, so it comes before all other work and waits behind none.")
         seen = list(others)
         for each in seen:
             if each == task["id"]:
@@ -430,19 +431,54 @@ def show(repo, args):
 
 # ---------------------------------------------------------------- repairing the way of working itself
 
+# A new project: how it is built is settled before any code, when a change still costs nothing.
+RESEARCH = f"""Research before any code: how this project is built so that it stays clean and quick when it is large. Go as deep as it needs: a small script gets a few lines and no trial.
+- What it will be when large, going by what the user wants, and how good projects of that kind and size are divided. Look that up, not from memory.
+- Its parts, what each may use of the others, and where new things go, so that a change touches one part and many workers do not meet in the same files.
+- How a small change is built and tested in seconds, also at a hundred times the size: only the changed part, one cache for all copies, a quick build for tests, the optimized one for a release only.
+- Tried, not believed: the two or three best ways as small skeletons in your scratch folder, filled with made-up code to that size, one changed file timed to its test in each. The numbers decide.
+The result is a short {PAGE} with the parts, the rules between them, the chosen way with its numbers, and a line "Small change: N seconds". The first code task builds that skeleton with its check, so say so in `done`. Ask the user only what nobody else can decide."""
+# Files that are no code. A project with any other file has code, also when in doubt.
+NO_CODE = re.compile(r"(^|/)\.|\.(md|rst)$|(^|/)(README|LICEN[CS]E|COPYING|NOTICE)(\.txt)?$")
+
+
+def small_change(repo):
+    """The seconds that the project's own page allows a small change, or 0."""
+    said = git("show", f"{repo.main}:{PAGE}", fine=True).stdout
+    found = re.search(r"(?im)^\W*small change\D{0,40}?(\d+) *(s|min)", said)
+    return int(found[1]) * (60 if found[2].lower() == "min" else 1) if found else 0
+
+
+def too_slow(repo):
+    """The seconds from which a check is late. It may cover many files of several tasks, so the page's time for one small change counts twice, never under a minute."""
+    said = small_change(repo)
+    return max(2 * said, 60) if said else SLOW_CHECK
+
+
+def slowness(book, kinds=("check", "proof")):
+    """The usual seconds of a check that passes, or of a proof, the longer of the two. 0 while fewer than three of each are known."""
+    usual = lambda some: sorted(some)[len(some) // 2] if len(some) >= 3 else 0
+    recent = [each for each in book["events"] if each["at"] > now() - DAY]
+    return max(usual([each["seconds"] for each in recent if each["kind"] == kind and not each.get("code")][-5:]) for kind in kinds)
+
+
 def faults(repo, book):
     """What is wrong with the way of working, from the record alone: (name, what to do about it)."""
     recent = [each for each in book["events"] if each["at"] > now() - DAY]
     of = lambda kind: [each for each in recent if each["kind"] == kind]
-    passed, judged = [each["seconds"] for each in of("check") if not each["code"]][-5:], of("judged")[-10:]
-    usual = sorted(passed)[len(passed) // 2] if len(passed) >= 3 else 0
-    if not repo.config["check"]:
+    check, judged = slowness(book, ("check",)), of("judged")[-10:]
+    late = check > too_slow(repo)
+    usual = check if late else slowness(book, ("proof",))
+    if all(NO_CODE.search(name) for name in git("ls-tree", "-r", "--name-only", repo.main).splitlines()):  # Its first code brings the check.
+        if git("cat-file", "-e", f"{repo.main}:{PAGE}", fine=True).returncode:
+            yield "new project", RESEARCH
+    elif not repo.config["check"]:
         yield "no check", f"This project has no check, so nothing is tested. Find how it is tested, and put that command in {CONFIG}."
     if of("main fails"):
         yield "main fails", f"{repo.main} fails its own check, so every worker meets problems they did not cause. First: {of('main fails')[-1]['text']}"
-    if usual > SLOW_CHECK or sum(each["code"] == TIMED_OUT for each in of("check")) >= 2:
-        yield "slow check", (f"The check takes {usual / 60:.0f} minutes" if usual else "The check runs out of time") + (
-            ", which slows every task. Find the slow part, and test only what {files} can affect.")
+    if late or usual > SLOW_CHECK or sum(each["code"] == TIMED_OUT for each in of("check")) >= 2:
+        yield "slow check", (f"{'The check' if usual == check else 'A proof'} takes {f'{usual:.0f} seconds' if usual < 120 else f'{usual / 60:.0f} minutes'}" if usual else "The check runs out of time") + (
+            ", which slows every task. Find the slow part, and build and test only what {files} can affect.")
     if len(of("flaky")) >= 2:
         yield "flaky check", "The check failed and then passed on the same code. Find the test that does this and make it reliable."
     if len(of("conflict")) >= 4:
@@ -454,19 +490,27 @@ def faults(repo, book):
 
 
 def improve(repo, book):
-    """Turn the worst fault into a task. One at a time, so improving never crowds out the work itself."""
+    """Turn the worst fault into a task. One at a time, so improving never crowds out the work itself.
+    A main that fails its own check does not wait its turn, as all work meets that until it is repaired."""
     flows = [task for task in book["tasks"] if task.get("fault") not in (None, "daily")]
-    if any(task["state"] not in ("accepted", "dropped") for task in flows):
-        return
+    unfinished = [task["fault"] for task in flows if task["state"] not in ("accepted", "dropped")]
     for name, text in faults(repo, book):
+        if name in unfinished or unfinished and name != "main fails":
+            continue
         last = next((task for task in reversed(flows) if task["fault"] == name), None)
-        if last and last["state"] == "dropped" or name == "no check" and repo.unsaved:
+        if last and (last["state"] == "dropped" or name == "new project") or name == "no check" and repo.unsaved:
+            continue
+        slow = slowness(book) if name == "slow check" else 0
+        if last and name == "slow check" and slow < 1.5 * max(last.get("usual", 0), too_slow(repo)):  # It was said once. Again only when it got much slower.
             continue
         if last:
             again = any(each["kind"] == name and each["at"] > last["closed"] for each in book["events"])
             if now() - last["closed"] < DAY and not again:
                 continue
-        fault_task(book, name, text)
+        if name == "new project":
+            new_task(book, text, top=True, fault=name, kind="answer")
+        else:
+            fault_task(book, name, text).update(usual=slow)
         return
 
 
@@ -484,15 +528,12 @@ def manage(repo, args):
         if own:
             own["read"] = len(own["words"])
         if own or repo.worker_slot:
-            print(brief(repo, book, own) if own else "Your task is finished or was given back. Report and stop.")
+            print(brief(repo, book, own) if own else "Your task is finished or was given back. Stop.")
             if own and not repo.worker_slot:
                 print("\nYou did not start this task, but a helper of yours did? Then all of you share one ID. Say so once: agent task init --shared")
             return
         book["manager"] = me(book)
         book["sessions"] = [key for name in ("CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID") if (key := os.environ.get(name))]  # The hooks know it by these.
-        if not book.get("said_open") and not closed.walls():
-            book["said_open"] = True
-            print("This computer cannot close off the main checkout and the screen: agents' commands run without those walls.")
         if repo.known:
             improve(repo, book)
         for task in [each for each in book["tasks"] if each["state"] == "held"]:
@@ -518,9 +559,15 @@ def manage(repo, args):
           "  Words with $, quotes or backticks: agent task tell ID - <<'EOF'   or: agent task add - --as KIND <<'EOF'")
     start_daily(repo)
     if cut_off := start_builder(repo):
-        steps += [f"The builder stopped in the middle, and was started again. Tell the user if that happens twice. It said:\n{cut_off}"]
+        steps += [f"The builder stopped in the middle, and was started again. It said:\n{cut_off}"]
     if not running and not steps and {"queued", "building"}.intersection(states):
         steps += ["Nobody works now, but the builder does. Run this in the background, as it ends when there is something for you: agent task wait"]
+    try:  # No work stops because of it.
+        if not os.environ.get("AGENT_ID"):
+            steps += problems.step(repo, me(book).partition(":")[0])
+    except Exception as why:
+        with contextlib.suppress(Exception):  # Also the note of it may fail, as on a full disk.
+            problems.crashed("agent task", why)
     counts = [f"{states.count(state)} {state}" for state in ("running", "queued", "building", "judging", "open", "asking", "held", "accepted") if state in states]
     if not any(state not in ("accepted", "dropped") for state in states):
         print(f"\nHow each kind of work is done differs, so you choose the KIND:\n{menu()}")
@@ -595,10 +642,10 @@ def next_steps(repo, book, known):
                   f"     Read why: agent task show {task['id']}\n     Then add what is missing as smaller tasks: agent task add \"PART\" --as KIND --before {task['id']}\n"
                   f"     Or change what is wanted, within the user's words: agent task brief {task['id']}"]
     if starting:
-        steps += ["Start a new worker for each task. Its whole message: `Do what this prints: ...`\n"
+        steps += ["Start a new worker for each task. Its whole message: `Do what this prints: ...` Workers and judges only run commands: pass on results, never their words.\n"
                   "     " + (f"On {right}, others are refused. Left of the week: {usage.told(known)}. " if (right := usage.best(known)) else "")
-                  + "Choose model and effort by how hard this one task is, never by its kind: the cheapest that can do it. Deleting, moving, running, a simple edit: the cheapest, low effort. "
-                  "Normal code: one step up. It failed? First remove the cause: no brief, blocked, too large. Opus and Astra are refused until a middle model failed for real.\n" + "\n".join(start_line(task, folder) for task in starting)
+                  + "Choose model and effort by how hard this one task is, never by its kind. Deleting, moving, running, a simple edit: the cheapest, low effort. "
+                  "Normal code: one step up. It failed? First remove the cause. Opus and Astra are refused until a middle model failed for real.\n" + "\n".join(start_line(task, folder) for task in starting)
                   + (f"\n     {more} more wait for a free place." if more else "")
                   + ("\n     Start them yourself. A large system without small tasks? Then let a lead split it: an agent that adds the tasks and ends. None stays to pass "
                      "messages on, as that can cost more than the work, and two agents never start workers from the same list." if repo.config["workers"] > 6 else "")
@@ -658,14 +705,15 @@ def what_can_begin(repo, book):
     stuck = [task for task in ready if kind(task) and not thin(task) and locked(book, task)]
     ready = [task for task in ready if task not in unknown + bare + stuck]
     silent = [] if book["paused"] else [task for task in running if now() - last_sign(repo, task) > SILENT]
-    # Those just asked for keep their place. One that nobody started after that waits behind the rest, or it would block them.
+    # A repair of the way of working is first until a worker has it: all other work meets its fault until then.
+    # Of the others, those just asked for keep their place. One that nobody started after that waits behind the rest, or it would block them.
     # One that only is to come after others goes behind the rest, and takes a place that none of them wants.
     later = lambda task: any(find(book, key)["state"] not in ("accepted", "dropped") for key in task.get("order", []))
-    ready.sort(key=lambda task: (old := now() - task.get("sent", 0) >= JUST_ASKED, old and bool(task.get("sent")), later(task), old and task.get("sent", 0)))
+    ready.sort(key=lambda task: () if repairing(book, task) else (old := now() - task.get("sent", 0) >= JUST_ASKED, old and bool(task.get("sent")), later(task), old and task.get("sent", 0)))
     free = 0 if book["paused"] or overloaded(len(running)) else max(0, repo.config["workers"] - sum(not repo.finishing(task) for task in running))
     if len(running) >= 3:
         free = min(free, 8)  # What they need shows only after a while. So some at a time, until the memory is full.
-    return unknown, bare, stuck, silent + ready[:free], max(0, len(ready) - free)
+    return unknown, bare, stuck, sorted(silent + ready[:free], key=lambda task: not repairing(book, task)), max(0, len(ready) - free)
 
 
 def stay_awake(book):
@@ -712,6 +760,7 @@ def start_line(task, folder):
     task["sent"] = task["sent"] if again else now()
     return ((f"     Task {task['id']} failed {tries} times. Work out why first: agent task show {task['id']}\n" if hard else "")
             + f"     Task {task['id']} ({kind(task)})"
+            + (", first: code waits for it" if task.get("fault") == "new project" else ", first: all work meets this fault until then" if task.get("fault") else "")
             + (". The worker that made it is still there? Send it to that one, as it knows the work" if knows else "")
             + (", asked for before, so skip it if already started" if again else "") + f": {short(task['words'][0], 80)}\n"
             f"       Do what this prints: cd {folder} && agent task start {task['id']}" + (' --why "..."' if hard else ""))

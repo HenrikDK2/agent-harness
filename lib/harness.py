@@ -14,6 +14,7 @@ commands:
   agent harness hooks                                       put the hooks into Claude Code
 """
 
+NEVER_ASKS = "run Codex without such questions (T3 Code with full access, or `codex -s danger-full-access -a never`)"
 # Paths a command names: absolute ones, under the home folder, and where `cd` or `-C` goes.
 _NAMED_RE = re.compile(r"""(?<![\w./~$}-])(?:/|~/|\$\{?HOME\}?/)[^\s'"`;|&<>()=:,]*|(?:(?<=\bcd )|(?<= -C ))[^\s'"`;|&<>()$~/-][^\s'"`;|&<>()]*""")
 _TOOLS_RE = re.compile(r"(?<![\w.-])(?:cargo|cmake|meson|ninja|make|zig|swift|dotnet|go|pytest|py\.test|npm|pnpm|yarn)(?![\w.-])")
@@ -49,6 +50,12 @@ def _cmd_doctor(args):
     print(f"bin/agent:    {'ok' if os.access(agent_bin, os.X_OK) else 'NOT EXECUTABLE'}")
     print(f"PATH agent:   {on_path}")
     print(f"ripgrep:      {rg_bin}")
+    sys.path[:0] = [os.path.join(root, "lib"), os.path.join(root, "lib", "task")]
+    import problems
+    found = problems.problems()
+    print("problems:     " + ("" if found else "none"))
+    for _, _, wrong, todo in found:
+        print(f"- {wrong}\n  What to do: {todo}")
     return 0 if os.path.isfile(agents_md) and os.access(agent_bin, os.X_OK) else 1
 
 
@@ -181,8 +188,7 @@ def _cmd_guard(args):
             asks = asks and not _codex_never_asks(said)
             _note_codex_asks(asks)
             if asks:
-                return deny("Not run: Codex may ask the user about a command here, which this project's walls would swallow, so run Codex without "
-                            "such questions (T3 Code with full access, or `codex -s danger-full-access -a never`).")
+                return deny(f"Not run: Codex may ask the user about a command here, which this project's walls would swallow, so {NEVER_ASKS}.")
         # The app only sees the room around the command, so what it refuses or asks about by itself is judged here, of the command itself.
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
         import rules
@@ -210,7 +216,18 @@ def _cmd_guard(args):
     except Exception as fault:  # A project's command never runs without walls because the guard broke.
         if not gitdir:
             return 0
+        _note_fault(fault)
         return deny(f"Not run: the harness's guard failed here ({type(fault).__name__}), and this project's commands run only behind its walls. Tell the user.")
+
+
+def _note_fault(fault):
+    """So that the user hears of it. Only where it happened is kept, never the command."""
+    try:
+        sys.path[:0] = [os.path.join(_harness_root(), "lib"), os.path.join(_harness_root(), "lib", "task")]
+        import problems
+        problems.crashed("agent harness guard", fault)
+    except Exception:  # The refusal counts more than the note.
+        pass
 
 
 def _copy(folder):
@@ -305,9 +322,13 @@ def _note_codex_asks(asks):
         if asks:
             note.parent.mkdir(parents=True, exist_ok=True)
             note.touch()
-        else:
-            note.unlink(missing_ok=True)
-    except OSError:
+        elif note.exists():
+            note.unlink()
+            # It works inside the walls again, so if it asks another time, the user hears of it again.
+            sys.path[:0] = [os.path.join(_harness_root(), "lib"), os.path.join(_harness_root(), "lib", "task")]
+            import problems
+            problems.forget("codex-asks")
+    except Exception:  # Only a note: the command runs all the same.
         pass
 
 

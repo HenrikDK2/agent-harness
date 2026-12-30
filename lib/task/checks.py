@@ -512,7 +512,13 @@ def take_proof(repo, task, cwd, label, again=True, cut=0):
     unseen = set(ignored(cwd))
     with remember_made(repo, task, cwd, before) if own else contextlib.nullcontext():
         minutes = min(repo.config["timeout_minutes"], cut / 60) if cut else repo.config["timeout_minutes"]
-        watch = lambda pid: wasting(repo, cwd, pid, tests=not task.get("fault"))  # A repair of the check may have to run it all.
+        stopped = []
+
+        def watch(pid):
+            why = wasting(repo, cwd, pid, tests=not task.get("fault"))  # A repair of the check may have to run it all.
+            stopped.extend(filter(None, [why]))
+            return why
+
         code, text, seconds = run(task["proof"], cwd, minutes, repo.home / "logs" / f"{task['id']}-{label}.log", task["id"], watch)
     # A reference, or a picture of an earlier run, does not show how it is now. A picture that is itself the work does.
     work = {cwd / name for name in before.union(names("diff", "--name-only", repo.main, cwd=cwd)).difference(task.get("made", []))}
@@ -522,6 +528,9 @@ def take_proof(repo, task, cwd, label, again=True, cut=0):
         for name in set(ignored(cwd)) - unseen:
             if not (cwd / name / "CACHEDIR.TAG").exists():
                 copies.remove(cwd / name)
+    if not cut and not stopped and code not in (TIMED_OUT, *CANNOT_RUN) and task.get("kind") != "speed":  # A measurement takes long on purpose.
+        with repo.book() as book:
+            event(book, "proof", seconds=seconds)
     if own and code != TIMED_OUT:  # A run that was cut off tells nothing about the whole.
         with repo.book() as book:
             made = find(book, task["id"]).get("made", [])
