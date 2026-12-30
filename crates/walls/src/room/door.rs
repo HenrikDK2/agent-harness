@@ -7,6 +7,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicI32, Ordering};
 use super::places::{caches, checkout_of, path_of, real, set, slots, text, words_of};
 use super::runner::{exit_code, mask};
 use super::who::outside_env;
@@ -27,6 +28,10 @@ fn git_common(folder: &Path) -> Option<PathBuf> {
     }
     None
 }
+
+/// Where `agent task` runs for a room: the connection to who asked. They say nothing more, so it is readable only once
+/// their command is gone. -1 elsewhere.
+pub static ASKER: AtomicI32 = AtomicI32::new(-1);
 
 /// In a process forked for it, outside: one `agent task` of a room. It takes the caller's place (files and folder) with
 /// the room's environment, and answers. For another project than the room's the caller runs it itself.
@@ -68,6 +73,7 @@ pub fn serve_task(stream: &UnixStream, room: i32, args: &[Vec<u8>], files: &[Fil
     if child == 0 {
         // Here, and not by way of the daemon: whoever serves this has chosen where it runs, and without walls a daemon may
         // stand outside what shuts the caller in.
+        ASKER.store(stream.as_raw_fd(), Ordering::Relaxed);
         std::process::exit(crate::task::run(args, std::process::id() as i32));
     }
     let mut status = 0;

@@ -13,7 +13,7 @@ use super::repo::{failures, find, find_mut, now, quote, repairing, short, waits_
 use super::usage;
 use super::workflows::{deeper, flow, kind, menu, thin};
 use super::Result;
-use super::start::locked;
+use super::start::{awaited, locked};
 use super::screen::{summary, first_words};
 use super::read::{finished, tasks, same};
 use super::claim::SILENT;
@@ -221,7 +221,7 @@ pub(crate) fn drawn(repo: &Repo, names: &[String], task: &Value, since: f64) -> 
 fn what_can_begin(repo: &Repo, book: &Value) -> Result<(Vec<i64>, Vec<i64>, Vec<i64>, Vec<i64>, usize)> {
     let (mut unknown, mut bare, mut stuck, mut ready) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for task in tasks(book).iter().filter(|task| task.str("state") == "open") {
-        if !waits_for(book, task)?.is_empty() {
+        if !waits_for(book, task)?.is_empty() || awaited(repo, task) {
             continue;
         }
         if kind(task).is_empty() {

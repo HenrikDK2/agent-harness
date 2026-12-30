@@ -4,7 +4,7 @@ use serde_json::{json, Value};
 
 use super::checks::keep_pictures;
 use super::real::{given, not_to_match, wants_real, WANT_PHOTO};
-use super::repo::{event, find, find_mut, first_in_line, new_task, now, research_first, short, waits_for, waits_for_real, words_from, Fields, Repo};
+use super::repo::{event, find, find_mut, first_in_line, new_task, now, repairing, research_first, short, waits_for, with_before, words_from, Fields, Repo};
 use super::setup::{init, protect};
 use super::workflows::{deeper, flow, kind, kinds, lacking, menu, thin};
 use super::{stop, Args, Result};
@@ -384,29 +384,17 @@ pub fn after(repo: &Repo, args: &Args) -> Result<()> {
     if why == Some("") {
         return stop("Refused: each worker has its own copy, and the builder joins them. Give what it uses of the other, or the user's words.");
     }
-    let (id, others, waits, running) = repo.change(|book| {
+    let (id, others, waits, running, holds) = repo.change(|book| {
         let id = find(book, &args.id)?.id();
         if repo.worker_slot().is_some() && !planned(repo, book, find(book, id)?) {
             return stop("Only the manager orders the tasks.");
         }
         let others = args.after.iter().map(|each| Ok(find(book, each)?.id())).collect::<Result<Vec<_>>>()?;
-        if find(book, id)?.is("fault") && !others.is_empty() {
-            return stop(format!("Not done: task {id} repairs the way of working, so it comes before all other work and waits behind none."));
+        if with_before(book, others.clone())?.contains(&id) {
+            return stop(format!("Then task {id} would wait for itself."));
         }
-        let mut seen = others.clone();
-        let mut at = 0;
-        while at < seen.len() {
-            let each = seen[at];
-            at += 1;
-            if each == id {
-                return stop(format!("Then task {each} would wait for itself."));
-            }
-            for more in waits_for_real(book, find(book, each)?)? {
-                if !seen.contains(&more) {
-                    seen.push(more);
-                }
-            }
-        }
+        // A repair is offered first in any order, so only a wait holds it back.
+        let holds = why.is_some() || repairing(book, find(book, id)?) && !others.is_empty();
         // `behind` blocks, as it did in lists from before there was a reason. `order` does not.
         let task = find_mut(book, id)?;
         // The manager's order is all the order it has: `proves` adds none of its own.
@@ -418,17 +406,19 @@ pub fn after(repo: &Repo, args: &Args) -> Result<()> {
                 fields.shift_remove(key);
             }
         }
-        if let Some(why) = why {
+        if holds {
             task["behind"] = json!(others);
-            task["uses"] = why.into();
         } else if !others.is_empty() {
             task["order"] = json!(others);
         }
+        if let Some(why) = why {
+            task["uses"] = why.into();
+        }
         let task = find(book, id)?;
-        Ok((id, others, waiting_for(book, task)?, task.str("state") == "running"))
+        Ok((id, others, waiting_for(book, task)?, task.str("state") == "running", holds))
     })?;
     let mut said = format!("Task {id} {}", if waits.is_empty() { "waits for no other task.".into() } else { format!("starts{waits}.") });
-    if !others.is_empty() && why.is_none() {
+    if !others.is_empty() && !holds {
         said = format!(
             "Task {id} is offered after {}, and beside them as soon as a place is free: each worker has its own copy. Does it use something of theirs? Then it waits only with --needs \"WHAT\"",
             joined(&others)

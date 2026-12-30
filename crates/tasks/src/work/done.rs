@@ -10,13 +10,14 @@ use std::path::{Path, PathBuf};
 use super::builder::hand_in;
 use super::copies::{ignored, own_branch, release, tidy};
 use super::landing::{blobs, commit_copy, finish, heard, land, landed, live_edits, live_files, unnamed};
-use super::repo::{event, find, find_mut, git, git_in, names, now, quote, short, unopened, words_from, Fields, Repo};
+use super::repo::{dirty, event, find, find_mut, git, git_in, names, now, quote, short, unopened, words_from, Fields, Repo};
+use super::results::page;
 use super::repo::{path as named, text};
 use super::problems::talked;
 use super::workflows::{flow, kind};
 use super::{outlive, stop, Args, Error, Result};
-use super::claim::{last_try, last, mine, keep, in_use};
-use super::brief::look_first;
+use super::claim::{last_try, last, mine, keep, in_use, not_yours};
+use super::brief::{look_first, wakes};
 use super::add::same_wish;
 
 /// Whether a `done` was cut off after its work was on main. Writes to the task with this id in `book`.
@@ -43,11 +44,76 @@ fn quoted(names: &[String]) -> String {
 }
 
 pub fn done(repo: &Repo, args: &Args) -> Result<()> {
+    let mut kept = false;
+    match take(repo, args, &mut kept) {
+        Err(Error::Stop(why)) if kept => stop(format!(
+            "{why}\nYour words are kept for this try, so leave them out: agent task done {id} [--others]   With files: agent task done {id} \"\" FILE... [--others]",
+            id = args.id
+        )),
+        other => other,
+    }
+}
+
+/// While the judge has not answered, who handed it in may say it better.
+fn reword(repo: &Repo, args: &Args, words: &str) -> Result<()> {
+    let caller = repo.caller;
+    let id = repo.change(|book| {
+        let task = find(book, &args.id)?;
+        let id = task.id();
+        if task.str("state") != "judging" {
+            return stop(format!("Task {id} is {} now. Report that and stop.", task.str("state")));
+        }
+        if not_yours(repo, book, task, &args.id)? {
+            return stop(format!("Another worker has task {id} now. Stop here."));
+        }
+        let copy = task.list("copy");
+        if copy.len() != 3 || copy[2] != last_try(task)["at"] {
+            return stop(format!("Task {id} is judging, and its work is on {} already. The words stay.", repo.main));
+        }
+        let (slot, tip) = (copy[0].as_str().unwrap_or(""), copy[1].as_str().unwrap_or(""));
+        let path = repo.slot(slot);
+        // A copy that another task has now, or had since, says nothing about this one.
+        if !book.list("tasks").iter().any(|each| each.text("slot") == slot) && path.join(".git").exists() {
+            let head = git(caller, &["rev-parse", "HEAD"], &path)?;
+            if git(caller, &["merge-base", tip, "HEAD"], &path)? == tip && (head != tip || !dirty(caller, &path, &[])?.is_empty()) {
+                return stop(format!(
+                    "Not taken: your copy {} changed since you handed in, and the judge looks at what you handed in. Take that change out, then say it again.",
+                    text(&path)
+                ));
+            }
+        }
+        let task = find_mut(book, id)?;
+        let mut message = words.to_string();
+        if task.is("by_people") {
+            message.push_str(&by_people(task));
+        }
+        task["said"] = words.into();
+        task["message"] = message.as_str().into();
+        task["finished"] = message.into();
+        task["reworded"] = true.into(); // Until a judge reads it.
+        page(repo, book)?;
+        Ok(id)
+    })?;
+    caller.say(format!("Task {id}: the judge gets your new words. Go on as you were told when you handed in."));
+    Ok(())
+}
+
+fn by_people(task: &Value) -> String {
+    format!(" ({}: already committed by the user or another task)", task.strs("by_people").join(", "))
+}
+
+/// `kept` is set once the words are stored: from then on a refusal need not cost them.
+fn take(repo: &Repo, args: &Args, kept: &mut bool) -> Result<()> {
     let caller = repo.caller;
     let checkout = repo.checkout();
     let (mut said, mut files, mut others) = (args.text().to_string(), args.files.clone(), args.others);
     let task = repo.read()?;
     let task = find(&task, &args.id)?;
+    // What a refused `done` of this very try said.
+    let draft = said.is_empty() && task.is("draft") && task["draft"]["at"] == last_try(task)["at"];
+    if draft {
+        said = task["draft"].text("words");
+    }
     let resumed = said.is_empty() && task.is("finished");
     if resumed {
         // Everything was said the first time.
@@ -60,7 +126,19 @@ pub fn done(repo: &Repo, args: &Args) -> Result<()> {
     if message.is_empty() {
         return stop("Say what changed.");
     }
-    let mut task = repo.change(|book| mine(repo, book, &args.id))?;
+    if task.str("state") == "judging" && !args.text().is_empty() {
+        return reword(repo, args, &message);
+    }
+    let mut task = repo.change(|book| {
+        let mut task = mine(repo, book, &args.id)?;
+        if !resumed {
+            // Else they are kept already.
+            task["draft"] = json!({"at": last_try(&task)["at"], "words": message});
+            keep(book, &task)?;
+        }
+        Ok(task)
+    })?;
+    *kept = !resumed;
     let new = heard(repo, &task)?;
     if !new.is_empty() {
         return stop(new);
@@ -160,7 +238,7 @@ pub fn done(repo: &Repo, args: &Args) -> Result<()> {
         Ok(())
     })?;
     if task.is("by_people") {
-        message.push_str(&format!(" ({}: already committed by the user or another task)", task.strs("by_people").join(", ")));
+        message.push_str(&by_people(&task));
     }
     own_branch(repo, &task, &path, true)?;
     not_ignored(repo, &task, &path)?;
@@ -179,9 +257,13 @@ pub fn done(repo: &Repo, args: &Args) -> Result<()> {
     // No kind is a way around the judge for what people see.
     let look = look_first(&task) || !task.is("passed") && (!seen.is_empty() || live.iter().any(|name| repo.people_see(name)));
     if look && hand_in(repo, &mut task, &path, &message, &left, &live, true)? {
-        caller.say(format!(
-            "Task {key} is handed in, and the judge looks at it next. Stop, but stay available: you may get the next stage, as you know the work."
-        ));
+        let book = repo.read()?;
+        caller.say(match wakes(caller, &book, &task) {
+            Some(manager) => format!(
+                "Task {key} is handed in. Do not end your turn. Send the manager this one message now, with t3_thread_send (thread ID {manager}, mode auto): \"Task {key} is handed in: agent task\"\nThen run this, allow it 10 minutes, and do what it says: agent task wait {key}"
+            ),
+            None => format!("Task {key} is handed in, and the judge looks at it next. Stop, but stay available: you may get the next stage, as you know the work."),
+        });
         return Ok(());
     }
     if queue && hand_in(repo, &mut task, &path, &message, &left, &live, false)? {
