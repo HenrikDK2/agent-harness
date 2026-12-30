@@ -32,6 +32,8 @@ pub(crate) mod read;
 pub(crate) mod repair;
 #[path = "list/screen.rs"]
 pub(crate) mod screen;
+#[path = "list/slim.rs"]
+pub(crate) mod slim;
 #[path = "list/show.rs"]
 pub(crate) mod show;
 #[path = "work/start.rs"]
