@@ -260,9 +260,11 @@ class Manager(TaskCase):
         slot = self.env_cache() / "1"
         self.write("a.txt", "new\n", slot)
         self.task("done", "1", "Changed", cwd=slot, who="w1")
-        judged = self.task("judge", who="j")
-        self.assertIn("Say it shortly", judged)
-        self.assertNotIn("Warm colours", judged)
+        self.write("b.txt", "new\n", self.env_cache() / "2")
+        self.task("done", "2", "Changed", cwd=self.env_cache() / "2", who="w2")
+        judged = self.task("judge", who="j")  # Two tasks, and only one of them is looked at.
+        self.assertEqual(judged.count("Say it shortly"), 1, judged)
+        self.assertIn("Only for task 2, as that is looked at:\n  - Warm colours", judged)
         self.assertNotIn("Ask before you delete", judged)
         screen = self.task(who="lead")
         for part in ("- Say it shortly\n", "- Ask before you delete  [manager-only]", "- Warm colours  [looked-at-work]", "a mark says otherwise"):
@@ -283,13 +285,21 @@ class Manager(TaskCase):
         self.assertIn("1. Two\n2. One\nNot for all work?", self.task("always", "One"))  # A dropped wish leaves no mark behind.
         self.assertEqual(self.book()["always"], ["Two", "One"])
 
+    def test_a_wish_for_the_manager_asks_no_photo_of_a_worker(self):
+        self.write("wish.png", "wanted", self.repo.parent)
+        picture = str(self.repo.parent / "wish.png")
+        self.task("always", "All looks like a photo", "--for", "manager-only", who="lead")
+        self.task("add", "Draw a stone", "--as", "art", "--like", picture)
+        self.task("always", "1", "--for", "all-work", who="lead")
+        self.assertIn("PHOTO", self.task("add", "Draw a tree", "--as", "art", "--like", picture, code=1))
+
     def test_the_start_text_says_each_thing_once(self):
         self.task("add", "Make a faster", "--as", "speed")
         self.task("add", "Why is b so", "--as", "answer")
         speed, answer = self.task("start", "1", who="w1"), self.task("start", "2", who="w2")
         for said in (speed, answer):
-            self.assertNotIn("full list of faults", said)  # Speed work says it itself, and an answer repairs nothing.
-            self.assertIn("wait for it in the same call, up to 10 minutes", said)
+            self.assertNotIn("from ONE run, repair", said)  # Speed work says it itself, and an answer repairs nothing.
+            self.assertIn("Wait in the same call, up to 10 minutes", said)
         self.assertIn('agent task done 2 "THE RESULT"', answer)
         slot = self.env_cache() / "1"
         self.write("a.txt", "new\n", slot)

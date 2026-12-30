@@ -355,7 +355,7 @@ pub fn start(repo: &Repo, args: &Args) -> Result<()> {
     caller.say(brief(repo, &book, &task)?);
     // The room of this command was made before the copy was given out.
     if !caller.var("AGENT_DOOR").is_empty() {
-        caller.say("\nYour copy can be written from your next command on, not in the one that ran `start`.");
+        caller.say("\nYour copy is writable only from your next command on.");
     }
     Ok(())
 }

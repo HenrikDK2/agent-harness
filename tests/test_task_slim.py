@@ -2,6 +2,7 @@
 
 import json
 import os
+import time
 
 from task_case import TaskCase
 
@@ -106,3 +107,15 @@ class Slim(TaskCase):
         del self.env["AGENT_ID"]
         self.untouched(AGENT_ROOM=str(self.repo))
         self.assertEqual(self.file.read_bytes(), before)
+
+    def test_a_claude_judge_is_sent_to_it(self):
+        self.settings()
+        self.task("start", "1", who="w1")
+        slot = self.env_cache() / "1"
+        self.write("a.txt", "new\n", slot)
+        self.task("done", "1", "Changed", cwd=slot, who="w1")
+        self.book(lambda book: book["tasks"][0]["tries"][-1].update(model="gpt-6.1-terra"))  # So another provider judges.
+        self.write(".claude/settings.json", '{"hooks": "agent harness guard"}', self.home)
+        left = {"asked": time.time(), "at": time.time(), "week": 50, "hours": 50}
+        self.write(".local/state/agent-harness/usage.json", json.dumps({"Claude": left}), self.home)
+        self.assertIn(f"on Claude: {NAMED}", self.lead())
