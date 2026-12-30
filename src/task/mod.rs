@@ -116,12 +116,12 @@ impl Caller {
 
     /// `print`. A caller that has gone is no fault.
     pub fn say(&self, text: impl AsRef<str>) {
-        let _ = (&self.output).write_all(format!("{}\n", text.as_ref()).as_bytes());
+        let _ = (&self.output).write_all(format!("{}\n", repo::shown(text.as_ref())).as_bytes());
     }
 
     /// `print(..., file=sys.stderr)`.
     pub fn warn(&self, text: impl AsRef<str>) {
-        let _ = (&self.errors).write_all(format!("{}\n", text.as_ref()).as_bytes());
+        let _ = (&self.errors).write_all(format!("{}\n", repo::shown(text.as_ref())).as_bytes());
     }
 }
 
@@ -269,6 +269,8 @@ pub struct Args {
     /// `open WORDS -- COMMAND...`
     pub run: Vec<String>,
     pub main: Option<String>,
+    /// `open WORDS -- COMMAND...`
+    pub run: Vec<String>,
 }
 
 impl Args {
@@ -313,6 +315,7 @@ impl Args {
             "--shared" => self.shared = true,
             "run" => self.run.push(value),
             "--main" => self.main = Some(value),
+            "run" => self.run.push(value),
             _ => {}
         }
     }
@@ -465,17 +468,46 @@ fn parse(words: &[String]) -> Result<(Args, Action)> {
     Ok((args, action))
 }
 
+/// The commands of `agent task` that run here ("" is `agent task` alone). The others still run in Python.
+/// A part adds a command once nothing that it reaches is `todo!()`.
+const PORTED: &[&str] = &["--help", "-h", "help"];
+
+/// Whether `agent ARGS` is done by this program: `usage`, or a command in `PORTED`.
+pub fn ported(args: &[Vec<u8>]) -> bool {
+    let word = args.get(1).map_or(&b""[..], Vec::as_slice);
+    args[0] == b"usage" || PORTED.iter().any(|command| command.as_bytes() == word)
+}
+
+/// `agent task ...` or `agent usage`, in a process that has the caller's folder, environment and files.
+/// `asker` is the caller's process, which is not this one behind a daemon.
+pub fn run(args: &[Vec<u8>], asker: i32) -> i32 {
+    let mut caller = match Caller::own() {
+        Ok(caller) => caller,
+        Err(why) => {
+            eprintln!("agent {}: {why}", String::from_utf8_lossy(&args[0]));
+            return 1;
+        }
+    };
+    caller.pid = asker;
+    if args[0] == b"usage" {
+        usage::main(&caller)
+    } else {
+        main(&caller, &args[1..])
+    }
+}
+
 /// `agent task WORDS`, for this caller.
 pub fn main(caller: &Caller, words: &[Vec<u8>]) -> i32 {
-    let words: Vec<String> = words.iter().map(|word| String::from_utf8_lossy(word).into_owned()).collect();
+    let words: Vec<String> = words.iter().map(|word| repo::decode(word)).collect();
     if matches!(words.first().map(String::as_str), Some("-h" | "--help" | "help")) {
         caller.say(USAGE);
         return 0;
     }
     let done = catch_signals().map_err(Error::from).and_then(|()| {
         let (args, action) = parse(&words)?;
-        let repo = Repo::open(caller)?;
-        action(&repo, &args)
+        // The list is all that `show` needs, so it starts no git before it.
+        let repo = if args.name == "show" { Repo::look(caller)? } else { Repo::open(caller)? };
+        action(&repo, &args).and_then(|()| stopped())
     });
     report(caller, done)
 }
