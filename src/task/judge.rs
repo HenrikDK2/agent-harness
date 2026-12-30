@@ -1,15 +1,456 @@
 //! The command of a judge.
 
-use serde_json::Value;
+use serde_json::{json, Value};
 
-use super::repo::Repo;
-use super::{Args, Result};
+use super::builder::start_builder;
+use super::copies::tail;
+use super::real::shown as pictures_of;
+use super::repo::{beside, dearest, event, find, find_mut, first_in_line, me, model, now, quote, short, unopened, Fields, Repo};
+use super::results::page;
+use super::workflows::{flow, kind, Flow};
+use super::{stop, Args, Result};
 
 pub fn judge(repo: &Repo, args: &Args) -> Result<()> {
-    todo!()
+    if !args.id.is_empty() {
+        return verdict(repo, args);
+    }
+    let caller = repo.caller;
+    let (book, waiting) = repo.change(|book| {
+        let who = me(caller, book);
+        let used = model(caller);
+        if dearest(&used) && !who.is_empty() && book.get("manager").is_some_and(|manager| manager.as_str() != Some(&who)) {
+            return stop(format!(
+                "You are {used}, and judging needs no more than a middle model. Look at nothing. Report exactly this and stop: send the same to a new judge on a middle model (Sonnet, Terra, Sol, Neon)."
+            ));
+        }
+        let waiting: Vec<&Value> = book.list("tasks").iter().filter(|task| task.str("state") == "judging" && !agreed(&who, task)).collect();
+        // Another judge has the others, unless that one is gone.
+        let fresh: Vec<&Value> = waiting.iter().copied().filter(|task| !looked(task)).collect();
+        let ids: Vec<i64> = if fresh.is_empty() { waiting } else { fresh }.iter().take(5).map(|task| task.id()).collect();
+        let mut taken = Vec::new();
+        for id in ids {
+            let task = find_mut(book, id)?;
+            task["looked"] = task.list("tries").len().into();
+            task["looked_by"] = who.as_str().into();
+            taken.push(task.clone());
+        }
+        Ok((book.clone(), taken))
+    })?;
+    if waiting.is_empty() {
+        caller.say("Nothing to judge. Report your verdicts to the manager, if you gave any, and stop.");
+        return Ok(());
+    }
+    caller.say("You are the judge. Trust pictures, output and the running result, never the report. Judge only what is listed.\n");
+    if book.is("always") {
+        let wishes: Vec<String> = book.strs("always").iter().map(|each| format!("  - {each}")).collect();
+        caller.say(format!("The user wants this in ALL work here. Work that goes against it is a no. What is only about managers, models or reports is not for you:\n{}\n", wishes.join("\n")));
+    }
+    for task in &waiting {
+        caller.say(evidence(task));
+        if seen(task) {
+            let others = beside(&book, task);
+            if !others.is_empty() {
+                caller.say(format!(
+                    "  Accepted here before: {}\n  Open these too. Ours has to look as if the same hand made it for the same place: same light, scale, materials, colours and care. Does it stand out? Then it is a no: \"wish: ...\"",
+                    others.join(" ")
+                ));
+            }
+        }
+        caller.say("");
+    }
+    let mut kinds: Vec<(String, &Flow)> = Vec::new();
+    for task in &waiting {
+        let name = kind(task);
+        if !kinds.iter().any(|(known, _)| *known == name) {
+            kinds.push((name, flow(task)));
+        }
+    }
+    for (_, how) in kinds {
+        if !how.judge.is_empty() {
+            let points: Vec<String> = how.judge.iter().map(|each| format!("  - {each}")).collect();
+            caller.say(format!("How to judge {} work:\n{}", how.name, points.join("\n")));
+        }
+        if !how.stages.is_empty() {
+            let listed: Vec<String> = how.stages.iter().map(|(name, what)| format!("      \"{name}: ...\"  {what}")).collect();
+            caller.say(format!(
+                "  - It is made in stages, from large to small. Look only at the one named above as NOW, and at whether an earlier one broke:\n{}\n      \"broke: ...\"  damage by this change, at any time\n    Name the three largest issues of that one stage at most, the largest first, each with where and how much. Nothing of a later stage: `yes` means that this stage is right, and you are asked again after the next one.",
+                listed.join("\n")
+            ));
+        }
+        caller.say("");
+    }
+    let staged = |task: &Value| !flow(task).stages.is_empty();
+    if waiting.iter().any(|task| task.is("issues") && !staged(task)) {
+        caller.say("Is there a list of issues from last time, and are there no stages? Begin each issue you still see with its number there, and new damage with `broke:`.\n");
+    }
+    let plain: Vec<String> = waiting.iter().filter(|task| !staged(task)).map(|task| task.id().to_string()).collect();
+    if !plain.is_empty() {
+        caller.say(format!(
+            "Task {}, without stages: hold it against every word they said, then look for what the change could have broken. Find EVERY issue now, as one you leave out cannot be raised later.\n",
+            plain.join(", ")
+        ));
+    }
+    caller.say("What took long was run and written down by the computer, not by the worker. Read that, and try only single things yourself. Never run the whole check, all tests or a whole measurement again.\n");
+    caller.say(
+        "You are the last one who looks before the user does. Be their critic, and open the proof. Then, once per task:\n\
+         \x20 agent task judge ID yes --checked \"everything you looked at\"\n\
+         \x20 agent task judge ID no \"issue\" \"issue\" \"issue\" --checked \"everything you looked at\"\n\
+         Not an issue: taste, extra wishes, and problems that were there before.",
+    );
+    if waiting.iter().any(seen) {
+        caller.say(
+            "But in a finished PICTURE everything counts, whoever made it and however long it has been there, as the user sees all of it. Does anything in it go against what the user wants in ALL work, or look cheaper than the reference? \
+             Then it is a no: \"wish: WHAT, WHERE\". The right change in a bad picture is a no. \"Better than before\" is a no. When in doubt it is a no.\n\
+             A yes to a finished picture also names the weakest thing in it: --worst \"what gives it away first, and why the user would still accept it\"",
+        );
+    }
+    Ok(())
+}
+
+/// Whether a judge has looked at this try.
+fn looked(task: &Value) -> bool {
+    task["looked"].as_u64() == Some(task.list("tries").len() as u64)
+}
+
+fn verdict(repo: &Repo, args: &Args) -> Result<()> {
+    let caller = repo.caller;
+    let (id, refused, said, left) = repo.change(|book| {
+        let task = find(book, &args.id)?;
+        let id = task.id();
+        if task.str("state") != "judging" {
+            return stop(format!("Task {id} is {}, not waiting for a judge.", task.str("state")));
+        }
+        let who = me(caller, book);
+        let worked = !who.is_empty() && task.list("tries").iter().any(|each| each.str("who") == who);
+        let refused = repo.worker_slot().is_some_and(|slot| slot != 0) || worked || agreed(&who, task);
+        let mut said = None;
+        if refused {
+            event(book, "judge refused", json!({"task": id}));
+            let task = find_mut(book, id)?;
+            if !who.is_empty() && task["looked_by"].as_str() == Some(&who) {
+                task["looked"] = Value::Null; // Nobody is judging it now.
+            }
+        } else {
+            said = answer(repo, book, id, args)?;
+        }
+        let who = me(caller, book);
+        let left = book
+            .list("tasks")
+            .iter()
+            .filter(|each| each.str("state") == "judging" && !agreed(&who, each) && (!looked(each) || each["looked_by"].as_str() == Some(&who)))
+            .count();
+        Ok((id, refused, said, left))
+    })?;
+    if let Some(said) = said {
+        caller.say(said);
+    }
+    start_builder(repo)?; // What was only waiting for this yes.
+    if refused {
+        return stop("Someone who worked on it, or who said yes already, cannot judge it. Report that to the manager and stop.");
+    }
+    let next = if left > 0 { format!("{left} still to judge. Not seen yet? agent task judge") } else { "None left. Report your verdicts to the manager and stop.".into() };
+    caller.say(format!("Task {id}: {}. {next}", args.verdict.as_deref().unwrap_or("")));
+    Ok(())
+}
+
+/// Whether it has pictures of a finished thing. Before its last stage it may be plain, but the piece that shows what the tool can do is finished where it has to look real.
+fn seen(task: &Value) -> bool {
+    let pictures = task["after"].is("pictures");
+    pictures && (task.int("stage") + 1 >= flow(task).stages.len() as i64 || !task.is("stage") && task.is("photos"))
+}
+
+/// Whether this judge gave the first of the two yeses that a picture needs.
+fn agreed(who: &str, task: &Value) -> bool {
+    !who.is_empty() && task["agreed"] == json!([task.list("tries").len(), who])
+}
+
+fn owned(list: &[&str]) -> Vec<String> {
+    list.iter().map(|each| each.to_string()).collect()
+}
+
+/// What the judge says, written to the task. Returns what to tell them beside the usual.
+fn answer(repo: &Repo, book: &mut Value, id: i64, args: &Args) -> Result<Option<String>> {
+    let caller = repo.caller;
+    let mut task = find(book, id)?.clone();
+    if !looked(&task) {
+        return stop("This work is new since you looked. See it first: agent task judge");
+    }
+    let verdict = args.verdict.as_deref().unwrap_or("");
+    let checked = args.checked.as_deref().unwrap_or("").trim();
+    let worst = args.worst.as_deref().unwrap_or("");
+    if !matches!(verdict, "yes" | "no") || checked.is_empty() {
+        return stop("Answer yes or no, and say what you looked at: agent task judge ID no \"issue\" \"issue\" --checked \"...\"");
+    }
+    let yes = verdict == "yes";
+    let reference = task.strs("reference");
+    let mut pictures = owned(&reference[reference.len().saturating_sub(6)..]);
+    pictures.extend(owned(&task["after"].strs("pictures")));
+    if seen(&task) {
+        pictures.extend(beside(book, &task));
+    }
+    let since = task.list("tries").last().map_or(0.0, |each| each.num("at"));
+    let unseen = unopened(caller, &pictures, since).unwrap_or_default();
+    if !unseen.is_empty() {
+        return stop(format!("You did not look at these. Open each one, put them beside each other, and only then answer:\n  {}", unseen.join("\n  ")));
+    }
+    let mut issues: Vec<String> = args.issues.iter().map(|issue| issue.trim()).filter(|issue| !issue.is_empty()).map(String::from).collect();
+    if (verdict == "no") == issues.is_empty() {
+        return stop("`no` needs every issue, each in its own quotes. `yes` takes none: with an open issue it is a no.");
+    }
+    let stages: Vec<&str> = flow(&task).stages.iter().map(|(name, _)| name.as_str()).collect();
+    let is_wish = |issue: &String| issue.get(..5).is_some_and(|start| start.eq_ignore_ascii_case("wish:"));
+    let wished: Vec<String> = issues.iter().filter(|issue| is_wish(issue)).cloned().collect();
+    let looks = seen(&task);
+    if !wished.is_empty() && !looks {
+        return stop("`wish:` is for finished pictures. This one is not at its last stage, or has no picture. Name what is wrong in another way.");
+    }
+    if yes && looks && worst.trim().chars().count() < 20 {
+        return stop(
+            "Look once more, as someone who wants to prove that it is not good enough. What is the weakest thing in the picture? Would the user be angry to see it? Then it is a no. \
+             Else the same yes with: --worst \"WHAT, and why the user would still accept it\"",
+        );
+    }
+    issues.retain(|issue| !wished.contains(issue));
+    let tries = task.list("tries").len();
+    // One pair of eyes lets too much through.
+    if yes && looks && task.list("agreed").first().and_then(Value::as_u64).unwrap_or(0) != tries as u64 {
+        task["agreed"] = json!([tries, me(caller, book)]);
+        task["looked"] = Value::Null;
+        task["checked"] = checked.into();
+        *find_mut(book, id)? = task;
+        event(book, "agreed", json!({"task": id}));
+        page(repo, book)?;
+        return Ok(Some("Yours is the first yes. A second judge has to say yes too.".into()));
+    }
+    let mut further = "";
+    let stage = task.int("stage") as usize;
+    if !stages.is_empty() {
+        let wrong = if issues.is_empty() { None } else { first_wrong(&stages, &issues)? };
+        if let Some(wrong) = wrong {
+            if wrong > stage {
+                return stop(format!("This is only the {} yet. Is that right? Then answer yes, and `{}` gets its turn. Is it not? Then name what is wrong with it.", stages[stage.min(stages.len() - 1)], stages[wrong]));
+            }
+            task["stage"] = wrong.into();
+        } else if yes && stage + 1 < stages.len() {
+            // However sure the judge is, each stage gets a look of its own.
+            task["stage"] = (stage + 1).into();
+            further = stages[stage + 1];
+        }
+    } else if task.is("issues") && !issues.is_empty() {
+        only_known(&task, &issues)?;
+        let earlier: Vec<String> = task.list("issues").last().and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(String::from).collect();
+        issues = issues.iter().map(|issue| in_full(issue, &earlier)).collect();
+    }
+    let issues: Vec<String> = wished.into_iter().chain(issues).collect();
+    let weakest = if worst.is_empty() { String::new() } else { format!(". The weakest: {}", worst.trim()) };
+    task["checked"] = format!("{checked}{weakest}").into();
+    task["judged"] = task.list("landed").len().into();
+    event(book, "judged", json!({"task": id, "yes": yes}));
+    if yes && looks {
+        let mut standard: Vec<Value> = book.list("standard").iter().filter(|each| each[0].as_i64() != Some(id)).cloned().collect();
+        standard.push(json!([id, task["after"]["pictures"][0]]));
+        standard.drain(..standard.len().saturating_sub(3));
+        book["standard"] = standard.into();
+    }
+    let mut first = false;
+    if !further.is_empty() {
+        if let Some(last) = task.list_mut("tries").last_mut() {
+            last["ended"] = format!("All before {further} is right. Now {further}.").into();
+        }
+        task["state"] = "open".into();
+        task["see"] = "".into();
+        task["finished"] = "".into();
+        task["issues"] = json!([]);
+        task["still"] = json!([]);
+        first = true;
+    } else if yes {
+        task["issues"] = json!([]);
+        task["still"] = json!([]);
+        if task.is("see") {
+            task["state"] = "queued".into();
+            task["passed"] = true.into();
+            task["queued"] = now().into();
+            task["see"] = "".into();
+        } else {
+            task["state"] = "accepted".into();
+            task["told"] = false.into();
+            task["closed"] = now().into();
+        }
+    } else {
+        let failed = format!("the judge said: {}", issues.join("; "));
+        task.list_mut("issues").push(issues.into());
+        if let Some(last) = task.list_mut("tries").last_mut() {
+            last["failed"] = failed.into();
+        }
+        task["state"] = "open".into();
+        task["see"] = "".into();
+        task["finished"] = "".into();
+        first = true;
+    }
+    *find_mut(book, id)? = task;
+    if first {
+        first_in_line(book, id);
+    }
+    page(repo, book)?;
+    Ok(None)
+}
+
+/// The word before the colon at the start of an issue, in small letters.
+fn named(issue: &str) -> String {
+    match issue.split_once(':') {
+        Some((word, _)) if !word.is_empty() && word.chars().all(|c| c.is_alphanumeric() || c == '_') => word.to_lowercase(),
+        _ => String::new(),
+    }
+}
+
+/// The number of the stage these issues belong to. Later ones wait, so nobody works on details while the whole is wrong.
+fn first_wrong(stages: &[&str], issues: &[String]) -> Result<Option<usize>> {
+    let names: Vec<String> = issues.iter().map(|issue| named(issue)).collect();
+    if let Some((_, odd)) = names.iter().zip(issues).find(|(name, _)| *name != "broke" && !stages.contains(&name.as_str())) {
+        let listed: Vec<String> = stages.iter().map(|name| format!("`{name}:`")).collect();
+        return stop(format!("Begin each issue with its stage, {} or `broke:`. Not so: {}", listed.join(", "), short(odd, 100)));
+    }
+    let mut found: Vec<usize> = names.iter().filter(|name| *name != "broke").filter_map(|name| stages.iter().position(|stage| stage == name)).collect();
+    found.sort_unstable();
+    found.dedup();
+    if found.len() > 1 {
+        return stop(format!("Name only the `{}:` issues now. Later ones wait until that is right. Answer again without them.", stages[found[0]]));
+    }
+    if issues.len() > 3 {
+        return stop("Name the three largest only, the largest first. The next look finds what is left. Answer again.");
+    }
+    Ok(found.first().copied())
+}
+
+/// The digits an issue begins with.
+fn digits(issue: &str) -> &str {
+    &issue[..issue.len() - issue.trim_start_matches(|c: char| c.is_ascii_digit()).len()]
+}
+
+/// On a second look, only earlier issues and new damage count. So the list cannot grow round after round.
+fn only_known(task: &Value, issues: &[String]) -> Result<()> {
+    let count = task.list("issues").last().and_then(Value::as_array).map_or(0, Vec::len);
+    let late: Vec<&String> = issues
+        .iter()
+        .filter(|issue| !issue.get(..6).is_some_and(|start| start.eq_ignore_ascii_case("broke:")) && !digits(issue).parse::<usize>().is_ok_and(|number| (1..=count).contains(&number)))
+        .collect();
+    if late.is_empty() {
+        return Ok(());
+    }
+    let adds: Vec<String> = late.iter().map(|issue| format!("  agent task add {} --as fix", quote(issue))).collect();
+    stop(format!(
+        "This is a second look. An earlier issue that is still there? Begin it with its number (1 to {count}). Did the new change \
+         cause it? Begin it with `broke:`. Then answer about this task again.\n\
+         Only what is neither was there before. That is a task of its own. Add it, skip what that prints, and then still answer about this one:\n{}",
+        adds.join("\n")
+    ))
+}
+
+/// `2 is still there` says nothing to the next worker, so add what 2 was.
+fn in_full(issue: &str, earlier: &[String]) -> String {
+    let number = digits(issue);
+    let was = number.parse::<usize>().ok().and_then(|number| number.checked_sub(1)).and_then(|at| earlier.get(at));
+    let Some(was) = was else { return issue.to_string() };
+    let rest = issue[number.len()..].trim_start_matches(|c: char| c.is_whitespace() || ".:)-".contains(c));
+    format!("{} (was: {was})", if rest.is_empty() { "still wrong" } else { rest })
 }
 
 /// What a judge gets to see of a task.
 pub fn evidence(task: &Value) -> String {
-    todo!()
+    let how = flow(task);
+    let name = kind(task);
+    let mut lines = vec![format!("TASK {} ({}). The user said:", task.id(), if name.is_empty() { "no kind" } else { &name })];
+    lines.extend(task.strs("words").iter().map(|words| format!("  {}", words.replace('\n', "\n  "))));
+    if task.is("brief") {
+        let later = if how.stages.is_empty() { ":" } else { ", or it belongs to a later stage:" };
+        lines.push(format!("  What the manager added for the worker. A part of it that is missing without a good reason is an issue, unless the user's words say otherwise{later}"));
+        lines.push(format!("    {}", task.str("brief").replace('\n', "\n    ")));
+    }
+    if let Some((stage, what)) = how.stages.get(task.int("stage") as usize) {
+        lines.push(format!("  NOW, and only this: {}. {what}", stage.to_uppercase()));
+    }
+    let landed = task.strs("landed");
+    if !landed.is_empty() {
+        lines.push(format!("  On main, oldest first. See all of it: git show {}", landed[landed.len().saturating_sub(10)..].join(" ")));
+    }
+    if task.is("see") {
+        lines.push(format!("  Not built and not on main yet. See all of it: {}", task.str("see")));
+        lines.push(format!("  To run it: F=$(mktemp -d) && git archive agent-work/{} | tar -x -C $F   and delete that folder after", task.id()));
+    }
+    let judged = task.int("judged") as usize;
+    if 0 < judged && judged < landed.len() {
+        lines.push(format!("  New since the last verdict: git show {}", landed[judged..].join(" ")));
+    }
+    if task.is("built_on") {
+        lines.push("  Its parts, or what it waited for. What the user said there counts here too:".into());
+        lines.extend(task.strs("built_on").iter().map(|part| format!("    {part}")));
+    }
+    lines.push(format!("  Claimed: {}", short(task.str("message"), if how.result == "words" { 4000 } else { 1000 })));
+    if task.is("reference") {
+        lines.push(format!("  Reference: {}", task.strs("reference").join(" ")));
+        lines.push("  Put ours beside it, from the same side and size. No such picture? That is an issue.".into());
+    }
+    lines.extend(pictures_of(task).iter().map(|line| format!("  {line}")));
+    if task.is("photos") {
+        lines.push("  First: is that really a photo of such a thing? A drawing or a render is a `tool:` issue. Then ours beside it for ONE second: would a stranger know which of the two is not real? Then it is a no, and say what gave it away.".into());
+    }
+    if task.is("proof") {
+        lines.push(format!("  Proof: {}", task.str("proof")));
+    }
+    for (label, key) in [("Before", "before"), ("After", "after")] {
+        if task.is(key) {
+            let shown = &task[key];
+            lines.push(format!("  {label}: exit {} {}", shown.text("code"), shown.strs("pictures").join(" ")));
+            lines.push(tail(shown.str("text"), 12));
+        }
+    }
+    let (before, after) = (&task["before"], &task["after"]);
+    if task.is("proof") && !task.is("before") {
+        lines.push("  Nobody showed how it was before. Is this proof really about what the user said?".into());
+    } else if task.is("proof") && after.is("pictures") && !before.is("pictures") {
+        lines.push("  No picture shows how it was before. Changed in place? Save the old one and look at it: git show COMMIT~1:FILE > /tmp/before.png (or its own ending)".into());
+    }
+    if before.is("late") {
+        lines.push("  `Before` was taken after the work had begun, so it proves nothing. Look at how it was yourself: git show COMMIT~1:FILE".into());
+    }
+    if before.is("live") {
+        lines.push(format!("  `Before` already had live edits, by this worker or by others: {}", before.strs("live").join(", ")));
+    }
+    if task.is("shaky") {
+        lines.push("  The proof failed first, and then passed on the same files. Run it several times.".into());
+    }
+    if task.is("mixed") {
+        lines.push("  It may hold commits from before the task began. Did the user ask for those?".into());
+    }
+    if task.is("changed_proof") {
+        let old = task.strs("changed_proof");
+        lines.push(format!("  The proof was changed during the work. It was: {}", old[old.len().saturating_sub(3)..].join("; ")));
+    }
+    if task.is("empty") {
+        lines.push("  NO FILE WAS CHANGED in this round. Was it already right, or was the work done in the wrong place?".into());
+    }
+    if task.is("left_out") {
+        lines.push(format!("  Not on main, as git ignores them or the check or proof wrote them: {}. Does anything need them?", task.strs("left_out").join(", ")));
+    }
+    if task.is("unchecked") {
+        lines.push(format!("  {}", task.text("unchecked")));
+    }
+    if task.is("left") {
+        lines.push(format!("  The worker says these unsaved files are not part of it: {}. Is something missing?", task.strs("left").join(", ")));
+    }
+    if !task.is("proof") {
+        lines.push("  No proof was given. Look at the change itself, and run it if you can.".into());
+    }
+    if task.is("check_changed") {
+        lines.push(format!("  It changes how all work is checked: {}. Reject it if checking became weaker.", task.strs("check_changed").join(", ")));
+    }
+    if let Some(latest) = task.list("issues").last() {
+        lines.push(if how.stages.is_empty() { "  Issues last time. Check that each is gone:" } else { "  Issues last time:" }.into());
+        lines.extend(latest.as_array().into_iter().flatten().filter_map(Value::as_str).enumerate().map(|(n, issue)| format!("    {}. {issue}", n + 1)));
+    } else if task.is("still") {
+        lines.push("  Issues before the user's last words. Check these too:".into());
+        lines.extend(task.strs("still").iter().map(|issue| format!("    - {issue}")));
+    }
+    lines.retain(|line| !line.is_empty());
+    lines.join("\n")
 }
