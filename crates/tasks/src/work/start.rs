@@ -14,6 +14,7 @@ use super::{stop, usage, Args, Error, Result};
 use super::done::landed_unseen;
 use super::claim::{last_try, keep, last, set_last_try, in_use, SILENT};
 use super::brief::brief;
+use super::give_back::tool_for;
 
 /// Words of a part without the line that each later answer begins.
 fn answers_joined(words: &str) -> String {
@@ -43,7 +44,9 @@ fn begin(repo: &Repo, book: &mut Value, task: &mut Value, args: &Args) -> Result
     task.list_mut("tries").push(json!({"who": who, "at": now(), "why": args.why.as_deref().unwrap_or(""), "model": used}));
     let mut built_on = Vec::new();
     let needs = task.list("needs");
-    for need in last(needs, 20) {
+    // A tool of the manager's that it was put behind.
+    let tools: Vec<Value> = task.list("behind").iter().filter(|id| !needs.contains(id) && id.as_i64().and_then(|id| find(book, id).ok()).is_some_and(|other| tool_for(task, other))).cloned().collect();
+    for need in last(needs, 20).iter().chain(&tools) {
         let part = find(book, need)?;
         if part.is("fault") {
             continue;
@@ -60,7 +63,12 @@ fn begin(repo: &Repo, book: &mut Value, task: &mut Value, args: &Args) -> Result
         } else {
             "(no files changed)".into()
         };
-        built_on.push(format!("{}: {} {done}", part.id(), said.join(" / ")));
+        let mut said = said.join(" / ");
+        if tool_for(task, part) && part.str("state") != "dropped" {
+            let made = part.str("message");
+            said = format!("the tool made for this, use it: {}", if made.is_empty() { said } else { short(made, 300) });
+        }
+        built_on.push(format!("{}: {said} {done}", part.id()));
     }
     task["built_on"] = built_on.into();
     event(book, "start", json!({"task": task.id()}));

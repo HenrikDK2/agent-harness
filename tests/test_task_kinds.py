@@ -354,6 +354,46 @@ class Kinds(TaskCase):
         self.assertIn("agent task start 2", self.task("brief", "2", BRIEF) + self.task())
         self.assertNotIn("agent task start 1", self.task())
 
+    def test_a_tool_that_the_judge_misses_is_made_first(self):
+        self.task("add", "A cave like ref.png", "--as", "art", "--like", "ref.png")
+        self.draw(1, "boxes\n")
+        self.verdict(1, "no", "tool: TOOL MISSING: flowing layers of stone. Boxes cost 90000 triangles", "tool: the trial piece is no rock")
+        cave, tool = self.one(1), self.one(2)
+        self.assertEqual((cave["state"], cave["needs"], tool["kind"]), ("open", [2], "feature"))
+        self.assertIn("flowing layers", tool["words"][0])
+        self.assertEqual(cave["issues"][-1], ["tool: the trial piece is no rock"])
+        self.assertFalse(any(each.get("failed") for each in cave["tries"]))
+        self.assertIn("2: Task 1 cannot be made well", self.task())  # The lead sees it, and which task the tool is.
+        self.task("brief", "2", BRIEF)
+        slot = self.begin(2, "w2")
+        self.write("strata.py", "layers\n", slot)
+        self.task("done", "2", "strata.py makes the layers", cwd=slot, who="w2")
+        if self.one(2)["state"] == "judging":
+            self.verdict(2, "yes", who="j2")
+        self.until(lambda: self.one(2)["state"] == "accepted")
+        said = self.task("start", "1", who="w3")
+        self.assertIn("2: the tool made for this, use it: strata.py makes the layers", said)
+
+    def test_only_a_named_missing_tool_starts_tool_work(self):
+        self.task("add", "A cave like ref.png", "--as", "art", "--like", "ref.png")
+        self.draw(1, "boxes\n")
+        for bare in ("TOOL MISSING", "tool: TOOL MISSING: a tool"):
+            self.assertIn('"TOOL MISSING: what it must be able to do, what was tried, what it cost"', self.verdict(1, "no", bare, code=1))
+        self.verdict(1, "no", "tool: a drawing was given as the photo")
+        self.assertEqual([each["id"] for each in self.book()["tasks"]], [1])
+        self.assertTrue(self.one()["tries"][-1]["failed"])
+
+    def test_the_tool_task_that_is_there_gets_the_words(self):
+        self.task("add", "A cave like ref.png", "--as", "art", "--like", "ref.png")
+        self.draw(1, "boxes\n")
+        self.task("add", "A tool for layers of rock", "--as", "feature")
+        self.task("after", "1", "2", "--needs", "the tool for the layers")
+        self.verdict(1, "no", "TOOL MISSING: flowing layers of stone. Boxes cost 90000 triangles")
+        self.assertEqual(sorted(each["id"] for each in self.book()["tasks"]), [1, 2])
+        self.assertIn("flowing layers", " ".join(self.one(2)["words"]))
+        self.assertEqual(self.one()["state"], "open")
+        self.assertFalse(any(each.get("failed") for each in self.one()["tries"]))
+
     def test_what_the_build_refuses_needs_no_second_look(self):
         self.task("add", "A page", "--as", "screen")
         self.assertIn("layout, use, finish", self.task("as", "screen", "1", "--from", "skin", code=1))

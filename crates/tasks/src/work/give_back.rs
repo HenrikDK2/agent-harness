@@ -1,7 +1,7 @@
-//! `stuck` and `ask`: a worker gives its task back.
+//! `stuck` and `ask`: a worker gives its task back. A tool that is missing is made first.
 
 use regex::Regex;
-use serde_json::json;
+use serde_json::{json, Value};
 use std::fs;
 use std::path::PathBuf;
 use std::time::UNIX_EPOCH;
@@ -11,6 +11,7 @@ use super::copies::release;
 use super::landing::unnamed;
 use super::repo::{event, find, find_mut, me, new_task, now, words_from, Fields, Repo};
 use super::problems::talked;
+use super::read::holds;
 use super::{outlive, stop, Args, Result};
 use super::done::{landed_unseen, still_unsaved};
 use super::claim::{TOO_SOON, last_try, keep, set_last_try, not_yours};
@@ -71,13 +72,63 @@ pub fn ask(repo: &Repo, args: &Args) -> Result<()> {
     give_back(repo, args, "asking")
 }
 
-fn tool_missing(words: &str) -> bool {
-    Regex::new(r"(?i)^\W*tool missing\b").is_ok_and(|begins| begins.is_match(words))
+/// How such words begin. A judge may name the stage before them.
+const MISSING: &str = r"(?i)^\W*(\w+:\s*)?tool missing\b";
+
+/// What a worker or a judge writes when the project's tools cannot make it well and cheaply.
+pub(crate) fn tool_missing(words: &str) -> bool {
+    Regex::new(MISSING).is_ok_and(|begins| begins.is_match(words))
+}
+
+/// Refuses it when it does not say what the tool must be able to do.
+pub(crate) fn tool_described(words: &str) -> Result<()> {
+    let rest = Regex::new(MISSING).map(|begins| begins.replace(words, "")).unwrap_or_default();
+    if rest.split_whitespace().filter(|word| word.chars().any(char::is_alphanumeric)).count() < 3 {
+        return stop("Say what the tool must do: \"TOOL MISSING: what it must be able to do, what was tried, what it cost\"");
+    }
+    Ok(())
+}
+
+/// Whether `task` waits for `other` as for a tool: one made for a missing tool, or one of the manager's that it needs a tool from.
+pub(crate) fn tool_for(task: &Value, other: &Value) -> bool {
+    let named = |text: &str| Regex::new(r"(?i)\btools?\b").is_ok_and(|tool| tool.is_match(text));
+    other.get("asked_by").and_then(Value::as_i64).is_some() || holds(task, "behind", other.id()) && (named(task.str("uses")) || other.strs("words").iter().any(|words| named(words)))
+}
+
+/// The tool comes first, and then this goes on. That is no failed try. A tool that it waits for already hears of it.
+pub(crate) fn tool_first(book: &mut Value, id: i64, words: &str) -> Result<()> {
+    let task = find(book, id)?;
+    let unfinished = |other: &Value| !matches!(other.str("state"), "accepted" | "dropped") && tool_for(task, other);
+    let waited = task.list("needs").iter().chain(task.list("behind")).filter_map(Value::as_i64).find(|&each| find(book, each).is_ok_and(unfinished));
+    let tool = match waited {
+        Some(tool) => {
+            find_mut(book, tool)?.list_mut("words").push(format!("Task {id} needs this of the tool too. {words}").into());
+            tool
+        }
+        None => {
+            let wish = format!("Task {id} cannot be made well with what the project has. Make the tool for it, or improve the closest one, so that it is good and cheap for all work of this sort. {words}");
+            let tool = new_task(book, &wish, "", false, json!({"kind": "feature", "asked_by": id})).id();
+            let tasks = book.list_mut("tasks");
+            if let Some(at) = tasks.iter().position(|each| each.id() == tool) {
+                let made = tasks.remove(at);
+                let before = tasks.iter().position(|each| each.id() == id).unwrap_or(tasks.len());
+                tasks.insert(before, made);
+            }
+            find_mut(book, id)?.list_mut("needs").push(tool.into());
+            tool
+        }
+    };
+    set_last_try(find_mut(book, id)?, "ended", format!("Waits for the tool of task {tool}.").into());
+    event(book, "tool missing", json!({"task": id}));
+    Ok(())
 }
 
 fn give_back(repo: &Repo, args: &Args, state: &str) -> Result<()> {
     let caller = repo.caller;
     let words = words_from(caller, args.text())?;
+    if state == "open" && tool_missing(&words) {
+        tool_described(&words)?;
+    }
     // Looked at before the list is held, as it reads the list itself.
     let book = repo.read()?;
     let unsaved = match find(&book, &args.id) {
@@ -126,20 +177,8 @@ fn give_back(repo: &Repo, args: &Args, state: &str) -> Result<()> {
             task["put"] = 0.into();
             keep(book, &task)?;
         } else if tool_missing(&words) {
-            // No failed try: the tool comes first, and then this goes on.
             keep(book, &task)?;
-            let wish = format!("Task {id} cannot be made well with what the project has. Make the tool for it, or improve the closest one, so that it is good and cheap for all work of this sort. {words}");
-            let tool = new_task(book, &wish, "", false, json!({"kind": "feature", "asked_by": id})).id();
-            let tasks = book.list_mut("tasks");
-            if let Some(at) = tasks.iter().position(|each| each.id() == tool) {
-                let made = tasks.remove(at);
-                let before = tasks.iter().position(|each| each.id() == id).unwrap_or(tasks.len());
-                tasks.insert(before, made);
-            }
-            let task = find_mut(book, id)?;
-            task.list_mut("needs").push(tool.into());
-            set_last_try(task, "ended", format!("Waits for the tool of task {tool}.").into());
-            event(book, "tool missing", json!({"task": id}));
+            tool_first(book, id, &words)?;
         } else {
             if !task.is("tries") {
                 task.list_mut("tries").push(json!({"who": who, "at": now(), "why": ""}));
