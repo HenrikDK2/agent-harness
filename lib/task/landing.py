@@ -91,6 +91,25 @@ def live_files(repo, task, given, resumed=False):
     return list(dict.fromkeys(found))
 
 
+def leave_out_earlier(task, path, live):
+    """Take what was already unsaved when the task began out of the live files in the copy, so that it stays unsaved.
+    Not where the task changed the same lines. Those files keep both."""
+    mixed, own = [], {}
+    for name, now in blobs(path, live).items():
+        old, main = (task.get("live") or {}).get(name, now), saved(path, name)
+        if old in (now, main):
+            continue
+        merged = git("merge-file", "--object-id", now[1], old[1], main[1], cwd=path, fine=True) if now[1] and old[1] and main[1] and "120000" not in (now[0], old[0], main[0]) else None
+        if merged and not merged.returncode:
+            own[name] = [now[0], merged.stdout.strip()]
+        else:
+            mixed.append(name)
+    if own:
+        tree(path, "HEAD", own)
+        git("checkout-index", "-f", "--", *own, cwd=path, env={"GIT_INDEX_FILE": str(git_file(path, "agent-index"))})
+    return mixed
+
+
 def unnamed(repo, task, live):
     """Files in the live folders that changed during this task, but that the worker did not name."""
     before = task.get("live") or {}
@@ -269,6 +288,7 @@ def attempt(repo, task, path, message, live, locked=False):
     wait_for_people(repo, task, message, live, files, moving=False)
     try:
         with with_live_files(repo, path, live):
+            mixed = leave_out_earlier(task, path, live)
             now = blobs(path, live)
             if locked and still_checked(repo, path, checked, base, files + live, now):
                 shown = checked[1]
@@ -279,7 +299,7 @@ def attempt(repo, task, path, message, live, locked=False):
     except Later as why:
         wait_for_repair(*why.args)
     with contextlib.nullcontext() if locked else in_line(repo, task, path, live), repo.lock("main", task=task):
-        return [shown] if move(repo, task, path, message, base, files, now) else None
+        return [shown] if move(repo, task, path, message, base, files, now, mixed) else None
 
 
 def verify(repo, task, path, files, base):
@@ -341,7 +361,7 @@ def heard(repo, task):
     return "The user has said more since you began:\n  " + "\n  ".join(new) + "\nDo that too, or instead, then run `done` again." if new else ""
 
 
-def move(repo, task, path, message, base, files, live):
+def move(repo, task, path, message, base, files, live, mixed=()):
     """Put one commit on main. False when main moved meanwhile."""
     if (files or live) and git("rev-parse", repo.main, cwd=path) != base:
         return False
@@ -355,7 +375,7 @@ def move(repo, task, path, message, base, files, live):
         return True
     look_again(repo, task, live)
     ready = {**live, **wait_for_people(repo, task, message, list(live), files)}
-    before = {name: old for name, old in (task.get("live") or {}).items() if name in live and old[1] and old != live[name]
+    before = {name: old for name, old in (task.get("live") or {}).items() if name in mixed and old[1]
               and not git("log", "-1", "--format=%h", f"--since=@{int(task['tries'][0]['at']) + 1}", base,
                           *(f"^{commit}" for commit in task["landed"][-1:]), "--", name, cwd=path)}  # Or people saved it since.
     if early := [name for name in live if live[name] == saved(path, name)]:

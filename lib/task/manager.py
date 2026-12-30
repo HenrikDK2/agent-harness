@@ -152,7 +152,7 @@ def show(repo, args):
             for task in book["tasks"]:
                 if task["state"] not in ("accepted", "dropped"):
                     more = f" needs {', '.join(map(str, task['needs']))}" if task["needs"] else ""
-                    print(f"{task['id']:>4} {task['state']:8} {len(failures(task)) or ' '} {short(task['words'][-1], 100)}{more}")
+                    print(f"{task['id']:>4} {task['state']:8} {len(failures(task)) or ' '} {short(task['words'][0], 100)}{more}")
             finished = [str(task["id"]) for task in book["tasks"] if task["state"] == "accepted"]
             print(f"Accepted: {', '.join(finished[-40:]) or 'none'}\nPictures and results: {repo.home / 'results.html'}")
             return
@@ -299,7 +299,8 @@ def next_steps(repo, book):
                   f"     Read why: agent task show {task['id']}\n     Then add what is missing as smaller tasks: agent task add \"PART\" --before {task['id']}\n"
                   f"     Or let the user choose: agent task ask {task['id']} \"...\""]
     silent = [] if book["paused"] else [task for task in by("running") if now() - last_sign(repo, task) > SILENT]
-    ready.sort(key=lambda task: now() - task.get("sent", 0) >= JUST_ASKED)  # Those already asked for keep their place.
+    # Those just asked for keep their place. One that nobody started after that waits behind the rest, or it would block them.
+    ready.sort(key=lambda task: (old := now() - task.get("sent", 0) >= JUST_ASKED, old and task.get("sent", 0)))
     free = 0 if book["paused"] else max(0, repo.config["workers"] - len(by("running")))
     if starting := silent + ready[:free]:
         steps += ["Start a new worker for each task. Its whole message is the line `Do what this prints: ...`\n" + "\n".join(start_line(task, folder) for task in starting)

@@ -214,6 +214,7 @@ class TaskTests(TaskCase):
         self.finish()
         self.verdict(1, "yes")
         self.task("tell", "1", "still plastic")
+        self.assertIn("Barrel looks like plastic", self.task("show"))
         said = self.task("start", "1", who="w2")
         self.assertIn("still plastic", said)
         self.assertIn("the user said", said)

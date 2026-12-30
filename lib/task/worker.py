@@ -64,7 +64,7 @@ def brief(repo, task):
         lines += [f"Files of an earlier try that git could not save: {task['kept']}"]
     if task["tries"][-1].get("why"):
         lines += [f"The new approach: {task['tries'][-1]['why']}"]
-    lines += ["", f"1. Work in your own copy: cd {quote(str(path))}", *(f"{each}. The proof includes them.\n   Name each one: agent task done {key} \"WHAT CHANGED\" FILE...   Did others change some there too? Add --others." for each in live),
+    lines += ["", f"1. Work in your own copy: cd {quote(str(path))}", *(f"{each}. The proof includes them.\n   Name each one: agent task done {key} \"WHAT CHANGED\" FILE...   Did others change some there too? Add --others. Edits from before your task stay out by themselves." for each in live),
               f"   Scratch files, such as a before and after: only in {repo.scratch(task['slot'])}. It is deleted when you hand in or stop. "
               "Never copy the whole project or its builds, as that fills the disk."]
     if task["proof"]:

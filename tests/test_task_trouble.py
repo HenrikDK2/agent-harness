@@ -75,9 +75,48 @@ class TroubleTests(TaskCase):
         self.assertIn("Name each file", self.task("done", "1", "Verse", "content", who="w1", code=1))
         self.task("done", "1", "Verse", "content/song.txt", who="w1")
         self.assertEqual(self.git("show", "--format=", "--name-only").split(), ["content/song.txt"])
-        self.assertIn("+the user's line", self.git("show", "HEAD~1"))
+        self.assertEqual(self.git("show", "main:content/song.txt"), "la\nverse\n")
+        self.assertEqual(self.git("diff", "--name-only").split(), ["content/song.txt"])  # The user's line is still there, unsaved.
+        self.assertEqual((self.repo / "content/song.txt").read_text(), "the user's line\nla\nverse\n")
+        self.assertEqual(self.git("diff", "--cached", "--name-only").split(), ["content/other.txt"])
+
+    def test_the_same_lines_as_an_earlier_edit_land_with_it(self):
+        self.write("content/song.txt", "la\n")
+        self.git("add", ".")
+        self.git("commit", "-qm", "content")
+        self.write("content/song.txt", "the user's la\n")
+        self.task("add", "Louder")
+        slot = self.begin()
+        self.write("content/song.txt", "the user's LA\n")
+        self.write("b.txt", "code\n", slot)
+        self.task("done", "1", "Louder", "content/song.txt", cwd=slot, who="w1")
         self.assertIn("Unsaved edits from before task 1", self.git("log", "-1", "--format=%s", "HEAD~1"))
-        self.assertEqual(self.git("status", "--porcelain").strip(), "M  content/other.txt")
+        self.assertEqual(self.git("status", "--porcelain"), "")
+
+    def test_code_lands_beside_an_earlier_live_edit(self):
+        self.write("content/song.txt", "one\ntwo\nthree\n")
+        self.git("add", ".")
+        self.git("commit", "-qm", "content")
+        self.write("content/song.txt", "ONE\ntwo\nthree\n")
+        self.task("add", "Third line")
+        slot = self.begin()
+        self.write("content/song.txt", "ONE\ntwo\nTHREE\n")
+        self.write("b.txt", "code\n", slot)
+        self.task("done", "1", "Third", "content/song.txt", cwd=slot, who="w1")
+        self.assertEqual(self.git("show", "main:content/song.txt", "main:b.txt"), "one\ntwo\nTHREE\ncode\n")
+        self.assertEqual(self.git("status", "--porcelain").strip(), "M content/song.txt")
+
+    def test_a_task_nobody_starts_does_not_block_the_rest(self):
+        self.task("add", "Paint the door", "Mend the roof", "Sweep a floor", "Wash all windows")
+        self.assertIn("agent task start 1", self.task())
+        self.assertNotIn("agent task start 3", self.task())
+        def later(book):
+            for task in book["tasks"][:2]:
+                task["sent"] -= 700
+        self.book(later)
+        said = self.task()
+        self.assertIn("agent task start 3", said)
+        self.assertNotIn("agent task start 1", said)
 
     def test_code_and_live_content_land_together(self):
         self.write("content/l.txt", "old\n")
