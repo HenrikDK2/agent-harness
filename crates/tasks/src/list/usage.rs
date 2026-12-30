@@ -219,7 +219,12 @@ fn hear<T: Send + 'static>(mut child: Child, given: &str, answer: impl FnOnce(&m
     let mut input = child.stdin.take();
     let mut output = std::io::BufReader::new(child.stdout.take()?);
     match &mut input {
-        Some(pipe) if !given.is_empty() => drop(pipe.write_all(given.as_bytes())),
+        Some(pipe) if !given.is_empty() => {
+            // One that has ended already would end this program with it. Only Codex is written to.
+            let before = unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) };
+            drop(pipe.write_all(given.as_bytes()));
+            unsafe { libc::signal(libc::SIGPIPE, before) };
+        }
         _ => input = None,
     }
     let (said, heard) = mpsc::channel();

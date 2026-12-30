@@ -24,8 +24,9 @@ use crate::repo::Repo;
 use crate::{add, builder, control, done, give_back, judge, open, problems, proof, real, repo, screen, setup, show, start, usage, wishes};
 
 pub const USAGE: &str = r#"agent task                                 what to do now. Always start here
-agent task add "WISH" ["WISH"...] --as KIND [--brief "MORE"] [--photo URL | --like PICTURE] [--proof "CMD"] [--before ID] [--steps] [--top] [--new]   in the user's words; --like: only a picture that the user wants matched
+agent task add "WISH" ["WISH"...] --as KIND [--brief "MORE"] [--photo URL | --like PICTURE] [--proof "CMD"] [--before ID] [--steps] [--top] [--new] [--name "SHORT"]   in the user's words; --like: only a picture that the user wants matched
 agent task as KIND ID... [--photo URL | --like PICTURE] [--flat] [--from STAGE]  how it is worked on and judged. Without a kind: the list of them
+agent task name ID "2-5 WORDS" [ID "..."]   what each is about, as its thread is called
 agent task brief ID "GOAL, PARTS, NOW, GOOD, KEEP"   what the worker needs to do it in depth. The user's words stay as they are
 agent task start ID [--why "NEW APPROACH"] get a task and your own copy of the code
 agent task proof ID ["CMD"]                show how it is now. Run it after every change
@@ -268,6 +269,8 @@ pub struct Args {
     pub steps: bool,
     pub top: bool,
     pub new: bool,
+    /// `--name`
+    pub title: Option<String>,
     /// `--from`
     pub begin: Option<String>,
     pub why: Option<String>,
@@ -319,6 +322,7 @@ impl Args {
             "--steps" => self.steps = true,
             "--top" => self.top = true,
             "--new" => self.new = true,
+            "--name" => self.title = Some(value),
             "--from" => self.begin = Some(value),
             "--why" => self.why = Some(value),
             "command" => self.command = Some(value),
@@ -353,8 +357,9 @@ type Action = fn(&Repo, &Args) -> Result<()>;
 struct Command(&'static str, Action, &'static [&'static str], &'static [&'static str]);
 
 const COMMANDS: &[Command] = &[
-    Command("add", add::add, &["words+"], &["--as", "--like+", "--photo+", "--flat!", "--brief", "--proof", "--before", "--steps!", "--top!", "--new!"]),
-    Command("as", add::choose, &["kind?", "ids*"], &["--like+", "--photo+", "--flat!", "--from"]),
+    Command("add", add::add, &["words+"], &["--as", "--like+", "--photo+", "--flat!", "--brief", "--proof", "--before", "--steps!", "--top!", "--new!", "--name"]),
+    Command("as", add::choose, &["kind?", "ids*"], &["--like+", "--photo+", "--flat!", "--from", "--name"]),
+    Command("name", add::name, &["words+"], &[]),
     Command("brief", add::deepen, &["id", "words"], &[]),
     Command("start", start::start, &["id"], &["--why"]),
     Command("proof", proof::proof, &["id", "command?"], &["--here!"]),
@@ -376,7 +381,7 @@ const COMMANDS: &[Command] = &[
     Command("feel", real::feel, &["pictures+"], &[]),
     Command("build", builder::build, &[], &[]),
     Command("daily", builder::daily, &[], &[]),
-    Command("wait", builder::wait, &[], &[]),
+    Command("wait", builder::wait, &["id?"], &[]),
     Command("show", show::show, &["id?"], &[]),
     Command("help", screen::help, &[], &[]),
     Command("init", setup::init, &[], &["--shared!", "--main"]),

@@ -38,6 +38,7 @@ pub fn judge(repo: &Repo, args: &Args) -> Result<()> {
             let task = find_mut(book, id)?;
             task["looked"] = task.list("tries").len().into();
             task["looked_by"] = who.as_str().into();
+            task["reworded"] = false.into(); // They read the words as they are now.
             taken.push(task.clone());
             event(book, "judging", json!({"task": id}));
         }
@@ -179,7 +180,7 @@ fn looked(task: &Value) -> bool {
 
 fn verdict(repo: &Repo, args: &Args) -> Result<()> {
     let caller = repo.caller;
-    let (id, refused, said, left) = repo.change(|book| {
+    let (id, refused, said, reworded, left) = repo.change(|book| {
         let task = find(book, &args.id)?;
         let id = task.id();
         if task.str("state") != "judging" {
@@ -189,7 +190,12 @@ fn verdict(repo: &Repo, args: &Args) -> Result<()> {
         let worked = !who.is_empty() && task.list("tries").iter().any(|each| each.str("who") == who);
         let refused = repo.worker_slot().is_some_and(|slot| slot != 0) || worked || agreed(&who, task);
         let mut said = None;
-        if refused {
+        let mut reworded = None;
+        if !refused && task.is("reworded") {
+            // The verdict was made on the old words.
+            reworded = Some(task.text("message"));
+            find_mut(book, id)?["reworded"] = false.into();
+        } else if refused {
             event(book, "judge refused", json!({"task": id}));
             let task = find_mut(book, id)?;
             if !who.is_empty() && task["looked_by"].as_str() == Some(&who) {
@@ -204,8 +210,11 @@ fn verdict(repo: &Repo, args: &Args) -> Result<()> {
             .iter()
             .filter(|each| each.str("state") == "judging" && !agreed(&who, each) && (!looked(each) || each["looked_by"].as_str() == Some(&who)))
             .count();
-        Ok((id, refused, said, left))
+        Ok((id, refused, said, reworded, left))
     })?;
+    if let Some(words) = reworded {
+        return stop(format!("The worker replaced the words since you looked, so your verdict is not taken. Claimed now: {words}\nThen give your verdict again."));
+    }
     if let Some(said) = said {
         caller.say(said);
     }

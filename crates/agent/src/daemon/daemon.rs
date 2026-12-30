@@ -155,7 +155,8 @@ struct Conn {
 
 enum State {
     Reading { bytes: Vec<u8>, files: Vec<File> },
-    Running { child: i32, gone: bool },
+    /// `waits` is an `agent task wait`: it only waits, for minutes, and ends itself when its caller does.
+    Running { child: i32, gone: bool, waits: bool },
     /// A closed room, watched for the whole check until its process ends.
     Room(room::Watched),
 }
@@ -322,9 +323,10 @@ impl Daemon {
     }
 
     /// Whether no request is under way. Rooms that are watched do not count: they look after themselves until they
-    /// find the next daemon, and with many agents there is always one.
+    /// find the next daemon, and with many agents there is always one. Nor do waits: what runs goes on when another
+    /// program takes this one's place, and answers by itself.
     fn free(&self) -> bool {
-        self.titling.is_none() && self.looking.is_none() && self.busy.load(Ordering::Relaxed) == 0 && self.conns.iter().all(|conn| matches!(conn.state, State::Room(_)))
+        self.titling.is_none() && self.looking.is_none() && self.busy.load(Ordering::Relaxed) == 0 && self.conns.iter().all(|conn| matches!(conn.state, State::Room(_) | State::Running { waits: true, .. }))
     }
 
     /// The program that is to serve from now on, or nothing while this one is it. The user's own daemon is the installed
@@ -496,7 +498,7 @@ impl Daemon {
             State::Room(_) => {
                 self.conns.swap_remove(at);
             }
-            State::Running { child, gone } => {
+            State::Running { child, gone, .. } => {
                 // It says nothing more: it has gone, so what it asked for stops too.
                 unsafe { libc::kill(-*child, libc::SIGTERM) };
                 *gone = true;
@@ -599,7 +601,7 @@ impl Daemon {
             self.conns.swap_remove(at);
         } else {
             unsafe { libc::setpgid(child, child) };
-            self.conns[at].state = State::Running { child, gone: false };
+            self.conns[at].state = State::Running { child, gone: false, waits: false };
         }
     }
 
@@ -695,7 +697,7 @@ impl Daemon {
         };
         if child > 0 {
             unsafe { libc::setpgid(child, child) };
-            self.conns[at].state = State::Running { child, gone: false };
+            self.conns[at].state = State::Running { child, gone: false, waits: request.args.get(1).is_some_and(|word| word == b"wait") };
             return true;
         }
         // A proof or a check of a task that runs here is behind walls too, has no door, and runs it itself. So does a

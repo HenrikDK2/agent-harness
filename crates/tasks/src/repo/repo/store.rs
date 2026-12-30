@@ -291,7 +291,9 @@ impl<'c> Repo<'c> {
     /// How many more workers may start now. The list offers by this and `start` refuses by it, so a copy that is only
     /// kept, or a check left running in one, takes no worker's place.
     pub fn free_places(&self, book: &Value) -> usize {
-        let at_work = book.list("tasks").iter().filter(|task| task.str("state") == "running" && !self.finishing(task)).count();
+        // A worker that waits for a verdict keeps its place.
+        let works = |task: &&Value| task.str("state") == "running" && !self.finishing(task) || task.str("state") == "judging" && crate::start::awaited(self, task);
+        let at_work = book.list("tasks").iter().filter(works).count();
         (self.config().workers - at_work as i64).max(0) as usize
     }
 

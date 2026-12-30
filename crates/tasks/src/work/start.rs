@@ -3,7 +3,10 @@
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::fs;
+use std::io::Read;
+use std::os::fd::AsRawFd;
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 use agent_walls::hooks;
 
 use super::titles;
@@ -11,11 +14,12 @@ use super::copies::{ignored, last_sign, settle};
 use super::landing::{bring_in_main, live_edits};
 use super::repo::{ago, dearest, event, failures, find, find_mut, research_first, git, me, model, now, quote, short, waits_for, Fields, Repo};
 use super::repo::text;
-use super::workflows::{kind, thin};
-use super::{climb, stop, usage, Args, Caller, Error, Result};
+use super::workflows::{flow, kind, thin};
+use super::{checks, climb, signal_fd, stop, stopped, usage, Args, Caller, Error, Result};
 use super::done::landed_unseen;
 use super::claim::{last_try, keep, last, set_last_try, in_use, SILENT};
 use super::brief::brief;
+use super::builder::list_watch;
 use super::give_back::tool_for;
 
 /// Words of a part without the line that each later answer begins.
@@ -225,7 +229,74 @@ fn in_t3_antigravity(caller: &Caller) -> Option<String> {
     })
 }
 
+/// Held by the worker while it waits for a verdict. The kernel lets go of it when that worker is gone.
+fn verdict_lock(id: i64) -> String {
+    format!("verdict-{id}")
+}
+
+/// Whether the worker of this task waits for the judge and then goes on, so it is not for another one.
+pub(crate) fn awaited(repo: &Repo, task: &Value) -> bool {
+    matches!(task.str("state"), "judging" | "open") && !task.list("tries").is_empty() && !flow(task).stages.is_empty() && !repo.is_free(&verdict_lock(task.id()))
+}
+
+/// How long one command of an app may take, less a little.
+const VERDICT: f64 = 9.0 * 60.0;
+
+/// `agent task wait ID`, for the worker that handed in a stage: ends with the verdict, and goes on with the task.
+pub fn after_verdict(repo: &Repo, args: &Args) -> Result<()> {
+    let book = repo.read()?;
+    let task = find(&book, &args.id)?;
+    let (key, who) = (task.id(), me(repo.caller, &book));
+    if !who.is_empty() && last_try(task).str("who") != who {
+        return stop(format!("Task {key} is not yours. Report that and stop."));
+    }
+    let _held = repo.lock(&verdict_lock(key), "Another command already waits for this verdict.", None)?;
+    let end = now() + VERDICT;
+    let mut changed = list_watch(repo)?;
+    // Through the door this runs outside the room, and it has to end when the worker's command does.
+    let asker = agent_walls::room::ASKER.load(Ordering::Relaxed);
+    let gone = || checks::poll(&[asker], 0)[0];
+    let task = loop {
+        let book = repo.read()?;
+        let task = find(&book, &args.id)?;
+        if book.is("paused") {
+            return stop(format!("Paused: {}. Report that and stop.", book.text("paused")));
+        }
+        if task.str("state") != "judging" {
+            break task.clone();
+        }
+        if now() > end {
+            return stop("No verdict after 9 minutes. Report that and stop: the manager starts the task again.");
+        }
+        checks::poll(&[changed.as_raw_fd(), signal_fd(), asker], ((end - now()) * 1000.0) as i32 + 1);
+        stopped()?;
+        if gone() {
+            return Ok(());
+        }
+        while matches!(changed.read(&mut [0; 4096]), Ok(1..)) {}
+    };
+    match task.str("state") {
+        // Twice wrong starts over, with another worker.
+        "open" if failures(&task).len() < 2 => {
+            // Nothing goes on for a worker who left as the verdict came: the task stays open for the next one.
+            stopped()?;
+            if gone() {
+                return Ok(());
+            }
+            go_on(repo, &Args { id: args.id.clone(), ..Args::default() })
+        }
+        state => stop(format!("Task {key} is {state}, not yours to go on with: agent task show {key} says why. Report that and stop.")),
+    }
+}
+
 pub fn start(repo: &Repo, args: &Args) -> Result<()> {
+    if find(&repo.read()?, &args.id).is_ok_and(|task| awaited(repo, task)) {
+        return stop(format!("The worker of task {} waits for the judge and goes on by itself. Start it for nobody: end your turn.", args.id));
+    }
+    go_on(repo, args)
+}
+
+fn go_on(repo: &Repo, args: &Args) -> Result<()> {
     send_off(repo, args)?;
     let caller = repo.caller;
     let known = usage::left(caller);

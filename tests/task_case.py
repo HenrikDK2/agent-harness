@@ -4,6 +4,8 @@ import json
 import os
 from pathlib import Path
 import re
+import select
+import signal
 import subprocess
 import tempfile
 import time
@@ -83,6 +85,16 @@ class TaskCase(unittest.TestCase):
             change(book)
             file.write_text(json.dumps(book))
         return book
+
+    def kill(self, pid, number):
+        """Sends the signal and returns once the process is gone, not yet reaped or else. Its folder in /proc can go between
+        two looks, so it is not looked at."""
+        pidfd = os.pidfd_open(pid)
+        try:
+            signal.pidfd_send_signal(pidfd, number)
+            self.assertTrue(select.select([pidfd], [], [], 60)[0], "took too long")
+        finally:
+            os.close(pidfd)
 
     def until(self, true):
         end = time.time() + 60

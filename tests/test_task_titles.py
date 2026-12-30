@@ -98,6 +98,16 @@ class WithT3(TaskCase):
         return (self.t3 / "log").read_text() if (self.t3 / "log").exists() else ""
 
 
+class Renamed(WithT3):
+    def test_a_thread_follows_the_name_of_its_task(self):
+        self.task("add", "Fix the door", "--as", "small", brief=False)
+        self.task(who="lead")
+        self.task("start", "1", who="worker")
+        self.until(lambda: "worker [Small] Fix the door" in self.logged())
+        self.task("name", "1", "Back door", who="lead")
+        self.until(lambda: "worker [Small] Back door" in self.logged())
+
+
 class T3Server(WithT3):
     def run_it(self, *words):
         (self.t3 / "log").unlink(missing_ok=True)
@@ -140,18 +150,56 @@ class T3Server(WithT3):
 
 class Titles(TaskCase):
     def test_in_an_app_with_threads(self):
-        self.task("add", 'The "door" stays open and lets the cold in, so the whole house freezes')
-        self.task("add", "fix the window.")
+        self.task("add", 'The "door" stays open and lets the cold in, so the whole house freezes', "--as", "small", brief=False)
+        self.task("add", "fix the window.", "--as", "small", brief=False)
         said = self.task(who="lead")
-        self.assertIn('title of this call: "[Plain] The \'door\' stays open and lets the cold in, so…"', said)
-        self.assertIn('title of this call: "[Plain] Fix the window"', said)
+        self.assertIn('title of this call: "[Small] The \'door\' stays open and lets the cold…"', said)
+        self.assertIn('title of this call: "[Small] Fix the window"', said)
         self.assertIn("Where the call takes a title", said)
 
-        self.task("start", "1", who="w1")
-        slot = self.env_cache() / str(self.one(1)["slot"])
+        self.task("add", "Paint the shed", "--name", "The shed")
+        self.task("start", "3", who="w1")
+        slot = self.env_cache() / str(self.one(3)["slot"])
         self.write("a.txt", "fixed\n", slot)
-        self.task("done", "1", "Fix it", cwd=slot, who="w1")
-        self.assertIn('title of a new one: "[Judge] The \'door\' stays open and lets the cold in, so…"', self.task(who="lead"))
+        self.task("done", "3", "Paint it", cwd=slot, who="w1")
+        self.assertIn('title of a new one: "[Judge] The shed"', self.task(who="lead"))
+
+    def test_the_lead_names_them_all_at_once(self):
+        self.task("add", "However, the sketch I have should match it", "The second wish, which is long enough to be cut", "--as", "small", brief=False)
+        said = self.task(who="lead")
+        self.assertIn('Name them in 2-5 words, as its title: agent task name 1 "..." 2 "..."', said)
+        self.assertIn('"[Small] The sketch I have should match it"', said)
+        self.task("name", "1", "The roof", "2", "The door", who="lead")
+        said = self.task(who="lead")
+        self.assertNotIn("Name them", said)
+        self.assertIn('title of this call: "[Small] The roof"', said)
+        self.assertIn(": The door\n", said)
+        self.assertIn("The roof", self.task("show", who="lead"))
+        self.assertIn("is called", self.task("name", "2", "the roof", who="lead", code=1))
+        self.assertIn("1 to 40 characters", self.task("name", "2", "x" * 41, who="lead", code=1))
+        self.assertIn("Each ID with its name", self.task("name", "2", who="lead", code=1))
+        self.task("start", "1", who="w1")
+
+    def test_a_name_comes_with_the_work(self):
+        self.task("add", "Fix the door that sticks in winter", "--name", "Front door", who="lead")
+        self.assertIn('"[Plain] Front door"', self.task(who="lead"))
+        self.assertIn("is called", self.task("add", "Paint it red", "--name", "front door", who="lead", code=1))
+        self.assertIn("belong to one wish", self.task("add", "Paint the shed", "Paint the house", "--name", "Paint", who="lead", code=1))
+        self.task("add", "Paint the shed red", who="lead")
+        self.assertIn("is called", self.task("as", "fix", "2", "--name", "Front door", who="lead", code=1))
+        self.task("as", "fix", "2", "--name", "Red shed", who="lead")
+        self.assertEqual(self.book()["tasks"][1]["name"], "Red shed")
+
+    def test_the_goal_of_the_brief_names_it_where_the_lead_did_not(self):
+        self.task("add", "However, do what the sketch shows")
+        goals = {"Match the hair, brows and lashes from all sides": "Match the hair",
+                 "Speed up the head rounds with equal or better fidelity": "Speed up the head rounds with equal or…",
+                 "Keep the yard dry so that nobody slips": "Keep the yard dry",
+                 "Draw creatures through the existing skin palette at every level": "Draw creatures through the existing…",
+                 "Read v1.2 files": "Read v1.2 files"}
+        for goal, name in goals.items():
+            self.book(lambda book: book["tasks"][0].update(brief=f"Goal: {goal}\nParts: all"))
+            self.assertIn(f'"[Plain] {name}"', self.task(who="lead"), goal)
 
     def test_without_such_threads_nothing_is_said(self):
         self.task("add", "Fix the door")
