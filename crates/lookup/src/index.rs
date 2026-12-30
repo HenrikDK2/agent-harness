@@ -325,7 +325,8 @@ impl Index {
         let plain = if view.apart() {
             mounts.and_then(view::mounts).is_some_and(|text| view::plain(view, &top, &text))
         } else {
-            lock(&self.own).as_mut().and_then(Mounts::text).is_some_and(|text| view::plain(view, &top, text))
+            let own = lock(&self.own).as_mut().and_then(Mounts::text);
+            own.is_some_and(|text| view::plain(view, &top, &text))
         };
         // What another caller's mounts show here is not known to be the same, and their numbers are used again.
         if !plain && view.apart() {

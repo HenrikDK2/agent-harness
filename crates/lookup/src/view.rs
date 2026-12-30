@@ -9,26 +9,28 @@ use std::io::{self, Read, Seek, SeekFrom};
 use std::os::fd::{AsRawFd, FromRawFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 /// The kernel's list of the mounts that this process lives in. It is read again only when the kernel says that it changed.
 pub struct Mounts {
     list: File,
-    text: Vec<u8>,
+    text: Arc<Vec<u8>>,
 }
 
 impl Mounts {
     pub fn own() -> Option<Mounts> {
         let list = File::open("/proc/self/mountinfo").ok()?;
-        let text = mounts(&list)?;
+        let text = mounts(&list)?.into();
         Some(Mounts { list, text })
     }
 
-    pub fn text(&mut self) -> Option<&[u8]> {
+    /// To keep, so that nobody waits for this one while the list is looked through.
+    pub fn text(&mut self) -> Option<Arc<Vec<u8>>> {
         let mut look = libc::pollfd { fd: self.list.as_raw_fd(), events: libc::POLLPRI, revents: 0 };
         if unsafe { libc::poll(&mut look, 1, 0) } < 0 || look.revents & (libc::POLLPRI | libc::POLLERR) != 0 {
-            self.text = mounts(&self.list).unwrap_or_default();
+            self.text = mounts(&self.list).unwrap_or_default().into();
         }
-        (!self.text.is_empty()).then_some(&self.text)
+        (!self.text.is_empty()).then(|| self.text.clone())
     }
 }
 
