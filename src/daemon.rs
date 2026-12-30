@@ -435,7 +435,7 @@ impl Daemon {
         let same = caller.rights == self.own.rights && caller.place == self.own.place && caller.root == self.own.root;
         let child = match same {
             true => match unsafe { libc::fork() } {
-                0 => stand_in(&self.conns[at].stream, request, files),
+                0 => stand_in(&self.conns[at].stream, request, files, pid),
                 child => child,
             },
             false => -1,
@@ -518,7 +518,7 @@ fn split(pair: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
 }
 
 /// In the forked process: it takes the caller's place (files, folder, environment), works, answers and ends.
-fn stand_in(stream: &UnixStream, request: Request, files: [File; 5]) -> ! {
+fn stand_in(stream: &UnixStream, request: Request, files: [File; 5], asker: i32) -> ! {
     unsafe {
         libc::setpgid(0, 0);
         for number in [libc::SIGCHLD, libc::SIGTERM, libc::SIGPIPE, libc::SIGINT, libc::SIGHUP] {
@@ -539,7 +539,11 @@ fn stand_in(stream: &UnixStream, request: Request, files: [File; 5]) -> ! {
     for (name, value) in request.env.iter().filter_map(|pair| split(pair)) {
         std::env::set_var(OsStr::from_bytes(&name), OsStr::from_bytes(&value));
     }
-    let code = crate::command(&request.args);
+    // What a client sends here is not sent on again.
+    let code = match request.args.first().map(Vec::as_slice) {
+        Some(b"task" | b"usage") if crate::task::ported(&request.args) => crate::task::run(&request.args, asker),
+        _ => crate::command(&request.args),
+    };
     let _ = io::stdout().flush();
     answer(stream, &Out::default(), code);
     unsafe { libc::_exit(0) }
