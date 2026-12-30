@@ -97,7 +97,7 @@ def evidence(task):
     if 0 < task.get("judged", 0) < len(task["landed"]):
         lines += [f"  New since the last verdict: git show {' '.join(task['landed'][task['judged']:])}"]
     if task.get("built_on"):
-        lines += ["  Its parts, or what it waited for, landed before it and count too:"] + [f"    {part}" for part in task["built_on"]]
+        lines += ["  Its parts, or what it waited for. What the user said there counts here too:"] + [f"    {part}" for part in task["built_on"]]
     lines += [f"  Claimed: {short(task.get('message', ''), 300)}"]
     if task.get("reference"):
         lines += ["  Reference: " + " ".join(task["reference"])]

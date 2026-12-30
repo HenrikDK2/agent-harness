@@ -231,6 +231,9 @@ def check(repo, task, files, cwd, base):
             return None
         clean = repo.slots / "base"
         copies.prepare(repo, clean, base, keep=False)
+        for name in files:  # Or `make` would not build them again there, and say nothing of their old warnings.
+            with contextlib.suppress(OSError):
+                os.utime(clean / name, follow_symlinks=False)
         print("agent task: the check failed. Checking whether main fails the same way", file=sys.stderr)
         # A name that only the change has would make main look broken.
         code_main, text_main = 0, ""
@@ -285,13 +288,14 @@ def stand_ins(clean, files, choice=0):
         return files
     kinds = {}
     for name in names("ls-files", cwd=clean):
-        kinds.setdefault((os.path.dirname(name), Path(name).suffix), []).append(name)
+        for place in ((os.path.dirname(name), Path(name).suffix), Path(name).suffix, None):
+            kinds.setdefault(place, []).append(name)
     found = []
     for name in files:
         folder, kind = os.path.dirname(name), Path(name).suffix
         while not os.path.lexists(clean / name) and folder and (folder, kind) not in kinds:
             folder = os.path.dirname(folder)
-        found.append(name if os.path.lexists(clean / name) else kinds.get((folder, kind), [None])[-choice])
+        found.append(name if os.path.lexists(clean / name) else (kinds.get((folder, kind)) or kinds.get(kind) or kinds.get(None, [None]))[-choice])
     return list(dict.fromkeys(name for name in found if name))
 
 

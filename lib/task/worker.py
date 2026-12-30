@@ -21,7 +21,7 @@ def brief(repo, task):
     lines = [f"TASK {task['id']}" + (f", try {tries + 1}" if tries else ""), "", "The user said:"]
     lines += ["  " + words.replace("\n", "\n  ") for words in task["words"]]
     if task.get("built_on"):
-        lines += ["Its parts, or what it waited for, are on main already. Do only what is still missing:"] + [f"  {part}" for part in task["built_on"]]
+        lines += ["Its parts, or what it waited for. What the user said there counts here too. Do only what is still missing:"] + [f"  {part}" for part in task["built_on"]]
     if task.get("reference"):
         lines += ["Match these pictures: " + " ".join(task["reference"])]
     if task.get("finished"):
@@ -50,8 +50,8 @@ def brief(repo, task):
     if task["tries"][-1].get("why"):
         lines += [f"The new approach: {task['tries'][-1]['why']}"]
     lines += ["", f"1. Work in your own copy: cd {quote(str(path))}"]
-    if repo.config["direct"] and repo.checkout:
-        lines += [f"   Except {', '.join(repo.config['direct'])}: edit those in {repo.checkout}, and name every file in `done`. The proof includes them."]
+    if repo.checkout and (direct := [folder for folder in repo.config["direct"] if not (repo.checkout / folder / ".git").exists()]):
+        lines += [f"   Except {', '.join(direct)}: edit those in {repo.checkout}, and name every file in `done`. The proof includes them."]
     if task["proof"]:
         lines += [f"2. See the problem first: agent task proof {key}      ({short(task['proof'], 120)})"]
     else:
@@ -143,8 +143,10 @@ def start(repo, args):
 def begin(book, task, args):
     task.update(state="running", seen=now(), sent=0, read=len(task["words"]), shaky=bool(task.get("finished") and task.get("shaky")))
     task["tries"].append({"who": me(book), "at": now(), "why": args.why or ""})
-    task["built_on"] = [f"{part['id']}: {short(part['words'][0], 100)} (git show {' '.join(part['landed'][-10:])})"
-                        for part in (find(book, n) for n in task["needs"][-20:]) if part["landed"] and not part.get("fault")]
+    task["built_on"] = [f"{part['id']}: {short(' / '.join(part['words']), 400)} "
+                        + (f"(DROPPED by the user, so leave it out: {short(part['dropped'], 200)})" if part["state"] == "dropped"
+                           else f"(git show {' '.join(part['landed'][-10:])})" if part["landed"] else "(no files changed)")
+                        for part in (find(book, n) for n in task["needs"][-20:]) if not part.get("fault")]
     event(book, "start", task=task["id"])
 
 
@@ -271,7 +273,7 @@ def done(repo, args):
             raise Stop("These live files changed since you began, and you did not name them:\n  " + "\n  ".join(quote(name) for name in left[:40])
                        + "\nYours? Name them behind the message. All of them someone else's? Add --others.")
         with repo.book() as book:
-            find(book, key).update(said=message, files=live, blobs=blobs(repo.checkout, live) if live else {})  # In case it has to wait.
+            find(book, key).update(said=message, files=live, blobs=blobs(repo.checkout, live) if live else {}, waited=now())  # In case it has to wait.
         if people := task.get("by_people"):
             message += f" ({', '.join(people)}: already committed by the user or another task)"
         own_branch(repo, task, path, strict=True)

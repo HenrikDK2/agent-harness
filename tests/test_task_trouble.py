@@ -2507,6 +2507,129 @@ class TroubleTests(TaskCase):
         self.task("done", "1", "x", cwd=slot, who="w1")
         self.assertIn("2: a says two (git show ", self.task("judge", who="j"))
 
+    # ---- found by the nineteenth review
+
+    def test_a_merged_submodule_that_lost_a_commit(self):
+        inner = self.with_submodule()
+        self.task("add", "Change sub")
+        slot = self.begin()
+        self.write("sub/task.txt", "x\n", slot)
+        self.git("add", ".", cwd=slot / "sub")
+        self.git("commit", "-qm", "task", cwd=slot / "sub")
+        self.git("push", "-q", "origin", "HEAD:refs/heads/side", cwd=slot / "sub")
+        self.git("fetch", "-q", cwd=slot / "sub")
+        self.write("f.txt", "2\n", inner)
+        self.git("commit", "-qam", "2", cwd=inner)
+        self.git("pull", "-q", cwd=self.repo / "sub")
+        self.git("commit", "-qam", "newer sub")
+        self.task("done", "1", "x", cwd=slot, who="w1", code=1)
+        self.git("add", "sub", cwd=slot)
+        self.git("commit", "-qm", "merged", cwd=slot)
+        said = self.task("done", "1", "x", cwd=slot, who="w1", code=1)
+        self.assertIn("lose what main has there", said)
+        for line in said.splitlines():  # On purpose works too.
+            if line.startswith("Meant? "):
+                self.call(["sh", "-c", line[7:]], slot, "w1", 0)
+        self.task("done", "1", "x", cwd=slot, who="w1")
+
+    def test_a_submodule_nobody_uses_here(self):
+        inner = self.with_submodule()
+        self.write("f.txt", "2\n", inner)
+        self.git("commit", "-qam", "2", cwd=inner)
+        newest = self.git("rev-parse", "HEAD", cwd=inner).strip()
+        self.git("submodule", "--quiet", "deinit", "-f", "sub")
+        self.task("add", "Change a")
+        slot = self.begin()
+        self.write("a.txt", "task\n", slot)
+        self.write("a.txt", "user\n")
+        self.git("add", "a.txt")
+        self.git("update-index", "--cacheinfo", f"160000,{newest},sub")
+        self.git("commit", "-qm", "newer sub")
+        self.task("done", "1", "x", cwd=slot, who="w1", code=1)
+        self.write("a.txt", "both\n", slot)
+        self.task("done", "1", "x", cwd=slot, who="w1")
+        self.assertEqual(self.git("rev-parse", "main:sub").strip(), newest)
+
+    def test_an_earlier_commit_is_not_the_live_edit(self):
+        self.write("content/page.txt", "title\nbody\n")
+        self.config('direct = ["content/"]\n')
+        self.git("add", "-A")
+        self.git("commit", "-qm", "content")
+        self.task("add", "Change the title")
+        slot = self.begin()
+        self.write("content/page.txt", "title\nuser\n")
+        self.env["GIT_COMMITTER_DATE"] = f"@{int(time.time()) - 50} +0000"  # After the task began, long before it had to wait.
+        self.git("commit", "-qam", "mine")
+        del self.env["GIT_COMMITTER_DATE"]
+        self.book(lambda book: book["tasks"][0]["tries"][0].update(at=book["tasks"][0]["tries"][0]["at"] - 100))
+        self.write("content/page.txt", "TITLE\nuser\n")
+        self.write("b.txt", "task\n", slot)
+        self.write("b.txt", "user\n")
+        self.task("done", "1", "x", "content/page.txt", cwd=slot, who="w1", code=1)
+        self.git("checkout", "--", ".")
+        self.task()
+        self.assertIn("Someone else did? The version of this task: git show", self.task("done", "1", cwd=self.begin(1, "w2"), who="w2", code=1))
+
+    def test_a_draft_that_was_thrown_away_stays_away(self):
+        self.write("content/page.txt", "title\nbody\n")
+        self.config('direct = ["content/"]\n')
+        self.git("add", "-A")
+        self.git("commit", "-qm", "content")
+        self.write("content/page.txt", "title\nbody\nDRAFT\n")
+        self.task("add", "Change the title")
+        slot = self.begin()
+        self.write("content/page.txt", "TITLE\nbody\n")
+        self.task("done", "1", "x", "content/page.txt", cwd=slot, who="w1")
+        self.assertNotIn("DRAFT", self.git("log", "-p", "main"))
+
+    def test_a_first_file_of_its_kind_on_a_red_main(self):
+        self.config('check = "echo FAILED test_old; : {files}; exit 1"\n')
+        self.task("add", "Add a tool")
+        slot = self.begin()
+        self.write("tools/gen.py", "x\n", slot)
+        self.task("done", "1", "x", cwd=slot, who="w1")
+
+    def test_old_warnings_of_files_that_were_built_already(self):
+        self.write("Makefile", "a.o: a.txt\n\t@echo a.txt:1: warning: old\n\t@touch a.o\n")
+        self.write(".gitignore", "*.o\n")
+        self.git("add", "-A")
+        self.config('check = "make -s; exit 1"\n')
+        self.task("add", "Change b", "Change a")
+        self.finish(1, "w1", file="b.txt")  # Builds a.o where main is checked.
+        self.finish(2, "w2", file="a.txt")
+
+    def test_a_dropped_part_stays_out(self):
+        self.task("add", "A page with a chart and an export")
+        self.task("add", "The chart", "The export", "--before", "1")
+        self.task("drop", "3", "no export")
+        self.finish(2, "w2", "two\n")
+        self.task("tell", "2", "a bar chart")
+        self.finish(2, "w3", "bar\n")
+        self.verdict(2, "yes")
+        said = self.task("start", "1", who="w1")
+        self.assertIn("2: The chart / a bar chart (git show ", said)
+        self.assertIn("3: The export (DROPPED by the user, so leave it out: no export)", said)
+
+    def test_a_manager_cannot_reject_for_ever(self):
+        self.task("add", "Make it nice")
+        for number in range(4):
+            slot = self.begin(1, f"w{number}", *(("--why", "other colours") if number > 1 else ()))
+            self.write("a.txt", f"{number}\n", slot)
+            self.task("done", "1", "x", cwd=slot, who=f"w{number}")
+            self.verdict(1, "yes")
+            self.task("tell", "1", f"The manager, not the user, says: not nice {number}")
+        self.assertIn("so another try will not help", self.task())
+
+    def test_a_pause_keeps_the_question_about_the_branch(self):
+        self.git("rm", "-q", ".agent.toml")
+        self.git("commit", "-qm", "none")
+        for name in ("settings.toml", "main"):
+            (self.repo / ".git/agent" / name).unlink(missing_ok=True)
+        self.git("checkout", "-qb", "feature")
+        self.task("add", "Change a")
+        self.assertIn("agent task init --main", self.task("pause", "stop", code=1))
+        self.assertIn("agent task init --main", self.task("resume", code=1))
+
 
 if __name__ == "__main__":
     unittest.main()

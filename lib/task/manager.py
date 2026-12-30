@@ -67,7 +67,8 @@ def tell(repo, args):
             task["tries"][-1]["failed"] = f"the user said: {words}"
             event(book, "user rejected", task=task["id"])
         # The next judge starts over, with the user's words. The worker still gets what the last one found.
-        task.update(helped=now(), issues=[], still=(task["issues"] or [task.get("still", [])])[-1])
+        helped = task.get("helped", 0) if re.match(r"\W*the manager, not the user", words, re.I) else now()  # Else it could go on for ever.
+        task.update(helped=helped, issues=[], still=(task["issues"] or [task.get("still", [])])[-1])
         if was != "running":
             task.update(state="open", told=False, question="", finished=task.get("finished", "") if was in ("asking", "held") else "", sent=0)
             first_in_line(book, task)
@@ -118,6 +119,8 @@ def only_for(book, whole):
 
 def pause(repo, args):
     with repo.book() as book:
+        if "init --main" in book["paused"]:
+            raise Stop(f"Nothing starts already. It waits for this: {book['paused']}")
         book["paused"] = words_from(args.words)
     print("Paused. Running tasks finish, nothing new starts. Later: agent task resume")
 
@@ -272,7 +275,7 @@ def next_steps(repo, book):
                   + '\n     Not what they asked: agent task tell ID "The manager, not the user, says: ...".  Right: tell them, then agent task told ID...']
     refused = [(find(book, each["task"]), each["at"]) for each in book["events"] if each["kind"] == "judge refused"]
     if any(task["state"] == "judging" and at > task["tries"][-1]["at"] for task, at in refused):
-        steps += ["The judge had the same ID as the worker. Start the judge as a new chat. Do all agents here share one ID? Say so once: agent task init --shared"]
+        steps += ["The judge had the same ID as the worker. Start the judge as a new chat. Cannot? Then tell the user that this waits for a judge."]
     if by("asking"):
         steps += ["Ask the user all of these in one message, then: agent task tell ID \"ANSWER\"\n"
                   + "\n".join(f"     {task['id']}: {task['question']}" + (f"\n{either(task)}" if task.get("about") else "") for task in by("asking"))]

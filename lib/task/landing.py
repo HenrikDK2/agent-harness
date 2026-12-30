@@ -56,7 +56,7 @@ def live_files(repo, task, given, resumed=False):
             raise Stop(f"{name} belongs in your own copy, which `done` takes whole. Name only files under: "
                        + (", ".join(repo.config["direct"]) or f"nothing, as {CONFIG} lists no `direct` folders"))
         if inside := next((str(each) for each in (Path(name), *Path(name).parents) if each.name and (repo.checkout / each / ".git").exists()), ""):
-            raise Stop(f"{inside} is a repository of its own, so `done` takes nothing from there. Make that change in your own copy instead, in "
+            raise Stop(f"{inside} is a repository of its own, so `done` takes nothing from there. Undo your own edits there, and make them in your own copy instead, in "
                        f"{repo.slot(task['slot']) / inside}. Commit and push it there. Then run `done` without that name.")
         changed = dirty(repo.checkout, name)
         if (repo.checkout / name).is_dir() and not (repo.checkout / name).is_symlink() and name not in changed:
@@ -69,7 +69,8 @@ def live_files(repo, task, given, resumed=False):
                            "Then run the same `done` again. Not part of it? Leave that name out.")
             if name in landed_files(repo, landed(repo, task, since=task["tries"][-1]["at"])):
                 continue  # An earlier `done` was cut off after landing.
-            if git("log", "-1", "--format=%h", f"--since=@{int(task['tries'][0]['at'])}", repo.main, "--", name, cwd=repo.checkout):
+            since = task["waited"] if task.get("finished") and task.get("waited") else task["tries"][0]["at"]
+            if git("log", "-1", "--format=%h", f"--since=@{int(since)}", repo.main, "--", name, cwd=repo.checkout):
                 task.setdefault("by_people", []).append(name)  # Committed since the task began, by the user or with another task.
                 continue
             kept = (task.get("blobs") or {}).get(name)
@@ -154,14 +155,16 @@ def own_repositories(task, path, began, staged):
                                                            cwd=path, fine=True).returncode:
             git("reset", "-q", "--", name, cwd=path)
             raise Stop(f"{name} is another git repository inside your copy. Move it out of the copy. Part of the work? Then add it with `git submodule add`.")
-        theirs = git("rev-parse", "-q", "--verify", f"MERGE_HEAD:{name}", cwd=path, fine=True).stdout.strip() if mode == "160000" else ""
-        if theirs not in ("", was) and git("merge-base", "--is-ancestor", theirs, commit, cwd=path / name, fine=True).returncode:
-            raise Stop(f"{name} is a repository of its own, and yours lacks the commit that the merge brought. Join both inside it: "
-                       f"{git_in(path / name)} fetch, then {git_in(path / name)} merge {theirs}\nPush that. Then {git_in(path)} add {name}, and run the same `done` again.")
-        if mode == "160000" and name not in staged and not git("merge-base", "--is-ancestor", commit, was, cwd=path / name, fine=True).returncode:
+        if mode != "160000" or not (path / name / ".git").exists():
+            continue
+        merging = git("rev-parse", "-q", "--verify", f"MERGE_HEAD:{name}", cwd=path, fine=True).stdout.strip()
+        theirs, inside = merging or was, git_in(path / name)
+        if theirs.strip("0") and (merging or name not in staged) and git("merge-base", "--is-ancestor", theirs, commit, cwd=path / name, fine=True).returncode:
             git("reset", "-q", "--", name, cwd=path)
-            raise Stop(f"This would take {name} back to an older version. Not meant? {git_in(path)} submodule update -- {name}   Meant? {git_in(path)} add {name}")
-        if mode == "160000" and not git("branch", "-r", "--contains", commit, cwd=path / name, fine=True).stdout:
+            raise Stop(f"{name} is a repository of its own. This would take it back to an older version, or lose what main has there. First: {inside} fetch\n"
+                       f"Not meant? {inside} checkout -q {theirs}\nBoth moved it? {inside} merge {theirs}   and push that.\n"
+                       + ("" if merging else f"Meant? {git_in(path)} add {name} && {git_in(path)} reset -q --soft {began}\n") + "Then run the same `done` again.")
+        if not git("branch", "-r", "--contains", commit, cwd=path / name, fine=True).stdout:
             raise Stop(f"{name} is a repository of its own, and its new commit exists only in your copy. It must be pushed there first. "
                        f'Not allowed to? agent task ask {called(task)} "May I push {name}?"')
 
@@ -304,9 +307,11 @@ def move(repo, task, path, message, base, files, live):
         raise Stop(new)
     if not files and not live:
         return True
+    lines = lambda blob: set(git("cat-file", "blob", blob, cwd=path, fine=True).stdout.splitlines())
+    kept = lambda name, old: lines(old[1]) - lines(f"{base}:{name}") <= lines(live[name][1])  # What people threw away meanwhile stays away.
     look_again(repo, task, live)
     ready = {**live, **wait_for_people(repo, task, message, list(live), files)}
-    before = {name: old for name, old in (task.get("live") or {}).items() if name in live and old[1] and old != live[name]
+    before = {name: old for name, old in (task.get("live") or {}).items() if name in live and old[1] and old != live[name] and kept(name, old)
               and not git("log", "-1", "--format=%h", f"--since=@{int(task['tries'][0]['at']) + 1}", base, "--", name, cwd=path)}  # Or people saved it since.
     if early := [name for name in live if live[name] == saved(path, name)]:
         message += f" ({', '.join(early)}: already committed by the user or another task)"
