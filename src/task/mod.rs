@@ -516,6 +516,11 @@ pub fn main(caller: &Caller, words: &[Vec<u8>]) -> i32 {
     }
     let command = words.first().filter(|word| !word.is_empty() && word.chars().all(char::is_alphabetic));
     problems::note_panics(caller, command.map_or_else(|| "agent task".into(), |word| format!("agent task {word}")));
+    // Only in the build for tests: nothing outside can make the program crash, and what it says of one must be tried.
+    #[cfg(feature = "for-tests")]
+    if words.first().is_some_and(|word| word == caller.var("AGENT_TEST_CRASH")) {
+        panic!("PRIVATEWORD");
+    }
     let done = catch_signals().map_err(Error::from).and_then(|()| {
         let (args, action) = parse(&words)?;
         // The list is all that `show` needs, so it starts no git before it.

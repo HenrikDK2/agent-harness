@@ -7,7 +7,7 @@ import shutil
 import subprocess
 import unittest
 
-from task_case import AGENT, ROOT, TaskCase
+from task_case import AGENT, TaskCase
 
 CODEX = "Harness: Codex is not guarded"
 
@@ -104,25 +104,26 @@ class Problems(TaskCase):
         self.assertNotIn("Harness:", self.task(who="lead"))
         self.assertIn("Only the lead", self.task("reported", "hook-codex", code=1))
 
-    @unittest.skip("breaks a Python file; a crash of the program is a panic, which nothing outside can cause")
     def test_a_crash_is_reported_without_private_words_and_again_after_an_update(self):
-        copy = self.home / "harness"
-        for folder in ("bin", "lib"):
-            shutil.copytree(ROOT / folder, copy / folder, ignore=shutil.ignore_patterns("__pycache__"))
-        code = copy / "lib/task/manager.py"
-        code.write_text(code.read_text().replace("def show(repo, args):\n", 'def show(repo, args):\n    raise ValueError("PRIVATEWORD")\n'))
-        agent = lambda *words: subprocess.run([copy / "bin/agent", "task", *words], cwd=self.repo, env={**self.env, "T3CODE_THREAD_ID": "lead"}, capture_output=True, text=True)
+        if b"AGENT_TEST_CRASH" not in Path(AGENT).read_bytes():
+            self.skipTest("only the build for tests can be made to crash")
+        copy = self.home / "harness/bin/agent"
+        copy.parent.mkdir(parents=True)
+        shutil.copy2(AGENT, copy)
+        env = {**self.env, "T3CODE_THREAD_ID": "lead"}
+        agent = lambda *words, **more: subprocess.run([copy, "task", *words], cwd=self.repo, env={**env, **more}, capture_output=True, text=True)
+        crash = lambda: agent("show", AGENT_TEST_CRASH="show").stderr
         for _ in range(2):
-            self.assertIn("Traceback", agent("show").stderr)
+            self.assertIn("panicked", crash())
         said = agent().stdout
         self.assertIn("Harness: The harness crashed", said)
         self.assertIn("`agent task show`, 2 times", said)
         self.assertNotIn("PRIVATEWORD", said + self.state.read_text())
         agent("reported", said.split("agent task reported ")[1].split()[0])
         self.assertNotIn("Harness:", agent().stdout)
-        os.utime(copy / "lib/task/repo.py")  # An update.
+        os.utime(copy)  # An update.
         self.assertNotIn("Harness:", agent().stdout)  # The old crash says nothing about the new one.
-        agent("show")
+        crash()
         self.assertIn("Harness: The harness crashed", agent().stdout)
 
     def test_a_fault_of_the_guard_is_reported_without_the_command(self):
