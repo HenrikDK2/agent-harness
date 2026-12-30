@@ -84,13 +84,6 @@ pub fn keep_over_exec(fd: RawFd) {
     }
 }
 
-pub fn nonblocking(fd: RawFd, on: bool) {
-    unsafe {
-        let flags = libc::fcntl(fd, libc::F_GETFL);
-        libc::fcntl(fd, libc::F_SETFL, if on { flags | libc::O_NONBLOCK } else { flags & !libc::O_NONBLOCK });
-    }
-}
-
 /// The process on the other side, as the kernel says it: its pid and user.
 pub fn peer(stream: &UnixStream) -> Option<(i32, u32)> {
     let mut who: libc::ucred = unsafe { std::mem::zeroed() };

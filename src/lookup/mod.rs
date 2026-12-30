@@ -6,6 +6,7 @@ pub mod format;
 pub mod gitindex;
 pub mod index;
 pub mod outline;
+pub mod read;
 pub mod search;
 pub mod view;
 pub mod walk;
@@ -95,6 +96,7 @@ pub fn run(ctx: &mut Ctx, args: &[Vec<u8>]) -> i32 {
         b"find" => find::run(ctx, rest),
         b"outline" => outline::run(ctx, rest),
         b"files" => files::run(ctx, rest),
+        b"read" => read::run(ctx, rest),
         _ => 2,
     }
 }
