@@ -23,5 +23,6 @@ Judge:
 - No picture to match? Hold it against the user's words and the best of its kind in the project.
 - Picture to be matched? Look at its views as a stranger would: does it look right? Your eye judges, not numbers. What does not line up goes back with the view named; a missing view is an issue.
 - What differs from a picture to be matched, small things too, goes back at its stage. From any other, differing is no fault.
-- At `tool`: two real ways tried and counted, on a typical piece, not an easy one? Would a master of this craft make it so? Many pieces assembled by hand, a form the tool cannot really make, too high a cost for the whole, or the whole thing made already, is a `tool:` issue.- Later cost counts too: far more than said at `tool`, for what one sees, is an issue of that stage.
+- At `tool`: two real ways tried and counted, on a typical piece, not an easy one? Would a master of this craft make it so? Many pieces assembled by hand, a form the tool cannot really make, too high a cost for the whole, or the whole thing made already, is a `tool:` issue.
+- Later cost counts too: far more than said at `tool`, for what one sees, is an issue of that stage.
 - At `outline`, hold it against the list, if there is one. Any detail in ours while the outline is judged is an `outline:` issue, however good.

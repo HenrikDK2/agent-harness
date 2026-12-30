@@ -51,7 +51,7 @@ pub fn brief(repo: &Repo, book: &Value, task: &Value) -> Result<String> {
     if staged {
         let others = beside(book, task);
         if !others.is_empty() {
-            lines.push(format!("What the judges accepted here last shows only that it belongs together, as by the same hand for the same place. Open these too: {}", others.join(" ")));
+            lines.push(format!("What the judges accepted here last. Yours must look made by the same hand for the same place; it does not show how real. Open these too: {}", others.join(" ")));
         }
     }
     if !how.work.is_empty() {
