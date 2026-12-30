@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parents[2]
 DAY = 24 * 3600
 HELD = 30 * 60  # Seconds that one lead has to report a problem, before another is asked to.
 APPS = {"Claude": "Claude Code", "Codex": "Codex", "Google": "Google's app (agy)"}
+BLIND = {"claude": ("Claude Code", "Claude"), "codex": ("Codex", "Codex"), "agy": ("Google's app (agy)", "Google"), "app": ("one of your apps", "")}
 
 
 def folder():
@@ -75,12 +76,20 @@ def builder_stopped(home, log):
         cuts.setdefault(str(log.stat().st_mtime_ns), time.time())
 
 
+def cache():
+    return Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "agent-harness"
+
+
 def problems(state=None):
     """What is really wrong now: a fixed key, a title, what it means for the user, and what they can do."""
     state = read() if state is None else state
     found = []
     for name, app in APPS.items():
         if not (Path.home() / usage.ASKED[name][1]).exists() or not (why := usage.unguarded(name)):
+            continue
+        if why == "asks" and (cache() / "codex-asks").read_text(errors="replace") == "unread":
+            found.append(("codex-unread", "The harness cannot read how Codex was started", "Codex keeps its own notes in a new form, so the harness cannot tell whether it may ask you, and runs none of its commands in a project.",
+                          "Nothing to do but pass this on to whoever looks after the harness."))
             continue
         if why == "asks":
             found.append(("codex-asks", "Codex asks about commands", "Codex was started so that it asks about commands, so it can run nothing in a project that uses the harness.",
@@ -94,6 +103,12 @@ def problems(state=None):
                 todo = "Run `agent harness hooks` in a terminal. Then open Codex, type /hooks, and trust the hook."
         found.append((f"hook-{name.lower()}", f"{app} is not guarded",
                       f"{app} does not run the harness's safety check, so its agents are not guarded and get no work from the harness.", todo))
+    for who, (app, _) in BLIND.items():
+        note = cache() / f"blind-{who}"
+        with contextlib.suppress(OSError):
+            if time.time() - note.stat().st_mtime < DAY:  # One that still cannot be read notes it again.
+                found.append((f"blind-{who}", f"The safety check cannot read {app}", f"What {app} hands the harness's safety check has changed, so commands of its agents can run unguarded.",
+                              "Nothing to do but pass this on to whoever looks after the harness."))
     if "AGENT_ROOM" not in os.environ and not closed.walls():  # Inside a room they are there, and no second one can be tried.
         found.append(("walls", "No walls around agents", "This computer cannot wall agents off, so their commands can reach your screen and the main copy of your projects.",
                       "Nothing to do but pass this on to whoever looks after the harness."))
@@ -123,8 +138,13 @@ def forget(key):
 
 def name(key, alone):
     """A problem in the few words of the thread's title. One that stands alone says more."""
-    if key.startswith("hook-"):
-        return key[5:].title() + (" not guarded" if alone else "")
+    if key.startswith(("hook-", "blind-")):
+        short = BLIND[key[6:]][1] if key.startswith("blind-") else key[5:].title()
+        if not short:
+            return "guard blind" if alone else "guard"
+        return short + (" not guarded" if alone else "")
+    if key == "codex-unread":
+        return "Codex blocked" if alone else "Codex"
     if alone:
         return {"codex-asks": "Codex asks", "walls": "no walls", "builder": "work stuck"}.get(key, "crash")
     return {"codex-asks": "Codex", "walls": "walls", "builder": "stuck work"}.get(key, "crash")
@@ -134,7 +154,7 @@ def title(keys):
     """The title of the one thread. It is read in a narrow list, so the worst comes first and it stays short."""
     if not keys:
         return ""  # Nothing is wrong, so there is no thread to see.
-    ranks = ("hook-", "codex-asks", "walls", "builder", "crash-")
+    ranks = (("hook-", "blind-"), "codex-", "walls", "builder", "crash-")
     keys = sorted(keys, key=lambda key: (next((at for at, start in enumerate(ranks) if key.startswith(start)), 9), key))
     names = list(dict.fromkeys(name(key, len(keys) == 1) for key in keys))
     text = f"⚠️ HARNESS BROKEN{f' ({len(names)})' if len(names) > 1 else ''}: {', '.join(names)}"

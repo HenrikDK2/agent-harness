@@ -105,6 +105,32 @@ class Problems(TaskCase):
         for part in ("thread thread-8", "send this to it", "⚠️ HARNESS BROKEN: Codex not guarded"):
             self.assertIn(part, said)
 
+    def guard(self, said):
+        subprocess.run([AGENT, "harness", "guard"], env=self.env, cwd=self.repo, capture_output=True, text=True, input=json.dumps(said))
+        return self.task(who="lead")
+
+    def test_a_guard_that_cannot_read_an_app_is_told(self):
+        agy = lambda args: {"toolCall": {"name": "run_command", "args": args}, "rootConversationId": "r", "conversationId": "r"}
+        self.assertNotIn("cannot read", self.guard({"session_id": "s", "tool_name": "Read", "tool_input": {}}))
+        for said, app, good in (({"session_id": "s", "toolName": "Bash"}, "Claude Code", {"session_id": "s", "tool_name": "Read"}),
+                                (agy({"Command": "true"}), "Google's app", agy({"CommandLine": "true"}))):
+            self.assertIn(f"cannot read {app}", self.guard(said))
+            self.task("reported", who="lead")
+            self.assertNotIn(f"cannot read {app}", self.guard(good))
+
+    def test_a_codex_file_of_a_new_form_is_not_called_asking(self):
+        self.codex(trusted=True)
+        self.task("add", "Fix it")
+        notes = self.home / "session.jsonl"
+        hook = lambda: self.guard({"session_id": "s", "turn_id": "t", "cwd": str(self.repo), "tool_name": "Bash", "tool_input": {"command": "true"},
+                                   "permission_mode": "default", "transcript_path": str(notes)})
+        notes.write_text('{"type":"turn_context","payload":{"turn_id":"t","approval":"never"}}\n')
+        said = hook()
+        self.assertIn("cannot read how Codex was started", said)
+        self.assertNotIn("Codex was started so that", said)
+        notes.write_text('{"type":"turn_context","payload":{"turn_id":"t","approval_policy":"on-request"}}\n')
+        self.assertIn("Codex was started so that", hook())
+
     def test_a_problem_that_comes_back_is_reported_again(self):
         self.codex(trusted=False)
         self.task(who="lead")

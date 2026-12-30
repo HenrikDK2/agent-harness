@@ -152,6 +152,7 @@ def _cmd_guard(args):
             given = {"tool_name": {"run_command": "Bash", "write_file": "Write", "edit_file": "Edit"}.get(call.get("name"), call.get("name")),
                      "tool_input": {"command": what.get("CommandLine", ""), "file_path": what.get("Path", "")},
                      "cwd": what.get("Cwd") or said.get("cwd") or "", "session_id": top, **({"agent_id": own} if own != top else {})}
+        _note_blind(said, app)
         cwd, what = given.get("cwd") or os.getcwd(), given.get("tool_input") or {}
         bash = given.get("tool_name") == "Bash" and isinstance(what.get("command"), str)
         gitdir, slots = _found(given.get("session_id"), cwd, what["command"] if bash else "")
@@ -185,8 +186,9 @@ def _cmd_guard(args):
         asks = given.get("permission_mode") not in (None, "bypassPermissions")
         if app == "codex":
             # Codex takes a changed command only with "allow". Where it may still ask the user, that would answer for them.
-            asks = asks and not _codex_never_asks(said)
-            _note_codex_asks(asks)
+            quiet = _codex_never_asks(said) if asks else False
+            asks = asks and not quiet
+            _note_codex_asks(asks, quiet is None)
             if asks:
                 return deny(f"Not run: Codex may ask the user about a command here, which this project's walls would swallow, so {NEVER_ASKS}.")
         # The app only sees the room around the command, so what it refuses or asks about by itself is judged here, of the command itself.
@@ -293,12 +295,17 @@ def _busy(common, top):
 
 
 def _codex_never_asks(said):
-    """Codex tells the hook `default` for every way of asking. What this turn really runs with stands in the session's own file."""
+    """Codex tells the hook `default` for every way of asking. What this turn really runs with stands in the session's own file.
+    None: the file is there, but is no longer written as it was."""
     import json
     import mmap
 
     try:
+        if not isinstance(said.get("transcript_path"), str):  # None at all, as with `--ephemeral`.
+            return False
         with open(said["transcript_path"], "rb") as file, mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as text:
+            if text.find(b'"type":"turn_context"') < 0:
+                return None
             at = len(text)
             while (at := text.rfind(b'"type":"turn_context"', 0, at)) >= 0:
                 end = text.find(b"\n", at)
@@ -308,12 +315,35 @@ def _codex_never_asks(said):
                     granular = policy.get("granular", {}) if isinstance(policy, dict) else {}
                     quiet = policy == "never" or granular.get("sandbox_approval") is False and granular.get("rules") is False
                     return quiet and turn["sandbox_policy"]["type"] == "danger-full-access"
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):  # No file, as with `--ephemeral`, or another form: nobody knows.
+    except (KeyError, TypeError, AttributeError):
+        return None
+    except (OSError, ValueError):  # No file, or half a line: nobody knows.
         pass
     return False
 
 
-def _note_codex_asks(asks):
+def _note_blind(said, app):
+    """Without these fields the guard lets everything through, and only this note tells of it. A later call that reads well takes it back."""
+    try:
+        if app == "agy":
+            call = said["toolCall"]
+            if call.get("name") != "run_command":
+                return
+            blind = "CommandLine" not in call.get("args", {})
+        else:
+            blind = "tool_name" not in said
+        note = os.path.join(_cache(), "blind-" + (app if app == "agy" or "session_id" in said else "app"))
+        if blind:
+            os.makedirs(os.path.dirname(note), exist_ok=True)
+            with open(note, "w"):
+                pass
+        elif os.path.exists(note):
+            os.unlink(note)
+    except (OSError, KeyError, TypeError, AttributeError):
+        pass
+
+
+def _note_codex_asks(asks, unread=False):
     """For `usage.guarded`: Codex, run so that it asks, can run nothing in a project."""
     from pathlib import Path
 
@@ -321,13 +351,14 @@ def _note_codex_asks(asks):
     try:
         if asks:
             note.parent.mkdir(parents=True, exist_ok=True)
-            note.touch()
+            note.write_text("unread" if unread else "")
         elif note.exists():
             note.unlink()
             # It works inside the walls again, so if it asks another time, the user hears of it again.
             sys.path[:0] = [os.path.join(_harness_root(), "lib"), os.path.join(_harness_root(), "lib", "task")]
             import problems
             problems.forget("codex-asks")
+            problems.forget("codex-unread")
     except Exception:  # Only a note: the command runs all the same.
         pass
 
