@@ -13,6 +13,9 @@ use crate::{stop, stopped, Caller, Error, Result};
 use crate::sys;
 use super::*;
 
+/// See `Repo::known`.
+const KNOWN: &str = "known.json";
+
 /// One held lock. It ends when this is dropped.
 pub struct Lock(File);
 
@@ -308,7 +311,7 @@ impl<'c> Repo<'c> {
     }
 
     fn load(&self, lean: bool) -> Result<Value> {
-        let mut book = json!({"next": 1, "paused": "", "tasks": [], "events": [], "known": {}});
+        let mut book = json!({"next": 1, "paused": "", "tasks": [], "events": []});
         let files: Vec<PathBuf> = [self.file.clone(), self.file.with_extension("bak")].into_iter().filter(|file| file.exists()).collect();
         for file in &files {
             match parse_list(fs::read(file)?, lean) {
@@ -328,9 +331,29 @@ impl<'c> Repo<'c> {
         stop(format!("The list of tasks cannot be read. Tell the user. To begin a new list, they move these away: {}", names.join(" ")))
     }
 
+    /// What main was last seen to fail with: a file of its own, as it is long and only a check needs it. Lists of older
+    /// versions held it, so theirs is read until the file is written.
+    pub fn known(&self, book: &Value) -> Value {
+        let held = fs::read(self.home.join(KNOWN)).ok().and_then(|text| serde_json::from_slice(&text).ok());
+        held.or_else(|| book.get("known").cloned()).unwrap_or_else(|| json!({}))
+    }
+
+    /// Only with the list locked.
+    pub fn note_known(&self, known: &Value) -> Result<()> {
+        let fresh = self.home.join(KNOWN).with_extension("new");
+        fs::write(&fresh, list_bytes(known)?)?;
+        fs::rename(fresh, self.home.join(KNOWN))?;
+        Ok(())
+    }
+
     fn save(&self, book: &mut Value) -> Result<()> {
+        if let Some(old) = book.as_object_mut().and_then(|book| book.shift_remove("known")) {
+            if !self.home.join(KNOWN).exists() {
+                self.note_known(&old)?;
+            }
+        }
         if let Some(events) = book.get_mut("events").and_then(Value::as_array_mut) {
-            events.drain(..events.len().saturating_sub(400));
+            events.drain(..events.len().saturating_sub(1000));
         }
         let fresh = self.file.with_extension("new");
         let mut out = File::create(&fresh)?;

@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use super::builder::hand_in;
 use super::copies::{ignored, own_branch, release, tidy};
 use super::landing::{blobs, commit_copy, finish, heard, land, landed, live_edits, live_files, unnamed};
-use super::repo::{find, find_mut, git, git_in, names, now, quote, short, unopened, words_from, Fields, Repo};
+use super::repo::{event, find, find_mut, git, git_in, names, now, quote, short, unopened, words_from, Fields, Repo};
 use super::repo::{path as named, text};
 use super::problems::talked;
 use super::workflows::{flow, kind};
@@ -156,6 +156,7 @@ pub fn done(repo: &Repo, args: &Args) -> Result<()> {
         own["files"] = live.clone().into();
         own["blobs"] = kept.into();
         own["waited"] = now().into();
+        event(book, "handed", json!({"task": key}));
         Ok(())
     })?;
     if task.is("by_people") {

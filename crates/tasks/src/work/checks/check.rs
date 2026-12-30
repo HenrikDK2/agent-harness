@@ -26,7 +26,7 @@ fn known_problems(repo: &Repo, book: &Value, files: &[String], base: &str) -> Re
     let caller = repo.caller;
     let mut fits: BTreeMap<String, bool> = BTreeMap::from([(base.to_string(), true)]);
     let mut known = Map::new();
-    for (key, entry) in book["known"]["problems"].as_object().into_iter().flatten() {
+    for (key, entry) in repo.known(book)["problems"].as_object().into_iter().flatten() {
         let at = entry[3].as_str().unwrap_or("");
         if !fits.contains_key(at) {
             let mut fit = false;
@@ -163,7 +163,7 @@ pub fn check(repo: &Repo, task: &Value, files: &[String], cwd: &Path, base: &str
             if code == 0 && book.list("events").iter().any(|each| each.str("kind") == "check" && each.str("state") == state && each.is("code")) {
                 repo::event(book, "flaky", json!({}));
             }
-            repo::event(book, "check", json!({"seconds": took, "code": code, "state": state}));
+            repo::event(book, "check", json!({"seconds": took, "code": code, "state": state, "task": task.id()}));
             Ok(())
         })?;
         Ok((code, text))
@@ -188,7 +188,7 @@ pub fn check(repo: &Repo, task: &Value, files: &[String], cwd: &Path, base: &str
         if !named || crashed || code == TIMED_OUT || CANNOT_RUN.contains(&code) || !added(&ours, &known).is_empty() {
             return Ok(false);
         }
-        remark(repo, task, &format!("{nothing_new}{}", differs(book["known"]["code"].as_i64())), false)?;
+        remark(repo, task, &format!("{nothing_new}{}", differs(repo.known(&book)["code"].as_i64())), false)?;
         Ok(true)
     };
 
@@ -246,11 +246,16 @@ pub fn check(repo: &Repo, task: &Value, files: &[String], cwd: &Path, base: &str
         let own = || trouble().any(|(shared, line)| !shared && elsewhere(line));
         code_main != 0 && code_main != TIMED_OUT && blamed.iter().any(|line| elsewhere(line)) && (none_shared() || own() && blamed.iter().any(|line| untouched(line)))
     };
+    let began = repo::now();
     let (mut code_main, mut text_main, mut theirs) = of_main()?;
     if astray(code_main, &theirs) {
         (code_main, text_main, theirs) = of_main()?;
     }
     drop(held);
+    repo.change(|book| {
+        repo::event(book, "main checked", json!({"task": task.id(), "seconds": repo::now() - began}));
+        Ok(())
+    })?;
     let broke = astray(code_main, &theirs);
     let mut new = added(&ours, &theirs);
     if broke && !repair {
@@ -283,11 +288,15 @@ pub fn check(repo: &Repo, task: &Value, files: &[String], cwd: &Path, base: &str
         // A repair's new check may only need what main does not have yet. That is no fault of main.
         if config.check == repo.config().check {
             let first = firsts(&theirs).next().map_or_else(|| copies::tail(&text_main, 1), String::from);
-            repo.change(|book| {
+            let listed = repo.change(|book| {
                 repo::event(book, "main fails", json!({"text": repo::short(&first, 200)}));
-                note_main(&mut book["known"], code_main, &theirs, base);
-                Ok(())
+                let mut known = repo.known(book);
+                note_main(&mut known, code_main, &theirs, base);
+                repo.note_known(&known)?;
+                Ok(known["problems"].as_object().into_iter().flatten().flat_map(|(_, entry)| strings(&entry[2])).collect::<Vec<_>>())
             })?;
+            // All of it, for whoever repairs main.
+            fs::write(repo.home.join(MAIN_PROBLEMS), listed.join("\n") + "\n")?;
         }
         if new.is_empty() && code != TIMED_OUT && !(crashed && code != code_main) {
             let alike = |output: &str, folder: &Path| lines(output).map(|line| same_words(line, &folder.to_string_lossy())).collect::<Vec<_>>();
@@ -353,6 +362,9 @@ pub fn check(repo: &Repo, task: &Value, files: &[String], cwd: &Path, base: &str
     }
     Ok(Some(format!("{shown}\nEverything: {}{put_back}{}", repo.home.join("logs").join(&log).display(), tell_made(repo, task)?)))
 }
+
+/// Where the list's folder holds all that main was last seen to fail with.
+pub const MAIN_PROBLEMS: &str = "logs/main-problems.txt";
 
 /// Keeps what main fails with, for those who come next.
 fn note_main(known: &mut Value, code: i32, theirs: &Value, base: &str) {

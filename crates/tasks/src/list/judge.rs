@@ -39,6 +39,7 @@ pub fn judge(repo: &Repo, args: &Args) -> Result<()> {
             task["looked"] = task.list("tries").len().into();
             task["looked_by"] = who.as_str().into();
             taken.push(task.clone());
+            event(book, "judging", json!({"task": id}));
         }
         // A judge that shares its ID with the lead, or has none, cannot be told from a new one.
         let known = !who.is_empty() && book.str("manager") != who;
