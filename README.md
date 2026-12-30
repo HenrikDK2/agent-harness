@@ -89,7 +89,7 @@ Agents load one only when the work calls for it. You can also ask for one by nam
 | --- | --- |
 | `grill-me` | Talk an idea through, one sharp question at a time |
 | `goal-prompt` | Write a prompt that lets an agent work on a goal for a long time by itself |
-| `handoff` | `/handoff` gives the project to a new manager in a new thread. You do nothing |
+| `handoff` | `/handoff` (in Codex: `$handoff`) gives the project to a new manager in a new thread. You do nothing |
 
 ## Reusable evaluation suite (2 + 2 agents)
 
