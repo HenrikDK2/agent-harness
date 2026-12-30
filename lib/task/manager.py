@@ -50,8 +50,11 @@ def add(repo, args):
     if not parent and len(wishes) == 1:
         print('More than one result to see, more than three things to check, or more than a few hours? One miss sends all of it back, so first split it: agent task add "PART" "PART" --before ID')
         if task["reference"]:
-            print("Must it look like the picture? Then in steps, each judged before the next starts, and each about one thing: the shape of the whole and the size "
-                  f'of its parts, then each main part by itself, the one people look at first in front, then surface and colour, then motion: agent task add "STEP" "STEP" --steps --before {task["id"]}')
+            print("Must it look like the picture? The judge takes it from shape to parts to surface by itself. Has it several main parts, such as a person? Then one task for each, "
+                  f'the shape of the whole first, and the part people look at first next: agent task add "STEP" "STEP" --steps --before {task["id"]}')
+    if any(not find(book, key).get("reference") for key in added):
+        print("Is it something to look at, such as a model, texture, place or screen? Nobody can judge that without a picture. Drop it, and add it again with the path of one in its words: "
+              "of the project, or ask the user for one.")
 
 
 def same_wish(one, other):

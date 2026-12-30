@@ -1681,6 +1681,8 @@ class TroubleTests(TaskCase):
         self.write("a.txt", "again\n", slot)
         self.task("done", "1", "Fix it", cwd=slot, who="w2")
         self.verdict(1, "no", "part: the nose is flat")  # Seen only now that the shape fits.
+        self.assertEqual([bool(each.get("failed")) for each in self.one()["tries"]], [True, False])
+        self.assertIn("Now: PART", self.task("start", "1", who="w3"))
 
     def test_live_files_left_by_a_killed_proof(self):
         self.task("add", "Change a")

@@ -34,7 +34,7 @@ def judge(repo, args):
               "each with where and how much. Nothing smaller: it would be made on a wrong form, and made again. Each new look starts at the top, whatever was said before.\n"
               '  "shape: ..."    size and proportions of the whole and its main parts, and the pose, by eye and from every side there is a picture of.\n'
               '  "part: ..."     only once the shape fits: the form of a part. On a person the face first\n'
-              '  "surface: ..."  only once the parts fit: material, colour, light, small detail\n'
+              '  "surface: ..."  only once the parts fit: material, colour, light, small detail. In its place in the project, from as near as people get\n'
               '  "broke: ..."    damage by this change, at any time\n'
               "Yes, when a stranger sees no difference at the level this step is about. For all others:\n")
     print("You are the last one who looks before the user does. Be their critic: open the proof and hold it against every word they said.\n"
@@ -72,25 +72,32 @@ def answer(repo, book, task, args):
     issues = [issue.strip() for issue in args.issues if issue.strip()]
     if (args.verdict == "no") != bool(issues):
         raise Stop("`no` needs every issue, each in its own quotes. `yes` takes none: with an open issue it is a no.")
+    further = None  # The level that comes next, now that the larger one fits.
     if task.get("reference"):
-        largest_first(issues)
+        level = largest_first(issues)
+        if level:
+            further = level if LEVELS.index(level) > task.get("level", 0) else None
+            task["level"] = LEVELS.index(level)
     elif task["issues"] and args.verdict == "no":
         only_known(task, issues)
         issues = [in_full(issue, task["issues"][-1]) for issue in issues]
     task.update(checked=args.checked.strip(), judged=len(task["landed"]))
-    event(book, "judged", task=task["id"], yes=args.verdict == "yes")
+    event(book, "judged", task=task["id"], yes=args.verdict == "yes" or bool(further))
     if args.verdict == "yes":
         task.update(state="accepted", told=False, closed=now(), issues=[], still=[])
     else:
         task["issues"].append(issues)
-        task["tries"][-1]["failed"] = "the judge said: " + "; ".join(issues)
+        if further:  # No failed try: more of these would ask for another approach.
+            task["tries"][-1]["ended"] = f"The {LEVELS[task['level'] - 1]} fits. Now the {further}."
+        else:
+            task["tries"][-1]["failed"] = "the judge said: " + "; ".join(issues)
         task["state"] = "open"
         first_in_line(book, task)
     page(repo, book)
 
 
 def largest_first(issues):
-    """A picture is matched from large to small, so nobody works on fingertips while the whole has the wrong shape."""
+    """The level of these issues. A picture is matched from large to small, so nobody works on fingertips while the whole has the wrong shape."""
     levels = [(re.match(r"(\w+):", issue) or [""])[0].rstrip(":").lower() for issue in issues]
     if odd := [issue for level, issue in zip(levels, issues) if level not in (*LEVELS, "broke")]:
         raise Stop(f"Begin each issue with its level, {', '.join(f'`{level}:`' for level in LEVELS)} or `broke:`. Not so: {short(odd[0], 100)}")
@@ -99,6 +106,7 @@ def largest_first(issues):
         raise Stop(f"Name only the `{first}:` issues now. Smaller ones wait until that fits. Answer again without them.")
     if len(issues) > 3:
         raise Stop("Name the three largest only, the largest first. The next look finds what is left. Answer again.")
+    return next(iter(found), None)
 
 
 def only_known(task, issues):

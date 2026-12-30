@@ -9,6 +9,7 @@ from shlex import quote
 from builder import hand_in
 from checks import keep_pictures, rewritten, stop_orphan, take_proof, tell_made, usual_seconds
 from copies import ignored, last_sign, origin, own_branch, prepare, release, set_apart, settle, tidy, with_live_files
+from judge import LEVELS
 from landing import blobs, bring_in_main, commit_copy, finish, heard, land, landed, live_edits, live_files, unnamed
 from repo import Stop, ago, dirty, event, failures, find, git, git_file, git_in, me, names, now, short, waits_for, words_from
 from results import page
@@ -26,12 +27,17 @@ def brief(repo, task):
     if task.get("built_on"):
         lines += ["Its parts, or what it waited for. What the user said there counts here too. Do only what is still missing:"] + [f"  {part}" for part in task["built_on"]]
     if task.get("reference"):
+        level = LEVELS[task.get("level", 0)]
         lines += ["Match these pictures: " + " ".join(task["reference"]),
-                  "  1. Before any change, draw what you start from, bare and in plain grey if it has a form, from the same side and size as the picture. Look at both. "
-                  "Is that already wrong? Repair it where it is made. Never cover it with corrections.",
-                  "  2. The proof draws ours beside the picture. Judge it by eye, and build no tool for it. Look after every change, and always take the largest difference that is left: "
-                  "shape and proportions of the whole, then its parts (on a person the face first), then surface and colour. Leave anything smaller alone until the larger fits.",
-                  "  3. Two changes, and it is not clearly closer? Then what you build on, or the tool, is at fault: find out which. Not yours to repair? Use `stuck` and name it."]
+                  f"  Work from large to small: shape, then part, then surface. Now: {level.upper()}. Leave everything smaller alone.",
+                  "    shape: size and proportions of the whole and its main parts, and the pose. A few large forms in one plain colour",
+                  "    part: the form of each part by itself, the one people look at first in front. On a person that is the face",
+                  "    surface: material, colour, light and small detail, seen in its place in the project",
+                  "  1. Look before you change anything: what you start from, bare and plain, from the same side and size as the picture. Already wrong? Repair it where it is made, or start "
+                  "from something in the project that already looks right. Never cover it with corrections.",
+                  "  2. Change the largest difference that is left, draw it small and fast from every side, look, and go on. Judge by eye. Build no tool to compare.",
+                  "  3. Two changes, and it is not clearly closer? Then what you build on, or the tool, is at fault: find out which. Not yours to repair? Use `stuck` and name it.",
+                  f"  4. The proof draws ours beside the picture. Hand in as soon as the {level} looks right at a glance. The judge then opens the next level."]
     direct = [folder for folder in repo.config["direct"] if repo.checkout and not any(
         each.name and (repo.checkout / each / ".git").exists() for each in (Path(folder), *Path(folder).parents))]
     live = [f"   Except {', '.join(direct)}: edit those in {repo.checkout}"] if direct else []
