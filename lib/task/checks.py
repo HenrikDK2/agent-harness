@@ -14,6 +14,8 @@ import sys
 import tempfile
 import time
 
+sys.path.append(str(Path(__file__).resolve().parent.parent))
+import closed
 import copies
 from copies import hide, ignored, inside_submodules, set_apart
 from repo import CONFIG, DEFAULTS, Stop, dirty, event, fault_task, find, git, git_in, names, now, parse_config, read_config, repairing, short, started
@@ -58,8 +60,9 @@ class Later(Exception):
     """What to do once the worker's copy is as it was before the check."""
 
 
-def run(command, cwd, minutes, log, key):
-    """Exit code, output and seconds. A command that hangs is stopped with everything it started."""
+def run(command, cwd, minutes, log, key, watch=None):
+    """Exit code, output and seconds. A command that hangs is stopped with everything it started. `watch` looks at what it runs
+    each second, and what it returns stops it too."""
     log.parent.mkdir(parents=True, exist_ok=True)
     # This clock stands still while the computer sleeps.
     began, waited, note = time.monotonic(), 0, log.parent / f"running-{key}-{os.getpid()}"
@@ -71,16 +74,27 @@ def run(command, cwd, minutes, log, key):
                                    stdin=subprocess.DEVNULL, start_new_session=True)
         try:
             note.write_text(f"{process.pid} {started(process.pid)}\n{os.getpid()} {started(os.getpid())}")
+            looked = began
             while True:
-                step = max(0, min(60, began + waited + minutes * 60 - time.monotonic()))
+                step = max(0, min(1 if watch else 60, began + waited + minutes * 60 - time.monotonic()))
                 try:
                     code = process.wait(step)
                     break
                 except subprocess.TimeoutExpired:
+                    if watch and (why := watch(process.pid)):
+                        kill(process.pid)
+                        process.wait()
+                        code = 1
+                        out.seek(0, os.SEEK_END)
+                        out.write(f"\nerror: stopped: {why}\n".encode())
+                        break
+                    if time.monotonic() - looked < 60 and time.monotonic() - began - waited < minutes * 60:
+                        continue
+                    gap, looked = time.monotonic() - looked, time.monotonic()
                     with contextlib.suppress(OSError):
                         os.utime(note)  # A sign of life, so a long check does not look like a silent worker.
                     if waited < 5 * minutes * 60 and waits_for_lock(process.pid):
-                        waited += step
+                        waited += gap
                     elif time.monotonic() - began - waited >= minutes * 60:
                         kill(process.pid)
                         process.wait()
@@ -203,6 +217,18 @@ def rules_changed(repo, old, new, files):
     return any(name != CONFIG or check(old) != check(new) for name in checking_files(repo, files))
 
 
+def wasting(repo, cwd, pid, tests=True):
+    """One sentence when what runs below this process, in this copy, costs too much."""
+    top = str(cwd)
+    return closed.wasted([pid, *closed.below(pid)], lambda at: top if (at + "/").startswith(top + "/") else "", str(repo.home.parent), tests)
+
+
+def repair_optimized(repo, why):
+    """The check is never stopped, or nothing would land. The lead gets one step: repair it."""
+    with repo.book() as book:
+        fault_task(book, "optimized check", f"The check or the daily check makes an optimized build, and there are {closed.OPTIMIZED}. Seen: {why}")
+
+
 def check_command(repo, task, config, files, cwd, log):
     """The project's check. {files} is every changed name, deleted ones too, in as many runs as the shell can take."""
     command, minutes = config["check"], config["timeout_minutes"]
@@ -213,12 +239,15 @@ def check_command(repo, task, config, files, cwd, log):
             size = 0
         groups[-1].append(name)
         size += len(name.encode(errors="surrogateescape")) + 1
-    code, text, took = 0, "", 0
+    code, text, took, seen = 0, "", 0, []
+    look = lambda pid: seen.append(wasting(repo, cwd, pid, tests=False)) or ""  # Only noted.
     for group in groups:
-        one, said, seconds = run(command.replace("{files}", " ".join(group)), cwd, minutes, repo.home / "logs" / log, task["id"])
+        one, said, seconds = run(command.replace("{files}", " ".join(group)), cwd, minutes, repo.home / "logs" / log, task["id"], look)
         code, text, took = code or one, text + said, took + seconds
     if len(groups) > 1:
         (repo.home / "logs" / log).write_text(text)
+    if why := next(filter(None, seen), ""):
+        repair_optimized(repo, why)
     return code, text, took
 
 
@@ -445,7 +474,7 @@ def keep_pictures(repo, text, cwd, label, fresh=lambda file: True):
     return kept
 
 
-LONG = 120  # Seconds. A run that takes this long is not for trying things out.
+LONG = closed.LONG  # Seconds. A run that takes this long is not for trying things out.
 
 
 def proof_of(repo, task, cwd):
@@ -483,7 +512,8 @@ def take_proof(repo, task, cwd, label, again=True, cut=0):
     unseen = set(ignored(cwd))
     with remember_made(repo, task, cwd, before) if own else contextlib.nullcontext():
         minutes = min(repo.config["timeout_minutes"], cut / 60) if cut else repo.config["timeout_minutes"]
-        code, text, seconds = run(task["proof"], cwd, minutes, repo.home / "logs" / f"{task['id']}-{label}.log", task["id"])
+        watch = lambda pid: wasting(repo, cwd, pid, tests=not task.get("fault"))  # A repair of the check may have to run it all.
+        code, text, seconds = run(task["proof"], cwd, minutes, repo.home / "logs" / f"{task['id']}-{label}.log", task["id"], watch)
     # A reference, or a picture of an earlier run, does not show how it is now. A picture that is itself the work does.
     work = {cwd / name for name in before.union(names("diff", "--name-only", repo.main, cwd=cwd)).difference(task.get("made", []))}
     fresh = lambda file: file.stat().st_mtime > began - 0.05 or file in work

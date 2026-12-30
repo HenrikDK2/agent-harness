@@ -7,7 +7,7 @@ import subprocess
 import sys
 import time
 
-from checks import TIMED_OUT, Later, check, checking_files, problems, rewritten, rules_changed, run, take_proof, wait_for_repair
+from checks import TIMED_OUT, Later, check, checking_files, problems, rewritten, rules_changed, run, take_proof, wait_for_repair, wasting, repair_optimized
 from copies import prepare, set_apart, put_back, settle, submodules, tail, unfinished, unused, within
 from landing import judged, blobs, bring_in_main, changed_files, finish, forward, in_the_way, land, landed, saved, still_checked, take_live
 from repo import CONFIG, DAY, Stop, dirty, event, fault_task, find, first_in_line, git, moved_on, names, now, repairing, short
@@ -108,7 +108,10 @@ def daily(repo, args):
             return
         path, command, log = repo.slot("daily"), repo.config["daily"], "check-daily.log"
         prepare(repo, path, repo.main, keep=False)
-        code, text, _ = run(command, path, repo.config["timeout_minutes"], repo.home / "logs" / log, "daily")
+        seen = []
+        code, text, _ = run(command, path, repo.config["timeout_minutes"], repo.home / "logs" / log, "daily", lambda pid: seen.append(wasting(repo, path, pid, tests=False)) or "")
+        if why := next(filter(None, seen), ""):
+            repair_optimized(repo, why)
         found = [lines[0] for _, _, lines in problems(text, path).values()][:20]
         with repo.book() as book:
             book["daily"] = now()

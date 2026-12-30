@@ -176,6 +176,9 @@ case $cmd in
                 *[!A-Za-z0-9_]head[!A-Za-z0-9_]* | *[!A-Za-z0-9_]tail[!A-Za-z0-9_]* | *[!A-Za-z0-9_]nl[!A-Za-z0-9_]* | \
                 *[!A-Za-z0-9_]bat[!A-Za-z0-9_]* | *[!A-Za-z0-9_]batcat[!A-Za-z0-9_]* | *[!A-Za-z0-9_]sed[!A-Za-z0-9_]* | \
                 *[!A-Za-z0-9_]gsed[!A-Za-z0-9_]* | *[!A-Za-z0-9_]python[!A-Za-z0-9_]* | *[!A-Za-z0-9_]python3[!A-Za-z0-9_]* | \
+                *[!A-Za-z0-9_]cargo[!A-Za-z0-9_]* | *'\n'cargo[!A-Za-z0-9_]* | *cmake[!A-Za-z0-9_]* | *meson[!A-Za-z0-9_]* | \
+                *ninja[!A-Za-z0-9_]* | *[!A-Za-z0-9_]make[!A-Za-z0-9_]* | *'\n'make[!A-Za-z0-9_]* | *zig' build'* | *swift' '[btr]* | *dotnet' '[btr]* | \
+                *[!A-Za-z0-9_]go' '[btr]* | *'\n'go' '[btr]* | *pytest* | *py.test* | *npm' '* | *pnpm' '* | *yarn' '* | \
                 *[!A-Za-z0-9_]git[!A-Za-z0-9_]* | *[!A-Za-z0-9_]rm[!A-Za-z0-9_]* | *'\n'rm[!A-Za-z0-9_]* | *'\n'git[!A-Za-z0-9_]* | */agent-harness/* | *'"Edit"'* | *'"Write"'* | *'"NotebookEdit"'* | *'"apply_patch"'* | *'"write_file"'* | *'"edit_file"'*) ;;
                 *) roomed || exit 0 ;;
             esac

@@ -267,6 +267,114 @@ def whole_check(room, slots, checkout, seen):
     return ""
 
 
+# ---------------------------------------------------------------- what costs too much
+
+# An optimized build and all tests at once, as far as the own arguments of the build tool say so surely. Compiler flags are not looked
+# at: many projects optimize their dependencies in the quick build. Other tools, and builds that a project's own settings make, pass.
+LONG = 120  # Seconds. Where all tests take less, running them all costs little and is left alone.
+OPTIMIZED = "quick builds only: the optimized one is made at a release"
+
+
+def verb_of(words):
+    """Which build or test a command is, as `cargo test` or `pytest`, or nothing."""
+    if not words:
+        return ""
+    tool, args = words[0], [each for each in words[1:] if not each.startswith(("-", "+"))]
+    if tool in ("pytest", "py.test", "make", "ninja"):
+        return tool.replace("py.test", "pytest")
+    if tool == "cmake":
+        return "cmake --build" if "--build" in words else "cmake"
+    verbs = {"cargo": ("build", "b", "test", "t", "run", "r", "bench", "check", "clippy", "nextest", "rustc"), "go": ("build", "test", "run"),
+             "meson": ("setup", "compile", "test"), "zig": ("build", "build-exe", "build-lib", "test"), "swift": ("build", "test", "run"),
+             "dotnet": ("build", "test", "run"), "npm": ("build", "test", "run"), "pnpm": ("build", "test", "run"), "yarn": ("build", "test", "run")}
+    found = next((each for each in args if each in verbs.get(tool, ())), "")
+    return f"{tool} {found}" if found else ""
+
+
+def optimized(words):
+    """Whether this command, as words with the tool first, makes an optimized build."""
+    import re
+    if not words:
+        return False
+    tool, args = words[0], words[1:]
+    args = args[:args.index("--")] if "--" in args else args
+    pairs = set(zip(args, args[1:]))
+    said = lambda name, value: f"{name}={value}" in args or (name, value) in pairs
+    verb = verb_of(words).rpartition(" ")[2]
+    if tool == "cargo":
+        if verb in ("check", "clippy", ""):
+            return False
+        return verb == "bench" or "--release" in args or "-r" in args or said("--cargo-profile" if verb == "nextest" else "--profile", "release")
+    kinds = ("Release", "RelWithDebInfo", "MinSizeRel")
+    if tool == "cmake":
+        return any(re.search(rf"CMAKE_BUILD_TYPE(:\w+)?=({'|'.join(kinds)})$", each) for each in args) or any(("--config", kind) in pairs for kind in kinds)
+    if tool == "meson":
+        return "-Dbuildtype=release" in args or said("--buildtype", "release")
+    if tool == "zig":
+        return any(each.startswith(("-Doptimize=Release", "--release")) for each in args) or any(("-O", f"Release{kind}") in pairs for kind in ("Fast", "Safe", "Small"))
+    if tool in ("swift", "dotnet") and verb:
+        return any(said(name, value) for name in ("-c", "--configuration") for value in ("release", "Release"))
+    return False
+
+
+def all_tests(words, at="."):
+    """Whether this command, run at the top of a project, runs all its tests: it chooses no package, file or name."""
+    verb = verb_of(words)
+    if verb in ("cargo test", "cargo t", "cargo nextest"):
+        args = words[words.index(verb.split()[1]) + 1:]
+        if verb == "cargo nextest":
+            if args[:1] != ["run"]:
+                return False
+            args = args[1:]
+        chosen = ("-p", "--package", "--lib", "--bin", "--bins", "--test", "--example", "--doc", "--no-run", "--list", "--help", "-h", "-E")
+        with_value = ("-j", "--jobs", "-F", "--features", "--target", "--target-dir", "--color", "--message-format", "--profile", "--test-threads")
+    elif verb == "pytest":
+        args, chosen = words[1:], ("-k", "-m", "--lf", "--last-failed", "--co", "--collect-only", "--help", "-h", "--version", "--pyargs")
+        with_value = ("-n", "-p", "-c", "-o", "-W", "--tb", "--maxfail", "--timeout", "--durations")
+    else:
+        return verb == "go test" and "./..." in words and not any(each.startswith(("-run", "-list", "-bench")) for each in words)
+    value = ""
+    for each in args:
+        name, _, given = each.partition("=")
+        if value == "--manifest-path" or name == "--manifest-path" and given:  # Only a member's manifest chooses a package.
+            if "[workspace]" not in read(os.path.join(at, given or each)):
+                return False
+            value = ""
+        elif value:
+            value = ""
+        elif each.split("=")[0] in chosen or each.startswith("-p") and verb != "pytest" or not each.startswith("-"):
+            return False
+        else:
+            value = each if each in (*with_value, "--manifest-path") else ""
+    return True
+
+
+def check_seconds(gitdir):
+    """How long the project's check usually takes, as the harness has seen it. Nothing when it never ran."""
+    import json
+    events = json.loads(read(f"{gitdir}/agent/tasks.json") or "{}").get("events", [])
+    times = sorted(each["seconds"] for each in events if each["kind"] == "check" and each["code"] not in (126, 127))[-9:]
+    return times[len(times) // 2] if times else 0
+
+
+def wasted(pids, inside, gitdir, tests=True):
+    """One sentence when one of these processes makes an optimized build or, with `tests`, runs all tests of a long project.
+    `inside` says of a folder which top of the project's copies it counts for, or nothing."""
+    with quiet(Exception):  # A fault here never stops a command.
+        for pid in pids:
+            with quiet(OSError):
+                at = os.readlink(f"/proc/{pid}/cwd")
+                words = read(f"/proc/{pid}/cmdline").split("\0")[:-1]
+                if not words or not (top := inside(at)):
+                    continue
+                words = plain(words, at, (top,))
+                if optimized(words):
+                    return f"`{' '.join(words)[:80]}` makes an optimized build, and there are {OPTIMIZED}. Run it without that."
+                if tests and at == top and all_tests(words, at) and (took := check_seconds(gitdir)) >= LONG:
+                    return f"`{' '.join(words)[:80]}` runs all tests, which takes about {took / 60:.0f} min here. Test only what you changed: name a package, a file or a test."
+    return ""
+
+
 # ---------------------------------------------------------------- outside the room
 
 def ours(folder, gitdir, slots):
@@ -448,7 +556,16 @@ class Room:
                         then(what)
             if time.monotonic() >= look:
                 look = time.monotonic() + 1
-                if why := whole_check(self.room, self.slots(), os.path.dirname(self.gitdir), seen):
+                checkout, slots = os.path.dirname(self.gitdir), self.slots()
+                if why := whole_check(self.room, slots, checkout, seen):
+                    self.end(why, 2)
+
+                def inside(at):  # A worker's copy, and for a subagent also the checkout.
+                    number = at[len(slots) + 1:].split("/")[0] if at.startswith(slots + "/") else ""
+                    if number.isdigit():
+                        return f"{slots}/{number}"
+                    return checkout if self.agent and (at + "/").startswith(checkout + "/") else ""
+                if why := wasted(below(self.room), inside, self.gitdir):
                     self.end(why, 2)
 
 
