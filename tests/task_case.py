@@ -96,7 +96,7 @@ class TaskCase(unittest.TestCase):
         return self.env_cache() / str(self.one(key)["slot"])
 
     def env_cache(self):
-        return next((Path(self.env["XDG_CACHE_HOME"]) / "agent-harness").iterdir())
+        return next(each for each in (Path(self.env["XDG_CACHE_HOME"]) / "agent-harness").iterdir() if each.is_dir())
 
     def finish(self, key=1, who="w1", text="fixed\n", *more, file="a.txt"):
         slot = self.begin(key, who, *more)
