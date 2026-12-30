@@ -492,6 +492,9 @@ def take_proof(repo, task, cwd, label, again=True, cut=0):
         for name in set(ignored(cwd)) - unseen:
             if not (cwd / name / "CACHEDIR.TAG").exists():
                 copies.remove(cwd / name)
+    if not cut and code not in (TIMED_OUT, *CANNOT_RUN) and task.get("kind") != "speed":  # A measurement takes long on purpose.
+        with repo.book() as book:
+            event(book, "proof", seconds=seconds)
     if own and code != TIMED_OUT:  # A run that was cut off tells nothing about the whole.
         with repo.book() as book:
             made = find(book, task["id"]).get("made", [])

@@ -430,19 +430,25 @@ def show(repo, args):
 
 # ---------------------------------------------------------------- repairing the way of working itself
 
+def slowness(book, kinds=("check", "proof")):
+    """The usual seconds of a check that passes, or of a proof, the longer of the two. 0 while fewer than three of each are known."""
+    usual = lambda some: sorted(some)[len(some) // 2] if len(some) >= 3 else 0
+    recent = [each for each in book["events"] if each["at"] > now() - DAY]
+    return max(usual([each["seconds"] for each in recent if each["kind"] == kind and not each.get("code")][-5:]) for kind in kinds)
+
+
 def faults(repo, book):
     """What is wrong with the way of working, from the record alone: (name, what to do about it)."""
     recent = [each for each in book["events"] if each["at"] > now() - DAY]
     of = lambda kind: [each for each in recent if each["kind"] == kind]
-    passed, judged = [each["seconds"] for each in of("check") if not each["code"]][-5:], of("judged")[-10:]
-    usual = sorted(passed)[len(passed) // 2] if len(passed) >= 3 else 0
+    usual, judged = slowness(book), of("judged")[-10:]
     if not repo.config["check"]:
         yield "no check", f"This project has no check, so nothing is tested. Find how it is tested, and put that command in {CONFIG}."
     if of("main fails"):
         yield "main fails", f"{repo.main} fails its own check, so every worker meets problems they did not cause. First: {of('main fails')[-1]['text']}"
     if usual > SLOW_CHECK or sum(each["code"] == TIMED_OUT for each in of("check")) >= 2:
-        yield "slow check", (f"The check takes {usual / 60:.0f} minutes" if usual else "The check runs out of time") + (
-            ", which slows every task. Find the slow part, and test only what {files} can affect.")
+        yield "slow check", (f"{'The check' if slowness(book, ('check',)) == usual else 'A proof'} takes {usual / 60:.0f} minutes" if usual else "The check runs out of time") + (
+            ", which slows every task. Find the slow part, and build and test only what {files} can affect.")
     if len(of("flaky")) >= 2:
         yield "flaky check", "The check failed and then passed on the same code. Find the test that does this and make it reliable."
     if len(of("conflict")) >= 4:
@@ -464,11 +470,14 @@ def improve(repo, book):
         last = next((task for task in reversed(flows) if task["fault"] == name), None)
         if last and last["state"] == "dropped" or name == "no check" and repo.unsaved:
             continue
+        slow = slowness(book) if name == "slow check" else 0
+        if last and name == "slow check" and slow < 1.5 * max(last.get("usual", 0), SLOW_CHECK):  # It was said once. Again only when it got much slower.
+            continue
         if last:
             again = any(each["kind"] == name and each["at"] > last["closed"] for each in book["events"])
             if now() - last["closed"] < DAY and not again:
                 continue
-        fault_task(book, name, text)
+        fault_task(book, name, text).update(usual=slow)
         return
 
 

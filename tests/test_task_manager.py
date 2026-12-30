@@ -86,6 +86,37 @@ class Manager(TaskCase):
             self.write(".codex/config.toml", f'[hooks.state."{home}/.codex/hooks.json:pre_tool_use:0:0"]\ntrusted_hash = "x"\n', home)
             self.assertEqual(usage.best(known), "Codex")
 
+    def took(self, seconds, kind="check"):
+        """Three runs that took this long, and nothing older."""
+        self.book(lambda book: book.update(events=[{"kind": kind, "at": time.time(), "seconds": seconds, "code": 0}] * 3))
+
+    def repairs(self):
+        self.task(who="lead")
+        return [task for task in self.book()["tasks"] if task.get("fault") == "slow check"]
+
+    def test_a_slow_build_is_one_step_and_again_only_when_much_slower(self):
+        self.task("add", "Fix the door", who="lead")
+        self.took(700, "proof")
+        (step,) = self.repairs()
+        self.assertIn("makes the quick build quick", step["words"][0])
+        self.assertEqual(self.book()["tasks"][0]["id"], step["id"])  # Before the other work.
+        self.assertEqual(len(self.repairs()), 1)
+        self.book(lambda book: book["tasks"][0].update(state="accepted", closed=time.time() - 2 * 86400))
+        self.took(900)
+        self.assertEqual(self.repairs()[0]["state"], "accepted")
+        self.took(1100)
+        (again,) = self.repairs()
+        self.assertEqual((again["state"], again["usual"]), ("open", 1100))
+
+    def test_no_quick_build_step_where_testing_takes_long(self):
+        self.task(who="lead")  # The list of tasks is there from here on.
+        self.took(700)
+        (step,) = self.repairs()  # The harness cannot tell which it is, so the step asks first.
+        self.assertIn("whether building or testing takes it", step["words"][0])
+        self.task("drop", str(step["id"]), "testing takes the time", who="lead")
+        self.took(5000)
+        self.assertEqual([task["state"] for task in self.repairs()], ["dropped"])
+
     def test_the_dearest_model_only_after_a_middle_one_failed(self):
         def start(key, who, name, code=0):
             session = f"{who}-0000-0000"

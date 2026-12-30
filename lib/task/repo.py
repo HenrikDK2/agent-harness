@@ -396,6 +396,10 @@ def repairing(book, task):
 
 def fault_task(book, name, text):
     """The open task that repairs this fault in the way of working, made or reopened when there is none."""
+    if name == "slow check":  # A check is one command with one time, so which part of it is slow only a look can tell.
+        text += ("\nLead, before anyone starts it: find out from the times in .git/agent/logs whether building or testing takes it. Testing? Then `agent task drop` this one, "
+                 "and add a speed task for the tests. Building? Then this task makes the quick build quick: only what changed is built again, code split into parts that build "
+                 "by themselves, one cache for all copies, a quick linker, no optimizing, tools started once. Its proof: the time of the same small change, before and after.")
     task = next((each for each in reversed(book["tasks"]) if each.get("fault") == name), None)
     if not task:
         return new_task(book, f"Fix the way of working: {text}\nChange the cause, not the symptom. Never loosen a check to get past it. "

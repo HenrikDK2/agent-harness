@@ -100,6 +100,7 @@ cache_gb = {DEFAULTS['cache_gb']}
     elif branch and file.is_file() and git("cat-file", "-e", f"{repo.main}:{CONFIG}", fine=True).returncode:
         save(repo, root)
     install_hook(repo, root)
+    print("Does the check build something? Then it uses the quick build, and the optimized one is for a release only.")
     print("Ready. Now run: agent task")
 
 
