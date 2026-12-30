@@ -37,7 +37,7 @@ NUMBER = re.compile(r"\w\[[^\]]*\]|\b\d+(?:\.\d+)?\b")
 GOOD = re.compile(r"[,;|]? *# (?:pass(?:ed|ing)?|skipped|ignored|pending|todo|deselected|total)\b|[,;|]? *\b(?:skipped|expected failures)=#|"
                   r"^There w(?:as|ere) | \((?:run `cargo |# duplicate).*\)$", re.I)  # The first test that passes adds this.
 # Success, and the progress of a build. The name in such a line may well be `returns_error`.
-FINE = re.compile(r"^(?!.*FAIL).*\bPASSED\b|\.\.\. ok(?: \(\d[^)]*\))?$|^\[ +(?:RUN|OK) +\]|^>>> |^\s*(?:✓|✔|√|▶|ok\b|PASS\b|Passed\b|Start +\d+: |=== (?:RUN|PAUSE|CONT|NAME)|--- PASS)|Passed +[\d.]+ sec| OK +[\d.]+ ?s\b|' passed \(|"
+FINE = re.compile(r"^(?!.*FAIL).*\bPASSED\b|\.\.\. ok(?: \(\d[^)]*\))?$|^\[ +(?:RUN|OK) +\]|^\[ *\d+(?:%|/\d+) ?\] (?:Building|Linking|Built|Generating|Compiling) |^>>> |^\s*(?:✓|✔|√|▶|ok\b|PASS\b|Passed\b|Start +\d+: |=== (?:RUN|PAUSE|CONT|NAME)|--- PASS)|Passed +[\d.]+ sec| OK +[\d.]+ ?s\b|' passed \(|"
                   r"Failures: 0, Errors: 0\b|^\S+\.py [.FEsxX]+ *(?:\[.*\])?$|^\s*(?:Compiling|Checking|Download(?:ing|ed)) \S+ v\d|"
                   r"^\s*(?:Running (?:unittests|tests/)|Doc-tests)|^\s*(?:\S*/)?(?:cc|c\+\+|gcc|g\+\+|clang(?:\+\+)?) |^test result: ok\.")
 # Only passes on that a command failed, and not why.
@@ -133,17 +133,19 @@ def same_words(text, cwd):
     """A line without what differs between two runs or two folders."""
     text = VARIES.sub("#", text.replace(str(cwd), ""))
     text = NUMBER.sub(lambda found: found[0] if "[" in found[0] else "#", text)
-    return " ".join(REPEATED.sub(r"\1", GOOD.sub("", text)).split())
+    return " ".join(REPEATED.sub(r"\1", GOOD.sub("", text)).replace("(#)", "").split())  # Some print the time only of what was slow.
 
 
 def problems(text, cwd):
-    """Lines that name a problem: {line: [times seen, highest number of each kind that it reports, as printed]}."""
+    """Lines that name a problem: {line: [times seen, highest number of each kind that it reports, as printed]}, the last as a list."""
     found = {}
     for line in re.sub(r"\x1b\[[0-9;]*m", "", text).splitlines():
         if PROBLEM.search(line) and (FAILED.search(line) or not FINE.search(line)):
             words = re.sub(r"(# (?:\w+ )?\w+?)s\b", r"\1", TALLY.sub("", same_words(line, cwd)))  # `1 file`, `2 files`
-            entry = found.setdefault(words, [0, {}, line.strip()])
+            entry = found.setdefault(words, [0, {}, []])
             entry[0] += 1
+            if len(entry[2]) < 20 and line.strip() not in entry[2]:
+                entry[2].append(line.strip())
             entry[1] = most(entry[1], {re.search(BAD, each[0], re.I)[0][:4].lower(): int(each["one"] or each["other"]) for each in BAD_COUNT.finditer(line)})
     return found
 
@@ -154,8 +156,12 @@ def most(one, other):
 
 def added(ours, theirs):
     """The problems in ours that theirs does not have, or has fewer of."""
-    return [line for key, (times, counts, line) in ours.items()
-            if key not in theirs or times > theirs[key][0] or any(count > theirs[key][1].get(kind, 0) for kind, count in counts.items())]
+    new = []
+    for key, (times, counts, lines) in ours.items():
+        old_times, old_counts, old_lines = theirs.get(key, (0, {}, []))
+        if times > old_times or any(count > old_counts.get(kind, 0) for kind, count in counts.items()):
+            new += [line for line in lines if line not in old_lines] or lines[:1]
+    return new
 
 
 def check_command(repo, task, config, files, cwd, log):
@@ -198,19 +204,29 @@ def check(repo, task, files, cwd, base):
         if not code and any(e.get("state") == state and e["code"] for e in book["events"] if e["kind"] == "check"):
             event(book, "flaky")
         event(book, "check", seconds=took, code=code, state=state)
-        known = book["known"].get("lines", {}) if book["known"].get("base") == base else {}
     if not code:
         return None
     ours = problems(text, cwd)
     nothing_new = f"{repo.main} already fails its own check. This adds no new problem, but the check did not show that it works."
     differs = lambda other: "" if other in (code, None) else f" It ended with exit {code} here and {other} on {repo.main}: did it stop early?"
-    named = any(not PASSED_ON.search(line) for _, _, line in ours.values())
+    names_one = lambda found: any(not PASSED_ON.search(lines[0]) for _, _, lines in found.values())
+    named = names_one(ours)
     crashed = code < 0 or 128 < code < 160  # Stopped by a signal, so the rest of the check did not run.
-    if named and not crashed and code not in (TIMED_OUT, *CANNOT_RUN) and not added(ours, known):
-        remark(repo, task, nothing_new + differs(book["known"].get("code")))
+
+    def all_known():
+        with repo.book() as book:
+            known = book["known"] if book["known"].get("base") == base else {}
+        if not named or crashed or code in (TIMED_OUT, *CANNOT_RUN) or added(ours, known.get("lines", {})):
+            return False
+        remark(repo, task, nothing_new + differs(known.get("code")))
+        return True
+
+    if all_known():
         return None
     # Is it ours, or was main already like this?
     with repo.lock("base", task=task):
+        if all_known():  # Another worker found out meanwhile.
+            return None
         clean = repo.slots / "base"
         copies.prepare(repo, clean, base, keep=False)
         print("agent task: the check failed. Checking whether main fails the same way", file=sys.stderr)
@@ -223,7 +239,7 @@ def check(repo, task, files, cwd, base):
             if not any(name in text_main for name in set(old) - set(files)):
                 break  # Otherwise the stand-in has problems of its own, which could hide those of the new file.
     theirs = problems(text_main, clean)
-    new = list(line for _, _, line in ours.values())
+    new = added(ours, {})
     if code_main == TIMED_OUT:
         needs_repair(repo, task, "slow check", f"The check does not finish within {repo.config['timeout_minutes']} minutes, even on {repo.main}, "
                      "so nothing can be checked. Make it faster, or test only what {files} can affect.")
@@ -232,21 +248,22 @@ def check(repo, task, files, cwd, base):
                      f"{short(copies.tail(text_main, 2), 200)}\nLet the `check` in {CONFIG} first install or build what git does not hold.")
     elif code_main:
         with repo.book() as book:
-            event(book, "main fails", text=short(next((line for _, _, line in theirs.values()), copies.tail(text_main, 1)), 200))
+            event(book, "main fails", text=short(next((lines[0] for _, _, lines in theirs.values()), copies.tail(text_main, 1)), 200))
             if book["known"].get("base") != base:
                 book["known"] = {"base": base}
-            book["known"]["code"], lines = code_main, book["known"].setdefault("lines", {})
-            for key, (times, counts, line) in theirs.items():
-                old = lines.get(key, [0, {}, line])
-                lines[key] = [max(times, old[0]), most(counts, old[1]), line]
+            book["known"]["code"], known = code_main, book["known"].setdefault("lines", {})
+            for key, (times, counts, lines) in theirs.items():
+                old = known.get(key, [0, {}, []])
+                known[key] = [max(times, old[0]), most(counts, old[1]), list(dict.fromkeys([*old[2], *lines]))[:20]]
         new = added(ours, theirs)
         if not new and code != TIMED_OUT and not (crashed and code != code_main):
             alike = lambda output, folder: [same_words(line, folder) for line in output.splitlines()]
             if named or alike(text, cwd) == alike(text_main, clean):
                 remark(repo, task, nothing_new + differs(code_main))
                 return None
-            needs_repair(repo, task, "main fails", f"{repo.main} fails its own check without naming a problem, so new problems cannot be told "
-                         f"from old ones. It ends with: {short(copies.tail(text_main, 2), 200)}")
+            if not names_one(theirs):  # Else what is unnamed here, such as a wrong format, is new.
+                needs_repair(repo, task, "main fails", f"{repo.main} fails its own check without naming a problem, so new problems cannot be told "
+                             f"from old ones. It ends with: {short(copies.tail(text_main, 2), 200)}")
     if wrote := rewritten(cwd, before):
         folder = set_apart(repo, task, cwd, wrote)
     shown = "\n".join("  " + line[:220] for line in new[:20]) or copies.tail(text)

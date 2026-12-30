@@ -32,7 +32,9 @@ def blobs(folder, files):
 
 def live_edits(repo):
     """The unsaved edits that exist in the live folders before a task begins, so they are never taken for its work."""
-    return blobs(repo.checkout, dirty(repo.checkout, *repo.config["direct"])) if repo.checkout and repo.config["direct"] else {}
+    if not repo.checkout or not repo.config["direct"]:
+        return {}
+    return blobs(repo.checkout, [name for name in dirty(repo.checkout, *repo.config["direct"]) if not (repo.checkout / name / ".git").exists()])
 
 
 def called(task):
@@ -53,6 +55,9 @@ def live_files(repo, task, given, resumed=False):
                 raise Stop(f'There is no file {name}. Is it part of the message? Put all of that in quotes: agent task done {called(task)} "WHAT CHANGED"')
             raise Stop(f"{name} belongs in your own copy, which `done` takes whole. Name only files under: "
                        + (", ".join(repo.config["direct"]) or f"nothing, as {CONFIG} lists no `direct` folders"))
+        if inside := next((str(each) for each in (Path(name), *Path(name).parents) if each.name and (repo.checkout / each / ".git").exists()), ""):
+            raise Stop(f"{inside} is a repository of its own, so `done` takes nothing from there. Make that change in your own copy instead, in "
+                       f"{repo.slot(task['slot']) / inside}. Commit and push it there. Then run `done` without that name.")
         changed = dirty(repo.checkout, name)
         if (repo.checkout / name).is_dir() and not (repo.checkout / name).is_symlink() and name not in changed:
             raise Stop(f"{name} is a folder, and others may work in it. Name each file you changed. Changed there now:\n  "
@@ -110,6 +115,7 @@ def commit_copy(repo, task, path, message):
     if wanted := staged.union(committed).intersection(task.get("made", [])):
         with repo.book() as book:
             find(book, task["id"])["made"] = task["made"] = [name for name in task["made"] if name not in wanted]
+        print(f"The check or proof wrote these, but you added them, so they land too: {', '.join(sorted(wanted)[:20])}")
     if made := [name for name in task.get("made", []) if name in new]:
         git("rm", "-q", "--cached", "--", *made, cwd=path)
         if new := tell_made(repo, task):
@@ -118,15 +124,17 @@ def commit_copy(repo, task, path, message):
         print(f"Left out, because the check or proof wrote them: {', '.join(made[:20])}. They are now in {folder}\n"
               f"Part of the work? Move them back to {path} and add them: {git_in(path)} add FILE")
     # A sample key for a test may land once the user has answered about it. The worker and the judge see the answer.
-    answer = lambda name: re.findall(rf"May I commit {re.escape(name)}\?.*?\nThe user answered:\W*([^\n]*)", "\n".join(task["words"]), re.S)[-1:]
-    agreed = lambda name: re.match("yes|ok|sure|fine|go ahead", "".join(answer(name)), re.I)
-    secret = [name for name in new if name not in made and SECRET.search(name) and not agreed(name)]
+    answer = lambda name: "".join(re.findall(rf"May I commit {re.escape(name)}\?.*?\nThe user answered:\W*([^\n]*)", "\n".join(task["words"]), re.S)[-1:])
+    agreed = re.compile(r"(?!.*\b(?:no|not|never|but|don.?t|instead|except)\b)(?:yes|yeah|yep|ok|okay|sure|fine|go ahead)\b", re.I)
+    secret = [name for name in new if name not in made and SECRET.search(name) and not agreed.match(answer(name))]
     if ignored := [name for name in secret if not git("check-ignore", "-q", "--no-index", "--", name, cwd=path, fine=True,
                                                               env={"GIT_LITERAL_PATHSPECS": "0"}).returncode]:
         git("rm", "-q", "--cached", "--", *ignored, cwd=path)
     if secret := [name for name in secret if name not in ignored]:
-        raise Stop("These look like secrets: " + ", ".join(secret) + f'. Not needed on {repo.main}? Add them to .gitignore. '
-                   f'Needed? agent task ask {called(task)} "May I commit {secret[0]}? (yes or no)" and only after a yes: {git_in(path)} add -f {shlex.quote(secret[0])}')
+        unasked = next((name for name in secret if not answer(name)), "")
+        raise Stop("These look like secrets: " + ", ".join(secret) + f". Not needed on {repo.main}? Delete them, or add them to .gitignore."
+                   + "".join(f'\nAbout {name} the user said: {answer(name)}\nThat is no plain yes, so it must not land.' for name in secret if answer(name))
+                   + (f'\nNeeded? agent task ask {called(task)} "May I commit {unasked}? (yes or no)" and only after a yes: {git_in(path)} add -f {shlex.quote(unasked)}' if unasked else ""))
     own_repositories(task, path, began, staged)
     if names("diff", "--cached", "--name-only", cwd=path) or git_file(path, "MERGE_HEAD").exists():
         git("commit", "-q", "--no-verify", "--allow-empty", "-m", message, cwd=path)
@@ -134,7 +142,8 @@ def commit_copy(repo, task, path, message):
 
 def pick(path, files):
     return (f"Git cannot join these, so choose. Yours: {git_in(path)} checkout --ours -- FILE   Main's: the same with --theirs. "
-            f"Or write a new one, or delete it. Then: {git_in(path)} add FILE\n  " + "\n  ".join(files))
+            f"Or write a new one. Then: {git_in(path)} add FILE\n"
+            f"Did one side delete it (`does not have our version`)? To keep it deleted: {git_in(path)} rm FILE\n  " + "\n  ".join(files))
 
 
 def own_repositories(task, path, began, staged):
@@ -164,8 +173,8 @@ def bring_in_main(repo, task, path, base):
     failed = git("merge", "-q", "--no-edit", "--no-autostash", source, cwd=path, fine=True).returncode
     with repo.book() as book:
         find(book, task["id"])["brought"] = task["brought"] = [*(task.get("brought", []) if failed else []), source]
+    fresh_submodules(repo, path)  # Also with a conflict, or the next `git add` takes them back to the old commit.
     if not failed:
-        fresh_submodules(repo, path)
         return
     clash = conflicts(path)
     if not clash:
@@ -414,4 +423,4 @@ def hold(repo, task, message, live, waits, why):
     with repo.book() as book:
         event(book, "main has edits", task=task["id"])
         put_back(repo, book, task["id"], "held", finished=message, files=live, waits=waits, reason=reason)
-    raise Stop(f"{reason}\nThat is someone else's work: do not touch it. Yours is finished and kept, and lands when that is saved. Report and stop.")
+    raise Stop(f"{reason}\nThat is someone else's work: do not touch it. Yours is finished and kept, and lands when that is committed or put back. Report and stop.")

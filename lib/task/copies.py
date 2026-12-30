@@ -182,7 +182,7 @@ def fresh_submodules(repo, path, must=False):
             if not update().returncode:
                 continue
             # A commit that nobody pushed yet is still in the copy where it was made.
-            commit = git("rev-parse", "-q", "--verify", f"HEAD:{name}", cwd=path, fine=True).stdout.strip()
+            commit = git("rev-parse", "-q", "--verify", f":{name}", cwd=path, fine=True).stdout.strip()
             for other in [*repo.slots.glob(f"*/{name}/.git"), repo.checkout / name / ".git"]:
                 if other.exists() and other.parent != path / name and not git("cat-file", "-e", commit, cwd=other.parent, fine=True).returncode:
                     git("fetch", "-q", other.parent, commit, cwd=path / name, fine=True)

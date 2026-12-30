@@ -2343,6 +2343,88 @@ class TroubleTests(TaskCase):
         self.assertIn("I need the machine. Report that and stop", said)
         self.assertNotIn("resume", said)
 
+    # ---- found by the seventeenth review
+
+    def test_a_conflict_does_not_take_a_submodule_back(self):
+        inner = self.with_submodule()
+        self.task("add", "Change a")
+        slot = self.begin()
+        self.write("a.txt", "task\n", slot)
+        self.write("f.txt", "2\n", inner)
+        self.git("commit", "-qam", "2", cwd=inner)
+        self.git("pull", "-q", cwd=self.repo / "sub")
+        self.write("a.txt", "user\n")
+        self.git("commit", "-qam", "newer sub")
+        newest = self.git("rev-parse", "HEAD:sub")
+        self.task("done", "1", "x", cwd=slot, who="w1", code=1)
+        self.write("a.txt", "user task\n", slot)
+        self.task("done", "1", "x", cwd=slot, who="w1")
+        self.assertEqual(self.git("rev-parse", "main:sub"), newest)
+
+    def test_a_live_folder_that_is_a_submodule(self):
+        self.with_submodule()
+        self.config('direct = ["sub/"]\n')
+        self.task("add", "Change the content")
+        slot = self.begin()
+        self.write("sub/f.txt", "live\n")
+        for name in ("sub", "sub/f.txt"):
+            self.assertIn("sub is a repository of its own", self.task("done", "1", "x", name, cwd=slot, who="w1", code=1))
+        self.write("a.txt", "x\n", slot)
+        self.task("done", "1", "x", cwd=slot, who="w1")
+        self.assertIn("sub", self.git("ls-tree", "--name-only", "main").split())
+
+    def test_an_unnamed_problem_on_a_red_main_is_new(self):
+        self.config('check = "if grep -q ugly a.txt; then echo would reformat a.txt; exit 1; fi; echo FAILED test_old; exit 1"\n')
+        self.task("add", "Change a")
+        slot = self.begin()
+        self.write("a.txt", "ugly\n", slot)
+        said = self.task("done", "1", "x", cwd=slot, who="w1", code=1)
+        self.assertIn("breaks something", said)
+        self.assertIn("would reformat a.txt", said)
+        self.write("a.txt", "tidy\n", slot)
+        self.task("done", "1", "x", cwd=slot, who="w1")
+
+    def test_what_is_shown_as_new(self):
+        self.assertEqual(self.python(
+            "from checks import added, problems\n"
+            "new = lambda main, ours: added(problems(ours, '/x'), problems(main, '/x'))\n"
+            "print(new('FAIL src/api.test.js', 'FAIL src/api.test.js (5.204 s)'))\n"
+            "print(new('a.py:1:8: error: x', 'a.py:1:8: error: x\\na.py:40:8: error: x'))\n"
+            "print(new('', '[1/2] Building CXX object error_handler.cpp.o\\n[ 50%] Building CXX object error_handler.cpp.o'))"),
+            "[]\n['a.py:40:8: error: x']\n[]\n")
+
+    def test_main_is_checked_once_for_all_who_wait(self):
+        ran = self.repo.parent / "ran"
+        self.config(f'check = "case $PWD in */base) echo >> {ran}; sleep 1;; esac; echo FAILED test_old; exit 1"\n')
+        self.task("add", "Change a", "Change b")
+        runs = []
+        for key, name in ((1, "a.txt"), (2, "b.txt")):
+            slot = self.begin(key, f"w{key}")
+            self.write(name, "x\n", slot)
+            runs.append(self.background("done", str(key), "x", cwd=slot, who=f"w{key}"))
+        base = self.git("rev-parse", "main")
+        for run in runs:
+            run.communicate()
+            self.assertEqual(run.returncode, 0)
+        self.assertNotEqual(self.git("rev-parse", "main"), base)
+        self.assertLessEqual(len(ran.read_text()), 2)  # The second one lands on a newer main.
+
+    def test_an_unclear_yes_about_a_key(self):
+        self.task("add", "Test the login")
+        slot = self.begin()
+        self.write("test.pem", "x\n", slot)
+        self.task("ask", "1", "May I commit test.pem? (yes or no)", cwd=slot, who="w1")
+        self.task("tell", "1", "OK, but never commit a key")
+        said = self.task("done", "1", "x", cwd=self.begin(1, "w2"), who="w2", code=1)
+        self.assertIn("the user said: OK, but never commit a key", said)
+        self.assertNotIn("agent task ask", said)
+
+    def test_the_first_commit_holds_the_project(self):
+        new = self.repo.parent / "new"
+        self.git("init", "-q", str(new))
+        self.write("main.py", "x\n", new)
+        self.assertIn("git add -A && git commit --allow-empty -m Start", self.task("add", "x", cwd=new, code=1))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -102,7 +102,7 @@ def drop(repo, args):
     if parts:
         print(f"Dropped its parts too: {', '.join(map(str, parts))}. Stop their workers as well.")
     if task["landed"]:
-        print(f"Its earlier work is still on {repo.main}. Unwanted too? agent task add \"Undo {' '.join(task['landed'])}\"")
+        print(f"Its earlier work is still on {repo.main}. Unwanted too? agent task add \"Undo {' '.join(reversed(task['landed']))}\"")
 
 
 def only_for(book, whole):

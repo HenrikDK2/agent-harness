@@ -50,7 +50,7 @@ Then tell any agent, in your own words: **"Run `agent task` and do what it print
 | Only you can decide | Asks you everything in one message. Other work continues |
 | You say it is still wrong | `agent task tell ID "..."` reopens it, first in line |
 | Main was already broken | Blames a change only for new problems, and adds a task to repair main |
-| Your unsaved edits are in the way | Finished work waits, tells you which files, and lands when you say that you saved them |
+| Your unsaved edits are in the way | Finished work waits, tells you which files, and lands when you say that you committed them |
 | The way of working is the problem | Slow or flaky checks, conflicts, vanished workers and many rejections become a task by themselves, one at a time |
 | You say stop | `agent task pause "..."`. Nothing new starts |
 

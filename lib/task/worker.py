@@ -298,7 +298,7 @@ def done(repo, args):
             print(f"NOT on {repo.main}: files that changed while `done` was running. They are on branch {late}: "
                   + short(", ".join(names("diff", "--name-only", head, tip, cwd=repo.home)), 300))
     print(f"Task {key} is on {repo.main}: {' '.join(commits) or 'no files changed'}. "
-          + (f"But the user dropped it at that moment. Say so in your report. Unwanted there too? agent task add \"Undo {' '.join(commits)}\"" if dropped
+          + (f"But the user dropped it at that moment. Say so in your report. Unwanted there too? agent task add \"Undo {' '.join(reversed(commits))}\"" if dropped
              else "The judge looks at it later."))
     if left_out:
         print(f"Not on {repo.main}, as git ignores them, or as they were written while the check or proof ran: {short(', '.join(left_out), 300)}. "

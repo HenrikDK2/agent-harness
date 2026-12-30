@@ -151,7 +151,8 @@ class Repo:
                 return name
         if not git("rev-parse", "-q", "--verify", "HEAD", fine=True).returncode:
             raise Stop(f'No branch is checked out here, so it is not clear where work goes. Name it in {CONFIG}: main = "BRANCH"')
-        raise Stop("This repository has no commits yet. Commit once (`git commit --allow-empty -m Start`), then try again.")
+        raise Stop("This repository has no commits yet, and workers see only what is committed. First put secrets and build output in .gitignore. "
+                   "Then: git add -A && git commit --allow-empty -m Start")
 
     def settings(self):
         """Main's settings, so a task cannot loosen the check that judges it."""
