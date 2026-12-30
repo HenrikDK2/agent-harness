@@ -83,9 +83,9 @@ fn faults(repo: &Repo, book: &Value) -> Result<Vec<(&'static str, String)>> {
         found.push(("no check", format!("This project has no check, so nothing is tested. Find how it is tested, and put that command in {CONFIG}.")));
     }
     if let Some(first) = of("main fails").last() {
-        let what = match sorts(&repo.known(book)["problems"]) {
-            Some(counts) => format!("{counts}. All of them: {}", repo.home.join(MAIN_PROBLEMS).display()),
-            None => format!("First: {}", first.text("text")),
+        let what = match firsts(&repo.known(book)["problems"]).count() {
+            0 => format!("First: {}", first.text("text")),
+            count => format!("{count} {}. All of them: {}", if count == 1 { "problem" } else { "problems" }, repo.home.join(MAIN_PROBLEMS).display()),
         };
         // No problem waits for a harder one: what a repair leaves is seen at the next check, and is its next round.
         found.push(("main fails", format!(
@@ -119,20 +119,6 @@ fn faults(repo: &Repo, book: &Value) -> Result<Vec<(&'static str, String)>> {
         found.push(("often rejected", "More than half of the finished work is rejected. Read the issues, and add the rule or proof that would have caught them earlier.".into()));
     }
     Ok(found)
-}
-
-/// How many problems of which sort, by the first line of each.
-fn sorts(problems: &Value) -> Option<String> {
-    let (mut warnings, mut failures, mut errors) = (0, 0, 0);
-    for line in firsts(problems) {
-        let line = line.to_lowercase();
-        match () {
-            () if line.contains("warning") => warnings += 1,
-            () if line.contains("fail") => failures += 1,
-            () => errors += 1,
-        }
-    }
-    (warnings + failures + errors > 0).then(|| format!("Warnings: {warnings}, failures: {failures}, errors and others: {errors}"))
 }
 
 /// Turn the worst fault into a task. One at a time, so improving never crowds out the work itself.

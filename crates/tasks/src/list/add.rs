@@ -187,7 +187,7 @@ fn ask_for_picture(book: &Value, task: &mut Value, said: &mut Vec<String>) -> Re
     if flow(task).needs != "picture" || task.is("reference") || task.is("asked_picture") {
         return Ok(());
     }
-    let real = wants_real(book);
+    let real = wants_real(book, task);
     task["state"] = "asking".into();
     task["asked_picture"] = true.into();
     task["only"] = "".into();

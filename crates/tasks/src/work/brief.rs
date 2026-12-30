@@ -11,10 +11,12 @@ use super::real::{matched, shown as pictures_of};
 use super::repo::{beside, failures, follow, git, git_file, git_in, names, quote, short, Fields, Repo, PAGE};
 use super::repo::{path as named, text};
 use super::workflows::{flow, research};
+use super::wishes::{for_task, unsorted};
 use super::{Error, Result};
 use super::claim::{last_try, last};
 
-const QUIET: &str = "Write only commands. All else, such as what is untested or unsure, goes into `done`, `stuck` or `ask`; your last message is one short line at most.";
+const WAITING: &str = "Long command? Wait in the same call, up to 10 minutes; background it only if longer or you have other work.";
+const QUIET: &str = "Write only commands, no status notes, also none to end your thinking; forced to speak, only `Working.` A blocker goes into `stuck` or `ask`, your report (untested and unsure too) into `done`; then one short line at most.";
 pub fn brief(repo: &Repo, book: &Value, task: &Value) -> Result<String> {
     let caller = repo.caller;
     let id = task.id();
@@ -27,10 +29,10 @@ pub fn brief(repo: &Repo, book: &Value, task: &Value) -> Result<String> {
     let mut lines = vec![format!("TASK {id}"), QUIET.into(), String::new(), "The user said:".into()];
     lines.extend(task.strs("words").iter().map(|words| format!("  {}", words.replace('\n', "\n  "))));
     if task.is("brief") {
-        lines.push("What the manager found out for you. It says how far this goes, and the user's words count above it. Is something in it not so? Do what is right, and say it in `done`:".into());
+        lines.push("What the manager found out. It says how far this goes; the user's words count above it. Not so somewhere? Do what is right, and say it in `done`:".into());
         lines.push(format!("  {}", task.str("brief").replace('\n', "\n  ")));
     }
-    lines.extend(wishes(book));
+    lines.extend(wishes(book, task));
     if path.join(PAGE).is_file() {
         let none = if repo.config().check.is_empty() { " There is no check yet: build its skeleton and its check first." } else { "" };
         lines.push(format!("Read {PAGE} first and keep to it. {}{none}", follow()));
@@ -49,12 +51,12 @@ pub fn brief(repo: &Repo, book: &Value, task: &Value) -> Result<String> {
     if staged {
         let others = beside(book, task);
         if !others.is_empty() {
-            lines.push(format!("What the judges accepted here last. Yours has to look as if the same hand made it for the same place, so open these too: {}", others.join(" ")));
+            lines.push(format!("What the judges accepted here last. Yours must look made by the same hand for the same place; it does not show how real. Open these too: {}", others.join(" ")));
         }
     }
     if !how.work.is_empty() {
         lines.push(String::new());
-        lines.push(format!("How to do this, as it is {} work:", how.name));
+        lines.push(format!("How to do {} work:", how.name));
         lines.extend(how.work.iter().map(|each| format!("  - {each}")));
     }
     if let Some(text) = research(task, &key).filter(|_| !task.is("finished")) {
@@ -82,10 +84,13 @@ pub fn brief(repo: &Repo, book: &Value, task: &Value) -> Result<String> {
         lines.push("It is made in stages, from large to small:".into());
         lines.extend(how.stages.iter().map(|(name, what)| format!("  {name}: {what}")));
         lines.push(format!(
-            "  NOW: {}. Leave what belongs to a later stage alone, as it would be made on something that still changes. Hand in as soon as this stage is right. \
-             The judge says what comes next, and sends it back if you did more than this stage.",
+            "  NOW: {}. Leave later stages alone: they would be made on something that still changes. Hand in as soon as this stage is right; \
+             the judge says what comes next, and sends back more than this stage.",
             stage.to_uppercase()
         ));
+        if task.is("named") {
+            lines.push(format!("The judge passed the last stage and named: {}", task.str("named")));
+        }
     }
     let config = repo.config().clone();
     let checkout = repo.checkout();
@@ -99,10 +104,12 @@ pub fn brief(repo: &Repo, book: &Value, task: &Value) -> Result<String> {
         Some(checkout) if !direct.is_empty() => vec![format!("   Except {}: edit those in {}", direct.join(", "), text(checkout))],
         _ => Vec::new(),
     };
+    let judge = if how.look == "none" { "" } else { " or wait for the judge" };
     let end = [
         String::new(),
-        format!("Blocked, or cannot solve it: agent task stuck {key} \"WHY\".  Must someone else decide? agent task ask {key} \"QUESTION\"."),
-        format!("Do not start agents, commit to {}, `git stash` (the user shares it) or wait for the judge. Lost? `agent task` in your copy.", repo.main),
+        format!("Cannot solve it: agent task stuck {key} \"WHY\".  Someone else must decide: agent task ask {key} \"QUESTION\"."),
+        format!("Do not start agents, commit to {}, `git stash` (the user shares it){judge}. Lost? `agent task` in your copy.", repo.main),
+        WAITING.into(),
     ];
     if task.is("finished") {
         let words = task.strs("words");
@@ -122,6 +129,9 @@ pub fn brief(repo: &Repo, book: &Value, task: &Value) -> Result<String> {
         lines.extend(end);
         return Ok(lines.join("\n"));
     }
+    // What the judge said last is listed below, to be fixed.
+    let listed = judged(task).map(|issues| format!("the judge said: {}", issues.join("; ")));
+    let failed: Vec<&str> = failed.into_iter().filter(|why| Some(*why) != listed.as_deref()).collect();
     if !failed.is_empty() {
         lines.push(String::new());
         lines.push("Earlier tries failed. Do not repeat them:".into());
@@ -138,10 +148,7 @@ pub fn brief(repo: &Repo, book: &Value, task: &Value) -> Result<String> {
         lines.push("The work was handed in, but it could not land. Your copy has all of it. Solve this:".into());
         lines.push(format!("  {}", why.replace('\n', "\n  ")));
     }
-    let issues: Vec<&str> = match task.list("issues").last() {
-        Some(latest) => latest.as_array().map_or(&[][..], Vec::as_slice).iter().filter_map(Value::as_str).collect(),
-        None => task.strs("still"),
-    };
+    let issues: Vec<&str> = judged(task).unwrap_or_else(|| task.strs("still"));
     if task.is("issues") || task.is("still") {
         lines.push(if staged { "The judge named what is most wrong now. Fix these, the first one first, and nothing smaller:" } else { "The judge listed these. Fix every one:" }.into());
         lines.extend(issues.iter().enumerate().map(|(number, issue)| format!("  {}. {issue}", number + 1)));
@@ -190,60 +197,76 @@ pub fn brief(repo: &Repo, book: &Value, task: &Value) -> Result<String> {
         lines.push(format!("The new approach: {}", now_try.str("why")));
     }
     lines.push(String::new());
-    lines.push(format!("1. Work in your own copy: cd {quoted}"));
+    lines.push(format!("1. Your own copy: cd {quoted}"));
     lines.extend(live.iter().map(|each| {
-        format!("{each}. The proof includes them.\n   Name each one: agent task done {key} \"WHAT CHANGED\" FILE...   Did others change some there too? Add --others. Edits from before your task stay out by themselves.")
+        format!("{each}. The proof includes them.\n   Name each one: agent task done {key} \"WHAT CHANGED\" FILE...   Others changed some there too? Add --others. Older edits stay out by themselves.")
     }));
     lines.push(format!(
-        "   Scratch files: only in {}, deleted when you hand in or stop. Never copy the project or its builds.",
+        "   Scratch files only in {}, deleted at `done` or `stuck`. Never copy the project or its builds.",
         text(&repo.scratch(task.text("slot")))
     ));
-    lines.push("   Test only what you changed, never the whole project, with quick builds (optimized is for releases). No measurement that keeps others from building.".into());
+    // Speed is shown by the whole, before and after.
+    let tested = if how.name == "speed" { "Measure the whole once before and once after, between them only what you changed," } else { "Test only what you changed, never the whole project," };
+    lines.push(format!("   {tested} with quick builds (optimized: releases only). No measurement that keeps others from building."));
     if task.is("proof") {
         lines.push(format!("2. See the problem first: agent task proof {key}      ({})", short(task.str("proof"), 120)));
         if task.is("issues") || task.is("still") {
             lines.push(format!("   Does it not show what the judge listed? Then give one that does: agent task proof {key} \"COMMAND\""));
         }
     } else {
-        let pictures = if staged || !config.seen.is_empty() { ", and prints the paths of the pictures it makes:" } else { ":" };
+        // How work in stages is done says itself that the proof prints them.
+        let pictures = if !staged && !config.seen.is_empty() { ", and prints the paths of the pictures it makes:" } else { ":" };
         lines.push(format!("2. Choose a command that shows the result where the user would see it{pictures}"));
         lines.push(format!("   agent task proof {key} \"COMMAND\""));
     }
     let usual = usual_seconds(repo)?;
     let limit = if config.check.is_empty() { 0.0 } else { 60.0 * config.timeout_minutes as f64 };
     let minutes = if usual != 0.0 { usual } else { limit } / 60.0;
+    let words = how.result == "words";
+    // Speed work says this itself, and a result in words has no faults to repair.
     let how_far = if staged {
-        "Run the proof again after each change."
+        " Run the proof again after each round of changes."
+    } else if words || how.name == "speed" {
+        ""
     } else {
-        "Get the full list of faults from ONE run, repair them all, each tried alone with the smallest command that shows it, and run the whole only once more at the end."
+        " Get every fault from ONE run, repair them all, try each alone with the smallest command that shows it, then run the whole once more."
     };
-    lines.push(format!("3. Do all the user asked, in depth, and nothing else. {how_far}"));
-    if !staged {
-        lines.push("   Before `done`, check the result against every sentence above: one thing missing or not shown sends it all back.".into());
+    let all = if staged { "Do all the user asked that belongs to this stage" } else { "Do all the user asked" };
+    lines.push(format!("3. {all}, in depth, and nothing else.{how_far}"));
+    // Where nobody looks, nothing is sent back.
+    if !staged && how.look != "none" {
+        lines.push("   Before `done`, check it against every sentence above: one thing missing or not shown sends it all back.".into());
     }
     let goes = if look_first(task) {
-        "hands it in. The judge looks before anything is built".to_string()
+        "hands it in; the judge looks before any build".to_string()
     } else if config.queue {
         format!("hands it in. A builder checks it and puts it on {}", repo.main)
     } else {
         format!("runs the checks and puts it on {}", repo.main)
     };
-    lines.push(format!("4. agent task done {key} \"WHAT CHANGED\"      {goes}"));
+    let what = if words { "THE RESULT" } else { "WHAT CHANGED" };
+    lines.push(format!("4. agent task done {key} \"{what}\"      {goes}"));
     if minutes > 1.5 && !config.queue && !look_first(task) {
         let takes = if usual != 0.0 { "takes about" } else { "may take up to" };
-        lines.push(format!("   It {takes} {minutes:.0} min, and several times that while others are landing. Never stop it. Run it in the background if you can."));
+        lines.push(format!("   It {takes} {minutes:.0} min, and several times that while others are landing. Never stop it."));
     }
     lines.extend(end);
     Ok(lines.join("\n"))
 }
 
+/// The list of the judge's last no.
+fn judged(task: &Value) -> Option<Vec<&str>> {
+    task.list("issues").last().map(|latest| latest.as_array().map_or(&[][..], Vec::as_slice).iter().filter_map(Value::as_str).collect())
+}
+
 /// How the user wants everything done. Whoever does the work or judges it has to see that, not only the manager.
-fn wishes(book: &Value) -> Vec<String> {
-    if !book.is("always") {
+fn wishes(book: &Value, task: &Value) -> Vec<String> {
+    let wished = for_task(book, task);
+    if wished.is_empty() {
         return Vec::new();
     }
-    let first = "The user wants this in ALL work here. It counts above every document of the project. What is only about managers, models or reports is not for you:";
-    std::iter::once(first.to_string()).chain(book.strs("always").iter().map(|each| format!("  - {each}"))).collect()
+    let first = format!("The user always wants this, above every project document{}:", unsorted(book));
+    std::iter::once(first).chain(wished.iter().map(|each| format!("  - {each}"))).collect()
 }
 
 /// Whether the judge sees it before it is built. A look costs a minute, and a build that is then rejected costs everyone.

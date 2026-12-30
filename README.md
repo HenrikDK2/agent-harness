@@ -15,6 +15,8 @@ Then tell any agent:
 
 > Run `agent task` and do what it prints. I want ...
 
+In T3 Code, the first `agent task` adds a second Claude entry to T3's settings, "Claude worker", which gives workers fewer tools and so starts them with fewer tokens. It is added once: switch it off or delete it there, and it stays that way.
+
 ## To stop using it in a project
 
 First close the agents working on it and run `agent task pause "stopping"`. Then, in the project's folder:

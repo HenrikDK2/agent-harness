@@ -243,6 +243,75 @@ class Manager(TaskCase):
         self.task("done", "1", "Changed", cwd=self.env_cache() / "1", who="w1")
         self.assertIn("No windows on my screen", self.task("judge", who="j"))
 
+    def test_a_standing_wish_goes_to_those_it_is_marked_for(self):
+        self.assertIn("pass on in the words", self.task("always", "Say it shortly", who="lead"))
+        self.book(lambda book: self.assertNotIn("always_for", book))  # A list as it was before there were marks.
+        self.task("always", "Ask before you delete", "--for", "manager-only", who="lead")
+        self.task("always", "Warm colours", "--for", "looked-at-work", who="lead")
+        self.write("wish.png", "wanted", self.repo.parent)
+        self.task("add", "Change a")
+        self.task("add", "Make b look so", "--like", str(self.repo.parent / "wish.png"))
+        plain, looked = self.task("start", "1", who="w1"), self.task("start", "2", who="w2")
+        for said, colours in ((plain, False), (looked, True)):
+            self.assertIn("Say it shortly", said)
+            self.assertEqual("Warm colours" in said, colours, said)
+            self.assertNotIn("Ask before you delete", said)
+            self.assertNotIn("is not for you", said)  # The manager has sorted them.
+        slot = self.env_cache() / "1"
+        self.write("a.txt", "new\n", slot)
+        self.task("done", "1", "Changed", cwd=slot, who="w1")
+        self.write("b.txt", "new\n", self.env_cache() / "2")
+        self.task("done", "2", "Changed", cwd=self.env_cache() / "2", who="w2")
+        judged = self.task("judge", who="j")  # Two tasks, and only one of them is looked at.
+        self.assertEqual(judged.count("Say it shortly"), 1, judged)
+        self.assertIn("Only for task 2, as that is looked at:\n  - Warm colours", judged)
+        self.assertNotIn("Ask before you delete", judged)
+        screen = self.task(who="lead")
+        for part in ("- Say it shortly\n", "- Ask before you delete  [manager-only]", "- Warm colours  [looked-at-work]", "a mark says otherwise"):
+            self.assertIn(part, screen)
+
+    def test_a_wish_gets_its_mark_by_number_and_is_never_lost(self):
+        self.task("always", "One", who="lead")
+        self.task("always", "Two", who="lead")
+        self.assertIn("is not for you", self.task("add", "Change a") and self.task("start", "1", who="w1"))
+        self.assertIn("2. Two  [manager-only]", self.task("always", "2", "--for", "manager-only"))
+        self.assertIn("2. Two  [manager-only]", self.task("always", "Two"))  # Said again, it keeps its mark.
+        self.assertIn("Which one", self.task("always", "3", "--for", "manager-only", code=1))
+        self.assertIn("--for is", self.task("always", "2", "--for", "me", code=1))
+        self.assertIn("Which wish", self.task("always", "--for", "all-work", code=1))
+        self.assertEqual("1. One\n2. Two", self.task("always", "2", "--for", "all-work").strip())
+        self.task("always", "1", "--for", "manager-only")
+        self.assertEqual("1. Two", self.task("always", "--drop", "1").strip())
+        self.assertIn("1. Two\n2. One\nNot for all work?", self.task("always", "One"))  # A dropped wish leaves no mark behind.
+        self.assertEqual(self.book()["always"], ["Two", "One"])
+
+    def test_a_wish_for_the_manager_asks_no_photo_of_a_worker(self):
+        self.write("wish.png", "wanted", self.repo.parent)
+        picture = str(self.repo.parent / "wish.png")
+        self.task("always", "All looks like a photo", "--for", "manager-only", who="lead")
+        self.task("add", "Draw a stone", "--as", "art", "--like", picture)
+        self.task("always", "1", "--for", "all-work", who="lead")
+        self.assertIn("PHOTO", self.task("add", "Draw a tree", "--as", "art", "--like", picture, code=1))
+
+    def test_the_start_text_says_each_thing_once(self):
+        self.task("add", "Make a faster", "--as", "speed")
+        self.task("add", "Why is b so", "--as", "answer")
+        speed, answer = self.task("start", "1", who="w1"), self.task("start", "2", who="w2")
+        for said in (speed, answer):
+            self.assertNotIn("from ONE run, repair", said)  # Speed work says it itself, and an answer repairs nothing.
+            self.assertIn("Wait in the same call, up to 10 minutes", said)
+        self.assertIn('agent task done 2 "THE RESULT"', answer)
+        slot = self.env_cache() / "1"
+        self.write("a.txt", "new\n", slot)
+        self.task("proof", "1", "cat a.txt", cwd=slot, who="w1")
+        self.task("done", "1", "Faster", cwd=slot, who="w1")
+        self.task("done", "2", "Because", cwd=self.env_cache() / "2", who="w2")
+        judged = self.task("judge", who="j")
+        self.assertNotIn("NO FILE WAS CHANGED", judged)  # An answer is meant to change none.
+        self.task("judge", "1", "no", "Still slow", "--checked", "the output and the change", who="j")
+        again = self.task("start", "1", who="w3")
+        self.assertEqual(again.count("Still slow"), 1, again)
+
     def test_nobody_gives_up_after_a_minute(self):
         self.task("add", "Change a")
         self.task(who="lead")

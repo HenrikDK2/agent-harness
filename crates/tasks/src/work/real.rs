@@ -10,15 +10,17 @@ use std::path::{Path, PathBuf};
 use super::checks::{keep_pictures, IMAGE};
 use super::repo::{find, path as named, sha1, text, Fields, Repo, unjudged_plan};
 use super::web;
+use super::wishes::for_task;
 use super::workflows::flow;
 use super::{stop, Args, Caller, Error, Result};
 
 pub const WANT_PHOTO: &str = "This has to look real, so it needs a real PHOTO of such a thing, not a drawing, a render or our own picture. Search the web for one, close, in daylight, \
 of ONE thing, open it, and give its address: --photo URL. A picture that the user sent and wants matched: --like PATH. Flat by nature, as an icon or a map: --flat --like PATH";
 
-pub fn wants_real(book: &Value) -> bool {
+/// Only a wish that this task's worker gets can ask it of the task.
+pub fn wants_real(book: &Value, task: &Value) -> bool {
     let Ok(real) = Regex::new(r"(?i)photo-?\s?real|like (?:a |real )?photo") else { return false };
-    book.strs("always").iter().any(|each| real.is_match(each))
+    for_task(book, task).iter().any(|each| real.is_match(each))
 }
 
 fn content(file: &Path) -> Result<String> {
@@ -152,7 +154,7 @@ fn matchable(book: &Value, file: &Path) -> Result<bool> {
 pub fn given(repo: &Repo, book: &Value, task: &mut Value, args: &Args, words: &str) -> Result<Vec<String>> {
     let caller = repo.caller;
     not_to_match(book, &args.like.join(" "))?;
-    let real = flow(task).needs == "picture" && wants_real(book) && !args.flat;
+    let real = flow(task).needs == "picture" && wants_real(book, task) && !args.flat;
     // The harness's own copy of what a task has to match is that picture still. A photo's copy is not.
     let theirs: Vec<PathBuf> = book.list("tasks").iter().flat_map(matched).filter_map(|each| Path::new(each).canonicalize().ok()).collect();
     let sent = |file: &Path| file.components().any(|part| part.as_os_str() == "attachments") || theirs.iter().any(|each| each == file);
@@ -234,7 +236,7 @@ fn fetch(repo: &Repo, url: &str, name: &str) -> Result<PathBuf> {
 pub fn proves(book: &Value, task: &Value) -> Result<Vec<i64>> {
     let closed = |each: &Value| ["accepted", "dropped"].contains(&each.str("state"));
     let draws = |each: &Value| flow(each).needs == "picture" && !closed(each) && each.str("state") != "asking";
-    if !draws(task) || task.is("ordered") || book.is("standard") || !wants_real(book) {
+    if !draws(task) || task.is("ordered") || book.is("standard") || !wants_real(book, task) {
         return Ok(Vec::new());
     }
     let waits = |each: &Value| -> Result<bool> {
