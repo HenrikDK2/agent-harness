@@ -982,7 +982,7 @@ pub fn manage(repo: &Repo, args: &Args) -> Result<()> {
         book["manager"] = who.into();
         // The hooks know it by these.
         book["sessions"] = json!(["CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID"].iter().map(|name| caller.var(name)).filter(|key| !key.is_empty()).collect::<Vec<_>>());
-        if !book.is("said_open") && !crate::room::walls(caller) {
+        if !book.is("said_open") && !crate::room::walls() {
             book["said_open"] = true.into();
             said.push("This computer cannot close off the main checkout and the screen: agents' commands run without those walls.".into());
         }

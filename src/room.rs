@@ -195,7 +195,7 @@ fn walls_note(folder: &Path) -> PathBuf {
 
 /// Whether this computer can make the room at all. Some clouds allow no namespaces, and there commands run without it:
 /// never stop all agents.
-fn walls() -> bool {
+pub fn walls() -> bool {
     let folder = set("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|folder| folder.is_dir()).unwrap_or_else(own_caches);
     let note = walls_note(&folder);
     let boot = text("/proc/sys/kernel/random/boot_id").trim().to_string();
