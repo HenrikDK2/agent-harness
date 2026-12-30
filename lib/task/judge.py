@@ -8,6 +8,7 @@ from copies import tail
 from real import shown as pictures_of
 from repo import FOLLOW, PAGE, git, beside, DEAREST, Stop, event, find, first_in_line, me, model, now, short, unopened
 from results import page
+import titles
 from workflows import flow, kind
 
 
@@ -23,6 +24,8 @@ def judge(repo, args):
         waiting = (fresh or waiting)[:5]
         for task in waiting:
             task.update(looked=len(task["tries"]), looked_by=me(book))
+        if waiting:
+            titles.take(book, [task["id"] for task in waiting], f"#{waiting[0]['id']} judge", judge=True)
     if not waiting:
         print("Nothing to judge. Stop.")
         return
