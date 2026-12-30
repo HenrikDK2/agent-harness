@@ -9,6 +9,26 @@ from task_case import TaskCase
 
 
 class Manager(TaskCase):
+    def test_the_dearest_model_only_after_a_middle_one_failed(self):
+        def start(key, who, name, code=0):
+            session = f"{who}-0000-0000"
+            note = self.repo.parent / f".claude/projects/app/{session}.jsonl"
+            note.parent.mkdir(parents=True, exist_ok=True)
+            note.write_text(f'{{"message":{{"model":"{name}"}}}}\n')
+            self.env["CLAUDE_CODE_SESSION_ID"] = session
+            return self.task("start", str(key), who=who, code=code)
+        self.env.pop("CODEX_THREAD_ID", None)
+        self.task("add", "Change a", "Change b")
+        self.task(who="lead")
+        self.assertIn("middle model", start(1, "w1", "claude-opus-5-6", code=1))
+        self.assertEqual(self.one()["tries"], [])
+        for who in ("w2", "w3"):  # Once can be an excuse.
+            self.assertIn("middle model", start(1, "w1", "gpt-6.3-astra", code=1))
+            start(1, who, "claude-sonnet-5-6")
+            self.task("stuck", "1", "It does not work", who=who, cwd=self.env_cache() / str(self.one()["slot"]))
+        self.assertNotIn("middle model", start(1, "w1", "claude-opus-5-6", code=1))  # Only a reason is missing now.
+        start(2, "lead", "claude-opus-5-6")  # Who works alone is not held up.
+
     def test_a_new_manager_needs_no_explanation(self):
         self.task("goal", "A shop that sells", who="old")
         self.task("always", "Never push", who="old")

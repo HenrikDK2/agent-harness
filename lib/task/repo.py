@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 from shlex import quote
 import shutil
 import subprocess
@@ -329,6 +330,21 @@ def event(book, kind, **more):
 def me(book):
     """This agent's own ID where the app gives one. Empty when unknown, or when all agents share one."""
     return "" if book.get("shared") else os.environ.get("T3CODE_THREAD_ID", "")
+
+
+DEAREST = re.compile(r"opus|fable|astra", re.I)  # The strongest model of each provider. It costs many times what the middle one does.
+
+
+def model():
+    """The model that runs this command, from the notes its own app keeps. Empty when unknown."""
+    found = []
+    for variable, places in (("CLAUDE_CODE_SESSION_ID", ".claude/projects/*/{}.jsonl"), ("CODEX_THREAD_ID", ".codex/sessions/*/*/*/*{}.jsonl")):
+        if re.fullmatch(r"[\w-]{8,}", key := os.environ.get(variable, "")):
+            found += Path.home().glob(places.format(key))
+    with contextlib.suppress(OSError):
+        if found and (named := re.findall(rb'"model":"([a-z][^"]*)"', max(found, key=lambda file: file.stat().st_mtime).read_bytes())):
+            return named[-1].decode()
+    return ""
 
 
 def repairing(book, task):

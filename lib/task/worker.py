@@ -10,7 +10,7 @@ from builder import hand_in
 from checks import keep_pictures, rewritten, stop_orphan, take_proof, tell_made, usual_seconds
 from copies import ignored, last_sign, origin, own_branch, prepare, release, set_apart, settle, tidy, with_live_files
 from landing import blobs, bring_in_main, commit_copy, finish, heard, land, landed, live_edits, live_files, unnamed
-from repo import Stop, ago, dirty, event, failures, find, git, git_file, git_in, me, names, new_task, now, short, waits_for, words_from
+from repo import DEAREST, Stop, ago, dirty, event, failures, find, git, git_file, git_in, me, model, names, new_task, now, short, waits_for, words_from
 from results import page
 from workflows import flow, kind, thin
 
@@ -186,7 +186,7 @@ def start(repo, args):
 
 def begin(book, task, args):
     task.update(state="running", seen=now(), sent=0, proven=bool(task.get("finished") and task.get("proven")), read=len(task["words"]), shaky=bool(task.get("finished") and task.get("shaky")))
-    task["tries"].append({"who": me(book), "at": now(), "why": args.why or ""})
+    task["tries"].append({"who": me(book), "at": now(), "why": args.why or "", "model": model()})
     brief_words = lambda words: " The user answered: ".join(short(each, 200) for each in words.split("\nThe user answered: "))
     task["built_on"] = [f"{part['id']}: {' / '.join(brief_words(words) for words in [part['words'][0], *part['words'][1:][-4:]])} "
                         + (f"(DROPPED by the user, so leave it out: {short(part['dropped'], 200)})" if part["state"] == "dropped"
@@ -207,6 +207,9 @@ def may_start(repo, book, task, failed, args):
         raise Stop(f"Nobody chose yet how task {key} is worked on. The manager does that: agent task as")
     if thin(task):
         raise Stop(f"Task {key} has no brief yet, so a worker would have to guess. The manager writes it first: agent task brief {key}")
+    if too_dear(book, task):
+        raise Stop(f"You are {model()}, and no middle model tried task {key} for real yet. Do not work on it. Report exactly this and stop: "
+                   f"start task {key} again with a middle model (Sonnet, Terra, Sol, Neon), or a small one (Haiku, Luna, Helium) if it is simple.")
     if len(failed) < 2 or task.get("finished"):
         return
     listed = "\n".join(f"  {short(why, 300)}" for why in failed)
@@ -216,6 +219,15 @@ def may_start(repo, book, task, failed, args):
     if not re.search(r"\w", args.why or ""):
         raise Stop(f"Task {key} failed {len(failed)} times:\n{listed}\nSay why, and what will be different: "
                    f'agent task start {key} --why "..."')
+
+
+def too_dear(book, task):
+    """Managers take the strongest model for everything, whatever they are told. It gets a task only after a middle one was turned down, or gave up twice.
+    Someone who works alone, or whose app gives no names, is not held up."""
+    if not DEAREST.search(model()) or not me(book) or book.get("manager", me(book)) == me(book):
+        return False
+    tried = [each["failed"] for each in task["tries"] if each.get("failed") and each.get("model") and not DEAREST.search(each["model"])]
+    return sum(2 if re.match("the (judge|user) said", why) else 1 for why in tried) < 2
 
 
 def locked(book, task):

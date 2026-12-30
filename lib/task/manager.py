@@ -362,6 +362,7 @@ def manage(repo, args):
             if own and not repo.worker_slot:
                 print("\nYou did not start this task, but a helper of yours did? Then all of you share one ID. Say so once: agent task init --shared")
             return
+        book["manager"] = me(book)
         if repo.known:
             improve(repo, book)
         for task in [each for each in book["tasks"] if each["state"] == "held"]:
@@ -420,7 +421,7 @@ def next_steps(repo, book):
                   f"     Do what this prints: cd {folder} && agent task judge"]
     elif by("judging"):
         many = len(by("judging")) > 5  # A judge gets five at a time.
-        steps += [f"{len(by('judging'))} waiting for the judge. Send this to {'two judges, the one you have and' if many else 'the judge you have, or to'} a new one (a model at least as good as the worker's, medium effort, another "
+        steps += [f"{len(by('judging'))} waiting for the judge. Send this to {'two judges, the one you have and' if many else 'the judge you have, or to'} a new one (a middle model such as Sonnet or Terra, medium effort, another "
                   f"provider than the workers, new after 20 tasks):\n     Do what this prints: cd {folder} && agent task judge"]
     fresh = [task for task in by("accepted") if not task.get("told")]
     found, made = [task for task in fresh if flow(task)["result"] == "words"], [task for task in fresh if flow(task)["result"] != "words"]
@@ -464,7 +465,7 @@ def next_steps(repo, book):
     if starting := silent + ready[:free]:
         steps += ["Start a new worker for each task. Its whole message: `Do what this prints: ...`\n"
                   "     Choose model and effort yourself, by how hard this one task really is and never by its kind: the cheapest that can do it. Deleting, moving, running, a simple edit: the provider's cheapest, low effort. "
-                  "Normal code: one step up. More only for what is really hard, or must match a picture. It failed? One step up from the last.\n" + "\n".join(start_line(task, folder) for task in starting)
+                  "Normal code: one step up. It failed? First remove the cause: no brief, blocked, too large. Only then one step up. Opus and Astra are refused until a middle model failed for real.\n" + "\n".join(start_line(task, folder) for task in starting)
                   + "\n     Two get in each other's way? Start one, and: agent task after ID OTHER  (ID waits for OTHER)"
                   + (f"\n     {len(ready) - free} more wait for a free place." if len(ready) > free else "")
                   + ("\n     Start them yourself. A large system without small tasks? Then let a lead split it: an agent that adds the tasks and ends. None stays to pass "
@@ -501,7 +502,7 @@ def start_line(task, folder):
     again = now() - task.get("sent", 0) < JUST_ASKED
     task["sent"] = task["sent"] if again else now()
     return ((f"     Task {task['id']} failed {tries} times. Work out why first: agent task show {task['id']}\n" if hard else "")
-            + f"     Task {task['id']} ({kind(task)}){', strongest model, another provider than before' if hard else ''}"
+            + f"     Task {task['id']} ({kind(task)}){', another provider than before' if hard else ''}"
             + (". The worker that made it is still there? Send it to that one, as it knows the work" if knows else "")
             + (", asked for before, so skip it if already started" if again else "") + f": {short(task['words'][0], 80)}\n"
             f"       Do what this prints: cd {folder} && agent task start {task['id']}" + (' --why "..."' if hard else ""))
