@@ -73,7 +73,9 @@ pub fn hand_in(repo: &Repo, task: &mut Value, path: &Path, message: &str, left: 
         }
         let rules: BTreeSet<String> = checks::checking_files(repo, &files)?.into_iter().collect();
         more = json!({"see": format!("git diff {}...{branch}", repo.main), "after": shown, "message": message, "empty": false,
-                      "saw": landing::blobs(caller, path, &seen)?, "check_changed": rules});
+                      "saw": landing::blobs(caller, path, &seen)?, "check_changed": rules,
+                      // Where it was handed in from, to see later whether the worker went on there.
+                      "copy": [task.text("slot"), tip, super::claim::last_try(task)["at"]]});
     }
     let mut fields = json!({"finished": message, "left": &left[..left.len().min(20)], "queued": repo::now(), "sent_back": ""});
     if let (Some(fields), Some(more)) = (fields.as_object_mut(), more.as_object()) {
