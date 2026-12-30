@@ -190,7 +190,8 @@ pub fn report(caller: &Caller, result: Result<()>) -> i32 {
 }
 
 // Rust runs no cleanup when a signal ends the process. So SIGTERM and SIGHUP are only noted here, and
-// whoever waits also polls `signal_fd`, then returns `stopped()?`, which cleans up on the way out.
+// whoever waits also polls `signal_fd`, then returns `stopped()?`, which cleans up on the way out. It says so
+// once, like Python's exception: what cleans up runs git too, and must not be stopped by the same signal.
 static SIGNAL: AtomicI32 = AtomicI32::new(0);
 static SIGNAL_PIPE: [AtomicI32; 2] = [AtomicI32::new(-1), AtomicI32::new(-1)];
 
@@ -220,9 +221,13 @@ pub fn signal_fd() -> RawFd {
 }
 
 pub fn stopped() -> Result<()> {
-    match SIGNAL.load(Ordering::SeqCst) {
+    match SIGNAL.swap(0, Ordering::SeqCst) {
         0 => Ok(()),
-        number => Err(Error::Stopped(number)),
+        number => {
+            let mut bytes = [0u8; 16];
+            unsafe { libc::read(signal_fd(), bytes.as_mut_ptr().cast(), bytes.len()) };
+            Err(Error::Stopped(number))
+        }
     }
 }
 
