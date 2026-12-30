@@ -143,7 +143,8 @@ case $cmd in
                 *[!A-Za-z0-9_]ag[!A-Za-z0-9_]* | *[!A-Za-z0-9_]ack[!A-Za-z0-9_]* | *[!A-Za-z0-9_]cat[!A-Za-z0-9_]* | \
                 *[!A-Za-z0-9_]head[!A-Za-z0-9_]* | *[!A-Za-z0-9_]tail[!A-Za-z0-9_]* | *[!A-Za-z0-9_]nl[!A-Za-z0-9_]* | \
                 *[!A-Za-z0-9_]bat[!A-Za-z0-9_]* | *[!A-Za-z0-9_]batcat[!A-Za-z0-9_]* | *[!A-Za-z0-9_]sed[!A-Za-z0-9_]* | \
-                *[!A-Za-z0-9_]gsed[!A-Za-z0-9_]* | *[!A-Za-z0-9_]python[!A-Za-z0-9_]* | *[!A-Za-z0-9_]python3[!A-Za-z0-9_]*) ;;
+                *[!A-Za-z0-9_]gsed[!A-Za-z0-9_]* | *[!A-Za-z0-9_]python[!A-Za-z0-9_]* | *[!A-Za-z0-9_]python3[!A-Za-z0-9_]* | \
+                *[!A-Za-z0-9_]git[!A-Za-z0-9_]* | *[!A-Za-z0-9_]rm[!A-Za-z0-9_]* | *'\n'rm[!A-Za-z0-9_]* | *'\n'git[!A-Za-z0-9_]* | */agent-harness/* | *'"Edit"'* | *'"Write"'* | *'"NotebookEdit"'*) ;;
                 *) exit 0 ;;
             esac
             printf '%s\n' "$input" | python3 -ISB "$root/lib/harness.py" guard

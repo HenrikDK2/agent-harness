@@ -7,10 +7,11 @@ import re
 from shlex import quote
 
 from builder import hand_in
-from checks import keep_pictures, rewritten, stop_orphan, take_proof, tell_made, usual_seconds
+from checks import LONG, keep_pictures, last_proof, rewritten, same_again, stop_orphan, take_proof, tell_made, usual_seconds
 from copies import ignored, last_sign, origin, own_branch, prepare, release, set_apart, settle, tidy, with_live_files
 from landing import blobs, bring_in_main, commit_copy, finish, heard, land, landed, live_edits, live_files, unnamed
-from repo import DEAREST, Stop, ago, dirty, event, failures, find, git, git_file, git_in, me, model, names, new_task, now, short, unopened, waits_for, words_from
+from real import not_to_match, shown as pictures_of
+from repo import beside, DEAREST, Stop, ago, dirty, event, failures, find, git, git_file, git_in, me, model, names, new_task, now, short, unopened, waits_for, words_from
 from results import page
 import outlive
 import usage
@@ -35,7 +36,10 @@ def brief(repo, book, task):
         lines += ["Its parts, or what it waited for. What the user said there counts here too. Do only what is still missing:"] + [f"  {part}" for part in task["built_on"]]
     if task.get("reference"):
         lines += ["What it should look like. Open it first: " + " ".join(task["reference"])]
+    lines += pictures_of(task)
     how = flow(task)
+    if how["stages"] and (others := beside(book, task)):
+        lines += ["What the judges accepted here last. Yours has to look as if the same hand made it for the same place, so open these too: " + " ".join(others)]
     if how["work"]:
         lines += ["", f"How to do this, as it is {how['name']} work:"] + [f"  - {each}" for each in how["work"]]
     if how["stages"]:
@@ -89,10 +93,11 @@ def brief(repo, book, task):
         if task["issues"] or task.get("still"):
             lines += [f'   Does it not show what the judge listed? Then give one that does: agent task proof {key} "COMMAND"']
     else:
-        lines += ["2. Choose a command that shows the result where the user would see it" + (", and prints the paths of the pictures it makes:" if look_first(task) else ":"),
+        lines += ["2. Choose a command that shows the result where the user would see it" + (", and prints the paths of the pictures it makes:" if how["stages"] or repo.config["seen"] else ":"),
                   f'   agent task proof {key} "COMMAND"']
     minutes = (usual_seconds(repo) or 60 * repo.config["timeout_minutes"] * bool(repo.config["check"])) / 60
-    lines += ["3. Do all of what the user asked for, in depth, and nothing else. Run the proof again after each change.",
+    lines += ["3. Do all of what the user asked for, in depth, and nothing else. " + ("Run the proof again after each change." if how["stages"] else
+              "Get the complete list of what is wrong from ONE run. Then repair all of it, each thing tried alone with the smallest command that shows it. The whole runs once more at the end, not after each repair."),
               *([] if how["stages"] else ["   Before `done`, hold the result against every sentence above, as the judge will. One thing missing or not shown sends all of it back."]),
               f'4. agent task done {key} "WHAT CHANGED"      ' + ("hands it in. The judge looks before anything is built" if look_first(task) else
                                                                   f"hands it in. A builder checks it and puts it on {repo.main}" if repo.config["queue"] else
@@ -108,8 +113,9 @@ def wishes(book):
 
 
 def look_first(task):
-    """Whether the judge sees it before it is built. A look costs a minute, and a build that is then rejected costs everyone."""
-    return flow(task)["look"] == "first" and not task.get("passed")
+    """Whether the judge sees it before it is built. A look costs a minute, and a build that is then rejected costs everyone.
+    What repairs the check is shown right by the check itself, and all others wait for it."""
+    return flow(task)["look"] == "first" and not task.get("passed") and not task.get("fault")
 
 
 def landed_unseen(repo, book, task):
@@ -284,14 +290,32 @@ def mine(repo, book, key):
     return task
 
 
+def once(repo, args):
+    """A long run gives the whole list at the start, and shows at the end that all of it is right. For what lies between it is a waste, and no worker keeps to that by itself."""
+    with repo.book() as book:
+        task = find(book, args.id)
+        if task["state"] != "running" or not task["proof"] or args.command not in (None, task["proof"]) or outlive.pending(repo, task["id"]):
+            return False
+        mine(repo, book, args.id)
+    last, path = last_proof(repo, task), repo.slot(task["slot"])
+    if task["before"] is not None and (same := same_again(repo, task, path)):
+        print(f"Nothing changed since the last run, so it was not run again. It took {same['seconds']:.0f} s and said:\nexit {same['shown']['code']}\n{same['shown']['text']}")
+        return True
+    if last and last["seconds"] >= LONG and task["tries"][-1].get("full") and not flow(task)["stages"]:
+        raise Stop(f"Not run. The whole run takes {last['seconds'] / 60:.0f} min, and this try had its one. Work through ALL that it listed first, each thing tried alone with the smallest command that shows it (one test, one crate, one page). "
+                   f"Its list is still here: {repo.home / 'logs' / str(task['id'])}-now.log and -before.log. All of it right? Then agent task done {args.id} \"WHAT CHANGED\", which runs the whole once more by itself.")
+    return False
+
+
 def proof(repo, args):
-    if not args.here and outlive.attend(repo, args):
+    if not args.here and (once(repo, args) or outlive.attend(repo, args)):
         return
     with repo.book() as book:
         task = find(book, args.id)
         running = task["state"] == "running"
         if running:
             mine(repo, book, args.id)
+        not_to_match(book, args.command)
         if args.command and args.command != task["proof"]:
             if task["state"] in ("judging", "accepted"):
                 raise Stop(f"Task {task['id']} is {task['state']}. Its proof cannot change now.")
@@ -318,6 +342,8 @@ def proof(repo, args):
         if running and (wrote := rewritten(folder, before)):
             print(f"The proof rewrote {', '.join(wrote[:20])}. Your files are as before, the new versions are in {set_apart(repo, task, folder, wrote)}")
     with repo.book() as book:
+        if running and not first and last_proof(repo, task).get("seconds", 0) >= LONG:
+            find(book, args.id)["tries"][-1]["full"] = True
         find(book, args.id).update(proven=not shown["code"], shown={"pictures": shown["pictures"], "at": now()}, **({"before": shown} if first else {}))
     print(("BEFORE" if first else "NOW") + f"  exit {shown['code']}  in {folder}\n{shown['text']}" + (tell_made(repo, task) if running else ""))
     if shown["pictures"]:
@@ -344,10 +370,12 @@ def done(repo, args):
         task = mine(repo, book, args.id)
     if new := heard(repo, task):
         raise Stop(new)
+    if outlive.pending(repo, task["id"]):  # It takes out of the copy what was changed while it ran, and only what it said tells that.
+        raise Stop(f"Your proof still runs, or you have not read what it said. This waits for it and shows it: agent task proof {args.id}   Then `done` again.")
     key, path, task["called"] = task["id"], repo.slot(task["slot"]), args.id
-    if look_first(task) and not task["proof"]:
+    if look_first(task) and flow(task)["stages"] and not task["proof"]:
         raise Stop(f'The judge has to see it. Give a command that makes pictures of it and prints their paths: agent task proof {args.id} "COMMAND"')
-    if (repo.config["queue"] or look_first(task)) and task["proof"] and not task.get("proven"):  # It would stop the others in the same build.
+    if (repo.config["queue"] and not look_first(task) or flow(task)["stages"] and look_first(task)) and task["proof"] and not task.get("proven"):  # It would stop the others in the same build.
         raise Stop(f"The proof has not succeeded in your copy yet. Run it, then `done` again: agent task proof {args.id}")
     ours = task.get("shown") or {"pictures": [], "at": 0}
     if unseen := unopened(task.get("reference", [])[-6:]) + unopened(ours["pictures"], ours["at"]):
@@ -370,7 +398,12 @@ def done(repo, args):
         own_branch(repo, task, path, strict=True)
         not_ignored(repo, task, path)
         commit_copy(repo, task, path, message)
-        if look_first(task) and hand_in(repo, task, path, message, left, live, look=True):
+        seen = blobs(path, [name for name in names("diff", "--name-only", f"{repo.main}...HEAD", cwd=path) if repo.people_see(name)])
+        if task.get("passed") and seen != task.get("saw", seen):  # Changed after the judges said yes.
+            with repo.book() as book:
+                find(book, key)["passed"] = task["passed"] = False
+        # No kind is a way around the judge for what people see.
+        if (look_first(task) or not task.get("passed") and (seen or any(map(repo.people_see, live)))) and hand_in(repo, task, path, message, left, live, look=True):
             print(f"Task {key} is handed in, and the judge looks at it next. Report now in two lines: the result, and everything not tested or unsure. "
                   "Then stop, but stay available: you may get the next stage, as you know the work.")
             return

@@ -21,7 +21,7 @@ class TaskCase(unittest.TestCase):
     check = "sh check.sh {files}"
 
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)  # A builder may still write its log as the test ends.
         self.addCleanup(self.tmp.cleanup)
         base = Path(self.tmp.name)
         self.repo = base / "app"
@@ -45,12 +45,15 @@ class TaskCase(unittest.TestCase):
         return self.call(["git", *args], cwd, who, code)
 
     def task(self, *args, cwd=None, who=None, code=0, stdin=None, brief=True):
-        if args[:1] == ("add",) and "--as" not in args:  # Most tests are about something else.
+        plain = args[:1] == ("add",) and "--as" not in args
+        if plain:  # Most tests are about something else, so theirs lands before the judge looks, as it was before work had kinds.
             args += ("--as", "fix")
         said = self.call([AGENT, "task", *args], cwd, who, code, stdin)
         if args[:1] == ("add",) and brief and (added := re.search(r"Added task ([\d, ]+)", said)):
             for key in added[1].split(", "):
                 self.call([AGENT, "task", "brief", key, BRIEF], cwd, who, 0)
+        if plain and "Added task" in said:
+            self.book(lambda book: [task.update(kind="plain") for task in book["tasks"] if task["words"] == [args[1]] or f" {task['id']}" in said and task.get("kind") == "fix"])
         return said
 
     def call(self, command, cwd, who, code, stdin=None):
@@ -98,4 +101,7 @@ class TaskCase(unittest.TestCase):
 
     def verdict(self, key, answer, *issues, code=0, who="j"):
         self.task("judge", who=who)
-        return self.task("judge", str(key), answer, *issues, *CHECKED, who=who, code=code)
+        said = self.task("judge", str(key), answer, *issues, *CHECKED, *(("--worst", "Nothing that anyone would mind here") if answer == "yes" else ()), who=who, code=code)
+        if "Yours is the first yes" in said:  # A picture needs two.
+            said += self.verdict(key, answer, who=f"{who}-too")
+        return said

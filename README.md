@@ -3,7 +3,7 @@
 Minimal rules, cache hygiene, and bounded lookup CLI for coding agents.
 
 - **[`AGENTS.md`](AGENTS.md)**: compact self-contained ruleset (≤ 1,000 chars) covering tool enforcement, tiered model selection (no hardcoded model names), cache hygiene, performance benchmarking, and engineering discipline.
-- **[`bin/agent`](bin/agent)**: bounded `files`, `read`, `find`, and `outline` (400 lines / 8,000 bytes), plus `agent harness guard` (`PreToolUse` Bash hook blocking raw `cat`/`head`/`tail`/`sed -n`/`grep`/`rg`/`git grep`/Python file readers), `agent harness check` (flags stray scratch files, `time.sleep` in tests, and newly invented env vars), and `agent harness doctor`.
+- **[`bin/agent`](bin/agent)**: bounded `files`, `read`, `find`, and `outline` (400 lines / 8,000 bytes), plus `agent harness guard` (`PreToolUse` Bash hook blocking raw `cat`/`head`/`tail`/`sed -n`/`grep`/`rg`/`git grep`/Python file readers, forced pushes, `rm -r` on wildcards, git commands that take away unsaved work, and edits outside of an agent's own copy), `agent harness check` (flags stray scratch files, `time.sleep` in tests, and newly invented env vars), and `agent harness doctor`.
 - **[`agent task`](lib/task/)**: work without supervision, in any language. See below.
 - **[`cloud-setup.sh`](cloud-setup.sh)**: installs `agent` on `PATH`, enables `agent harness guard` + compaction window in Claude Code, and inlines `AGENTS.md` into `~/.claude/CLAUDE.md`, `~/.gemini/GEMINI.md`, and `$CODEX_HOME/AGENTS.md` for turn-0 loading.
 - **[`.codex/config.toml`](.codex/config.toml)**: Codex compaction/cache window settings.
@@ -37,7 +37,7 @@ Then tell any agent, in your own words: **"Run `agent task` and do what it print
 
 | Who | Does | Cannot |
 | --- | --- | --- |
-| Lead | Writes down your words, looks into the project and turns them into a brief that agents can work with, chooses for each task the way of working that fits, starts workers, and at most every 20 minutes tells you in a few lines and pictures what is new. Never tests, so it has time for you | Count a worker's report as done |
+| Lead | Writes down your words, looks into the project and turns them into a brief that agents can work with, chooses for each task the way of working that fits, starts workers, and every 20 minutes, when anything changed, tells you in a few lines and pictures how it goes, also of work on its way: the computer gathers it. Never tests, so it has time for you | Count a worker's report as done |
 | Worker | One task in its own copy of the code. Shows the problem, fixes it, shows it again, lands it | Reach main with a new problem or a failing proof |
 | Judge | One shared agent. Holds the result against your words. Looks at what people see before it is built, stage by stage, and at the rest after it has landed, so nobody waits | Judge its own work, or raise old issues late |
 
@@ -50,21 +50,25 @@ The lead gives every task a kind, and nothing starts without one. A kind is one 
 | `plan` | A wish too large or vague for one worker: becomes a list of tasks, each with its kind | At the plan |
 | `answer` | Finding out why, whether or how, before anything is made | At the answer |
 | `small` | Anything simple, whatever it is about: deleting, moving, a typo, a setting | Never. The checks do |
-| `fix` | What should work and does not | After it landed |
-| `feature` | A command, an API, a service, a rule | After it landed |
+| `fix` | What should work and does not | Before it is built |
+| `feature` | A command, an API, a service, a rule | Before it is built |
 | `screen` | A page, an app window, a form | Before it is built: layout, use, finish |
 | `art` | A model, a texture, a drawing, a place, a motion | Before it is built: a small trial of the tools, the bare outline, then the parts, then the surface. Always beside a picture |
-| `speed` | Faster, smaller, cheaper, same result | After it landed |
-| `rework` | Other code, same behaviour | After it landed |
-| `text` | Words that people read | After it landed |
+| `speed` | Faster, smaller, cheaper, same result | Before it is built |
+| `rework` | Other code, same behaviour | Before it is built |
+| `text` | Words that people read | Before it is built |
 
 With stages, every stage gets a look of its own, and nobody can skip one. The judge names at most three issues, only of the stage it looks at. So nobody polishes details of something that has the wrong form, and reaching the next stage is progress, not a failed try. Only what the judge accepted is built and put on main.
 
 To change how a kind of work is done, edit its file. To add one, add a file.
 
+**What does not meet your standard does not get in.** Nothing lands before a judge said yes to it. List what people see, such as models, pictures and styles, as `seen` in `.agent.toml`. A change there, whatever kind of task it is, needs pictures and a yes from two judges, who do not know of each other's. In a finished picture they judge all that is in it against what you always want, not only what was changed, and "it was like that before" is no excuse. The computer puts what was accepted last beside it, and what does not look as if it belongs there is refused. Each has to name the weakest thing in it before a yes counts. Changed after the yes? Then they look again.
+
 **A short wish is enough.** "Improve build time, and test time" says little to a worker, and agents do weak work with weak directions. So nothing that is more than `small` starts on one line: the lead first writes a brief: what you want to reach, every part it covers, how it is now, how good it has to be and what must stay. The command refuses a brief that lacks a part, or that names nothing that is really in the project. Your words stay as you wrote them and count above that, and the judge holds the result against both.
 
-**Agents forget, so the computer remembers.** In Claude Code it keeps every message you write in a thread. A new one does not replace the ones before, and is no reason to drop the job at hand: that is finished first, then the next. An agent that wants to stop is shown your exact words of all that nobody called finished, and has to answer for each: done, and what is there now, or open, and what is missing. Codex can do the same, after you approve the hook there: `agent harness hooks codex`, then `/hooks`.
+**A picture can be for the mood alone.** After `agent task feel PICTURE|FOLDER`, nobody matches it.
+
+**What has to look real is held against a real photo** (`--photo URL`). Until one thing was accepted as real, nothing else that is drawn starts.
 
 **When things go wrong**
 
@@ -73,15 +77,15 @@ To change how a kind of work is done, edit its file. To add one, add a file.
 | An agent stops, crashes or loses its memory | The list is on disk. `agent task` prints where it was. After two silent hours another worker continues the same work |
 | The same thing fails twice | Demands a written reason and a new approach, and asks for a stronger model |
 | It fails four times | Refuses more tries until the missing part exists as its own task, or you choose |
-| A worker has a question | The lead decides it. Only a login, money, publishing, deleting, your own open files, or a wish that nothing tells goes to you, once and in one message. All other work continues. In Claude Code, and in Codex with the hook, a lead that asks you anything else is sent back to decide it |
-| You are away for hours | A question holds up only its own task. The lead cannot stop while there is something to decide, start or judge, and the app wakes it every half hour |
+| A worker has a question | The lead decides it. Only a login, money, publishing, deleting, your own open files, or a wish that nothing tells goes to you, once and in one message. All other work continues. |
+| You are away for hours | A question holds up only its own task. The app wakes the lead every 20 minutes |
 | You say it is still wrong | `agent task tell ID "..."` reopens it, first in line |
 | Main was already broken | Blames a change only for new problems, and adds a task to repair main |
 | Your unsaved edits are in the way | Finished work waits, tells you which files, and lands when you say that you committed them |
 | The way of working is the problem | Slow or flaky checks, conflicts, vanished workers and many rejections become a task by themselves, one at a time |
 | You open a new thread | "You are the manager" is enough. The goal, how you always want it and all work are in the list, not in a conversation |
 | Everything is done, but not your goal | Compares the project with the goal and adds what is missing |
-| You say stop | `agent task pause "..."`. Nothing new starts |
+| You say stop | `agent task pause "..."`. Nothing new starts, and the builder stops too |
 
 Settings are a few lines in `.agent.toml`. The list, logs and `results.html` are in `.git/agent/`. To turn it off, run `git rm .agent.toml` and commit, then delete `.git/agent/settings.toml` and `.git/hooks/reference-transaction`. `daily` is a larger check that `agent task` itself runs once a day in the background. No agent is needed for that, and only what it finds becomes a task. Work under `direct` folders does not wait for other work to land, and the other way round. Only `daily` checks the two together. Each worker has its own copy of the code. Builds and test output there are deleted once they pass `cache_gb` (10), and so are its scratch files when its task ends.
 

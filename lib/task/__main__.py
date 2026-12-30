@@ -20,21 +20,22 @@ import sys
 
 from judge import judge
 from builder import build, daily, wait
-from manager import add, after, always, awake, choose, deepen, drop, goal, left, manage, pause, resume, show, tell, told
+from manager import add, after, always, awake, choose, deepen, drop, goal, manage, pause, resume, show, tell, told
+from real import feel
 from repo import ONLY, Repo, Stop
 from setup import init
 from worker import ask, done, proof, start, stuck
 
 USAGE = """\
 agent task                                 what to do now. Always start here
-agent task add "WISH" ["WISH"...] --as KIND [--brief "MORE"] [--like PICTURE] [--proof "CMD"] [--before ID] [--steps] [--top] [--new]   in the user's words
-agent task as KIND ID... [--like PICTURE] [--from STAGE]  how it is worked on and judged. Without a kind: the list of them
+agent task add "WISH" ["WISH"...] --as KIND [--brief "MORE"] [--photo URL | --like PICTURE] [--proof "CMD"] [--before ID] [--steps] [--top] [--new]   in the user's words
+agent task as KIND ID... [--photo URL | --like PICTURE] [--flat] [--from STAGE]  how it is worked on and judged. Without a kind: the list of them
 agent task brief ID "GOAL, PARTS, NOW, GOOD, KEEP"   what the worker needs to do it in depth. The user's words stay as they are
 agent task start ID [--why "NEW APPROACH"] get a task and your own copy of the code
 agent task proof ID ["CMD"]                show how it is now. Run it after every change
 agent task done ID "WHAT CHANGED" [FILE...] [--others]   check it and put it on main
-agent task judge [ID yes|no "ISSUE"... --checked "WHAT YOU LOOKED AT"]
-agent task told ID...                      you told the user about it
+agent task judge [ID yes|no "ISSUE"... --checked "WHAT YOU LOOKED AT" --worst "WEAKEST THING IN THE PICTURE"]
+agent task told [ID...]                    you told the user about it
 agent task stuck ID "WHY" [--ended]        give up this try. Your work is kept. --ended: its worker is gone
 agent task ask ID "QUESTION" [--only WHY]  the manager decides. --only: the user must: login, money, publish, delete, files
 agent task tell ID "USER'S WORDS"          an answer, a correction, or "still wrong"
@@ -43,6 +44,7 @@ agent task drop ID "USER'S WORDS"          the user no longer wants it
 agent task pause "USER'S WORDS" | resume   start nothing new
 agent task goal ["USER'S WORDS" | --reached] what the user wants in the end. Work goes on until then
 agent task always ["USER'S WORDS" | --drop N] how the user always wants it done: models, limits, never this
+agent task feel PICTURE|FOLDER...          the user wants only its mood, so nobody gets it as something to match
 agent task wait                            ends when the builder has something for the manager. Run it in the background
 agent task show [ID]                       the list, or everything about one task
 agent task init [--shared] [--main BRANCH] set up this repository. --shared: all agents here have the same ID. --main: where work goes
@@ -69,10 +71,15 @@ def parser():
             made.add_argument(word)
         return made
 
+    def pictures(made):
+        made.add_argument("--like", nargs="+", default=[])
+        made.add_argument("--photo", nargs="+", default=[])
+        made.add_argument("--flat", action="store_true")
+
     made = command("add", add)
     made.add_argument("words", nargs="+")
     made.add_argument("--as", dest="kind")
-    made.add_argument("--like", nargs="+", default=[])
+    pictures(made)
     made.add_argument("--brief")
     made.add_argument("--proof")
     made.add_argument("--before")
@@ -82,7 +89,7 @@ def parser():
     made = command("as", choose)
     made.add_argument("kind", nargs="?")
     made.add_argument("ids", nargs="*")
-    made.add_argument("--like", nargs="+", default=[])
+    pictures(made)
     made.add_argument("--from", dest="begin")
     command("brief", deepen, "id", "words")
     command("start", start, "id").add_argument("--why")
@@ -98,7 +105,8 @@ def parser():
     made.add_argument("verdict", nargs="?")
     made.add_argument("issues", nargs="*")
     made.add_argument("--checked")
-    command("told", told).add_argument("ids", nargs="+")
+    made.add_argument("--worst")
+    command("told", told).add_argument("ids", nargs="*")
     command("stuck", stuck, "id", "words").add_argument("--ended", action="store_true")
     command("ask", ask, "id", "words").add_argument("--only", choices=ONLY, default="")
     command("tell", tell, "id", "words")
@@ -107,13 +115,13 @@ def parser():
     command("pause", pause, "words")
     command("resume", resume)
     command("awake", awake, "key")
-    command("left", left, "session")  # Only the hook at the end of a turn says this.
     made = command("goal", goal)
     made.add_argument("words", nargs="?")
     made.add_argument("--reached", action="store_true")
     made = command("always", always)
     made.add_argument("words", nargs="?")
     made.add_argument("--drop", type=int)
+    command("feel", feel).add_argument("pictures", nargs="+")
     command("build", build)
     command("daily", daily)
     command("wait", wait)
@@ -138,7 +146,8 @@ def main(argv):
         return 0
     try:
         args = parser().parse_args(argv)
-        getattr(args, "action", manage)(Repo(), args)
+        repo = Repo()
+        getattr(args, "action", manage)(repo, args)
         return 0
     except Stop as why:
         print(f"agent task: {why}", file=sys.stderr)

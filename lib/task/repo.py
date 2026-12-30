@@ -16,7 +16,7 @@ import sys
 import time
 
 CONFIG = ".agent.toml"
-DEFAULTS = {"check": "", "daily": "", "workers": 4, "timeout_minutes": 30, "direct": [], "queue": False, "cache_gb": 10, "main": ""}
+DEFAULTS = {"check": "", "daily": "", "workers": 4, "timeout_minutes": 30, "direct": [], "seen": [], "queue": False, "cache_gb": 10, "main": ""}
 DAY = 24 * 3600
 PLAIN = ("-c", "merge.ff=true", "-c", "commit.gpgsign=false")   # Personal settings that would stop or change what happens here.
 
@@ -209,6 +209,10 @@ class Repo:
             return True
         return False
 
+    def people_see(self, name):
+        """Whether this file is something to look at, by the project's own list."""
+        return any(f"{name}/".startswith(each.rstrip("/") + "/") for each in self.config["seen"])
+
     def finishing(self, task):
         """Whether its worker only waits for `done`. Then there is room for another worker."""
         return task["state"] == "running" and not self.is_free(f"finish-{task['slot']}")
@@ -317,7 +321,8 @@ def first_in_line(book, task):
 
 def waits_for(book, task):
     """The unfinished tasks that must come before this one: its parts, and those the manager put before it."""
-    return [each for each in dict.fromkeys([*task["needs"], *task.get("behind", [])]) if find(book, each)["state"] not in ("accepted", "dropped")]
+    from real import proves  # It needs this file.
+    return [each for each in dict.fromkeys([*task["needs"], *task.get("behind", []), *proves(book, task)]) if find(book, each)["state"] not in ("accepted", "dropped")]
 
 
 def failures(task):
@@ -357,6 +362,11 @@ def model():
     with contextlib.suppress(OSError, IndexError):
         return re.findall(rb'"model":"([a-z][^"]*)"', notes()[0].read_bytes())[-1].decode()
     return ""
+
+
+def beside(book, task):
+    """The pictures that both judges accepted last. What is new has to look as if it belongs there."""
+    return [picture for key, picture in book.get("standard", []) if key != task["id"] and os.path.exists(picture)]
 
 
 def unopened(pictures, since=0):

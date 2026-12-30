@@ -12,6 +12,7 @@ from checks import TIMED_OUT, keep_pictures, stop_running
 from copies import last_sign, release
 from judge import evidence
 from landing import in_the_way, landed, live_edits, unnamed
+from real import WANT_PHOTO, given, not_to_match, wants_real
 from repo import CONFIG, DAY, ONLY, Stop, ago, event, failures, fault_task, find, first_in_line, git, me, new_task, now, short, waits_for, words_from
 from setup import init, protect
 import usage
@@ -22,13 +23,13 @@ SLOW_CHECK = 10 * 60
 MOST_STANDING = 1000
 MOST_BRIEF = 5000
 TELL_EVERY = 20 * 60
-WAKE = 30 * 60
+WAKE = TELL_EVERY
 JUST_ASKED = 10 * 60    # A worker that was asked for this recently may still be starting.
 
 
 def add(repo, args):
     wishes = [words_from(words) for words in args.words]
-    if len(wishes) > 1 and any(words.isascii() and " " not in words for words in wishes):
+    if len(wishes) > 1 and any(" " not in words for words in wishes):
         raise Stop('Put quotes around each wish: agent task add "FIRST WISH" "SECOND WISH"')
     if len(wishes) > 1 and (args.proof or args.top):
         raise Stop("--proof and --top belong to one wish. Add that one by itself.")
@@ -40,21 +41,26 @@ def add(repo, args):
         init(repo, args)
     protect(repo)
     with repo.book() as book:
+        not_to_match(book, " ".join([deeper, args.proof or ""]))
         for words in wishes:
             for task in book["tasks"]:
                 if not args.new and task["state"] != "dropped" and same_wish(words, task["words"][0]):
                     raise Stop(f"Nothing added. This is the same as task {task['id']} ({task['state']}): {short(task['words'][0])}\n"
                                f'Another one: add --new\nThe same, and still wrong or more to say: agent task tell {task["id"]} "..."')
         parent = find(book, args.before) if args.before else None
+        # Each such task measures everything again. Ten of them for one slow thing means ten times the same long run.
+        if args.kind == "speed" and not args.new and (open_one := next((task for task in book["tasks"] if kind(task) == "speed" and task["state"] in ("open", "running")), None)):
+            raise Stop(f"Nothing added. Task {open_one['id']} already makes things faster: {short(open_one['words'][0], 200)}\nThe same long run would show this too? Then it is one more line in that list, not a task: agent task tell {open_one['id']} \"...\"\n"
+                       "Something else entirely, with a measurement of its own? The same with --new")
         added = []
         for words in wishes:
             task = new_task(book, words, args.proof or "", args.top, kind=args.kind)
-            task["reference"] = keep_pictures(repo, " ".join([words, *args.like]), Path.cwd(), f"{task['id']}-reference") or list((parent or {}).get("reference", []))
+            task["reference"] = given(repo, book, task, args, words) or list((parent or {}).get("reference", []))
             task["brief"] = deeper
             if args.steps and added:
                 task["behind"] = [int(added[-1])]
             added.append(str(task["id"]))
-            ask_for_picture(task)
+            ask_for_picture(book, task)
             if parent:
                 parent["needs"].append(task["id"])
                 book["tasks"].remove(task)
@@ -63,7 +69,7 @@ def add(repo, args):
     if thin(task):
         print(f"It does not start before it has a brief. {DEEPER}\n  agent task brief ID - <<'EOF'")
     if not parent and len(wishes) == 1 and flow(task)["look"] != "none" and flow(task)["result"] != "words":
-        print('More than one result to see, more than three things to check, or more than a few hours? One miss sends all of it back, so first split it: agent task add "PART" "PART" --as KIND --before ID')
+        print('Several results that have nothing to do with each other? Split it: agent task add "PART" "PART" --as KIND --before ID\nWhat one run finds, what is in the same files, or what needs the same build stays ONE task, with all of it as a list in the brief.')
 
 
 def known_kind(name, say):
@@ -90,16 +96,17 @@ def deepen(repo, args):
         task = find(book, args.id)
         if task["state"] in ("accepted", "dropped"):
             raise Stop(f"Task {task['id']} is {task['state']}.")
+        not_to_match(book, words)
         task["brief"] = words
     print(f"Task {task['id']} has it" + (". Its worker is running: send them the same now." if task["state"] == "running" else ". Now run: agent task"))
 
 
-def ask_for_picture(task):
+def ask_for_picture(book, task):
     """Without a picture nobody can tell whether it is right. The wish is kept, and the user says what it should look like, once."""
     if flow(task)["needs"] == "picture" and not task.get("reference") and not task.get("asked_picture"):
-        task.update(state="asking", asked_picture=True, only="", question="What should it look like? Find the picture that fits among those of the user and the project: agent task as KIND ID --like PATH. "
+        task.update(state="asking", asked_picture=True, only="", question=f"What should it look like? {WANT_PHOTO}" if wants_real(book) else "What should it look like? Find the picture that fits among those of the user and the project: agent task as KIND ID --like PATH. "
                     "None? Work it out from all that the user wrote and what stands beside it, and say it in detail.")
-        print(f"Task {task['id']} has no picture to match, so it waits for you. Find one that fits: agent task as {kind(task)} {task['id']} --like PATH")
+        print(f"Task {task['id']} has no picture to match, so it waits for you. Find one that fits: agent task as {kind(task)} {task['id']} " + ("--photo URL" if wants_real(book) else "--like PATH"))
 
 
 def choose(repo, args):
@@ -123,11 +130,11 @@ def choose(repo, args):
                 task.update(kind=args.kind, stage=0, passed=False)
             if args.begin:
                 task["stage"] = stages.index(args.begin)
-            task["reference"] = task.get("reference", []) + keep_pictures(repo, " ".join(args.like), Path.cwd(), f"{task['id']}-reference")
+            task["reference"] = task.get("reference", []) + given(repo, book, task, args)
             if task["state"] == "asking" and task.get("asked_picture") and (task["reference"] or flow(task)["needs"] != "picture"):
                 task.update(state="open", question="", asked_picture=False)
             elif task["state"] == "open":
-                ask_for_picture(task)
+                ask_for_picture(book, task)
     print(f"Task {', '.join(args.ids)}: {args.kind}. Now run: agent task")
 
 
@@ -148,7 +155,8 @@ def tell(repo, args):
             raise Stop(f"What did the user decide?\n{either(task)}")
         own = was == "asking" and not task.get("only")  # What the manager decided is no permission from the user.
         task["words"].append(f"Asked: {task['question']}\nThe {'manager decided' if own else 'user answered'}: {words}" if was == "asking" else words)
-        task.setdefault("reference", []).extend(keep_pictures(repo, words, Path.cwd(), f"{task['id']}-reference{len(task['words'])}"))
+        # What the user sends with a complaint mostly shows what is wrong, so it is not what this has to look like.
+        task.setdefault("sent_pictures", []).extend(keep_pictures(repo, words, Path.cwd(), f"{task['id']}-sent{len(task['words'])}"))
         if was in ("accepted", "judging"):
             task["tries"][-1]["failed"] = f"the user said: {words}"
             event(book, "user rejected", task=task["id"])
@@ -229,7 +237,10 @@ def pause(repo, args):
         if "init --main" in book["paused"]:
             raise Stop(f"Nothing starts already. It waits for this: {book['paused']}")
         book["paused"] = words_from(args.words)
-    print("Paused. Running tasks finish, nothing new starts. Later: agent task resume")
+        keys = [task["id"] for task in book["tasks"] if task["state"] in ("queued", "building")]
+    for key in keys:  # The builder stops at once too. What it was checking keeps its place, and is checked after the pause.
+        stop_running(repo, key)
+    print("Paused. The builder stands still and nothing new starts. Workers that run go on, so stop those yourself. Later: agent task resume")
 
 
 def resume(repo, args):
@@ -237,6 +248,7 @@ def resume(repo, args):
         if "init --main" in book["paused"]:
             raise Stop(f"First: {book['paused']}")
         book["paused"] = ""
+    start_builder(repo)
     print("Resumed. Now run: agent task")
 
 
@@ -258,6 +270,7 @@ def always(repo, args):
             if not 0 < args.drop <= len(kept):
                 raise Stop("Which one? See the numbers: agent task always")
             kept.pop(args.drop - 1)
+        not_to_match(book, words)
         if words and words not in kept:
             kept.append(words)
         print("\n".join(f"{number}. {each}" for number, each in enumerate(kept, 1)) or "Nothing yet.")
@@ -282,8 +295,8 @@ def told(repo, args):
             if task["state"] != "accepted":
                 raise Stop(f"Task {key} is {task['state']}, not accepted. Do not tell the user it is done.")
             task["told"] = True
-            if flow(task)["result"] != "words":
-                book["reported"] = now()
+        if any(flow(find(book, key))["result"] != "words" for key in args.ids) or not args.ids:
+            book["reported"] = now()
     print("Noted. Now run: agent task")
 
 
@@ -389,6 +402,7 @@ def manage(repo, args):
           '  no longer wanted:  agent task drop ID "..."\n'
           '  stop everything:  agent task pause "..."\n'
           '  the end goal, or /goal:  agent task goal "..."   how they always want it:  agent task always "..."\n'
+          '  a picture only for the feel:  agent task feel PICTURE\n'
           '  "you are the manager":  save nothing, just begin\n'
           "  Words with $, quotes or backticks: agent task tell ID - <<'EOF'   or: agent task add - --as KIND <<'EOF'")
     start_daily(repo)
@@ -431,19 +445,21 @@ def next_steps(repo, book, known):
         steps += [f"The judge is looking at {', '.join(str(task['id']) for task in by('judging'))}. Only if that judge is gone, start a new one:\n"
                   f"     Do what this prints: cd {folder} && agent task judge"]
     elif by("judging"):
-        book["judge_wanted"] = now()
         other = usage.best(known, {usage.provider(task["tries"][-1].get("model", "")) for task in by("judging")})
         many = len(by("judging")) > 5  # A judge gets five at a time.
+        if second := [str(task["id"]) for task in by("judging") if (task.get("agreed") or [0])[0] == len(task["tries"])]:
+            steps += [f"One judge said yes to {', '.join(second)}, but a picture needs two. The second is a NEW agent that has not judged it. Do not say that the first one agreed."]
         steps += [f"{len(by('judging'))} waiting for the judge. Send this to {'two judges, the one you have and' if many else 'the judge you have, or to'} a new one (a middle model such as Sonnet or Terra, medium effort, "
                   f"{'on ' + other if other else 'another provider than the workers'}, new after 20 tasks):\n     Do what this prints: cd {folder} && agent task judge"]
     fresh = [task for task in by("accepted") if not task.get("told")]
-    found, made = [task for task in fresh if flow(task)["result"] == "words"], [task for task in fresh if flow(task)["result"] != "words"]
-    if now() - book.get("reported", 0) < TELL_EVERY and any(map(by, ("running", "queued", "building", "judging"))):
-        made = []  # One message now and then with all of it, instead of one for each.
-    for some, say in ((found[:5], "Accepted by the judge, results in words. They say what to make next? Add those tasks now, each with its kind. Did the user ask this themselves? Then give them the answer in a line or two. After that: agent task told ID..."),
-                      (made[:10], "Accepted by the judge. Tell the user in one message: a short line for each thing they can see or use now, with its picture as it stands here. No task numbers, and nothing about how. Then: agent task told ID...")):
-        steps += [say + "\n" + "\n".join(f"     {task['id']}: {short(task['words'][0], 110)}" + (f"\n        and later: {short(task['words'][-1], 110)}" if len(task["words"]) > 1 else "")
-                              + f"\n        now: {short(task.get('message', ''), 2000 if flow(task)['result'] == 'words' else 200)} " + " ".join(f"![]({each})" for each in (task["after"] or {}).get("pictures", [])) for task in some)] if some else []
+    found = [task for task in fresh if flow(task)["result"] == "words"]
+    if found:
+        steps += ["Accepted by the judge, results in words. They say what to make next? Add those tasks now, each with its kind. Did the user ask this themselves? Then give them the answer in a line or two. After that: agent task told ID...\n"
+                  + "\n".join(told_line(task, short(task.get("message", ""), 2000)) for task in found[:5])]
+    if news := summary(repo, book):
+        lines, ready = news
+        steps += ["The user wants to see every 20 minutes how it goes. Your reply at the end of this turn is that summary, made from this. At most 10 short lines in plain words, for someone who does not program: what each thing is now, and what is still wrong with it. "
+                  "Open each picture first, and say so when it does not look good yet. Show the pictures as they stand here. No task numbers, and nothing about how. Then: agent task told " + " ".join(map(str, ready)) + "\n" + "\n".join(lines)]
     refused = [(find(book, each["task"]), each["at"]) for each in book["events"] if each["kind"] == "judge refused"]
     if not book.get("shared") and any(task["state"] == "judging" and task.get("looked") != len(task["tries"]) and at > task["tries"][-1]["at"] for task, at in refused):
         steps += ["A judge was refused, as it had the same ID as the worker. Was it a separate agent that did none of the work? Then all of you share one ID. "
@@ -472,11 +488,11 @@ def next_steps(repo, book, known):
                   "     " + (f"On {right}, others are refused. Left of the week: {usage.told(known)}. " if (right := usage.best(known)) else "")
                   + "Choose model and effort by how hard this one task is, never by its kind: the cheapest that can do it. Deleting, moving, running, a simple edit: the cheapest, low effort. "
                   "Normal code: one step up. It failed? First remove the cause: no brief, blocked, too large. Opus and Astra are refused until a middle model failed for real.\n" + "\n".join(start_line(task, folder) for task in starting)
-                  + "\n     Two get in each other's way? Start one, and: agent task after ID OTHER  (ID waits for OTHER)"
+                  + "\n     Two get in each other's way? Start one, and: agent task after ID OTHER"
                   + (f"\n     {more} more wait for a free place." if more else "")
                   + ("\n     Start them yourself. A large system without small tasks? Then let a lead split it: an agent that adds the tasks and ends. None stays to pass "
                      "messages on, as that can cost more than the work, and two agents never start workers from the same list." if repo.config["workers"] > 6 else "")
-                  + "\n     (You cannot start agents? Run the command yourself, and let another agent judge.)"]
+                  + "\n     (No agents? Run it yourself, and let another judge.)"]
     if not book["paused"] and book.get("goal") and all(task["state"] == "dropped" or task["state"] == "accepted" and task.get("told") for task in tasks):
         steps += ['The list is empty, but the goal may not be reached. See what is missing: agent task add "Compare the project with the goal, and give the next tasks: ..." --as plan --new\n'
                   "     The last such plan found nothing missing? Tell the user, then: agent task goal --reached"]
@@ -488,6 +504,39 @@ def next_steps(repo, book, known):
         for task in theirs:
             task["put"] = now()
     return steps
+
+
+def told_line(task, now_so="", pictures=()):
+    return (f"     {task['id']}: {short(task['words'][0], 110)}" + (f"\n        and later: {short(task['words'][-1], 110)}" if len(task["words"]) > 1 else "")
+            + (f"\n        now: {now_so}" if now_so else "") + "".join(f" ![]({each})" for each in pictures))
+
+
+def summary(repo, book):
+    """What changed since the user last heard of it, also work on its way: (lines, accepted tasks). Nothing when it is too early or nothing changed."""
+    since = max(book.get("reported") or min((task["added"] for task in book["tasks"]), default=0), now() - DAY)
+    ready = [task for task in book["tasks"] if task["state"] == "accepted" and not task.get("told") and flow(task)["result"] != "words"]
+    works = any(task["state"] in ("running", "queued", "building", "judging") for task in book["tasks"])
+    if works and now() - since < TELL_EVERY:
+        return None
+    made = [task for task in book["tasks"] if task["state"] in ("queued", "building", "judging") and task.get("queued", 0) > since]
+    back = {each["task"] for each in book["events"] if each["kind"] == "judged" and not each["yes"] and each["at"] > since}
+    lines, shown = [], []
+
+    def add(title, tasks, says, pictures):
+        if tasks:
+            lines.append(f"   {title}:")
+        for task in tasks[:10]:
+            some = [each for each in pictures(task) if len(shown) < 8][:2]
+            shown.extend(some)
+            lines.append(told_line(task, says(task), some))
+    drawn = {task["id"]: found for task in book["tasks"] if task["state"] == "running" and task not in made
+             and (found := [str(file) for file in sorted((repo.home / "pictures").glob(f"{task['id']}-now-*")) if file.stat().st_mtime > since])}
+    proven = lambda task: (task.get("after") or {}).get("pictures", [])
+    add("Ready, the judge accepted it", ready, lambda task: short(task.get("message", ""), 200), proven)
+    add("Made, and still being checked", made, lambda task: short(task.get("finished") or task.get("message", ""), 200), proven)
+    add("Sent back by the judge", [task for task in book["tasks"] if task["id"] in back and task["issues"] and task["state"] in ("open", "running")], lambda task: short("; ".join(task["issues"][-1]), 300), proven)
+    add("Being worked on", [task for task in book["tasks"] if task["id"] in drawn and task["id"] not in back], lambda task: "not finished", lambda task: drawn[task["id"]])
+    return (lines, [task["id"] for task in ready[:10]]) if lines else None
 
 
 def what_can_begin(repo, book):
@@ -505,25 +554,6 @@ def what_can_begin(repo, book):
     if len(running) >= 3:
         free = min(free, 8)  # What they need shows only after a while. So some at a time, until the memory is full.
     return unknown, bare, stuck, silent + ready[:free], max(0, len(ready) - free)
-
-
-def left(repo, args):
-    """For the hook that runs when an agent wants to stop: what this manager can still do without the user. Nothing for all others."""
-    if repo.worker_slot or not repo.file.exists():
-        return
-    with repo.book() as book:
-        if args.session not in book.get("sessions", []):
-            return
-        unknown, bare, stuck, starting, _ = what_can_begin(repo, book)
-        unasked = [task for task in book["tasks"] if task["state"] == "judging" and task.get("looked") != len(task["tries"]) and now() - task["tries"][-1]["at"] > JUST_ASKED]
-        fits = book["paused"] or overloaded(3)
-        todo = {} if fits else {
-            "decide": [task for task in book["tasks"] if task["state"] == "asking" and not task.get("only")],
-            "choose a kind for": unknown, "write the brief of": bare, "split": stuck,
-            "start a worker for": [task for task in starting if now() - task.get("sent", 0) > JUST_ASKED],
-            "start a judge for": unasked if now() - book.get("judge_wanted", 0) > JUST_ASKED else []}
-        print(json.dumps({"left": [f"{what} {', '.join(str(task['id']) for task in tasks[:20])}" for what, tasks in todo.items() if tasks],
-                          "asked": any(task["state"] == "asking" and task.get("only") for task in book["tasks"])}))
 
 
 def stay_awake(book):

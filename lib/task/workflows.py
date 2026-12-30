@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 
 FOLDER = Path(__file__).resolve().parent.parent.parent / "workflows"
-LOOKS = ("first", "after", "none")  # When the judge looks: before it is built and on main, after that, or never.
+LOOKS = ("first", "after", "none")  # When the judge looks: before it is built and on main, after that (only what began before work had kinds), or never.
 
 
 def read(text):

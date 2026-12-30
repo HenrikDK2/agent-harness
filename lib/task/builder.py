@@ -9,16 +9,19 @@ import time
 
 from checks import TIMED_OUT, Later, check, checking_files, problems, rewritten, rules_changed, run, take_proof, wait_for_repair
 from copies import prepare, set_apart, put_back, release, settle, submodules, tail, unfinished, unused, within
-from landing import bring_in_main, changed_files, finish, forward, in_the_way, land, landed, saved, still_checked, take_live
+from landing import judged, blobs, bring_in_main, changed_files, finish, forward, in_the_way, land, landed, saved, still_checked, take_live
 from repo import CONFIG, DAY, Stop, dirty, event, fault_task, find, first_in_line, git, moved_on, names, now, repairing, short
 from results import page
+from workflows import flow
 
 BEGAN_AS = os.path.realpath(__file__)
 
 
 def waiting(repo):
-    """The tasks in the queue, those that came first in front."""
+    """The tasks in the queue, those that came first in front. None while the user wants all to stand still."""
     with repo.book() as book:
+        if book["paused"]:
+            return []
         return sorted((task for task in book["tasks"] if task["state"] in ("queued", "building")), key=lambda task: task["queued"])
 
 
@@ -33,13 +36,15 @@ def hand_in(repo, task, path, message, left, live, look=False):
         return False  # Nothing to build, so `done` can say at once what is wrong, or land it.
     more = {}
     if look:  # The judge first. It is built only once that one says yes.
-        shown = take_proof(repo, task, path, "after")
+        seen = [name for name in files if repo.people_see(name)]
+        shown = take_proof(repo, task, path, "after", again=False) if task["proof"] else {"code": 0, "text": "", "pictures": []}
         if wrote := rewritten(path, set()):
             set_apart(repo, task, path, wrote)
-        if shown["code"] or not shown["pictures"]:
-            raise Stop((f"The proof fails:\n{shown['text']}" if shown["code"] else "The proof prints no path of a picture that it made, so the judge has nothing to look at.")
+        if shown["code"] or not shown["pictures"] and (seen or flow(task)["stages"]):
+            raise Stop((f"The proof fails:\n{shown['text']}" if shown["code"] else "The proof prints no path of a picture that it made, so the judge has nothing to look at."
+                        + (f" People see {short(', '.join(seen), 200)}, so nothing of it lands before a judge saw it." if seen else ""))
                        + f'\nThen `done` again. Another proof: agent task proof {task["called"]} "COMMAND"')
-        more = {"see": f"git diff {repo.main}...agent-work/{task['id']}", "after": shown, "message": message, "empty": False, "check_changed": sorted(set(checking_files(repo, files)))}
+        more = {"see": f"git diff {repo.main}...agent-work/{task['id']}", "after": shown, "message": message, "empty": False, "saw": blobs(path, seen), "check_changed": sorted(set(checking_files(repo, files)))}
     with repo.book() as book:
         put_back(repo, book, task, "judging" if look else "queued", finished=message, left=left[:20], queued=now(), sent_back="", **more)
         if (found := tip_of(repo, task["id"])) != tip:  # Nobody looked at this part, such as for secrets.
@@ -199,7 +204,7 @@ def together(repo, keys):
         shown = {}
         for task, _, _ in joined:
             clean(path)  # No proof may lean on what the check or another proof wrote.
-            shown[task["id"]] = take_proof(repo, task, path, "after") if task["proof"] else None
+            shown[task["id"]] = judged(task) or (take_proof(repo, task, path, "after") if task["proof"] else None)
         if failed := [key for key in ids if shown[key] and shown[key]["code"]]:
             return [[key for key in ids if key not in failed], *([key] for key in failed), *([key] for key in apart)]
         with repo.lock("main"):

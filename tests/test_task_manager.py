@@ -28,6 +28,27 @@ class Manager(TaskCase):
         self.task("awake", "off", who="next")
         self.assertNotIn("scheduled_task", self.task(who="next"))
 
+    def test_only_what_nobody_else_can_decide_goes_to_the_user(self):
+        self.task("add", "Fix the door")
+        self.task("ask", "1", "Oak or pine?")
+        self.assertIn("These questions are for YOU", self.task())
+        self.task("ask", "1", "May I buy the wood?", "--only", "money")
+        self.assertIn("Only the user can decide", self.task())
+        self.assertIn("asked this already", self.task())
+        self.task("tell", "1", "yes")
+        self.assertIn("The user answered: yes", self.task("show", "1"))
+
+    def test_the_summary_shows_work_on_its_way_until_it_is_told(self):
+        self.task("add", "Draw a door")
+        picture = self.repo / ".git/agent/pictures/1-now-1.png"
+        self.write(str(picture), "a door")
+        self.begin()
+        self.book(lambda book: book["tasks"][0].update(added=book["tasks"][0]["added"] - 21 * 60))
+        self.assertIn(f"![]({picture})", self.task())
+        self.assertIn(f"![]({picture})", self.task())  # Until it is told.
+        self.task("told")  # Also when nothing is ready yet.
+        self.assertNotIn("every 20 minutes", self.task())
+
     def test_the_dearest_model_only_after_a_middle_one_failed(self):
         def start(key, who, name, code=0):
             session = f"{who}-0000-0000"
@@ -121,7 +142,13 @@ class Manager(TaskCase):
         said = self.task("judge", "1", "yes", "--checked", "all of it", who="j", code=1)
         self.assertIn("You did not look", said)
         open_all("j", said)
-        self.task("judge", "1", "yes", "--checked", "all of it", who="j")
+        self.assertIn("weakest", self.task("judge", "1", "yes", "--checked", "all of it", who="j", code=1))
+        yes = ("judge", "1", "yes", "--checked", "all of it", "--worst", "The edge is a little rough, which nobody minds")
+        self.assertIn("first yes", self.task(*yes, who="j"))
+        as_agent("k")
+        self.task("judge", who="k")
+        open_all("k", said)
+        self.assertNotIn("first yes", self.task(*yes, who="k"))
 
     def test_a_proof_goes_on_without_its_worker(self):
         self.task("add", "Change a")

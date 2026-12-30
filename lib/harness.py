@@ -11,8 +11,7 @@ commands:
   agent harness guard
   agent harness check [DIR]
   agent harness doctor
-  agent harness hooks [codex]                               put the hooks into Claude Code, and with `codex` into Codex too
-  agent harness said                                    called by those hooks: keeps what the user wrote
+  agent harness hooks                                       put the hooks into Claude Code
 """
 
 _GUARD_FIND_CMDS = frozenset({"grep", "egrep", "fgrep", "rg", "ag", "ack"})
@@ -51,7 +50,7 @@ def _cmd_doctor(args):
 
 
 def _cmd_guard(args):
-    """PreToolUse Bash hook: redirect raw file reads/searches to `agent`."""
+    """PreToolUse hook: redirect raw file reads/searches to `agent`, and refuse what is out of bounds."""
     if args and args[0] in ("-h", "--help"):
         print("usage: agent harness guard  (reads PreToolUse JSON from stdin)")
         return 0
@@ -60,6 +59,13 @@ def _cmd_guard(args):
 
     try:
         raw = sys.stdin.read()
+        if re.search(r'"tool_name"\s*:\s*"(?:Edit|Write|NotebookEdit)"|(?:\b|\\n)(?:git|rm)\b|/agent-harness/', raw):
+            sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+            import bounds
+
+            if why := bounds.refuse(json.loads(raw)):
+                print(why, file=sys.stderr)
+                return 2
         if not raw or not _GUARD_FAST_RE.search(raw):
             return 0
         payload = json.loads(raw)
@@ -237,10 +243,10 @@ def main(argv=None):
         return _cmd_check(rest)
     if cmd == "doctor":
         return _cmd_doctor(rest)
-    if cmd in ("said", "hooks"):
+    if cmd == "hooks":
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-        import said
-        return said.install(os.path.join(_harness_root(), "bin/agent") if "here" in rest else "agent", "codex" in rest) if cmd == "hooks" else said.main()
+        import hooks
+        return hooks.install(os.path.join(_harness_root(), "bin/agent") if "here" in rest else "agent")
     print(f"agent harness: unknown command: {cmd}", file=sys.stderr)
     print(USAGE, end="", file=sys.stderr)
     return 2

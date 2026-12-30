@@ -32,7 +32,7 @@ class TaskTests(TaskCase):
             self.assertIn(part, said)
         self.task("judge", "1", "yes", *CHECKED, who="j")
         said = self.task()
-        self.assertIn("Accepted by the judge. Tell the user", said)
+        self.assertIn("Ready, the judge accepted it", said)
         self.assertIn("now: Fix it", said)
         self.task("told", "1")
         self.assertIn("Nothing for you to do", self.task())

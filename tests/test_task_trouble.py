@@ -1325,7 +1325,7 @@ class TroubleTests(TaskCase):
         said = self.task().replace(str(self.repo), "/project")
         self.assertEqual(said.count("Start a new worker"), 1)
         self.assertEqual(said.count("Do what this prints: cd /project && agent task start"), 2)
-        self.assertLess(len(said), 1850)
+        self.assertLess(len(said), 1850, said)
 
     def test_the_judge_knows_when_it_is_finished(self):
         self.task("add", "Change a", "Change b")
@@ -1516,7 +1516,7 @@ class TroubleTests(TaskCase):
         self.assertIn("now: Fix it", said)
 
     def test_the_screen_covers_what_users_say(self):
-        said = self.task("add", "让按钮变成蓝色", "修复登录页面") + self.task("pause", "lunch") + self.task()
+        said = self.task("add", "Make the button blue", "Repair the login page") + self.task("pause", "lunch") + self.task()
         for part in ("Added task 1, 2", "agent task resume", "agent task drop ID", "add - --as KIND <<'EOF'"):
             self.assertIn(part, said)
 
@@ -1663,9 +1663,30 @@ class TroubleTests(TaskCase):
         self.until(lambda: list((self.repo / ".git/agent/logs").glob("running-1-*")) and (slot / "content/x.txt").exists())
         run.kill()
         run.communicate()
+        pid = int((self.repo / ".git/agent/logs/proof-1.run").read_text().split()[0])
+        os.killpg(pid, signal.SIGKILL)  # The proof itself too, which goes on without who started it.
         (self.repo / "content/x.txt").unlink()
         self.write("a.txt", "x\n", slot)
         self.book(lambda book: book["tasks"][0].update(proof="true"))
+        while "already running" in (said := self.task("done", "1", "x", cwd=slot, who="w1", code=None)):  # What was killed may still hold on for a moment.
+            pass
+        self.assertEqual(self.git("show", "--format=", "--name-only"), "a.txt\n")
+
+    def test_done_after_a_proof_that_went_on_alone(self):
+        self.task("add", "Change a")
+        slot = self.begin()
+        run = self.background("proof", "1", "while [ ! -e ../go ]; do sleep 0.1; done", cwd=slot, who="w1")
+        logs = self.repo / ".git/agent/logs"
+        self.until(lambda: list(logs.glob("running-1-*")))
+        run.kill()
+        run.communicate()
+        self.write("a.txt", "x\n", slot)
+        self.assertIn("Your proof still runs", self.task("done", "1", "x", cwd=slot, who="w1", code=1))
+        self.write("go", "", slot.parent)
+        self.until((logs / "proof-1.code").exists)
+        self.assertIn("you have not read", self.task("done", "1", "x", cwd=slot, who="w1", code=1))
+        self.assertIn("rewrote a.txt", self.task("proof", "1", cwd=slot, who="w1"))
+        self.write("a.txt", "x\n", slot)
         self.task("done", "1", "x", cwd=slot, who="w1")
         self.assertEqual(self.git("show", "--format=", "--name-only"), "a.txt\n")
 

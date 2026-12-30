@@ -2,6 +2,7 @@
 
 import contextlib
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -10,6 +11,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 
 import copies
@@ -442,13 +444,44 @@ def keep_pictures(repo, text, cwd, label, fresh=lambda file: True):
     return kept
 
 
-def take_proof(repo, task, cwd, label):
+LONG = 120  # Seconds. A run that takes this long is not for trying things out.
+
+
+def proof_of(repo, task, cwd):
+    """What this proof would be about: the command, and the content of all that the task changed. Nothing when that cannot be told."""
+    with tempfile.TemporaryDirectory() as folder:
+        env, index = {"GIT_INDEX_FILE": f"{folder}/index"}, copies.git_file(cwd, "index")
+        if index.exists():
+            shutil.copyfile(index, env["GIT_INDEX_FILE"])
+        made = [f":(exclude,literal){name}" for name in task.get("made", [])]
+        base = git("merge-base", repo.main, "HEAD", cwd=cwd, fine=True).stdout.strip()
+        if not base or git("add", "-A", "--", ".", *made, cwd=cwd, fine=True, env=env).returncode:
+            return ""
+        changed = git("diff-index", "--cached", "--no-renames", base, cwd=cwd, env=env)
+    return hashlib.sha1("\n".join([task["proof"], *(" ".join(line.split(" ")[1::2]) for line in changed.splitlines())]).encode(errors="replace")).hexdigest()
+
+
+def last_proof(repo, task):
+    with contextlib.suppress(OSError, ValueError):
+        return json.loads((repo.home / "logs" / f"{task['id']}-last.json").read_text())
+    return {}
+
+
+def same_again(repo, task, cwd):
+    """The result of the last run, when the same run would only cost time: it went well or takes long, and nothing changed since."""
+    last = last_proof(repo, task)
+    return last if last and (not last["shown"]["code"] or last["seconds"] >= LONG) and last["about"] == proof_of(repo, task, cwd) != "" else {}
+
+
+def take_proof(repo, task, cwd, label, again=True):
     """Run the proof. Files it creates are remembered, so `done` leaves them out of the work."""
+    if not again and (last := same_again(repo, task, cwd)):
+        return {**last["shown"], "pictures": keep_pictures(repo, " ".join(last["shown"]["pictures"]), cwd, f"{task['id']}-{label}")}
     before = set(dirty(cwd))
     own, began = task.get("slot") and cwd == repo.slot(task["slot"]), now()
     unseen = set(ignored(cwd))
     with remember_made(repo, task, cwd, before) if own else contextlib.nullcontext():
-        code, text, _ = run(task["proof"], cwd, repo.config["timeout_minutes"], repo.home / "logs" / f"{task['id']}-{label}.log", task["id"])
+        code, text, seconds = run(task["proof"], cwd, repo.config["timeout_minutes"], repo.home / "logs" / f"{task['id']}-{label}.log", task["id"])
     # A reference, or a picture of an earlier run, does not show how it is now. A picture that is itself the work does.
     work = {cwd / name for name in before.union(names("diff", "--name-only", repo.main, cwd=cwd)).difference(task.get("made", []))}
     fresh = lambda file: file.stat().st_mtime > began - 0.05 or file in work
@@ -457,4 +490,8 @@ def take_proof(repo, task, cwd, label):
         for name in set(ignored(cwd)) - unseen:
             if not (cwd / name / "CACHEDIR.TAG").exists():
                 copies.remove(cwd / name)
+    if own:
+        with repo.book() as book:
+            made = find(book, task["id"]).get("made", [])
+        (repo.home / "logs" / f"{task['id']}-last.json").write_text(json.dumps({"about": proof_of(repo, {**task, "made": made}, cwd), "seconds": seconds, "shown": shown}))
     return shown

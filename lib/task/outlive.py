@@ -25,6 +25,12 @@ def here(file):
         return False
 
 
+def pending(repo, key):
+    """Whether a run goes on, or ended with nobody there to read it."""
+    _, code, run, _ = files(repo, key)
+    return code.exists() or here(run)
+
+
 def attend(repo, args):
     """Start the proof apart from this process, or join the one that runs, and show what it said. True when that is done here."""
     with repo.book() as book:

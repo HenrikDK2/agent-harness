@@ -5,7 +5,8 @@ from shlex import quote
 
 from builder import start_builder
 from copies import tail
-from repo import DEAREST, Stop, event, find, first_in_line, me, model, now, short, unopened
+from real import shown as pictures_of
+from repo import beside, DEAREST, Stop, event, find, first_in_line, me, model, now, short, unopened
 from results import page
 from workflows import flow, kind
 
@@ -17,7 +18,7 @@ def judge(repo, args):
     with repo.book() as book:
         if DEAREST.search(model()) and me(book) and book.get("manager", me(book)) != me(book):
             raise Stop(f"You are {model()}, and judging needs no more than a middle model. Look at nothing. Report exactly this and stop: send the same to a new judge on a middle model (Sonnet, Terra, Sol, Neon).")
-        waiting = [task for task in book["tasks"] if task["state"] == "judging"]
+        waiting = [task for task in book["tasks"] if task["state"] == "judging" and not agreed(book, task)]
         fresh = [task for task in waiting if task.get("looked") != len(task["tries"])]  # Another judge has the others, unless that one is gone.
         waiting = (fresh or waiting)[:5]
         for task in waiting:
@@ -29,7 +30,10 @@ def judge(repo, args):
     if book.get("always"):
         print("The user wants this in ALL work here. Work that goes against it is a no. What is only about managers, models or reports is not for you:\n" + "\n".join(f"  - {each}" for each in book["always"]) + "\n")
     for task in waiting:
-        print(evidence(task) + "\n")
+        print(evidence(task))
+        if seen(task) and (others := beside(book, task)):
+            print(f"  Accepted here before: {' '.join(others)}\n  Open these too. Ours has to look as if the same hand made it for the same place: same light, scale, materials, colours and care. Does it stand out? Then it is a no: \"wish: ...\"")
+        print()
     for how in {kind(task): flow(task) for task in waiting}.values():
         if how["judge"]:
             print(f"How to judge {how['name']} work:\n" + "\n".join(f"  - {each}" for each in how["judge"]))
@@ -43,10 +47,15 @@ def judge(repo, args):
         print("Is there a list of issues from last time, and are there no stages? Begin each issue you still see with its number there, and new damage with `broke:`.\n")
     if not all(flow(task)["stages"] for task in waiting):
         print(f"Task {', '.join(str(task['id']) for task in waiting if not flow(task)['stages'])}, without stages: hold it against every word they said, then look for what the change could have broken. Find EVERY issue now, as one you leave out cannot be raised later.\n")
+    print("What took long was run and written down by the computer, not by the worker. Read that, and try only single things yourself. Never run the whole check, all tests or a whole measurement again.\n")
     print("You are the last one who looks before the user does. Be their critic, and open the proof. Then, once per task:\n"
           '  agent task judge ID yes --checked "everything you looked at"\n'
           '  agent task judge ID no "issue" "issue" "issue" --checked "everything you looked at"\n'
           "Not an issue: taste, extra wishes, and problems that were there before.")
+    if any(seen(task) for task in waiting):
+        print('But in a finished PICTURE everything counts, whoever made it and however long it has been there, as the user sees all of it. Does anything in it go against what the user wants in ALL work, or look cheaper than the reference? '
+              'Then it is a no: "wish: WHAT, WHERE". The right change in a bad picture is a no. "Better than before" is a no. When in doubt it is a no.\n'
+              'A yes to a finished picture also names the weakest thing in it: --worst "what gives it away first, and why the user would still accept it"')
 
 
 def verdict(repo, args):
@@ -54,19 +63,29 @@ def verdict(repo, args):
         task = find(book, args.id)
         if task["state"] != "judging":
             raise Stop(f"Task {task['id']} is {task['state']}, not waiting for a judge.")
-        refused = repo.worker_slot or me(book) and me(book) in [each["who"] for each in task["tries"]]
+        refused = repo.worker_slot or me(book) and me(book) in [each["who"] for each in task["tries"]] or agreed(book, task)
         if refused:
             event(book, "judge refused", task=task["id"])
             if me(book) and task.get("looked_by") == me(book):
                 task["looked"] = None  # Nobody is judging it now.
         else:
             answer(repo, book, task, args)
-        left = sum(each["state"] == "judging" and (each.get("looked") != len(each["tries"]) or each.get("looked_by") == me(book)) for each in book["tasks"])
+        left = sum(each["state"] == "judging" and not agreed(book, each) and (each.get("looked") != len(each["tries"]) or each.get("looked_by") == me(book)) for each in book["tasks"])
     start_builder(repo)  # What was only waiting for this yes.
     if refused:
-        raise Stop("Someone who worked on it cannot judge it. Report that to the manager and stop.")
+        raise Stop("Someone who worked on it, or who said yes already, cannot judge it. Report that to the manager and stop.")
     print(f"Task {task['id']}: {args.verdict}. " + (f"{left} still to judge. Not seen yet? agent task judge" if left else
           "None left. Report your verdicts to the manager and stop."))
+
+
+def seen(task):
+    """Whether it has pictures of a finished thing. Before its last stage it may be plain, but the piece that shows what the tool can do is finished where it has to look real."""
+    return bool((task.get("after") or {}).get("pictures")) and (task.get("stage", 0) + 1 >= len(flow(task)["stages"]) or not task.get("stage") and bool(task.get("photos")))
+
+
+def agreed(book, task):
+    """Whether this judge gave the first of the two yeses that a picture needs."""
+    return bool(me(book)) and task.get("agreed") == [len(task["tries"]), me(book)]
 
 
 def answer(repo, book, task, args):
@@ -74,25 +93,41 @@ def answer(repo, book, task, args):
         raise Stop("This work is new since you looked. See it first: agent task judge")
     if args.verdict not in ("yes", "no") or not (args.checked or "").strip():
         raise Stop('Answer yes or no, and say what you looked at: agent task judge ID no "issue" "issue" --checked "..."')
-    if unseen := unopened((task.get("reference", [])[-6:] + (task.get("after") or {}).get("pictures", [])), task["tries"][-1]["at"]):
+    if unseen := unopened((task.get("reference", [])[-6:] + (task.get("after") or {}).get("pictures", []) + (beside(book, task) if seen(task) else [])), task["tries"][-1]["at"]):
         raise Stop("You did not look at these. Open each one, put them beside each other, and only then answer:\n  " + "\n  ".join(unseen))
     issues = [issue.strip() for issue in args.issues if issue.strip()]
     if (args.verdict == "no") != bool(issues):
         raise Stop("`no` needs every issue, each in its own quotes. `yes` takes none: with an open issue it is a no.")
-    further, stages = "", [*flow(task)["stages"]]
+    further, stages, wished = "", [*flow(task)["stages"]], [issue for issue in issues if re.match(r"wish:", issue, re.I)]
+    if wished and not seen(task):
+        raise Stop("`wish:` is for finished pictures. This one is not at its last stage, or has no picture. Name what is wrong in another way.")
+    if args.verdict == "yes" and seen(task) and len((args.worst or "").strip()) < 20:
+        raise Stop('Look once more, as someone who wants to prove that it is not good enough. What is the weakest thing in the picture? Would the user be angry to see it? Then it is a no. '
+                   'Else the same yes with: --worst "WHAT, and why the user would still accept it"')
+    issues = [issue for issue in issues if issue not in wished]
+    looks = seen(task)
+    if args.verdict == "yes" and looks and (task.get("agreed") or [0])[0] != len(task["tries"]):  # One pair of eyes lets too much through.
+        task.update(agreed=[len(task["tries"]), me(book)], looked=None, checked=args.checked.strip())
+        event(book, "agreed", task=task["id"])
+        print("Yours is the first yes. A second judge has to say yes too.")
+        page(repo, book)
+        return
     if stages:
-        if (stage := first_wrong(stages, issues)) is not None:
+        if issues and (stage := first_wrong(stages, issues)) is not None:
             if stage > task.get("stage", 0):
                 raise Stop(f"This is only the {stages[task.get('stage', 0)]} yet. Is that right? Then answer yes, and `{stages[stage]}` gets its turn. Is it not? Then name what is wrong with it.")
             task["stage"] = stage
         elif args.verdict == "yes" and task.get("stage", 0) + 1 < len(stages):  # However sure the judge is, each stage gets a look of its own.
             task["stage"] = task.get("stage", 0) + 1
             further = stages[task["stage"]]
-    elif task["issues"] and args.verdict == "no":
+    elif task["issues"] and issues:
         only_known(task, issues)
         issues = [in_full(issue, task["issues"][-1]) for issue in issues]
-    task.update(checked=args.checked.strip(), judged=len(task["landed"]))
+    issues = wished + issues
+    task.update(checked=args.checked.strip() + (f". The weakest: {args.worst.strip()}" if args.worst else ""), judged=len(task["landed"]))
     event(book, "judged", task=task["id"], yes=args.verdict == "yes")
+    if args.verdict == "yes" and looks:
+        book["standard"] = [*(each for each in book.get("standard", []) if each[0] != task["id"]), [task["id"], task["after"]["pictures"][0]]][-3:]
     if further:
         task["tries"][-1]["ended"] = f"All before {further} is right. Now {further}."
         task.update(state="open", see="", finished="", issues=[], still=[])
@@ -164,6 +199,9 @@ def evidence(task):
     if task.get("reference"):
         lines += ["  Reference: " + " ".join(task["reference"]),
                   "  Put ours beside it, from the same side and size. No such picture? That is an issue."]
+    lines += [f"  {line}" for line in pictures_of(task)]
+    if task.get("photos"):
+        lines += ["  First: is that really a photo of such a thing? A drawing or a render is a `tool:` issue. Then ours beside it for ONE second: would a stranger know which of the two is not real? Then it is a no, and say what gave it away."]
     if task["proof"]:
         lines += [f"  Proof: {task['proof']}"]
     for label in ("before", "after"):

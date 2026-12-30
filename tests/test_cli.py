@@ -170,6 +170,11 @@ class AgentCliTests(unittest.TestCase):
             r = run_guard(json.dumps({"tool_name": "Bash", "tool_input": {"command": allowed}}))
             self.assertEqual(r.returncode, 0, (allowed, r.stdout, r.stderr))
 
+        for never in ("git push -f origin main", "cd x && git push --force-with-lease", "git push origin +main", "rm -rf build/*", 'rm -r "$OUT"', "ls\nrm -rf ~/old*"):
+            self.assertEqual(run_guard(json.dumps({"tool_name": "Bash", "tool_input": {"command": never}})).returncode, 2, never)
+        for fine in ("git push origin main", "rm a.txt", "rm -r build", 'd=$(mktemp -d); touch $d/a; rm -rf "$d"', "git commit -m 'never rm -rf *'", "git push origin fix-form", "git stash list"):
+            self.assertEqual(run_guard(json.dumps({"tool_name": "Bash", "tool_input": {"command": fine}})).returncode, 0, fine)
+
         self.assertEqual(run_guard(json.dumps({"tool_name": "Read", "tool_input": {"file_path": "a"}})).returncode, 0)
         self.assertEqual(run_guard("{not json").returncode, 0)
 
@@ -210,7 +215,7 @@ class AgentCliTests(unittest.TestCase):
     def test_cloud_setup_script(self):
         origin = self.dir / "origin-harness"
         origin.mkdir()
-        for rel in ("AGENTS.md", "bin/agent", "lib/harness.py", "lib/said.py", "cloud-setup.sh"):
+        for rel in ("AGENTS.md", "bin/agent", "lib/harness.py", "lib/hooks.py","cloud-setup.sh"):
             dst = origin / rel
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / rel, dst)

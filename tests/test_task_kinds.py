@@ -1,11 +1,12 @@
 """Each kind of work has its own way. The manager chooses, and `agent task` follows it."""
 
+import json
 from pathlib import Path
 import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from task_case import AGENT, BRIEF, ROOT, TaskCase
+from task_case import AGENT, BRIEF, CHECKED, ROOT, TaskCase
 
 sys.path.insert(0, str(ROOT / "lib/task"))
 from workflows import LOOKS, kinds
@@ -18,7 +19,11 @@ class Kinds(TaskCase):
 
     def draw(self, key, text, who="w1", *more):
         """One round of a worker: change it, show it, hand it in."""
-        slot = self.begin(key, who, *more)
+        self.begin(key, who, *more)
+        return self.draw_on(key, text, who)
+
+    def draw_on(self, key, text, who="w1"):
+        slot = self.env_cache() / str(self.one(key)["slot"])
         self.write("a.txt", text, slot)
         self.task("proof", str(key), "cp a.txt shot.png; echo shot.png", cwd=slot, who=who)
         return self.task("done", str(key), "Draw it", cwd=slot, who=who)
@@ -122,7 +127,100 @@ class Kinds(TaskCase):
             self.verdict(1, "yes")
         self.until(lambda: self.one()["state"] == "accepted")
         self.assertEqual(self.main_has(), "skin\n")
-        self.assertIn("Accepted by the judge", self.task())
+        self.assertIn("the judge accepted it", self.task())
+
+    def test_nothing_people_see_lands_without_two_judges(self):
+        self.write(".agent.toml", 'check = "true"\nseen = ["models"]\n')
+        self.git("add", ".")
+        self.git("commit", "-qm", "settings")
+        self.task("add", "Move the door", "--as", "small")  # No kind is a way around it.
+        slot, worst = self.begin(), ("--worst", "The hinge is a little too clean, which nobody minds")
+        lands = lambda: self.git("ls-tree", "-r", "--name-only", "main", "models")
+        self.write("models/door", "a door\n", slot)
+        self.task("proof", "1", "true", cwd=slot, who="w1")
+        self.assertIn("nothing of it lands before a judge saw it", self.task("done", "1", "x", cwd=slot, who="w1", code=1))
+        self.task("proof", "1", "cp models/door shot.png; echo shot.png", cwd=slot, who="w1")
+        self.task("done", "1", "x", cwd=slot, who="w1")
+        self.assertEqual((self.one()["state"], lands()), ("judging", ""))
+        self.assertIn("in a finished PICTURE everything counts", self.task("judge", who="j"))
+        self.assertIn("weakest thing", self.task("judge", "1", "yes", *CHECKED, who="j", code=1))
+        self.assertIn("first yes", self.task("judge", "1", "yes", *CHECKED, *worst, who="j"))
+        self.assertIn("said yes already", self.task("judge", "1", "yes", *CHECKED, *worst, who="j", code=1))
+        self.assertIn("a picture needs two", self.task())
+        self.verdict(1, "no", "wish: the wall behind it is flat", who="j2")  # The wall was there before.
+        self.assertEqual((self.one()["state"], lands()), ("open", ""))
+        slot = self.begin()
+        self.write("models/door", "a better door\n", slot)
+        self.task("done", "1", "x", cwd=slot, who="w1")
+        self.task("judge", who="j")
+        self.task("judge", "1", "yes", *CHECKED, *worst, who="j")
+        self.assertEqual(lands(), "")
+        self.verdict(1, "yes", who="j2")
+        self.until(lambda: self.one()["state"] == "accepted")
+        self.assertEqual(lands(), "models/door\n")
+        self.task("add", "A window", "--as", "small")  # What is new is held against what was accepted.
+        slot = self.begin(2)
+        self.write("models/window", "a window\n", slot)
+        self.task("proof", "2", "cp models/window shot.png; echo shot.png", cwd=slot, who="w1")
+        self.task("done", "2", "x", cwd=slot, who="w1")
+        self.assertIn("1-after-1.png\n  Open these too", self.task("judge", who="j"))
+
+    def test_a_long_run_is_there_for_the_list_and_for_the_end(self):
+        self.task("add", "Make it fast", "--as", "speed")
+        self.assertIn("one more line in that list", self.task("add", "Make the other thing fast", "--as", "speed", code=1))
+        slot, runs = self.begin(), self.repo.parent / "runs"
+        proof = lambda *command, code=0: self.task("proof", "1", *command, cwd=slot, who="w1", code=code)
+        ran = lambda: len(runs.read_text().split())
+        proof(f"echo x >> {runs}; echo one two three")
+        self.assertIn("was not run again", proof())
+        last = self.repo / ".git/agent/logs/1-last.json"
+        long = lambda: last.write_text(json.dumps({**json.loads(last.read_text()), "seconds": 600}))
+        long()
+        self.write("a.txt", "faster\n", slot)
+        proof()
+        self.assertEqual(ran(), 2)
+        long()
+        self.book(lambda book: book["tasks"][0]["tries"][-1].update(full=True))  # As a run that long says itself.
+        self.write("a.txt", "faster still\n", slot)
+        self.assertIn("Work through ALL that it listed", proof(code=1))
+        self.task("done", "1", "x", cwd=slot, who="w1")  # Once for the end. Neither the judge nor the builder needs another.
+        self.verdict(1, "yes")
+        self.until(lambda: self.one()["state"] == "accepted")
+        self.assertEqual((self.main_has(), ran()), ("faster still\n", 3))
+
+    def test_what_must_look_real_is_held_against_photos_and_never_against_the_mood(self):
+        """The user: "I explicitly said not to follow it, it's purely the feel", and "why go further when he can't do a single rock"."""
+        self.write("art/town.png", "a painted town")
+        self.task("add", "Make the coast like art/town.png", "--as", "art", "--like", "art/town.png")
+        self.assertEqual(len(self.one()["reference"]), 1)
+        self.task("brief", "1", BRIEF + ". As in art/town.png")
+        self.task("feel", "art")
+        self.assertEqual((self.one()["reference"], self.one()["brief"]), ([], ""))
+        for command in (("brief", "1", BRIEF + ". Match town.png"), ("as", "art", "1", "--like", "art/town.png"), ("proof", "1", "compare town.png"), ("always", "All like art/town.png")):
+            self.assertIn("only the feel", self.task(*command, code=1), command)
+        self.task("always", "Everything looks photorealistic")
+        self.assertIn("a real PHOTO", self.task("as", "art", "1", "--like", "ref.png", code=1))
+        self.write("stone.jpg", "a stone")
+        photo = (self.repo / "stone.jpg").as_uri()
+        self.task("as", "art", "1", "--photo", photo)
+        self.task("brief", "1", BRIEF)
+        self.task("add", "Make a ship", "--as", "art", "--photo", photo)
+        self.assertIn("needs 1 first", self.task("start", "2", who="w2", code=1))  # One stone comes before everything else.
+        self.assertIn("how REAL it has to look", self.task("start", "1", who="w1"))
+        self.draw_on(1, "a grey stone\n")
+        self.assertIn("which of the two is not real", self.task("judge", who="j"))
+        self.verdict(1, "no", "wish: it looks like clay")
+        self.assertIn("needs 1 first", self.task("start", "2", who="w2", code=1))
+        self.draw(1, "a real stone\n")
+        self.task("judge", who="j")
+        self.assertIn("first yes", self.task("judge", "1", "yes", *CHECKED, "--worst", "The shadow below it is a little soft", who="j"))
+        self.assertEqual(self.one().get("stage", 0), 0)
+        self.verdict(1, "yes", who="j2")
+        self.assertEqual(self.one()["stage"], 1)
+        self.task("start", "2", who="w2")
+        self.write("wrong.png", "ugly")
+        self.task("tell", "2", "Still wrong: wrong.png")
+        self.assertEqual((len(self.one(2)["sent_pictures"]), len(self.one(2)["reference"])), (1, 1))
 
     def test_a_missing_tool_is_made_first(self):
         self.task("add", "A cave like ref.png", "--as", "art")
@@ -173,11 +271,11 @@ class Kinds(TaskCase):
     def test_the_user_hears_of_results_in_batches(self):
         self.task("add", "Say one", "Say two", "Say three", "Say four", "--as", "small")
         self.finish(1, "w1", "1\n")
-        self.assertIn("Tell the user", self.task())
+        self.assertIn("every 20 minutes", self.task())
         self.task("told", "1")
         self.finish(2, "w2", "2\n")
         self.task("start", "4", who="w4")
-        self.assertNotIn("Tell the user", self.task())  # Just told, and others still work.
+        self.assertNotIn("every 20 minutes", self.task())  # Just told, and others still work.
         self.finish(3, "w3", "3\n")
         self.book(lambda book: book.update(reported=book["reported"] - 21 * 60))
         self.assertIn("agent task told", said := self.task())

@@ -412,6 +412,21 @@ class QueueTests(TaskCase):
         self.go.touch()
         self.assertIn("Now run: agent task", run.communicate(timeout=60)[0])
 
+    def test_a_pause_stops_the_builder(self):
+        self.go.unlink()
+        self.hand_in(a="x\n", b="x\n")
+        self.task()
+        self.until(lambda: self.runs.exists())
+        self.task("pause", "stop everything")
+        self.until(self.free)
+        self.go.touch()
+        self.task("build")  # Run here, a builder ends at once and takes nothing.
+        self.assertEqual(self.git("show", "main:a.txt"), "one\n")
+        self.task("resume")
+        self.built()
+        self.assertEqual(self.states(), {1: "judging", 2: "judging"})
+        self.assertEqual([self.git("show", f"main:{name}.txt") for name in "ab"], ["x\n", "x\n"])
+
     def test_no_main_checked_out(self):
         self.hand_in(a="x\n", b="x\n")
         self.git("checkout", "-q", "-b", "mine")

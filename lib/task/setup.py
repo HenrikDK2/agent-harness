@@ -81,6 +81,8 @@ workers = {DEFAULTS['workers']}
 timeout_minutes = {DEFAULTS['timeout_minutes']}
 # Folders edited straight in the main checkout, for content you watch live.
 direct = []
+# Folders and files that people see, such as models, pictures and styles. A change there needs pictures and the yes of two judges before it lands, whatever kind of task it is.
+seen = []
 # true: `done` only hands work in, and one builder in the background checks all that waits together. For checks that take minutes.
 queue = false
 # Builds and test output that may stay in each copy of the code, in GB. There is one for each worker and up to three more.
