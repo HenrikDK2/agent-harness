@@ -723,7 +723,9 @@ pub fn serve_task(stream: &UnixStream, room: i32, args: &[Vec<u8>], files: &[Fil
     // In a process of its own: what runs there may replace itself with another program, and the answer is still due.
     let child = unsafe { libc::fork() };
     if child == 0 {
-        std::process::exit(crate::command(args));
+        // Here, and not by way of the daemon: whoever serves this has chosen where it runs, and without walls a daemon may
+        // stand outside what shuts the caller in.
+        std::process::exit(crate::task::run(args, std::process::id() as i32));
     }
     let mut status = 0;
     let waited = sys::again(|| unsafe { libc::waitpid(child, &mut status, 0) as isize });
