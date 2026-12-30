@@ -83,18 +83,26 @@ def left():
 
 
 def guarded(name):
-    """Whether the app of this provider asks the harness before its agents run a command. Without that, none of its workers can start."""
+    """Whether the app of this provider asks the harness before its agents run a command, and can then run it. Without that, none of its workers can start."""
+    return not unguarded(name)
+
+
+def unguarded(name):
+    """Why not: "hook", as the app does not run the guard, or "asks", as the guard runs and has to refuse. Empty when all is well."""
     codex = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
     file = {"Claude": Path.home() / ".claude/settings.json", "Codex": codex / "hooks.json", "Google": Path.home() / ".gemini/config/hooks.json"}[name]
     with contextlib.suppress(OSError, ValueError, KeyError, TypeError, AttributeError):
         text = file.read_text()
         if name != "Codex":
-            return "harness guard" in text
+            return "" if "harness guard" in text else "hook"
         # Codex skips a hook until the user has trusted it, and notes that in its settings.
         trusted = tomllib.loads((codex / "config.toml").read_text())["hooks"]["state"]
-        return any(trusted.get(f"{file}:pre_tool_use:{group}:{number}", {}).get("trusted_hash")
-                   for group, each in enumerate(json.loads(text)["hooks"]["PreToolUse"]) for number, hook in enumerate(each["hooks"]) if "harness guard" in hook.get("command", ""))
-    return False
+        if any(trusted.get(f"{file}:pre_tool_use:{group}:{number}", {}).get("trusted_hash")
+               for group, each in enumerate(json.loads(text)["hooks"]["PreToolUse"]) for number, hook in enumerate(each["hooks"]) if "harness guard" in hook.get("command", "")):
+            # The guard notes when it had to refuse a Codex that asks: its workers could run nothing. After an hour it is tried again.
+            asked = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "agent-harness/codex-asks"
+            return "asks" if asked.exists() and time.time() - asked.stat().st_mtime < 3600 else ""
+    return "hook"
 
 
 def best(known, but=()):

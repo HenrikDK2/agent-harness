@@ -1,0 +1,154 @@
+"""What the guard adds to a command, and what it answers each app in each way of asking. The hook input is as the apps sent it in a real run."""
+
+import json
+from pathlib import Path
+import re
+import subprocess
+import time
+import unittest
+
+from task_case import AGENT, TaskCase
+
+QUIET = {"granular": {"sandbox_approval": False, "rules": False, "skill_approval": False, "request_permissions": False, "mcp_elicitations": True}}
+
+
+class Guarded(TaskCase):
+    def setUp(self):
+        super().setUp()
+        self.env = {name: value for name, value in self.env.items() if not name.startswith(("AGENT_", "CLAUDE", "CODEX", "T3CODE"))}
+        for note in Path(self.env["XDG_CACHE_HOME"]).glob("agent-harness-walls-*"):  # Here the walls are real.
+            note.unlink()
+        self.task("add", "Fix it")  # The project now has tasks, so the hook takes its commands.
+
+    def guard(self, hook):
+        return subprocess.run([AGENT, "harness", "guard"], input=json.dumps(hook), env=self.env, cwd=self.repo, capture_output=True, text=True, timeout=30)
+
+    def claude(self, command="true", **more):
+        return self.guard({"tool_name": "Bash", "tool_input": {"command": command}, "session_id": "m", "cwd": str(self.repo), "permission_mode": "bypassPermissions", **more})
+
+    def codex(self, mode="default", policy=None, sandbox="danger-full-access", later=(), command="true"):
+        """As Codex 0.180.0 calls the hook, with the session's file when it keeps one."""
+        file = None
+        if policy:
+            file = Path(self.tmp.name) / "rollout.jsonl"
+            turns = [("t1", policy, sandbox), *later]
+            file.write_text("".join(json.dumps({"type": "turn_context", "payload": {"turn_id": turn, "approval_policy": asks, "sandbox_policy": {"type": box}}},
+                                               separators=(",", ":")) + "\n" for turn, asks, box in turns))
+        return self.guard({"session_id": "s", "turn_id": "t1", "transcript_path": file and str(file), "cwd": str(self.repo), "hook_event_name": "PreToolUse",
+                           "model": "m", "permission_mode": mode, "tool_name": "Bash", "tool_input": {"command": command}, "tool_use_id": "u"})
+
+    def added(self, said):
+        self.assertEqual(said.returncode, 0, said.stderr)
+        answer = json.loads(said.stdout)
+        return answer["hookSpecificOutput"]["updatedInput"]["command"] if "hookSpecificOutput" in answer else answer["overwrite"]["CommandLine"]
+
+    def run_as_app(self, command, then=""):
+        return subprocess.run(["bash", "-c", self.added(self.claude(command)) + then], env=self.env, cwd=self.repo, capture_output=True, text=True,
+                              input="typed\n", timeout=30)
+
+    def test_the_added_text_removes_and_overwrites_nothing(self):
+        text = self.added(self.claude("echo hi"))
+        self.assertIsNone(re.search(r"\brm\b|>\||(?<![0-9])>\s*[\"'/$]", text), text)
+        self.assertNotIn("/tmp/", text.split(" room run ")[0].split("\n")[0] + text.rsplit("\n", 1)[1])  # No file of its own to leave behind.
+        done = self.run_as_app("echo hi; exit 3")
+        self.assertEqual((done.returncode, done.stdout, done.stderr), (3, "hi\n", ""))
+
+    def test_the_command_still_behaves_as_in_the_apps_shell(self):
+        (self.repo / "content").mkdir()
+        done = self.run_as_app("cd content; read -r a; echo $a", then="\npwd")
+        self.assertEqual(done.stdout, f"typed\n{self.repo / 'content'}\n", done.stderr)
+        start = time.monotonic()
+        done = self.run_as_app("(sleep 20; true) >/dev/null 2>&1 & echo left")
+        self.assertEqual((done.stdout, time.monotonic() - start < 15), ("left\n", True), done.stderr)
+        named = "shopt -s expand_aliases\nalias greet='echo hello'\ntwice() { greet; greet; }\n" + self.added(self.claude("twice"))
+        done = subprocess.run(["bash", "-c", named], env=self.env, cwd=self.repo, capture_output=True, text=True, timeout=30)
+        self.assertEqual(done.stdout, "hello\nhello\n", done.stderr)
+
+    def test_codex_gets_the_walls_only_where_it_would_not_ask(self):
+        walled = {"never": self.codex("bypassPermissions"), "T3 full access": self.codex(policy=QUIET),
+                  "never in the file": self.codex(policy="never"), "an older turn asked": self.codex(policy=QUIET, later=[("t0", "on-request", "read-only")])}
+        for name, said in walled.items():
+            self.assertIn(" room run ", self.added(said), name)
+            self.assertIn('"permissionDecision": "allow"', said.stdout, name)
+        refused = {"on-request": self.codex(policy="on-request"), "no session file": self.codex(), "rules ask": self.codex(policy={"granular": {**QUIET["granular"], "rules": True}}),
+                   "in a sandbox": self.codex(policy=QUIET, sandbox="workspace-write"), "unknown form": self.codex(policy=["x"])}
+        for name, said in refused.items():
+            self.assertEqual((said.returncode, said.stdout), (2, ""), name)
+            self.assertIn("danger-full-access -a never", said.stderr, name)
+
+    def test_a_codex_that_asks_counts_as_not_guarded(self):
+        home = Path(self.tmp.name)
+        self.write(".codex/hooks.json", json.dumps({"hooks": {"PreToolUse": [{"hooks": [{"command": "agent harness guard"}]}]}}), home)
+        self.write(".codex/config.toml", f'[hooks.state."{home}/.codex/hooks.json:pre_tool_use:0:0"]\ntrusted_hash = "x"\n', home)
+        self.env.update(HOME=str(home))
+        lib = str(Path(AGENT).parents[1] / "lib")
+        guarded = lambda: subprocess.run(["python3", "-c", f"import sys; sys.path.insert(0, {lib!r}); from task import usage; print(usage.guarded('Codex'))"],
+                                         env=self.env, capture_output=True, text=True, check=True).stdout.strip()
+        self.assertEqual(guarded(), "True")
+        self.codex(policy="on-request")
+        self.assertEqual(guarded(), "False")
+        self.codex(policy=QUIET)
+        self.assertEqual(guarded(), "True")
+
+    def test_a_name_that_is_no_text_stays_in_the_room(self):
+        for name in (None, 7, ["a"], "a b; x"):
+            self.assertIn(" room run ", self.added(self.claude(agent_id=name)), name)
+        # Antigravity, the one app where we make this name ourselves: without `conversationId` it is null.
+        said = self.guard({"rootConversationId": "r", "toolCall": {"name": "run_command", "args": {"CommandLine": "true", "Cwd": str(self.repo)}}})
+        self.assertIn(" room run ", self.added(said))
+
+    def test_another_folder_does_not_take_the_walls_away(self):
+        away = self.tmp.name
+        walled = lambda command, session, cwd=away: " room run " in self.claude(command, cwd=cwd, session_id=session).stdout
+        for command in (f"cd {self.repo} && echo x >> a.txt", f"echo x >> {self.repo}/a.txt", f"git -C '{self.repo}' status", f"cd {self.repo.name} && ls"):
+            self.assertTrue(walled(command, "new", cwd=str(self.repo.parent) if command.startswith(f"cd {self.repo.name}") else away), command)
+        self.assertFalse(walled("echo hi > /dev/null; ls /usr", "new"))  # A session that was never in the project, and names none of it.
+        self.assertTrue(walled("true", "began", cwd=str(self.repo)))
+        self.assertTrue(walled("echo x >> a.txt", "began"))  # As after `cd`, or with a `workdir`.
+        self.assertFalse(walled("echo x", "other"))
+
+    def test_what_codex_refuses_by_itself_stays_refused(self):
+        # As Codex 0.180.0 did it in a real run outside a project, the same with `never` and with T3's full access.
+        refused = ("rm -f a", "rm -rf dir", "sh -c 'rm -f b'", "cd sub && rm -rf c", 'echo "$(rm -f e)"', "X=1 env Y=2 rm --force h",
+                   "if true; then /bin/rm -f a; fi", "sudo rm -f a", "trap 'rm -f a' EXIT", "cat <<E\n$(rm -f a)\nE", "r'm' $X -f a")
+        allowed = ("sudo -n true", "time rm -f f", "\\rm -f g", "rm a", "rm -- -f", "echo 'rm -f a'", "grep -r 'x; rm -f' . | wc -l",
+                   "cat <<'E'\nrm -f a\nE", "xargs rm -f", "echo hi # ; rm -f a", "git rm -f a")
+        for command in refused:
+            for said in (self.codex("bypassPermissions", command=command), self.codex(policy=QUIET, command=command)):
+                self.assertEqual((said.returncode, said.stdout), (2, ""), command)
+                self.assertIn("rm -f style", said.stderr)
+        for command in allowed:
+            self.assertIn(" room run ", self.added(self.codex("bypassPermissions", command=command)), command)
+
+    def test_the_users_codex_rules_still_hold(self):
+        home = Path(self.tmp.name) / "codex"
+        self.write("rules/own.rules", 'prefix_rule(pattern=["touch"], decision="forbidden")\n', home)
+        self.env["CODEX_HOME"] = str(home)
+        self.assertEqual(self.codex("bypassPermissions", command="ls && touch a").returncode, 2)
+        self.added(self.codex("bypassPermissions", command="ls"))
+
+    def test_the_users_claude_and_antigravity_rules_still_hold(self):
+        home = Path(self.tmp.name)
+        self.env["HOME"] = str(home)
+        self.write(".claude/settings.json", json.dumps({"permissions": {"deny": ["Bash(touch:*)"], "ask": ["Bash(git push *)"]}}), home)
+        for command in ("touch a", "cd x && FOO=1 timeout 5 touch a", 'echo "$(touch a)"'):
+            said = self.claude(command)
+            self.assertEqual((said.returncode, said.stdout), (2, ""), command)
+            self.assertIn("Bash(touch:*)", said.stderr)
+        said = self.claude("git push origin x")
+        self.assertEqual(json.loads(said.stdout)["hookSpecificOutput"]["permissionDecision"], "ask", said.stderr)
+        self.assertIn('"allow"', self.claude("touched; echo 'touch a'").stdout)
+        self.write(".gemini/antigravity-cli/settings.json", json.dumps({"permissions": {"deny": ["command(sudo)"], "ask": ["command(regex:git pu.*)"]}}), home)
+        agy = lambda command: json.loads(self.guard({"rootConversationId": "r", "conversationId": "r", "toolCall": {"name": "run_command", "args": {"CommandLine": command, "Cwd": str(self.repo)}}}).stdout)
+        self.assertEqual([agy(each)["decision"] for each in ("ls && sudo true", "git push", "ls")], ["deny", "force_ask", "allow"])
+
+    def test_a_guard_that_breaks_refuses(self):
+        self.task("pause", "stop")
+        (self.repo / ".git/agent/tasks.json").write_text("{half")
+        said = self.claude()
+        self.assertEqual((said.returncode, said.stdout), (2, ""), said.stderr)
+        self.assertIn("guard failed", said.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

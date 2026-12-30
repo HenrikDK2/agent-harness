@@ -299,10 +299,15 @@ def walls_note(folder):
     return f"{folder}/agent-harness-walls-{os.stat('/proc/self/ns/user').st_ino}"
 
 
+def walls_folder():
+    """Where `walls` keeps its note here."""
+    folder = os.environ.get("XDG_RUNTIME_DIR", "")
+    return folder if os.path.isdir(folder) else CACHES
+
+
 def walls():
     """Whether this computer can make the room at all. Some clouds allow no namespaces, and there commands run without it: never stop all agents."""
-    folder = os.environ.get("XDG_RUNTIME_DIR", "")
-    note, boot = walls_note(folder if os.path.isdir(folder) else CACHES), read("/proc/sys/kernel/random/boot_id").strip()
+    note, boot = walls_note(walls_folder()), read("/proc/sys/kernel/random/boot_id").strip()
     if (known := read(note).split())[:1] == [boot]:
         return known[1:] == ["yes"]
     child = os.fork()
@@ -430,8 +435,8 @@ def ours(folder, gitdir, slots):
 class Room:
     """The process that stays outside: it runs `agent task` for those inside, watches them, and ends all when it is ended."""
 
-    def __init__(self, gitdir, agent, state, command):
-        self.gitdir, self.agent, self.state, self.command = gitdir, agent, state, command
+    def __init__(self, gitdir, agent, command):
+        self.gitdir, self.agent, self.command = gitdir, agent, command
         self.asked = {}  # Of each `agent task` that runs: its pidfd -> the process and the one who asked.
         self.waits, self.heard = select.poll(), {}
 
@@ -456,13 +461,19 @@ class Room:
             os._exit(128)
         checkout = os.path.dirname(self.gitdir)
         os.environ.update(AGENT_ROOM=door, AGENT_ROOM_PATHS=f"{checkout}:{CACHE}")
-        # The names that the app's shell has, then the command, then the folder where it ended.
-        script = ('[ -n "$BASH_VERSION" ] && shopt -s expand_aliases; [ -f "$1" ] && . "$1" 2>/dev/null; rm -f "$1"; __state=$1; eval "set --; $2"\n'
-                  '__code=$?; printf \'%s\\n\' "$PWD" > "$__state.cwd"; exit $__code')
-        child = os.posix_spawnp(self.shell, [self.shell, "-c", script, self.called, self.state, self.command], os.environ, setsigdef=[signal.SIGPIPE, signal.SIGXFSZ, signal.SIGINT])
+        # The names that the app's shell has (file 3), then the command, then the folder where it ended. That goes through a pipe of
+        # this process, so that nothing the command leaves running holds the app's end of it (file 4).
+        script = ('[ -n "$BASH_VERSION" ] && shopt -s expand_aliases; . /dev/fd/3 2>/dev/null; exec 3<&-; eval "set --; $1" 4>&-\n'
+                  '__code=$?; printf \'%s\\n\' "$PWD" >&4; exit $__code')
+        ended_in, says = os.pipe()
+        child = os.posix_spawnp(self.shell, [self.shell, "-c", script, self.called, self.command], os.environ, file_actions=[(os.POSIX_SPAWN_DUP2, says, 4)],
+                                setsigdef=[signal.SIGPIPE, signal.SIGXFSZ, signal.SIGINT])
         while True:
             ended, status = os.waitpid(-1, 0)
             if ended == child:
+                os.set_blocking(ended_in, False)
+                with quiet(OSError):  # It ended without saying where.
+                    os.write(4, os.read(ended_in, 1 << 16))
                 code = os.waitstatus_to_exitcode(status)
                 os._exit(code if code >= 0 else 128 - code)
 
@@ -537,7 +548,7 @@ class Room:
         os._exit(code)
 
     def clean(self):
-        for file in (self.noted, self.door, self.state):
+        for file in (self.noted, self.door):
             with quiet(OSError):
                 os.unlink(file)
         with quiet(OSError):

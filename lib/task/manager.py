@@ -8,7 +8,6 @@ import re
 from shlex import quote
 import signal
 import subprocess
-import sys
 import time
 
 from builder import start_builder, start_daily
@@ -17,11 +16,10 @@ from copies import last_sign, release, tail
 from judge import evidence
 from landing import in_the_way, landed, live_edits, unnamed
 from real import WANT_PHOTO, given, not_to_match, wants_real
-from repo import CONFIG, DAY, ONLY, Stop, ago, event, failures, fault_task, find, first_in_line, git, git_file, me, new_task, now, short, waits_for, words_from
+from repo import CONFIG, DAY, ONLY, Stop, ago, event, failures, fault_task, find, first_in_line, git, git_file, me, new_task, now, repairing, short, waits_for, words_from
 from setup import init, protect
+import problems
 import usage
-sys.path.append(str(Path(__file__).resolve().parent.parent))
-import closed
 from workflows import DEEPER, flow, kind, kinds, lacking, menu, thin
 from worker import SILENT, brief, landed_unseen, locked, still_unsaved
 
@@ -64,7 +62,7 @@ def add(repo, args):
             task["reference"] = given(repo, book, task, args, words) or list((parent or {}).get("reference", []))
             task["brief"] = deeper
             if args.steps and added:
-                task["behind"] = [int(added[-1])]
+                task.update(behind=[int(added[-1])], uses="the step before it")
             added.append(str(task["id"]))
             ask_for_picture(book, task)
             if parent:
@@ -198,6 +196,8 @@ def after(repo, args):
         raise Stop("Refused: each worker has its own copy, and the builder joins them. Give what it uses of the other, or the user's words.")
     with repo.book() as book:
         task, others = find(book, args.id), [find(book, each)["id"] for each in args.others]
+        if task.get("fault") and others:
+            raise Stop(f"Not done: task {task['id']} repairs the way of working, so it comes before all other work and waits behind none.")
         seen = list(others)
         for each in seen:
             if each == task["id"]:
@@ -454,11 +454,13 @@ def faults(repo, book):
 
 
 def improve(repo, book):
-    """Turn the worst fault into a task. One at a time, so improving never crowds out the work itself."""
+    """Turn the worst fault into a task. One at a time, so improving never crowds out the work itself.
+    A main that fails its own check does not wait its turn, as all work meets that until it is repaired."""
     flows = [task for task in book["tasks"] if task.get("fault") not in (None, "daily")]
-    if any(task["state"] not in ("accepted", "dropped") for task in flows):
-        return
+    unfinished = [task["fault"] for task in flows if task["state"] not in ("accepted", "dropped")]
     for name, text in faults(repo, book):
+        if name in unfinished or unfinished and name != "main fails":
+            continue
         last = next((task for task in reversed(flows) if task["fault"] == name), None)
         if last and last["state"] == "dropped" or name == "no check" and repo.unsaved:
             continue
@@ -490,9 +492,6 @@ def manage(repo, args):
             return
         book["manager"] = me(book)
         book["sessions"] = [key for name in ("CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID") if (key := os.environ.get(name))]  # The hooks know it by these.
-        if not book.get("said_open") and not closed.walls():
-            book["said_open"] = True
-            print("This computer cannot close off the main checkout and the screen: agents' commands run without those walls.")
         if repo.known:
             improve(repo, book)
         for task in [each for each in book["tasks"] if each["state"] == "held"]:
@@ -518,9 +517,15 @@ def manage(repo, args):
           "  Words with $, quotes or backticks: agent task tell ID - <<'EOF'   or: agent task add - --as KIND <<'EOF'")
     start_daily(repo)
     if cut_off := start_builder(repo):
-        steps += [f"The builder stopped in the middle, and was started again. Tell the user if that happens twice. It said:\n{cut_off}"]
+        steps += [f"The builder stopped in the middle, and was started again. It said:\n{cut_off}"]
     if not running and not steps and {"queued", "building"}.intersection(states):
         steps += ["Nobody works now, but the builder does. Run this in the background, as it ends when there is something for you: agent task wait"]
+    try:  # No work stops because of it.
+        if not os.environ.get("AGENT_ID"):
+            steps += problems.step(repo, me(book).partition(":")[0])
+    except Exception as why:
+        with contextlib.suppress(Exception):  # Also the note of it may fail, as on a full disk.
+            problems.crashed("", why)
     counts = [f"{states.count(state)} {state}" for state in ("running", "queued", "building", "judging", "open", "asking", "held", "accepted") if state in states]
     if not any(state not in ("accepted", "dropped") for state in states):
         print(f"\nHow each kind of work is done differs, so you choose the KIND:\n{menu()}")
@@ -658,14 +663,15 @@ def what_can_begin(repo, book):
     stuck = [task for task in ready if kind(task) and not thin(task) and locked(book, task)]
     ready = [task for task in ready if task not in unknown + bare + stuck]
     silent = [] if book["paused"] else [task for task in running if now() - last_sign(repo, task) > SILENT]
-    # Those just asked for keep their place. One that nobody started after that waits behind the rest, or it would block them.
+    # A repair of the way of working is first until a worker has it: all other work meets its fault until then.
+    # Of the others, those just asked for keep their place. One that nobody started after that waits behind the rest, or it would block them.
     # One that only is to come after others goes behind the rest, and takes a place that none of them wants.
     later = lambda task: any(find(book, key)["state"] not in ("accepted", "dropped") for key in task.get("order", []))
-    ready.sort(key=lambda task: (old := now() - task.get("sent", 0) >= JUST_ASKED, old and bool(task.get("sent")), later(task), old and task.get("sent", 0)))
+    ready.sort(key=lambda task: () if repairing(book, task) else (old := now() - task.get("sent", 0) >= JUST_ASKED, old and bool(task.get("sent")), later(task), old and task.get("sent", 0)))
     free = 0 if book["paused"] or overloaded(len(running)) else max(0, repo.config["workers"] - sum(not repo.finishing(task) for task in running))
     if len(running) >= 3:
         free = min(free, 8)  # What they need shows only after a while. So some at a time, until the memory is full.
-    return unknown, bare, stuck, silent + ready[:free], max(0, len(ready) - free)
+    return unknown, bare, stuck, sorted(silent + ready[:free], key=lambda task: not repairing(book, task)), max(0, len(ready) - free)
 
 
 def stay_awake(book):
@@ -712,6 +718,7 @@ def start_line(task, folder):
     task["sent"] = task["sent"] if again else now()
     return ((f"     Task {task['id']} failed {tries} times. Work out why first: agent task show {task['id']}\n" if hard else "")
             + f"     Task {task['id']} ({kind(task)})"
+            + (", first: all work meets this fault until then" if task.get("fault") else "")
             + (". The worker that made it is still there? Send it to that one, as it knows the work" if knows else "")
             + (", asked for before, so skip it if already started" if again else "") + f": {short(task['words'][0], 80)}\n"
             f"       Do what this prints: cd {folder} && agent task start {task['id']}" + (' --why "..."' if hard else ""))

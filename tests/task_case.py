@@ -33,6 +33,7 @@ class TaskCase(unittest.TestCase):
         # Without walls, as in a cloud that has none: many checks here stand in for the user and write to main.
         boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
         self.write(f"cache/agent-harness-walls-{os.stat('/proc/self/ns/user').st_ino}", f"{boot} no\n", base)
+        self.write(".local/state/agent-harness/problems.json", '{"told": {"walls": ""}}', base)  # The lead heard of it, or every screen would say so.
         self.git("init", "-q", "-b", "main")
         # The "project": every line that says bug is a problem, whatever the language.
         self.write("check.sh", 'for f in "$@"; do grep -Hn bug "$f" | sed "s/^/error: /"; done | { ! grep . ; }\n')
