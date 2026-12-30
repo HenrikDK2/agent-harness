@@ -47,14 +47,30 @@ type Stamp = Vec<Option<(u64, u64, (i64, i64))>>;
 struct State {
     tree: Option<Arc<Tree>>,
     slots: Vec<Slot>,
-    /// Names came or went: the tree is read again, and keeps the filters of what did not change.
+    /// The watch of each folder in the tree that was read.
+    watches: HashMap<u32, i32>,
+    /// Folders or rules changed: the whole tree is read again, and keeps the filters of what did not change.
     stale: bool,
+    /// Files that came, went or were put over another: the tree holds as long as each is there or not, as in the tree.
+    /// Else their folders are read again.
     changed: HashSet<Vec<u8>>,
     changed_below: Vec<Vec<u8>>,
     /// Counts the trees.
     generation: u64,
     outside: Vec<Vec<u8>>,
     stamp: Stamp,
+}
+
+impl State {
+    /// Forgets the changed names that are again what the tree says, as after a file was written anew beside the old one and
+    /// put in its place. The filter of such a file is gone already.
+    fn settle(&mut self, view: &View, top: &[u8]) {
+        let Some(tree) = self.tree.as_ref().filter(|_| !self.stale) else { return };
+        let now = |path: &[u8]| view.link_meta(&join(top, path)).map(|found| found.kind);
+        if self.changed.iter().all(|path| tree.find(path).and_then(|node| tree.nodes[node].kind) == now(path)) {
+            self.changed.clear();
+        }
+    }
 }
 
 #[derive(Default)]
@@ -321,14 +337,15 @@ impl Index {
         };
         project.used.store(self.clock.fetch_add(1, Ordering::Relaxed) + 1, Ordering::Relaxed);
         let current = |state: &State| {
-            let tree = state.tree.as_ref().filter(|_| !state.stale && state.stamp == stamp(view, &state.outside))?;
+            let tree = state.tree.as_ref().filter(|_| !state.stale && state.changed.is_empty() && state.stamp == stamp(view, &state.outside))?;
             Some((tree.clone(), state.generation))
         };
         let remembered = current(&read(&project.state));
         let (tree, generation) = match remembered {
             Some(found) => found,
             None => {
-                let state = write(&project.state);
+                let mut state = write(&project.state);
+                state.settle(view, &top);
                 // Another may have read it while this one waited.
                 match current(&state) {
                     Some(found) => found,
@@ -359,48 +376,47 @@ impl Index {
         self.reading.fetch_add(1, Ordering::SeqCst);
         let changed = std::mem::take(&mut state.changed);
         let below = std::mem::take(&mut state.changed_below);
-        state.stale = false;
-        state.outside = outside(view, env, top);
-        state.stamp = stamp(view, &state.outside);
-        let mut watches = Vec::new();
+        let outside = outside(view, env, top);
+        let stamp = stamp(view, &outside);
+        let old = state.tree.take();
+        let folders = changed.iter().map(|path| path[..path.iter().rposition(|&c| c == b'/').unwrap_or(0)].to_vec()).collect();
+        let before = old.as_deref().filter(|_| !state.stale && state.outside == outside && state.stamp == stamp).map(|old| (old, &folders));
+        (state.stale, state.outside, state.stamp) = (false, outside, stamp);
+        let watched = std::mem::take(&mut state.watches);
+        let mut watches = HashMap::new();
         let mut unsure = false;
-        let mut watch = |folder: &std::fs::File, node: usize| {
+        let mut watch = |folder: Result<&File, usize>, node: usize| {
+            let folder = match folder {
+                Ok(folder) => folder,
+                Err(was) => {
+                    match watched.get(&(was as u32)) {
+                        Some(&watch) => _ = watches.insert(node as u32, watch),
+                        None => unsure = true,
+                    }
+                    return;
+                }
+            };
             let path = format!("/proc/self/fd/{}\0", folder.as_raw_fd());
             let mask = CHANGES | WRITES | libc::IN_ONLYDIR | libc::IN_EXCL_UNLINK;
             let watch = unsafe { libc::inotify_add_watch(inotify, path.as_ptr().cast(), mask) };
             unsure |= watch < 0 || super::far(folder.as_raw_fd());
-            watches.push((watch, node as u32));
+            watches.insert(node as u32, watch);
         };
         let mut rules = Rules::above(view, env, top);
-        let tree = walk::walk(view, top, &mut rules, &Walk { no_ignore: false, only: None }, Some(&mut watch));
+        let tree = walk::walk(view, top, &mut rules, &Walk { no_ignore: false, only: None, before }, Some(&mut watch));
         unsure |= !tree.failed.is_empty() || tree.nodes.len() > MOST_NODES;
 
         // What was known of each file and has not changed is kept.
-        let mut known: HashMap<Vec<u8>, Slot> = HashMap::new();
-        if let Some(old) = state.tree.clone() {
-            let slots = std::mem::take(&mut state.slots);
-            for (node, slot) in slots.into_iter().enumerate() {
-                if slot.filter.is_some() || slot.blob.is_some() {
-                    let path = old.path(node);
-                    let touched = changed.contains(&path) || below.iter().any(|folder| path.starts_with(folder));
-                    if !touched {
-                        known.insert(path, slot);
-                    }
-                }
+        let mut slots: Vec<Slot> = (0..tree.nodes.len()).map(|_| Slot::default()).collect();
+        match old {
+            Some(old) => {
+                let touched = changed.iter().chain(&below).filter_map(|path| old.find(path)).collect();
+                keep(&old, &mut state.slots, 0, &tree, &mut slots, 0, &touched);
             }
+            None => as_recorded(view, top, &tree, &mut slots),
         }
-        let first = state.tree.is_none();
-        state.slots = (0..tree.nodes.len()).map(|_| Slot::default()).collect();
-        for node in 0..tree.nodes.len() {
-            if tree.nodes[node].kind == Some(Kind::File) && !known.is_empty() {
-                if let Some(slot) = known.remove(&tree.path(node)) {
-                    state.slots[node] = slot;
-                }
-            }
-        }
-        if first {
-            as_recorded(view, top, &tree, &mut state.slots);
-        }
+        state.slots = slots;
+        state.watches = watches.clone();
         state.generation = self.clock.fetch_add(1, Ordering::Relaxed) + 1;
         let generation = state.generation;
         let tree = Arc::new(tree);
@@ -409,7 +425,7 @@ impl Index {
         drop(state);
 
         let mut inner = lock(&self.inner);
-        for (watch, node) in watches {
+        for (node, watch) in watches {
             let held = inner.watches.entry(watch).or_default();
             held.retain(|other| other.project.upgrade().is_some_and(|other| !Arc::ptr_eq(&other, project)));
             held.push(Watched { project: Arc::downgrade(project), node, generation });
@@ -479,6 +495,21 @@ impl Index {
     }
 }
 
+/// Takes over what is known of the files that are in both trees, but for the touched ones and what lies below them.
+fn keep(old: &Tree, from: &mut [Slot], was: usize, tree: &Tree, into: &mut [Slot], node: usize, touched: &HashSet<usize>) {
+    if touched.contains(&was) {
+        return;
+    }
+    if tree.nodes[node].kind == Some(Kind::File) {
+        into[node] = std::mem::take(&mut from[was]);
+    }
+    for child in tree.children(node) {
+        if let Some(was) = old.child(was, tree.name(child)) {
+            keep(old, from, was, tree, into, child, touched);
+        }
+    }
+}
+
 /// Marks the files that are as git recorded them: their filters are the same in every copy.
 fn as_recorded(view: &View, top: &[u8], tree: &Tree, slots: &mut [Slot]) {
     let Some((_, git)) = gitindex::checkout(view, top) else { return };
@@ -516,7 +547,8 @@ fn change(watched: &Watched, event: &Event) {
         state.changed_below.push(path);
         return;
     }
-    state.stale |= NAMES_OF_RULES.contains(&event.name.as_slice());
+    // Where a repository begins, the rules of the one around it end.
+    state.stale |= event.name == b".git" || NAMES_OF_RULES.contains(&event.name.as_slice());
     if event.name.is_empty() {
         // Of the folder itself: it may have been shut or opened.
         state.stale |= event.mask & libc::IN_ATTRIB != 0;
@@ -541,7 +573,6 @@ fn change(watched: &Watched, event: &Event) {
     }
     // Names that came or went, and writes to a file that the tree does not know yet.
     if event.mask & CHANGES != 0 || child.is_none() {
-        state.stale = true;
         state.changed.insert(path);
     }
 }

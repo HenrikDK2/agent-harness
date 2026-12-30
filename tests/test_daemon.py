@@ -5,6 +5,7 @@ import fcntl
 import os
 from pathlib import Path
 import pty
+import random
 import select
 import shutil
 import signal
@@ -344,6 +345,109 @@ class Remembered(unittest.TestCase):
         os.utime(self.folder / "many/9.txt")
         put("many/9.txt", "needle\n")
         self.check("moved/deep/one.txt", "moved/deep/four.txt", "many/8.txt", "many/9.txt", "new/er/three.txt")
+
+    def test_a_file_put_over_another_and_a_branch_are_seen_by_the_next_call(self):
+        put = lambda name, text: (self.folder / name).parent.mkdir(exist_ok=True) or (self.folder / name).write_text(text)
+        git = lambda *words: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *words], cwd=self.folder, env=self.env, check=True, capture_output=True)
+        for n in range(100):
+            put(f"many/{n}.txt", f"file {n} nothing\n")
+        git("add", "-A")
+        git("commit", "-qm", "first")
+        self.check()
+
+        def replace(name, text):  # As `sed -i` and editors save: a new file beside it, renamed over it. Same size, same time.
+            file, new = self.folder / name, self.folder / "many/new.tmp"
+            was = file.stat()
+            new.write_text(text)
+            os.utime(new, ns=(was.st_atime_ns, was.st_mtime_ns))
+            new.replace(file)
+        replace("many/1.txt", "file 1 needles\n")
+        self.check("many/1.txt")
+        put("many/passing.txt", "needle\n")  # Came and went.
+        (self.folder / "many/passing.txt").unlink()
+        self.check("many/1.txt")
+        replace("many/1.txt", "file 1 nothing\n")
+        self.check()
+        file = self.folder / "many/2.txt"  # Written in place, with the same size and time.
+        was = file.stat()
+        file.write_text("file 2 needles\n")
+        os.utime(file, ns=(was.st_atime_ns, was.st_mtime_ns))
+        self.check("many/2.txt")
+        file.unlink()
+        put("many/2.txt", "file 2 needle\n")  # Gone and there again.
+        self.check("many/2.txt")
+        file.unlink()
+        file.mkdir()  # A folder under the name of a file.
+        put("many/2.txt/in.txt", "needle\n")
+        self.check("many/2.txt/in.txt")
+        shutil.rmtree(file)
+        file.symlink_to("1.txt")
+        self.assertNotIn("2.txt", self.found()[1].split())
+        file.unlink()
+        git("checkout", "-q", "--", ".")
+        self.check()
+        git("switch", "-qc", "side")
+        replace("many/3.txt", "file 3 needles\n")
+        put("more/four.txt", "needle\n")
+        (self.folder / "many/5.txt").rename(self.folder / "many/six.txt")
+        git("add", "-A")
+        git("commit", "-qm", "second")
+        for _ in range(2):
+            self.check("many/3.txt", "more/four.txt")
+            self.assertIn("six.txt", self.found()[1])
+            git("switch", "-q", "-")
+            self.check()
+            self.assertNotIn("six.txt", self.found()[1])
+            git("switch", "-q", "-")
+
+    def test_any_changes_in_any_order_are_seen_by_the_next_call(self):
+        """Folders are read again one by one, so what git lists is asked too: it knows nothing of the daemon."""
+        chance = random.Random(7)
+        folders = ["", "a/", "a/b/", "a/b/c/", "a/d/", "e/", "e/f/"]
+        names = ["one.txt", "two.txt", "three.log", ".four", "five"]
+        for folder in folders:
+            (self.folder / folder).mkdir(parents=True, exist_ok=True)
+            for n in range(12):
+                (self.folder / folder / f"plain{n}.txt").write_text("nothing\n")
+
+        def step():
+            some = lambda: self.folder / chance.choice(folders) / chance.choice(names)
+            what, one, other = chance.randrange(9), some(), some()
+            if what < 4:
+                one.parent.mkdir(parents=True, exist_ok=True)
+                one.write_text(chance.choice(["needle\n", "nothing\n"]))
+            elif what < 6:
+                one.unlink(missing_ok=True)
+            elif what == 6 and one.is_file() and other.parent.is_dir():
+                one.replace(other)
+            elif what == 7 and one.parent.is_dir():
+                (one.parent / ".gitignore").write_text(chance.choice(["*.log\n", "!three.log\n", "/five\n", "b/c\n", ""]))
+            elif what == 8 and (self.folder / "e").exists() and not (self.folder / "a/e").exists() and (self.folder / "a").exists():
+                (self.folder / "e").rename(self.folder / "a/e")
+            elif what == 8 and (self.folder / "a/e").exists():
+                (self.folder / "a/e").rename(self.folder / "e") if not (self.folder / "e").exists() else None
+
+        self.check()
+        self.daemon()
+        for turn in range(60):
+            for _ in range(chance.randrange(1, 4)):
+                step()
+            listed = subprocess.run(["git", "ls-files", "-o", "--exclude-standard"], cwd=self.folder, env=self.env, capture_output=True, text=True, check=True).stdout.split()
+            wanted = sorted(name for name in listed if (self.folder / name).read_text() == "needle\n")
+            said = self.run_in(self.folder, "find", "needle")
+            self.assertEqual(sorted(line[2:] for line in said.splitlines() if line.startswith("@ ")), wanted, f"turn {turn}: {said}")
+
+    def test_the_rules_around_a_repository_end_where_it_begins(self):
+        inner = self.folder / "inner/deep"
+        inner.mkdir(parents=True)
+        (self.folder / ".gitignore").write_text("*.log\n")
+        (inner / "one.log").write_text("needle\n")
+        self.check()
+        self.daemon()
+        (self.folder / "inner/.git").write_text("gitdir: elsewhere\n")
+        self.check("inner/deep/one.log")
+        (self.folder / "inner/.git").unlink()
+        self.check()
 
     def test_a_copy_of_the_project_has_its_own_files(self):
         put = lambda name, text: (self.folder / name).write_text(text)

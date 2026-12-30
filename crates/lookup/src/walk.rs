@@ -5,6 +5,7 @@ use super::view::{join, os, Kind, View};
 use super::{gitindex, Env};
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use ignore::overrides::Override;
+use std::collections::HashSet;
 use std::fs::File;
 
 pub const IGNORED: u8 = 1;
@@ -77,8 +78,8 @@ impl Tree {
         parts.join(&b'/')
     }
 
-    fn push(&mut self, name: &[u8], kind: Kind, flags: u8, parent: usize) {
-        self.nodes.push(Node { name: self.names.len() as u32, length: name.len().min(u16::MAX as usize) as u16, kind: Some(kind), flags, parent: parent as u32, ..Node::default() });
+    fn push(&mut self, name: &[u8], kind: Option<Kind>, flags: u8, parent: usize) {
+        self.nodes.push(Node { name: self.names.len() as u32, length: name.len().min(u16::MAX as usize) as u16, kind, flags, parent: parent as u32, ..Node::default() });
         self.names.extend_from_slice(name);
     }
 
@@ -167,6 +168,11 @@ impl Level {
         }
         Level { before, skip, rules, repository }
     }
+
+    /// The same for the folder at this path from the walk's root.
+    fn below(view: &View, top: &[u8], path: &[u8], has: impl Fn(&[u8]) -> bool, git: bool) -> Level {
+        Level::read(view, &join(top, path), Vec::new(), if path.is_empty() { 0 } else { path.len() + 1 }, has, git)
+    }
 }
 
 fn exclude(view: &View, top: &[u8]) -> Option<Vec<u8>> {
@@ -246,16 +252,19 @@ pub struct Walk<'a> {
     pub no_ignore: bool,
     /// Look only into folders that would be searched; without it (a tree to remember), into every folder that no rule ignores.
     pub only: Option<(&'a Override, bool, &'a [u8])>,
+    /// The tree as it was, by the same rules, and the folders whose names changed since. Only those are read again.
+    pub before: Option<(&'a Tree, &'a HashSet<Vec<u8>>)>,
 }
 
-/// Told of every folder before its names are read, so that nothing can change unseen in between.
-pub type Watch<'a> = &'a mut dyn FnMut(&File, usize);
+/// Told of every folder before its names are read, so that nothing can change unseen in between. One that is not read
+/// again is given as its node in the tree before.
+pub type Watch<'a> = &'a mut dyn FnMut(Result<&File, usize>, usize);
 
 pub fn walk(view: &View, top: &[u8], rules: &mut Rules, how: &Walk, mut watch: Option<Watch>) -> Tree {
     let mut tree = Tree::default();
-    tree.push(b"", Kind::Folder, 0, 0);
+    tree.push(b"", Some(Kind::Folder), 0, 0);
     let mut path = Vec::new();
-    folder(view, top, rules, how, &mut tree, 0, &mut path, &mut watch);
+    folder(view, top, rules, how, &mut tree, 0, how.before.map(|_| 0), &mut path, &mut watch);
     tree.nodes.shrink_to_fit();
     tree.names.shrink_to_fit();
     tree
@@ -271,11 +280,62 @@ pub fn takes(overrides: &Override, hidden: bool, path: &[u8], folder: bool, flag
 }
 
 #[allow(clippy::too_many_arguments)]
-fn folder(view: &View, top: &[u8], rules: &mut Rules, how: &Walk, tree: &mut Tree, at: usize, path: &mut Vec<u8>, watch: &mut Option<Watch>) {
+fn folder(view: &View, top: &[u8], rules: &mut Rules, how: &Walk, tree: &mut Tree, at: usize, was: Option<usize>, path: &mut Vec<u8>, watch: &mut Option<Watch>) {
+    let first = tree.nodes.len();
+    let levels = rules.levels.len();
+    let known = how.before.zip(was);
+    match known.filter(|((_, changed), _)| !changed.contains(path.as_slice())) {
+        Some(((before, changed), was)) => {
+            if let Some(watch) = watch {
+                watch(Err(was), at);
+            }
+            // The rules here are needed only where a folder below is read again.
+            if changed.iter().any(|each| path.is_empty() || each.strip_prefix(path.as_slice()).is_some_and(|rest| rest.starts_with(b"/"))) {
+                rules.levels.push(Level::below(view, top, path, |name| before.child(was, name).is_some(), rules.git));
+            }
+            for child in before.children(was) {
+                let node = &before.nodes[child];
+                tree.push(before.name(child), node.kind, node.flags, at);
+            }
+        }
+        None => {
+            if !list(view, top, rules, how, tree, at, path, watch) {
+                return;
+            }
+        }
+    }
+    let count = tree.nodes.len() - first;
+    tree.nodes[at].first = first as u32;
+    tree.nodes[at].count = count as u32;
+    for node in first..first + count {
+        if tree.nodes[node].kind != Some(Kind::Folder) {
+            continue;
+        }
+        let name = tree.name(node).to_vec();
+        // A remembered tree does not look into what rules leave out, nor into git's own folder.
+        if how.only.is_none() && (tree.nodes[node].flags & IGNORED != 0 || name == b".git") {
+            tree.nodes[node].flags |= CLOSED;
+            continue;
+        }
+        let was = known.and_then(|((before, _), was)| before.child(was, &name).filter(|&was| before.nodes[was].kind == Some(Kind::Folder) && before.nodes[was].flags & CLOSED == 0));
+        let length = path.len();
+        if length > 0 {
+            path.push(b'/');
+        }
+        path.extend_from_slice(&name);
+        folder(view, top, rules, how, tree, node, was, path, watch);
+        path.truncate(length);
+    }
+    rules.levels.truncate(levels);
+}
+
+/// Reads the names in one folder. False when it cannot be read.
+#[allow(clippy::too_many_arguments)]
+fn list(view: &View, top: &[u8], rules: &mut Rules, how: &Walk, tree: &mut Tree, at: usize, path: &mut Vec<u8>, watch: &mut Option<Watch>) -> bool {
     let full = join(top, path);
     let listed = view.open_as(if full.is_empty() { b"." } else { &full }, libc::O_RDONLY | libc::O_DIRECTORY).and_then(|open| {
         if let Some(watch) = watch {
-            watch(&open, at);
+            watch(Ok(&open), at);
         }
         super::view::entries(&open)
     });
@@ -284,19 +344,14 @@ fn folder(view: &View, top: &[u8], rules: &mut Rules, how: &Walk, tree: &mut Tre
         Err(why) => {
             let said = format!("{} (os error {})", super::reason(&why), why.raw_os_error().unwrap_or(0));
             tree.failed.push((path.clone(), said));
-            return;
+            return false;
         }
     };
     names.sort_unstable();
     if !how.no_ignore {
         let has = |name: &[u8]| names.binary_search_by(|(found, _)| found.as_slice().cmp(name)).is_ok();
-        let mut before = Vec::new();
-        let skip = if path.is_empty() { 0 } else { path.len() + 1 };
-        before.shrink_to_fit();
-        let level = Level::read(view, &full, before, skip, has, rules.git);
-        rules.levels.push(level);
+        rules.levels.push(Level::below(view, top, path, has, rules.git));
     }
-    let first = tree.nodes.len();
     for (name, kind) in &names {
         let mut flags = if name.first() == Some(&b'.') { HIDDEN } else { 0 };
         let length = path.len();
@@ -317,31 +372,8 @@ fn folder(view: &View, top: &[u8], rules: &mut Rules, how: &Walk, tree: &mut Tre
         };
         path.truncate(length);
         if taken {
-            tree.push(name, *kind, flags, at);
+            tree.push(name, Some(*kind), flags, at);
         }
     }
-    let count = tree.nodes.len() - first;
-    tree.nodes[at].first = first as u32;
-    tree.nodes[at].count = count as u32;
-    for node in first..first + count {
-        if tree.nodes[node].kind != Some(Kind::Folder) {
-            continue;
-        }
-        let name = tree.name(node).to_vec();
-        // A remembered tree does not look into what rules leave out, nor into git's own folder.
-        if how.only.is_none() && (tree.nodes[node].flags & IGNORED != 0 || name == b".git") {
-            tree.nodes[node].flags |= CLOSED;
-            continue;
-        }
-        let length = path.len();
-        if length > 0 {
-            path.push(b'/');
-        }
-        path.extend_from_slice(&name);
-        folder(view, top, rules, how, tree, node, path, watch);
-        path.truncate(length);
-    }
-    if !how.no_ignore {
-        rules.levels.pop();
-    }
+    true
 }

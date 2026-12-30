@@ -286,7 +286,7 @@ fn search(ctx: &mut Ctx, o: &Options, paths: &[Vec<u8>], single: bool) -> Outcom
             }
         }
         let mut rules = if o.no_ignore { Rules::none() } else { Rules::above(&ctx.view, &ctx.env, path) };
-        let how = Walk { no_ignore: o.no_ignore, only: Some((&overrides, true, path)) };
+        let how = Walk { no_ignore: o.no_ignore, only: Some((&overrides, true, path)), before: None };
         let tree = walk::walk(&ctx.view, path, &mut rules, &how, None);
         for (failed, why) in &tree.failed {
             let failed = if failed.is_empty() { path.clone() } else { join(path, failed) };

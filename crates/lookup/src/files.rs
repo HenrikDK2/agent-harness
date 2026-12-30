@@ -73,7 +73,7 @@ pub fn run(ctx: &mut Ctx, args: &[Vec<u8>]) -> i32 {
                 names.truncate(before);
             }
             let mut rules = if no_ignore { Rules::none() } else { Rules::above(&ctx.view, &ctx.env, path) };
-            let how = Walk { no_ignore, only: Some((&overrides, false, path)) };
+            let how = Walk { no_ignore, only: Some((&overrides, false, path)), before: None };
             let tree = walk::walk(&ctx.view, path, &mut rules, &how, None);
             list(&tree, 0, &mut path.clone(), &mut |name| take(&mut names, &name));
         }
