@@ -3536,6 +3536,7 @@ exec {shutil.which("git")} "$@"
         self.git("commit", "-qm", "icon")
         self.task("add", "Make the icon blue")
         slot = self.begin()
+        os.utime(slot / "icon.svg", (time.time() - 60,) * 2)  # As in real work: not written the moment before the proof.
         self.task("proof", "1", "echo icon.svg", cwd=slot, who="w1")
         self.write("icon.svg", "<svg>blue</svg>\n", slot)
         self.task("done", "1", "x", cwd=slot, who="w1")

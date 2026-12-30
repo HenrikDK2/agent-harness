@@ -248,7 +248,7 @@ class AgentCliTests(unittest.TestCase):
         sys.dont_write_bytecode = True
         loader.exec_module(ship)
 
-        def shipped(failing=""):
+        def shipped(failing="", files=()):
             steps = []
 
             def run(command, **_):
@@ -256,7 +256,7 @@ class AgentCliTests(unittest.TestCase):
                 return subprocess.CompletedProcess(command, int(" ".join(command) == failing))
             ship.out = lambda *command, **_: steps.append(" ".join(map(str, command))) or ("a" * 40 if command[1] == "rev-parse" else " M flake.lock" if command[1] == "status" else "")
             ship.subprocess = type("Faked", (), {"run": staticmethod(run)})
-            ship.build = lambda copy, folder: steps.append("build") or []
+            ship.build = lambda copy, folder: steps.append("build") or list(files)
             ship.release = lambda sha, files: steps.append("release")
             ship.activate = lambda sha, folder, program: steps.append("swap")
             return ship.main(self.dir), steps
@@ -266,14 +266,13 @@ class AgentCliTests(unittest.TestCase):
             said, steps = shipped(failing)
             self.assertIn("NOT shipped", said, failing)
             self.assertEqual([each for each in steps if each in ("release", "swap") or "push" in each or "flake" in each], [], failing)
-        built, named = ship.build, self.dir / "agent-x86_64-linux"
-        named.write_bytes(b"panicked at " + os.fsencode(Path.home()) + b"/.cargo/registry/src/lib.rs")
-        ship.build = lambda copy, folder: built(copy, folder) + [named]
-        said, steps = shipped()
+        program = self.dir / "agent-x86_64-linux"
+        program.write_bytes(b"panicked at " + os.fsencode(Path.home()) + b"/.cargo/registry/src/lib.rs")
+        said, steps = shipped(files=[program])
         self.assertIn("names the home folder", said)
         self.assertEqual([each for each in steps if each in ("release", "swap") or "push" in each], [])
-        named.write_bytes(b"panicked at /cargo/registry/src/lib.rs")
-        said, steps = shipped()
+        program.write_bytes(b"panicked at /cargo/registry/src/lib.rs")
+        said, steps = shipped(files=[program])
         self.assertIsNone(said)
         order = ["sh tests/build", "tests/check-harness", "build", "bin/agent harness check .", "release", f"git push origin {'a' * 40}:refs/heads/main", "swap"]
         self.assertEqual([each for each in steps if each in order], order)

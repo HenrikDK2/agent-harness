@@ -132,10 +132,13 @@ class Hooks(unittest.TestCase):
         # Codex has a folder now, so the second run gives it its hook, as it did before the program.
         self.install()
         codex = self.there()
+        codex.pop(".local/state/agent-harness/walls-worked", None)  # The doctor above may have found walls here, and keeps that.
         self.assertEqual({name: codex[name] for name in want}, want)
         self.assertEqual(set(codex) - set(want), {".codex/hooks.json", ".codex/config.toml"})
         self.install()
-        self.assertEqual(self.there(), codex)
+        again = self.there()
+        again.pop(".local/state/agent-harness/walls-worked", None)
+        self.assertEqual(again, codex)
 
     def test_what_the_user_has_survives(self):
         def write(name, what):
