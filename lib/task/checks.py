@@ -235,11 +235,6 @@ def check(repo, task, files, cwd, base):
             return None
         clean = repo.slots / "base"
         copies.prepare(repo, clean, base, keep=False)
-        # The script of a new check is not on main yet.
-        brought = [name for name in checking_files(repo, files, config) if (cwd / name).is_file()] if repair else []
-        for name in brought:
-            (clean / name).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy(cwd / name, clean / name)
         print("agent task: the check failed. Checking whether main fails the same way", file=sys.stderr)
 
         def on_main(again):
@@ -259,8 +254,7 @@ def check(repo, task, files, cwd, base):
         blamed = added(ours, problems(text_main, clean)) if code_main not in (0, TIMED_OUT) else []
         if blamed and all(re.search("warning", line, re.I) and not any(os.path.basename(name) in line for name in files) for line in blamed):
             code_main, text_main = on_main(names("ls-files", cwd=clean))  # Only warnings elsewhere: maybe this copy built what was built there before.
-    theirs = {key: found for key, found in problems(text_main, clean).items()  # A mistake in that script itself is new.
-              if PASSED_ON.search(found[2][0]) or not any(name in found[2][0] for name in brought)}
+    theirs = problems(text_main, clean)
     new = added(ours, {})
     if code_main == TIMED_OUT:
         needs_repair(repo, task, "slow check", f"The check does not finish within {repo.config['timeout_minutes']} minutes, even on {repo.main}, "
@@ -290,18 +284,10 @@ def check(repo, task, files, cwd, base):
         folder = set_apart(repo, task, cwd, wrote)
     shown = "\n".join("  " + line[:220] for line in new[:20]) or copies.tail(text)
     return (f"{shown}\nEverything: {repo.home / 'logs' / log}"
+            + (f"\n{repo.main} may not have all of your new check, so old problems can be in that list. Fix those too, or let the check skip exactly those and "
+               'add them as a task: agent task add "Fix ..."' if config["check"] != repo.config["check"] else "")
             + (f"\nThese changed while the check ran, and were put back: {', '.join(wrote[:10])}. The new versions are in {folder}" if wrote else "")
             + tell_made(repo, task))
-
-
-def checking_files(repo, files, config):
-    """The changed files that decide how work is checked: the settings, the scripts they name, and what lies beside those scripts."""
-    words = [word.strip("'\"").removeprefix("./") for word in re.split(r"[\s;&|]+", config["check"] + " " + config["daily"])]
-    if re.search(r"\b(make|just|npm|pnpm|yarn|bun)\b", " ".join(words)):  # The command itself is written in these.
-        words += [name for name in files if os.path.basename(name).lower() in ("makefile", "gnumakefile", "justfile", "package.json")]
-    beside = {os.path.dirname(word) for word in words
-              if word in files or not git("cat-file", "-e", f"{repo.main}:{word}", cwd=repo.home, fine=True).returncode} - {""}
-    return [name for name in files if name == CONFIG or name in words or os.path.dirname(name) in beside]
 
 
 def cannot_start(text):

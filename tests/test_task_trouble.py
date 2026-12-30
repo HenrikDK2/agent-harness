@@ -2868,7 +2868,7 @@ exec {shutil.which("git")} "$@"
         self.write("ci/check.sh", ". ci/part.sh\n", slot)
         self.write("ci/part.sh", "echo FAILED test_old; exit 1\n", slot)
         self.write(".agent.toml", 'check = "sh ci/check.sh"\n', slot)
-        self.assertIn("did not show that it works", self.task("done", "2", "x", cwd=slot, who="w2"))
+        self.assertIn("old problems can be in that list", self.task("done", "2", "x", cwd=slot, who="w2", code=1))
 
     def test_summaries_that_tell_of_more_than_failures(self):
         self.assertEqual(self.python(
@@ -2890,19 +2890,6 @@ exec {shutil.which("git")} "$@"
         self.verdict(1, "yes", who="m")
 
     # ---- found by the twenty-fifth review
-
-    def test_a_first_check_through_make(self):
-        self.config("workers = 2\n")
-        self.write("Makefile", "build:\n\ttrue\n")
-        self.git("add", ".")
-        self.git("commit", "-qm", "make")
-        self.task("add", "Change a")
-        self.finish()
-        self.task()
-        slot = self.begin(2, "w2")
-        self.write("Makefile", "build:\n\ttrue\ntest:\n\techo FAILED test_old; exit 1\n", slot)
-        self.write(".agent.toml", 'check = "make -s test"\n', slot)
-        self.assertIn("did not show that it works", self.task("done", "2", "x", cwd=slot, who="w2"))
 
     def test_a_broken_script_of_a_first_check(self):
         self.config("workers = 2\n")
@@ -2938,6 +2925,27 @@ exec {shutil.which("git")} "$@"
         self.task("done", "1", "x", cwd=slot, who="w2")
         self.assertIn("-broken-", self.git("worktree", "list"))
         self.assertEqual(self.git("branch", "--list", "agent-work/1"), "")
+
+    # ---- found by the twenty-sixth review
+
+    def test_a_repair_that_breaks_the_check(self):
+        self.config('check = "./missing"\n')
+        self.task("add", "Change a")
+        slot = self.begin()
+        self.write("a.txt", "x\n", slot)
+        self.assertIn("Task 2 repairs", self.task("done", "1", "x", cwd=slot, who="w1", code=1))
+        self.write("tools/check.py", "print('ok')\n")
+        self.git("add", ".")
+        self.config('check = "python3 -B tools/check.py"\n')
+        slot = self.begin(2, "w2")
+        self.write("tools/check.py", "exit('error: no cache')\n", slot)
+        self.assertIn("error: no cache", self.task("done", "2", "x", cwd=slot, who="w2", code=1))
+
+    def test_work_without_changes_is_not_checked_again(self):
+        self.task("add", "Look at it", "--proof", f"echo x >> {self.repo.parent}/runs; AGENT_TASK=1 git -C {self.repo} commit -q --allow-empty -m other")
+        slot = self.begin()
+        self.task("done", "1", "all fine", cwd=slot, who="w1")
+        self.assertEqual((self.repo.parent / "runs").read_text(), "x\n")
 
     def test_names_of_tests_are_no_problems(self):
         self.assertEqual(self.python(

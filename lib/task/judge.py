@@ -82,7 +82,7 @@ def only_known(task, issues):
     if late:
         raise Stop(f"This is a second look. An earlier issue that is still there? Begin it with its number (1 to {count}). Did the new change "
                    "cause it? Begin it with `broke:`. Then answer about this task again.\n"
-                   "Only what is neither was there before. That is a task of its own. Add it, and then still answer about this one:\n"
+                   "Only what is neither was there before. That is a task of its own. Add it, skip what that prints, and then still answer about this one:\n"
                    + "\n".join(f"  agent task add {quote(issue)}" for issue in late))
 
 
