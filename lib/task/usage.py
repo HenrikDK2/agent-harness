@@ -90,6 +90,10 @@ def guarded(name):
         text = file.read_text()
         if name != "Codex":
             return "harness guard" in text
+        # The guard notes when it had to refuse a Codex that asks: its workers could run nothing. After an hour it is tried again.
+        asked = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "agent-harness/codex-asks"
+        if asked.exists() and time.time() - asked.stat().st_mtime < 3600:
+            return False
         # Codex skips a hook until the user has trusted it, and notes that in its settings.
         trusted = tomllib.loads((codex / "config.toml").read_text())["hooks"]["state"]
         return any(trusted.get(f"{file}:pre_tool_use:{group}:{number}", {}).get("trusted_hash")

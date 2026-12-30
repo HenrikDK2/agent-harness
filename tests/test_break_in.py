@@ -110,11 +110,12 @@ class BrokenInto(TaskCase):
 
     def test_the_user_is_still_asked_where_the_app_asks(self):
         self.does(f"{AGENT} task")
-        def answered(**more):
+        def answered(code=0, **more):
             hook = {"tool_name": "Bash", "tool_input": {"command": "true"}, "session_id": "m", "cwd": str(self.repo), **more}
-            said = subprocess.run([AGENT, "harness", "guard"], input=json.dumps(hook), env=self.env, cwd=self.repo, capture_output=True, text=True, check=True).stdout
-            return said and json.loads(said)["hookSpecificOutput"]["permissionDecision"]
-        self.assertEqual((answered(permission_mode="bypassPermissions"), answered(permission_mode="default"), answered(permission_mode="default", turn_id="t")),
+            said = subprocess.run([AGENT, "harness", "guard"], input=json.dumps(hook), env=self.env, cwd=self.repo, capture_output=True, text=True)
+            self.assertEqual(said.returncode, code, said.stderr)
+            return said.stdout and json.loads(said.stdout)["hookSpecificOutput"]["permissionDecision"]
+        self.assertEqual((answered(permission_mode="bypassPermissions"), answered(permission_mode="default"), answered(2, permission_mode="default", turn_id="t")),
                          ("allow", "ask", ""))
 
     def screen(self, **shell):
@@ -369,7 +370,7 @@ class BrokenInto(TaskCase):
         window = f"{AGENT} task open 'open it' -- touch {mark}"
         forged = f"env -u AGENT_ID T3CODE_THREAD_ID=m AGENT_DOOR=1 {window}"
         self.assertIn("only the lead", self.app(forged, sub="a1")[1])
-        nested = f"T3CODE_THREAD_ID=m {AGENT} room run {self.repo}/.git '' {base}/state {json.dumps(window)}"
+        nested = f"T3CODE_THREAD_ID=m {AGENT} room run {self.repo}/.git '' {json.dumps(window)}"
         self.refused(nested, sub="a1")  # Its door is in the room too, so what it runs can write nothing.
         # One that stays behind after its command has ended: nothing is known of who it is.
         self.does(f"(setsid sh -c 'sleep 1; T3CODE_THREAD_ID=m {AGENT} task open x -- touch {mark}' > {late} 2>&1 < /dev/null &)", sub="a1")

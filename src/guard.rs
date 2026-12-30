@@ -1,11 +1,12 @@
 //! `agent harness guard`, the PreToolUse hook of each app: refuse what is out of bounds, end a worker while paused,
 //! and put a project's commands into the closed room. It runs before every tool call, so it starts no program.
 //!
-//! What it cannot decide (broken input, a list that cannot be read) it lets through.
+//! What it cannot decide before it knows the project (broken input) it lets through. In a project, any fault of its own
+//! refuses the call, so that no command runs without the walls.
 
 use crate::json::{self, Value};
 use crate::lookup::{gitindex, view::View};
-use crate::{client, room, sys};
+use crate::{client, room, rules, sys};
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
@@ -123,12 +124,11 @@ fn any_paused() -> bool {
     projects.flatten().any(|each| !each.file_name().as_bytes().starts_with(b".") && each.path().join("paused").exists())
 }
 
-/// Whether the command is one of a project under `agent task`, so that it has to run in the closed room.
+/// Whether the command is one of a project under `agent task`, so that it has to run in the closed room. Any other call
+/// in a project is only noted here as one where its session was.
 fn roomed(input: &[u8]) -> bool {
     let find = |text: &[u8], needle: &[u8]| memchr::memmem::find(text, needle);
-    if find(input, b"\"Bash\"").is_none() && find(input, b"\"run_command\"").is_none() {
-        return false;
-    }
+    let bash = find(input, b"\"Bash\"").is_some() || find(input, b"\"run_command\"").is_some();
     let said = find(input, b"\"cwd\":")
         .and_then(|at| memchr::memchr(b'"', &input[at + 6..]).map(|quote| &input[at + 6 + quote + 1..]))
         .unwrap_or(input);
@@ -142,7 +142,18 @@ fn roomed(input: &[u8]) -> bool {
         }
         !at.is_empty() && path(&[at, b"/.git/agent/tasks.json"].concat()).is_file()
     });
-    found
+    if found && bash {
+        return true;
+    }
+    if !found && !bash {
+        return false;
+    }
+    // The folder is elsewhere, so the command or its session says which project; or this notes where the session is.
+    let Some(Call { given, .. }) = json::parse(input).filter(|said| matches!(said, Value::Obj(_))).and_then(translate) else { return false };
+    let cwd = given.get("cwd").and_then(Value::str).filter(|cwd| !cwd.is_empty()).map(path).or_else(|| std::env::current_dir().ok());
+    let command = given.get("tool_input").and_then(|what| what.get("command")).and_then(Value::str).filter(|_| bash);
+    let project = cwd.and_then(|cwd| found_project(given.get("session_id"), &cwd, command.unwrap_or_default()));
+    bash && matches!(project, Some(Some(_)))
 }
 
 // ---------------------------------------------------------------- the hook
@@ -235,10 +246,13 @@ fn judge(raw: &[u8]) -> Option<i32> {
     } else {
         None
     };
-    let project = project_of([std::env::var_os("CLAUDE_PROJECT_DIR").map(PathBuf::from), Some(cwd.clone())])?;
+    let project = found_project(given.get("session_id"), &cwd, command.unwrap_or_default())?;
 
     if let Some((gitdir, slots)) = &project {
-        if paused(gitdir, slots, &given, &cwd)? {
+        // In a project no fault lets the call through, not even a crash.
+        std::panic::set_hook(Box::new(move |_| unsafe { libc::_exit(fault(app, "panic")) }));
+        let Some(paused) = paused(gitdir, slots, &given, &cwd) else { return Some(fault(app, "ValueError")) };
+        if paused {
             if app == "claude" {
                 say(1, &json::dump(&Value::object([("continue", Value::Bool(false)), ("stopReason", Value::text(PAUSED))]), false));
                 return Some(0);
@@ -251,7 +265,9 @@ fn judge(raw: &[u8]) -> Option<i32> {
             return Some(deny(app, &why));
         }
     }
-    let command = command?;
+    let Some(command) = command else {
+        return (bash && project.is_some()).then(|| fault(app, "TypeError"));
+    };
     let text = String::from_utf8_lossy(command);
     if let Some(why) = raw_reader(&text) {
         return Some(deny(app, why.as_bytes()));
@@ -260,7 +276,74 @@ fn judge(raw: &[u8]) -> Option<i32> {
     if text.chars().all(is_space) {
         return None;
     }
-    wrap(&given, what, app, &gitdir, command)
+    // Codex takes a changed command only with "allow". Where it may still ask the user, that would answer for them.
+    let mut asks = !matches!(given.get("permission_mode"), None | Some(Value::Null)) && given.get("permission_mode").and_then(Value::str) != Some(b"bypassPermissions");
+    if app == "codex" {
+        asks = asks && !rules::codex_never_asks(&given);
+        rules::note_codex_asks(asks, &cache_folder());
+        if asks {
+            return Some(deny(app, b"Not run: Codex may ask the user about a command here, which this project's walls would swallow, so run Codex without such questions (T3 Code with full access, or `codex -s danger-full-access -a never`)."));
+        }
+    }
+    // The app only sees the room around the command, so what it refuses or asks about by itself is judged here, of the command itself.
+    let above = std::env::var_os("CLAUDE_PROJECT_DIR").filter(|folder| !folder.is_empty()).map_or_else(|| parent(&gitdir), PathBuf::from);
+    let mut ruled = None;
+    if app == "codex" {
+        match rules::codex(&text, &above) {
+            Ok(Some(why)) => return Some(deny(app, why.as_bytes())),
+            Ok(None) => {}
+            Err(kind) => return Some(fault(app, kind)),
+        }
+    } else {
+        match rules::users(app, &text, &above) {
+            Ok(Some(("deny", rule))) => return Some(deny(app, format!("Not run: your settings deny this command (`{rule}`).").as_bytes())),
+            Ok(Some((_, rule))) => {
+                ruled = Some([format!("Your rule `{rule}` asks about: ").as_bytes(), command].concat());
+                asks = true;
+            }
+            Ok(None) => {}
+            Err(kind) => return Some(fault(app, kind)),
+        }
+    }
+    Some(wrap(&given, what, app, &gitdir, command, asks, ruled).unwrap_or_else(|| fault(app, "UnicodeError")))
+}
+
+/// A project's command never runs without walls because the guard broke.
+fn fault(app: &str, kind: &str) -> i32 {
+    deny(app, format!("Not run: the harness's guard failed here ({kind}), and this project's commands run only behind its walls. Tell the user.").as_bytes())
+}
+
+fn cache_folder() -> PathBuf {
+    path(&[bytes(&real(&caches())), b"/agent-harness"].concat())
+}
+
+/// The project of a call, as `project_of` gives it. The folder may be anywhere, so `cd /tmp` or a `workdir` takes no
+/// walls away: the folder's project, or else one that the command names by path, or else the one that the session began in.
+#[allow(clippy::type_complexity)]
+fn found_project(session: Option<&Value>, cwd: &Path, command: &[u8]) -> Option<Option<(PathBuf, PathBuf)>> {
+    let session = session.filter(|session| session.truthy());
+    let began = session.map(|session| {
+        let name = session.str().map(<[u8]>::to_vec).unwrap_or_else(|| json::dump(session, false));
+        let name: String = sha1(&name).iter().map(|word| format!("{word:08x}")).collect();
+        join(&cache_folder(), &format!("began/{name}"))
+    });
+    let folder = std::env::var_os("CLAUDE_PROJECT_DIR").map(PathBuf::from);
+    if let Some((gitdir, slots)) = project_of([folder, Some(cwd.to_path_buf())].into_iter().flatten())? {
+        if let Some(began) = began.filter(|began| !began.exists()) {
+            let _ = began.parent().map(fs::create_dir_all);
+            let _ = fs::write(&began, [bytes(&gitdir), b"\n", bytes(&slots)].concat());
+        }
+        return Some(Some((gitdir, slots)));
+    }
+    if let Some(found) = project_of(rules::named(command, cwd))? {
+        return Some(Some(found));
+    }
+    let noted = began.and_then(|began| fs::read(began).ok()).and_then(|note| {
+        let mut lines = note.split(|&c| c == b'\n');
+        let found = (path(lines.next()?), path(lines.next()?));
+        lines.next().is_none().then_some(found)
+    });
+    Some(noted.filter(|(gitdir, _)| join(gitdir, "agent/tasks.json").is_file()))
 }
 
 /// Whether a file is edited, git or rm is run, or a copy is named: what the bounds are about.
@@ -276,37 +359,34 @@ fn touches(raw: &[u8]) -> bool {
 }
 
 /// The command as the closed room runs it, told to the app as a change of its call.
-fn wrap(given: &Value, what: &Value, app: &str, gitdir: &Path, command: &[u8]) -> Option<i32> {
-    let mut random = [0u8; 8];
-    File::open("/dev/urandom").and_then(|mut file| file.read_exact(&mut random)).ok()?;
-    let state = format!("/tmp/agent-state-{}", random.iter().map(|byte| format!("{byte:02x}")).collect::<String>());
+fn wrap(given: &Value, what: &Value, app: &str, gitdir: &Path, command: &[u8], asks: bool, ruled: Option<Vec<u8>>) -> Option<i32> {
     let agent = given.get("agent_id").and_then(Value::str).filter(|id| String::from_utf8_lossy(id).chars().all(|c| is_word(c) || c == '-')).unwrap_or_default();
     let program = std::env::current_exe().ok()?;
     let program = bytes(&program);
     let program = program.strip_suffix(b" (deleted)").unwrap_or(program);
-    let room = shell_join(&[program, b"room", b"run", bytes(gitdir), agent, state.as_bytes(), command]);
-    // The room is a process of its own: the names of this shell go in with the command, and the folder it ended in comes back.
+    let room = shell_join(&[program, b"room", b"run", bytes(gitdir), agent, command]);
+    // The room is a process of its own: the names of this shell go in on file 3, and the folder it ended in comes back on
+    // file 4. Nothing here may look dangerous to an app: it removes nothing and writes over nothing.
     let new = [
-        format!("{{ alias -L 2>/dev/null || alias; typeset -f; }} >|{state} 2>/dev/null\n").as_bytes(),
+        b"{ __agent_at=$(\n".as_slice(),
         &room,
-        format!("\n__agent=$?; if [ -f {state}.cwd ]; then read -r __agent_at <{state}.cwd && cd -- \"$__agent_at\"; rm -f {state}.cwd; fi; (exit $__agent)").as_bytes(),
+        b" 3<<__agent_names 4>&1 1>&5 5>&-\n$({ alias -L 2>/dev/null || alias; typeset -f; } 2>/dev/null)\n__agent_names\n); } 5>&1\n__agent=$?; [ -n \"$__agent_at\" ] && cd -- \"$__agent_at\"; (exit $__agent)",
     ]
     .concat();
+    // An app reads its answer as text: bytes that are none would reach the shell as another command.
+    std::str::from_utf8(&new).ok()?;
     let answer = if app == "agy" {
-        Value::object([("decision", Value::text("allow")), ("overwrite", Value::object([("CommandLine", Value::text(new))]))])
+        let decision = if ruled.is_some() { "force_ask" } else { "allow" };
+        Value::object([("decision", Value::text(decision)), ("overwrite", Value::object([("CommandLine", Value::text(new))]))])
     } else {
-        // "allow" would answer for the user, so where the app asks them it keeps asking. Codex takes a changed command only with "allow": leave its command alone.
-        let asks = !matches!(given.get("permission_mode"), None | Some(Value::Null)) && given.get("permission_mode").and_then(Value::str) != Some(b"bypassPermissions");
-        if asks && app == "codex" {
-            return Some(0);
-        }
+        // "allow" would answer for the user, so where Claude asks them it keeps asking.
         let mut updated = what.clone();
         updated.set("command", Value::text(new));
-        let output = Value::object([
-            ("hookEventName", Value::text("PreToolUse")),
-            ("permissionDecision", Value::text(if asks { "ask" } else { "allow" })),
-            ("updatedInput", updated),
-        ]);
+        let mut output = Value::object([("hookEventName", Value::text("PreToolUse")), ("permissionDecision", Value::text(if asks { "ask" } else { "allow" }))]);
+        if let Some(why) = ruled {
+            output.set("permissionDecisionReason", Value::text(why));
+        }
+        output.set("updatedInput", updated);
         Value::object([("hookSpecificOutput", output)])
     };
     say(1, &json::dump(&answer, false));
@@ -393,10 +473,12 @@ fn caches() -> PathBuf {
 /// The .git of the project under `agent task` around one of these folders, the checkout or a worker's copy, and the folder of its copies.
 /// The outer nothing: a copy that cannot be read, so nothing can be decided.
 #[allow(clippy::type_complexity)]
-fn project_of(folders: [Option<PathBuf>; 2]) -> Option<Option<(PathBuf, PathBuf)>> {
+fn project_of(folders: impl IntoIterator<Item = PathBuf>) -> Option<Option<(PathBuf, PathBuf)>> {
     let mut cache = None;
     for folder in folders {
-        let Some(folder) = folder.filter(|folder| !folder.as_os_str().is_empty()) else { continue };
+        if folder.as_os_str().is_empty() {
+            continue;
+        }
         let mut at = real(&folder);
         while at != Path::new("/") && !join(&at, ".git").exists() {
             at = parent(&at);
@@ -420,15 +502,15 @@ fn project_of(folders: [Option<PathBuf>; 2]) -> Option<Option<(PathBuf, PathBuf)
                 None => whole.strip_suffix(b".git").unwrap_or(whole),
             };
             let name = top.rsplit(|&c| c == b'/').next().unwrap_or_default();
-            let slots = path(&[cache, name, format!("-{:08x}", sha1_start(whole)).as_bytes()].concat());
+            let slots = path(&[cache, name, format!("-{:08x}", sha1(whole)[0]).as_bytes()].concat());
             return Some(Some((gitdir, slots)));
         }
     }
     Some(None)
 }
 
-/// The first four bytes of the SHA-1, which names the folder of a project's copies.
-fn sha1_start(text: &[u8]) -> u32 {
+/// The SHA-1; its first four bytes name the folder of a project's copies.
+fn sha1(text: &[u8]) -> [u32; 5] {
     let mut state: [u32; 5] = [0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0];
     let mut data = text.to_vec();
     data.push(0x80);
@@ -459,7 +541,7 @@ fn sha1_start(text: &[u8]) -> u32 {
             *held = held.wrapping_add(new);
         }
     }
-    state[0]
+    state
 }
 
 fn book(file: &Path) -> Option<Value> {
@@ -501,12 +583,12 @@ fn paused(gitdir: &Path, slots: &Path, given: &Value, cwd: &Path) -> Option<bool
 // ---------------------------------------------------------------- reading files by hand
 
 /// `str.isspace` of Python, and `\s` of its patterns.
-fn is_space(c: char) -> bool {
+pub fn is_space(c: char) -> bool {
     c.is_whitespace() || ('\x1c'..='\x1f').contains(&c)
 }
 
 /// `\w` of Python's patterns.
-fn is_word(c: char) -> bool {
+pub fn is_word(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
