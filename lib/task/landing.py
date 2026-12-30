@@ -11,6 +11,7 @@ from checks import Later, check, checking_files, fingerprint, remark, rewritten,
 from copies import behind_link, conflicts, fresh_submodules, ignored, marked, origin, put_back, release, set_apart, submodules, unfinished, unused, with_live_files, within
 from repo import CONFIG, Stop, dirty, event, find, git, git_file, git_in, moved_on, names, now, parse_config, repairing, short
 from results import page
+from workflows import flow
 
 SECRET = re.compile(r"(^|/)(\.env(\.(?!example|sample).*)?|credentials\.json|id_(rsa|ed25519)|.*\.(pem|p12|key))$")
 
@@ -298,7 +299,7 @@ def attempt(repo, task, path, message, live, locked=False):
     if not files and not live:
         if landed(repo, task, since=task["tries"][-1]["at"]):  # An earlier `done` was cut off after landing.
             return [task.get("after")]
-        if not task["proof"] and not task.get("by_people"):
+        if not task["proof"] and not task.get("by_people") and flow(task)["result"] != "words":
             raise Stop(f"Nothing changed in {path}. Did you edit somewhere else? Make the change there, and undo the other one if it was surely yours.\n"
                        f'Already fine without changes? Show it: agent task proof {called(task)} "COMMAND", then `done` again.')
     wait_for_people(repo, task, message, live, files, moving=False)
@@ -470,8 +471,12 @@ def finish(repo, was, path, message, shown, left=None, head=""):
         release(repo, task)
         if repairing(book, task):  # What it repaired must not pass as an old problem when it comes back.
             book["known"] = {}
-        task.update(state="dropped" if dropped else "judging", left_out=left_out[:20], empty=not landed(repo, task, since=task["tries"][-1]["at"]), left=task.get("left", []) if left is None else left[:20],
-                    files=[], blobs={}, rewrote=[], after=shown, message=message, seen=now(), landed=commits, made=[], told_made=[], finished="", check_changed=sorted(set(checking_files(repo, files))))
+        changes_checks = sorted(set(checking_files(repo, files)))
+        seen = task.get("passed") or flow(task)["look"] == "none" and commits and not changes_checks
+        task.update(state="dropped" if dropped else "accepted" if seen else "judging", see="", left_out=left_out[:20], empty=not landed(repo, task, since=task["tries"][-1]["at"]), left=task.get("left", []) if left is None else left[:20],
+                    files=[], blobs={}, rewrote=[], after=shown, message=message, seen=now(), landed=commits, made=[], told_made=[], finished="", check_changed=changes_checks)
+        if seen and not dropped:
+            task.update(told=False, closed=now(), issues=[], still=[])
         for name in ("live", "handed", "light", "ignored", "skipped", "stashes"):
             task.pop(name, None)
         page(repo, book)
@@ -484,8 +489,8 @@ def finish(repo, was, path, message, shown, left=None, head=""):
         print(f"NOT on {repo.main}: files that changed while `done` was running. They are on branch {late}: "
               + short(", ".join(names("diff", "--name-only", head, tip, cwd=repo.home)), 300))
     print(f"Task {key} is on {repo.main}: {' '.join(commits) or 'no files changed'}. "
-          + (f"But the user dropped it at that moment. Say so in your report. Unwanted there too? agent task add \"Undo {' '.join(reversed(commits))}\"" if dropped
-             else "The judge looks at it later."))
+          + (f"But the user dropped it at that moment. Say so in your report. Unwanted there too? agent task add \"Undo {' '.join(reversed(commits))}\" --as rework" if dropped
+             else "It is done." if seen else "The judge looks at it later."))
     if left_out:
         print(f"Not on {repo.main}, as git ignores them, or as they were written while the check or proof ran: {short(', '.join(left_out), 300)}. "
               f"The last kind is in {repo.home / 'left-out' / str(key)}")

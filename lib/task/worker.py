@@ -9,10 +9,10 @@ from shlex import quote
 from builder import hand_in
 from checks import keep_pictures, rewritten, stop_orphan, take_proof, tell_made, usual_seconds
 from copies import ignored, last_sign, origin, own_branch, prepare, release, set_apart, settle, tidy, with_live_files
-from judge import LEVELS
 from landing import blobs, bring_in_main, commit_copy, finish, heard, land, landed, live_edits, live_files, unnamed
 from repo import Stop, ago, dirty, event, failures, find, git, git_file, git_in, me, names, now, short, waits_for, words_from
 from results import page
+from workflows import flow, kind
 
 IN_USE = "A command is already running for task {}. Wait until that one finishes."
 SILENT = 2 * 3600       # A worker without any sign of life for this long has lost its task.
@@ -27,17 +27,15 @@ def brief(repo, task):
     if task.get("built_on"):
         lines += ["Its parts, or what it waited for. What the user said there counts here too. Do only what is still missing:"] + [f"  {part}" for part in task["built_on"]]
     if task.get("reference"):
-        level = LEVELS[task.get("level", 0)]
-        lines += ["Match these pictures: " + " ".join(task["reference"]),
-                  f"  Work from large to small: shape, then part, then surface. Now: {level.upper()}. Leave everything smaller alone.",
-                  "    shape: size and proportions of the whole and its main parts, and the pose. A few large forms in one plain colour",
-                  "    part: the form of each part by itself, the one people look at first in front. On a person that is the face",
-                  "    surface: material, colour, light and small detail, seen in its place in the project",
-                  "  1. Look before you change anything: what you start from, bare and plain, from the same side and size as the picture. Already wrong? Repair it where it is made, or start "
-                  "from something in the project that already looks right. Never cover it with corrections.",
-                  "  2. Change the largest difference that is left, draw it small and fast from every side, look, and go on. Judge by eye. Build no tool to compare.",
-                  "  3. Two changes, and it is not clearly closer? Then what you build on, or the tool, is at fault: find out which. Not yours to repair? Use `stuck` and name it.",
-                  f"  4. The proof draws ours beside the picture. Hand in as soon as the {level} looks right at a glance. The judge then opens the next level."]
+        lines += ["What it should look like. Open it first: " + " ".join(task["reference"])]
+    how = flow(task)
+    if how["work"]:
+        lines += ["", f"How to do this, as it is {how['name']} work:"] + [f"  - {each}" for each in how["work"]]
+    if how["stages"]:
+        stage = [*how["stages"]][task.get("stage", 0)]
+        lines += ["It is made in stages, from large to small:"] + [f"  {name}: {what}" for name, what in how["stages"].items()]
+        lines += [f"  NOW: {stage.upper()}. Leave what belongs to a later stage alone, as it would be made on something that still changes. Hand in as soon as this stage is right. "
+                  "The judge says what comes next. Was it already right before you began? Then do the next one."]
     direct = [folder for folder in repo.config["direct"] if repo.checkout and not any(
         each.name and (repo.checkout / each / ".git").exists() for each in (Path(folder), *Path(folder).parents))]
     live = [f"   Except {', '.join(direct)}: edit those in {repo.checkout}"] if direct else []
@@ -56,7 +54,7 @@ def brief(repo, task):
         why = re.sub(rf"(agent task \w+ ){task['id']}(\.\d+)?\b", rf"\g<1>{key}", task["sent_back"].replace(str(repo.slot("build")), str(path)))
         lines += ["The work was handed in, but it could not land. Your copy has all of it. Solve this:", "  " + why.replace("\n", "\n  ")]
     if task["issues"] or task.get("still"):
-        lines += ["The judge named the largest differences. Fix these, the first one first, and nothing smaller:" if task.get("reference") else "The judge listed these. Fix every one:"]
+        lines += ["The judge named what is most wrong now. Fix these, the first one first, and nothing smaller:" if how["stages"] else "The judge listed these. Fix every one:"]
         lines += [f"  {number}. {issue}" for number, issue in enumerate(task["issues"][-1] if task["issues"] else task["still"], 1)]
     if merging := (path / ".git").exists() and git_file(path, "MERGE_HEAD").exists():
         lines += [f"A merge of {repo.main} is half done in your copy. All that it brought belongs to others: keep it. Edit the files in conflict into one, then run `done`."]
@@ -84,16 +82,22 @@ def brief(repo, task):
         if task["issues"] or task.get("still"):
             lines += [f'   Does it not show what the judge listed? Then give one that does: agent task proof {key} "COMMAND"']
     else:
-        lines += ["2. Choose a command that shows the result where the user would see it. A test, a number or a picture:",
+        lines += ["2. Choose a command that shows the result where the user would see it" + (", and prints the paths of the pictures it makes:" if look_first(task) else ":"),
                   f'   agent task proof {key} "COMMAND"']
     minutes = (usual_seconds(repo) or 60 * repo.config["timeout_minutes"] * bool(repo.config["check"])) / 60
-    lines += ["3. Change only what the user asked for. Run the proof again after each change. Two guesses failed? Research first.",
-              "   Before `done`, hold the result against every sentence above, as the judge will, and look at it as the user would. One thing missing or not shown sends all of it back.",
-              f'4. agent task done {key} "WHAT CHANGED"      ' + (f"hands it in. A builder checks it and puts it on {repo.main}" if repo.config["queue"] else
+    lines += ["3. Change only what the user asked for. Run the proof again after each change.",
+              *([] if how["stages"] else ["   Before `done`, hold the result against every sentence above, as the judge will. One thing missing or not shown sends all of it back."]),
+              f'4. agent task done {key} "WHAT CHANGED"      ' + ("hands it in. The judge looks before anything is built" if look_first(task) else
+                                                                  f"hands it in. A builder checks it and puts it on {repo.main}" if repo.config["queue"] else
                                                                   f"runs the checks and puts it on {repo.main}")]
-    if minutes > 1.5 and not repo.config["queue"]:
+    if minutes > 1.5 and not repo.config["queue"] and not look_first(task):
         lines += [f"   It {'takes about' if usual_seconds(repo) else 'may take up to'} {minutes:.0f} min, and several times that while others are landing. Never stop it. Run it in the background if you can."]
     return "\n".join(lines + end)
+
+
+def look_first(task):
+    """Whether the judge sees it before it is built. A look costs a minute, and a build that is then rejected costs everyone."""
+    return flow(task)["look"] == "first" and not task.get("passed")
 
 
 def landed_unseen(repo, book, task):
@@ -196,12 +200,14 @@ def may_start(repo, book, task, failed, args):
         raise Stop(f"Task {key} is {task['state']}. Report that and stop.")
     if waits := waits_for(book, task):
         raise Stop(f"Task {key} needs {', '.join(map(str, waits))} first.")
+    if not kind(task):
+        raise Stop(f"Nobody chose yet how task {key} is worked on. The manager does that: agent task as")
     if len(failed) < 2 or task.get("finished"):
         return
     listed = "\n".join(f"  {short(why, 300)}" for why in failed)
     if locked(book, task):
         raise Stop(f"Task {key} failed {len(failed)} times:\n{listed}\nTrying again will not help. Find what is missing and add it as "
-                   f'smaller tasks: agent task add "PART" --before {key}\nOr let the user choose: agent task ask {key} "..."')
+                   f'smaller tasks: agent task add "PART" --as KIND --before {key}\nOr let the user choose: agent task ask {key} "..."')
     if not re.search(r"\w", args.why or ""):
         raise Stop(f"Task {key} failed {len(failed)} times:\n{listed}\nSay why, and what will be different: "
                    f'agent task start {key} --why "..."')
@@ -298,7 +304,9 @@ def done(repo, args):
     if new := heard(repo, task):
         raise Stop(new)
     key, path, task["called"] = task["id"], repo.slot(task["slot"]), args.id
-    if repo.config["queue"] and task["proof"] and not task.get("proven"):  # It would stop the others in the same build.
+    if look_first(task) and not task["proof"]:
+        raise Stop(f'The judge has to see it. Give a command that makes pictures of it and prints their paths: agent task proof {args.id} "COMMAND"')
+    if (repo.config["queue"] or look_first(task)) and task["proof"] and not task.get("proven"):  # It would stop the others in the same build.
         raise Stop(f"The proof has not succeeded in your copy yet. Run it, then `done` again: agent task proof {args.id}")
     with repo.lock(f"done-{path.name}", busy=IN_USE.format(key)), repo.lock(f"finish-{path.name}"):
         tidy(path)
@@ -318,6 +326,10 @@ def done(repo, args):
         own_branch(repo, task, path, strict=True)
         not_ignored(repo, task, path)
         commit_copy(repo, task, path, message)
+        if look_first(task) and hand_in(repo, task, path, message, left, live, look=True):
+            print(f"Task {key} is handed in, and the judge looks at it next. Report now in five lines: what works, the proof, and everything not tested or unsure. "
+                  "Then stop, but stay available: you may get the next stage, as you know the work.")
+            return
         if repo.config["queue"] and hand_in(repo, task, path, message, left, live):
             print(f"Task {key} is handed in. A builder checks it together with other work and puts it on {repo.main}. Report now in five lines: what works, the proof, "
                   "and everything not tested or unsure. Then stop, and do not wait for it.")
@@ -334,7 +346,7 @@ def not_ignored(repo, task, path):
     def cache(name):
         """Another `target` or `__pycache__` is no news. A folder `build` with source files in it is."""
         folder = path / name
-        return Path(name).name in kinds and (folder.name == "node_modules" or (folder / "CACHEDIR.TAG").exists()
+        return folder.name == "__pycache__" or Path(name).name in kinds and (folder.name == "node_modules" or (folder / "CACHEDIR.TAG").exists()
                                              or not any(file.suffix in sources for file in [folder, *islice(folder.rglob("*"), 2000)]))
 
     if new := [name for name in ignored(path) if name not in known and not cache(name)]:

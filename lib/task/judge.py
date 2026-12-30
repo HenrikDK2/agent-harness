@@ -3,12 +3,11 @@
 import re
 from shlex import quote
 
+from builder import start_builder
 from copies import tail
 from repo import Stop, event, find, first_in_line, me, now, short
 from results import page
-
-
-LEVELS = ("shape", "part", "surface")  # From large to small. What must look like a picture is made in this order.
+from workflows import flow, kind
 
 
 def judge(repo, args):
@@ -27,19 +26,20 @@ def judge(repo, args):
     print("You are the judge. Trust pictures, output and the running result, never the report. Judge only what is listed.\n")
     for task in waiting:
         print(evidence(task) + "\n")
-    if any(task["issues"] and not task.get("reference") for task in waiting):
-        print("Is there a list of issues from last time? Begin each issue you still see with its number there, and new damage with `broke:`.\n")
-    if any(task.get("reference") for task in waiting):
-        print("Has it a reference? Then look from large to small, and stop at the first level that is wrong. Name its three largest differences at most, the largest first, "
-              "each with where and how much. Nothing smaller: it would be made on a wrong form, and made again. Each new look starts at the top, whatever was said before.\n"
-              '  "shape: ..."    size and proportions of the whole and its main parts, and the pose, by eye and from every side there is a picture of.\n'
-              '  "part: ..."     only once the shape fits: the form of a part. On a person the face first\n'
-              '  "surface: ..."  only once the parts fit: material, colour, light, small detail. In its place in the project, from as near as people get\n'
-              '  "broke: ..."    damage by this change, at any time\n'
-              "Yes, when a stranger sees no difference at the level this step is about. For all others:\n")
-    print("You are the last one who looks before the user does. Be their critic: open the proof and hold it against every word they said.\n"
-          "Find EVERY issue before you answer: go through each thing they asked for, then what the change could have broken.\n"
-          "Do not stop at the first. Issues you leave out now cannot be raised later. Then, once per task:\n"
+    for how in {kind(task): flow(task) for task in waiting}.values():
+        if how["judge"]:
+            print(f"How to judge {how['name']} work:\n" + "\n".join(f"  - {each}" for each in how["judge"]))
+        if how["stages"]:
+            print("  - It is made in stages, from large to small. Start at the first, whatever was said before, and stop at the first one that is not right:\n"
+                  + "\n".join(f'      "{name}: ..."  {what}' for name, what in how["stages"].items())
+                  + '\n      "broke: ..."  damage by this change, at any time\n'
+                  "    Name the three largest issues of that one stage at most, the largest first, each with where and how much. Nothing of a later stage: you are asked again then. Yes, when all stages are right.")
+        print()
+    if any(task["issues"] and not flow(task)["stages"] for task in waiting):
+        print("Is there a list of issues from last time, and are there no stages? Begin each issue you still see with its number there, and new damage with `broke:`.\n")
+    if not all(flow(task)["stages"] for task in waiting):
+        print(f"Task {', '.join(str(task['id']) for task in waiting if not flow(task)['stages'])}, without stages: hold it against every word they said, then look for what the change could have broken. Find EVERY issue now, as one you leave out cannot be raised later.\n")
+    print("You are the last one who looks before the user does. Be their critic, and open the proof. Then, once per task:\n"
           '  agent task judge ID yes --checked "everything you looked at"\n'
           '  agent task judge ID no "issue" "issue" "issue" --checked "everything you looked at"\n'
           "Not an issue: taste, extra wishes, and problems that were there before.")
@@ -58,6 +58,7 @@ def verdict(repo, args):
         else:
             answer(repo, book, task, args)
         left = sum(each["state"] == "judging" and (each.get("looked") != len(each["tries"]) or each.get("looked_by") == me(book)) for each in book["tasks"])
+    start_builder(repo)  # What was only waiting for this yes.
     if refused:
         raise Stop("Someone who worked on it cannot judge it. Report that to the manager and stop.")
     print(f"Task {task['id']}: {args.verdict}. " + (f"{left} still to judge. Not seen yet? agent task judge" if left else
@@ -72,41 +73,44 @@ def answer(repo, book, task, args):
     issues = [issue.strip() for issue in args.issues if issue.strip()]
     if (args.verdict == "no") != bool(issues):
         raise Stop("`no` needs every issue, each in its own quotes. `yes` takes none: with an open issue it is a no.")
-    further = None  # The level that comes next, now that the larger one fits.
-    if task.get("reference"):
-        level = largest_first(issues)
-        if level:
-            further = level if LEVELS.index(level) > task.get("level", 0) else None
-            task["level"] = LEVELS.index(level)
+    further, stages = "", [*flow(task)["stages"]]
+    if stages:
+        if (stage := first_wrong(stages, issues)) is not None:
+            further = stages[stage] if stage > task.get("stage", 0) else ""
+            task["stage"] = stage
     elif task["issues"] and args.verdict == "no":
         only_known(task, issues)
         issues = [in_full(issue, task["issues"][-1]) for issue in issues]
     task.update(checked=args.checked.strip(), judged=len(task["landed"]))
     event(book, "judged", task=task["id"], yes=args.verdict == "yes" or bool(further))
     if args.verdict == "yes":
-        task.update(state="accepted", told=False, closed=now(), issues=[], still=[])
+        task.update(issues=[], still=[])
+        if task.get("see"):
+            task.update(state="queued", passed=True, queued=now(), see="")
+        else:
+            task.update(state="accepted", told=False, closed=now())
     else:
         task["issues"].append(issues)
         if further:  # No failed try: more of these would ask for another approach.
-            task["tries"][-1]["ended"] = f"The {LEVELS[task['level'] - 1]} fits. Now the {further}."
+            task["tries"][-1]["ended"] = f"All before {further} is right. Now {further}."
         else:
             task["tries"][-1]["failed"] = "the judge said: " + "; ".join(issues)
-        task["state"] = "open"
+        task.update(state="open", see="", finished="")
         first_in_line(book, task)
     page(repo, book)
 
 
-def largest_first(issues):
-    """The level of these issues. A picture is matched from large to small, so nobody works on fingertips while the whole has the wrong shape."""
-    levels = [(re.match(r"(\w+):", issue) or [""])[0].rstrip(":").lower() for issue in issues]
-    if odd := [issue for level, issue in zip(levels, issues) if level not in (*LEVELS, "broke")]:
-        raise Stop(f"Begin each issue with its level, {', '.join(f'`{level}:`' for level in LEVELS)} or `broke:`. Not so: {short(odd[0], 100)}")
-    if len(found := set(levels) - {"broke"}) > 1:
-        first = min(found, key=LEVELS.index)
-        raise Stop(f"Name only the `{first}:` issues now. Smaller ones wait until that fits. Answer again without them.")
+def first_wrong(stages, issues):
+    """The number of the stage these issues belong to. Later ones wait, so nobody works on details while the whole is wrong."""
+    named = [(re.match(r"(\w+):", issue) or [""])[0].rstrip(":").lower() for issue in issues]
+    if odd := [issue for name, issue in zip(named, issues) if name not in (*stages, "broke")]:
+        raise Stop(f"Begin each issue with its stage, {', '.join(f'`{name}:`' for name in stages)} or `broke:`. Not so: {short(odd[0], 100)}")
+    found = sorted({stages.index(name) for name in named if name != "broke"})
+    if len(found) > 1:
+        raise Stop(f"Name only the `{stages[found[0]]}:` issues now. Later ones wait until that is right. Answer again without them.")
     if len(issues) > 3:
         raise Stop("Name the three largest only, the largest first. The next look finds what is left. Answer again.")
-    return next(iter(found), None)
+    return found[0] if found else None
 
 
 def only_known(task, issues):
@@ -118,7 +122,7 @@ def only_known(task, issues):
         raise Stop(f"This is a second look. An earlier issue that is still there? Begin it with its number (1 to {count}). Did the new change "
                    "cause it? Begin it with `broke:`. Then answer about this task again.\n"
                    "Only what is neither was there before. That is a task of its own. Add it, skip what that prints, and then still answer about this one:\n"
-                   + "\n".join(f"  agent task add {quote(issue)}" for issue in late))
+                   + "\n".join(f"  agent task add {quote(issue)} --as fix" for issue in late))
 
 
 def in_full(issue, earlier):
@@ -129,23 +133,25 @@ def in_full(issue, earlier):
 
 
 def evidence(task):
-    lines = [f"TASK {task['id']}. The user said:"] + ["  " + words.replace("\n", "\n  ") for words in task["words"]]
+    lines = [f"TASK {task['id']} ({kind(task) or 'no kind'}). The user said:"] + ["  " + words.replace("\n", "\n  ") for words in task["words"]]
     if task["landed"]:
         lines += [f"  On main, oldest first. See all of it: git show {' '.join(task['landed'][-10:])}"]
+    if task.get("see"):
+        lines += [f"  Not built and not on main yet. See all of it: {task['see']}",
+                  f"  To run it: F=$(mktemp -d) && git archive agent-work/{task['id']} | tar -x -C $F   and delete that folder after"]
     if 0 < task.get("judged", 0) < len(task["landed"]):
         lines += [f"  New since the last verdict: git show {' '.join(task['landed'][task['judged']:])}"]
     if task.get("built_on"):
         lines += ["  Its parts, or what it waited for. What the user said there counts here too:"] + [f"    {part}" for part in task["built_on"]]
-    lines += [f"  Claimed: {short(task.get('message', ''), 300)}"]
+    lines += [f"  Claimed: {short(task.get('message', ''), 4000 if flow(task)['result'] == 'words' else 1000)}"]
     if task.get("reference"):
         lines += ["  Reference: " + " ".join(task["reference"]),
-                  "  Put ours beside it, from the same side and size. No such picture? That is an issue. "
-                  "Judge only the step they asked for, as a stranger would: does it look right?"]
+                  "  Put ours beside it, from the same side and size. No such picture? That is an issue."]
     if task["proof"]:
         lines += [f"  Proof: {task['proof']}"]
     for label in ("before", "after"):
         if shown := task.get(label):
-            lines += [f"  {label.title()}: exit {shown['code']} {' '.join(shown['pictures'])}", tail(shown["text"], 5)]
+            lines += [f"  {label.title()}: exit {shown['code']} {' '.join(shown['pictures'])}", tail(shown["text"], 12)]
     if task["proof"] and not task.get("before"):
         lines += ["  Nobody showed how it was before. Is this proof really about what the user said?"]
     elif task["proof"] and (task.get("after") or {}).get("pictures") and not task["before"]["pictures"]:
@@ -173,7 +179,7 @@ def evidence(task):
     if task.get("check_changed"):
         lines += [f"  It changes how all work is checked: {', '.join(task['check_changed'])}. Reject it if checking became weaker."]
     if task["issues"]:
-        lines += ["  Issues last time:" if task.get("reference") else "  Issues last time. Check that each is gone:"] + [f"    {n}. {issue}" for n, issue in enumerate(task["issues"][-1], 1)]
+        lines += ["  Issues last time:" if flow(task)["stages"] else "  Issues last time. Check that each is gone:"] + [f"    {n}. {issue}" for n, issue in enumerate(task["issues"][-1], 1)]
     elif task.get("still"):
         lines += ["  Issues before the user's last words. Check these too:"] + [f"    - {issue}" for issue in task["still"]]
     return "\n".join(line for line in lines if line)

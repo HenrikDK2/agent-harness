@@ -18,14 +18,15 @@ import sys
 
 from judge import judge
 from builder import build, daily, wait
-from manager import add, after, drop, manage, pause, resume, show, tell, told
+from manager import add, after, choose, drop, manage, pause, resume, show, tell, told
 from repo import Repo, Stop
 from setup import init
 from worker import ask, done, proof, start, stuck
 
 USAGE = """\
 agent task                                 what to do now. Always start here
-agent task add "WISH" ["WISH"...] [--proof "CMD"] [--before ID] [--steps] [--top] [--new]   in the user's words
+agent task add "WISH" ["WISH"...] --as KIND [--like PICTURE] [--proof "CMD"] [--before ID] [--steps] [--top] [--new]   in the user's words
+agent task as KIND ID... [--like PICTURE]  how it is worked on and judged. Without a kind: the list of them
 agent task start ID [--why "NEW APPROACH"] get a task and your own copy of the code
 agent task proof ID ["CMD"]                show how it is now. Run it after every change
 agent task done ID "WHAT CHANGED" [FILE...] [--others]   check it and put it on main
@@ -65,11 +66,17 @@ def parser():
 
     made = command("add", add)
     made.add_argument("words", nargs="+")
+    made.add_argument("--as", dest="kind")
+    made.add_argument("--like", nargs="+", default=[])
     made.add_argument("--proof")
     made.add_argument("--before")
     made.add_argument("--steps", action="store_true")
     made.add_argument("--top", action="store_true")
     made.add_argument("--new", action="store_true")
+    made = command("as", choose)
+    made.add_argument("kind", nargs="?")
+    made.add_argument("ids", nargs="*")
+    made.add_argument("--like", nargs="+", default=[])
     command("start", start, "id").add_argument("--why")
     command("proof", proof, "id").add_argument("command", nargs="?")
     made = command("done", done, "id")

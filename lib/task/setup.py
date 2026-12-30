@@ -53,7 +53,7 @@ def init(repo, args):
         if git("rev-parse", "-q", "--verify", f"refs/heads/{branch}", fine=True).returncode:
             raise Stop(f"There is no branch {branch}.")
         with repo.book() as book:
-            begun = [str(task["id"]) for task in book["tasks"] if task["tries"] and task["state"] not in ("judging", "accepted", "dropped")]
+            begun = [str(task["id"]) for task in book["tasks"] if task["tries"] and (task.get("see") or task["state"] not in ("judging", "accepted", "dropped"))]
         if begun and branch != repo.main:
             raise Stop(f"Work on {', '.join(begun)} began on {repo.main}, and would take all of {repo.main} along to {branch}. Finish or drop that first.")
         (repo.home / "main").write_text(branch)

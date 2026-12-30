@@ -43,6 +43,8 @@ class TaskCase(unittest.TestCase):
         return self.call(["git", *args], cwd, who, code)
 
     def task(self, *args, cwd=None, who=None, code=0, stdin=None):
+        if args[:1] == ("add",) and "--as" not in args:  # Most tests are about something else.
+            args += ("--as", "fix")
         return self.call([AGENT, "task", *args], cwd, who, code, stdin)
 
     def call(self, command, cwd, who, code, stdin=None):
@@ -66,6 +68,12 @@ class TaskCase(unittest.TestCase):
             change(book)
             file.write_text(json.dumps(book))
         return book
+
+    def until(self, true):
+        end = time.time() + 60
+        while not true():
+            self.assertLess(time.time(), end, "took too long")
+            subprocess.run(["true"], check=True)
 
     def one(self, key=1):
         return next(each for each in self.book()["tasks"] if each["id"] == key)

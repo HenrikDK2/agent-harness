@@ -8,9 +8,10 @@ import sys
 import time
 
 from checks import TIMED_OUT, Later, check, checking_files, problems, rewritten, rules_changed, run, take_proof, wait_for_repair
-from copies import prepare, put_back, release, settle, submodules, tail, unfinished, unused, within
+from copies import prepare, set_apart, put_back, release, settle, submodules, tail, unfinished, unused, within
 from landing import bring_in_main, changed_files, finish, forward, in_the_way, land, landed, lines, saved, still_checked, take_live
 from repo import CONFIG, DAY, Stop, dirty, event, fault_task, find, first_in_line, git, moved_on, names, now, repairing, short
+from results import page
 
 BEGAN_AS = os.path.realpath(__file__)
 
@@ -21,7 +22,7 @@ def waiting(repo):
         return sorted((task for task in book["tasks"] if task["state"] in ("queued", "building")), key=lambda task: task["queued"])
 
 
-def hand_in(repo, task, path, message, left, live):
+def hand_in(repo, task, path, message, left, live, look=False):
     """Conflicts are for the worker, who knows the work. All that takes long comes after they have gone."""
     base = git("rev-parse", repo.main, cwd=path)
     bring_in_main(repo, task, path, base)
@@ -30,15 +31,27 @@ def hand_in(repo, task, path, message, left, live):
     files, tip, branch = changed_files(repo, path, base), git("rev-parse", "HEAD", cwd=path), f"agent-work/{task['id']}"
     if not files or files == [CONFIG] and not rules_changed(repo, base, tip, files):
         return False  # Nothing to build, so `done` can say at once what is wrong, or land it.
+    more = {}
+    if look:  # The judge first. It is built only once that one says yes.
+        shown = take_proof(repo, task, path, "after")
+        if wrote := rewritten(path, set()):
+            set_apart(repo, task, path, wrote)
+        if shown["code"] or not shown["pictures"]:
+            raise Stop((f"The proof fails:\n{shown['text']}" if shown["code"] else "The proof prints no path of a picture that it made, so the judge has nothing to look at.")
+                       + f'\nThen `done` again. Another proof: agent task proof {task["called"]} "COMMAND"')
+        more = {"see": f"git diff {repo.main}...agent-work/{task['id']}", "after": shown, "message": message, "empty": False, "check_changed": sorted(set(checking_files(repo, files)))}
     with repo.book() as book:
-        put_back(repo, book, task, "queued", finished=message, left=left[:20], queued=now(), sent_back="", light=lines(repo, files) == {"landing-live"})
+        put_back(repo, book, task, "judging" if look else "queued", finished=message, left=left[:20], queued=now(), sent_back="", light=lines(repo, files) == {"landing-live"}, **more)
         if (found := tip_of(repo, task["id"])) != tip:  # Nobody looked at this part, such as for secrets.
             late = unused(f"{branch}-late", repo.home)
             git("branch", "-m", branch, late, cwd=repo.home)
             git("branch", branch, tip, cwd=repo.home)
             print(f"NOT handed in: files that changed while `done` was running. They are on branch {late}. Say so in your report: "
                   + short(", ".join(names("diff", "--name-only", tip, found, cwd=repo.home)), 300))
-    start_builder(repo)
+        if look:
+            page(repo, book)
+    if not look:
+        start_builder(repo)
     return True
 
 

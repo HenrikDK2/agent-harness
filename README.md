@@ -36,9 +36,30 @@ Then tell any agent, in your own words: **"Run `agent task` and do what it print
 
 | Who | Does | Cannot |
 | --- | --- | --- |
-| Manager | Writes down your words, starts workers, tells you what was accepted. Never tests, so it has time for you | Count a worker's report as done |
+| Lead | Writes down your words, chooses for each task the way of working that fits, starts workers, tells you what was accepted. Never tests, so it has time for you | Count a worker's report as done |
 | Worker | One task in its own copy of the code. Shows the problem, fixes it, shows it again, lands it | Reach main with a new problem or a failing proof |
-| Judge | One shared agent. Holds the result against your words. Lists every issue in one pass, after the work has landed, so nobody waits | Judge its own work, or raise old issues late |
+| Judge | One shared agent. Holds the result against your words. Looks at what people see before it is built, stage by stage, and at the rest after it has landed, so nobody waits | Judge its own work, or raise old issues late |
+
+**Each kind of work has its own way**
+
+The lead gives every task a kind, and nothing starts without one. A kind is one short file in [`workflows/`](workflows/): when to use it, how to work, how it is judged, by what kind of model. They name no project, language or tool.
+
+| Kind | For | The judge looks |
+| --- | --- | --- |
+| `plan` | A wish too large or vague for one worker: becomes a list of tasks, each with its kind | At the plan |
+| `answer` | Finding out why, whether or how, before anything is made | At the answer |
+| `small` | An edit that needs no thought | Never. The checks do |
+| `fix` | What should work and does not | After it landed |
+| `feature` | A command, an API, a service, a rule | After it landed |
+| `screen` | A page, an app window, a form | Before it is built: layout, use, finish |
+| `art` | A model, a texture, a drawing, a place, a motion | Before it is built: shape, part, surface. Always beside a picture |
+| `speed` | Faster, smaller, cheaper, same result | After it landed |
+| `rework` | Other code, same behaviour | After it landed |
+| `text` | Words that people read | After it landed |
+
+With stages, the judge names at most three issues, only of the first stage that is not right yet. So nobody polishes details of something that has the wrong form, and reaching the next stage is progress, not a failed try. Only what the judge accepted is built and put on main.
+
+To change how a kind of work is done, edit its file. To add one, add a file.
 
 **When things go wrong**
 

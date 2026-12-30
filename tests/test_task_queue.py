@@ -37,12 +37,6 @@ class QueueTests(TaskCase):
             except BlockingIOError:
                 return False
 
-    def until(self, true):
-        end = time.time() + 60
-        while not true():
-            self.assertLess(time.time(), end, "waited too long")
-            time.sleep(0.05)
-
     def states(self):
         return {task["id"]: task["state"] for task in self.book()["tasks"]}
 

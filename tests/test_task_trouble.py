@@ -364,12 +364,6 @@ class TroubleTests(TaskCase):
     def sleeping(self):
         return subprocess.run(["pgrep", "-fx", "sleep 654"], capture_output=True).stdout
 
-    def until(self, true):
-        end = time.time() + 20
-        while not true():
-            self.assertLess(time.time(), end, "took too long")
-            subprocess.run(["true"], check=True)
-
     def test_new_words_give_the_judge_a_fresh_look(self):
         self.task("add", "Make a button")
         self.finish()
@@ -1523,7 +1517,7 @@ class TroubleTests(TaskCase):
 
     def test_the_screen_covers_what_users_say(self):
         said = self.task("add", "让按钮变成蓝色", "修复登录页面") + self.task("pause", "lunch") + self.task()
-        for part in ("Added task 1, 2", "agent task resume", "agent task drop ID", "add - <<'EOF'"):
+        for part in ("Added task 1, 2", "agent task resume", "agent task drop ID", "add - --as KIND <<'EOF'"):
             self.assertIn(part, said)
 
     def test_forgotten_quotes(self):
@@ -1653,36 +1647,13 @@ class TroubleTests(TaskCase):
         self.task("proof", "1", "true ref.png logo.png", cwd=slot, who="w1")
         self.assertEqual(len(self.one()["before"]["pictures"]), 1)
 
-    def test_what_must_look_like_a_picture_goes_in_steps(self):
+    def test_a_step_has_the_picture_of_the_whole(self):
         self.write("ref.png", "x")
-        self.assertIn('--steps --before 1', self.task("add", "Make a knight like ref.png"))
-        self.task("add", "The bare form", "The armour", "The colour", "--steps", "--before", "1")
+        self.task("add", "Make a knight like ref.png", "--as", "art")
+        self.task("add", "The body", "The armour", "--steps", "--before", "1", "--as", "art")
         whole = {each["id"]: each for each in self.book()["tasks"]}
-        self.assertEqual([whole[each].get("behind") for each in (2, 3, 4)], [None, [2], [3]])
-        self.assertEqual(whole[4]["reference"], whole[1]["reference"])  # A step has the picture too.
-        self.assertIn("Start it first", self.task("done", "3", "x", code=1))
-        self.assertIn("needs 2 first", self.task("start", "3", code=1))
-        self.assertIn("what you start from", self.task("start", "2", who="w1"))
-        slot = self.env_cache() / str(self.one(2)["slot"])
-        self.write("a.txt", "fixed\n", slot)
-        self.task("done", "2", "Fix it", cwd=slot, who="w1")
-        self.assertIn("Put ours beside it", self.task("judge", who="judge"))
-
-    def test_a_picture_is_matched_from_large_to_small(self):
-        self.write("ref.png", "x")
-        self.task("add", "A knight like ref.png")
-        self.finish()
-        self.assertIn("its level", self.verdict(1, "no", "the thumb is thin", code=1))
-        self.assertIn("only the `shape:`", self.verdict(1, "no", "surface: too shiny", "shape: the head is too big", code=1))
-        self.assertIn("three largest", self.verdict(1, "no", *(f"shape: {part}" for part in ("head", "hip", "arms", "legs")), code=1))
-        self.verdict(1, "no", "shape: the head is a fifth too wide", "broke: the sword is gone")
-        self.assertIn("nothing smaller", self.task("start", "1", who="w2"))
-        slot = self.env_cache() / str(self.one()["slot"])
-        self.write("a.txt", "again\n", slot)
-        self.task("done", "1", "Fix it", cwd=slot, who="w2")
-        self.verdict(1, "no", "part: the nose is flat")  # Seen only now that the shape fits.
-        self.assertEqual([bool(each.get("failed")) for each in self.one()["tries"]], [True, False])
-        self.assertIn("Now: PART", self.task("start", "1", who="w3"))
+        self.assertEqual([whole[each].get("behind") for each in (2, 3)], [None, [2]])
+        self.assertEqual(whole[3]["reference"], whole[1]["reference"])
 
     def test_live_files_left_by_a_killed_proof(self):
         self.task("add", "Change a")
