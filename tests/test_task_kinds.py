@@ -110,7 +110,7 @@ class Kinds(TaskCase):
         self.assertEqual((self.one()["state"], len(self.one()["reference"])), ("open", 1))
 
     def test_what_people_look_at_is_judged_stage_by_stage_before_it_is_built(self):
-        self.task("add", "A knight like ref.png", "--as", "art")
+        self.task("add", "A knight like ref.png", "--as", "art", "--like", "ref.png")
         self.assertIn("NOW: TOOL", self.task("start", "1", who="w0"))
         self.task("stuck", "1", "Gone", "--ended")
         self.draw(1, "pieces\n")
@@ -254,6 +254,22 @@ class Kinds(TaskCase):
         self.task("start", "2", who="w2")
         self.assertNotIn("Starts after", self.task("show", "3"))  # Both places are taken now.
 
+    def test_only_what_somebody_said_is_to_be_matched(self):
+        """The user: "only if a reference exist, and I want it to match"."""
+        self.assertIn("waits for you", self.task("add", "A knight like ref.png", "--as", "art"))
+        self.task("add", "Make the button like ref.png", "--as", "feature")
+        self.task("add", "Make the tab like ref.png", "--as", "feature", "--like", "ref.png")
+        self.assertEqual([(len(each.get("reference", [])), len(each.get("sent_pictures", []))) for each in self.book()["tasks"]], [(0, 1), (0, 1), (1, 0)])
+        worker = self.task("start", "2", who="w2")
+        self.assertIn("They are not to be matched", worker)
+        self.assertNotIn("to match", worker.replace("not to be matched", ""))
+        self.assertIn("only a picture that the user wants matched", self.task("--help"))
+        # A step gets the pictures of the whole, and a photo stays a photo in it.
+        self.write("stone.jpg", "a stone")
+        self.task("add", "A wall", "--as", "art", "--photo", (self.repo / "stone.jpg").as_uri())
+        self.task("add", "The gate of it", "--as", "art", "--before", "4")
+        self.assertEqual(self.one(5)["photos"], self.one(4)["photos"])
+
     def test_a_photo_says_only_how_real_and_the_rest_is_matched(self):
         self.write("stone.jpg", "a stone")
         photo = (self.repo / "stone.jpg").as_uri()
@@ -268,7 +284,7 @@ class Kinds(TaskCase):
                 lines = {word: [line for line in said.splitlines() if word in line and ("-photo-" in line or "-reference" in line)] for word in (real, matched)}
                 self.assertEqual((len(lines[real]), len(lines[matched])), (int("--photo" in which), int("--like" in which)), f"{which}\n{said}")
                 self.assertFalse([line for line in lines[matched] if "-photo-" in line], said)
-            self.assertEqual("Put ours beside it" in judge, "--like" in which, judge)
+            self.assertEqual("Ours beside it AND laid half see-through over a copy of it, same view and size, for EACH of these" in judge, "--like" in which, judge)
             self.task("drop", str(key), "Seen")
 
     def test_a_photo_comes_from_the_web_or_from_the_address_itself(self):
@@ -306,7 +322,7 @@ class Kinds(TaskCase):
         self.assertIn("cannot be fetched", add("http://nowhere.invalid/stone.png", 1))
 
     def test_a_missing_tool_is_made_first(self):
-        self.task("add", "A cave like ref.png", "--as", "art")
+        self.task("add", "A cave like ref.png", "--as", "art", "--like", "ref.png")
         self.task("start", "1", who="w1")
         self.task("stuck", "1", "TOOL MISSING: flowing layers of stone. Boxes cost 90000 triangles", cwd=self.env_cache() / str(self.one()["slot"]), who="w1")
         cave, tool = self.one(1), self.one(2)

@@ -24,7 +24,7 @@ use crate::repo::Repo;
 use crate::{add, builder, control, done, give_back, judge, open, problems, proof, real, repo, screen, setup, show, start, usage, wishes};
 
 pub const USAGE: &str = r#"agent task                                 what to do now. Always start here
-agent task add "WISH" ["WISH"...] --as KIND [--brief "MORE"] [--photo URL | --like PICTURE] [--proof "CMD"] [--before ID] [--steps] [--top] [--new]   in the user's words
+agent task add "WISH" ["WISH"...] --as KIND [--brief "MORE"] [--photo URL | --like PICTURE] [--proof "CMD"] [--before ID] [--steps] [--top] [--new]   in the user's words; --like: only a picture that the user wants matched
 agent task as KIND ID... [--photo URL | --like PICTURE] [--flat] [--from STAGE]  how it is worked on and judged. Without a kind: the list of them
 agent task brief ID "GOAL, PARTS, NOW, GOOD, KEEP"   what the worker needs to do it in depth. The user's words stay as they are
 agent task start ID [--why "NEW APPROACH"] get a task and your own copy of the code

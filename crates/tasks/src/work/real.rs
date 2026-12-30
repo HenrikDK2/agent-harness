@@ -14,7 +14,7 @@ use super::workflows::flow;
 use super::{stop, Args, Caller, Error, Result};
 
 pub const WANT_PHOTO: &str = "This has to look real, so it needs a real PHOTO of such a thing, not a drawing, a render or our own picture. Search the web for one, close, in daylight, \
-of ONE thing, open it, and give its address: --photo URL. A picture that the user sent for it: --like PATH. Flat by nature, as an icon or a map: --flat --like PATH";
+of ONE thing, open it, and give its address: --photo URL. A picture that the user sent and wants matched: --like PATH. Flat by nature, as an icon or a map: --flat --like PATH";
 
 pub fn wants_real(book: &Value) -> bool {
     let Ok(real) = Regex::new(r"(?i)photo-?\s?real|like (?:a |real )?photo") else { return false };
@@ -157,11 +157,17 @@ pub fn given(repo: &Repo, book: &Value, task: &mut Value, args: &Args, words: &s
     if real && args.like.iter().any(|name| !sent(&resolve(caller, name))) {
         return stop(format!("Nothing saved. {WANT_PHOTO}"));
     }
-    let spoken = std::iter::once(words).chain(args.like.iter().map(String::as_str)).collect::<Vec<_>>().join(" ");
+    let liked: Vec<PathBuf> = args.like.iter().map(|name| resolve(caller, name)).collect();
     let before = task.list("reference").len();
     let label = format!("{}-reference{}", task.id(), if before == 0 { String::new() } else { before.to_string() });
     let fresh = |file: &Path| matchable(book, file).unwrap_or(false) && (!real || sent(&file.canonicalize().unwrap_or_else(|_| file.to_path_buf())));
-    let mut kept = keep_pictures(repo, &spoken, &caller.folder, &label, &fresh)?;
+    let mut kept = keep_pictures(repo, &args.like.join(" "), &caller.folder, &label, &fresh)?;
+    // A picture that the words only name: nobody said that it is to be matched.
+    let named = |file: &Path| fresh(file) && !liked.iter().any(|like| like.canonicalize().ok() == file.canonicalize().ok());
+    let named = keep_pictures(repo, words, &caller.folder, &format!("{}-sent1", task.id()), &named)?;
+    if !named.is_empty() {
+        task.list_mut("sent_pictures").extend(named.into_iter().map(Value::from));
+    }
     for url in &args.photo {
         let file = fetch(repo, url, &format!("{}-photo-{}", task.id(), task.list("photos").len() + 1))?;
         let file = text(&file);
@@ -272,7 +278,7 @@ pub fn shown(task: &Value) -> Vec<String> {
         lines.push(format!("Real photos: {}. They say only how REAL it has to look, in material, light, edges, wear and shadow: nothing in them has to match.", photos.join(", ")));
     }
     if task.is("sent_pictures") {
-        lines.push(format!("The user sent these with their words. Read there whether one shows what is WRONG or what they want: {}", task.strs("sent_pictures").join(" ")));
+        lines.push(format!("The user sent these with their words: they show what is WRONG, or the feel. They are not to be matched: {}", task.strs("sent_pictures").join(" ")));
     }
     lines
 }

@@ -1808,7 +1808,7 @@ class TroubleTests(TaskCase):
 
     def test_a_step_has_the_picture_of_the_whole(self):
         self.write("ref.png", "x")
-        self.task("add", "Make a knight like ref.png", "--as", "art")
+        self.task("add", "Make a knight like ref.png", "--as", "art", "--like", "ref.png")
         self.task("add", "The body", "The armour", "--steps", "--before", "1", "--as", "art")
         whole = {each["id"]: each for each in self.book()["tasks"]}
         self.assertEqual([whole[each].get("behind") for each in (2, 3)], [None, [2]])

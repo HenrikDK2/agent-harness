@@ -444,7 +444,7 @@ pub fn evidence(task: &Value) -> String {
     let matched = super::real::matched(task);
     if !matched.is_empty() {
         lines.push(format!("  Reference, to match, small details too: {}", matched.join(" ")));
-        lines.push("  Put ours beside it, from the same side and size. No such picture? That is an issue.".into());
+        lines.push("  Ours beside it AND laid half see-through over a copy of it, same view and size, for EACH of these. One is missing? That is an issue.".into());
     }
     lines.extend(pictures_of(task).iter().map(|line| format!("  {line}")));
     if task.is("photos") {
