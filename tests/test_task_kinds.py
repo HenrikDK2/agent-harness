@@ -428,6 +428,18 @@ class Kinds(TaskCase):
         self.assertIn("(NO TOOL is made for this: Use a texture instead)", said)
         self.assertNotIn("DROPPED", said)
 
+    def test_one_answer_tells_the_lead_what_was_refused(self):
+        self.task("add", "A page", "--as", "screen")
+        self.draw(1, "a bug\n")
+        self.verdict(1, "no", "layout: the list is under the head", "layout: the foot covers the last line")
+        said = self.task(who="lead")
+        for part in ("The judge refused it, a worker's turn: layout: the list is under the head; layout: the foot", "agent task start 1", "add only what is new"):
+            self.assertIn(part, said)
+        # What it costs is far less than the look up that it saves.
+        added = sum(len(line) + 1 for line in said.splitlines() if "judge refused" in line or "refused task's" in line)
+        self.assertLess(added, len(self.task("show", "1", who="lead")) / 3)
+        self.assertIn("layout: the foot covers the last line", self.task("start", "1", who="w2"))  # The worker has them from the harness.
+
     def test_what_the_build_refuses_needs_no_second_look(self):
         self.task("add", "A page", "--as", "screen")
         self.assertIn("layout, use, finish", self.task("as", "screen", "1", "--from", "skin", code=1))
