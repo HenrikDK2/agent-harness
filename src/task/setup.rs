@@ -116,6 +116,10 @@ pub fn init(repo: &Repo, args: &Args) -> Result<()> {
     if !repo.known.get() {
         let guess = guess_check(&root);
         let defaults = Config::default();
+        // Writing to a link would write wherever it points.
+        if file.is_symlink() {
+            return super::stop(format!("{CONFIG} is a link to a file that is not there. Remove it, or make that file, then run `agent task init` again."));
+        }
         fs::write(
             &file,
             format!(
