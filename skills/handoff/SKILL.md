@@ -1,6 +1,6 @@
 ---
 name: handoff
-description: Hand the work of this thread over to a fresh agent in a new thread, completely by yourself, in any project or folder. Use for /handoff, "hand it over", "new manager", "start fresh in a new thread".
+description: Open this file before you act on /handoff, "hand it over", "new manager" or "start fresh in a new thread". Hands the work of this thread to a fresh agent in a new thread, in any project or folder.
 ---
 
 # Hand over
@@ -27,7 +27,7 @@ Check what you claim about files, branches and running work: it must be true now
 
 ## 2. Start the new thread
 
-Use the tool that makes a new top-level thread, no subagent. In T3 Code that is `t3_thread_launch`, not `t3_thread_handoff`, which moves this thread to another computer. Same project and same folder as this thread, same model, options and permissions, unless the user wants others. Then read it once: did it start?
+Use the tool that makes a new top-level thread, no subagent. In T3 Code that is `t3_thread_launch`, not `t3_thread_handoff`, which moves this thread to another computer. Give it only a title and the message: it then takes the project, model, options and permissions of this thread. Set one of these only when the user wants another. Does this thread work in a git worktree? Then the new one goes there too (`existing_worktree`). In a folder without a project it gets an empty folder of its own, so give full paths, and say that the work stays in the old folder. Then read it once: did it start, and does it wait for an approval?
 
 No such tool? Give the message in one code block to paste into a new thread. Nothing else.
 
@@ -36,6 +36,6 @@ No such tool? Give the message in one code block to paste into a new thread. Not
 The work is no longer yours. Change and start nothing more, also when a `/goal` of this thread asks you to go on.
 
 - **Agents or commands you started still run?** They report to you, not to the new thread. Send it each result in a line or two (`t3_thread_send`).
-- **None left?** Archive this thread (`t3_thread_organize`, `archive`).
+- **None left?** Archive this thread: `t3_thread_organize` with only `action: archive`, no id. Do it, do not only mention it.
 
 Reply with one line: the link to the new thread.

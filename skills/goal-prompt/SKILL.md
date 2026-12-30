@@ -1,6 +1,6 @@
 ---
 name: goal-prompt
-description: Write a prompt that lets an agent work on a goal for a long time by itself. Use for "give me a goal prompt", "write a prompt for the next agent", or a hand-over to a new session.
+description: Write a prompt that lets an agent work on a goal for a long time by itself. Use for "give me a goal prompt" or "write a prompt for the next agent". Handing over this thread is the skill handoff.
 ---
 
 # Goal prompt

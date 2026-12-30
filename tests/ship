@@ -38,7 +38,7 @@ def activate(sha, folder):
 
 def link_skills():
     """Every kind of agent looks for skills in a folder of its own. New ones appear and old ones go without a rebuild."""
-    for folder in (".agents/skills", ".claude/skills", ".config/opencode/skills"):
+    for folder in (".agents/skills", ".claude/skills", ".config/opencode/skills", ".gemini/config/skills"):
         folder = Path.home() / folder
         folder.mkdir(parents=True, exist_ok=True)
         for link in folder.iterdir():
