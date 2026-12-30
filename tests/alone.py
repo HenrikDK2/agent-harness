@@ -23,7 +23,8 @@ def environment(base):
         (base / name).mkdir(parents=True, exist_ok=True)
     env = {name: value for name, value in os.environ.items() if not name.startswith(HIDDEN)}
     env.update(HOME=str(base / "home"), XDG_CACHE_HOME=str(base / "cache"), XDG_RUNTIME_DIR="", TMPDIR=str(base / "tmp"), LANG="C.UTF-8", LC_ALL="C.UTF-8",
-               GIT_CONFIG_NOSYSTEM="1", GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
+               GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="maintenance.auto", GIT_CONFIG_VALUE_0="false",  # None of git's own work in the back.
+               GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
     return env
 
 
@@ -32,12 +33,13 @@ def started_in(base):
     mark = os.fsencode(str(base)) + b"/"
     for entry in os.scandir("/proc"):
         if entry.name.isdigit() and int(entry.name) != os.getpid():
-            try:
-                said = Path(entry.path, "cmdline").read_bytes() + Path(entry.path, "environ").read_bytes()
-            except OSError:
-                continue
-            if mark in said:
-                yield int(entry.name)
+            for what in ("cmdline", "environ"):  # The second is shut for a process that guards itself against being looked into.
+                try:
+                    if mark in Path(entry.path, what).read_bytes():
+                        yield int(entry.name)
+                        break
+                except OSError:
+                    pass
 
 
 def end(base):

@@ -1,0 +1,276 @@
+#!/usr/bin/env python3
+"""What 30 agents at once cost with one `agent` command:  tests/measure AGENT PROJECT [--list tasks.json] [--rounds 5]
+PROJECT is only read: its tracked files and its list are copied into a folder of their own under /tmp, which goes again.
+Times are per command, from its start to its end. Processor seconds are of all that 30 commands set off, a daemon included."""
+
+import argparse
+import ctypes
+import json
+import os
+from pathlib import Path
+import re
+import resource
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+import alone
+
+MANY = 30
+SLEEP = 30  # How long a proof or a command waits while its memory is looked at.
+TICK = os.sysconf("SC_CLK_TCK")
+
+
+def git(folder, env, *words):
+    return subprocess.run(["git", *words], cwd=folder, env=env, check=True, capture_output=True).stdout
+
+
+def commit(folder, env):
+    git(folder, env, "init", "-q", "-b", "main")
+    git(folder, env, "add", "-Af")
+    git(folder, env, "commit", "-qm", "copy")
+
+
+def copy_project(project, copy, env):
+    """The tracked files of a project, as a repository of their own."""
+    for name in git(project, env, "ls-files", "-z").split(b"\0"):
+        source, target = os.path.join(os.fsencode(project), name), os.path.join(os.fsencode(copy), name)
+        if name and (os.path.isfile(source) or os.path.islink(source)):
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            shutil.copyfile(source, target, follow_symlinks=False)
+            if not os.path.islink(source):
+                shutil.copymode(source, target)
+    if not (copy / ".agent.toml").is_file():
+        (copy / ".agent.toml").write_text('check = "true"\n')
+    commit(copy, env)
+
+
+def put_list(repo, listed):
+    """The list, with nothing in it paused or half done: those belong to the copies and agents of the real project."""
+    book = json.loads(listed.read_text())
+    book.update(paused="", stopped=[])
+    for task in book["tasks"]:
+        if task["state"] not in ("open", "accepted", "dropped"):
+            task.update(state="dropped", slot=None, dropped="copied")
+    (repo / ".git/agent").mkdir(exist_ok=True)
+    (repo / ".git/agent/tasks.json").write_text(json.dumps(book))
+
+
+def stat(pid):
+    """The processor seconds of a process and of those it has waited for."""
+    try:
+        fields = Path(f"/proc/{pid}/stat").read_text().rsplit(") ", 1)[1].split()
+    except OSError:
+        return 0
+    return sum(map(int, fields[11:15])) / TICK
+
+
+def memory(pid):
+    """Resident and proportional megabytes. The second counts a shared page once over all that share it."""
+    found = {}
+    try:
+        for line in Path(f"/proc/{pid}/smaps_rollup").read_text().splitlines():
+            name, _, value = line.partition(":")
+            if name in ("Rss", "Pss"):
+                found[name] = int(value.split()[0]) / 1024
+    except OSError:
+        pass
+    return found.get("Rss", 0), found.get("Pss", 0)
+
+
+class Bench:
+    def __init__(self, base, agent):
+        self.base, self.agent = base, agent
+        self.env = alone.environment(base)
+        (base / "bin").mkdir()
+        (base / "bin/agent").symlink_to(agent)  # A hook may name the command, not its path.
+        self.env["PATH"] = f"{base / 'bin'}{os.pathsep}{self.env['PATH']}"
+        self.said = base / "said"
+        self.said.mkdir()
+
+    def run(self, words, cwd, stdin=None, code=0):
+        done = subprocess.run(words, cwd=cwd, env=self.env, input=stdin, capture_output=True, text=True, timeout=300)
+        if code is not None and done.returncode != code:
+            raise SystemExit(f"{words} ended with {done.returncode}:\n{done.stdout}{done.stderr}")
+        return done.stdout
+
+    def spent(self):
+        """Processor seconds so far: of the commands that ended, and of all that still runs, such as a daemon."""
+        own = resource.getrusage(resource.RUSAGE_CHILDREN)
+        return own.ru_utime + own.ru_stime + sum(map(stat, alone.started_in(self.base)))
+
+    def start(self, commands):
+        """Each command is (words, folder, input). Gives back what `finish` waits for."""
+        running = {}
+        for number, (words, cwd, stdin) in enumerate(commands):
+            source = self.said / f"{number}.in"
+            source.write_text(stdin or "")
+            with open(source) as given, open(self.said / f"{number}.out", "w") as out:
+                began = time.monotonic()
+                process = subprocess.Popen(words, cwd=cwd, env=self.env, stdin=given, stdout=out, stderr=subprocess.STDOUT)
+            running[process.pid] = (number, began, process)
+        return running
+
+    def finish(self, running):
+        """Seconds of each, and the most memory in megabytes that one of them had."""
+        seconds, largest, running = [], 0, dict(running)
+        while running:
+            pid, status, used = os.wait4(-1, 0)
+            if pid not in running:  # A daemon, or what it left behind.
+                continue
+            number, began, process = running.pop(pid)
+            seconds.append(time.monotonic() - began)
+            largest = max(largest, used.ru_maxrss / 1024)
+            process.returncode = os.waitstatus_to_exitcode(status)
+            if process.returncode:
+                raise SystemExit(f"{process.args} ended with {process.returncode}:\n{(self.said / f'{number}.out').read_text()[:2000]}")
+        return seconds, largest
+
+    def kept(self):
+        return sum(memory(pid)[1] for pid in alone.started_in(self.base))
+
+    def batches(self, name, commands, rounds):
+        self.finish(self.start(commands[:1]))  # What is made only once, such as a daemon or compiled code, is not measured.
+        seconds, largest, before = [], 0, self.spent()
+        for _ in range(rounds):
+            times, most = self.finish(self.start(commands))
+            seconds, largest = seconds + times, max(largest, most)
+        row(name, seconds, (self.spent() - before) / rounds, f"{largest:.0f} largest, {self.kept():.0f} stays")
+
+    def waiting(self, name, commands, mark):
+        """Commands that all wait for `sleep`: what the harness holds meanwhile, and what it takes of the processor while they do."""
+        before = self.spent()
+        running = self.start(commands)
+        end = time.monotonic() + SLEEP
+        while True:
+            waiting = [pid for pid in alone.started_in(self.base) if said(pid)[:2] == ["sleep", mark]]
+            if len(waiting) == len(commands):
+                break
+            if time.monotonic() > end:
+                raise SystemExit(f"{name}: only {len(waiting)} of {len(commands)} got to wait:\n{(self.said / '0.out').read_text()[:2000]}")
+            time.sleep(0.2)
+        time.sleep(1)
+        ours = [pid for pid in alone.started_in(self.base) if not waited(said(pid), mark)]
+        sizes = [memory(pid) for pid in ours]
+        kinds = {}
+        for pid, (_, pss) in zip(ours, sizes):
+            kind = os.path.basename((said(pid) or ["?"])[0])
+            count, mb = kinds.get(kind, (0, 0))
+            kinds[kind] = count + 1, mb + pss
+        print(f"{name}, held meanwhile: " + ", ".join(f"{count} x {kind} {mb:.0f} MB" for kind, (count, mb) in sorted(kinds.items())), file=sys.stderr)
+        idle = sum(map(stat, ours))
+        time.sleep(5)
+        idle = sum(map(stat, ours)) - idle
+        seconds, _ = self.finish(running)
+        row(name, [each - float(mark) for each in seconds], self.spent() - before,
+            f"{sum(pss for _, pss in sizes):.0f} all (resident {sum(rss for rss, _ in sizes):.0f}), {len(ours)} processes; idle {idle:.2f} s in 5 s")
+
+
+def waited(words, mark):
+    """Whether this is the command that is waited for, or its shell, and nothing of the harness."""
+    name = os.path.basename(words[0]) if words else ""
+    return words == ["sleep", mark] or name in ("sh", "bash", "dash") and words[1:] == ["-c", f"sleep {mark}"]
+
+
+def said(pid):
+    try:
+        return Path(f"/proc/{pid}/cmdline").read_bytes().decode(errors="replace").split("\0")[:-1]
+    except OSError:
+        return []
+
+
+def row(name, seconds, processor, mb):
+    seconds = sorted(seconds)
+    at = lambda part: seconds[min(len(seconds) - 1, int(part * len(seconds)))] * 1000
+    print(f"| {name} | {at(0.5):.0f} | {at(0.95):.0f} | {seconds[-1] * 1000:.0f} | {processor:.2f} | {mb} |", flush=True)
+
+
+def largest_of(copy, env, endings=()):
+    """The largest tracked text file, of these endings if given."""
+    names = [name for name in git(copy, env, "ls-files", "-z").decode(errors="surrogateescape").split("\0") if name and (not endings or name.endswith(endings))]
+    for name in sorted(names, key=lambda name: -os.lstat(copy / name).st_size):
+        with open(copy / name, "rb") as file:
+            if b"\0" not in file.read(8000):
+                return name
+    raise SystemExit("no text file in the project")
+
+
+def hook(folder, command):
+    """What an app sends the guard before a command."""
+    return json.dumps({"session_id": "measure", "hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(folder)})
+
+
+def roomed(bench, folder, command):
+    """The command as the guard rewrites it for the closed room, or nothing where no room can be had."""
+    answer = bench.run([bench.agent, "harness", "guard"], folder, hook(folder, command))
+    try:
+        return json.loads(answer)["hookSpecificOutput"]["updatedInput"]["command"]
+    except (ValueError, KeyError):
+        return ""
+
+
+def proofs(bench, listed, rounds):
+    """30 workers, each in a copy of its own, each waiting for its proof. The tree is small: it is the list that is large."""
+    repo = bench.base / "proofs"
+    repo.mkdir()
+    (repo / "a.txt").write_text("one\n")
+    (repo / ".agent.toml").write_text(f'check = "true"\nworkers = {MANY}\ntimeout_minutes = 10\n')
+    commit(repo, bench.env)
+    put_list(repo, listed)
+    first = json.loads(listed.read_text())["next"]
+    bench.run([bench.agent, "task", "add", *(f"Wait, number {n}" for n in range(MANY)), "--as", "small"], repo)
+    for key in range(first, first + MANY):
+        bench.run([bench.agent, "task", "start", str(key)], repo)
+        bench.run([bench.agent, "task", "proof", str(key), "true"], repo)
+    mark = f"{SLEEP}.5"
+    commands = [([bench.agent, "task", "proof", str(key), f"sleep {mark}"], repo, None) for key in range(first, first + MANY)]
+    bench.waiting("30 waiting proofs (ms past the wait)", commands, mark)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("agent")
+    parser.add_argument("project", type=Path)
+    parser.add_argument("--list", type=Path, help="default: the project's own")
+    parser.add_argument("--rounds", type=int, default=5, help="how often each batch of 30 runs")
+    args = parser.parse_args()
+    project = args.project.resolve(strict=True)
+    listed = (args.list or project / ".git/agent/tasks.json").resolve(strict=True)
+    ctypes.CDLL(None).prctl(36, 1)  # A daemon whose parent ends is ours then, so its processor time is not lost.
+    with tempfile.TemporaryDirectory(prefix="measure-", ignore_cleanup_errors=True, dir="/tmp") as base:
+        base = Path(base).resolve()
+        bench = Bench(base, alone.command(args.agent))
+        try:
+            copy = base / "project"
+            copy.mkdir()
+            copy_project(project, copy, bench.env)
+            put_list(copy, listed)
+            tracked = len(git(copy, bench.env, "ls-files", "-z").split(b"\0")) - 1
+            print(f"{MANY} at once, {args.rounds} times. Tree: {tracked} files. List: {listed.stat().st_size / 1e6:.1f} MB. Processors: {subprocess.run(['nproc'], capture_output=True, text=True).stdout.strip()}.")
+            print("| 30 at once | p50 ms | p95 ms | worst ms | processor s per 30 | memory MB |\n|---|---|---|---|---|---|")
+            agent, rounds = bench.agent, args.rounds
+            bench.batches("guard on a git command", [([agent, "harness", "guard"], copy, hook(copy, "git status"))] * MANY, rounds)
+            bench.batches("task show", [([agent, "task", "show"], copy, None)] * MANY, rounds)
+            source = largest_of(copy, bench.env, (".rs", ".py", ".ts", ".js", ".go", ".md"))
+            rare = max(re.findall(r"[A-Za-z_]{8,}", (copy / source).read_text(errors="replace")), key=len)
+            few = ["find", rare]
+            for name, words in (("find, many matches", ["find", "TODO|return"]), ("find, few matches", few),
+                                ("read", ["read", f"{largest_of(copy, bench.env)}:100-300"]), ("outline", ["outline", source])):
+                bench.batches(name, [([agent, *words], copy, None)] * MANY, rounds)
+            if inside := roomed(bench, copy, "true"):
+                bench.batches("a command in the room", [(["bash", "-c", inside], copy, None)] * MANY, rounds)
+                mark = f"{SLEEP}.25"
+                waits = roomed(bench, copy, f"sleep {mark}")
+                bench.waiting("30 commands in the room (ms past the wait)", [(["bash", "-c", waits], copy, None)] * MANY, mark)
+            else:
+                print("| a command in the room | the guard made no room here |")
+            proofs(bench, listed, rounds)
+        finally:
+            alone.end(base)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
