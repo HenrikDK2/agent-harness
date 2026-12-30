@@ -12,7 +12,7 @@ use crate::{stop, Args, Result};
 
 /// The groups of the question, in its order, and what each says.
 const GROUPS: [(&str, &str); 7] = [
-    ("users", "Not made by the harness. All of it is on origin: remove here?"),
+    ("users", "Not made by the harness. What they hold is on origin, their own history may not be: remove here?"),
     ("old-tries", "Old tries and branches of finished tasks, NOT saved: remove, and their content is gone?"),
     ("lost", "NOT on origin and cannot be saved: remove, and it is gone for good?"),
     ("refs", "Snapshots that apps keep in refs, very many, NOT saved, lost with the folder. Not needed? Else: wrap-up save REF"),
