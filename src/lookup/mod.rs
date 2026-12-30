@@ -23,6 +23,11 @@ pub const USAGE: &str = crate::USAGE;
 /// The variables of the caller that a lookup depends on.
 pub const ENV: [&str; 6] = ["HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "LC_ALL", "LC_COLLATE", "LANG"];
 
+/// The commands that are answered here.
+pub fn is_lookup(command: &[u8]) -> bool {
+    matches!(command, b"find" | b"files" | b"read" | b"outline")
+}
+
 #[derive(Default)]
 pub struct Env(pub Vec<(Vec<u8>, Vec<u8>)>);
 

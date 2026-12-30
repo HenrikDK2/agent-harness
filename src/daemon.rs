@@ -419,7 +419,7 @@ impl Daemon {
             self.conns.swap_remove(at);
             return;
         };
-        if matches!(request.args.first().map(Vec::as_slice), Some(b"find" | b"files" | b"read" | b"outline")) {
+        if request.args.first().is_some_and(|cmd| lookup::is_lookup(cmd)) {
             let conn = self.conns.swap_remove(at);
             match self.view_of(pid, &caller, &request, files) {
                 Some(view) => {
