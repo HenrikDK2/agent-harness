@@ -118,7 +118,7 @@ fn may_start(repo: &Repo, book: &Value, task: &Value, failed: &[String], args: &
              smaller tasks: agent task add \"PART\" --as KIND --before {key}\nOnly the manager can say what is wanted? agent task ask {key} \"...\""
         ));
     }
-    if times < 2 {
+    if times < 2 || climb::step(task).nearer {
         return Ok(());
     }
     if !args.why.as_deref().unwrap_or("").chars().any(|c| c.is_alphanumeric() || c == '_') {
@@ -194,7 +194,7 @@ fn send_off(repo: &Repo, args: &Args) -> Result<()> {
         let (key, step, who) = (task.id(), climb::step(task), me(caller, book));
         let ready = task.str("state") == "open" && !task.is("finished") && !book.is("paused") && waits_for(book, task)?.is_empty();
         let worker = !who.is_empty() && !manages(book, &who);
-        let asked = step.level >= climb::STRONGER && task["sent_off"].as_u64() != Some(step.level as u64);
+        let asked = step.level >= climb::STRONGER && !step.nearer && task["sent_off"].as_u64() != Some(step.level as u64);
         if !(ready && worker && asked && !step.model.is_empty() && climb::ran_on(caller).0 == step.model && climb::certain(caller)) {
             return Ok(None);
         }

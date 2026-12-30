@@ -30,7 +30,7 @@ agent task brief ID "GOAL, PARTS, NOW, GOOD, KEEP"   what the worker needs to do
 agent task start ID [--why "NEW APPROACH"] get a task and your own copy of the code
 agent task proof ID ["CMD"]                show how it is now. Run it after every change
 agent task done ID "WHAT CHANGED" [FILE...] [--others]   check it and put it on main
-agent task judge [ID yes|no "ISSUE"... --checked "WHAT YOU LOOKED AT" --worst "WEAKEST THING IN THE PICTURE"]
+agent task judge [ID yes|no "ISSUE"... --checked "WHAT YOU LOOKED AT" --worst "WEAKEST THING IN THE PICTURE" --closer "WHAT IS BETTER"]
 agent task told [ID...]                    you told the user about it
 agent task reported                        you told the user of the harness's problems
 agent task stuck ID "WHY" [--ended]        give up this try. Your work is kept. --ended: its worker is gone
@@ -280,6 +280,7 @@ pub struct Args {
     pub issues: Vec<String>,
     pub checked: Option<String>,
     pub worst: Option<String>,
+    pub closer: Option<String>,
     pub ended: bool,
     pub only: String,
     /// `after ID OTHER...`
@@ -328,6 +329,7 @@ impl Args {
             "issues" => self.issues.push(value),
             "--checked" => self.checked = Some(value),
             "--worst" => self.worst = Some(value),
+            "--closer" => self.closer = Some(value),
             "--ended" => self.ended = true,
             "--only" => self.only = value,
             "others" => self.after.push(value),
@@ -357,7 +359,7 @@ const COMMANDS: &[Command] = &[
     Command("start", start::start, &["id"], &["--why"]),
     Command("proof", proof::proof, &["id", "command?"], &["--here!"]),
     Command("done", done::done, &["id", "words?", "files*"], &["--others!"]),
-    Command("judge", judge::judge, &["id?", "verdict?", "issues*"], &["--checked", "--worst"]),
+    Command("judge", judge::judge, &["id?", "verdict?", "issues*"], &["--checked", "--worst", "--closer"]),
     Command("told", show::told, &["ids*"], &[]),
     Command("stuck", give_back::stuck, &["id", "words"], &["--ended!"]),
     Command("ask", give_back::ask, &["id", "words"], &["--only"]),
