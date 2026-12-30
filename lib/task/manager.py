@@ -360,7 +360,7 @@ def manage(repo, args):
         if own:
             own["read"] = len(own["words"])
         if own or repo.worker_slot:
-            print(brief(repo, own) if own else "Your task is finished or was given back. Report and stop.")
+            print(brief(repo, book, own) if own else "Your task is finished or was given back. Report and stop.")
             if own and not repo.worker_slot:
                 print("\nYou did not start this task, but a helper of yours did? Then all of you share one ID. Say so once: agent task init --shared")
             return

@@ -5,6 +5,8 @@ code, must pass the project's check, lands on main as one commit, and is judged 
 someone who did not make it. Everything is on disk, so any agent can stop at any time.
 
   repo      the repository, its settings and the list of tasks
+  outlive   proofs that go on without the worker
+  usage     what each provider has left
   copies    the workers' copies of the code and their branches
   checks    the project's check and the proofs
   landing   bringing finished work to main
@@ -84,7 +86,9 @@ def parser():
     made.add_argument("--from", dest="begin")
     command("brief", deepen, "id", "words")
     command("start", start, "id").add_argument("--why")
-    command("proof", proof, "id").add_argument("command", nargs="?")
+    made = command("proof", proof, "id")
+    made.add_argument("command", nargs="?")
+    made.add_argument("--here", action="store_true")  # Only `outlive` says this.
     made = command("done", done, "id")
     made.add_argument("words", nargs="?")
     made.add_argument("files", nargs="*")

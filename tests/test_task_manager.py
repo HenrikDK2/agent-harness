@@ -1,13 +1,16 @@
 """Any thread can become the manager: what the user wants is in the project, not in a conversation."""
 
 import json
+import os
 from pathlib import Path
+import signal
+import subprocess
 import sys
 import time
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from task_case import TaskCase
+from task_case import AGENT, TaskCase
 
 
 class Manager(TaskCase):
@@ -56,6 +59,41 @@ class Manager(TaskCase):
         self.write(".claude/projects/app/j-000-0000.jsonl", '{"model":"claude-opus-5-6"}', self.repo.parent)
         self.env["CLAUDE_CODE_SESSION_ID"] = "j-000-0000"
         self.assertIn("middle model", self.task("judge", who="j", code=1))
+
+    def test_everyone_sees_what_the_user_always_wants(self):
+        self.task("always", "No windows on my screen", who="lead")
+        self.task("add", "Change a")
+        self.assertIn("No windows on my screen", self.task("start", "1", who="w1"))
+        self.write("a.txt", "new\n", self.env_cache() / "1")
+        self.task("done", "1", "Changed", cwd=self.env_cache() / "1", who="w1")
+        self.assertIn("No windows on my screen", self.task("judge", who="j"))
+
+    def test_nobody_gives_up_after_a_minute(self):
+        self.task("add", "Change a")
+        self.task(who="lead")
+        slot = self.begin()
+        self.assertIn("Go on with it now", self.task("stuck", "1", "Not possible in this turn", who="w1", cwd=slot, code=1))
+        self.assertEqual(self.one()["state"], "running")
+        self.book(lambda book: book["tasks"][0]["tries"][-1].update(at=time.time() - 700))
+        self.task("stuck", "1", "Three ways tried", who="w1", cwd=slot)
+        slot = self.begin(1, "w2")
+        self.task("stuck", "1", "TOOL MISSING: a way to bend stone", who="w2", cwd=slot)  # That is no excuse.
+
+    def test_a_proof_goes_on_without_its_worker(self):
+        self.task("add", "Change a")
+        slot, gate = self.begin(), self.repo.parent / "gate"
+        command = f"echo x >> {gate}.runs; until [ -e {gate} ]; do sleep 0.1; done; echo it works"
+        worker = subprocess.Popen([AGENT, "task", "proof", "1", command], cwd=slot, env={**self.env, "T3CODE_THREAD_ID": "w1"}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        self.until(lambda: Path(f"{gate}.runs").exists())
+        self.assertIn("so its worker is there", self.task("stuck", "1", "gone", "--ended", who="lead", code=1))
+        os.killpg(worker.pid, signal.SIGKILL)
+        worker.wait()
+        gate.touch()
+        said = self.task("proof", "1", command, cwd=slot, who="w1")
+        self.assertIn("you started before", said)
+        self.assertIn("it works", said)
+        self.assertEqual(Path(f"{gate}.runs").read_text(), "x\n")
+        self.assertNotIn("you started before", self.task("proof", "1", cwd=slot, who="w1"))
 
     def test_a_new_manager_needs_no_explanation(self):
         self.task("goal", "A shop that sells", who="old")

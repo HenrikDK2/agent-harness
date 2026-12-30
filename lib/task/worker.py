@@ -12,14 +12,16 @@ from copies import ignored, last_sign, origin, own_branch, prepare, release, set
 from landing import blobs, bring_in_main, commit_copy, finish, heard, land, landed, live_edits, live_files, unnamed
 from repo import DEAREST, Stop, ago, dirty, event, failures, find, git, git_file, git_in, me, model, names, new_task, now, short, waits_for, words_from
 from results import page
+import outlive
 import usage
 from workflows import flow, kind, thin
 
 IN_USE = "A command is already running for task {}. Wait until that one finishes."
 SILENT = 2 * 3600       # A worker without any sign of life for this long has lost its task.
+TOO_SOON = 10 * 60      # Nobody has really tried before that. Those who gave up earlier all had an excuse.
 
 
-def brief(repo, task):
+def brief(repo, book, task):
     key, path, tries = task["id"], repo.slot(task["slot"]), len(failures(task))
     if len(task["tries"]) > 1:  # Tells this worker's commands from those of the one before.
         key = f"{key}.{len(task['tries'])}"
@@ -28,6 +30,7 @@ def brief(repo, task):
     if task.get("brief"):
         lines += ["What the manager found out for you. It says how far this goes, and the user's words count above it. Is something in it not so? Do what is right, and say it in `done`:",
                   "  " + task["brief"].replace("\n", "\n  ")]
+    lines += wishes(book)
     if task.get("built_on"):
         lines += ["Its parts, or what it waited for. What the user said there counts here too. Do only what is still missing:"] + [f"  {part}" for part in task["built_on"]]
     if task.get("reference"):
@@ -97,6 +100,11 @@ def brief(repo, task):
     if minutes > 1.5 and not repo.config["queue"] and not look_first(task):
         lines += [f"   It {'takes about' if usual_seconds(repo) else 'may take up to'} {minutes:.0f} min, and several times that while others are landing. Never stop it. Run it in the background if you can."]
     return "\n".join(lines + end)
+
+
+def wishes(book):
+    """How the user wants everything done. Whoever does the work or judges it has to see that, not only the manager."""
+    return ["The user wants this in ALL work here. It counts above every document of the project. What is only about managers, models or reports is not for you:"] + [f"  - {each}" for each in book["always"]] if book.get("always") else []
 
 
 def look_first(task):
@@ -184,7 +192,7 @@ def start(repo, args):
     if clean:
         with repo.book() as book:
             find(book, key)["restarted"] = len(failed)
-    print(brief(repo, task))
+    print(brief(repo, book, task))
 
 
 def begin(book, task, args):
@@ -277,6 +285,8 @@ def mine(repo, book, key):
 
 
 def proof(repo, args):
+    if not args.here and outlive.attend(repo, args):
+        return
     with repo.book() as book:
         task = find(book, args.id)
         running = task["state"] == "running"
@@ -417,6 +427,7 @@ def ended(repo, args):
         task = find(book, args.id)
         if task["state"] != "running" or repo.worker_slot:
             raise Stop(f"Task {task['id']} is {task['state']}. Only the manager frees a running task, and not from a worker's copy.")
+        outlive.leave(repo, task["id"])
         for note in (notes := list((repo.home / "logs").glob(f"running-{task['id']}-*"))):
             stop_orphan(note)
         if any(note.exists() and (note.stat().st_size or now() - note.stat().st_mtime < 10) for note in notes):
@@ -442,8 +453,15 @@ def give_back(repo, args, state):
             raise Stop(f"Task {task['id']} is {task['state']}.")
         if repo.worker_slot and task["slot"] != repo.worker_slot or task["state"] == "running" and not_yours(book, task, args.id):
             raise Stop(f"Task {task['id']} is not yours.")
-        task["kept"] = ""
         ran = task["state"] == "running"
+        if state == "open" and ran and not re.match(r"\W*tool missing\b", words, re.I) and book.get("manager") not in (None, "", me(book)) and (tried := now() - task["tries"][-1]["at"]) < TOO_SOON:
+            raise Stop(f"Not accepted. You had task {task['id']} for {tried / 60:.0f} min, and nobody has really tried before {TOO_SOON // 60}. Go on with it now:\n"
+                       "  Something is slow or was cut off? Run it with `agent task proof`. It goes on without you, and the same command again shows the result.\n"
+                       "  Others build or measure? Do the parts that need no quiet computer first.\n"
+                       "  A document asks for the Editor, a window or a live connection? Leave that out, and say so in `done`.\n"
+                       "  Too large? Do the most important part completely, hand it in, and say what is left.\n"
+                       "  The project's tools cannot do it: `stuck` with \"TOOL MISSING: ...\". Only the user can decide: agent task ask")
+        task["kept"] = ""
         live = unnamed(repo, task, []) if ran else []
         release(repo, task)
         saved = task["kept"] or f"branch agent-work/{task['id']}"

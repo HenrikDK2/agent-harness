@@ -26,6 +26,8 @@ def judge(repo, args):
         print("Nothing to judge. Report your verdicts to the manager, if you gave any, and stop.")
         return
     print("You are the judge. Trust pictures, output and the running result, never the report. Judge only what is listed.\n")
+    if book.get("always"):
+        print("The user wants this in ALL work here. Work that goes against it is a no. What is only about managers, models or reports is not for you:\n" + "\n".join(f"  - {each}" for each in book["always"]) + "\n")
     for task in waiting:
         print(evidence(task) + "\n")
     for how in {kind(task): flow(task) for task in waiting}.values():
