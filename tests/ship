@@ -33,6 +33,20 @@ def activate(sha, folder):
     new.unlink(missing_ok=True)
     new.symlink_to(f"{files}/.config/agent-harness")
     os.replace(new, LIVE)
+    link_skills()
+
+
+def link_skills():
+    """Every kind of agent looks for skills in a folder of its own. New ones appear and old ones go without a rebuild."""
+    for folder in (".agents/skills", ".claude/skills", ".config/opencode/skills"):
+        folder = Path.home() / folder
+        folder.mkdir(parents=True, exist_ok=True)
+        for link in folder.iterdir():
+            if link.is_symlink() and ("home-manager-files" in os.readlink(link) or link.readlink().parent == LIVE / "skills"):
+                link.unlink()
+        for skill in (LIVE / "skills").iterdir():
+            if not (folder / skill.name).exists():
+                (folder / skill.name).symlink_to(LIVE / "skills" / skill.name)
 
 
 def main(config):

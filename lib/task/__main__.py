@@ -18,7 +18,7 @@ import sys
 
 from judge import judge
 from builder import build, daily, wait
-from manager import add, after, choose, drop, manage, pause, resume, show, tell, told
+from manager import add, after, always, choose, drop, goal, manage, pause, resume, show, tell, told
 from repo import Repo, Stop
 from setup import init
 from worker import ask, done, proof, start, stuck
@@ -38,6 +38,8 @@ agent task tell ID "USER'S WORDS"          an answer, a correction, or "still wr
 agent task after ID [OTHER...]              start it only when those are done. Without others: it waits no more
 agent task drop ID "USER'S WORDS"          the user no longer wants it
 agent task pause "USER'S WORDS" | resume   start nothing new
+agent task goal ["USER'S WORDS" | --reached] what the user wants in the end. Work goes on until then
+agent task always ["USER'S WORDS" | --drop N] how the user always wants it done: models, limits, never this
 agent task wait                            ends when the builder has something for the manager. Run it in the background
 agent task show [ID]                       the list, or everything about one task
 agent task init [--shared] [--main BRANCH] set up this repository. --shared: all agents here have the same ID. --main: where work goes
@@ -96,6 +98,12 @@ def parser():
     command("drop", drop, "id", "words")
     command("pause", pause, "words")
     command("resume", resume)
+    made = command("goal", goal)
+    made.add_argument("words", nargs="?")
+    made.add_argument("--reached", action="store_true")
+    made = command("always", always)
+    made.add_argument("words", nargs="?")
+    made.add_argument("--drop", type=int)
     command("build", build)
     command("daily", daily)
     command("wait", wait)

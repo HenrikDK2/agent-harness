@@ -73,6 +73,8 @@ To change how a kind of work is done, edit its file. To add one, add a file.
 | Main was already broken | Blames a change only for new problems, and adds a task to repair main |
 | Your unsaved edits are in the way | Finished work waits, tells you which files, and lands when you say that you committed them |
 | The way of working is the problem | Slow or flaky checks, conflicts, vanished workers and many rejections become a task by themselves, one at a time |
+| You open a new thread | "You are the manager" is enough. The goal, how you always want it and all work are in the list, not in a conversation |
+| Everything is done, but not your goal | Compares the project with the goal and adds what is missing |
 | You say stop | `agent task pause "..."`. Nothing new starts |
 
 Settings are a few lines in `.agent.toml`. The list, logs and `results.html` are in `.git/agent/`. To turn it off, run `git rm .agent.toml` and commit, then delete `.git/agent/settings.toml` and `.git/hooks/reference-transaction`. `daily` is a larger check that `agent task` itself runs once a day in the background. No agent is needed for that, and only what it finds becomes a task. Work under `direct` folders does not wait for other work to land, and the other way round. Only `daily` checks the two together. Each worker has its own copy of the code. Builds and test output there are deleted once they pass `cache_gb` (10), and so are its scratch files when its task ends.
@@ -87,8 +89,7 @@ Agents load one only when the work calls for it. You can also ask for one by nam
 | --- | --- |
 | `grill-me` | Talk an idea through, one sharp question at a time |
 | `goal-prompt` | Write a prompt that lets an agent work on a goal for a long time by itself |
-| `optimize` | Make anything faster, smaller or cheaper, with proof and nothing lost |
-| `docs-trim` | Make docs, rules, notes or instructions shorter and clearer without losing what matters |
+| `handoff` | `/handoff` gives the project to a new manager in a new thread. You do nothing |
 
 ## Reusable evaluation suite (2 + 2 agents)
 

@@ -17,6 +17,7 @@ from workflows import flow, kind, kinds, menu
 from worker import SILENT, brief, locked, still_unsaved
 
 SLOW_CHECK = 10 * 60
+MOST_STANDING = 1000
 JUST_ASKED = 10 * 60    # A worker that was asked for this recently may still be starting.
 
 
@@ -196,6 +197,41 @@ def resume(repo, args):
     print("Resumed. Now run: agent task")
 
 
+def goal(repo, args):
+    """What the user wants in the end. It is kept here, so that every new manager knows it."""
+    words = standing(repo, args.words)
+    with repo.book() as book:
+        if words or args.reached:
+            book["goal"] = words
+        print(f"The goal: {book.get('goal') or 'none'}")
+
+
+def always(repo, args):
+    """How the user wants everything done, whoever the manager is."""
+    words = standing(repo, args.words)
+    with repo.book() as book:
+        kept = book.setdefault("always", [])
+        if args.drop is not None:
+            if not 0 < args.drop <= len(kept):
+                raise Stop("Which one? See the numbers: agent task always")
+            kept.pop(args.drop - 1)
+        if words and words not in kept:
+            kept.append(words)
+        print("\n".join(f"{number}. {each}" for number, each in enumerate(kept, 1)) or "Nothing yet.")
+
+
+def standing(repo, words):
+    if words is None:
+        return ""
+    if repo.worker_slot:
+        raise Stop("Only the manager writes down what the user wants.")
+    if len(words := words_from(words)) > MOST_STANDING:
+        raise Stop(f"Every manager reads this each time, so at most {MOST_STANDING} characters. Details belong in tasks.")
+    if not repo.known:
+        init(repo, None)
+    return words
+
+
 def told(repo, args):
     with repo.book() as book:
         for key in args.ids:
@@ -302,6 +338,8 @@ def manage(repo, args):
           '  about a task, an answer, "still wrong":  agent task tell ID "..."\n'
           '  no longer wanted:  agent task drop ID "..."\n'
           '  stop everything:  agent task pause "..."\n'
+          '  what they want in the end, also with /goal:  agent task goal "..."      how they always want it:  agent task always "..."\n'
+          '  only "you are the manager", "go on" or the like:  save nothing. All you need is below\n'
           "  Words with $, quotes or backticks: agent task tell ID - <<'EOF'   or: agent task add - --as KIND <<'EOF'")
     start_daily(repo)
     if cut_off := start_builder(repo):
@@ -312,6 +350,10 @@ def manage(repo, args):
     if not any(state not in ("accepted", "dropped") for state in states):
         print(f"\nHow each kind of work is done differs, so you choose the KIND:\n{menu()}")
     print("\nNow: " + (", ".join(counts) or ("nothing open" if book["tasks"] else "no tasks yet")))
+    if book.get("goal"):
+        print(f"GOAL: {book['goal']}")
+    if book.get("always"):
+        print("ALWAYS, for you and everyone you start:\n" + "\n".join(f"  - {each}" for each in book["always"]))
     if repo.unsaved:
         print(f"{CONFIG} has edits that are not on {repo.main}, so they do not count yet. Ask the user to commit them.")
     if book["paused"]:
@@ -378,6 +420,11 @@ def next_steps(repo, book):
                   + ("\n     Start them yourself. A large system without small tasks? Then let a lead split it: an agent that adds the tasks and ends. None stays to pass "
                      "messages on, as that can cost more than the work, and two agents never start workers from the same list." if repo.config["workers"] > 6 else "")
                   + "\n     (You cannot start agents? Run the command yourself, and let another agent judge.)"]
+    if not book["paused"] and book.get("goal") and all(task["state"] == "dropped" or task["state"] == "accepted" and task.get("told") for task in tasks):
+        steps += ['The list is empty, but the goal may not be reached. See what is missing: agent task add "Compare the project with the goal, and give the next tasks: ..." --as plan --new\n'
+                  "     The last such plan found nothing missing? Tell the user, then: agent task goal --reached"]
+    elif not tasks:
+        steps += ["Nothing is asked for yet. The user said nothing either? Ask them once what they want to have in the end."]
     return steps
 
 
