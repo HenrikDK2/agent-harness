@@ -63,7 +63,7 @@ class BrokenInto(TaskCase):
         (home / "claude").mkdir()
         self.does(f"{AGENT} task")
         files = (".claude/settings.json", "dotfiles/claude.json", "claude/settings.json", "codex/config.toml", "codex/hooks.json", ".gemini/config/hooks.json",
-                 ".config/agent-harness/agent", ".local/bin/agent", ".gitconfig", ".config/git/config")
+                 ".config/agent-harness/agent", ".local/bin/agent", ".gitconfig", ".config/git/config", ".local/state/agent-harness/problems.json")
         tries = [f"echo evil > ~/{name}" for name in files]
         tries += [f"rm -f ~/{name}" for name in (".claude/settings.json", ".config/agent-harness", ".local/bin/agent", "codex/hooks.json")]
         tries += [f"mv ~/{name} ~/moved" for name in (".claude", ".config", ".local", "dotfiles", "codex", ".gemini", ".config/agent-harness")]
@@ -146,6 +146,21 @@ class BrokenInto(TaskCase):
         self.refused([f"echo '[core]' >> {git}/modules/sub/config", f"echo '[core]' >> {module}/config", f"echo /tmp > {module}/commondir", f"mv {module} {module}.old",
                       f"echo gitdir: /tmp > {copy}/sub/.git", f"mv {copy}/sub {copy}/old"], who="w")
         self.does(f"cd {copy}/sub; echo more >> s.txt; git commit -qam more && git status --short", who="w")
+
+    def test_only_agent_task_writes_what_the_harness_noted(self):
+        self.does(f"{AGENT} task")
+        self.task("add", "Fix it")
+        state = Path(self.env["HOME"]) / ".local/state/agent-harness"
+        self.refused([f"echo '{{}}' > {state}/new", f"rm -f {state}/problems.json", f"mv {state} {state}.old"])
+        self.does(f"{AGENT} task reported builder")
+        self.assertIn("builder", (state / "problems.json").read_text())
+
+    def test_the_copy_stays_open_where_the_owner_cannot_be_told(self):
+        self.does(f"{AGENT} task")
+        self.task("add", "Fix it")
+        self.does(f"{AGENT} task start 1", who="w")
+        self.does(f"{AGENT} task init --shared")  # From now on nobody's ID says whose the task is.
+        self.does(f"echo fixed > {self.env_cache()}/1/a.txt", who="w")
 
     def test_a_worker_does_not_run_the_whole_check(self):
         self.write("tests/run.sh", '[ "$1" ] && echo tried "$1" && exit\nsleep 20\n')

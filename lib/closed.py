@@ -129,21 +129,23 @@ def hold(paths):
 
 
 def switches():
-    """The files of the user that could switch the walls off: the hooks of the apps, the installed harness, and git's settings for all projects.
+    """The files of the user that could switch the walls off: the hooks of the apps, the installed harness, git's settings for all projects, and what the harness noted.
     One that is missing in a folder that is there is made, empty, so that none inside can write it first."""
     home, env = os.path.expanduser("~"), os.environ.get
     config = env("XDG_CONFIG_HOME") or f"{home}/.config"
     apps = [f"{folder}/settings.json" for folder in (f"{home}/.claude", env("CLAUDE_CONFIG_DIR")) if folder]  # As `hooks.py` writes them.
     apps += [f"{folder}/{name}" for folder in (f"{home}/.codex", env("CODEX_HOME")) if folder for name in ("hooks.json", "config.toml")]
     apps.append(f"{home}/.gemini/config/hooks.json")
-    with quiet(OSError):
-        os.makedirs(f"{config}/git", exist_ok=True)
+    state = f"{home}/.local/state/agent-harness"  # Problems of the harness: nobody inside hides or makes up one.
+    for folder in (f"{config}/git", state):
+        with quiet(OSError):
+            os.makedirs(folder, exist_ok=True)
     own = [f"{home}/.gitconfig", f"{config}/git/config", env("GIT_CONFIG_GLOBAL")]
     for file in [*apps, *own]:
         if file and os.path.isdir(os.path.dirname(file)) and not os.path.lexists(file):
             with quiet(OSError), open(file, "x") as out:
                 out.write("{}\n" if file.endswith(".json") else "")
-    return [file for file in (*apps, *own, f"{home}/.config/agent-harness", f"{config}/agent-harness", f"{home}/.local/bin/agent") if file]
+    return [file for file in (*apps, *own, f"{home}/.config/agent-harness", f"{config}/agent-harness", f"{home}/.local/bin/agent", state) if file]
 
 
 def slots(gitdir):
@@ -170,7 +172,8 @@ def theirs(gitdir, copies, agent, here):
             book = parsed(said)
             thread = "" if book.get("shared") else os.environ.get("T3CODE_THREAD_ID", "")
             me = f"{thread}:{agent}" if agent else thread  # As `repo.py` says who someone is.
-            names |= {str(task["slot"]) for task in book["tasks"] if task["state"] == "running" and task["tries"][-1]["who"] == me}
+            # Where the owner cannot be told, as with `shared`, the copy stays open.
+            names |= {str(task["slot"]) for task in book["tasks"] if task["state"] == "running" and (book.get("shared") or task["tries"][-1]["who"] in ("", me))}
     for name in names:
         copy = f"{copies}/{name}"
         folder = os.path.realpath(read(f"{copy}/.git").removeprefix("gitdir: ").strip() or "/")

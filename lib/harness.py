@@ -213,7 +213,18 @@ def _cmd_guard(args):
     except Exception as fault:  # A project's command never runs without walls because the guard broke.
         if not gitdir:
             return 0
+        _note_fault(fault)
         return deny(f"Not run: the harness's guard failed here ({type(fault).__name__}), and this project's commands run only behind its walls. Tell the user.")
+
+
+def _note_fault(fault):
+    """So that the user hears of it. Only where it happened is kept, never the command."""
+    try:
+        sys.path[:0] = [os.path.join(_harness_root(), "lib"), os.path.join(_harness_root(), "lib", "task")]
+        import problems
+        problems.crashed("agent harness guard", fault)
+    except Exception:  # The refusal counts more than the note.
+        pass
 
 
 def _codex_never_asks(said):
