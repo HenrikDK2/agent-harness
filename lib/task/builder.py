@@ -9,7 +9,7 @@ import time
 
 from checks import TIMED_OUT, Later, check, checking_files, problems, rewritten, rules_changed, run, take_proof, wait_for_repair
 from copies import prepare, set_apart, put_back, release, settle, submodules, tail, unfinished, unused, within
-from landing import bring_in_main, changed_files, finish, forward, in_the_way, land, landed, lines, saved, still_checked, take_live
+from landing import bring_in_main, changed_files, finish, forward, in_the_way, land, landed, saved, still_checked, take_live
 from repo import CONFIG, DAY, Stop, dirty, event, fault_task, find, first_in_line, git, moved_on, names, now, repairing, short
 from results import page
 
@@ -41,7 +41,7 @@ def hand_in(repo, task, path, message, left, live, look=False):
                        + f'\nThen `done` again. Another proof: agent task proof {task["called"]} "COMMAND"')
         more = {"see": f"git diff {repo.main}...agent-work/{task['id']}", "after": shown, "message": message, "empty": False, "check_changed": sorted(set(checking_files(repo, files)))}
     with repo.book() as book:
-        put_back(repo, book, task, "judging" if look else "queued", finished=message, left=left[:20], queued=now(), sent_back="", light=lines(repo, files) == {"landing-live"}, **more)
+        put_back(repo, book, task, "judging" if look else "queued", finished=message, left=left[:20], queued=now(), sent_back="", **more)
         if (found := tip_of(repo, task["id"])) != tip:  # Nobody looked at this part, such as for secrets.
             late = unused(f"{branch}-late", repo.home)
             git("branch", "-m", branch, late, cwd=repo.home)
@@ -79,7 +79,7 @@ def of_its_own(first=False):
     with contextlib.suppress(OSError, subprocess.SubprocessError, StopIteration):
         groups = Path("/proc/self/cgroup").read_text().strip().rpartition(":")[2].split("/")
         inside = next(name for name in reversed(groups) if name.endswith(".slice"))
-        scope = ["systemd-run", "--user", "--scope", "--quiet", "--collect", f"--slice={inside}", *(["-p", "CPUWeight=5000"] if first else [])]
+        scope = ["systemd-run", "--user", "--scope", "--quiet", "--collect", f"--slice={inside}", *(["-p", "CPUWeight=500"] if first else [])]
         if f"user@{os.getuid()}.service" in groups and not subprocess.run([*scope, "true"], capture_output=True, timeout=10).returncode:
             return scope
     return []
@@ -122,19 +122,15 @@ def build(repo, args):
     while not updated() and waiting(repo):  # Look again after letting go of the lock: work may have come in at that moment.
         with repo.lock("builder"):
             pick_up(repo)
-            while not updated() and (tasks := waiting(repo)):
-                light = {task["id"] for task in tasks if task.get("light")}
-                rules = [task["id"] for task in tasks if on_the_check(repo, task["id"])]
-                light.difference_update(rules)
+            smaller, alone = [], set()  # The parts of a batch that did not work as a whole.
+            while not updated() and (keys := [task["id"] for task in waiting(repo)]):
+                smaller = [left for group in smaller if (left := [key for key in group if key in keys])]
                 # Work on the check itself goes before the rest: it may be what makes checking them quick, and they are checked by it later anyway.
-                groups = [keys for keys in ([task["id"] for task in tasks if task["id"] not in light.union(rules)], [task["id"] for task in tasks if task["id"] in light],
-                                            *([key] for key in reversed(rules))) if keys]
-                while groups and not updated():
-                    taken = groups.pop()
-                    groups += reversed(together(repo, taken))
-                    if groups and light.isdisjoint(taken):  # What came in meanwhile and is quick goes between two slow ones, never twice in a row.
-                        light = {task["id"] for task in waiting(repo) if task.get("light")}
-                        groups += [new] if (new := sorted(light.difference(*groups))) else []
+                if rules := [key for key in keys if key not in alone and on_the_check(repo, key)]:
+                    alone.add(rules[0])
+                    together(repo, rules[:1])
+                else:  # All that waits is one batch. A check takes nearly as long for one as for ten.
+                    smaller += reversed(together(repo, smaller.pop() if smaller else keys))
         (repo.home / "logs" / "builder.log").write_text("")  # It ended well.
     start_builder(repo)  # With work always waiting, this one would never end, and the newer `agent` never build.
 

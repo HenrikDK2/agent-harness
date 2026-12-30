@@ -477,7 +477,7 @@ def finish(repo, was, path, message, shown, left=None, head=""):
                     files=[], blobs={}, rewrote=[], after=shown, message=message, seen=now(), landed=commits, made=[], told_made=[], finished="", check_changed=changes_checks)
         if seen and not dropped:
             task.update(told=False, closed=now(), issues=[], still=[])
-        for name in ("live", "handed", "light", "ignored", "skipped", "stashes"):
+        for name in ("live", "handed", "ignored", "skipped", "stashes"):
             task.pop(name, None)
         page(repo, book)
     tip = git("rev-parse", "-q", "--verify", f"refs/heads/agent-work/{key}", cwd=repo.home, fine=True).stdout.strip()
