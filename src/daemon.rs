@@ -18,8 +18,8 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, Sender};
-use std::sync::{Arc, Mutex};
+use std::collections::VecDeque;
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 const IDLE: Duration = Duration::from_secs(600);
@@ -122,7 +122,7 @@ struct Daemon {
     program: PathBuf,
     own: Identity,
     conns: Vec<Conn>,
-    jobs: Sender<Job>,
+    jobs: Arc<Jobs>,
     /// Lookups that a thread has not answered yet.
     busy: Arc<AtomicUsize>,
     stale: bool,
@@ -223,10 +223,19 @@ pub fn yourself(mut stream: &UnixStream) {
     let _ = stream.write_all(&said);
 }
 
-fn work(jobs: Arc<Mutex<Receiver<Job>>>, spare: Arc<AtomicUsize>, busy: Arc<AtomicUsize>, index: Arc<Index>) {
+/// The lookups that wait for a thread. One that is added wakes one thread and no other.
+#[derive(Default)]
+struct Jobs {
+    waiting: Mutex<VecDeque<Job>>,
+    added: Condvar,
+}
+
+fn work(jobs: Arc<Jobs>, spare: Arc<AtomicUsize>, busy: Arc<AtomicUsize>, index: Arc<Index>) {
     loop {
-        let job = jobs.lock().map(|jobs| jobs.recv());
-        let Ok(Ok(job)) = job else { return };
+        let Ok(waiting) = jobs.waiting.lock() else { return };
+        let Ok(mut waiting) = jobs.added.wait_while(waiting, |waiting| waiting.is_empty()) else { return };
+        let Some(job) = waiting.pop_front() else { continue };
+        drop(waiting);
         // A thread at work is one fewer that may help another.
         let took = spare.try_update(Ordering::Relaxed, Ordering::Relaxed, |free| free.checked_sub(1)).is_ok();
         let mut ctx = Ctx { view: job.view, env: job.env, out: Out::default(), index: Some((&index, job.mounts)), spare: &spare };
@@ -274,16 +283,15 @@ impl Daemon {
         let own = identify(std::process::id() as i32).unwrap_or_default();
         ready(options.ready);
         std::env::remove_var("NOTIFY_SOCKET");
-        let (jobs, taken) = std::sync::mpsc::channel();
+        let jobs = Arc::new(Jobs::default());
         let busy = Arc::new(AtomicUsize::new(0));
-        let taken = Arc::new(Mutex::new(taken));
         let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
         let threads = cores.min(THREADS);
         let spare = Arc::new(AtomicUsize::new(cores.min(8)));
         let index = Arc::new(Index::new());
         for _ in 0..threads {
-            let (taken, spare, busy, index) = (taken.clone(), spare.clone(), busy.clone(), index.clone());
-            std::thread::Builder::new().stack_size(1 << 20).spawn(move || work(taken, spare, busy, index))?;
+            let (jobs, spare, busy, index) = (jobs.clone(), spare.clone(), busy.clone(), index.clone());
+            std::thread::Builder::new().stack_size(1 << 20).spawn(move || work(jobs, spare, busy, index))?;
         }
         Ok(Some(Daemon { folder: options.folder, listener, lock, idle: options.idle, socket: found, program, own, conns: Vec::new(), jobs, busy, stale: false, apps: Apps::default(), deserted: false }))
     }
@@ -487,13 +495,16 @@ impl Daemon {
             self.conns.swap_remove(at);
             return;
         };
-        if matches!(request.args.first().map(Vec::as_slice), Some(b"find" | b"files" | b"read" | b"outline")) {
+        if request.args.first().is_some_and(|cmd| lookup::is_lookup(cmd)) {
             let conn = self.conns.swap_remove(at);
             match self.view_of(pid, &caller, &request, files) {
                 Some(view) => {
                     let env = Env(request.env.iter().filter_map(|pair| split(pair)).filter(|(name, _)| lookup::ENV.iter().any(|wanted| wanted.as_bytes() == name)).collect());
                     self.busy.fetch_add(1, Ordering::Relaxed);
-                    let _ = self.jobs.send(Job { stream: conn.stream, view, env, args: request.args, mounts: caller.mounts });
+                    if let Ok(mut waiting) = self.jobs.waiting.lock() {
+                        waiting.push_back(Job { stream: conn.stream, view, env, args: request.args, mounts: caller.mounts });
+                    }
+                    self.jobs.added.notify_one();
                 }
                 None => yourself(&conn.stream),
             }

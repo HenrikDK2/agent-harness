@@ -24,6 +24,11 @@ pub const USAGE: &str = crate::USAGE;
 /// The variables of the caller that a lookup depends on.
 pub const ENV: [&str; 6] = ["HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "LC_ALL", "LC_COLLATE", "LANG"];
 
+/// The commands that are answered here.
+pub fn is_lookup(command: &[u8]) -> bool {
+    matches!(command, b"find" | b"files" | b"read" | b"outline")
+}
+
 #[derive(Default)]
 pub struct Env(pub Vec<(Vec<u8>, Vec<u8>)>);
 
@@ -82,7 +87,9 @@ pub fn far(fd: std::os::fd::RawFd) -> bool {
 
 /// The lookup in this process, with its own view of the files.
 pub fn local(args: &[Vec<u8>]) -> i32 {
-    let spare = AtomicUsize::new(std::thread::available_parallelism().map_or(1, |n| n.get()).min(8) - 1);
+    // Counting the processors reads every level of the control groups: only the search, which uses helpers, pays that.
+    let cores = if args[0] == b"find" { std::thread::available_parallelism().map_or(1, |n| n.get()) } else { 1 };
+    let spare = AtomicUsize::new(cores.min(8) - 1);
     let mut ctx = Ctx { view: View::own(), env: Env::own(), out: Out::default(), index: None, spare: &spare };
     let code = run(&mut ctx, args);
     ctx.out.print();

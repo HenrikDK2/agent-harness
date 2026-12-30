@@ -1,7 +1,7 @@
 //! `agent` as agents run it: it hands its words, folder and open files to the daemon and returns the exit code.
 //! Where there is no daemon, or the daemon may not work for this caller, it returns nothing and the caller does the work itself.
 
-use crate::sys;
+use crate::{lookup, sys};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
 use std::os::fd::{AsRawFd, FromRawFd};
@@ -201,7 +201,10 @@ pub fn through_daemon(args: &[Vec<u8>]) -> Option<i32> {
 pub fn ask(stream: &UnixStream, args: &[Vec<u8>]) -> Said {
     let open = |path| OpenOptions::new().read(true).custom_flags(libc::O_PATH | libc::O_DIRECTORY).open(path).ok();
     let (Some(here), Some(root), Ok(at)) = (open("."), open("/"), std::env::current_dir()) else { return Said::Yourself };
+    // A lookup reads a few variables: the others are not worth copying and sending every time.
+    let few = args.first().is_some_and(|cmd| lookup::is_lookup(cmd));
     let env: Vec<Vec<u8>> = std::env::vars_os()
+        .filter(|(name, _)| !few || lookup::ENV.iter().any(|wanted| name == wanted))
         .map(|(name, value)| {
             let mut pair = name.into_vec();
             pair.push(b'=');
