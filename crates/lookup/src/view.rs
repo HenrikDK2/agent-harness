@@ -34,8 +34,44 @@ impl Mounts {
     }
 }
 
+/// The mounts of a caller that lives in others than ours, as in a room.
+pub struct Theirs {
+    list: File,
+    space: File,
+}
+
+impl Theirs {
+    pub fn of(pid: i32) -> Option<Theirs> {
+        let open = |name| File::open(format!("/proc/{pid}/{name}")).ok();
+        Some(Theirs { list: open("mountinfo")?, space: open("ns/mnt")? })
+    }
+
+    pub fn text(&self) -> Option<Vec<u8>> {
+        mounts(&self.list)
+    }
+
+    /// Never the same for two rooms, nor after a mount came or went: the id of the namespace, how many mounts it has, and
+    /// the id of the newest. The kernel gives these ids only once, but the number of a namespace again and again. To ask
+    /// takes a thirtieth of the time to read the list. Nothing on a kernel before 6.12, which does not say it.
+    pub fn state(&self) -> Option<[u64; 3]> {
+        const NS_MNT_GET_INFO: u64 = 2 << 30 | 16 << 16 | 0xb7 << 8 | 10;
+        const LISTMOUNT: libc::c_long = 458;
+        const NEWEST_FIRST: u32 = 1;
+        // Its size and the number of mounts, each half of the first, and the id.
+        let mut said = 16u32.to_ne_bytes().into_iter().chain([0; 12]).collect::<Vec<u8>>();
+        sys::check(unsafe { libc::ioctl(self.space.as_raw_fd(), NS_MNT_GET_INFO as _, said.as_mut_ptr()) }).ok()?;
+        let count = u32::from_ne_bytes(said[4..8].try_into().ok()?);
+        let id = u64::from_ne_bytes(said[8..].try_into().ok()?);
+        // The size, all mounts from the root on, from the first on, and in which namespace.
+        let asked = [u64::from_ne_bytes([32u32.to_ne_bytes(), [0; 4]].concat().try_into().ok()?), u64::MAX, 0, id];
+        let mut newest = 0u64;
+        let got = unsafe { libc::syscall(LISTMOUNT, asked.as_ptr(), &mut newest, 1usize, NEWEST_FIRST) };
+        (got == 1).then_some([id, count.into(), newest])
+    }
+}
+
 /// The whole list, with a line break before the first line too.
-pub fn mounts(mut list: &File) -> Option<Vec<u8>> {
+fn mounts(mut list: &File) -> Option<Vec<u8>> {
     let mut text = vec![b'\n'];
     list.seek(SeekFrom::Start(0)).and_then(|_| list.read_to_end(&mut text)).ok()?;
     (text.len() > 1).then_some(text)
@@ -43,11 +79,9 @@ pub fn mounts(mut list: &File) -> Option<Vec<u8>> {
 
 /// Whether below this folder each mount in the caller's list shows only what lies there anyway. The room lays many of that
 /// kind, to make folders read-only. Then the names there are the same for every caller that sees the same folder.
-pub fn plain(view: &View, top: &[u8], text: &[u8]) -> bool {
-    // The list has the real paths, with some characters written as numbers.
-    if !view.without_links(top) {
-        return false;
-    }
+/// The list has the real paths, so the way to the folder must have no links.
+pub fn plain(top: &[u8], text: &[u8]) -> bool {
+    // Some characters are written as numbers there.
     let mut top: Vec<u8> = top.iter().flat_map(|&c| if b" \t\n\\".contains(&c) { format!("\\{c:03o}").into_bytes() } else { vec![c] }).collect();
     if top != b"/" {
         top.push(b'/');
@@ -156,7 +190,7 @@ impl View {
     }
 
     /// Whether this full path is there and no part of it is a link.
-    fn without_links(&self, path: &[u8]) -> bool {
+    pub fn without_links(&self, path: &[u8]) -> bool {
         let Ok(path) = CString::new(path) else { return false };
         let (root, how) = self.root.as_ref().map_or((libc::AT_FDCWD, 0), |root| (root.as_raw_fd(), libc::RESOLVE_IN_ROOT));
         resolve(root, &path, libc::O_PATH | libc::O_CLOEXEC, how | libc::RESOLVE_NO_SYMLINKS).is_ok()

@@ -490,6 +490,10 @@ class Remembered(unittest.TestCase):
             link.is_symlink() or link.symlink_to(self.folder)
             self.assertEqual(names(inside(bind("sub dir", "hidden"), at=link)), [one, *both])
             self.assertEqual(names(self.run_in(link, "find", "needle")), [*both])
+        # In one room, whose mounts change between its calls: one comes, another takes its place, and it goes.
+        ask, onto = '"$@"; echo ==; cd "$PWD"', f"'{self.folder / 'hidden'}'"
+        said = inside(f"{ask} && {bind('sub dir', 'hidden')} && {ask} && umount {onto} && {bind('other', 'hidden')} && {ask} && umount {onto} && {ask}").split("==\n")
+        self.assertEqual([names(each) for each in said], [[*both], [one, *both], ["@ hidden/two.txt\n", *both], [*both], [*both]])
         odd = self.folder.parent / "odd #1\\ name"  # The kernel's list of mounts writes some of these characters as numbers.
         shutil.copytree(self.folder, odd, symlinks=True)
         for _ in range(2):

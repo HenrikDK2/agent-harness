@@ -4,7 +4,7 @@
 use crate::apps::Apps;
 use crate::client::{self, DONE, YOURSELF};
 use crate::lookup::index::Index;
-use crate::lookup::view::View;
+use crate::lookup::view::{Theirs, View};
 use crate::lookup::{self, Ctx, Env, Out};
 use crate::{room, sys};
 use std::ffi::{OsStr, OsString};
@@ -165,8 +165,8 @@ struct Job {
     view: View,
     env: Env,
     args: Vec<Vec<u8>>,
-    /// The list of the caller's mounts, when they are not the daemon's.
-    mounts: Option<File>,
+    /// The caller's mounts, when they are not the daemon's.
+    mounts: Option<Theirs>,
 }
 
 pub fn main(args: &[Vec<u8>]) -> ! {
@@ -551,7 +551,7 @@ impl Daemon {
                 Some(view) => {
                     let env = Env(request.env.iter().filter_map(|pair| split(pair)).filter(|(name, _)| lookup::ENV.iter().any(|wanted| wanted.as_bytes() == name)).collect());
                     self.busy.fetch_add(1, Ordering::Relaxed);
-                    let mounts = view.apart().then(|| File::open(format!("/proc/{pid}/mountinfo")).ok()).flatten();
+                    let mounts = view.apart().then(|| Theirs::of(pid)).flatten();
                     if let Ok(mut waiting) = self.jobs.waiting.lock() {
                         waiting.push_back(Job { stream: conn.stream, view, env, args: request.args, mounts });
                     }

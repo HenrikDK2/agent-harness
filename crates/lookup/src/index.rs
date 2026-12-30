@@ -3,7 +3,7 @@
 //! Filters of files that are as git recorded them are shared by all checkouts and copies.
 
 use super::search::{Filter, Matcher};
-use super::view::{self, join, Kind, Mounts, View};
+use super::view::{self, join, Kind, Mounts, Theirs, View};
 use super::walk::{self, Rules, Tree, Walk, CLOSED, NAMES_OF_RULES};
 use super::{gitindex, Env};
 use ignore::overrides::Override;
@@ -18,6 +18,7 @@ const MEMORY: usize = 16 << 20;
 const MOST_NODES: usize = 300_000;
 const CHANGES: u32 = libc::IN_CREATE | libc::IN_DELETE | libc::IN_MOVED_FROM | libc::IN_MOVED_TO | libc::IN_DELETE_SELF | libc::IN_MOVE_SELF;
 const WRITES: u32 = libc::IN_MODIFY | libc::IN_CLOSE_WRITE | libc::IN_ATTRIB;
+const MOST_ROOMS: usize = 1000;
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct Key {
@@ -112,6 +113,9 @@ pub struct Index {
     inner: Arc<Mutex<Inner>>,
     /// The daemon's own mounts.
     own: Mutex<Option<Mounts>>,
+    /// Whether other callers' mounts change nothing in a project, by the state of their mounts and the project.
+    #[allow(clippy::type_complexity)]
+    plain: Mutex<HashMap<([u64; 3], Vec<u8>), bool>>,
     clock: AtomicU64,
     /// Trees being read now.
     reading: AtomicUsize,
@@ -277,7 +281,7 @@ fn outside(view: &View, env: &Env, top: &[u8]) -> Vec<Vec<u8>> {
 impl Index {
     pub fn new() -> Index {
         let fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC | libc::IN_NONBLOCK) };
-        Index { inotify: (fd >= 0).then(|| unsafe { OwnedFd::from_raw_fd(fd) }), inner: Arc::default(), own: Mutex::new(Mounts::own()), clock: AtomicU64::new(0), reading: AtomicUsize::new(0) }
+        Index { inotify: (fd >= 0).then(|| unsafe { OwnedFd::from_raw_fd(fd) }), inner: Arc::default(), own: Mutex::new(Mounts::own()), plain: Mutex::default(), clock: AtomicU64::new(0), reading: AtomicUsize::new(0) }
     }
 
     /// Takes in what the kernel has told. A change that was made before a command was run is in the queue by now.
@@ -312,8 +316,27 @@ impl Index {
         }
     }
 
+    /// Whether a caller that lives in other mounts sees in this project what everyone sees.
+    fn plain(&self, mounts: &Theirs, top: &[u8]) -> bool {
+        let key = mounts.state().map(|state| (state, top.to_vec()));
+        if let Some(known) = key.as_ref().and_then(|key| lock(&self.plain).get(key).copied()) {
+            return known;
+        }
+        let plain = mounts.text().is_some_and(|text| view::plain(top, &text));
+        // Not kept when the mounts changed meanwhile.
+        if let Some(key) = key.filter(|(state, _)| mounts.state().as_ref() == Some(state)) {
+            let mut known = lock(&self.plain);
+            // Each command has a room of its own, and those of the past are not asked for again.
+            if known.len() >= MOST_ROOMS {
+                known.clear();
+            }
+            known.insert(key, plain);
+        }
+        plain
+    }
+
     /// The project that holds `folder`, read now if it must be.
-    pub fn project(&self, view: &View, env: &Env, mounts: Option<&File>, folder: &[u8]) -> Option<Cached> {
+    pub fn project(&self, view: &View, env: &Env, mounts: Option<&Theirs>, folder: &[u8]) -> Option<Cached> {
         self.inotify.as_ref()?;
         if folder.split(|&c| c == b'/').any(|part| part == b"..") {
             return None;
@@ -322,12 +345,13 @@ impl Index {
         let (top, _) = gitindex::checkout(view, &full)?;
         let root = view.meta(&top)?;
         let global = walk::global_file(view, env).unwrap_or_default();
-        let plain = if view.apart() {
-            mounts.and_then(view::mounts).is_some_and(|text| view::plain(view, &top, &text))
-        } else {
-            let own = lock(&self.own).as_mut().and_then(Mounts::text);
-            own.is_some_and(|text| view::plain(view, &top, &text))
-        };
+        let plain = view.without_links(&top)
+            && if view.apart() {
+                mounts.is_some_and(|mounts| self.plain(mounts, &top))
+            } else {
+                let own = lock(&self.own).as_mut().and_then(Mounts::text);
+                own.is_some_and(|text| view::plain(&top, &text))
+            };
         // What another caller's mounts show here is not known to be the same, and their numbers are used again.
         if !plain && view.apart() {
             return None;
