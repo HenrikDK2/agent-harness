@@ -1,13 +1,11 @@
 //! The files below a folder, with what rg would leave out marked: hidden names and ignore rules, in rg's order of precedence
 //! (.rgignore, .ignore, .gitignore, info/exclude, the global file; a deeper folder before a higher one).
 
-use super::search::Filter;
 use super::view::{join, os, Kind, View};
 use super::{gitindex, Env};
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use ignore::overrides::Override;
 use std::fs::File;
-use std::sync::Arc;
 
 pub const IGNORED: u8 = 1;
 /// Named in an ignore file with "!": shown even when hidden.
@@ -26,9 +24,7 @@ pub struct Node {
     pub flags: u8,
     pub first: u32,
     pub count: u32,
-    /// Changed by the kernel's word, so that a filter made of older content is not kept.
-    pub changed: u32,
-    pub filter: Option<Arc<Filter>>,
+    pub parent: u32,
 }
 
 /// A folder and all below it: the children of a node stand together, sorted by their bytes.
@@ -70,8 +66,19 @@ impl Tree {
         path.split(|&c| c == b'/').filter(|part| !part.is_empty() && *part != b".").try_fold(0, |node, part| self.child(node, part))
     }
 
-    fn push(&mut self, name: &[u8], kind: Kind, flags: u8) {
-        self.nodes.push(Node { name: self.names.len() as u32, length: name.len().min(u16::MAX as usize) as u16, kind: Some(kind), flags, ..Node::default() });
+    /// The path of a node from the root.
+    pub fn path(&self, mut node: usize) -> Vec<u8> {
+        let mut parts = Vec::new();
+        while node != 0 {
+            parts.push(self.name(node));
+            node = self.nodes[node].parent as usize;
+        }
+        parts.reverse();
+        parts.join(&b'/')
+    }
+
+    fn push(&mut self, name: &[u8], kind: Kind, flags: u8, parent: usize) {
+        self.nodes.push(Node { name: self.names.len() as u32, length: name.len().min(u16::MAX as usize) as u16, kind: Some(kind), flags, parent: parent as u32, ..Node::default() });
         self.names.extend_from_slice(name);
     }
 
@@ -246,7 +253,7 @@ pub type Watch<'a> = &'a mut dyn FnMut(&File, usize);
 
 pub fn walk(view: &View, top: &[u8], rules: &mut Rules, how: &Walk, mut watch: Option<Watch>) -> Tree {
     let mut tree = Tree::default();
-    tree.push(b"", Kind::Folder, 0);
+    tree.push(b"", Kind::Folder, 0, 0);
     let mut path = Vec::new();
     folder(view, top, rules, how, &mut tree, 0, &mut path, &mut watch);
     tree.nodes.shrink_to_fit();
@@ -310,7 +317,7 @@ fn folder(view: &View, top: &[u8], rules: &mut Rules, how: &Walk, tree: &mut Tre
         };
         path.truncate(length);
         if taken {
-            tree.push(name, *kind, flags);
+            tree.push(name, *kind, flags, at);
         }
     }
     let count = tree.nodes.len() - first;

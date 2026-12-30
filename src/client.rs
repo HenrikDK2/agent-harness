@@ -95,8 +95,7 @@ fn start(folder: &Path) -> Option<UnixStream> {
     if std::env::var_os("AGENT_ROOM").is_some() {
         return None;
     }
-    let lock = OpenOptions::new().write(true).create(true).truncate(false).mode(0o600).open(folder.join("start.lock")).ok()?;
-    sys::lock(&lock, true);
+    let _lock = sys::lock_file(&folder.join("start.lock"), true)?;
     if let Some(stream) = connect(folder) {
         return Some(stream);
     }

@@ -52,20 +52,32 @@ pub fn run(ctx: &mut Ctx, args: &[Vec<u8>]) -> i32 {
     let skipped: &[&str] = if no_ignore { &["!.git/"] } else { &["!.git/", "!__pycache__/", "!node_modules/", "!target/"] };
     let all = skipped.iter().map(|glob| glob.as_bytes().to_vec()).chain(globs);
     let found = overrides(ctx, all.collect::<Vec<_>>());
+    // All names in one piece, one to a line.
     let mut names = Vec::new();
+    let take = |names: &mut Vec<u8>, name: &[u8]| {
+        names.extend_from_slice(name);
+        names.push(b'\n');
+    };
     if let Ok(overrides) = found {
         for path in &paths {
             if !ctx.view.is_folder(path) {
-                names.push(path.clone());
+                take(&mut names, path);
                 continue;
+            }
+            if !no_ignore {
+                let before = names.len();
+                if ctx.cached(path).is_some_and(|cached| cached.list(path, &overrides, false, &mut |name, _| take(&mut names, name))) {
+                    continue;
+                }
+                names.truncate(before);
             }
             let mut rules = if no_ignore { Rules::none() } else { Rules::above(&ctx.view, &ctx.env, path) };
             let how = Walk { no_ignore, only: Some((&overrides, false, path)) };
             let tree = walk::walk(&ctx.view, path, &mut rules, &how, None);
-            list(&tree, 0, &mut path.clone(), &mut |name| names.push(name));
+            list(&tree, 0, &mut path.clone(), &mut |name| take(&mut names, &name));
         }
     }
-    let mut lines: Vec<&[u8]> = names.iter().flat_map(|name| name.split(|&c| c == b'\n')).filter(|line| line.iter().any(|&c| c != b' ' && c != b'\t')).collect();
+    let mut lines: Vec<&[u8]> = names.split(|&c| c == b'\n').filter(|line| line.iter().any(|&c| c != b' ' && c != b'\t')).collect();
     lines.sort_unstable();
     let (mut count, mut bytes, mut more) = (0, 0, 0);
     for line in lines {
