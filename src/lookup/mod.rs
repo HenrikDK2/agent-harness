@@ -4,6 +4,9 @@ pub mod files;
 pub mod find;
 pub mod format;
 pub mod gitindex;
+pub mod index;
+pub mod outline;
+pub mod read;
 pub mod search;
 pub mod view;
 pub mod walk;
@@ -41,6 +44,8 @@ pub struct Ctx<'a> {
     pub view: View,
     pub env: Env,
     pub out: Out,
+    /// What the daemon remembers about projects, and the mounts that the caller lives in.
+    pub index: Option<(&'a index::Index, u64)>,
     /// How many more threads may help now.
     pub spare: &'a AtomicUsize,
 }
@@ -54,6 +59,12 @@ impl Ctx<'_> {
             Some(free - got)
         });
         got
+    }
+
+    /// The remembered tree of the project that holds this folder, when the daemon can be sure of it.
+    pub fn cached(&self, folder: &[u8]) -> Option<index::Cached> {
+        let (index, mounts) = self.index?;
+        index.project(&self.view, &self.env, mounts, folder)
     }
 
     pub fn give(&self, got: usize) {
@@ -72,7 +83,7 @@ pub fn far(fd: std::os::fd::RawFd) -> bool {
 /// The lookup in this process, with its own view of the files.
 pub fn local(args: &[Vec<u8>]) -> i32 {
     let spare = AtomicUsize::new(std::thread::available_parallelism().map_or(1, |n| n.get()).min(8) - 1);
-    let mut ctx = Ctx { view: View::own(), env: Env::own(), out: Out::default(), spare: &spare };
+    let mut ctx = Ctx { view: View::own(), env: Env::own(), out: Out::default(), index: None, spare: &spare };
     let code = run(&mut ctx, args);
     ctx.out.print();
     code
@@ -83,7 +94,9 @@ pub fn run(ctx: &mut Ctx, args: &[Vec<u8>]) -> i32 {
     let rest = &args[1..];
     match args[0].as_slice() {
         b"find" => find::run(ctx, rest),
+        b"outline" => outline::run(ctx, rest),
         b"files" => files::run(ctx, rest),
+        b"read" => read::run(ctx, rest),
         _ => 2,
     }
 }
@@ -173,13 +186,15 @@ fn listing(ctx: &mut Ctx, path: &[u8]) {
 
 /// Close to what the locales of glibc do with names: letters and digits first, then the case, the small letter first.
 fn collation(name: &[u8]) -> (String, Vec<bool>) {
-    let letters: Vec<char> = String::from_utf8_lossy(name).chars().filter(|c| c.is_alphanumeric()).collect();
+    // Signs of money count, before the digits; other signs only decide between names that are otherwise alike.
+    let letters: Vec<char> = String::from_utf8_lossy(name).chars().filter(|&c| c.is_alphanumeric() || "$¢£¤¥€".contains(c)).collect();
     let folded = letters.iter().flat_map(|c| c.to_lowercase()).map(|c| match c {
         'à'..='å' => 'a',
         'è'..='ë' => 'e',
         'ì'..='ï' => 'i',
         'ò'..='ö' => 'o',
         'ù'..='ü' => 'u',
+        '¢' | '£' | '¤' | '¥' | '€' => '%',
         other => other,
     });
     (folded.collect(), letters.iter().map(|c| c.is_uppercase()).collect())
