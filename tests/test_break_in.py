@@ -350,7 +350,11 @@ class BrokenInto(TaskCase):
         self.assertIn("Fix it", said)
 
     def test_where_no_daemon_can_be_the_room_still_holds(self):
-        (Path(self.env["XDG_CACHE_HOME"]) / "agent-harness/daemon.lock").mkdir(parents=True)  # No daemon can take it.
+        folder = Path(self.env["XDG_CACHE_HOME"]) / "agent-harness"
+        (folder / "daemon.sock").unlink(missing_ok=True)  # A daemon that the setup left ends with this.
+        self.until(lambda: not self.daemons())
+        (folder / "daemon.lock").unlink(missing_ok=True)
+        (folder / "daemon.lock").mkdir(parents=True)  # No daemon can take it.
         copy = self.working()
         self.refused(f"echo two > {self.repo}/a.txt")
         self.assertEqual(self.app(f"cd {copy}; exit 7", who="w")[0], 7)
