@@ -9,9 +9,12 @@ import subprocess
 import sys
 import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib/task"))
 from task_case import AGENT, TaskCase
+import usage
 
 
 class Manager(TaskCase):
@@ -48,6 +51,40 @@ class Manager(TaskCase):
         self.assertIn(f"![]({picture})", self.task())  # Until it is told.
         self.task("told")  # Also when nothing is ready yet.
         self.assertNotIn("every 20 minutes", self.task())
+
+    def test_no_summary_before_its_time_or_without_news(self):
+        self.task("add", "Draw a door")
+        self.begin()
+        picture = self.repo / ".git/agent/pictures/1-now-1.png"
+        self.write(str(picture), "a door")
+        self.assertNotIn("every 20 minutes", self.task())  # News, but too early.
+        picture.unlink()
+        self.book(lambda book: book["tasks"][0].update(added=book["tasks"][0]["added"] - 21 * 60))
+        self.assertNotIn("every 20 minutes", self.task())  # Time, but no news.
+
+    def test_a_question_for_the_user_holds_no_other_work_up(self):
+        self.task("add", "Buy wood", "Fix the door", who="lead")
+        self.task("ask", "1", "May I buy the wood?", "--only", "money", who="lead")
+        self.assertIn("agent task start 2", self.task(who="lead"))
+
+    def test_start_is_refused_when_the_command_missed_the_hook(self):
+        self.task("add", "Fix the door")
+        self.task(who="lead")
+        del self.env["AGENT_DOOR"]  # As an app runs a command that no hook of the harness saw.
+        self.assertIn("did not put this command into the closed room", self.task("start", "1", who="w1", code=1))
+        self.assertEqual(self.one()["tries"], [])
+
+    def test_only_a_provider_with_a_guard_is_named(self):
+        home = self.repo.parent
+        known = {name: {"week": week, "hours": None} for name, week in (("Claude", 10), ("Codex", 90), ("Google", 80))}
+        with mock.patch.dict(os.environ, {"HOME": str(home), "CODEX_HOME": str(home / ".codex")}):
+            self.assertEqual(usage.best(known), "")
+            self.write(".claude/settings.json", '{"hooks": "agent harness guard"}', home)
+            self.write(".codex/hooks.json", json.dumps({"hooks": {"PreToolUse": [{"hooks": [{"command": "agent harness guard"}]}]}}), home)
+            self.write(".codex/config.toml", "[hooks.state]\n", home)
+            self.assertEqual(usage.best(known), "Claude")  # Codex has the most left, but nobody trusted its hook. Google has none.
+            self.write(".codex/config.toml", f'[hooks.state."{home}/.codex/hooks.json:pre_tool_use:0:0"]\ntrusted_hash = "x"\n', home)
+            self.assertEqual(usage.best(known), "Codex")
 
     def test_the_dearest_model_only_after_a_middle_one_failed(self):
         def start(key, who, name, code=0):
