@@ -3,6 +3,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -253,6 +254,13 @@ class AgentCliTests(unittest.TestCase):
         self.assertNotIn("nix flake update agent-harness --refresh", steps)
         (self.dir / "agent-harness.nix").write_text('(import "${inputs.agent-harness}/package.nix" { inherit pkgs; }).program\n')
         self.assertIn("nix flake update agent-harness --refresh", shipped()[1])
+
+    def test_the_release_source_holds_all_the_program_carries(self):
+        held = [ROOT / each for each in re.search(r"fileset\.unions \[([^\]]*)\]", (ROOT / "package.nix").read_text())[1].split()]
+        carried = [(code.parent / name).resolve() for code in (ROOT / "src").rglob("*.rs") for name in re.findall(r'include_(?:str|bytes)!\((?:concat!\()?"([^"]+)"', code.read_text())]
+        self.assertTrue(carried)
+        for file in carried:
+            self.assertTrue(any(file == each or each in file.parents for each in held), f"package.nix leaves out {file}")
 
     def test_cloud_setup_script(self):
         """The download against a local folder that stands for the release. The program that it puts there only says how it was called."""

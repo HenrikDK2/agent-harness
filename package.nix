@@ -5,8 +5,8 @@ let
   here = pkgs.stdenv.hostPlatform.uname.processor;
   source = pkgs.lib.fileset.toSource {
     root = ./.;
-    # The program carries the rules and the skills.
-    fileset = pkgs.lib.fileset.unions [ ./Cargo.toml ./Cargo.lock ./src ./AGENTS.md ./skills ];
+    # The program carries the rules, the skills and the workflows.
+    fileset = pkgs.lib.fileset.unions [ ./Cargo.toml ./Cargo.lock ./src ./AGENTS.md ./skills ./workflows ];
   };
   build = arch: cross:
     let
