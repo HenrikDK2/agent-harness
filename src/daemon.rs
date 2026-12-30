@@ -312,14 +312,18 @@ impl Daemon {
         }
         let mut last = Instant::now();
         loop {
+            let open = self.conns.len();
             self.look();
+            // The time counts from the end of the last thing that ran.
+            if self.conns.len() < open {
+                last = Instant::now();
+            }
             let mut waits = vec![self.listener.as_raw_fd(), signals.as_raw_fd(), watch];
+            waits.extend(self.apps.waits());
             waits.extend(self.conns.iter().map(|conn| match conn.state {
                 State::Running { gone: true, .. } => -1,
                 _ => conn.stream.as_raw_fd(),
             }));
-            let conns = waits.len() - 3;
-            waits.extend(self.apps.waits());
             let mut waits: Vec<libc::pollfd> = waits.into_iter().map(|fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 }).collect();
             // It ends when nothing runs and nothing has come for a while: a short one when every app has ended.
             let stays = if self.deserted { AFTER_APPS.min(self.idle) } else { self.idle };
@@ -337,7 +341,7 @@ impl Daemon {
             if count <= 0 {
                 continue;
             }
-            if self.apps.ended(&waits[3 + conns..]) {
+            if self.apps.ended(&waits[3..base]) {
                 self.deserted = true;
                 last = Instant::now();
             }
@@ -349,10 +353,14 @@ impl Daemon {
                 }
             }
             // From the last, so that the places of the others stay.
-            for at in (0..conns).rev() {
-                if waits[at + 3].revents != 0 {
+            let open = self.conns.len();
+            for at in (0..open).rev() {
+                if waits[base + at].revents != 0 {
                     self.hear(at);
                 }
+            }
+            if self.conns.len() < open {
+                last = Instant::now();
             }
             if waits[1].revents != 0 {
                 let mut numbers = [0u8; 64];
@@ -464,6 +472,11 @@ impl Daemon {
     fn begin(&mut self, at: usize) {
         let State::Reading { bytes, files } = &mut self.conns[at].state else { return };
         let (bytes, files) = (std::mem::take(bytes), std::mem::take(files));
+        // Who asks, so that the daemon knows when the last app has ended.
+        if let Some((pid, _)) = sys::peer(&self.conns[at].stream).filter(|&(_, uid)| uid == sys::uid()) {
+            self.apps.saw(pid);
+            self.deserted = self.deserted && !self.apps.any();
+        }
         if self.door(at, &bytes, &files) {
             return;
         }
@@ -473,8 +486,6 @@ impl Daemon {
             self.conns.swap_remove(at);
             return;
         };
-        self.apps.saw(pid);
-        self.deserted = self.deserted && !self.apps.any();
         if matches!(request.args.first().map(Vec::as_slice), Some(b"find" | b"files" | b"read" | b"outline")) {
             let conn = self.conns.swap_remove(at);
             match self.view_of(pid, &caller, &request, files) {

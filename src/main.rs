@@ -3,13 +3,16 @@
 mod apps;
 mod client;
 mod daemon;
+mod guard;
+mod harness;
+mod hooks;
 mod io;
+mod json;
 mod lookup;
 mod room;
 mod sys;
 
-use std::ffi::OsStr;
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::ffi::OsStringExt;
 use std::os::unix::process::CommandExt;
 
 pub const USAGE: &str = "usage: agent CMD ...
@@ -64,7 +67,7 @@ pub fn command(args: &[Vec<u8>]) -> i32 {
         b"task" => room::door(args).unwrap_or_else(|| old(args)),
         b"room" => room::main(&args[1..]),
         b"usage" => old(args),
-        b"harness" => old(args),
+        b"harness" => harness::run(args),
         b"-h" | b"--help" | b"help" => {
             usage(false);
             0
@@ -92,9 +95,31 @@ fn lookup(args: &[Vec<u8>]) -> i32 {
 /// The parts that are not rewritten yet run as before, through the old entry script: the door of the closed room and
 /// the checks in front of the guard are there, and must not be passed by. This goes with the last of them.
 fn old(args: &[Vec<u8>]) -> i32 {
+    use std::ffi::OsString;
     use std::process::Command;
     let root = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.parent()?.to_path_buf())).unwrap_or_default();
-    let why = Command::new("sh").arg(root.join("lib/agent.sh")).args(args.iter().map(|arg| OsStr::from_bytes(arg))).exec();
-    eprintln!("agent: sh: {why}");
+    let rest: Vec<OsString> = args[1..].iter().map(|a| OsString::from_vec(a.clone())).collect();
+    let mut python = Command::new("python3");
+    match args[0].as_slice() {
+        b"task" => {
+            let env = |name| std::env::var(name).ok().filter(|value| !value.is_empty());
+            let cache = env("XDG_CACHE_HOME").or_else(|| env("HOME").map(|home| home + "/.cache"));
+            match cache {
+                Some(cache) => python.args(["-IS", "-X", &format!("pycache_prefix={cache}/agent-harness-python")]),
+                None => python.arg("-ISB"),
+            };
+            python.arg(root.join("lib/task")).args(rest);
+        }
+        b"usage" => {
+            python.arg("-ISB").arg(root.join("lib/task/usage.py"));
+        }
+        _ => {
+            let why = Command::new("sh").arg(root.join("lib/agent.sh")).arg(OsString::from_vec(args[0].clone())).args(rest).exec();
+            eprintln!("agent: sh: {why}");
+            return 127;
+        }
+    }
+    let why = python.exec();
+    eprintln!("agent: python3: {why}");
     127
 }
