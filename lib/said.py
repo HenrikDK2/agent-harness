@@ -50,7 +50,7 @@ def heard(key, text):
         book["open"] = [*older, {"n": book["last"], "at": time.time(), "text": text.strip()[:LONGEST]}][-MOST:]
     if not older:
         return ""
-    return f"The user wrote this earlier, and nobody said yet that it is finished. The new message does not replace it. Do the new one, then go back to these:\n{listed(older)}\n{how(key)}"
+    return f"The user wrote this earlier, and nobody said yet that it is finished. The new message replaces none of it and is no reason to drop what you are doing. One job at a time: finish the one you are on completely, then the next, the oldest first. Only a question, a stop, or a correction of that very job goes first:\n{listed(older)}\n{how(key)}"
 
 
 def stopping(key, again):
@@ -60,7 +60,7 @@ def stopping(key, again):
             return ""
         book.update(asked=time.time(), asked_for=book["last"])
         return (f"You cannot stop yet. The user wrote all of this, and nobody said that it is finished:\n{listed(book['open'])}\n"
-                f"Take them one by one, the oldest first, and hold what you did against every word. Something missing? Do it now. {how(key)}\n"
+                f"One job at a time, the oldest first: hold what you did against every word of it. Something missing? Do that now, and only then look at the next. {how(key)}\n"
                 "Does one wait for the user or for something that still runs? Leave it open and stop: you are asked again later.")
 
 

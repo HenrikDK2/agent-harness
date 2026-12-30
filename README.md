@@ -63,7 +63,7 @@ To change how a kind of work is done, edit its file. To add one, add a file.
 
 **A short wish is enough.** "Improve build time, and test time" says little to a worker, and agents do weak work with weak directions. So nothing that is more than `small` starts on one line: the lead first writes a brief: what you want to reach, every part it covers, how it is now, how good it has to be and what must stay. The command refuses a brief that lacks a part, or that names nothing that is really in the project. Your words stay as you wrote them and count above that, and the judge holds the result against both.
 
-**Agents forget, so the computer remembers.** In Claude Code it keeps every message you write in a thread. A new one does not replace the ones before: an agent that wants to stop is shown your exact words of all that nobody called finished, and has to say for each what is there now. Codex can do the same, after you approve the hook there: `agent harness hooks codex`, then `/hooks`.
+**Agents forget, so the computer remembers.** In Claude Code it keeps every message you write in a thread. A new one does not replace the ones before, and is no reason to drop the job at hand: that is finished first, then the next. An agent that wants to stop is shown your exact words of all that nobody called finished, and has to say for each what is there now. Codex can do the same, after you approve the hook there: `agent harness hooks codex`, then `/hooks`.
 
 **When things go wrong**
 
