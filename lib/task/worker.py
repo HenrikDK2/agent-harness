@@ -5,9 +5,9 @@ from pathlib import Path
 import re
 from shlex import quote
 
-from checks import keep_pictures, rewritten, stop_orphan, take_proof, tell_made, usual_seconds
+from checks import checking_files, keep_pictures, rewritten, stop_orphan, take_proof, tell_made, usual_seconds
 from copies import ignored, last_sign, origin, own_branch, prepare, release, set_apart, settle, tidy, unused, with_live_files
-from landing import blobs, checking_files, commit_copy, heard, land, landed, landed_files, live_edits, live_files, unnamed
+from landing import blobs, commit_copy, heard, land, landed, landed_files, live_edits, live_files, unnamed
 from repo import Stop, ago, dirty, event, failures, find, git, git_file, git_in, me, names, now, short, words_from
 from results import page
 
@@ -298,7 +298,7 @@ def done(repo, args):
             head = git("rev-parse", "HEAD", cwd=path)
             release(repo, task)
             task.update(state="dropped" if dropped else "judging", left_out=left_out[:20], empty=not landed(repo, task, since=task["tries"][-1]["at"]), left=left[:20], files=[], blobs={}, rewrote=[], after=shown, message=message, seen=now(), landed=commits, made=[], told_made=[],
-                        finished="", check_changed=sorted(set(checking_files(repo, files))))
+                        finished="", check_changed=sorted(set(checking_files(repo, files, repo.config))))
             for name in ("live", "ignored", "skipped", "stashes"):
                 task.pop(name, None)
             page(repo, book)

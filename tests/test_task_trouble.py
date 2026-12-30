@@ -2889,6 +2889,56 @@ exec {shutil.which("git")} "$@"
         self.assertNotIn("same ID", self.task(who="m"))
         self.verdict(1, "yes", who="m")
 
+    # ---- found by the twenty-fifth review
+
+    def test_a_first_check_through_make(self):
+        self.config("workers = 2\n")
+        self.write("Makefile", "build:\n\ttrue\n")
+        self.git("add", ".")
+        self.git("commit", "-qm", "make")
+        self.task("add", "Change a")
+        self.finish()
+        self.task()
+        slot = self.begin(2, "w2")
+        self.write("Makefile", "build:\n\ttrue\ntest:\n\techo FAILED test_old; exit 1\n", slot)
+        self.write(".agent.toml", 'check = "make -s test"\n', slot)
+        self.assertIn("did not show that it works", self.task("done", "2", "x", cwd=slot, who="w2"))
+
+    def test_a_broken_script_of_a_first_check(self):
+        self.config("workers = 2\n")
+        self.task("add", "Change a")
+        self.finish()
+        self.task()
+        slot = self.begin(2, "w2")
+        self.write("ci/check.sh", "echo FAILED test_old\nfor x in\n", slot)
+        self.write(".agent.toml", 'check = "sh ci/check.sh"\n', slot)
+        self.assertIn("breaks something", self.task("done", "2", "x", cwd=slot, who="w2", code=1))
+
+    def test_a_worker_that_judges_itself_does_not_disturb_the_judge(self):
+        self.task("add", "Change a")
+        self.finish()
+        self.task("judge", who="j")
+        self.task("judge", "1", "yes", *CHECKED, who="w1", code=1)
+        self.assertNotIn("--shared", self.task(who="m"))
+        self.task("judge", "1", "yes", *CHECKED, who="j")
+
+    def test_a_copy_kept_in_a_conflict_lets_go_of_the_branch(self):
+        self.task("add", "Change a")
+        slot = self.begin()
+        self.write("a.txt", "agent\n", slot)
+        self.write("a.txt", "user\n")
+        self.write("b.txt", "user\n")
+        self.git("commit", "-qam", "mine")
+        self.assertIn("changed the same lines", self.task("done", "1", "x", cwd=slot, who="w1", code=1))
+        self.write("b.txt", "user\nagent\n", slot)
+        self.task("stuck", "1", "no idea", cwd=slot, who="w1")
+        slot = self.begin(1, "w2")
+        self.task("done", "1", "x", cwd=slot, who="w2", code=1)
+        self.write("a.txt", "both\n", slot)
+        self.task("done", "1", "x", cwd=slot, who="w2")
+        self.assertIn("-broken-", self.git("worktree", "list"))
+        self.assertEqual(self.git("branch", "--list", "agent-work/1"), "")
+
     def test_names_of_tests_are_no_problems(self):
         self.assertEqual(self.python(
             "from checks import problems\n"

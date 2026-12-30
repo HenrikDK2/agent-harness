@@ -16,7 +16,7 @@ def judge(repo, args):
         waiting = [task for task in book["tasks"] if task["state"] == "judging"]
         waiting = sorted(waiting, key=lambda task: task.get("looked") == len(task["tries"]))[:5]  # Another judge may have the others.
         for task in waiting:
-            task["looked"] = len(task["tries"])
+            task.update(looked=len(task["tries"]), looked_by=me(book))
     if not waiting:
         print("Nothing to judge. Report your verdicts to the manager, if you gave any, and stop.")
         return
@@ -40,7 +40,8 @@ def verdict(repo, args):
         refused = repo.worker_slot or me(book) and me(book) in [each["who"] for each in task["tries"]]
         if refused:
             event(book, "judge refused", task=task["id"])
-            task.pop("looked", None)  # Nobody is judging it now.
+            if me(book) and task.get("looked_by") == me(book):
+                task["looked"] = None  # Nobody is judging it now.
         else:
             answer(repo, book, task, args)
         left = sum(each["state"] == "judging" for each in book["tasks"])

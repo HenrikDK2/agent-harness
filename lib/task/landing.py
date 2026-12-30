@@ -372,15 +372,6 @@ def landed_files(repo, commits):
     return {name for commit in commits for name in names("show", "--format=", "--name-only", commit, cwd=repo.home)}
 
 
-def checking_files(repo, files):
-    """The changed files that decide how work is checked: the settings, the scripts they name, and what lies beside those scripts."""
-    words = [word.strip("'\"").removeprefix("./") for word in re.split(r"[\s;&|]+", repo.config["check"] + " " + repo.config["daily"])]
-    if re.search(r"\b(make|just|npm|pnpm|yarn|bun)\b", " ".join(words)):  # The command itself is written in these.
-        words += [name for name in files if os.path.basename(name).lower() in ("makefile", "gnumakefile", "justfile", "package.json")]
-    beside = {os.path.dirname(word) for word in words if not git("cat-file", "-e", f"{repo.main}:{word}", cwd=repo.home, fine=True).returncode} - {""}
-    return [name for name in files if name == CONFIG or name in words or os.path.dirname(name) in beside]
-
-
 # ---------------------------------------------------------------- waiting for people
 
 def in_the_way(repo, files):

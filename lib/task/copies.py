@@ -131,7 +131,7 @@ def set_aside(path):
     """Keep a copy that git cannot read or save. Returns where its files are now."""
     kept = path.with_name(f"{path.name}-broken-{int(now())}")
     # Locked, so that git keeps what it knows about this copy, such as commits inside submodules.
-    git("checkout", "-q", "--detach", cwd=path, fine=True)
+    git("update-ref", "--no-deref", "HEAD", "HEAD", cwd=path, fine=True)  # Leaves the task's branch, also in the middle of a conflict.
     git("worktree", "lock", "--reason", "agent task kept it", path, cwd=path, fine=True)
     path.rename(kept)
     git("worktree", "repair", kept, cwd=kept, fine=True)
