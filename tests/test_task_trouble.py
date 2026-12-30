@@ -3029,6 +3029,38 @@ exec {shutil.which("git")} "$@"
         self.assertIn("did not show that it works", said)
         self.assertIn("not checked together", said)
 
+    # ---- found by the thirtieth review
+
+    def test_a_check_that_writes_inside_a_submodule(self):
+        self.with_submodule()
+        self.config('check = "mkdir -p \'sub/new [1]\'; echo x > \'sub/new [1]/x\'; echo x > sub/y; echo more >> sub/f.txt; ! grep broken a.txt"\n')
+        self.task("add", "Change a")
+        slot = self.begin()
+        self.write("a.txt", "broken\n", slot)
+        self.assertIn("inside submodules are left out: sub/new [1]/, sub/y", self.task("done", "1", "x", cwd=slot, who="w1", code=1))
+        self.assertEqual((slot / "sub/f.txt").read_text(), "1\n")
+        self.write("a.txt", "x\n", slot)
+        said = self.task("done", "1", "x", cwd=slot, who="w1", code=1)
+        self.assertIn("These changed while the check ran", said)
+        self.assertIn("+more", (self.repo / ".git/agent/left-out/1/sub.patch").read_text())
+        before = self.git("rev-parse", "main:sub")
+        self.task("done", "1", "x", cwd=slot, who="w1")
+        self.assertEqual(self.git("rev-parse", "main:sub"), before)
+        self.assertEqual(self.git("show", "main:a.txt").strip(), "x")
+        self.assertEqual([each.name for each in slot.parent.iterdir() if "broken" in each.name], [])
+
+    def test_seconds_are_no_count_of_failures(self):
+        self.assertEqual(self.python(
+            "from checks import added, problems\n"
+            "line = '1/1 Test #1: old ....***Failed    %s sec'\n"
+            "print(added(problems(line % '2.11', '/x'), problems(line % '1.10', '/x')))"), "[]\n")
+
+    def test_npm_only_passes_on_that_a_script_failed(self):
+        self.assertEqual(self.python(
+            "from checks import PASSED_ON\n"
+            "for line in ('npm error Lifecycle script `fmt` failed with error:', 'npm error code 1', 'npm error command failed', 'npm ERR! code ERESOLVE'):\n"
+            "    print(bool(PASSED_ON.search(line)))"), "True\nTrue\nTrue\nFalse\n")
+
     def test_names_of_tests_are_no_problems(self):
         self.assertEqual(self.python(
             "from checks import problems\n"

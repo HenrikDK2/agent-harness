@@ -161,10 +161,34 @@ def prepare(repo, path, revision, keep=True):
     fresh_submodules(repo, path)
 
 
+def inside_submodules(path):
+    """The new files in each submodule: (submodule, name). A new folder counts as one name."""
+    if not (path / ".gitmodules").is_file():
+        return set()
+    modules = [entry.partition("\n")[2] for entry in names("config", "-f", ".gitmodules", "--get-regexp", r"\.path$", cwd=path)]
+    return {(module, name) for module in modules if (path / module / ".git").exists()
+            for name in names("ls-files", "--others", "--exclude-standard", "--directory", cwd=path / module)}
+
+
+def hide(path, files):
+    """Let git ignore these new files inside submodules, in this copy only. What was built there can be used again."""
+    for module, name in sorted(files):
+        exclude = git_file(path / module, "info/exclude")
+        exclude.parent.mkdir(parents=True, exist_ok=True)
+        with exclude.open("a", errors="surrogateescape") as file:
+            file.write("\n/" + re.sub(r"([\\*?\[\] ])", r"\\\1", name))
+
+
 def set_apart(repo, task, path, files):
     """Take files that a check or proof wrote out of the copy, so the check sees what main will have. Where they are now."""
     folder = repo.home / "left-out" / str(task["id"])
     for name in files:
+        if (path / name / ".git").exists():  # A submodule stays where it is, and its changes become a patch.
+            commit = git("rev-parse", f"HEAD:{name}", cwd=path)
+            (folder / name).parent.mkdir(parents=True, exist_ok=True)
+            Path(f"{folder / name}.patch").write_text(git("diff", "--binary", commit, cwd=path / name) + "\n", errors="surrogateescape")
+            git("submodule", "update", "-q", "--force", "--", name, cwd=path)
+            continue
         if os.path.lexists(path / name):
             (folder / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.move(path / name, folder / name)

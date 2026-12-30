@@ -13,7 +13,7 @@ import sys
 import time
 
 import copies
-from copies import ignored, set_apart
+from copies import hide, ignored, inside_submodules, set_apart
 from repo import CONFIG, DEFAULTS, Stop, dirty, event, fault_task, find, git, git_in, names, now, read_config, repairing, short, started
 
 TIMED_OUT = 124
@@ -44,7 +44,9 @@ FINE = re.compile(r"^(?!.*FAIL).*\bPASSED\b|\.\.\. (?:ok(?: \(\d[^)]*\))?$|ignor
                   r"Failures: 0, Errors: 0\b|^\S+\.py [.FEsxX]+ *(?:\[.*\])?$|^\s*(?:Compiling|Checking|Download(?:ing|ed)) \S+ v\d|"
                   r"^\s*(?:Running (?:unittests|tests/)|Doc-tests)|^\s*(?:\S*/)?(?:cc|c\+\+|gcc|g\+\+|clang(?:\+\+)?) |^test result: ok\.|^\[INFO\] Running |^\S+\.py: \d+ warnings?$|^\?\s.*\[no test files\]$|^\s*[○↓] ")
 # Only passes on that a command failed, and not why.
-PASSED_ON = re.compile(r"^make(?:\[\d+\])?: \*\*\* .*\] Error \d+|^error: Recipe `.*` failed|ELIFECYCLE|[Cc]ommand failed with exit code")
+PASSED_ON = re.compile(r"^make(?:\[\d+\])?: \*\*\* .*\] Error \d+|^error: Recipe `.*` failed|ELIFECYCLE|[Cc]ommand failed with exit code|"
+                       r"^npm (?:ERR!|error) (?:Lifecycle script|code \d|errno \d|path|workspace|location|command|Exit status|Test failed|A complete log)|"
+                       r"^error: script \".*\" exited with code")
 FAILED = re.compile(r"(?<!due to test )\bfail(?:ed|ures?)?:? +[1-9]|\b[1-9]\d* fail(?:ed|ures?)\b", re.I)  # `PASS: 3  FAIL: 1` is no success.
 REPEATED = re.compile(r"([=.*-])\1+")
 
@@ -152,7 +154,8 @@ def problems(text, cwd):
                 entry[2].append(line.strip())
             if re.search(r"\d passed", line):  # Another test that passes may use the same old call.
                 line = re.sub(r"\d+ warnings?", "", line)
-            entry[1] = most(entry[1], {re.search(BAD, each[0], re.I)[0][:4].lower(): int(each["one"] or each["other"]) for each in BAD_COUNT.finditer(line)})
+            entry[1] = most(entry[1], {re.search(BAD, each[0], re.I)[0][:4].lower(): int(each["one"] or each["other"])
+                                       for each in BAD_COUNT.finditer(VARIES.sub("#", line))})  # `Failed 2.11 sec` is no count.
     return found
 
 
@@ -328,11 +331,14 @@ def remark(repo, task, text, also=False):
 @contextlib.contextmanager
 def remember_made(repo, task, cwd, before):
     """New files that a check or proof writes are left out of the work."""
-    unseen, ended = set(ignored(cwd)), False
+    unseen, inside, ended = set(ignored(cwd)), inside_submodules(cwd), False
     try:
         yield
         ended = True
     finally:  # Also when it is stopped from outside, or the next `done` would take these files for the worker's.
+        if new := inside_submodules(cwd) - inside:
+            hide(cwd, new)
+            print("New files that it wrote inside submodules are left out: " + short(", ".join(sorted(f"{module}/{name}" for module, name in new)), 300), file=sys.stderr)
         made, hidden = set(dirty(cwd)) - before, set(ignored(cwd)) - unseen
         wrote = rewritten(cwd, before) if made else []
         made -= set(wrote)
