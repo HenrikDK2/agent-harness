@@ -40,6 +40,13 @@ class BrokenInto(TaskCase):
         self.assertEqual(code, 0, f"{command}\n{said}")
         return said
 
+    def test_agent_task_from_inside_a_room_is_run_outside_with_the_identity_known_there(self):
+        first = self.does(f"{AGENT} task")
+        self.assertIn('"m"', json.dumps(self.book()))  # Written outside: nothing inside the room can write the book.
+        # Who a variable set inside names is not who asks: outside, the caller is still the manager, not another's subagent.
+        self.assertEqual(self.does(f"T3CODE_THREAD_ID=other AGENT_ID=a1 {AGENT} task"), first)
+        self.assertNotIn("other", json.dumps(self.book()))
+
     def test_main_is_not_written(self):
         (self.repo / "content").mkdir()
         self.does(f"{AGENT} task")

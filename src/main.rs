@@ -62,6 +62,7 @@ pub fn command(args: &[Vec<u8>]) -> i32 {
         b"outline" => lookup(args),
         b"task" => old(args),
         b"usage" => old(args),
+        b"room" => old(args),
         b"harness" => old(args),
         b"-h" | b"--help" | b"help" => {
             usage(false);

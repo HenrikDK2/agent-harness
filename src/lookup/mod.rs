@@ -186,13 +186,15 @@ fn listing(ctx: &mut Ctx, path: &[u8]) {
 
 /// Close to what the locales of glibc do with names: letters and digits first, then the case, the small letter first.
 fn collation(name: &[u8]) -> (String, Vec<bool>) {
-    let letters: Vec<char> = String::from_utf8_lossy(name).chars().filter(|c| c.is_alphanumeric()).collect();
+    // Signs of money count, before the digits; other signs only decide between names that are otherwise alike.
+    let letters: Vec<char> = String::from_utf8_lossy(name).chars().filter(|&c| c.is_alphanumeric() || "$¢£¤¥€".contains(c)).collect();
     let folded = letters.iter().flat_map(|c| c.to_lowercase()).map(|c| match c {
         'à'..='å' => 'a',
         'è'..='ë' => 'e',
         'ì'..='ï' => 'i',
         'ò'..='ö' => 'o',
         'ù'..='ü' => 'u',
+        '¢' | '£' | '¤' | '¥' | '€' => '%',
         other => other,
     });
     (folded.collect(), letters.iter().map(|c| c.is_uppercase()).collect())
