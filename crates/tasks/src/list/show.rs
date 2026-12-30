@@ -64,7 +64,7 @@ pub fn show(repo: &Repo, args: &Args) -> Result<()> {
         && task.str("looked_by") == who
         && book.str("manager") != who
         && printed::has(caller, &book, &shown_name(task));
-    let all = if shown { format!("Task {} is as your screen showed it.", task.text("id")) } else { evidence(task) };
+    let all = if shown { format!("Task {} is as your screen showed it.", task.text("id")) } else { evidence(task, false) };
     caller.say(format!("{}\n{all}{starts}", task.str("state").to_uppercase()));
     for why in failures(task) {
         caller.say(format!("  Failed: {why}"));

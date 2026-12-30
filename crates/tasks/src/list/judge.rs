@@ -19,7 +19,7 @@ pub fn judge(repo: &Repo, args: &Args) -> Result<()> {
         return verdict(repo, args);
     }
     let caller = repo.caller;
-    let (book, waiting, had, job) = repo.change(|book| {
+    let (book, waiting, had, seen_before, job) = repo.change(|book| {
         let who = me(caller, book);
         let used = model(caller);
         if dearest(&used) && !who.is_empty() && book.get("manager").is_some_and(|manager| manager.as_str() != Some(&who)) {
@@ -59,9 +59,16 @@ pub fn judge(repo: &Repo, args: &Args) -> Result<()> {
                 }
             }
         }
+        // Pictures of how it was stay the same from try to try, so who has seen them is not shown them again.
+        let mut seen_before = HashSet::new();
+        for task in &taken {
+            if task["before"].is("pictures") && printed::had(caller, book, &before_name(task)) && known {
+                seen_before.insert(task.id());
+            }
+        }
         let ids: Vec<i64> = taken.iter().map(|task| task.id()).collect();
         let job = ids.first().and_then(|first| titles::take(caller, book, &ids, format!("#{first} judge"), true));
-        Ok((book.clone(), taken, had, job))
+        Ok((book.clone(), taken, had, seen_before, job))
     })?;
     if let Some(job) = job {
         titles::apart(job);
@@ -84,7 +91,7 @@ pub fn judge(repo: &Repo, args: &Args) -> Result<()> {
         caller.say(format!("Work that breaks the rules in {PAGE} is a no. {}\n", follow()));
     }
     for task in &waiting {
-        caller.say(evidence(task));
+        caller.say(evidence(task, seen_before.contains(&task.id())));
         if seen(task) {
             let others = beside(&book, task);
             if !others.is_empty() {
@@ -162,6 +169,13 @@ pub fn judge(repo: &Repo, args: &Args) -> Result<()> {
 /// The name under which a task's evidence is noted as printed to a judge.
 pub(crate) fn shown_name(task: &Value) -> String {
     format!("shown {}.{}", task.id(), task.list("tries").len())
+}
+
+/// The pictures of how it was, as they are now: taken anew, they are others.
+fn before_name(task: &Value) -> String {
+    let at = |file: &str| std::fs::metadata(file).and_then(|found| found.modified()).ok();
+    let pictures: Vec<String> = task["before"].strs("pictures").iter().map(|file| format!("{file} {:?}", at(file))).collect();
+    format!("before {}", pictures.join(" "))
 }
 
 /// Whether a judge has looked at this try.
@@ -425,7 +439,7 @@ fn in_full(issue: &str, earlier: &[String]) -> String {
 }
 
 /// What a judge gets to see of a task.
-pub fn evidence(task: &Value) -> String {
+pub fn evidence(task: &Value, seen_before: bool) -> String {
     let how = flow(task);
     let name = kind(task);
     let mut lines = vec![format!("TASK {} ({}). The user said:", task.id(), if name.is_empty() { "no kind" } else { &name })];
@@ -471,7 +485,11 @@ pub fn evidence(task: &Value) -> String {
     for (label, key) in [("Before", "before"), ("After", "after")] {
         if task.is(key) {
             let shown = &task[key];
-            lines.push(format!("  {label}: exit {} {}", shown.text("code"), shown.strs("pictures").join(" ")));
+            let pictures = match key == "before" && seen_before {
+                true => "(its pictures are unchanged since you saw them)".into(),
+                false => shown.strs("pictures").join(" "),
+            };
+            lines.push(format!("  {label}: exit {} {pictures}", shown.text("code")));
             lines.push(tail(shown.str("text"), 12));
         }
     }
