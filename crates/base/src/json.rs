@@ -88,16 +88,46 @@ struct Reader<'a> {
     text: &'a [u8],
     at: usize,
     depth: usize,
+    /// The only keys that are held, when they are named.
+    only: Option<&'a [&'a str]>,
+    /// In a value that nobody asked for: it is read by the same rules, and nothing of it is held.
+    passing: bool,
 }
 
 /// Nothing when `json.loads` would fail.
 pub fn parse(text: &[u8]) -> Option<Value> {
+    read(text, None)
+}
+
+/// As `parse`, but the objects hold only these keys, at every depth. For a long text of which little is wanted.
+pub fn parse_only(text: &[u8], keys: &[&str]) -> Option<Value> {
+    read(text, Some(keys))
+}
+
+fn read(text: &[u8], only: Option<&[&str]>) -> Option<Value> {
     std::str::from_utf8(text).ok()?;
-    let mut reader = Reader { text, at: 0, depth: 0 };
+    let mut reader = Reader { text, at: 0, depth: 0, only, passing: false };
     reader.space();
     let value = reader.value()?;
     reader.space();
     (reader.at == text.len()).then_some(value)
+}
+
+/// How many bytes from here on stand for themselves in a string. Eight are looked at together: a list is mostly such text.
+fn plain(text: &[u8]) -> usize {
+    const ONES: u64 = u64::MAX / 255;
+    // The lowest byte that is marked is below `limit`; those above it may be marked wrongly.
+    let below = |word: u64, limit: u64| word.wrapping_sub(ONES * limit) & !word & (ONES << 7);
+    let mut at = 0;
+    for eight in text.chunks_exact(8) {
+        let word = u64::from_le_bytes(eight.try_into().unwrap_or_default());
+        let ends = below(word, 0x20) | below(word ^ (ONES * b'"' as u64), 1) | below(word ^ (ONES * b'\\' as u64), 1);
+        if ends != 0 {
+            return at + ends.trailing_zeros() as usize / 8;
+        }
+        at += 8;
+    }
+    at + text[at..].iter().take_while(|&&c| c != b'"' && c != b'\\' && c >= 0x20).count()
 }
 
 impl Reader<'_> {
@@ -191,10 +221,10 @@ impl Reader<'_> {
         let mut out = Vec::new();
         loop {
             let from = self.at;
-            while self.text.get(self.at).is_some_and(|&c| c != b'"' && c != b'\\' && c >= 0x20) {
-                self.at += 1;
+            self.at += plain(&self.text[self.at..]);
+            if !self.passing {
+                out.extend_from_slice(&self.text[from..self.at]);
             }
-            out.extend_from_slice(&self.text[from..self.at]);
             match *self.text.get(self.at)? {
                 b'"' => {
                     self.at += 1;
@@ -202,7 +232,7 @@ impl Reader<'_> {
                 }
                 b'\\' => {
                     self.at += 2;
-                    out.push(match *self.text.get(self.at - 1)? {
+                    let c = match *self.text.get(self.at - 1)? {
                         c @ (b'"' | b'\\' | b'/') => c,
                         b'b' => 8,
                         b'f' => 12,
@@ -221,11 +251,16 @@ impl Reader<'_> {
                                     self.at = mark;
                                 }
                             }
-                            encode(code, &mut out);
+                            if !self.passing {
+                                encode(code, &mut out);
+                            }
                             continue;
                         }
                         _ => return None,
-                    });
+                    };
+                    if !self.passing {
+                        out.push(c);
+                    }
                 }
                 _ => return None,
             }
@@ -240,7 +275,10 @@ impl Reader<'_> {
         }
         loop {
             self.space();
-            items.push(self.value()?);
+            let value = self.value()?;
+            if !self.passing {
+                items.push(value);
+            }
             self.space();
             if self.eat(b"]") {
                 return Some(Arr(items));
@@ -270,7 +308,10 @@ impl Reader<'_> {
                 return None;
             }
             self.space();
+            let outer = self.passing;
+            self.passing |= self.only.is_some_and(|only| !only.iter().any(|name| name.as_bytes() == key));
             let value = self.value()?;
+            let passed = std::mem::replace(&mut self.passing, outer);
             let held = if pairs.len() < 16 {
                 pairs.iter().position(|(name, _)| *name == key)
             } else {
@@ -281,6 +322,7 @@ impl Reader<'_> {
             };
             // A key said twice: the last value, in the first place.
             match held {
+                _ if passed => {}
                 Some(at) => pairs[at].1 = value,
                 None => {
                     if !places.is_empty() {
@@ -411,4 +453,30 @@ fn list<'a>(ends: &[u8; 2], items: impl ExactSizeIterator<Item = (Option<&'a Vec
         line(level, out);
     }
     out.push(ends[1]);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What `parse_only` holds is what `parse` holds without the other keys, and it refuses the same texts.
+    #[test]
+    fn only_some_keys() {
+        fn pruned(value: Value) -> Value {
+            match value {
+                Arr(items) => Arr(items.into_iter().map(pruned).collect()),
+                Obj(pairs) => Obj(pairs.into_iter().filter(|(key, _)| key == b"a" || key == b"b").map(|(key, value)| (key, pruned(value))).collect()),
+                other => other,
+            }
+        }
+        let whole = br#" {"x": [1, {"a": "\u00e9\ud83d\ude00\udc80"}], "a": [{"b": -0, "y": {"b": 1}}, 2.5e3, NaN, null], "z": "q\"\\", "b": {"b": [], "x": {}}, "a": [true, {"\u0062": "\n"}]} "#;
+        for text in (0..=whole.len()).map(|end| &whole[..end]).chain([&b"{\"x\": 01}"[..], b"{\"x\": tru, \"a\": 1}", b"{\"x\": \"\\q\"}", b"{\"x\": [1,]}", b"{\"x\": {\"a\" 1}}", b"{\"x\": \"\t\"}", b"[{\"x\": 1, \"a\": 2}]", b"\"a\""]) {
+            let (all, some) = (parse(text), parse_only(text, &["a", "b"]));
+            assert_eq!(format!("{:?}", all.map(pruned)), format!("{some:?}"), "{}", String::from_utf8_lossy(text));
+        }
+        let deep = |depth: usize| format!("{{\"x\": {}{}}}", "[".repeat(depth), "]".repeat(depth));
+        for depth in [DEEPEST - 1, DEEPEST] {
+            assert_eq!(parse(deep(depth).as_bytes()).is_some(), parse_only(deep(depth).as_bytes(), &["a"]).is_some());
+        }
+    }
 }

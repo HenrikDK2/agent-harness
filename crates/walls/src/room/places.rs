@@ -14,7 +14,7 @@ pub(super) fn real(path: &Path) -> PathBuf {
 }
 
 pub(super) fn text(path: impl AsRef<Path>) -> String {
-    fs::read(path).map(|found| String::from_utf8_lossy(&found).into_owned()).unwrap_or_default()
+    String::from_utf8(fs::read(path).unwrap_or_default()).unwrap_or_else(|odd| String::from_utf8_lossy(odd.as_bytes()).into_owned())
 }
 
 /// The user's cache folder, as these variables name it.

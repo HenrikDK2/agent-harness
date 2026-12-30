@@ -50,7 +50,8 @@ fn works_in(gitdir: &Path, slots: &Path, agent: &str, here: &Path) -> Vec<(PathB
         Ok(below) => copies.extend(below.components().next().map(|name| slots.join(name))),
         Err(_) => copies.extend(here.ancestors().find(|at| at.join(".git").exists()).map(Path::to_path_buf)),
     }
-    if let Some(book) = json::parse(text(gitdir.join("agent/tasks.json")).as_bytes()) {
+    let list = text(gitdir.join("agent/tasks.json"));
+    if let Some(book) = json::parse_only(list.as_bytes(), &["shared", "tasks", "tries", "who", "slot", "state"]) {
         let shared = book.get("shared").is_some_and(json::Value::truthy);
         let thread = if shared { String::new() } else { std::env::var("T3CODE_THREAD_ID").unwrap_or_default() };
         // As the task code says who someone is.
