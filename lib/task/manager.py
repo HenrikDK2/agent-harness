@@ -449,6 +449,12 @@ def small_change(repo):
     return int(found[1]) * (60 if found[2].lower() == "min" else 1) if found else 0
 
 
+def too_slow(repo):
+    """The seconds from which a check is late. It may cover many files of several tasks, so the page's time for one small change counts twice, never under a minute."""
+    said = small_change(repo)
+    return max(2 * said, 60) if said else SLOW_CHECK
+
+
 def slowness(book, kinds=("check", "proof")):
     """The usual seconds of a check that passes, or of a proof, the longer of the two. 0 while fewer than three of each are known."""
     usual = lambda some: sorted(some)[len(some) // 2] if len(some) >= 3 else 0
@@ -461,7 +467,7 @@ def faults(repo, book):
     recent = [each for each in book["events"] if each["at"] > now() - DAY]
     of = lambda kind: [each for each in recent if each["kind"] == kind]
     check, judged = slowness(book, ("check",)), of("judged")[-10:]
-    late = check > (small_change(repo) or SLOW_CHECK)
+    late = check > too_slow(repo)
     usual = check if late else slowness(book, ("proof",))
     if all(NO_CODE.search(name) for name in git("ls-tree", "-r", "--name-only", repo.main).splitlines()):  # Its first code brings the check.
         if git("cat-file", "-e", f"{repo.main}:{PAGE}", fine=True).returncode:
@@ -495,7 +501,7 @@ def improve(repo, book):
         if last and (last["state"] == "dropped" or name == "new project") or name == "no check" and repo.unsaved:
             continue
         slow = slowness(book) if name == "slow check" else 0
-        if last and name == "slow check" and slow < 1.5 * max(last.get("usual", 0), small_change(repo) or SLOW_CHECK):  # It was said once. Again only when it got much slower.
+        if last and name == "slow check" and slow < 1.5 * max(last.get("usual", 0), too_slow(repo)):  # It was said once. Again only when it got much slower.
             continue
         if last:
             again = any(each["kind"] == name and each["at"] > last["closed"] for each in book["events"])

@@ -117,9 +117,10 @@ class Manager(TaskCase):
         said = self.task("start", "1", who="w1")
         self.assertIn("Read ARCHITECTURE.md first and keep to it.", said)
         self.assertIn("build its skeleton and its check first", said)
-        self.took(40)
-        self.task(who="lead")
-        self.assertIn("The check takes 40 seconds", self.repairs()[0]["words"][0])
+        self.took(59)  # A check covers more than one small change.
+        self.assertEqual(self.repairs(), [])
+        self.took(70)
+        self.assertIn("The check takes 70 seconds", self.repairs()[0]["words"][0])
 
     def test_a_project_with_code_is_not_researched(self):
         self.empty(**{"main.c": "int main;\n"})
