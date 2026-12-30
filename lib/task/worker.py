@@ -91,7 +91,7 @@ def brief(repo, book, task):
     lines += ["", f"1. Work in your own copy: cd {quote(str(path))}", *(f"{each}. The proof includes them.\n   Name each one: agent task done {key} \"WHAT CHANGED\" FILE...   Did others change some there too? Add --others. Edits from before your task stay out by themselves." for each in live),
               f"   Scratch files, such as a before and after: only in {repo.scratch(task['slot'])}. It is deleted when you hand in or stop. "
               "Never copy the whole project or its builds, as that fills the disk.",
-              "   Test only what you changed. Never run the check or tests of the whole project, or a measurement that keeps others from building: all of them would wait for you."]
+              "   Test only what you changed. Quick builds only: the optimized one is for a release. Never run the check or tests of the whole project, or a measurement that keeps others from building: all of them would wait for you."]
     if task["proof"]:
         lines += [f"2. See the problem first: agent task proof {key}      ({short(task['proof'], 120)})"]
         if task["issues"] or task.get("still"):
