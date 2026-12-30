@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI32, Ordering};
 
 use crate::repo::Repo;
-use crate::{builder, judge, manager, problems, real, repo, setup, usage, worker};
+use crate::{add, builder, control, done, give_back, judge, open, problems, proof, real, repo, screen, setup, show, start, usage, wishes};
 
 pub const USAGE: &str = r#"agent task                                 what to do now. Always start here
 agent task add "WISH" ["WISH"...] --as KIND [--brief "MORE"] [--photo URL | --like PICTURE] [--proof "CMD"] [--before ID] [--steps] [--top] [--new]   in the user's words
@@ -45,6 +45,7 @@ agent task always ["USER'S WORDS" | --drop N] how the user always wants it done:
 agent task feel PICTURE|FOLDER...          the user wants only its mood, so nobody gets it as something to match
 agent task wait                            ends when the builder has something for the manager. Run it in the background
 agent task show [ID]                       the list, or everything about one task
+agent task help                              the lead's full text and the ALWAYS list again
 agent task init [--shared] [--main BRANCH] set up this repository. --shared: all agents here have the same ID. --main: where work goes
 Use - as the words to read them from standard input."#;
 
@@ -332,31 +333,32 @@ type Action = fn(&Repo, &Args) -> Result<()>;
 struct Command(&'static str, Action, &'static [&'static str], &'static [&'static str]);
 
 const COMMANDS: &[Command] = &[
-    Command("add", manager::add, &["words+"], &["--as", "--like+", "--photo+", "--flat!", "--brief", "--proof", "--before", "--steps!", "--top!", "--new!"]),
-    Command("as", manager::choose, &["kind?", "ids*"], &["--like+", "--photo+", "--flat!", "--from"]),
-    Command("brief", manager::deepen, &["id", "words"], &[]),
-    Command("start", worker::start, &["id"], &["--why"]),
-    Command("proof", worker::proof, &["id", "command?"], &["--here!"]),
-    Command("done", worker::done, &["id", "words?", "files*"], &["--others!"]),
+    Command("add", add::add, &["words+"], &["--as", "--like+", "--photo+", "--flat!", "--brief", "--proof", "--before", "--steps!", "--top!", "--new!"]),
+    Command("as", add::choose, &["kind?", "ids*"], &["--like+", "--photo+", "--flat!", "--from"]),
+    Command("brief", add::deepen, &["id", "words"], &[]),
+    Command("start", start::start, &["id"], &["--why"]),
+    Command("proof", proof::proof, &["id", "command?"], &["--here!"]),
+    Command("done", done::done, &["id", "words?", "files*"], &["--others!"]),
     Command("judge", judge::judge, &["id?", "verdict?", "issues*"], &["--checked", "--worst"]),
-    Command("told", manager::told, &["ids*"], &[]),
-    Command("stuck", worker::stuck, &["id", "words"], &["--ended!"]),
-    Command("ask", worker::ask, &["id", "words"], &["--only"]),
-    Command("tell", manager::tell, &["id", "words"], &[]),
-    Command("after", manager::after, &["id", "others*"], &["--needs"]),
-    Command("drop", manager::drop, &["id", "words"], &[]),
-    Command("open", manager::open_for_user, &["words", "run*"], &[]),
-    Command("pause", manager::pause, &["words"], &[]),
-    Command("resume", manager::resume, &[], &[]),
-    Command("awake", manager::awake, &["key"], &[]),
+    Command("told", show::told, &["ids*"], &[]),
+    Command("stuck", give_back::stuck, &["id", "words"], &["--ended!"]),
+    Command("ask", give_back::ask, &["id", "words"], &["--only"]),
+    Command("tell", add::tell, &["id", "words"], &[]),
+    Command("after", add::after, &["id", "others*"], &["--needs"]),
+    Command("drop", control::drop, &["id", "words"], &[]),
+    Command("open", open::open_for_user, &["words", "run*"], &[]),
+    Command("pause", control::pause, &["words"], &[]),
+    Command("resume", control::resume, &[], &[]),
+    Command("awake", screen::awake, &["key"], &[]),
     Command("reported", problems::reported, &["key"], &[]),
-    Command("goal", manager::goal, &["words?"], &["--reached!"]),
-    Command("always", manager::always, &["words?"], &["--drop"]),
+    Command("goal", wishes::goal, &["words?"], &["--reached!"]),
+    Command("always", wishes::always, &["words?"], &["--drop"]),
     Command("feel", real::feel, &["pictures+"], &[]),
     Command("build", builder::build, &[], &[]),
     Command("daily", builder::daily, &[], &[]),
     Command("wait", builder::wait, &[], &[]),
-    Command("show", manager::show, &["id?"], &[]),
+    Command("show", show::show, &["id?"], &[]),
+    Command("help", screen::help, &[], &[]),
     Command("init", setup::init, &[], &["--shared!", "--main"]),
 ];
 
@@ -376,7 +378,7 @@ fn is_option(word: &str) -> bool {
 
 fn parse(words: &[String]) -> Result<(Args, Action)> {
     let mut args = Args::default();
-    let Some(name) = words.first() else { return Ok((args, manager::manage)) };
+    let Some(name) = words.first() else { return Ok((args, screen::manage)) };
     let Some(&Command(_, action, places, options)) = COMMANDS.iter().find(|command| command.0 == name) else {
         let all: Vec<&str> = COMMANDS.iter().map(|command| command.0).collect();
         return Err(wrong(words, format!("argument name: invalid choice: '{name}' (choose from {})", all.join(", "))));

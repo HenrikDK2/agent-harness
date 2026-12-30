@@ -1,0 +1,307 @@
+//! `start`: whether a task may begin, and its copy.
+
+use serde_json::{json, Value};
+use std::collections::HashSet;
+use std::fs;
+
+use super::copies::{ignored, last_sign, settle};
+use super::landing::{bring_in_main, live_edits};
+use super::repo::{ago, dearest, event, failures, find, find_mut, research_first, git, me, model, now, quote, short, waits_for, Fields, Repo};
+use super::repo::text;
+use super::workflows::{kind, thin};
+use super::{stop, usage, Args, Error, Result};
+use super::done::landed_unseen;
+use super::claim::{last_try, keep, last, set_last_try, in_use, SILENT};
+use super::brief::brief;
+
+/// Words of a part without the line that each later answer begins.
+fn answers_joined(words: &str) -> String {
+    let mut pieces = vec![String::new()];
+    for (at, line) in words.split('\n').enumerate() {
+        if at > 0 && (line.starts_with("The user answered: ") || line.starts_with("The manager decided: ")) {
+            pieces.push(String::new());
+        } else if at > 0 {
+            pieces.last_mut().into_iter().for_each(|piece| piece.push('\n'));
+        }
+        pieces.last_mut().into_iter().for_each(|piece| piece.push_str(line));
+    }
+    pieces.iter().map(|each| short(each, 200)).collect::<Vec<_>>().join(" ")
+}
+
+fn begin(repo: &Repo, book: &mut Value, task: &mut Value, args: &Args) -> Result<()> {
+    let finished = task.is("finished");
+    let (proven, shaky) = (finished && task.is("proven"), finished && task.is("shaky"));
+    task["state"] = "running".into();
+    task["seen"] = now().into();
+    task["sent"] = 0.into();
+    task["proven"] = proven.into();
+    task["read"] = task.list("words").len().into();
+    task["shaky"] = shaky.into();
+    let who = me(repo.caller, book);
+    let used = model(repo.caller);
+    task.list_mut("tries").push(json!({"who": who, "at": now(), "why": args.why.as_deref().unwrap_or(""), "model": used}));
+    let mut built_on = Vec::new();
+    let needs = task.list("needs");
+    for need in last(needs, 20) {
+        let part = find(book, need)?;
+        if part.is("fault") {
+            continue;
+        }
+        let words = part.strs("words");
+        let first = words.first().copied().unwrap_or("");
+        let later = last(words.get(1..).unwrap_or_default(), 4);
+        let said: Vec<String> = std::iter::once(&first).chain(later).map(|words| answers_joined(words)).collect();
+        let commits = part.strs("landed");
+        let done = if part.str("state") == "dropped" {
+            format!("(DROPPED by the user, so leave it out: {})", short(part.str("dropped"), 200))
+        } else if !commits.is_empty() {
+            format!("(git show {})", last(&commits, 10).join(" "))
+        } else {
+            "(no files changed)".into()
+        };
+        built_on.push(format!("{}: {} {done}", part.id(), said.join(" / ")));
+    }
+    task["built_on"] = built_on.into();
+    event(book, "start", json!({"task": task.id()}));
+    Ok(())
+}
+
+fn may_start(repo: &Repo, book: &Value, task: &Value, failed: &[String], args: &Args) -> Result<()> {
+    let key = task.id();
+    if book.is("paused") {
+        return stop(format!("Paused: {}. Report that and stop.", book.text("paused")));
+    }
+    if task.str("state") != "open" {
+        return stop(format!("Task {key} is {}. Report that and stop.", task.str("state")));
+    }
+    let waits = waits_for(book, task)?;
+    if !waits.is_empty() {
+        let research = research_first(book, task)?.is_some_and(|id| waits.contains(&id));
+        let why = if research { ": the research on how this project is built" } else { "" };
+        return stop(format!("Task {key} needs {} first{why}.", waits.iter().map(i64::to_string).collect::<Vec<_>>().join(", ")));
+    }
+    if kind(task).is_empty() {
+        return stop(format!("Nobody chose yet how task {key} is worked on. The manager does that: agent task as"));
+    }
+    if thin(task) {
+        return stop(format!("Task {key} has no brief yet, so a worker would have to guess. The manager writes it first: agent task brief {key}"));
+    }
+    if too_dear(repo, book, task) {
+        return stop(format!(
+            "You are {}, and no middle model tried task {key} for real yet. Do not work on it. Report exactly this and stop: \
+             start task {key} again with a middle model (Sonnet, Terra, Sol, Neon), or a small one (Haiku, Luna, Helium) if it is simple.",
+            model(repo.caller)
+        ));
+    }
+    if failed.len() < 2 || task.is("finished") {
+        return Ok(());
+    }
+    let listed = failed.iter().map(|why| format!("  {}", short(why, 300))).collect::<Vec<_>>().join("\n");
+    let times = failed.len();
+    if locked(book, task)? {
+        return stop(format!(
+            "Task {key} failed {times} times:\n{listed}\nTrying again will not help. Find what is missing and add it as \
+             smaller tasks: agent task add \"PART\" --as KIND --before {key}\nOnly the manager can say what is wanted? agent task ask {key} \"...\""
+        ));
+    }
+    if !args.why.as_deref().unwrap_or("").chars().any(|c| c.is_alphanumeric() || c == '_') {
+        return stop(format!("Task {key} failed {times} times:\n{listed}\nSay why, and what will be different: agent task start {key} --why \"...\""));
+    }
+    Ok(())
+}
+
+/// Managers start their own kind, whatever they are told. Who had the task before may go on, as another would read everything again.
+fn right_provider(repo: &Repo, book: &Value, task: &Value, known: &Value) -> Result<()> {
+    let caller = repo.caller;
+    let mine = usage::provider(&model(caller));
+    let right = usage::best(caller, known, &[]);
+    let rests = known.get(mine).is_some_and(|it| !it["hours"].is_null() && it.num("hours") < usage::RESTS as f64);
+    let who = me(caller, book);
+    if mine.is_empty() || mine == right || right.is_empty() || who.is_empty() || manages(book, &who) {
+        return Ok(());
+    }
+    let had = task.list("tries").iter().any(|each| each.str("who") == who);
+    if !rests && (had || known.get(mine).is_some() && known[right.as_str()].num("week") - known[mine].num("week") < 2.0) {
+        return Ok(());
+    }
+    stop(format!("You run on {mine}, and {right} has the most left ({}). Do not work on it. Report exactly this and stop: start task {} again on {right}.", usage::told(known), task.id()))
+}
+
+/// Whether this agent is the manager, or there is none yet.
+fn manages(book: &Value, who: &str) -> bool {
+    book.get("manager").is_none_or(|manager| manager.as_str() == Some(who))
+}
+
+/// Managers take the strongest model for everything, whatever they are told. It gets a task only after a middle one was turned down, or gave up twice.
+/// Someone who works alone, or whose app gives no names, is not held up.
+fn too_dear(repo: &Repo, book: &Value, task: &Value) -> bool {
+    let who = me(repo.caller, book);
+    if !dearest(&model(repo.caller)) || who.is_empty() || manages(book, &who) {
+        return false;
+    }
+    let weight: i32 = task
+        .list("tries")
+        .iter()
+        .filter(|each| each.is("failed") && each.is("model") && !dearest(each.str("model")))
+        .map(|each| if each.str("failed").starts_with("the judge said") || each.str("failed").starts_with("the user said") { 2 } else { 1 })
+        .sum();
+    weight < 2
+}
+
+/// Every fourth failure stops the task, until the user has said something or a missing part is there.
+pub fn locked(book: &Value, task: &Value) -> Result<bool> {
+    let failed = failures(task).len();
+    if failed == 0 || failed % 4 != 0 || task.is("finished") {
+        return Ok(false);
+    }
+    let mut latest = task.num("helped");
+    for need in task.list("needs") {
+        latest = latest.max(find(book, need)?.num("closed"));
+    }
+    Ok(latest <= last_try(task).num("at"))
+}
+
+pub fn start(repo: &Repo, args: &Args) -> Result<()> {
+    let caller = repo.caller;
+    let known = usage::left(caller);
+    let over = repo.change(|book| {
+        let task = find(book, &args.id)?.clone();
+        let over = task.str("state") == "running" && now() - last_sign(repo, &task)? > SILENT && landed_unseen(repo, book, task.id())?;
+        Ok(over.then(|| task.id()))
+    })?;
+    if let Some(id) = over {
+        return stop(format!("The work of task {id} is already on {} and waits for the judge. Report that and stop.", repo.main));
+    }
+    let (mut task, key, failed, tries, same, clean) = repo.change(|book| {
+        let mut task = find(book, &args.id)?.clone();
+        let (key, tries) = (task.id(), task.list("tries").len());
+        let failed: Vec<String> = failures(&task).into_iter().map(String::from).collect();
+        let who = me(caller, book);
+        if !who.is_empty() && !manages(book, &who) && caller.var("AGENT_DOOR").is_empty() {
+            // Its commands run open.
+            let fix = if caller.var("CODEX_THREAD_ID").is_empty() { "The user runs `agent harness hooks` and starts the app again." } else { "The user opens Codex once and trusts its hook with /hooks." };
+            return stop(format!("Not started: the harness's hook did not put this command into the closed room, so nothing would keep you out of main. {fix}"));
+        }
+        let other = book.list("tasks").iter().find(|each| each.str("state") == "running" && each.id() != key && !who.is_empty() && last_try(each).str("who") == who);
+        if let Some(other) = other {
+            return stop(format!(
+                "Your ID already has task {}. Did you not start that one? Then all agents here share one ID. Say so once, and start again: \
+                 agent task init --shared\nIs it yours? Finish it first: agent task",
+                other.id()
+            ));
+        }
+        let same = task.str("state") == "running";
+        if same {
+            let mut quiet = now() - last_sign(repo, &task)?;
+            let slot = repo.slot(task.text("slot"));
+            if !slot.join(".git").exists() && repo.is_free(&format!("done-{}", task.text("slot"))) {
+                quiet = SILENT; // That start was cut off before there was a copy.
+            }
+            let owner = last_try(&task).text("who");
+            if !(!who.is_empty() && owner == who || repo.worker_slot() == task["slot"].as_i64()) {
+                if quiet < SILENT {
+                    let here = if !who.is_empty() && !owner.is_empty() { String::new() } else { format!("\nIs that you? Then go on in your copy: cd {} && agent task", quote(&text(&slot))) };
+                    return stop(format!("Another worker has task {key} (last sign of life {} ago). Report that and stop.{here}", ago(now() - quiet)));
+                }
+                if book.is("paused") {
+                    return stop(format!("Paused: {}. Report that and stop.", book.text("paused")));
+                }
+                event(book, "silent", json!({"task": key}));
+                set_last_try(&mut task, "ended", "went silent".into());
+                begin(repo, book, &mut task, args)?;
+            }
+        } else {
+            may_start(repo, book, &task, &failed, args)?;
+            right_provider(repo, book, &task, &known)?;
+            let used: HashSet<i64> = book.list("tasks").iter().filter_map(|each| each["slot"].as_i64()).collect();
+            let places = repo.config().workers + book.list("tasks").iter().filter(|each| repo.finishing(each)).count() as i64;
+            // A dropped task may still run its check there.
+            let free = (1..=places).find(|number| !used.contains(number) && repo.is_free(&format!("done-{number}")));
+            let Some(free) = free else {
+                return stop(format!("All {places} places are in use. Wait until one finishes: end your turn."));
+            };
+            task["slot"] = free.into();
+            begin(repo, book, &mut task, args)?;
+        }
+        // Twice wrong: start over.
+        let clean = failed.len() >= 2 && failed.len() as i64 > task.int("restarted") && !task.is("finished");
+        let edits = live_edits(repo)?;
+        if task.get("live").is_none() {
+            task["live"] = edits.into();
+        }
+        if !same {
+            task["live_now"] = live_edits(repo)?.into();
+        }
+        let listed = git(caller, &["stash", "list", "--format=%H"], &repo.here)?;
+        let stashes = match task.get("stashes") {
+            Some(before) if same => before.clone(),
+            _ => listed.split_whitespace().collect::<Vec<_>>().into(),
+        };
+        task["stashes"] = stashes;
+        keep(book, &task)?;
+        Ok((task, key, failed, tries, same, clean))
+    })?;
+    let copy = (|| -> Result<Value> {
+        {
+            let _done = repo.lock(&format!("done-{}", task.text("slot")), &in_use(key), None)?;
+            settle(repo, &task, clean, same)?;
+            // Main may be why, and then the conflict must be here to be solved.
+            if task.is("sent_back") && !same {
+                let base = git(caller, &["rev-parse", &repo.main], &repo.here)?;
+                let slot = repo.slot(task.text("slot"));
+                match bring_in_main(repo, &mut task, &slot, &base) {
+                    Err(Error::Stop(_)) => {}
+                    other => other?,
+                }
+            }
+        }
+        match fs::create_dir(repo.scratch(task.text("slot"))) {
+            Err(why) if why.kind() != std::io::ErrorKind::AlreadyExists => return Err(why.into()),
+            _ => {}
+        }
+        let before = ignored(caller, &repo.slot(task.text("slot")))?;
+        repo.change(|book| {
+            let own = find_mut(book, key)?;
+            own["ignored"] = match own.get("ignored") {
+                Some(known) if same => known.clone(),
+                _ => before.into(),
+            };
+            if own.str("state") != "running" {
+                // Dropped meanwhile.
+                return stop(format!("Task {key} is {}. Report that and stop.", own.str("state")));
+            }
+            Ok(book.clone())
+        })
+    })();
+    let mut book = match copy {
+        Ok(latest) => latest,
+        Err(why) => {
+            if task.list("tries").len() == tries {
+                return Err(why); // The task was already this worker's, and still is.
+            }
+            repo.change(|book| {
+                let task = find_mut(book, key)?;
+                if task.str("state") != "running" {
+                    return stop(format!("Task {key} is {}. Report that and stop.", task.str("state")));
+                }
+                task["state"] = "open".into();
+                task["slot"] = Value::Null;
+                task.list_mut("tries").truncate(tries);
+                Ok(())
+            })?;
+            return Err(why);
+        }
+    };
+    if clean {
+        book = repo.change(|book| {
+            find_mut(book, key)?["restarted"] = failed.len().into();
+            Ok(book.clone())
+        })?;
+    }
+    caller.say(brief(repo, &book, &task)?);
+    // The room of this command was made before the copy was given out.
+    if !caller.var("AGENT_DOOR").is_empty() {
+        caller.say("\nYour copy can be written from your next command on, not in the one that ran `start`.");
+    }
+    Ok(())
+}

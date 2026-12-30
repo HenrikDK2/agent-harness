@@ -1,0 +1,281 @@
+//! `done`: what is handed in, and what must not be left behind.
+
+use regex::Regex;
+use serde_json::{json, Map, Value};
+use std::collections::HashSet;
+use std::ffi::{OsStr, OsString};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use super::builder::hand_in;
+use super::copies::{ignored, own_branch, release, tidy};
+use super::landing::{blobs, commit_copy, finish, heard, land, landed, live_edits, live_files, unnamed};
+use super::repo::{find, find_mut, git, git_in, names, now, quote, short, unopened, words_from, Fields, Repo};
+use super::repo::{path as named, text};
+use super::problems::talked;
+use super::workflows::{flow, kind};
+use super::{outlive, stop, Args, Error, Result};
+use super::claim::{last_try, last, mine, keep, in_use};
+use super::brief::look_first;
+use super::add::same_wish;
+
+/// Whether a `done` was cut off after its work was on main. Writes to the task with this id in `book`.
+pub fn landed_unseen(repo: &Repo, book: &mut Value, id: i64) -> Result<bool> {
+    let mut task = find(book, id)?.clone();
+    if landed(repo, &task, Some(last_try(&task).num("at")))?.is_empty() {
+        return Ok(false);
+    }
+    release(repo, &mut task)?;
+    let commits = landed(repo, &task, None)?;
+    let message = task.get("said").cloned().unwrap_or_else(|| "".into());
+    task["state"] = "judging".into();
+    task["landed"] = commits.into();
+    task["message"] = message;
+    task["after"] = Value::Null;
+    task["finished"] = "".into();
+    task["seen"] = now().into();
+    keep(book, &task)?;
+    Ok(true)
+}
+
+fn quoted(names: &[String]) -> String {
+    names.iter().map(|name| quote(name)).collect::<Vec<_>>().join(" ")
+}
+
+pub fn done(repo: &Repo, args: &Args) -> Result<()> {
+    let caller = repo.caller;
+    let checkout = repo.checkout();
+    let (mut said, mut files, mut others) = (args.text().to_string(), args.files.clone(), args.others);
+    let task = repo.read()?;
+    let task = find(&task, &args.id)?;
+    let resumed = said.is_empty() && task.is("finished");
+    if resumed {
+        // Everything was said the first time.
+        said = task.text("finished");
+        files = task.strs("files").iter().map(|name| checkout.as_ref().map_or_else(|| name.to_string(), |folder| text(&folder.join(named(name))))).collect();
+        others = true;
+    }
+    let trailer = Regex::new(r"(?im)^\s*co-authored-by:.*\n?").map_err(|why| Error::Fault(why.to_string()))?;
+    let mut message = trailer.replace_all(&words_from(caller, &said)?, "").trim().to_string();
+    if message.is_empty() {
+        return stop("Say what changed.");
+    }
+    let mut task = repo.change(|book| mine(repo, book, &args.id))?;
+    let new = heard(repo, &task)?;
+    if !new.is_empty() {
+        return stop(new);
+    }
+    // It takes out of the copy what was changed while it ran, and only what it said tells that.
+    if outlive::pending(repo, task.id()) {
+        return stop(format!("Your proof still runs, or you have not read what it said. This waits for it and shows it: agent task proof {}   Then `done` again.", args.id));
+    }
+    let key = task.id();
+    let path = repo.slot(task.text("slot"));
+    let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    task["called"] = args.id.as_str().into();
+    if kind(&task) == "plan" {
+        let book = repo.read()?;
+        let there: Vec<&str> = book.list("tasks").iter().filter(|each| each.str("state") != "dropped").filter_map(|each| each.strs("words").first().copied()).collect();
+        let named = Regex::new("agent task add +\"([^\"]+)\"").map_err(|why| Error::Fault(why.to_string()))?;
+        let missing: Vec<String> = named
+            .captures_iter(&message)
+            .filter(|found| !there.iter().any(|each| same_wish(&found[1], each)))
+            .take(10)
+            .map(|found| format!("  {}", short(&found[1], 100)))
+            .collect();
+        if !missing.is_empty() {
+            return stop(format!("These tasks are only written down, not added. Run their lines, then `done` again:\n{}", missing.join("\n")));
+        }
+    }
+    // The judge could not run it.
+    let scratch = Regex::new(&format!(r"\bscratch-{}\b", task.text("slot"))).map_err(|why| Error::Fault(why.to_string()))?;
+    if flow(&task).result == "words" && scratch.is_match(task.str("proof")) {
+        return stop(format!(
+            "Your proof reads your scratch folder, which is deleted when you hand in. Write what it needs into the command itself, or put it in your copy. Then: agent task proof {} \"COMMAND\", and `done` again.",
+            args.id
+        ));
+    }
+    let staged = !flow(&task).stages.is_empty();
+    if look_first(&task) && staged && !task.is("proof") {
+        return stop(format!("The judge has to see it. Give a command that makes pictures of it and prints their paths: agent task proof {} \"COMMAND\"", args.id));
+    }
+    let queue = repo.config().queue;
+    // It would stop the others in the same build.
+    if (queue && !look_first(&task) || staged && look_first(&task)) && task.is("proof") && !task.is("proven") {
+        return stop(format!("The proof has not succeeded in your copy yet. Run it, then `done` again: agent task proof {}", args.id));
+    }
+    let shown = if task.is("shown") { task["shown"].clone() } else { json!({"pictures": [], "at": 0}) };
+    let reference: Vec<String> = last(&task.strs("reference"), 6).iter().map(|each| each.to_string()).collect();
+    let ours: Vec<String> = shown.strs("pictures").iter().map(|each| each.to_string()).collect();
+    let mut unseen = unopened(caller, &reference, 0.0).unwrap_or_default();
+    unseen.extend(unopened(caller, &ours, shown.num("at")).unwrap_or_default());
+    if !unseen.is_empty() {
+        return stop(format!(
+            "You did not look at these. Open each one, then hold yours against the picture and the user's words. Not right yet? Go on with it. Right? Run the same `done` again:\n  {}",
+            unseen.join("\n  ")
+        ));
+    }
+    let _done = repo.lock(&format!("done-{name}"), &in_use(key), None)?;
+    let _finish = repo.lock(&format!("finish-{name}"), "", None)?;
+    tidy(caller, &path)?;
+    lost_stashes(repo, &task)?;
+    let live = live_files(repo, &mut task, &files, resumed)?;
+    if resumed {
+        let edits = live_edits(repo)?;
+        if !edits.is_empty() {
+            let new: Vec<String> = unnamed(repo, &task, &live)?.into_iter().filter(|name| edits.get(name) != task["live_now"].get(name)).collect();
+            if !new.is_empty() {
+                let listed: Vec<String> = new.iter().take(40).map(|name| quote(name)).collect();
+                let all: Vec<String> = live.iter().chain(&new).cloned().collect();
+                return stop(format!(
+                    "These live files changed since this work was finished:\n  {}\nYours? agent task done {id} \"WHAT CHANGED\" {} --others\nSomeone else's? agent task done {id} \"WHAT CHANGED\" {} --others",
+                    listed.join("\n  "),
+                    quoted(&all),
+                    quoted(&live),
+                    id = args.id
+                ));
+            }
+        }
+    }
+    let left = unnamed(repo, &task, &live)?;
+    if !left.is_empty() && !others {
+        let listed: Vec<String> = left.iter().take(40).map(|name| quote(name)).collect();
+        return stop(format!(
+            "These live files changed since you began, and you did not name them:\n  {}\nYours? Name them behind the message. All of them someone else's? Add --others.",
+            listed.join("\n  ")
+        ));
+    }
+    let kept = match &checkout {
+        Some(folder) if !live.is_empty() => blobs(caller, folder, &live)?,
+        _ => Map::new(),
+    };
+    // In case it has to wait.
+    repo.change(|book| {
+        let own = find_mut(book, key)?;
+        own["said"] = message.as_str().into();
+        own["files"] = live.clone().into();
+        own["blobs"] = kept.into();
+        own["waited"] = now().into();
+        Ok(())
+    })?;
+    if task.is("by_people") {
+        message.push_str(&format!(" ({}: already committed by the user or another task)", task.strs("by_people").join(", ")));
+    }
+    own_branch(repo, &task, &path, true)?;
+    not_ignored(repo, &task, &path)?;
+    commit_copy(repo, &mut task, &path, &message)?;
+    talked(repo, &task);
+    let changed: Vec<String> = names(caller, &["diff", "--name-only", &format!("{}...HEAD", repo.main)], &path)?.into_iter().filter(|name| repo.people_see(name)).collect();
+    let seen = blobs(caller, &path, &changed)?;
+    // Changed after the judges said yes.
+    if task.is("passed") && task.get("saw").is_some_and(|saw| saw.as_object() != Some(&seen)) {
+        repo.change(|book| {
+            find_mut(book, key)?["passed"] = false.into();
+            Ok(())
+        })?;
+        task["passed"] = false.into();
+    }
+    // No kind is a way around the judge for what people see.
+    let look = look_first(&task) || !task.is("passed") && (!seen.is_empty() || live.iter().any(|name| repo.people_see(name)));
+    if look && hand_in(repo, &mut task, &path, &message, &left, &live, true)? {
+        caller.say(format!(
+            "Task {key} is handed in, and the judge looks at it next. Stop, but stay available: you may get the next stage, as you know the work."
+        ));
+        return Ok(());
+    }
+    if queue && hand_in(repo, &mut task, &path, &message, &left, &live, false)? {
+        caller.say(format!(
+            "Task {key} is handed in. A builder checks it together with other work and puts it on {}. Stop, and do not wait for it.",
+            repo.main
+        ));
+        return Ok(());
+    }
+    let result = land(repo, &mut task, &path, &message, &live)?;
+    finish(repo, &task, &path, &message, &result, Some(&left), "")?;
+    caller.say("Stop.");
+    Ok(())
+}
+
+/// Python's `Path.suffix`.
+fn suffix(path: &Path) -> Option<&OsStr> {
+    path.extension().filter(|end| !end.is_empty())
+}
+
+/// Whether a file of this sort is the folder itself or under it, among the first 2000 found there.
+pub(crate) fn holds(folder: &Path, sorts: &HashSet<OsString>) -> bool {
+    let fits = |path: &Path| suffix(path).is_some_and(|end| sorts.contains(end));
+    let mut open: Vec<PathBuf> = vec![folder.to_path_buf()];
+    let mut left = 2000;
+    if fits(folder) {
+        return true;
+    }
+    while let Some(next) = open.pop() {
+        for entry in fs::read_dir(next).into_iter().flatten().flatten() {
+            if left == 0 {
+                return false;
+            }
+            left -= 1;
+            if fits(&entry.path()) {
+                return true;
+            }
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                open.push(entry.path());
+            }
+        }
+    }
+    false
+}
+
+/// A new file that git ignores works in the copy, but never reaches main. Say so once.
+fn not_ignored(repo: &Repo, task: &Value, path: &Path) -> Result<()> {
+    let caller = repo.caller;
+    let mut known: HashSet<String> = task.strs("ignored").into_iter().map(String::from).collect();
+    if let Some(checkout) = repo.checkout() {
+        known.extend(ignored(caller, &checkout)?);
+    }
+    let kinds: HashSet<OsString> = known.iter().filter_map(|name| named(name).file_name().map(OsStr::to_os_string)).collect();
+    let sources: HashSet<OsString> = names(caller, &["ls-files"], path)?.iter().filter_map(|name| suffix(&named(name)).map(OsStr::to_os_string)).collect();
+    // Another `target` or `__pycache__` is no news. A folder `build` with source files in it is.
+    let cache = |name: &str| {
+        let folder = path.join(named(name));
+        let own = folder.file_name().unwrap_or_default();
+        own == "__pycache__"
+            || named(name).file_name().is_some_and(|last| kinds.contains(last)) &&(own == "node_modules" || folder.join("CACHEDIR.TAG").exists() || !holds(&folder, &sources))
+    };
+    let new: Vec<String> = ignored(caller, path)?.into_iter().filter(|name| !known.contains(name) && !cache(name)).collect();
+    if new.is_empty() {
+        return Ok(());
+    }
+    repo.change(|book| {
+        let own = find_mut(book, task.id())?;
+        for key in ["ignored", "skipped"] {
+            own.list_mut(key).extend(new.iter().map(|name| Value::from(name.as_str())));
+        }
+        Ok(())
+    })?;
+    stop(format!("Git ignores these new files, so they will not land: {}\nPart of the work? {} add -f FILE. Either way, run the same `done` again.", short(&new.join(", "), 600), git_in(path)))
+}
+
+/// All copies share the user's stash, so `git stash pop` in one of them takes it.
+fn lost_stashes(repo: &Repo, task: &Value) -> Result<()> {
+    let listed = git(repo.caller, &["stash", "list", "--format=%H"], &repo.here)?;
+    let left: Vec<&str> = listed.split_whitespace().collect();
+    let gone: Vec<&str> = task.strs("stashes").into_iter().filter(|each| !left.contains(each)).collect();
+    if gone.is_empty() {
+        return Ok(());
+    }
+    repo.change(|book| {
+        find_mut(book, task.id())?["stashes"] = left.clone().into();
+        Ok(())
+    })?;
+    let back: Vec<String> = gone.iter().map(|each| format!("  git stash store -m 'given back' {each}")).collect();
+    stop(format!(
+        "Something the user stashed is gone since you began. Did you run `git stash pop` or `drop`? Then take those edits out of your copy, and give it back:\n{}\nThen, or if it was not you, run the same `done` again.",
+        back.join("\n")
+    ))
+}
+
+pub fn still_unsaved(repo: &Repo, live: &[String]) -> String {
+    let folder = repo.checkout().map_or_else(|| "None".into(), |folder| text(&folder));
+    format!("Not saved, and still in {folder}, from this task or from someone else: {}. Say so in your report. Undo only what you surely changed yourself.", short(&live.join(", "), 600))
+}

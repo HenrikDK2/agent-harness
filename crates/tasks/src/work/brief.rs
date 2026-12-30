@@ -1,0 +1,244 @@
+//! The brief: all a worker reads before it starts.
+
+use regex::Regex;
+use serde_json::Value;
+use std::collections::BTreeSet;
+
+use super::checks::usual_seconds;
+use super::copies::origin;
+use super::landing::unnamed;
+use super::real::{shown as pictures_of};
+use super::repo::{beside, failures, follow, git, git_file, git_in, names, quote, short, Fields, Repo, PAGE};
+use super::repo::{path as named, text};
+use super::workflows::flow;
+use super::{Error, Result};
+use super::claim::{last_try, last};
+
+const QUIET: &str = "Write only commands. All else, such as what is untested or unsure, goes into `done`, `stuck` or `ask`; your last message is one short line at most.";
+pub fn brief(repo: &Repo, book: &Value, task: &Value) -> Result<String> {
+    let caller = repo.caller;
+    let id = task.id();
+    let path = repo.slot(task.text("slot"));
+    let failed = failures(task);
+    let tries = task.list("tries").len();
+    // Tells this worker's commands from those of the one before.
+    let key = if tries > 1 { format!("{id}.{tries}") } else { id.to_string() };
+    let quoted = quote(&text(&path));
+    let mut lines = vec![format!("TASK {id}"), QUIET.into(), String::new(), "The user said:".into()];
+    lines.extend(task.strs("words").iter().map(|words| format!("  {}", words.replace('\n', "\n  "))));
+    if task.is("brief") {
+        lines.push("What the manager found out for you. It says how far this goes, and the user's words count above it. Is something in it not so? Do what is right, and say it in `done`:".into());
+        lines.push(format!("  {}", task.str("brief").replace('\n', "\n  ")));
+    }
+    lines.extend(wishes(book));
+    if path.join(PAGE).is_file() {
+        let none = if repo.config().check.is_empty() { " There is no check yet: build its skeleton and its check first." } else { "" };
+        lines.push(format!("Read {PAGE} first and keep to it. {}{none}", follow()));
+    }
+    if task.is("built_on") {
+        lines.push("Its parts, or what it waited for. What the user said there counts here too. Do only what is still missing:".into());
+        lines.extend(task.strs("built_on").iter().map(|part| format!("  {part}")));
+    }
+    if task.is("reference") {
+        lines.push(format!("What it should look like. Open it first: {}", task.strs("reference").join(" ")));
+    }
+    lines.extend(pictures_of(task));
+    let how = flow(task);
+    let staged = !how.stages.is_empty();
+    if staged {
+        let others = beside(book, task);
+        if !others.is_empty() {
+            lines.push(format!("What the judges accepted here last. Yours has to look as if the same hand made it for the same place, so open these too: {}", others.join(" ")));
+        }
+    }
+    if !how.work.is_empty() {
+        lines.push(String::new());
+        lines.push(format!("How to do this, as it is {} work:", how.name));
+        lines.extend(how.work.iter().map(|each| format!("  - {each}")));
+    }
+    if how.name == "plan" {
+        let line = |each: &Value| format!("  {}: {}", each.id(), short(each.strs("words").first().copied().unwrap_or(""), 90));
+        let all = book.list("tasks");
+        let ours = |each: &Value| each.get("planned_by").and_then(Value::as_i64) == Some(task.id());
+        let listed: Vec<String> = all.iter().filter(|each| each.id() != task.id() && !ours(each) && !matches!(each.str("state"), "accepted" | "dropped")).map(line).collect();
+        let own: Vec<String> = all.iter().filter(|each| ours(each) && each.str("state") == "open").map(line).collect();
+        if !own.is_empty() {
+            lines.push("Added by an earlier try of this plan. They are yours to keep, order, rewrite, or take back: agent task drop ID \"WHY\"".into());
+            lines.extend(own);
+        }
+        lines.push("One that uses what another makes, or edits the same files, waits for it: agent task after ID OTHER... --needs \"WHAT\". A brief of yours you may rewrite: agent task brief ID.".into());
+        if !listed.is_empty() {
+            lines.push("On the list already. None of it again, and one of yours that edits the same files waits for it:".into());
+            lines.extend_from_slice(last(&listed, 100));
+        }
+    }
+    if staged {
+        let stage = &how.stages.get(task.int("stage") as usize).ok_or_else(|| Error::Fault(format!("Task {id} is at a stage that its kind does not have")))?.0;
+        lines.push("It is made in stages, from large to small:".into());
+        lines.extend(how.stages.iter().map(|(name, what)| format!("  {name}: {what}")));
+        lines.push(format!(
+            "  NOW: {}. Leave what belongs to a later stage alone, as it would be made on something that still changes. Hand in as soon as this stage is right. \
+             The judge says what comes next, and sends it back if you did more than this stage.",
+            stage.to_uppercase()
+        ));
+    }
+    let config = repo.config().clone();
+    let checkout = repo.checkout();
+    let direct: Vec<&str> = config
+        .direct
+        .iter()
+        .map(String::as_str)
+        .filter(|folder| checkout.as_ref().is_some_and(|checkout| !named(folder).ancestors().any(|each| each.file_name().is_some() && checkout.join(each).join(".git").exists())))
+        .collect();
+    let live: Vec<String> = match &checkout {
+        Some(checkout) if !direct.is_empty() => vec![format!("   Except {}: edit those in {}", direct.join(", "), text(checkout))],
+        _ => Vec::new(),
+    };
+    let end = [
+        String::new(),
+        format!("Blocked, or cannot solve it: agent task stuck {key} \"WHY\".  Must someone else decide? agent task ask {key} \"QUESTION\"."),
+        format!("Do not start agents, commit to {}, `git stash` (the user shares it) or wait for the judge. Lost? `agent task` in your copy.", repo.main),
+    ];
+    if task.is("finished") {
+        let words = task.strs("words");
+        let from = if task.get("done_for").is_some() { task.int("done_for") as usize } else { words.len() };
+        let since = words.get(from..).unwrap_or_default();
+        lines.push(String::new());
+        lines.push("The work is finished. It only could not reach main at the time.".into());
+        if !since.is_empty() {
+            lines.push(format!("But since then the user said this, so do it first, in {}:", text(&path)));
+            lines.extend(since.iter().map(|words| format!("  {}", words.replace('\n', "\n  "))));
+            let also: String = task.strs("files").iter().map(|name| format!("   and {}", text(&checkout.clone().unwrap_or_default().join(named(name))))).collect();
+            lines.push(format!("What the work changed: {} diff {}...{also}", git_in(&path), repo.main));
+        }
+        lines.extend(live);
+        lines.push("Then run this and fix what it says:".into());
+        lines.push(format!("  cd {quoted} && agent task done {key}"));
+        lines.extend(end);
+        return Ok(lines.join("\n"));
+    }
+    if !failed.is_empty() {
+        lines.push(String::new());
+        lines.push("Earlier tries failed. Do not repeat them:".into());
+        lines.extend(last(&failed, 3).iter().map(|why| format!("  {}", short(why, 400))));
+    }
+    if task.is("sent_back") {
+        let why = task.str("sent_back").replace(&text(&repo.slot("build")), &text(&path));
+        let again = Regex::new(&format!(r"(agent task \w+ ){id}(\.\d+)?\b")).map_err(|why| Error::Fault(why.to_string()))?;
+        let why = again.replace_all(&why, format!("${{1}}{key}")).into_owned();
+        lines.push("The work was handed in, but it could not land. Your copy has all of it. Solve this:".into());
+        lines.push(format!("  {}", why.replace('\n', "\n  ")));
+    }
+    let issues: Vec<&str> = match task.list("issues").last() {
+        Some(latest) => latest.as_array().map_or(&[][..], Vec::as_slice).iter().filter_map(Value::as_str).collect(),
+        None => task.strs("still"),
+    };
+    if task.is("issues") || task.is("still") {
+        lines.push(if staged { "The judge named what is most wrong now. Fix these, the first one first, and nothing smaller:" } else { "The judge listed these. Fix every one:" }.into());
+        lines.extend(issues.iter().enumerate().map(|(number, issue)| format!("  {}. {issue}", number + 1)));
+    }
+    let copy = path.join(".git").exists();
+    let merging = copy && git_file(caller, &path, "MERGE_HEAD")?.exists();
+    if merging {
+        lines.push(format!("A merge of {} is half done in your copy. All that it brought belongs to others: keep it. Edit the files in conflict into one, then run `done`.", repo.main));
+    }
+    let begun = match (merging, copy) {
+        (true, _) => "MERGE_HEAD".to_string(),
+        (false, true) => origin(caller, task, &path, &repo.main)?.chars().take(12).collect(),
+        _ => String::new(),
+    };
+    if !begun.is_empty() {
+        let mut earlier: BTreeSet<String> = names(caller, &["diff", "--name-only", &begun], &path)?.into_iter().collect();
+        earlier.extend(names(caller, &["ls-files", "--others", "--exclude-standard"], &path)?);
+        if !earlier.is_empty() {
+            lines.push(format!("Already changed in your copy, by you or by an earlier worker: {}", short(&earlier.into_iter().collect::<Vec<_>>().join(", "), 300)));
+            lines.push(format!("  Look at it: {} diff {begun}   and new files: {} status. Keep only what is right and undo the rest there, as `done` takes all of it.", git_in(&path), git_in(&path)));
+        }
+    }
+    let left_out = repo.home.join("left-out").join(id.to_string());
+    let apart: Vec<&str> = task.strs("made").into_iter().filter(|name| left_out.join(named(name)).exists()).collect();
+    if !apart.is_empty() {
+        lines.push(format!("Written by the check or proof, so moved to {}: {}", text(&left_out), short(&apart.join(", "), 300)));
+        lines.push(format!("  Part of the work? Move them back and add them: {} add FILE", git_in(&path)));
+    }
+    if tries > 1 {
+        let changed = unnamed(repo, task, &[])?;
+        if !changed.is_empty() {
+            let folder = checkout.as_ref().map_or_else(|| "None".into(), |folder| text(folder));
+            lines.push(format!("Changed in {folder} since this task began, by an earlier worker or by someone else: {}", short(&changed.join(", "), 300)));
+        }
+    }
+    let saved = git(caller, &["for-each-ref", "--format=%(refname:short)", &format!("refs/heads/agent-work/{id}-*")], &repo.home)?;
+    let saved: Vec<&str> = saved.split_whitespace().collect();
+    if !saved.is_empty() {
+        lines.push(format!("Other work saved for this task: {}", last(&saved, 6).join(" ")));
+    }
+    if task.is("kept") {
+        lines.push(format!("Files of an earlier try that git could not save: {}", task.text("kept")));
+    }
+    let now_try = last_try(task);
+    if now_try.is("why") {
+        lines.push(format!("The new approach: {}", now_try.str("why")));
+    }
+    lines.push(String::new());
+    lines.push(format!("1. Work in your own copy: cd {quoted}"));
+    lines.extend(live.iter().map(|each| {
+        format!("{each}. The proof includes them.\n   Name each one: agent task done {key} \"WHAT CHANGED\" FILE...   Did others change some there too? Add --others. Edits from before your task stay out by themselves.")
+    }));
+    lines.push(format!(
+        "   Scratch files: only in {}, deleted when you hand in or stop. Never copy the project or its builds.",
+        text(&repo.scratch(task.text("slot")))
+    ));
+    lines.push("   Test only what you changed, never the whole project, with quick builds (optimized is for releases). No measurement that keeps others from building.".into());
+    if task.is("proof") {
+        lines.push(format!("2. See the problem first: agent task proof {key}      ({})", short(task.str("proof"), 120)));
+        if task.is("issues") || task.is("still") {
+            lines.push(format!("   Does it not show what the judge listed? Then give one that does: agent task proof {key} \"COMMAND\""));
+        }
+    } else {
+        let pictures = if staged || !config.seen.is_empty() { ", and prints the paths of the pictures it makes:" } else { ":" };
+        lines.push(format!("2. Choose a command that shows the result where the user would see it{pictures}"));
+        lines.push(format!("   agent task proof {key} \"COMMAND\""));
+    }
+    let usual = usual_seconds(repo)?;
+    let limit = if config.check.is_empty() { 0.0 } else { 60.0 * config.timeout_minutes as f64 };
+    let minutes = if usual != 0.0 { usual } else { limit } / 60.0;
+    let how_far = if staged {
+        "Run the proof again after each change."
+    } else {
+        "Get the full list of faults from ONE run, repair them all, each tried alone with the smallest command that shows it, and run the whole only once more at the end."
+    };
+    lines.push(format!("3. Do all the user asked, in depth, and nothing else. {how_far}"));
+    if !staged {
+        lines.push("   Before `done`, check the result against every sentence above: one thing missing or not shown sends it all back.".into());
+    }
+    let goes = if look_first(task) {
+        "hands it in. The judge looks before anything is built".to_string()
+    } else if config.queue {
+        format!("hands it in. A builder checks it and puts it on {}", repo.main)
+    } else {
+        format!("runs the checks and puts it on {}", repo.main)
+    };
+    lines.push(format!("4. agent task done {key} \"WHAT CHANGED\"      {goes}"));
+    if minutes > 1.5 && !config.queue && !look_first(task) {
+        let takes = if usual != 0.0 { "takes about" } else { "may take up to" };
+        lines.push(format!("   It {takes} {minutes:.0} min, and several times that while others are landing. Never stop it. Run it in the background if you can."));
+    }
+    lines.extend(end);
+    Ok(lines.join("\n"))
+}
+
+/// How the user wants everything done. Whoever does the work or judges it has to see that, not only the manager.
+fn wishes(book: &Value) -> Vec<String> {
+    if !book.is("always") {
+        return Vec::new();
+    }
+    let first = "The user wants this in ALL work here. It counts above every document of the project. What is only about managers, models or reports is not for you:";
+    std::iter::once(first.to_string()).chain(book.strs("always").iter().map(|each| format!("  - {each}"))).collect()
+}
+
+/// Whether the judge sees it before it is built. A look costs a minute, and a build that is then rejected costs everyone.
+/// What repairs the check is shown right by the check itself, and all others wait for it.
+pub(crate) fn look_first(task: &Value) -> bool {
+    flow(task).look == "first" && !task.is("passed") && !task.is("fault")
+}

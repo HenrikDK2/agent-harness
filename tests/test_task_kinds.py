@@ -355,7 +355,7 @@ class Kinds(TaskCase):
         self.task("add", "A shop on the web", "--as", "plan")
         slot = self.begin(2)
         brief = self.task(cwd=slot, who="w1")
-        for part in ("Add your tasks yourself", "On the list already", "1: An old page"):
+        for part in ("One that uses what another makes", "On the list already", "1: An old page"):
             self.assertIn(part, brief)
         report = 'agent task add "One product can be bought" --as screen'
         self.assertIn("only written down, not added", self.task("done", "2", report, cwd=slot, who="w1", code=1))

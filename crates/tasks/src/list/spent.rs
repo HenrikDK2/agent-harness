@@ -25,14 +25,14 @@ fn seconds(said: &str) -> Option<f64> {
     Some(whole as f64 + found[6].parse::<f64>().ok()?)
 }
 
-fn entry(line: &[u8]) -> Option<(f64, Value)> {
+pub(crate) fn entry(line: &[u8]) -> Option<(f64, Value)> {
     let entry: Value = serde_json::from_slice(line).ok()?;
     Some((seconds(entry.get("timestamp")?.as_str()?)?, entry))
 }
 
-/// Tokens of text beside the commands, counted as four characters to a token. The file is read from its end,
-/// so an old session costs no more than a new one.
-pub fn spent(file: &Path, since: f64) -> io::Result<usize> {
+/// The end of a session file, back to a line older than this time. Read from the end, so an old session costs
+/// no more than a new one.
+pub(crate) fn written_since(file: &Path, since: f64) -> io::Result<Vec<u8>> {
     let notes = File::open(file)?;
     let mut start = notes.metadata()?.len();
     let mut data = Vec::new();
@@ -52,6 +52,12 @@ pub fn spent(file: &Path, since: f64) -> io::Result<usize> {
             }
         }
     }
+    Ok(data)
+}
+
+/// Tokens of text beside the commands, counted as four characters to a token.
+pub fn spent(file: &Path, since: f64) -> io::Result<usize> {
+    let data = written_since(file, since)?;
     let length = |parts: &[Value], only_text: bool| parts.iter().filter(|each| !only_text || each.str("type") == "text").map(|each| each.str("text").chars().count()).sum::<usize>();
     let mut text = 0;
     // What an agent said has its app's word for it, so nothing else (most of a session) is read as JSON.

@@ -1,5 +1,6 @@
 """Any thread can become the manager: what the user wants is in the project, not in a conversation."""
 
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -318,6 +319,58 @@ class Manager(TaskCase):
         said = self.task()
         self.assertNotIn("GOAL", said)
         self.assertIn("Nothing for you to do", said)
+
+    def note(self, **entry):
+        """What the app saves in its session file."""
+        stamp = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        path = Path(self.env["HOME"]) / ".claude/projects/app/session-1.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "a") as notes:
+            notes.write(json.dumps({"timestamp": stamp, **entry}) + "\n")
+
+    def in_a_session(self):
+        self.env.update(CLAUDE_CODE_SESSION_ID="session-1", CODEX_THREAD_ID="", AGENT_ID="")
+
+    def test_the_lead_gets_its_long_texts_again_only_after_a_compaction(self):
+        self.in_a_session()
+        self.task("add", "Fix the door", who="lead")
+        self.task("always", "Use oak", who="lead")
+        whole = ("Did the user write?", "Use oak", "never by its kind")
+        for _ in range(2):  # No session file: whole each time.
+            said = self.task(who="lead")
+            for part in whole:
+                self.assertIn(part, said)
+        self.note(type="user")
+        self.task(who="lead")
+        self.note(type="user", message={"content": 'They wrote "compact_boundary".'})
+        said = self.task(who="lead")
+        for part in whole:
+            self.assertNotIn(part, said)
+        for part in ("All of it again: agent task help", "from the first screen still count", "its whole message the line under it"):
+            self.assertIn(part, said)
+        said = self.task("help", who="lead")
+        self.assertIn("Did the user write?", said)
+        self.assertIn("Use oak", said)
+        self.note(type="system", subtype="compact_boundary")
+        said = self.task(who="lead")
+        for part in whole:
+            self.assertIn(part, said)
+
+    def test_a_judge_gets_its_long_texts_once_and_show_only_what_is_new(self):
+        self.task("add", "Fix the door")
+        self.finish()
+        self.in_a_session()
+        self.note(type="user")
+        self.assertIn("Find EVERY issue", self.task("judge", who="j"))
+        said = self.task("judge", who="j")
+        self.assertIn("Next to judge", said)
+        self.assertNotIn("Find EVERY issue", said)
+        self.assertIn("The user said", said)  # The task itself comes each time.
+        self.assertIn("as your screen showed it", self.task("show", "1", who="j"))
+        self.assertIn("The user said", self.task("show", "1", who="other"))
+        self.note(type="compacted", payload={})
+        self.assertIn("The user said", self.task("show", "1", who="j"))
+        self.assertIn("Find EVERY issue", self.task("judge", who="j"))
 
     def test_standing_wishes_can_be_seen_and_dropped(self):
         self.task("always", "One")
