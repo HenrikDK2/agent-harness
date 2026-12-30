@@ -7,15 +7,15 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::files::{source, unlisted};
-use super::items::{self, history, ignored, inventory, made_by_builds, proven, reflog_only, staged, state, Inventory, Item, Kind};
-use super::{base, ours, path_text, sha, size, tree};
+use super::items::{self, ignored, inventory, proven, reflog_only, state, Inventory, Item, Kind};
+use super::{base, ours, path_text, sha, size};
 use crate::repo::{git, git_fine, git_with, os, text, Fields, Repo};
 use crate::{stop, Args, Result};
 
 /// The groups of the question, in its order, and what each says.
 const GROUPS: [(&str, &str); 8] = [
-    ("users", "Not made by the harness. What they hold is on origin, their own history may not be: remove here?"),
-    ("history", "NOT on origin: this history (what they hold is there, as one commit). Lost with the folder. Not needed? Else: wrap-up save NAME"),
+    ("users", "Not made by the harness. All they hold is on origin: remove here?"),
+    ("history", "NOT on origin: what only git's reflog holds. Lost with the folder. Not needed? Else: wrap-up save COMMIT"),
     ("old-tries", "Old tries and branches of finished tasks, NOT saved: remove, and their content is gone?"),
     ("lost", "NOT on origin and cannot be saved: remove, and it is gone for good?"),
     ("refs", "Snapshots that apps keep in refs, very many, NOT saved, lost with the folder. Not needed? Else: wrap-up save REF"),
@@ -37,7 +37,7 @@ pub struct Entry {
 
 /// What an item held when it was proven or listed: it goes only while that is still so.
 pub struct Seen {
-    tree: String,
+    held: String,
     ignored: Option<Vec<(String, u64)>>,
 }
 
@@ -69,10 +69,7 @@ pub fn answered(book: &Value, entry: &Entry) -> bool {
 fn unseen(repo: &Repo, book: &Value, item: &Item, dir: &Path, list: &BTreeMap<String, (String, String)>) -> Result<Vec<(String, u64)>> {
     let given: Vec<PathBuf> = book.strs("given").iter().map(|name| source(repo, name)).collect();
     let mut found = Vec::new();
-    for (name, bytes) in ignored(repo, dir)? {
-        if item.ours && made_by_builds(dir, &name) {
-            continue;
-        }
+    for (name, bytes) in ignored(repo, dir, item.ours)? {
         let path = dir.join(os(&name)).components().collect::<PathBuf>();
         if !given.iter().any(|kept| path.starts_with(kept) || kept.starts_with(&path)) {
             found.push((name, bytes));
@@ -101,7 +98,7 @@ fn unfinished_copy(book: &Value, item: &Item, dir: &Path) -> bool {
 
 pub fn survey(repo: &Repo, book: &Value, inv: Inventory) -> Result<Survey> {
     let cwd = base(repo);
-    let remote = inv.remote;
+    let (remote, missing) = (inv.remote, inv.missing);
     let mut found = Survey { items: inv.items, sure: Vec::new(), waits: Vec::new(), ask: Vec::new(), stays: Vec::new(), unproven: None, seen: BTreeMap::new(), list: remote.list.clone(), needs: BTreeMap::new() };
     // The ignored files of unfinished tasks' copies, by name: ten copies with one such folder are one line.
     let mut copies: BTreeMap<String, Vec<(usize, PathBuf, u64)>> = BTreeMap::new();
@@ -119,17 +116,18 @@ pub fn survey(repo: &Repo, book: &Value, inv: Inventory) -> Result<Survey> {
             found.ask.push(Entry { group: "refs", name: item.name.clone(), held: item.name.clone(), bytes: 0, note: String::new(), item: None });
             continue;
         }
-        if item.kind == Kind::Main && !proven(repo, item, &remote)? {
+        // A commit that the user named: nothing here to remove.
+        if item.kind == Kind::Ref && item.full.is_empty() {
+            continue;
+        }
+        let proven = proven(item, &missing);
+        if item.kind == Kind::Main && !proven {
             found.unproven = Some(format!("{} holds what origin lacks: agent task wrap-up save", item.name));
         }
         // A tag on what origin has costs nothing to lose and nothing to keep: the list holds it.
-        if item.full.starts_with("refs/tags/") && history(repo, &item.head, &remote)? == 0 {
+        if item.full.starts_with("refs/tags/") && proven {
             continue;
         }
-        // What the user made: its commits, not only what they hold, are lost with the folder.
-        let theirs = !item.ours && (matches!(item.kind, Kind::Branch | Kind::Ref) || matches!(item.kind, Kind::Tree | Kind::Main) && item.full.is_empty());
-        let behind = if theirs { history(repo, &item.head, &remote)? } else { 0 };
-        let behind = (behind > 0).then(|| format!("{behind} commits of history not on origin"));
         let listed = match &item.dir {
             Some(dir) if item.kind == Kind::Main || !item.ours => Some(unseen(repo, book, item, dir, &remote.list)?),
             Some(dir) if unfinished_copy(book, item, dir) => {
@@ -143,9 +141,6 @@ pub fn survey(repo: &Repo, book: &Value, inv: Inventory) -> Result<Survey> {
         };
         // Never removed, or not while its folder stays: only what would be lost is said.
         if item.kind == Kind::Main || here || open.contains(&item.full) && item.kind == Kind::Branch {
-            if let Some(note) = behind {
-                found.ask.push(Entry { group: "history", name: item.name.clone(), held: item.head.clone(), bytes: 0, note, item: None });
-            }
             if item.kind == Kind::Main {
                 for (name, bytes) in listed.into_iter().flatten() {
                     found.ask.push(Entry { group: "ignored", name, held: bytes.to_string(), bytes, note: String::new(), item: None });
@@ -153,10 +148,7 @@ pub fn survey(repo: &Repo, book: &Value, inv: Inventory) -> Result<Survey> {
             }
             continue;
         }
-        let held = &item.held;
-        let proven = proven(repo, item, &remote)?;
-        let tree = tree(repo, held).unwrap_or_else(|_| held.clone());
-        found.seen.insert(at, Seen { tree: tree.clone(), ignored: listed.clone() });
+        found.seen.insert(at, Seen { held: item.held.clone(), ignored: listed.clone() });
         if item.ours && proven {
             found.sure.push(at);
             continue;
@@ -166,13 +158,11 @@ pub fn survey(repo: &Repo, book: &Value, inv: Inventory) -> Result<Survey> {
             (false, true) => "old-tries",
             (false, false) => "lost",
         };
-        let mut notes: Vec<String> = behind.into_iter().collect();
-        if !proven && sha(repo, held)?.is_some() {
-            let against = remote.main.as_deref().filter(|main| sha(repo, main).is_ok_and(|found| found.is_some()));
-            if let Some(main) = against {
-                let files = git(repo.caller, &["diff", "--name-only", &format!("{main}...{held}")], &cwd).unwrap_or_default();
-                notes.push(format!("{} files", files.lines().count()));
-            }
+        let mut notes: Vec<String> = Vec::new();
+        let against = remote.main.as_deref().filter(|main| !proven && !item.held.is_empty() && sha(repo, main).is_ok_and(|found| found.is_some()));
+        if let Some(main) = against {
+            let files = git(repo.caller, &["diff", "--name-only", &format!("{main}...{}", item.held)], &cwd).unwrap_or_default();
+            notes.push(format!("{} files", files.lines().count()));
         }
         let unsaved = listed.filter(|all| !item.ours && !all.is_empty());
         if let Some(all) = unsaved {
@@ -181,7 +171,8 @@ pub fn survey(repo: &Repo, book: &Value, inv: Inventory) -> Result<Survey> {
         }
         let name = if item.kind == Kind::Stash { format!("stash {}", &item.head[..10]) } else { item.name.clone() };
         // A yes is for what is in it and for the commits it has now.
-        found.ask.push(Entry { group, name, held: format!("{tree} {}", item.head), bytes: 0, note: notes.join("; "), item: Some(at) });
+        let left: u64 = item.left.iter().map(|each| each.bytes).sum();
+        found.ask.push(Entry { group, name, held: format!("{} {} {left}", item.held, item.head), bytes: 0, note: notes.join("; "), item: Some(at) });
     }
     let known: Vec<&str> = book["wrapup"]["answered"].as_object().into_iter().flatten().filter_map(|(_, held)| held.as_str()).flat_map(str::split_whitespace).chain(book["wrapup"].strs("gone")).filter(|word| word.len() == 40).collect();
     if let Some((count, newest, some)) = reflog_only(repo, &remote, &known)? {
@@ -217,8 +208,7 @@ fn changed(repo: &Repo, book: &Value, item: &Item, seen: &Seen, list: &BTreeMap<
     if crate::repo::decode(&head.stdout).trim() != item.head {
         return Ok(true);
     }
-    let held = state(repo, item)?;
-    if tree(repo, &held).unwrap_or(held) != seen.tree || staged(repo, item)? != item.staged {
+    if state(repo, book, item)?.0 != seen.held {
         return Ok(true);
     }
     Ok(match &seen.ignored {

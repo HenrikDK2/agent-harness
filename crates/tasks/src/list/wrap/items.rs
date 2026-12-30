@@ -2,7 +2,7 @@
 //! takes it afresh. What is here is read before origin is asked.
 
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -37,10 +37,10 @@ pub struct Item {
     pub task: Option<i64>,
     /// An earlier try, or the branch of a task that is over: not saved.
     pub old: bool,
-    /// The commit that holds all it holds now, unsaved files too. Nothing where there is nothing.
+    /// The commit that origin must have: its head, or with what is not committed on top. Empty: nothing to save.
     pub held: String,
-    /// The tree of what is staged, where that is neither what the commit holds nor what the files hold.
-    pub staged: Option<String>,
+    /// What of it that commit cannot hold.
+    pub left: Vec<Unsaved>,
 }
 
 /// What is not on origin and will not get there.
@@ -61,19 +61,22 @@ pub struct Inventory {
     /// What cannot be saved safely. While one stands, nothing else is looked at.
     pub refused: Vec<String>,
     pub remote: Remote,
+    /// Of what the items hold, the commits that origin lacks.
+    pub missing: BTreeSet<String>,
 }
 
 pub fn inventory(repo: &Repo, book: &Value, url: &str) -> Result<Inventory> {
     let mut items = items(repo, book)?;
     let refused = refuse::all(repo, book, &items, url)?;
     if !refused.is_empty() {
-        return Ok(Inventory { items: Vec::new(), refused, remote: Remote::default() });
+        return Ok(Inventory { items: Vec::new(), refused, remote: Remote::default(), missing: BTreeSet::new() });
     }
-    for item in items.iter_mut().filter(|item| item.kind != Kind::Refs) {
-        item.held = state(repo, item)?;
-        item.staged = staged(repo, item)?;
+    for item in items.iter_mut().filter(|item| item.dir.is_some()) {
+        (item.held, item.left) = state(repo, book, item)?;
     }
-    Ok(Inventory { items, refused, remote: remote(repo)? })
+    let remote = remote(repo)?;
+    let missing = missing(repo, &items.iter().map(|item| item.held.as_str()).collect::<Vec<_>>(), &everything(&remote))?;
+    Ok(Inventory { items, refused, remote, missing })
 }
 
 fn task_of<'a>(book: &'a Value, branch: &str) -> (Option<&'a Value>, bool) {
@@ -90,7 +93,7 @@ fn items(repo: &Repo, book: &Value) -> Result<Vec<Item>> {
     let item = |kind, name: String, ours, dir, full: &str, head: &str| {
         let (task, old) = task_of(book, full);
         let head = if head.bytes().all(|c| c == b'0') { String::new() } else { head.to_string() };
-        Item { kind, name, ours, dir, full: full.to_string(), head, task: task.map(|task| task.id()), old, held: String::new(), staged: None }
+        Item { kind, name, ours, dir, full: full.to_string(), held: head.clone(), head, task: task.map(|task| task.id()), old, left: Vec::new() }
     };
     let mut found = Vec::new();
     let listed = git(caller, &["worktree", "list", "--porcelain", "-z"], &cwd)?;
@@ -106,18 +109,19 @@ fn items(repo: &Repo, book: &Value) -> Result<Vec<Item>> {
         found.push(item(kind, name, ours, Some(dir), branch, head));
     }
     let main = format!("refs/heads/{}", repo.main);
-    let refs = git(caller, &["for-each-ref", "--format=%(refname)%00%(objectname)"], &cwd)?;
+    let refs = git(caller, &["for-each-ref", "--format=%(refname)%00%(objectname)%00%(objecttype)%00%(*objectname)%00%(*objecttype)"], &cwd)?;
     // Refs of git itself, and copies of what a server has.
     let skip = ["refs/remotes/", "refs/replace/", "refs/prefetch/", "refs/bisect/"];
     let space = |full: &str| full.splitn(3, '/').take(2).collect::<Vec<_>>().join("/");
     let other = |full: &str| !full.starts_with("refs/heads/") && !full.starts_with("refs/tags/");
-    let wanted: Vec<(&str, &str)> = refs.lines().filter_map(|line| line.split_once('\0')).filter(|(full, _)| *full != main && *full != "refs/stash" && !skip.iter().any(|start| full.starts_with(start))).collect();
+    let wanted: Vec<Vec<&str>> = refs.lines().map(|line| line.split('\0').collect::<Vec<_>>()).filter(|of| of.len() == 5 && of[0] != main && of[0] != "refs/stash" && !skip.iter().any(|start| of[0].starts_with(start))).collect();
     let mut spaces: BTreeMap<String, usize> = BTreeMap::new();
-    for (full, _) in wanted.iter().filter(|(full, _)| other(full)) {
-        *spaces.entry(space(full)).or_default() += 1;
+    for of in wanted.iter().filter(|of| other(of[0])) {
+        *spaces.entry(space(of[0])).or_default() += 1;
     }
     let asked = book["wrapup"].strs("refs");
-    for (full, head) in wanted {
+    for of in wanted {
+        let (full, head) = (of[0], of[1]);
         if other(full) && spaces[&space(full)] > MANY && !asked.contains(&full) {
             continue;
         }
@@ -125,7 +129,19 @@ fn items(repo: &Repo, book: &Value) -> Result<Vec<Item>> {
             Some(name) => (Kind::Branch, name.to_string()),
             None => (Kind::Ref, full.to_string()),
         };
-        found.push(item(kind, name, full.starts_with("refs/heads/agent-work/"), None, full, head));
+        let mut one = item(kind, name, full.starts_with("refs/heads/agent-work/"), None, full, head);
+        // A tag stands for its commit.
+        one.held = [(of[2], of[1]), (of[4], of[3])].iter().find(|(what, _)| *what == "commit").map_or_else(String::new, |(_, commit)| commit.to_string());
+        if one.held.is_empty() {
+            one.left.push(Unsaved { name: full.to_string(), why: "holds no commit, so it cannot be pushed".into(), bytes: 0 });
+        }
+        found.push(one);
+    }
+    // A commit that the user named.
+    for name in asked.iter().filter(|name| !name.starts_with("refs/")) {
+        if let Some(commit) = sha(repo, name)? {
+            found.push(item(Kind::Ref, commit[..8].to_string(), false, None, "", &commit));
+        }
     }
     for (space, count) in spaces.into_iter().filter(|(_, count)| *count > MANY) {
         found.push(item(Kind::Refs, format!("{space} ({count} refs)"), false, None, "", ""));
@@ -137,16 +153,17 @@ fn items(repo: &Repo, book: &Value) -> Result<Vec<Item>> {
     Ok(found)
 }
 
-pub fn commit(repo: &Repo, tree: &str, parents: &[&str], message: &str) -> Result<String> {
+/// A commit that is the same whenever it is made of the same: so what a save pushed is found again.
+fn dated(repo: &Repo, tree: &str, parent: &str, message: &str, date: &str) -> Result<String> {
     let mut args = vec!["commit-tree", tree, "-m", message];
-    for parent in parents {
+    if !parent.is_empty() {
         args.extend(["-p", parent]);
     }
-    git(repo.caller, &args, &base(repo))
-}
-
-fn empty_tree(repo: &Repo) -> Result<String> {
-    git(repo.caller, &["hash-object", "-t", "tree", "/dev/null"], &base(repo))
+    let made = git_with(repo.caller, &args, &base(repo), &[("GIT_AUTHOR_DATE", date), ("GIT_COMMITTER_DATE", date)], None)?;
+    if !made.status.success() {
+        return stop(format!("git commit-tree failed: {}", decode(&made.stderr).trim()));
+    }
+    Ok(decode(&made.stdout).trim().to_string())
 }
 
 /// A copy of the index of a folder, to work in.
@@ -159,71 +176,45 @@ fn copied(repo: &Repo, dir: &Path) -> Result<Index> {
     Ok(index)
 }
 
-/// The commit that holds all an item holds now: its head, with the unsaved files of its folder.
-pub fn state(repo: &Repo, item: &Item) -> Result<String> {
-    if item.kind == Kind::Stash {
-        return stashed(repo, &item.head);
-    }
-    let Some(dir) = &item.dir else {
-        // A tag or a tree behind a ref has no commit, and stays as it is.
-        return Ok(sha(repo, &item.head)?.unwrap_or_else(|| item.head.clone()));
-    };
+/// What a folder holds: its head, and on top what is not committed, staged first where that is not what the files
+/// hold. Second, what of it may not go up.
+pub fn state(repo: &Repo, book: &Value, item: &Item) -> Result<(String, Vec<Unsaved>)> {
+    let (Some(dir), mut held, mut left) = (&item.dir, item.head.clone(), Vec::new()) else { return Ok((item.held.clone(), Vec::new())) };
     if git(repo.caller, &["status", "--porcelain", "-z", "-uall"], dir)?.is_empty() {
-        return Ok(item.head.clone());
-    }
-    let index = copied(repo, dir)?;
-    index.git(repo, &["add", "-A", "--sparse"], dir, None)?;
-    let tree = index.git(repo, &["write-tree"], dir, None)?;
-    if item.head.is_empty() {
-        return if tree == empty_tree(repo)? { Ok(String::new()) } else { commit(repo, &tree, &[], "unsaved work") };
-    }
-    commit(repo, &tree, &[&item.head], "unsaved work")
-}
-
-/// What is staged may be in neither the commit nor the files: then it is lost when only those are saved.
-pub fn staged(repo: &Repo, item: &Item) -> Result<Option<String>> {
-    let cwd = base(repo);
-    let (before, index) = match (item.kind, &item.dir) {
-        (Kind::Stash, _) => (tree(repo, &format!("{}^1", item.head))?, tree(repo, &format!("{}^2", item.head))?),
-        (_, Some(dir)) => {
-            let before = if item.head.is_empty() { empty_tree(repo)? } else { tree(repo, &item.head)? };
-            // With conflicts there is no such tree, and that is refused.
-            let Ok(index) = copied(repo, dir)?.git(repo, &["write-tree"], dir, None) else { return Ok(None) };
-            (before, index)
+        // A copy of the harness that is on no branch and holds no task: it checks out over that by itself.
+        let slot = dir.file_name().map_or_else(String::new, |name| text(Path::new(name)));
+        let used = book.list("tasks").iter().any(|task| !matches!(task.str("state"), "accepted" | "dropped") && task.text("slot") == slot);
+        if item.ours && item.full.is_empty() && !used {
+            held.clear();
         }
-        _ => return Ok(None),
-    };
-    let held = if item.held.is_empty() { empty_tree(repo)? } else { tree(repo, &item.held)? };
-    if index == before || index == held {
-        return Ok(None);
+        return Ok((held, left));
     }
-    let changed = |from: &str, to: &str| git(repo.caller, &["diff-tree", "-r", "-z", "--name-only", "--no-renames", from, to], &cwd);
-    let staged = changed(&before, &index)?;
-    let later = changed(&index, &held)?;
-    let later: Vec<&str> = later.split('\0').collect();
-    Ok(staged.split('\0').any(|name| !name.is_empty() && later.contains(&name)).then_some(index))
+    let empty = git(repo.caller, &["hash-object", "-t", "tree", "/dev/null"], &base(repo))?;
+    let (before, date) = if held.is_empty() { (empty, "@0 +0000".to_string()) } else { (tree(repo, &held)?, format!("@{} +0000", git(repo.caller, &["log", "-1", "--format=%ct", &held], &base(repo))?)) };
+    let index = copied(repo, dir)?;
+    // With conflicts there is no such tree, and that is refused.
+    let staged = index.git(repo, &["write-tree"], dir, None).ok();
+    index.git(repo, &["add", "-A", "--sparse"], dir, None)?;
+    let files = index.git(repo, &["write-tree"], dir, None)?;
+    let of = item.task.map_or_else(String::new, |id| format!(" of task {id}"));
+    let mut top = before.clone();
+    for (found, what) in [(staged.filter(|staged| *staged != files), "Staged, and not what the files hold"), (Some(files.clone()), "Unsaved work")] {
+        let Some(found) = found else { continue };
+        let wanted = clean_tree(repo, &before, &found, &item.name, &mut left)?;
+        if wanted != top {
+            held = dated(repo, &wanted, &held, &format!("{what}{of}"), &date)?;
+            top = wanted;
+        }
+    }
+    left.sort_by(|one: &Unsaved, other| one.name.cmp(&other.name));
+    left.dedup_by(|one, other| one.name == other.name);
+    Ok((held, left))
 }
 
-/// A stash keeps new files apart, in a third parent.
-fn stashed(repo: &Repo, stash: &str) -> Result<String> {
+/// `found` without what may not go up, told in `left`. `before`: what its commit holds.
+fn clean_tree(repo: &Repo, before: &str, found: &str, name: &str, left: &mut Vec<Unsaved>) -> Result<String> {
     let cwd = base(repo);
-    let Some(new) = sha(repo, &format!("{stash}^3"))? else { return Ok(stash.to_string()) };
-    let index = Index::new(repo);
-    index.git(repo, &["read-tree", &format!("{stash}^{{tree}}")], &cwd, None)?;
-    let files = git(repo.caller, &["ls-tree", "-r", "-z", "--full-tree", &new], &cwd)?;
-    index.git(repo, &["update-index", "-z", "--index-info"], &cwd, Some(os(&files).as_encoded_bytes()))?;
-    let tree = index.git(repo, &["write-tree"], &cwd, None)?;
-    commit(repo, &tree, &[&format!("{stash}^1")], "stash")
-}
-
-/// The tree of `commit`, without what may not go up, told in `left`. `since`: what origin has already.
-pub fn clean_tree(repo: &Repo, since: Option<&str>, commit: &str, name: &str, left: &mut Vec<Unsaved>) -> Result<String> {
-    let cwd = base(repo);
-    let before = match since {
-        Some(since) => since.to_string(),
-        None => empty_tree(repo)?,
-    };
-    let diff = git(repo.caller, &["diff-tree", "-r", "-z", "--no-renames", "--ignore-submodules=none", &before, commit], &cwd)?;
+    let diff = git(repo.caller, &["diff-tree", "-r", "-z", "--no-renames", "--ignore-submodules=none", before, found], &cwd)?;
     // Each change: ":OLD NEW OLDSHA NEWSHA X", then the path.
     let changes: Vec<(Vec<&str>, &str)> = diff
         .split('\0')
@@ -232,10 +223,10 @@ pub fn clean_tree(repo: &Repo, since: Option<&str>, commit: &str, name: &str, le
         .filter_map(|pair| Some((pair.first()?.strip_prefix(':')?.split(' ').collect(), *pair.get(1)?)))
         .collect();
     let new: Vec<&str> = changes.iter().filter(|(was, _)| was[1] != "000000" && was[1] != "160000").map(|(was, _)| was[3]).collect();
-    let found = blobs(repo, &new)?;
-    let mut drop = Vec::new();
+    let new = blobs(repo, &new)?;
+    let mut back = String::new();
     for (was, path) in &changes {
-        let Some(blob) = found.get(was[3]) else { continue };
+        let Some(blob) = new.get(was[3]) else { continue };
         let why = if blob.bytes > BIG {
             "over 100 MB, which the hosts refuse"
         } else if blob.secret || secret_name(path) {
@@ -244,20 +235,16 @@ pub fn clean_tree(repo: &Repo, since: Option<&str>, commit: &str, name: &str, le
             continue;
         };
         left.push(Unsaved { name: format!("{name}: {path}"), why: why.into(), bytes: blob.bytes });
-        drop.push((was.clone(), *path));
+        back.push_str(&match was[0] {
+            "000000" => format!("0 {}\t{path}\0", "0".repeat(40)),
+            mode => format!("{mode} {}\t{path}\0", was[2]),
+        });
     }
-    if drop.is_empty() {
-        return tree(repo, commit);
+    if back.is_empty() {
+        return Ok(found.to_string());
     }
     let index = Index::new(repo);
-    index.git(repo, &["read-tree", commit], &cwd, None)?;
-    let back: String = drop
-        .iter()
-        .map(|(was, path)| match was[0] {
-            ":000000" | "000000" => format!("0 {}\t{path}\0", "0".repeat(40)),
-            mode => format!("{} {}\t{path}\0", mode.trim_start_matches(':'), was[2]),
-        })
-        .collect();
+    index.git(repo, &["read-tree", found], &cwd, None)?;
     index.git(repo, &["update-index", "-z", "--index-info"], &cwd, Some(os(&back).as_encoded_bytes()))?;
     index.git(repo, &["write-tree"], &cwd, None)
 }
@@ -274,14 +261,6 @@ pub struct Remote {
     pub tags: Vec<String>,
     /// The files of the saved list: name, mode and content.
     pub list: BTreeMap<String, (String, String)>,
-}
-
-impl Remote {
-    /// Every commit that a branch of origin has.
-    pub fn heads(&self) -> Vec<&str> {
-        let saved = self.saved.iter().filter(|(name, _)| *name != LIST).map(|(_, commit)| commit);
-        self.main.iter().chain(&self.others).chain(saved).map(String::as_str).collect()
-    }
 }
 
 /// Takes nothing away here, whatever the user's settings say: no tag, and no copy of a branch that origin has no more.
@@ -319,83 +298,24 @@ pub fn remote(repo: &Repo) -> Result<Remote> {
     Ok(found)
 }
 
-/// Whether all that this commit brings is in one of those. One git merges them all: one each is too slow where there are many.
-pub fn within_any(repo: &Repo, commit: &str, others: &[&str]) -> Result<bool> {
-    if others.is_empty() {
-        return Ok(false);
+/// Of these commits and their history, what none of `has` holds.
+pub fn missing(repo: &Repo, commits: &[&str], has: &[&str]) -> Result<BTreeSet<String>> {
+    let given: String = commits.iter().filter(|commit| !commit.is_empty()).map(|commit| format!("{commit}\n")).collect();
+    if given.is_empty() {
+        return Ok(BTreeSet::new());
     }
-    let cwd = base(repo);
-    // Nothing of its own: it is in one's history.
-    if git(repo.caller, &[&["rev-list", "--max-count=1", commit, "--not"][..], others].concat(), &cwd)?.is_empty() {
-        return Ok(true);
+    let given: String = has.iter().map(|commit| format!("^{commit}\n")).chain([given]).collect();
+    let found = git_with(repo.caller, &["rev-list", "--ignore-missing", "--stdin"], &base(repo), &[], Some(given.as_bytes()))?;
+    if !found.status.success() {
+        return stop(format!("git rev-list failed: {}", decode(&found.stderr).trim()));
     }
-    let found = git(repo.caller, &[&["log", "--no-walk=unsorted", "--format=%H %T", "--ignore-missing"][..], others].concat(), &cwd)?;
-    let each: Vec<(&str, &str)> = found.lines().filter_map(|line| line.split_once(' ')).collect();
-    let own = tree(repo, commit)?;
-    if each.iter().any(|(_, tree)| *tree == own) {
-        return Ok(true);
-    }
-    let pairs: String = each.iter().map(|(other, _)| format!("{other} {commit}\n")).collect();
-    let merged = git_with(repo.caller, &["merge-tree", "--write-tree", "--stdin", "-Xno-renames", "--allow-unrelated-histories", "--no-messages", "--name-only"], &cwd, &[], Some(pairs.as_bytes()))?;
-    // Each answer: whether it merged, the tree, the files in conflict, an empty part. No rename search: it is slow
-    // where trees differ much, and what is there is there under the same name.
-    let said = decode(&merged.stdout);
-    let mut parts = said.split('\0');
-    for (_, tree) in &each {
-        if (parts.next(), parts.next()) == (Some("1"), Some(*tree)) {
-            return Ok(true);
-        }
-        parts.by_ref().find(|part| part.is_empty());
-    }
-    Ok(false)
+    Ok(decode(&found.stdout).lines().map(str::to_string).collect())
 }
 
-/// Proven: main on origin or one of the saved branches there has all of it.
-pub fn on_origin(repo: &Repo, commit: &str, remote: &Remote) -> Result<bool> {
-    if sha(repo, commit)?.is_none() {
-        return Ok(false);
-    }
-    within_any(repo, commit, &remote.heads())
-}
-
-/// Whether a commit in the history of these has exactly this tree.
-pub fn holds_tree(repo: &Repo, tips: &[&str], tree: &str) -> Result<bool> {
-    let found = git(repo.caller, &[&["log", "--ignore-missing", "--format=%T"][..], tips].concat(), &base(repo))?;
-    Ok(found.lines().any(|line| line == tree))
-}
-
-/// Whether origin has all of an item: what it holds, and what is staged. The main checkout stays, so what can never go
-/// up is not looked for there.
-pub fn proven(repo: &Repo, item: &Item, remote: &Remote) -> Result<bool> {
-    let (mut held, mut staged) = (item.held.clone(), item.staged.clone());
-    if held.is_empty() {
-        return Ok(true);
-    }
-    if item.kind == Kind::Main {
-        let since = remote.main.as_deref().filter(|main| sha(repo, main).is_ok_and(|found| found.is_some()));
-        let wanted = clean_tree(repo, since, &held, &item.name, &mut Vec::new())?;
-        if wanted != tree(repo, &held)? {
-            held = commit(repo, &wanted, sha(repo, &item.head)?.as_deref().as_slice(), "what may go up")?;
-        }
-        if let Some(index) = &item.staged {
-            let index = commit(repo, index, &[], "staged")?;
-            staged = Some(clean_tree(repo, since, &index, &item.name, &mut Vec::new())?);
-        }
-    }
-    Ok(on_origin(repo, &held, remote)? && match &staged {
-        // As a tree of its own: a merge would take it for the file.
-        Some(staged) => holds_tree(repo, &remote.heads(), staged)?,
-        None => true,
-    })
-}
-
-/// How many commits of this one origin has in no branch or tag.
-pub fn history(repo: &Repo, head: &str, remote: &Remote) -> Result<u64> {
-    if sha(repo, head)?.is_none() {
-        return Ok(0);
-    }
-    let count = git(repo.caller, &[&["rev-list", "--count", "--ignore-missing", head, "--not"][..], &everything(remote)].concat(), &base(repo))?;
-    Ok(count.parse().unwrap_or(0))
+/// The one question of a proof: whether origin has all that an item holds. The main checkout stays, so what can never
+/// go up is not counted there.
+pub fn proven(item: &Item, missing: &BTreeSet<String>) -> bool {
+    (item.kind == Kind::Main || item.left.is_empty()) && !missing.contains(&item.held)
 }
 
 /// Every commit that origin names.
@@ -428,13 +348,14 @@ pub fn weight(path: &Path) -> u64 {
 }
 
 /// A folder that a build tool makes and can make again: the same ones that `done` knows, without what only looks alike.
-pub fn made_by_builds(dir: &Path, name: &str) -> bool {
+fn made_by_builds(dir: &Path, name: &str) -> bool {
     let folder = dir.join(os(name));
     name.ends_with('/') && (folder.file_name().is_some_and(|last| last == "__pycache__" || last == "node_modules") || folder.join("CACHEDIR.TAG").is_file())
 }
 
-/// What git ignores in a folder, whole folders as one, with their sizes.
-pub fn ignored(repo: &Repo, dir: &Path) -> Result<Vec<(String, u64)>> {
+/// What git ignores in a folder, whole folders as one, with their sizes. `ours`: a copy of the harness, where what
+/// builds make again is not looked at: it is most of what there is.
+pub fn ignored(repo: &Repo, dir: &Path, ours: bool) -> Result<Vec<(String, u64)>> {
     let found = git(repo.caller, &["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"], dir)?;
-    Ok(found.split('\0').filter(|name| !name.is_empty()).map(|name| (name.to_string(), weight(&dir.join(os(name))))).collect())
+    Ok(found.split('\0').filter(|name| !name.is_empty() && !(ours && made_by_builds(dir, name))).map(|name| (name.to_string(), weight(&dir.join(os(name))))).collect())
 }

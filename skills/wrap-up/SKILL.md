@@ -23,7 +23,7 @@ Done work lands. Half a feature already in main that shows or breaks something i
 
 ## 4. Save
 
-`agent task wrap-up save [PATH|BRANCH|COMMIT...] [--from "WHERE"]`. PATH: what a clone lacks and nobody can make again, such as evidence, ignored files, and what we made outside the project. BRANCH or COMMIT: goes up with its whole history. --from: where the rest is fetched from. Unsure whether it is needed? Save it, and say so. What it cannot save safely it refuses, one line each, and pushes nothing: settle each as the line says. A change that may be the user's own (a half merge, a hidden edit) you ask about first.
+`agent task wrap-up save [PATH|BRANCH|COMMIT...] [--from "WHERE"]`. Every branch, tag and stash goes up as it is, with its history; what is not committed is a commit on top. PATH: what a clone lacks and nobody can make again, such as evidence, ignored files, and what we made outside the project. BRANCH or COMMIT: also one that only git's log or an app's refs still hold. --from: where the rest is fetched from. Unsure whether it is needed? Save it, and say so. A branch whose new commits hold a secret or a file the host refuses stays here, and the line names commit and file: never rewrite it, ask. What it cannot save safely it refuses, one line each, and pushes nothing: settle each as the line says. A change that may be the user's own (a half merge, a hidden edit) you ask about first.
 
 ## 5. Clean
 

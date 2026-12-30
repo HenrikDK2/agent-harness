@@ -73,13 +73,13 @@ pub fn all(repo: &Repo, book: &Value, items: &[Item], url: &str) -> Result<Vec<S
     }
 
     // A tag that restores to nothing.
-    let tags = git(repo.caller, &["for-each-ref", "--format=%(refname) %(objecttype) %(objectname)", "refs/tags"], &cwd)?;
-    for line in tags.lines() {
-        let mut words = line.split(' ');
-        let (name, kind, at) = (words.next().unwrap_or_default(), words.next().unwrap_or_default(), words.next().unwrap_or_default());
-        if sha(repo, at)?.is_none() {
+    // All in one call: there may be thousands.
+    let tags = git(repo.caller, &["for-each-ref", "--format=%(refname)%00%(objecttype)%00%(*objecttype)%00%(contents)%01", "refs/tags"], &cwd)?;
+    for tag in tags.split('\u{1}') {
+        let [name, kind, under, message] = tag.trim_start_matches('\n').splitn(4, '\0').collect::<Vec<_>>()[..] else { continue };
+        if kind != "commit" && under != "commit" {
             found.push(format!("{name}: a tag of a tree or a file, which cannot be saved. Delete it: git update-ref -d {name}"));
-        } else if kind == "tag" && secret_text(git(repo.caller, &["cat-file", "tag", at], &cwd)?.as_bytes()) {
+        } else if kind == "tag" && secret_text(message.as_bytes()) {
             found.push(format!("{name}: its message looks like a secret. Make the tag again without it"));
         }
     }
@@ -183,7 +183,7 @@ fn large(repo: &Repo, folders: &[&Item], url: &str, found: &mut Vec<String>) -> 
     let origin = folder(repo, url);
     let lost: BTreeSet<&str> = small.iter().filter(|(sum, _)| read.get(sum).and_then(|blob| blob.large.as_ref()).is_some_and(|large| !holds_large(origin.as_deref(), large))).map(|(_, path)| path.as_str()).collect();
     if let Some(first) = lost.first() {
-        let how = if origin.is_some() { "git lfs push origin --all" } else { "a hosted origin cannot be looked into: keep this folder" };
+        let how = if origin.is_some() { "git lfs push origin --all" } else { "wrap-up cannot look into a hosted origin: upload them (git lfs push origin --all), check there that they are, then delete the folder yourself; wrap-up will not call it ready" };
         found.push(format!("{} files of git LFS ({first}): origin does not show their content. {how}", lost.len()));
     }
     Ok(())

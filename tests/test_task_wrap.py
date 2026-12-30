@@ -100,7 +100,7 @@ class WrapTests(WrapCase):
         self.assertNotIn("key.pem", self.git("ls-tree", "-r", "--name-only", mine, cwd=self.origin))
         self.assertNotIn("unfinished/x-app", " ".join(self.heads()))
         self.assertIn("Paint the door", self.shown("unfinished/list", "tasks.json"))
-        self.assertIn("needs paint", self.git("log", "-1", "--format=%B", task, cwd=self.origin))
+        self.assertIn("needs paint", self.shown("unfinished/list", "tasks.json"))
         self.assertEqual(self.git("rev-list", "--count", f"main..{task}", cwd=self.origin).strip(), "1")  # One commit.
 
         said = self.wrap("clean")
@@ -397,6 +397,40 @@ class WrapLossTests(WrapCase):
         self.assertFalse(tree.exists() or slot.exists())
         self.assertIn("+late", self.git("log", "--all", "--format=", "-p", "--", "late.txt", cwd=self.origin))
 
+    def test_only_what_origin_lacks_goes_up_and_no_secret_that_was_never_committed(self):
+        self.task("add", "Paint the door")
+        slot = self.begin(1, "w1")
+        self.write("door.txt", "a whole door\n", slot)
+        self.task("done", "1", "Painted it", cwd=slot, who="w1")  # Landed as one new commit: the copy keeps its own.
+        tree = self.repo.parent / "its tree"
+        self.git("worktree", "add", "-q", "-b", "feature", str(tree))
+        self.write("work.txt", "mine\n", tree)
+        self.write("key.pem", "not to be pushed\n", tree)
+        # A tag of somebody else, whose object is not here.
+        other = self.repo.parent / "elsewhere"
+        self.git("clone", "-q", str(self.origin), str(other))
+        self.git("tag", "-a", "theirs", "-m", "theirs", cwd=other)
+        self.git("push", "-q", "origin", "theirs", cwd=other)
+        self.wrap("wrap it all up")
+        self.assertIn("its tree: key.pem: looks like a secret", self.wrap("save"))
+        self.assertEqual(sorted(self.heads()), ["main", "unfinished/list", "unfinished/x-feature"])
+        self.assertNotIn("key.pem", self.git("ls-tree", "-r", "--name-only", "unfinished/x-feature", cwd=self.origin))
+        said = self.wrap("clean")
+        self.assertIn("its tree", said.split("[lost]")[1])
+        self.assertFalse(slot.exists())
+        self.assertEqual((tree / "key.pem").read_text(), "not to be pushed\n")
+
+    def test_every_tag_of_a_tree_and_every_secret_in_a_tag_message_is_refused(self):
+        self.git("tag", "-a", "a1", "-m", "fine\n\nin two parts")
+        self.git("tag", "b-tree", "HEAD^{tree}")
+        self.git("tag", "-a", "c-tree", "-m", "a tree", "HEAD^{tree}")
+        self.git("tag", "-a", "d-key", "-m", "use ghp_" + "a1B2" * 9)
+        self.wrap("wrap it all up")
+        said = self.wrap("save", code=1)
+        for name in ("refs/tags/b-tree: a tag of a tree", "refs/tags/c-tree: a tag of a tree", "refs/tags/d-key: its message looks like a secret"):
+            self.assertIn(name, said)
+        self.assertNotIn("a1: ", said)
+
     def test_the_proof_builds_beside_the_caches_and_clears_what_a_killed_one_left(self):
         where = self.repo.parent / "built in"
         check = self.repo / "check.sh"
@@ -444,7 +478,7 @@ class WrapLossTests(WrapCase):
         self.task(cwd=again)
         self.assertEqual(json.loads((again / ".git/agent/tasks.json").read_text())["tasks"][0]["state"], "open")
 
-    def test_the_history_of_the_users_branches_is_counted_and_goes_up_when_named(self):
+    def test_the_users_branches_go_up_with_their_history_and_one_that_held_a_secret_is_refused(self):
         for branch in ("feature", "leaky", "standing"):
             self.git("checkout", "-q", "-b", branch, "main")
             for step in ("one", "two"):
@@ -460,26 +494,22 @@ class WrapLossTests(WrapCase):
         self.git("checkout", "-q", "standing")
         tip = self.git("rev-parse", "feature").strip()
         self.wrap("wrap it all up")
-        self.wrap("save")
+        said = self.wrap("save")
+        self.assertRegex(said, r"leaky: key\.pem: in commit \w{8}: looks like a secret")
+        self.assertEqual(self.heads()["unfinished/x-feature"], tip)
+        self.assertIn("unfinished/x-standing", self.heads())
+        self.assertNotIn("unfinished/x-leaky", self.heads())
         said = self.wrap("clean")
-        self.assertIn("feature: 2 commits of history not on origin", said)
-        self.assertIn("[history]", said)
-        self.assertIn("standing: 2 commits of history not on origin", said)
-        said = self.wrap("save", "feature", "refs/heads/leaky")
-        self.assertIn("refs/heads/leaky: key.pem: in its history: looks like a secret", said)
-        self.assertEqual(self.heads()["unfinished/kept-feature"], tip)
-        self.assertNotIn("unfinished/kept-leaky", self.heads())
-        said = self.wrap("clean")
-        self.assertNotIn("feature: 2 commits", said)
-        self.assertIn("leaky: 4 commits", said)
+        self.assertNotIn("[history]", said)
+        self.assertIn("leaky: ", said.split("[lost]")[1])
         # More on the branch, and then other history: each time on top, nothing forced.
         self.git("config", "receive.denyNonFastForwards", "true", cwd=self.origin)
         self.git("branch", "-f", "feature", "main")
         other = self.git("commit-tree", "main^{tree}", "-p", "main", "-m", "other").strip()
         self.git("branch", "-f", "feature", other)
         self.wrap("save")
-        self.git("merge-base", "--is-ancestor", tip, "unfinished/kept-feature", cwd=self.origin)
-        self.git("merge-base", "--is-ancestor", other, "unfinished/kept-feature", cwd=self.origin)
+        self.git("merge-base", "--is-ancestor", tip, "unfinished/x-feature", cwd=self.origin)
+        self.git("merge-base", "--is-ancestor", other, "unfinished/x-feature", cwd=self.origin)
 
     def test_a_branch_that_others_put_work_on_is_not_deleted(self):
         self.task("add", "Paint the door")

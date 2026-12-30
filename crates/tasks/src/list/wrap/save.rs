@@ -7,9 +7,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::files::{self, blobs, in_list, secret_name, secret_text, source, under};
-use super::items::{self, clean_tree, commit, everything, holds_tree, inventory, proven, Item, Kind, Remote, Unsaved};
+use super::items::{self, everything, inventory, Item, Kind, Remote, Unsaved};
 use super::{ancestor, base, folder, origin, ours, path_text, sha, talk, tree, Origin, BIG, LIST};
-use crate::repo::{decode, failures, git, git_with, os, short, text, Fields, Repo, CONFIG};
+use crate::repo::{decode, git, git_with, os, short, text, Fields, Repo, CONFIG};
 use crate::{stop, Args, Result};
 
 fn slug(words: &str, long: usize) -> String {
@@ -39,28 +39,6 @@ fn branch_of(repo: &Repo, book: &Value, item: &Item, private: bool) -> Result<St
     })
 }
 
-/// What the next one needs to know of a task. Where others may read it, the user's words stay out of it.
-fn message(book: &Value, item: &Item, private: bool) -> String {
-    let plain = item.task.map_or_else(|| "Unfinished work".into(), |id| format!("Unfinished task {id}"));
-    if !private {
-        return plain;
-    }
-    let Some(task) = item.task.and_then(|id| book.list("tasks").iter().find(|task| task.id() == id)) else {
-        return format!("Unfinished work: {}", item.name);
-    };
-    let mut said = format!("Unfinished task {}: {}", task.id(), short(&task.strs("words").join(" / "), 500));
-    if task.is("brief") {
-        said.push_str(&format!("\n\nWhat is missing and how to go on:\n{}", task.str("brief")));
-    }
-    if let Some(why) = failures(task).last() {
-        said.push_str(&format!("\n\nThe last try: {}", short(why, 1000)));
-    }
-    if secret_text(said.as_bytes()) {
-        return plain;
-    }
-    said
-}
-
 /// No setting of the user adds anything to a push: what goes up is what is named.
 pub const PUSH: [&str; 9] = ["-c", "push.followTags=false", "-c", "remote.origin.mirror=false", "push", "-q", "--no-follow-tags", "--no-recurse-submodules", "origin"];
 
@@ -79,28 +57,40 @@ fn push(repo: &Repo, what: &str, to: &str, failed: &mut Vec<String>) -> Result<b
     Ok(run.status.success())
 }
 
-/// What a push of these commits would take up that may not: every name in every one of them, also what a later one
-/// removed, and what their messages say.
-fn unpushable(repo: &Repo, range: &[&str], of: &str, why: &str, url: &str) -> Result<Vec<Unsaved>> {
+/// What a push would take up that may not: every name in every commit that is new there, also what a later one
+/// removed, and what their messages say. `range`: revisions, `^` for what origin has.
+fn unpushable(repo: &Repo, range: &[String], of: &str, why: &str, url: &str) -> Result<Vec<Unsaved>> {
     let cwd = base(repo);
-    let log = |how: &[&str]| git(repo.caller, &[&["log", "--ignore-missing"][..], how, range].concat(), &cwd);
-    let listed = log(&["-z", "--raw", "--no-abbrev", "--no-renames", "--root", "--diff-merges=separate", "--format="])?;
+    let given: String = range.iter().map(|each| format!("{each}\n")).collect();
+    let log = |how: &[&str]| -> Result<String> {
+        let args = [&["log", "--ignore-missing", "-z"][..], how, &["--stdin"]].concat();
+        let found = git_with(repo.caller, &args, &cwd, &[], Some(given.as_bytes()))?;
+        if !found.status.success() {
+            return stop(format!("git log failed: {}", decode(&found.stderr).trim()));
+        }
+        Ok(decode(&found.stdout))
+    };
+    let listed = log(&["--raw", "--no-abbrev", "--no-renames", "--root", "--diff-merges=separate", "--format=%x01%H"])?;
     let mut parts = listed.split('\0');
-    let mut named: BTreeSet<(&str, &str)> = BTreeSet::new();
-    // Each: ":OLD NEW OLDSHA NEWSHA X", then the path.
-    while let Some(part) = parts.next() {
+    let (mut named, mut commit) = (BTreeMap::new(), "");
+    // Each: ":OLD NEW OLDSHA NEWSHA X", then the path; before those of a commit, its name.
+    while let Some(mut part) = parts.next() {
+        if let Some((_, rest)) = part.split_once('\u{1}') {
+            (commit, part) = rest.split_at(rest.len().min(8));
+            part = part.trim_start_matches(|c: char| c != ':');
+        }
         let Some(change) = part.trim_start().strip_prefix(':') else { continue };
         let words: Vec<&str> = change.split(' ').collect();
         if let (Some(path), [_, mode, _, sum, ..]) = (parts.next(), &words[..]) {
             if *mode != "000000" && *mode != "160000" {
-                named.insert((path, sum));
+                named.insert((path, *sum), commit);
             }
         }
     }
-    let found = blobs(repo, &named.iter().map(|(_, sum)| *sum).collect::<Vec<_>>())?;
+    let found = blobs(repo, &named.keys().map(|(_, sum)| *sum).collect::<Vec<_>>())?;
     let origin = folder(repo, url);
     let mut bad = Vec::new();
-    for (path, sum) in named {
+    for ((path, sum), commit) in named {
         let Some(blob) = found.get(sum) else { continue };
         let what = if blob.bytes > BIG {
             "over 100 MB"
@@ -111,10 +101,11 @@ fn unpushable(repo: &Repo, range: &[&str], of: &str, why: &str, url: &str) -> Re
         } else {
             continue;
         };
-        bad.push(Unsaved { name: format!("{of}{path}"), why: format!("{why}: {what}"), bytes: blob.bytes });
+        bad.push(Unsaved { name: format!("{of}{path}"), why: format!("{why} {commit}: {what}"), bytes: blob.bytes });
     }
-    if secret_text(log(&["--format=%B"])?.as_bytes()) {
-        bad.push(Unsaved { name: format!("{of}a commit message"), why: format!("{why}: looks like a secret"), bytes: 0 });
+    for said in log(&["--format=%h%n%B"])?.split('\0').filter(|said| secret_text(said.as_bytes())) {
+        let commit = said.lines().next().unwrap_or_default();
+        bad.push(Unsaved { name: format!("{of}a commit message"), why: format!("{why} {commit}: looks like a secret"), bytes: 0 });
     }
     Ok(bad)
 }
@@ -133,8 +124,9 @@ fn push_main(repo: &Repo, remote: &Remote, url: &str, failed: &mut Vec<String>) 
         }
         None => String::new(),
     };
-    let range = if since.is_empty() { here.clone() } else { format!("{since}..{here}") };
-    let bad = unpushable(repo, &[&range], "", &format!("in a commit of {} that origin lacks", repo.main), url)?;
+    let mut range = vec![here.clone()];
+    range.extend((!since.is_empty()).then(|| format!("^{since}")));
+    let bad = unpushable(repo, &range, "", &format!("in a commit of {} that origin lacks,", repo.main), url)?;
     if !bad.is_empty() {
         let lines: Vec<String> = bad.iter().map(Unsaved::line).collect();
         return stop(format!("Not done, {} cannot be pushed:\n  {}\nTell the user. The commits that hold these must not go up; only they can decide what happens to them.", repo.main, lines.join("\n  ")));
@@ -143,65 +135,22 @@ fn push_main(repo: &Repo, remote: &Remote, url: &str, failed: &mut Vec<String>) 
     Ok(())
 }
 
-/// A branch, ref or commit that the user named goes up as it is, with all its history, as `unfinished/kept-NAME`. That
-/// branch and what it holds now, or nothing where origin has the history already or it may not go.
-fn push_history(repo: &Repo, full: &str, remote: &Remote, to: &Origin, left: &mut Vec<Unsaved>, failed: &mut Vec<String>) -> Result<Option<(String, String)>> {
-    let Some(head) = sha(repo, full)? else {
-        left.push(Unsaved { name: full.to_string(), why: "holds no commit, so it cannot be pushed".into(), bytes: 0 });
-        return Ok(None);
-    };
-    let short_name = full.trim_start_matches("refs/").trim_start_matches("heads/");
-    let name = match () {
-        _ if !to.private => coded(repo, full)?,
-        _ if full.len() == 40 && !full.contains('/') => full[..8].to_string(),
-        _ => slug(short_name, 100),
-    };
-    let name = format!("unfinished/kept-{name}");
-    let there = remote.saved.get(&name).filter(|there| sha(repo, there).is_ok_and(|found| found.is_some()));
-    if let Some(there) = there {
-        if ancestor(repo, &head, there)? {
-            return Ok(Some((name, there.clone())));
-        }
-    } else if items::history(repo, &head, remote)? == 0 {
-        return Ok(None);
-    }
-    let bad = unpushable(repo, &[&[head.as_str(), "--not"][..], &everything(remote)].concat(), &format!("{full}: "), "in its history", &to.url)?;
-    if !bad.is_empty() {
-        left.extend(bad);
-        return Ok(None);
-    }
+/// `new` goes to the branch `name`. Where it does not go on from what is there, it goes under a commit on top of that.
+fn send(repo: &Repo, name: &str, new: &str, remote: &Remote, failed: &mut Vec<String>) -> Result<Option<String>> {
+    let there = remote.saved.get(name).filter(|there| sha(repo, there).is_ok_and(|found| found.is_some()));
     let new = match there {
-        Some(there) if !ancestor(repo, there, &head)? => {
-            let of = if to.private { format!("History of {full}") } else { "History".into() };
-            commit(repo, &tree(repo, &head)?, &[there, &head], &of)?
-        }
-        _ => head,
+        Some(there) if !ancestor(repo, there, new)? => commit(repo, &tree(repo, new)?, &[there, new], "On top of what was here")?,
+        _ => new.to_string(),
     };
-    Ok(push(repo, &new, &name, failed)?.then_some((name, new)))
+    Ok(push(repo, &new, name, failed)?.then_some(new))
 }
 
-/// One branch: a commit with this tree on top of what is there, or on main where nothing is. `staged`: a commit with
-/// what was staged and is in no file.
-fn put(repo: &Repo, name: &str, wanted: &str, since: Option<&str>, staged: Option<&str>, message: &str, remote: &Remote, failed: &mut Vec<String>) -> Result<Option<String>> {
-    let there = remote.saved.get(name).filter(|there| sha(repo, there).is_ok_and(|found| found.is_some())).map(String::as_str);
-    let mut parents = Vec::new();
-    parents.extend(there);
-    match (there, since) {
-        (Some(there), Some(since)) if ancestor(repo, since, there)? => {}
-        _ => parents.extend(since),
+fn commit(repo: &Repo, tree: &str, parents: &[&str], message: &str) -> Result<String> {
+    let mut args = vec!["commit-tree", tree, "-m", message];
+    for parent in parents {
+        args.extend(["-p", parent]);
     }
-    if let Some(there) = there {
-        let held = match staged {
-            Some(staged) => holds_tree(repo, &[there], &tree(repo, staged)?)?,
-            None => true,
-        };
-        if held && tree(repo, there)? == wanted {
-            return Ok(Some(there.to_string())); // Nothing changed: nothing to push.
-        }
-    }
-    parents.extend(staged);
-    let new = commit(repo, wanted, &parents, message)?;
-    Ok(push(repo, &new, name, failed)?.then_some(new))
+    git(repo.caller, &args, &base(repo))
 }
 
 /// Every file under `.git/agent` that the list names, and what it needs to be read.
@@ -355,7 +304,7 @@ fn list_tree(repo: &Repo, book: &Value, found: &Origin, remote: &Remote, left: &
         }
     }
     all["tags"] = lines.into();
-    let mut readme = String::from("What a clone lacks: the list of `agent task` (tasks.json), what it names (home/, under .git/agent), files of the project that git does not hold (files/) and from outside it (outside/), and annotated tags (tags/).\n`agent task` in a clone takes this over by itself. Unfinished work is on the branches `unfinished/ID-name`; a branch saved with its history is `unfinished/kept-name`.\n");
+    let mut readme = String::from("What a clone lacks: the list of `agent task` (tasks.json), what it names (home/, under .git/agent), files of the project that git does not hold (files/) and from outside it (outside/), and annotated tags (tags/).\n`agent task` in a clone takes this over by itself. Unfinished work is on the branches `unfinished/ID-name` (of a task) and `unfinished/x-name`: each with its own history, what was not committed as a commit on top. A stash is one too: `git stash apply origin/unfinished/x-stash-...`.\n");
     for from in book["wrapup"].strs("from") {
         readme.push_str(&format!("\nWhere the rest is fetched from: {from}"));
     }
@@ -429,65 +378,46 @@ pub fn save(repo: &Repo, args: &Args, words: &[String]) -> Result<()> {
     }
     let mut failed = Vec::new();
     push_main(repo, &inv.remote, &found.url, &mut failed)?;
-    let mut remote = items::remote(repo)?;
+    let remote = items::remote(repo)?;
     let (mut left, mut old) = (Vec::new(), Vec::new());
     let mut pushed: BTreeMap<String, String> = BTreeMap::new();
     let mut branches: BTreeMap<String, Option<i64>> = BTreeMap::new();
-    // What the user named with its history goes first: what an item holds may be found in it. So do the commits under
-    // annotated tags: a tag is restored only where its commit is.
-    let mut whole: Vec<String> = book["wrapup"].strs("refs").iter().map(|each| each.to_string()).collect();
-    let tags = git(repo.caller, &["for-each-ref", "--format=%(refname) %(objecttype)", "refs/tags"], &base(repo))?;
-    whole.extend(tags.lines().filter_map(|line| line.strip_suffix(" tag")).map(str::to_string));
-    for full in whole {
-        if let Some((name, done)) = push_history(repo, &full, &remote, &found, &mut left, &mut failed)? {
-            remote.saved.insert(name.clone(), done.clone());
-            pushed.insert(name.clone(), done);
-            branches.insert(name, None);
-        }
-    }
-    // On main, or on a branch that someone else pushed.
-    let theirs = Remote { main: remote.main.clone(), others: remote.others.clone(), ..Remote::default() };
     let mut all = std::mem::take(&mut inv.items);
-    // A task's copy holds more than its branch: it goes first, so the branch is found inside it.
-    all.sort_by_key(|item| (item.task.is_none(), item.kind == Kind::Branch));
-    for item in all.iter().filter(|item| item.kind != Kind::Refs) {
+    // First what a task needs under its own name, its copy before its branch; then each folder before the branch it has
+    // open, so what is not committed lies on top of that; the main checkout last.
+    all.sort_by_key(|item| match item.kind {
+        _ if item.task.is_some() && !item.old => (0, item.kind != Kind::Tree),
+        Kind::Tree => (1, false),
+        Kind::Main => (3, false),
+        _ => (2, false),
+    });
+    let has = everything(&remote);
+    let missing = items::missing(repo, &all.iter().map(|item| item.held.as_str()).collect::<Vec<_>>(), &has)?;
+    for item in all {
+        left.extend(item.left.iter().map(|each| Unsaved { name: each.name.clone(), why: each.why.clone(), bytes: each.bytes }));
         let held = &item.held;
-        if sha(repo, held)?.is_none() || proven(repo, item, &theirs)? {
+        if !missing.contains(held) {
             continue;
         }
         if item.old {
             old.push(item.name.clone());
             continue;
         }
-        if item.staged.is_none() && items::within_any(repo, held, &pushed.values().map(String::as_str).collect::<Vec<_>>())? {
-            continue;
+        let has: Vec<&str> = has.iter().copied().chain(pushed.values().map(String::as_str)).collect();
+        if items::missing(repo, &[held], &has)?.is_empty() {
+            continue; // It went up with another.
         }
-        let since = match &remote.main {
-            Some(main) => {
-                let found = git_with(repo.caller, &["merge-base", main, held], &base(repo), &[], None)?;
-                found.status.success().then(|| decode(&found.stdout).trim().to_string())
-            }
-            None => None,
-        };
-        let mut name = branch_of(repo, &book, item, found.private)?;
+        let mut name = branch_of(repo, &book, &item, found.private)?;
         if pushed.contains_key(&name) {
             name = format!("{name}-{}", &held[..8]);
         }
-        let wanted = clean_tree(repo, since.as_deref(), held, &item.name, &mut left)?;
-        let staged = match &item.staged {
-            Some(index) => {
-                let index = commit(repo, index, since.as_deref().as_slice(), "staged")?;
-                let index = clean_tree(repo, since.as_deref(), &index, &item.name, &mut left)?;
-                Some(commit(repo, &index, since.as_deref().as_slice(), "Staged here, and not what the files hold")?)
-            }
-            None => None,
-        };
-        if staged.is_none() && since.as_deref().is_some_and(|since| tree(repo, since).is_ok_and(|tree| tree == wanted)) {
-            continue; // Nothing of it may go up.
-        }
-        if let Some(done) = put(repo, &name, &wanted, since.as_deref(), staged.as_deref(), &message(&book, item, found.private), &remote, &mut failed)? {
+        let range: Vec<String> = has.iter().map(|commit| format!("^{commit}")).chain([held.clone()]).collect();
+        let bad = unpushable(repo, &range, &format!("{}: ", item.name), "in commit", &found.url)?;
+        if !bad.is_empty() {
+            left.extend(bad);
+        } else if let Some(done) = send(repo, &name, held, &remote, &mut failed)? {
             pushed.insert(name.clone(), done);
-            branches.insert(name, item.task);
+            branches.insert(name, item.task.filter(|_| !item.old));
         }
     }
     let saved: Map<String, Value> = branches.iter().map(|(name, task)| (name.clone(), json!(task))).collect();
@@ -510,7 +440,15 @@ pub fn save(repo: &Repo, args: &Args, words: &[String]) -> Result<()> {
     let book = repo.read()?;
     let list = list_tree(repo, &book, &found, &remote, &mut left)?;
     if let Some(list) = list {
-        if let Some(done) = put(repo, LIST, &list, None, None, "The list of agent task", &remote, &mut failed)? {
+        let there = remote.saved.get(LIST).filter(|there| sha(repo, there).is_ok_and(|found| found.is_some()));
+        let done = match there {
+            Some(there) if tree(repo, there)? == list => Some(there.clone()),
+            _ => {
+                let new = commit(repo, &list, there.map(String::as_str).as_slice(), "The list of agent task")?;
+                push(repo, &new, LIST, &mut failed)?.then_some(new)
+            }
+        };
+        if let Some(done) = done {
             repo.change(|book| {
                 book["tips"][LIST] = done.as_str().into();
                 Ok(())
