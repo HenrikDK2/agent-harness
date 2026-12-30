@@ -281,6 +281,24 @@ class ReviewTests(WrapCase):
         self.assertNotIn("Paint", said)
         self.assertNotIn("client", said)
 
+    def test_where_others_may_read_only_main_goes_up_before_the_yes(self):
+        beside = [self.git("commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", name).strip() for name in ("side", "a try")]
+        self.git("branch", "side", beside[0])
+        self.git("tag", "-a", "v9", "-m", "a try", beside[1])
+        self.write("a.txt", "stashed\n")
+        self.git("stash")
+        self.public()
+        self.wrap("save")
+        self.assertEqual(list(self.heads()), ["main"])
+        said = self.wrap("clean")
+        self.assertRegex(said.split("[upload]")[1], r"3 branches, tags and stashes.*[KM]B")
+        self.wrap("clean", *YES)
+        self.assertEqual(list(self.heads()), ["main"])
+        self.assertIn("side", self.git("branch"))
+        self.assertNotEqual(self.git("stash", "list"), "")
+        self.wrap("save")
+        self.assertEqual(len(self.heads()), 5)  # main, the three, and the list.
+
     def test_16_no_setting_of_the_user_adds_to_a_push(self):
         self.commit("c.txt", "c\n")
         self.git("tag", "-a", "mine", "-m", "for me")

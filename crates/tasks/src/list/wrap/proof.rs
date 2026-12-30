@@ -147,7 +147,7 @@ pub fn proof(repo: &Repo) -> Result<()> {
     let inv = inventory(repo, &book, &found.url)?;
     if inv.refused.is_empty() {
         wrong.extend(gone(repo, &book, &inv.remote)?);
-        let survey = clean::survey(repo, &book, inv)?;
+        let survey = clean::survey(repo, &book, inv, !found.private && !book["wrapup"].is("shown"))?;
         wrong.extend(survey.unproven.clone());
         if !survey.sure.is_empty() {
             wrong.push("agent task wrap-up clean has not removed all yet".into());

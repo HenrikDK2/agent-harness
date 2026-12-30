@@ -228,7 +228,7 @@ pub fn named_files(repo: &Repo, book: &Value) -> (BTreeSet<PathBuf>, BTreeSet<Pa
 
 /// The branch without history: the list, what it names, the given files, the annotated tags, and where the rest comes
 /// from. None: it waits for the user's yes, as others can see origin and it holds their words.
-fn list_tree(repo: &Repo, book: &Value, found: &Origin, remote: &Remote, left: &mut Vec<Unsaved>) -> Result<Option<String>> {
+fn list_tree(repo: &Repo, book: &Value, found: &Origin, remote: &Remote, waiting: (usize, u64), left: &mut Vec<Unsaved>) -> Result<Option<String>> {
     let (mut named, rest) = named_files(repo, book);
     for name in ["main-problems", "settings.toml"] {
         if repo.home.join(name).is_file() {
@@ -277,8 +277,9 @@ fn list_tree(repo: &Repo, book: &Value, found: &Origin, remote: &Remote, left: &
     }
     if !found.private && !book["wrapup"].is("shown") {
         let names: Vec<&str> = files.iter().map(|(name, _)| name.as_str()).collect();
-        let what = format!("the task list with the user's words{}{}", if names.is_empty() { "" } else { " and " }, names.join(" "));
-        let bytes = files.iter().map(|(_, file)| items::weight(file)).sum::<u64>() + fs::metadata(&repo.file).map_or(0, |it| it.len());
+        let all = if waiting.0 == 0 { String::new() } else { format!("{} branches, tags and stashes with their history and messages, and ", waiting.0) };
+        let what = format!("{all}the task list with the user's words{}{}", if names.is_empty() { "" } else { " and " }, names.join(" "));
+        let bytes = waiting.1 + files.iter().map(|(_, file)| items::weight(file)).sum::<u64>() + fs::metadata(&repo.file).map_or(0, |it| it.len());
         left.push(Unsaved { name: what, why: "others can see this origin, so it goes up only with the user's yes".into(), bytes });
         return Ok(None);
     }
@@ -393,28 +394,34 @@ pub fn save(repo: &Repo, args: &Args, words: &[String]) -> Result<()> {
     });
     let has = everything(&remote);
     let missing = items::missing(repo, &all.iter().map(|item| item.held.as_str()).collect::<Vec<_>>(), &has)?;
+    let on_main = items::OnMain::read(repo, remote.main.as_deref())?;
+    // Where others can read, only main goes up before the user's yes.
+    let hidden = !found.private && !book["wrapup"].is("shown");
+    let mut waiting: BTreeMap<String, String> = BTreeMap::new();
     for item in all {
         left.extend(item.left.iter().map(|each| Unsaved { name: each.name.clone(), why: each.why.clone(), bytes: each.bytes }));
         let held = &item.held;
-        if !missing.contains(held) {
+        if !missing.contains(held) || item.ours && on_main.has(repo, held)? || item.stray() {
             continue;
         }
         if item.old {
             old.push(item.name.clone());
             continue;
         }
-        let has: Vec<&str> = has.iter().copied().chain(pushed.values().map(String::as_str)).collect();
+        let has: Vec<&str> = has.iter().copied().chain(pushed.values().chain(waiting.values()).map(String::as_str)).collect();
         if items::missing(repo, &[held], &has)?.is_empty() {
             continue; // It went up with another.
         }
         let mut name = branch_of(repo, &book, &item, found.private)?;
-        if pushed.contains_key(&name) {
+        if pushed.contains_key(&name) || waiting.contains_key(&name) {
             name = format!("{name}-{}", &held[..8]);
         }
         let range: Vec<String> = has.iter().map(|commit| format!("^{commit}")).chain([held.clone()]).collect();
         let bad = unpushable(repo, &range, &format!("{}: ", item.name), "in commit", &found.url)?;
         if !bad.is_empty() {
             left.extend(bad);
+        } else if hidden {
+            waiting.insert(name, held.clone());
         } else if let Some(done) = send(repo, &name, held, &remote, &mut failed)? {
             pushed.insert(name.clone(), done);
             branches.insert(name, item.task.filter(|_| !item.old));
@@ -438,7 +445,13 @@ pub fn save(repo: &Repo, args: &Args, words: &[String]) -> Result<()> {
         Ok(())
     })?;
     let book = repo.read()?;
-    let list = list_tree(repo, &book, &found, &remote, &mut left)?;
+    let mut size = 0;
+    if !waiting.is_empty() {
+        let new: Vec<String> = waiting.values().cloned().chain(has.iter().map(|commit| format!("^{commit}"))).collect();
+        let run = git_with(repo.caller, &["rev-list", "--objects", "--disk-usage", "--ignore-missing", "--stdin"], &base(repo), &[], Some(new.join("\n").as_bytes()))?;
+        size = decode(&run.stdout).trim().parse().unwrap_or(0);
+    }
+    let list = list_tree(repo, &book, &found, &remote, (waiting.len(), size), &mut left)?;
     if let Some(list) = list {
         let there = remote.saved.get(LIST).filter(|there| sha(repo, there).is_ok_and(|found| found.is_some()));
         let done = match there {

@@ -431,6 +431,40 @@ class WrapLossTests(WrapCase):
             self.assertIn(name, said)
         self.assertNotIn("a1: ", said)
 
+    def test_a_commit_that_only_a_copy_of_the_harness_holds_is_never_dropped_unsaid(self):
+        self.task("add", "Paint the door")
+        slot = self.begin(1, "w1")
+        self.write("door.txt", "a whole door\n", slot)
+        self.task("done", "1", "Painted it", cwd=slot, who="w1")
+        # A branch of the user's whose change main has under another commit.
+        self.git("checkout", "-q", "-b", "merged")
+        self.write("same.txt", "both\n")
+        self.git("add", "same.txt")
+        self.git("commit", "-qm", "there")
+        self.git("checkout", "-q", "main")
+        self.write("same.txt", "both\n")
+        self.git("add", "same.txt")
+        self.git("commit", "-qm", "here")
+        # Left on no branch by somebody, in a copy that holds no task.
+        self.git("checkout", "-q", "--detach", cwd=slot)
+        self.write("stray.txt", "only here\n", slot)
+        self.git("add", "stray.txt", cwd=slot)
+        self.git("commit", "-qm", "a stray try", cwd=slot)
+        self.wrap("wrap it all up")
+        self.wrap("save")
+        self.assertNotIn("unfinished/x-1", self.heads())
+        said = self.wrap("clean")
+        self.assertRegex(said.split("[lost]")[1], r"a stray try.*, 1 files")
+        self.assertIn("merged: main has all of it", said)
+        self.assertEqual((slot / "stray.txt").read_text(), "only here\n")
+        # Also once the copy has moved on from it, and only its log of what was where still has it.
+        self.git("checkout", "-q", "--detach", "main", cwd=slot)
+        self.assertIn("a stray try", self.wrap("clean"))
+        self.assertTrue(slot.exists())
+        self.wrap("clean", *YES)
+        self.assertFalse(slot.exists())
+        self.assertIn("READY.", self.wrap("proof"))
+
     def test_the_proof_builds_beside_the_caches_and_clears_what_a_killed_one_left(self):
         where = self.repo.parent / "built in"
         check = self.repo / "check.sh"

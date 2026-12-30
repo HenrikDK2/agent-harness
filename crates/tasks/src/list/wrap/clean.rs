@@ -2,14 +2,14 @@
 //! lose stands in one list, which the user answers once.
 
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::files::{source, unlisted};
 use super::items::{self, ignored, inventory, proven, reflog_only, state, Inventory, Item, Kind};
 use super::{base, ours, path_text, sha, size};
-use crate::repo::{git, git_fine, git_with, os, text, Fields, Repo};
+use crate::repo::{decode, git, git_fine, git_with, os, short, text, Fields, Repo};
 use crate::{stop, Args, Result};
 
 /// The groups of the question, in its order, and what each says.
@@ -17,7 +17,7 @@ const GROUPS: [(&str, &str); 8] = [
     ("users", "Not made by the harness. All they hold is on origin: remove here?"),
     ("history", "NOT on origin: what only git's reflog holds. Lost with the folder. Not needed? Else: wrap-up save COMMIT"),
     ("old-tries", "Old tries and branches of finished tasks, NOT saved: remove, and their content is gone?"),
-    ("lost", "NOT on origin and cannot be saved: remove, and it is gone for good?"),
+    ("lost", "NOT on origin and not saved: remove, and it is gone for good?"),
     ("refs", "Snapshots that apps keep in refs, very many, NOT saved, lost with the folder. Not needed? Else: wrap-up save REF"),
     ("ignored", "Files that git ignores, NOT saved, lost with the folder. Can all be made again? Else: wrap-up save PATH"),
     ("unsaved", "NOT saved, lost with the folder. Not needed?"),
@@ -96,9 +96,10 @@ fn unfinished_copy(book: &Value, item: &Item, dir: &Path) -> bool {
     held || !done && name.bytes().all(|c| c.is_ascii_digit())
 }
 
-pub fn survey(repo: &Repo, book: &Value, inv: Inventory) -> Result<Survey> {
+/// `hidden`: others can read origin and the user has not said yes, so what `save` would push waits, unasked.
+pub fn survey(repo: &Repo, book: &Value, inv: Inventory, hidden: bool) -> Result<Survey> {
     let cwd = base(repo);
-    let (remote, missing) = (inv.remote, inv.missing);
+    let (remote, missing, on_main) = (inv.remote, inv.missing, inv.on_main);
     let mut found = Survey { items: inv.items, sure: Vec::new(), waits: Vec::new(), ask: Vec::new(), stays: Vec::new(), unproven: None, seen: BTreeMap::new(), list: remote.list.clone(), needs: BTreeMap::new() };
     // The ignored files of unfinished tasks' copies, by name: ten copies with one such folder are one line.
     let mut copies: BTreeMap<String, Vec<(usize, PathBuf, u64)>> = BTreeMap::new();
@@ -120,7 +121,7 @@ pub fn survey(repo: &Repo, book: &Value, inv: Inventory) -> Result<Survey> {
         if item.kind == Kind::Ref && item.full.is_empty() {
             continue;
         }
-        let proven = proven(item, &missing);
+        let proven = proven(repo, item, &missing, &on_main)?;
         if item.kind == Kind::Main && !proven {
             found.unproven = Some(format!("{} holds what origin lacks: agent task wrap-up save", item.name));
         }
@@ -148,6 +149,9 @@ pub fn survey(repo: &Repo, book: &Value, inv: Inventory) -> Result<Survey> {
             }
             continue;
         }
+        if hidden && !proven && !item.old && !item.stray() && missing.contains(&item.held) {
+            continue;
+        }
         found.seen.insert(at, Seen { held: item.held.clone(), ignored: listed.clone() });
         if item.ours && proven {
             found.sure.push(at);
@@ -161,8 +165,24 @@ pub fn survey(repo: &Repo, book: &Value, inv: Inventory) -> Result<Survey> {
         let mut notes: Vec<String> = Vec::new();
         let against = remote.main.as_deref().filter(|main| !proven && !item.held.is_empty() && sha(repo, main).is_ok_and(|found| found.is_some()));
         if let Some(main) = against {
-            let files = git(repo.caller, &["diff", "--name-only", &format!("{main}...{}", item.held)], &cwd).unwrap_or_default();
-            notes.push(format!("{} files", files.lines().count()));
+            let (mut from, mut first) = (main.to_string(), String::new());
+            if item.stray() {
+                // What it holds beyond the last of its commits that main has.
+                for line in git(repo.caller, &["log", "--first-parent", "--format=%H %s", &format!("{main}..{}", item.held)], &cwd)?.lines() {
+                    let (commit, subject) = line.split_once(' ').unwrap_or((line, ""));
+                    if on_main.has(repo, commit)? {
+                        from = commit.to_string();
+                        break;
+                    }
+                    first = subject.to_string();
+                }
+            }
+            let files = git(repo.caller, &["diff", "--name-only", &format!("{from}...{}", item.held)], &cwd).unwrap_or_default();
+            let files = format!("{} files", files.lines().count());
+            notes.push(if item.stray() { format!("'{}', {files}, keep it: wrap-up save {}", short(&first, 80), &item.head[..10]) } else { files });
+        }
+        if !item.ours && matches!(item.kind, Kind::Branch | Kind::Tree) && on_main.has(repo, &item.held)? {
+            notes.push("main has all of it".into());
         }
         let unsaved = listed.filter(|all| !item.ours && !all.is_empty());
         if let Some(all) = unsaved {
@@ -175,9 +195,28 @@ pub fn survey(repo: &Repo, book: &Value, inv: Inventory) -> Result<Survey> {
         found.ask.push(Entry { group, name, held: format!("{} {} {left}", item.held, item.head), bytes: 0, note: notes.join("; "), item: Some(at) });
     }
     let known: Vec<&str> = book["wrapup"]["answered"].as_object().into_iter().flatten().filter_map(|(_, held)| held.as_str()).flat_map(str::split_whitespace).chain(book["wrapup"].strs("gone")).filter(|word| word.len() == 40).collect();
-    if let Some((count, newest, some)) = reflog_only(repo, &remote, &known)? {
-        let note = format!("{count}, the newest: {}; one is kept by: wrap-up save COMMIT", some.join(", "));
-        found.ask.push(Entry { group: "history", name: "commits that only the reflog knows".into(), held: format!("{count} {}", &newest[..12]), bytes: 0, note, item: None });
+    let logged = reflog_only(repo, &remote, &on_main, &known)?;
+    if !logged.is_empty() {
+        let some: Vec<&str> = logged.iter().take(3).map(|(_, said)| said.as_str()).collect();
+        let note = format!("{}, the newest: {}; one is kept by: wrap-up save COMMIT", logged.len(), some.join(", "));
+        let commits: BTreeSet<&str> = logged.iter().map(|(commit, _)| commit.as_str()).collect();
+        // What takes a part of that log with it goes only once this line is answered.
+        let going: Vec<usize> = found.sure.iter().copied().chain(found.ask.iter().filter_map(|entry| entry.item)).collect();
+        for at in going {
+            let item = &found.items[at];
+            let (from, dir) = match &item.dir {
+                Some(dir) => ("HEAD", dir.clone()),
+                None if !item.full.is_empty() => (item.full.as_str(), cwd.clone()),
+                None => continue,
+            };
+            let was = git_fine(repo.caller, &["log", "-g", "--format=%H", from], &dir)?;
+            if decode(&was.stdout).lines().any(|commit| commits.contains(commit)) {
+                found.needs.entry(at).or_default().push(found.ask.len());
+            }
+        }
+        // All of them: a yes is for these, and they are not asked about again.
+        let held = commits.into_iter().collect::<Vec<_>>().join(" ");
+        found.ask.push(Entry { group: "history", name: "commits that only the reflog knows".into(), held, bytes: 0, note, item: None });
     }
     for (name, all) in copies {
         let bytes: u64 = all.iter().map(|(_, _, bytes)| bytes).sum();
@@ -208,7 +247,7 @@ fn changed(repo: &Repo, book: &Value, item: &Item, seen: &Seen, list: &BTreeMap<
     if crate::repo::decode(&head.stdout).trim() != item.head {
         return Ok(true);
     }
-    if state(repo, book, item)?.0 != seen.held {
+    if state(repo, item)?.0 != seen.held {
         return Ok(true);
     }
     Ok(match &seen.ignored {
@@ -289,17 +328,17 @@ fn said_yes(found: &Survey, args: &Args, names: &[String]) -> Result<Vec<usize>>
 
 pub fn clean(repo: &Repo, args: &Args, names: &[String]) -> Result<()> {
     let book = super::asked(repo)?;
-    let url = ours(repo)?.url;
+    let origin = ours(repo)?;
     if !book["wrapup"].is("saved") {
         return stop("Not yet: first all of it goes to origin: agent task wrap-up save");
     }
     // A copy of a task that runs looks done with until its worker writes.
     super::still(repo, &book)?;
-    let inv = inventory(repo, &book, &url)?;
+    let inv = inventory(repo, &book, &origin.url)?;
     if !inv.refused.is_empty() {
         return stop(format!("Nothing was removed. First settle:\n  {}", inv.refused.join("\n  ")));
     }
-    let found = survey(repo, &book, inv)?;
+    let found = survey(repo, &book, inv, !origin.private && !book["wrapup"].is("shown"))?;
     let listed = &book["wrapup"]["asked"];
     let key = |entry: &Entry| format!("{} {}", entry.group, entry.name);
     // A yes is only for what the list named, as it was then.
@@ -323,7 +362,7 @@ pub fn clean(repo: &Repo, args: &Args, names: &[String]) -> Result<()> {
     let (mut removed, mut refused, mut gone) = (Vec::new(), found.stays.clone(), Vec::new());
     refused.extend(found.unproven.clone());
     if args.yes.is_some() {
-        refused.extend(may_not.iter().map(|&at| format!("{}: what it has ignored is not answered", found.items[at].name)));
+        refused.extend(may_not.iter().map(|&at| format!("{}: what would go with it is not answered", found.items[at].name)));
     }
     // Only in the build for tests: what happens between the look and the removal.
     #[cfg(feature = "for-tests")]
