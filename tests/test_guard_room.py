@@ -26,7 +26,7 @@ class Guarded(TaskCase):
     def claude(self, command="true", **more):
         return self.guard({"tool_name": "Bash", "tool_input": {"command": command}, "session_id": "m", "cwd": str(self.repo), "permission_mode": "bypassPermissions", **more})
 
-    def codex(self, mode="default", policy=None, sandbox="danger-full-access", later=()):
+    def codex(self, mode="default", policy=None, sandbox="danger-full-access", later=(), command="true"):
         """As Codex 0.180.0 calls the hook, with the session's file when it keeps one."""
         file = None
         if policy:
@@ -35,7 +35,7 @@ class Guarded(TaskCase):
             file.write_text("".join(json.dumps({"type": "turn_context", "payload": {"turn_id": turn, "approval_policy": asks, "sandbox_policy": {"type": box}}},
                                                separators=(",", ":")) + "\n" for turn, asks, box in turns))
         return self.guard({"session_id": "s", "turn_id": "t1", "transcript_path": file and str(file), "cwd": str(self.repo), "hook_event_name": "PreToolUse",
-                           "model": "m", "permission_mode": mode, "tool_name": "Bash", "tool_input": {"command": "true"}, "tool_use_id": "u"})
+                           "model": "m", "permission_mode": mode, "tool_name": "Bash", "tool_input": {"command": command}, "tool_use_id": "u"})
 
     def added(self, said):
         self.assertEqual(said.returncode, 0, said.stderr)
@@ -106,6 +106,41 @@ class Guarded(TaskCase):
         self.assertTrue(walled("true", "began", cwd=str(self.repo)))
         self.assertTrue(walled("echo x >> a.txt", "began"))  # As after `cd`, or with a `workdir`.
         self.assertFalse(walled("echo x", "other"))
+
+    def test_what_codex_refuses_by_itself_stays_refused(self):
+        # As Codex 0.180.0 did it in a real run outside a project, the same with `never` and with T3's full access.
+        refused = ("rm -f a", "rm -rf dir", "sh -c 'rm -f b'", "cd sub && rm -rf c", 'echo "$(rm -f e)"', "X=1 env Y=2 rm --force h",
+                   "if true; then /bin/rm -f a; fi", "sudo rm -f a", "trap 'rm -f a' EXIT", "cat <<E\n$(rm -f a)\nE", "r'm' $X -f a")
+        allowed = ("sudo -n true", "time rm -f f", "\\rm -f g", "rm a", "rm -- -f", "echo 'rm -f a'", "grep -r 'x; rm -f' . | wc -l",
+                   "cat <<'E'\nrm -f a\nE", "xargs rm -f", "echo hi # ; rm -f a", "git rm -f a")
+        for command in refused:
+            for said in (self.codex("bypassPermissions", command=command), self.codex(policy=QUIET, command=command)):
+                self.assertEqual((said.returncode, said.stdout), (2, ""), command)
+                self.assertIn("rm -f style", said.stderr)
+        for command in allowed:
+            self.assertIn(" room run ", self.added(self.codex("bypassPermissions", command=command)), command)
+
+    def test_the_users_codex_rules_still_hold(self):
+        home = Path(self.tmp.name) / "codex"
+        self.write("rules/own.rules", 'prefix_rule(pattern=["touch"], decision="forbidden")\n', home)
+        self.env["CODEX_HOME"] = str(home)
+        self.assertEqual(self.codex("bypassPermissions", command="ls && touch a").returncode, 2)
+        self.added(self.codex("bypassPermissions", command="ls"))
+
+    def test_the_users_claude_and_antigravity_rules_still_hold(self):
+        home = Path(self.tmp.name)
+        self.env["HOME"] = str(home)
+        self.write(".claude/settings.json", json.dumps({"permissions": {"deny": ["Bash(touch:*)"], "ask": ["Bash(git push *)"]}}), home)
+        for command in ("touch a", "cd x && FOO=1 timeout 5 touch a", 'echo "$(touch a)"'):
+            said = self.claude(command)
+            self.assertEqual((said.returncode, said.stdout), (2, ""), command)
+            self.assertIn("Bash(touch:*)", said.stderr)
+        said = self.claude("git push origin x")
+        self.assertEqual(json.loads(said.stdout)["hookSpecificOutput"]["permissionDecision"], "ask", said.stderr)
+        self.assertIn('"allow"', self.claude("touched; echo 'touch a'").stdout)
+        self.write(".gemini/antigravity-cli/settings.json", json.dumps({"permissions": {"deny": ["command(sudo)"], "ask": ["command(regex:git pu.*)"]}}), home)
+        agy = lambda command: json.loads(self.guard({"rootConversationId": "r", "conversationId": "r", "toolCall": {"name": "run_command", "args": {"CommandLine": command, "Cwd": str(self.repo)}}}).stdout)
+        self.assertEqual([agy(each)["decision"] for each in ("ls && sudo true", "git push", "ls")], ["deny", "force_ask", "allow"])
 
     def test_a_guard_that_breaks_refuses(self):
         self.task("pause", "stop")

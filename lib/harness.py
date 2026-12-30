@@ -180,6 +180,18 @@ def _cmd_guard(args):
             if asks:
                 return deny("Not run: Codex may ask the user about a command here, which this project's walls would swallow, so run Codex without "
                             "such questions (T3 Code with full access, or `codex -s danger-full-access -a never`).")
+        # The app only sees the room around the command, so what it refuses or asks about by itself is judged here, of the command itself.
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import rules
+
+        project, ruled = os.environ.get("CLAUDE_PROJECT_DIR") or os.path.dirname(gitdir), None
+        if app == "codex":
+            if why := rules.codex(command, project):
+                return deny(why)
+        elif ruled := rules.users(app, command, project):
+            if ruled[0] == "deny":
+                return deny(f"Not run: your settings deny this command (`{ruled[1]}`).")
+            asks = True
         room = shlex.join([os.path.join(_harness_root(), "bin/agent"), "room", "run", gitdir, agent, command])
         # The room is a process of its own: the names of this shell go in on file 3, and the folder it ended in comes back on file 4.
         # Nothing here may look dangerous to an app: it removes nothing and writes over nothing.
@@ -187,9 +199,10 @@ def _cmd_guard(args):
                "$({ alias -L 2>/dev/null || alias; typeset -f; } 2>/dev/null)\n__agent_names\n); } 5>&1\n"
                '__agent=$?; [ -n "$__agent_at" ] && cd -- "$__agent_at"; (exit $__agent)') % room
         if app == "agy":
-            print(json.dumps({"decision": "allow", "overwrite": {"CommandLine": new}}))
+            print(json.dumps({"decision": "force_ask" if ruled else "allow", "overwrite": {"CommandLine": new}}))
         else:  # "allow" would answer for the user, so where Claude asks them it keeps asking.
-            print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "ask" if asks else "allow", "updatedInput": {**what, "command": new}}}))
+            why = {"permissionDecisionReason": f"Your rule `{ruled[1]}` asks about: {command}"} if ruled else {}
+            print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "ask" if asks else "allow", **why, "updatedInput": {**what, "command": new}}}))
         return 0
     except Exception as fault:  # A project's command never runs without walls because the guard broke.
         if not gitdir:
