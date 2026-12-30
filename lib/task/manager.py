@@ -7,12 +7,13 @@ from pathlib import Path
 import re
 from shlex import quote
 import signal
+import subprocess
 import sys
 import time
 
 from builder import start_builder, start_daily
 from checks import TIMED_OUT, keep_pictures, stop_orphan, stop_running
-from copies import last_sign, release
+from copies import last_sign, release, tail
 from judge import evidence
 from landing import in_the_way, landed, live_edits, unnamed
 from real import WANT_PHOTO, given, not_to_match, wants_real
@@ -214,6 +215,47 @@ def after(repo, args):
         said = (f"Task {task['id']} is offered after {', '.join(map(str, others))}, and beside them as soon as a place is free: each worker has its own copy. "
                 'Does it use something of theirs? Then it waits only with --needs "WHAT"' + (f"\nIt still starts{waits}." if waits else ""))
     print(said + (" It is running now, so this counts only if it is given back." if running and others else ""))
+
+
+def open_for_user(repo, args):
+    """What the user asked the lead to open. It runs outside the walls as a program of theirs: in main, with the screen and systemd, and stays when all agents are gone."""
+    refused = "Not opened: only the lead itself opens things, for the user, in a command that the harness's hook saw."
+    # The broker says from outside who asks. A worker's copy and a subagent have their own marks, and a proof or check says "check".
+    if repo.worker_slot or os.environ.get("AGENT_ID") or os.environ.get("AGENT_DOOR") != "1":
+        raise Stop(refused)
+    words = words_from(args.words)
+    if not args.run:
+        raise Stop('Open what? agent task open "THEIR WORDS" -- COMMAND...')
+    # What marks it as an agent's stays, so git still keeps it off main. The screen is the one of the user's session.
+    env = {name: value for name, value in os.environ.items() if not name.startswith("AGENT_")}
+    if not env.get("T3CODE_THREAD_ID"):
+        env["CLAUDECODE"] = "1"
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        session = subprocess.run(["systemctl", "--user", "show-environment"], capture_output=True, text=True, timeout=10).stdout
+        env.update(line.split("=", 1) for line in session.splitlines() if line.startswith(("DISPLAY=", "WAYLAND_DISPLAY=")))
+    if not (env.get("DISPLAY") or env.get("WAYLAND_DISPLAY")):
+        raise Stop("Not opened: this computer has no screen to show it on.")
+    with repo.book() as book:
+        if book.get("manager") != me(book):
+            raise Stop(refused)
+        event(book, "opened", words=words, command=" ".join(map(quote, args.run)))
+    unit, scope = [], ["systemd-run", "--user", "--scope", "--quiet", "--collect"]
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        if not subprocess.run([*scope, "true"], capture_output=True, timeout=10).returncode:
+            unit = scope  # Closing the app's thread ends all that systemd counts to it.
+    log = repo.home / "logs" / f"open-{time.time_ns()}.log"
+    log.parent.mkdir(exist_ok=True)
+    try:
+        with open(log, "w") as out:
+            process = subprocess.Popen([*unit, *args.run], cwd=repo.checkout or repo.here, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=out, start_new_session=True)
+    except OSError as why:
+        raise Stop(f"Not opened: {why}")
+    code = None
+    with contextlib.suppress(subprocess.TimeoutExpired):
+        code = process.wait(3)  # A program that cannot start says so at once.
+    if code:
+        raise Stop(f"It ended with exit {code}. The end of its output, all of it in {log}:\n{tail(log.read_text(errors='replace'))}")
+    print(("It ran and ended." if code == 0 else "Opened, and it stays until the user closes it.") + f" Its output: {log}")
 
 
 def drop(repo, args):
@@ -472,6 +514,7 @@ def manage(repo, args):
           '  the end goal, or /goal:  agent task goal "..."   how they always want it:  agent task always "..."\n'
           '  a picture only for the feel:  agent task feel PICTURE\n'
           '  "you are the manager":  save nothing, just begin\n'
+          '  "open the editor":  agent task open "THEIR WORDS" -- COMMAND\n'
           "  Words with $, quotes or backticks: agent task tell ID - <<'EOF'   or: agent task add - --as KIND <<'EOF'")
     start_daily(repo)
     if cut_off := start_builder(repo):
