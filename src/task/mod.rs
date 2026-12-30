@@ -465,6 +465,34 @@ fn parse(words: &[String]) -> Result<(Args, Action)> {
     Ok((args, action))
 }
 
+/// The commands of `agent task` that run here ("" is `agent task` alone). The others still run in Python.
+/// A part adds a command once nothing that it reaches is `todo!()`.
+const PORTED: &[&str] = &["--help", "-h", "help"];
+
+/// Whether `agent ARGS` is done by this program: `usage`, or a command in `PORTED`.
+pub fn ported(args: &[Vec<u8>]) -> bool {
+    let word = args.get(1).map_or(&b""[..], Vec::as_slice);
+    args[0] == b"usage" || PORTED.iter().any(|command| command.as_bytes() == word)
+}
+
+/// `agent task ...` or `agent usage`, in a process that has the caller's folder, environment and files.
+/// `asker` is the caller's process, which is not this one behind a daemon.
+pub fn run(args: &[Vec<u8>], asker: i32) -> i32 {
+    let mut caller = match Caller::own() {
+        Ok(caller) => caller,
+        Err(why) => {
+            eprintln!("agent {}: {why}", String::from_utf8_lossy(&args[0]));
+            return 1;
+        }
+    };
+    caller.pid = asker;
+    if args[0] == b"usage" {
+        usage::main(&caller)
+    } else {
+        main(&caller, &args[1..])
+    }
+}
+
 /// `agent task WORDS`, for this caller.
 pub fn main(caller: &Caller, words: &[Vec<u8>]) -> i32 {
     let words: Vec<String> = words.iter().map(|word| repo::decode(word)).collect();
