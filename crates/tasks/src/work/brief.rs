@@ -104,7 +104,7 @@ pub fn brief(repo: &Repo, book: &Value, task: &Value) -> Result<String> {
         Some(checkout) if !direct.is_empty() => vec![format!("   Except {}: edit those in {}", direct.join(", "), text(checkout))],
         _ => Vec::new(),
     };
-    let judge = if how.look == "none" { "" } else { " or wait for the judge" };
+    let judge = if how.look == "none" || waits_for_verdict(task) { "" } else { " or wait for the judge" };
     let end = [
         String::new(),
         format!("Cannot solve it: agent task stuck {key} \"WHY\".  Someone else must decide: agent task ask {key} \"QUESTION\"."),
@@ -273,4 +273,9 @@ fn wishes(book: &Value, task: &Value) -> Vec<String> {
 /// What repairs the check is shown right by the check itself, and all others wait for it.
 pub(crate) fn look_first(task: &Value) -> bool {
     flow(task).look == "first" && !task.is("passed") && !task.is("fault")
+}
+
+/// A stage that is not the last: its worker waits for the verdict in the same turn, and goes on.
+pub(crate) fn waits_for_verdict(task: &Value) -> bool {
+    look_first(task) && (task.int("stage") as usize + 1) < flow(task).stages.len()
 }

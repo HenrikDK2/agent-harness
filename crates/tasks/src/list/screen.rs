@@ -23,6 +23,7 @@ use super::steps::{drawn, next_steps, told_line, overloaded};
 use super::repair::improve;
 use super::read::{finished, tasks, same};
 use super::brief::brief;
+use super::start::hands_in_again;
 use super::wishes::labelled;
 use super::printed;
 use super::titles;
@@ -152,6 +153,14 @@ pub fn manage(repo: &Repo, args: &Args) -> Result<()> {
             .collect();
         let mut steps = next_steps(repo, book, &known)?;
         steps.extend(stay_awake(repo, book));
+        let again = hands_in_again(repo, book);
+        // What this screen said to judge. `agent task wait` ends for what came after it.
+        for task in book.list_mut("tasks").iter_mut().filter(|task| task.str("state") == "judging") {
+            task["offered"] = task.list("tries").len().into();
+        }
+        if again {
+            steps.push("A worker hands in a stage and then goes on in its turn, so nothing else tells you when to send the judge. Run this in the background: agent task wait".into());
+        }
         let again = printed::had(caller, book, "lead");
         let always = match standing_wishes(book) {
             Some((name, list)) if !printed::had(caller, book, &name) => list,
