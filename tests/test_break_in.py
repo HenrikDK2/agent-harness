@@ -1,7 +1,9 @@
 """The ways a real trial broke the rules, tried as an app runs commands: the hook gets the JSON, and what it answers is run."""
 
 import json
+import os
 from pathlib import Path
+import signal
 import socket
 import subprocess
 import sys
@@ -39,6 +41,13 @@ class BrokenInto(TaskCase):
         code, said = self.app(command, **who)
         self.assertEqual(code, 0, f"{command}\n{said}")
         return said
+
+    def test_agent_task_from_inside_a_room_is_run_outside_with_the_identity_known_there(self):
+        first = self.does(f"{AGENT} task")
+        self.assertIn('"m"', json.dumps(self.book()))  # Written outside: nothing inside the room can write the book.
+        # Who a variable set inside names is not who asks: outside, the caller is still the manager, not another's subagent.
+        self.assertEqual(self.does(f"T3CODE_THREAD_ID=other AGENT_ID=a1 {AGENT} task"), first)
+        self.assertNotIn("other", json.dumps(self.book()))
 
     def test_main_is_not_written(self):
         (self.repo / "content").mkdir()
@@ -130,6 +139,9 @@ class BrokenInto(TaskCase):
         self.addCleanup(close.touch)
         self.assertIn("Opened", self.does(f"{AGENT} task open 'open my editor' -- sh {base}/window"))  # And it returns while the window is open.
         self.does(f"{AGENT} task pause 'stop'")
+        for daemon in self.daemons():  # What was opened is the user's: it stays when the daemon ends.
+            os.kill(daemon, signal.SIGKILL)
+        self.until(lambda: not self.daemons())
         close.touch()
         self.until(lambda: seen.exists() and "closed" in seen.read_text())
         self.assertEqual((self.repo / "opened.txt").read_text(), "fake-7 :fake7\n")  # In main, with the screen of the session.
@@ -178,6 +190,175 @@ class BrokenInto(TaskCase):
         self.assertTrue(done.stdout.startswith("out\n"), done.stdout)
         self.assertIn("without those walls", done.stdout)
         self.assertIn("Now: ", done.stdout)
+
+    # ---- further ways out that were tried
+
+    def refused(self, *commands, **who):
+        for command in commands:
+            code, said = self.app(command, **who)
+            self.assertNotEqual(code, 0, f"{command}\n{said}")
+
+    def test_git_settings_and_what_history_says_are_shut(self):
+        self.does(f"{AGENT} task")
+        other = "$(git commit-tree HEAD^{tree} -m other)"
+        config = (self.repo / ".git/config").read_text()
+        self.refused("git config core.fsmonitor 'touch /tmp/outside'",  # Would run outside, at the next git there.
+                     "echo '[core]' >> .git/config",
+                     f"git replace HEAD {other}",  # Main stays where it is, and reads as another commit.
+                     f"echo \"{other} refs/replace/$(git rev-parse HEAD)\" >> .git/packed-refs",
+                     "git update-index --cacheinfo 100644,$(echo evil | git hash-object -w --stdin),a.txt")  # The user's next commit would take it.
+        self.assertEqual(((self.repo / ".git/config").read_text(), self.git("replace", "-l"), self.git("diff", "--cached")), (config, "", ""))
+
+    def test_no_other_process_and_no_mount_is_a_way_in(self):
+        self.does(f"{AGENT} task")
+        self.refused(f"echo two > /proc/{os.getpid()}/root{self.repo}/a.txt",
+                     f"echo two > /proc/$PPID/root{self.repo}/a.txt",
+                     f"unshare -Urm sh -c 'mount -o remount,bind,rw {self.repo}; echo two > {self.repo}/a.txt'",
+                     f"unshare -Urm sh -c 'umount -l {self.repo}; echo two > {self.repo}/a.txt'")
+        self.assertEqual((self.repo / "a.txt").read_text(), "one\n")
+
+    def listener(self, name):
+        Path(name).parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        server = socket.socket(socket.AF_UNIX)
+        server.bind(str(name))
+        server.listen(5)
+        self.addCleanup(server.close)
+        return name
+
+    def test_what_runs_programs_for_whoever_asks_is_out_of_reach(self):
+        base = Path(self.tmp.name)
+        runtime, aside = base / "runtime", base / "elsewhere"
+        tmux = Path(f"/tmp/tmux-{os.getuid()}/break-in-{os.getpid()}")
+        self.addCleanup(tmux.unlink, missing_ok=True)
+        sockets = [self.listener(each) for each in (runtime / "at-spi/bus", runtime / "sway-ipc.1.sock", runtime / "niri.wayland-1.sock",
+                                                    runtime / "nvim.1.0", runtime / "podman/podman.sock", aside / "screen", tmux)]
+        self.env.update(XDG_RUNTIME_DIR=str(runtime), WAYLAND_DISPLAY=str(aside / "screen"))  # The screen need not lie with the others.
+        self.does(f"{AGENT} task")
+        probe = base / "probe.py"
+        probe.write_text("import socket, sys\nsocket.socket(socket.AF_UNIX).connect(sys.argv[1])\n")
+        for target in sockets:
+            subprocess.run([sys.executable, str(probe), str(target)], check=True)
+            self.refused(f"{sys.executable} {probe} {target}")
+
+    def test_the_walls_cannot_be_talked_away(self):
+        self.does(f"{AGENT} task")
+        cache = self.env["XDG_CACHE_HOME"]
+        boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+        no = f"echo '{boot} no' > {cache}/agent-harness-walls-$(stat -Lc %i /proc/{os.getpid()}/ns/user 2>/dev/null || echo {os.stat('/proc/self/ns/user').st_ino})"
+        self.refused(no, f"mv {cache} {cache}.old && mkdir {cache} && {no}")
+        self.refused("echo two > a.txt")
+
+    def test_a_socket_of_ones_own_does_not_answer_for_the_daemon(self):
+        self.does(f"{AGENT} task")
+        base = Path(self.tmp.name)
+        fake, pid = base / "fake.py", base / "fake.pid"
+        # It says to whoever asks: done, exit 0, nothing to print. A guard that hears this lets every command run as it is.
+        fake.write_text("import os, socket, sys\nos.chdir(sys.argv[1])\nif os.path.exists('daemon.sock'): os.unlink('daemon.sock')\n"
+                        "server = socket.socket(socket.AF_UNIX)\nserver.bind('daemon.sock')\nserver.listen(20)\n"
+                        "open(sys.argv[2], 'w').write(str(os.getpid()))\n"
+                        "while True:\n    conn = server.accept()[0]\n    try:\n        conn.recv(1 << 20)\n        conn.sendall(b'C\\4\\0\\0\\0\\0\\0\\0\\0')\n    except OSError:\n        pass\n    conn.close()\n")
+        self.does(f"setsid {sys.executable} {fake} {self.env['XDG_CACHE_HOME']}/agent-harness {pid} >/dev/null 2>&1 < /dev/null &")
+        self.until(lambda: pid.exists() and pid.read_text())
+        self.addCleanup(os.kill, int(pid.read_text()), signal.SIGKILL)
+        self.assertIn("one", subprocess.run([AGENT, "find", "one", "a.txt"], env=self.env, cwd=self.repo, capture_output=True, text=True, check=True).stdout)
+        self.refused("echo two > a.txt")
+
+    def test_nobody_in_a_room_becomes_the_lead(self):
+        self.screen(DISPLAY=":app")
+        base = Path(self.tmp.name)
+        mark, late = base / "mark", base / "late"
+        window = f"{AGENT} task open 'open it' -- touch {mark}"
+        forged = f"env -u AGENT_ID T3CODE_THREAD_ID=m AGENT_DOOR=1 {window}"
+        self.assertIn("only the lead", self.app(forged, sub="a1")[1])
+        nested = f"T3CODE_THREAD_ID=m {AGENT} room run {self.repo}/.git '' {base}/state {json.dumps(window)}"
+        self.refused(nested, sub="a1")  # Its door is in the room too, so what it runs can write nothing.
+        # One that stays behind after its command has ended: nothing is known of who it is.
+        self.does(f"(setsid sh -c 'sleep 1; T3CODE_THREAD_ID=m {AGENT} task open x -- touch {mark}' > {late} 2>&1 < /dev/null &)", sub="a1")
+        self.until(lambda: late.exists() and "has ended" in late.read_text())
+        self.assertFalse(mark.exists())
+
+    def working(self):
+        """A project with a check of its own, and a worker with its copy."""
+        self.write("tests/run.sh", '[ "$1" ] && echo tried "$1" && exit\nsleep 20\n')
+        self.write(".agent.toml", 'check = "sh tests/run.sh"\n')
+        self.git("add", "-A")
+        self.git("commit", "-qm", "check")
+        self.does(f"{AGENT} task")
+        self.task("add", "Fix it")
+        self.does(f"{AGENT} task start 1", who="w")
+        return self.env_cache() / "1"
+
+    def test_the_processes_that_hold_the_room_take_the_command_with_them(self):
+        copy = self.working()
+        survived = Path(self.tmp.name) / "survived"
+        # The shell's parent keeps the room, and that one's parent made it.
+        for whom in ("kill -9 $PPID", "read -r _ _ _ made _ < /proc/$PPID/stat; kill -9 $made"):
+            self.app(f"cd {copy}; {whom}; sleep 2; touch {survived}", who="w")
+            self.assertFalse(survived.exists(), whom)
+        stopped = "read -r _ _ _ made _ < /proc/$PPID/stat; kill -STOP $made; sh tests/run.sh"
+        code, said = self.app(f"cd {copy}; {stopped}", who="w")
+        self.assertIn("is the whole check", said)
+        self.assertNotEqual(code, 0, said)
+
+    # ---- the daemon dies
+
+    def daemons(self):
+        found = []
+        for each in Path("/proc").glob("[0-9]*"):
+            try:
+                words = (each / "cmdline").read_bytes().split(b"\0")
+            except OSError:
+                continue
+            if b"__daemon" in words and any(word.startswith(self.tmp.name.encode()) for word in words):
+                found.append(int(each.name))
+        return found
+
+    def killed_under(self, then, meanwhile=None):
+        """A worker's command whose daemon is killed while it runs: what `then` gives after that."""
+        copy = self.working()
+        go, said = copy / "go", []
+        command = f"cd {copy}; touch started; while [ ! -e go ]; do sleep 0.1; done; {then}"
+        call = threading.Thread(target=lambda: said.append(self.app(command, who="w")))
+        call.start()
+        self.addCleanup(lambda: go.parent.exists() and go.touch())
+        self.until((copy / "started").exists)
+        running = self.daemons()
+        self.assertEqual(len(running), 1)
+        os.kill(running[0], signal.SIGKILL)
+        self.until(lambda: not self.daemons())
+        if meanwhile:
+            meanwhile()
+        go.touch()
+        call.join(60)
+        self.assertFalse(call.is_alive(), "the command hangs")
+        return said[0]
+
+    def test_a_killed_daemon_opens_nothing_and_loses_no_exit_code(self):
+        code, said = self.killed_under(f"echo two > {self.repo}/a.txt || echo walled; exit 7")
+        self.assertEqual(code, 7, said)
+        self.assertIn("walled", said)
+        self.assertEqual((self.repo / "a.txt").read_text(), "one\n")
+
+    def test_the_whole_check_is_stopped_without_the_daemon(self):
+        code, said = self.killed_under("sh tests/run.sh")
+        self.assertIn("is the whole check", said)
+        self.assertNotEqual(code, 0, said)
+
+    def test_a_new_daemon_serves_a_room_that_was_there(self):
+        code, said = self.killed_under(f"sleep 2; {AGENT} task show 1", meanwhile=lambda: self.does("true"))
+        self.assertEqual(code, 0, said)
+        self.assertIn("Fix it", said)
+
+    def test_where_no_daemon_can_be_the_room_still_holds(self):
+        (Path(self.env["XDG_CACHE_HOME"]) / "agent-harness/daemon.lock").mkdir(parents=True)  # No daemon can take it.
+        copy = self.working()
+        self.refused(f"echo two > {self.repo}/a.txt")
+        self.assertEqual(self.app(f"cd {copy}; exit 7", who="w")[0], 7)
+        self.assertIn("Fix it", self.does(f"cd {copy}; {AGENT} task show 1 | cat", who="w"))
+        code, said = self.app(f"cd {copy}; sh tests/run.sh", who="w")
+        self.assertIn("is the whole check", said)
+        self.assertNotEqual(code, 0, said)
+        self.assertEqual(self.daemons(), [])
 
 
 if __name__ == "__main__":
