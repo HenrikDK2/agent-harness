@@ -6,10 +6,10 @@ import subprocess
 import sys
 import time
 
-from checks import Later, check, rewritten, take_proof, wait_for_repair
+from checks import TIMED_OUT, Later, check, problems, rewritten, run, take_proof, wait_for_repair
 from copies import prepare, put_back, release, settle, submodules, tail, unfinished, unused, within
 from landing import bring_in_main, changed_files, checking_files, finish, in_the_way, land, landed, still_checked
-from repo import Stop, event, find, first_in_line, git, moved_on, names, now, repairing, short
+from repo import DAY, Stop, event, fault_task, find, first_in_line, git, moved_on, names, now, repairing, short
 
 
 def waiting(repo):
@@ -43,12 +43,43 @@ def start_builder(repo):
     if not waiting(repo) or not repo.is_free("builder"):
         return ""
     said = tail(log.read_text(errors="replace"), 3) if log.exists() else ""
+    in_background(repo, "build", log)
+    return said
+
+
+def in_background(repo, name, log):
     log.parent.mkdir(exist_ok=True)
     keep = ["-X", f"pycache_prefix={sys.pycache_prefix}"] if sys.pycache_prefix else ["-B"]
     with open(log, "w") as out:
-        subprocess.Popen([sys.executable, "-IS", *keep, str(Path(__file__).parent), "build"], cwd=repo.checkout or repo.here,
+        subprocess.Popen([sys.executable, "-IS", *keep, str(Path(__file__).parent), name], cwd=repo.checkout or repo.here,
                          stdin=subprocess.DEVNULL, stdout=out, stderr=out, start_new_session=True)
-    return said
+
+
+def daily_due(repo):
+    with repo.book() as book:
+        return repo.config["daily"] and not book["paused"] and now() - book.get("daily", 0) > DAY and not any(
+            task.get("fault") == "daily" and task["state"] not in ("accepted", "dropped") for task in book["tasks"])
+
+
+def start_daily(repo):
+    if daily_due(repo) and repo.is_free("daily"):
+        in_background(repo, "daily", repo.home / "logs" / "daily.log")
+
+
+def daily(repo, args):
+    """The large check of main, once a day. It needs no agent, unless it finds something to repair."""
+    with repo.lock("daily"):
+        if not daily_due(repo):
+            return
+        path, command, log = repo.slot("daily"), repo.config["daily"], "check-daily.log"
+        prepare(repo, path, repo.main, keep=False)
+        code, text, _ = run(command, path, repo.config["timeout_minutes"], repo.home / "logs" / log, "daily")
+        found = [lines[0] for _, _, lines in problems(text, path).values()][:20]
+        with repo.book() as book:
+            book["daily"] = now()
+            if code:
+                fault_task(book, "daily", f"`{command}` " + (f"does not finish within {repo.config['timeout_minutes']} minutes" if code == TIMED_OUT else "fails")
+                           + f" on {repo.main}. It says:\n{short(chr(10).join(found) or tail(text), 2000)}\nAll of it: {repo.home / 'logs' / log}")
 
 
 def build(repo, args):

@@ -73,7 +73,7 @@ def init(repo, args):
         file.write_text(f"""# How agents work here. They start with: agent task
 # Must pass before work reaches {repo.main}. Any command. {{files}} becomes the changed files, deleted ones too.
 check = {json.dumps(guess)}
-# A larger check of everything, once a day. What it finds becomes a task.
+# A larger check of everything. It runs once a day in the background, without an agent. What it finds becomes a task.
 daily = ""
 # Workers at the same time.
 workers = {DEFAULTS['workers']}
@@ -83,7 +83,7 @@ timeout_minutes = {DEFAULTS['timeout_minutes']}
 direct = []
 # true: `done` only hands work in, and one builder in the background checks all that waits together. For checks that take minutes.
 queue = false
-# Builds and test output that may stay in each copy of the code, in GB. There is one for each worker and two more.
+# Builds and test output that may stay in each copy of the code, in GB. There is one for each worker and up to three more.
 cache_gb = {DEFAULTS['cache_gb']}
 """)
         (repo.home / "settings.toml").write_text(file.read_text())

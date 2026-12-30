@@ -4,7 +4,7 @@ from pathlib import Path
 import re
 from shlex import quote
 
-from builder import start_builder
+from builder import start_builder, start_daily
 from checks import TIMED_OUT, keep_pictures, stop_running
 from copies import last_sign, release
 from judge import evidence
@@ -207,17 +207,14 @@ def faults(repo, book):
         yield "silent workers", f"{len(of('silent'))} workers disappeared in a day. Find out why: allowance used up, crashes, or tasks that are too large."
     if len(judged) >= 6 and sum(not each["yes"] for each in judged) * 2 > len(judged):
         yield "often rejected", "More than half of the finished work is rejected. Read the issues, and add the rule or proof that would have caught them earlier."
-    if repo.config["daily"]:
-        yield "daily", f"Run `{repo.config['daily']}` on {repo.main} and repair what it finds."
 
 
 def improve(repo, book):
-    """Turn the worst fault into a task. One at a time, and the daily check, so improving never crowds out the work itself."""
-    flows = [task for task in book["tasks"] if task.get("fault")]
-    busy = {task["fault"] == "daily" for task in flows if task["state"] not in ("accepted", "dropped")}
+    """Turn the worst fault into a task. One at a time, so improving never crowds out the work itself."""
+    flows = [task for task in book["tasks"] if task.get("fault") not in (None, "daily")]
+    if any(task["state"] not in ("accepted", "dropped") for task in flows):
+        return
     for name, text in faults(repo, book):
-        if (name == "daily") in busy:
-            continue
         last = next((task for task in reversed(flows) if task["fault"] == name), None)
         if last and last["state"] == "dropped" or name == "no check" and repo.unsaved:
             continue
@@ -263,6 +260,7 @@ def manage(repo, args):
           '  no longer wanted:  agent task drop ID "..."\n'
           '  stop everything:  agent task pause "..."\n'
           "  Do their words hold $, quotes or backticks? Then: agent task tell ID - <<'EOF'   or, one at a time: agent task add - <<'EOF'")
+    start_daily(repo)
     if cut_off := start_builder(repo):
         steps += [f"The builder stopped in the middle, and was started again. Tell the user if that happens twice. It said:\n{cut_off}"]
     if not running and not steps and {"queued", "building"}.intersection(states):
@@ -292,7 +290,7 @@ def next_steps(repo, book):
                   f"     Do what this prints: cd {folder} && agent task judge"]
     elif by("judging"):
         many = len(by("judging")) > 5  # A judge gets five at a time.
-        steps += [f"{len(by('judging'))} waiting for the judge. Send this to {'two judges, the one you have and' if many else 'the judge you have, or to'} a new one (strong model, another "
+        steps += [f"{len(by('judging'))} waiting for the judge. Send this to {'two judges, the one you have and' if many else 'the judge you have, or to'} a new one (strong model, high effort, another "
                   f"provider than the workers, new after 20 tasks):\n     Do what this prints: cd {folder} && agent task judge"]
     if fresh := [task for task in by("accepted") if not task.get("told")][:5]:
         steps += ["Accepted by the judge. Tell the user in one message what changed for them, with the pictures. Then: agent task told ID...\n"
@@ -319,8 +317,8 @@ def next_steps(repo, book):
     ready.sort(key=lambda task: (old := now() - task.get("sent", 0) >= JUST_ASKED, old and task.get("sent", 0)))
     free = 0 if book["paused"] else max(0, repo.config["workers"] - len(by("running")))
     if starting := silent + ready[:free]:
-        steps += ["Start a new worker for each task. Its whole message is the line `Do what this prints: ...`\n" + "\n".join(start_line(task, folder) for task in starting)
-                  + "\n     Two would change the same files, or block each other's builds? Start one, and: agent task after ID OTHER"
+        steps += ["Start a new worker for each task, on the model named. Only runs things? A cheap one. Its whole message: `Do what this prints: ...`\n" + "\n".join(start_line(task, folder) for task in starting)
+                  + "\n     Two get in each other's way? Start one, and: agent task after ID OTHER"
                   + "\n     (You cannot start agents? Run the command yourself, and let another agent judge.)"]
     return steps
 
@@ -336,6 +334,6 @@ def start_line(task, folder):
     again = now() - task.get("sent", 0) < JUST_ASKED
     task["sent"] = task["sent"] if again else now()
     return ((f"     Task {task['id']} failed {tries} times. Work out why first: agent task show {task['id']}\n" if hard else "")
-            + f"     Task {task['id']}, {'strongest model, another provider than before' if hard else 'mid-tier model'}"
+            + f"     Task {task['id']}, {'strongest model, another provider than before' if hard else 'mid-tier model, medium effort'}"
             + (", asked for before, so skip it if already started" if again else "") + f": {short(task['words'][0], 80)}\n"
             f"       Do what this prints: cd {folder} && agent task start {task['id']}" + (' --why "..."' if hard else ""))

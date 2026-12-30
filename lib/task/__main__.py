@@ -17,7 +17,7 @@ import signal
 import sys
 
 from judge import judge
-from builder import build, wait
+from builder import build, daily, wait
 from manager import add, after, drop, manage, pause, resume, show, tell, told
 from repo import Repo, Stop
 from setup import init
@@ -89,6 +89,7 @@ def parser():
     command("pause", pause, "words")
     command("resume", resume)
     command("build", build)
+    command("daily", daily)
     command("wait", wait)
     command("show", show).add_argument("id", nargs="?")
     made = command("init", init)

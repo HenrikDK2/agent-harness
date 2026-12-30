@@ -429,9 +429,22 @@ class TroubleTests(TaskCase):
         self.assertEqual(list(folder.iterdir()), [])
 
     def test_a_daily_check_becomes_a_task(self):
-        self.config('check = "true"\ndaily = "make everything"\n')
-        self.assertIn("make everything", self.task())
-        self.assertEqual(len(json.loads((self.repo / ".git/agent/tasks.json").read_text())["tasks"]), 1)
+        self.config('check = "true"\ndaily = "echo x >> ../ran; echo a.txt:1: error: it broke; exit 3"\n')
+        self.task()  # It runs in the background, without an agent.
+        self.until(lambda: (self.repo / ".git/agent/tasks.json").exists() and self.book()["tasks"])
+        self.assertIn("it broke", self.one()["words"][0])
+        self.task("drop", "1", "no")
+        self.task("daily")
+        self.assertEqual((self.env_cache() / "ran").read_text(), "x\n")  # Once a day.
+
+    def test_a_daily_check_that_passes_needs_no_agent(self):
+        self.config('check = "true"\ndaily = "true"\n')
+        self.task("daily")
+        self.assertEqual(self.book()["tasks"], [])
+        self.task("pause", "wait")
+        self.book(lambda book: book.update(daily=0))
+        self.task("daily")
+        self.assertEqual(self.book()["daily"], 0)  # Nothing new while paused.
 
     # ---- found by the second review
 
@@ -1146,10 +1159,10 @@ class TroubleTests(TaskCase):
         self.assertIn("breaks something", self.task("done", "1", "x", cwd=slot, who="w1", code=1))
 
     def test_the_daily_check_does_not_wait_for_other_repairs(self):
-        self.config('daily = "make everything"\n')
+        self.config('daily = "false"\n')
+        self.task("daily")
         self.task()
-        self.task()
-        self.assertEqual([each["fault"] for each in self.book()["tasks"]], ["daily", "no check"])
+        self.assertEqual({each["fault"] for each in self.book()["tasks"]}, {"daily", "no check"})
 
     def test_the_users_branches_are_not_touched(self):
         self.git("branch", "task/1")
@@ -1207,8 +1220,8 @@ class TroubleTests(TaskCase):
         self.write(".gitignore", ".*\n")
         self.git("add", "-f", ".gitignore")
         self.git("commit", "-qm", "settings stay here")
-        self.write(".agent.toml", 'check = "sh check.sh {files}"\ndaily = "x"\n')
-        self.task()
+        self.write(".agent.toml", 'check = "sh check.sh {files}"\ndaily = "false"\n')
+        self.task("daily")
         slot = self.begin()
         self.write("a.txt", "bug\n", slot)
         self.assertIn("breaks something", self.task("done", "1", "x", cwd=slot, who="w1", code=1))
@@ -1446,14 +1459,14 @@ class TroubleTests(TaskCase):
         self.task("done", "1", "Both", "content/song.txt", "content/more.txt", cwd=slot, who="w2")
 
     def test_a_repair_that_comes_back_starts_afresh(self):
-        self.config('daily = "x"\n')
-        self.task()
+        self.config('daily = "false"\n')
+        self.task("daily")
         self.task("proof", "1", "true")
         self.finish()
         self.verdict(1, "yes")
         self.book(lambda book: book["tasks"][0].update(closed=1))
-        self.book(lambda book: [each.update(at=1) for each in book["events"]])
-        self.task()
+        self.book(lambda book: book.update(daily=0))
+        self.task("daily")
         one = self.one()
         self.assertEqual((one["state"], one["proof"], one["before"], one["landed"], one["tries"]), ("open", "", None, [], []))
 
@@ -2244,8 +2257,8 @@ class TroubleTests(TaskCase):
         self.assertNotIn("agent-work", said)
 
     def test_a_returning_repair_shows_only_its_own_commits(self):
-        self.config('check = "true"\ndaily = "true"\n')
-        self.task()
+        self.config('check = "true"\ndaily = "false"\n')
+        self.task("daily")
         self.finish()
         self.verdict(1, "yes")
         days = lambda count: time.time() - count * 24 * 3600
@@ -2253,7 +2266,8 @@ class TroubleTests(TaskCase):
         self.env["GIT_COMMITTER_DATE"] = f"@{int(days(3))} +0000"
         self.git("commit", "-q", "--amend", "--no-edit")
         del self.env["GIT_COMMITTER_DATE"]
-        self.task()
+        self.book(lambda book: book.update(daily=0))
+        self.task("daily")
         slot = self.begin(1, "w2")
         self.task("proof", "1", "true", cwd=slot, who="w2")
         self.task("done", "1", "Nothing to repair", cwd=slot, who="w2")
