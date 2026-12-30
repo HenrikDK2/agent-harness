@@ -12,6 +12,20 @@ from task_case import AGENT, CHECKED, TaskCase
 class TaskTests(TaskCase):
     # ---- the normal way
 
+    def test_the_times_of_a_task_are_on_record(self):
+        self.write(".agent.toml", 'check = "echo FAIL test_old; exit 1"\n')
+        self.git("add", ".")
+        self.git("commit", "-qm", "a check")
+        self.task("add", "Change a")
+        slot = self.begin()
+        self.write("a.txt", "new\n", slot)
+        self.task("done", "1", "x", cwd=slot, who="w1")
+        self.verdict(1, "yes")
+        events = [each for each in self.book()["events"] if each.get("task") == 1]
+        kinds = [each["kind"] for each in events]
+        self.assertEqual([kind for kind in kinds if kind != "judged"], ["start", "handed", "check", "main checked", "merged", "judging"])
+        self.assertIn("seconds", events[kinds.index("main checked")])
+
     def test_from_wish_to_told(self):
         self.assertIn("agent task add", self.task())
         self.task("add", "Make a say fixed", "--proof", "grep fixed a.txt")

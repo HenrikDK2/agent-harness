@@ -16,7 +16,7 @@ pub const OLD: f64 = 2.0 * 3600.0;
 /// Percent of the five hours.
 pub const RESTS: i64 = 10;
 
-/// {name: {asked, at, week, hours (null: no such limit)}} for each provider that is used on this computer.
+/// {name: {asked, at, week, hours (null: no such limit), ends (of the week, null: not told)}} for each provider that is used on this computer.
 pub fn left(caller: &Caller) -> Value {
     let file = caller.home().join(".local/state/agent-harness/usage.json");
     let mut known: Map<String, Value> = fs::read(&file).ok().and_then(|said| serde_json::from_slice(&said).ok()).unwrap_or_default();
@@ -30,10 +30,11 @@ pub fn left(caller: &Caller) -> Value {
                     scope.spawn(move || {
                         let mut new = old;
                         new["asked"] = now().into(); // One that does not answer is not asked again at once.
-                        if let Some((Some(week), hours)) = ask(caller) {
+                        if let Some((Some(week), hours, ends)) = ask(caller) {
                             new["at"] = now().into();
                             new["week"] = (week.round_ties_even() as i64).into();
                             new["hours"] = hours.map(|hours| hours.round_ties_even() as i64).into();
+                            new["ends"] = ends.into();
                             if let Some(new) = new.as_object_mut() {
                                 new.shift_remove("failing");
                             }
@@ -105,21 +106,51 @@ pub fn unguarded(caller: &Caller, name: &str) -> &'static str {
     if lately { "asks" } else { "" }
 }
 
-/// The provider with the most left of its week. Empty when nobody knows.
+// Which one is used first is decided here, for `best`, `near` and `told` alike.
+
+/// Seconds until its week ends, when that was told and is still ahead.
+fn to_go(each: &Value, at: f64) -> Option<f64> {
+    each["ends"].as_f64().map(|ends| ends - at).filter(|&seconds| seconds > 0.0)
+}
+
+/// As above, when that is within a day: then it goes before every score.
+fn soon(each: &Value, at: f64) -> Option<f64> {
+    to_go(each, at).filter(|&seconds| seconds <= 86400.0)
+}
+
+/// Percent left for each percent of the 7 days still to go. Above 1, some would be left unused.
+fn score(each: &Value, at: f64) -> f64 {
+    each.num("week") / to_go(each, at).map_or(100.0, |seconds| seconds / (7.0 * 864.0))
+}
+
+/// Run out: it gets no new work, so that the workers already on it can finish.
+fn out(each: &Value) -> bool {
+    each.int("week") < 2 || each.get("hours").and_then(Value::as_i64) == Some(0)
+}
+
+fn rests(each: &Value) -> bool {
+    each.get("hours").and_then(Value::as_i64).is_some_and(|hours| hours < RESTS)
+}
+
+/// In the order in which they are to be used.
+fn order(known: &Value, at: f64) -> Vec<(&String, &Value)> {
+    let place = |each: &Value| (out(each), rests(each), soon(each, at).is_none(), soon(each, at).unwrap_or_else(|| -score(each, at)));
+    let mut all: Vec<_> = known.as_object().into_iter().flatten().collect();
+    all.sort_by(|one, other| place(one.1).partial_cmp(&place(other.1)).unwrap_or(std::cmp::Ordering::Equal));
+    all
+}
+
+/// The provider to use next. Empty when nobody knows.
 pub fn best(caller: &Caller, known: &Value, but: &[&str]) -> String {
-    let Some(known) = known.as_object() else { return String::new() };
-    let some: Vec<(&String, &Value)> = known
-        .iter()
-        .filter(|(name, each)| !but.contains(&name.as_str()) && guarded(caller, name) && each.int("week") > 0 && each.get("hours").and_then(Value::as_i64) != Some(0))
-        .collect();
-    let rested: Vec<_> = some.iter().copied().filter(|(_, each)| each.get("hours").and_then(Value::as_i64).is_none_or(|hours| hours >= RESTS)).collect();
-    let mut most: Option<(&String, &Value)> = None;
-    for each in if rested.is_empty() { some } else { rested } {
-        if most.is_none_or(|(_, most)| each.1.int("week") > most.int("week")) {
-            most = Some(each);
-        }
-    }
-    most.map(|(name, _)| name.clone()).unwrap_or_default()
+    let next = order(known, now()).into_iter().find(|(name, each)| !but.contains(&name.as_str()) && !out(each) && guarded(caller, name));
+    next.map(|(name, _)| name.clone()).unwrap_or_default()
+}
+
+/// Whether a worker on `mine` may go on although `right` is next: its score is within 10% and no end of a week decides.
+pub fn near(known: &Value, mine: &str, right: &str) -> bool {
+    let at = now();
+    let (Some(mine), Some(right)) = (known.get(mine), known.get(right)) else { return false };
+    soon(right, at).is_none() && !out(mine) && score(mine, at) >= 0.9 * score(right, at)
 }
 
 /// "Claude", "Codex", "Google" or empty.
@@ -134,13 +165,21 @@ pub fn provider(model: &str) -> &'static str {
 }
 
 pub fn told(known: &Value) -> String {
-    let mut all: Vec<(&String, &Value)> = known.as_object().into_iter().flatten().collect();
-    all.sort_by_key(|(_, each)| -each.int("week"));
-    let each = |(name, each): &(&String, &Value)| {
-        let hours = each.get("hours").and_then(Value::as_i64).map_or_else(String::new, |hours| format!(" and {hours}% of its 5 hours"));
-        format!("{name} {}%{hours}", each.int("week"))
+    let at = now();
+    let one = |(name, each): (&String, &Value)| {
+        let mut said = format!("{name} {}%", each.int("week"));
+        if rests(each) {
+            said += &format!(", {}% of its 5 hours", each.int("hours"));
+        }
+        if let Some(seconds) = to_go(each, at) {
+            said += &if seconds < 2.0 * 86400.0 { format!(", ends in {}h", (seconds / 3600.0).ceil()) } else { format!(", ends in {}d", (seconds / 86400.0).round()) };
+        }
+        if soon(each, at).is_none() {
+            said += &format!(" (score {:.2})", score(each, at));
+        }
+        said
     };
-    all.iter().map(each).collect::<Vec<_>>().join(", ")
+    order(known, at).into_iter().map(one).collect::<Vec<_>>().join("; ")
 }
 
 /// `agent usage`.
@@ -153,8 +192,8 @@ pub fn main(caller: &Caller) -> i32 {
 
 // ---------------------------------------------------------------- asking them
 
-/// Percent left of the week and of the five hours.
-type Left = (Option<f64>, Option<f64>);
+/// Percent left of the week and of the five hours, and when the week ends (seconds since 1970).
+type Left = (Option<f64>, Option<f64>, Option<i64>);
 type Ask = fn(&Caller) -> Option<Left>;
 
 /// How long one may take to answer.
@@ -168,7 +207,7 @@ fn start(caller: &Caller, command: &[&str]) -> Option<Child> {
     run.args(&command[1..]).current_dir(caller.home()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
     for (name, _) in &caller.env {
         let text = name.to_string_lossy();
-        if ["CLAUDE", "CODEX_THREAD", "T3CODE"].iter().any(|mark| text.starts_with(mark)) && !text.ends_with("_HOME") && text != "CLAUDE_CONFIG_DIR" {
+        if ["CLAUDE", "CODEX_THREAD", "T3CODE", "AGY_", "ANTIGRAVITY"].iter().any(|mark| text.starts_with(mark)) && !text.ends_with("_HOME") && text != "CLAUDE_CONFIG_DIR" {
             run.env_remove(name);
         }
     }
@@ -202,11 +241,41 @@ fn all(output: &mut dyn BufRead) -> Option<String> {
 
 fn claude(caller: &Caller) -> Option<Left> {
     let said = hear(start(caller, &["claude", "-p", "/usage", "--no-session-persistence", "--settings", r#"{"disableAllHooks":true}"#])?, "", all)?;
-    let used = |name: &str| {
-        let found = regex::Regex::new(&format!(r"(?im)^\W*current {name}[^:\n]*: *([\d.]+)% used")).ok()?;
-        found.captures(&said)?[1].parse::<f64>().ok().map(|number| 100.0 - number)
+    let line = |name: &str| {
+        let found = regex::Regex::new(&format!(r"(?im)^\W*current {name}[^:\n]*: *([\d.]+)% used(.*)$")).ok()?;
+        let found = found.captures(&said)?;
+        Some((100.0 - found[1].parse::<f64>().ok()?, found.get(2).map_or("", |rest| rest.as_str())))
     };
-    Some((used(r"week \(all"), used("session")))
+    let week = line(r"week \(all");
+    Some((week.map(|(left, _)| left), line("session").map(|(left, _)| left), week.and_then(|(_, rest)| resets(rest, now()))))
+}
+
+/// When "resets Jan 5, 2027, 8:30pm (Zone)" is, in the local time it is written in. The date or the year may be missing.
+/// None for any other form.
+fn resets(rest: &str, at: f64) -> Option<i64> {
+    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let found = regex::Regex::new(r"resets (?:([A-Z][a-z]{2}) (\d{1,2})(?:, (\d{4}))?, )?(\d{1,2})(?::(\d\d))?(am|pm)(?: \(|\s*$)").ok()?.captures(rest)?;
+    let number = |group: usize| found.get(group).and_then(|text| text.as_str().parse::<i32>().ok());
+    let hour = number(4).filter(|hour| (1..=12).contains(hour))? % 12 + if &found[6] == "pm" { 12 } else { 0 };
+    let minute = number(5).unwrap_or(0);
+    let (now, empty) = (at as i64, unsafe { std::mem::zeroed::<libc::tm>() });
+    let mut today = empty;
+    if unsafe { libc::localtime_r(&now, &mut today) }.is_null() {
+        return None;
+    }
+    let on = |year: i32, month: i32, day: i32| {
+        let mut time = libc::tm { tm_year: year, tm_mon: month, tm_mday: day, tm_hour: hour, tm_min: minute, tm_isdst: -1, ..empty };
+        i64::from(unsafe { libc::mktime(&mut time) })
+    };
+    let Some(month) = found.get(1) else {
+        let first = on(today.tm_year, today.tm_mon, today.tm_mday);
+        return Some(if first > now as i64 { first } else { on(today.tm_year, today.tm_mon, today.tm_mday + 1) });
+    };
+    let (month, day) = (MONTHS.iter().position(|each| *each == month.as_str())? as i32, number(2)?);
+    match number(3) {
+        Some(year) => Some(on(year - 1900, month, day)),
+        None => (-1..=1).map(|add| on(today.tm_year + add, month, day)).min_by_key(|found| found.abs_diff(now as i64)),
+    }
 }
 
 /// Its server answers for as long as it is spoken to, so it is stopped after the answer.
@@ -227,15 +296,26 @@ fn codex(caller: &Caller) -> Option<Left> {
         None
     })?;
     let windows: Vec<&Value> = ["primary", "secondary"].iter().filter_map(|name| limits.get(*name).filter(|window| window.is_object())).collect();
-    let left = |long: bool| windows.iter().find(|each| (each.num("windowDurationMins") > 1440.0) == long).map(|each| 100.0 - each.num("usedPercent"));
-    limits.is_object().then(|| (left(true), left(false)))
+    let window = |long: bool| windows.iter().find(|each| (each.num("windowDurationMins") > 1440.0) == long);
+    let left = |long: bool| window(long).map(|each| 100.0 - each.num("usedPercent"));
+    limits.is_object().then(|| (left(true), left(false), window(true).and_then(|each| each["resetsAt"].as_i64())))
 }
 
 fn google(caller: &Caller) -> Option<Left> {
     let said: Value = serde_json::from_str(&hear(start(caller, &["agy", "--mode", "plan", "--output-format", "json", "-p", "/usage"])?, "", all)?).ok()?;
     let own = said["command"]["data"].list("groups").iter().find(|group| group.str("name").to_lowercase().contains("gemini"))?;
-    let left = |window: &str| own.list("buckets").iter().rfind(|each| !each.is("disabled") && each.str("window") == window).map(|each| 100.0 * each.num("remaining_fraction"));
-    Some((left("weekly"), left("5h")))
+    let bucket = |window: &str| own.list("buckets").iter().rfind(|each| !each.is("disabled") && each.str("window") == window);
+    let left = |window: &str| bucket(window).map(|each| 100.0 * each.num("remaining_fraction"));
+    Some((left("weekly"), left("5h"), bucket("weekly").and_then(|each| utc(each.str("reset_time")))))
+}
+
+/// "2027-01-02T01:24:47Z" as seconds since 1970.
+fn utc(text: &str) -> Option<i64> {
+    let found = regex::Regex::new(r"^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(?:\.\d+)?Z$").ok()?.captures(text)?;
+    let number = |group: usize| found[group].parse::<i32>().ok();
+    let empty = unsafe { std::mem::zeroed::<libc::tm>() };
+    let mut time = libc::tm { tm_year: number(1)? - 1900, tm_mon: number(2)? - 1, tm_mday: number(3)?, tm_hour: number(4)?, tm_min: number(5)?, tm_sec: number(6)?, ..empty };
+    Some(i64::from(unsafe { libc::timegm(&mut time) }))
 }
 
 /// Whether Codex's settings hold a hash that the user has trusted for this hook. Only the two ways

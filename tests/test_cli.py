@@ -1,4 +1,5 @@
 import contextlib
+import fcntl
 import hashlib
 import importlib.machinery
 import importlib.util
@@ -7,6 +8,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -14,14 +16,27 @@ import unittest
 import unittest.mock
 from pathlib import Path
 
+import alone
+import parallel
+
 ROOT = Path(__file__).resolve().parent.parent
 AGENT = str(ROOT / "bin/agent")
+
+
+def setUpModule():
+    """A home and a daemon of the tests' own, never the user's."""
+    global OWN
+    base = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+    unittest.addModuleCleanup(base.cleanup)
+    unittest.addModuleCleanup(alone.end, base.name)
+    OWN = alone.environment(base.name)
 
 
 def run_agent(*args, cwd=None, stdin_text=None):
     return subprocess.run(
         [AGENT, *args],
         cwd=cwd or ROOT,
+        env=OWN,
         input=stdin_text,
         capture_output=True,
         text=True,
@@ -129,6 +144,21 @@ class AgentCliTests(unittest.TestCase):
         self.assertLessEqual(len(lines) - 1, 400)
         self.assertEqual(lines[-1], f"... [truncated: {600 - len(listed)} more file(s); narrow path or pass -g GLOB]")
         self.assertTrue(lines[-2].startswith("  "), lines[-3:])
+
+    def test_files_left_by_a_killed_test_run_go_with_the_next(self):
+        holder = ("import parallel, sys, time\n"
+                  "with parallel.run_folder(sys.argv[1]) as (folder, _):\n"
+                  "    print(folder, flush=True)\n"
+                  "    time.sleep(60)\n")
+        run = subprocess.Popen([sys.executable, "-B", "-c", holder, str(self.dir)], cwd=ROOT / "tests", stdout=subprocess.PIPE, text=True)
+        folder = Path(run.stdout.readline().strip())
+        parallel.sweep(self.dir)
+        self.assertTrue(folder.is_dir())  # It lives.
+        run.kill()
+        run.wait(30)
+        run.stdout.close()
+        parallel.sweep(self.dir)
+        self.assertFalse(folder.exists())
 
     def test_find_order_is_stable(self):
         for name in ("a/b.txt", "a.txt", "a-b/c.txt", "z.txt", "B.txt"):
@@ -244,6 +274,71 @@ class AgentCliTests(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("AGENTS.md:    ok", r.stdout)
 
+    def test_ship_keeps_its_folder_locked_while_what_it_started_runs(self):
+        script = ("import importlib.machinery, importlib.util, sys\n"
+                  "from pathlib import Path\n"
+                  "loader = importlib.machinery.SourceFileLoader('ship', sys.argv[1])\n"
+                  "ship = importlib.util.module_from_spec(importlib.util.spec_from_loader('ship', loader))\n"
+                  "loader.exec_module(ship)\n"
+                  "ship.KEPT = Path(sys.argv[2])\n"
+                  "with ship.kept_folder():\n"
+                  "    ship.out('sh', '-c', 'echo $$ >&2; exec sleep 60')\n")
+        release = subprocess.Popen([sys.executable, "-B", "-c", script, str(ROOT / "tests/ship"), str(self.dir)], stderr=subprocess.PIPE, text=True)
+        child = int(release.stderr.readline())
+        release.kill()
+        release.wait(30)
+        release.stderr.close()
+        with open(self.dir / "lock", "w") as lock:
+            with self.assertRaises(BlockingIOError):
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            os.kill(child, signal.SIGKILL)
+            fcntl.flock(lock, fcntl.LOCK_EX)  # It is free once the last one is gone.
+
+    def test_ship_releases_exactly_the_commit_from_its_kept_copy(self):
+        loader = importlib.machinery.SourceFileLoader("ship", str(ROOT / "tests/ship"))
+        ship = importlib.util.module_from_spec(importlib.util.spec_from_loader("ship", loader))
+        loader.exec_module(ship)
+        repo, ship.ROOT, ship.KEPT = self.dir / "repo", self.dir / "repo", self.dir / "kept"
+
+        def git(*words):
+            return subprocess.run(["git", *words], cwd=repo, env=OWN, check=True, capture_output=True, text=True).stdout.strip()
+
+        def commit(**files):
+            for name, text in files.items():
+                (repo / name).write_text(text)
+            git("add", ".")
+            git("commit", "-qm", "c")
+            return git("rev-parse", "HEAD")
+
+        def holds(sha):
+            copy, _ = ship.checked_out(sha)
+            found = {str(each.relative_to(copy)): each.read_text() for each in copy.rglob("*") if each.is_file() and each.name != ".git"}
+            self.assertEqual(found, {".gitignore": "ignored\n", "changed": "two\n", "deleted": "here\n", "same": "same\n"})
+            return copy
+
+        repo.mkdir()
+        git("init", "-q")
+        first = commit(**{".gitignore": "ignored\n", "changed": "one\n", "deleted": "here\n", "same": "same\n"})
+        second = commit(changed="two\n")
+        copy, _ = ship.checked_out(first)
+        before = (copy / "same").stat().st_mtime_ns
+        self.assertEqual(holds(second), copy)
+        self.assertEqual((copy / "same").stat().st_mtime_ns, before)  # Cargo goes by the time: what did not change is not built again.
+        (copy / "changed").write_text("edited\n")
+        (copy / "deleted").unlink()
+        (copy / "untracked").write_text("x")
+        (copy / "ignored").write_text("x")
+        holds(second)
+        lock = Path(git("-C", str(copy), "rev-parse", "--absolute-git-dir")) / "index.lock"
+        lock.write_text("")
+        (copy / "changed").write_text("edited\n")
+        holds(second)
+        (copy / ".git").write_text("gitdir: /nowhere\n")
+        holds(second)
+        (copy / ".git").unlink()
+        (copy / ".git").mkdir()
+        holds(second)
+
     def test_ship_swaps_only_what_passed(self):
         """tests/ship with nothing outside: which steps it takes, when one fails and when the config repo is not ready for the program."""
         loader = importlib.machinery.SourceFileLoader("ship", str(ROOT / "tests/ship"))
@@ -264,7 +359,8 @@ class AgentCliTests(unittest.TestCase):
                 return "a" * 40 if command[1] == "rev-parse" else " M flake.lock" if command[1] == "status" and changed else ""
             ship.out = out
             ship.subprocess = type("Faked", (), {"run": staticmethod(run)})
-            ship.build = lambda copy, folder: steps.append("build") or list(files)
+            ship.build = lambda copy, folder, env: steps.append("build") or list(files)
+            ship.KEPT = self.dir / "kept"  # Never the real one: a release that tests this holds it.
             ship.release = lambda sha, files: steps.append("release")
             ship.activate = lambda sha, folder, program: steps.append("swap") or dead
             return ship.main(self.dir), steps

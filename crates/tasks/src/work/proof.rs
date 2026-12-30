@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 use super::checks::{last_proof, rewritten, same_again, take_proof, tell_made, long, TIMED_OUT};
 use super::copies::{prepare, set_apart, tidy, with_live_files};
 use super::landing::unnamed;
+use super::problems::talked;
 use super::real::not_to_match;
 use super::repo::{dirty, find, find_mut, names, now, Fields, Repo};
 use super::repo::text;
@@ -36,6 +37,7 @@ fn once(repo: &Repo, args: &Args) -> Result<bool> {
                 same["shown"].text("code"),
                 same["shown"].str("text")
             ));
+            talked(repo, &task);
             return Ok(true);
         }
     }
@@ -51,8 +53,10 @@ fn had_its_one(task: &Value) -> bool {
 }
 
 fn work_through(repo: &Repo, task: &Value, args: &Args) -> String {
+    // Speed work has a way of its own, which its start text gives.
+    let how = if flow(task).name == "speed" { "as your way of speed work says" } else { "each thing tried alone with the smallest command that shows it (one test, one crate, one page)" };
     format!(
-        "Work through ALL that it listed first, each thing tried alone with the smallest command that shows it (one test, one crate, one page). \
+        "Work through ALL that it listed first, {how}. \
          Its list is still here: {}-now.log and -before.log. All of it right? Then agent task done {} \"WHAT CHANGED\", which runs the whole once more by itself.",
         text(&repo.home.join("logs").join(task.id().to_string())),
         args.id
@@ -157,6 +161,10 @@ pub fn proof(repo: &Repo, args: &Args) -> Result<()> {
         caller.say(format!("Live files had already changed, by you or someone else: {}. The judge is told.", shown.strs("live").join(", ")));
     } else if first && code == 0 && !shown.is("pictures") {
         caller.say("It already succeeds, so it proves little. Prefer a command that fails until the task is done.");
+    }
+    // Here there is still time to stop.
+    if running {
+        talked(repo, &task);
     }
     Ok(())
 }

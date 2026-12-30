@@ -30,7 +30,7 @@ agent task brief ID "GOAL, PARTS, NOW, GOOD, KEEP"   what the worker needs to do
 agent task start ID [--why "NEW APPROACH"] get a task and your own copy of the code
 agent task proof ID ["CMD"]                show how it is now. Run it after every change
 agent task done ID "WHAT CHANGED" [FILE...] [--others]   check it and put it on main
-agent task judge [ID yes|no "ISSUE"... --checked "WHAT YOU LOOKED AT" --worst "WEAKEST THING IN THE PICTURE"]
+agent task judge [ID yes|no "ISSUE"... --checked "WHAT YOU LOOKED AT" --worst "WEAKEST THING IN THE PICTURE" --closer "WHAT IS BETTER"]
 agent task told [ID...]                    you told the user about it
 agent task reported                        you told the user of the harness's problems
 agent task stuck ID "WHY" [--ended]        give up this try. Your work is kept. --ended: its worker is gone
@@ -41,7 +41,7 @@ agent task drop ID "USER'S WORDS"          the user no longer wants it
 agent task open "USER'S WORDS" -- COMMAND... open for the user what they asked for, with the screen. Only the lead
 agent task pause "USER'S WORDS" | resume   start nothing new
 agent task goal ["USER'S WORDS" | --reached] what the user wants in the end. Work goes on until then
-agent task always ["USER'S WORDS" | --drop N] how the user always wants it done: models, limits, never this
+agent task always ["USER'S WORDS" | NUMBER] [--for all-work|looked-at-work|manager-only] [--drop N]   how the user always wants it done
 agent task feel PICTURE|FOLDER...          the user wants only its mood, so nobody gets it as something to match
 agent task wait                            ends when the builder has something for the manager. Run it in the background
 agent task show [ID]                       the list, or everything about one task
@@ -280,6 +280,7 @@ pub struct Args {
     pub issues: Vec<String>,
     pub checked: Option<String>,
     pub worst: Option<String>,
+    pub closer: Option<String>,
     pub ended: bool,
     pub only: String,
     /// `after ID OTHER...`
@@ -288,6 +289,7 @@ pub struct Args {
     pub key: String,
     pub reached: bool,
     pub drop: Option<i64>,
+    pub whom: Option<String>,
     pub pictures: Vec<String>,
     pub shared: bool,
     pub main: Option<String>,
@@ -327,6 +329,7 @@ impl Args {
             "issues" => self.issues.push(value),
             "--checked" => self.checked = Some(value),
             "--worst" => self.worst = Some(value),
+            "--closer" => self.closer = Some(value),
             "--ended" => self.ended = true,
             "--only" => self.only = value,
             "others" => self.after.push(value),
@@ -336,6 +339,7 @@ impl Args {
             "pictures" => self.pictures.push(value),
             "--shared" => self.shared = true,
             "--main" => self.main = Some(value),
+            "--for" => self.whom = Some(value),
             "run" => self.run.push(value),
             _ => {}
         }
@@ -355,7 +359,7 @@ const COMMANDS: &[Command] = &[
     Command("start", start::start, &["id"], &["--why"]),
     Command("proof", proof::proof, &["id", "command?"], &["--here!"]),
     Command("done", done::done, &["id", "words?", "files*"], &["--others!"]),
-    Command("judge", judge::judge, &["id?", "verdict?", "issues*"], &["--checked", "--worst"]),
+    Command("judge", judge::judge, &["id?", "verdict?", "issues*"], &["--checked", "--worst", "--closer"]),
     Command("told", show::told, &["ids*"], &[]),
     Command("stuck", give_back::stuck, &["id", "words"], &["--ended!"]),
     Command("ask", give_back::ask, &["id", "words"], &["--only"]),
@@ -368,7 +372,7 @@ const COMMANDS: &[Command] = &[
     Command("awake", screen::awake, &["key"], &[]),
     Command("reported", problems::reported, &[], &[]),
     Command("goal", wishes::goal, &["words?"], &["--reached!"]),
-    Command("always", wishes::always, &["words?"], &["--drop"]),
+    Command("always", wishes::always, &["words?"], &["--drop", "--for"]),
     Command("feel", real::feel, &["pictures+"], &[]),
     Command("build", builder::build, &[], &[]),
     Command("daily", builder::daily, &[], &[]),

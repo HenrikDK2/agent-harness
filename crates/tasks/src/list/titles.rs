@@ -18,22 +18,46 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use super::open::{ended, temporary};
-use super::repo::{short, Fields};
+use super::repo::Fields;
 use super::workflows::kind;
 use super::Caller;
 
 const DAY: Duration = Duration::from_secs(24 * 3600);
 /// Before the second try: a busy T3 refuses once.
 const PAUSE: Duration = Duration::from_secs(3);
+/// Characters of a task's words in a thread's name.
+const MOST_WORDS: usize = 48;
 
 pub(crate) fn listed(caller: &Caller) -> bool {
     !caller.var("T3CODE_THREAD_ID").is_empty()
 }
 
+/// `[Fix] The door sticks`. No task number, as those grow long: nothing finds a thread by its name.
 pub(crate) fn title(task: &Value) -> String {
+    format!("[{}] {}", capital(&kind(task)), said(task))
+}
+
+pub(crate) fn judge_title(task: &Value) -> String {
+    format!("[Judge] {}", said(task))
+}
+
+/// The first words of the task, cut at the end of a word.
+fn said(task: &Value) -> String {
     let first = task.strs("words").first().copied().unwrap_or("").split('\n').next().unwrap_or("");
-    let words = short(first, 48).replace('"', "'").split_whitespace().collect::<Vec<_>>().join(" ");
-    format!("#{} {}: {words}", task.id(), kind(task))
+    let whole = first.replace('"', "'").split_whitespace().collect::<Vec<_>>().join(" ");
+    if whole.chars().count() <= MOST_WORDS {
+        return capital(whole.trim_end_matches('.'));
+    }
+    let mut start: String = whole.chars().take(MOST_WORDS).collect();
+    // A word longer than that is cut where it is.
+    let end = start.rfind(' ').unwrap_or_else(|| start.char_indices().last().map_or(0, |(at, _)| at));
+    start.truncate(end);
+    capital(start.trim_end_matches([' ', ',', '.', ';', ':', '-'])) + "…"
+}
+
+fn capital(words: &str) -> String {
+    let mut rest = words.chars();
+    rest.next().map(|first| first.to_uppercase().chain(rest).collect()).unwrap_or_default()
 }
 
 // ---------------------------------------------------------------- in the harness: who gets which name, and when work is over

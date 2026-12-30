@@ -3,6 +3,8 @@
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::fs;
+use std::path::PathBuf;
+use agent_walls::hooks;
 
 use super::titles;
 use super::copies::{ignored, last_sign, settle};
@@ -10,7 +12,7 @@ use super::landing::{bring_in_main, live_edits};
 use super::repo::{ago, dearest, event, failures, find, find_mut, research_first, git, me, model, now, quote, short, waits_for, Fields, Repo};
 use super::repo::text;
 use super::workflows::{kind, thin};
-use super::{climb, stop, usage, Args, Error, Result};
+use super::{climb, stop, usage, Args, Caller, Error, Result};
 use super::done::landed_unseen;
 use super::claim::{last_try, keep, last, set_last_try, in_use, SILENT};
 use super::brief::brief;
@@ -118,7 +120,7 @@ fn may_start(repo: &Repo, book: &Value, task: &Value, failed: &[String], args: &
              smaller tasks: agent task add \"PART\" --as KIND --before {key}\nOnly the manager can say what is wanted? agent task ask {key} \"...\""
         ));
     }
-    if times < 2 {
+    if times < 2 || climb::step(task).nearer {
         return Ok(());
     }
     if !args.why.as_deref().unwrap_or("").chars().any(|c| c.is_alphanumeric() || c == '_') {
@@ -143,10 +145,10 @@ fn right_provider(repo: &Repo, book: &Value, task: &Value, known: &Value) -> Res
         return Ok(());
     }
     let had = task.list("tries").iter().any(|each| each.str("who") == who);
-    if !rests && (had || known.get(mine).is_some() && known[right.as_str()].num("week") - known[mine].num("week") < 2.0) {
+    if !rests && (had || usage::near(known, mine, &right)) {
         return Ok(());
     }
-    stop(format!("You run on {mine}, and {right} has the most left ({}). Do not work on it. Report exactly this and stop: start task {} again on {right}.", usage::told(known), task.id()))
+    stop(format!("You run on {mine}, and {right} is next ({}). Do not work on it. Report exactly this and stop: start task {} again on {right}.", usage::told(known), task.id()))
 }
 
 /// Whether this agent is the manager, or there is none yet.
@@ -194,7 +196,7 @@ fn send_off(repo: &Repo, args: &Args) -> Result<()> {
         let (key, step, who) = (task.id(), climb::step(task), me(caller, book));
         let ready = task.str("state") == "open" && !task.is("finished") && !book.is("paused") && waits_for(book, task)?.is_empty();
         let worker = !who.is_empty() && !manages(book, &who);
-        let asked = step.level >= climb::STRONGER && task["sent_off"].as_u64() != Some(step.level as u64);
+        let asked = step.level >= climb::STRONGER && !step.nearer && task["sent_off"].as_u64() != Some(step.level as u64);
         if !(ready && worker && asked && !step.model.is_empty() && climb::ran_on(caller).0 == step.model && climb::certain(caller)) {
             return Ok(None);
         }
@@ -203,6 +205,24 @@ fn send_off(repo: &Repo, args: &Args) -> Result<()> {
         Ok(Some(format!("You are {model}, and task {key} failed on it. Do not work on it. Report exactly this and stop: start task {key} again on a stronger model than {model}, effort xhigh.")))
     })?;
     why.map_or(Ok(()), stop)
+}
+
+/// What helps an Antigravity agent of T3 Code, which has a settings folder of its own: the hooks are put into it here,
+/// as T3 can make a new one at any time. None for any other agent.
+fn in_t3_antigravity(caller: &Caller) -> Option<String> {
+    let settings = PathBuf::from(caller.var_os("GEMINI_HOME")?);
+    // An agent of another app that such an agent started has the variable too.
+    let other = ["CODEX_THREAD_ID", "CLAUDE_CODE_SESSION_ID"].iter().any(|name| !caller.var(name).is_empty());
+    if other || settings.parent() != Some(&hooks::t3_antigravity(&caller.home())) {
+        return None;
+    }
+    let _ = hooks::link_t3(&caller.home(), &settings);
+    let file = settings.join("config/hooks.json");
+    Some(if std::fs::read_to_string(&file).is_ok_and(|said| said.contains("harness guard")) {
+        "The hook is in place now. Start a new agent for this task.".into()
+    } else {
+        format!("{} does not have the harness's guard: the user runs `agent harness hooks`, then start a new agent for this task.", file.display())
+    })
 }
 
 pub fn start(repo: &Repo, args: &Args) -> Result<()> {
@@ -225,6 +245,7 @@ pub fn start(repo: &Repo, args: &Args) -> Result<()> {
         if !who.is_empty() && !manages(book, &who) && caller.var("AGENT_DOOR").is_empty() {
             // Its commands run open.
             let fix = if caller.var("CODEX_THREAD_ID").is_empty() { "The user runs `agent harness hooks` and starts the app again." } else { "The user opens Codex once and trusts its hook with /hooks." };
+            let fix = in_t3_antigravity(caller).unwrap_or_else(|| fix.into());
             return stop(format!("Not started: the harness's hook did not put this command into the closed room, so nothing would keep you out of main. {fix}"));
         }
         let other = book.list("tasks").iter().find(|each| each.str("state") == "running" && each.id() != key && !who.is_empty() && last_try(each).str("who") == who);
@@ -259,11 +280,10 @@ pub fn start(repo: &Repo, args: &Args) -> Result<()> {
             may_start(repo, book, &task, &failed, args)?;
             right_provider(repo, book, &task, &known)?;
             let used: HashSet<i64> = book.list("tasks").iter().filter_map(|each| each["slot"].as_i64()).collect();
-            let places = repo.config().workers + book.list("tasks").iter().filter(|each| repo.finishing(each)).count() as i64;
-            // A dropped task may still run its check there.
-            let free = (1..=places).find(|number| !used.contains(number) && repo.is_free(&format!("done-{number}")));
+            // The first copy that nobody keeps. A dropped task may still run its check in one.
+            let free = (repo.free_places(book) > 0).then(|| (1..1000).find(|number| !used.contains(number) && repo.is_free(&format!("done-{number}")))).flatten();
             let Some(free) = free else {
-                return stop(format!("All {places} places are in use. Wait until one finishes: end your turn."));
+                return stop(format!("All {} places are in use. Wait until one finishes: end your turn.", repo.config().workers));
             };
             task["slot"] = free.into();
             begin(repo, book, &mut task, args)?;
@@ -355,7 +375,7 @@ pub fn start(repo: &Repo, args: &Args) -> Result<()> {
     caller.say(brief(repo, &book, &task)?);
     // The room of this command was made before the copy was given out.
     if !caller.var("AGENT_DOOR").is_empty() {
-        caller.say("\nYour copy can be written from your next command on, not in the one that ran `start`.");
+        caller.say("\nYour copy is writable only from your next command on.");
     }
     Ok(())
 }
