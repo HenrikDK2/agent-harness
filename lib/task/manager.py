@@ -19,6 +19,7 @@ from real import WANT_PHOTO, given, not_to_match, wants_real
 from repo import CONFIG, DAY, ONLY, PAGE, Stop, ago, event, failures, fault_task, find, first_in_line, git, git_file, me, new_task, now, repairing, research_first, short, waits_for, words_from
 from setup import init, protect
 import problems
+import titles
 import usage
 from workflows import DEEPER, flow, kind, kinds, lacking, menu, thin
 from worker import SILENT, brief, landed_unseen, locked, still_unsaved
@@ -608,7 +609,8 @@ def next_steps(repo, book, known):
         if second := [str(task["id"]) for task in by("judging") if (task.get("agreed") or [0])[0] == len(task["tries"])]:
             steps += [f"One judge said yes to {', '.join(second)}, but a picture needs two. The second is a NEW agent that has not judged it. Do not say that the first one agreed."]
         steps += [f"{len(by('judging'))} waiting for the judge. Send this to {'two judges, the one you have and' if many else 'the judge you have, or to'} a new one (a middle model such as Sonnet or Terra, medium effort, "
-                  f"{'on ' + other if other else 'another provider than the workers'}, new after 20 tasks):\n     Do what this prints: cd {folder} && agent task judge"]
+                  f"{'on ' + other if other else 'another provider than the workers'}, new after 20 tasks):\n     Do what this prints: cd {folder} && agent task judge"
+                  + (f'\n     title of a new one: "#{by("judging")[0]["id"]} judge"' if titles.listed() else "")]
     fresh = [task for task in by("accepted") if not task.get("told")]
     found = [task for task in fresh if flow(task)["result"] == "words"]
     if found:
@@ -644,6 +646,7 @@ def next_steps(repo, book, known):
     if starting:
         steps += ["Start a new worker for each task. Its whole message: `Do what this prints: ...` Workers and judges only run commands: pass on results, never their words.\n"
                   "     " + (f"On {right}, others are refused. Left of the week: {usage.told(known)}. " if (right := usage.best(known)) else "")
+                  + ("Where the call takes a title or description, give the one shown. " if titles.listed() else "")
                   + "Choose model and effort by how hard this one task is, never by its kind. Deleting, moving, running, a simple edit: the cheapest, low effort. "
                   "Normal code: one step up. It failed? First remove the cause. Opus and Astra are refused until a middle model failed for real.\n" + "\n".join(start_line(task, folder) for task in starting)
                   + (f"\n     {more} more wait for a free place." if more else "")
@@ -763,4 +766,5 @@ def start_line(task, folder):
             + (", first: code waits for it" if task.get("fault") == "new project" else ", first: all work meets this fault until then" if task.get("fault") else "")
             + (". The worker that made it is still there? Send it to that one, as it knows the work" if knows else "")
             + (", asked for before, so skip it if already started" if again else "") + f": {short(task['words'][0], 80)}\n"
-            f"       Do what this prints: cd {folder} && agent task start {task['id']}" + (' --why "..."' if hard else ""))
+            f"       Do what this prints: cd {folder} && agent task start {task['id']}" + (' --why "..."' if hard else "")
+            + (f'\n       title of this call: "{titles.title(task)}"' if titles.listed() else ""))
