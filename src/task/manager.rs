@@ -1363,24 +1363,27 @@ fn what_can_begin(repo: &Repo, book: &Value) -> Result<(Vec<i64>, Vec<i64>, Vec<
             }
         }
     }
-    // Those just asked for keep their place. One that nobody started after that waits behind the rest, or it would block them.
+    // A repair of the way of working is first until a worker has it: all other work meets its fault until then.
+    // Of the others, those just asked for keep their place. One that nobody started after that waits behind the rest, or it would block them.
     // One that only is to come after others goes behind the rest, and takes a place that none of them wants.
     let mut order = Vec::new();
     for task in ready {
-        let mut later = false;
-        for key in task.list("order") {
-            if !finished(find(book, key.as_i64().unwrap_or_default())?) {
-                later = true;
-                break;
+        let mut key = (false, false, false, false, 0.0);
+        if !repairing(book, task) {
+            let mut later = false;
+            for other in task.list("order") {
+                if !finished(find(book, other.as_i64().unwrap_or_default())?) {
+                    later = true;
+                    break;
+                }
             }
+            let old = now() - task.num("sent") >= JUST_ASKED;
+            key = (true, old, old && task.is("sent"), later, if old { task.num("sent") } else { 0.0 });
         }
-        let old = now() - task.num("sent") >= JUST_ASKED;
-        order.push(((old, old && task.is("sent"), later, if old { task.num("sent") } else { 0.0 }), task.id()));
+        order.push((key, task.id()));
     }
-    order.sort_by(|(a, _), (b, _)| (a.0, a.1, a.2).cmp(&(b.0, b.1, b.2)).then(a.3.total_cmp(&b.3)));
-    // A repair of the way of working is first until a worker has it: all other work meets its fault until then.
+    order.sort_by(|(a, _), (b, _)| (a.0, a.1, a.2, a.3).cmp(&(b.0, b.1, b.2, b.3)).then(a.4.total_cmp(&b.4)));
     let first = |id: i64| find(book, id).is_ok_and(|task| repairing(book, task));
-    order.sort_by_key(|&(_, id)| !first(id));
     let mut free = 0;
     if !book.is("paused") && !overloaded(running.len()) {
         free = (repo.config().workers - running.iter().filter(|task| !repo.finishing(task)).count() as i64).max(0) as usize;
