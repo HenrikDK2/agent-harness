@@ -1,5 +1,6 @@
 """The harness's own problems reach the user once for the whole computer."""
 
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -133,6 +134,50 @@ class Problems(TaskCase):
         self.assertIn("`agent harness guard`, 1 times", said)
         self.assertIn("TypeError", said)
         self.assertNotIn("PRIVATEWORD", said + self.state.read_text())
+
+    def wrote(self, file, *entries, old=False):
+        """What the worker's app saved in its session file, now or before the task began."""
+        stamp = "2000-01-01T00:00:00.000Z" if old else datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        path = self.home / file
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "a") as notes:
+            notes.writelines(json.dumps({"timestamp": stamp, **entry}) + "\n" for entry in entries)
+
+    def claude(self, chars, old=False):
+        self.env.update(CLAUDE_CODE_SESSION_ID="session-1", CODEX_THREAD_ID="")
+        self.wrote(".claude/projects/app/session-1.jsonl", {"type": "assistant", "message": {"id": f"m{chars}", "usage": {"output_tokens": chars},
+                   "content": [{"type": "text", "text": "x" * chars}, {"type": "tool_use", "name": "Bash", "input": {"command": "true"}}]}}, old=old)
+
+    def handed_in(self, key, chars, old=False):
+        self.task("add", f"Change {key}")
+        slot = self.begin(key, f"w{key}")
+        self.claude(chars, old)
+        self.write(f"new{key}.txt", "fixed\n", slot)
+        return self.task("done", str(key), "Fix it", cwd=slot, who=f"w{key}")
+
+    def test_a_worker_hears_of_its_text_and_the_user_once_it_is_a_pattern(self):
+        self.assertNotIn("beside your commands", self.handed_in(1, 100))
+        self.claude(40000, old=True)  # From before the next task.
+        self.assertNotIn("beside your commands", self.handed_in(2, 80))
+        for key in (3, 4, 5):
+            self.assertIn("about 500 tokens of text beside your commands", self.handed_in(key, 2000 + key % 4))
+        said = self.task(who="lead")
+        self.assertIn("Harness: Agents write text nobody reads", said)
+        self.assertIn("In 3 tasks within a day", said)
+        self.task("reported", "talk", who="lead")
+        self.assertNotIn("Agents write text", self.task(who="lead"))
+
+    def test_the_text_of_a_codex_worker_counts_and_no_file_counts_nothing(self):
+        self.task("add", "Change a", "Change b")
+        slot = self.begin(1, "w1")
+        self.env.update(CLAUDE_CODE_SESSION_ID="", CODEX_THREAD_ID="thread-12")
+        self.assertNotIn("beside your commands", self.task("stuck", "1", "No way", cwd=slot, who="w1"))
+        slot = self.begin(2, "w2")
+        total = {"total_token_usage": {"output_tokens": 900}, "last_token_usage": {"output_tokens": 900}}
+        self.wrote(".codex/sessions/2026/01/01/rollout-thread-12.jsonl",
+                   {"type": "response_item", "payload": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "x" * 4000}]}},
+                   {"type": "event_msg", "payload": {"type": "token_count", "info": total}})
+        self.assertIn("about 1000 tokens of text beside your commands", self.task("stuck", "2", "No way", cwd=slot, who="w2"))
 
     def test_doctor_shows_the_same_list(self):
         self.codex(trusted=False)

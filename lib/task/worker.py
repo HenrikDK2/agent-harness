@@ -12,6 +12,7 @@ from builder import hand_in
 from checks import LONG, TIMED_OUT, keep_pictures, last_proof, rewritten, same_again, stop_orphan, take_proof, tell_made, usual_seconds
 from copies import ignored, last_sign, origin, own_branch, prepare, release, set_apart, settle, tidy, with_live_files
 from landing import blobs, bring_in_main, commit_copy, finish, heard, land, landed, live_edits, live_files, unnamed
+from problems import talked
 from real import not_to_match, shown as pictures_of
 from repo import beside, DEAREST, Stop, ago, dirty, event, failures, find, git, git_file, git_in, me, model, names, new_task, now, short, unopened, waits_for, words_from
 import outlive
@@ -418,6 +419,7 @@ def done(repo, args):
         own_branch(repo, task, path, strict=True)
         not_ignored(repo, task, path)
         commit_copy(repo, task, path, message)
+        talked(repo, task)
         seen = blobs(path, [name for name in names("diff", "--name-only", f"{repo.main}...HEAD", cwd=path) if repo.people_see(name)])
         if task.get("passed") and seen != task.get("saw", seen):  # Changed after the judges said yes.
             with repo.book() as book:
@@ -543,7 +545,8 @@ def give_back(repo, args, state):
     if live:
         print(still_unsaved(repo, live))
     if not ran:
-        print("Saved. Were you told to start this task? Then report and stop. The manager runs: agent task")
+        print("Saved. Were you told to start this task? Then stop. The manager runs: agent task")
         return
+    talked(repo, task)
     print(f"Saved. The work so far is in {saved}. "
           + ("Others continue while that is decided." if state == "asking" else "Someone will take a new approach.") + " Stop.")
