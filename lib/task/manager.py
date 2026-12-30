@@ -16,7 +16,7 @@ from copies import last_sign, release, tail
 from judge import evidence
 from landing import in_the_way, landed, live_edits, unnamed
 from real import WANT_PHOTO, given, not_to_match, wants_real
-from repo import CONFIG, DAY, ONLY, Stop, ago, event, failures, fault_task, find, first_in_line, git, git_file, me, new_task, now, repairing, short, waits_for, words_from, same_wish
+from repo import CONFIG, DAY, ONLY, PAGE, Stop, ago, event, failures, fault_task, find, first_in_line, git, git_file, me, new_task, now, repairing, research_first, short, waits_for, words_from, same_wish
 from setup import init, protect
 import problems
 import usage
@@ -186,7 +186,10 @@ def waiting_for(book, task):
     if not (waits := waits_for(book, task)):
         return ""
     why = task.get("uses") if set(waits) & set(task.get("behind", [])) else ""
-    plan = f" (plan {task['planned_by']} added it and is not accepted yet)" if task.get("planned_by") in waits else ""
+    research = research_first(book, task)
+    why = why or ("the research on how this project is built" if research in waits else "")
+    plan = task.get("planned_by")  # The research that added it is named once, as research.
+    plan = f" (plan {plan} added it and is not accepted yet)" if plan in waits and plan != research else ""
     return f" after {', '.join(map(str, waits))}" + plan + (f" (it needs: {short(why, 200)})" if why else "")
 
 
@@ -440,19 +443,54 @@ def show(repo, args):
 
 # ---------------------------------------------------------------- repairing the way of working itself
 
+# A new project: how it is built is settled before any code, when a change still costs nothing.
+RESEARCH = f"""Research before any code: how this project is built so that it stays clean and quick when it is large. Go as deep as it needs: a small script gets a few lines and no trial.
+- What it will be when large, going by what the user wants, and how good projects of that kind and size are divided. Look that up, not from memory.
+- Its parts, what each may use of the others, and where new things go, so that a change touches one part and many workers do not meet in the same files.
+- How a small change is built and tested in seconds, also at a hundred times the size: only the changed part, one cache for all copies, a quick build for tests, the optimized one for a release only.
+- Tried, not believed: the two or three best ways as small skeletons in your scratch folder, filled with made-up code to that size, one changed file timed to its test in each. The numbers decide.
+The result is a short {PAGE} with the parts, the rules between them, the chosen way with its numbers, and a line "Small change: N seconds". The first code task builds that skeleton with its check, so say so in `done`. Ask the user only what nobody else can decide."""
+# Files that are no code. A project with any other file has code, also when in doubt.
+NO_CODE = re.compile(r"(^|/)\.|\.(md|rst)$|(^|/)(README|LICEN[CS]E|COPYING|NOTICE)(\.txt)?$")
+
+
+def small_change(repo):
+    """The seconds that the project's own page allows a small change, or 0."""
+    said = git("show", f"{repo.main}:{PAGE}", fine=True).stdout
+    found = re.search(r"(?im)^\W*small change\D{0,40}?(\d+) *(s|min)", said)
+    return int(found[1]) * (60 if found[2].lower() == "min" else 1) if found else 0
+
+
+def too_slow(repo):
+    """The seconds from which a check is late. It may cover many files of several tasks, so the page's time for one small change counts twice, never under a minute."""
+    said = small_change(repo)
+    return max(2 * said, 60) if said else SLOW_CHECK
+
+
+def slowness(book, kinds=("check", "proof")):
+    """The usual seconds of a check that passes, or of a proof, the longer of the two. 0 while fewer than three of each are known."""
+    usual = lambda some: sorted(some)[len(some) // 2] if len(some) >= 3 else 0
+    recent = [each for each in book["events"] if each["at"] > now() - DAY]
+    return max(usual([each["seconds"] for each in recent if each["kind"] == kind and not each.get("code")][-5:]) for kind in kinds)
+
+
 def faults(repo, book):
     """What is wrong with the way of working, from the record alone: (name, what to do about it)."""
     recent = [each for each in book["events"] if each["at"] > now() - DAY]
     of = lambda kind: [each for each in recent if each["kind"] == kind]
-    passed, judged = [each["seconds"] for each in of("check") if not each["code"]][-5:], of("judged")[-10:]
-    usual = sorted(passed)[len(passed) // 2] if len(passed) >= 3 else 0
-    if not repo.config["check"]:
+    check, judged = slowness(book, ("check",)), of("judged")[-10:]
+    late = check > too_slow(repo)
+    usual = check if late else slowness(book, ("proof",))
+    if all(NO_CODE.search(name) for name in git("ls-tree", "-r", "--name-only", repo.main).splitlines()):  # Its first code brings the check.
+        if git("cat-file", "-e", f"{repo.main}:{PAGE}", fine=True).returncode:
+            yield "new project", RESEARCH
+    elif not repo.config["check"]:
         yield "no check", f"This project has no check, so nothing is tested. Find how it is tested, and put that command in {CONFIG}."
     if of("main fails"):
         yield "main fails", f"{repo.main} fails its own check, so every worker meets problems they did not cause. First: {of('main fails')[-1]['text']}"
-    if usual > SLOW_CHECK or sum(each["code"] == TIMED_OUT for each in of("check")) >= 2:
-        yield "slow check", (f"The check takes {usual / 60:.0f} minutes" if usual else "The check runs out of time") + (
-            ", which slows every task. Find the slow part, and test only what {files} can affect.")
+    if late or usual > SLOW_CHECK or sum(each["code"] == TIMED_OUT for each in of("check")) >= 2:
+        yield "slow check", (f"{'The check' if usual == check else 'A proof'} takes {f'{usual:.0f} seconds' if usual < 120 else f'{usual / 60:.0f} minutes'}" if usual else "The check runs out of time") + (
+            ", which slows every task. Find the slow part, and build and test only what {files} can affect.")
     if len(of("flaky")) >= 2:
         yield "flaky check", "The check failed and then passed on the same code. Find the test that does this and make it reliable."
     if len(of("conflict")) >= 4:
@@ -472,13 +510,19 @@ def improve(repo, book):
         if name in unfinished or unfinished and name != "main fails":
             continue
         last = next((task for task in reversed(flows) if task["fault"] == name), None)
-        if last and last["state"] == "dropped" or name == "no check" and repo.unsaved:
+        if last and (last["state"] == "dropped" or name == "new project") or name == "no check" and repo.unsaved:
+            continue
+        slow = slowness(book) if name == "slow check" else 0
+        if last and name == "slow check" and slow < 1.5 * max(last.get("usual", 0), too_slow(repo)):  # It was said once. Again only when it got much slower.
             continue
         if last:
             again = any(each["kind"] == name and each["at"] > last["closed"] for each in book["events"])
             if now() - last["closed"] < DAY and not again:
                 continue
-        fault_task(book, name, text)
+        if name == "new project":
+            new_task(book, text, top=True, fault=name, kind="answer")
+        else:
+            fault_task(book, name, text).update(usual=slow)
         return
 
 
@@ -728,7 +772,7 @@ def start_line(task, folder):
     task["sent"] = task["sent"] if again else now()
     return ((f"     Task {task['id']} failed {tries} times. Work out why first: agent task show {task['id']}\n" if hard else "")
             + f"     Task {task['id']} ({kind(task)})"
-            + (", first: all work meets this fault until then" if task.get("fault") else "")
+            + (", first: code waits for it" if task.get("fault") == "new project" else ", first: all work meets this fault until then" if task.get("fault") else "")
             + (". The worker that made it is still there? Send it to that one, as it knows the work" if knows else "")
             + (", asked for before, so skip it if already started" if again else "") + f": {short(task['words'][0], 80)}\n"
             f"       Do what this prints: cd {folder} && agent task start {task['id']}" + (' --why "..."' if hard else ""))

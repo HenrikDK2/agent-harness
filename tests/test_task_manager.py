@@ -14,6 +14,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib/task"))
 from task_case import AGENT, TaskCase
+import repo
 import usage
 
 
@@ -85,6 +86,95 @@ class Manager(TaskCase):
             self.assertEqual(usage.best(known), "Claude")  # Codex has the most left, but nobody trusted its hook. Google has none.
             self.write(".codex/config.toml", f'[hooks.state."{home}/.codex/hooks.json:pre_tool_use:0:0"]\ntrusted_hash = "x"\n', home)
             self.assertEqual(usage.best(known), "Codex")
+
+    def empty(self, **files):
+        """The project as a new one: nothing that git knows is code, and it has no check."""
+        self.git("rm", "-qr", "a.txt", "b.txt", "check.sh")
+        self.write(".agent.toml", 'workers = 2\ntimeout_minutes = 1\n')
+        for name, text in {"README.md": "A game.\n", **files}.items():
+            self.write(name, text)
+        self.git("add", ".")
+        self.git("commit", "-qm", "empty")
+
+    def test_a_new_project_is_researched_before_any_code_and_workers_get_the_page(self):
+        self.empty()
+        self.task("add", "Make the game", "--as", "fix", who="lead", brief=False)
+        self.task("add", "Write the story", "--as", "text", who="lead", brief=False)
+        self.book(lambda book: [task.update(brief="Make it.") for task in book["tasks"]])
+        said = self.task(who="lead")
+        research = next(task for task in self.book()["tasks"] if task.get("fault") == "new project")
+        self.assertEqual((self.book()["tasks"][0]["id"], research["kind"]), (research["id"], "answer"))
+        self.assertIn("first: code waits for it", said)
+        self.assertIn("(it needs: the research on how this project is built)", self.task("show", who="lead"))
+        self.assertNotIn("no check", [task.get("fault") for task in self.book()["tasks"]])
+        self.assertIn("first: the research", self.task("start", "1", who="w1", code=1))
+        self.task("start", "2", who="w2")  # Text is no code.
+        slot = self.begin(research["id"], "w3")
+        self.write("ARCHITECTURE.md", "Parts: core, ui.\nSmall change: 20 seconds\n", slot)
+        self.task("done", str(research["id"]), "Core and ui, checked in two skeletons", cwd=slot, who="w3")
+        self.verdict(research["id"], "yes")
+        self.task(who="lead")
+        self.assertEqual(sum(task.get("fault") == "new project" for task in self.book()["tasks"]), 1)
+        said = self.task("start", "1", who="w1")
+        self.assertIn("Read ARCHITECTURE.md first and keep to it.", said)
+        self.assertIn("build its skeleton and its check first", said)
+        self.took(59)  # A check covers more than one small change.
+        self.assertEqual(self.repairs(), [])
+        self.took(70)
+        self.assertIn("The check takes 70 seconds", self.repairs()[0]["words"][0])
+
+    def test_a_project_with_code_is_not_researched(self):
+        self.empty(**{"main.c": "int main;\n"})
+        self.task(who="lead")
+        self.assertNotIn("new project", [task.get("fault") for task in self.book()["tasks"]])
+
+    def test_a_dropped_research_stays_dropped(self):
+        self.empty()
+        self.task(who="lead")
+        self.task("drop", "1", "A script of ten lines", who="lead")
+        self.task(who="lead")
+        self.assertEqual([(task["fault"], task["state"]) for task in self.book()["tasks"] if task.get("fault") == "new project"], [("new project", "dropped")])
+
+    def took(self, seconds, kind="check"):
+        """Three runs that took this long, and nothing older."""
+        self.book(lambda book: book.update(events=[{"kind": kind, "at": time.time(), "seconds": seconds, "code": 0}] * 3))
+
+    def repairs(self):
+        self.task(who="lead")
+        return [task for task in self.book()["tasks"] if task.get("fault") == "slow check"]
+
+    def test_a_slow_build_is_one_step_and_again_only_when_much_slower(self):
+        self.task("add", "Fix the door", who="lead")
+        self.took(700, "proof")
+        (step,) = self.repairs()
+        self.assertIn("makes the quick build quick", step["words"][0])
+        self.assertEqual(self.book()["tasks"][0]["id"], step["id"])  # Before the other work.
+        self.assertEqual(len(self.repairs()), 1)
+        self.book(lambda book: book["tasks"][0].update(state="accepted", closed=time.time() - 2 * 86400))
+        self.took(900)
+        self.assertEqual(self.repairs()[0]["state"], "accepted")
+        self.took(1100)
+        (again,) = self.repairs()
+        self.assertEqual((again["state"], again["usual"]), ("open", 1100))
+
+    def test_a_check_gets_one_repair_at_a_time(self):
+        self.task(who="lead")
+        self.took(700)
+        (step,) = self.repairs()
+        for _ in range(2):
+            self.book(lambda book: repo.fault_task(book, "optimized check", "It builds optimized."))
+        faults = [task for task in self.book()["tasks"] if task.get("fault")]
+        self.assertEqual([task["id"] for task in faults], [step["id"]])
+        self.assertEqual(faults[0]["words"][1:], ["Also in this check: It builds optimized."])
+
+    def test_no_quick_build_step_where_testing_takes_long(self):
+        self.task(who="lead")  # The list of tasks is there from here on.
+        self.took(700)
+        (step,) = self.repairs()  # The harness cannot tell which it is, so the step asks first.
+        self.assertIn("whether building or testing takes it", step["words"][0])
+        self.task("drop", str(step["id"]), "testing takes the time", who="lead")
+        self.took(5000)
+        self.assertEqual([task["state"] for task in self.repairs()], ["dropped"])
 
     def test_the_dearest_model_only_after_a_middle_one_failed(self):
         def start(key, who, name, code=0):

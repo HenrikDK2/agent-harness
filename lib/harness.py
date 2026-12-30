@@ -17,6 +17,7 @@ commands:
 NEVER_ASKS = "run Codex without such questions (T3 Code with full access, or `codex -s danger-full-access -a never`)"
 # Paths a command names: absolute ones, under the home folder, and where `cd` or `-C` goes.
 _NAMED_RE = re.compile(r"""(?<![\w./~$}-])(?:/|~/|\$\{?HOME\}?/)[^\s'"`;|&<>()=:,]*|(?:(?<=\bcd )|(?<= -C ))[^\s'"`;|&<>()$~/-][^\s'"`;|&<>()]*""")
+_TOOLS_RE = re.compile(r"(?<![\w.-])(?:cargo|cmake|meson|ninja|make|zig|swift|dotnet|go|pytest|py\.test|npm|pnpm|yarn)(?![\w.-])")
 _GUARD_FIND_CMDS = frozenset({"grep", "egrep", "fgrep", "rg", "ag", "ack"})
 _GUARD_READ_CMDS = frozenset({"cat", "head", "tail", "nl", "bat", "batcat"})
 _GUARD_FAST_RE = re.compile(
@@ -173,6 +174,8 @@ def _cmd_guard(args):
         command = what["command"]
         if why := _raw_reader(command):
             return deny(why)
+        if not gitdir and _TOOLS_RE.search(command) and (why := _unmanaged(command, cwd)):
+            return deny(why)
         if not gitdir or not command.strip():
             return 0
         import shlex
@@ -225,6 +228,68 @@ def _note_fault(fault):
         problems.crashed("agent harness guard", fault)
     except Exception:  # The refusal counts more than the note.
         pass
+
+
+def _copy(folder):
+    """Of the repository around a folder: its top, its shared .git, and whether it is a linked copy and not the main checkout."""
+    at = os.path.realpath(folder)
+    while at != "/" and not os.path.exists(at + "/.git"):
+        at = os.path.dirname(at)
+    if not os.path.isfile(at + "/.git"):
+        return at, at + "/.git", False
+    with open(at + "/.git") as link:
+        own = os.path.join(at, link.read().partition("gitdir: ")[2].strip())
+    if not os.path.isfile(own + "/commondir"):  # A submodule.
+        return at, own, False
+    with open(own + "/commondir") as common:
+        return at, os.path.realpath(os.path.join(own, common.read().strip())), True
+
+
+def _unmanaged(command, cwd):
+    """For a project that is not under `agent task`: why a build or test in a linked copy is refused, or nothing. The main checkout
+    is never refused, and a fault here refuses nothing."""
+    try:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import closed
+        import rules
+
+        at = cwd
+        for each in rules.commands(command)[0]:
+            words = [raw if said is None else said for raw, said in rules._bare(each)]
+            if words[:1] == ["cd"] and len(words) > 1:
+                at = os.path.join(at, os.path.expanduser(words[1]))
+                continue
+            top, common, linked = _copy(at)
+            if not linked or not words:
+                continue
+            words = closed.plain(words, at, (top,))
+            if closed.optimized(words):
+                return f"Not run: {closed.OPTIMIZED}. Run it without that."
+            if closed.verb_of(words) and (other := _busy(common, top)):
+                return (f"Not run: a build or test already runs in another copy of this repository ({other}), so several agents work on this "
+                        "project at once: put it under `agent task` first (`agent task init`), or let one agent build for all.")
+    except Exception:
+        pass
+    return ""
+
+
+def _busy(common, top):
+    """Another copy of this repository in which a build or test runs now. Servers, as `cargo run` starts them, do not count."""
+    import closed
+
+    for pid in os.listdir("/proc"):
+        if not pid.isdigit():
+            continue
+        try:
+            at = os.readlink(f"/proc/{pid}/cwd")
+            words = closed.read(f"/proc/{pid}/cmdline").split("\0")[:-1]
+            if words and closed.verb_of(closed.plain(words, at, ())).rpartition(" ")[2] in ("build", "b", "test", "t", "bench", "check", "clippy", "compile", "nextest", "pytest", "make", "ninja", "--build"):
+                other = _copy(at)
+                if other[1] == common and other[0] != top:
+                    return other[0]
+        except OSError:
+            pass
+    return ""
 
 
 def _codex_never_asks(said):

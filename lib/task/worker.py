@@ -14,7 +14,7 @@ from copies import ignored, last_sign, origin, own_branch, prepare, release, set
 from landing import blobs, bring_in_main, commit_copy, finish, heard, land, landed, live_edits, live_files, unnamed
 from problems import talked
 from real import not_to_match, shown as pictures_of
-from repo import beside, DEAREST, Stop, ago, dirty, event, failures, find, same_wish, git, git_file, git_in, me, model, names, new_task, now, short, unopened, waits_for, words_from
+from repo import FOLLOW, PAGE, research_first, beside, DEAREST, Stop, ago, dirty, event, failures, find, same_wish, git, git_file, git_in, me, model, names, new_task, now, short, unopened, waits_for, words_from
 import outlive
 import usage
 from workflows import flow, kind, thin
@@ -36,6 +36,8 @@ def brief(repo, book, task):
         lines += ["What the manager found out for you. It says how far this goes, and the user's words count above it. Is something in it not so? Do what is right, and say it in `done`:",
                   "  " + task["brief"].replace("\n", "\n  ")]
     lines += wishes(book)
+    if (path / PAGE).is_file():
+        lines += [f"Read {PAGE} first and keep to it. {FOLLOW}" + ("" if repo.config["check"] else " There is no check yet: build its skeleton and its check first.")]
     if task.get("built_on"):
         lines += ["Its parts, or what it waited for. What the user said there counts here too. Do only what is still missing:"] + [f"  {part}" for part in task["built_on"]]
     if task.get("reference"):
@@ -98,7 +100,7 @@ def brief(repo, book, task):
     lines += ["", f"1. Work in your own copy: cd {quote(str(path))}", *(f"{each}. The proof includes them.\n   Name each one: agent task done {key} \"WHAT CHANGED\" FILE...   Did others change some there too? Add --others. Edits from before your task stay out by themselves." for each in live),
               f"   Scratch files, such as a before and after: only in {repo.scratch(task['slot'])}. It is deleted when you hand in or stop. "
               "Never copy the whole project or its builds, as that fills the disk.",
-              "   Test only what you changed. Never run the check or tests of the whole project, or a measurement that keeps others from building: all of them would wait for you."]
+              "   Test only what you changed. Quick builds only: the optimized one is for a release. Never run the check or tests of the whole project, or a measurement that keeps others from building: all of them would wait for you."]
     if task["proof"]:
         lines += [f"2. See the problem first: agent task proof {key}      ({short(task['proof'], 120)})"]
         if task["issues"] or task.get("still"):
@@ -235,7 +237,8 @@ def may_start(repo, book, task, failed, args):
     if task["state"] != "open":
         raise Stop(f"Task {key} is {task['state']}. Report that and stop.")
     if waits := waits_for(book, task):
-        raise Stop(f"Task {key} needs {', '.join(map(str, waits))} first.")
+        why = ": the research on how this project is built" if research_first(book, task) in waits else ""
+        raise Stop(f"Task {key} needs {', '.join(map(str, waits))} first{why}.")
     if not kind(task):
         raise Stop(f"Nobody chose yet how task {key} is worked on. The manager does that: agent task as")
     if thin(task):
