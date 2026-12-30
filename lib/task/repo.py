@@ -319,6 +319,13 @@ def first_in_line(book, task):
     book["tasks"].insert(0, task)
 
 
+def unjudged_plan(book, task):
+    """The plan that added this task, while it is not accepted. Most plans are sent back, so work begun before that is often thrown away.
+    A dropped plan holds nothing back: the lead hears which tasks it left."""
+    plan = task.get("planned_by")
+    return [plan] if plan and find(book, plan)["state"] not in ("accepted", "dropped") else []
+
+
 PAGE = "ARCHITECTURE.md"  # The parts of the project and their rules, as the research of a new one wrote them.
 FOLLOW = f"{PAGE} says the parts of the project, what each may use of the others, where new things go and how long a small change may take."
 
@@ -331,10 +338,10 @@ def research_first(book, task):
 
 
 def waits_for(book, task):
-    """The unfinished tasks that must come before this one: its parts, and those the manager put before it.
+    """The unfinished tasks that must come before this one: its parts, those the manager put before it, and the plan that added it.
     A repair of the way of working waits for its parts alone, as all other work meets its fault until it is done."""
     from real import proves  # It needs this file.
-    before = [] if task.get("fault") else [*task.get("behind", []), *proves(book, task), *filter(None, [research_first(book, task)])]
+    before = [] if task.get("fault") else [*unjudged_plan(book, task), *task.get("behind", []), *proves(book, task), *filter(None, [research_first(book, task)])]
     return [each for each in dict.fromkeys([*task["needs"], *before]) if find(book, each)["state"] not in ("accepted", "dropped")]
 
 
@@ -374,6 +381,12 @@ def notes():
     with contextlib.suppress(OSError):
         return sorted(found, key=lambda file: file.stat().st_mtime, reverse=True)
     return []
+
+
+def same_wish(one, other):
+    """The same words, apart from little ones. A single other word can be another wish: level 2, level 3."""
+    words = lambda text: [word for word in re.findall(r"\w+", text.lower()) if word not in ("the", "a", "an", "please", "still", "is", "are")]
+    return words(one) == words(other)
 
 
 def model():

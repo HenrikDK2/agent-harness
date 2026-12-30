@@ -15,13 +15,15 @@ import traceback
 sys.path.append(str(Path(__file__).resolve().parent.parent))
 import closed
 from harness import NEVER_ASKS
-from repo import Stop
+from repo import notes, Stop
+from spent import spent
 import titles
 import usage
 
 ROOT = Path(__file__).resolve().parents[2]
 DAY = 24 * 3600
 HELD = 30 * 60  # Seconds that one lead has to report a problem, before another is asked to.
+QUIET_ENOUGH = 100  # Tokens of text on one task: room for a last line. On Anima a task had 527 (middle value of 53).
 APPS = {"Claude": "Claude Code", "Codex": "Codex", "Google": "Google's app (agy)"}
 BLIND = {"claude": ("Claude Code", "Claude"), "codex": ("Codex", "Codex"), "agy": ("Google's app (agy)", "Google"), "app": ("one of your apps", "")}
 
@@ -98,6 +100,23 @@ def watch():
             (cache() / f"unseen-{app}").touch()
 
 
+def talked(repo, task):
+    """At the end of a try: what this worker wrote beside its commands. Said to it, and noted when it was more than a line."""
+    try:
+        files = notes()
+        text = spent(files[0], task["tries"][-1]["at"]) if files else 0
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return  # A file of another shape. Nothing is guessed, and no task fails for it.
+    if text <= QUIET_ENOUGH:
+        return
+    print(f"You wrote about {text} tokens of text beside your commands on this task. Nobody reads it: write none from here on.")
+    with noted() as state:
+        talk = state.setdefault("talk", {})
+        talk[f"{repo.home} {task['id']}.{len(task['tries'])}"] = [time.time(), text]
+        for old in list(talk)[:-20]:
+            del talk[old]
+
+
 def problems(state=None):
     """What is really wrong now: a fixed key, a title, what it means for the user, and what they can do."""
     state = read() if state is None else state
@@ -143,6 +162,10 @@ def problems(state=None):
     if any(sum(time.time() - at < DAY for at in cuts.values()) > 1 for cuts in state.get("cuts", {}).values()):
         found.append(("builder", "Finished work gets stuck", "The part that checks and saves finished work stopped in the middle twice within a day. It starts again by itself, but work arrives late.",
                       "Nothing to do but pass this on to whoever looks after the harness."))
+    talk = [text for at, text in state.get("talk", {}).values() if time.time() - at < DAY]
+    if len(talk) > 2:
+        found.append(("talk", "Agents write text nobody reads", f"In {len(talk)} tasks within a day, workers wrote about {sum(talk)} tokens of text beside their commands. Nobody reads it, and it uses up your limits.",
+                      "Nothing to do but pass this on to whoever looks after the harness. Workers are told to write only commands, and each is told when it did not. No app can forbid it."))
     if crashes := state.get("crashes"):
         now = version()
         for key, each in crashes.items():
@@ -173,6 +196,8 @@ def name(key, alone):
         return short + (" not guarded" if alone else "")
     if key.startswith("usage-"):
         return key[6:].title() + (" usage unknown" if alone else " usage")
+    if key == "talk":
+        return "agents talk"
     if key == "t3":
         return "T3 answers wrong" if alone else "T3"
     if key == "codex-unread":
@@ -186,7 +211,7 @@ def title(keys):
     """The title of the one thread. It is read in a narrow list, so the worst comes first and it stays short."""
     if not keys:
         return ""  # Nothing is wrong, so there is no thread to see.
-    ranks = (("hook-", "blind-"), "codex-", "t3", "walls", "builder", "usage-", "crash-")
+    ranks = (("hook-", "blind-"), "codex-", "t3", "walls", "builder", "usage-", "crash-", "talk")
     keys = sorted(keys, key=lambda key: (next((at for at, start in enumerate(ranks) if key.startswith(start)), 9), key))
     names = list(dict.fromkeys(name(key, len(keys) == 1) for key in keys))
     text = f"⚠️ HARNESS BROKEN{f' ({len(names)})' if len(names) > 1 else ''}: {', '.join(names)}"
@@ -206,11 +231,11 @@ def step(repo, who):
         present = {each[0] for each in found}
         for key in [*told]:
             if key not in present and not key.startswith("crash-") and told[key] in ("", place(key)):  # It went away, so next time it is news.
-                if key != "codex-asks":  # See `forget`.
+                if key not in ("codex-asks", "talk"):  # See `forget`. Talk is told once: a quiet day does not cure it.
                     del told[key]
         news = [each for each in found if each[0] not in told]
         thread = state.get("thread") if os.environ.get("T3CODE_THREAD_ID") else None
-        now_title = title([*present, *(key for key in told if not key.startswith("crash-"))])
+        now_title = title([*present, *(key for key in told if not key.startswith("crash-") and key != "talk")])
         # A crash that keeps coming back in new forms sends one message a day. All else is told at once, as is what brings a thread back.
         if thread and state.get("title") != "" and time.time() - state.get("sent", 0) < DAY:
             news = [each for each in news if not each[0].startswith("crash-")]

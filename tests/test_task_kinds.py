@@ -311,15 +311,69 @@ class Kinds(TaskCase):
         self.task("judge", "1", "yes", "--checked", "tried it", who="j")
         self.assertIn("THE END", self.task())
 
-    def test_the_lead_sees_the_kinds_and_adds_what_a_plan_names(self):
+    def test_a_plan_is_added_and_ordered_by_its_own_worker(self):
         self.assertIn("  plan ", self.task())
+        self.task("add", "An old page", "--as", "screen")
+        self.task("add", "A shop on the web", "--as", "plan")
+        slot = self.begin(2)
+        brief = self.task(cwd=slot, who="w1")
+        for part in ("Add your tasks yourself", "On the list already", "1: An old page"):
+            self.assertIn(part, brief)
+        report = 'agent task add "One product can be bought" --as screen'
+        self.assertIn("only written down, not added", self.task("done", "2", report, cwd=slot, who="w1", code=1))
+        self.task("add", "One product can be bought", "--as", "screen", cwd=slot, who="w1", brief=False)
+        self.task("add", "It is paid for", "--as", "screen", cwd=slot, who="w1", brief=False)
+        self.task("after", "4", "3", "--needs", "its product", cwd=slot, who="w1")
+        self.task("brief", "4", BRIEF, cwd=slot, who="w1")
+        self.assertIn("Only the manager", self.task("after", "1", "3", cwd=slot, who="w1", code=1))  # Not one of its own.
+        self.task("done", "2", report, cwd=slot, who="w1")
+        self.assertIn("what one command repairs, repair yourself", self.task("judge", who="j"))
+        self.task("after", "4", "3", "1", "--needs", "their page", who="j")
+        self.verdict(2, "yes")
+        self.assertIn("Add those not on the list yet", self.task())
+
+    def plan_with_two(self):
         self.task("add", "A shop on the web", "--as", "plan")
         slot = self.begin()
-        self.task("done", "1", 'agent task add "One product can be bought" --as screen', cwd=slot, who="w1")
+        for wish in ("One product can be bought", "It is paid for"):
+            self.task("add", wish, "--as", "screen", cwd=slot, who="w1", brief=False)
+        return slot
+
+    def test_the_tasks_of_a_plan_wait_until_it_is_accepted(self):
+        slot = self.plan_with_two()
+        self.assertIn("needs 1 first", self.task("start", "2", who="w2", code=1))
+        self.task("done", "1", "Two tasks", cwd=slot, who="w1")
+        self.assertIn("after 1 (plan 1 added it and is not accepted yet)", self.task("show"))
+        self.verdict(1, "no", "The second repeats the first")
+        self.assertIn("needs 1 first", self.task("start", "2", who="w2", code=1))
+        slot = self.begin(1, "w3")
+        brief = self.task(cwd=slot, who="w3")
+        self.assertIn("Added by an earlier try of this plan", brief)
+        self.task("after", "3", "2", "--needs", "its product", cwd=slot, who="w3")
+        self.task("brief", "2", BRIEF, cwd=slot, who="w3")
+        self.task("drop", "3", "It repeats the first", cwd=slot, who="w3")
+        self.task("done", "1", "One task", cwd=slot, who="w3")
         self.verdict(1, "yes")
-        said = self.task()
-        self.assertIn("Add those tasks now", said)
-        self.assertIn("One product can be bought", said)
+        self.assertNotIn("not accepted yet", self.task("show"))
+        self.assertNotIn("needs 1 first", self.task("start", "2", who="w2", code=None))
+
+    def test_a_dropped_plan_names_the_tasks_it_leaves(self):
+        slot = self.plan_with_two()
+        self.task("add", "An old page", "--as", "screen")
+        self.assertIn("Only the user drops", self.task("drop", "4", "No", cwd=slot, who="w1", code=1))
+        said = self.task("drop", "1", "Not wanted")
+        self.assertIn('agent task drop 2 "its plan was dropped" && agent task drop 3 "its plan was dropped"', said)
+        self.assertNotIn("not accepted yet", self.task("show"))
+
+    def test_a_proof_that_reads_the_scratch_folder_is_no_answer(self):
+        self.task("add", "Which way is faster", "--as", "answer")
+        slot = self.begin()
+        scratch = slot.parent / f"scratch-{slot.name}"
+        self.write("try.sh", "echo 4\n", scratch)
+        self.task("proof", "1", f"sh {scratch}/try.sh", cwd=slot, who="w1", code=None)
+        self.assertIn("deleted when you hand in", self.task("done", "1", "The first", cwd=slot, who="w1", code=1))
+        self.task("proof", "1", "echo 4", cwd=slot, who="w1", code=None)
+        self.task("done", "1", "The first", cwd=slot, who="w1")
 
     def test_no_general_advice_against_the_stages(self):
         self.task("add", "A page", "--as", "screen")
