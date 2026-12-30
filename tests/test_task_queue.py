@@ -1,0 +1,353 @@
+"""The build queue of agent task: workers hand in and stop, one builder checks all that waits together."""
+
+import fcntl
+import os
+import signal
+import subprocess
+import time
+
+from task_case import AGENT, TaskCase
+
+
+class QueueTests(TaskCase):
+    def setUp(self):
+        super().setUp()
+        self.runs = self.repo.parent / "runs"
+        self.go = self.repo.parent / "go"
+        self.go.touch()
+        # Notes every run in the builder's copy, and waits there while `go` is gone.
+        self.write("check.sh", f'case $PWD in */build) echo "$*" >> {self.runs}; until [ -e {self.go} ]; do sleep 0.05; done;; esac\n' + (self.repo / "check.sh").read_text())
+        self.write(".agent.toml", (self.repo / ".agent.toml").read_text() + "queue = true\n")
+        for name in "cdef":
+            self.write(f"{name}.txt", "one\n")
+        self.git("add", ".")
+        self.git("commit", "-qm", "queue")
+        self.addCleanup(self.stop)
+
+    def stop(self):
+        self.go.touch()
+        self.until(lambda: self.free())
+
+    def free(self):
+        with open(self.repo / ".git/agent/builder.lock", "w") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return True
+            except BlockingIOError:
+                return False
+
+    def until(self, true):
+        end = time.time() + 60
+        while not true():
+            self.assertLess(time.time(), end, "waited too long")
+            time.sleep(0.05)
+
+    def states(self):
+        return {task["id"]: task["state"] for task in self.book()["tasks"]}
+
+    def built(self):
+        self.until(lambda: not {"queued", "building"}.intersection(self.states().values()))
+
+    def hand_in(self, **files):
+        """One task per file, handed in while the builder is held back, so that they wait together."""
+        self.task("add", *(f"Change file {name}" for name in files))
+        first = len(self.book()["tasks"]) - len(files) + 1
+        with open(self.repo / ".git/agent/builder.lock", "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            for key, (name, text) in enumerate(files.items(), first):
+                slot = self.begin(key, f"w{key}")
+                self.write(f"{name}.txt", text, slot)
+                self.assertIn("is handed in", self.task("done", str(key), f"Change {name}", cwd=slot, who=f"w{key}"))
+
+    def kill_builder(self):
+        notes = lambda: [text for note in (self.repo / ".git/agent/logs").glob("running-*") if len((text := note.read_text()).splitlines()) == 2]
+        self.until(notes)
+        os.kill(int(notes()[0].splitlines()[1].split()[0]), signal.SIGKILL)
+
+    def test_all_that_waits_is_checked_once(self):
+        self.hand_in(a="x\n", b="x\n", c="x\n", d="x\n")  # More than the two workers: each place is free at once.
+        self.assertIn("4 queued", self.task())
+        self.built()
+        self.assertEqual(self.states(), dict.fromkeys(range(1, 5), "judging"))
+        self.assertEqual(self.runs.read_text(), "a.txt b.txt c.txt d.txt\n")
+        for key, name in enumerate("abcd", 1):
+            commit = self.one(key)["landed"][0]
+            self.assertEqual(self.git("show", "--format=%s", "--name-only", commit).split(), ["Change", name, f"{name}.txt"])
+        self.assertEqual((self.repo / "d.txt").read_text(), "x\n")
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        self.assertEqual(self.git("branch", "--list", "agent-work/*"), "")
+
+    def test_a_broken_one_goes_back_and_the_others_land(self):
+        self.hand_in(a="x\n", b="bug\n", c="x\n")
+        self.task()
+        self.built()
+        self.assertEqual(self.states(), {1: "judging", 2: "open", 3: "judging"})
+        self.assertEqual(self.runs.read_text().splitlines(), ["a.txt b.txt c.txt", "a.txt c.txt", "b.txt"])
+        slot = self.begin(2, "again")
+        said = self.task(cwd=slot, who="again")
+        self.assertIn("it could not land", said)
+        self.assertIn("b.txt", said)
+        self.assertNotIn("Earlier tries failed", said)
+        self.assertEqual((slot / "b.txt").read_text(), "bug\n")
+        self.task("done", "2.2", "Still wrong", cwd=slot, who="again")
+        self.built()
+        self.assertEqual(len([each for each in self.one(2)["tries"] if each.get("failed")]), 1)
+        slot = self.begin(2, "third")
+        self.write("b.txt", "x\n", slot)
+        self.task("done", "2.3", "Right", cwd=slot, who="third")
+        self.built()
+        self.assertEqual(self.states()[2], "judging")
+
+    def test_a_break_that_names_no_file_is_found_by_halves(self):
+        self.write("check.sh", f'echo "$*" >> {self.runs}\n[ "$(cat c.txt)" != two ] || {{ echo "error: something is off"; exit 1; }}\n')
+        self.git("commit", "-qam", "check")
+        self.hand_in(a="x\n", b="x\n", c="two\n", d="x\n")
+        self.task()
+        self.built()
+        self.assertEqual(self.states(), {1: "judging", 2: "judging", 3: "open", 4: "judging"})
+
+    def test_a_failing_proof_holds_back_only_its_own_task(self):
+        self.task("add", "Change a", "Change b", "Change c")
+        with open(self.repo / ".git/agent/builder.lock", "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            for key, name in enumerate("abc", 1):
+                slot = self.begin(key, f"w{key}")
+                self.task("proof", str(key), f"grep good {name}.txt", cwd=slot, who=f"w{key}", code=None)
+                self.write(f"{name}.txt", "bad\n" if name == "b" else "good\n", slot)
+                self.task("done", str(key), "x", cwd=slot, who=f"w{key}")
+        self.task()
+        self.built()
+        self.assertEqual(self.states(), {1: "judging", 2: "open", 3: "judging"})
+        self.assertIn("The proof fails", self.one(2)["sent_back"])
+        self.assertIn("good", self.one(1)["after"]["text"])
+
+    def test_two_in_the_same_lines(self):
+        self.task("add", "The first", "The second")
+        with open(self.repo / ".git/agent/builder.lock", "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            for key in (1, 2):
+                slot = self.begin(key, f"w{key}")
+                self.write("a.txt", f"by {key}\n", slot)
+                self.task("done", str(key), "x", cwd=slot, who=f"w{key}")
+        self.task()
+        self.built()
+        self.assertEqual(self.states(), {1: "judging", 2: "open"})
+        slot = self.begin(2, "w3")
+        self.assertIn("changed the same lines", self.task("done", "2.2", "x", cwd=slot, who="w3", code=1))  # In its own copy, at once.
+        self.write("a.txt", "by 1 and 2\n", slot)
+        self.task("done", "2.2", "x", cwd=slot, who="w3")
+        self.built()
+        self.assertEqual(self.git("show", "main:a.txt"), "by 1 and 2\n")
+
+    def test_dropped_or_corrected_while_it_waits_or_is_built(self):
+        self.go.unlink()
+        self.hand_in(a="x\n", b="x\n", c="x\n", d="x\n")
+        self.task("drop", "4", "no")
+        self.task()
+        self.until(self.runs.exists)
+        self.task("tell", "2", "make it y")
+        self.go.touch()
+        self.built()
+        self.assertEqual(self.states(), {1: "judging", 2: "open", 3: "judging", 4: "dropped"})
+        self.assertEqual([self.git("show", f"main:{name}.txt") for name in "abcd"], ["x\n", "one\n", "x\n", "one\n"])
+        self.assertEqual((self.begin(2, "w9") / "b.txt").read_text(), "x\n")
+
+    def test_a_builder_that_is_killed(self):
+        for files in ({"a": "x\n", "b": "x\n"}, {"c": "x\n"}):
+            self.go.unlink()
+            self.runs.unlink(missing_ok=True)
+            self.hand_in(**files)
+            self.task()
+            self.until(self.runs.exists)
+            self.kill_builder()
+            self.until(self.free)
+            self.go.touch()
+            self.assertIn("The builder stopped in the middle", self.task())
+            self.built()
+            self.until(self.free)
+        self.assertEqual(set(self.states().values()), {"judging"})
+        self.assertNotIn("The builder stopped", self.task())
+
+    def test_content_lands_during_a_build(self):
+        self.go.unlink()
+        self.hand_in(a="x\n", b="x\n")
+        self.task("add", "Level")
+        slot = self.begin(3, "w3")
+        self.task()
+        self.until(self.runs.exists)
+        self.write("content/level.txt", "new\n")
+        self.assertIn("is on main", self.task("done", "3", "Level", "content/level.txt", cwd=slot, who="w3"))
+        self.go.touch()
+        self.built()
+        self.assertEqual(self.states(), dict.fromkeys((1, 2, 3), "judging"))
+        self.assertEqual(self.runs.read_text(), "a.txt b.txt\n")
+        self.assertEqual(self.git("show", "main:content/level.txt") + self.git("show", "main:b.txt"), "new\nx\n")
+        self.assertEqual(self.git("status", "--porcelain"), "")
+
+    def test_a_commit_to_the_same_file_during_a_build(self):
+        self.go.unlink()
+        self.hand_in(a="x\n", b="x\n")
+        self.task()
+        self.until(self.runs.exists)
+        self.write("a.txt", "by the user\n")
+        self.git("commit", "-qam", "user")
+        self.go.touch()
+        self.built()
+        self.assertEqual(self.states(), {1: "open", 2: "judging"})
+        self.assertEqual(self.git("show", "main:a.txt"), "by the user\n")
+
+    def test_a_commit_elsewhere_in_the_same_file_is_built_again(self):
+        self.write("a.txt", "one\n" * 20)
+        self.git("commit", "-qam", "longer")
+        self.go.unlink()
+        self.hand_in(a="x\n" + "one\n" * 19, b="x\n")
+        self.task()
+        self.until(self.runs.exists)
+        self.write("a.txt", "one\n" * 19 + "user\n")
+        self.git("commit", "-qam", "user")
+        self.go.touch()
+        self.built()
+        self.assertEqual(self.states(), {1: "judging", 2: "judging"})
+        self.assertEqual(self.runs.read_text(), "a.txt b.txt\n" * 2)
+        self.assertEqual(self.git("show", "main:a.txt"), "x\n" + "one\n" * 18 + "user\n")
+
+    def test_unsaved_edits_in_the_way_need_no_worker_afterwards(self):
+        self.write("a.txt", "the user types\n")
+        self.hand_in(a="x\n", b="x\n")
+        self.task()
+        self.built()
+        self.assertEqual(self.states(), {1: "held", 2: "judging"})
+        self.assertEqual(self.runs.read_text(), "b.txt\n")  # Nothing was built in vain.
+        self.assertEqual((self.repo / "a.txt").read_text(), "the user types\n")
+        self.git("checkout", "a.txt")
+        self.task()
+        self.built()
+        self.assertEqual(self.states(), {1: "judging", 2: "judging"})
+
+    def test_a_change_of_the_check_is_built_by_itself(self):
+        self.task("add", "A stricter check", "Change a", "Change b")
+        with open(self.repo / ".git/agent/builder.lock", "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            for key, name in enumerate(("check.sh", "a.txt", "b.txt"), 1):
+                slot = self.begin(key, f"w{key}")
+                self.write(name, (slot / name).read_text() + "# x\n", slot)
+                self.task("done", str(key), "x", cwd=slot, who=f"w{key}")
+        self.task()
+        self.built()
+        self.assertEqual(self.states(), dict.fromkeys((1, 2, 3), "judging"))
+        self.assertEqual(self.runs.read_text().splitlines()[0], "a.txt b.txt")
+
+    # ---- found by the thirty-seventh review
+
+    def during(self, script, last="true"):
+        """A check that does this once, the first time the builder runs it."""
+        once = self.repo.parent / "once"
+        self.write("check.sh", f'case $PWD in */build) echo "$*" >> {self.runs}; [ -e {once} ] || {{ touch {once}; {script}\n}};; esac\n{last}\n')
+        self.git("commit", "-qam", "check")
+
+    def test_a_commit_right_after_a_landing_stays(self):
+        hook = self.repo / ".git/hooks/post-merge"
+        hook.write_text(f'#!/bin/sh\n[ -e {self.runs}.once ] || {{ touch {self.runs}.once; echo user > c.txt; AGENT_TASK=1 git commit -qm user c.txt; }}\n')
+        hook.chmod(0o755)
+        self.hand_in(a="x\n", b="x\n")
+        self.task()
+        self.built()
+        self.assertEqual([self.git("show", f"main:{name}.txt") for name in "abc"], ["x\n", "x\n", "user\n"])
+
+    def test_what_a_killed_check_wrote_never_lands(self):
+        self.during(f"echo generated > a.txt; echo x > .env; until [ -e {self.go} ]; do sleep 0.05; done")
+        self.go.unlink()
+        self.hand_in(a="x\n")
+        self.task()
+        self.until(self.runs.exists)
+        self.kill_builder()
+        self.until(self.free)
+        self.task()
+        self.built()
+        self.assertEqual(self.git("show", "main:a.txt"), "x\n")
+        self.assertNotIn(".env", self.git("ls-tree", "--name-only", "main"))
+
+    def handed_in_anew(self, meanwhile):
+        copies = self.repo.parent / "cache/agent-harness/*/1"
+        self.during(f"(cd {self.repo}; {AGENT} task tell 2 'make it bad'; {AGENT} task start 2; {meanwhile}; cd {copies}; echo bad > b.txt; "
+                    f"{AGENT} task done 2.2 bad) >/dev/null 2>&1", '! [ "$(cat b.txt)" = bad ]')
+        self.hand_in(a="x\n", b="x\n")
+        self.task()
+        self.until(lambda: self.states() == {1: "judging", 2: "open"})
+        self.assertEqual((self.git("show", "main:a.txt"), self.git("show", "main:b.txt")), ("x\n", "one\n"))
+
+    def test_handed_in_anew_during_the_build(self):
+        self.handed_in_anew("true")
+
+    def test_handed_in_anew_while_main_moves(self):
+        self.handed_in_anew("echo user > c.txt; AGENT_TASK=1 git commit -qm user c.txt")
+
+    def test_dropped_from_a_group_that_only_holds_together(self):
+        self.during(f"(cd {self.repo} && {AGENT} task drop 2 no) >/dev/null 2>&1", "cmp a.txt b.txt")
+        self.hand_in(a="x\n", b="x\n")
+        self.task()
+        self.until(lambda: self.states() == {1: "open", 2: "dropped"})
+        self.assertEqual(self.git("show", "main:a.txt"), "one\n")
+
+    def test_the_first_of_a_group_is_dropped(self):
+        self.go.unlink()
+        self.hand_in(a="x\n", b="x\n")
+        self.task()
+        self.until(self.runs.exists)
+        self.task("drop", "1", "no")
+        self.go.touch()
+        self.built()
+        self.assertEqual(self.states(), {1: "dropped", 2: "judging"})
+        self.assertEqual(self.git("show", "main:a.txt"), "one\n")
+
+    def test_a_new_check_counts_for_the_next_in_line(self):
+        self.task("add", "A stricter check", "Change file b")
+        with open(self.repo / ".git/agent/builder.lock", "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            for key, (name, text) in enumerate(((".agent.toml", 'check = "cmp b.txt c.txt"\nqueue = true\n'), ("b.txt", "x\n")), 1):
+                slot = self.begin(key, f"w{key}")
+                self.write(name, text, slot)
+                self.task("done", str(key), "x", cwd=slot, who=f"w{key}")
+        self.task()
+        self.built()
+        self.assertEqual(self.states(), {1: "judging", 2: "open"})
+
+    def test_a_proof_does_not_lean_on_another(self):
+        self.task("add", "Change file a", "Change file b", "Change file c")
+        with open(self.repo / ".git/agent/builder.lock", "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            for key, (name, proof) in enumerate((("a", "touch evidence"), ("b", "test -f evidence"), ("c", "true")), 1):
+                slot = self.begin(key, f"w{key}")
+                self.task("proof", str(key), proof, cwd=slot, who=f"w{key}", code=None)
+                self.write(f"{name}.txt", "x\n", slot)
+                self.task("done", str(key), "x", cwd=slot, who=f"w{key}")
+        self.task()
+        self.built()
+        self.assertEqual(self.states(), {1: "judging", 2: "open", 3: "judging"})
+
+    def test_main_is_written_anew(self):
+        self.hand_in(a="x\n", b="x\n")
+        self.git("reset", "-q", "--hard", self.git("commit-tree", "HEAD^{tree}", "-m", "anew").strip())
+        self.task()
+        self.built()
+        self.assertEqual(self.states(), {1: "judging", 2: "judging"})
+        self.assertEqual(self.git("show", "main:b.txt"), "x\n")
+
+    def test_the_manager_can_wait_for_the_builder(self):
+        self.go.unlink()
+        self.hand_in(a="x\n", b="x\n")
+        self.assertIn("agent task wait", self.task())
+        run = subprocess.Popen([AGENT, "task", "wait"], cwd=self.repo, env=self.env, stdout=subprocess.PIPE, text=True)
+        time.sleep(1)
+        self.assertIsNone(run.poll())
+        self.go.touch()
+        self.assertIn("Now run: agent task", run.communicate(timeout=60)[0])
+
+    def test_no_main_checked_out(self):
+        self.hand_in(a="x\n", b="x\n")
+        self.git("checkout", "-q", "-b", "mine")
+        self.task()
+        self.built()
+        self.assertEqual(self.states(), {1: "judging", 2: "judging"})
+        self.assertEqual(self.git("show", "main:b.txt"), "x\n")
+        self.assertEqual((self.repo / "b.txt").read_text(), "one\n")

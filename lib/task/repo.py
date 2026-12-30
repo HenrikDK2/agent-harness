@@ -14,7 +14,7 @@ import sys
 import time
 
 CONFIG = ".agent.toml"
-DEFAULTS = {"check": "", "daily": "", "workers": 4, "timeout_minutes": 30, "direct": [], "main": ""}
+DEFAULTS = {"check": "", "daily": "", "workers": 4, "timeout_minutes": 30, "direct": [], "queue": False, "main": ""}
 DAY = 24 * 3600
 PLAIN = ("-c", "merge.ff=true", "-c", "commit.gpgsign=false")   # Personal settings that would stop or change what happens here.
 
@@ -262,7 +262,7 @@ def parse_config(text):
             continue
         name, _, value = (part.strip() for part in line.partition("="))
         try:
-            found[name] = ast.literal_eval(value)
+            found[name] = ast.literal_eval({"true": "True", "false": "False"}.get(value, value))
             good = name in DEFAULTS and type(found[name]) is type(DEFAULTS[name])
         except (ValueError, SyntaxError):
             good = False

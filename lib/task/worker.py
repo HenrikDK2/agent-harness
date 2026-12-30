@@ -5,9 +5,10 @@ from pathlib import Path
 import re
 from shlex import quote
 
+from builder import hand_in
 from checks import keep_pictures, rewritten, stop_orphan, take_proof, tell_made, usual_seconds
-from copies import ignored, last_sign, origin, own_branch, prepare, release, set_apart, settle, tidy, unused, with_live_files
-from landing import blobs, checking_files, commit_copy, heard, land, landed, landed_files, live_edits, live_files, unnamed
+from copies import ignored, last_sign, origin, own_branch, prepare, release, set_apart, settle, tidy, with_live_files
+from landing import blobs, commit_copy, finish, heard, land, landed, live_edits, live_files, unnamed
 from repo import Stop, ago, dirty, event, failures, find, git, git_file, git_in, me, names, now, short, words_from
 from results import page
 
@@ -39,6 +40,8 @@ def brief(repo, task):
                                   "Then run this and fix what it says:", f"  cd {quote(str(path))} && agent task done {key}", *end])
     if tries:
         lines += ["", "Earlier tries failed. Do not repeat them:"] + [f"  {short(why, 400)}" for why in failures(task)[-3:]]
+    if task.get("sent_back"):
+        lines += ["The work was handed in, but it could not land. Your copy has all of it. Solve this:", "  " + task["sent_back"].replace("\n", "\n  ")]
     if task["issues"] or task.get("still"):
         lines += ["The judge listed these. Fix every one:"]
         lines += [f"  {number}. {issue}" for number, issue in enumerate(task["issues"][-1] if task["issues"] else task["still"], 1)]
@@ -67,8 +70,9 @@ def brief(repo, task):
                   f'   agent task proof {key} "COMMAND"']
     minutes = (usual_seconds(repo) or 60 * repo.config["timeout_minutes"] * bool(repo.config["check"])) / 60
     lines += ["3. Change only what the user asked for. Run the proof again after each change. Two guesses failed? Research first.",
-              f'4. agent task done {key} "WHAT CHANGED"      runs the checks and puts it on {repo.main}']
-    if minutes > 1.5:
+              f'4. agent task done {key} "WHAT CHANGED"      ' + (f"hands it in. A builder checks it and puts it on {repo.main}" if repo.config["queue"] else
+                                                                  f"runs the checks and puts it on {repo.main}")]
+    if minutes > 1.5 and not repo.config["queue"]:
         lines += [f"   It {'takes about' if usual_seconds(repo) else 'may take up to'} {minutes:.0f} min, and several times that while others are landing. Never stop it. Run it in the background if you can."]
     return "\n".join(lines + end)
 
@@ -289,39 +293,11 @@ def done(repo, args):
         own_branch(repo, task, path, strict=True)
         not_ignored(repo, task, path)
         commit_copy(repo, task, path, message)
-        shown = land(repo, task, path, message, live)
-        with repo.book() as book:
-            task = find(book, key)
-            dropped = task["state"] == "dropped"  # In the moment when it landed.
-            commits = landed(repo, task)
-            files = landed_files(repo, commits)
-            task["kept"] = ""
-            left_out = sorted({each for each in [*task.get("made", []), *task.get("rewrote", [])] if (path / each).exists() and each in task.get("made", [])
-                               or any((repo.home / "left-out" / str(key) / name).exists() for name in (each, each + ".patch"))})  # A submodule leaves a patch.
-            left_out = [name for name in left_out if name not in files] + [name for name in task.get("skipped", []) if name in ignored(path)]
-            head = git("rev-parse", "HEAD", cwd=path)
-            release(repo, task)
-            task.update(state="dropped" if dropped else "judging", left_out=left_out[:20], empty=not landed(repo, task, since=task["tries"][-1]["at"]), left=left[:20], files=[], blobs={}, rewrote=[], after=shown, message=message, seen=now(), landed=commits, made=[], told_made=[],
-                        finished="", check_changed=sorted(set(checking_files(repo, files))))
-            for name in ("live", "ignored", "skipped", "stashes"):
-                task.pop(name, None)
-            page(repo, book)
-        tip = git("rev-parse", "-q", "--verify", f"refs/heads/agent-work/{key}", cwd=repo.home, fine=True).stdout.strip()
-        if tip == head:
-            git("branch", "-D", f"agent-work/{key}", cwd=repo.home, fine=True)
-        elif tip:
-            late = unused(f"agent-work/{key}-late", repo.home)
-            git("branch", "-m", f"agent-work/{key}", late, cwd=repo.home, fine=True)
-            print(f"NOT on {repo.main}: files that changed while `done` was running. They are on branch {late}: "
-                  + short(", ".join(names("diff", "--name-only", head, tip, cwd=repo.home)), 300))
-    print(f"Task {key} is on {repo.main}: {' '.join(commits) or 'no files changed'}. "
-          + (f"But the user dropped it at that moment. Say so in your report. Unwanted there too? agent task add \"Undo {' '.join(reversed(commits))}\"" if dropped
-             else "The judge looks at it later."))
-    if left_out:
-        print(f"Not on {repo.main}, as git ignores them, or as they were written while the check or proof ran: {short(', '.join(left_out), 300)}. "
-              f"The last kind is in {repo.home / 'left-out' / str(key)}")
-    if task.get("unchecked"):
-        print(task["unchecked"])
+        if repo.config["queue"] and not live and hand_in(repo, task, path, message, left):
+            print(f"Task {key} is handed in. A builder checks it together with other work and puts it on {repo.main}. Report now in five lines: what works, the proof, "
+                  "and everything not tested or unsure. Then stop, and do not wait for it.")
+            return
+        finish(repo, key, path, message, land(repo, task, path, message, live), left)
     print("Report now in five lines: what works, the proof, and everything not tested or unsure. Then stop.")
 
 

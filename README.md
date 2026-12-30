@@ -56,6 +56,8 @@ Then tell any agent, in your own words: **"Run `agent task` and do what it print
 
 Settings are a few lines in `.agent.toml`. The list, logs and `results.html` are in `.git/agent/`. To turn it off, run `git rm .agent.toml` and commit, then delete `.git/agent/settings.toml` and `.git/hooks/reference-transaction`. `daily` is a larger check that runs once a day; what it finds becomes a task. Work under `direct` folders does not wait for other work to land, and the other way round. Only `daily` checks the two together.
 
+**Does your check take minutes?** Set `queue = true`. `agent task done` then only hands the work in, and its worker is free at once. One builder in the background checks all waiting work together, so ten tasks need one build, and puts each on main as its own commit. When something breaks, it splits the group until it knows whose it is. That task goes back to a worker with the error, and the rest lands. Work under `direct` folders is still checked by its own worker, as others edit the same files.
+
 ## Skills
 
 Agents load one only when the work calls for it. You can also ask for one by name.

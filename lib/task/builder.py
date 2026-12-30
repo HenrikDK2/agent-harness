@@ -1,0 +1,202 @@
+"""The build queue: workers hand in their work and stop. One builder in the background checks all that waits in one go."""
+
+import contextlib
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+from checks import Later, check, rewritten, take_proof, wait_for_repair
+from copies import prepare, put_back, release, settle, submodules, tail, within
+from landing import bring_in_main, changed_files, checking_files, finish, in_the_way, land, still_checked
+from repo import Stop, event, find, first_in_line, git, names, now, repairing
+
+
+def waiting(repo):
+    """The tasks in the queue, those that came first in front."""
+    with repo.book() as book:
+        return sorted((task for task in book["tasks"] if task["state"] in ("queued", "building")), key=lambda task: task["queued"])
+
+
+def hand_in(repo, task, path, message, left):
+    """Conflicts are for the worker, who knows the work. All that takes long comes after they have gone."""
+    base = git("rev-parse", repo.main, cwd=path)
+    bring_in_main(repo, task, path, base)
+    if not changed_files(repo, path, base):
+        return False  # Nothing to build, so `done` can say at once what is wrong.
+    with repo.book() as book:
+        own = find(book, task["id"])
+        if own["state"] != "running" or len(own["tries"]) != len(task["tries"]):
+            raise Stop(f"Task {own['id']} is {own['state']} now. Report that and stop.")
+        put_back(repo, book, own["id"], "queued", finished=message, left=left[:20], queued=now(), sent_back="")
+    start_builder(repo)
+    return True
+
+
+def start_builder(repo):
+    """Start one if work waits and none is there. It outlives the agent that started it. Returns what the last one said if that was cut off."""
+    log = repo.home / "logs" / "builder.log"
+    if not waiting(repo) or not repo.is_free("builder"):
+        return ""
+    said = tail(log.read_text(errors="replace"), 3) if log.exists() else ""
+    log.parent.mkdir(exist_ok=True)
+    keep = ["-X", f"pycache_prefix={sys.pycache_prefix}"] if sys.pycache_prefix else ["-B"]
+    with open(log, "w") as out:
+        subprocess.Popen([sys.executable, "-IS", *keep, str(Path(__file__).parent), "build"], cwd=repo.checkout or repo.here,
+                         stdin=subprocess.DEVNULL, stdout=out, stderr=out, start_new_session=True)
+    return said
+
+
+def build(repo, args):
+    while waiting(repo):  # Look again after letting go of the lock: work may have come in at that moment.
+        with repo.lock("builder"):
+            with repo.book() as book:
+                for task in book["tasks"]:
+                    if task["state"] == "building":  # Its builder was cut off. What a check left in the copy is not the work.
+                        prepare(repo, repo.slot("build"), repo.main, keep=False)
+                        git("branch", "-f", f"agent-work/{task['id']}", task["tip"], cwd=repo.home)
+                        task.update(state="queued", slot=None)
+            while tasks := waiting(repo):
+                groups = [[task["id"] for task in tasks]]
+                while groups:
+                    groups += reversed(together(repo, groups.pop()))
+        (repo.home / "logs" / "builder.log").write_text("")  # It ended well.
+
+
+def wait(repo, args):
+    """For a manager with nobody at work: ends when the builder has something for it."""
+    def others():
+        with repo.book() as book:
+            return [(task["id"], task["state"]) for task in book["tasks"] if task["state"] not in ("queued", "building")]
+    before = others()
+    while waiting(repo) and others() == before:
+        start_builder(repo)
+        time.sleep(2)
+    print("Now run: agent task")
+
+
+def together(repo, keys):
+    """Check these as one and put each on main as its own commit. Returns the smaller groups to try next, when that did not work."""
+    repo.config = repo.settings()  # What landed since may have changed them.
+    with repo.book() as book:  # The user may have dropped one, or said more about it.
+        keys = [key for key in keys if find(book, key)["state"] == "queued"]
+    if len(keys) < 2:
+        for key in keys:
+            by_itself(repo, key)
+        return []
+    path = repo.slot("build")
+    with repo.lock("landing"):
+        base = git("rev-parse", repo.main, cwd=repo.home)
+        joined, apart = join(repo, path, keys, base)
+        if len(joined) < 2:
+            return [[key] for key in keys]
+        ids = [task["id"] for task, _, _ in joined]
+        try:
+            files = sorted({name for _, _, files in joined for name in files})
+            broken = check(repo, joined[0][0], files, path, base)
+        except Later as why:
+            for task, _, _ in joined:
+                with contextlib.suppress(Stop):
+                    wait_for_repair(repo, task, *why.args[2:])
+            return [[key] for key in apart]
+        if broken or rewritten(path, set()):  # Whose is it? Those whose files it names, or else one of the halves.
+            named = [task["id"] for task, _, files in joined if any(name in (broken or "") for name in files)]
+            if not 0 < len(named) < len(ids):
+                named = ids[len(ids) // 2:]
+            return [[key for key in ids if key not in named], named, *([key] for key in apart)]
+        shown = {}
+        for task, _, _ in joined:
+            clean(path)  # No proof may lean on what the check or another proof wrote.
+            shown[task["id"]] = take_proof(repo, task, path, "after") if task["proof"] else None
+        if failed := [key for key in ids if shown[key] and shown[key]["code"]]:
+            return [[key for key in ids if key not in failed], *([key] for key in failed), *([key] for key in apart)]
+        with repo.lock("main"):
+            tip = git("rev-parse", repo.main, cwd=repo.home)
+            if tip != base:  # Content landed meanwhile, or people committed.
+                built = joined
+                joined, _ = join(repo, path, ids, tip) if still_checked(repo, path, (base, None, True, {}), tip, files, {}) else ([], [])
+                if [task["tip"] for task, _, _ in joined] != [task["tip"] for task, _, _ in built]:
+                    return [keys]
+            repo.checkout = repo.main_folder()
+            with repo.book() as book:
+                if any(changed(repo, book, task) for task, _, _ in joined):  # What was checked together lands together, or not at all.
+                    return [keys]
+                if not advance(repo, path, joined, tip):  # Someone's edits are in the way. By itself each finds out.
+                    return [[key] for key in keys]
+                about = find(book, ids[0]).get("unchecked", "")
+                for task, _, _ in joined:
+                    find(book, task["id"])["unchecked"] = about
+                    finish(repo, task["id"], path, task["finished"], shown[task["id"]], head=task["tip"])
+    return [[key] for key in apart]
+
+
+def join(repo, path, keys, base):
+    """Merge these on top of main: [(task, commit, files)], and those that must go by themselves, where a person is told why."""
+    prepare(repo, path, base, keep=False)
+    joined, apart = [], []
+    for key in keys:
+        with repo.book() as book:
+            task, repair = find(book, key), repairing(book, find(book, key))
+        before = git("rev-parse", "HEAD", cwd=path)
+        task["tip"] = tip = tip_of(repo, key)
+        begun = task.get("brought", [])[-1:]
+        files = names("diff", "--name-only", begun[0], tip, cwd=path) if begun and within(begun[0], base, path) else []  # None if main was taken back since.
+        if repair or not files or checking_files(repo, files) or submodules(path) or any(in_the_way(repo, files)):
+            apart.append(key)
+        elif git("merge", "-q", "--no-edit", "--no-autostash", tip, cwd=path, fine=True).returncode:
+            git("merge", "--abort", cwd=path, fine=True)
+            apart.append(key)
+        else:
+            joined.append((task, git("rev-parse", "HEAD", cwd=path), names("diff", "--name-only", before, "HEAD", cwd=path)))
+    return joined, apart
+
+
+def changed(repo, book, task):
+    """Whether this is no longer the work that was checked: dropped, corrected, or handed in anew."""
+    own = find(book, task["id"])
+    return own["state"] != "queued" or len(own["tries"]) != len(task["tries"]) or task["tip"] != tip_of(repo, task["id"])
+
+
+def tip_of(repo, key):
+    return git("rev-parse", f"refs/heads/agent-work/{key}", cwd=repo.home)
+
+
+def advance(repo, path, joined, base):
+    """Put all on main in one step, each as its own commit. Git refuses when main is no longer at `base`."""
+    new = base
+    for task, commit, _ in joined:
+        new = git("commit-tree", f"{commit}^{{tree}}", "-p", new, "-m", f"{task['finished']}\n\nTask: {task['id']}", cwd=path)
+    move = ["merge", "-q", "--ff-only", "--no-autostash", "--no-overwrite-ignore", new] if repo.checkout else ["update-ref", f"refs/heads/{repo.main}", new, base]
+    return not git(*move, cwd=repo.checkout or repo.home, fine=True).returncode
+
+
+def clean(path):
+    """As it was committed, in the builder's own copy. Ignored files such as build caches stay."""
+    git("reset", "-q", "--hard", cwd=path)
+    git("clean", "-qfd", cwd=path)
+
+
+def by_itself(repo, key):
+    """As when a worker lands its own work. What a worker would have to solve goes back to one."""
+    path = repo.slot("build")
+    prepare(repo, path, repo.main, keep=False)
+    with repo.book() as book:
+        task = find(book, key)
+        if task["state"] != "queued":
+            return
+        task.update(state="building", slot="build", seen=now(), tip=tip_of(repo, key))
+    try:
+        settle(repo, task)
+        shown = land(repo, task, path, task["finished"], [])
+        finish(repo, key, path, task["finished"], shown)
+    except Stop as why:
+        with repo.book() as book:
+            own = find(book, key)
+            if own["state"] != "building":  # It waits for people or a repair, or the user said more.
+                return
+            put_back(repo, book, key, "open", finished="", sent=0, sent_back=str(why).replace(str(path), "your copy"))
+            if len(own["tries"]) > 1 and own["tries"][-2].get("sent_back"):  # Twice in a row is a failed try.
+                own["tries"][-1]["failed"] = own["sent_back"]
+            own["tries"][-1]["sent_back"] = True
+            event(book, "sent back", task=key)
+            first_in_line(book, own)

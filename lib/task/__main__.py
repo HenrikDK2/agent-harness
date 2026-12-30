@@ -17,6 +17,7 @@ import signal
 import sys
 
 from judge import judge
+from builder import build, wait
 from manager import add, drop, manage, pause, resume, show, tell, told
 from repo import Repo, Stop
 from setup import init
@@ -35,6 +36,7 @@ agent task ask ID "QUESTION"               only the user can decide this
 agent task tell ID "USER'S WORDS"          an answer, a correction, or "still wrong"
 agent task drop ID "USER'S WORDS"          the user no longer wants it
 agent task pause "USER'S WORDS" | resume   start nothing new
+agent task wait                            ends when the builder has something for the manager. Run it in the background
 agent task show [ID]                       the list, or everything about one task
 agent task init [--shared] [--main BRANCH] set up this repository. --shared: all agents here have the same ID. --main: where work goes
 Use - as the words to read them from standard input."""
@@ -84,6 +86,8 @@ def parser():
     command("drop", drop, "id", "words")
     command("pause", pause, "words")
     command("resume", resume)
+    command("build", build)
+    command("wait", wait)
     command("show", show).add_argument("id", nargs="?")
     made = command("init", init)
     made.add_argument("--shared", action="store_true")

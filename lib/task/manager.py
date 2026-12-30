@@ -4,6 +4,7 @@ from pathlib import Path
 import re
 from shlex import quote
 
+from builder import start_builder
 from checks import TIMED_OUT, keep_pictures, stop_running
 from copies import last_sign, release
 from judge import evidence
@@ -70,7 +71,7 @@ def tell(repo, args):
         helped = task.get("helped", 0) if re.match(r"\W*the manager, not the user", words, re.I) else now()  # Else it could go on for ever.
         task.update(helped=helped, issues=[], still=(task["issues"] or [task.get("still", [])])[-1])
         if was != "running":
-            task.update(state="open", told=False, question="", finished=task.get("finished", "") if was in ("asking", "held", "open") else "", sent=0)
+            task.update(state="open", slot=None, told=False, question="", finished=task.get("finished", "") if was in ("asking", "held", "open") else "", sent=0)
             first_in_line(book, task)
         for other in book["tasks"]:
             if other["state"] == "asking" and other.get("about") == task["id"]:  # Its question was about this repair.
@@ -86,7 +87,8 @@ def drop(repo, args):
     with repo.book() as book:
         key = find(book, args.id)["id"]
         parts = only_for(book, find(book, key))
-    for each in (key, *parts):
+        alone = [each for each in (key, *parts) if find(book, each)["state"] != "queued"]  # Others may be in the same check.
+    for each in alone:
         stop_running(repo, each)
     with repo.book() as book:
         task = find(book, args.id)
@@ -97,6 +99,7 @@ def drop(repo, args):
         for part in (find(book, each) for each in parts):
             release(repo, part)
             part.update(state="dropped", dropped=words)
+    start_builder(repo)  # It stopped if it was busy with this one.
     if live:
         print(still_unsaved(repo, live))
     print(f"Dropped task {task['id']}. If a worker had it, stop that worker.")
@@ -230,7 +233,8 @@ def manage(repo, args):
             improve(repo, book)
         for task in [each for each in book["tasks"] if each["state"] == "held"]:
             if not any(in_the_way(repo, task["waits"])):
-                task.update(state="open", sent=0)
+                queue = repo.config["queue"] and not task.get("files")  # Then it needs no worker any more.
+                task.update(state="queued" if queue else "open", sent=0, queued=now())
                 first_in_line(book, task)
         steps = next_steps(repo, book)
         running = [f"{task['id']} (active {ago(last_sign(repo, task))} ago)" for task in book["tasks"] if task["state"] == "running"]
@@ -242,7 +246,11 @@ def manage(repo, args):
           '  no longer wanted:  agent task drop ID "..."\n'
           '  stop everything:  agent task pause "..."\n'
           "  Do their words hold $, quotes or backticks? Then: agent task tell ID - <<'EOF'   or, one at a time: agent task add - <<'EOF'")
-    counts = [f"{states.count(state)} {state}" for state in ("running", "judging", "open", "asking", "held", "accepted") if state in states]
+    if cut_off := start_builder(repo):
+        steps += [f"The builder stopped in the middle, and was started again. Tell the user if that happens twice. It said:\n{cut_off}"]
+    if not running and not steps and {"queued", "building"}.intersection(states):
+        steps += ["Nobody works now, but the builder does. Run this in the background, as it ends when there is something for you: agent task wait"]
+    counts = [f"{states.count(state)} {state}" for state in ("running", "queued", "building", "judging", "open", "asking", "held", "accepted") if state in states]
     print("\nNow: " + (", ".join(counts) or ("nothing open" if book["tasks"] else "no tasks yet")))
     if repo.unsaved:
         print(f"{CONFIG} has edits that are not on {repo.main}, so they do not count yet. Ask the user to commit them.")

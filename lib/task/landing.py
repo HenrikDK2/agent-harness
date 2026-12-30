@@ -8,8 +8,9 @@ import shlex
 import time
 
 from checks import Later, check, fingerprint, remark, rewritten, take_proof, tell_made, wait_for_repair
-from copies import behind_link, conflicts, fresh_submodules, marked, origin, put_back, set_apart, submodules, unfinished, with_live_files, within
-from repo import CONFIG, Stop, dirty, event, find, git, git_file, git_in, names, parse_config
+from copies import behind_link, conflicts, fresh_submodules, ignored, marked, origin, put_back, release, set_apart, submodules, unfinished, unused, with_live_files, within
+from repo import CONFIG, Stop, dirty, event, find, git, git_file, git_in, names, now, parse_config, short
+from results import page
 
 SECRET = re.compile(r"(^|/)(\.env(\.(?!example|sample).*)?|credentials\.json|id_(rsa|ed25519)|.*\.(pem|p12|key))$")
 
@@ -218,7 +219,7 @@ def lines(repo, files):
 
 @contextlib.contextmanager
 def in_line(repo, task, path, live):
-    files = names("diff", "--name-only", f"{repo.main}...HEAD", cwd=path)
+    files = names("diff", "--name-only", origin(task, path, repo.main), "HEAD", cwd=path)
     with contextlib.ExitStack() as held:
         for name in sorted(lines(repo, files + live)):
             held.enter_context(repo.lock(name, task=task))
@@ -242,16 +243,21 @@ def look_again(repo, task, live):
     repo.checkout = folder
 
 
-def attempt(repo, task, path, message, live, locked=False):
-    """[proof result], or None when main moved meanwhile."""
-    look_again(repo, task, live)
-    base, checked = git("rev-parse", repo.main, cwd=path), task.get("checked_on")
-    bring_in_main(repo, task, path, base)
+def changed_files(repo, path, base):
     files = names("diff", "--name-only", base, "HEAD", cwd=path)
     if both := [name for name in marked(path, files) if "<<<<<<< " not in git("show", f"{base}:{name}", cwd=path, fine=True).stdout]:
         raise Stop("Still both versions of a conflict in: " + ", ".join(both) + ". Edit them into one, then run `done` again.")
     if CONFIG in files and (path / CONFIG).is_file():
         parse_config((path / CONFIG).read_text())
+    return files
+
+
+def attempt(repo, task, path, message, live, locked=False):
+    """[proof result], or None when main moved meanwhile."""
+    look_again(repo, task, live)
+    base, checked = git("rev-parse", repo.main, cwd=path), task.get("checked_on")
+    bring_in_main(repo, task, path, base)
+    files = changed_files(repo, path, base)
     if not files and not live:
         if landed(repo, task, since=task["tries"][-1]["at"]):  # An earlier `done` was cut off after landing.
             return [task.get("after")]
@@ -339,7 +345,7 @@ def move(repo, task, path, message, base, files, live):
         return False
     with repo.book() as book:
         current = find(book, task["id"])
-        if current["state"] != "running" or len(current["tries"]) != len(task["tries"]):
+        if current["state"] not in ("running", "building") or len(current["tries"]) != len(task["tries"]):
             raise Stop(f"Task {task['id']} is {current['state']} now, so nothing was put on {repo.main}. Report that and stop.")
     if new := heard(repo, task):
         raise Stop(new)
@@ -407,6 +413,42 @@ def checking_files(repo, files):
         words += [name for name in files if os.path.basename(name).lower() in ("makefile", "gnumakefile", "justfile", "package.json")]
     beside = {os.path.dirname(word) for word in words if git("cat-file", "-t", f"{repo.main}:{word}", cwd=repo.home, fine=True).stdout.strip() == "blob"} - {""}
     return [name for name in files if name == CONFIG or name in words or os.path.dirname(name) in beside]
+
+
+def finish(repo, key, path, message, shown, left=None, head=""):
+    """The work is on main. The judge is next."""
+    with repo.book() as book:
+        task = find(book, key)
+        dropped = task["state"] == "dropped"  # In the moment when it landed.
+        commits = landed(repo, task)
+        files = landed_files(repo, commits)
+        task["kept"] = ""
+        left_out = sorted({each for each in [*task.get("made", []), *task.get("rewrote", [])] if (path / each).exists() and each in task.get("made", [])
+                           or any((repo.home / "left-out" / str(key) / name).exists() for name in (each, each + ".patch"))})  # A submodule leaves a patch.
+        left_out = [name for name in left_out if name not in files] + [name for name in task.get("skipped", []) if name in ignored(path)]
+        head = head or git("rev-parse", "HEAD", cwd=path)
+        release(repo, task)
+        task.update(state="dropped" if dropped else "judging", left_out=left_out[:20], empty=not landed(repo, task, since=task["tries"][-1]["at"]), left=task.get("left", []) if left is None else left[:20],
+                    files=[], blobs={}, rewrote=[], after=shown, message=message, seen=now(), landed=commits, made=[], told_made=[], finished="", check_changed=sorted(set(checking_files(repo, files))))
+        for name in ("live", "ignored", "skipped", "stashes"):
+            task.pop(name, None)
+        page(repo, book)
+    tip = git("rev-parse", "-q", "--verify", f"refs/heads/agent-work/{key}", cwd=repo.home, fine=True).stdout.strip()
+    if tip == head:
+        git("branch", "-D", f"agent-work/{key}", cwd=repo.home, fine=True)
+    elif tip:
+        late = unused(f"agent-work/{key}-late", repo.home)
+        git("branch", "-m", f"agent-work/{key}", late, cwd=repo.home, fine=True)
+        print(f"NOT on {repo.main}: files that changed while `done` was running. They are on branch {late}: "
+              + short(", ".join(names("diff", "--name-only", head, tip, cwd=repo.home)), 300))
+    print(f"Task {key} is on {repo.main}: {' '.join(commits) or 'no files changed'}. "
+          + (f"But the user dropped it at that moment. Say so in your report. Unwanted there too? agent task add \"Undo {' '.join(reversed(commits))}\"" if dropped
+             else "The judge looks at it later."))
+    if left_out:
+        print(f"Not on {repo.main}, as git ignores them, or as they were written while the check or proof ran: {short(', '.join(left_out), 300)}. "
+              f"The last kind is in {repo.home / 'left-out' / str(key)}")
+    if task.get("unchecked"):
+        print(task["unchecked"])
 
 
 # ---------------------------------------------------------------- waiting for people

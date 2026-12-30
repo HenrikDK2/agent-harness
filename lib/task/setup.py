@@ -81,6 +81,8 @@ workers = {DEFAULTS['workers']}
 timeout_minutes = {DEFAULTS['timeout_minutes']}
 # Folders edited straight in the main checkout, for content you watch live.
 direct = []
+# true: `done` only hands work in, and one builder in the background checks all that waits together. For checks that take minutes.
+queue = false
 """)
         (repo.home / "settings.toml").write_text(file.read_text())
         print(f"Wrote {file}. " + (f"Its check is `{guess}`." if guess else "It has no check yet. A worker gets the task to find one."))
