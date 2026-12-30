@@ -106,6 +106,21 @@ class TroubleTests(TaskCase):
         self.assertEqual(self.git("show", "main:content/song.txt", "main:b.txt"), "one\ntwo\nTHREE\ncode\n")
         self.assertEqual(self.git("status", "--porcelain").strip(), "M content/song.txt")
 
+    def test_one_task_waits_for_another(self):
+        self.task("add", "Paint the door", "Mend the roof", "Sweep a floor")
+        self.assertIn("starts after 2", self.task("after", "1", "2"))
+        self.assertIn("wait for itself", self.task("after", "2", "1", code=1))
+        said = self.task()
+        self.assertNotIn("agent task start 1", said)
+        self.assertIn("agent task start 3", said)
+        self.assertIn("after 2", self.task("show"))
+        self.assertIn("needs 2 first", self.task("start", "1", code=1))
+        self.task("drop", "1", "not now")
+        self.assertIn("agent task start 2", self.task())  # It is no part of the other, so it stays.
+        self.task("tell", "1", "yes, do it")
+        self.task("drop", "2", "never mind")
+        self.assertIn("agent task start 1", self.task())
+
     def test_a_task_nobody_starts_does_not_block_the_rest(self):
         self.task("add", "Paint the door", "Mend the roof", "Sweep a floor", "Wash all windows")
         self.assertIn("agent task start 1", self.task())
@@ -226,7 +241,7 @@ class TroubleTests(TaskCase):
         said = self.task("done", "2", "x", cwd=slot, who="w2", code=1)
         self.assertIn("without naming a problem", said)
         self.assertIn("Fix the way of working", self.task())
-        self.assertIn("needs 3", self.task("show"))
+        self.assertIn("after 3", self.task("show"))
 
     def test_new_problems_do_not_hide_behind_old_ones(self):
         self.config('check = "cat problems.txt; test ! -s problems.txt"\n')

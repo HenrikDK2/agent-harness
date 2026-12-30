@@ -9,7 +9,7 @@ from checks import TIMED_OUT, keep_pictures, stop_running
 from copies import last_sign, release
 from judge import evidence
 from landing import in_the_way, landed, live_edits, unnamed
-from repo import CONFIG, DAY, Stop, ago, event, failures, fault_task, find, first_in_line, git, me, new_task, now, short, words_from
+from repo import CONFIG, DAY, Stop, ago, event, failures, fault_task, find, first_in_line, git, me, new_task, now, short, waits_for, words_from
 from setup import init, protect
 from worker import SILENT, brief, locked, still_unsaved
 
@@ -78,6 +78,23 @@ def tell(repo, args):
                 other.update(state="open", question="", about=None, needs=[*(n for n in other["needs"] if n != task["id"]), task["id"]])
     print(f"Task {task['id']} has it" + (". Its worker is running: send them the same words now." if was == "running"
                                          else " and is first in line. Now run: agent task"))
+
+
+def after(repo, args):
+    """Two tasks that get in each other's way go one after the other. Unlike parts, dropping one leaves the other."""
+    if repo.worker_slot:
+        raise Stop("Only the manager orders the tasks.")
+    with repo.book() as book:
+        task, others = find(book, args.id), [find(book, each)["id"] for each in args.others]
+        seen = list(others)
+        for each in seen:
+            if each == task["id"]:
+                raise Stop(f"Then task {each} would wait for itself.")
+            seen += [more for more in waits_for(book, find(book, each)) if more not in seen]
+        task["behind"] = others
+        waits, running = waits_for(book, task), task["state"] == "running"
+    print(f"Task {task['id']} " + (f"starts after {', '.join(map(str, waits))}." if waits else "waits for no other task.")
+          + (" It is running now, so this counts only if it is given back." if running and waits else ""))
 
 
 def drop(repo, args):
@@ -151,7 +168,7 @@ def show(repo, args):
         if not args.id:
             for task in book["tasks"]:
                 if task["state"] not in ("accepted", "dropped"):
-                    more = f" needs {', '.join(map(str, task['needs']))}" if task["needs"] else ""
+                    more = f" after {', '.join(map(str, waits))}" if (waits := waits_for(book, task)) else ""
                     print(f"{task['id']:>4} {task['state']:8} {len(failures(task)) or ' '} {short(task['words'][0], 100)}{more}")
             finished = [str(task["id"]) for task in book["tasks"] if task["state"] == "accepted"]
             print(f"Accepted: {', '.join(finished[-40:]) or 'none'}\nPictures and results: {repo.home / 'results.html'}")
@@ -291,8 +308,7 @@ def next_steps(repo, book):
     if by("held"):
         steps += ["Tell the user once: finished work waits until this is committed or cleared up. Ask them to write to you then. Then only run `agent task`, without `tell`.\n"
                   + "\n".join(f"     {task['id']}: {task['reason']}" for task in by("held"))]
-    closed = {task["id"] for task in tasks if task["state"] in ("accepted", "dropped")}
-    ready = [task for task in by("open") if closed.issuperset(task["needs"])]
+    ready = [task for task in by("open") if not waits_for(book, task)]
     for task in [task for task in ready if locked(book, task)]:
         ready.remove(task)
         steps += [f"Task {task['id']} failed {len(failures(task))} times, so another try will not help: {short(task['words'][0], 110)}\n"
@@ -304,6 +320,7 @@ def next_steps(repo, book):
     free = 0 if book["paused"] else max(0, repo.config["workers"] - len(by("running")))
     if starting := silent + ready[:free]:
         steps += ["Start a new worker for each task. Its whole message is the line `Do what this prints: ...`\n" + "\n".join(start_line(task, folder) for task in starting)
+                  + "\n     Two would change the same files, or block each other's builds? Start one, and: agent task after ID OTHER"
                   + "\n     (You cannot start agents? Run the command yourself, and let another agent judge.)"]
     return steps
 

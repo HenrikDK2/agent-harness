@@ -10,7 +10,7 @@ from builder import hand_in
 from checks import keep_pictures, rewritten, stop_orphan, take_proof, tell_made, usual_seconds
 from copies import ignored, last_sign, origin, own_branch, prepare, release, set_apart, settle, tidy, with_live_files
 from landing import blobs, bring_in_main, commit_copy, finish, heard, land, landed, live_edits, live_files, unnamed
-from repo import Stop, ago, dirty, event, failures, find, git, git_file, git_in, me, names, now, short, words_from
+from repo import Stop, ago, dirty, event, failures, find, git, git_file, git_in, me, names, now, short, waits_for, words_from
 from results import page
 
 IN_USE = "A command is already running for task {}. Wait until that one finishes."
@@ -180,7 +180,7 @@ def may_start(repo, book, task, failed, args):
         raise Stop(f"Paused: {book['paused']}. Report that and stop.")
     if task["state"] != "open":
         raise Stop(f"Task {key} is {task['state']}. Report that and stop.")
-    if waits := [n for n in task["needs"] if find(book, n)["state"] not in ("accepted", "dropped")]:
+    if waits := waits_for(book, task):
         raise Stop(f"Task {key} needs {', '.join(map(str, waits))} first.")
     if len(failed) < 2 or task.get("finished"):
         return

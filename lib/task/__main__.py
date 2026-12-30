@@ -18,7 +18,7 @@ import sys
 
 from judge import judge
 from builder import build, wait
-from manager import add, drop, manage, pause, resume, show, tell, told
+from manager import add, after, drop, manage, pause, resume, show, tell, told
 from repo import Repo, Stop
 from setup import init
 from worker import ask, done, proof, start, stuck
@@ -34,6 +34,7 @@ agent task told ID...                      you told the user about it
 agent task stuck ID "WHY" [--ended]        give up this try. Your work is kept. --ended: its worker is gone
 agent task ask ID "QUESTION"               only the user can decide this
 agent task tell ID "USER'S WORDS"          an answer, a correction, or "still wrong"
+agent task after ID [OTHER...]              start it only when those are done. Without others: it waits no more
 agent task drop ID "USER'S WORDS"          the user no longer wants it
 agent task pause "USER'S WORDS" | resume   start nothing new
 agent task wait                            ends when the builder has something for the manager. Run it in the background
@@ -83,6 +84,7 @@ def parser():
     command("stuck", stuck, "id", "words").add_argument("--ended", action="store_true")
     command("ask", ask, "id", "words")
     command("tell", tell, "id", "words")
+    command("after", after, "id").add_argument("others", nargs="*")
     command("drop", drop, "id", "words")
     command("pause", pause, "words")
     command("resume", resume)

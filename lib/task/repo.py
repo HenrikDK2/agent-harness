@@ -309,6 +309,11 @@ def first_in_line(book, task):
     book["tasks"].insert(0, task)
 
 
+def waits_for(book, task):
+    """The unfinished tasks that must come before this one: its parts, and those the manager put before it."""
+    return [each for each in dict.fromkeys([*task["needs"], *task.get("behind", [])]) if find(book, each)["state"] not in ("accepted", "dropped")]
+
+
 def failures(task):
     return [each["failed"] for each in task["tries"] if each.get("failed")]
 
