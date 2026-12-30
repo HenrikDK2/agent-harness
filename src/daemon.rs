@@ -6,7 +6,7 @@ use crate::client::{self, DONE, YOURSELF};
 use crate::lookup::index::Index;
 use crate::lookup::view::View;
 use crate::lookup::{self, Ctx, Env, Out};
-use crate::sys;
+use crate::{room, sys};
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -139,6 +139,8 @@ struct Conn {
 enum State {
     Reading { bytes: Vec<u8>, files: Vec<File> },
     Running { child: i32, gone: bool },
+    /// A closed room, watched for the whole check until its process ends.
+    Room(room::Watched),
 }
 
 struct Job {
@@ -205,7 +207,7 @@ fn frame(into: &mut Vec<u8>, tag: u8, body: &[u8]) {
     into.extend_from_slice(body);
 }
 
-fn answer(mut stream: &UnixStream, out: &Out, code: i32) {
+pub fn answer(mut stream: &UnixStream, out: &Out, code: i32) {
     let mut said = Vec::new();
     for (tag, text) in &out.parts {
         frame(&mut said, *tag, text);
@@ -215,7 +217,7 @@ fn answer(mut stream: &UnixStream, out: &Out, code: i32) {
     let _ = stream.write_all(&said);
 }
 
-fn yourself(mut stream: &UnixStream) {
+pub fn yourself(mut stream: &UnixStream) {
     let mut said = Vec::new();
     frame(&mut said, YOURSELF, &[]);
     let _ = stream.write_all(&said);
@@ -311,24 +313,37 @@ impl Daemon {
         let mut last = Instant::now();
         loop {
             let mut waits = vec![self.listener.as_raw_fd(), signals.as_raw_fd(), watch];
+            // The connections come last: one that is taken out takes its place among these with it.
+            waits.extend(self.apps.waits());
+            let base = waits.len();
             waits.extend(self.conns.iter().map(|conn| match conn.state {
                 State::Running { gone: true, .. } => -1,
                 _ => conn.stream.as_raw_fd(),
             }));
-            let conns = waits.len() - 3;
-            waits.extend(self.apps.waits());
             let mut waits: Vec<libc::pollfd> = waits.into_iter().map(|fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 }).collect();
             // It ends when nothing runs and nothing has come for a while: a short one when every app has ended.
             let stays = if self.deserted { AFTER_APPS.min(self.idle) } else { self.idle };
             let left = if self.nothing_runs() { stays.saturating_sub(last.elapsed()).as_millis() as i32 + 1 } else { -1 };
+            // Only rooms are looked at again and again.
+            let looks = self.conns.iter().filter_map(|conn| match &conn.state {
+                State::Room(room) => Some(room.at),
+                _ => None,
+            });
+            let left = looks.min().map_or(left, |at| at.saturating_duration_since(Instant::now()).as_millis() as i32 + 1);
             let count = unsafe { libc::poll(waits.as_mut_ptr(), waits.len() as _, left) };
             if count == 0 && self.nothing_runs() && last.elapsed() >= stays {
                 break;
             }
+            let open = self.conns.len();
+            self.look(&mut waits, base);
+            // The time counts from the end of the last thing that ran.
+            if self.conns.len() < open {
+                last = Instant::now();
+            }
             if count <= 0 {
                 continue;
             }
-            if self.apps.ended(&waits[3 + conns..]) {
+            if self.apps.ended(&waits[3..base]) {
                 self.deserted = true;
                 last = Instant::now();
             }
@@ -340,10 +355,14 @@ impl Daemon {
                 }
             }
             // From the last, so that the places of the others stay.
-            for at in (0..conns).rev() {
-                if waits[at + 3].revents != 0 {
+            let open = self.conns.len();
+            for at in (0..open).rev() {
+                if waits[base + at].revents != 0 {
                     self.hear(at);
                 }
+            }
+            if self.conns.len() < open {
+                last = Instant::now();
             }
             if waits[1].revents != 0 {
                 let mut numbers = [0u8; 64];
@@ -403,9 +422,24 @@ impl Daemon {
         self.stale = false;
     }
 
+    /// Looks at each room that is due. One whose command this ended is taken out, with its place among what is waited for.
+    fn look(&mut self, waits: &mut Vec<libc::pollfd>, base: usize) {
+        for at in (0..self.conns.len()).rev() {
+            let Conn { stream, state: State::Room(room) } = &mut self.conns[at] else { continue };
+            if Instant::now() >= room.at && room.look(stream) {
+                self.conns.swap_remove(at);
+                waits.swap_remove(base + at);
+            }
+        }
+    }
+
     fn hear(&mut self, at: usize) {
         let conn = &mut self.conns[at];
         match &mut conn.state {
+            // It says nothing: its command is over.
+            State::Room(_) => {
+                self.conns.swap_remove(at);
+            }
             State::Running { child, gone } => {
                 // It says nothing more: it has gone, so what it asked for stops too.
                 unsafe { libc::kill(-*child, libc::SIGTERM) };
@@ -441,14 +475,20 @@ impl Daemon {
     fn begin(&mut self, at: usize) {
         let State::Reading { bytes, files } = &mut self.conns[at].state else { return };
         let (bytes, files) = (std::mem::take(bytes), std::mem::take(files));
+        // Who asks, so that the daemon knows when the last app has ended.
+        if let Some((pid, _)) = sys::peer(&self.conns[at].stream).filter(|&(_, uid)| uid == sys::uid()) {
+            self.apps.saw(pid);
+            self.deserted = self.deserted && !self.apps.any();
+        }
+        if self.door(at, &bytes, &files) {
+            return;
+        }
         let caller = sys::peer(&self.conns[at].stream).filter(|&(_, uid)| uid == sys::uid()).and_then(|(pid, _)| Some((pid, identify(pid)?)));
         let (Some(request), Some((pid, caller)), Ok(files)) = (unpack(&bytes[4..]), caller, <[File; 5]>::try_from(files)) else {
             yourself(&self.conns[at].stream);
             self.conns.swap_remove(at);
             return;
         };
-        self.apps.saw(pid);
-        self.deserted = self.deserted && !self.apps.any();
         if matches!(request.args.first().map(Vec::as_slice), Some(b"find" | b"files" | b"read" | b"outline")) {
             let conn = self.conns.swap_remove(at);
             match self.view_of(pid, &caller, &request, files) {
@@ -477,6 +517,58 @@ impl Daemon {
             unsafe { libc::setpgid(child, child) };
             self.conns[at].state = State::Running { child, gone: false };
         }
+    }
+
+    /// What concerns closed rooms: one asks to be watched, or `agent task` comes out of one. False for anything else.
+    fn door(&mut self, at: usize, bytes: &[u8], files: &[File]) -> bool {
+        let Some(request) = bytes.get(4..).and_then(unpack) else { return false };
+        let watch = request.args.first().is_some_and(|word| word == b"room") && request.args.get(1).is_some_and(|word| word == b"watch");
+        if !watch && request.args.first().is_none_or(|word| word != b"task") {
+            return false;
+        }
+        let Some((pid, caller)) = sys::peer(&self.conns[at].stream).filter(|&(_, uid)| uid == sys::uid()).and_then(|(pid, _)| Some((pid, identify(pid)?))) else {
+            yourself(&self.conns[at].stream);
+            self.conns.swap_remove(at);
+            return true;
+        };
+        if watch {
+            // From before it went into its room, or again from in there.
+            let same = caller.rights == self.own.rights && caller.place == self.own.place;
+            match room::registered(pid, &request.args).filter(|_| same || room::made_a_room(pid)) {
+                Some(found) if (&self.conns[at].stream).write_all(b"R").is_ok() => self.conns[at].state = State::Room(found),
+                _ => {
+                    yourself(&self.conns[at].stream);
+                    self.conns.swap_remove(at);
+                }
+            }
+            return true;
+        }
+        let rooms: Vec<i32> = self.conns.iter().filter_map(|conn| match &conn.state {
+            State::Room(room) => Some(room.pid),
+            _ => None,
+        }).collect();
+        let child = match room::room_of(pid, &rooms) {
+            Some(found) => match unsafe { libc::fork() } {
+                0 => room::serve_task(&self.conns[at].stream, found, &request.args, files),
+                child => child,
+            },
+            None => -1,
+        };
+        if child > 0 {
+            unsafe { libc::setpgid(child, child) };
+            self.conns[at].state = State::Running { child, gone: false };
+            return true;
+        }
+        if room::apart(pid) {
+            // Left over in a room whose command has ended: nothing is known of who it is.
+            let mut out = Out::default();
+            out.parts.push((2, format!("{}\n", room::GONE).into_bytes()));
+            answer(&self.conns[at].stream, &out, 1);
+        } else {
+            yourself(&self.conns[at].stream);
+        }
+        self.conns.swap_remove(at);
+        true
     }
 
     /// The caller's files for a lookup, or nothing where this process could open more than the caller: then the caller
@@ -511,6 +603,23 @@ impl Daemon {
                 answer(&self.conns[at].stream, &Out::default(), 128 + libc::WTERMSIG(status));
             }
             self.conns.swap_remove(at);
+        }
+    }
+}
+
+/// One whole request, for a process that answers without being the daemon.
+pub fn read_request(stream: &UnixStream) -> Option<(Vec<Vec<u8>>, Vec<File>)> {
+    let (mut bytes, mut files, mut part) = (Vec::new(), Vec::new(), [0u8; 16 << 10]);
+    loop {
+        match sys::receive(stream, &mut part, &mut files) {
+            Ok(read @ 1..) => bytes.extend_from_slice(&part[..read]),
+            _ => return None,
+        }
+        let size = bytes.get(..4).map(|head| u32::from_le_bytes(head.try_into().unwrap_or_default()) as usize + 4);
+        match size {
+            _ if bytes.len() > LARGEST => return None,
+            Some(size) if bytes.len() >= size => return Some((unpack(&bytes[4..])?.args, files)),
+            _ => {}
         }
     }
 }
