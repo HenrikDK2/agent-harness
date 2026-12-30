@@ -112,7 +112,7 @@ def evidence(task):
     if task["proof"] and not task.get("before"):
         lines += ["  Nobody showed how it was before. Is this proof really about what the user said?"]
     elif task["proof"] and (task.get("after") or {}).get("pictures") and not task["before"]["pictures"]:
-        lines += ["  No picture shows how it was before. Changed in place? git show COMMIT~1:FILE"]
+        lines += ["  No picture shows how it was before. Changed in place? Save the old one and look at it: git show COMMIT~1:FILE > /tmp/before-FILE"]
     if (task.get("before") or {}).get("late"):
         lines += ["  `Before` was taken after the work had begun, so it proves nothing. Look at how it was yourself: git show COMMIT~1:FILE"]
     if (task.get("before") or {}).get("live"):

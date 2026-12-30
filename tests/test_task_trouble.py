@@ -3169,6 +3169,39 @@ exec {shutil.which("git")} "$@"
         self.task("done", "1", "x", cwd=slot, who="w1")
         self.assertIn("No picture shows how it was before", self.task("judge", who="j"))
 
+    # ---- found by the thirty-fourth review
+
+    def test_a_draft_between_two_rounds_is_a_commit_of_its_own(self):
+        self.task("add", "Level")
+        self.begin()
+        self.book(lambda book: book["tasks"][0]["tries"][0].update(at=time.time() - 5))
+        self.write("content/x.txt", "one\n")
+        self.task("done", "1", "one", "content/x.txt", who="w1")
+        self.write("content/x.txt", "one\ndraft\n")
+        self.task("tell", "1", "still wrong")
+        self.begin(1, "w2")
+        self.write("content/x.txt", "one\ndraft\ntwo\n")
+        self.task("done", "1", "two", "content/x.txt", who="w2")
+        self.assertIn("Unsaved edits from before task 1", self.git("log", "--format=%s"))
+        self.assertEqual(self.git("show", "--format=", "--numstat"), "1\t0\tcontent/x.txt\n")
+
+    def test_new_words_for_finished_work_are_marked(self):
+        for open_again in (False, True):
+            number = 1 + open_again
+            self.task("add", f"Make {number} blue")
+            slot = self.begin(number, f"w{number}")
+            self.write("a.txt", f"blue {number}\n", slot)
+            self.write("a.txt", "typing\n")
+            self.task("done", str(number), "blue", cwd=slot, who=f"w{number}", code=1)
+            self.git("checkout", "--", "a.txt")
+            if open_again:
+                self.task()
+            self.task("tell", str(number), "also green")
+            said = self.task("start", str(number), who=f"v{number}")
+            self.assertIn("After the work was finished, the user said: also green", said)
+            self.assertIn("The work is finished", said)
+            self.assertIn(f"+blue {number}", self.git("diff", "main...", cwd=slot))
+
     def test_names_of_tests_are_no_problems(self):
         self.assertEqual(self.python(
             "from checks import problems\n"

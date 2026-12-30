@@ -32,7 +32,8 @@ def brief(repo, task):
            f"Do not start agents, commit to {repo.main}, use `git stash` (the user shares it), or wait for the judge. After `done`, report in five lines: what works now,",
            "the proof, and everything you did not test or are unsure about. Lost? Run `agent task` in your copy."]
     if task.get("finished"):
-        return "\n".join(lines + ["", f"The work is finished. It only could not reach main at the time. Did the user say more above since? Do that first, in {path}.", *live,
+        return "\n".join(lines + ["", f"The work is finished. It only could not reach main at the time. Did the user say more above after that? Do that first, in {path}.",
+                                  f"What it changed: {git_in(path)} diff {repo.main}...", *live,
                                   "Then run this and fix what it says:", f"  cd {quote(str(path))} && agent task done {key}", *end])
     if tries:
         lines += ["", "Earlier tries failed. Do not repeat them:"] + [f"  {short(why, 400)}" for why in failures(task)[-3:]]

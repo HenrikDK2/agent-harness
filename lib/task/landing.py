@@ -324,7 +324,8 @@ def move(repo, task, path, message, base, files, live):
     look_again(repo, task, live)
     ready = {**live, **wait_for_people(repo, task, message, list(live), files)}
     before = {name: old for name, old in (task.get("live") or {}).items() if name in live and old[1] and old != live[name]
-              and not git("log", "-1", "--format=%h", f"--since=@{int(task['tries'][0]['at']) + 1}", base, "--", name, cwd=path)}  # Or people saved it since.
+              and not git("log", "-1", "--format=%h", f"--since=@{int(task['tries'][0]['at']) + 1}", base,
+                          *(f"^{commit}" for commit in task["landed"][-1:]), "--", name, cwd=path)}  # Or people saved it since.
     if early := [name for name in live if live[name] == saved(path, name)]:
         message += f" ({', '.join(early)}: already committed by the user or another task)"
     parent = base

@@ -61,7 +61,8 @@ def tell(repo, args):
         was = task["state"]
         if was == "asking" and task.get("about"):
             raise Stop(f"What did the user decide?\n{either(task)}")
-        task["words"].append(f"Asked: {task['question']}\nThe user answered: {words}" if was == "asking" else words)
+        task["words"].append(f"Asked: {task['question']}\nThe user answered: {words}" if was == "asking" else
+                             f"After the work was finished, the user said: {words}" if task.get("finished") and was in ("held", "open") else words)
         task.setdefault("reference", []).extend(keep_pictures(repo, words, Path.cwd(), f"{task['id']}-reference{len(task['words'])}"))
         if was in ("accepted", "judging"):
             task["tries"][-1]["failed"] = f"the user said: {words}"
@@ -70,7 +71,7 @@ def tell(repo, args):
         helped = task.get("helped", 0) if re.match(r"\W*the manager, not the user", words, re.I) else now()  # Else it could go on for ever.
         task.update(helped=helped, issues=[], still=(task["issues"] or [task.get("still", [])])[-1])
         if was != "running":
-            task.update(state="open", told=False, question="", finished=task.get("finished", "") if was in ("asking", "held") else "", sent=0)
+            task.update(state="open", told=False, question="", finished=task.get("finished", "") if was in ("asking", "held", "open") else "", sent=0)
             first_in_line(book, task)
         for other in book["tasks"]:
             if other["state"] == "asking" and other.get("about") == task["id"]:  # Its question was about this repair.
