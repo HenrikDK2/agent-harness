@@ -108,18 +108,44 @@ class TroubleTests(TaskCase):
 
     def test_one_task_waits_for_another(self):
         self.task("add", "Paint the door", "Mend the roof", "Sweep a floor")
-        self.assertIn("starts after 2", self.task("after", "1", "2"))
-        self.assertIn("wait for itself", self.task("after", "2", "1", code=1))
+        self.assertIn("its own copy", self.task("after", "1", "2", "--needs", " ", code=1))
+        self.assertIn("starts after 2 (it needs: the new hinge)", self.task("after", "1", "2", "--needs", "the new hinge"))
+        self.assertIn("wait for itself", self.task("after", "2", "1", "--needs", "the roof", code=1))
         said = self.task()
         self.assertNotIn("agent task start 1", said)
         self.assertIn("agent task start 3", said)
-        self.assertIn("after 2", self.task("show"))
+        self.assertIn("after 2 (it needs: the new hinge)", self.task("show"))
+        self.assertIn("after 2 (it needs: the new hinge)", self.task("show", "1"))
         self.assertIn("needs 2 first", self.task("start", "1", code=1))
         self.task("drop", "1", "not now")
         self.assertIn("agent task start 2", self.task())  # It is no part of the other, so it stays.
         self.task("tell", "1", "yes, do it")
         self.task("drop", "2", "never mind")
         self.assertIn("agent task start 1", self.task())
+
+    def test_an_order_alone_holds_nothing_back(self):
+        self.task("add", "Paint the door", "Mend the roof")
+        self.assertIn("offered after 2", self.task("after", "1", "2"))
+        said = self.task()
+        self.assertLess(said.index("agent task start 2"), said.index("agent task start 1"))
+        self.begin(1, "w1")  # It may even be first.
+        self.begin(2, "w2")
+
+    def test_with_one_place_the_order_holds(self):
+        self.config((self.repo / ".agent.toml").read_text() + "workers = 1\n")
+        self.task("add", "Paint the door", "Mend the roof")
+        self.task("after", "1", "2")
+        said = self.task()
+        self.assertIn("agent task start 2", said)
+        self.assertNotIn("agent task start 1", said)
+        self.book(lambda book: book["tasks"][1].update(sent=book["tasks"][1]["sent"] - 700))  # Nobody started it.
+        self.assertIn("agent task start 1", self.task())
+
+    def test_an_order_from_before_still_holds(self):
+        self.task("add", "Paint the door", "Mend the roof")
+        self.book(lambda book: book["tasks"][0].update(behind=[2]))
+        self.assertNotIn("agent task start 1", self.task())
+        self.assertIn("needs 2 first", self.task("start", "1", who="w1", code=1))
 
     def test_a_task_nobody_starts_does_not_block_the_rest(self):
         self.task("add", "Paint the door", "Mend the roof", "Sweep a floor", "Wash all windows")
@@ -1322,6 +1348,7 @@ class TroubleTests(TaskCase):
 
     def test_the_managers_screen_stays_short(self):
         self.task("add", "Make it blue", "Add a menu")
+        self.book(lambda book: book.update(said_open=True))  # The usual screen: a computer without walls says so once, before it.
         said = self.task().replace(str(self.repo), "/project")
         self.assertEqual(said.count("Start a new worker"), 1)
         self.assertEqual(said.count("Do what this prints: cd /project && agent task start"), 2)

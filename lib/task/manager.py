@@ -180,10 +180,21 @@ def tell(repo, args):
         print(f"Would a worker know from this line what to do? If not, look into it and write the brief anew: agent task brief {task['id']} - <<'EOF'")
 
 
+def waiting_for(book, task):
+    """What the list says of a task that waits, with the manager's reason where one was given."""
+    if not (waits := waits_for(book, task)):
+        return ""
+    why = task.get("uses") if set(waits) & set(task.get("behind", [])) else ""
+    return f" after {', '.join(map(str, waits))}" + (f" (it needs: {short(why, 200)})" if why else "")
+
+
 def after(repo, args):
-    """Two tasks that get in each other's way go one after the other. Unlike parts, dropping one leaves the other."""
+    """Which is offered first. Each worker has its own copy, so a task waits only with a reason. Unlike parts, dropping one leaves the other."""
     if repo.worker_slot:
         raise Stop("Only the manager orders the tasks.")
+    why = None if args.needs is None else args.needs.strip()
+    if why == "":
+        raise Stop("Refused: each worker has its own copy, and the builder joins them. Give what it uses of the other, or the user's words.")
     with repo.book() as book:
         task, others = find(book, args.id), [find(book, each)["id"] for each in args.others]
         seen = list(others)
@@ -191,10 +202,18 @@ def after(repo, args):
             if each == task["id"]:
                 raise Stop(f"Then task {each} would wait for itself.")
             seen += [more for more in waits_for(book, find(book, each)) if more not in seen]
-        task["behind"] = others
-        waits, running = waits_for(book, task), task["state"] == "running"
-    print(f"Task {task['id']} " + (f"starts after {', '.join(map(str, waits))}." if waits else "waits for no other task.")
-          + (" It is running now, so this counts only if it is given back." if running and waits else ""))
+        # `behind` blocks, as it did in lists from before there was a reason. `order` does not.
+        task.pop("behind", None), task.pop("order", None), task.pop("uses", None)
+        if why:
+            task.update(behind=others, uses=why)
+        elif others:
+            task["order"] = others
+        waits, running = waiting_for(book, task), task["state"] == "running"
+    said = f"Task {task['id']} " + (f"starts{waits}." if waits else "waits for no other task.")
+    if others and not why:
+        said = (f"Task {task['id']} is offered after {', '.join(map(str, others))}, and beside them as soon as a place is free: each worker has its own copy. "
+                'Does it use something of theirs? Then it waits only with --needs "WHAT"' + (f"\nIt still starts{waits}." if waits else ""))
+    print(said + (" It is running now, so this counts only if it is given back." if running and others else ""))
 
 
 def drop(repo, args):
@@ -351,13 +370,13 @@ def show(repo, args):
         if not args.id:
             for task in book["tasks"]:
                 if task["state"] not in ("accepted", "dropped"):
-                    more = f" after {', '.join(map(str, waits))}" if (waits := waits_for(book, task)) else ""
-                    print(f"{task['id']:>4} {task['state']:8} {len(failures(task)) or ' '} {short(task['words'][0], 100)}{more}")
+                    print(f"{task['id']:>4} {task['state']:8} {len(failures(task)) or ' '} {short(task['words'][0], 100)}{waiting_for(book, task)}")
             finished = [str(task["id"]) for task in book["tasks"] if task["state"] == "accepted"]
             print(f"Accepted: {', '.join(finished[-40:]) or 'none'}\nPictures and results: {repo.home / 'results.html'}")
             return
         task = find(book, args.id)
-    print(f"{task['state'].upper()}\n{evidence(task)}")
+        waits = waiting_for(book, task) if task["state"] not in ("accepted", "dropped") else ""
+    print(f"{task['state'].upper()}\n{evidence(task)}" + (f"\n  Starts{waits}" if waits else ""))
     for why in failures(task):
         print(f"  Failed: {why}")
     if old := git("branch", "--list", "--format=%(refname:short)", cwd=repo.home).split("\n"):
@@ -537,7 +556,6 @@ def next_steps(repo, book, known):
                   "     " + (f"On {right}, others are refused. Left of the week: {usage.told(known)}. " if (right := usage.best(known)) else "")
                   + "Choose model and effort by how hard this one task is, never by its kind: the cheapest that can do it. Deleting, moving, running, a simple edit: the cheapest, low effort. "
                   "Normal code: one step up. It failed? First remove the cause: no brief, blocked, too large. Opus and Astra are refused until a middle model failed for real.\n" + "\n".join(start_line(task, folder) for task in starting)
-                  + "\n     Two get in each other's way? Start one, and: agent task after ID OTHER"
                   + (f"\n     {more} more wait for a free place." if more else "")
                   + ("\n     Start them yourself. A large system without small tasks? Then let a lead split it: an agent that adds the tasks and ends. None stays to pass "
                      "messages on, as that can cost more than the work, and two agents never start workers from the same list." if repo.config["workers"] > 6 else "")
@@ -598,7 +616,9 @@ def what_can_begin(repo, book):
     ready = [task for task in ready if task not in unknown + bare + stuck]
     silent = [] if book["paused"] else [task for task in running if now() - last_sign(repo, task) > SILENT]
     # Those just asked for keep their place. One that nobody started after that waits behind the rest, or it would block them.
-    ready.sort(key=lambda task: (old := now() - task.get("sent", 0) >= JUST_ASKED, old and task.get("sent", 0)))
+    # One that only is to come after others goes behind the rest, and takes a place that none of them wants.
+    later = lambda task: any(find(book, key)["state"] not in ("accepted", "dropped") for key in task.get("order", []))
+    ready.sort(key=lambda task: (old := now() - task.get("sent", 0) >= JUST_ASKED, old and bool(task.get("sent")), later(task), old and task.get("sent", 0)))
     free = 0 if book["paused"] or overloaded(len(running)) else max(0, repo.config["workers"] - sum(not repo.finishing(task) for task in running))
     if len(running) >= 3:
         free = min(free, 8)  # What they need shows only after a while. So some at a time, until the memory is full.
