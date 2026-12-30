@@ -364,6 +364,12 @@ def notes():
     return []
 
 
+def same_wish(one, other):
+    """The same words, apart from little ones. A single other word can be another wish: level 2, level 3."""
+    words = lambda text: [word for word in re.findall(r"\w+", text.lower()) if word not in ("the", "a", "an", "please", "still", "is", "are")]
+    return words(one) == words(other)
+
+
 def model():
     """The model that runs this command, from the notes its own app keeps. Empty when unknown."""
     with contextlib.suppress(OSError, IndexError):

@@ -16,7 +16,7 @@ from copies import last_sign, release, tail
 from judge import evidence
 from landing import in_the_way, landed, live_edits, unnamed
 from real import WANT_PHOTO, given, not_to_match, wants_real
-from repo import CONFIG, DAY, ONLY, Stop, ago, event, failures, fault_task, find, first_in_line, git, git_file, me, new_task, now, repairing, short, waits_for, words_from
+from repo import CONFIG, DAY, ONLY, Stop, ago, event, failures, fault_task, find, first_in_line, git, git_file, me, new_task, now, repairing, short, waits_for, words_from, same_wish
 from setup import init, protect
 import problems
 import usage
@@ -57,10 +57,13 @@ def add(repo, args):
             raise Stop(f"Nothing added. Task {open_one['id']} already makes things faster: {short(open_one['words'][0], 200)}\nThe same long run would show this too? Then it is one more line in that list, not a task: agent task tell {open_one['id']} \"...\"\n"
                        "Something else entirely, with a measurement of its own? The same with --new")
         added = []
+        planning = next((each["id"] for each in book["tasks"] if each["state"] == "running" and each["slot"] == repo.worker_slot and kind(each) == "plan"), None) if repo.worker_slot else None
         for words in wishes:
             task = new_task(book, words, args.proof or "", args.top, kind=args.kind)
             task["reference"] = given(repo, book, task, args, words) or list((parent or {}).get("reference", []))
             task["brief"] = deeper
+            if planning:
+                task["planned_by"] = planning
             if args.steps and added:
                 task.update(behind=[int(added[-1])], uses="the step before it")
             added.append(str(task["id"]))
@@ -91,13 +94,18 @@ def in_depth(repo, words):
     return words
 
 
+def planned(repo, book, task):
+    """Its plan's worker may still set right a task it added: else the plan goes back to repair what one command repairs."""
+    return task["state"] == "open" and any(each["id"] == task.get("planned_by") and each["state"] == "running" and each["slot"] == repo.worker_slot for each in book["tasks"])
+
+
 def deepen(repo, args):
     """What the manager adds to the user's words, for the worker and the judge. The words themselves stay as they are."""
-    if repo.worker_slot:
-        raise Stop("Only the manager writes the brief.")
     words = in_depth(repo, args.words)
     with repo.book() as book:
         task = find(book, args.id)
+        if repo.worker_slot and not planned(repo, book, task):
+            raise Stop("Only the manager writes the brief.")
         if task["state"] in ("accepted", "dropped"):
             raise Stop(f"Task {task['id']} is {task['state']}.")
         not_to_match(book, words)
@@ -142,12 +150,6 @@ def choose(repo, args):
     print(f"Task {', '.join(args.ids)}: {args.kind}. Now run: agent task")
 
 
-def same_wish(one, other):
-    """The same words, apart from little ones. A single other word can be another wish: level 2, level 3."""
-    words = lambda text: [word for word in re.findall(r"\w+", text.lower()) if word not in ("the", "a", "an", "please", "still", "is", "are")]
-    return words(one) == words(other)
-
-
 def tell(repo, args):
     if repo.worker_slot:
         raise Stop(f'Only the manager passes on the user\'s words. You can use: agent task ask {args.id} "..."')
@@ -189,13 +191,14 @@ def waiting_for(book, task):
 
 def after(repo, args):
     """Which is offered first. Each worker has its own copy, so a task waits only with a reason. Unlike parts, dropping one leaves the other."""
-    if repo.worker_slot:
-        raise Stop("Only the manager orders the tasks.")
     why = None if args.needs is None else args.needs.strip()
     if why == "":
         raise Stop("Refused: each worker has its own copy, and the builder joins them. Give what it uses of the other, or the user's words.")
     with repo.book() as book:
-        task, others = find(book, args.id), [find(book, each)["id"] for each in args.others]
+        task = find(book, args.id)
+        if repo.worker_slot and not planned(repo, book, task):
+            raise Stop("Only the manager orders the tasks.")
+        others = [find(book, each)["id"] for each in args.others]
         if task.get("fault") and others:
             raise Stop(f"Not done: task {task['id']} repairs the way of working, so it comes before all other work and waits behind none.")
         seen = list(others)
@@ -570,7 +573,7 @@ def next_steps(repo, book, known):
     fresh = [task for task in by("accepted") if not task.get("told")]
     found = [task for task in fresh if flow(task)["result"] == "words"]
     if found:
-        steps += ["Accepted by the judge, results in words. They say what to make next? Add those tasks now, each with its kind. Did the user ask this themselves? Then give them the answer in a line or two. After that: agent task told ID...\n"
+        steps += ["Accepted by the judge, results in words. They say what to make next? Add those not on the list yet, each with its kind. Did the user ask this themselves? Then give them the answer in a line or two. After that: agent task told ID...\n"
                   + "\n".join(told_line(task, short(task.get("message", ""), 2000)) for task in found[:5])]
     if news := summary(repo, book):
         lines, ready = news

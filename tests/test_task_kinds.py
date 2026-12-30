@@ -311,15 +311,26 @@ class Kinds(TaskCase):
         self.task("judge", "1", "yes", "--checked", "tried it", who="j")
         self.assertIn("THE END", self.task())
 
-    def test_the_lead_sees_the_kinds_and_adds_what_a_plan_names(self):
+    def test_a_plan_is_added_and_ordered_by_its_own_worker(self):
         self.assertIn("  plan ", self.task())
+        self.task("add", "An old page", "--as", "screen")
         self.task("add", "A shop on the web", "--as", "plan")
-        slot = self.begin()
-        self.task("done", "1", 'agent task add "One product can be bought" --as screen', cwd=slot, who="w1")
-        self.verdict(1, "yes")
-        said = self.task()
-        self.assertIn("Add those tasks now", said)
-        self.assertIn("One product can be bought", said)
+        slot = self.begin(2)
+        brief = self.task(cwd=slot, who="w1")
+        for part in ("Add your tasks yourself", "On the list already", "1: An old page"):
+            self.assertIn(part, brief)
+        report = 'agent task add "One product can be bought" --as screen'
+        self.assertIn("only written down, not added", self.task("done", "2", report, cwd=slot, who="w1", code=1))
+        self.task("add", "One product can be bought", "--as", "screen", cwd=slot, who="w1", brief=False)
+        self.task("add", "It is paid for", "--as", "screen", cwd=slot, who="w1", brief=False)
+        self.task("after", "4", "3", "--needs", "its product", cwd=slot, who="w1")
+        self.task("brief", "4", BRIEF, cwd=slot, who="w1")
+        self.assertIn("Only the manager", self.task("after", "1", "3", cwd=slot, who="w1", code=1))  # Not one of its own.
+        self.task("done", "2", report, cwd=slot, who="w1")
+        self.assertIn("what one command repairs, repair yourself", self.task("judge", who="j"))
+        self.task("after", "4", "3", "1", "--needs", "their page", who="j")
+        self.verdict(2, "yes")
+        self.assertIn("Add those not on the list yet", self.task())
 
     def test_no_general_advice_against_the_stages(self):
         self.task("add", "A page", "--as", "screen")

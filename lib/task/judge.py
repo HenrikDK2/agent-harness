@@ -48,6 +48,9 @@ def judge(repo, args):
         print("Is there a list of issues from last time, and are there no stages? Begin each issue you still see with its number there, and new damage with `broke:`.\n")
     if not all(flow(task)["stages"] for task in waiting):
         print(f"Task {', '.join(str(task['id']) for task in waiting if not flow(task)['stages'])}, without stages: hold it against every word they said, then look for what the change could have broken. Find EVERY issue now, as one you leave out cannot be raised later.\n")
+    if any(kind(task) == "plan" for task in waiting):
+        print("A plan: what one command repairs, repair yourself, then say yes and name it in --checked. A missing wait: agent task after ID OTHER... --needs \"WHAT\" (name all it waits for). "
+              "A brief that is wrong, repeats another task or misses a rule: agent task brief ID - <<'EOF' (the whole new brief). No is for what needs the planner: something asked for is missing, or the work is cut wrong.\n")
     print("What took long was run and written down by the computer, not by the worker. Read that, and try only single things yourself. Never run the whole check, all tests or a whole measurement again.\n")
     print("You are the last one who looks before the user does. Be their critic, and open the proof. Then, once per task:\n"
           '  agent task judge ID yes --checked "everything you looked at"\n'
