@@ -793,10 +793,16 @@ pub fn first_in_line(book: &mut Value, id: i64) {
 }
 
 /// The unfinished tasks that must come before this one.
+/// A repair of the way of working waits for its parts alone, as all other work meets its fault until it is done.
 pub fn waits_for(book: &Value, task: &Value) -> Result<Vec<i64>> {
-    let listed = task.list("needs").iter().chain(task.list("behind")).filter_map(Value::as_i64);
+    let fault = task.is("fault");
+    let mut before: Vec<i64> = Vec::new();
+    if !fault {
+        before.extend(task.list("behind").iter().filter_map(Value::as_i64));
+        before.extend(super::real::proves(book, task)?);
+    }
     let mut found: Vec<i64> = Vec::new();
-    for each in listed.chain(super::real::proves(book, task)?) {
+    for each in task.list("needs").iter().filter_map(Value::as_i64).chain(before) {
         if !found.contains(&each) {
             found.push(each);
         }
