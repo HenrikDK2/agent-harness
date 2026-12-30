@@ -88,6 +88,23 @@ fn inside(group: &Value) -> Option<&[Value]> {
     }
 }
 
+/// Where T3 Code keeps the settings folders of its Antigravity agents, one each, which `agy` gets as `GEMINI_HOME`.
+pub fn t3_antigravity(home: &Path) -> PathBuf {
+    home.join(".t3/userdata/providers/antigravity")
+}
+
+/// Gives such a folder the user's hooks, as `config/hooks.json` there. A file or a link that is there stays.
+pub fn link_t3(home: &Path, settings: &Path) -> std::io::Result<bool> {
+    let (ours, config) = (home.join(".gemini/config/hooks.json"), settings.join("config"));
+    if !ours.is_file() || !config.is_dir() {
+        return Ok(false);
+    }
+    match std::os::unix::fs::symlink(ours, config.join("hooks.json")) {
+        Err(why) if why.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+        done => done.map(|()| true),
+    }
+}
+
 /// Codex and Antigravity ask the same guard. Codex asks the user to trust a hook once, by its text and place: so the text never changes and it is never moved.
 fn guard_the_others(codex: &Path) -> Done {
     if codex.is_dir() {
@@ -118,6 +135,13 @@ fn guard_the_others(codex: &Path) -> Done {
         if !settings.get("agent-harness").is_some_and(|held| held.same(&ours)) {
             settings.set("agent-harness", ours);
             write(&file, &settings)?;
+        }
+    }
+    let home = guard::home();
+    for each in fs::read_dir(t3_antigravity(&home)).into_iter().flatten().flatten() {
+        let file = each.path().join("config/hooks.json");
+        if told(&file, link_t3(&home, &each.path()))? {
+            println!("Hooks are in {}", file.display());
         }
     }
     Some(())
