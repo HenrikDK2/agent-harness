@@ -263,6 +263,17 @@ class Problems(TaskCase):
         self.task("reported", who="lead")
         self.assertNotIn("Agents write text", self.task(who="lead"))
 
+    def test_a_proof_already_says_it_and_working_is_no_talk(self):
+        self.task("add", "Change a")
+        slot = self.begin(1, "w1")
+        self.claude(1)
+        proof = lambda: self.task("proof", "1", "cat a.txt", cwd=slot, who="w1")
+        said = {"type": "assistant", "message": {"content": [{"type": "text", "text": "Working."}]}}
+        self.wrote(".claude/projects/app/session-1.jsonl", *[said] * 300)
+        self.assertNotIn("beside your commands", proof())
+        self.claude(1200)
+        self.assertIn("only `Working.`", proof())
+
     def test_the_text_of_a_codex_worker_counts_and_no_file_counts_nothing(self):
         self.task("add", "Change a", "Change b")
         slot = self.begin(1, "w1")

@@ -156,7 +156,7 @@ pub fn talked(repo: &Repo, task: &Value) {
     if text <= QUIET_ENOUGH {
         return;
     }
-    caller.say(format!("You wrote about {text} tokens of text beside your commands on this task. Nobody reads it: write none from here on."));
+    caller.say(format!("You wrote about {text} tokens of text beside your commands on this task. Nobody reads it: write none from here on. If you must say something, only `Working.`"));
     if text <= MUCH {
         return;
     }

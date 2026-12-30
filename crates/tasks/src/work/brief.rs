@@ -16,7 +16,7 @@ use super::{Error, Result};
 use super::claim::{last_try, last};
 
 const WAITING: &str = "A command that takes long: wait for it in the same call, up to 10 minutes. In the background only if it takes longer or you have other work meanwhile.";
-const QUIET: &str = "Write only commands. All else, such as what is untested or unsure, goes into `done`, `stuck` or `ask`; your last message is one short line at most.";
+const QUIET: &str = "Write only commands, no status notes, also none to end your thinking; forced to speak, only `Working.` A blocker goes into `stuck` or `ask`, your report (untested and unsure too) into `done`; then one short line at most.";
 pub fn brief(repo: &Repo, book: &Value, task: &Value) -> Result<String> {
     let caller = repo.caller;
     let id = task.id();

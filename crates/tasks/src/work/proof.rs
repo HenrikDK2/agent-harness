@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 use super::checks::{last_proof, rewritten, same_again, take_proof, tell_made, long, TIMED_OUT};
 use super::copies::{prepare, set_apart, tidy, with_live_files};
 use super::landing::unnamed;
+use super::problems::talked;
 use super::real::not_to_match;
 use super::repo::{dirty, find, find_mut, names, now, Fields, Repo};
 use super::repo::text;
@@ -36,6 +37,7 @@ fn once(repo: &Repo, args: &Args) -> Result<bool> {
                 same["shown"].text("code"),
                 same["shown"].str("text")
             ));
+            talked(repo, &task);
             return Ok(true);
         }
     }
@@ -157,6 +159,10 @@ pub fn proof(repo: &Repo, args: &Args) -> Result<()> {
         caller.say(format!("Live files had already changed, by you or someone else: {}. The judge is told.", shown.strs("live").join(", ")));
     } else if first && code == 0 && !shown.is("pictures") {
         caller.say("It already succeeds, so it proves little. Prefer a command that fails until the task is done.");
+    }
+    // Here there is still time to stop.
+    if running {
+        talked(repo, &task);
     }
     Ok(())
 }
