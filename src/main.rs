@@ -60,6 +60,7 @@ pub fn command(args: &[Vec<u8>]) -> i32 {
         b"read" => old(args),
         b"outline" => old(args),
         b"task" => old(args),
+        b"__alone" => task::outlive::alone(&args[1..]),
         b"usage" => old(args),
         b"harness" => old(args),
         b"-h" | b"--help" | b"help" => {

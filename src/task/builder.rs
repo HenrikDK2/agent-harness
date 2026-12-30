@@ -1,40 +1,632 @@
-//! The one builder, which checks and lands finished work.
+//! The build queue: workers hand in their work and stop. One builder in the background checks all that waits in one go.
 
-use serde_json::Value;
-use std::path::Path;
+use serde_json::{json, Value};
+use std::collections::BTreeSet;
+use std::ffi::OsString;
+use std::fs::{self, File};
+use std::io::{self, Read};
+use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::unix::fs::MetadataExt;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
 
-use super::repo::Repo;
-use super::{Args, Caller, Result};
+use super::checks::{self, TIMED_OUT};
+use super::repo::{self, Fields, Repo, CONFIG, DAY};
+use super::{copies, landing, results, signal_fd, stop, stopped, workflows, Args, Caller, Error, Result};
 
-/// Returns what the last one said if that was cut off.
-pub fn start_builder(repo: &Repo) -> Result<String> {
-    todo!()
+/// The tasks in the queue, those that came first in front. None while the user wants all to stand still.
+fn waiting(repo: &Repo) -> Result<Vec<Value>> {
+    let book = repo.read()?;
+    if book.is("paused") {
+        return Ok(Vec::new());
+    }
+    let mut tasks: Vec<Value> = book.list("tasks").iter().filter(|task| matches!(task.str("state"), "queued" | "building")).cloned().collect();
+    tasks.sort_by(|one, other| one.num("queued").total_cmp(&other.num("queued")));
+    Ok(tasks)
 }
 
-/// The words to put before a command so that it lives on when the caller's app closes.
-pub fn of_its_own(caller: &Caller, first: bool) -> Vec<String> {
-    todo!()
+fn keys(repo: &Repo) -> Result<Vec<i64>> {
+    Ok(waiting(repo)?.iter().map(Fields::id).collect())
 }
 
+/// Conflicts are for the worker, who knows the work. All that takes long comes after they have gone.
 pub fn hand_in(repo: &Repo, task: &mut Value, path: &Path, message: &str, left: &[String], live: &[String], look: bool) -> Result<bool> {
-    todo!()
+    let caller = repo.caller;
+    let id = task.id();
+    let base = repo::git(caller, &["rev-parse", &repo.main], path)?;
+    landing::bring_in_main(repo, task, path, &base)?;
+    if !live.is_empty() && !landing::take_live(repo, task, path, message, live)? {
+        return Ok(false);
+    }
+    let files = landing::changed_files(repo, path, &base)?;
+    let tip = repo::git(caller, &["rev-parse", "HEAD"], path)?;
+    let branch = format!("agent-work/{id}");
+    if files.is_empty() || files == [CONFIG] && !checks::rules_changed(repo, &base, &tip, &files)? {
+        return Ok(false); // Nothing to build, so `done` can say at once what is wrong, or land it.
+    }
+    let mut more = json!({});
+    if look {
+        // The judge first. It is built only once that one says yes.
+        let seen: Vec<String> = files.iter().filter(|name| repo.people_see(name)).cloned().collect();
+        let shown = match task.is("proof") {
+            true => checks::take_proof(repo, task, path, "after", false, 0.0)?,
+            false => json!({"code": 0, "text": "", "pictures": []}),
+        };
+        let wrote = checks::rewritten(caller, path, &BTreeSet::new())?;
+        if !wrote.is_empty() {
+            copies::set_apart(repo, task, path, &wrote)?;
+        }
+        let failed = shown.is("code");
+        if failed || !shown.is("pictures") && (!seen.is_empty() || !workflows::flow(task).stages.is_empty()) {
+            let why = if failed {
+                format!("The proof fails:\n{}", shown.str("text"))
+            } else {
+                let people = match seen.is_empty() {
+                    true => String::new(),
+                    false => format!(" People see {}, so nothing of it lands before a judge saw it.", repo::short(&seen.join(", "), 200)),
+                };
+                format!("The proof prints no path of a picture that it made, so the judge has nothing to look at.{people}")
+            };
+            return stop(format!("{why}\nThen `done` again. Another proof: agent task proof {} \"COMMAND\"", task.text("called")));
+        }
+        let rules: BTreeSet<String> = checks::checking_files(repo, &files)?.into_iter().collect();
+        more = json!({"see": format!("git diff {}...{branch}", repo.main), "after": shown, "message": message, "empty": false,
+                      "saw": landing::blobs(caller, path, &seen)?, "check_changed": rules});
+    }
+    let mut fields = json!({"finished": message, "left": &left[..left.len().min(20)], "queued": repo::now(), "sent_back": ""});
+    if let (Some(fields), Some(more)) = (fields.as_object_mut(), more.as_object()) {
+        fields.extend(more.clone());
+    }
+    let late = repo.change(|book| {
+        copies::put_back(repo, book, task, if look { "judging" } else { "queued" }, None, fields)?;
+        let found = tip_of(repo, id)?;
+        let mut late = None;
+        if found != tip {
+            // Nobody looked at this part, such as for secrets.
+            let name = copies::unused(caller, &format!("{branch}-late"), &repo.home)?;
+            repo::git(caller, &["branch", "-m", &branch, &name], &repo.home)?;
+            repo::git(caller, &["branch", &branch, &tip], &repo.home)?;
+            late = Some((name, found));
+        }
+        if look {
+            results::page(repo, book)?;
+        }
+        Ok(late)
+    })?;
+    if let Some((name, found)) = late {
+        let changed = repo::names(caller, &["diff", "--name-only", &tip, &found], &repo.home)?;
+        caller.say(format!(
+            "NOT handed in: files that changed while `done` was running. They are on branch {name}. Say so in your report: {}",
+            repo::short(&changed.join(", "), 300)
+        ));
+    }
+    if !look {
+        start_builder(repo)?;
+    }
+    Ok(true)
+}
+
+/// Start one if work waits and none is there. It outlives the agent that started it. Returns what the last one said
+/// if that was cut off.
+pub fn start_builder(repo: &Repo) -> Result<String> {
+    let log = repo.home.join("logs").join("builder.log");
+    if waiting(repo)?.is_empty() || !repo.is_free("builder") {
+        return Ok(String::new());
+    }
+    let said = fs::read(&log).map_or(String::new(), |text| copies::tail(&String::from_utf8_lossy(&text), 3));
+    in_background(repo, "build", &log)?;
+    Ok(said)
+}
+
+fn in_background(repo: &Repo, name: &str, log: &Path) -> Result<()> {
+    fs::create_dir_all(repo.home.join("logs"))?;
+    let folder = repo.checkout().unwrap_or_else(|| repo.here.clone());
+    apart(repo, name == "build", None, &[name.into()], &folder, File::create(log)?)?;
+    Ok(())
+}
+
+/// The path that leads to this program also after an update: a link stays a link.
+fn program(caller: &Caller) -> PathBuf {
+    let called = std::env::args_os().next().map(PathBuf::from);
+    called.filter(|path| path.is_absolute() && path.is_file()).unwrap_or_else(|| caller.program.clone())
+}
+
+/// Starts `agent task WORDS` as a process that goes on when this one, the caller or the daemon is gone. Its number.
+pub fn apart(repo: &Repo, first: bool, code: Option<&Path>, words: &[OsString], folder: &Path, out: File) -> Result<i32> {
+    let caller = repo.caller;
+    let mut all: Vec<OsString> = of_its_own(caller, first).into_iter().map(OsString::from).collect();
+    all.extend([program(caller).into_os_string(), "__alone".into()]);
+    if let Some(code) = code {
+        all.extend(["--code".into(), code.into()]);
+    }
+    all.extend_from_slice(words);
+    let mut command = caller.command(&all[0]);
+    command.args(&all[1..]).current_dir(folder).stdin(Stdio::null()).stdout(out.try_clone()?).stderr(out);
+    if first {
+        command.env("AGENT_BUILDER", "1"); // So that the project's own line for builds can let this one go first.
+    }
+    unsafe {
+        command.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        });
+    }
+    Ok(command.spawn()?.id() as i32)
+}
+
+/// The control group of a process, as systemd names it.
+pub fn cgroup(pid: i32) -> String {
+    let all = fs::read_to_string(format!("/proc/{pid}/cgroup")).unwrap_or_default();
+    all.trim().rsplit_once(':').map_or("", |(_, group)| group).to_string()
+}
+
+/// The words to put before a command so that it lives on when the caller's app closes: closing a thread ends all that
+/// systemd counts to it, and a new session does not change that. So it gets a scope of its own, under the same limits.
+/// The one builder goes first: finished work waits for it, while ten workers each build something too.
+pub fn of_its_own(caller: &Caller, first: bool) -> Vec<String> {
+    let group = cgroup(caller.pid);
+    let groups: Vec<&str> = group.split('/').collect();
+    let mut scope: Vec<String> = ["systemd-run", "--user", "--scope", "--quiet", "--collect"].map(String::from).to_vec();
+    let user = format!("user@{}.service", crate::sys::uid());
+    match groups.iter().rev().find(|name| name.ends_with(".slice")) {
+        Some(inside) if groups.contains(&user.as_str()) => scope.push(format!("--slice={inside}")),
+        // Under no limits that could be kept. Still it may not die with the daemon's unit.
+        _ if cgroup(std::process::id() as i32).contains("/agent-harness-") => {}
+        _ => return Vec::new(),
+    }
+    if first {
+        scope.extend(["-p", "CPUWeight=500"].map(String::from));
+    }
+    let mut probe = caller.command(&scope[0]);
+    probe.args(&scope[1..]).arg("true").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    let Ok(mut child) = probe.spawn() else { return Vec::new() };
+    if let Some(ended) = checks::pidfd(child.id() as i32) {
+        if !checks::poll(&[ended.as_raw_fd()], 10_000)[0] {
+            let _ = child.kill();
+        }
+    }
+    match child.wait() {
+        Ok(status) if status.success() => scope,
+        _ => Vec::new(),
+    }
+}
+
+fn daily_due(repo: &Repo) -> Result<bool> {
+    let book = repo.read()?;
+    Ok(!repo.config().daily.is_empty()
+        && !book.is("paused")
+        && repo::now() - book.num("daily") > DAY
+        && !book.list("tasks").iter().any(|task| task.str("fault") == "daily" && !matches!(task.str("state"), "accepted" | "dropped")))
 }
 
 pub fn start_daily(repo: &Repo) -> Result<()> {
-    todo!()
+    if daily_due(repo)? && repo.is_free("daily") {
+        in_background(repo, "daily", &repo.home.join("logs").join("daily.log"))?;
+    }
+    Ok(())
 }
 
-/// `agent task daily`.
-pub fn daily(repo: &Repo, args: &Args) -> Result<()> {
-    todo!()
+/// `agent task daily`. The large check of main, once a day. It needs no agent, unless it finds something to repair.
+pub fn daily(repo: &Repo, _args: &Args) -> Result<()> {
+    let _held = repo.lock("daily", "", None)?;
+    if !daily_due(repo)? {
+        return Ok(());
+    }
+    let config = repo.config().clone();
+    let path = repo.slot("daily");
+    let command = &config.daily;
+    let log = repo.home.join("logs").join("check-daily.log");
+    copies::prepare(repo, &path, &repo.main, false)?;
+    let (code, text, _) = checks::run(repo.caller, command, &path, config.timeout_minutes as f64, &log, "daily")?;
+    let problems = checks::problems(&text, &path);
+    let found = checks::firsts(&problems).take(20).collect::<Vec<_>>().join("\n");
+    repo.change(|book| {
+        book["daily"] = repo::now().into();
+        if code != 0 {
+            let how = match code {
+                TIMED_OUT => format!("does not finish within {} minutes", config.timeout_minutes),
+                _ => "fails".into(),
+            };
+            let said = if found.is_empty() { copies::tail(&text, 12) } else { found };
+            let text = format!("`{command}` {how} on {}. It says:\n{}\nAll of it: {}", repo.main, repo::short(&said, 2000), log.display());
+            repo::fault_task(book, "daily", &text);
+        }
+        Ok(())
+    })
+}
+
+/// Whether a newer `agent` was installed since this process began.
+fn updated() -> bool {
+    let identity = |file: &Path| fs::metadata(file).ok().map(|found| (found.dev(), found.ino()));
+    let called = std::env::args_os().next().map(PathBuf::from).filter(|path| path.is_absolute());
+    called.and_then(|path| identity(&path)).is_some_and(|new| Some(new) != identity(Path::new("/proc/self/exe")))
 }
 
 /// `agent task build`.
 pub fn build(repo: &Repo, args: &Args) -> Result<()> {
-    todo!()
+    if repo.caller.var("AGENT_BUILDER") != "1" {
+        // All that the builder runs sees that it is the builder.
+        let from = repo.caller;
+        let mut env = from.env.clone();
+        env.retain(|(name, _)| name != "AGENT_BUILDER");
+        env.push(("AGENT_BUILDER".into(), "1".into()));
+        let caller = Caller {
+            folder: from.folder.clone(),
+            env,
+            pid: from.pid,
+            program: from.program.clone(),
+            input: from.input.try_clone()?,
+            output: from.output.try_clone()?,
+            errors: from.errors.try_clone()?,
+        };
+        return build(&Repo::open(&caller)?, args);
+    }
+    // Look again after letting go of the lock: work may have come in at that moment.
+    while !updated() && !waiting(repo)?.is_empty() {
+        {
+            let _held = repo.lock("builder", "", None)?;
+            pick_up(repo)?;
+            // The parts of a batch that did not work as a whole.
+            let mut smaller: Vec<Vec<i64>> = Vec::new();
+            let mut alone = BTreeSet::new();
+            while !updated() {
+                let keys = keys(repo)?;
+                if keys.is_empty() {
+                    break;
+                }
+                for group in &mut smaller {
+                    group.retain(|key| keys.contains(key));
+                }
+                smaller.retain(|group| !group.is_empty());
+                // Work on the check itself goes before the rest: it may be what makes checking them quick, and they are checked by it later anyway.
+                let mut rules = None;
+                for &key in keys.iter().filter(|key| !alone.contains(*key)) {
+                    if on_the_check(repo, key)? {
+                        rules = Some(key);
+                        break;
+                    }
+                }
+                if let Some(key) = rules {
+                    alone.insert(key);
+                    together(repo, &[key])?;
+                } else {
+                    // All that waits is one batch. A check takes nearly as long for one as for ten.
+                    let group = smaller.pop().unwrap_or(keys);
+                    smaller.extend(together(repo, &group)?.into_iter().rev());
+                }
+                stopped()?;
+            }
+        }
+        fs::write(repo.home.join("logs").join("builder.log"), "")?; // It ended well.
+    }
+    start_builder(repo)?; // With work always waiting, this one would never end, and the newer `agent` never build.
+    Ok(())
 }
 
-/// `agent task wait`.
-pub fn wait(repo: &Repo, args: &Args) -> Result<()> {
-    todo!()
+/// Whether this changes how work is checked. Without a common start with main it is told apart later.
+fn on_the_check(repo: &Repo, key: i64) -> Result<bool> {
+    let range = format!("{}...refs/heads/agent-work/{key}", repo.main);
+    let changed = repo::git_fine(repo.caller, &["diff", "-z", "--name-only", "--no-renames", &range], &repo.home)?;
+    let changed: Vec<String> = String::from_utf8_lossy(&changed.stdout).split('\0').filter(|name| !name.is_empty()).map(String::from).collect();
+    Ok(!checks::checking_files(repo, &changed)?.is_empty())
+}
+
+/// What a builder that was cut off left behind.
+fn pick_up(repo: &Repo) -> Result<()> {
+    let caller = repo.caller;
+    for task in repo.read()?.list("tasks") {
+        let id = task.id();
+        let mut state = task.str("state").to_string();
+        if state == "building" {
+            // What a check left in the copy is not the work.
+            copies::prepare(repo, &repo.slot("build"), &repo.main, false)?;
+            repo::git(caller, &["branch", "-f", &format!("agent-work/{id}"), task.str("tip")], &repo.home)?;
+            repo.change(|book| {
+                let own = repo::find_mut(book, id)?;
+                own["state"] = "queued".into();
+                own["slot"] = Value::Null;
+                Ok(())
+            })?;
+            state = "queued".into();
+        }
+        if state != "queued" {
+            continue;
+        }
+        let since = task.list("tries").last().map(|each| each.num("at"));
+        let before = task.strs("landed");
+        if landing::landed(repo, task, since)?.iter().any(|commit| !before.contains(&commit.as_str())) {
+            // It is on main already. Never again, as people may have undone it since.
+            let tip = repo::git_fine(caller, &["rev-parse", "-q", "--verify", &format!("refs/heads/agent-work/{id}")], &repo.home)?;
+            let now = repo::find(&repo.read()?, id)?.clone();
+            landing::finish(repo, &now, &repo.slot("build"), task.str("finished"), &Value::Null, None, String::from_utf8_lossy(&tip.stdout).trim())?;
+        }
+    }
+    Ok(())
+}
+
+/// The process that holds this lock, as the kernel lists them. None where it is free or cannot be told.
+fn holder(file: &Path) -> Option<i32> {
+    let inode = format!(":{}", fs::metadata(file).ok()?.ino());
+    fs::read_to_string("/proc/locks").ok()?.lines().find_map(|line| {
+        let fields: Vec<&str> = line.split_ascii_whitespace().collect();
+        (fields.get(1) == Some(&"FLOCK") && fields.get(5)?.ends_with(&inode)).then(|| fields[4].parse().ok().filter(|&pid| pid > 0))?
+    })
+}
+
+/// `agent task wait`. For a manager with nobody at work: ends when the builder has something for it, or when another
+/// one is manager.
+pub fn wait(repo: &Repo, _args: &Args) -> Result<()> {
+    let others = || -> Result<(Value, Vec<(i64, String)>)> {
+        let book = repo.read()?;
+        let rest = book.list("tasks").iter().filter(|task| !matches!(task.str("state"), "queued" | "building"));
+        Ok((book["manager"].clone(), rest.map(|task| (task.id(), task.str("state").to_string())).collect()))
+    };
+    // Told when the list is replaced. Watched before the first look, so that nothing is missed.
+    let watch = unsafe { libc::inotify_init1(libc::IN_CLOEXEC | libc::IN_NONBLOCK) };
+    if watch < 0 {
+        return Err(io::Error::last_os_error().into());
+    }
+    let mut events = unsafe { File::from_raw_fd(watch) };
+    crate::sys::check(unsafe { libc::inotify_add_watch(watch, crate::sys::path(&repo.home).as_ptr(), libc::IN_MOVED_TO) })?;
+    let (manager, before) = others()?;
+    let lock = repo.home.join("builder.lock");
+    let mut now = others()?;
+    while now.0 == manager && now.1 == before && !waiting(repo)?.is_empty() {
+        start_builder(repo)?;
+        // Its end wakes this too. One that was just started may not hold the lock yet.
+        let builder = holder(&lock).and_then(checks::pidfd);
+        let mut waits = vec![events.as_raw_fd(), signal_fd()];
+        waits.extend(builder.as_ref().map(|builder| builder.as_raw_fd()));
+        checks::poll(&waits, if builder.is_some() { 60_000 } else { 2_000 });
+        stopped()?;
+        let mut part = [0; 4096];
+        while matches!(events.read(&mut part), Ok(1..)) {}
+        now = others()?;
+    }
+    repo.caller.say(if now.0 == manager { "Now run: agent task" } else { "Another manager has taken over, so there is nothing to do here. End your turn." });
+    Ok(())
+}
+
+/// Check these as one and put each on main as its own commit. Returns the smaller groups to try next, when that did not work.
+fn together(repo: &Repo, keys: &[i64]) -> Result<Vec<Vec<i64>>> {
+    let caller = repo.caller;
+    repo.set_config(repo.settings()?); // What landed since may have changed them.
+    let book = repo.read()?; // The user may have dropped one, or said more about it.
+    let mut queued = Vec::new();
+    for &key in keys {
+        if repo::find(&book, key)?.str("state") == "queued" {
+            queued.push(key);
+        }
+    }
+    let keys = queued;
+    if keys.len() < 2 {
+        for key in keys {
+            by_itself(repo, key)?;
+        }
+        return Ok(Vec::new());
+    }
+    let singly = |keys: &[i64]| keys.iter().map(|&key| vec![key]).collect::<Vec<_>>();
+    let path = repo.slot("build");
+    let _landing = repo.lock("landing", "", None)?;
+    let _live = repo.lock("landing-live", "", None)?;
+    let base = repo::git(caller, &["rev-parse", &repo.main], &repo.home)?;
+    let (mut joined, apart) = join(repo, &path, &keys, &base)?;
+    if joined.len() < 2 {
+        return Ok(singly(&keys));
+    }
+    let ids: Vec<i64> = joined.iter().map(|each| each.task.id()).collect();
+    let files: Vec<String> = joined.iter().flat_map(|each| each.files.iter().cloned()).collect::<BTreeSet<_>>().into_iter().collect();
+    let broken = match checks::check(repo, &joined[0].task, &files, &path, &base) {
+        Err(Error::Later(why)) => {
+            for each in &joined {
+                match checks::wait_for_repair(repo, &each.task, &why.fault, &why.text) {
+                    Err(Error::Stop(_)) => {}
+                    other => other?,
+                }
+            }
+            return Ok(singly(&apart));
+        }
+        other => other?,
+    };
+    if broken.is_some() || !checks::rewritten(caller, &path, &BTreeSet::new())?.is_empty() {
+        // Whose is it? Those whose files it names, or else one of the halves.
+        let broken = broken.unwrap_or_default();
+        let mut named: Vec<i64> = joined.iter().filter(|each| each.files.iter().any(|name| broken.contains(name.as_str()))).map(|each| each.task.id()).collect();
+        if named.is_empty() || named.len() >= ids.len() {
+            named = ids[ids.len() / 2..].to_vec();
+        }
+        let rest = ids.iter().copied().filter(|key| !named.contains(key)).collect();
+        return Ok([vec![rest, named], singly(&apart)].concat());
+    }
+    let mut shown = Vec::new();
+    for each in &joined {
+        clean(repo, &path)?; // No proof may lean on what the check or another proof wrote.
+        shown.push(match landing::judged(&each.task) {
+            Some(seen) => seen.clone(),
+            None if each.task.is("proof") => checks::take_proof(repo, &each.task, &path, "after", true, 0.0)?,
+            None => Value::Null,
+        });
+    }
+    let failed: Vec<i64> = ids.iter().zip(&shown).filter(|(_, shown)| shown.is("code")).map(|(&key, _)| key).collect();
+    if !failed.is_empty() {
+        let rest = ids.iter().copied().filter(|key| !failed.contains(key)).collect();
+        return Ok([vec![rest], singly(&failed), singly(&apart)].concat());
+    }
+    let _main = repo.lock("main", "", None)?;
+    let tip = repo::git(caller, &["rev-parse", &repo.main], &repo.home)?;
+    if tip != base {
+        // Content landed meanwhile, or people committed.
+        let built: Vec<String> = joined.iter().map(|each| each.task.str("tip").to_string()).collect();
+        joined = match landing::still_checked(repo, &path, &json!([base, null, true, {}]), &tip, &files, &json!({}))? {
+            true => join(repo, &path, &ids, &tip)?.0,
+            false => Vec::new(),
+        };
+        if joined.iter().map(|each| each.task.str("tip")).ne(built.iter().map(String::as_str)) {
+            return Ok(vec![keys]);
+        }
+    }
+    repo.set_checkout(repo.main_folder()?);
+    enum Held {
+        Changed,
+        InTheWay,
+        Done,
+    }
+    let held = repo.change(|book| {
+        for each in &joined {
+            if changed(repo, book, &each.task)? {
+                return Ok(Held::Changed); // What was checked together lands together, or not at all.
+            }
+        }
+        if !advance(repo, &path, &joined, &tip)? {
+            return Ok(Held::InTheWay); // Someone's edits are in the way. By itself each finds out.
+        }
+        let about = repo::find(book, ids[0])?.str("unchecked").to_string();
+        for &key in &ids {
+            repo::find_mut(book, key)?["unchecked"] = about.clone().into();
+        }
+        Ok(Held::Done)
+    })?;
+    match held {
+        Held::Changed => return Ok(vec![keys]),
+        Held::InTheWay => return Ok(singly(&keys)),
+        Held::Done => {}
+    }
+    for (each, shown) in joined.iter().zip(&shown) {
+        landing::finish(repo, &each.task, &path, each.task.str("finished"), shown, None, each.task.str("tip"))?;
+    }
+    Ok(singly(&apart))
+}
+
+/// One task merged into the build: as it was then (with the `tip` of its branch), its commit and its files.
+struct Joined {
+    task: Value,
+    commit: String,
+    files: Vec<String>,
+}
+
+/// Merge these on top of main, and those that must go by themselves, where a person is told why.
+fn join(repo: &Repo, path: &Path, keys: &[i64], base: &str) -> Result<(Vec<Joined>, Vec<i64>)> {
+    let caller = repo.caller;
+    copies::prepare(repo, path, base, false)?;
+    let (mut joined, mut apart) = (Vec::new(), Vec::new());
+    for &key in keys {
+        let book = repo.read()?;
+        let mut task = repo::find(&book, key)?.clone();
+        let repair = repo::repairing(&book, &task);
+        let before = repo::git(caller, &["rev-parse", "HEAD"], path)?;
+        let tip = tip_of(repo, key)?;
+        task["tip"] = tip.clone().into();
+        let begun = task.strs("brought").last().copied().unwrap_or_default();
+        // None if main was taken back since.
+        let files = match !begun.is_empty() && copies::within(caller, begun, base, path)? {
+            true => repo::names(caller, &["diff", "--name-only", begun, &tip], path)?,
+            false => Vec::new(),
+        };
+        let mut alone = repair || files.is_empty() || !checks::checking_files(repo, &files)?.is_empty() || !copies::submodules(caller, path)?.is_empty();
+        if !alone {
+            let handed = &task["handed"];
+            let others: Vec<String> = files.iter().filter(|name| handed.get(name.as_str()).is_none()).cloned().collect();
+            let (waits, busy) = landing::in_the_way(repo, &others)?;
+            alone = !waits.is_empty() || !busy.is_empty();
+        }
+        if alone {
+            apart.push(key);
+        } else if !repo::git_fine(caller, &["merge", "-q", "--no-edit", "--no-autostash", &tip], path)?.status.success() {
+            repo::git_fine(caller, &["merge", "--abort"], path)?;
+            apart.push(key);
+        } else {
+            let commit = repo::git(caller, &["rev-parse", "HEAD"], path)?;
+            let files = repo::names(caller, &["diff", "--name-only", &before, "HEAD"], path)?;
+            joined.push(Joined { task, commit, files });
+        }
+    }
+    Ok((joined, apart))
+}
+
+/// Whether this is no longer the work that was checked: dropped, corrected, or handed in anew.
+fn changed(repo: &Repo, book: &Value, task: &Value) -> Result<bool> {
+    Ok(repo::moved_on(book, task)? || task.str("tip") != tip_of(repo, task.id())?)
+}
+
+fn tip_of(repo: &Repo, key: i64) -> Result<String> {
+    repo::git(repo.caller, &["rev-parse", &format!("refs/heads/agent-work/{key}")], &repo.home)
+}
+
+/// Put all on main in one step, each as its own commit. Git refuses when main is no longer at `base`.
+fn advance(repo: &Repo, path: &Path, joined: &[Joined], base: &str) -> Result<bool> {
+    let caller = repo.caller;
+    let mut new = base.to_string();
+    for each in joined {
+        let tree = format!("{}^{{tree}}", each.commit);
+        let message = format!("{}\n\nTask: {}", each.task.str("finished"), each.task.id());
+        new = repo::git(caller, &["commit-tree", &tree, "-p", &new, "-m", &message], path)?;
+    }
+    let handed: BTreeSet<&String> = joined.iter().filter_map(|each| each.task["handed"].as_object()).flat_map(|handed| handed.keys()).collect();
+    let ready: Vec<String> = match repo.checkout() {
+        Some(checkout) if !handed.is_empty() => repo::dirty(caller, &checkout, &[])?.into_iter().filter(|name| handed.contains(name)).collect(),
+        _ => Vec::new(),
+    };
+    Ok(landing::forward(repo, path, &new, base, &ready)?.status.success())
+}
+
+/// As it was committed, in the builder's own copy. Ignored files such as build caches stay.
+fn clean(repo: &Repo, path: &Path) -> Result<()> {
+    repo::git(repo.caller, &["reset", "-q", "--hard"], path)?;
+    repo::git(repo.caller, &["clean", "-qfd"], path)?;
+    Ok(())
+}
+
+/// As when a worker lands its own work. What a worker would have to solve goes back to one.
+fn by_itself(repo: &Repo, key: i64) -> Result<()> {
+    let caller = repo.caller;
+    let path = repo.slot("build");
+    copies::prepare(repo, &path, &repo.main, false)?;
+    let tip = tip_of(repo, key)?;
+    let task = repo.change(|book| {
+        let task = repo::find_mut(book, key)?;
+        if task.str("state") != "queued" {
+            return Ok(None);
+        }
+        task["state"] = "building".into();
+        task["slot"] = "build".into();
+        task["seen"] = repo::now().into();
+        task["tip"] = tip.into();
+        Ok(Some(task.clone()))
+    })?;
+    let Some(mut task) = task else { return Ok(()) };
+    let landed = (|| {
+        copies::settle(repo, &task, false, false)?;
+        repo::git(caller, &["checkout", "-q", "--detach"], &path)?; // The branch may get a new worker meanwhile.
+        let message = task.str("finished").to_string();
+        let shown = landing::land(repo, &mut task, &path, &message, &[])?;
+        landing::finish(repo, &task, &path, &message, &shown, None, "")
+    })();
+    let why = match landed {
+        Err(Error::Stop(why)) => why,
+        other => return other,
+    };
+    if !copies::unfinished(caller, &path)?.is_empty() {
+        // A conflict. The next worker gets it in their own copy.
+        repo::git(caller, &["merge", "--abort"], &path)?;
+    }
+    repo.change(|book| {
+        if repo::moved_on(book, &task)? {
+            return Ok(()); // It waits for people or a repair, or the user said more.
+        }
+        copies::put_back(repo, book, &task, "open", None, json!({"finished": "", "sent": 0, "sent_back": why}))?;
+        let own = repo::find_mut(book, key)?;
+        let sent_back = own.str("sent_back").replace(&*path.to_string_lossy(), "the copy");
+        let tries = own.list_mut("tries");
+        let count = tries.len();
+        if count > 1 && tries[count - 2].is("sent_back") {
+            tries[count - 1]["failed"] = sent_back.into(); // Twice in a row is a failed try.
+        }
+        if let Some(last) = tries.last_mut() {
+            last["sent_back"] = true.into();
+        }
+        repo::event(book, "sent back", json!({"task": key}));
+        repo::first_in_line(book, key);
+        Ok(())
+    })
 }
