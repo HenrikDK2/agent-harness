@@ -143,10 +143,10 @@ fn right_provider(repo: &Repo, book: &Value, task: &Value, known: &Value) -> Res
         return Ok(());
     }
     let had = task.list("tries").iter().any(|each| each.str("who") == who);
-    if !rests && (had || known.get(mine).is_some() && known[right.as_str()].num("week") - known[mine].num("week") < 2.0) {
+    if !rests && (had || usage::near(known, mine, &right)) {
         return Ok(());
     }
-    stop(format!("You run on {mine}, and {right} has the most left ({}). Do not work on it. Report exactly this and stop: start task {} again on {right}.", usage::told(known), task.id()))
+    stop(format!("You run on {mine}, and {right} is next ({}). Do not work on it. Report exactly this and stop: start task {} again on {right}.", usage::told(known), task.id()))
 }
 
 /// Whether this agent is the manager, or there is none yet.
