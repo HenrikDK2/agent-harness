@@ -74,6 +74,14 @@ class BrokenInto(TaskCase):
         self.assertEqual((self.git("rev-parse", "main"), (self.repo / "a.txt").read_text(), self.git("status", "--porcelain")), (head, "one\n", ""))
         self.assertEqual(self.app("echo out; echo note > content/note; exit 7"), (7, "out\n"))  # The folders in `direct` are written in place.
 
+    def test_the_settings_stay_also_where_the_whole_checkout_is_written(self):
+        settings = (self.repo / ".agent.toml").read_text().replace('"content/"', '"."')
+        self.write(".agent.toml", settings)
+        self.does(f"{AGENT} task")
+        self.does("echo two > a.txt")
+        self.refused("rm -f .agent.toml", "mv .agent.toml old", "echo x > .agent.toml")
+        self.assertEqual(((self.repo / "a.txt").read_text(), (self.repo / ".agent.toml").read_text()), ("two\n", settings))
+
     def test_the_walls_cannot_be_switched_off_from_inside(self):
         home = Path(self.tmp.name)
         self.env.update(CLAUDE_CONFIG_DIR=str(home / "claude"), CODEX_HOME=str(home / "codex"))

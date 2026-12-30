@@ -423,7 +423,14 @@ fn found_project(session: Option<&Value>, cwd: &Path, command: &[u8]) -> Option<
         let found = (path(lines.next()?), path(lines.next()?));
         lines.next().is_none().then_some(found)
     });
-    Some(noted.filter(|(gitdir, _)| join(gitdir, "agent/tasks.json").is_file()))
+    // The note counts only while the project does, by the rule of `project_of`. A bare repository has no checkout to ask.
+    Some(noted.filter(|(gitdir, _)| {
+        if gitdir.file_name().is_some_and(|name| name == ".git") {
+            matches!(project_of([parent(gitdir)]), Some(Some((still, _))) if still == *gitdir)
+        } else {
+            join(gitdir, "agent/tasks.json").is_file()
+        }
+    }))
 }
 
 /// Whether a file is edited, git or rm is run, or a copy is named: what the bounds are about.
