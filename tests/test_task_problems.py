@@ -291,7 +291,7 @@ class Problems(TaskCase):
         said = self.task(who="lead")
         self.assertIn("Agents write text nobody reads", said)
         self.assertIn("In 3 tasks within a day", said)
-        self.assertIn("agents talk", said)
+        self.assertIn("walls, agents talk", said)  # Ranked last.
         self.task("reported", who="lead")
         self.assertNotIn("Agents write text", self.task(who="lead"))
 
