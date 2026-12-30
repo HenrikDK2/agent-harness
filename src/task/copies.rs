@@ -9,7 +9,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use super::repo::{dirty, find, find_mut, git, git_file, git_fine, git_in, git_with, moved_on, names, now, Fields, Repo, DAY};
+use super::repo::{decode, dirty, find, find_mut, git, git_file, git_fine, git_in, git_with, moved_on, names, now, os, path as named, text, Fields, Repo, DAY};
 use super::{stop, Caller, Error, Result};
 
 /// The last lines, indented. 12 where Python says nothing.
@@ -24,9 +24,9 @@ pub(crate) fn git_given(caller: &Caller, args: &[&str], cwd: &Path, env: &[(&str
     let run = git_with(caller, args, cwd, env, given)?;
     if !run.status.success() {
         let said = if run.stderr.is_empty() { &run.stdout } else { &run.stderr };
-        return stop(format!("git {} failed: {}", args[0], String::from_utf8_lossy(said).trim()));
+        return stop(format!("git {} failed: {}", args[0], decode(said).trim()));
     }
-    Ok(String::from_utf8_lossy(&run.stdout).trim_end_matches('\n').to_string())
+    Ok(decode(&run.stdout).trim_end_matches('\n').to_string())
 }
 
 /// Whether git ends with 0.
@@ -36,7 +36,7 @@ pub(crate) fn git_ok(caller: &Caller, args: &[&str], cwd: &Path) -> Result<bool>
 
 /// What git printed, also when it failed, without the blanks around it.
 pub(crate) fn git_said(caller: &Caller, args: &[&str], cwd: &Path) -> Result<String> {
-    Ok(String::from_utf8_lossy(&git_fine(caller, args, cwd)?.stdout).trim().to_string())
+    Ok(decode(&git_fine(caller, args, cwd)?.stdout).trim().to_string())
 }
 
 /// The name itself, or with the first free number behind it.
@@ -88,7 +88,8 @@ fn undo_half(caller: &Caller, path: &Path, name: &str, branch: &str) -> Result<(
         return Ok(());
     }
     let file = git_file(caller, path, "agent-index")?;
-    let index = [("GIT_INDEX_FILE", file.to_str().unwrap_or_default())];
+    let file = text(&file);
+    let index = [("GIT_INDEX_FILE", file.as_str())];
     git_given(caller, &["read-tree", "HEAD"], path, &index, None)?;
     git_given(caller, &["add", "-A"], path, &index, None)?;
     let written = git_given(caller, &["write-tree"], path, &index, None)?;
@@ -123,7 +124,7 @@ fn save_leftovers(caller: &Caller, path: &Path, name: &str, branch: &str) -> Res
 
 /// Whether a folder on the way is a link, so this name is really a file somewhere else.
 pub fn behind_link(folder: &Path, name: &str) -> bool {
-    Path::new(name).ancestors().skip(1).any(|parent| if parent.as_os_str().is_empty() { folder.is_symlink() } else { folder.join(parent).is_symlink() })
+    named(name).ancestors().skip(1).any(|parent| if parent.as_os_str().is_empty() { folder.is_symlink() } else { folder.join(parent).is_symlink() })
 }
 
 /// Remove these files and the folders that they leave empty. A file may become a folder, or the other way round.
@@ -134,14 +135,14 @@ fn clear(path: &Path, files: &[String]) -> Result<()> {
         if behind_link(path, name) {
             continue;
         }
-        if let Err(why) = fs::remove_file(path.join(name)) {
+        if let Err(why) = fs::remove_file(path.join(named(name))) {
             use io::ErrorKind::{IsADirectory, NotADirectory, NotFound, PermissionDenied};
             // The last is a folder on macOS.
             if !matches!(why.kind(), NotFound | NotADirectory | IsADirectory | PermissionDenied) {
                 return Err(why.into());
             }
         }
-        for parent in Path::new(name).ancestors().skip(1).filter(|parent| !parent.as_os_str().is_empty()) {
+        for parent in named(name).ancestors().skip(1).filter(|parent| !parent.as_os_str().is_empty()) {
             if fs::remove_dir(path.join(parent)).is_err() {
                 break;
             }
@@ -178,7 +179,7 @@ pub fn with_live_files<T>(repo: &Repo, path: &Path, files: &[String], what: impl
         // In one step: half a name could be another file, which would then be cleared.
         let note = git_file(caller, path, "agent-live")?;
         let new = note.with_file_name("agent-live.new");
-        fs::write(&new, files.join("\0"))?;
+        fs::write(&new, os(&files.join("\0")).as_bytes())?;
         fs::rename(&new, &note)?;
     }
     let result = (|| {
@@ -186,7 +187,7 @@ pub fn with_live_files<T>(repo: &Repo, path: &Path, files: &[String], what: impl
         let checkout = repo.checkout();
         for name in files {
             let Some(checkout) = &checkout else { break };
-            let (source, target) = (checkout.join(name), path.join(name));
+            let (source, target) = (checkout.join(named(name)), path.join(named(name)));
             if !behind_link(checkout, name) && (source.is_symlink() || source.is_file()) {
                 if let Some(parent) = target.parent() {
                     fs::create_dir_all(parent)?;
@@ -210,7 +211,7 @@ pub fn tidy(caller: &Caller, path: &Path) -> Result<()> {
     if !note.exists() {
         return Ok(());
     }
-    let listed = String::from_utf8_lossy(&fs::read(&note)?).into_owned();
+    let listed = decode(&fs::read(&note)?);
     let files: Vec<String> = listed.split('\0').filter(|name| !name.is_empty()).map(String::from).collect();
     clear(path, &files)?;
     for name in &files {
@@ -241,8 +242,9 @@ pub fn ignored(caller: &Caller, path: &Path) -> Result<Vec<String>> {
 
 /// Keep a copy that git cannot read or save. Returns where its files are now.
 fn set_aside(caller: &Caller, path: &Path) -> Result<String> {
-    let kept = path.with_file_name(format!("{}-broken-{}", path.file_name().unwrap_or_default().to_string_lossy(), now() as i64));
-    let (from, to) = (path.to_string_lossy(), kept.to_string_lossy().into_owned());
+    let kept = path.with_file_name(format!("{}-broken-{}", text(Path::new(path.file_name().unwrap_or_default())), now() as i64));
+    let kept = path.with_file_name(named(&text(&kept)).file_name().unwrap_or_default());
+    let (from, to) = (text(path), text(&kept));
     // Locked, so that git keeps what it knows about this copy, such as commits inside submodules.
     git_fine(caller, &["update-ref", "--no-deref", "HEAD", "HEAD"], path)?; // Leaves the task's branch, also in the middle of a conflict.
     git_fine(caller, &["worktree", "lock", "--reason", "agent task kept it", &from], path)?;
@@ -280,7 +282,7 @@ pub fn prepare(repo: &Repo, path: &Path, revision: &str, keep: bool) -> Result<(
         fs::create_dir_all(parent)?;
     }
     git(caller, &["worktree", "prune"], &repo.home)?;
-    git(caller, &["worktree", "add", "-q", "--force", "--detach", &path.to_string_lossy(), revision], &repo.home)?;
+    git(caller, &["worktree", "add", "-q", "--force", "--detach", &text(path), revision], &repo.home)?;
     fresh_submodules(repo, path, false)
 }
 
@@ -288,8 +290,8 @@ pub fn prepare(repo: &Repo, path: &Path, revision: &str, keep: bool) -> Result<(
 fn trim(caller: &Caller, path: &Path, limit: f64) -> Result<()> {
     let mut sizes: Vec<(u64, String)> = ignored(caller, path)?
         .into_iter()
-        .filter(|name| !path.join(name).join(".git").exists())
-        .map(|name| (size(&path.join(name.trim_end_matches('/'))), name))
+        .filter(|name| !path.join(named(name)).join(".git").exists())
+        .map(|name| (size(&path.join(named(name.trim_end_matches('/')))), name))
         .collect();
     sizes.sort_by(|a, b| b.cmp(a));
     let mut total: u64 = sizes.iter().map(|(each, _)| each).sum();
@@ -297,7 +299,7 @@ fn trim(caller: &Caller, path: &Path, limit: f64) -> Result<()> {
         if total as f64 <= limit {
             return Ok(());
         }
-        remove(&path.join(name.trim_end_matches('/')));
+        remove(&path.join(named(name.trim_end_matches('/'))));
         total -= each;
     }
     Ok(())
@@ -345,11 +347,11 @@ pub fn submodules(caller: &Caller, path: &Path) -> Result<Vec<String>> {
         return Ok(all);
     }
     let run = git_fine(caller, &["config", "-z", "-f", ".gitmodules", "--get-regexp", r"\.path$"], path)?; // Fails when the last one was removed.
-    for entry in String::from_utf8_lossy(&run.stdout).split('\0').filter(|entry| !entry.is_empty()) {
+    for entry in decode(&run.stdout).split('\0').filter(|entry| !entry.is_empty()) {
         let module = entry.split_once('\n').map_or("", |(_, value)| value);
-        if path.join(module).join(".git").exists() {
+        if path.join(named(module)).join(".git").exists() {
             all.push(module.to_string());
-            all.extend(submodules(caller, &path.join(module))?.into_iter().map(|inner| format!("{module}/{inner}")));
+            all.extend(submodules(caller, &path.join(named(module)))?.into_iter().map(|inner| format!("{module}/{inner}")));
         }
     }
     Ok(all)
@@ -359,7 +361,7 @@ pub fn submodules(caller: &Caller, path: &Path) -> Result<Vec<String>> {
 pub fn inside_submodules(caller: &Caller, path: &Path) -> Result<BTreeSet<(String, String)>> {
     let mut found = BTreeSet::new();
     for module in submodules(caller, path)? {
-        for name in names(caller, &["ls-files", "--others", "--exclude-standard"], &path.join(&module))? {
+        for name in names(caller, &["ls-files", "--others", "--exclude-standard"], &path.join(named(&module)))? {
             found.insert((module.clone(), name));
         }
     }
@@ -369,7 +371,7 @@ pub fn inside_submodules(caller: &Caller, path: &Path) -> Result<BTreeSet<(Strin
 /// Let git ignore these new files inside submodules, in this copy only. What was built there can be used again.
 pub fn hide(caller: &Caller, path: &Path, files: &BTreeSet<(String, String)>) -> Result<()> {
     for (module, name) in files {
-        let exclude = git_file(caller, &path.join(module), "info/exclude")?;
+        let exclude = git_file(caller, &path.join(named(module)), "info/exclude")?;
         if let Some(parent) = exclude.parent() {
             fs::create_dir_all(parent)?;
         }
@@ -380,7 +382,7 @@ pub fn hide(caller: &Caller, path: &Path, files: &BTreeSet<(String, String)>) ->
             }
             line.push(c);
         }
-        fs::OpenOptions::new().append(true).create(true).open(&exclude)?.write_all(line.as_bytes())?;
+        fs::OpenOptions::new().append(true).create(true).open(&exclude)?.write_all(os(&line).as_bytes())?;
     }
     Ok(())
 }
@@ -437,19 +439,19 @@ pub fn set_apart(repo: &Repo, task: &Value, path: &Path, files: &[String]) -> Re
     let modules = submodules(caller, path)?;
     let parent_of = |file: &Path| file.parent().map_or(Ok(()), fs::create_dir_all);
     for name in files {
-        let target = folder.join(name);
+        let (source, target) = (path.join(named(name)), folder.join(named(name)));
         if modules.contains(name) {
             // It stays where it is, and its changes become a patch.
             let commit = git(caller, &["rev-parse", &format!("HEAD:{name}")], path)?;
             parent_of(&target)?;
-            let output = format!("--output={}.patch", target.display());
-            git(caller, &["diff-index", "-p", "--binary", "--submodule=diff", &output, &commit], &path.join(name))?;
+            let output = format!("--output={}.patch", text(&target));
+            git(caller, &["diff-index", "-p", "--binary", "--submodule=diff", &output, &commit], &source)?;
             git(caller, &["submodule", "update", "-q", "--force", "--recursive", "--", name], path)?;
             continue;
         }
-        if fs::symlink_metadata(path.join(name)).is_ok() {
+        if fs::symlink_metadata(&source).is_ok() {
             parent_of(&target)?;
-            relocate(&path.join(name), &target)?;
+            relocate(&source, &target)?;
         }
         if git_ok(caller, &["cat-file", "-e", &format!("HEAD:{name}")], path)? {
             git(caller, &["checkout", "-q", "HEAD", "--", name], path)?;
@@ -469,7 +471,7 @@ pub fn fresh_submodules(repo: &Repo, path: &Path, must: bool) -> Result<()> {
     let mut used: Vec<String> = Vec::new();
     for folder in checkout.iter().map(PathBuf::as_path).chain([path]) {
         let run = git_fine(caller, &["submodule", "status"], folder)?;
-        for line in String::from_utf8_lossy(&run.stdout).lines().filter(|line| !line.starts_with('-')) {
+        for line in decode(&run.stdout).lines().filter(|line| !line.starts_with('-')) {
             if let Some(name) = line.get(1..).and_then(|rest| rest.split_whitespace().nth(1)) {
                 if !used.iter().any(|each| each == name) {
                     used.push(name.to_string());
@@ -484,20 +486,21 @@ pub fn fresh_submodules(repo: &Repo, path: &Path, must: bool) -> Result<()> {
         }
         // A commit that nobody pushed yet is still in the copy where it was made.
         let commit = git_said(caller, &["rev-parse", "-q", "--verify", &format!(":{name}")], path)?;
-        let mut others: Vec<PathBuf> = fs::read_dir(&repo.slots).map(|slots| slots.flatten().map(|slot| slot.path().join(name).join(".git")).collect()).unwrap_or_default();
-        others.extend(checkout.iter().map(|checkout| checkout.join(name).join(".git")));
+        let mut others: Vec<PathBuf> = fs::read_dir(&repo.slots).map(|slots| slots.flatten().map(|slot| slot.path().join(named(name)).join(".git")).collect()).unwrap_or_default();
+        others.extend(checkout.iter().map(|checkout| checkout.join(named(name)).join(".git")));
         for other in others {
             let Some(at) = other.parent() else { continue };
-            if other.exists() && at != path.join(name) && git_ok(caller, &["cat-file", "-e", &commit], at)? {
-                git_fine(caller, &["fetch", "-q", &at.to_string_lossy(), &commit], &path.join(name))?;
+            let inside = path.join(named(name));
+            if other.exists() && at != inside && git_ok(caller, &["cat-file", "-e", &commit], at)? {
+                git_fine(caller, &["fetch", "-q", &text(at), &commit], &inside)?;
                 break;
             }
         }
         let failed = update()?;
         if !failed.status.success() {
-            if must && path.join(name).join(".git").exists() {
+            if must && path.join(named(name)).join(".git").exists() {
                 // Else `done` would take the submodule back to where it is now.
-                let why = String::from_utf8_lossy(&failed.stderr).trim().to_string();
+                let why = decode(&failed.stderr).trim().to_string();
                 let from = why.chars().count().saturating_sub(300);
                 return stop(format!("Could not get the right commit of submodule {name}: {}\nTell the user.", why.chars().skip(from).collect::<String>()));
             }
@@ -681,7 +684,7 @@ pub fn last_sign(repo: &Repo, task: &Value) -> Result<f64> {
         .map(|logs| logs.flatten().filter(|log| log.file_name().as_bytes().starts_with(running.as_bytes())).map(|log| log.path()).collect())
         .unwrap_or_default();
     match dirty(repo.caller, &path, &[]) {
-        Ok(found) => files.extend(found.iter().map(|name| path.join(name))),
+        Ok(found) => files.extend(found.iter().map(|name| path.join(named(name)))),
         Err(Error::Stop(_) | Error::Fault(_)) => {}
         Err(other) => return Err(other),
     }
@@ -690,7 +693,7 @@ pub fn last_sign(repo: &Repo, task: &Value) -> Result<f64> {
         // Others edit there too, so not for ever.
         if !direct.is_empty() && now() - seen < DAY / 3.0 {
             let folders: Vec<&str> = direct.iter().map(String::as_str).collect();
-            files.extend(dirty(repo.caller, &checkout, &folders)?.iter().map(|name| checkout.join(name)));
+            files.extend(dirty(repo.caller, &checkout, &folders)?.iter().map(|name| checkout.join(named(name))));
         }
     }
     Ok(files.iter().filter_map(|file| fs::metadata(file).ok()).map(|about| about.mtime() as f64 + about.mtime_nsec() as f64 / 1e9).fold(seen, f64::max))
@@ -702,7 +705,7 @@ pub fn marked(path: &Path, files: &[String]) -> Vec<String> {
     files
         .iter()
         .filter(|name| {
-            fs::read(path.join(name)).is_ok_and(|bytes| {
+            fs::read(path.join(named(name))).is_ok_and(|bytes| {
                 let text = String::from_utf8_lossy(&bytes).replace("\r\n", "\n").replace('\r', "\n");
                 ours.is_match(&text) && theirs.is_match(&text)
             })

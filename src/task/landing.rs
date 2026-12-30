@@ -14,7 +14,10 @@ use super::copies::{
     behind_link, conflicts, fresh_submodules, git_given, git_ok, git_said, ignored, marked, origin, put_back, release, set_apart, submodules, unfinished, unused,
     with_live_files, within,
 };
-use super::repo::{dirty, event, find, find_mut, git, git_file, git_fine, git_in, git_with, moved_on, names, now, parse_config, quote, repairing, short, Fields, Lock, Repo, CONFIG};
+use super::repo::{
+    decode, dirty, event, find, find_mut, git, git_file, git_fine, git_in, git_with, moved_on, names, now, parse_config, path as named, quote, repairing, short, text, Fields, Lock, Repo,
+    CONFIG,
+};
 use super::results::page;
 use super::workflows::flow;
 use super::{stop, Caller, Error, Result};
@@ -43,7 +46,7 @@ fn strings(list: &[&str]) -> Vec<String> {
 pub fn blobs(caller: &Caller, folder: &Path, files: &[String]) -> Result<Map<String, Value>> {
     let mut found = Map::new();
     for name in files {
-        let file = folder.join(name);
+        let file = folder.join(named(name));
         let entry = if behind_link(folder, name) {
             json!(["", ""])
         } else if file.is_symlink() {
@@ -74,7 +77,7 @@ pub fn live_edits(repo: &Repo) -> Result<Map<String, Value>> {
         return Ok(Map::new());
     }
     let mut files = direct_dirty(repo, &checkout)?;
-    files.retain(|name| !checkout.join(name).join(".git").exists());
+    files.retain(|name| !checkout.join(named(name)).join(".git").exists());
     blobs(repo.caller, &checkout, &files)
 }
 
@@ -111,7 +114,7 @@ fn relative(path: &Path, base: &Path) -> String {
     if found.as_os_str().is_empty() {
         ".".into()
     } else {
-        found.to_string_lossy().into_owned()
+        text(&found)
     }
 }
 
@@ -139,7 +142,7 @@ pub fn live_files(repo: &Repo, task: &mut Value, given: &[String], resumed: bool
     };
     let mut found: Vec<String> = Vec::new();
     for spoken in given {
-        let meant = if repo.here == checkout { caller.path(spoken) } else { checkout.join(spoken) };
+        let meant = if repo.here == checkout { caller.path(named(spoken)) } else { checkout.join(named(spoken)) };
         let name = relative(&meant, &checkout);
         let direct = repo.config().direct.clone();
         let inside_direct = direct.iter().any(|folder| {
@@ -148,22 +151,23 @@ pub fn live_files(repo: &Repo, task: &mut Value, given: &[String], resumed: bool
         });
         let slot = repo.slot(task.text("slot"));
         if !inside_direct {
-            if !checkout.join(&name).exists() && !slot.join(&name).exists() {
+            if !checkout.join(named(&name)).exists() && !slot.join(named(&name)).exists() {
                 return stop(format!("There is no file {name}. Is it part of the message? Put all of that in quotes: agent task done {} \"WHAT CHANGED\"", called(task)));
             }
             let folders = if direct.is_empty() { format!("nothing, as {CONFIG} lists no `direct` folders") } else { direct.join(", ") };
             return stop(format!("{name} belongs in your own copy, which `done` takes whole. Name only files under: {folders}"));
         }
-        let inside = Path::new(&name).ancestors().find(|each| each.file_name().is_some() && checkout.join(each).join(".git").exists());
+        let spelled = named(&name);
+        let inside = spelled.ancestors().find(|each| each.file_name().is_some() && checkout.join(each).join(".git").exists());
         if let Some(inside) = inside {
             return stop(format!(
                 "{0} is a repository of its own, so `done` takes nothing from there. Undo your own edits there, and make them in your own copy instead, in {1}. Commit and push it there. Then run `done` without that name.",
-                inside.display(),
-                slot.join(inside).display()
+                text(inside),
+                text(&slot.join(inside))
             ));
         }
         let changed = dirty(caller, &checkout, &[&name])?;
-        let file = checkout.join(&name);
+        let file = checkout.join(&spelled);
         // Also a folder that is gone.
         if !changed.contains(&name) && (!changed.is_empty() || file.is_dir() && !file.is_symlink()) {
             let there: Vec<String> = changed.iter().take(60).map(|each| quote(each)).collect();
@@ -188,7 +192,7 @@ pub fn live_files(repo: &Repo, task: &mut Value, given: &[String], resumed: bool
             }
             let kept = task.get("blobs").and_then(|blobs| blobs.get(&name)).and_then(|kept| kept[1].as_str());
             let other = kept.map_or(String::new(), |object| format!(" Someone else did? The version of this task: git show {object}\nAsk if it is still wanted: agent task ask {} \"...\"", called(task)));
-            return stop(format!("{name} has no changes in {}. Did you undo them yourself? Then leave that name out.{other}", checkout.display()));
+            return stop(format!("{name} has no changes in {}. Did you undo them yourself? Then leave that name out.{other}", text(&checkout)));
         }
         let one = std::slice::from_ref(&name);
         if resumed {
@@ -240,7 +244,7 @@ fn leave_out_earlier(repo: &Repo, task: &Value, path: &Path, live: &[String]) ->
         };
         match merged {
             Some(merged) if merged.status.success() => {
-                own.insert(name, json!([mode(0), String::from_utf8_lossy(&merged.stdout).trim()]));
+                own.insert(name, json!([mode(0), decode(&merged.stdout).trim()]));
             }
             _ => mixed.push(name),
         }
@@ -250,7 +254,7 @@ fn leave_out_earlier(repo: &Repo, task: &Value, path: &Path, live: &[String]) ->
         let index = git_file(caller, path, "agent-index")?;
         let mut args = vec!["checkout-index", "-f", "--"];
         args.extend(own.keys().map(String::as_str));
-        git_given(caller, &args, path, &[("GIT_INDEX_FILE", index.to_str().unwrap_or_default())], None)?;
+        git_given(caller, &args, path, &[("GIT_INDEX_FILE", &text(&index))], None)?;
     }
     Ok(mixed)
 }
@@ -369,7 +373,7 @@ pub fn commit_copy(repo: &Repo, task: &mut Value, path: &Path, message: &str) ->
         }
         let folder = set_apart(repo, task, path, &made)?;
         let shown: Vec<&str> = made.iter().take(20).map(String::as_str).collect();
-        caller.say(format!("Left out, because the check or proof wrote them: {}. They are now in {}", shown.join(", "), folder.display()));
+        caller.say(format!("Left out, because the check or proof wrote them: {}. They are now in {}", shown.join(", "), text(&folder)));
     }
     // A sample key for a test may land once the user has answered about it. The worker and the judge see the answer.
     let mut secrets = Vec::new();
@@ -455,7 +459,7 @@ fn own_repositories(repo: &Repo, task: &Value, path: &Path, began: &str, staged:
             git(caller, &["reset", "-q", "--", name], path)?;
             return stop(format!("{name} is another git repository inside your copy. Move it out of the copy. Part of the work? Then add it with `git submodule add`."));
         }
-        let folder = path.join(name);
+        let folder = path.join(named(name));
         if mode != "160000" || !folder.join(".git").exists() {
             continue;
         }
@@ -517,19 +521,19 @@ pub fn bring_in_main(repo: &Repo, task: &mut Value, path: &Path, base: &str) -> 
         }
         Ok(())
     })?;
-    let mut text = format!("{} changed the same lines or files.\n", repo.main);
+    let mut said = format!("{} changed the same lines or files.\n", repo.main);
     if !joined.is_empty() {
-        text += &format!(
+        said += &format!(
             "Both versions are now in these files in {}. Edit them into one that keeps both intentions:\n  {}\nIs one side right as a whole? Then also: {} add FILE\n",
-            path.display(),
+            text(&path),
             joined.join("\n  "),
             git_in(path)
         );
     }
     if !choose.is_empty() {
-        text += &(pick(path, &choose) + "\n");
+        said += &(pick(path, &choose) + "\n");
     }
-    stop(text + "Then run the same `done` again.")
+    stop(said + "Then run the same `done` again.")
 }
 
 // ---------------------------------------------------------------- landing
@@ -593,7 +597,7 @@ fn look_again(repo: &Repo, task: &Value, live: bool) -> Result<()> {
         let checkout = repo.checkout().unwrap_or_default();
         return stop(format!(
             "{0} has another branch open now, but this task's live files are there. The user must go back to {1} first: agent task ask {2} \"Please check out {1} again in {0}.\" --only files",
-            checkout.display(),
+            text(&checkout),
             repo.main,
             called(task)
         ));
@@ -607,7 +611,7 @@ pub fn changed_files(repo: &Repo, path: &Path, base: &str) -> Result<Vec<String>
     let files = names(caller, &["diff", "--name-only", base, "HEAD"], path)?;
     let mut both = Vec::new();
     for name in marked(path, &files) {
-        if !String::from_utf8_lossy(&git_fine(caller, &["show", &format!("{base}:{name}")], path)?.stdout).contains("<<<<<<< ") {
+        if !decode(&git_fine(caller, &["show", &format!("{base}:{name}")], path)?.stdout).contains("<<<<<<< ") {
             both.push(name);
         }
     }
@@ -639,7 +643,7 @@ fn attempt(repo: &Repo, task: &mut Value, path: &Path, message: &str, live: &[St
         if !task.is("proof") && !task.is("by_people") && flow(task).result != "words" {
             return stop(format!(
                 "Nothing changed in {}. Did you edit somewhere else? Make the change there, and undo the other one if it was surely yours.\nAlready fine without changes? Show it: agent task proof {} \"COMMAND\", then `done` again.",
-                path.display(),
+                text(&path),
                 called(task)
             ));
         }
@@ -765,16 +769,16 @@ fn not_rewritten(repo: &Repo, task: &Value, path: &Path, before: &BTreeSet<Strin
             .iter()
             .filter(|name| modules.contains(name))
             .map(|name| {
-                let patch = folder.join(format!("{name}.patch"));
-                format!("For the submodule {name}: {} apply {}, then commit and push it there. ", git_in(&path.join(name)), quote(&patch.to_string_lossy()))
+                let patch = folder.join(named(&format!("{name}.patch")));
+                format!("For the submodule {name}: {} apply {}, then commit and push it there. ", git_in(&path.join(named(name))), quote(&text(&patch)))
             })
             .collect();
         let shown: Vec<&str> = written.iter().take(20).map(String::as_str).collect();
         return stop(format!(
             "These changed while the check ran, by it or by you: {}. The new versions are in {}, and your copy is as before.\nDo they belong to the work (a lock file, for example)? Then move them back to {} and run {} add FILE. {patched}Either way, run the same `done` again.{}",
             shown.join(", "),
-            folder.display(),
-            path.display(),
+            text(&folder),
+            text(&path),
             git_in(path),
             tell_made(repo, task)?
         ));
@@ -864,10 +868,10 @@ fn move_main(repo: &Repo, task: &Value, path: &Path, message: &str, base: &str, 
         let Some(checkout) = checkout.filter(|_| git(caller, &["rev-parse", &repo.main], path).is_ok_and(|now| now == base)) else {
             return Ok(false);
         };
-        let why: String = String::from_utf8_lossy(&moved.stderr).trim().chars().take(500).collect();
+        let why: String = decode(&moved.stderr).trim().chars().take(500).collect();
         repo.change(|book| {
             let said = find(book, task.id())?.str("said").to_string();
-            let question = format!("The work is finished, but git refuses to put it on {} in {}: {why} Can you clear that up?", repo.main, checkout.display());
+            let question = format!("The work is finished, but git refuses to put it on {} in {}: {why} Can you clear that up?", repo.main, text(&checkout));
             put_back(repo, book, task, "asking", None, json!({"only": "files", "put": 0, "finished": said, "question": question}))
         })?;
         return stop(format!("Git refuses to update {}. The user is asked. Your work is kept. Report and stop.", repo.main));
@@ -875,8 +879,8 @@ fn move_main(repo: &Repo, task: &Value, path: &Path, message: &str, base: &str, 
     if let Some(checkout) = repo.checkout() {
         // Else the user's next commit takes a submodule back.
         for name in files {
-            if checkout.join(name).join(".git").exists() && !git_ok(caller, &["submodule", "update", "-q", "--recursive", "--", name], &checkout)? {
-                caller.say(format!("The submodule {name} in {} is still the old one. Tell the user to run: git submodule update", checkout.display()));
+            if checkout.join(named(name)).join(".git").exists() && !git_ok(caller, &["submodule", "update", "-q", "--recursive", "--", name], &checkout)? {
+                caller.say(format!("The submodule {name} in {} is still the old one. Tell the user to run: git submodule update", text(&checkout)));
             }
         }
     }
@@ -918,8 +922,8 @@ pub fn forward(repo: &Repo, path: &Path, commit: &str, base: &str, ready: &[Stri
 }
 
 fn tree(caller: &Caller, path: &Path, start: &str, changes: &Map<String, Value>) -> Result<String> {
-    let file = git_file(caller, path, "agent-index")?;
-    let index = [("GIT_INDEX_FILE", file.to_str().unwrap_or_default())];
+    let file = text(&git_file(caller, path, "agent-index")?);
+    let index = [("GIT_INDEX_FILE", file.as_str())];
     git_given(caller, &["read-tree", start], path, &index, None)?;
     stage(caller, path, changes, &index)?;
     git_given(caller, &["write-tree"], path, &index, None)
@@ -975,7 +979,7 @@ pub fn finish(repo: &Repo, was: &Value, path: &Path, message: &str, shown: &Valu
             .chain(task.strs("rewrote"))
             .filter(|each| {
                 // A submodule leaves a patch.
-                path.join(each).exists() && made.contains(each) || kept_apart.join(each).exists() || kept_apart.join(format!("{each}.patch")).exists()
+                path.join(named(each)).exists() && made.contains(each) || kept_apart.join(named(each)).exists() || kept_apart.join(named(&format!("{each}.patch"))).exists()
             })
             .map(String::from)
             .collect();
@@ -1076,7 +1080,7 @@ pub fn in_the_way(repo: &Repo, files: &[String]) -> Result<(Vec<String>, String)
     if busy.is_empty() {
         let lock = git_file(caller, &checkout, "index.lock")?;
         if lock.exists() {
-            busy = format!("git is busy there, or was cut off and left {}", lock.display());
+            busy = format!("git is busy there, or was cut off and left {}", text(&lock));
         }
     }
     if !tracked.is_empty() && git_said(caller, &["config", "core.ignorecase"], &checkout)? == "true" {
@@ -1084,7 +1088,7 @@ pub fn in_the_way(repo: &Repo, files: &[String]) -> Result<(Vec<String>, String)
         tracked.extend(files.iter().filter(|name| lower.contains(&name.to_lowercase())).cloned());
     }
     // A link becomes a folder.
-    let replaced = |name: &str| Path::new(name).ancestors().skip(1).any(|each| each.to_str().is_some_and(|each| tracked.contains(each)) && checkout.join(each).is_symlink());
+    let replaced = |name: &str| named(name).ancestors().skip(1).any(|each| tracked.contains(&text(each)) && checkout.join(each).is_symlink());
     let mut waits = Vec::new();
     for name in files {
         if unsaved.contains(name) || !tracked.contains(name) && !replaced(name) && in_use(caller, &checkout, name)? {
@@ -1096,7 +1100,7 @@ pub fn in_the_way(repo: &Repo, files: &[String]) -> Result<(Vec<String>, String)
 
 /// Whether something git does not know is where a new file must go.
 fn in_use(caller: &Caller, folder: &Path, name: &str) -> Result<bool> {
-    let file = folder.join(name);
+    let file = folder.join(named(name));
     if file.is_dir() && !file.is_symlink() {
         return Ok(!names(caller, &["ls-files", "--others", "--", name], folder)?.is_empty());
     }
@@ -1160,9 +1164,9 @@ pub fn saved(caller: &Caller, path: &Path, name: &str) -> Result<[String; 2]> {
 fn hold(repo: &Repo, task: &Value, message: &str, live: &[String], waits: &[String], why: &str) -> Result<()> {
     let checkout = repo.checkout().unwrap_or_default();
     let reason = if waits.is_empty() {
-        format!("{} is not ready: {why}", checkout.display())
+        format!("{} is not ready: {why}", text(&checkout))
     } else {
-        format!("{} has unsaved edits in: {}", checkout.display(), waits.iter().take(10).cloned().collect::<Vec<_>>().join(", "))
+        format!("{} has unsaved edits in: {}", text(&checkout), waits.iter().take(10).cloned().collect::<Vec<_>>().join(", "))
     };
     repo.change(|book| {
         event(book, "main has edits", json!({"task": task.id()}));

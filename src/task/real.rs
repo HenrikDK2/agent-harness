@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
 
 use super::checks::{keep_pictures, IMAGE};
-use super::repo::{find, sha1, Fields, Repo};
+use super::repo::{find, path as named, sha1, text, Fields, Repo};
 use super::workflows::flow;
 use super::{stop, Args, Caller, Error, Result};
 
@@ -31,7 +31,7 @@ fn resolve(caller: &Caller, name: &str) -> PathBuf {
     let path = match name.strip_prefix('~') {
         Some("") => caller.home(),
         Some(rest) if rest.starts_with('/') => caller.home().join(&rest[1..]),
-        _ => caller.path(name),
+        _ => caller.path(named(name)),
     };
     let mut there = path.as_path();
     let mut rest = Vec::new();
@@ -67,7 +67,7 @@ pub fn feel(repo: &Repo, args: &Args) -> Result<()> {
         return stop("Only the manager writes down what the user wants.");
     }
     let image = Regex::new(&format!("^(?:{IMAGE})$")).map_err(|why| Error::Fault(why.to_string()))?;
-    let mut named = Map::new();
+    let mut felt = Map::new();
     for name in &args.pictures {
         let path = resolve(repo.caller, name);
         let mut found = Vec::new();
@@ -80,11 +80,11 @@ pub fn feel(repo: &Repo, args: &Args) -> Result<()> {
             return stop(format!("There is no picture at {name}."));
         }
         for each in &found {
-            named.insert(each.file_name().unwrap_or_default().to_string_lossy().into_owned(), content(each)?.into());
+            felt.insert(text(Path::new(each.file_name().unwrap_or_default())), content(each)?.into());
         }
         if path.is_dir() {
-            let parts: Vec<_> = path.components().map(|part| part.as_os_str().to_string_lossy()).collect();
-            named.insert(parts[parts.len().saturating_sub(2)..].join("/"), "".into());
+            let parts: Vec<_> = path.components().map(|part| text(Path::new(part.as_os_str()))).collect();
+            felt.insert(parts[parts.len().saturating_sub(2)..].join("/"), "".into());
         }
     }
     let (again, wishes) = repo.change(|book| {
@@ -92,9 +92,9 @@ pub fn feel(repo: &Repo, args: &Args) -> Result<()> {
             book["feel"] = json!({});
         }
         if let Some(feel) = book["feel"].as_object_mut() {
-            feel.extend(named.clone());
+            feel.extend(felt.clone());
         }
-        let felt = book.clone();
+        let seen = book.clone();
         let mut again = Vec::new();
         for task in book["tasks"].as_array_mut().into_iter().flatten() {
             if ["accepted", "dropped"].contains(&task.str("state")) {
@@ -102,22 +102,22 @@ pub fn feel(repo: &Repo, args: &Args) -> Result<()> {
             }
             let mut kept = Vec::new();
             for each in task.list("reference") {
-                if matchable(&felt, &repo.caller.path(each.as_str().unwrap_or("")))? {
+                if matchable(&seen, &repo.caller.path(named(each.as_str().unwrap_or(""))))? {
                     kept.push(each.clone());
                 }
             }
             task["reference"] = kept.into();
-            if !used(&felt, task.str("brief")).is_empty() && task.str("state") != "running" {
+            if !used(&seen, task.str("brief")).is_empty() && task.str("state") != "running" {
                 task["brief"] = "".into(); // It does not start before somebody wrote it anew.
             }
-            if !used(&felt, &format!("{} {}", task.str("brief"), task.str("proof"))).is_empty() {
+            if !used(&seen, &format!("{} {}", task.str("brief"), task.str("proof"))).is_empty() {
                 again.push(task.id().to_string());
             }
         }
-        let wishes: Vec<String> = felt.strs("always").iter().enumerate().filter(|(_, each)| !used(&felt, each).is_empty()).map(|(at, _)| (at + 1).to_string()).collect();
+        let wishes: Vec<String> = seen.strs("always").iter().enumerate().filter(|(_, each)| !used(&seen, each).is_empty()).map(|(at, _)| (at + 1).to_string()).collect();
         Ok((again, wishes))
     })?;
-    let names: Vec<&str> = named.keys().map(String::as_str).collect();
+    let names: Vec<&str> = felt.keys().map(String::as_str).collect();
     repo.caller.say(format!("Only for the feel from now on: {}. Say in words what that feel is: agent task always \"...\"", names.join(", ")));
     if !again.is_empty() {
         repo.caller.say(format!("Task {} still matches one of them. Tell the worker, and give it a new brief or proof.", again.join(", ")));
@@ -158,14 +158,14 @@ pub fn given(repo: &Repo, book: &Value, task: &mut Value, args: &Args, words: &s
     if real && args.like.iter().any(|name| !sent(&resolve(caller, name))) {
         return stop(format!("Nothing saved. {WANT_PHOTO}"));
     }
-    let text = std::iter::once(words).chain(args.like.iter().map(String::as_str)).collect::<Vec<_>>().join(" ");
+    let spoken = std::iter::once(words).chain(args.like.iter().map(String::as_str)).collect::<Vec<_>>().join(" ");
     let before = task.list("reference").len();
     let label = format!("{}-reference{}", task.id(), if before == 0 { String::new() } else { before.to_string() });
     let fresh = |file: &Path| matchable(book, file).unwrap_or(false) && (!real || sent(&file.canonicalize().unwrap_or_else(|_| file.to_path_buf())));
-    let mut kept = keep_pictures(repo, &text, &caller.folder, &label, &fresh)?;
+    let mut kept = keep_pictures(repo, &spoken, &caller.folder, &label, &fresh)?;
     for url in &args.photo {
         let file = fetch(repo, url, &format!("{}-photo-{}", task.id(), task.list("photos").len() + 1))?;
-        let file = file.to_string_lossy().into_owned();
+        let file = text(&file);
         task.list_mut("photos").push(json!([file, url]));
         kept.push(file);
     }
