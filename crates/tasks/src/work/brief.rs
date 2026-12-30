@@ -126,6 +126,10 @@ pub fn brief(repo: &Repo, book: &Value, task: &Value) -> Result<String> {
         lines.push(String::new());
         lines.push("Earlier tries failed. Do not repeat them:".into());
         lines.extend(last(&failed, 3).iter().map(|why| format!("  {}", short(why, 400))));
+        let better = task.list("tries").iter().rev().find(|each| !each.str("failed").is_empty()).map_or("", |each| each.str("closer"));
+        if !better.is_empty() {
+            lines.push(format!("The judge found the last one nearer. Keep this: {}", short(better, 400)));
+        }
     }
     if task.is("sent_back") {
         let why = task.str("sent_back").replace(&text(&repo.slot("build")), &text(&path));

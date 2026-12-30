@@ -28,13 +28,13 @@ class ClimbTests(TaskCase):
         self.env = before
         return said
 
-    def refused(self, who, model="", effort="", issue="a.txt says the wrong thing"):
+    def refused(self, who, model="", effort="", issue="a.txt says the wrong thing", closer=""):
         """One try that the judge refuses."""
         self.start(who, model, effort)
         slot = self.env_cache() / str(self.one()["slot"])
         self.write("a.txt", f"by {who}\n", slot)
         self.task("done", "1", "Change a", cwd=slot, who=who)
-        self.verdict(1, "no", issue)
+        self.verdict(1, "no", issue, *(("--closer", closer) if closer else ()))
         return self.task(who="lead")
 
     def tries(self, *tries, key=1):
@@ -61,6 +61,45 @@ class ClimbTests(TaskCase):
         self.assertIn("Only if neither can be done, ask the user.", said)
         self.assertNotIn("Start a new worker", said)
         self.assertIn("Trying again will not help", self.start("w5", NEXT, "xhigh", code=1))
+
+    def test_a_no_that_came_nearer_climbs_no_step(self):
+        self.refused("w1", MIDDLE, "medium")
+        said = self.refused("w2", MIDDLE, "high", "1: still too even", closer="the edge reaches the frame now")
+        self.assertIn(f"Task 1 came nearer, the judge says, so no step up: same model ({MIDDLE}), effort high.\n", said)
+        self.assertNotIn("Work out why", said)
+        self.assertNotIn("--why", said)
+        self.assertIn("The judge found the last one nearer. Keep this: the edge reaches the frame now", self.start("w3", MIDDLE, "high"))
+        slot = self.env_cache() / str(self.one()["slot"])
+        self.write("a.txt", "by w3\n", slot)
+        self.task("done", "1", "Change a", cwd=slot, who="w3")
+        self.assertIn("Beside the last try", self.task("judge", who="j"))
+        self.verdict(1, "no", "1: it still does")
+        # No progress: it climbs from where it was.
+        self.assertIn(f"failed 3 times on {MIDDLE}: start a NEW worker, same model, effort xhigh or its highest.", self.task(who="lead"))
+
+    def test_the_fourth_that_came_nearer_climbs_and_none_stops(self):
+        first = {"model": MIDDLE, "effort": "medium", "failed": "the judge said: no"}
+        nearer = {**first, "effort": "high", "closer": "a little"}
+        self.assertIn("came nearer, the judge says, so no step up", self.tries(first, *[nearer] * 3))
+        self.assertIn("failed 5 times on claude-sonnet-9: start a NEW worker, same model, effort xhigh", self.tries(first, *[nearer] * 4))
+        self.assertNotIn("another try will not help", self.tries(first, *[nearer] * 40))
+
+    def test_a_stronger_one_that_came_nearer_goes_on(self):
+        said = self.tries({"model": MIDDLE, "effort": "xhigh", "failed": "the judge said: no"}, {"model": NEXT, "effort": "xhigh", "failed": "the judge said: no", "closer": "half of it"})
+        self.assertIn(f"so no step up: same model ({NEXT}), effort xhigh or its highest.", said)
+        self.assertNotIn("Stronger:", said)
+        self.start("w1", NEXT, "xhigh")  # Not sent off.
+
+    def test_only_a_judge_who_said_no_before_can_say_nearer(self):
+        self.start("w1")
+        slot = self.env_cache() / str(self.one()["slot"])
+        self.write("a.txt", "by w1\n", slot)
+        self.task("done", "1", "Change a", cwd=slot, who="w1")
+        said = self.task("judge", who="j")
+        self.assertNotIn("--closer", said)
+        for answer in (("no", "a.txt says the wrong thing"), ("yes",)):
+            said = self.task("judge", "1", *answer, "--closer", "much", "--checked", "a.txt", who="j", code=1)
+            self.assertIn("`--closer` goes with a no only, on work a judge said no to before", said)
 
     def test_a_stronger_model_goes_on_from_there(self):
         said = self.tries({"model": MIDDLE, "effort": "xhigh", "failed": "could not do it"})

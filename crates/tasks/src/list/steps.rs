@@ -129,9 +129,9 @@ pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result
         let (mut climbs, mut stronger) = (false, false);
         for &id in &starting {
             let task = find_mut(book, id)?;
-            let level = if task.is("finished") { 0 } else { climb::step(task).level };
-            climbs |= level > 0;
-            stronger |= level >= climb::STRONGER;
+            let step = if task.is("finished") { climb::Step::default() } else { climb::step(task) };
+            climbs |= step.level > 0;
+            stronger |= step.level >= climb::STRONGER && !step.nearer;
             lines.push(start_line(task, &folder, titled));
         }
         let but = if climbs { " (a failed task: as its line says)" } else { "" };
@@ -305,9 +305,10 @@ pub(crate) fn either(task: &Value) -> String {
 
 fn start_line(task: &mut Value, folder: &str, titled: bool) -> String {
     let tries = if task.is("finished") { 0 } else { failures(task).len() };
-    let hard = tries >= 2;
+    let nearer = !task.is("finished") && climb::step(task).nearer;
+    let hard = tries >= 2 && !nearer;
     let climbs = if task.is("finished") { None } else { climb::line(task) };
-    let knows = task.is("issues") && climbs.is_none() && !task.is("sent_back");
+    let knows = task.is("issues") && (climbs.is_none() || nearer) && !task.is("sent_back");
     let head = match &climbs {
         Some(line) if hard => format!("     {line} Work out why first: agent task show {}\n", task.text("id")),
         Some(line) => format!("     {line}\n"),
