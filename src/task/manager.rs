@@ -15,7 +15,7 @@ use super::judge::evidence;
 use super::landing::{in_the_way, landed, live_edits, unnamed};
 use super::real::{given, not_to_match, wants_real, WANT_PHOTO};
 use super::repo::{
-    ago, event, failures, fault_task, find, find_mut, first_in_line, git, git_file, me, new_task, now, quote, short, waits_for, words_from, Fields, Repo, CONFIG, DAY, ONLY,
+    ago, event, failures, fault_task, find, find_mut, first_in_line, git, git_file, me, new_task, now, quote, repairing, short, waits_for, words_from, Fields, Repo, CONFIG, DAY, ONLY,
 };
 use super::setup::{init, protect};
 use super::usage;
@@ -126,6 +126,7 @@ pub fn add(repo: &Repo, args: &Args) -> Result<()> {
             task["brief"] = detail.as_str().into();
             if let (true, Some(previous)) = (args.steps, added.last()) {
                 task["behind"] = json!([previous]);
+                task["uses"] = "the step before it".into();
             }
             added.push(id);
             ask_for_picture(book, &mut task, &mut said)?;
@@ -402,6 +403,9 @@ pub fn after(repo: &Repo, args: &Args) -> Result<()> {
     let (id, others, waits, running) = repo.change(|book| {
         let id = find(book, &args.id)?.id();
         let others = args.after.iter().map(|each| Ok(find(book, each)?.id())).collect::<Result<Vec<_>>>()?;
+        if find(book, id)?.is("fault") && !others.is_empty() {
+            return stop(format!("Not done: task {id} repairs the way of working, so it comes before all other work and waits behind none."));
+        }
         let mut seen = others.clone();
         let mut at = 0;
         while at < seen.len() {
@@ -921,12 +925,14 @@ fn faults(repo: &Repo, book: &Value) -> Vec<(&'static str, String)> {
 }
 
 /// Turn the worst fault into a task. One at a time, so improving never crowds out the work itself.
+/// A main that fails its own check does not wait its turn, as all work meets that until it is repaired.
 fn improve(repo: &Repo, book: &mut Value) {
     let flows: Vec<&Value> = tasks(book).iter().filter(|task| task.get("fault").is_some_and(|fault| !fault.is_null() && fault != "daily")).collect();
-    if flows.iter().any(|task| !finished(task)) {
-        return;
-    }
+    let unfinished: Vec<&str> = flows.iter().filter(|task| !finished(task)).map(|task| task.str("fault")).collect();
     let worst = faults(repo, book).into_iter().find(|(name, _)| {
+        if unfinished.contains(name) || !unfinished.is_empty() && *name != "main fails" {
+            return false;
+        }
         let last = flows.iter().rev().find(|task| task.str("fault") == *name);
         if last.is_some_and(|task| task.str("state") == "dropped") || *name == "no check" && repo.unsaved.get() {
             return false;
@@ -1372,6 +1378,9 @@ fn what_can_begin(repo: &Repo, book: &Value) -> Result<(Vec<i64>, Vec<i64>, Vec<
         order.push(((old, old && task.is("sent"), later, if old { task.num("sent") } else { 0.0 }), task.id()));
     }
     order.sort_by(|(a, _), (b, _)| (a.0, a.1, a.2).cmp(&(b.0, b.1, b.2)).then(a.3.total_cmp(&b.3)));
+    // A repair of the way of working is first until a worker has it: all other work meets its fault until then.
+    let first = |id: i64| find(book, id).is_ok_and(|task| repairing(book, task));
+    order.sort_by_key(|&(_, id)| !first(id));
     let mut free = 0;
     if !book.is("paused") && !overloaded(running.len()) {
         free = (repo.config().workers - running.iter().filter(|task| !repo.finishing(task)).count() as i64).max(0) as usize;
@@ -1381,6 +1390,7 @@ fn what_can_begin(repo: &Repo, book: &Value) -> Result<(Vec<i64>, Vec<i64>, Vec<
     }
     let more = order.len().saturating_sub(free);
     starting.extend(order.into_iter().take(free).map(|(_, id)| id));
+    starting.sort_by_key(|&id| !first(id));
     Ok((unknown, bare, stuck, starting, more))
 }
 
@@ -1448,9 +1458,10 @@ fn start_line(task: &mut Value, folder: &str) -> String {
     }
     let id = task.text("id");
     format!(
-        "{}     Task {id} ({}){}{}: {}\n       Do what this prints: cd {folder} && agent task start {id}{}",
+        "{}     Task {id} ({}){}{}{}: {}\n       Do what this prints: cd {folder} && agent task start {id}{}",
         if hard { format!("     Task {id} failed {tries} times. Work out why first: agent task show {id}\n") } else { String::new() },
         kind(task),
+        if task.is("fault") { ", first: all work meets this fault until then" } else { "" },
         if knows { ". The worker that made it is still there? Send it to that one, as it knows the work" } else { "" },
         if again { ", asked for before, so skip it if already started" } else { "" },
         first_words(task, 80),
