@@ -96,7 +96,8 @@ def main(args):
 def install(command, codex=False):
     """Put the hooks into the settings of Claude Code. What others put there stays, and what an older version put there goes.
     Codex runs a hook only after the user approved it there, so it is left alone unless asked for."""
-    wanted = {"UserPromptSubmit": f"{command} harness said", "Stop": f"{command} harness said"}
+    said = f"{command} harness said || exit 0"  # An older `agent` does not know it, and its error would refuse every message of the user.
+    wanted = {"UserPromptSubmit": said, "Stop": said}
     for file, more in ((Path.home() / ".claude/settings.json", {"PreToolUse": f"{command} harness guard"}),
                        (Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "hooks.json", {}))[:1 + codex]:
         if not file.parent.is_dir():

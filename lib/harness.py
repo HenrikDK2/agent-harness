@@ -240,7 +240,7 @@ def main(argv=None):
     if cmd in ("said", "hooks"):
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
         import said
-        return said.install("agent", "codex" in rest) if cmd == "hooks" else said.main(rest)
+        return said.install(os.path.join(_harness_root(), "bin/agent") if "here" in rest else "agent", "codex" in rest) if cmd == "hooks" else said.main(rest)
     print(f"agent harness: unknown command: {cmd}", file=sys.stderr)
     print(USAGE, end="", file=sys.stderr)
     return 2
