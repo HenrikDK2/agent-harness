@@ -3130,6 +3130,42 @@ exec {shutil.which("git")} "$@"
             self.task(leave[0], str(number), *leave[1:], cwd=slot, who=f"w{number}")
             self.git("cat-file", "-e", f"agent-work/{number}:work{number}.txt")
 
+    # ---- found by the thirty-second review
+
+    def test_a_submodule_patch_whatever_the_user_set_for_diffs(self):
+        self.with_submodule()
+        self.git("config", "--global", "diff.noprefix", "true")
+        self.git("config", "--global", "diff.external", "true")
+        self.config('check = "echo more >> sub/f.txt"\n')
+        self.task("add", "Change a")
+        slot = self.begin()
+        self.write("a.txt", "x\n", slot)
+        self.task("done", "1", "x", cwd=slot, who="w1", code=1)
+        self.git("apply", "--check", str(self.repo / ".git/agent/left-out/1/sub.patch"), cwd=slot / "sub")
+        self.assertIn("Not on main", self.task("done", "1", "x", cwd=slot, who="w1"))
+        self.assertIn("wrote them: sub.", self.task("judge", who="j"))
+
+    def test_finished_work_that_git_refused(self):
+        self.task("add", "Change a")
+        slot = self.begin()
+        self.write("a.txt", "agent\n", slot)
+        self.git("update-index", "--assume-unchanged", "a.txt")
+        self.write("a.txt", "user\n")
+        self.assertIn("Git refuses", self.task("done", "1", "x", cwd=slot, who="w1", code=1))
+        self.task("tell", "1", "I cleared it up")
+        self.assertNotIn("Choose a command", self.task("start", "1", who="w2"))
+
+    def test_a_picture_changed_in_place(self):
+        self.write("icon.svg", "<svg>red</svg>\n")
+        self.git("add", ".")
+        self.git("commit", "-qm", "icon")
+        self.task("add", "Make the icon blue")
+        slot = self.begin()
+        self.task("proof", "1", "echo icon.svg", cwd=slot, who="w1")
+        self.write("icon.svg", "<svg>blue</svg>\n", slot)
+        self.task("done", "1", "x", cwd=slot, who="w1")
+        self.assertIn("No picture shows how it was before", self.task("judge", who="j"))
+
     def test_names_of_tests_are_no_problems(self):
         self.assertEqual(self.python(
             "from checks import problems\n"

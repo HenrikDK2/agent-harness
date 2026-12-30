@@ -344,7 +344,7 @@ def move(repo, task, path, message, base, files, live):
         if git("rev-parse", repo.main, cwd=path) != base:
             return False
         with repo.book() as book:
-            put_back(repo, book, task["id"], "asking", question=f"The work is finished, but git refuses to put it on {repo.main} in "
+            put_back(repo, book, task["id"], "asking", finished=find(book, task["id"]).get("said", ""), question=f"The work is finished, but git refuses to put it on {repo.main} in "
                      f"{repo.checkout}: {moved.stderr.strip()[:500]} Can you clear that up?")
         raise Stop(f"Git refuses to update {repo.main}. The user is asked. Your work is kept. Report and stop.")
     for name in files:  # Else the user's next commit takes a submodule back.

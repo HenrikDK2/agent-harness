@@ -196,7 +196,7 @@ def set_apart(repo, task, path, files):
         if name in modules:  # It stays where it is, and its changes become a patch.
             commit = git("rev-parse", f"HEAD:{name}", cwd=path)
             (folder / name).parent.mkdir(parents=True, exist_ok=True)
-            git("diff", "--binary", "--submodule=diff", f"--output={folder / name}.patch", commit, cwd=path / name)
+            git("diff-index", "-p", "--binary", "--submodule=diff", f"--output={folder / name}.patch", commit, cwd=path / name)
             git("submodule", "update", "-q", "--force", "--recursive", "--", name, cwd=path)
             continue
         if os.path.lexists(path / name):

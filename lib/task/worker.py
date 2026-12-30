@@ -293,7 +293,8 @@ def done(repo, args):
             commits = landed(repo, task)
             files = landed_files(repo, commits)
             task["kept"] = ""
-            left_out = sorted({each for each in [*task.get("made", []), *task.get("rewrote", [])] if (path / each).exists() and each in task.get("made", []) or (repo.home / "left-out" / str(key) / each).exists()})
+            left_out = sorted({each for each in [*task.get("made", []), *task.get("rewrote", [])] if (path / each).exists() and each in task.get("made", [])
+                               or any((repo.home / "left-out" / str(key) / name).exists() for name in (each, each + ".patch"))})  # A submodule leaves a patch.
             left_out = [name for name in left_out if name not in files] + [name for name in task.get("skipped", []) if name in ignored(path)]
             head = git("rev-parse", "HEAD", cwd=path)
             release(repo, task)
