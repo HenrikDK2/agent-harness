@@ -53,29 +53,50 @@ pub fn left(caller: &Caller) -> Value {
     Value::Object(known)
 }
 
-/// Whether the app of this provider asks the harness before its agents run a command.
-pub fn guarded(caller: &Caller, name: &str) -> bool {
-    let codex = match caller.var_os("CODEX_HOME").filter(|folder| !folder.is_empty()) {
+pub fn codex_home(caller: &Caller) -> std::path::PathBuf {
+    match caller.var_os("CODEX_HOME").filter(|folder| !folder.is_empty()) {
         Some(folder) => caller.folder.join(folder),
         None => caller.home().join(".codex"),
-    };
+    }
+}
+
+/// Whether the app of this provider was ever used here.
+pub fn signed_in(caller: &Caller, name: &str) -> bool {
+    ASKED.iter().any(|(each, _, sign)| *each == name && caller.home().join(sign).exists())
+}
+
+/// Whether the app of this provider asks the harness before its agents run a command, and can then run it. Without that, none of its workers can start.
+pub fn guarded(caller: &Caller, name: &str) -> bool {
+    unguarded(caller, name).is_empty()
+}
+
+/// Why not: "hook", as the app does not run the guard, or "asks", as the guard runs and has to refuse. Empty when all is well.
+pub fn unguarded(caller: &Caller, name: &str) -> &'static str {
+    let codex = codex_home(caller);
     let file = match name {
         "Claude" => caller.home().join(".claude/settings.json"),
         "Codex" => codex.join("hooks.json"),
         _ => caller.home().join(".gemini/config/hooks.json"),
     };
-    let Ok(said) = fs::read_to_string(&file) else { return false };
+    let Ok(said) = fs::read_to_string(&file) else { return "hook" };
     if name != "Codex" {
-        return said.contains("harness guard");
+        return if said.contains("harness guard") { "" } else { "hook" };
     }
     // Codex skips a hook until the user has trusted it, and notes that in its settings.
-    let (Ok(settings), Ok(hooks)) = (fs::read_to_string(codex.join("config.toml")), serde_json::from_str::<Value>(&said)) else { return false };
-    hooks["hooks"].list("PreToolUse").iter().enumerate().any(|(group, each)| {
+    let (Ok(settings), Ok(hooks)) = (fs::read_to_string(codex.join("config.toml")), serde_json::from_str::<Value>(&said)) else { return "hook" };
+    let runs = hooks["hooks"].list("PreToolUse").iter().enumerate().any(|(group, each)| {
         each.list("hooks")
             .iter()
             .enumerate()
             .any(|(number, hook)| hook.str("command").contains("harness guard") && trusted(&settings, &format!("{}:pre_tool_use:{group}:{number}", file.display())))
-    })
+    });
+    if !runs {
+        return "hook";
+    }
+    // The guard notes when it had to refuse a Codex that asks: its workers could run nothing. After an hour it is tried again.
+    let caches = caller.var_os("XDG_CACHE_HOME").filter(|folder| !folder.is_empty()).map_or_else(|| caller.home().join(".cache"), |folder| caller.folder.join(folder));
+    let lately = fs::metadata(caches.join("agent-harness/codex-asks")).and_then(|found| found.modified()).is_ok_and(|at| at.elapsed().map_or(true, |age| age.as_secs() < 3600));
+    if lately { "asks" } else { "" }
 }
 
 /// The provider with the most left of its week. Empty when nobody knows.

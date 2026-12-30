@@ -1,17 +1,29 @@
 //! `agent`: one program that is the client, the daemon and, where no daemon can be, both.
 
+#[path = "daemon/apps.rs"]
 mod apps;
+#[path = "daemon/daemon.rs"]
 mod daemon;
+mod harness;
 
-pub use agent_base::{io, json, sys};
-pub use agent_lookup::{lookup, USAGE};
-pub use agent_tasks::task;
-pub use agent_walls::{client, guard, harness, hooks, room, rules};
+pub use agent_base::{io, sys};
+pub use agent_client::client;
+pub use agent_lookup::{self as lookup, USAGE};
+pub use agent_tasks as task;
+pub use agent_walls::{guard, hooks, room};
 
 use std::os::unix::ffi::OsStringExt;
 
 fn main() {
-    agent_walls::set_above(agent_walls::Above { yourself: daemon::yourself, answer: daemon::answer, read_request: daemon::read_request, task: task::run });
+    agent_walls::set_above(agent_walls::Above {
+        yourself: daemon::yourself,
+        answer: daemon::answer,
+        read_request: daemon::read_request,
+        task: task::run,
+        long: task::checks::long,
+        crashed: |run, lines| task::problems::crashed(&task::Caller::own()?, run, lines),
+        forget: |key| task::problems::forget(&task::Caller::own()?, key),
+    });
     sys::standard_files();
     sys::default_sigpipe();
     let args: Vec<Vec<u8>> = std::env::args_os().skip(1).map(|a| a.into_vec()).collect();

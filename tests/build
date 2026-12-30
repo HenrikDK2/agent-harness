@@ -16,7 +16,7 @@ for bin in "$tools"/tool*/bin; do PATH=$bin:$PATH; done
 target=$(uname -m)-unknown-linux-musl
 CC_PREFIX=$(command -v "$(uname -m)-unknown-linux-musl-gcc")
 CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=$CC_PREFIX CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=$CC_PREFIX \
-    cargo build --profile "$profile" $features --target "$target"
+    cargo build -p agent --profile "$profile" $features --target "$target"
 mkdir -p bin
 # In place of the old one, never into it: a program that runs cannot be written over.
 cp "target/$target/$profile/agent" bin/agent.new

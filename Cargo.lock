@@ -6,17 +6,71 @@ version = 4
 name = "agent"
 version = "1.0.0"
 dependencies = [
+ "agent-base",
+ "agent-client",
+ "agent-lookup",
+ "agent-tasks",
+ "agent-walls",
+ "libc",
+ "regex",
+]
+
+[[package]]
+name = "agent-base"
+version = "1.0.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
+name = "agent-client"
+version = "1.0.0"
+dependencies = [
+ "agent-base",
+ "agent-lookup",
+ "libc",
+]
+
+[[package]]
+name = "agent-lookup"
+version = "1.0.0"
+dependencies = [
+ "agent-base",
  "ignore",
  "libc",
  "memchr",
  "regex",
  "regex-automata",
  "regex-syntax",
+]
+
+[[package]]
+name = "agent-tasks"
+version = "1.0.0"
+dependencies = [
+ "agent-base",
+ "agent-walls",
+ "libc",
+ "memchr",
+ "regex",
  "rustls",
  "serde",
  "serde_json",
  "sha1_smol",
  "ureq",
+]
+
+[[package]]
+name = "agent-walls"
+version = "1.0.0"
+dependencies = [
+ "agent-base",
+ "agent-client",
+ "agent-lookup",
+ "ignore",
+ "libc",
+ "memchr",
+ "regex",
 ]
 
 [[package]]

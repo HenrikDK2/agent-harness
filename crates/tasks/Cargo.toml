@@ -4,10 +4,6 @@ version = "1.0.0"
 edition = "2021"
 publish = false
 
-# The files stay where they were, so work on them on other branches merges as before.
-[lib]
-path = "../../src/tasks.rs"
-
 [dependencies]
 agent-base.workspace = true
 agent-walls.workspace = true
@@ -21,4 +17,5 @@ ureq.workspace = true
 rustls.workspace = true
 
 [features]
+# tests/build turns it on for the quick build, never for the released one: AGENT_TEST_LONG shortens what counts as long.
 for-tests = []

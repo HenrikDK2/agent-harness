@@ -11,7 +11,7 @@
 //! is a daemon again. Where no daemon can be, `run` stays outside and does the daemon's part for its one command.
 
 use crate::client::{self, Said};
-use crate::{daemon, json, sys};
+use crate::{daemon, json, sys, waste};
 use std::collections::{BTreeSet, HashSet};
 use std::ffi::{CString, OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
@@ -188,7 +188,7 @@ fn main_ref(gitdir: &Path, checkout: Option<&Path>) -> Result<PathBuf, String> {
 }
 
 /// `packed-refs` is read-only in the room, and git must write it to drop a ref that is in it. So the stash, which the
-/// commands of a room do drop, is first given a file of its own, under git's own lock.
+/// commands of a room do pop, is first given a file of its own, under git's own lock.
 fn unpack_stash(gitdir: &Path) {
     let file = gitdir.join("packed-refs");
     if !text(&file).contains(" refs/stash\n") {
@@ -218,11 +218,16 @@ fn walls_note(folder: &Path) -> PathBuf {
     folder.join(format!("agent-harness-walls-{space}"))
 }
 
+/// Where this process keeps that.
+pub fn walls_file() -> PathBuf {
+    walls_note(&set("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|folder| folder.is_dir()).unwrap_or_else(own_caches))
+}
+
 /// Whether this computer can make the room at all. Some clouds allow no namespaces, and there commands run without it:
 /// never stop all agents.
 pub fn walls() -> bool {
-    let folder = set("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|folder| folder.is_dir()).unwrap_or_else(own_caches);
-    let note = walls_note(&folder);
+    let note = walls_file();
+    let folder = note.parent().map(Path::to_path_buf).unwrap_or_default();
     let boot = text("/proc/sys/kernel/random/boot_id").trim().to_string();
     let known = text(&note);
     let mut known = known.split_whitespace();
@@ -375,7 +380,11 @@ fn switches(gitdir: &Path) -> Vec<PathBuf> {
         apps.extend(["hooks.json", "config.toml"].map(|name| folder.join(name)));
     }
     apps.push(home.join(".gemini/config/hooks.json"));
-    let _ = fs::create_dir_all(config.join("git"));
+    // Problems of the harness: nobody inside hides or makes up one.
+    let state = home.join(".local/state/agent-harness");
+    for folder in [&config.join("git"), &state] {
+        let _ = fs::create_dir_all(folder);
+    }
     let mut own = vec![home.join(".gitconfig"), config.join("git/config")];
     own.extend(set("GIT_CONFIG_GLOBAL").map(PathBuf::from));
     apps.iter().chain(&own).for_each(|file| make_sure(file));
@@ -389,8 +398,9 @@ fn switches(gitdir: &Path) -> Vec<PathBuf> {
                 let _ = fs::create_dir_all(&path);
                 own.push(path);
             } else {
-                // The checkout is read-only as it is, and gets no new file.
-                if !checkout_of(gitdir).is_some_and(|top| lexical(&path).starts_with(top)) {
+                // The checkout is read-only as it is, and gets no new file. Its `.git` is not.
+                let plain = lexical(&path);
+                if plain.starts_with(gitdir) || !checkout_of(gitdir).is_some_and(|top| plain.starts_with(top)) {
                     make_sure(&path);
                 }
                 own.push(path.clone());
@@ -399,7 +409,7 @@ fn switches(gitdir: &Path) -> Vec<PathBuf> {
         }
         next += 1;
     }
-    let installed = [home.join(".config/agent-harness"), config.join("agent-harness"), home.join(".local/bin/agent")];
+    let installed = [home.join(".config/agent-harness"), config.join("agent-harness"), home.join(".local/bin/agent"), state];
     apps.into_iter().chain(own).chain(installed).collect()
 }
 
@@ -438,7 +448,8 @@ fn point_here(folder: &Path) -> Result<PathBuf, String> {
 }
 
 /// The copies that this command works in, each with its folder under `.git/worktrees`: the one it starts in, also one
-/// that an app made for its thread, and those of the running tasks of this agent.
+/// that an app made for its thread, and those of the running tasks of this agent. Where the owner cannot be told, as with
+/// `shared`, a running task's copy stays open.
 fn works_in(gitdir: &Path, slots: &Path, agent: &str, here: &Path) -> Vec<(PathBuf, PathBuf)> {
     let mut copies = BTreeSet::new();
     match here.strip_prefix(slots) {
@@ -460,7 +471,7 @@ fn works_in(gitdir: &Path, slots: &Path, agent: &str, here: &Path) -> Vec<(PathB
                     Some(json::Value::Int(slot)) => slot.clone(),
                     _ => continue,
                 };
-                if task.get("state").and_then(json::Value::str) == Some(b"running") && who == Some(me.as_bytes()) {
+                if task.get("state").and_then(json::Value::str) == Some(b"running") && (shared || who.is_some_and(|who| who.is_empty() || who == me.as_bytes())) {
                     copies.insert(slots.join(slot));
                 }
             }
@@ -669,7 +680,7 @@ fn below(pid: i32, found: &mut Vec<i32>) {
     }
 }
 
-fn all_below(pid: i32) -> Vec<i32> {
+pub fn all_below(pid: i32) -> Vec<i32> {
     let mut found = Vec::new();
     below(pid, &mut found);
     found
@@ -765,7 +776,7 @@ fn shell_words(line: &str) -> Option<Vec<String>> {
 }
 
 /// A command without the interpreters in front of it, and each file of the project named from its top.
-fn plain(words: &[String], at: &Path, tops: &[&Path]) -> Vec<String> {
+pub fn plain(words: &[String], at: &Path, tops: &[&Path]) -> Vec<String> {
     let base = |word: &str| word.rsplit('/').next().unwrap_or_default().to_string();
     let interpreter = |word: &str| {
         let name = base(word);
@@ -855,6 +866,9 @@ pub struct Watched {
     pub pid: i32,
     slots: PathBuf,
     checkout: PathBuf,
+    gitdir: PathBuf,
+    /// Whether a subagent made the room: then the checkout counts like a copy.
+    agent: bool,
     seen: HashSet<(usize, usize)>,
     /// When to look next.
     pub at: Instant,
@@ -863,23 +877,36 @@ pub struct Watched {
 impl Watched {
     pub fn new(pid: i32, gitdir: &Path, slots: PathBuf) -> Watched {
         let checkout = gitdir.parent().unwrap_or(gitdir).to_path_buf();
-        Watched { pid, slots, checkout, seen: HashSet::new(), at: Instant::now() + FIRST_LOOK }
+        let agent = words_of(format!("/proc/{pid}/cmdline")).get(4).is_some_and(|agent| !agent.is_empty());
+        Watched { pid, slots, checkout, gitdir: gitdir.to_path_buf(), agent, seen: HashSet::new(), at: Instant::now() + FIRST_LOOK }
     }
 
-    /// The project's whole check or daily command, when a process of the room in a worker's copy runs it. The builder
-    /// runs it once for all that waits.
+    /// The project's whole check or daily command, when a process of the room in a worker's copy runs it: the builder
+    /// runs it once for all that waits. In the same pass, what costs too much, there or in a subagent's checkout.
     fn whole_check(&mut self) -> Option<String> {
         let settings = text(self.checkout.join(".agent.toml"));
+        let mut wasted = None;
         for pid in all_below(self.pid) {
             let Ok(at) = fs::read_link(format!("/proc/{pid}/cwd")) else { continue };
             let number = at.strip_prefix(&self.slots).ok().and_then(|rest| rest.components().next()).map(|first| first.as_os_str().to_string_lossy().into_owned());
+            let number = number.filter(|number| !number.is_empty() && number.bytes().all(|c| c.is_ascii_digit()));
+            let copy = number.is_some();
+            let top = match number {
+                Some(number) => self.slots.join(number),
+                None if self.agent && at.starts_with(&self.checkout) => self.checkout.clone(),
+                None => continue,
+            };
             let words: Vec<String> = words_of(format!("/proc/{pid}/cmdline")).iter().map(|word| String::from_utf8_lossy(word).into_owned()).collect();
-            let Some(number) = number.filter(|number| !number.is_empty() && number.bytes().all(|c| c.is_ascii_digit())) else { continue };
             if words.is_empty() {
                 continue;
             }
-            let top = self.slots.join(number);
             let ran = plain(&words, &at, &[&top, &self.checkout]);
+            if wasted.is_none() {
+                wasted = waste::sentence(&ran, &at, &top, &self.gitdir, true);
+            }
+            if !copy {
+                continue;
+            }
             for (which, name) in ["check", "daily"].into_iter().enumerate() {
                 let said = toml_string(&settings, name).unwrap_or_default();
                 let (whole, files) = said.split_once("{files}").map_or((said.as_str(), false), |(whole, _)| (whole, true));
@@ -899,7 +926,7 @@ impl Watched {
                 }
             }
         }
-        None
+        wasted
     }
 
     /// The daemon's look. What it finds, the room is told why and then ended: killed from here, so that a command that
@@ -958,6 +985,15 @@ pub fn room_of(peer: i32, registered: &[i32]) -> Option<i32> {
 /// Whether this process is somewhere below the daemon's own: in a room or another sandbox.
 pub fn apart(peer: i32) -> bool {
     namespace(&peer.to_string()) != namespace("self")
+}
+
+/// Whether this process started this one. Nothing left over from a room of an app gets below the daemon.
+pub fn below_this(mut pid: i32) -> bool {
+    let own = std::process::id() as i32;
+    while pid > 1 && pid != own {
+        pid = stat(pid).get(1).and_then(|parent| parent.parse().ok()).unwrap_or(0);
+    }
+    pid == own
 }
 
 /// What the daemon keeps of a room that asks to be watched, read from the process itself.

@@ -13,9 +13,11 @@ use super::checks::{keep_pictures, stop_orphan, stop_running, TIMED_OUT};
 use super::copies::{last_sign, release, tail};
 use super::judge::evidence;
 use super::landing::{in_the_way, landed, live_edits, unnamed};
+use super::problems;
 use super::real::{given, not_to_match, wants_real, WANT_PHOTO};
 use super::repo::{
-    ago, event, failures, fault_task, find, find_mut, first_in_line, git, git_file, me, new_task, now, quote, repairing, short, waits_for, words_from, Fields, Repo, CONFIG, DAY, ONLY,
+    ago, event, failures, fault_task, find, find_mut, first_in_line, git, git_file, git_fine, me, new_task, now, quote, repairing, research_first, short, waits_for, words_from, Fields, Repo, CONFIG,
+    DAY, ONLY, PAGE,
 };
 use super::setup::{init, protect};
 use super::usage;
@@ -387,7 +389,11 @@ fn waiting_for(book: &Value, task: &Value) -> Result<String> {
         return Ok(String::new());
     }
     let behind = waits.iter().any(|&id| holds(task, "behind", id));
-    let why = if behind && task.is("uses") { format!(" (it needs: {})", short(task.str("uses"), 200)) } else { String::new() };
+    let mut why = if behind && task.is("uses") { task.str("uses") } else { "" };
+    if why.is_empty() && research_first(book, task)?.is_some_and(|id| waits.contains(&id)) {
+        why = "the research on how this project is built";
+    }
+    let why = if why.is_empty() { String::new() } else { format!(" (it needs: {})", short(why, 200)) };
     Ok(format!(" after {}{why}", joined(&waits)))
 }
 
@@ -884,28 +890,89 @@ pub fn show(repo: &Repo, args: &Args) -> Result<()> {
 
 // ---------------------------------------------------------------- repairing the way of working itself
 
+/// A new project: how it is built is settled before any code, when a change still costs nothing.
+fn research() -> String {
+    format!(
+        "Research before any code: how this project is built so that it stays clean and quick when it is large. Go as deep as it needs: a small script gets a few lines and no trial.
+- What it will be when large, going by what the user wants, and how good projects of that kind and size are divided. Look that up, not from memory.
+- Its parts, what each may use of the others, and where new things go, so that a change touches one part and many workers do not meet in the same files.
+- How a small change is built and tested in seconds, also at a hundred times the size: only the changed part, one cache for all copies, a quick build for tests, the optimized one for a release only.
+- Tried, not believed: the two or three best ways as small skeletons in your scratch folder, filled with made-up code to that size, one changed file timed to its test in each. The numbers decide.
+The result is a short {PAGE} with the parts, the rules between them, the chosen way with its numbers, and a line \"Small change: N seconds\". The first code task builds that skeleton with its check, so say so in `done`. Ask the user only what nobody else can decide."
+    )
+}
+
+/// The seconds that the project's own page allows a small change, or 0.
+fn small_change(repo: &Repo) -> Result<f64> {
+    let said = git_fine(repo.caller, &["show", &format!("{}:{PAGE}", repo.main)], &repo.home)?.stdout;
+    let pattern = regex::Regex::new(r"(?im)^\W*small change\D{0,40}?(\d+) *(s|min)").expect("a fixed pattern");
+    Ok(pattern.captures(&String::from_utf8_lossy(&said)).map_or(0.0, |found| {
+        found[1].parse::<f64>().unwrap_or(0.0) * if found[2].eq_ignore_ascii_case("min") { 60.0 } else { 1.0 }
+    }))
+}
+
+/// The seconds from which a check is late. It may cover many files of several tasks, so the page's time for one small change counts twice, never under a minute.
+fn too_slow(repo: &Repo) -> Result<f64> {
+    let said = small_change(repo)?;
+    Ok(if said > 0.0 { (2.0 * said).max(60.0) } else { SLOW_CHECK })
+}
+
+/// The usual seconds of a check that passes, or of a proof, the longer of the two. 0 while fewer than three of each are known.
+fn slowness(book: &Value, kinds: &[&str]) -> f64 {
+    let since = now() - DAY;
+    let usual = |kind: &&str| {
+        let passed: Vec<f64> = book
+            .list("events")
+            .iter()
+            .filter(|each| each.num("at") > since && each.str("kind") == *kind && !each.is("code"))
+            .map(|each| each.num("seconds"))
+            .collect();
+        let mut passed = last(&passed, 5).to_vec();
+        passed.sort_by(f64::total_cmp);
+        if passed.len() >= 3 { passed[passed.len() / 2] } else { 0.0 }
+    };
+    kinds.iter().map(usual).fold(0.0, f64::max)
+}
+
+/// Whether a project's file is no code. A project with any other file has code, also when in doubt.
+fn no_code(files: &str) -> bool {
+    let pattern = regex::Regex::new(r"(^|/)\.|\.(md|rst)$|(^|/)(README|LICEN[CS]E|COPYING|NOTICE)(\.txt)?$").expect("a fixed pattern");
+    files.lines().all(|name| pattern.is_match(name))
+}
+
 /// What is wrong with the way of working, from the record alone: (name, what to do about it).
-fn faults(repo: &Repo, book: &Value) -> Vec<(&'static str, String)> {
+fn faults(repo: &Repo, book: &Value) -> Result<Vec<(&'static str, String)>> {
     let since = now() - DAY;
     let recent: Vec<&Value> = book.list("events").iter().filter(|each| each.num("at") > since).collect();
     let of = |kind: &str| recent.iter().copied().filter(|each| each.str("kind") == kind).collect::<Vec<_>>();
     let checks = of("check");
-    let passed: Vec<f64> = checks.iter().filter(|each| !each.is("code")).map(|each| each.num("seconds")).collect();
-    let mut passed = last(&passed, 5).to_vec();
-    passed.sort_by(f64::total_cmp);
     let all_judged = of("judged");
     let judged = last(&all_judged, 10);
-    let usual = if passed.len() >= 3 { passed[passed.len() / 2] } else { 0.0 };
+    let check = slowness(book, &["check"]);
+    let late = check > too_slow(repo)?;
+    let usual = if late { check } else { slowness(book, &["proof"]) };
     let mut found = Vec::new();
-    if repo.config().check.is_empty() {
+    // Its first code brings the check.
+    if no_code(&git(repo.caller, &["ls-tree", "-r", "--name-only", &repo.main], &repo.home)?) {
+        if !git_fine(repo.caller, &["cat-file", "-e", &format!("{}:{PAGE}", repo.main)], &repo.home)?.status.success() {
+            found.push(("new project", research()));
+        }
+    } else if repo.config().check.is_empty() {
         found.push(("no check", format!("This project has no check, so nothing is tested. Find how it is tested, and put that command in {CONFIG}.")));
     }
     if let Some(first) = of("main fails").last() {
         found.push(("main fails", format!("{} fails its own check, so every worker meets problems they did not cause. First: {}", repo.main, first.text("text"))));
     }
-    if usual > SLOW_CHECK || checks.iter().filter(|each| each.int("code") == TIMED_OUT as i64).count() >= 2 {
-        let long = if usual > 0.0 { format!("The check takes {:.0} minutes", usual / 60.0) } else { "The check runs out of time".into() };
-        found.push(("slow check", format!("{long}, which slows every task. Find the slow part, and test only what {{files}} can affect.")));
+    if late || usual > SLOW_CHECK || checks.iter().filter(|each| each.int("code") == TIMED_OUT as i64).count() >= 2 {
+        let what = if usual == check { "The check" } else { "A proof" };
+        let long = if usual == 0.0 {
+            "The check runs out of time".into()
+        } else if usual < 120.0 {
+            format!("{what} takes {usual:.0} seconds")
+        } else {
+            format!("{what} takes {:.0} minutes", usual / 60.0)
+        };
+        found.push(("slow check", format!("{long}, which slows every task. Find the slow part, and build and test only what {{files}} can affect.")));
     }
     if of("flaky").len() >= 2 {
         found.push(("flaky check", "The check failed and then passed on the same code. Find the test that does this and make it reliable.".into()));
@@ -921,30 +988,45 @@ fn faults(repo: &Repo, book: &Value) -> Vec<(&'static str, String)> {
     if judged.len() >= 6 && judged.iter().filter(|each| !each.is("yes")).count() * 2 > judged.len() {
         found.push(("often rejected", "More than half of the finished work is rejected. Read the issues, and add the rule or proof that would have caught them earlier.".into()));
     }
-    found
+    Ok(found)
 }
 
 /// Turn the worst fault into a task. One at a time, so improving never crowds out the work itself.
 /// A main that fails its own check does not wait its turn, as all work meets that until it is repaired.
-fn improve(repo: &Repo, book: &mut Value) {
+fn improve(repo: &Repo, book: &mut Value) -> Result<()> {
     let flows: Vec<&Value> = tasks(book).iter().filter(|task| task.get("fault").is_some_and(|fault| !fault.is_null() && fault != "daily")).collect();
     let unfinished: Vec<&str> = flows.iter().filter(|task| !finished(task)).map(|task| task.str("fault")).collect();
-    let worst = faults(repo, book).into_iter().find(|(name, _)| {
-        if unfinished.contains(name) || !unfinished.is_empty() && *name != "main fails" {
-            return false;
+    let mut worst = None;
+    for (name, text) in faults(repo, book)? {
+        if unfinished.contains(&name) || !unfinished.is_empty() && name != "main fails" {
+            continue;
         }
-        let last = flows.iter().rev().find(|task| task.str("fault") == *name);
-        if last.is_some_and(|task| task.str("state") == "dropped") || *name == "no check" && repo.unsaved.get() {
-            return false;
+        let last = flows.iter().rev().find(|task| task.str("fault") == name);
+        if last.is_some_and(|task| task.str("state") == "dropped" || name == "new project") || name == "no check" && repo.unsaved.get() {
+            continue;
         }
-        last.is_none_or(|last| {
-            let again = book.list("events").iter().any(|each| each.str("kind") == *name && each.num("at") > last.num("closed"));
-            now() - last.num("closed") >= DAY || again
-        })
-    });
-    if let Some((name, text)) = worst {
-        fault_task(book, name, &text);
+        let slow = if name == "slow check" { slowness(book, &["check", "proof"]) } else { 0.0 };
+        if let Some(last) = last {
+            // It was said once. Again only when it got much slower.
+            if name == "slow check" && slow < 1.5 * last.num("usual").max(too_slow(repo)?) {
+                continue;
+            }
+            let again = book.list("events").iter().any(|each| each.str("kind") == name && each.num("at") > last.num("closed"));
+            if now() - last.num("closed") < DAY && !again {
+                continue;
+            }
+        }
+        worst = Some((name, text, slow));
+        break;
     }
+    match worst {
+        Some(("new project", text, _)) => {
+            new_task(book, &text, "", true, json!({"fault": "new project", "kind": "answer"}));
+        }
+        Some((name, text, slow)) => fault_task(book, name, &text)["usual"] = if slow == 0.0 { 0.into() } else { slow.into() },
+        None => {}
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------- the manager's screen
@@ -954,6 +1036,7 @@ pub fn manage(repo: &Repo, args: &Args) -> Result<()> {
     protect(repo)?;
     let known = usage::left(caller);
     let mut said = Vec::new();
+    let mut lead = String::new();
     let screen = repo.change(|book| {
         let who = me(caller, book);
         let slot = repo.worker_slot();
@@ -978,22 +1061,19 @@ pub fn manage(repo: &Repo, args: &Args) -> Result<()> {
         if own.is_some() || slot.is_some() {
             match &own {
                 Some((id, _)) => said.push(brief(repo, book, find(book, id)?)?),
-                None => said.push("Your task is finished or was given back. Report and stop.".into()),
+                None => said.push("Your task is finished or was given back. Stop.".into()),
             }
             if own.is_some() && slot.is_none() {
                 said.push("\nYou did not start this task, but a helper of yours did? Then all of you share one ID. Say so once: agent task init --shared".into());
             }
             return Ok(None);
         }
+        lead = who.split(':').next().unwrap_or("").to_string();
         book["manager"] = who.into();
         // The hooks know it by these.
         book["sessions"] = json!(["CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID"].iter().map(|name| caller.var(name)).filter(|key| !key.is_empty()).collect::<Vec<_>>());
-        if !book.is("said_open") && !crate::room::walls() {
-            book["said_open"] = true.into();
-            said.push("This computer cannot close off the main checkout and the screen: agents' commands run without those walls.".into());
-        }
         if repo.known.get() {
-            improve(repo, book);
+            improve(repo, book)?;
         }
         let held: Vec<i64> = tasks(book).iter().filter(|task| task.str("state") == "held").map(|task| task.id()).collect();
         for id in held {
@@ -1053,11 +1133,21 @@ pub fn manage(repo: &Repo, args: &Args) -> Result<()> {
     start_daily(repo)?;
     let cut_off = start_builder(repo)?;
     if !cut_off.is_empty() {
-        steps.push(format!("The builder stopped in the middle, and was started again. Tell the user if that happens twice. It said:\n{cut_off}"));
+        steps.push(format!("The builder stopped in the middle, and was started again. It said:\n{cut_off}"));
     }
     let has = |state: &str| states.iter().any(|each| each == state);
     if running.is_empty() && steps.is_empty() && (has("queued") || has("building")) {
         steps.push("Nobody works now, but the builder does. Run this in the background, as it ends when there is something for you: agent task wait".into());
+    }
+    // No work stops because of it.
+    if caller.var_os("AGENT_ID").is_none_or(|id| id.is_empty()) {
+        match problems::step(repo, &lead) {
+            Ok(step) => steps.extend(step),
+            // Also the note of it may fail, as on a full disk.
+            Err(why) => {
+                let _ = problems::crashed(caller, "agent task", &["problems.rs".into(), format!("{:?}", why.kind())]);
+            }
+        }
     }
     let counts: Vec<String> = ["running", "queued", "building", "judging", "open", "asking", "held", "accepted"]
         .iter()
@@ -1237,7 +1327,7 @@ fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result<Vec<String
             ""
         };
         steps.push(format!(
-            "Start a new worker for each task. Its whole message: `Do what this prints: ...`\n     {on}Choose model and effort by how hard this one task is, never by its kind: the cheapest that can do it. Deleting, moving, running, a simple edit: the cheapest, low effort. Normal code: one step up. It failed? First remove the cause: no brief, blocked, too large. Opus and Astra are refused until a middle model failed for real.\n{}{waiting}{lead}\n     (No agents? Run it yourself, and let another judge.)",
+            "Start a new worker for each task. Its whole message: `Do what this prints: ...` Workers and judges only run commands: pass on results, never their words.\n     {on}Choose model and effort by how hard this one task is, never by its kind. Deleting, moving, running, a simple edit: the cheapest, low effort. Normal code: one step up. It failed? First remove the cause. Opus and Astra are refused until a middle model failed for real.\n{}{waiting}{lead}\n     (No agents? Run it yourself, and let another judge.)",
             lines.join("\n")
         ));
     }
@@ -1464,7 +1554,13 @@ fn start_line(task: &mut Value, folder: &str) -> String {
         "{}     Task {id} ({}){}{}{}: {}\n       Do what this prints: cd {folder} && agent task start {id}{}",
         if hard { format!("     Task {id} failed {tries} times. Work out why first: agent task show {id}\n") } else { String::new() },
         kind(task),
-        if task.is("fault") { ", first: all work meets this fault until then" } else { "" },
+        if task.str("fault") == "new project" {
+            ", first: code waits for it"
+        } else if task.is("fault") {
+            ", first: all work meets this fault until then"
+        } else {
+            ""
+        },
         if knows { ". The worker that made it is still there? Send it to that one, as it knows the work" } else { "" },
         if again { ", asked for before, so skip it if already started" } else { "" },
         first_words(task, 80),

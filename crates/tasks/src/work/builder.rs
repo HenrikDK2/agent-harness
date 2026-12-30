@@ -115,6 +115,9 @@ pub fn start_builder(repo: &Repo) -> Result<String> {
         return Ok(String::new());
     }
     let said = fs::read(&log).map_or(String::new(), |text| copies::tail(&String::from_utf8_lossy(&text), 3));
+    if !said.is_empty() {
+        let _ = super::problems::builder_stopped(repo.caller, &repo.home, &log);
+    }
     in_background(repo, "build", &log)?;
     Ok(said)
 }
@@ -218,7 +221,15 @@ pub fn daily(repo: &Repo, _args: &Args) -> Result<()> {
     let command = &config.daily;
     let log = repo.home.join("logs").join("check-daily.log");
     copies::prepare(repo, &path, &repo.main, false)?;
-    let (code, text, _) = checks::run(repo.caller, command, &path, config.timeout_minutes as f64, &log, "daily")?;
+    let mut seen = None;
+    let mut look = |pid| {
+        seen = seen.take().or_else(|| checks::wasting(repo, &path, pid, false));
+        None
+    };
+    let (code, text, _) = checks::run(repo.caller, command, &path, config.timeout_minutes as f64, &log, "daily", Some(&mut look))?;
+    if let Some(why) = seen {
+        checks::repair_optimized(repo, &why)?;
+    }
     let problems = checks::problems(&text, &path);
     let found = checks::firsts(&problems).take(20).collect::<Vec<_>>().join("\n");
     repo.change(|book| {

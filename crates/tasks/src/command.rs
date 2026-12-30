@@ -10,23 +10,7 @@
 //!   setup, results            first use, and the page with pictures
 
 // Until all parts are joined, much here has no caller yet.
-#![allow(dead_code, unused_variables)]
 
-pub mod builder;
-pub mod checks;
-pub mod copies;
-pub mod judge;
-pub mod landing;
-pub mod manager;
-pub mod outlive;
-pub mod real;
-pub mod repo;
-pub mod results;
-pub mod setup;
-pub mod usage;
-pub mod web;
-pub mod worker;
-pub mod workflows;
 
 use serde_json::Value;
 use std::ffi::{OsStr, OsString};
@@ -36,7 +20,8 @@ use std::os::fd::{AsFd, AsRawFd, IntoRawFd, RawFd};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI32, Ordering};
 
-use repo::Repo;
+use crate::repo::Repo;
+use crate::{builder, checks, copies, judge, landing, manager, outlive, problems, real, repo, results, setup, usage, web, worker, workflows};
 
 pub const USAGE: &str = r#"agent task                                 what to do now. Always start here
 agent task add "WISH" ["WISH"...] --as KIND [--brief "MORE"] [--photo URL | --like PICTURE] [--proof "CMD"] [--before ID] [--steps] [--top] [--new]   in the user's words
@@ -47,6 +32,7 @@ agent task proof ID ["CMD"]                show how it is now. Run it after ever
 agent task done ID "WHAT CHANGED" [FILE...] [--others]   check it and put it on main
 agent task judge [ID yes|no "ISSUE"... --checked "WHAT YOU LOOKED AT" --worst "WEAKEST THING IN THE PICTURE"]
 agent task told [ID...]                    you told the user about it
+agent task reported KEY                    you told the user of a problem of the harness
 agent task stuck ID "WHY" [--ended]        give up this try. Your work is kept. --ended: its worker is gone
 agent task ask ID "QUESTION" [--only WHY]  the manager decides. --only: the user must: login, money, publish, delete, files
 agent task tell ID "USER'S WORDS"          an answer, a correction, or "still wrong"
@@ -363,6 +349,7 @@ const COMMANDS: &[Command] = &[
     Command("pause", manager::pause, &["words"], &[]),
     Command("resume", manager::resume, &[], &[]),
     Command("awake", manager::awake, &["key"], &[]),
+    Command("reported", problems::reported, &["key"], &[]),
     Command("goal", manager::goal, &["words?"], &["--reached!"]),
     Command("always", manager::always, &["words?"], &["--drop"]),
     Command("feel", real::feel, &["pictures+"], &[]),
@@ -510,6 +497,13 @@ pub fn main(caller: &Caller, words: &[Vec<u8>]) -> i32 {
     if matches!(words.first().map(String::as_str), Some("-h" | "--help" | "help")) {
         caller.say(USAGE);
         return 0;
+    }
+    let command = words.first().filter(|word| !word.is_empty() && word.chars().all(char::is_alphabetic));
+    problems::note_panics(caller, command.map_or_else(|| "agent task".into(), |word| format!("agent task {word}")));
+    // Only in the build for tests: nothing outside can make the program crash, and what it says of one must be tried.
+    #[cfg(feature = "for-tests")]
+    if words.first().is_some_and(|word| word == caller.var("AGENT_TEST_CRASH")) {
+        panic!("PRIVATEWORD");
     }
     let done = catch_signals().map_err(Error::from).and_then(|()| {
         let (args, action) = parse(&words)?;

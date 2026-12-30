@@ -1,25 +1,25 @@
 //! `find`, `read`, `files` and `outline`: bounded answers, the same whether the daemon or the client makes them.
 
-pub mod files;
-pub mod find;
-pub mod format;
-pub mod gitindex;
-pub mod index;
-pub mod outline;
-pub mod read;
-pub mod search;
-pub mod view;
-pub mod walk;
-
 pub use crate::io::Out;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use view::{Kind, View};
+use crate::view::{Kind, View};
+use crate::{files, find, gitindex, index, outline, read};
 
 pub const MAX_LINES: usize = 400;
 pub const MAX_BYTES: usize = 8000;
 pub const MAX_MATCHES: usize = 100;
 
-pub const USAGE: &str = crate::USAGE;
+/// What the program says of itself. It is here as the lookups, the lowest that print it, need it.
+pub const USAGE: &str = "usage: agent CMD ...
+  files [PATH...] [-u] [-g GLOB]
+  read FILE [A-B] | read FILE:A-B OTHER:C-D
+  find REGEX [PATH...] [-i -F -w -l -u -C N -g GLOB]
+  outline FILE...
+  task                 work without supervision: what to do now
+  usage                what each provider has left, and which one to use now
+  harness guard
+  harness check [DIR]
+  harness doctor";
 
 /// The variables of the caller that a lookup depends on.
 pub const ENV: [&str; 6] = ["HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "LC_ALL", "LC_COLLATE", "LANG"];
