@@ -134,6 +134,9 @@ pub fn repairing(book: &Value, task: &Value) -> bool {
         })
 }
 
+/// Both are about the project's check, which two workers would change at once, so they are one repair.
+const CHECK_FAULTS: [&str; 2] = ["slow check", "optimized check"];
+
 /// The open task that repairs this fault in the way of working, made or reopened when there is none.
 pub fn fault_task<'a>(book: &'a mut Value, name: &str, text: &str) -> &'a mut Value {
     let mut text = text.to_string();
@@ -144,6 +147,18 @@ pub fn fault_task<'a>(book: &'a mut Value, name: &str, text: &str) -> &'a mut Va
                  by themselves, one cache for all copies, a quick linker, no optimizing, tools started once. Its proof: the time of the same small change, before and after.";
     }
     let text = text.as_str();
+    let other = book.list("tasks").iter().position(|task| {
+        let fault = task.str("fault");
+        CHECK_FAULTS.contains(&name) && CHECK_FAULTS.contains(&fault) && fault != name && !matches!(task.str("state"), "accepted" | "dropped")
+    });
+    if let Some(at) = other {
+        let task = &mut book["tasks"][at];
+        if !task.strs("also").contains(&name) {
+            task.list_mut("also").push(name.into());
+            task.list_mut("words").push(format!("Also in this check: {text}").into());
+        }
+        return task;
+    }
     let Some(at) = book.list("tasks").iter().rposition(|task| task.str("fault") == name) else {
         let words = format!("Fix the way of working: {text}\nChange the cause, not the symptom. Never loosen a check to get past it. Is `agent` itself at fault? Then ask the user.");
         return new_task(book, &words, "", true, json!({"fault": name}));
@@ -163,7 +178,7 @@ pub fn fault_task<'a>(book: &'a mut Value, name: &str, text: &str) -> &'a mut Va
     }
     // A new round. What proved the last one says nothing about this one.
     merge(task, json!({"state": "open", "added": now(), "told": false, "judged": 0, "proof": "", "before": null, "after": null, "landed": [], "tries": tries,
-        "issues": [], "still": [], "changed_proof": [], "message": "", "restarted": 0, "looked": null}));
+        "issues": [], "still": [], "changed_proof": [], "message": "", "restarted": 0, "looked": null, "also": []}));
     let id = task.id();
     first_in_line(book, id);
     &mut book["tasks"][0]

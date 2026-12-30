@@ -113,7 +113,7 @@ class AgentCliTests(unittest.TestCase):
             (self.dir / name).write_text("needle\n")
         said = run_agent("files", cwd=self.dir).stdout
         self.assertEqual(said, "top.txt\nz.txt\na/\n  one.txt\n  two.txt\na/b/\n  three.txt\n")
-        self.assertEqual(run_agent("read", "./a/one.txt", cwd=self.dir).stdout, "@ a/one.txt\n1: needle\n")
+        self.assertEqual(run_agent("read", "./a/one.txt:1", cwd=self.dir).stdout, "@ a/one.txt\n1: needle\n")  # A whole file alone has no head.
         self.assertNotIn("./", run_agent("find", "needle", cwd=self.dir).stdout)
 
     def test_files_cut_off_counts_files_and_names_no_empty_folder(self):

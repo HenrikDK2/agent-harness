@@ -496,7 +496,7 @@ pub fn run(args: &[Vec<u8>], asker: i32) -> i32 {
 /// `agent task WORDS`, for this caller.
 pub fn main(caller: &Caller, words: &[Vec<u8>]) -> i32 {
     let words: Vec<String> = words.iter().map(|word| repo::decode(word)).collect();
-    if matches!(words.first().map(String::as_str), Some("-h" | "--help" | "help")) {
+    if matches!(words.first().map(String::as_str), Some("-h" | "--help")) {
         caller.say(USAGE);
         return 0;
     }

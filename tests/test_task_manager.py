@@ -12,9 +12,7 @@ import time
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib/task"))
 from task_case import AGENT, TaskCase
-import repo
 
 
 class Manager(TaskCase):
@@ -162,11 +160,19 @@ class Manager(TaskCase):
         self.task(who="lead")
         self.took(700)
         (step,) = self.repairs()
+        tools = self.repo.parent / "tools"
+        self.write("cargo", "#!/bin/sh\nsleep 3\n", tools)
+        (tools / "cargo").chmod(0o755)
+        self.env["PATH"] = f"{tools}:{self.env['PATH']}"
+        self.write(".agent.toml", f'check = "{self.check}"\ndaily = "cargo build --release"\n')
+        self.git("commit", "-qam", "an optimized daily check")
         for _ in range(2):
-            self.book(lambda book: repo.fault_task(book, "optimized check", "It builds optimized."))
+            self.book(lambda book: book.update(daily=0))
+            self.task("daily")
         faults = [task for task in self.book()["tasks"] if task.get("fault")]
         self.assertEqual([task["id"] for task in faults], [step["id"]])
-        self.assertEqual(faults[0]["words"][1:], ["Also in this check: It builds optimized."])
+        (also,) = faults[0]["words"][1:]
+        self.assertTrue(also.startswith("Also in this check: The check or the daily check makes an optimized build"), also)
 
     def test_no_quick_build_step_where_testing_takes_long(self):
         self.task(who="lead")  # The list of tasks is there from here on.

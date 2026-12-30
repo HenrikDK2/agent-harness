@@ -113,12 +113,17 @@ pub fn take_proof(repo: &Repo, task: &Value, cwd: &Path, label: &str, again: boo
     let own = task.is("slot") && cwd == repo.slot(task.text("slot"));
     let began = repo::now();
     let unseen: HashSet<String> = copies::ignored(caller, cwd)?.into_iter().collect();
-    let proof = || {
+    let mut stopped = false;
+    let mut proof = || {
         let timeout = repo.config().timeout_minutes as f64;
         let minutes = if cut > 0.0 { timeout.min(cut / 60.0) } else { timeout };
         let log = repo.home.join("logs").join(format!("{name}.log"));
         // A repair of the check may have to run it all.
-        let mut watch = |pid| wasting(repo, cwd, pid, !task.is("fault"));
+        let mut watch = |pid| {
+            let why = wasting(repo, cwd, pid, !task.is("fault"));
+            stopped |= why.is_some();
+            why
+        };
         run(caller, task.str("proof"), cwd, minutes, &log, id, Some(&mut watch))
     };
     let (code, text, seconds) = if own { remember_made(repo, task, cwd, &before, proof)? } else { proof()? };
@@ -144,7 +149,7 @@ pub fn take_proof(repo: &Repo, task: &Value, cwd: &Path, label: &str, again: boo
         }
     }
     // A measurement takes long on purpose.
-    if cut == 0.0 && code != TIMED_OUT && !CANNOT_RUN.contains(&code) && task.str("kind") != "speed" {
+    if cut == 0.0 && !stopped && code != TIMED_OUT && !CANNOT_RUN.contains(&code) && task.str("kind") != "speed" {
         repo.change(|book| {
             repo::event(book, "proof", json!({"seconds": seconds}));
             Ok(())

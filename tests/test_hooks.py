@@ -49,6 +49,8 @@ class Hooks(unittest.TestCase):
         folder.mkdir()
         git = {f"GIT_{who}_{what}": "t@t" for who in ("AUTHOR", "COMMITTER") for what in ("NAME", "EMAIL")}
         self.env = {**{name: value for name, value in self.env.items() if not name.startswith(("T3CODE", "CLAUDE", "CODEX_THREAD"))}, **git, "CLAUDE_CODE_SESSION_ID": "lead"}
+        # No daemon and no notes of the user's session: the one that runs there may be of another build.
+        self.env.update(XDG_RUNTIME_DIR="", XDG_CACHE_HOME=str(self.home / "cache"))
         (folder / ".agent.toml").write_text('check = "true"\nworkers = 2\n')
 
         def run(*command):
