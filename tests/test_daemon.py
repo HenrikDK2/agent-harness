@@ -13,6 +13,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 AGENT = str(Path(__file__).resolve().parent.parent / "bin/agent")
@@ -464,6 +465,121 @@ class Remembered(unittest.TestCase):
         (copy / "6.txt").write_text("needle\n")
         self.assertIn("@ 6.txt\n", self.run_in(copy, "find", "needle"))
         self.assertNotIn("@ 6.txt\n", self.run_in(self.folder, "find", "needle"))
+
+    def rewritten(self, file, text):
+        """Written in place, with the same size, and the time of the last write put back."""
+        was = file.stat()
+        self.assertEqual(was.st_size, len(text))
+        file.write_text(text)
+        os.utime(file, ns=(was.st_atime_ns, was.st_mtime_ns))
+
+    def test_a_file_whose_time_was_put_back_is_not_taken_for_what_git_recorded(self):
+        first, second = self.folder.parent / "first", self.folder.parent / "second"
+        for folder in (first, second):
+            folder.mkdir()
+            for n in range(100):  # Enough that filters are made and used.
+                (folder / f"{n}.txt").write_text(f"file {n} nothing\n")
+                os.utime(folder / f"{n}.txt", (1_600_000_000, 1_600_000_000))
+            for words in (["init", "-q"], ["add", "-A"]):
+                subprocess.run(["git", *words], cwd=folder, env=self.env, check=True, capture_output=True)
+        self.rewritten(second / "7.txt", "file 7 needles\n")
+        for _ in range(2):
+            self.assertNotIn("@ ", self.run_in(first, "find", "needle"))
+        for _ in range(2):
+            self.assertIn("@ 7.txt\n", self.run_in(second, "find", "needle"))
+        self.assertNotIn("@ ", self.run_in(first, "find", "needle"))
+
+    def test_a_rule_whose_time_was_put_back_is_read_again(self):
+        for name in ("one.txt", "two.txt"):
+            (self.folder / name).write_text("needle\n")
+        home = Path(self.env["HOME"])
+        named = {name: home / name for name in ("one.rules", "two.rules")}
+        for name, file in named.items():
+            file.write_text(name.replace("rules", "txt") + "\n")
+        rules = [self.folder / ".git/info/exclude", self.folder / ".gitignore", self.folder / ".ignore", self.folder.parent / ".ignore", home / ".config/git/ignore"]
+        for file in [*rules, home / ".gitconfig"]:
+            line = "[core]\n\texcludesfile = ~/{}.rules\n" if file.name == ".gitconfig" else "{}.txt\n"
+            with self.subTest(file):
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_text(line.format("one"))
+                self.check("two.txt")
+                self.check("two.txt")
+                self.rewritten(file, line.format("two"))
+                self.check("one.txt")
+            file.unlink(missing_ok=True)
+        self.check("one.txt", "two.txt")
+
+    def test_rules_that_only_the_tree_leads_to_are_read_again(self):
+        home = Path(self.env["HOME"])
+        rules = {"inner": self.folder / "inner/.git/info/exclude", "linked": home / "linked.rules"}
+        for name, file in rules.items():
+            (self.folder / name).mkdir()
+            for each in ("one.txt", "two.txt"):
+                (self.folder / name / each).write_text("needle\n")
+        subprocess.run(["git", "init", "-q", "inner"], cwd=self.folder, env=self.env, check=True)
+        (self.folder / "linked/.gitignore").symlink_to(rules["linked"])
+        every = {f"{name}/{each}.txt" for name in rules for each in ("one", "two")}
+        for _ in range(2):
+            self.check(*every)
+        for name, file in rules.items():
+            with self.subTest(name):
+                file.write_text("one.txt\n")
+                for _ in range(2):
+                    self.check(*every - {f"{name}/one.txt"})
+                self.rewritten(file, "two.txt\n")
+                for _ in range(2):
+                    self.check(*every - {f"{name}/two.txt"})
+                file.write_text("")
+                self.check(*every)
+
+    def test_folders_that_left_the_project_are_not_watched_any_more(self):
+        self.check()
+        daemon = self.pid()
+
+        def watched():
+            files = [Path(f"/proc/{daemon}/fdinfo/{each.name}") for each in Path(f"/proc/{daemon}/fd").iterdir() if os.readlink(each) == "anon_inode:inotify"]
+            return sum(file.read_text().count("inotify wd:") for file in files)
+
+        away = self.folder.parent / "away"
+        away.mkdir()
+        self.check()
+        before = watched()
+        self.assertGreater(before, 0)
+        for turn in range(5):
+            for n in range(20):
+                (self.folder / f"tree/{n}").mkdir(parents=True)
+            (self.folder / "tree/7/in.txt").write_text("needle\n")
+            self.check("tree/7/in.txt")
+            self.assertGreaterEqual(watched(), before + 21)
+            (self.folder / "tree").rename(away / str(turn))
+            self.check()
+            self.assertEqual(watched(), before, f"turn {turn}")
+        (away / "3").rename(self.folder / "back")  # It is watched again where it comes back.
+        self.check("back/7/in.txt")
+        (self.folder / "back/8/new.txt").write_text("needle\n")
+        self.check("back/7/in.txt", "back/8/new.txt")
+
+    def test_many_changed_folders_take_no_longer_than_reading_all_anew(self):
+        many = [self.folder / f"{n // 100}/{n % 100}" for n in range(14_000)]
+        for folder in many:
+            folder.mkdir(parents=True)
+        self.check()
+        clock = ~self.pid() << 3 | 2  # The processor time of that process, whatever else runs.
+
+        def taken(change):
+            change()
+            before = time.clock_gettime_ns(clock)
+            self.run_in(self.folder, "find", "needle")
+            return time.clock_gettime_ns(clock) - before
+
+        # Every second folder has one more file; then a rule changes, and nothing of the tree is taken over.
+        some = min(taken(lambda: [(folder / f"new{turn}.txt").touch() for folder in many[::2]]) for turn in range(2))
+        whole = min(taken(lambda: (self.folder / ".gitignore").write_text(f"none{turn}\n")) for turn in range(2))
+        self.assertLess(some, 1.2 * whole, f"{some / 1e6:.0f} ms, all anew {whole / 1e6:.0f} ms")
+
+    def pid(self):
+        line = next(line for line in Path(f"/proc/self/fdinfo/{self.daemon()}").read_text().splitlines() if line.startswith("Pid:"))
+        return int(line.split()[1])
 
     def test_callers_with_mounts_of_their_own_see_their_own_files(self):
         put = lambda name, text: (self.folder / name).parent.mkdir(exist_ok=True) or (self.folder / name).write_text(text)

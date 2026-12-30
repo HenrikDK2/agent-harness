@@ -4,7 +4,7 @@
 
 use super::search::{Filter, Matcher};
 use super::view::{self, join, Kind, Mounts, Theirs, View};
-use super::walk::{self, Rules, Tree, Walk, CLOSED, NAMES_OF_RULES};
+use super::walk::{self, Changed, Rules, Tree, Walk, CLOSED, NAMES_OF_RULES};
 use super::{gitindex, Env};
 use ignore::overrides::Override;
 use std::collections::{HashMap, HashSet};
@@ -42,7 +42,7 @@ struct Slot {
 }
 
 /// The state of the rule files outside the tree: these are looked at, as they are few.
-type Stamp = Vec<Option<(u64, u64, (i64, i64))>>;
+type Stamp = Vec<Option<view::Stamp>>;
 
 #[derive(Default)]
 struct State {
@@ -252,7 +252,7 @@ impl Filters<'_> {
 }
 
 fn stamp(view: &View, files: &[Vec<u8>]) -> Stamp {
-    files.iter().map(|file| view.meta(file).map(|found| (found.ino, found.size, found.mtime))).collect()
+    files.iter().map(|file| view.meta(file).map(|found| found.stamp())).collect()
 }
 
 /// Rule files that no watch covers: those above the project, git's own, and the global ones.
@@ -264,16 +264,33 @@ fn outside(view: &View, env: &Env, top: &[u8]) -> Vec<Vec<u8>> {
         folder.truncate(cut.max(1));
         files.extend(NAMES_OF_RULES[..2].iter().map(|name| join(&folder, name)));
     }
-    if let Some((_, git)) = gitindex::checkout(view, top) {
-        files.push(join(&git, b"info/exclude"));
-        if let Some(common) = view.read(&join(&git, b"commondir")) {
-            files.push(join(&join(&git, common.trim_ascii()), b"info/exclude"));
-        }
-    }
+    excludes(view, top, &mut files);
     files.extend(walk::global_file(view, env));
     if let Some(home) = env.get("HOME") {
         files.push(join(home, b".gitconfig"));
         files.push(join(home, b".config/git/config"));
+    }
+    files
+}
+
+fn excludes(view: &View, top: &[u8], files: &mut Vec<Vec<u8>>) {
+    let Some((_, git)) = gitindex::checkout(view, top) else { return };
+    files.push(join(&git, b"info/exclude"));
+    if let Some(common) = view.read(&join(&git, b"commondir")) {
+        files.push(join(&join(&git, common.trim_ascii()), b"info/exclude"));
+    }
+}
+
+/// Those that only the tree tells of: git's own of the repositories in it, and what links with the name of a rule file lead to.
+fn led_to(view: &View, top: &[u8], tree: &Tree) -> Vec<Vec<u8>> {
+    let mut files = Vec::new();
+    for (node, found) in tree.nodes.iter().enumerate().skip(1) {
+        let name = tree.name(node);
+        if name == b".git" && found.parent != 0 {
+            excludes(view, &join(top, &tree.path(found.parent as usize)), &mut files);
+        } else if found.kind == Some(Kind::Link) && NAMES_OF_RULES.contains(&name) {
+            files.push(join(top, &tree.path(node)));
+        }
     }
     files
 }
@@ -307,7 +324,7 @@ impl Index {
                 if mask & libc::IN_Q_OVERFLOW != 0 {
                     // Something was lost: nothing remembered is certain.
                     inner.projects.clear();
-                    inner.watches.clear();
+                    self.forget_watches(inner);
                     inner.held.clear();
                 } else {
                     self.apply(inner, Event { watch, mask, name });
@@ -403,10 +420,11 @@ impl Index {
         self.reading.fetch_add(1, Ordering::SeqCst);
         let changed = std::mem::take(&mut state.changed);
         let below = std::mem::take(&mut state.changed_below);
-        let outside = outside(view, env, top);
-        let stamp = stamp(view, &outside);
         let old = state.tree.take();
-        let folders = changed.iter().map(|path| path[..path.iter().rposition(|&c| c == b'/').unwrap_or(0)].to_vec()).collect();
+        let led = old.as_ref().map(|old| led_to(view, top, old)).unwrap_or_default();
+        let outside = [outside(view, env, top), led.clone()].concat();
+        let stamp = stamp(view, &outside);
+        let folders = Changed::of(changed.iter().map(|path| walk::parent(path)));
         let before = old.as_deref().filter(|_| !state.stale && state.outside == outside && state.stamp == stamp).map(|old| (old, &folders));
         (state.stale, state.outside, state.stamp) = (false, outside, stamp);
         let watched = std::mem::take(&mut state.watches);
@@ -433,6 +451,9 @@ impl Index {
         let tree = walk::walk(view, top, &mut rules, &Walk { no_ignore: false, only: None, before }, Some(&mut watch));
         unsure |= !tree.failed.is_empty() || tree.nodes.len() > MOST_NODES;
 
+        // Files that this tree is the first to tell of were not looked at before they were read: the next call reads it again.
+        state.stale = led_to(view, top, &tree) != led;
+
         // What was known of each file and has not changed is kept.
         let mut slots: Vec<Slot> = (0..tree.nodes.len()).map(|_| Slot::default()).collect();
         match old {
@@ -452,11 +473,19 @@ impl Index {
         drop(state);
 
         let mut inner = lock(&self.inner);
+        // Folders that are no longer in the tree, as they were moved out of it. If another project is just taking up such
+        // a watch, the kernel says that it ended, and that project is read again.
+        let still: HashSet<i32> = watches.values().copied().collect();
+        for watch in watched.into_values().filter(|watch| !still.contains(watch)) {
+            self.forget(&mut inner, watch, |other| other.generation < generation && std::ptr::eq(other.project.as_ptr(), Arc::as_ptr(project)));
+        }
         for (node, watch) in watches {
             let held = inner.watches.entry(watch).or_default();
             held.retain(|other| other.project.upgrade().is_some_and(|other| !Arc::ptr_eq(&other, project)));
             held.push(Watched { project: Arc::downgrade(project), node, generation });
         }
+        // A file written since and read by another search may have a filter that is no longer that of its content in git.
+        self.hear(&mut inner);
         let filters: Vec<(usize, Arc<Filter>)> = blobs.iter().filter_map(|(node, blob)| Some((*node, inner.blobs.get(blob)?.upgrade()?))).collect();
         {
             let mut state = write(&project.state);
@@ -511,14 +540,19 @@ impl Index {
     }
 
     fn forget_watches(&self, inner: &mut Inner) {
-        let Some(inotify) = &self.inotify else { return };
-        inner.watches.retain(|&watch, held| {
-            held.retain(|other| other.project.strong_count() > 0);
-            if held.is_empty() {
-                unsafe { libc::inotify_rm_watch(inotify.as_raw_fd(), watch) };
-            }
-            !held.is_empty()
-        });
+        for watch in inner.watches.keys().copied().collect::<Vec<i32>>() {
+            self.forget(inner, watch, |_| false);
+        }
+    }
+
+    /// Ends a watch when all that hold it are `gone`, or their projects are.
+    fn forget(&self, inner: &mut Inner, watch: i32, gone: impl Fn(&Watched) -> bool) {
+        let (Some(inotify), Some(held)) = (&self.inotify, inner.watches.get_mut(&watch)) else { return };
+        held.retain(|other| other.project.strong_count() > 0 && !gone(other));
+        if held.is_empty() {
+            inner.watches.remove(&watch);
+            unsafe { libc::inotify_rm_watch(inotify.as_raw_fd(), watch) };
+        }
     }
 }
 
@@ -544,12 +578,13 @@ fn as_recorded(view: &View, top: &[u8], tree: &Tree, slots: &mut [Slot]) {
     let (Some(data), Some(written)) = (view.read(&index), view.meta(&index)) else { return };
     gitindex::entries(&data, |entry| {
         let Some(node) = tree.find(entry.path) else { return };
-        // One written in the same moment as the index may have changed since, unseen by its time.
-        if (entry.mtime.0 as i64, entry.mtime.1 as i64) >= written.mtime {
+        // One changed in the same moment as the index was written may have changed since, unseen by its times.
+        let latest = entry.mtime.max(entry.ctime);
+        if (latest.0 as i64, latest.1 as i64) >= written.mtime {
             return;
         }
         let Some(found) = view.link_meta(&join(top, entry.path)) else { return };
-        if found.kind == Kind::File && found.size as u32 == entry.size && found.ino as u32 == entry.ino && (found.mtime.0 as u32, found.mtime.1 as u32) == entry.mtime {
+        if entry.is(&found) {
             slots[node].blob = Some(entry.id);
         }
     });

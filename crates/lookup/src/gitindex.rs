@@ -1,6 +1,6 @@
 //! Git's index, read as it stands: the tracked files of a checkout, and for each what was seen of it when it was added.
 
-use super::view::{join, View};
+use super::view::{join, Kind, Meta, View};
 
 pub struct Entry<'a> {
     /// From the top of the checkout.
@@ -8,7 +8,16 @@ pub struct Entry<'a> {
     pub id: [u8; 20],
     pub size: u32,
     pub mtime: (u32, u32),
+    pub ctime: (u32, u32),
     pub ino: u32,
+}
+
+impl Entry<'_> {
+    /// Whether the file is still as git saw it. Git keeps the lower half of each number.
+    pub fn is(&self, found: &Meta) -> bool {
+        let half = |(seconds, nanos): (i64, i64)| (seconds as u32, nanos as u32);
+        found.kind == Kind::File && (found.size as u32, found.ino as u32, half(found.mtime), half(found.ctime)) == (self.size, self.ino, self.mtime, self.ctime)
+    }
 }
 
 /// The top of the checkout that holds this folder, and the folder of its git files. Paths are the caller's.
@@ -17,7 +26,7 @@ pub fn checkout(view: &View, folder: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
     loop {
         let dot = join(&top, b".git");
         if let Some(found) = view.meta(&dot) {
-            if found.kind == super::view::Kind::Folder {
+            if found.kind == Kind::Folder {
                 return Some((top, dot));
             }
             let text = view.read(&dot)?;
@@ -55,7 +64,8 @@ pub fn entries(data: &[u8], mut each: impl FnMut(Entry)) {
         let flags = u16::from_be_bytes([data[at + 60], data[at + 61]]);
         let mut id = [0; 20];
         id.copy_from_slice(&data[at + 40..at + 60]);
-        let (seconds, nanos, ino, size) = (number(data, at + 8), number(data, at + 12), number(data, at + 20), number(data, at + 36));
+        let (ctime, mtime) = ((number(data, at), number(data, at + 4)), (number(data, at + 8), number(data, at + 12)));
+        let (ino, size) = (number(data, at + 20), number(data, at + 36));
         at += if flags & 0x4000 != 0 { 64 } else { 62 };
         let strip = if version == 4 {
             let mut byte = data[at];
@@ -82,7 +92,7 @@ pub fn entries(data: &[u8], mut each: impl FnMut(Entry)) {
             at = start + (at - start - 1) / 8 * 8 + 8;
         }
         // Links and submodules too, as `git ls-files` lists them.
-        each(Entry { path: &before, id, size, mtime: (seconds, nanos), ino });
+        each(Entry { path: &before, id, size, mtime, ctime, ino });
     }
 }
 

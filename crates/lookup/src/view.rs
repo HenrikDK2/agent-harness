@@ -125,7 +125,20 @@ pub struct Meta {
     pub dev: u64,
     pub ino: u64,
     pub size: u64,
+    /// When it was last written, which can be set back at will.
     pub mtime: (i64, i64),
+    /// When anything of it last changed, its times too. The kernel alone sets this one.
+    pub ctime: (i64, i64),
+}
+
+/// What a file is known by: as long as it stays the same, so does the file.
+pub type Stamp = (u64, u64, u64, (i64, i64), (i64, i64));
+
+impl Meta {
+    /// Everything kept that hangs on a file is kept under this, so that none forgets a part of it.
+    pub fn stamp(&self) -> Stamp {
+        (self.dev, self.ino, self.size, self.mtime, self.ctime)
+    }
 }
 
 fn meta(found: &libc::stat) -> Meta {
@@ -135,7 +148,7 @@ fn meta(found: &libc::stat) -> Meta {
         libc::S_IFLNK => Kind::Link,
         _ => Kind::Other,
     };
-    Meta { kind, dev: found.st_dev as u64, ino: found.st_ino as u64, size: found.st_size as u64, mtime: (found.st_mtime as i64, found.st_mtime_nsec as i64) }
+    Meta { kind, dev: found.st_dev as u64, ino: found.st_ino as u64, size: found.st_size as u64, mtime: (found.st_mtime as i64, found.st_mtime_nsec as i64), ctime: (found.st_ctime as i64, found.st_ctime_nsec as i64) }
 }
 
 pub fn join(folder: &[u8], name: &[u8]) -> Vec<u8> {

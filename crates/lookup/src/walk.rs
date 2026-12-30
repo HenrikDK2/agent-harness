@@ -253,7 +253,34 @@ pub struct Walk<'a> {
     /// Look only into folders that would be searched; without it (a tree to remember), into every folder that no rule ignores.
     pub only: Option<(&'a Override, bool, &'a [u8])>,
     /// The tree as it was, by the same rules, and the folders whose names changed since. Only those are read again.
-    pub before: Option<(&'a Tree, &'a HashSet<Vec<u8>>)>,
+    pub before: Option<(&'a Tree, &'a Changed<'a>)>,
+}
+
+/// The folder that holds this path, both from the walk's root.
+pub fn parent(path: &[u8]) -> &[u8] {
+    &path[..path.iter().rposition(|&c| c == b'/').unwrap_or(0)]
+}
+
+/// Folders that are read again, and all those above them: found once, as each folder of the tree asks for them.
+pub struct Changed<'a> {
+    folders: HashSet<&'a [u8]>,
+    above: HashSet<&'a [u8]>,
+}
+
+impl<'a> Changed<'a> {
+    pub fn of(folders: impl Iterator<Item = &'a [u8]>) -> Changed<'a> {
+        let folders: HashSet<&[u8]> = folders.collect();
+        let mut above = HashSet::new();
+        for mut folder in folders.iter().copied() {
+            while !folder.is_empty() {
+                folder = parent(folder);
+                if !above.insert(folder) {
+                    break;
+                }
+            }
+        }
+        Changed { folders, above }
+    }
 }
 
 /// Told of every folder before its names are read, so that nothing can change unseen in between. One that is not read
@@ -289,13 +316,13 @@ fn folder(view: &View, top: &[u8], rules: &mut Rules, how: &Walk, tree: &mut Tre
     let first = tree.nodes.len();
     let levels = rules.levels.len();
     let known = how.before.zip(was);
-    match known.filter(|((_, changed), _)| !changed.contains(path.as_slice())) {
+    match known.filter(|((_, changed), _)| !changed.folders.contains(path.as_slice())) {
         Some(((before, changed), was)) => {
             if let Some(watch) = watch {
                 watch(Err(was), at);
             }
             // The rules here are needed only where a folder below is read again.
-            if changed.iter().any(|each| path.is_empty() || each.strip_prefix(path.as_slice()).is_some_and(|rest| rest.starts_with(b"/"))) {
+            if changed.above.contains(path.as_slice()) {
                 rules.levels.push(Level::below(view, top, path, |name| before.child(was, name).is_some(), rules.git));
             }
             for child in before.children(was) {
