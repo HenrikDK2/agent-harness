@@ -26,8 +26,8 @@ class Said(unittest.TestCase):
     def write(self, text, thread="t1"):
         return self.agent("said", given=json.dumps({"hook_event_name": "UserPromptSubmit", "session_id": thread, "prompt": text}))
 
-    def stop(self, thread="t1", again=False):
-        said = self.agent("said", given=json.dumps({"hook_event_name": "Stop", "session_id": thread, "stop_hook_active": again}))
+    def stop(self, thread="t1", again=False, reply=""):
+        said = self.agent("said", given=json.dumps({"hook_event_name": "Stop", "session_id": thread, "stop_hook_active": again, "last_assistant_message": reply}))
         return json.loads(said)["reason"] if said else ""
 
     def test_an_older_message_is_not_forgotten(self):
@@ -40,14 +40,16 @@ class Said(unittest.TestCase):
         self.assertEqual(self.stop(), "")  # Not at every turn.
         self.write("And push it")
         self.assertIn("1. Fix the head", self.stop())
-        self.agent("said", "t1", "1", "done", code=1)
-        self.assertIn("Still open", self.agent("said", "t1", "1", "The head matches the picture from all sides"))
-        self.assertNotIn("Fix the head", self.write("Thanks"))
-        self.assertIn("no open message 9", self.agent("said", "t1", "9", "it is all there now", code=1))
+        self.stop(again=True, reply="1 done: yes\n2 open: still slow, the profile runs")
+        self.assertIn("1. Fix the head", self.write("Well?"))  # That says nothing.
+        self.stop(reply="All good.\n- **1 done:** the head matches the picture from all sides\n2 open: still slow, the profile runs")
+        said = self.write("Thanks")
+        self.assertTrue("Fix the head" not in said and "2. Also the tests are slow" in said)
 
     def test_programs_and_other_threads_do_not_count(self):
         self.write("One")
         self.write("Do what this prints: cd x && agent task start 1")
+        self.write("[T3 Code: the agent in T3 thread x sent this message, not the user.]\n\nMake a list")
         self.write("Delegated task finished. Read the result with task_status")
         self.write("Two", "other")
         self.assertEqual(self.stop(), "")

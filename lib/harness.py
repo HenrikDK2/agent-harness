@@ -12,7 +12,7 @@ commands:
   agent harness check [DIR]
   agent harness doctor
   agent harness hooks [codex]                               put the hooks into Claude Code, and with `codex` into Codex too
-  agent harness said THREAD NUMBER "WHAT IS THERE NOW"   a message of the user is finished
+  agent harness said                                    called by those hooks: keeps what the user wrote
 """
 
 _GUARD_FIND_CMDS = frozenset({"grep", "egrep", "fgrep", "rg", "ag", "ack"})
@@ -240,7 +240,7 @@ def main(argv=None):
     if cmd in ("said", "hooks"):
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
         import said
-        return said.install(os.path.join(_harness_root(), "bin/agent") if "here" in rest else "agent", "codex" in rest) if cmd == "hooks" else said.main(rest)
+        return said.install(os.path.join(_harness_root(), "bin/agent") if "here" in rest else "agent", "codex" in rest) if cmd == "hooks" else said.main()
     print(f"agent harness: unknown command: {cmd}", file=sys.stderr)
     print(USAGE, end="", file=sys.stderr)
     return 2

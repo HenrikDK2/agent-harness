@@ -14,7 +14,7 @@ import time
 HOME = Path.home() / ".local/state/agent-harness/said"
 MOST, LONGEST, ASK_AGAIN = 30, 1500, 20 * 60
 # Written by programs, not by the user.
-NOT_SAID = re.compile(r"\s*(Do what this prints|Delegated task finished|<task-notification|\[SYSTEM NOTIFICATION|You cannot stop yet|This session is being continued)")
+NOT_SAID = re.compile(r"\s*(\[T3 Code: the agent in|Do what this prints|Delegated task finished|<task-notification|\[SYSTEM NOTIFICATION|You cannot stop yet|This session is being continued)")
 
 
 @contextlib.contextmanager
@@ -35,11 +35,6 @@ def listed(items):
     return "\n".join(f"  {each['n']}. " + each["text"].replace("\n", "\n     ") for each in items)
 
 
-def how(key):
-    return (f'Finished ALL of one, as it was asked and not a simpler version? Say what is there now: agent harness said {key} NUMBER "WHAT IS THERE NOW"\n'
-            "It is a task in `agent task` now, or it only was a question that you answered? Then say that there.")
-
-
 def heard(key, text):
     """A new message. What is still open from before goes with it."""
     if not text.strip() or NOT_SAID.match(text):
@@ -50,45 +45,33 @@ def heard(key, text):
         book["open"] = [*older, {"n": book["last"], "at": time.time(), "text": text.strip()[:LONGEST]}][-MOST:]
     if not older:
         return ""
-    return f"The user wrote this earlier, and nobody said yet that it is finished. The new message replaces none of it and is no reason to drop what you are doing. One job at a time: finish the one you are on completely, then the next, the oldest first. Only a question, a stop, or a correction of that very job goes first:\n{listed(older)}\n{how(key)}"
+    return f"The user wrote this earlier, and nobody said yet that it is finished. The new message replaces none of it and is no reason to drop what you are doing. One job at a time: finish the one you are on completely, then the next, the oldest first. Only a question, a stop, or a correction of that very job goes first:\n{listed(older)}"
 
 
-def stopping(key, again):
-    """Why this agent cannot stop yet. A single message is what it just worked on. Asked once, it may stop, or nobody could wait for anything."""
+def stopping(key, again, reply):
+    """Why this agent cannot stop yet. A single message is what it just worked on. Asked once, it may stop, or nobody could wait for anything.
+    What it answers in its own words closes a message, as a command for that was not run by those who need it most."""
     with thread(key) as book:
+        done = {number for number, what in re.findall(r"(?im)^\W*(\d+)\W+done\W+(.+)", reply or "") if len(what.split()) > 2}
+        if book["asked_for"]:  # It has seen the numbers.
+            book["open"] = [each for each in book["open"] if str(each["n"]) not in done]
         if again or len(book["open"]) < 2 or book["asked_for"] == book["last"] and time.time() - book["asked"] < ASK_AGAIN:
             return ""
         book.update(asked=time.time(), asked_for=book["last"])
-        return (f"You cannot stop yet. The user wrote all of this, and nobody said that it is finished:\n{listed(book['open'])}\n"
-                f"One job at a time, the oldest first: hold what you did against every word of it. Something missing? Do that now, and only then look at the next. {how(key)}\n"
-                "Does one wait for the user or for something that still runs? Leave it open and stop: you are asked again later.")
+        return (f"You cannot stop yet. The user had this check put in, because agents forget what was asked before. The user wrote all of this, and nobody said that it is finished:\n{listed(book['open'])}\n"
+                "One job at a time, the oldest first: hold what you did against every word of it. Something missing, or did you make a simpler version? Do that now, and only then look at the next. "
+                "Then end with one short line for each number, and nothing else:\n"
+                "  1 done: what is there now, so that the user can check it\n  2 open: what is missing, or what it waits for")
 
 
-def finished(key, number, words):
-    if len(words.split()) < 4:
-        return "Say in a sentence what is there now, so that the user could check it.", 1
-    with thread(key) as book:
-        if not (found := next((each for each in book["open"] if str(each["n"]) == number), None)):
-            return f"There is no open message {number}. Open:\n{listed(book['open']) or '  none'}", 1
-        book["open"].remove(found)
-        return f"Noted: {number}." + (f" Still open:\n{listed(book['open'])}" if book["open"] else " Nothing else is open."), 0
-
-
-def main(args):
-    if args:
-        if len(args) != 3:
-            print('usage: agent harness said THREAD NUMBER "WHAT IS THERE NOW"', file=sys.stderr)
-            return 2
-        text, code = finished(*args)
-        print(text)
-        return code
+def main():
     with contextlib.suppress(Exception):  # Never in the way of the work itself.
         given = json.loads(sys.stdin.read())
         if given["hook_event_name"] == "UserPromptSubmit":
             if text := heard(given["session_id"], given["prompt"]):
                 print(text)
         elif given["hook_event_name"] == "Stop":
-            if why := stopping(given["session_id"], given.get("stop_hook_active")):
+            if why := stopping(given["session_id"], given.get("stop_hook_active"), given.get("last_assistant_message")):
                 print(json.dumps({"decision": "block", "reason": why}))
     return 0
 
