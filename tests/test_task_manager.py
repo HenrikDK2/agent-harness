@@ -243,6 +243,46 @@ class Manager(TaskCase):
         self.task("done", "1", "Changed", cwd=self.env_cache() / "1", who="w1")
         self.assertIn("No windows on my screen", self.task("judge", who="j"))
 
+    def test_a_standing_wish_goes_to_those_it_is_marked_for(self):
+        self.task("always", "Say it shortly", who="lead")
+        self.book(lambda book: self.assertNotIn("always_for", book))  # A list as it was before there were marks.
+        self.task("always", "Ask before you delete", "--for", "manager-only", who="lead")
+        self.task("always", "Warm colours", "--for", "looked-at-work", who="lead")
+        self.write("wish.png", "wanted", self.repo.parent)
+        self.task("add", "Change a")
+        self.task("add", "Make b look so", "--like", str(self.repo.parent / "wish.png"))
+        plain, looked = self.task("start", "1", who="w1"), self.task("start", "2", who="w2")
+        for said, colours in ((plain, False), (looked, True)):
+            self.assertIn("Say it shortly", said)
+            self.assertEqual("Warm colours" in said, colours, said)
+            self.assertNotIn("Ask before you delete", said)
+            self.assertNotIn("is not for you", said)  # The manager has sorted them.
+        slot = self.env_cache() / "1"
+        self.write("a.txt", "new\n", slot)
+        self.task("done", "1", "Changed", cwd=slot, who="w1")
+        judged = self.task("judge", who="j")
+        self.assertIn("Say it shortly", judged)
+        self.assertNotIn("Warm colours", judged)
+        self.assertNotIn("Ask before you delete", judged)
+        screen = self.task(who="lead")
+        for part in ("- Say it shortly\n", "- Ask before you delete  [manager-only]", "- Warm colours  [looked-at-work]", "a mark says otherwise", "pass it on in the words"):
+            self.assertIn(part, screen)
+
+    def test_a_wish_gets_its_mark_by_number_and_is_never_lost(self):
+        self.task("always", "One", who="lead")
+        self.task("always", "Two", who="lead")
+        self.assertIn("is not for you", self.task("add", "Change a") and self.task("start", "1", who="w1"))
+        self.assertIn("2. Two  [manager-only]", self.task("always", "2", "--for", "manager-only"))
+        self.assertIn("2. Two  [manager-only]", self.task("always", "Two"))  # Said again, it keeps its mark.
+        self.assertIn("Which one", self.task("always", "3", "--for", "manager-only", code=1))
+        self.assertIn("--for is", self.task("always", "2", "--for", "me", code=1))
+        self.assertIn("Which wish", self.task("always", "--for", "all-work", code=1))
+        self.assertEqual("1. One\n2. Two", self.task("always", "2", "--for", "all-work").strip())
+        self.task("always", "1", "--for", "manager-only")
+        self.assertEqual("1. Two", self.task("always", "--drop", "1").strip())
+        self.assertEqual("1. Two\n2. One", self.task("always", "One").strip())  # A dropped wish leaves no mark behind.
+        self.assertEqual(self.book()["always"], ["Two", "One"])
+
     def test_nobody_gives_up_after_a_minute(self):
         self.task("add", "Change a")
         self.task(who="lead")

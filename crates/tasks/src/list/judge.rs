@@ -12,6 +12,7 @@ use super::real::shown as pictures_of;
 use super::repo::{beside, dearest, event, find, find_mut, first_in_line, follow, git_fine, me, model, now, quote, short, unopened, Fields, Repo, PAGE};
 use super::results::page;
 use super::workflows::{flow, judge_research, kind, Flow};
+use super::wishes::for_judge;
 use super::{stop, Args, Result};
 
 pub fn judge(repo: &Repo, args: &Args) -> Result<()> {
@@ -76,9 +77,8 @@ pub fn judge(repo: &Repo, args: &Args) -> Result<()> {
             caller.say("You are the judge. Trust pictures, output and the running result, never the report. Judge only what is listed.");
             caller.say("Write nothing but your commands: what has to be said goes into the list of your `judge` command, and your last message is one short line at most.\n");
     }
-    if book.is("always") {
-        let wishes: Vec<String> = book.strs("always").iter().map(|each| format!("  - {each}")).collect();
-        caller.say(format!("The user wants this in ALL work here. Work that goes against it is a no. What is only about managers, models or reports is not for you:\n{}\n", wishes.join("\n")));
+    if let Some(wishes) = for_judge(&book, &waiting) {
+        caller.say(wishes);
     }
     if git_fine(caller, &["cat-file", "-e", &format!("{}:{PAGE}", repo.main)], &repo.home)?.status.success() {
         caller.say(format!("Work that breaks the rules in {PAGE} is a no. {}\n", follow()));
@@ -151,7 +151,7 @@ pub fn judge(repo: &Repo, args: &Args) -> Result<()> {
     }
     if waiting.iter().any(seen) && !had.contains("judge picture") {
         caller.say(
-            "But in a finished PICTURE everything counts, whoever made it and however long it has been there, as the user sees all of it. Does anything in it go against what the user wants in ALL work, or look cheaper than the reference? \
+            "But in a finished PICTURE everything counts, whoever made it and however long it has been there, as the user sees all of it. Does anything in it go against what the user always wants, or look cheaper than the reference? \
              Then it is a no: \"wish: WHAT, WHERE\". The right change in a bad picture is a no. \"Better than before\" is a no. When in doubt it is a no.\n\
              A yes to a finished picture also names the weakest thing in it: --worst \"what gives it away first, and why the user would still accept it\"",
         );

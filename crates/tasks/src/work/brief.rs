@@ -11,6 +11,7 @@ use super::real::{matched, shown as pictures_of};
 use super::repo::{beside, failures, follow, git, git_file, git_in, names, quote, short, Fields, Repo, PAGE};
 use super::repo::{path as named, text};
 use super::workflows::{flow, research};
+use super::wishes::{for_task, unsorted};
 use super::{Error, Result};
 use super::claim::{last_try, last};
 
@@ -30,7 +31,7 @@ pub fn brief(repo: &Repo, book: &Value, task: &Value) -> Result<String> {
         lines.push("What the manager found out for you. It says how far this goes, and the user's words count above it. Is something in it not so? Do what is right, and say it in `done`:".into());
         lines.push(format!("  {}", task.str("brief").replace('\n', "\n  ")));
     }
-    lines.extend(wishes(book));
+    lines.extend(wishes(book, task));
     if path.join(PAGE).is_file() {
         let none = if repo.config().check.is_empty() { " There is no check yet: build its skeleton and its check first." } else { "" };
         lines.push(format!("Read {PAGE} first and keep to it. {}{none}", follow()));
@@ -234,12 +235,13 @@ pub fn brief(repo: &Repo, book: &Value, task: &Value) -> Result<String> {
 }
 
 /// How the user wants everything done. Whoever does the work or judges it has to see that, not only the manager.
-fn wishes(book: &Value) -> Vec<String> {
-    if !book.is("always") {
+fn wishes(book: &Value, task: &Value) -> Vec<String> {
+    let wished = for_task(book, task);
+    if wished.is_empty() {
         return Vec::new();
     }
-    let first = "The user wants this in ALL work here. It counts above every document of the project. What is only about managers, models or reports is not for you:";
-    std::iter::once(first.to_string()).chain(book.strs("always").iter().map(|each| format!("  - {each}"))).collect()
+    let first = format!("The user always wants this. It counts above every document of the project{}:", unsorted(book));
+    std::iter::once(first).chain(wished.iter().map(|each| format!("  - {each}"))).collect()
 }
 
 /// Whether the judge sees it before it is built. A look costs a minute, and a build that is then rejected costs everyone.

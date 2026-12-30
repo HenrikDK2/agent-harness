@@ -23,6 +23,7 @@ use super::steps::{drawn, next_steps, told_line, overloaded};
 use super::repair::improve;
 use super::read::{finished, tasks, same};
 use super::brief::brief;
+use super::wishes::labelled;
 use super::printed;
 use super::titles;
 
@@ -38,6 +39,8 @@ const HELP: &str = concat!(
     "  no longer wanted:  agent task drop ID \"...\"\n",
     "  stop everything:  agent task pause \"...\"\n",
     "  the end goal, or /goal:  agent task goal \"...\"   how they always want it:  agent task always \"...\"\n",
+    "    not for all work? add --for looked-at-work (art, screens, tasks with a picture) or manager-only (only you). Old ones by number: always 2 --for ...\n",
+    "    A wish about one thing (a character, a place) is manager-only: pass it on in the words of each task it concerns.\n",
     "  a picture only for the feel:  agent task feel PICTURE\n",
     "  \"you are the manager\":  save nothing, just begin\n",
     "  \"open the editor\":  agent task open \"THEIR WORDS\" -- COMMAND\n",
@@ -50,12 +53,16 @@ const HELP_AGAIN: &str = concat!(
 const CLOSING: &str = "end your turn. Never poll or wait. Write no text between tool calls. Nothing to tell the user, and they wrote nothing? Then reply only `Working`. Run `agent task` again when a worker, the judge or the user writes.";
 const CLOSING_AGAIN: &str = "end your turn: no polling, waiting or text between commands. Nothing for the user? Reply only `Working`. Next `agent task` when a worker, the judge or the user writes.";
 
-fn standing_list(always: &[&str]) -> String {
-    format!("ALWAYS, for you and everyone you start:\n{}", always.iter().map(|each| format!("  - {each}")).collect::<Vec<_>>().join("\n"))
+/// The standing wishes as the manager sees them, all of them, each with its mark.
+fn standing_wishes(book: &Value) -> Option<(String, String)> {
+    let always: Vec<String> = book.strs("always").iter().map(|each| format!("  - {}", labelled(book, each))).collect();
+    let marked = book.get("always_for").and_then(Value::as_object).is_some_and(|marks| !marks.is_empty());
+    let whom = if marked { "for you, and for everyone you start unless a mark says otherwise" } else { "for you and everyone you start" };
+    (!always.is_empty()).then(|| (standing_name(&always), format!("ALWAYS, {whom}:\n{}", always.join("\n"))))
 }
 
 /// The name under which the list of standing wishes is noted as printed: another list is another text.
-fn standing_name(always: &[&str]) -> String {
+fn standing_name(always: &[String]) -> String {
     let mut sum = DefaultHasher::new();
     always.hash(&mut sum);
     format!("always {:x}", sum.finish())
@@ -66,9 +73,7 @@ pub fn help(repo: &Repo, _args: &Args) -> Result<()> {
     let caller = repo.caller;
     let wishes = repo.change(|book| {
         printed::had(caller, book, "lead");
-        let always = book.strs("always");
-        let shown = (!always.is_empty()).then(|| (standing_name(&always), standing_list(&always)));
-        Ok(shown.map(|(name, list)| {
+        Ok(standing_wishes(book).map(|(name, list)| {
             printed::had(caller, book, &name);
             list
         }))
@@ -148,8 +153,7 @@ pub fn manage(repo: &Repo, args: &Args) -> Result<()> {
         let mut steps = next_steps(repo, book, &known)?;
         steps.extend(stay_awake(repo, book));
         let again = printed::had(caller, book, "lead");
-        let always = book.strs("always");
-        let always = match (!always.is_empty()).then(|| (standing_name(&always), standing_list(&always))) {
+        let always = match standing_wishes(book) {
             Some((name, list)) if !printed::had(caller, book, &name) => list,
             Some(_) => "ALWAYS: your standing wishes from the first screen still count (agent task help shows them).".into(),
             None => String::new(),
