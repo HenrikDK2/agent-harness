@@ -214,19 +214,6 @@ class QueueTests(TaskCase):
         self.assertEqual(self.git("show", "main:content/wrong.txt"), "right\n")
         self.assertEqual(self.git("status", "--porcelain"), "")
 
-    def test_work_on_the_check_goes_first(self):
-        self.task("add", "Change file a", "Change file b", "Make the check quick")
-        with open(self.repo / ".git/agent/builder.lock", "w") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            for key, name in enumerate(("a.txt", "b.txt", "check.sh"), 1):
-                slot = self.begin(key, f"w{key}")
-                self.write(name, "x\n" if key < 3 else (self.repo / name).read_text() + "# quick\n", slot)
-                self.task("done", str(key), "Changed it", cwd=slot, who=f"w{key}")
-        self.task()
-        self.built()
-        self.assertEqual(self.runs.read_text().splitlines()[0], "check.sh")
-        self.assertEqual(self.states(), dict.fromkeys((1, 2, 3), "judging"))
-
     def test_a_builder_makes_place_for_a_newer_agent(self):
         base = self.repo.parent
         installed, marker = base / "installed", base / "newer-builds"
@@ -290,18 +277,18 @@ class QueueTests(TaskCase):
         self.built()
         self.assertEqual(self.states(), {1: "judging", 2: "judging"})
 
-    def test_a_change_of_the_check_is_built_by_itself(self):
-        self.task("add", "A stricter check", "Change a", "Change b")
+    def test_a_change_of_the_check_is_built_first_and_by_itself(self):
+        self.task("add", "Change a", "Change b", "A quicker check")
         with open(self.repo / ".git/agent/builder.lock", "w") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            for key, name in enumerate(("check.sh", "a.txt", "b.txt"), 1):
+            for key, name in enumerate(("a.txt", "b.txt", "check.sh"), 1):
                 slot = self.begin(key, f"w{key}")
                 self.write(name, (slot / name).read_text() + "# x\n", slot)
                 self.task("done", str(key), "x", cwd=slot, who=f"w{key}")
         self.task()
         self.built()
         self.assertEqual(self.states(), dict.fromkeys((1, 2, 3), "judging"))
-        self.assertEqual(self.runs.read_text().splitlines()[0], "a.txt b.txt")
+        self.assertEqual(self.runs.read_text().splitlines()[:2], ["check.sh", "a.txt b.txt"])
 
     # ---- found by the thirty-seventh review
 
