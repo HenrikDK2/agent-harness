@@ -3,19 +3,21 @@
 
 use serde_json::{json, Value};
 use std::fs::{self, File};
+use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::Path;
 
-use super::{ancestor, base, items, path_text, sha, talk, Args, LIST};
-use crate::repo::{decode, git, git_with, os, short, Fields, Repo};
+use super::files::source;
+use super::{ancestor, base, items, path_text, save, sha, talk, Args, LIST};
+use crate::repo::{decode, git, git_fine, git_with, os, short, Fields, Repo};
 use crate::{stop, Result};
 
-fn kept() -> String {
+fn kept_ref() -> String {
     format!("refs/remotes/origin/{LIST}")
 }
 
 /// In a clone without a list: the one saved on origin, when origin is the user's. True: taken over.
 pub fn pick_up(repo: &Repo, args: &Args) -> Result<bool> {
-    if repo.file.exists() || sha(repo, &kept())?.is_none() {
+    if repo.file.exists() || sha(repo, &kept_ref())?.is_none() {
         return Ok(false);
     }
     super::note_answer(repo, args)?;
@@ -37,37 +39,51 @@ fn moved(value: &mut Value, from: &str, to: &str) {
     }
 }
 
-fn write(file: &Path, data: &[u8]) -> Result<()> {
+fn write(file: &Path, data: &[u8], mode: &str) -> Result<()> {
     if let Some(folder) = file.parent() {
         fs::create_dir_all(folder)?;
     }
+    if mode == "120000" {
+        let _ = fs::remove_file(file);
+        symlink(os(&decode(data)), file)?;
+        return Ok(());
+    }
     fs::write(file, data)?;
+    if mode == "100755" {
+        fs::set_permissions(file, fs::Permissions::from_mode(0o755))?;
+    }
     Ok(())
 }
 
 pub fn take_over(repo: &Repo, say: bool) -> Result<bool> {
-    if repo.file.exists() || sha(repo, &kept())?.is_none() {
+    if repo.file.exists() || sha(repo, &kept_ref())?.is_none() {
         return Ok(false);
     }
     let cwd = base(repo);
     fs::create_dir_all(&repo.home)?;
-    let listed = git(repo.caller, &["ls-tree", "-r", "-z", "--full-tree", &kept()], &cwd)?;
-    let (mut book, mut outside) = (Value::Null, Vec::new());
+    let listed = git(repo.caller, &["ls-tree", "-r", "-z", "--full-tree", &kept_ref()], &cwd)?;
+    let (mut book, mut outside, mut kept) = (Value::Null, Vec::new(), false);
     for (about, name) in listed.split('\0').filter_map(|line| line.split_once('\t')) {
+        let mode = about.split(' ').next().unwrap_or("");
         let data = git_with(repo.caller, &["cat-file", "blob", about.rsplit(' ').next().unwrap_or("")], &cwd, &[], None)?.stdout;
         let name = os(name);
         let name = Path::new(&name);
         if name == Path::new("tasks.json") {
             book = serde_json::from_slice(&data).unwrap_or(Value::Null);
+        } else if name.starts_with("tags") {
+            git_with(repo.caller, &["hash-object", "-t", "tag", "-w", "--stdin"], &cwd, &[], Some(&data))?;
         } else if let Ok(rest) = name.strip_prefix("home") {
-            write(&repo.home.join(rest), &data)?;
+            write(&repo.home.join(rest), &data, mode)?;
         } else if let Ok(rest) = name.strip_prefix("files") {
             // Never over a file that is here.
-            if !cwd.join(rest).exists() {
-                write(&cwd.join(rest), &data)?;
+            let file = cwd.join(rest);
+            if file.symlink_metadata().is_err() {
+                write(&file, &data, mode)?;
+            } else if fs::read(&file).is_ok_and(|here| here != data) {
+                kept = true;
             }
         } else if let Ok(rest) = name.strip_prefix("outside") {
-            write(&repo.home.join("kept/outside").join(rest), &data)?;
+            write(&repo.home.join("kept/outside").join(rest), &data, mode)?;
             outside.push(format!("/{}", path_text(rest)));
         }
     }
@@ -83,10 +99,15 @@ pub fn take_over(repo: &Repo, say: bool) -> Result<bool> {
     }
     if let Some(tasks) = book.get_mut("tasks").and_then(Value::as_array_mut) {
         for task in tasks {
-            // Nobody works on it here, and commits of the other computer may not be here.
-            if task.str("state") == "running" {
+            // Nobody works on it here, and commits of the other computer are only on its saved branch. What is on
+            // main and waits for a judge stays.
+            if matches!(task.str("state"), "running" | "queued" | "building") || task.str("state") == "judging" && !task.is("landed") {
                 task["state"] = "open".into();
                 task["slot"] = Value::Null;
+            }
+            if task.is("last_pictures") {
+                let there: Vec<Value> = task.strs("last_pictures").into_iter().filter(|file| Path::new(&os(file)).is_file()).map(Value::from).collect();
+                task["last_pictures"] = there.into();
             }
             if !matches!(task.str("state"), "accepted" | "dropped") {
                 if let Some(task) = task.as_object_mut() {
@@ -95,10 +116,31 @@ pub fn take_over(repo: &Repo, say: bool) -> Result<bool> {
             }
         }
     }
-    for (name, commit) in tags.iter().filter_map(|line| line.split_once(' ')) {
-        git_with(repo.caller, &["tag", name, commit], &cwd, &[], None)?;
+    let mut lost = Vec::new();
+    for (name, object) in tags.iter().filter_map(|line| line.split_once(' ')) {
+        let full = format!("refs/tags/{name}");
+        let there = git_fine(repo.caller, &["rev-parse", "-q", "--verify", &full], &cwd)?;
+        let same = if there.status.success() {
+            decode(&there.stdout).trim() == object
+        } else {
+            git_with(repo.caller, &["update-ref", &full, object], &cwd, &[], None)?.status.success()
+        };
+        if !same {
+            lost.push(name.to_string());
+        }
     }
-    write(&repo.home.join("main"), repo.main.as_bytes())?;
+    for name in book.strs("empty") {
+        let _ = fs::create_dir_all(source(repo, name));
+    }
+    // What is deleted on origin is only what was taken over here, as it was.
+    if !book["tips"].is_object() {
+        book["tips"] = json!({});
+    }
+    book["tips"][LIST] = sha(repo, &kept_ref())?.unwrap_or_default().into();
+    if kept || !lost.is_empty() {
+        book["keeps_list"] = true.into();
+    }
+    write(&repo.home.join("main"), repo.main.as_bytes(), "")?;
     let open = book.list("tasks").iter().filter(|task| !matches!(task.str("state"), "accepted" | "dropped")).count();
     repo.change(|here| {
         *here = book;
@@ -108,6 +150,9 @@ pub fn take_over(repo: &Repo, say: bool) -> Result<bool> {
         return Ok(true);
     }
     repo.caller.say(format!("Took over the list saved on origin: {open} tasks open. Each unfinished one starts from its branch."));
+    if !lost.is_empty() {
+        repo.caller.say(format!("These tags could not be restored: {}.", lost.join(", ")));
+    }
     if !outside.is_empty() {
         repo.caller.say(format!("Files from outside the project lie in {}. They belong at: {}", repo.home.join("kept/outside").display(), outside.join(", ")));
     }
@@ -123,6 +168,10 @@ pub fn resume_from(repo: &Repo, task: &Value, branch: &str) -> Result<bool> {
     let since = git(repo.caller, &["merge-base", &repo.main, &from], &base(repo))?;
     repo.change(|book| {
         crate::repo::find_mut(book, task.id())?["brought"] = json!([since]);
+        // The commit that the work goes on from, and so all that may be deleted on origin once it is done.
+        if book["tips"].is_object() {
+            book["tips"][name.as_str()] = from.as_str().into();
+        }
         Ok(())
     })?;
     Ok(true)
@@ -132,11 +181,7 @@ pub fn resume_from(repo: &Repo, task: &Value, branch: &str) -> Result<bool> {
 fn due(repo: &Repo, book: &Value) -> Result<Vec<String>> {
     let main = format!("refs/remotes/origin/{}", repo.main);
     let mut due = Vec::new();
-    'saved: for (name, id) in book["saved"].as_object().into_iter().flatten() {
-        let Some(task) = book.list("tasks").iter().find(|task| Some(task.id()) == id.as_i64()) else { continue };
-        if task.str("state") != "accepted" {
-            continue;
-        }
+    'saved: for (name, task) in done(book) {
         for commit in task.strs("landed") {
             if sha(repo, &main)?.is_none() || !ancestor(repo, commit, &main)? {
                 continue 'saved;
@@ -147,18 +192,44 @@ fn due(repo: &Repo, book: &Value) -> Result<Vec<String>> {
     Ok(due)
 }
 
-/// Asks nothing of the network here: what is due goes apart, and only once for each state of origin's main.
+/// Saved branches whose task is done, as the list says alone.
+fn done(book: &Value) -> impl Iterator<Item = (&String, &Value)> {
+    let tasks = book.list("tasks");
+    book["saved"].as_object().into_iter().flatten().filter_map(move |(name, id)| {
+        let task = tasks.iter().find(|task| Some(task.id()) == id.as_i64())?;
+        (task.str("state") == "accepted").then_some((name, task))
+    })
+}
+
+/// Where origin's main was last seen, read from git's files: this is asked at every look at the list.
+fn seen_main(repo: &Repo) -> Result<String> {
+    let common = repo.home.parent().unwrap_or(&repo.home);
+    let full = format!("refs/remotes/origin/{}", repo.main);
+    if !common.join("reftable").is_dir() {
+        if let Ok(said) = fs::read_to_string(common.join(os(&full))) {
+            return Ok(said.trim().to_string());
+        }
+        let packed = fs::read_to_string(common.join("packed-refs")).unwrap_or_default();
+        if let Some(found) = packed.lines().filter_map(|line| line.split_once(' ')).find(|(_, name)| *name == full) {
+            return Ok(found.0.to_string());
+        }
+    }
+    Ok(sha(repo, &full)?.unwrap_or_default())
+}
+
+/// Asks nothing of the network here, and starts git only once for each state of what is done and of origin's main:
+/// what is due goes apart.
 pub fn tidy_later(repo: &Repo, book: &mut Value) -> Result<()> {
-    if !book["saved"].as_object().is_some_and(|saved| !saved.is_empty()) {
+    let waiting: Vec<String> = done(book).map(|(name, task)| format!("{name} {}", task.strs("landed").join(" "))).collect();
+    if waiting.is_empty() {
         return Ok(());
     }
-    let due = due(repo, book)?;
-    if due.is_empty() {
+    let mark = format!("{} {}", seen_main(repo)?, waiting.join(" "));
+    if book.str("tidied") == mark {
         return Ok(());
     }
-    let mark = format!("{} {}", sha(repo, &format!("refs/remotes/origin/{}", repo.main))?.unwrap_or_default(), due.join(" "));
-    if book.str("tidied") != mark {
-        book["tidied"] = mark.into();
+    book["tidied"] = mark.into();
+    if !due(repo, book)?.is_empty() {
         let log = repo.home.join("logs");
         fs::create_dir_all(&log)?;
         crate::builder::apart(repo, false, None, &["wrap-up".into(), "tidy".into()], &base(repo), File::create(log.join("tidy.log"))?)?;
@@ -166,25 +237,36 @@ pub fn tidy_later(repo: &Repo, book: &mut Value) -> Result<()> {
     Ok(())
 }
 
-/// Deletes by name the branches that are due, and the list's when no other is left.
+/// Deletes by name the branches that are due, and the list's when no other is left and all it holds was taken over. Each
+/// only while origin has the exact commit that was saved or taken over here: else somebody put work on it.
 pub fn tidy(repo: &Repo) -> Result<()> {
     let _held = repo.lock("wrapup", "Another wrap-up works here now. Wait for it.", None)?;
     let book = repo.read()?;
+    if done(&book).next().is_none() {
+        return Ok(());
+    }
+    // Fetched first: main may have been taken back there.
+    let remote = items::remote(repo)?;
     let due = due(repo, &book)?;
     if due.is_empty() {
         return Ok(());
     }
-    let remote = items::remote(repo)?;
     let left = book["saved"].as_object().map_or(0, |saved| saved.len()) - due.len();
     let mut names = due.clone();
-    names.extend((left == 0).then(|| LIST.to_string()));
-    let mut gone = Vec::new();
+    names.extend((left == 0 && !book.is("keeps_list")).then(|| LIST.to_string()));
+    let (mut gone, mut stays) = (Vec::new(), false);
     for name in names {
+        if name == LIST && stays {
+            break; // The list's branch goes only after all others.
+        }
         if remote.saved.contains_key(&name) {
-            let run = talk(repo, &["push", "-q", "origin", "--delete", &format!("refs/heads/{name}")])?;
+            let lease = format!("--force-with-lease=refs/heads/{name}:{}", book["tips"].str(&name));
+            let delete = format!(":refs/heads/{name}");
+            let run = talk(repo, &[&save::PUSH[..], &[lease.as_str(), delete.as_str()]].concat())?;
             if !run.status.success() {
-                repo.caller.warn(format!("{name} stays on origin: {}", short(&decode(&run.stderr), 200)));
-                break; // The list's branch goes only after all others.
+                repo.caller.warn(format!("{name} stays on origin: it is not at the commit that was taken over here. {}", short(&decode(&run.stderr), 200)));
+                stays = true;
+                continue;
             }
             repo.caller.say(format!("Deleted {name} on origin: its task is done and in {}.", repo.main));
         }
@@ -192,8 +274,10 @@ pub fn tidy(repo: &Repo) -> Result<()> {
     }
     repo.change(|book| {
         for name in &gone {
-            if let Some(saved) = book["saved"].as_object_mut() {
-                saved.shift_remove(name);
+            for key in ["saved", "tips"] {
+                if let Some(all) = book[key].as_object_mut() {
+                    all.shift_remove(name);
+                }
             }
         }
         Ok(())

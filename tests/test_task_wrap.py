@@ -4,6 +4,8 @@ import base64
 import fcntl
 import functools
 import http.server
+import json
+import pathlib
 import shutil
 import threading
 import unittest
@@ -254,9 +256,11 @@ class WrapTests(WrapCase):
         self.write("part/m.txt", "changed\n")
         self.git("commit", "-qam", "inside", cwd=self.repo / "part")
         self.wrap("wrap it all up")
+        self.assertIn("part: a repository of its own", self.wrap("save", code=1))
+        self.assertIn("first all of it goes", self.wrap("clean", code=1))
+        self.git("push", "-q", "origin", "HEAD:refs/heads/theirs", cwd=self.repo / "part")
         said = self.wrap("save")
         self.assertIn("huge.bin: over 100 MB, which the hosts refuse (101.0 MB)", said)
-        self.assertIn("part: a repository of its own", said)
         self.assertIn("huge.bin", self.wrap("clean"))
         said = self.wrap("proof")
         self.assertIn("NOT ready", said)
@@ -330,6 +334,180 @@ class OriginTests(WrapCase):
         self.assertIn("counts as public", self.wrap("go on"))  # A fault of the network proves nothing.
         self.served(secret=False)
         self.assertIn("counts as public", self.wrap("go on"))
+
+
+class WrapLossTests(WrapCase):
+    """What could go unsaid with a folder, a branch or a picture."""
+
+    def ignoring(self):
+        self.write(".gitignore", "out/\nbuilt/\n")
+        self.git("add", ".gitignore")
+        self.git("commit", "-qm", "ignore")
+
+    def test_what_a_copy_has_ignored_is_named_once_and_asked_before_it_goes(self):
+        self.ignoring()
+        slots = []
+        for key, wish in ((1, "Paint the door"), (2, "Mend the roof")):
+            self.task("add", wish)
+            slot = self.begin(key, f"w{key}")
+            self.write(f"part {key}.txt", "half\n", slot)
+            self.write("out/result.txt", "measured\n", slot)
+            self.write("built/CACHEDIR.TAG", "Signature: 8a477f597d28d172789f06886806bc55\n", slot)
+            slots.append(slot)
+        for key, slot in enumerate(slots, 1):  # Both begun first, or the second takes the first one's copy.
+            self.task("stuck", str(key), "needs paint", cwd=slot, who=f"w{key}")
+        self.wrap("wrap it all up")
+        self.wrap("save")
+        said = self.wrap("clean")
+        self.assertEqual(said.count("out/ in the harness's copies"), 1, said)
+        self.assertIn("in 2 copies", said)
+        self.assertNotIn("built/", said)  # A build makes it again.
+        self.assertTrue(all((slot / "out/result.txt").exists() for slot in slots))
+        self.assertIn("NOT ready", self.wrap("proof"))
+        self.wrap("clean", *YES)
+        self.assertFalse(any(slot.exists() for slot in slots))
+        said = self.wrap("proof")
+        self.assertIn("READY.", said)
+        self.assertIn("out/ in the harness's copies", said.split("Not saved, as the user agreed")[1])
+
+    def test_a_file_saved_into_a_folder_after_the_look_survives(self):
+        self.task("add", "Paint the door")
+        slot = self.begin(1, "w1")
+        self.write("door.txt", "half a door\n", slot)
+        self.task("stuck", "1", "needs paint", cwd=slot, who="w1")
+        tree = self.repo.parent / "its tree"
+        self.git("worktree", "add", "-q", "-b", "feature", str(tree))
+        self.git("branch", "side")
+        self.wrap("wrap it all up")
+        self.wrap("save")
+        self.env["AGENT_TEST_BEFORE_REMOVE"] = f"echo late > '{slot}/late.txt'"
+        said = self.wrap("clean")
+        self.assertIn("something in it changed since the look", said)
+        self.assertEqual((slot / "late.txt").read_text(), "late\n")
+        newer = self.git("commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "one more").strip()
+        self.env["AGENT_TEST_BEFORE_REMOVE"] = f"echo late > '{tree}/late.txt'; git -C '{self.repo}' update-ref refs/heads/side {newer}"
+        said = self.wrap("clean", *YES)
+        self.assertEqual((tree / "late.txt").read_text(), "late\n")
+        self.assertIn("feature", self.git("branch"))  # The folder that stays has it open.
+        self.assertEqual(self.git("rev-parse", "side").strip(), newer)
+        del self.env["AGENT_TEST_BEFORE_REMOVE"]
+        self.wrap("save")
+        self.wrap("clean")
+        self.wrap("clean", *YES)
+        self.assertFalse(tree.exists() or slot.exists())
+        self.assertIn("+late", self.git("log", "--all", "--format=", "-p", "--", "late.txt", cwd=self.origin))
+
+    def test_the_proof_builds_beside_the_caches_and_clears_what_a_killed_one_left(self):
+        where = self.repo.parent / "built in"
+        check = self.repo / "check.sh"
+        check.write_text(f"pwd >> '{where}'\necho built > made.out\n" + check.read_text())
+        self.git("commit", "-qam", "check")
+        def proof():
+            self.wrap("wrap it all up")
+            self.wrap("save")
+            self.wrap("clean")
+            self.assertIn("READY.", self.wrap("proof"))
+
+        proof()
+        left = self.repo.parent / "cache/agent-harness"
+        self.assertRegex(where.read_text(), r"cache/agent-harness/app-\w+/wrap-proof\n")
+        clone = where.read_text().splitlines()[0]
+        self.write("half a clone", "killed\n", pathlib.Path(clone))
+        proof()
+        self.assertEqual([str(each) for each in left.rglob("wrap-proof*")], [])
+
+    def test_only_what_the_user_gave_and_how_it_was_before_goes_up(self):
+        self.task("add", "Paint the door", "--like", self.picture())
+        self.half_done()
+        pictures = self.repo / ".git/agent/pictures"
+        for name in ("1-before.png", "1-after.png"):
+            self.write(name, name, pictures)
+
+        def shown(book):
+            book["tasks"][0].update(before={"pictures": [str(pictures / "1-before.png")]}, after={"pictures": [str(pictures / "1-after.png")]})
+            book["tasks"][0]["state"] = "queued"  # Cut off before it landed.
+
+        self.book(shown)
+        self.wrap("wrap it all up")
+        self.assertIn("1 other pictures and files that the task list names", self.wrap("save"))
+        listed = self.git("ls-tree", "-r", "--name-only", "unfinished/list", cwd=self.origin)
+        self.assertIn("1-before.png", listed)
+        self.assertIn("1-reference", listed)
+        self.assertNotIn("1-after.png", listed)
+        self.wrap("save", str(pictures / "1-after.png"))
+        self.assertIn("1-after.png", self.git("ls-tree", "-r", "--name-only", "unfinished/list", cwd=self.origin))
+        self.wrap("clean")
+        self.wrap("clean", *YES)
+        self.assertIn("READY.", self.wrap("proof"))
+        again = self.repo.parent / "again"
+        self.git("clone", "-q", str(self.origin), str(again))
+        self.task(cwd=again)
+        self.assertEqual(json.loads((again / ".git/agent/tasks.json").read_text())["tasks"][0]["state"], "open")
+
+    def test_the_history_of_the_users_branches_is_counted_and_goes_up_when_named(self):
+        for branch in ("feature", "leaky", "standing"):
+            self.git("checkout", "-q", "-b", branch, "main")
+            for step in ("one", "two"):
+                self.write(f"{branch}.txt", f"{step}\n")
+                self.git("add", ".")
+                self.git("commit", "-qm", step)
+        self.git("checkout", "-q", "leaky")
+        self.write("key.pem", "once\n")
+        self.git("add", "-f", "key.pem")
+        self.git("commit", "-qm", "key")
+        self.git("rm", "-q", "key.pem")
+        self.git("commit", "-qm", "no key")
+        self.git("checkout", "-q", "standing")
+        tip = self.git("rev-parse", "feature").strip()
+        self.wrap("wrap it all up")
+        self.wrap("save")
+        said = self.wrap("clean")
+        self.assertIn("feature: 2 commits of history not on origin", said)
+        self.assertIn("[history]", said)
+        self.assertIn("standing: 2 commits of history not on origin", said)
+        said = self.wrap("save", "feature", "refs/heads/leaky")
+        self.assertIn("refs/heads/leaky: key.pem: in its history: looks like a secret", said)
+        self.assertEqual(self.heads()["unfinished/kept-feature"], tip)
+        self.assertNotIn("unfinished/kept-leaky", self.heads())
+        said = self.wrap("clean")
+        self.assertNotIn("feature: 2 commits", said)
+        self.assertIn("leaky: 4 commits", said)
+        # More on the branch, and then other history: each time on top, nothing forced.
+        self.git("config", "receive.denyNonFastForwards", "true", cwd=self.origin)
+        self.git("branch", "-f", "feature", "main")
+        other = self.git("commit-tree", "main^{tree}", "-p", "main", "-m", "other").strip()
+        self.git("branch", "-f", "feature", other)
+        self.wrap("save")
+        self.git("merge-base", "--is-ancestor", tip, "unfinished/kept-feature", cwd=self.origin)
+        self.git("merge-base", "--is-ancestor", other, "unfinished/kept-feature", cwd=self.origin)
+
+    def test_a_branch_that_others_put_work_on_is_not_deleted(self):
+        self.task("add", "Paint the door")
+        self.half_done()
+        self.wrap("wrap it all up")
+        self.wrap("save")
+        self.wrap("clean")
+        self.wrap("clean", *YES)
+        self.wrap("proof")
+        name = self.saved("unfinished/1-")
+        again = self.repo.parent / "again"
+        self.git("clone", "-q", str(self.origin), str(again))
+        self.task(cwd=again)
+        theirs = self.git("commit-tree", f"{name}^{{tree}}", "-p", name, "-m", "more", cwd=self.origin).strip()
+        self.git("update-ref", f"refs/heads/{name}", theirs, cwd=self.origin)
+
+        def done(book):
+            book["tasks"][0].update(state="accepted", told=True, landed=[])
+
+        file = again / ".git/agent/tasks.json"
+        book = json.loads(file.read_text())
+        done(book)
+        file.write_text(json.dumps(book))
+        self.task(cwd=again)
+        log = again / ".git/agent/logs/tidy.log"
+        self.until(lambda: log.exists() and "stays on origin" in log.read_text())
+        self.assertEqual(self.heads()[name], theirs)
+        self.assertIn("unfinished/list", self.heads())
 
 
 if __name__ == "__main__":

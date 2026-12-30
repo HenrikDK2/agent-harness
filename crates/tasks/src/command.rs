@@ -48,7 +48,7 @@ agent task show [ID]                       the list, or everything about one tas
 agent task help                              the lead's full text and the ALWAYS list again
 agent task init [--shared] [--main BRANCH] set up this repository. --shared: all agents here have the same ID. --main: where work goes
 agent task wrap-up ["USER'S WORDS"] [--mine|--theirs "THEIR WORDS"]   only when the user asks: save all to origin, clean up, prove it (skill wrap-up)
-agent task wrap-up save [PATH...] [--from "WHERE"] | clean [--yes "THEIR WORDS" NAME...] | proof
+agent task wrap-up save [PATH|BRANCH|COMMIT...] [--from "WHERE"] | clean [--yes "THEIR WORDS" [NAME...] [--group G]] | proof
 Use - as the words to read them from standard input."#;
 
 /// Whoever asks. Nothing else about them is read from this process: the daemon's own would be wrong.
@@ -299,6 +299,8 @@ pub struct Args {
     pub mine: Option<String>,
     pub theirs: Option<String>,
     pub yes: Option<String>,
+    /// `wrap-up clean`: whole groups of the list, apart from single names.
+    pub group: Vec<String>,
     /// `open WORDS -- COMMAND...`
     pub run: Vec<String>,
 }
@@ -348,6 +350,7 @@ impl Args {
             "--mine" => self.mine = Some(value),
             "--theirs" => self.theirs = Some(value),
             "--yes" => self.yes = Some(value),
+            "--group" => self.group.push(value),
             "--for" => self.whom = Some(value),
             "run" => self.run.push(value),
             _ => {}
@@ -389,7 +392,7 @@ const COMMANDS: &[Command] = &[
     Command("show", show::show, &["id?"], &[]),
     Command("help", screen::help, &[], &[]),
     Command("init", setup::init, &[], &["--shared!", "--main"]),
-    Command("wrap-up", wrap::wrapup, &["words*"], &["--from", "--mine", "--theirs", "--yes"]),
+    Command("wrap-up", wrap::wrapup, &["words*"], &["--from", "--mine", "--theirs", "--yes", "--group"]),
 ];
 
 fn wrong(words: &[String], mut message: String) -> Error {

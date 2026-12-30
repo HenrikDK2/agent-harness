@@ -1,12 +1,13 @@
-//! Everything here that could hold work, what each holds now, and what of it origin has.
+//! What is here and what of it origin has now. `save`, `clean` and `proof` see the project through `inventory`: each
+//! takes it afresh. What is here is read before origin is asked.
 
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
 
-use super::{base, sha, size, talk, tree, BIG, MANY};
+use super::files::{blobs, secret_name, Index};
+use super::{base, refuse, sha, size, talk, tree, BIG, LIST, MANY};
 use crate::repo::{decode, git, git_fine, git_with, os, text, Fields, Repo};
 use crate::{stop, Result};
 
@@ -31,10 +32,15 @@ pub struct Item {
     pub dir: Option<PathBuf>,
     /// The branch or other ref, in full.
     pub full: String,
+    /// Nothing in a folder without a first commit.
     pub head: String,
     pub task: Option<i64>,
     /// An earlier try, or the branch of a task that is over: not saved.
     pub old: bool,
+    /// The commit that holds all it holds now, unsaved files too. Nothing where there is nothing.
+    pub held: String,
+    /// The tree of what is staged, where that is neither what the commit holds nor what the files hold.
+    pub staged: Option<String>,
 }
 
 /// What is not on origin and will not get there.
@@ -50,6 +56,26 @@ impl Unsaved {
     }
 }
 
+pub struct Inventory {
+    pub items: Vec<Item>,
+    /// What cannot be saved safely. While one stands, nothing else is looked at.
+    pub refused: Vec<String>,
+    pub remote: Remote,
+}
+
+pub fn inventory(repo: &Repo, book: &Value, url: &str) -> Result<Inventory> {
+    let mut items = items(repo, book)?;
+    let refused = refuse::all(repo, book, &items, url)?;
+    if !refused.is_empty() {
+        return Ok(Inventory { items: Vec::new(), refused, remote: Remote::default() });
+    }
+    for item in items.iter_mut().filter(|item| item.kind != Kind::Refs) {
+        item.held = state(repo, item)?;
+        item.staged = staged(repo, item)?;
+    }
+    Ok(Inventory { items, refused, remote: remote(repo)? })
+}
+
 fn task_of<'a>(book: &'a Value, branch: &str) -> (Option<&'a Value>, bool) {
     let Some(rest) = branch.strip_prefix("refs/heads/agent-work/") else { return (None, false) };
     let id = rest.split('-').next().and_then(|id| id.parse::<i64>().ok());
@@ -58,19 +84,20 @@ fn task_of<'a>(book: &'a Value, branch: &str) -> (Option<&'a Value>, bool) {
     (task, old)
 }
 
-pub fn items(repo: &Repo, book: &Value) -> Result<Vec<Item>> {
+fn items(repo: &Repo, book: &Value) -> Result<Vec<Item>> {
     let caller = repo.caller;
     let cwd = base(repo);
     let item = |kind, name: String, ours, dir, full: &str, head: &str| {
         let (task, old) = task_of(book, full);
-        Item { kind, name, ours, dir, full: full.to_string(), head: head.to_string(), task: task.map(|task| task.id()), old }
+        let head = if head.bytes().all(|c| c == b'0') { String::new() } else { head.to_string() };
+        Item { kind, name, ours, dir, full: full.to_string(), head, task: task.map(|task| task.id()), old, held: String::new(), staged: None }
     };
     let mut found = Vec::new();
     let listed = git(caller, &["worktree", "list", "--porcelain", "-z"], &cwd)?;
     for (at, entry) in listed.split("\0\0").filter(|entry| !entry.is_empty()).enumerate() {
         let field = |name: &str| entry.split('\0').find_map(|line| line.strip_prefix(name)).unwrap_or("");
         let (dir, head, branch) = (PathBuf::from(os(field("worktree "))), field("HEAD "), field("branch "));
-        if !dir.is_dir() || head.is_empty() || head.bytes().all(|c| c == b'0') {
+        if !dir.is_dir() || head.is_empty() {
             continue;
         }
         let kind = if at == 0 { Kind::Main } else { Kind::Tree };
@@ -110,36 +137,26 @@ pub fn items(repo: &Repo, book: &Value) -> Result<Vec<Item>> {
     Ok(found)
 }
 
-/// A file of its own to build a tree in, so no index of anybody changes.
-struct Index(PathBuf);
-
-impl Index {
-    fn new(repo: &Repo) -> Index {
-        Index(repo.home.join(format!("wrap-index-{}", std::process::id())))
-    }
-
-    fn git(&self, repo: &Repo, args: &[&str], cwd: &Path, given: Option<&[u8]>) -> Result<String> {
-        let file = text(&self.0);
-        let run = git_with(repo.caller, args, cwd, &[("GIT_INDEX_FILE", &file)], given)?;
-        if !run.status.success() {
-            return stop(format!("git {} failed: {}", args.first().copied().unwrap_or_default(), decode(&run.stderr).trim()));
-        }
-        Ok(decode(&run.stdout).trim_end_matches('\n').to_string())
-    }
-}
-
-impl Drop for Index {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
-    }
-}
-
 pub fn commit(repo: &Repo, tree: &str, parents: &[&str], message: &str) -> Result<String> {
     let mut args = vec!["commit-tree", tree, "-m", message];
     for parent in parents {
         args.extend(["-p", parent]);
     }
     git(repo.caller, &args, &base(repo))
+}
+
+fn empty_tree(repo: &Repo) -> Result<String> {
+    git(repo.caller, &["hash-object", "-t", "tree", "/dev/null"], &base(repo))
+}
+
+/// A copy of the index of a folder, to work in.
+fn copied(repo: &Repo, dir: &Path) -> Result<Index> {
+    let index = Index::new(repo);
+    let own = crate::repo::git_file(repo.caller, dir, "index")?;
+    if own.is_file() {
+        fs::copy(own, &index.0)?;
+    }
+    Ok(index)
 }
 
 /// The commit that holds all an item holds now: its head, with the unsaved files of its folder.
@@ -154,14 +171,37 @@ pub fn state(repo: &Repo, item: &Item) -> Result<String> {
     if git(repo.caller, &["status", "--porcelain", "-z", "-uall"], dir)?.is_empty() {
         return Ok(item.head.clone());
     }
-    let index = Index::new(repo);
-    let own = crate::repo::git_file(repo.caller, dir, "index")?;
-    if own.is_file() {
-        fs::copy(own, &index.0)?;
-    }
+    let index = copied(repo, dir)?;
     index.git(repo, &["add", "-A", "--sparse"], dir, None)?;
     let tree = index.git(repo, &["write-tree"], dir, None)?;
+    if item.head.is_empty() {
+        return if tree == empty_tree(repo)? { Ok(String::new()) } else { commit(repo, &tree, &[], "unsaved work") };
+    }
     commit(repo, &tree, &[&item.head], "unsaved work")
+}
+
+/// What is staged may be in neither the commit nor the files: then it is lost when only those are saved.
+pub fn staged(repo: &Repo, item: &Item) -> Result<Option<String>> {
+    let cwd = base(repo);
+    let (before, index) = match (item.kind, &item.dir) {
+        (Kind::Stash, _) => (tree(repo, &format!("{}^1", item.head))?, tree(repo, &format!("{}^2", item.head))?),
+        (_, Some(dir)) => {
+            let before = if item.head.is_empty() { empty_tree(repo)? } else { tree(repo, &item.head)? };
+            // With conflicts there is no such tree, and that is refused.
+            let Ok(index) = copied(repo, dir)?.git(repo, &["write-tree"], dir, None) else { return Ok(None) };
+            (before, index)
+        }
+        _ => return Ok(None),
+    };
+    let held = if item.held.is_empty() { empty_tree(repo)? } else { tree(repo, &item.held)? };
+    if index == before || index == held {
+        return Ok(None);
+    }
+    let changed = |from: &str, to: &str| git(repo.caller, &["diff-tree", "-r", "-z", "--name-only", "--no-renames", from, to], &cwd);
+    let staged = changed(&before, &index)?;
+    let later = changed(&index, &held)?;
+    let later: Vec<&str> = later.split('\0').collect();
+    Ok(staged.split('\0').any(|name| !name.is_empty() && later.contains(&name)).then_some(index))
 }
 
 /// A stash keeps new files apart, in a third parent.
@@ -176,96 +216,12 @@ fn stashed(repo: &Repo, stash: &str) -> Result<String> {
     commit(repo, &tree, &[&format!("{stash}^1")], "stash")
 }
 
-static SECRET: LazyLock<regex::bytes::Regex> = LazyLock::new(|| {
-    regex::bytes::Regex::new(r"-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:AKIA|ASIA)[0-9A-Z]{16}\b|\bgh[pousr]_[A-Za-z0-9]{36}|\bgithub_pat_\w{22,}|\bxox[baprs]-[A-Za-z0-9-]{10,}|\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{32,}")
-        .expect("a fixed pattern")
-});
-
-pub fn secret_name(path: &str) -> bool {
-    let name = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
-    let example = ["example", "sample", "template"].iter().any(|end| name.ends_with(end));
-    matches!(name.as_str(), ".env" | ".netrc" | ".pypirc" | "credentials.json" | "id_rsa" | "id_ed25519" | "id_ecdsa")
-        || name.starts_with(".env.") && !example
-        || [".pem", ".key", ".p12", ".pfx", ".keystore", ".jks"].iter().any(|end| name.ends_with(end))
-}
-
-pub fn secret_text(data: &[u8]) -> bool {
-    SECRET.is_match(data)
-}
-
-/// Each blob's size, and which of them hold a secret.
-fn blobs(repo: &Repo, all: &[String]) -> Result<BTreeMap<String, (u64, bool)>> {
-    let cwd = base(repo);
-    let ask = |args: &[&str], names: &[&str]| git_with(repo.caller, args, &cwd, &[], Some(format!("{}\n", names.join("\n")).as_bytes()));
-    let mut found = BTreeMap::new();
-    let names: Vec<&str> = all.iter().map(String::as_str).collect();
-    if names.is_empty() {
-        return Ok(found);
-    }
-    let sizes = ask(&["cat-file", "--batch-check=%(objectname) %(objecttype) %(objectsize)"], &names)?;
-    for line in decode(&sizes.stdout).lines() {
-        if let [name, "blob", bytes] = line.split(' ').collect::<Vec<_>>()[..] {
-            found.insert(name.to_string(), (bytes.parse().unwrap_or(0), false));
-        }
-    }
-    let small: Vec<&str> = found.iter().filter(|(_, (bytes, _))| *bytes <= 2_000_000).map(|(name, _)| name.as_str()).collect();
-    let mut secret = Vec::new();
-    for some in small.chunks(200) {
-        let read = ask(&["cat-file", "--batch"], some)?.stdout;
-        let mut at = 0;
-        while let Some(end) = read[at..].iter().position(|&c| c == b'\n') {
-            let head = decode(&read[at..at + end]);
-            let mut words = head.split(' ');
-            let (name, bytes) = (words.next().unwrap_or(""), words.nth(1).and_then(|bytes| bytes.parse::<usize>().ok()).unwrap_or(0));
-            let from = at + end + 1;
-            if secret_text(&read[from..(from + bytes).min(read.len())]) {
-                secret.push(name.to_string());
-            }
-            at = (from + bytes + 1).min(read.len());
-        }
-    }
-    for name in secret {
-        found.entry(name).and_modify(|found| found.1 = true);
-    }
-    Ok(found)
-}
-
-/// (name, path, bytes, holds a secret) of each of these that is a file.
-pub fn objects<'a>(repo: &Repo, named: &[(&str, &'a str)]) -> Result<Vec<(String, &'a str, u64, bool)>> {
-    let found = blobs(repo, &named.iter().map(|(name, _)| name.to_string()).collect::<Vec<_>>())?;
-    Ok(named.iter().filter_map(|(name, path)| found.get(*name).map(|&(bytes, secret)| (name.to_string(), *path, bytes, secret))).collect())
-}
-
-/// A tree of these files of the computer, under these names.
-pub fn tree_of(repo: &Repo, files: &[(String, PathBuf)]) -> Result<String> {
-    let cwd = base(repo);
-    let paths: Vec<String> = files.iter().map(|(_, file)| text(file)).collect();
-    let run = git_with(repo.caller, &["hash-object", "-w", "--no-filters", "--stdin-paths"], &cwd, &[], Some(os(&format!("{}\n", paths.join("\n"))).as_encoded_bytes()))?;
-    let names = decode(&run.stdout);
-    if !run.status.success() || names.lines().count() != files.len() {
-        return stop(format!("git hash-object failed: {}", decode(&run.stderr).trim()));
-    }
-    let lines: String = names.lines().zip(files).map(|(sum, (name, _))| format!("100644 {sum}\t{name}\0")).collect();
-    let index = Index::new(repo);
-    index.git(repo, &["update-index", "-z", "--index-info"], &cwd, Some(os(&lines).as_encoded_bytes()))?;
-    index.git(repo, &["write-tree"], &cwd, None)
-}
-
-/// Is this submodule's commit on the submodule's own origin, and nothing unsaved in it?
-fn module_saved(repo: &Repo, folder: &Path, commit: &str) -> Result<bool> {
-    if !folder.join(".git").exists() {
-        return Ok(false);
-    }
-    let on = git_fine(repo.caller, &["branch", "-r", "--contains", commit], folder)?;
-    Ok(on.status.success() && !on.stdout.is_empty() && git(repo.caller, &["status", "--porcelain"], folder)?.is_empty())
-}
-
-/// The tree of `commit`, without what may not or cannot go up, told in `left`. `since`: what origin has already.
-pub fn clean_tree(repo: &Repo, since: Option<&str>, commit: &str, dir: Option<&Path>, name: &str, left: &mut Vec<Unsaved>) -> Result<String> {
+/// The tree of `commit`, without what may not go up, told in `left`. `since`: what origin has already.
+pub fn clean_tree(repo: &Repo, since: Option<&str>, commit: &str, name: &str, left: &mut Vec<Unsaved>) -> Result<String> {
     let cwd = base(repo);
     let before = match since {
         Some(since) => since.to_string(),
-        None => git(repo.caller, &["hash-object", "-t", "tree", "/dev/null"], &cwd)?,
+        None => empty_tree(repo)?,
     };
     let diff = git(repo.caller, &["diff-tree", "-r", "-z", "--no-renames", "--ignore-submodules=none", &before, commit], &cwd)?;
     // Each change: ":OLD NEW OLDSHA NEWSHA X", then the path.
@@ -275,27 +231,19 @@ pub fn clean_tree(repo: &Repo, since: Option<&str>, commit: &str, dir: Option<&P
         .chunks(2)
         .filter_map(|pair| Some((pair.first()?.strip_prefix(':')?.split(' ').collect(), *pair.get(1)?)))
         .collect();
-    let new: Vec<String> = changes.iter().filter(|(was, _)| was[1] != "000000" && was[1] != "160000").map(|(was, _)| was[3].to_string()).collect();
+    let new: Vec<&str> = changes.iter().filter(|(was, _)| was[1] != "000000" && was[1] != "160000").map(|(was, _)| was[3]).collect();
     let found = blobs(repo, &new)?;
     let mut drop = Vec::new();
     for (was, path) in &changes {
-        if was[1] == "160000" {
-            let folder = dir.map_or_else(|| cwd.clone(), Path::to_path_buf).join(crate::repo::os(path));
-            if !module_saved(repo, &folder, was[3])? {
-                left.push(Unsaved { name: format!("{name}: {path}"), why: "a repository of its own with work that is not on its origin; push it there first".into(), bytes: 0 });
-                drop.push((was.clone(), *path));
-            }
-            continue;
-        }
-        let Some(&(bytes, secret)) = found.get(was[3]) else { continue };
-        let why = if bytes > BIG {
+        let Some(blob) = found.get(was[3]) else { continue };
+        let why = if blob.bytes > BIG {
             "over 100 MB, which the hosts refuse"
-        } else if secret || secret_name(path) {
+        } else if blob.secret || secret_name(path) {
             "looks like a secret, which is never pushed"
         } else {
             continue;
         };
-        left.push(Unsaved { name: format!("{name}: {path}"), why: why.into(), bytes });
+        left.push(Unsaved { name: format!("{name}: {path}"), why: why.into(), bytes: blob.bytes });
         drop.push((was.clone(), *path));
     }
     if drop.is_empty() {
@@ -306,7 +254,7 @@ pub fn clean_tree(repo: &Repo, since: Option<&str>, commit: &str, dir: Option<&P
     let back: String = drop
         .iter()
         .map(|(was, path)| match was[0] {
-            "000000" => format!("0 {}\t{path}\0", "0".repeat(40)),
+            ":000000" | "000000" => format!("0 {}\t{path}\0", "0".repeat(40)),
             mode => format!("{} {}\t{path}\0", mode.trim_start_matches(':'), was[2]),
         })
         .collect();
@@ -315,23 +263,42 @@ pub fn clean_tree(repo: &Repo, since: Option<&str>, commit: &str, dir: Option<&P
 }
 
 /// What origin has, asked now: not what was meant to be pushed.
+#[derive(Default)]
 pub struct Remote {
     pub main: Option<String>,
     /// Name without `refs/heads/`, and commit.
     pub saved: BTreeMap<String, String>,
     /// Branches that others pushed there: what they hold is on origin too.
     pub others: Vec<String>,
+    /// Their history is there as well.
+    pub tags: Vec<String>,
+    /// The files of the saved list: name, mode and content.
+    pub list: BTreeMap<String, (String, String)>,
 }
 
+impl Remote {
+    /// Every commit that a branch of origin has.
+    pub fn heads(&self) -> Vec<&str> {
+        let saved = self.saved.iter().filter(|(name, _)| *name != LIST).map(|(_, commit)| commit);
+        self.main.iter().chain(&self.others).chain(saved).map(String::as_str).collect()
+    }
+}
+
+/// Takes nothing away here, whatever the user's settings say: no tag, and no copy of a branch that origin has no more.
 pub fn remote(repo: &Repo) -> Result<Remote> {
-    let fetched = talk(repo, &["fetch", "-q", "--prune", "origin"])?;
-    let asked = talk(repo, &["ls-remote", "--heads", "origin"])?;
+    let only = ["fetch", "-q", "--no-tags", "--no-prune", "--no-prune-tags", "--no-recurse-submodules", "--refmap=", "origin", "+refs/heads/*:refs/remotes/origin/*"];
+    let fetched = talk(repo, &only)?;
+    let asked = talk(repo, &["ls-remote", "--heads", "--tags", "origin"])?;
     if !fetched.status.success() || !asked.status.success() {
         let why = if fetched.status.success() { asked.stderr } else { fetched.stderr };
         return stop(format!("Not done: origin cannot be reached: {}", decode(&why).trim()));
     }
-    let mut found = Remote { main: None, saved: BTreeMap::new(), others: Vec::new() };
+    let mut found = Remote::default();
     for (commit, full) in decode(&asked.stdout).lines().filter_map(|line| line.split_once('\t')) {
+        if full.starts_with("refs/tags/") {
+            found.tags.push(commit.to_string());
+            continue;
+        }
         let name = full.trim_start_matches("refs/heads/");
         if name == repo.main {
             found.main = Some(commit.to_string());
@@ -339,6 +306,14 @@ pub fn remote(repo: &Repo) -> Result<Remote> {
             found.saved.insert(name.to_string(), commit.to_string());
         } else {
             found.others.push(commit.to_string());
+        }
+    }
+    if let Some(list) = found.saved.get(LIST) {
+        let listed = git(repo.caller, &["ls-tree", "-r", "-z", "--full-tree", list], &base(repo))?;
+        for (about, name) in listed.split('\0').filter_map(|line| line.split_once('\t')) {
+            let mut words = about.split(' ');
+            let (mode, sum) = (words.next().unwrap_or_default(), words.nth(1).unwrap_or_default());
+            found.list.insert(name.to_string(), (mode.to_string(), sum.to_string()));
         }
     }
     Ok(found)
@@ -380,9 +355,67 @@ pub fn on_origin(repo: &Repo, commit: &str, remote: &Remote) -> Result<bool> {
     if sha(repo, commit)?.is_none() {
         return Ok(false);
     }
-    let saved = remote.saved.iter().filter(|(name, _)| *name != super::LIST).map(|(_, commit)| commit);
-    let heads: Vec<&str> = remote.main.iter().chain(&remote.others).chain(saved).map(String::as_str).collect();
-    within_any(repo, commit, &heads)
+    within_any(repo, commit, &remote.heads())
+}
+
+/// Whether a commit in the history of these has exactly this tree.
+pub fn holds_tree(repo: &Repo, tips: &[&str], tree: &str) -> Result<bool> {
+    let found = git(repo.caller, &[&["log", "--ignore-missing", "--format=%T"][..], tips].concat(), &base(repo))?;
+    Ok(found.lines().any(|line| line == tree))
+}
+
+/// Whether origin has all of an item: what it holds, and what is staged. The main checkout stays, so what can never go
+/// up is not looked for there.
+pub fn proven(repo: &Repo, item: &Item, remote: &Remote) -> Result<bool> {
+    let (mut held, mut staged) = (item.held.clone(), item.staged.clone());
+    if held.is_empty() {
+        return Ok(true);
+    }
+    if item.kind == Kind::Main {
+        let since = remote.main.as_deref().filter(|main| sha(repo, main).is_ok_and(|found| found.is_some()));
+        let wanted = clean_tree(repo, since, &held, &item.name, &mut Vec::new())?;
+        if wanted != tree(repo, &held)? {
+            held = commit(repo, &wanted, sha(repo, &item.head)?.as_deref().as_slice(), "what may go up")?;
+        }
+        if let Some(index) = &item.staged {
+            let index = commit(repo, index, &[], "staged")?;
+            staged = Some(clean_tree(repo, since, &index, &item.name, &mut Vec::new())?);
+        }
+    }
+    Ok(on_origin(repo, &held, remote)? && match &staged {
+        // As a tree of its own: a merge would take it for the file.
+        Some(staged) => holds_tree(repo, &remote.heads(), staged)?,
+        None => true,
+    })
+}
+
+/// How many commits of this one origin has in no branch or tag.
+pub fn history(repo: &Repo, head: &str, remote: &Remote) -> Result<u64> {
+    if sha(repo, head)?.is_none() {
+        return Ok(0);
+    }
+    let count = git(repo.caller, &[&["rev-list", "--count", "--ignore-missing", head, "--not"][..], &everything(remote)].concat(), &base(repo))?;
+    Ok(count.parse().unwrap_or(0))
+}
+
+/// Every commit that origin names.
+pub fn everything(remote: &Remote) -> Vec<&str> {
+    remote.main.iter().chain(&remote.others).chain(&remote.tags).chain(remote.saved.values()).map(String::as_str).collect()
+}
+
+/// Commits that no ref, stash or folder holds any more, only git's log of what was where: their number, the newest, and
+/// what some say. Those in `known` were answered for.
+pub fn reflog_only(repo: &Repo, remote: &Remote, known: &[&str]) -> Result<Option<(usize, String, Vec<String>)>> {
+    let cwd = base(repo);
+    let stashes = git(repo.caller, &["stash", "list", "--format=%H"], &cwd).unwrap_or_default();
+    let mut args = vec!["log", "--ignore-missing", "--format=%H %h %s", "--reflog", "--not", "--all"];
+    args.extend(stashes.lines().chain(everything(remote)).chain(known.iter().copied()));
+    // In a repository without a commit, or without a log, there is nothing.
+    let found = git_fine(repo.caller, &args, &cwd)?;
+    let said = decode(&found.stdout);
+    let all: Vec<(&str, &str)> = said.lines().filter_map(|line| line.split_once(' ')).collect();
+    let some = all.iter().take(3).map(|(_, said)| said.to_string()).collect();
+    Ok(all.first().map(|(newest, _)| (all.len(), newest.to_string(), some)))
 }
 
 /// The bytes of a file or folder.
@@ -392,6 +425,12 @@ pub fn weight(path: &Path) -> u64 {
         return found.len();
     }
     fs::read_dir(path).into_iter().flatten().flatten().map(|entry| weight(&entry.path())).sum()
+}
+
+/// A folder that a build tool makes and can make again: the same ones that `done` knows, without what only looks alike.
+pub fn made_by_builds(dir: &Path, name: &str) -> bool {
+    let folder = dir.join(os(name));
+    name.ends_with('/') && (folder.file_name().is_some_and(|last| last == "__pycache__" || last == "node_modules") || folder.join("CACHEDIR.TAG").is_file())
 }
 
 /// What git ignores in a folder, whole folders as one, with their sizes.

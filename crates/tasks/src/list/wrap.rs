@@ -1,7 +1,9 @@
 //! `agent task wrap-up`: all that the project holds goes to origin, is proven there, and only then is removed here.
 //! The skill `wrap-up` has the order and the judgement. Here is what must be exact.
 //!
-//!   items   everything here that could hold work, and whether origin has it
+//!   items   everything here that could hold work, and what of it origin has: the one inventory
+//!   files   secrets, sizes, the trees that go up, the given files
+//!   refuse  what cannot be saved safely
 //!   save    main and the `unfinished/` branches
 //!   clean   remove what origin has; all the rest in one question
 //!   proof   a fresh clone, and the report
@@ -10,7 +12,7 @@
 use serde_json::{json, Value};
 use std::fs;
 use std::os::unix::fs::MetadataExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::repo::{decode, git, git_fine, git_with, now, text, words_from, Fields, Repo};
 use super::workflows::kind;
@@ -18,10 +20,14 @@ use super::{stop, Args, Result};
 
 #[path = "wrap/clean.rs"]
 mod clean;
+#[path = "wrap/files.rs"]
+mod files;
 #[path = "wrap/items.rs"]
 mod items;
 #[path = "wrap/proof.rs"]
 mod proof;
+#[path = "wrap/refuse.rs"]
+mod refuse;
 #[path = "wrap/save.rs"]
 mod save;
 #[path = "wrap/take.rs"]
@@ -52,9 +58,13 @@ fn base(repo: &Repo) -> PathBuf {
     repo.checkout().unwrap_or_else(|| repo.here.clone())
 }
 
-/// git that talks to origin: it never waits for a password.
+/// git that talks to a server: it never waits for a password.
+fn talk_in(repo: &Repo, args: &[&str], cwd: &Path) -> Result<std::process::Output> {
+    git_with(repo.caller, args, cwd, &[("GIT_TERMINAL_PROMPT", "0")], None)
+}
+
 fn talk(repo: &Repo, args: &[&str]) -> Result<std::process::Output> {
-    git_with(repo.caller, args, &base(repo), &[("GIT_TERMINAL_PROMPT", "0")], None)
+    talk_in(repo, args, &base(repo))
 }
 
 fn address(repo: &Repo) -> Result<Option<String>> {
@@ -70,7 +80,7 @@ fn address(repo: &Repo) -> Result<Option<String>> {
 /// A folder of this computer, as a path.
 fn folder(repo: &Repo, url: &str) -> Option<PathBuf> {
     let path = url.strip_prefix("file://").unwrap_or(url);
-    (path.starts_with('/') || path.starts_with('.')).then(|| base(repo).join(path))
+    (path.starts_with('/') || path.starts_with('.') || !url.contains(':')).then(|| base(repo).join(path))
 }
 
 fn on_github(url: &str) -> Option<String> {

@@ -25,7 +25,7 @@ pub const ONLY: [(&str, &str); 6] = [
 pub fn git_with(caller: &Caller, args: &[&str], cwd: &Path, env: &[(&str, &str)], given: Option<&[u8]>) -> Result<Output> {
     // The project's hooks are for people. They run when main moves, not for the bookkeeping in the copies.
     // `push --verify`: the one push that asks for them.
-    let asked = args.first() == Some(&"rev-parse") || args.contains(&"--ff-only") || args.first() == Some(&"push") && args.contains(&"--verify");
+    let asked = args.first() == Some(&"rev-parse") || args.contains(&"--ff-only") || args.contains(&"push") && args.contains(&"--verify");
     let hooks: &[&str] = if asked { &[] } else { &["-c", "core.hooksPath=/dev/null"] };
     for attempt in 1.. {
         let mut command = caller.command("git");

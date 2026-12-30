@@ -23,11 +23,11 @@ Done work lands. Half a feature already in main that shows or breaks something i
 
 ## 4. Save
 
-`agent task wrap-up save [PATH...] [--from "WHERE"]`. PATH: what a clone lacks and nobody can make again, such as evidence, ignored files, and what we made outside the project. --from: where the rest is fetched from. Unsure whether it is needed? Save it, and say so.
+`agent task wrap-up save [PATH|BRANCH|COMMIT...] [--from "WHERE"]`. PATH: what a clone lacks and nobody can make again, such as evidence, ignored files, and what we made outside the project. BRANCH or COMMIT: goes up with its whole history. --from: where the rest is fetched from. Unsure whether it is needed? Save it, and say so. What it cannot save safely it refuses, one line each, and pushes nothing: settle each as the line says. A change that may be the user's own (a half merge, a hidden edit) you ask about first.
 
 ## 5. Clean
 
-`agent task wrap-up clean` removes what the harness made and origin has, and prints one list of all else. First judge it: ignored files that nothing can make again go to `save PATH`. Then show the user the list once, with what would be lost, and pass on their answer with `--yes`. Never remove anything by hand.
+`agent task wrap-up clean` removes what the harness made and origin has, and prints one list of all else. First judge it: ignored files that nothing can make again go to `save PATH`. Then show the user the list once, with what would be lost, and pass on their answer with `--yes`, with names or `--group GROUP` for only a part. Never remove anything by hand.
 
 ## 6. Prove
 
