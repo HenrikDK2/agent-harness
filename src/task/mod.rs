@@ -467,7 +467,7 @@ fn parse(words: &[String]) -> Result<(Args, Action)> {
 
 /// The commands of `agent task` that run here ("" is `agent task` alone). The others still run in Python.
 /// A part adds a command once nothing that it reaches is `todo!()`.
-const PORTED: &[&str] = &["--help", "-h", "help"];
+const PORTED: &[&str] = &["--help", "-h", "help", "start", "proof", "done", "judge", "stuck", "ask"];
 
 /// Whether `agent ARGS` is done by this program: `usage`, or a command in `PORTED`.
 pub fn ported(args: &[Vec<u8>]) -> bool {
