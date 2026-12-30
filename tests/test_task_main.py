@@ -109,6 +109,31 @@ class BrokenOffTests(TaskCase):
         self.assertIn("b.txt no longer fits", said)
         self.assertIn("test_old", self.known())
 
+    def asked(self):
+        said = self.done(code=1)
+        self.assertNotIn("breaks something", said)
+        self.assertIn("May not be yours", said)
+        self.assertEqual((self.one()["state"], self.one()["tries"][-1].get("failed", "")), ("asking", ""))
+        self.assertIn("1: May not be yours", self.task())  # The lead decides.
+
+    def test_a_tool_that_died_on_an_untouched_file_is_not_blamed_on_the_work(self):
+        self.checked(on_work="echo \"error: could not build one (bin/cc $PWD/b.txt) (exit status: 254)\"")
+        self.asked()
+
+    def test_a_repair_is_not_blamed_when_main_dies_the_same_way(self):
+        died = "echo \"error: could not build one (cc -C mark=$(echo $PWD | md5sum | head -c 16) $PWD/b.txt) (exit status: 254)\""  # Each copy gives another mark.
+        self.checked(died, died)
+        self.book(lambda book: book["tasks"][0].update(fault="main fails"))
+        self.asked()
+
+    def test_what_a_repair_was_put_behind_does_not_wait_for_it(self):
+        self.checked(DIES)
+        self.task("add", "Make main pass")
+        self.book(lambda book: book["tasks"][1].update(fault="main fails"))
+        self.task("after", "2", "1")
+        self.asked()
+        self.assertEqual(self.one()["needs"] if "needs" in self.one() else [], [])
+
     def fault(self):
         return next(task for task in self.book()["tasks"] if "fault" in task)
 
