@@ -78,7 +78,8 @@ fn may_start(repo: &Repo, book: &Value, task: &Value, failed: &[String], args: &
     let waits = waits_for(book, task)?;
     if !waits.is_empty() {
         let research = research_first(book, task)?.is_some_and(|id| waits.contains(&id));
-        let why = if research { ": the research on how this project is built" } else { "" };
+        let why = if research { Some("the research on how this project is built".to_string()) } else { crate::real::lift(book, task, &waits)? };
+        let why = why.map_or(String::new(), |why| format!(": {why}"));
         return stop(format!("Task {key} needs {} first{why}.", waits.iter().map(i64::to_string).collect::<Vec<_>>().join(", ")));
     }
     if kind(task).is_empty() {

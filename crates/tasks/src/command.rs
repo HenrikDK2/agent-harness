@@ -153,6 +153,9 @@ impl From<serde_json::Error> for Error {
     }
 }
 
+/// What `agent task` says when a signal ended it. In the builder's log it says that the end was wanted.
+pub const STOPPED: &str = "agent task: stopped from outside.";
+
 /// The only place that turns a result into words and an exit code.
 pub fn report(caller: &Caller, result: Result<()>) -> i32 {
     match result {
@@ -171,7 +174,7 @@ pub fn report(caller: &Caller, result: Result<()>) -> i32 {
         }
         Err(Error::Exit(code)) => code,
         Err(Error::Stopped(number)) => {
-            caller.warn("agent task: stopped from outside. Your work is kept. Run `agent task` in your copy: it says whether the task is still yours.");
+            caller.warn(format!("{STOPPED} Your work is kept. Run `agent task` in your copy: it says whether the task is still yours."));
             128 + number
         }
     }

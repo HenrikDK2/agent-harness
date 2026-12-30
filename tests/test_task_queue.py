@@ -1,6 +1,7 @@
 """The build queue of agent task: workers hand in and stop, one builder checks all that waits together."""
 
 import fcntl
+import json
 import os
 import shutil
 import signal
@@ -151,6 +152,40 @@ class QueueTests(TaskCase):
         self.assertEqual(self.states(), {1: "judging", 2: "open", 3: "judging", 4: "dropped"})
         self.assertEqual([self.git("show", f"main:{name}.txt") for name in "abcd"], ["x\n", "one\n", "x\n", "one\n"])
         self.assertEqual((self.begin(2, "w9") / "b.txt").read_text(), "x\n")
+
+    def test_a_builder_stopped_from_outside_is_no_fault(self):
+        log, state = self.repo / ".git/agent/logs/builder.log", self.repo.parent / ".local/state/agent-harness/problems.json"
+        # What an older version noted of such stops must not keep the warning up.
+        state.write_text(json.dumps({"told": {"walls": ""}, "cuts": {str(self.repo): {"1": time.time(), "2": time.time()}}}))
+
+        def signalled():
+            note = next(note for note in (self.repo / ".git/agent/logs").glob("running-*"))
+            os.kill(int(note.read_text().splitlines()[1].split()[0]), signal.SIGTERM)
+
+        def paused():
+            self.task("pause", "stop everything")
+
+        def session_ended():  # Killed with no word of it, and the user's systemd started after it last wrote.
+            self.kill_builder()
+            self.until(self.free)
+            os.utime(log, (1, 1))
+
+        manager = f"/sys/fs/cgroup/user.slice/user-{os.getuid()}.slice/user@{os.getuid()}.service/init.scope/cgroup.procs"
+        stops = [signalled, signalled, paused, paused] + [session_ended, session_ended] * os.path.exists(manager)
+        for name, stop in zip("abcdef", stops):
+            self.go.unlink()
+            self.runs.unlink(missing_ok=True)
+            self.hand_in(**{name: "x\n"})
+            self.task()
+            self.until(self.runs.exists)
+            stop()
+            self.until(self.free)
+            self.go.touch()
+            said = self.task("resume") if stop == paused else ""
+            self.assertNotIn("Finished work gets stuck", said + self.task(), stop.__name__)
+            self.built()
+            self.until(self.free)
+        self.assertEqual(json.loads(state.read_text()).get("died", {}), {})
 
     def test_a_builder_that_is_killed(self):
         for twice, files in enumerate(({"a": "x\n", "b": "x\n"}, {"c": "x\n"})):

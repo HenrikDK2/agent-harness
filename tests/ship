@@ -196,6 +196,9 @@ def main(config):
     if not builds_program(config):
         print(f"{config}: flake.lock is left alone, as it does not build the program yet. It needs these lines, then run tests/ship again:\n{NIXOS}\nwith `${{harness}}` for bin/agent and for xdg.configFile.\"agent-harness\".source.")
         return None
+    if out("git", "status", "--porcelain", "flake.lock", cwd=config):  # An update of the user's own would go out under our name.
+        print(f"{config}: flake.lock is left alone, as it has changes that are not committed: commit them, then update agent-harness there.")
+        return None
     out("nix", "flake", "update", "agent-harness", "--refresh", cwd=config)
     if out("git", "status", "--porcelain", "flake.lock", cwd=config):
         out("git", "commit", "-m", "Update agent-harness", "flake.lock", cwd=config)

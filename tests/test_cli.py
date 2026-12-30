@@ -1,6 +1,8 @@
+import contextlib
 import hashlib
 import importlib.machinery
 import importlib.util
+import io
 import json
 import os
 import re
@@ -249,13 +251,18 @@ class AgentCliTests(unittest.TestCase):
         sys.dont_write_bytecode = True
         loader.exec_module(ship)
 
-        def shipped(failing="", files=(), dead=""):
+        def shipped(failing="", files=(), dead="", own=False):
             steps = []
 
             def run(command, **_):
                 steps.append(" ".join(command))
                 return subprocess.CompletedProcess(command, int(" ".join(command) == failing))
-            ship.out = lambda *command, **_: steps.append(" ".join(map(str, command))) or ("a" * 40 if command[1] == "rev-parse" else " M flake.lock" if command[1] == "status" else "")
+
+            def out(*command, **_):
+                steps.append(" ".join(map(str, command)))
+                changed = own or any("flake update" in each for each in steps)  # The update changes it, if nobody had before.
+                return "a" * 40 if command[1] == "rev-parse" else " M flake.lock" if command[1] == "status" and changed else ""
+            ship.out = out
             ship.subprocess = type("Faked", (), {"run": staticmethod(run)})
             ship.build = lambda copy, folder: steps.append("build") or list(files)
             ship.release = lambda sha, files: steps.append("release")
@@ -280,7 +287,14 @@ class AgentCliTests(unittest.TestCase):
         self.assertEqual([each for each in steps if each in order], order)
         self.assertNotIn("nix flake update agent-harness --refresh", steps)
         (self.dir / "agent-harness.nix").write_text('(import "${inputs.agent-harness}/package.nix" { inherit pkgs; }).program\n')
-        self.assertIn("nix flake update agent-harness --refresh", shipped()[1])
+        self.assertEqual([each for each in shipped()[1] if "flake update" in each or each.startswith("git commit") or each == "git push"],
+                         ["nix flake update agent-harness --refresh", "git commit -m Update agent-harness flake.lock", "git push"])
+        with contextlib.redirect_stdout(io.StringIO()) as printed:  # The user's own update must not go out under our name.
+            said, steps = shipped(own=True)
+        self.assertIsNone(said)
+        self.assertIn("release", steps)
+        self.assertEqual([each for each in steps if "flake update" in each or each.startswith("git commit") or each == "git push"], [])
+        self.assertIn("flake.lock is left alone", printed.getvalue().splitlines()[-1])
         said, steps = shipped(dead="`agent task init` ended with 1")
         self.assertIn("the old version is live again", said)
         self.assertIn("agent task init", said)

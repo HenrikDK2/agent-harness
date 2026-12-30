@@ -139,6 +139,19 @@ class Sandboxed(TaskCase):
             self.assertIn("a.txt", second.read_text().split("Added task")[1], box)
             self.assertEqual((running.returncode != 0, (self.repo / "a.txt").read_text()), (True, "one\n"), f"{box}\n{said}")  # The walls held.
 
+    def test_a_room_says_what_to_do_from_a_folder_of_no_project(self):
+        """A command that names a project runs in its room, also from a folder that has none."""
+        none = self.base / "none"
+        none.mkdir()
+        self.git("init", "-q", "other", cwd=self.repo)  # A folder in the project that is another repository.
+        for box in ([], BOX):
+            for folder, said in ((none, "This is not a git repository. Go to the project"), (self.repo / "other", "Do `git init`")):
+                words, how = self.room(box, f"cd {folder}; {AGENT} task as", capture_output=True)
+                done = subprocess.run(words, **how, timeout=60)
+                self.assertNotIn("has ended", done.stdout + done.stderr, f"{box} {folder}")
+                if folder == none:
+                    self.assertIn(said, done.stdout + done.stderr, f"{box} {folder}")
+
     def test_what_is_left_of_a_room_is_refused(self):
         for number, box in enumerate(([], BOX)):
             for restarted in (False, True):

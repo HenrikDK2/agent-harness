@@ -222,11 +222,11 @@ fn fetch(repo: &Repo, url: &str, name: &str) -> Result<PathBuf> {
 }
 
 /// Nobody makes a coast who cannot make a stone. Until one thing was accepted as real, only the first task that draws
-/// may go on, and all others that draw wait for it.
+/// may go on, and all others that draw wait for it, unless the manager set their order with `after`.
 pub fn proves(book: &Value, task: &Value) -> Result<Vec<i64>> {
     let closed = |each: &Value| ["accepted", "dropped"].contains(&each.str("state"));
     let draws = |each: &Value| flow(each).needs == "picture" && !closed(each) && each.str("state") != "asking";
-    if !draws(task) || book.is("standard") || !wants_real(book) {
+    if !draws(task) || task.is("ordered") || book.is("standard") || !wants_real(book) {
         return Ok(Vec::new());
     }
     let waits = |each: &Value| -> Result<bool> {
@@ -252,12 +252,24 @@ pub fn proves(book: &Value, task: &Value) -> Result<Vec<i64>> {
     Ok(if first.id() == task.id() || task.str("state") != "open" { Vec::new() } else { vec![first.id()] })
 }
 
+/// Where one of these waits is `proves`' own: what it is for, and how the manager lifts it.
+pub fn lift(book: &Value, task: &Value, waits: &[i64]) -> Result<Option<String>> {
+    let proving = proves(book, task)?.iter().any(|id| waits.contains(id));
+    Ok(proving.then(|| format!("one picture is proven real first; side by side: agent task after {}", task.id())))
+}
+
+/// The pictures to match: all but the photos, which say only how real it has to look.
+pub fn matched(task: &Value) -> Vec<&str> {
+    let photos = task.list("photos");
+    task.strs("reference").into_iter().filter(|each| photos.iter().all(|photo| photo[0].as_str() != Some(each))).collect()
+}
+
 /// What a worker or a judge has to know about the pictures it gets.
 pub fn shown(task: &Value) -> Vec<String> {
     let mut lines = Vec::new();
     if task.is("photos") {
         let photos: Vec<String> = task.list("photos").iter().map(|photo| format!("{} (from {})", photo[0].as_str().unwrap_or(""), photo[1].as_str().unwrap_or(""))).collect();
-        lines.push(format!("Real photos: {}. They say how REAL it has to look, in material, light, edges, wear and shadow. Its shape need not be the same.", photos.join(", ")));
+        lines.push(format!("Real photos: {}. They say only how REAL it has to look, in material, light, edges, wear and shadow: nothing in them has to match.", photos.join(", ")));
     }
     if task.is("sent_pictures") {
         lines.push(format!("The user sent these with their words. Read there whether one shows what is WRONG or what they want: {}", task.strs("sent_pictures").join(" ")));

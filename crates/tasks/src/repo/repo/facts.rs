@@ -144,17 +144,21 @@ pub fn sha1(data: &[u8]) -> String {
     sha1_smol::Sha1::from(data).digest().to_string()
 }
 
-/// When a process began, in the words of `ps -o lstart=` in UTC. Empty when it has ended.
-pub fn started(pid: i32) -> String {
+/// When a process began, in seconds since 1970. None when it has ended.
+pub fn began(pid: i32) -> Option<i64> {
     // What `ps` computes: the time of the boot, and the ticks from there to the start.
-    let Ok(stat) = fs::read(format!("/proc/{pid}/stat")) else { return String::new() };
+    let stat = fs::read(format!("/proc/{pid}/stat")).ok()?;
     let stat = String::from_utf8_lossy(&stat);
     let fields: Vec<&str> = stat.rsplit_once(')').map_or("", |(_, rest)| rest).split_ascii_whitespace().collect();
     // Z: ended, but the program that started it did not look yet.
-    let (Some(&state), Some(ticks)) = (fields.first(), fields.get(19).and_then(|ticks| ticks.parse::<i64>().ok())) else { return String::new() };
+    let (&state, ticks) = (fields.first()?, fields.get(19)?.parse::<i64>().ok()?);
     let boot = fs::read_to_string("/proc/stat").ok().and_then(|all| all.lines().find_map(|line| line.strip_prefix("btime ")?.trim().parse::<i64>().ok()));
-    let (Some(boot), false) = (boot, state.starts_with('Z')) else { return String::new() };
-    let at = boot + ticks / unsafe { libc::sysconf(libc::_SC_CLK_TCK) }.max(1) as i64;
+    (!state.starts_with('Z')).then_some(boot? + ticks / unsafe { libc::sysconf(libc::_SC_CLK_TCK) }.max(1) as i64)
+}
+
+/// The same in the words of `ps -o lstart=` in UTC. Empty when it has ended.
+pub fn started(pid: i32) -> String {
+    let Some(at) = began(pid) else { return String::new() };
     let (days, seconds) = (at.div_euclid(86400), at.rem_euclid(86400));
     let (year, month, day) = civil(days);
     let weekday = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"][days.rem_euclid(7) as usize];

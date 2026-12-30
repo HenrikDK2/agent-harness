@@ -441,8 +441,9 @@ pub fn evidence(task: &Value) -> String {
         lines.extend(task.strs("built_on").iter().map(|part| format!("    {part}")));
     }
     lines.push(format!("  Claimed: {}", short(task.str("message"), if how.result == "words" { 4000 } else { 1000 })));
-    if task.is("reference") {
-        lines.push(format!("  Reference: {}", task.strs("reference").join(" ")));
+    let matched = super::real::matched(task);
+    if !matched.is_empty() {
+        lines.push(format!("  Reference, to match, small details too: {}", matched.join(" ")));
         lines.push("  Put ours beside it, from the same side and size. No such picture? That is an issue.".into());
     }
     lines.extend(pictures_of(task).iter().map(|line| format!("  {line}")));

@@ -360,7 +360,10 @@ pub(crate) fn waiting_for(book: &Value, task: &Value) -> Result<String> {
     if why.is_empty() && research_first(book, task)?.is_some_and(|id| waits.contains(&id)) {
         why = "the research on how this project is built";
     }
-    let why = if why.is_empty() { String::new() } else { format!(" (it needs: {})", short(why, 200)) };
+    let mut why = if why.is_empty() { String::new() } else { format!(" (it needs: {})", short(why, 200)) };
+    if why.is_empty() {
+        why = crate::real::lift(book, task, &waits)?.map_or(why, |lift| format!(" ({lift})"));
+    }
     // The research that added it is named once, as research.
     let research = research_first(book, task)?;
     let plan = task.get("planned_by").and_then(Value::as_i64).filter(|plan| waits.contains(plan) && Some(*plan) != research);
@@ -399,6 +402,10 @@ pub fn after(repo: &Repo, args: &Args) -> Result<()> {
         }
         // `behind` blocks, as it did in lists from before there was a reason. `order` does not.
         let task = find_mut(book, id)?;
+        // The manager's order is all the order it has: `proves` adds none of its own.
+        if repo.worker_slot().is_none() {
+            task["ordered"] = true.into();
+        }
         if let Some(fields) = task.as_object_mut() {
             for key in ["behind", "order", "uses"] {
                 fields.shift_remove(key);

@@ -239,6 +239,38 @@ class Kinds(TaskCase):
         self.task("tell", "2", "Still wrong: wrong.png")
         self.assertEqual((len(self.one(2)["sent_pictures"]), len(self.one(2)["reference"])), (1, 1))
 
+    def test_the_order_that_the_manager_set_holds_for_art(self):
+        """The user: a person and a building are to be made side by side."""
+        self.task("always", "Everything looks photorealistic")
+        self.write("stone.jpg", "a stone")
+        photo = (self.repo / "stone.jpg").as_uri()
+        for what in ("person", "building", "tree"):
+            self.task("add", f"Make a {what}", "--as", "art", "--photo", photo)
+        self.assertIn("needs 1 first: one picture is proven real first; side by side: agent task after 2.", self.task("start", "2", who="w2", code=1))
+        self.assertIn("side by side: agent task after 2)", self.task("show"))
+        self.assertIn("waits for no other task", self.task("after", "2"))
+        self.assertIn("beside them", self.task("after", "3", "1"))
+        self.task("start", "1", who="w1")
+        self.task("start", "2", who="w2")
+        self.assertNotIn("Starts after", self.task("show", "3"))  # Both places are taken now.
+
+    def test_a_photo_says_only_how_real_and_the_rest_is_matched(self):
+        self.write("stone.jpg", "a stone")
+        photo = (self.repo / "stone.jpg").as_uri()
+        real, matched = "nothing in them has to match", "small details too"
+        for key, which in enumerate((("--photo", photo), ("--like", "ref.png"), ("--like", "ref.png", "--photo", photo)), 1):
+            self.task("add", f"Make thing {key}", "--as", "art", *which)
+            self.task("brief", str(key), BRIEF)
+            worker = self.task("start", str(key), who=f"w{key}")
+            self.draw_on(key, f"thing {key}\n", f"w{key}")
+            judge = self.task("judge", str(key), "yes", code=1, who="j") if False else self.task("judge", who="j")
+            for said in (worker, judge):
+                lines = {word: [line for line in said.splitlines() if word in line and ("-photo-" in line or "-reference" in line)] for word in (real, matched)}
+                self.assertEqual((len(lines[real]), len(lines[matched])), (int("--photo" in which), int("--like" in which)), f"{which}\n{said}")
+                self.assertFalse([line for line in lines[matched] if "-photo-" in line], said)
+            self.assertEqual("Put ours beside it" in judge, "--like" in which, judge)
+            self.task("drop", str(key), "Seen")
+
     def test_a_photo_comes_from_the_web_or_from_the_address_itself(self):
         asked = []
 

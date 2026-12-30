@@ -77,26 +77,28 @@ pub fn serve_task(stream: &UnixStream, room: i32, args: &[Vec<u8>], files: &[Fil
     unsafe { libc::_exit(0) }
 }
 
-/// `agent task` in a room: hand it to the one outside. Nothing when it is to run here after all.
+/// `agent task` in a room: hand it to the one outside. For another project than the room's, or none, it runs here, in the
+/// room, which opens nothing: the daemon would take a caller in a room that it does not watch for what one left behind.
+/// Nothing outside a room.
 pub fn door(args: &[Vec<u8>]) -> Option<i32> {
     let room = set("AGENT_ROOM")?;
     let paths = set("AGENT_ROOM_PATHS").unwrap_or_default();
     let here = std::env::current_dir().ok()?;
-    if !paths.as_bytes().split(|&c| c == b':').any(|top| !top.is_empty() && here.starts_with(path_of(top))) {
-        return None;
-    }
-    let stream = match room == "daemon" {
-        true => client::folder().and_then(|folder| client::connect(&folder)),
-        false => UnixStream::connect(room).ok(),
-    };
-    match stream.map_or(Said::Gone, |stream| client::ask(&stream, args)) {
-        Said::Done(code) => Some(code),
-        Said::Yourself => None,
-        Said::Gone => {
-            eprintln!("{GONE}");
-            Some(1)
+    if paths.as_bytes().split(|&c| c == b':').any(|top| !top.is_empty() && here.starts_with(path_of(top))) {
+        let stream = match room == "daemon" {
+            true => client::folder().and_then(|folder| client::connect(&folder)),
+            false => UnixStream::connect(room).ok(),
+        };
+        match stream.map_or(Said::Gone, |stream| client::ask(&stream, args)) {
+            Said::Done(code) => return Some(code),
+            Said::Yourself => {}
+            Said::Gone => {
+                eprintln!("{GONE}");
+                return Some(1);
+            }
         }
     }
+    Some(crate::task::run(args, std::process::id() as i32))
 }
 
 pub const GONE: &str = "agent task: the command that could run this has ended. Run it as a command of its own.";

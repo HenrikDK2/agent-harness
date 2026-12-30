@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use super::checks::usual_seconds;
 use super::copies::origin;
 use super::landing::unnamed;
-use super::real::{shown as pictures_of};
+use super::real::{matched, shown as pictures_of};
 use super::repo::{beside, failures, follow, git, git_file, git_in, names, quote, short, Fields, Repo, PAGE};
 use super::repo::{path as named, text};
 use super::workflows::flow;
@@ -39,8 +39,9 @@ pub fn brief(repo: &Repo, book: &Value, task: &Value) -> Result<String> {
         lines.push("Its parts, or what it waited for. What the user said there counts here too. Do only what is still missing:".into());
         lines.extend(task.strs("built_on").iter().map(|part| format!("  {part}")));
     }
-    if task.is("reference") {
-        lines.push(format!("What it should look like. Open it first: {}", task.strs("reference").join(" ")));
+    let matched = matched(task);
+    if !matched.is_empty() {
+        lines.push(format!("What it should look like, small details too. Open it first: {}", matched.join(" ")));
     }
     lines.extend(pictures_of(task));
     let how = flow(task);

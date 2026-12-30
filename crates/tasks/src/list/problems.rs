@@ -13,7 +13,7 @@ use serde_json::{json, Map, Value};
 use super::repo::{self, now, Fields, Repo};
 use super::spent::spent;
 use super::titles;
-use super::{stop, usage, Args, Caller, Result};
+use super::{stop, usage, Args, Caller, Result, STOPPED};
 
 pub const NEVER_ASKS: &str = "run Codex without such questions (T3 Code with full access, or `codex -s danger-full-access -a never`)";
 const DAY: f64 = 24.0 * 3600.0;
@@ -121,13 +121,26 @@ pub fn note_panics(caller: &Caller, run: String) {
     }));
 }
 
-/// The same stop can be seen twice, so it goes by when the builder last wrote.
+/// When the user's systemd began, as a file's time in nanoseconds. A logout, a reboot and a soft-reboot each start it anew.
+fn session_began() -> Option<u128> {
+    let uid = crate::sys::uid();
+    let processes = fs::read_to_string(format!("/sys/fs/cgroup/user.slice/user-{uid}.slice/user@{uid}.service/init.scope/cgroup.procs")).ok()?;
+    let oldest = processes.lines().filter_map(|pid| repo::began(pid.parse().ok()?)).min()?;
+    Some(oldest as u128 * 1_000_000_000)
+}
+
+/// Only a builder that died by itself counts. A stop from outside is no fault: it heard a signal and said so, or the
+/// user's session has ended since it wrote. The same death can be seen twice, so it goes by when the builder last wrote.
 pub fn builder_stopped(caller: &Caller, home: &Path, log: &Path) -> io::Result<()> {
     let Some(wrote) = mtime_ns(log) else { return Ok(()) };
+    let heard = fs::read(log).is_ok_and(|said| String::from_utf8_lossy(&said).contains(STOPPED));
+    if heard || session_began().is_some_and(|began| began > wrote) {
+        return Ok(());
+    }
     noted(caller, |state| {
-        let cuts = map(state, "cuts").entry(repo::text(home)).or_insert_with(|| json!({}));
-        if let Some(cuts) = cuts.as_object_mut() {
-            cuts.entry(wrote.to_string()).or_insert_with(|| now().into());
+        let died = map(state, "died").entry(repo::text(home)).or_insert_with(|| json!({}));
+        if let Some(died) = died.as_object_mut() {
+            died.entry(wrote.to_string()).or_insert_with(|| now().into());
         }
     })
 }
@@ -244,8 +257,8 @@ pub fn problems(caller: &Caller) -> Vec<Problem> {
         add("walls", "No walls around agents", "This computer cannot wall agents off, so their commands can reach your screen and the main copy of your projects.",
             "Nothing to do but pass this on to whoever looks after the harness.".into());
     }
-    let often = |cuts: &Value| cuts.as_object().is_some_and(|cuts| cuts.values().filter(|at| now() - at.as_f64().unwrap_or(0.0) < DAY).count() > 1);
-    if state["cuts"].as_object().is_some_and(|homes| homes.values().any(often)) {
+    let often = |died: &Value| died.as_object().is_some_and(|died| died.values().filter(|at| now() - at.as_f64().unwrap_or(0.0) < DAY).count() > 1);
+    if state["died"].as_object().is_some_and(|homes| homes.values().any(often)) {
         add("builder", "Finished work gets stuck", "The part that checks and saves finished work stopped in the middle twice within a day. It starts again by itself, but work arrives late.",
             "Nothing to do but pass this on to whoever looks after the harness.".into());
     }

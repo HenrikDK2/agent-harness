@@ -20,7 +20,7 @@ Stage surface: material, colour, light and small detail, seen where it will be u
 Judge:
 - No picture? Hold it against the user's words and the best of its kind in the project.
 - Put ours beside the picture, same side and size, and look as a stranger would: does it look right? Measure nothing against the picture.
-- What differs, small things too, goes back at its stage, unless the task says a picture only gives the feel: then differing is no fault.
+- What differs, small things too, goes back at its stage, unless the task says a picture is only for the feel or for how real it looks: then differing is no fault.
 - At `tool`: two real ways tried and counted, on a typical piece, not an easy one? Would a master of this craft make it so? Many pieces assembled by hand, a form the tool cannot really make, too high a cost for the whole, or the whole thing made already, is a `tool:` issue.
 - Later cost counts too: far more than said at `tool`, for what one sees, is an issue of that stage.
 - At `outline`, hold it against the list, if there is one. Any detail in ours while the outline is judged is an `outline:` issue, however good.
