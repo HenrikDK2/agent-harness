@@ -5,17 +5,20 @@ use std::fs::File;
 use std::io;
 use std::os::unix::fs::FileExt;
 use std::path::Path;
+use std::sync::LazyLock;
 
+use memchr::memmem;
+use regex::Regex;
 use serde_json::Value;
 
 use super::repo::{days, Fields};
 
 const BLOCK: u64 = 256 * 1024;
+static STAMP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(\d+)-(\d+)-(\d+)T(\d+):(\d+):(\d+(?:\.\d+)?)(?:Z|([+-])(\d\d):?(\d\d))?$").expect("written here"));
 
 /// The seconds of `2026-01-31T12:34:56.789Z`, or with `+01:00` in place of `Z`.
 fn seconds(said: &str) -> Option<f64> {
-    let pattern = regex::Regex::new(r"^(\d+)-(\d+)-(\d+)T(\d+):(\d+):(\d+(?:\.\d+)?)(?:Z|([+-])(\d\d):?(\d\d))?$").ok()?;
-    let found = pattern.captures(said)?;
+    let found = STAMP.captures(said)?;
     let part = |at: usize| found.get(at).and_then(|part| part.as_str().parse::<i64>().ok()).unwrap_or(0);
     let offset = (part(8) * 3600 + part(9) * 60) * if found.get(7).is_some_and(|sign| sign.as_str() == "-") { -1 } else { 1 };
     let whole = days(part(1), part(2), part(3)) * 86400 + part(4) * 3600 + part(5) * 60 - offset;
@@ -34,7 +37,8 @@ pub fn spent(file: &Path, since: f64) -> io::Result<usize> {
     let mut start = notes.metadata()?.len();
     let mut data = Vec::new();
     while start > 0 {
-        let step = BLOCK.min(start);
+        // Each time as much again as is there, so a long session is not copied block by block.
+        let step = BLOCK.max(data.len() as u64).min(start);
         start -= step;
         let mut piece = vec![0; step as usize];
         notes.read_exact_at(&mut piece, start)?;
@@ -50,7 +54,9 @@ pub fn spent(file: &Path, since: f64) -> io::Result<usize> {
     }
     let length = |parts: &[Value], only_text: bool| parts.iter().filter(|each| !only_text || each.str("type") == "text").map(|each| each.str("text").chars().count()).sum::<usize>();
     let mut text = 0;
-    for (_, entry) in data.split(|&c| c == b'\n').filter_map(entry).filter(|(at, _)| *at >= since) {
+    // What an agent said has its app's word for it, so nothing else (most of a session) is read as JSON.
+    let own = memmem::Finder::new("\"assistant\"");
+    for (_, entry) in data.split(|&c| c == b'\n').filter(|line| own.find(line).is_some()).filter_map(entry).filter(|(at, _)| *at >= since) {
         let (message, payload) = (&entry["message"], &entry["payload"]);
         if entry.str("type") == "assistant" && message.is_object() {
             text += length(message.list("content"), true); // Claude
