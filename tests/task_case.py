@@ -36,7 +36,8 @@ class TaskCase(unittest.TestCase):
         self.write(".local/state/agent-harness/problems.json", '{"told": {"walls": ""}}', base)  # The lead heard of it, or every screen would say so.
         self.git("init", "-q", "-b", "main")
         # The "project": every line that says bug is a problem, whatever the language.
-        self.write("check.sh", 'for f in "$@"; do grep -Hn bug "$f" | sed "s/^/error: /"; done | { ! grep . ; }\n')
+        # One grep for all the files: one for each made a test with thousands of them wait for thousands of programs.
+        self.write("check.sh", '{ [ $# = 0 ] || grep -Hn bug -- "$@" | sed "s/^/error: /"; } | { ! grep . ; }\n')
         self.write("a.txt", "one\n")
         self.write("b.txt", "one\n")
         self.write(".agent.toml", f'check = "{self.check}"\nworkers = 2\ntimeout_minutes = 1\ndirect = ["content/"]\n')
@@ -87,7 +88,7 @@ class TaskCase(unittest.TestCase):
         end = time.time() + 60
         while not true():
             self.assertLess(time.time(), end, "took too long")
-            subprocess.run(["true"], check=True)
+            time.sleep(0.02)  # Without a pause each waiting test takes a processor, and slows what it waits for.
 
     def left(self, **weeks):
         """What each provider has left of its week, as if just asked."""

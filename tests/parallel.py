@@ -3,16 +3,59 @@
 
 import ast
 from concurrent.futures import ThreadPoolExecutor
+import contextlib
+import fcntl
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
+
+import alone
 
 ROOT = Path(__file__).resolve().parent.parent
 LIMIT = 100
 MEMORY = "/dev/shm"  # Each test makes repositories of its own, and a busy disk makes that slow.
-ENV = {**os.environ, **({"TMPDIR": MEMORY} if os.access(MEMORY, os.W_OK) else {})}
+RUN = "agent-tests-"  # What one run's folder is called: all that its tests write lies in it.
+
+
+def lock(folder):
+    """The folder, opened and locked, or None while another holds it. The kernel lets go when the last who has it ends."""
+    held = os.open(folder, os.O_RDONLY)
+    try:
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(held)
+        return None
+    return held
+
+
+def sweep(where):
+    """What a run that was stopped or killed left goes with the next one. A run lives while its folder is locked, and what it started while it names it."""
+    for folder in Path(where).glob(f"{RUN}*"):
+        with contextlib.suppress(OSError):  # Another user's, or gone meanwhile.
+            if (held := lock(folder)) is not None:
+                if not any(alone.started_in(folder)):
+                    shutil.rmtree(folder, ignore_errors=True)
+                os.close(held)
+
+
+@contextlib.contextmanager
+def run_folder(where):
+    """A folder for this run, gone at its end with all that still runs in it. Gives its name and what holds it."""
+    sweep(where)
+    made = tempfile.mkdtemp(prefix="agent-making-", dir=where)
+    held = lock(made)
+    folder = os.path.join(where, RUN + made.rsplit("-", 1)[1])
+    os.rename(made, folder)  # Locked before another run's sweep can see it.
+    try:
+        yield folder, held
+    finally:
+        alone.end(folder)
+        shutil.rmtree(folder, ignore_errors=True)
+        os.close(held)
 
 
 def names(suite):
@@ -31,9 +74,10 @@ def twice(folder):
                     yield f"{file.name}: {each.name}.{name}"
 
 
-def run(name, limit=LIMIT):
+def run(name, folder, held, limit=LIMIT):
     try:
-        done = subprocess.run([sys.executable, "-B", "-m", "unittest", name], cwd=ROOT / "tests", capture_output=True, text=True, timeout=limit, env=ENV)
+        done = subprocess.run([sys.executable, "-B", "-m", "unittest", name], cwd=ROOT / "tests", capture_output=True, text=True, timeout=limit,
+                              env={**os.environ, "TMPDIR": f"{folder}/"}, pass_fds=(held,))  # The test holds the folder too, should this run be killed.
         return name, done.returncode, done.stderr
     except subprocess.TimeoutExpired:
         return name, 1, f"hangs: stopped after {limit} seconds"
@@ -45,10 +89,11 @@ def main(words):
         print(f"FAIL defined twice in one class, so only the later one runs: {', '.join(doubled)}")
         return 1
     found = [name for name in names(unittest.defaultTestLoader.discover(str(ROOT / "tests"))) if not words or any(word in name for word in words)]
-    with ThreadPoolExecutor(os.cpu_count() or 4) as pool:
-        results = list(pool.map(run, found))
-    # A busy computer makes some tests run out of time. A real fault also fails alone.
-    again = [run(name, 3 * LIMIT) for name, code, _ in results if code]
+    with run_folder(MEMORY if os.access(MEMORY, os.W_OK) else tempfile.gettempdir()) as (folder, held):
+        with ThreadPoolExecutor(os.cpu_count() or 4) as pool:
+            results = list(pool.map(lambda name: run(name, folder, held), found))
+        # A busy computer makes some tests run out of time. A real fault also fails alone.
+        again = [run(name, folder, held, 3 * LIMIT) for name, code, _ in results if code]
     failed = [(name, said) for name, code, said in again if code]
     if passed := [name for name, code, _ in again if not code]:
         print(f"passed only when run alone: {', '.join(passed)}")

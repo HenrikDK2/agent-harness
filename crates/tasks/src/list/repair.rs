@@ -4,7 +4,7 @@ use serde_json::{json, Value};
 
 const SLOW_CHECK: f64 = 10.0 * 60.0;
 
-use super::checks::TIMED_OUT;
+use super::checks::{firsts, MAIN_PROBLEMS, TIMED_OUT};
 use super::repo::{fault_task, git, git_fine, new_task, now, Fields, Repo, CONFIG, DAY, PAGE};
 use super::Result;
 use super::read::{finished, tasks};
@@ -83,7 +83,15 @@ fn faults(repo: &Repo, book: &Value) -> Result<Vec<(&'static str, String)>> {
         found.push(("no check", format!("This project has no check, so nothing is tested. Find how it is tested, and put that command in {CONFIG}.")));
     }
     if let Some(first) = of("main fails").last() {
-        found.push(("main fails", format!("{} fails its own check, so every worker meets problems they did not cause. First: {}", repo.main, first.text("text"))));
+        let what = match firsts(&repo.known(book)["problems"]).count() {
+            0 => format!("First: {}", first.text("text")),
+            count => format!("{count} {}. All of them: {}", if count == 1 { "problem" } else { "problems" }, repo.home.join(MAIN_PROBLEMS).display()),
+        };
+        // No problem waits for a harder one: what a repair leaves is seen at the next check, and is its next round.
+        found.push(("main fails", format!(
+            "{} fails its own check, so every worker meets problems they did not cause. {what}\nRepair what you can, the quick ones first, and hand that in. A part counts: what is left comes back by itself.",
+            repo.main
+        )));
     }
     if late || usual > SLOW_CHECK || checks.iter().filter(|each| each.int("code") == TIMED_OUT as i64).count() >= 2 {
         let what = if usual == check { "The check" } else { "A proof" };

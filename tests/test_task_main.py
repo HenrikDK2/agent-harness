@@ -1,4 +1,7 @@
-"""A run of main that broke off is no measure: nothing is blamed on the work for what that run did not reach."""
+"""A failing main: a run that broke off is no measure, and its repair says what is broken."""
+
+import json
+import time
 
 from task_case import TaskCase
 
@@ -23,7 +26,8 @@ class BrokenOffTests(TaskCase):
         return self.task("done", "1", "x", cwd=self.slot, who="w1", code=code)
 
     def known(self):
-        return " ".join(self.book()["known"].get("problems", {}))
+        held = self.repo / ".git/agent/known.json"
+        return " ".join(json.loads(held.read_text()).get("problems", {})) if held.exists() else ""
 
     def test_main_breaks_off_once(self):
         self.checked(f"test -f once || {{ : > once; {DIES}; }}")
@@ -104,3 +108,32 @@ class BrokenOffTests(TaskCase):
         self.assertIn("breaks something", said)
         self.assertIn("b.txt no longer fits", said)
         self.assertIn("test_old", self.known())
+
+    def fault(self):
+        return next(task for task in self.book()["tasks"] if "fault" in task)
+
+    def test_the_repair_says_what_is_broken_and_where(self):
+        both = "echo 'warning: b.txt is long'; echo 'error: b.txt is wrong'"
+        self.checked(both, both)
+        self.done()
+        said = self.task()
+        self.assertIn("main fails its own check: 1 check today ran twice, until task 2 is done.", said)
+        words = self.fault()["words"][0]
+        self.assertIn("3 problems. All of them: ", words)  # The check's own `FAIL test_old` is the third.
+        self.assertIn("A part counts", words)
+        listed = words.split("All of them: ")[1].split()[0]
+        with open(listed) as file:
+            self.assertIn("warning: b.txt is long", file.read())
+
+    def test_a_repair_in_part_is_no_failure(self):
+        failing = lambda: self.book(lambda book: book["events"].append({"at": time.time(), "kind": "main fails", "text": "a.txt is wrong"}))
+        self.task("add", "Change a")
+        failing()
+        self.task()
+        ran = {"who": "w1", "at": time.time(), "why": "", "model": "claude-sonnet-9", "effort": "medium"}
+        self.book(lambda book: book["tasks"][0].update(state="accepted", closed=time.time() - 1, told=True, tries=[ran]))
+        failing()
+        said = self.task()
+        task = self.fault()
+        self.assertEqual((task["state"], task["tries"][-1]["closer"]), ("open", "a part of it was repaired"))
+        self.assertNotIn("effort high", said)

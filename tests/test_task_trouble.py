@@ -39,7 +39,8 @@ class TroubleTests(TaskCase):
             self.kept = self.one()
         self.write("on-main", f"{first}{main}\n", home)
         self.write("in-copy", f"{first}{ours}\n", home)
-        self.book(lambda book: (book.pop("known", None), book.pop("events", None), book["tasks"].__setitem__(0, self.kept)))
+        (self.repo / ".git/agent/known.json").unlink(missing_ok=True)
+        self.book(lambda book: (book.pop("events", None), book["tasks"].__setitem__(0, self.kept)))
         return self.task("done", "1", "x", cwd=self.slot, who="w1", code=1)
 
     def reported(self, main, ours):
@@ -169,6 +170,18 @@ class TroubleTests(TaskCase):
         self.assertNotIn("agent task start 1", said)
         self.book(lambda book: book["tasks"][1].update(sent=book["tasks"][1]["sent"] - 700))  # Nobody started it.
         self.assertIn("agent task start 1", self.task())
+
+    def test_what_is_offered_is_not_refused(self):
+        self.config((self.repo / ".agent.toml").read_text() + "workers = 1\n")
+        self.task("add", "Paint the door", "Mend the roof")
+        self.book(lambda book: book["tasks"][0].update(state="asking", question="Which?", slot=1))  # A copy is kept, and nobody works in it.
+        with open(self.repo / ".git/agent/done-2.lock", "w") as check:
+            fcntl.flock(check, fcntl.LOCK_EX)  # A check that nobody waits for still runs in the next one.
+            self.assertIn("agent task start 2", self.task())
+            self.begin(2, "w2")
+        self.assertEqual([task["slot"] for task in self.book()["tasks"]], [1, 3])
+        self.task("add", "Sweep a floor")
+        self.assertIn("All 1 places are in use", self.task("start", "3", who="w3", code=1))  # And no more than there are places.
 
     def test_an_order_from_before_still_holds(self):
         self.task("add", "Paint the door", "Mend the roof")
@@ -991,7 +1004,7 @@ class TroubleTests(TaskCase):
         for text in "abc":
             self.write("a.txt", text, slot)
             self.write(".agent.toml", f'check = "true {text}"\n', slot)
-            self.book(lambda book: book["known"].clear())
+            (self.repo / ".git/agent/known.json").unlink(missing_ok=True)
             self.task("done", "1", "x", cwd=slot, who="w1", code=None)
             if self.one()["state"] != "running":
                 break
@@ -1015,7 +1028,7 @@ class TroubleTests(TaskCase):
         self.assertEqual(compared(), 2)
         self.book(lambda book: next(each for each in book["tasks"] if each["id"] == 4).update(fault="main fails"))
         self.finish(4, "w4", "again\n", file="b.txt")
-        self.assertEqual(self.book()["known"], {})  # A repair landed, so what it repaired is no old problem any more.
+        self.assertEqual(json.loads((self.repo / ".git/agent/known.json").read_text()), {})  # A repair landed, so what it repaired is no old problem any more.
 
     def test_a_link_among_live_files_stays_a_link(self):
         self.write("content/song.txt", "la\n")

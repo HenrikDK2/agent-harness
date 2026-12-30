@@ -10,7 +10,7 @@ use crate::copies::{
     git_given, git_ok, git_said, ignored, put_back, release, unfinished, unused,
 };
 use crate::repo::{
-    decode, dirty, find, find_mut, git, git_file, git_fine, moved_on, names, now, path as named, repairing, short, text, Fields, Repo,
+    decode, dirty, event, find, find_mut, git, git_file, git_fine, moved_on, names, now, path as named, repairing, short, text, Fields, Repo,
 };
 use crate::results::page;
 use crate::workflows::flow;
@@ -207,7 +207,7 @@ pub fn finish(repo: &Repo, was: &Value, path: &Path, message: &str, shown: &Valu
         let head = if head.is_empty() { git(caller, &["rev-parse", "HEAD"], path)? } else { head.to_string() };
         release(repo, &mut task)?;
         if repairing(book, &task) {
-            book["known"] = json!({}); // What it repaired must not pass as an old problem when it comes back.
+            repo.note_known(&json!({}))?; // What it repaired must not pass as an old problem when it comes back.
         }
         let changed: Vec<String> = files.iter().cloned().collect();
         let changes_checks: BTreeSet<String> = checking_files(repo, &changed)?.into_iter().collect();
@@ -227,6 +227,9 @@ pub fn finish(repo: &Repo, was: &Value, path: &Path, message: &str, shown: &Valu
         task["message"] = message.into();
         task["seen"] = now().into();
         task["landed"] = commits.clone().into();
+        if !commits.is_empty() {
+            event(book, "merged", json!({"task": key}));
+        }
         task["made"] = json!([]);
         task["told_made"] = json!([]);
         task["finished"] = "".into();

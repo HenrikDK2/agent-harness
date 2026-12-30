@@ -5,11 +5,11 @@ description: Open this file before you act on /handoff, "hand it over", "new man
 
 # Hand over
 
-The user does nothing: no questions, nothing to copy, no approval. Assume nothing about the project: it may have no git, no notes, no tools of its own. Words behind `/handoff` count, such as another model for the new thread.
+The user does nothing: no questions, no approval. Assume nothing about the project: it may have no git or notes. Words behind `/handoff` count.
 
 ## 1. Write the message
 
-The new agent is capable, but knows nothing of this conversation. The first message of its thread must be all it needs. Leave out what it can see for itself, and every part that is empty:
+The new agent knows nothing of this conversation: its first message must be all it needs. Leave out what it can see for itself, and every part that is empty:
 
 - **You take over**: what it is now: the manager, or the one who builds it.
 - **Goal**: what the user wants in the end, in their words. Also the goal of a running `/goal`.
@@ -27,9 +27,9 @@ Check what you claim about files, branches and running work: it must be true now
 
 ## 2. Start the new thread
 
-Use the tool that makes a new top-level thread, no subagent. In T3 Code that is `t3_thread_launch`, not `t3_thread_handoff`, which moves this thread to another computer. Give it only a title and the message: it then takes the project, model, options and permissions of this thread. Set one of these only when the user wants another. Does this thread work in a git worktree? Then the new one goes there too (`existing_worktree`). In a folder without a project it gets an empty folder of its own, so give full paths, and say that the work stays in the old folder. Then read it once: did it start, and does it wait for an approval?
+Use the tool that makes a new top-level thread, no subagent. In T3 Code: `t3_thread_launch`, not `t3_thread_handoff` (another computer). Give it a title and the message: it takes this thread's project and permissions. It goes on with the same app, model and effort, unless the user named others: read yours first and its own after (`t3_thread_configure`, yours without `threadId`). Not the same? Set them before it works, or stop it and launch again with them. Does this thread work in a git worktree? Then the new one goes there too (`existing_worktree`). Without a project it gets an empty folder: give full paths to the old one. Then read it once: did it start, and does it wait for an approval?
 
-No such tool? Give the message in one code block to paste into a new thread. Nothing else.
+No such tool? Name model and effort, then the message in one code block to paste into a new thread.
 
 ## 3. Leave
 
@@ -39,4 +39,4 @@ The work is no longer yours. Change and start nothing more, also when a `/goal` 
 - **Agents still work, or commands still make something?** Let them end. They report to you, not to the new thread. Send it each result in a line or two (`t3_thread_send`).
 - **None left?** Archive this thread: `t3_thread_organize` with only `action: archive`, no id. Do it, do not only mention it.
 
-Reply with one line: the link to the new thread.
+Reply with the new thread's link only.

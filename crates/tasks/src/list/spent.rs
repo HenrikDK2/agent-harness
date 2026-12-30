@@ -58,7 +58,9 @@ pub(crate) fn written_since(file: &Path, since: f64) -> io::Result<Vec<u8>> {
 /// Tokens of text beside the commands, counted as four characters to a token.
 pub fn spent(file: &Path, since: f64) -> io::Result<usize> {
     let data = written_since(file, since)?;
-    let length = |parts: &[Value], only_text: bool| parts.iter().filter(|each| !only_text || each.str("type") == "text").map(|each| each.str("text").chars().count()).sum::<usize>();
+    // `Working.` is what a worker may say, so it is no talk.
+    let talk = |each: &&Value| each.str("text").trim().trim_end_matches('.') != "Working";
+    let length = |parts: &[Value], only_text: bool| parts.iter().filter(|each| !only_text || each.str("type") == "text").filter(talk).map(|each| each.str("text").chars().count()).sum::<usize>();
     let mut text = 0;
     // What an agent said has its app's word for it, so nothing else (most of a session) is read as JSON.
     let own = memmem::Finder::new("\"assistant\"");

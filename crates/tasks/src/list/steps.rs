@@ -20,6 +20,7 @@ use super::claim::SILENT;
 use super::climb;
 use super::printed;
 use super::titles;
+use super::slim;
 
 /// What the manager does now. `known` is what each provider has left.
 pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result<Vec<String>> {
@@ -48,12 +49,12 @@ pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result
             if !second.is_empty() {
                 steps.push(format!("One judge said yes to {}, but a picture needs two. The second is a NEW agent that has not judged it. Do not say that the first one agreed.", ids(&second)));
             }
-            let named = if titles::listed(repo.caller) { format!("\n     title of a new one: \"#{} judge\"", judging[0].id()) } else { String::new() };
+            let named = if titles::listed(repo.caller) { format!("\n     title of a new one: \"{}\"", titles::judge_title(judging[0])) } else { String::new() };
             steps.push(format!(
                 "{} waiting for the judge. Send this to {} a new one (a middle model such as Sonnet or Terra, medium effort, {}, new after 20 tasks):\n     Do what this prints: cd {folder} && agent task judge{named}",
                 judging.len(),
                 if many { "two judges, the one you have and" } else { "the judge you have, or to" },
-                if other.is_empty() { "another provider than the workers".into() } else { format!("on {other}") }
+                if other.is_empty() { "another provider than the workers".into() } else if other == "Claude" && titles::listed(repo.caller) && slim::on(repo.caller) { format!("on Claude: delegate_task on {}", slim::NAME) } else { format!("on {other}") }
             ));
         }
         let fresh: Vec<&Value> = by("accepted").into_iter().filter(|task| !task.is("told")).collect();
@@ -147,12 +148,20 @@ pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result
             lines.push_str("\n     Stronger: the next one up that your start tool offers, of the same provider, else of another. None at all? Not the same again: split the task or change the way; only if neither can be done, ask the user.");
         }
         let give = if titled { "Where the call takes a title or description, give the one shown. " } else { "" };
+        let slim = titled && matches!(right.as_str(), "" | "Claude") && slim::on(repo.caller);
+        let give = if slim { format!("A Claude model: delegate_task on {}. {give}", slim::NAME) } else { give.to_string() };
         steps.push(if printed::had(repo.caller, book, "start") {
             let on = if on.is_empty() { String::new() } else { format!("\n     {}", on.trim_end()) };
             format!("Start a new worker for each task, its whole message the line under it. Pass on results, never their words. {give}Model and effort by how hard the task is.{on}\n{lines}{waiting}{lead}")
         } else {
             format!("Start a new worker for each task. Its whole message: `Do what this prints: ...` Workers and judges only run commands: pass on results, never their words.\n     {on}{give}Choose model and effort by how hard this one task is, never by its kind. Deleting, moving, running, a simple edit: the cheapest, low effort. Normal code: one step up. Failed? Fix the cause; obey its line. Opus and Astra are refused until a middle model failed for real.\n{lines}{waiting}{lead}\n     (No agents? Run it yourself, and let another judge.)")
         });
+    }
+    let twice = book.list("events").iter().filter(|each| each.str("kind") == "main fails" && each.num("at") > now() - DAY).count();
+    let waiting = tasks(book).iter().find(|each| each.str("fault") == "main fails" && matches!(each.str("state"), "open" | "asking"));
+    if let Some(repair) = waiting.filter(|_| twice > 0) {
+        let checks = if twice == 1 { "check" } else { "checks" };
+        steps.push(format!("{} fails its own check: {twice} {checks} today ran twice, until task {} is done.", repo.main, repair.text("id")));
     }
     let all = tasks(book);
     if !book.is("paused") && book.is("goal") && all.iter().all(|task| task.str("state") == "dropped" || task.str("state") == "accepted" && task.is("told")) {
@@ -258,7 +267,7 @@ fn what_can_begin(repo: &Repo, book: &Value) -> Result<(Vec<i64>, Vec<i64>, Vec<
     let first = |id: i64| find(book, id).is_ok_and(|task| repairing(book, task));
     let mut free = 0;
     if !book.is("paused") && !overloaded(running.len()) {
-        free = (repo.config().workers - running.iter().filter(|task| !repo.finishing(task)).count() as i64).max(0) as usize;
+        free = repo.free_places(book);
     }
     if running.len() >= 3 {
         free = free.min(8); // What they need shows only after a while. So some at a time, until the memory is full.

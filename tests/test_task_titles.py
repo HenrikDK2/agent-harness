@@ -106,12 +106,12 @@ class T3Server(WithT3):
         return (self.t3 / "log").read_text() if (self.t3 / "log").exists() else ""
 
     def test_only_an_agents_thread_is_named_and_settled(self):
-        said = self.run_it("name", "worker", "#1 fix: door")
-        self.assertIn("socket thread.metadata.update worker #1 fix: door", said)
+        said = self.run_it("name", "worker", "[Fix] Door")
+        self.assertIn("socket thread.metadata.update worker [Fix] Door", said)
         self.assertIn("--scope orchestration:operate --ttl 1m", said)
         self.assertIn("auth session revoke s1", said)
         self.assertNotIn("SECRETTOKEN", said)
-        for key, name in (("own", "#1 fix: door"), ("worker", "old")):  # The user's, and one that has the name.
+        for key, name in (("own", "[Fix] Door"), ("worker", "old")):  # The user's, and one that has the name.
             self.assertNotIn("socket", self.run_it("name", key, name))
         said = self.run_it("settle", "worker", "own", "done")
         self.assertEqual([line for line in said.splitlines() if "settle" in line], ["thread settle worker"])
@@ -141,17 +141,17 @@ class T3Server(WithT3):
 class Titles(TaskCase):
     def test_in_an_app_with_threads(self):
         self.task("add", 'The "door" stays open and lets the cold in, so the whole house freezes')
-        self.task("add", "Fix the window")
+        self.task("add", "fix the window.")
         said = self.task(who="lead")
-        self.assertIn('title of this call: "#1 plain: The \'door\' stays open and lets the cold in, so …"', said)
-        self.assertIn('title of this call: "#2 plain: Fix the window"', said)
+        self.assertIn('title of this call: "[Plain] The \'door\' stays open and lets the cold in, so…"', said)
+        self.assertIn('title of this call: "[Plain] Fix the window"', said)
         self.assertIn("Where the call takes a title", said)
 
         self.task("start", "1", who="w1")
         slot = self.env_cache() / str(self.one(1)["slot"])
         self.write("a.txt", "fixed\n", slot)
         self.task("done", "1", "Fix it", cwd=slot, who="w1")
-        self.assertIn('title of a new one: "#1 judge"', self.task(who="lead"))
+        self.assertIn('title of a new one: "[Judge] The \'door\' stays open and lets the cold in, so…"', self.task(who="lead"))
 
     def test_without_such_threads_nothing_is_said(self):
         self.task("add", "Fix the door")

@@ -9,7 +9,12 @@ case ${1-} in
         # It is released for all to download, so it names neither the cargo home nor where the source lay. Its C code too.
         cargo_home=${CARGO_HOME:-$HOME/.cargo} source=$(pwd -P)
         export RUSTFLAGS="--remap-path-prefix=$cargo_home=/cargo --remap-path-prefix=$source=/source"
-        export CFLAGS="-ffile-prefix-map=$cargo_home=/cargo -ffile-prefix-map=$source=/source" ;;
+        export CFLAGS="-ffile-prefix-map=$cargo_home=/cargo -ffile-prefix-map=$source=/source"
+        # A kept build folder lies elsewhere. It goes by the name of the usual one, so the program is the same.
+        if [ -n "${CARGO_TARGET_DIR-}" ]; then
+            RUSTFLAGS="$RUSTFLAGS --remap-path-prefix=$CARGO_TARGET_DIR=/source/target"
+            CFLAGS="$CFLAGS -ffile-prefix-map=$CARGO_TARGET_DIR=/source/target"
+        fi ;;
     *) echo "usage: tests/build [ship]" >&2; exit 2 ;;
 esac
 # The tools are asked of nix once and kept under a name that changes with this file; nothing is installed.
@@ -23,5 +28,5 @@ CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=$CC_PREFIX CARGO_TARGET_AARCH64_UN
     cargo build -p agent --profile "$profile" $features --target "$target"
 mkdir -p bin
 # In place of the old one, never into it: a program that runs cannot be written over.
-cp "target/$target/$profile/agent" bin/agent.new
+cp "${CARGO_TARGET_DIR:-target}/$target/$profile/agent" bin/agent.new
 mv bin/agent.new bin/agent

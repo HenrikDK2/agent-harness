@@ -98,7 +98,9 @@ class Kinds(TaskCase):
         self.assertIn("NOW: LAYOUT", page)
 
     def test_art_without_a_picture_waits_until_the_lead_says_how_it_looks(self):
-        self.assertIn("waits for you", self.task("add", "A knight", "--as", "art"))
+        said = self.task("add", "A knight", "--as", "art")
+        self.assertIn("waits for you", said)
+        self.assertIn("can be two tasks at once", said)  # The one sentence on splitting art, where the splitting is read.
         self.assertIn("What should it look like?", self.task())
         self.task("tell", "1", "Dented steel, like the gate")
         self.assertEqual(self.one()["state"], "open")
@@ -127,9 +129,12 @@ class Kinds(TaskCase):
         self.assertIn("only the outline yet", self.verdict(1, "no", "part: the nose is flat", code=1))
         self.verdict(1, "yes")
         self.assertEqual([bool(each.get("failed")) for each in self.one()["tries"]][-2:], [True, False])  # The next stage is no failure.
-        self.assertIn("NOW: PART", self.task("start", "1", who="w1"))
+        said = self.task("start", "1", who="w1")
+        self.assertIn("NOW: PART", said)
+        self.assertIn("The judge passed the last stage and named: Nothing that anyone would mind here", said)
         self.draw(1, "blob\n")
         self.verdict(1, "no", "part: the nose is flat")  # The first no of a new stage: the one before it passed.
+        self.assertFalse(self.one()["named"])  # Said once.
         self.assertEqual(self.one()["tries"][-1]["closer"], "the stage before it passed")
         self.assertIn("came nearer, the judge says, so no step up", self.task())
         self.draw(1, "bent\n")
@@ -248,6 +253,29 @@ class Kinds(TaskCase):
         self.write("wrong.png", "ugly")
         self.task("tell", "2", "Still wrong: wrong.png")
         self.assertEqual((len(self.one(2)["sent_pictures"]), len(self.one(2)["reference"])), (1, 1))
+
+    def real_art(self, *which, code=0):
+        return self.task("add", "Make a wall", "--new", "--as", "art", *which, code=code)
+
+    def test_the_copy_of_a_picture_the_user_sent_is_still_theirs(self):
+        self.task("always", "Everything looks photorealistic")
+        self.write("attachments/wall.png", "the wall the user sent")
+        self.real_art("--like", "attachments/wall.png")
+        self.real_art("--like", self.one()["reference"][0])
+        self.assertEqual(len(self.one(2)["reference"]), 1)
+
+    def test_the_copy_of_a_photo_is_not_the_users_picture(self):
+        self.task("always", "Everything looks photorealistic")
+        self.write("stone.jpg", "a stone")
+        self.real_art("--photo", (self.repo / "stone.jpg").as_uri())
+        self.assertIn("a real PHOTO", self.real_art("--like", self.one()["reference"][0], code=1))
+
+    def test_our_own_picture_is_not_the_users(self):
+        self.task("always", "Everything looks photorealistic")
+        self.write("stone.jpg", "a stone")
+        self.real_art("--photo", (self.repo / "stone.jpg").as_uri())
+        self.draw(1, "our wall\n")
+        self.assertIn("a real PHOTO", self.real_art("--like", self.one()["after"]["pictures"][0], code=1))
 
     def test_the_order_that_the_manager_set_holds_for_art(self):
         """The user: a person and a building are to be made side by side."""
