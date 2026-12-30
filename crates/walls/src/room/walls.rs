@@ -1,0 +1,231 @@
+//! Making the room: whether it can be had here, what is shut, what is hidden.
+
+use crate::sys;
+use std::collections::HashSet;
+use std::ffi::{CString, OsString};
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
+use std::path::{Path, PathBuf};
+use super::mounts::{bind, hold, landlock, mount, own_user, pin, sure};
+use super::places::{checkout_of, own_caches, set, setting, slots, text};
+use super::pointers::pointers;
+use super::settings::switches;
+
+/// The file that says where main is. A packed one is written out, as only a file of its own can be shut.
+fn main_ref(gitdir: &Path, checkout: Option<&Path>) -> Result<PathBuf, String> {
+    let packed_refs = text(gitdir.join("packed-refs"));
+    let packed = |full: &str| packed_refs.lines().filter(|line| !line.starts_with(['#', '^'])).filter_map(|line| line.split_once(' ')).find(|(_, name)| *name == full).map(|(sum, _)| sum);
+    let head = text(gitdir.join("HEAD"));
+    let head = head.trim().strip_prefix("ref: refs/heads/").unwrap_or(head.trim()).to_string();
+    let mut names = setting(checkout, "main");
+    names.extend([text(gitdir.join("agent/main")).trim().to_string(), "main".into(), "master".into(), head]);
+    for name in names.iter().filter(|name| !name.is_empty()) {
+        let file = gitdir.join("refs/heads").join(name);
+        let sum = packed(&format!("refs/heads/{name}"));
+        if file.is_file() {
+            return Ok(file);
+        }
+        if let Some(sum) = sum {
+            let _ = fs::create_dir_all(file.parent().unwrap_or(gitdir));
+            fs::write(&file, format!("{sum}\n")).map_err(|why| format!("{}: {why}", file.display()))?;
+            return Ok(file);
+        }
+    }
+    Err("the branch that work goes to is not found".into())
+}
+
+/// `packed-refs` is read-only in the room, and git must write it to drop a ref that is in it. So the stash, which the
+/// commands of a room do pop, is first given a file of its own, under git's own lock.
+fn unpack_stash(gitdir: &Path) {
+    let file = gitdir.join("packed-refs");
+    if !text(&file).contains(" refs/stash\n") {
+        return;
+    }
+    let lock = gitdir.join("packed-refs.lock");
+    let Ok(mut new) = OpenOptions::new().write(true).create_new(true).open(&lock) else { return };
+    let said = text(&file);
+    let mut rest = String::new();
+    let mut taken = None;
+    for line in said.split_inclusive('\n') {
+        match line.trim_end().split_once(' ') {
+            Some((sum, "refs/stash")) => taken = Some(sum.to_string()),
+            _ => rest.push_str(line),
+        }
+    }
+    let own = gitdir.join("refs/stash");
+    let done = taken.is_some_and(|sum| own.is_file() || fs::write(&own, format!("{sum}\n")).is_ok());
+    if !done || new.write_all(rest.as_bytes()).is_err() || fs::rename(&lock, &file).is_err() {
+        let _ = fs::remove_file(&lock);
+    }
+}
+
+/// Where it is kept whether the room can be made here: for this boot, and apart for each sandbox that this may run in.
+fn walls_note(folder: &Path) -> PathBuf {
+    let space = fs::metadata("/proc/self/ns/user").map(|found| found.ino()).unwrap_or_default();
+    folder.join(format!("agent-harness-walls-{space}"))
+}
+
+/// Where this process keeps that.
+pub fn walls_file() -> PathBuf {
+    walls_note(&set("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|folder| folder.is_dir()).unwrap_or_else(own_caches))
+}
+
+/// Whether this computer can make the room at all. Some clouds allow no namespaces, and there commands run without it:
+/// never stop all agents.
+pub fn walls() -> bool {
+    let note = walls_file();
+    let folder = note.parent().map(Path::to_path_buf).unwrap_or_default();
+    let boot = text("/proc/sys/kernel/random/boot_id").trim().to_string();
+    let known = text(&note);
+    let mut known = known.split_whitespace();
+    if known.next() == Some(&boot) {
+        return known.next() == Some("yes");
+    }
+    // Tried in a process of its own, as there is no way back out.
+    let child = unsafe { libc::fork() };
+    if child == 0 {
+        let can = own_user(libc::CLONE_NEWNS).and_then(|()| mount(None, Path::new("/"), libc::MS_REC | libc::MS_PRIVATE, None)).and_then(|()| own_user(0));
+        unsafe { libc::_exit((can.is_err() || landlock() < 6) as i32) };
+    }
+    let mut status = 1;
+    sys::again(|| unsafe { libc::waitpid(child, &mut status, 0) as isize }).ok();
+    let can = child > 0 && status == 0;
+    let _ = fs::create_dir_all(&folder);
+    let _ = fs::write(note, format!("{boot} {}\n", if can { "yes" } else { "no" }));
+    can
+}
+
+/// What the app's shell says about the screen, read before it is taken out of the environment.
+pub(super) struct Screen {
+    wayland: Option<OsString>,
+    bus: String,
+}
+
+/// The first half of the room: mounts of its own, in which main is read-only and the screen is not there.
+/// All or nothing: it fails when any part cannot be had.
+pub(super) fn cover(gitdir: &Path, agent: &str, screen: &Screen) -> Result<(), String> {
+    let checkout = checkout_of(gitdir);
+    let file = main_ref(gitdir, checkout)?;
+    let caches = own_caches();
+    fs::create_dir_all(gitdir.join("hooks")).map_err(|why| format!("hooks: {why}"))?;
+    let here = std::env::current_dir().map_err(|why| format!("the folder: {why}"))?;
+    // Named after the namespace of whoever asks, so before this one gets its own.
+    let runtime = set("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(|| format!("/run/user/{}", sys::uid()).into());
+    let notes: Vec<PathBuf> = [&runtime, &caches].into_iter().filter(|folder| folder.is_dir()).map(|folder| walls_note(folder)).collect();
+    for note in &notes {
+        let _ = OpenOptions::new().append(true).create(true).open(note);
+    }
+    let compiled = caches.join("agent-harness-python");
+    let _ = fs::create_dir_all(&compiled);
+    unpack_stash(gitdir);
+    let user = switches(gitdir);
+    let git = pointers(gitdir, &slots(gitdir, &caches), agent, &here)?;
+    own_user(libc::CLONE_NEWNS)?;
+    mount(None, Path::new("/"), libc::MS_REC | libc::MS_PRIVATE, None)?;
+    match checkout {
+        Some(top) => {
+            bind(top, true)?;
+            for name in [".git".to_string()].into_iter().chain(setting(checkout, "direct")) {
+                let path = top.join(name);
+                if path.exists() {
+                    bind(&path, false)?;
+                }
+            }
+        }
+        None => bind(gitdir, false)?,
+    }
+    // The folders down to main's file, or one could move a folder away and put another in its place.
+    let above: Vec<&Path> = file.ancestors().skip(1).take_while(|folder| folder.as_os_str().len() > gitdir.as_os_str().len()).collect();
+    for folder in above.iter().rev() {
+        bind(folder, false)?;
+    }
+    // Also shut: what the one outside runs (this program and compiled code), and the notes that say walls can be made.
+    let mut shut = vec![file.clone(), gitdir.join("HEAD"), gitdir.join("hooks"), gitdir.join("agent"), gitdir.join("config"), compiled];
+    shut.extend(notes);
+    // What else decides about main: the index that the user commits from, and what would make git read another commit for
+    // one of main's.
+    let _ = OpenOptions::new().append(true).create(true).open(gitdir.join("packed-refs"));
+    let _ = fs::create_dir_all(gitdir.join("refs/replace"));
+    shut.extend(["index", "packed-refs", "refs/replace"].map(|name| gitdir.join(name)));
+    shut.extend(std::env::current_exe().ok());
+    shut.extend(user);
+    shut.extend(git.shut);
+    // With the folders on the way, or one could be moved away and another put in its place, as with the cache, in which a
+    // note could then say that there are no walls.
+    hold(&shut)?;
+    for folder in git.open.iter().filter(|folder| folder.is_dir()) {
+        bind(folder, false)?;
+    }
+    for (top, file) in git.held.iter().filter(|(_, file)| file.exists()) {
+        // Or one could move a folder away and put another in its place.
+        let above: Vec<&Path> = file.ancestors().skip(1).take_while(|folder| folder.as_os_str().len() > top.as_os_str().len()).collect();
+        above.iter().rev().try_for_each(|folder| pin(folder))?;
+        bind(file, true)?;
+    }
+    hide_screen(&runtime, screen)?;
+    // Or it still stands in the folder under the mount, which can be written.
+    std::env::set_current_dir(here).map_err(|why| format!("the folder: {why}"))
+}
+
+/// The screen, the buses and whatever else runs a program outside for whoever connects. Not Docker and Podman, which
+/// projects need: a known limit.
+fn hide_screen(runtime: &Path, screen: &Screen) -> Result<(), String> {
+    let mut sockets: HashSet<PathBuf> = screen.wayland.iter().map(|name| runtime.join(name)).collect();
+    sockets.extend(screen.bus.split("unix:path=").skip(1).map(|each| PathBuf::from(each.split([',', ';']).next().unwrap_or_default())));
+    let mut folders = vec![PathBuf::from("/tmp/.X11-unix"), format!("/tmp/tmux-{}", sys::uid()).into()];
+    for runtime in [runtime.to_path_buf(), format!("/run/user/{}", sys::uid()).into()] {
+        for entry in fs::read_dir(&runtime).into_iter().flatten().flatten() {
+            let name = entry.file_name();
+            let named = |start: &str| name.as_bytes().starts_with(start.as_bytes());
+            if named("wayland-") || name == "bus" || named("sway-ipc") || named("niri") || named("nvim") {
+                sockets.insert(entry.path());
+            }
+        }
+        folders.extend(["systemd", "at-spi", "hypr", "emacs"].map(|name| runtime.join(name)));
+    }
+    for path in sockets {
+        if fs::metadata(&path).is_ok_and(|found| found.file_type().is_socket()) {
+            // It may have gone meanwhile.
+            let _ = mount(Some(Path::new("/dev/null")), &path, libc::MS_BIND, None);
+        }
+    }
+    let tmpfs = CString::new("tmpfs").unwrap_or_default();
+    folders.sort();
+    folders.dedup();
+    for folder in folders.iter().filter(|folder| folder.is_dir()) {
+        mount(Some(Path::new("none")), folder, libc::MS_RDONLY, Some(&tmpfs))?;
+    }
+    Ok(())
+}
+
+/// The second half: below the namespace that mounted, so nothing can be taken off again. Sockets without a file, which
+/// the X server has too, are cut off by Landlock: the room cannot reach those made outside it.
+pub(super) fn seal() -> Result<(), String> {
+    own_user(0)?;
+    sure(unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) } as _, "no_new_privs")?;
+    if landlock() < 6 {
+        return Err("the kernel is too old: Landlock of Linux 6.12 or newer is needed".into());
+    }
+    let rules: [u64; 3] = [0, 0, 1];
+    let set = sure(unsafe { libc::syscall(libc::SYS_landlock_create_ruleset, rules.as_ptr(), std::mem::size_of_val(&rules), 0) }, "Landlock")?;
+    sure(unsafe { libc::syscall(libc::SYS_landlock_restrict_self, set, 0) }, "Landlock").map(drop)
+}
+
+/// Where the room can be made, nothing runs outside it.
+pub(super) fn or_refuse(done: Result<(), String>) {
+    if let Err(why) = done {
+        eprintln!("Not run: this project's commands run only in a closed room, and it cannot be made here ({why}). Tell the user.");
+        unsafe { libc::_exit(126) };
+    }
+}
+
+/// Also without walls, no window opens by itself.
+pub(super) fn no_screen() -> Screen {
+    let screen = Screen { wayland: set("WAYLAND_DISPLAY"), bus: std::env::var("DBUS_SESSION_BUS_ADDRESS").unwrap_or_default() };
+    for name in ["DISPLAY", "WAYLAND_DISPLAY", "AGENT_ROOM"] {
+        std::env::remove_var(name);
+    }
+    screen
+}
