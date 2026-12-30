@@ -4,6 +4,7 @@
 //! stays. Read fields with `Fields`, write them as `task["state"] = "open".into()`.
 //! To take a field away use `shift_remove`, which keeps the order.
 
+use serde::de::{DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde_json::{json, Map, Value};
 use std::cell::{Cell, Ref, RefCell};
 use std::ffi::OsString;
@@ -677,7 +678,7 @@ impl<'c> Repo<'c> {
         return Err(Error::Fault("the list is already open in this command".into()));
     }
     let done = self.lock("tasks", "", None).and_then(|_held| {
-        let mut book = self.load()?;
+        let mut book = self.load(false)?;
         let before = book.clone();
         let done = what(&mut book)?;
         stopped()?;
@@ -690,11 +691,17 @@ impl<'c> Repo<'c> {
     done
     }
 
-    fn load(&self) -> Result<Value> {
+    /// The list to look at, without `events`, `known` and each task's `live` and `live_now`, which are most of a
+    /// long list and take most of the time to read. `show` needs none of them.
+    pub fn glance(&self) -> Result<Value> {
+        self.load(true)
+    }
+
+    fn load(&self, lean: bool) -> Result<Value> {
         let mut book = json!({"next": 1, "paused": "", "tasks": [], "events": [], "known": {}});
         let files: Vec<PathBuf> = [self.file.clone(), self.file.with_extension("bak")].into_iter().filter(|file| file.exists()).collect();
         for file in &files {
-            match parse_list(fs::read(file)?) {
+            match parse_list(fs::read(file)?, lean) {
                 Some(found) => {
                     if let Value::Object(book) = &mut book {
                         book.extend(found);
@@ -732,7 +739,7 @@ impl<'c> Repo<'c> {
     /// The list, only to look at.
     pub fn read(&self) -> Result<Value> {
         // A change replaces the whole file at once, so looking needs no lock.
-    self.load()
+    self.load(false)
     }
 }
 
@@ -1132,12 +1139,72 @@ fn literal(at: &mut std::iter::Peekable<std::str::Chars>, last: bool) -> Option<
 }
 
 /// The list from the file's bytes. None when it is damaged.
-fn parse_list(bytes: Vec<u8>) -> Option<Map<String, Value>> {
+fn parse_list(bytes: Vec<u8>, lean: bool) -> Option<Map<String, Value>> {
     let mut list = String::from_utf8(bytes).ok()?;
     if list.contains("\\udc") {
         list = own_escapes(&list);
     }
-    serde_json::from_str(&list).ok()
+    if !lean {
+        return serde_json::from_str(&list).ok();
+    }
+    let mut reader = serde_json::Deserializer::from_str(&list);
+    let found = Lean::List.deserialize(&mut reader).ok()?;
+    reader.end().ok()?;
+    match found {
+        Value::Object(found) => Some(found),
+        _ => None,
+    }
+}
+
+/// Reads the list and passes over what `glance` leaves out.
+#[derive(Clone, Copy)]
+enum Lean {
+    List,
+    Tasks,
+    Task,
+}
+
+impl<'de> DeserializeSeed<'de> for Lean {
+    type Value = Value;
+    fn deserialize<D: Deserializer<'de>>(self, from: D) -> std::result::Result<Value, D::Error> {
+        match self {
+            Lean::Tasks => from.deserialize_seq(self),
+            _ => from.deserialize_map(self),
+        }
+    }
+}
+
+impl<'de> Visitor<'de> for Lean {
+    type Value = Value;
+    fn expecting(&self, out: &mut std::fmt::Formatter) -> std::fmt::Result {
+        out.write_str("the list of tasks")
+    }
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> std::result::Result<Value, A::Error> {
+        let mut found = Map::new();
+        while let Some(key) = map.next_key::<String>()? {
+            match (self, key.as_str()) {
+                (Lean::List, "events" | "known") | (Lean::Task, "live" | "live_now") => {
+                    map.next_value::<IgnoredAny>()?;
+                }
+                (Lean::List, "tasks") => {
+                    let tasks = map.next_value_seed(Lean::Tasks)?;
+                    found.insert(key, tasks);
+                }
+                _ => {
+                    let value = map.next_value()?;
+                    found.insert(key, value);
+                }
+            }
+        }
+        Ok(Value::Object(found))
+    }
+    fn visit_seq<A: SeqAccess<'de>>(self, mut list: A) -> std::result::Result<Value, A::Error> {
+        let mut found = Vec::new();
+        while let Some(task) = list.next_element_seed(Lean::Task)? {
+            found.push(task);
+        }
+        Ok(Value::Array(found))
+    }
 }
 
 /// Python writes a byte that is not UTF-8 as half a pair, which serde refuses. It becomes its character here.
