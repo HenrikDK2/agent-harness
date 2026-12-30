@@ -30,8 +30,8 @@ use super::titles;
 
 /// The lead's text, whole. A lead that still has it gets two lines.
 const HELP: &str = concat!(
-    "Told to start or judge a task? Run only that. Otherwise YOU ARE THE MANAGER: turn the user's words into what agents can work with, and doubt every result. ",
-    "Read all you need for that, but never edit, build or test.\n\n",
+    "Told to start or judge a task? Run only that. Otherwise YOU ARE THE MANAGER: turn the user's words into what agents can work with. ",
+    "Read code and diffs only for a brief; judges read them. Never edit, build or test.\n\n",
     "Did the user write? First save it in their words, then run `agent task` again:\n",
     "  new:  agent task add \"...\" \"...\" --as KIND     (one per result. KIND: agent task as)\n",
     "  about a task, an answer, \"still wrong\":  agent task tell ID \"...\"\n",
@@ -44,7 +44,7 @@ const HELP: &str = concat!(
     "  Words with $, quotes or backticks: agent task tell ID - <<'EOF'   or: agent task add - --as KIND <<'EOF'"
 );
 const HELP_AGAIN: &str = concat!(
-    "YOU ARE THE MANAGER (told to start or judge a task? Run only that). Never edit, build or test, and doubt every result.\n",
+    "YOU ARE THE MANAGER (told to start or judge a task? Run only that). Never edit, build or test; read code and diffs only for a brief.\n",
     "The user wrote something? First save it in their words: agent task add, tell, drop, pause, goal, always, feel or open, as your first screen showed. All of it again: agent task help"
 );
 const CLOSING: &str = "end your turn. Never poll or wait. Write no text between tool calls. Nothing to tell the user, and they wrote nothing? Then reply only `Working`. Run `agent task` again when a worker, the judge or the user writes.";
