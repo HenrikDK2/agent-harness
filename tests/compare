@@ -192,6 +192,25 @@ def in_order(text):
     return re.sub(rb"(?m)^(\.\.\. \[binary files also match, not shown: )(.*?)((?:, \+\d+ more)?\])$", sort, text)
 
 
+def as_paths(command, text):
+    """The new output names a folder once in `files` and has no "./" after "@ ": both sides as the same paths."""
+    if command in ("find", "read"):
+        return re.sub(rb"(?m)^@ \./(?!-)", b"@ ", text)
+    if command != "files":
+        return text
+    paths, rest, folder = [], [], b""
+    for line in text.splitlines():
+        if line.startswith((b"... [", b"Usage", b"agent")):
+            rest.append(line)
+        elif line.startswith(b"  "):
+            paths.append(folder + line[2:])
+        elif line.endswith(b"/"):
+            folder = line
+        else:
+            paths.append(re.sub(rb"^\./(?!-)", b"", line))
+    return b"".join(line + b"\n" for line in sorted(paths) + rest)
+
+
 def ask(agent, side, call):
     """The exit code and both outputs, with this side's own folders named alike."""
     folder, words, given = call
@@ -201,7 +220,8 @@ def ask(agent, side, call):
             run = subprocess.run([agent, *words], cwd=folder, env=env, stdin=source, capture_output=True, timeout=SECONDS)
     except subprocess.TimeoutExpired:
         return "no answer", b"", b""
-    return (run.returncode, *(in_order(text.replace(os.fsencode(str(side)), b"SIDE").replace(os.fsencode(agent), b"AGENT")) for text in (run.stdout, run.stderr)))
+    said = as_paths(words[0] if words else "", run.stdout)
+    return (run.returncode, *(in_order(text.replace(os.fsencode(str(side)), b"SIDE").replace(os.fsencode(agent), b"AGENT")) for text in (said, run.stderr)))
 
 
 def in_common(both, call, before, after):
