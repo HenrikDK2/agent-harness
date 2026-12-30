@@ -10,6 +10,7 @@ use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::Ordering;
 
 use super::checks::{self, TIMED_OUT};
 use super::repo::{self, Fields, Repo, CONFIG, DAY};
@@ -402,10 +403,14 @@ pub fn wait(repo: &Repo, args: &Args) -> Result<()> {
         start_builder(repo)?;
         // Its end wakes this too. One that was just started may not hold the lock yet.
         let builder = holder(&lock).and_then(checks::pidfd);
-        let mut waits = vec![events.as_raw_fd(), signal_fd()];
+        let asker = agent_walls::room::ASKER.load(Ordering::Relaxed);
+        let mut waits = vec![asker, events.as_raw_fd(), signal_fd()];
         waits.extend(builder.as_ref().map(|builder| builder.as_raw_fd()));
-        checks::poll(&waits, if builder.is_some() { 60_000 } else { 2_000 });
+        let ready = checks::poll(&waits, if builder.is_some() { 60_000 } else { 2_000 });
         stopped()?;
+        if ready[0] {
+            return Ok(()); // Nobody is there to be told: behind a daemon, only this process can know.
+        }
         let mut part = [0; 4096];
         while matches!(events.read(&mut part), Ok(1..)) {}
         now = others()?;
