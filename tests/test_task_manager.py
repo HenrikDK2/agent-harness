@@ -14,6 +14,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib/task"))
 from task_case import AGENT, TaskCase
+import repo
 import usage
 
 
@@ -155,6 +156,16 @@ class Manager(TaskCase):
         self.took(1100)
         (again,) = self.repairs()
         self.assertEqual((again["state"], again["usual"]), ("open", 1100))
+
+    def test_a_check_gets_one_repair_at_a_time(self):
+        self.task(who="lead")
+        self.took(700)
+        (step,) = self.repairs()
+        for _ in range(2):
+            self.book(lambda book: repo.fault_task(book, "optimized check", "It builds optimized."))
+        faults = [task for task in self.book()["tasks"] if task.get("fault")]
+        self.assertEqual([task["id"] for task in faults], [step["id"]])
+        self.assertEqual(faults[0]["words"][1:], ["Also in this check: It builds optimized."])
 
     def test_no_quick_build_step_where_testing_takes_long(self):
         self.task(who="lead")  # The list of tasks is there from here on.

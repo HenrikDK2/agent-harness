@@ -405,12 +405,22 @@ def repairing(book, task):
                                           and each["state"] not in ("accepted", "dropped"))
 
 
+CHECK_FAULTS = ("slow check", "optimized check")
+
+
 def fault_task(book, name, text):
     """The open task that repairs this fault in the way of working, made or reopened when there is none."""
     if name == "slow check":  # A check is one command with one time, so which part of it is slow only a look can tell.
         text += ("\nLead, before anyone starts it: find out from the times in .git/agent/logs whether building or testing takes it. Testing? Then `agent task drop` this one, "
                  "and add a speed task for the tests. Building? Then this task makes the quick build quick: only what changed is built again, code split into parts that build "
                  "by themselves, one cache for all copies, a quick linker, no optimizing, tools started once. Its proof: the time of the same small change, before and after.")
+    other = next((each for each in book["tasks"] if name in CHECK_FAULTS and each.get("fault") in CHECK_FAULTS and each["fault"] != name
+                  and each["state"] not in ("accepted", "dropped")), None)
+    if other:  # Two workers would change the same check at once.
+        if name not in other.setdefault("also", []):
+            other["also"].append(name)
+            other["words"].append(f"Also in this check: {text}")
+        return other
     task = next((each for each in reversed(book["tasks"]) if each.get("fault") == name), None)
     if not task:
         return new_task(book, f"Fix the way of working: {text}\nChange the cause, not the symptom. Never loosen a check to get past it. "
@@ -422,6 +432,6 @@ def fault_task(book, name, text):
         tries = [] if rounds is None else [*rounds, {"who": "", "at": now(), "why": "", "back": True, "failed": f"accepted, but it came back: {short(text)}"}]
         # A new round. What proved the last one says nothing about this one.
         task.update(state="open", added=now(), told=False, judged=0, proof="", before=None, after=None, landed=[], tries=tries, issues=[], still=[],
-                    changed_proof=[], message="", restarted=0, looked=None)
+                    changed_proof=[], message="", restarted=0, looked=None, also=[])
         first_in_line(book, task)
     return task
