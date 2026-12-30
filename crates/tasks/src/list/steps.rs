@@ -17,6 +17,7 @@ use super::start::locked;
 use super::screen::{summary, first_words};
 use super::read::{finished, tasks, same};
 use super::claim::SILENT;
+use super::climb;
 use super::printed;
 use super::titles;
 
@@ -113,9 +114,10 @@ pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result
         }
         for &id in &stuck {
             let task = find(book, id)?;
+            let times = failures(task).len();
+            let how = if times == 0 { "follows tools that fell short".to_string() } else { format!("failed {times} times") };
             steps.push(format!(
-                "Task {id} failed {} times, so another try will not help: {}\n     Read why: agent task show {id}\n     Then add what is missing as smaller tasks: agent task add \"PART\" --as KIND --before {id}\n     Or change what is wanted, within the user's words: agent task brief {id}",
-                failures(task).len(),
+                "Task {id} {how}, so another try will not help: {}\n     Read why: agent task show {id}\n     Then add what is missing as smaller tasks: agent task add \"PART\" --as KIND --before {id}\n     Or change the way, within the user's words: agent task brief {id}\n     Only if neither can be done, ask the user.",
                 first_words(task, 110)
             ));
         }
@@ -124,23 +126,32 @@ pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result
         let right = usage::best(repo.caller, known, &[]);
         let mut lines = Vec::new();
         let titled = titles::listed(repo.caller);
+        let (mut climbs, mut stronger) = (false, false);
         for &id in &starting {
-            lines.push(start_line(find_mut(book, id)?, &folder, titled));
+            let task = find_mut(book, id)?;
+            let level = if task.is("finished") { 0 } else { climb::step(task).level };
+            climbs |= level > 0;
+            stronger |= level >= climb::STRONGER;
+            lines.push(start_line(task, &folder, titled));
         }
-        let on = if right.is_empty() { String::new() } else { format!("On {right}, others are refused. Left of the week: {}. ", usage::told(known)) };
+        let but = if climbs { " (a failed task: as its line says)" } else { "" };
+        let on = if right.is_empty() { String::new() } else { format!("On {right}, others are refused{but}. Left of the week: {}. ", usage::told(known)) };
         let waiting = if more > 0 { format!("\n     {more} more wait for a free place.") } else { String::new() };
         let lead = if repo.config().workers > 6 {
             "\n     Start them yourself. A large system without small tasks? Then let a lead split it: an agent that adds the tasks and ends. None stays to pass messages on, as that can cost more than the work, and two agents never start workers from the same list."
         } else {
             ""
         };
-        let lines = lines.join("\n");
+        let mut lines = lines.join("\n");
+        if stronger {
+            lines.push_str("\n     Stronger: the next one up that your start tool offers, of the same provider, else of another. None at all? Not the same again: split the task or change the way; only if neither can be done, ask the user.");
+        }
         let give = if titled { "Where the call takes a title or description, give the one shown. " } else { "" };
         steps.push(if printed::had(repo.caller, book, "start") {
             let on = if on.is_empty() { String::new() } else { format!("\n     {}", on.trim_end()) };
             format!("Start a new worker for each task, its whole message the line under it. Pass on results, never their words. {give}Model and effort by how hard the task is.{on}\n{lines}{waiting}{lead}")
         } else {
-            format!("Start a new worker for each task. Its whole message: `Do what this prints: ...` Workers and judges only run commands: pass on results, never their words.\n     {on}{give}Choose model and effort by how hard this one task is, never by its kind. Deleting, moving, running, a simple edit: the cheapest, low effort. Normal code: one step up. It failed? First remove the cause. Opus and Astra are refused until a middle model failed for real.\n{lines}{waiting}{lead}\n     (No agents? Run it yourself, and let another judge.)")
+            format!("Start a new worker for each task. Its whole message: `Do what this prints: ...` Workers and judges only run commands: pass on results, never their words.\n     {on}{give}Choose model and effort by how hard this one task is, never by its kind. Deleting, moving, running, a simple edit: the cheapest, low effort. Normal code: one step up. Failed? Fix the cause; obey its line. Opus and Astra are refused until a middle model failed for real.\n{lines}{waiting}{lead}\n     (No agents? Run it yourself, and let another judge.)")
         });
     }
     let all = tasks(book);
@@ -295,7 +306,14 @@ pub(crate) fn either(task: &Value) -> String {
 fn start_line(task: &mut Value, folder: &str, titled: bool) -> String {
     let tries = if task.is("finished") { 0 } else { failures(task).len() };
     let hard = tries >= 2;
-    let knows = task.is("issues") && !hard && !task.is("sent_back");
+    let climbs = if task.is("finished") { None } else { climb::line(task) };
+    let knows = task.is("issues") && climbs.is_none() && !task.is("sent_back");
+    let head = match &climbs {
+        Some(line) if hard => format!("     {line} Work out why first: agent task show {}\n", task.text("id")),
+        Some(line) => format!("     {line}\n"),
+        None if hard => format!("     Task {} failed {tries} times. Work out why first: agent task show {0}\n", task.text("id")),
+        None => String::new(),
+    };
     let again = now() - task.num("sent") < JUST_ASKED;
     if !again {
         task["sent"] = now().into();
@@ -304,7 +322,7 @@ fn start_line(task: &mut Value, folder: &str, titled: bool) -> String {
     let named = if titled { format!("\n       title of this call: \"{}\"", titles::title(task)) } else { String::new() };
     format!(
         "{}     Task {id} ({}){}{}{}: {}\n       Do what this prints: cd {folder} && agent task start {id}{}{named}",
-        if hard { format!("     Task {id} failed {tries} times. Work out why first: agent task show {id}\n") } else { String::new() },
+        head,
         kind(task),
         if task.str("fault") == "new project" {
             ", first: code waits for it"

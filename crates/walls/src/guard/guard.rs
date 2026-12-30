@@ -216,6 +216,10 @@ fn translate(said: Value) -> Option<Call> {
     if !own.same(&top) {
         given.set("agent_id", own);
     }
+    // Only this app's session keeps no file that says it.
+    if let Some(model) = said.get("modelName") {
+        given.set("model_name", model.clone());
+    }
     Some(Call { given, app: "agy" })
 }
 
@@ -468,7 +472,11 @@ fn wrap(given: &Value, what: &Value, app: &str, gitdir: &Path, command: &[u8], a
     let program = std::env::current_exe().ok()?;
     let program = bytes(&program);
     let program = program.strip_suffix(b" (deleted)").unwrap_or(program);
-    let room = shell_join(&[program, b"room", b"run", bytes(gitdir), agent, command]);
+    let mut room = shell_join(&[program, b"room", b"run", bytes(gitdir), agent, command]);
+    let model = given.get("model_name").and_then(Value::str).filter(|name| !name.is_empty() && name.iter().all(|&c| c.is_ascii_alphanumeric() || b"._-".contains(&c)));
+    if let Some(model) = model {
+        room = [b"AGENT_MODEL=", model, b" ", &room].concat();
+    }
     // The room is a process of its own: the names of this shell go in on file 3, and the folder it ended in comes back on
     // file 4. Nothing here may look dangerous to an app: it removes nothing and writes over nothing.
     let new = [

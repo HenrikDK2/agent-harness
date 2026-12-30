@@ -14,6 +14,7 @@ use super::problems::talked;
 use super::read::holds;
 use super::{outlive, stop, Args, Result};
 use super::done::{landed_unseen, still_unsaved};
+use super::climb;
 use super::claim::{TOO_SOON, last_try, keep, set_last_try, not_yours};
 
 pub fn stuck(repo: &Repo, args: &Args) -> Result<()> {
@@ -107,7 +108,10 @@ pub(crate) fn tool_first(book: &mut Value, id: i64, words: &str) -> Result<()> {
         }
         None => {
             let wish = format!("Task {id} cannot be made well with what the project has. Make the tool for it, or improve the closest one, so that it is good and cheap for all work of this sort. {words}");
-            let tool = new_task(book, &wish, "", false, json!({"kind": "feature", "asked_by": id})).id();
+            // The one before did not do, so this one begins a step above it.
+            let before = book.list("tasks").iter().filter(|each| each["asked_by"].as_i64() == Some(id)).max_by_key(|each| each.id());
+            let climbed = before.map(climb::taken_over).unwrap_or_default();
+            let tool = new_task(book, &wish, "", false, json!({"kind": "feature", "asked_by": id, "climbed": climbed})).id();
             let tasks = book.list_mut("tasks");
             if let Some(at) = tasks.iter().position(|each| each.id() == tool) {
                 let made = tasks.remove(at);

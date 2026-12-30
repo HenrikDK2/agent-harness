@@ -183,7 +183,9 @@ pub fn fault_task<'a>(book: &'a mut Value, name: &str, text: &str) -> &'a mut Va
     let mut tries: Vec<Value> = Vec::new();
     if name != "daily" && now() - task.num("closed") < DAY {
         tries = task.list("tries").iter().filter(|each| each.is("back")).cloned().collect();
-        tries.push(json!({"who": "", "at": now(), "why": "", "back": true, "failed": format!("accepted, but it came back: {}", short(text, 160))}));
+        let last = task.list("tries").last();
+        let ran = |key: &str| last.map_or("", |each| each.str(key)).to_string();
+        tries.push(json!({"who": "", "at": now(), "why": "", "back": true, "model": ran("model"), "effort": ran("effort"), "failed": format!("accepted, but it came back: {}", short(text, 160))}));
     }
     // A new round. What proved the last one says nothing about this one.
     merge(task, json!({"state": "open", "added": now(), "told": false, "judged": 0, "proof": "", "before": null, "after": null, "landed": [], "tries": tries,

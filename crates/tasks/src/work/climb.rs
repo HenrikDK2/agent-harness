@@ -1,0 +1,149 @@
+//! What a task's next worker runs on: each real failure is a step up, to effort high, then xhigh, then stronger models.
+
+use serde_json::{json, Value};
+use std::fs;
+
+use super::repo::{model, notes, Fields};
+use super::Caller;
+
+/// From this step on the model has to be a stronger one.
+pub(crate) const STRONGER: usize = 3;
+/// However the models are chosen, this many failures are the end.
+const MOST: usize = 8;
+
+/// The effort that is asked for at this step.
+fn told(level: usize) -> &'static str {
+    match level {
+        0 => "",
+        1 => "high",
+        _ => "xhigh",
+    }
+}
+
+/// 0: no level of effort.
+fn rank(effort: &str) -> usize {
+    match effort {
+        "minimal" | "low" => 1,
+        "medium" => 2,
+        "high" => 3,
+        "xhigh" => 4,
+        "max" | "ultra" => 5,
+        _ => 0,
+    }
+}
+
+/// The judge's no, a worker that gave up, a repair that came back. Not what the user wished later, and not work sent back
+/// for a conflict or main's check.
+fn real(each: &Value) -> bool {
+    !each.str("failed").is_empty() && !each.is("sent_back") && !each.str("failed").starts_with("the user said")
+}
+
+#[derive(Default)]
+pub(crate) struct Step {
+    /// 0: as the manager chooses. 1: high. 2: xhigh. From `STRONGER` on: a stronger model, at xhigh.
+    pub level: usize,
+    /// Real failures of this task.
+    pub failed: usize,
+    /// The model of the last one, "" when nobody knows.
+    pub model: String,
+    /// A stronger one was asked for, and the same failed again: there is none, so no more of it.
+    pub end: bool,
+}
+
+/// `climbed` holds what a tool task takes over from the tool made before it.
+pub(crate) fn step(task: &Value) -> Step {
+    let mut step = Step::default();
+    let climbed = task.list("climbed");
+    for (at, each) in climbed.iter().chain(task.list("tries").iter().filter(|each| real(each))).enumerate() {
+        let model = each.str("model");
+        // Where the model is not known, nobody can tell that none is stronger: every fourth failure stops the task.
+        let blind = model.is_empty() && (at + 1) % 4 == 0;
+        step.end = at + 1 >= MOST || blind || step.level >= STRONGER && !model.is_empty() && model == step.model;
+        // Unknown: what the manager was told.
+        let effort = match each.str("effort") {
+            "" => told(step.level),
+            known => known,
+        };
+        step.level += 1;
+        // It ran that high already, so the next step at once.
+        while step.level < STRONGER && rank(effort) >= rank(told(step.level)) {
+            step.level += 1;
+        }
+        if !model.is_empty() {
+            step.model = model.into();
+        }
+        step.failed += usize::from(at >= climbed.len());
+    }
+    step
+}
+
+/// Whether the last failure is one that climbs no step.
+pub(crate) fn stands_still(task: &Value) -> bool {
+    task.list("tries").iter().rev().find(|each| !each.str("failed").is_empty()).is_some_and(|each| !real(each))
+}
+
+/// What the manager is to start, where a failure asks for more than their choice.
+pub(crate) fn line(task: &Value) -> Option<String> {
+    let step = step(task);
+    if step.level == 0 {
+        return None;
+    }
+    let why = match step.failed {
+        0 => "had a tool made that fell short".to_string(),
+        1 => "failed 1 time".to_string(),
+        times => format!("failed {times} times"),
+    };
+    let known = !step.model.is_empty();
+    let what = if step.level < STRONGER {
+        let on = if known { format!(" on {}", step.model) } else { String::new() };
+        format!("{why}{on}: start a NEW worker, same model, effort {}{}", told(step.level), if step.level > 1 { " or its highest" } else { "" })
+    } else {
+        let than = if known { step.model.as_str() } else { "the one before" };
+        format!("{why}: start a NEW worker on a stronger model than {than}, effort xhigh or its highest")
+    };
+    Some(format!("Task {} {what}.", task.text("id")))
+}
+
+/// The tries that the next tool for a task starts above: those of the last one, and the one that seemed to do.
+pub(crate) fn taken_over(before: &Value) -> Vec<Value> {
+    let mut over: Vec<Value> = before.list("climbed").to_vec();
+    let tries = before.list("tries");
+    let seemed = tries.last().filter(|each| !real(each));
+    over.extend(tries.iter().filter(|each| real(each)).chain(seemed).map(|each| json!({"model": each.str("model"), "effort": each.str("effort")})));
+    over
+}
+
+/// The model and effort this agent runs on, "" where nobody can know.
+pub(crate) fn ran_on(caller: &Caller) -> (String, String) {
+    let Some(file) = notes(caller).into_iter().next() else {
+        // Antigravity hands its hook one word for both, NAME-LEVEL, and the guard passes it on.
+        let named = caller.var("AGENT_MODEL");
+        return match named.rsplit_once('-') {
+            Some((name, level)) if rank(level) > 0 => (name.into(), level.into()),
+            _ => (named.into(), String::new()),
+        };
+    };
+    let codex = caller.var("CODEX_THREAD_ID");
+    let effort = if !codex.is_empty() && file.file_name().is_some_and(|name| name.to_string_lossy().contains(codex)) {
+        turn_effort(&fs::read(&file).unwrap_or_default())
+    } else {
+        caller.var("CLAUDE_EFFORT").into()
+    };
+    (model(caller), effort)
+}
+
+/// Whether `ran_on` can only be about this agent: the file of a whole session may stand beside those of its subagents.
+pub(crate) fn certain(caller: &Caller) -> bool {
+    notes(caller).len() < 2
+}
+
+/// Codex writes the effort of every turn into the session's file.
+fn turn_effort(said: &[u8]) -> String {
+    let Some(at) = memchr::memmem::rfind(said, br#""type":"turn_context""#) else { return String::new() };
+    let line = &said[at..];
+    let line = &line[..memchr::memchr(b'\n', line).unwrap_or(line.len())];
+    let mark = br#""effort":""#;
+    let Some(found) = memchr::memmem::find(line, mark) else { return String::new() };
+    let rest = &line[found + mark.len()..];
+    String::from_utf8_lossy(&rest[..memchr::memchr(b'"', rest).unwrap_or(0)]).into_owned()
+}

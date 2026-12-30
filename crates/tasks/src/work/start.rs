@@ -10,7 +10,7 @@ use super::landing::{bring_in_main, live_edits};
 use super::repo::{ago, dearest, event, failures, find, find_mut, research_first, git, me, model, now, quote, short, waits_for, Fields, Repo};
 use super::repo::text;
 use super::workflows::{kind, thin};
-use super::{stop, usage, Args, Error, Result};
+use super::{climb, stop, usage, Args, Error, Result};
 use super::done::landed_unseen;
 use super::claim::{last_try, keep, last, set_last_try, in_use, SILENT};
 use super::brief::brief;
@@ -40,8 +40,8 @@ fn begin(repo: &Repo, book: &mut Value, task: &mut Value, args: &Args) -> Result
     task["read"] = task.list("words").len().into();
     task["shaky"] = shaky.into();
     let who = me(repo.caller, book);
-    let used = model(repo.caller);
-    task.list_mut("tries").push(json!({"who": who, "at": now(), "why": args.why.as_deref().unwrap_or(""), "model": used}));
+    let (used, effort) = climb::ran_on(repo.caller);
+    task.list_mut("tries").push(json!({"who": who, "at": now(), "why": args.why.as_deref().unwrap_or(""), "model": used, "effort": effort}));
     let mut built_on = Vec::new();
     let needs = task.list("needs");
     // A tool of the manager's that it was put behind.
@@ -105,16 +105,21 @@ fn may_start(repo: &Repo, book: &Value, task: &Value, failed: &[String], args: &
             model(repo.caller)
         ));
     }
-    if failed.len() < 2 || task.is("finished") {
+    if task.is("finished") {
         return Ok(());
     }
     let listed = failed.iter().map(|why| format!("  {}", short(why, 300))).collect::<Vec<_>>().join("\n");
     let times = failed.len();
     if locked(book, task)? {
+        // A tool task can be at the end before anyone started it: the tools made before it took every step.
+        let how = if times == 0 { "follows tools that fell short".to_string() } else { format!("failed {times} times:\n{listed}") };
         return stop(format!(
-            "Task {key} failed {times} times:\n{listed}\nTrying again will not help. Find what is missing and add it as \
+            "Task {key} {how}\nTrying again will not help. Find what is missing and add it as \
              smaller tasks: agent task add \"PART\" --as KIND --before {key}\nOnly the manager can say what is wanted? agent task ask {key} \"...\""
         ));
+    }
+    if times < 2 {
+        return Ok(());
     }
     if !args.why.as_deref().unwrap_or("").chars().any(|c| c.is_alphanumeric() || c == '_') {
         return stop(format!("Task {key} failed {times} times:\n{listed}\nSay why, and what will be different: agent task start {key} --why \"...\""));
@@ -130,6 +135,11 @@ fn right_provider(repo: &Repo, book: &Value, task: &Value, known: &Value) -> Res
     let rests = known.get(mine).is_some_and(|it| !it["hours"].is_null() && it.num("hours") < usage::RESTS as f64);
     let who = me(caller, book);
     if mine.is_empty() || mine == right || right.is_empty() || who.is_empty() || manages(book, &who) {
+        return Ok(());
+    }
+    // A failed task goes on with the model that failed, or with a stronger one, whoever has more left.
+    let step = climb::step(task);
+    if !rests && step.level > 0 && (step.level >= climb::STRONGER || mine == usage::provider(&step.model)) {
         return Ok(());
     }
     let had = task.list("tries").iter().any(|each| each.str("who") == who);
@@ -148,7 +158,7 @@ fn manages(book: &Value, who: &str) -> bool {
 /// Someone who works alone, or whose app gives no names, is not held up.
 fn too_dear(repo: &Repo, book: &Value, task: &Value) -> bool {
     let who = me(repo.caller, book);
-    if !dearest(&model(repo.caller)) || who.is_empty() || manages(book, &who) {
+    if !dearest(&model(repo.caller)) || who.is_empty() || manages(book, &who) || climb::step(task).level >= climb::STRONGER {
         return false;
     }
     let weight: i32 = task
@@ -160,10 +170,13 @@ fn too_dear(repo: &Repo, book: &Value, task: &Value) -> bool {
     weight < 2
 }
 
-/// Every fourth failure stops the task, until the user has said something or a missing part is there.
+/// The strongest model failed too, or work was sent back or refused by the user for the fourth time: the task stops, until
+/// the user has said something or a missing part is there.
 pub fn locked(book: &Value, task: &Value) -> Result<bool> {
-    let failed = failures(task).len();
-    if failed == 0 || failed % 4 != 0 || task.is("finished") {
+    let step = climb::step(task);
+    let others = failures(task).len().saturating_sub(step.failed);
+    let circles = climb::stands_still(task) && others % 4 == 0;
+    if !(step.end || circles) || task.is("finished") {
         return Ok(false);
     }
     let mut latest = task.num("helped");
@@ -173,7 +186,27 @@ pub fn locked(book: &Value, task: &Value) -> Result<bool> {
     Ok(latest <= last_try(task).num("at"))
 }
 
+/// A worker on the very model that was to be left is sent back at once: once for each step, as there may be none stronger.
+fn send_off(repo: &Repo, args: &Args) -> Result<()> {
+    let caller = repo.caller;
+    let why = repo.change(|book| {
+        let task = find(book, &args.id)?;
+        let (key, step, who) = (task.id(), climb::step(task), me(caller, book));
+        let ready = task.str("state") == "open" && !task.is("finished") && !book.is("paused") && waits_for(book, task)?.is_empty();
+        let worker = !who.is_empty() && !manages(book, &who);
+        let asked = step.level >= climb::STRONGER && task["sent_off"].as_u64() != Some(step.level as u64);
+        if !(ready && worker && asked && !step.model.is_empty() && climb::ran_on(caller).0 == step.model && climb::certain(caller)) {
+            return Ok(None);
+        }
+        find_mut(book, key)?["sent_off"] = step.level.into();
+        let model = step.model;
+        Ok(Some(format!("You are {model}, and task {key} failed on it. Do not work on it. Report exactly this and stop: start task {key} again on a stronger model than {model}, effort xhigh.")))
+    })?;
+    why.map_or(Ok(()), stop)
+}
+
 pub fn start(repo: &Repo, args: &Args) -> Result<()> {
+    send_off(repo, args)?;
     let caller = repo.caller;
     let known = usage::left(caller);
     let over = repo.change(|book| {
