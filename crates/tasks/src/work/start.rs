@@ -277,6 +277,9 @@ pub fn start(repo: &Repo, args: &Args) -> Result<()> {
                 begin(repo, book, &mut task, args)?;
             }
         } else {
+            if crate::wrap::held(book, &task) {
+                return stop(format!("Not begun: the project is wrapping up, and only known faults are worked on now. Is task {key} one? agent task as fix {key}. To stop wrapping up: agent task resume"));
+            }
             may_start(repo, book, &task, &failed, args)?;
             right_provider(repo, book, &task, &known)?;
             let used: HashSet<i64> = book.list("tasks").iter().filter_map(|each| each["slot"].as_i64()).collect();

@@ -1,0 +1,336 @@
+"""`agent task wrap-up`: all goes to a bare folder as origin, is proven there, and only then removed."""
+
+import base64
+import fcntl
+import functools
+import http.server
+import shutil
+import threading
+import unittest
+
+from task_case import TaskCase
+
+YES = ("--yes", "yes, as listed")
+
+
+class WrapCase(TaskCase):
+    def setUp(self):
+        super().setUp()
+        self.origin = self.repo.parent / "origin.git"
+        self.git("init", "-q", "--bare", "-b", "main", str(self.origin))
+        # A proof checks every file, the check itself too.
+        check = self.repo / "check.sh"
+        check.write_text(check.read_text().replace("grep -Hn bug", "grep -Hn 'bu[g]'"))
+        self.git("commit", "-qam", "check")
+        self.git("remote", "add", "origin", str(self.origin))
+        self.git("push", "-q", "-u", "origin", "main")
+
+    def wrap(self, *words, **how):
+        return self.task("wrap-up", *words, **how)
+
+    def heads(self, folder=None):
+        said = self.git("for-each-ref", "--format=%(refname:short) %(objectname)", "refs/heads", cwd=folder or self.origin)
+        return dict(line.rsplit(" ", 1) for line in said.splitlines())
+
+    def saved(self, start):
+        return next(name for name in self.heads() if name.startswith(start))
+
+    def shown(self, ref, name):
+        return self.git("show", f"{ref}:{name}", cwd=self.origin)
+
+    def picture(self):
+        file = self.repo.parent / "like.png"
+        file.write_bytes(base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M/wHwAEBQIAX8jx0gAAAABJRU5ErkJggg=="))
+        return str(file)
+
+    def half_done(self, key=1, text="half a door\n", file="door.txt"):
+        slot = self.begin(key, "w1")
+        self.write(file, text, slot)
+        self.task("stuck", str(key), "needs paint", cwd=slot, who="w1")
+
+    def everything(self):
+        """All that a second run must leave as it is."""
+        local = self.git("for-each-ref", "--format=%(refname) %(objectname)")
+        stashes = self.git("stash", "list", "--format=%H")
+        return self.heads(), local, stashes, self.git("status", "--porcelain", "-uall"), [t["state"] for t in self.book()["tasks"]]
+
+
+class WrapTests(WrapCase):
+    def filled(self):
+        self.write(".gitignore", "*.local\n.env\n")
+        self.git("add", ".gitignore")
+        self.git("commit", "-qm", "ignore")
+        self.task("add", "Paint the door", "--like", self.picture())
+        self.half_done()
+        self.git("branch", "side")
+        self.git("tag", "v1")
+        self.git("worktree", "add", "-q", "-b", "feature", str(self.repo.parent / "its tree"))
+        self.write("new file.txt", "not added\n", self.repo.parent / "its tree")
+        self.write("in tree.local", "ignored\n", self.repo.parent / "its tree")
+        for number in range(51):
+            self.git("update-ref", f"refs/app/{number}", "HEAD")
+        self.git("update-ref", "refs/kept/one", "HEAD")
+        self.git("checkout", "-q", "side")
+        self.write("side work.txt", "mine\n")
+        self.git("add", ".")
+        self.git("commit", "-qm", "side")
+        self.git("checkout", "-q", "main")
+        self.write("a.txt", "stashed\n")
+        self.git("stash")
+        self.write("a draft.txt", "not committed\n")
+        self.write("notes.local", "remember\n")
+        self.write(".env", "PASSWORD=1\n")
+        self.write("key.pem", "not to be pushed\n")
+
+    def test_all_is_saved_asked_once_removed_and_picked_up_in_a_new_clone(self):
+        self.filled()
+        self.assertIn("only when the user asks", self.wrap("save", code=1))
+        self.assertIn("the user's", self.wrap("wrap it all up"))
+        self.assertIn("first all of it goes to origin", self.wrap("clean", code=1))
+        said = self.wrap("save")
+        self.assertIn("key.pem: looks like a secret", said)
+        task, side, mine, stash = (self.saved(name) for name in ("unfinished/1-", "unfinished/x-side", "unfinished/x-main-checkout", "unfinished/x-stash-"))
+        self.assertEqual(self.shown(task, "door.txt"), "half a door\n")
+        self.assertEqual(self.shown(side, "side work.txt"), "mine\n")
+        self.assertEqual(self.shown(mine, "a draft.txt"), "not committed\n")
+        self.assertEqual(self.shown(stash, "a.txt"), "stashed\n")
+        self.assertEqual(self.shown(self.saved("unfinished/x-feature"), "new file.txt"), "not added\n")
+        self.assertNotIn("key.pem", self.git("ls-tree", "-r", "--name-only", mine, cwd=self.origin))
+        self.assertNotIn("unfinished/x-app", " ".join(self.heads()))
+        self.assertIn("Paint the door", self.shown("unfinished/list", "tasks.json"))
+        self.assertIn("needs paint", self.git("log", "-1", "--format=%B", task, cwd=self.origin))
+        self.assertEqual(self.git("rev-list", "--count", f"main..{task}", cwd=self.origin).strip(), "1")  # One commit.
+
+        said = self.wrap("clean")
+        # The harness's own went by itself. All else is in one question, and stays until it is answered.
+        self.assertNotIn("agent-work/1", self.git("branch"))
+        self.assertIn("side", self.git("branch"))
+        for listed in ("[users]", "side", "stash ", "its tree", "in tree.local", "[refs]", "refs/app (51 refs)", "[ignored]", "notes.local", ".env", "[unsaved]", "key.pem", "Ask the user this, once"):
+            self.assertIn(listed, said)
+        self.assertIn("NOT ready", self.wrap("proof"))
+        self.assertIn("Not in the list: main", self.wrap("clean", *YES, "main", code=1))
+        self.git("branch", "later", "side")  # Made after the list: the yes is not for it.
+        said = self.wrap("clean", *YES)
+        self.assertNotIn("side", self.git("branch"))
+        self.assertIn("later", self.git("branch"))
+        self.assertEqual(self.git("stash", "list"), "")
+        self.assertFalse((self.repo.parent / "its tree").exists())
+        self.assertIn("refs/app/1", self.git("for-each-ref"))  # Asked about, never removed.
+        self.assertIn("later", said)
+        self.wrap("clean", *YES)
+
+        said = self.wrap("proof")
+        self.assertIn("READY.", said)
+        self.assertIn("is picked up", said)
+        self.assertIn("Not saved, as the user agreed", said)
+        self.assertTrue(self.repo.is_dir())
+        self.assertNotIn("Wrapping up", self.task())
+
+        again = self.repo.parent / "again"
+        self.git("clone", "-q", str(self.origin), str(again))
+        said = self.task(cwd=again)
+        self.assertIn("Took over the list saved on origin: 1 tasks open", said)
+        self.assertIn("agent task start 1", said)
+        self.task("start", "1", "--why", "go on", cwd=again, who="w2")
+        slot = next((self.repo.parent / "cache/agent-harness").glob("again-*/1"))
+        self.assertEqual((slot / "door.txt").read_text(), "half a door\n")
+
+        self.write("door.txt", "a whole door\n", slot)
+        self.task("done", "1", "Painted it", cwd=slot, who="w2")
+        self.task(cwd=again)
+        self.assertIn(task, self.heads())  # Done, but not in origin's main yet.
+        book = again / ".git/agent/tasks.json"
+        book.write_text(book.read_text().replace('"judging"', '"accepted"'))  # The judge's yes is not what this tries.
+        self.git("push", "-q", "origin", "main", cwd=again)
+        self.task(cwd=again)
+        self.until(lambda: task not in self.heads())
+        self.assertIn(side, self.heads())  # Work without a task stays, and with it the list.
+        self.assertIn("unfinished/list", self.heads())
+
+    def test_stopped_after_each_step_and_called_again_it_loses_and_changes_nothing(self):
+        self.filled()
+        self.wrap("wrap it all up")
+        for step in (("save",), ("clean",), ("clean", *YES)):
+            self.wrap(*step)
+            before = self.everything()
+            self.wrap(*step)
+            self.wrap("go on")
+            self.assertEqual(self.everything()[:4], before[:4], step)
+        self.assertIn("READY.", self.wrap("proof"))
+        self.wrap("wrap it all up")
+        self.wrap("save")
+        self.wrap("clean")  # A new wrap-up asks again.
+        self.wrap("clean", *YES)
+        self.assertIn("READY.", self.wrap("proof"))
+        self.assertEqual(self.everything()[:4], before[:4])
+
+    def test_a_push_that_fails_half_way_is_said_and_nothing_is_removed_until_all_is_there(self):
+        self.filled()
+        self.wrap("wrap it all up")
+        hook = self.origin / "hooks/pre-receive"
+        self.write("hooks/pre-receive", '#!/bin/sh\nwhile read -r old new ref; do case $ref in *x-side) exit 1;; esac; done\n', self.origin)
+        hook.chmod(0o755)
+        said = self.wrap("save", code=1)
+        self.assertIn("FAILED", said)
+        self.assertIn("x-side", said)
+        self.assertIn("first all of it goes", self.wrap("clean", code=1))
+        hook.unlink()
+        self.wrap("save")
+        self.assertIn("unfinished/x-side", self.heads())
+
+    def test_a_branch_that_is_there_gets_a_commit_on_top_and_nothing_is_forced(self):
+        self.task("add", "Paint the door")
+        self.half_done()
+        self.git("config", "receive.denyNonFastForwards", "true", cwd=self.origin)
+        self.wrap("wrap it all up")
+        self.wrap("save")
+        name = self.saved("unfinished/1-")
+        first = self.heads()[name]
+        self.wrap("save")
+        self.assertEqual(self.heads()[name], first)  # Unchanged: nothing pushed.
+        self.task("resume")
+        self.half_done(text="most of a door\n")
+        self.wrap("wrap up again")
+        self.wrap("save")
+        self.assertEqual(self.git("rev-parse", f"{name}~1", cwd=self.origin).strip(), first)
+        self.assertEqual(self.shown(name, "door.txt"), "most of a door\n")
+
+    def test_the_hook_by_which_git_lfs_uploads_runs_and_no_other_does(self):
+        self.task("add", "Paint the door")
+        self.half_done()
+        hook = self.repo / ".git/hooks/pre-push"
+        ran = self.repo.parent / "ran"
+        for says, runs in (("tests of my own", False), ("git lfs pre-push", True)):
+            self.write(".git/hooks/pre-push", f"#!/bin/sh\n# {says}\necho ran >> '{ran}'\n", self.repo)
+            hook.chmod(0o755)
+            ran.unlink(missing_ok=True)
+            self.wrap("wrap it all up") if not runs else self.task("resume")
+            if runs:
+                self.half_done(text="most of a door\n")
+                self.wrap("wrap up again")
+            self.wrap("save")
+            self.assertEqual(ran.exists(), runs, says)
+
+    def test_only_fixes_begin_and_workers_cannot_wrap_up(self):
+        self.task("add", "Paint the door")
+        self.wrap("wrap it all up")
+        self.assertNotIn("agent task start 1", self.task())
+        self.assertIn("wrapping up", self.task("start", "1", who="w1", code=1))
+        self.task("add", "Fix the hinge", "--as", "fix")
+        self.assertIn("agent task start 2", self.task())
+        slot = self.begin(2, "w2")
+        self.assertIn("Only the lead", self.wrap("save", cwd=slot, who="w2", code=1))
+        self.assertIn("work is still going on", self.wrap("save", code=1))
+        self.task("resume")
+        self.assertIn("agent task start 1", self.task())
+
+    def test_one_at_a_time_and_an_origin_that_moved_on_is_not_overwritten(self):
+        self.write("b.txt", "two\n")
+        self.git("commit", "-qam", "mine")
+        other = self.repo.parent / "elsewhere"
+        self.git("clone", "-q", str(self.origin), str(other))
+        self.write("c.txt", "theirs\n", other)
+        self.git("add", ".", cwd=other)
+        self.git("commit", "-qm", "theirs", cwd=other)
+        self.git("push", "-q", "origin", "main", cwd=other)
+        self.wrap("wrap it all up")
+        there = self.heads()
+        self.assertIn("has moved on", self.wrap("save", code=1))
+        self.assertEqual(self.heads(), there)
+        with open(self.repo / ".git/agent/wrapup.lock", "w") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            self.assertIn("Another wrap-up", self.wrap("save", code=1))
+
+    def test_what_cannot_go_up_is_named_with_its_size_and_the_folder_may_not_be_deleted(self):
+        with open(self.repo / "huge.bin", "wb") as huge:
+            huge.truncate(101_000_000)
+        module = self.repo.parent / "module"
+        self.git("init", "-q", "-b", "main", str(module))
+        self.write("m.txt", "one\n", module)
+        self.git("add", ".", cwd=module)
+        self.git("commit", "-qm", "one", cwd=module)
+        self.git("-c", "protocol.file.allow=always", "submodule", "add", "-q", str(module), "part")
+        self.git("commit", "-qm", "part")
+        self.write("part/m.txt", "changed\n")
+        self.git("commit", "-qam", "inside", cwd=self.repo / "part")
+        self.wrap("wrap it all up")
+        said = self.wrap("save")
+        self.assertIn("huge.bin: over 100 MB, which the hosts refuse (101.0 MB)", said)
+        self.assertIn("part: a repository of its own", said)
+        self.assertIn("huge.bin", self.wrap("clean"))
+        said = self.wrap("proof")
+        self.assertIn("NOT ready", said)
+        self.assertNotIn("can delete", said)
+
+    def test_a_secret_in_a_commit_of_main_is_not_pushed(self):
+        self.write("id.txt", "-----BEGIN OPENSSH PRIVATE KEY-----\nxx\n")
+        self.git("add", ".")
+        self.git("commit", "-qm", "oops")
+        self.git("rm", "-q", "id.txt")
+        self.git("commit", "-qm", "gone")
+        self.wrap("wrap it all up")
+        there = self.heads()
+        self.assertIn("id.txt: in a commit of main", self.wrap("save", code=1))
+        self.assertEqual(self.heads(), there)
+
+
+class OriginTests(WrapCase):
+    def test_an_origin_that_nothing_can_place_is_asked_about_once(self):
+        away = "ssh://git@127.0.0.1:1/o/r"
+        self.git("remote", "set-url", "origin", away)
+        self.git("config", f"url.{self.origin}.insteadOf", away)
+        self.task("add", "Match it", "--like", self.picture())
+        said = self.wrap("wrap it all up")
+        self.assertIn("counts as public", said)
+        self.assertIn("Ask the user once", said)
+        self.assertIn("Ask the user once", self.wrap("save", code=1))
+        self.wrap("go on", "--theirs", "it is a friend's")
+        self.assertIn("is not the user's", self.wrap("save", code=1))
+        self.assertEqual(list(self.heads()), ["main"])
+        self.wrap("go on", "--mine", "it is mine")
+        self.assertNotIn("Ask the user once", self.wrap("go on"))
+        # Others may see it: the picture waits for a yes.
+        said = self.wrap("save")
+        self.assertIn("others can see this origin", said)
+        self.assertEqual(list(self.heads()), ["main"])
+        self.assertIn("[upload]", self.wrap("clean"))
+        self.wrap("clean", *YES)
+        self.wrap("save")
+        self.assertIn("home/pictures", self.git("ls-tree", "-r", "--name-only", "unfinished/list", cwd=self.origin))
+
+    def served(self, secret):
+        """The origin over the web, which only with a password shows itself when `secret`."""
+        self.git("update-server-info", cwd=self.origin)
+
+        class Web(http.server.SimpleHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                if secret and not self.headers.get("Authorization"):
+                    self.send_response(401)
+                    self.send_header("WWW-Authenticate", 'Basic realm="x"')
+                    self.end_headers()
+                else:
+                    super().do_GET()
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Web, directory=str(self.origin)))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.git("remote", "set-url", "origin", f"http://127.0.0.1:{server.server_port}/")
+        self.git("config", "credential.helper", "!f() { echo username=u; echo password=p; }; f")
+        return server
+
+    def test_private_only_when_nobody_reads_it_without_signing_in(self):
+        server = self.served(secret=True)
+        self.assertIn("(private)", self.wrap("wrap it all up"))
+        server.shutdown()
+        server.server_close()
+        self.assertIn("counts as public", self.wrap("go on"))  # A fault of the network proves nothing.
+        self.served(secret=False)
+        self.assertIn("counts as public", self.wrap("go on"))
+
+
+if __name__ == "__main__":
+    unittest.main()

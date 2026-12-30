@@ -130,6 +130,7 @@ pub fn manage(repo: &Repo, args: &Args) -> Result<()> {
         if repo.known.get() {
             improve(repo, book)?;
         }
+        crate::wrap::tidy_later(repo, book)?;
         settle = titles::put_away(caller, book);
         slim::add(caller);
         let held: Vec<i64> = tasks(book).iter().filter(|task| task.str("state") == "held").map(|task| task.id()).collect();

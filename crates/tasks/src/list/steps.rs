@@ -30,6 +30,7 @@ pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result
     if paused.contains("init --main") {
         steps.push(paused.clone());
     }
+    steps.extend(crate::wrap::step(book));
     let news = summary(repo, book)?;
     let (unknown, bare, stuck, starting, more) = what_can_begin(repo, book)?;
     {
@@ -221,7 +222,7 @@ pub(crate) fn drawn(repo: &Repo, names: &[String], task: &Value, since: f64) -> 
 fn what_can_begin(repo: &Repo, book: &Value) -> Result<(Vec<i64>, Vec<i64>, Vec<i64>, Vec<i64>, usize)> {
     let (mut unknown, mut bare, mut stuck, mut ready) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for task in tasks(book).iter().filter(|task| task.str("state") == "open") {
-        if !waits_for(book, task)?.is_empty() {
+        if !waits_for(book, task)?.is_empty() || crate::wrap::held(book, task) {
             continue;
         }
         if kind(task).is_empty() {
