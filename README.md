@@ -15,6 +15,17 @@ Then tell any agent:
 
 > Run `agent task` and do what it prints. I want ...
 
+## To stop using it in a project
+
+First close the agents working on it and run `agent task pause "stopping"`. Then, in the project's folder:
+
+```sh
+git rm .agent.toml && git commit -m "Stop using agent task"
+rm .git/agent/settings.toml .git/hooks/reference-transaction
+```
+
+The task list stays in `.git/agent/`, unfinished work on the `agent-work/` branches, and the workers' copies in `~/.cache/agent-harness/`. Delete them if you no longer want them.
+
 ## What I may run myself
 
 ```sh
