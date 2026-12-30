@@ -129,7 +129,7 @@ def main(config):
         activate(sha, Path(folder), Path(folder) / f"agent-{platform.machine()}-linux")
     print(f"live: {sha[:7]}", flush=True)
     if not builds_program(config):
-        print(f"{config}: flake.lock is left alone, as it does not build the program yet. It needs these lines, then run tests/ship again:\n{NIXOS}\nwith `${{harness}}` for bin/agent and for xdg.configFile."agent-harness".source.")
+        print(f"{config}: flake.lock is left alone, as it does not build the program yet. It needs these lines, then run tests/ship again:\n{NIXOS}\nwith `${{harness}}` for bin/agent and for xdg.configFile.\"agent-harness\".source.")
         return None
     out("nix", "flake", "update", "agent-harness", "--refresh", cwd=config)
     if out("git", "status", "--porcelain", "flake.lock", cwd=config):
