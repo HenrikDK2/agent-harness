@@ -48,7 +48,7 @@ pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result
             if !second.is_empty() {
                 steps.push(format!("One judge said yes to {}, but a picture needs two. The second is a NEW agent that has not judged it. Do not say that the first one agreed.", ids(&second)));
             }
-            let named = if titles::listed(repo.caller) { format!("\n     title of a new one: \"#{} judge\"", judging[0].id()) } else { String::new() };
+            let named = if titles::listed(repo.caller) { format!("\n     title of a new one: \"{}\"", titles::judge_title(judging[0])) } else { String::new() };
             steps.push(format!(
                 "{} waiting for the judge. Send this to {} a new one (a middle model such as Sonnet or Terra, medium effort, {}, new after 20 tasks):\n     Do what this prints: cd {folder} && agent task judge{named}",
                 judging.len(),

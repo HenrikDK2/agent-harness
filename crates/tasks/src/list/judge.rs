@@ -62,7 +62,7 @@ pub fn judge(repo: &Repo, args: &Args) -> Result<()> {
             }
         }
         let ids: Vec<i64> = taken.iter().map(|task| task.id()).collect();
-        let job = ids.first().and_then(|first| titles::take(caller, book, &ids, format!("#{first} judge"), true));
+        let job = taken.first().and_then(|first| titles::take(caller, book, &ids, titles::judge_title(first), true));
         Ok((book.clone(), taken, had, job))
     })?;
     if let Some(job) = job {
