@@ -146,7 +146,70 @@ def switches():
     return [file for file in (*apps, *own, f"{home}/.config/agent-harness", f"{config}/agent-harness", f"{home}/.local/bin/agent") if file]
 
 
-def enter(gitdir):
+def slots(gitdir):
+    """Where the copies of this project are, as `repo.py` names them."""
+    from _sha1 import sha1
+    name = os.path.basename(os.path.dirname(gitdir) if os.path.basename(gitdir) == ".git" else gitdir.removesuffix(".git"))
+    return f"{CACHE}/{name}-{sha1(os.fsencode(gitdir)).hexdigest()[:8]}"
+
+
+def parsed(text):
+    """JSON, read by the part of `json` that is built in: the rest of it takes longer to load than the room takes."""
+    import _json
+    class How:
+        strict, object_hook, object_pairs_hook, parse_float, parse_int, parse_constant = True, None, None, float, int, float
+    return _json.make_scanner(How)(text.strip(), 0)[0]
+
+
+def theirs(gitdir, copies, agent, here):
+    """The copies that this command works in, each with its folder under `.git/worktrees`: the one it starts in, and those of the running tasks of this agent."""
+    names = {here[len(copies) + 1:].split("/")[0]} if here.startswith(copies + "/") else set()
+    said = read(f"{gitdir}/agent/tasks.json")
+    if '"running"' in said:
+        with quiet(ValueError, KeyError, IndexError, TypeError, StopIteration):
+            book = parsed(said)
+            thread = "" if book.get("shared") else os.environ.get("T3CODE_THREAD_ID", "")
+            me = f"{thread}:{agent}" if agent else thread  # As `repo.py` says who someone is.
+            names |= {str(task["slot"]) for task in book["tasks"] if task["state"] == "running" and task["tries"][-1]["who"] == me}
+    for name in names:
+        copy = f"{copies}/{name}"
+        folder = os.path.realpath(read(f"{copy}/.git").removeprefix("gitdir: ").strip() or "/")
+        if os.path.dirname(folder) == f"{gitdir}/worktrees":
+            yield copy, folder, f"{copies}/scratch-{name}"
+
+
+def modules(folder):
+    """The git folders of the submodules under this one."""
+    with quiet(OSError):
+        for each in os.scandir(folder):
+            if each.is_dir(follow_symlinks=False):
+                if os.path.isfile(f"{each.path}/config"):
+                    yield each.path
+                    yield from modules(f"{each.path}/modules")
+                else:  # A name with a slash.
+                    yield from modules(each.path)
+
+
+def pointers(copy, folder, per_worktree):
+    """What in a copy that can be written tells git outside where a repository or its settings are: (the folder that stays writable, the file)."""
+    yield copy, f"{copy}/.git"
+    for name in ("commondir", "gitdir", *per_worktree):
+        yield folder, f"{folder}/{name}"
+    for module in modules(f"{folder}/modules"):
+        point_here(f"{module}/commondir")
+        for name in ("commondir", "config", *per_worktree):
+            yield folder, f"{module}/{name}"
+        if at := read(f"{module}/config").partition("worktree = ")[2].partition("\n")[0]:
+            yield copy, os.path.normpath(os.path.join(module, at, ".git"))
+
+
+def point_here(commondir):
+    """A repository folder that has no `commondir` gets one that says: here. One that is missing cannot be shut."""
+    with quiet(OSError), open(commondir, "x") as out:
+        out.write(".\n")
+
+
+def enter(gitdir, agent=""):
     """Make this process's world the room. All or nothing: it raises when any part cannot be had."""
     checkout = os.path.dirname(gitdir) if os.path.basename(gitdir) == ".git" else ""
     ref = main_ref(gitdir, checkout)
@@ -156,12 +219,22 @@ def enter(gitdir):
     for note in notes:
         open(note, "a").close()
     shut_too = switches()
-    if "worktreeconfig" in read(f"{gitdir}/config").lower():  # Then each folder of the repository has settings of its own too.
-        with quiet(OSError):
-            for folder in (gitdir, *(each.path for each in os.scandir(f"{gitdir}/worktrees"))):
-                open(f"{folder}/config.worktree", "a").close()
-                shut_too.append(f"{folder}/config.worktree")
-    here = os.getcwd()
+    # What says where a repository or its settings are: git outside runs what those name. So the folders of all copies and all
+    # submodules are read-only, each with one mount however many there are, and what this command works in is opened again below.
+    at = os.getcwd()
+    copies = slots(gitdir)
+    for folder in (copies, f"{gitdir}/worktrees", f"{gitdir}/modules"):
+        os.makedirs(folder, exist_ok=True)
+        shut_too.append(folder)
+    point_here(f"{gitdir}/commondir")
+    shut_too.append(f"{gitdir}/commondir")
+    # With this on, each folder of the repository has settings of its own too.
+    per_worktree = ["config.worktree"] if "worktreeconfig" in read(f"{gitdir}/config").lower() else []
+    opened = list(theirs(gitdir, copies, agent, at))
+    held = [each for copy, folder, _ in opened for each in pointers(copy, folder, per_worktree)]
+    for file in (f"{folder}/{name}" for folder in (gitdir, *(folder for _, folder, _ in opened)) for name in per_worktree):
+        open(file, "a").close()
+    shut_too += [f"{gitdir}/{name}" for name in per_worktree]
     own_user(0x00020000)  # And mounts of its own.
     mount(None, "/", REC | PRIVATE)
     os.makedirs(f"{CACHES}/agent-harness-python", exist_ok=True)
@@ -183,6 +256,18 @@ def enter(gitdir):
             bind(path, True)
     # With the folders on the way: the user's files, the notes, and the compiled code of `agent`, which the one outside runs.
     hold([*shut_too, *notes, f"{CACHES}/agent-harness-python"])
+    for folder in (folder for copy, of_git, scratch in opened for folder in (copy, of_git, scratch) if os.path.isdir(folder)):
+        bind(folder, False)
+    for top, file in held:
+        if os.path.isfile(file):
+            between = os.path.dirname(file)
+            above = []
+            while len(between) > len(top):
+                above.append(between)
+                between = os.path.dirname(between)
+            for folder in reversed(above):  # Or one could move it away and put another in its place.
+                keep(folder)
+            bind(file, True)
     runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
     screens = [os.path.join(runtime, os.environ.get("WAYLAND_DISPLAY", "")), *[each.split(",")[0] for each in os.environ.get("DBUS_SESSION_BUS_ADDRESS", "").split("unix:path=")[1:]]]
     with quiet(OSError):
@@ -194,7 +279,7 @@ def enter(gitdir):
     for folder in (f"{runtime}/systemd", "/tmp/.X11-unix"):
         if os.path.isdir(folder):
             mount("none", folder, RDONLY, b"tmpfs")
-    os.chdir(here)  # Or it still stands in the folder under the mount, which can be written.
+    os.chdir(at)  # Or it still stands in the folder under the mount, which can be written.
     own_user()  # Below the one that mounted, so nothing can be taken off again.
     # Sockets without a file, which the X server has too: Landlock keeps the room from reaching those made outside it.
     sure(libc.prctl(38, 1, 0, 0, 0), "no_new_privs")
@@ -237,14 +322,14 @@ def walls():
     return can
 
 
-def shut(gitdir):
+def shut(gitdir, agent=""):
     """Enter, or end with the reason. Where the room can be made, nothing runs outside it."""
     for name in ("DISPLAY", "WAYLAND_DISPLAY", "AGENT_ROOM"):  # Also without walls, no window opens by itself.
         os.environ.pop(name, None)
     if not walls():
         return
     try:
-        enter(gitdir)
+        enter(gitdir, agent)
     except OSError as why:
         print(f"Not run: this project's commands run only in a closed room, and it cannot be made here ({why.strerror}). Tell the user.", file=sys.stderr, flush=True)
         os._exit(126)
@@ -358,12 +443,6 @@ class Room:
         if self.heard.pop(what, None):
             self.waits.unregister(what)
 
-    def slots(self):
-        """Where the copies of this project are, as `repo.py` names them."""
-        import hashlib
-        name = os.path.basename(os.path.dirname(self.gitdir) if os.path.basename(self.gitdir) == ".git" else self.gitdir.removesuffix(".git"))
-        return f"{CACHE}/{name}-{hashlib.sha1(self.gitdir.encode()).hexdigest()[:8]}"
-
     def inside(self, door, outside):
         """The first process of the room. It dies with the one outside, and all in the room with it."""
         def end(*_):
@@ -371,7 +450,7 @@ class Room:
             os._exit(128 + signal.SIGTERM)
         signal.signal(signal.SIGTERM, end)
         libc.prctl(36, 1, 0, 0, 0)  # What loses its parent stays below this one.
-        shut(self.gitdir)
+        shut(self.gitdir, self.agent)
         libc.prctl(1, signal.SIGTERM, 0, 0, 0)  # Told again, as a new user namespace forgets it.
         if os.getppid() != outside:
             os._exit(128)
@@ -410,7 +489,7 @@ class Room:
         try:
             args, folder = json.loads(said)
             folder = os.path.realpath(folder)
-            if asker not in set(below(self.room)) or len(fds) != 3 or not ours(folder, self.gitdir, self.slots()):
+            if asker not in set(below(self.room)) or len(fds) != 3 or not ours(folder, self.gitdir, slots(self.gitdir)):
                 conn.send(b"local")
                 conn.close()
                 return
@@ -485,7 +564,7 @@ class Room:
             self.inside(self.door, outside)
 
         def stopped(*_):
-            paused = os.path.exists(f"{self.slots()}/paused")
+            paused = os.path.exists(f"{slots(self.gitdir)}/paused")
             self.end("agent task: paused. Your work is kept. End your turn." if paused else "")
         for each in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
             signal.signal(each, stopped)
@@ -505,7 +584,7 @@ class Room:
                         then(what)
             if time.monotonic() >= look:
                 look = time.monotonic() + 1
-                if why := whole_check(self.room, self.slots(), os.path.dirname(self.gitdir), seen):
+                if why := whole_check(self.room, slots(self.gitdir), os.path.dirname(self.gitdir), seen):
                     self.end(why, 2)
 
 
