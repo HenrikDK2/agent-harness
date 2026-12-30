@@ -550,7 +550,7 @@ fn span(ctx: &mut Ctx, shared: &mut Shared, spec: &[u8]) {
         }
     }
     if path != shared.header {
-        shared.say(ctx, &[b"@ ", path].concat());
+        shared.say(ctx, &[b"@ ", crate::format::shown(path)].concat());
         shared.header = path.to_vec();
     }
     let mut lines = Lines::new(file);

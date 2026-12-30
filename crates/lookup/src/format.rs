@@ -70,6 +70,16 @@ impl Page {
     }
 }
 
+/// A name as it is printed: without the `./` before it, unless it would then read as an option.
+pub(crate) fn shown(name: &[u8]) -> &[u8] {
+    let short = plain(name);
+    if short.is_empty() || short.starts_with(b"-") {
+        name
+    } else {
+        short
+    }
+}
+
 fn head(name: &[u8]) -> Vec<u8> {
     [b"@ ", name].concat()
 }
@@ -84,7 +94,8 @@ impl Format {
     pub fn new(single: Option<&[u8]>, counts: bool, before: u64, after: u64) -> Format {
         let mut format = Format { single: single.is_some(), counts, before, after, ..Format::default() };
         if let Some(name) = single {
-            format.files.push(Named { name: name.to_vec(), low: low(plain(name)), count: 0, rows: Vec::new() });
+            let printed = if counts { name } else { shown(name) };
+            format.files.push(Named { name: printed.to_vec(), low: low(plain(name)), count: 0, rows: Vec::new() });
         }
         format
     }
@@ -109,7 +120,8 @@ impl Format {
                 if self.seen.insert(plain.to_vec(), ()).is_some() {
                     return true;
                 }
-                self.files.push(Named { name: name.to_vec(), low: low(plain), count: 0, rows: Vec::new() });
+                let printed = if self.counts { name } else { shown(name) };
+                self.files.push(Named { name: printed.to_vec(), low: low(plain), count: 0, rows: Vec::new() });
                 self.files.len() - 1
             }
         };
