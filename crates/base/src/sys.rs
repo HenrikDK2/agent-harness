@@ -149,13 +149,17 @@ pub fn receive(stream: &UnixStream, into: &mut [u8], files: &mut Vec<File>) -> i
     Ok(read)
 }
 
-/// The process on the other side, held by a file that says when it is gone.
-pub fn peer_process(stream: &UnixStream) -> Option<File> {
+/// The process on the other side, held by a file that says when it is gone. Nothing on a kernel that cannot say it, and an
+/// error where it has gone already.
+pub fn peer_process(stream: &UnixStream) -> io::Result<Option<File>> {
     let mut fd: libc::c_int = -1;
     let mut size = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
     // SO_PEERPIDFD, Linux 6.5.
-    check(unsafe { libc::getsockopt(stream.as_raw_fd(), libc::SOL_SOCKET, 77, (&raw mut fd).cast(), &mut size) }).ok()?;
-    Some(unsafe { File::from_raw_fd(fd) })
+    match check(unsafe { libc::getsockopt(stream.as_raw_fd(), libc::SOL_SOCKET, 77, (&raw mut fd).cast(), &mut size) }) {
+        Ok(_) => Ok(Some(unsafe { File::from_raw_fd(fd) })),
+        Err(why) if why.raw_os_error() == Some(libc::ENOPROTOOPT) => Ok(None),
+        Err(why) => Err(why),
+    }
 }
 
 pub fn alive(process: &File) -> bool {

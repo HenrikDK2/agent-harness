@@ -64,7 +64,7 @@ pub fn connect(folder: &Path) -> Option<UnixStream> {
 fn genuine(stream: &UnixStream) -> bool {
     let Some((pid, uid)) = sys::peer(stream) else { return false };
     // Alive for as long as it is looked at, so that its number is not another's by then. Older kernels cannot say.
-    let held = sys::peer_process(stream);
+    let held = sys::peer_process(stream).ok().flatten();
     let same = match fs::read_link(format!("/proc/{pid}/ns/user")) {
         Ok(theirs) => fs::read_link("/proc/self/ns/user").is_ok_and(|own| own == theirs),
         Err(why) => why.kind() == io::ErrorKind::PermissionDenied,
@@ -167,14 +167,26 @@ pub fn pack<'a>(into: &mut Vec<u8>, words: impl ExactSizeIterator<Item = &'a [u8
 
 /// Sends words without any file.
 pub fn tell(stream: &UnixStream, args: &[Vec<u8>]) -> io::Result<()> {
-    sys::send(stream, &message(b"/", args, &[]), &[])
+    sys::send(stream, &message(b"/", args, &[], &proof(stream)), &[])
 }
 
-fn message(at: &[u8], args: &[Vec<u8>], env: &[Vec<u8>]) -> Vec<u8> {
+/// What only a process that may open all that the daemon may can know: numbers that the kernel gave the daemon when it
+/// started. From outside nobody can tell whether Landlock holds a process, but one that it holds any further than the
+/// daemon cannot read this, nor can one in a sandbox of its own.
+pub fn proof_of(pid: &str) -> Vec<u8> {
+    fs::read(format!("/proc/{pid}/auxv")).unwrap_or_default()
+}
+
+fn proof(stream: &UnixStream) -> Vec<u8> {
+    sys::peer(stream).map(|(pid, _)| proof_of(&pid.to_string())).unwrap_or_default()
+}
+
+fn message(at: &[u8], args: &[Vec<u8>], env: &[Vec<u8>], proof: &[u8]) -> Vec<u8> {
     let mut message = vec![0; 4];
     pack(&mut message, [at].into_iter());
     pack(&mut message, args.iter().map(Vec::as_slice));
     pack(&mut message, env.iter().map(Vec::as_slice));
+    pack(&mut message, [proof].into_iter());
     let size = (message.len() - 4) as u32;
     message[..4].copy_from_slice(&size.to_le_bytes());
     message
@@ -212,7 +224,7 @@ pub fn ask(stream: &UnixStream, args: &[Vec<u8>]) -> Said {
             pair
         })
         .collect();
-    let message = message(at.as_os_str().as_bytes(), args, &env);
+    let message = message(at.as_os_str().as_bytes(), args, &env, &proof(stream));
     if sys::send(stream, &message, &[0, 1, 2, here.as_raw_fd(), root.as_raw_fd()]).is_err() {
         return Said::Gone;
     }

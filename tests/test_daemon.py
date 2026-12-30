@@ -622,5 +622,130 @@ class Remembered(unittest.TestCase):
         self.assertEqual(names(inside(same)), ["@ hidden/four.txt\n", more, both[1]])
 
 
+# One lookup sent as the client sends it, by a process whose parent made the connection and has ended: its number is given
+# to another one by then, which stands in the same folder. It runs as the first process of a namespace of its own.
+REUSED = """
+import array, os, signal, socket, struct, subprocess, sys
+agent, daemon = sys.argv[1:]
+subprocess.run([agent, "find", "one", "a.txt"], check=True, stdout=subprocess.DEVNULL)
+def pack(words): return struct.pack("<I", len(words)) + b"".join(struct.pack("<I", len(word)) + word for word in words)
+go, gone = os.pipe(), os.pipe()
+first = os.fork()
+if first == 0:
+    stream = socket.socket(socket.AF_UNIX)
+    stream.connect(daemon)
+    pid = struct.unpack("3i", stream.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[0]
+    if os.fork():
+        os._exit(0)
+    os.read(go[0], 1)
+    with open(f"/proc/{pid}/auxv", "rb") as proof:
+        body = pack([os.fsencode(os.getcwd())]) + pack([b"find", b"one", b"a.txt"]) + pack([]) + pack([proof.read()])
+    files = [0, 1, 2, os.open(".", os.O_PATH), os.open("/", os.O_PATH)]
+    stream.sendmsg([struct.pack("<I", len(body)) + body], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array("i", files))])
+    said = stream.recv(4096)
+    os.write(gone[1], said[:1])
+    os._exit(0)
+os.waitpid(first, 0)
+with open("/proc/sys/kernel/ns_last_pid", "w") as last:
+    last.write(str(first - 1))
+again = os.fork()
+if again == 0:
+    signal.pause()
+os.write(go[1], b"x")
+print("same" if again == first else "other", os.read(gone[0], 1).decode())
+"""
+
+# Landlock leaves the files below these folders to be read, and no others. What it runs has no more than it.
+SHUT_IN = """
+import ctypes, os, struct, sys
+call = ctypes.CDLL(None, use_errno=True).syscall
+READ = 1 << 2
+rules = ctypes.create_string_buffer(struct.pack("<Q", READ))
+held = call(444, rules, ctypes.c_size_t(8), 0)
+if held < 0:
+    sys.exit(77)
+for folder in sys.argv[1].split(":"):
+    rule = ctypes.create_string_buffer(struct.pack("<Qi", READ, os.open(folder, os.O_PATH)))
+    assert call(445, held, 1, rule, 0) == 0
+assert ctypes.CDLL(None).prctl(38, 1, 0, 0, 0) == 0 and call(446, held, 0) == 0
+os.execv(sys.argv[2], sys.argv[2:])
+"""
+
+
+class Served(unittest.TestCase):
+    """The daemon reads for a caller what that caller could read itself, and nothing of its own."""
+
+    setUp = Daemon.setUp
+    daemon = Daemon.daemon
+
+    def pid(self):
+        return Remembered.pid(self)
+
+    def said(self, *words, cwd=None, before=(), **env):
+        run = subprocess.run([*before, AGENT, *words], cwd=cwd or self.folder, env={**self.env, **env}, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=30)
+        return run.stdout + run.stderr
+
+    def test_what_is_another_in_every_process_is_read_by_the_caller(self):
+        self.said("find", "one", DAEMONS="needle")
+        self.daemon()
+        links = {"direct": "/proc/self/environ", "folder": "/proc/self", "over": "direct", "open": "/dev/fd", "root": "/proc/self/root"}
+        for name, to in links.items():
+            (self.folder / name).symlink_to(to)
+        up = "../" * len(self.folder.parts)
+        apart = ["unshare", "--user", "--map-current-user", "--mount", "--"]
+        for before in ((), apart):
+            if before and subprocess.run([*before, "true"], capture_output=True).returncode:
+                continue
+            for words, cwd in (("//proc/self/environ", None), ("/../proc/self/environ", None), (f"{up}proc/self/environ", None), ("self/environ", "/proc"), ("environ", "/proc/self"),
+                               ("direct", None), ("over", None), ("folder/environ", None), ("root/proc/self/environ", None)):
+                for word, there in (("DAEMONS=needle", 1), ("CALLERS=mine", 0)):
+                    run = subprocess.run([*before, AGENT, "find", "-F", word, words], cwd=cwd or self.folder, env={**self.env, "CALLERS": "mine"}, capture_output=True, text=True, timeout=30)
+                    self.assertEqual(run.returncode, there, (before, word, words, cwd, run.stdout, run.stderr))
+        for word, cwd in (("//proc/self/status", None), ("self/status:1-9", "/proc"), ("root/proc/self/status:1-9", None)):
+            self.assertNotIn(f"Pid:\t{self.pid()}\n", self.said("read", word, cwd=cwd), word)
+        # What only the caller has open, by a link that leads nowhere for the daemon.
+        with open(self.folder / "a.txt") as mine:
+            high = fcntl.fcntl(mine, fcntl.F_DUPFD, 200)
+            self.addCleanup(os.close, high)
+            (self.folder / "mine").symlink_to(f"/proc/self/fd/{high}")
+            for words in ("mine", f"open/{high}", f"//dev/fd/{high}"):
+                run = subprocess.run([AGENT, "read", words], cwd=self.folder, env=self.env, capture_output=True, text=True, pass_fds=[high], timeout=30)
+                self.assertIn("one", run.stdout, words + run.stderr)
+
+    def test_rules_that_are_another_in_every_process_are_not_kept(self):
+        for name in ("mine.txt", "other.txt"):
+            (self.folder / name).write_text("one\n")
+        (self.folder / ".ignore").symlink_to("/proc/self/environ")
+        listed = lambda **env: self.run_with("files", **env)
+        for _ in range(3):
+            self.assertNotIn("other.txt", listed(A="\nother.txt\n"))
+            self.assertIn("other.txt", listed(A="\nmine.txt\n"))
+
+    def run_with(self, *words, **env):
+        """With so little in its environment that each line of it is one rule."""
+        return subprocess.run([AGENT, *words], cwd=self.folder, env={**self.env, **env}, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=30).stdout
+
+    def test_a_number_that_another_process_has_by_now_is_not_the_callers(self):
+        alone = ["unshare", "--user", "--map-root-user", "--pid", "--fork", "--mount-proc"]
+        if subprocess.run([*alone, "true"], capture_output=True).returncode:
+            self.skipTest("no namespaces here")
+        run = subprocess.run([*alone, sys.executable, "-I", "-c", REUSED, AGENT, str(self.socket)], cwd=self.folder, env=self.env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(run.stdout, "same L\n", run.stderr)
+
+    def test_who_may_open_less_than_the_daemon_reads_for_itself(self):
+        shut = self.folder.parent / "shut"
+        shut.mkdir()
+        (shut / "secret.txt").write_text("needle\n")
+        ask = ("find", "needle", "../shut")  # Not by its full path, as what lies in `/dev/shm` is never asked of the daemon.
+        self.assertIn("secret.txt", self.said(*ask))
+        may = ":".join(["/usr", "/proc", str(Path(AGENT).parent), str(self.folder), *(each for each in ("/lib", "/lib64", "/nix", "/bin") if Path(each).exists())])
+        held = [sys.executable, "-I", "-c", SHUT_IN, may]
+        if subprocess.run([*held, "/usr/bin/env", "true"], capture_output=True).returncode == 77:
+            self.skipTest("no Landlock here")
+        self.assertIn("a.txt", self.said("find", "one", before=held))
+        for words in (ask, ("read", "../shut/secret.txt")):
+            self.assertNotIn("needle", self.said(*words, before=held), words)
+
+
 if __name__ == "__main__":
     unittest.main()

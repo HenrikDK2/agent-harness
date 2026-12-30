@@ -125,6 +125,7 @@ struct Daemon {
     /// Where the program is installed, for the daemon of the user's own folder, which all apps share.
     installed: Option<PathBuf>,
     own: Identity,
+    proof: Vec<u8>,
     conns: Vec<Conn>,
     jobs: Arc<Jobs>,
     /// Lookups that a thread has not answered yet.
@@ -195,10 +196,35 @@ fn identity(file: &Path) -> Option<(u64, u64)> {
 struct Identity {
     /// Users, groups, capabilities, the seccomp filters and the security label: these decide what it may open.
     rights: String,
-    /// NoNewPrivs and the namespaces: a command that runs for it must be in the same.
+    /// Whether it can get no more rights by a program than it has.
+    bound: String,
+    /// The namespaces: a command that runs for it must be in the same.
     place: String,
     root: Option<(u64, u64)>,
     mounts: u64,
+    users: u64,
+}
+
+/// Who asks. Its number is looked at more than once, and another process may have got it by then: what was found counts
+/// only if `still` says so afterwards.
+struct Caller {
+    pid: i32,
+    /// Nothing on a kernel that cannot hold it.
+    held: Option<File>,
+    is: Identity,
+    /// Whether it may open all that this process may, and no Landlock holds it any further.
+    equal: bool,
+}
+
+impl Caller {
+    fn still(&self) -> bool {
+        self.held.as_ref().is_none_or(sys::alive)
+    }
+
+    /// Whether it is where this process is, and may do all that this one may.
+    fn like(&self, own: &Identity) -> bool {
+        self.equal && self.is.rights == own.rights && self.is.bound == own.bound && self.is.place == own.place
+    }
 }
 
 fn identify(pid: i32) -> Option<Identity> {
@@ -207,12 +233,13 @@ fn identify(pid: i32) -> Option<Identity> {
     let lines = |names: &[&str]| status.lines().filter(|line| names.iter().any(|name| line.starts_with(name))).collect::<String>();
     let mut rights = lines(&["Uid:", "Gid:", "Groups:", "Seccomp:", "Seccomp_filters:", "CapEff:"]);
     rights.push_str(&fs::read_to_string(format!("{base}/attr/current")).unwrap_or_default());
-    let mut place = lines(&["NoNewPrivs:"]);
+    let bound = lines(&["NoNewPrivs:"]);
+    let mut place = String::new();
     for space in ["mnt", "user"] {
         place.push_str(fs::read_link(format!("{base}/ns/{space}")).ok()?.to_str()?);
     }
-    let mounts = fs::metadata(format!("{base}/ns/mnt")).ok()?.ino();
-    Some(Identity { rights, place, root: identity(Path::new(&format!("{base}/root"))), mounts })
+    let number = |space: &str| fs::metadata(format!("{base}/ns/{space}")).ok().map(|found| found.ino());
+    Some(Identity { rights, bound, place, root: identity(Path::new(&format!("{base}/root"))), mounts: number("mnt")?, users: number("user")? })
 }
 
 fn open_identity(file: &File) -> Option<(u64, u64)> {
@@ -258,8 +285,14 @@ fn work(jobs: Arc<Jobs>, spare: Arc<AtomicUsize>, busy: Arc<AtomicUsize>, index:
         // A thread at work is one fewer that may help another.
         let took = spare.try_update(Ordering::Relaxed, Ordering::Relaxed, |free| free.checked_sub(1)).is_ok();
         let mut ctx = Ctx { view: job.view, env: job.env, out: Out::default(), index: Some((&index, job.mounts.as_ref())), spare: &spare };
-        let code = lookup::run(&mut ctx, &job.args);
-        answer(&job.stream, &ctx.out, code);
+        let code = match job.args[1..].iter().any(|word| ctx.view.refuses(word)) {
+            true => 0,
+            false => lookup::run(&mut ctx, &job.args),
+        };
+        match ctx.view.refused() {
+            true => yourself(&job.stream),
+            false => answer(&job.stream, &ctx.out, code),
+        }
         if took {
             spare.fetch_add(1, Ordering::Relaxed);
         }
@@ -315,7 +348,7 @@ impl Daemon {
             let (jobs, spare, busy, index) = (jobs.clone(), spare.clone(), busy.clone(), index.clone());
             std::thread::Builder::new().stack_size(1 << 20).spawn(move || work(jobs, spare, busy, index))?;
         }
-        Ok(Some(Daemon { folder: options.folder, listener, lock, idle: options.idle, socket: found, program, started, installed, own, conns: Vec::new(), jobs, busy, next: None, apps: Apps::default(), deserted: false, titles: Vec::new(), titling: None, due: crate::task::stuck::any().then(|| Instant::now() + crate::task::stuck::every()), leads: Vec::new(), looking: None }))
+        Ok(Some(Daemon { folder: options.folder, listener, lock, idle: options.idle, socket: found, program, started, installed, own, proof: client::proof_of("self"), conns: Vec::new(), jobs, busy, next: None, apps: Apps::default(), deserted: false, titles: Vec::new(), titling: None, due: crate::task::stuck::any().then(|| Instant::now() + crate::task::stuck::every()), leads: Vec::new(), looking: None }))
     }
 
     fn nothing_runs(&self) -> bool {
@@ -530,6 +563,14 @@ impl Daemon {
         }
     }
 
+    /// The process on the other side, if it is this user's.
+    fn caller(&self, stream: &UnixStream, proof: &[u8]) -> Option<Caller> {
+        let held = sys::peer_process(stream).ok()?;
+        let (pid, _) = sys::peer(stream).filter(|&(_, uid)| uid == sys::uid())?;
+        let caller = Caller { pid, held, is: identify(pid)?, equal: !proof.is_empty() && proof == self.proof };
+        caller.still().then_some(caller)
+    }
+
     fn begin(&mut self, at: usize) {
         let State::Reading { bytes, files } = &mut self.conns[at].state else { return };
         let (bytes, files) = (std::mem::take(bytes), std::mem::take(files));
@@ -538,22 +579,24 @@ impl Daemon {
             self.apps.saw(pid);
             self.deserted = self.deserted && !self.apps.any();
         }
-        if self.door(at, &bytes, &files) {
-            return;
+        let request = unpack(&bytes[4..]);
+        let caller = request.as_ref().and_then(|request| self.caller(&self.conns[at].stream, &request.proof));
+        if let (Some(request), Some(caller)) = (&request, &caller) {
+            if self.door(at, request, caller, &files) {
+                return;
+            }
         }
-        let caller = sys::peer(&self.conns[at].stream).filter(|&(_, uid)| uid == sys::uid()).and_then(|(pid, _)| Some((pid, identify(pid)?)));
-        let (Some(request), Some((pid, caller)), Ok(files)) = (unpack(&bytes[4..]), caller, <[File; 5]>::try_from(files)) else {
+        let (Some(request), Some(caller), Ok(files)) = (request, caller, <[File; 5]>::try_from(files)) else {
             yourself(&self.conns[at].stream);
             self.conns.swap_remove(at);
             return;
         };
         if request.args.first().is_some_and(|cmd| lookup::is_lookup(cmd)) {
             let conn = self.conns.swap_remove(at);
-            match self.view_of(pid, &caller, &request, files) {
-                Some(view) => {
+            match self.view_of(&caller, &request, files) {
+                Some((view, mounts)) => {
                     let env = Env(request.env.iter().filter_map(|pair| split(pair)).filter(|(name, _)| lookup::ENV.iter().any(|wanted| wanted.as_bytes() == name)).collect());
                     self.busy.fetch_add(1, Ordering::Relaxed);
-                    let mounts = view.apart().then(|| Theirs::of(pid)).flatten();
                     if let Ok(mut waiting) = self.jobs.waiting.lock() {
                         waiting.push_back(Job { stream: conn.stream, view, env, args: request.args, mounts });
                     }
@@ -564,7 +607,7 @@ impl Daemon {
             return;
         }
         // Any other command runs only for a caller that is where this process is.
-        let same = caller.rights == self.own.rights && caller.place == self.own.place && caller.root == self.own.root;
+        let same = caller.like(&self.own) && caller.is.root == self.own.root && caller.still();
         if request.args.first().is_some_and(|cmd| cmd == b"__leads") {
             // A lead noted itself. Its folders are taken only from one that is where this process is.
             let conn = self.conns.swap_remove(at);
@@ -591,7 +634,7 @@ impl Daemon {
         }
         let child = match same {
             true => match unsafe { libc::fork() } {
-                0 => stand_in(&self.conns[at].stream, request, files, pid),
+                0 => stand_in(&self.conns[at].stream, request, files, caller.pid),
                 child => child,
             },
             false => -1,
@@ -661,21 +704,15 @@ impl Daemon {
     }
 
     /// What concerns closed rooms: one asks to be watched, or `agent task` comes out of one. False for anything else.
-    fn door(&mut self, at: usize, bytes: &[u8], files: &[File]) -> bool {
-        let Some(request) = bytes.get(4..).and_then(unpack) else { return false };
+    fn door(&mut self, at: usize, request: &Request, caller: &Caller, files: &[File]) -> bool {
         let watch = request.args.first().is_some_and(|word| word == b"room") && request.args.get(1).is_some_and(|word| word == b"watch");
         if !watch && request.args.first().is_none_or(|word| word != b"task") {
             return false;
         }
-        let Some((pid, caller)) = sys::peer(&self.conns[at].stream).filter(|&(_, uid)| uid == sys::uid()).and_then(|(pid, _)| Some((pid, identify(pid)?))) else {
-            yourself(&self.conns[at].stream);
-            self.conns.swap_remove(at);
-            return true;
-        };
+        let pid = caller.pid;
         if watch {
             // From before it went into its room, or again from in there.
-            let same = caller.rights == self.own.rights && caller.place == self.own.place;
-            match room::registered(pid, &request.args).filter(|_| same || room::made_a_room(pid)) {
+            match room::registered(pid, &request.args).filter(|_| (caller.like(&self.own) || room::made_a_room(pid)) && caller.still()) {
                 Some(found) if (&self.conns[at].stream).write_all(b"R").is_ok() => self.conns[at].state = State::Room(found),
                 _ => {
                     yourself(&self.conns[at].stream);
@@ -688,7 +725,7 @@ impl Daemon {
             State::Room(room) => Some(room.pid),
             _ => None,
         }).collect();
-        let child = match room::room_of(pid, &rooms) {
+        let child = match room::room_of(pid, &rooms).filter(|_| caller.still()) {
             Some(found) => match unsafe { libc::fork() } {
                 0 => room::serve_task(&self.conns[at].stream, found, &request.args, files),
                 child => child,
@@ -716,21 +753,28 @@ impl Daemon {
 
     /// The caller's files for a lookup, or nothing where this process could open more than the caller: then the caller
     /// looks itself. Mounts of the caller's own are kept to, as every path is resolved inside the caller's root.
-    fn view_of(&self, pid: i32, caller: &Identity, request: &Request, files: [File; 5]) -> Option<View> {
+    fn view_of(&self, caller: &Caller, request: &Request, files: [File; 5]) -> Option<(View, Option<Theirs>)> {
         let [_, _, _, here, root] = files;
-        let base = format!("/proc/{pid}");
-        let matches = caller.rights == self.own.rights
-            && open_identity(&here) == identity(Path::new(&format!("{base}/cwd")))
-            && open_identity(&root) == caller.root
+        let is = &caller.is;
+        // An app's own sandbox, or a room, has users and mounts of its own: what is not to be read there is not mounted
+        // there. Nobody in there can give the proof, so a Landlock that was put on in there is not seen.
+        let sandbox = is.mounts != self.own.mounts && is.users != self.own.users;
+        let matches = is.rights == self.own.rights
+            && (sandbox || caller.equal && is.bound == self.own.bound)
+            && open_identity(&here) == identity(Path::new(&format!("/proc/{}/cwd", caller.pid)))
+            && open_identity(&root) == is.root
             && !lookup::far(here.as_raw_fd())
             && !request.cwd.is_empty();
         if !matches {
             return None;
         }
-        let apart = caller.mounts != self.own.mounts || caller.root != self.own.root;
+        let apart = is.mounts != self.own.mounts || is.root != self.own.root;
         let view = View::of(here, apart.then_some(root), request.cwd.clone());
-        // The kernel may be too old to resolve inside another root.
-        view.exists(b".").then_some(view)
+        // The kernel may be too old to resolve inside another root, or the folder is one that the daemon does not look at.
+        view.open_as(b".", libc::O_PATH).ok()?;
+        let mounts = view.apart().then(|| Theirs::of(caller.pid)).flatten();
+        let theirs = mounts.as_ref().is_none_or(|mounts| mounts.number() == Some(is.mounts));
+        Some((view, mounts)).filter(|_| theirs && caller.still())
     }
 
     fn reap(&mut self) {
@@ -783,6 +827,8 @@ struct Request {
     cwd: Vec<u8>,
     args: Vec<Vec<u8>>,
     env: Vec<Vec<u8>>,
+    /// See `client::proof_of`.
+    proof: Vec<u8>,
 }
 
 fn unpack(mut bytes: &[u8]) -> Option<Request> {
@@ -803,7 +849,8 @@ fn unpack(mut bytes: &[u8]) -> Option<Request> {
         Some(words)
     }
     let cwd = list(&mut bytes)?.pop()?;
-    Some(Request { cwd, args: list(&mut bytes)?, env: list(&mut bytes)? })
+    let (args, env) = (list(&mut bytes)?, list(&mut bytes)?);
+    Some(Request { cwd, args, env, proof: list(&mut bytes).and_then(|mut proof| proof.pop()).unwrap_or_default() })
 }
 
 fn split(pair: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {

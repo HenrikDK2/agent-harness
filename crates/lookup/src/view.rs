@@ -8,8 +8,10 @@ use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::os::fd::{AsRawFd, FromRawFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 
 /// The kernel's list of the mounts that this process lives in. It is read again only when the kernel says that it changed.
 pub struct Mounts {
@@ -44,6 +46,11 @@ impl Theirs {
     pub fn of(pid: i32) -> Option<Theirs> {
         let open = |name| File::open(format!("/proc/{pid}/{name}")).ok();
         Some(Theirs { list: open("mountinfo")?, space: open("ns/mnt")? })
+    }
+
+    /// The number of the namespace that these are of.
+    pub fn number(&self) -> Option<u64> {
+        self.space.metadata().ok().map(|found| found.ino())
     }
 
     pub fn text(&self) -> Option<Vec<u8>> {
@@ -110,6 +117,8 @@ pub struct View {
     root: Option<File>,
     /// The caller's folder, as the caller names it.
     pub at: Vec<u8>,
+    /// Whether something was asked for that is another in every process: then only the caller itself can look.
+    refused: AtomicBool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -168,11 +177,11 @@ impl View {
     /// This process's own view.
     pub fn own() -> View {
         let at = std::env::current_dir().map(|at| at.into_os_string().as_bytes().to_vec()).unwrap_or_default();
-        View { cwd: None, root: None, at }
+        View { cwd: None, root: None, at, refused: AtomicBool::new(false) }
     }
 
     pub fn of(cwd: File, root: Option<File>, at: Vec<u8>) -> View {
-        View { cwd: Some(cwd), root, at }
+        View { cwd: Some(cwd), root, at, refused: AtomicBool::new(false) }
     }
 
     fn base(&self) -> RawFd {
@@ -182,19 +191,58 @@ impl View {
     pub fn open_as(&self, path: &[u8], flags: i32) -> io::Result<File> {
         let flags = flags | libc::O_CLOEXEC;
         let name = |path: &[u8]| CString::new(path).map_err(|_| io::Error::from_raw_os_error(libc::ENOENT));
-        let fd = match &self.root {
-            None => {
-                let path = name(path)?;
-                sys::again(|| unsafe { libc::openat(self.base(), path.as_ptr(), flags) as isize })?
-            }
-            Some(root) => {
-                if path.is_empty() {
-                    return Err(io::Error::from_raw_os_error(libc::ENOENT));
-                }
-                return resolve(root.as_raw_fd(), &name(&join(&self.at, path))?, flags, libc::RESOLVE_IN_ROOT);
-            }
+        if self.cwd.is_none() {
+            let path = name(path)?;
+            let fd = sys::again(|| unsafe { libc::openat(self.base(), path.as_ptr(), flags) as isize })?;
+            return Ok(unsafe { File::from_raw_fd(fd as RawFd) });
+        }
+        if path.is_empty() {
+            return Err(io::Error::from_raw_os_error(libc::ENOENT));
+        }
+        // The links in `/proc` that lead to what a process has open would lead to what this one has.
+        let found = match &self.root {
+            None => resolve(self.base(), &name(path)?, flags, libc::RESOLVE_NO_MAGICLINKS),
+            Some(root) => resolve(root.as_raw_fd(), &name(&join(&self.at, path))?, flags, libc::RESOLVE_IN_ROOT | libc::RESOLVE_NO_MAGICLINKS),
         };
-        Ok(unsafe { File::from_raw_fd(fd as RawFd) })
+        let mine = match &found {
+            Ok(file) => told_by_the_kernel(file),
+            Err(why) => matches!(why.raw_os_error(), Some(libc::ELOOP | libc::ENOSYS)),
+        };
+        if mine {
+            return Err(self.refuse());
+        }
+        found
+    }
+
+    fn refuse(&self) -> io::Error {
+        self.refused.store(true, Ordering::Relaxed);
+        io::Error::from_raw_os_error(libc::EACCES)
+    }
+
+    /// Whether anything was refused so far. What was found is then not to be used, nor kept.
+    pub fn refused(&self) -> bool {
+        self.refused.load(Ordering::Relaxed)
+    }
+
+    /// Whether this word names what only the caller itself can look at. Of a path that is not there, the part that is.
+    pub fn refuses(&self, word: &[u8]) -> bool {
+        let mut path = word;
+        while !path.is_empty() {
+            if self.open_as(path, libc::O_PATH).is_ok() {
+                return false;
+            }
+            // A link that leads nowhere for this process may lead somewhere for the caller.
+            if self.refused() || self.open_as(path, libc::O_PATH | libc::O_NOFOLLOW).is_ok() {
+                self.refuse();
+                return true;
+            }
+            let end = path.iter().rposition(|&c| c != b'/').map_or(0, |last| last + 1);
+            path = match memrchr(b'/', &path[..end]) {
+                Some(cut) => &path[..cut.max(1)],
+                None => b"",
+            };
+        }
+        false
     }
 
     /// Whether the caller's mounts are its own.
@@ -229,6 +277,10 @@ impl View {
             let path = CString::new(path).ok()?;
             let flags = if more != 0 { libc::AT_SYMLINK_NOFOLLOW } else { 0 };
             sys::check(unsafe { libc::fstatat(self.base(), path.as_ptr(), &mut found, flags) }).ok()?;
+            if self.cwd.is_some() && kernels_own().contains(&(found.st_dev as u64)) {
+                self.refuse();
+                return None;
+            }
         } else {
             let open = self.open_as(path, libc::O_PATH | more).ok()?;
             sys::check(unsafe { libc::fstat(open.as_raw_fd(), &mut found) }).ok()?;
@@ -259,6 +311,30 @@ impl View {
         let folder = self.open_as(if path.is_empty() { b"." } else { path }, libc::O_RDONLY | libc::O_DIRECTORY)?;
         let names = entries(&folder)?;
         Ok((folder, names))
+    }
+}
+
+/// The devices of `/proc`, `/sys` and `/dev`. By the last alone can a file of the kernel's in `/dev` be told from one in memory.
+fn kernels_own() -> &'static [u64; 3] {
+    static OWN: OnceLock<[u64; 3]> = OnceLock::new();
+    let device = |path| std::fs::metadata(path).map_or(0, |found| found.dev());
+    // Where one is not mounted, that is the disk's own.
+    OWN.get_or_init(|| ["/proc", "/sys", "/dev/null"].map(|path| Some(device(path)).filter(|&own| own != device("/")).unwrap_or(0)))
+}
+
+/// Whether this file is no file on a disk, but what the kernel says to the process that asks: `/proc`, `/sys`, `/dev`, and
+/// whatever of their kind is mounted elsewhere.
+fn told_by_the_kernel(file: &File) -> bool {
+    let mut found: libc::statfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstatfs(file.as_raw_fd(), &mut found) } < 0 {
+        return true;
+    }
+    match found.f_type as u32 {
+        // proc, sysfs, cgroup and cgroup2, devpts, securityfs, debugfs, tracefs, selinuxfs, bpf, nsfs, pidfs, binfmt_misc.
+        0x9fa0 | 0x6265_6572 | 0x27_e0eb | 0x6367_7270 | 0x1cd1 | 0x7363_6673 | 0x6462_6720 | 0x7472_6163 | 0xf97c_ff8c | 0xcafe_4a11 | 0x6e73_6673 | 0x5049_4446 | 0x4249_4e4d => true,
+        // tmpfs and ramfs, which devtmpfs calls itself too.
+        0x0102_1994 | 0x8584_58f6 => file.metadata().map_or(true, |found| found.dev() == kernels_own()[2]),
+        _ => false,
     }
 }
 

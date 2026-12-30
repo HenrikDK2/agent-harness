@@ -18,7 +18,7 @@ BOX = ["unshare", "--user", "--map-current-user", "--mount", "--", "setpriv", "-
 ASK = """
 import array, os, socket, struct, sys
 def pack(words): return struct.pack("<I", len(words)) + b"".join(struct.pack("<I", len(word)) + word for word in words)
-body = pack([os.fsencode(os.getcwd())]) + pack([b"find", b"one", b"a.txt"]) + pack([])
+body = pack([os.fsencode(os.getcwd())]) + pack([b"find", b"one", b"a.txt"]) + pack([]) + pack([b""])
 files = [0, 1, 2, os.open(".", os.O_PATH), os.open("/", os.O_PATH)]
 with socket.socket(socket.AF_UNIX) as stream:
     stream.connect(sys.argv[1])
