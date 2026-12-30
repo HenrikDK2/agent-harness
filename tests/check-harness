@@ -9,7 +9,7 @@ cd "$root"
 echo "check-harness: $root"
 
 # 1. Shell syntax checks
-for f in bin/agent lib/*.sh cloud-setup.sh tests/check-harness; do
+for f in lib/*.sh cloud-setup.sh tests/build tests/check-harness; do
     [ -f "$f" ] && sh -n "$f"
 done
 echo "ok: shell syntax"
@@ -20,7 +20,7 @@ echo "ok: unit tests"
 
 # 3. Minimal layout, skills, AGENTS.md char cap, cap parity, and no hardcoded model names
 python3 - <<'PY'
-import pathlib, re, sys
+import pathlib, re, subprocess, sys, tempfile
 
 root = pathlib.Path(".")
 errors = []
@@ -30,7 +30,7 @@ if bin_entries != ["agent"]:
     errors.append(f"bin/ must contain only ['agent'], got: {bin_entries}")
 
 lib_entries = sorted(p.name for p in (root / "lib").iterdir() if p.name != "__pycache__")
-lib_want = ["bounds.py", "closed.py", "files.sh", "find.sh", "harness.py", "hooks.py", "outline.sh", "read.sh", "rules.py", "task"]
+lib_want = ["agent.sh", "bounds.py", "closed.py", "files.sh", "find.sh", "harness.py", "hooks.py", "outline.sh", "read.sh", "task"]
 if lib_entries != lib_want:
     errors.append(f"lib/ must contain only {lib_want}, got: {lib_entries}")
 
@@ -46,11 +46,15 @@ else:
         hit = model_re.search((root / rel).read_text(encoding="utf-8"))
         if hit:
             errors.append(f"hardcoded model name '{hit.group(0)}' in {rel}")
-    agent_text = (root / "bin/agent").read_text(encoding="utf-8")
-    if "400 lines" not in text or "MAX_LINES=400" not in agent_text:
-        errors.append("number parity mismatch: 400 max lines")
-    if "8,000 bytes" not in text or "MAX_BYTES=8000" not in agent_text:
-        errors.append("number parity mismatch: 8,000 max bytes")
+    # The same numbers in the rules, in the source and in what the program that is shipped really does.
+    caps = (root / "src/lookup/mod.rs").read_text(encoding="utf-8")
+    for said, name, number, lines in (("400 lines", "MAX_LINES", 400, "x\n" * 500), ("8,000 bytes", "MAX_BYTES", 8000, ("x" * 99 + "\n") * 200)):
+        with tempfile.TemporaryDirectory() as folder:
+            (pathlib.Path(folder) / "long").write_text(lines)
+            shown = subprocess.run([root.resolve() / "bin/agent", "read", "long"], cwd=folder, capture_output=True, text=True).stdout
+        cut = f"truncated: capped at {number} {said.split()[1]}"
+        if said not in text or f"const {name}: usize = {number};" not in caps or cut not in shown:
+            errors.append(f"number parity mismatch: {said}")
 
 for folder in sorted((root / "skills").iterdir()):
     head = re.match(r"---\nname: (.+)\ndescription: (.+)\n---\n", (folder / "SKILL.md").read_text(encoding="utf-8"))
