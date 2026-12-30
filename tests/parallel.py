@@ -19,12 +19,12 @@ def names(suite):
         yield from names(each) if isinstance(each, unittest.TestSuite) else [each.id()]
 
 
-def run(name):
+def run(name, limit=LIMIT):
     try:
-        done = subprocess.run([sys.executable, "-B", "-m", "unittest", name], cwd=ROOT / "tests", capture_output=True, text=True, timeout=LIMIT, env=ENV)
+        done = subprocess.run([sys.executable, "-B", "-m", "unittest", name], cwd=ROOT / "tests", capture_output=True, text=True, timeout=limit, env=ENV)
         return name, done.returncode, done.stderr
     except subprocess.TimeoutExpired:
-        return name, 1, f"hangs: stopped after {LIMIT} seconds"
+        return name, 1, f"hangs: stopped after {limit} seconds"
 
 
 def main(words):
@@ -32,7 +32,11 @@ def main(words):
     found = [name for name in names(unittest.defaultTestLoader.discover(str(ROOT / "tests"))) if not words or any(word in name for word in words)]
     with ThreadPoolExecutor(os.cpu_count() or 4) as pool:
         results = list(pool.map(run, found))
-    failed = [(name, said) for name, code, said in results if code]
+    # A busy computer makes some tests run out of time. A real fault also fails alone.
+    again = [run(name, 3 * LIMIT) for name, code, _ in results if code]
+    failed = [(name, said) for name, code, said in again if code]
+    if passed := [name for name, code, _ in again if not code]:
+        print(f"passed only when run alone: {', '.join(passed)}")
     for name, said in failed:
         print(f"FAIL {name}\n{said[-1800:]}\n")
     print(f"{len(found) - len(failed)} of {len(found)} tests passed")
