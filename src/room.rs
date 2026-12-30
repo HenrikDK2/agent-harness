@@ -188,7 +188,7 @@ fn main_ref(gitdir: &Path, checkout: Option<&Path>) -> Result<PathBuf, String> {
 }
 
 /// `packed-refs` is read-only in the room, and git must write it to drop a ref that is in it. So the stash, which the
-/// commands of a room do drop, is first given a file of its own, under git's own lock.
+/// commands of a room do pop, is first given a file of its own, under git's own lock.
 fn unpack_stash(gitdir: &Path) {
     let file = gitdir.join("packed-refs");
     if !text(&file).contains(" refs/stash\n") {
@@ -375,7 +375,11 @@ fn switches(gitdir: &Path) -> Vec<PathBuf> {
         apps.extend(["hooks.json", "config.toml"].map(|name| folder.join(name)));
     }
     apps.push(home.join(".gemini/config/hooks.json"));
-    let _ = fs::create_dir_all(config.join("git"));
+    // Problems of the harness: nobody inside hides or makes up one.
+    let state = home.join(".local/state/agent-harness");
+    for folder in [&config.join("git"), &state] {
+        let _ = fs::create_dir_all(folder);
+    }
     let mut own = vec![home.join(".gitconfig"), config.join("git/config")];
     own.extend(set("GIT_CONFIG_GLOBAL").map(PathBuf::from));
     apps.iter().chain(&own).for_each(|file| make_sure(file));
@@ -389,8 +393,9 @@ fn switches(gitdir: &Path) -> Vec<PathBuf> {
                 let _ = fs::create_dir_all(&path);
                 own.push(path);
             } else {
-                // The checkout is read-only as it is, and gets no new file.
-                if !checkout_of(gitdir).is_some_and(|top| lexical(&path).starts_with(top)) {
+                // The checkout is read-only as it is, and gets no new file. Its `.git` is not.
+                let plain = lexical(&path);
+                if plain.starts_with(gitdir) || !checkout_of(gitdir).is_some_and(|top| plain.starts_with(top)) {
                     make_sure(&path);
                 }
                 own.push(path.clone());
@@ -399,7 +404,7 @@ fn switches(gitdir: &Path) -> Vec<PathBuf> {
         }
         next += 1;
     }
-    let installed = [home.join(".config/agent-harness"), config.join("agent-harness"), home.join(".local/bin/agent")];
+    let installed = [home.join(".config/agent-harness"), config.join("agent-harness"), home.join(".local/bin/agent"), state];
     apps.into_iter().chain(own).chain(installed).collect()
 }
 
@@ -438,7 +443,8 @@ fn point_here(folder: &Path) -> Result<PathBuf, String> {
 }
 
 /// The copies that this command works in, each with its folder under `.git/worktrees`: the one it starts in, also one
-/// that an app made for its thread, and those of the running tasks of this agent.
+/// that an app made for its thread, and those of the running tasks of this agent. Where the owner cannot be told, as with
+/// `shared`, a running task's copy stays open.
 fn works_in(gitdir: &Path, slots: &Path, agent: &str, here: &Path) -> Vec<(PathBuf, PathBuf)> {
     let mut copies = BTreeSet::new();
     match here.strip_prefix(slots) {
@@ -460,7 +466,7 @@ fn works_in(gitdir: &Path, slots: &Path, agent: &str, here: &Path) -> Vec<(PathB
                     Some(json::Value::Int(slot)) => slot.clone(),
                     _ => continue,
                 };
-                if task.get("state").and_then(json::Value::str) == Some(b"running") && who == Some(me.as_bytes()) {
+                if task.get("state").and_then(json::Value::str) == Some(b"running") && (shared || who.is_some_and(|who| who.is_empty() || who == me.as_bytes())) {
                     copies.insert(slots.join(slot));
                 }
             }
@@ -958,6 +964,15 @@ pub fn room_of(peer: i32, registered: &[i32]) -> Option<i32> {
 /// Whether this process is somewhere below the daemon's own: in a room or another sandbox.
 pub fn apart(peer: i32) -> bool {
     namespace(&peer.to_string()) != namespace("self")
+}
+
+/// Whether this process started this one. Nothing left over from a room of an app gets below the daemon.
+pub fn below_this(mut pid: i32) -> bool {
+    let own = std::process::id() as i32;
+    while pid > 1 && pid != own {
+        pid = stat(pid).get(1).and_then(|parent| parent.parse().ok()).unwrap_or(0);
+    }
+    pid == own
 }
 
 /// What the daemon keeps of a room that asks to be watched, read from the process itself.

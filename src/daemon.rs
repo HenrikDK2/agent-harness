@@ -568,7 +568,8 @@ impl Daemon {
             self.conns[at].state = State::Running { child, gone: false };
             return true;
         }
-        if room::apart(pid) {
+        // A proof or a check of a task that runs here is apart too, has no door, and runs it itself.
+        if room::apart(pid) && !room::below_this(pid) {
             // Left over in a room whose command has ended: nothing is known of who it is.
             let mut out = Out::default();
             out.parts.push((2, format!("{}\n", room::GONE).into_bytes()));
