@@ -139,3 +139,16 @@ pub fn receive(stream: &UnixStream, into: &mut [u8], files: &mut Vec<File>) -> i
     }
     Ok(read)
 }
+
+/// The process on the other side, held by a file that says when it is gone.
+pub fn peer_process(stream: &UnixStream) -> Option<File> {
+    let mut fd: libc::c_int = -1;
+    let mut size = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+    // SO_PEERPIDFD, Linux 6.5.
+    check(unsafe { libc::getsockopt(stream.as_raw_fd(), libc::SOL_SOCKET, 77, (&raw mut fd).cast(), &mut size) }).ok()?;
+    Some(unsafe { File::from_raw_fd(fd) })
+}
+
+pub fn alive(process: &File) -> bool {
+    unsafe { libc::syscall(libc::SYS_pidfd_send_signal, process.as_raw_fd(), 0, 0, 0) == 0 }
+}
