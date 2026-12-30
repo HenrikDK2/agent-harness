@@ -113,7 +113,23 @@ def leave_out_earlier(task, path, live):
 def unnamed(repo, task, live):
     """Files in the live folders that changed during this task, but that the worker did not name."""
     before = task.get("live") or {}
-    return [name for name, blob in live_edits(repo).items() if name not in live and blob != before.get(name)]
+    with repo.book() as book:
+        handed = [each["handed"] for each in book["tasks"] if each.get("handed") and each["state"] != "dropped"]
+    return [name for name, blob in live_edits(repo).items() if name not in live and blob != before.get(name) and not any(each.get(name) == blob for each in handed)]
+
+
+def take_live(repo, task, path, message, live):
+    """Put the live files in the task's branch too, for the builder. They stay as they are in the main checkout. False if others' unsaved edits are in the same lines."""
+    look_again(repo, task, live)
+    with with_live_files(repo, path, live):
+        if leave_out_earlier(task, path, live):
+            return False
+        now = blobs(path, live)
+    git("reset", "-q", "--hard", git("commit-tree", tree(path, "HEAD", now), "-p", "HEAD", "-m", message, cwd=path), cwd=path)
+    with repo.book() as book:
+        own = find(book, task["id"])
+        own["handed"] = {**(own.get("handed") or {}), **blobs(repo.checkout, live)}
+    return True
 
 
 # ---------------------------------------------------------------- the worker's copy
@@ -384,17 +400,9 @@ def move(repo, task, path, message, base, files, live, mixed=()):
     if before:
         parent = git("commit-tree", tree(path, base, before), "-p", base, "-m", f"Unsaved edits from before task {task['id']}", cwd=path)
     commit = git("commit-tree", tree(path, "HEAD", live), "-p", parent, "-m", f"{message}\n\nTask: {task['id']}", cwd=path)
-    if not repo.checkout:
-        return not git("update-ref", f"refs/heads/{repo.main}", commit, base, cwd=repo.home, fine=True).returncode
-    stage(repo.checkout, ready)  # Git then sees that the live files already are what main becomes.
-    if git("write-tree", cwd=repo.checkout, fine=True).stdout.strip() == git("rev-parse", f"{commit}^{{tree}}", cwd=path):  # No file is left to change.
-        if not git("update-ref", f"refs/heads/{repo.main}", commit, base, cwd=repo.checkout, fine=True).returncode:
-            return True
-    moved = git("merge", "-q", "--ff-only", "--no-autostash", "--no-overwrite-ignore", commit, cwd=repo.checkout, fine=True)
+    moved = forward(repo, path, commit, base, ready)
     if moved.returncode:
-        if ready:
-            git("reset", "-q", "--", *ready, cwd=repo.checkout, fine=True)
-        if git("rev-parse", repo.main, cwd=path) != base:
+        if not repo.checkout or git("rev-parse", repo.main, cwd=path) != base:
             return False
         with repo.book() as book:
             put_back(repo, book, task, "asking", finished=find(book, task["id"]).get("said", ""), question=f"The work is finished, but git refuses to put it on {repo.main} in "
@@ -404,6 +412,21 @@ def move(repo, task, path, message, base, files, live, mixed=()):
         if (repo.checkout / name / ".git").exists() and git("submodule", "update", "-q", "--recursive", "--", name, cwd=repo.checkout, fine=True).returncode:
             print(f"The submodule {name} in {repo.checkout} is still the old one. Tell the user to run: git submodule update")
     return True
+
+
+def forward(repo, path, commit, base, ready):
+    """Move main to this commit. `ready` are the files that already are in the main checkout as this makes them."""
+    move = lambda folder: git("update-ref", f"refs/heads/{repo.main}", commit, base, cwd=folder, fine=True)
+    if not repo.checkout:
+        return move(repo.home)
+    stage(repo.checkout, ready)  # Git then sees that the live files already are what main becomes.
+    if git("write-tree", cwd=repo.checkout, fine=True).stdout.strip() == git("rev-parse", f"{commit}^{{tree}}", cwd=path):  # No file is left to change.
+        if not (moved := move(repo.checkout)).returncode:
+            return moved
+    moved = git("merge", "-q", "--ff-only", "--no-autostash", "--no-overwrite-ignore", commit, cwd=repo.checkout, fine=True)
+    if moved.returncode and ready:
+        git("reset", "-q", "--", *ready, cwd=repo.checkout, fine=True)
+    return moved
 
 
 def tree(path, start, changes):
@@ -449,7 +472,7 @@ def finish(repo, was, path, message, shown, left=None, head=""):
             book["known"] = {}
         task.update(state="dropped" if dropped else "judging", left_out=left_out[:20], empty=not landed(repo, task, since=task["tries"][-1]["at"]), left=task.get("left", []) if left is None else left[:20],
                     files=[], blobs={}, rewrote=[], after=shown, message=message, seen=now(), landed=commits, made=[], told_made=[], finished="", check_changed=sorted(set(checking_files(repo, files))))
-        for name in ("live", "ignored", "skipped", "stashes"):
+        for name in ("live", "handed", "light", "ignored", "skipped", "stashes"):
             task.pop(name, None)
         page(repo, book)
     tip = git("rev-parse", "-q", "--verify", f"refs/heads/agent-work/{key}", cwd=repo.home, fine=True).stdout.strip()
@@ -502,7 +525,7 @@ def wait_for_people(repo, task, message, live, files, moving=True):
         waits, busy = in_the_way(repo, files)
         if waits:
             here = blobs(repo.checkout, waits)
-            same = {name: here[name] for name in waits if here[name] == saved(path, name)}
+            same = {name: saved(path, name) for name in waits if name in (task.get("handed") or {}) or here[name] == saved(path, name)}
             waits = [name for name in waits if name not in same]
         if waits or not busy.startswith("git is busy"):
             break

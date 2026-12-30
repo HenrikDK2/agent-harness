@@ -81,6 +81,7 @@ def brief(repo, task):
                   f'   agent task proof {key} "COMMAND"']
     minutes = (usual_seconds(repo) or 60 * repo.config["timeout_minutes"] * bool(repo.config["check"])) / 60
     lines += ["3. Change only what the user asked for. Run the proof again after each change. Two guesses failed? Research first.",
+              "   Before `done`, hold the result against every sentence above, as the judge will, and look at it as the user would. One thing missing or not shown sends all of it back.",
               f'4. agent task done {key} "WHAT CHANGED"      ' + (f"hands it in. A builder checks it and puts it on {repo.main}" if repo.config["queue"] else
                                                                   f"runs the checks and puts it on {repo.main}")]
     if minutes > 1.5 and not repo.config["queue"]:
@@ -290,7 +291,7 @@ def done(repo, args):
     if new := heard(repo, task):
         raise Stop(new)
     key, path, task["called"] = task["id"], repo.slot(task["slot"]), args.id
-    if repo.config["queue"] and not args.files and task["proof"] and not task.get("proven"):  # It would stop the others in the same build.
+    if repo.config["queue"] and task["proof"] and not task.get("proven"):  # It would stop the others in the same build.
         raise Stop(f"The proof has not succeeded in your copy yet. Run it, then `done` again: agent task proof {args.id}")
     with repo.lock(f"done-{path.name}", busy=IN_USE.format(key)), repo.lock(f"finish-{path.name}"):
         tidy(path)
@@ -310,7 +311,7 @@ def done(repo, args):
         own_branch(repo, task, path, strict=True)
         not_ignored(repo, task, path)
         commit_copy(repo, task, path, message)
-        if repo.config["queue"] and not live and hand_in(repo, task, path, message, left):
+        if repo.config["queue"] and hand_in(repo, task, path, message, left, live):
             print(f"Task {key} is handed in. A builder checks it together with other work and puts it on {repo.main}. Report now in five lines: what works, the proof, "
                   "and everything not tested or unsure. Then stop, and do not wait for it.")
             return

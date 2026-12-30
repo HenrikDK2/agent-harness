@@ -9,8 +9,8 @@ import time
 
 from checks import TIMED_OUT, Later, check, checking_files, problems, rewritten, rules_changed, run, take_proof, wait_for_repair
 from copies import prepare, put_back, release, settle, submodules, tail, unfinished, unused, within
-from landing import bring_in_main, changed_files, finish, in_the_way, land, landed, still_checked
-from repo import CONFIG, DAY, Stop, event, fault_task, find, first_in_line, git, moved_on, names, now, repairing, short
+from landing import bring_in_main, changed_files, finish, forward, in_the_way, land, landed, lines, saved, still_checked, take_live
+from repo import CONFIG, DAY, Stop, dirty, event, fault_task, find, first_in_line, git, moved_on, names, now, repairing, short
 
 BEGAN_AS = os.path.realpath(__file__)
 
@@ -21,15 +21,17 @@ def waiting(repo):
         return sorted((task for task in book["tasks"] if task["state"] in ("queued", "building")), key=lambda task: task["queued"])
 
 
-def hand_in(repo, task, path, message, left):
+def hand_in(repo, task, path, message, left, live):
     """Conflicts are for the worker, who knows the work. All that takes long comes after they have gone."""
     base = git("rev-parse", repo.main, cwd=path)
     bring_in_main(repo, task, path, base)
+    if live and not take_live(repo, task, path, message, live):
+        return False
     files, tip, branch = changed_files(repo, path, base), git("rev-parse", "HEAD", cwd=path), f"agent-work/{task['id']}"
     if not files or files == [CONFIG] and not rules_changed(repo, base, tip, files):
         return False  # Nothing to build, so `done` can say at once what is wrong, or land it.
     with repo.book() as book:
-        put_back(repo, book, task, "queued", finished=message, left=left[:20], queued=now(), sent_back="")
+        put_back(repo, book, task, "queued", finished=message, left=left[:20], queued=now(), sent_back="", light=lines(repo, files) == {"landing-live"})
         if (found := tip_of(repo, task["id"])) != tip:  # Nobody looked at this part, such as for secrets.
             late = unused(f"{branch}-late", repo.home)
             git("branch", "-m", branch, late, cwd=repo.home)
@@ -91,13 +93,19 @@ def updated():
 
 
 def build(repo, args):
+    os.environ.update(AGENT_BUILDER="1")  # So that the project's own line for builds can let this one go first.
     while not updated() and waiting(repo):  # Look again after letting go of the lock: work may have come in at that moment.
         with repo.lock("builder"):
             pick_up(repo)
             while not updated() and (tasks := waiting(repo)):
-                groups = [[task["id"] for task in tasks]]
+                light = {task["id"] for task in tasks if task.get("light")}
+                groups = [keys for keys in ([task["id"] for task in tasks if task["id"] not in light], [task["id"] for task in tasks if task["id"] in light]) if keys]
                 while groups and not updated():
-                    groups += reversed(together(repo, groups.pop()))
+                    taken = groups.pop()
+                    groups += reversed(together(repo, taken))
+                    if groups and light.isdisjoint(taken):  # What came in meanwhile and is quick goes between two slow ones, never twice in a row.
+                        light = {task["id"] for task in waiting(repo) if task.get("light")}
+                        groups += [new] if (new := sorted(light.difference(*groups))) else []
         (repo.home / "logs" / "builder.log").write_text("")  # It ended well.
     start_builder(repo)  # With work always waiting, this one would never end, and the newer `agent` never build.
 
@@ -138,7 +146,7 @@ def together(repo, keys):
             by_itself(repo, key)
         return []
     path = repo.slot("build")
-    with repo.lock("landing"):
+    with repo.lock("landing"), repo.lock("landing-live"):
         base = git("rev-parse", repo.main, cwd=repo.home)
         joined, apart = join(repo, path, keys, base)
         if len(joined) < 2:
@@ -194,7 +202,7 @@ def join(repo, path, keys, base):
         task["tip"] = tip = tip_of(repo, key)
         begun = task.get("brought", [])[-1:]
         files = names("diff", "--name-only", begun[0], tip, cwd=path) if begun and within(begun[0], base, path) else []  # None if main was taken back since.
-        if repair or not files or checking_files(repo, files) or submodules(path) or any(in_the_way(repo, files)):
+        if repair or not files or checking_files(repo, files) or submodules(path) or any(in_the_way(repo, [name for name in files if name not in (task.get("handed") or {})])):
             apart.append(key)
         elif git("merge", "-q", "--no-edit", "--no-autostash", tip, cwd=path, fine=True).returncode:
             git("merge", "--abort", cwd=path, fine=True)
@@ -218,8 +226,9 @@ def advance(repo, path, joined, base):
     new = base
     for task, commit, _ in joined:
         new = git("commit-tree", f"{commit}^{{tree}}", "-p", new, "-m", f"{task['finished']}\n\nTask: {task['id']}", cwd=path)
-    move = ["merge", "-q", "--ff-only", "--no-autostash", "--no-overwrite-ignore", new] if repo.checkout else ["update-ref", f"refs/heads/{repo.main}", new, base]
-    return not git(*move, cwd=repo.checkout or repo.home, fine=True).returncode
+    handed = {name for task, _, _ in joined for name in task.get("handed") or {}}
+    ready = {name: saved(path, name) for name in dirty(repo.checkout) if name in handed} if handed and repo.checkout else {}
+    return not forward(repo, path, new, base, ready).returncode
 
 
 def clean(path):

@@ -343,7 +343,7 @@ def overloaded(running):
         return False
     with contextlib.suppress(OSError, KeyError, ValueError, IndexError):
         memory = {line.split(":")[0]: int(line.split()[1]) for line in Path("/proc/meminfo").read_text().splitlines()}
-        if memory["MemAvailable"] < 0.15 * memory["MemTotal"]:
+        if memory["MemAvailable"] < 0.33 * memory["MemTotal"]:
             return True
     return os.getloadavg()[0] > 6 * os.cpu_count()
 
