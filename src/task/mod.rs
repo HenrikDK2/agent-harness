@@ -266,8 +266,6 @@ pub struct Args {
     pub drop: Option<i64>,
     pub pictures: Vec<String>,
     pub shared: bool,
-    /// `open WORDS -- COMMAND...`
-    pub run: Vec<String>,
     pub main: Option<String>,
     /// `open WORDS -- COMMAND...`
     pub run: Vec<String>,
@@ -313,7 +311,6 @@ impl Args {
             "--reached" => self.reached = true,
             "pictures" => self.pictures.push(value),
             "--shared" => self.shared = true,
-            "run" => self.run.push(value),
             "--main" => self.main = Some(value),
             "run" => self.run.push(value),
             _ => {}
