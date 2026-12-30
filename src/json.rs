@@ -123,7 +123,12 @@ impl Reader<'_> {
                 if self.depth > DEEPEST {
                     return None;
                 }
-                let value = if self.eat(b"{") { self.object() } else { self.array() };
+                let value = if self.eat(b"{") {
+                    self.object()
+                } else {
+                    self.at += 1;
+                    self.array()
+                };
                 self.depth -= 1;
                 value
             }

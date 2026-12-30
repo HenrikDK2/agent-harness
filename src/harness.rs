@@ -35,7 +35,7 @@ pub fn run(args: &[Vec<u8>]) -> i32 {
             println!("usage: agent harness guard  (reads PreToolUse JSON from stdin)");
             0
         }
-        b"guard" => guard::decide(&[], true),
+        b"guard" => guard::all(),
         b"check" if help => {
             println!("usage: agent harness check [DIR]");
             0

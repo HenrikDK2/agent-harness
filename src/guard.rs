@@ -50,30 +50,39 @@ fn join(folder: &Path, name: &str) -> PathBuf {
 
 /// `agent harness guard` as the app calls it. Only a call with a word to look at goes on, to the daemon where there is one.
 pub fn run(args: &[Vec<u8>]) -> i32 {
+    // The daemon's own process for this caller: there the input is what `run` left.
+    if std::env::args_os().nth(1).is_some_and(|word| word == "__daemon") {
+        return serve();
+    }
     let mut input = stdin();
     if !needed(&input) {
         return 0;
     }
     input.push(b'\n');
     // Held in memory as its input, so that it can be read again when no daemon answers.
-    let kept = sys::memory_file().and_then(|mut file| {
+    let kept = memory_file().and_then(|mut file| {
         file.write_all(&input)?;
         file.rewind()?;
         sys::check(unsafe { libc::dup2(file.as_raw_fd(), 0) })?;
         Ok(file)
     });
-    let Ok(mut kept) = kept else { return decide(&input, false) };
+    let Ok(mut kept) = kept else { return decide(&input) };
     client::through_daemon(args).unwrap_or_else(|| {
         let _ = kept.rewind();
         serve()
     })
 }
 
-/// The guard in the daemon, or here after it gave no answer: what `run` left on the input.
-pub fn serve() -> i32 {
+fn memory_file() -> std::io::Result<File> {
+    let fd = sys::check(unsafe { libc::syscall(libc::SYS_memfd_create, c"guard".as_ptr(), libc::MFD_CLOEXEC) } as i32)?;
+    Ok(unsafe { std::os::fd::FromRawFd::from_raw_fd(fd) })
+}
+
+/// The guard in the daemon, or here after it gave no answer.
+fn serve() -> i32 {
     let mut input = stdin();
     input.push(b'\n');
-    decide(&input, false)
+    decide(&input)
 }
 
 /// The input without the line ends at its end and without NULs, as a shell takes it.
@@ -126,13 +135,14 @@ fn roomed(input: &[u8]) -> bool {
     let said = &said[..memchr::memchr(b'"', said).unwrap_or(said.len())];
     let project = std::env::var_os("CLAUDE_PROJECT_DIR").unwrap_or_default();
     let here = std::env::current_dir().unwrap_or_default();
-    [project.as_bytes(), said, bytes(&here)].into_iter().any(|folder| {
+    let found = [project.as_bytes(), said, bytes(&here)].into_iter().any(|folder| {
         let mut at = folder;
         while !at.is_empty() && !path(&[at, b"/.git"].concat()).exists() {
             at = &at[..memchr::memrchr(b'/', at).unwrap_or(0)];
         }
         !at.is_empty() && path(&[at, b"/.git/agent/tasks.json"].concat()).is_file()
-    })
+    });
+    found
 }
 
 // ---------------------------------------------------------------- the hook
@@ -196,18 +206,16 @@ fn deny(app: &str, why: &[u8]) -> i32 {
     2
 }
 
-/// The answer to one tool call. `direct` is for a call that skipped `run`: its input is as it came.
-pub fn decide(raw: &[u8], direct: bool) -> i32 {
-    let read;
-    let raw = if direct {
-        let mut input = Vec::new();
-        let _ = std::io::stdin().read_to_end(&mut input);
-        read = input;
-        &read[..]
-    } else {
-        raw
-    };
-    judge(raw).unwrap_or(0)
+/// The answer to one tool call.
+fn decide(input: &[u8]) -> i32 {
+    judge(input).unwrap_or(0)
+}
+
+/// `agent harness guard` with other words after it: whatever comes in is looked at, as it came.
+pub fn all() -> i32 {
+    let mut input = Vec::new();
+    let _ = std::io::stdin().read_to_end(&mut input);
+    decide(&input)
 }
 
 /// Nothing: it cannot be decided, so the call goes through.
@@ -766,14 +774,49 @@ fn made_here(command: &str, name: &str) -> bool {
     })
 }
 
-/// Each `git` or `rm` that a command begins a part with, up to the end of that part.
+/// Each `git` or `rm` that a command begins a part with, up to the end of that part. A part begins the command, follows
+/// `;`, `&`, `|`, `(` or a line end, or follows `then`, `do` or `else`; names set for it may stand in front.
+/// Written out, as a pattern takes longer to build than the whole guard takes.
 fn begins(command: &str) -> Vec<&str> {
-    if !command.contains("git") && !command.contains("rm") {
-        return Vec::new();
+    let spaces = |at: usize| command.len() - at - command[at..].trim_start_matches(is_space).len();
+    // The part that begins after `at`: where it starts and ends.
+    let part = |mut at: usize| {
+        at += spaces(at);
+        loop {
+            let rest = &command[at..];
+            let name = rest.find(|c| !is_word(c)).unwrap_or(rest.len());
+            if !rest.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') || !rest[name..].starts_with('=') {
+                break;
+            }
+            let value = rest.find(is_space)?;
+            at += value + spaces(at + value);
+        }
+        let rest = &command[at..];
+        let word = ["git", "rm"].into_iter().find(|word| rest.strip_prefix(word).is_some_and(|after| after.starts_with(is_space)))?;
+        let after = at + word.len() + command[at + word.len()..].chars().next()?.len_utf8();
+        let end = command[after..].find([';', '&', '|', '\n', ')']).map_or(command.len(), |end| after + end);
+        Some((at, end))
+    };
+    let mut found = Vec::new();
+    let mut from = 0;
+    for (at, c) in command.char_indices() {
+        if at < from {
+            continue;
+        }
+        let mut next = if at == 0 { part(0) } else { None };
+        if next.is_none() && matches!(c, ';' | '&' | '|' | '\n' | '(') {
+            next = part(at + 1);
+        }
+        if next.is_none() && ends_word_before(&command[..at]) {
+            let keyword = ["then", "do", "else"].into_iter().find(|word| command[at..].strip_prefix(word).is_some_and(|after| after.starts_with(is_space)));
+            next = keyword.and_then(|word| part(at + word.len()));
+        }
+        if let Some((start, end)) = next {
+            found.push(&command[start..end]);
+            from = end;
+        }
     }
-    let pattern = r"(?:^|[;&|\n(]|\b(?:then|do|else)[\s\x1c-\x1f])[\s\x1c-\x1f]*(?:[A-Za-z_]\w*=[^\s\x1c-\x1f]*[\s\x1c-\x1f]+)*((?:git|rm)[\s\x1c-\x1f][^;&|\n)]*)";
-    let Ok(pattern) = regex::Regex::new(pattern) else { return Vec::new() };
-    pattern.captures_iter(command).filter_map(|found| found.get(1)).map(|found| found.as_str()).collect()
+    found
 }
 
 /// Why this command is refused, or nothing.
