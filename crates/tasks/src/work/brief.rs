@@ -84,8 +84,8 @@ pub fn brief(repo: &Repo, book: &Value, task: &Value) -> Result<String> {
         lines.push("It is made in stages, from large to small:".into());
         lines.extend(how.stages.iter().map(|(name, what)| format!("  {name}: {what}")));
         lines.push(format!(
-            "  NOW: {}. Leave what belongs to a later stage alone, as it would be made on something that still changes. Hand in as soon as this stage is right. \
-             The judge says what comes next, and sends it back if you did more than this stage.",
+            "  NOW: {}. Leave later stages alone: they would be made on something that still changes. Hand in as soon as this stage is right; \
+             the judge says what comes next, and sends back more than this stage.",
             stage.to_uppercase()
         ));
     }
@@ -194,17 +194,17 @@ pub fn brief(repo: &Repo, book: &Value, task: &Value) -> Result<String> {
         lines.push(format!("The new approach: {}", now_try.str("why")));
     }
     lines.push(String::new());
-    lines.push(format!("1. Work in your own copy: cd {quoted}"));
+    lines.push(format!("1. Your own copy: cd {quoted}"));
     lines.extend(live.iter().map(|each| {
         format!("{each}. The proof includes them.\n   Name each one: agent task done {key} \"WHAT CHANGED\" FILE...   Others changed some there too? Add --others. Older edits stay out by themselves.")
     }));
     lines.push(format!(
-        "   Scratch files: only in {}, deleted when you hand in or stop. Never copy the project or its builds.",
+        "   Scratch files only in {}, deleted at `done` or `stuck`. Never copy the project or its builds.",
         text(&repo.scratch(task.text("slot")))
     ));
     // Speed is shown by the whole, before and after.
     let tested = if how.name == "speed" { "Measure the whole once before and once after, between them only what you changed," } else { "Test only what you changed, never the whole project," };
-    lines.push(format!("   {tested} with quick builds (optimized is for releases). No measurement that keeps others from building."));
+    lines.push(format!("   {tested} with quick builds (optimized: releases only). No measurement that keeps others from building."));
     if task.is("proof") {
         lines.push(format!("2. See the problem first: agent task proof {key}      ({})", short(task.str("proof"), 120)));
         if task.is("issues") || task.is("still") {
@@ -235,7 +235,7 @@ pub fn brief(repo: &Repo, book: &Value, task: &Value) -> Result<String> {
         lines.push("   Before `done`, check it against every sentence above: one thing missing or not shown sends it all back.".into());
     }
     let goes = if look_first(task) {
-        "hands it in. The judge looks before anything is built".to_string()
+        "hands it in; the judge looks before any build".to_string()
     } else if config.queue {
         format!("hands it in. A builder checks it and puts it on {}", repo.main)
     } else {
@@ -262,7 +262,7 @@ fn wishes(book: &Value, task: &Value) -> Vec<String> {
     if wished.is_empty() {
         return Vec::new();
     }
-    let first = format!("The user always wants this. It counts above every project document{}:", unsorted(book));
+    let first = format!("The user always wants this, above every project document{}:", unsorted(book));
     std::iter::once(first).chain(wished.iter().map(|each| format!("  - {each}"))).collect()
 }
 

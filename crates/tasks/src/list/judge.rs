@@ -153,7 +153,8 @@ pub fn judge(repo: &Repo, args: &Args) -> Result<()> {
              \x20 agent task judge ID yes --checked \"everything you looked at\"\n\
              \x20 agent task judge ID no \"issue\" \"issue\" \"issue\" --checked \"everything you looked at\"\n\
              No tool here can make it well and cheaply? One issue: \"TOOL MISSING: what it must be able to do, what was tried, what it cost\". Brute force counts, good look or not.\n\
-             Not an issue: taste, extra wishes, and problems that were there before.",
+             Not an issue: taste, extra wishes, and problems that were there before.\n\
+             Missing only on paper (a label, number or sentence) while the result can be judged without it? No reason for a no: say yes and name it in --checked.",
         );
     }
     if waiting.iter().any(seen) && !had.contains("judge picture") {
