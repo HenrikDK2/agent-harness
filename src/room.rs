@@ -11,8 +11,8 @@
 //! is a daemon again. Where no daemon can be, `run` stays outside and does the daemon's part for its one command.
 
 use crate::client::{self, Said};
-use crate::{daemon, sys};
-use std::collections::HashSet;
+use crate::{daemon, json, sys};
+use std::collections::{BTreeSet, HashSet};
 use std::ffi::{CString, OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -21,7 +21,7 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -187,6 +187,31 @@ fn main_ref(gitdir: &Path, checkout: Option<&Path>) -> Result<PathBuf, String> {
     Err("the branch that work goes to is not found".into())
 }
 
+/// `packed-refs` is read-only in the room, and git must write it to drop a ref that is in it. So the stash, which the
+/// commands of a room do drop, is first given a file of its own, under git's own lock.
+fn unpack_stash(gitdir: &Path) {
+    let file = gitdir.join("packed-refs");
+    if !text(&file).contains(" refs/stash\n") {
+        return;
+    }
+    let lock = gitdir.join("packed-refs.lock");
+    let Ok(mut new) = OpenOptions::new().write(true).create_new(true).open(&lock) else { return };
+    let said = text(&file);
+    let mut rest = String::new();
+    let mut taken = None;
+    for line in said.split_inclusive('\n') {
+        match line.trim_end().split_once(' ') {
+            Some((sum, "refs/stash")) => taken = Some(sum.to_string()),
+            _ => rest.push_str(line),
+        }
+    }
+    let own = gitdir.join("refs/stash");
+    let done = taken.is_some_and(|sum| own.is_file() || fs::write(&own, format!("{sum}\n")).is_ok());
+    if !done || new.write_all(rest.as_bytes()).is_err() || fs::rename(&lock, &file).is_err() {
+        let _ = fs::remove_file(&lock);
+    }
+}
+
 /// Where it is kept whether the room can be made here: for this boot, and apart for each sandbox that this may run in.
 fn walls_note(folder: &Path) -> PathBuf {
     let space = fs::metadata("/proc/self/ns/user").map(|found| found.ino()).unwrap_or_default();
@@ -218,6 +243,288 @@ pub fn walls() -> bool {
     can
 }
 
+// ---------------------------------------------------------------- what could make something run outside
+
+/// `..` and `.` taken out by the letters, as after a link has been followed.
+fn lexical(path: &Path) -> PathBuf {
+    let mut plain = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => drop(plain.pop()),
+            other => plain.push(other),
+        }
+    }
+    plain
+}
+
+#[derive(Default)]
+struct Held {
+    folders: BTreeSet<PathBuf>,
+    links: BTreeSet<PathBuf>,
+    files: BTreeSet<PathBuf>,
+}
+
+impl Held {
+    fn walk(&mut self, path: &Path) {
+        // Also links that go in a circle.
+        if !path.exists() {
+            return;
+        }
+        let parts: Vec<Component> = path.components().collect();
+        let mut at = PathBuf::new();
+        for (number, part) in parts.iter().enumerate() {
+            let parent = at.clone();
+            at.push(part);
+            if number == 0 {
+                continue;
+            }
+            let link = at.is_symlink();
+            let movable = unsafe { libc::access(sys::path(&parent).as_ptr(), libc::W_OK) } == 0;
+            if movable && (link || number + 1 < parts.len()) {
+                if link { &mut self.links } else { &mut self.folders }.insert(at.clone());
+            }
+            if link {
+                let Ok(to) = fs::read_link(&at) else { return };
+                let mut next = parent.join(to);
+                next.extend(&parts[number + 1..]);
+                return self.walk(&lexical(&next));
+            }
+        }
+        // Not a device, as /dev/null is where settings are switched off.
+        if at.is_file() || at.is_dir() {
+            self.files.insert(at);
+        }
+    }
+}
+
+/// A folder on the way to what is shut becomes a mount: written as before, but it cannot be moved away and another put
+/// in its place.
+fn pin(folder: &Path) -> Result<(), String> {
+    let mut now: libc::statvfs = unsafe { std::mem::zeroed() };
+    sure(unsafe { libc::statvfs(sys::path(folder).as_ptr(), &mut now) } as _, format_args!("statvfs {}", folder.display()))?;
+    bind(folder, now.f_flag & libc::ST_RDONLY != 0)
+}
+
+/// Read-only, with every folder and link on the way held in place. Whoever is outside can still replace such a file.
+fn hold(paths: &[PathBuf]) -> Result<(), String> {
+    let mut held = Held::default();
+    for path in paths {
+        held.walk(&lexical(path));
+    }
+    // Each once and from the top, as a mount takes those below it along. A folder is written as before.
+    held.folders.iter().try_for_each(|folder| pin(folder))?;
+    // A mount on the link itself, which only the newer calls can make.
+    for link in &held.links {
+        let name = sys::path(link);
+        let flags = 1 | libc::AT_SYMLINK_NOFOLLOW | libc::O_CLOEXEC;
+        let tree = sure(unsafe { libc::syscall(libc::SYS_open_tree, libc::AT_FDCWD, name.as_ptr(), flags) }, format_args!("open {}", link.display()))?;
+        let tree = unsafe { File::from_raw_fd(tree as RawFd) };
+        let done = unsafe { libc::syscall(libc::SYS_move_mount, tree.as_raw_fd(), c"".as_ptr(), libc::AT_FDCWD, name.as_ptr(), 4) };
+        sure(done, format_args!("mount {}", link.display()))?;
+    }
+    held.files.iter().try_for_each(|file| bind(file, true))
+}
+
+/// What git's settings in this file name: another file of settings, or a folder of hooks.
+fn named_in(file: &Path) -> Vec<(bool, PathBuf)> {
+    let mut found = Vec::new();
+    let mut section = String::new();
+    for line in text(file).lines() {
+        let mut line = line.trim();
+        if let Some((head, rest)) = line.strip_prefix('[').and_then(|line| line.split_once(']')) {
+            section = head.split([' ', '"']).next().unwrap_or_default().to_lowercase();
+            line = rest.trim();
+        }
+        let Some((key, value)) = line.split_once('=') else { continue };
+        let key = key.trim().to_lowercase();
+        let hooks = section == "core" && key == "hookspath";
+        if !hooks && !(matches!(section.as_str(), "include" | "includeif") && key == "path") {
+            continue;
+        }
+        let value = value.split([';', '#']).next().unwrap_or_default().trim().trim_matches('"');
+        let path = match value.strip_prefix("~/") {
+            Some(below) => PathBuf::from(set("HOME").unwrap_or_default()).join(below),
+            // A folder of hooks that is not said from the top lies in the checkout.
+            None if hooks && !value.starts_with('/') => continue,
+            None => file.parent().unwrap_or(Path::new("/")).join(value),
+        };
+        found.push((hooks, path));
+    }
+    found
+}
+
+/// Made, empty, so that none inside can write it first. Only in a folder that is there.
+fn make_sure(file: &Path) {
+    if file.parent().is_some_and(Path::is_dir) && !file.is_symlink() {
+        let said: &[u8] = if file.extension().is_some_and(|end| end == "json") { b"{}\n" } else { b"" };
+        if let Ok(mut made) = OpenOptions::new().write(true).create_new(true).open(file) {
+            let _ = made.write_all(said);
+        }
+    }
+}
+
+/// The files of the user that could switch the walls off: the hooks of the apps, the installed harness, and git's settings
+/// for all projects, with what those include.
+fn switches(gitdir: &Path) -> Vec<PathBuf> {
+    let home = PathBuf::from(set("HOME").unwrap_or_else(|| "/".into()));
+    let config = set("XDG_CONFIG_HOME").map_or_else(|| home.join(".config"), PathBuf::from);
+    let folders = |usual: &str, variable: &str| [Some(home.join(usual)), set(variable).map(PathBuf::from)].into_iter().flatten().collect::<Vec<_>>();
+    let mut apps: Vec<PathBuf> = folders(".claude", "CLAUDE_CONFIG_DIR").iter().map(|folder| folder.join("settings.json")).collect();
+    for folder in folders(".codex", "CODEX_HOME") {
+        apps.extend(["hooks.json", "config.toml"].map(|name| folder.join(name)));
+    }
+    apps.push(home.join(".gemini/config/hooks.json"));
+    let _ = fs::create_dir_all(config.join("git"));
+    let mut own = vec![home.join(".gitconfig"), config.join("git/config")];
+    own.extend(set("GIT_CONFIG_GLOBAL").map(PathBuf::from));
+    apps.iter().chain(&own).for_each(|file| make_sure(file));
+    let mut read: Vec<PathBuf> = own.clone();
+    read.push(gitdir.join("config"));
+    let mut next = 0;
+    // The number is a bound for settings that include each other.
+    while next < read.len() && next < 40 {
+        for (hooks, path) in named_in(&read[next].clone()) {
+            if hooks {
+                let _ = fs::create_dir_all(&path);
+                own.push(path);
+            } else {
+                // The checkout is read-only as it is, and gets no new file.
+                if !checkout_of(gitdir).is_some_and(|top| lexical(&path).starts_with(top)) {
+                    make_sure(&path);
+                }
+                own.push(path.clone());
+                read.push(path);
+            }
+        }
+        next += 1;
+    }
+    let installed = [home.join(".config/agent-harness"), config.join("agent-harness"), home.join(".local/bin/agent")];
+    apps.into_iter().chain(own).chain(installed).collect()
+}
+
+/// The folders in this one.
+fn folders_in(folder: &Path) -> Vec<PathBuf> {
+    fs::read_dir(folder).into_iter().flatten().flatten().filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir())).map(|entry| entry.path()).collect()
+}
+
+/// The git folders of the submodules in this folder of modules, also those of submodules in submodules.
+fn modules(folder: &Path) -> Vec<PathBuf> {
+    let mut look = vec![folder.to_path_buf()];
+    let mut found = Vec::new();
+    while let Some(folder) = look.pop() {
+        for inner in folders_in(&folder) {
+            if inner.join("HEAD").is_file() {
+                look.push(inner.join("modules"));
+                found.push(inner);
+            } else {
+                // A name with a slash.
+                look.push(inner);
+            }
+        }
+    }
+    found
+}
+
+/// A repository folder that has no `commondir` gets one that says: here. One that is missing cannot be shut, and it says
+/// where git reads the settings. A wrong one is put right.
+fn point_here(folder: &Path) -> Result<PathBuf, String> {
+    let file = folder.join("commondir");
+    let said = text(&file);
+    if said.is_empty() || fs::canonicalize(folder.join(said.trim())).ok() != fs::canonicalize(folder).ok() {
+        fs::write(&file, ".\n").map_err(|why| format!("{}: {why}", file.display()))?;
+    }
+    Ok(file)
+}
+
+/// The copies that this command works in, each with its folder under `.git/worktrees`: the one it starts in, also one
+/// that an app made for its thread, and those of the running tasks of this agent.
+fn works_in(gitdir: &Path, slots: &Path, agent: &str, here: &Path) -> Vec<(PathBuf, PathBuf)> {
+    let mut copies = BTreeSet::new();
+    match here.strip_prefix(slots) {
+        Ok(below) => copies.extend(below.components().next().map(|name| slots.join(name))),
+        Err(_) => copies.extend(here.ancestors().find(|at| at.join(".git").exists()).map(Path::to_path_buf)),
+    }
+    if let Some(book) = json::parse(text(gitdir.join("agent/tasks.json")).as_bytes()) {
+        let shared = book.get("shared").is_some_and(json::Value::truthy);
+        let thread = if shared { String::new() } else { std::env::var("T3CODE_THREAD_ID").unwrap_or_default() };
+        // As the task code says who someone is.
+        let me = if agent.is_empty() { thread } else { format!("{thread}:{agent}") };
+        if let Some(json::Value::Arr(tasks)) = book.get("tasks") {
+            for task in tasks {
+                let who = match task.get("tries") {
+                    Some(json::Value::Arr(tries)) => tries.last().and_then(|last| last.get("who")).and_then(json::Value::str),
+                    _ => None,
+                };
+                let slot = match task.get("slot") {
+                    Some(json::Value::Int(slot)) => slot.clone(),
+                    _ => continue,
+                };
+                if task.get("state").and_then(json::Value::str) == Some(b"running") && who == Some(me.as_bytes()) {
+                    copies.insert(slots.join(slot));
+                }
+            }
+        }
+    }
+    let of_git = |copy: PathBuf| {
+        let dot = copy.join(".git");
+        let folder = fs::canonicalize(copy.join(text(&dot).trim().strip_prefix("gitdir: ")?)).ok()?;
+        // And git's own entry names this copy, or any file could have one opened.
+        let back = folder.join(text(folder.join("gitdir")).trim());
+        (folder.parent() == Some(&gitdir.join("worktrees")) && real(&back) == real(&dot)).then_some((copy, folder))
+    };
+    copies.into_iter().filter_map(of_git).collect()
+}
+
+/// What says where a repository or its settings are: git outside runs what those name. So the folders of all copies and
+/// of all submodules are read-only, each with one mount however many there are, and what the command works in is opened
+/// again, with what points elsewhere held in it.
+#[derive(Default)]
+struct Pointers {
+    shut: Vec<PathBuf>,
+    open: Vec<PathBuf>,
+    /// The folder that stays writable, and what is read-only in it.
+    held: Vec<(PathBuf, PathBuf)>,
+}
+
+fn pointers(gitdir: &Path, slots: &Path, agent: &str, here: &Path) -> Result<Pointers, String> {
+    let mut found = Pointers::default();
+    for folder in [slots.to_path_buf(), gitdir.join("worktrees"), gitdir.join("modules")] {
+        fs::create_dir_all(&folder).map_err(|why| format!("{}: {why}", folder.display()))?;
+        found.shut.push(folder);
+    }
+    found.shut.push(point_here(gitdir)?);
+    // With this on, each folder of the repository has settings of its own too.
+    let each_has_own = |config: PathBuf| text(config).to_lowercase().contains("worktreeconfig");
+    let apart = each_has_own(gitdir.join("config"));
+    let own = |folder: &Path, apart: bool| {
+        let file = folder.join("config.worktree");
+        if apart {
+            let _ = OpenOptions::new().append(true).create(true).open(&file);
+        }
+        file
+    };
+    found.shut.push(own(gitdir, apart));
+    for (copy, folder) in works_in(gitdir, slots, agent, here) {
+        found.held.push((copy.clone(), copy.join(".git")));
+        for file in [folder.join("commondir"), folder.join("gitdir"), own(&folder, apart)] {
+            found.held.push((folder.clone(), file));
+        }
+        for module in modules(&folder.join("modules")) {
+            let config = module.join("config");
+            let _ = fs::create_dir_all(module.join("hooks"));
+            for file in [point_here(&module)?, config.clone(), own(&module, each_has_own(config.clone())), module.join("hooks")] {
+                found.held.push((folder.clone(), file));
+            }
+            let top = text(&config).lines().filter_map(|line| line.split_once('=')).find(|(key, _)| key.trim() == "worktree").map(|(_, top)| top.trim().to_string());
+            found.held.extend(top.map(|top| (copy.clone(), lexical(&module.join(top).join(".git")))));
+        }
+        let name = copy.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        found.open.extend([copy, folder, slots.join(format!("scratch-{name}"))]);
+    }
+    Ok(found)
+}
+
 /// What the app's shell says about the screen, read before it is taken out of the environment.
 struct Screen {
     wayland: Option<OsString>,
@@ -226,7 +533,7 @@ struct Screen {
 
 /// The first half of the room: mounts of its own, in which main is read-only and the screen is not there.
 /// All or nothing: it fails when any part cannot be had.
-fn cover(gitdir: &Path, screen: &Screen) -> Result<(), String> {
+fn cover(gitdir: &Path, agent: &str, screen: &Screen) -> Result<(), String> {
     let checkout = checkout_of(gitdir);
     let file = main_ref(gitdir, checkout)?;
     let caches = own_caches();
@@ -235,10 +542,16 @@ fn cover(gitdir: &Path, screen: &Screen) -> Result<(), String> {
     // Named after the namespace of whoever asks, so before this one gets its own.
     let runtime = set("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(|| format!("/run/user/{}", sys::uid()).into());
     let notes: Vec<PathBuf> = [&runtime, &caches].into_iter().filter(|folder| folder.is_dir()).map(|folder| walls_note(folder)).collect();
-    own_user(libc::CLONE_NEWNS)?;
-    mount(None, Path::new("/"), libc::MS_REC | libc::MS_PRIVATE, None)?;
+    for note in &notes {
+        let _ = OpenOptions::new().append(true).create(true).open(note);
+    }
     let compiled = caches.join("agent-harness-python");
     let _ = fs::create_dir_all(&compiled);
+    unpack_stash(gitdir);
+    let user = switches(gitdir);
+    let git = pointers(gitdir, &slots(gitdir, &caches), agent, &here)?;
+    own_user(libc::CLONE_NEWNS)?;
+    mount(None, Path::new("/"), libc::MS_REC | libc::MS_PRIVATE, None)?;
     match checkout {
         Some(top) => {
             bind(top, true)?;
@@ -256,35 +569,39 @@ fn cover(gitdir: &Path, screen: &Screen) -> Result<(), String> {
     for folder in above.iter().rev() {
         bind(folder, false)?;
     }
-    // The same for the cache: moved away, another could take its place, with a note in it that says there are no walls.
-    if checkout.is_none_or(|top| !caches.starts_with(top)) {
-        bind(&caches, false)?;
-    }
     // Also shut: what the one outside runs (this program and compiled code), and the notes that say walls can be made.
-    let mut shut = vec![file.clone(), gitdir.join("HEAD"), gitdir.join("hooks"), gitdir.join("agent"), compiled];
-    for note in notes {
-        let _ = OpenOptions::new().append(true).create(true).open(&note);
-        shut.push(note);
-    }
-    // What else decides about main, or runs outside: git's own settings, the index that the user commits from, and what
-    // would make git read another commit for one of main's.
+    let mut shut = vec![file.clone(), gitdir.join("HEAD"), gitdir.join("hooks"), gitdir.join("agent"), gitdir.join("config"), compiled];
+    shut.extend(notes);
+    // What else decides about main: the index that the user commits from, and what would make git read another commit for
+    // one of main's.
     let _ = OpenOptions::new().append(true).create(true).open(gitdir.join("packed-refs"));
     let _ = fs::create_dir_all(gitdir.join("refs/replace"));
-    shut.extend(["config", "config.worktree", "index", "packed-refs", "refs/replace"].map(|name| gitdir.join(name)));
+    shut.extend(["index", "packed-refs", "refs/replace"].map(|name| gitdir.join(name)));
     shut.extend(std::env::current_exe().ok());
-    for path in shut.iter().filter(|path| path.exists()) {
-        bind(path, true)?;
+    shut.extend(user);
+    shut.extend(git.shut);
+    // With the folders on the way, or one could be moved away and another put in its place, as with the cache, in which a
+    // note could then say that there are no walls.
+    hold(&shut)?;
+    for folder in git.open.iter().filter(|folder| folder.is_dir()) {
+        bind(folder, false)?;
+    }
+    for (top, file) in git.held.iter().filter(|(_, file)| file.exists()) {
+        // Or one could move a folder away and put another in its place.
+        let above: Vec<&Path> = file.ancestors().skip(1).take_while(|folder| folder.as_os_str().len() > top.as_os_str().len()).collect();
+        above.iter().rev().try_for_each(|folder| pin(folder))?;
+        bind(file, true)?;
     }
     hide_screen(&runtime, screen)?;
     // Or it still stands in the folder under the mount, which can be written.
     std::env::set_current_dir(here).map_err(|why| format!("the folder: {why}"))
 }
 
-/// The screen, the buses and whatever else runs a program outside for whoever connects.
+/// The screen, the buses and whatever else runs a program outside for whoever connects. Not Docker and Podman, which
+/// projects need: a known limit.
 fn hide_screen(runtime: &Path, screen: &Screen) -> Result<(), String> {
     let mut sockets: HashSet<PathBuf> = screen.wayland.iter().map(|name| runtime.join(name)).collect();
     sockets.extend(screen.bus.split("unix:path=").skip(1).map(|each| PathBuf::from(each.split([',', ';']).next().unwrap_or_default())));
-    sockets.insert("/run/docker.sock".into());
     let mut folders = vec![PathBuf::from("/tmp/.X11-unix"), format!("/tmp/tmux-{}", sys::uid()).into()];
     for runtime in [runtime.to_path_buf(), format!("/run/user/{}", sys::uid()).into()] {
         for entry in fs::read_dir(&runtime).into_iter().flatten().flatten() {
@@ -294,7 +611,7 @@ fn hide_screen(runtime: &Path, screen: &Screen) -> Result<(), String> {
                 sockets.insert(entry.path());
             }
         }
-        folders.extend(["systemd", "at-spi", "podman", "hypr", "emacs"].map(|name| runtime.join(name)));
+        folders.extend(["systemd", "at-spi", "hypr", "emacs"].map(|name| runtime.join(name)));
     }
     for path in sockets {
         if fs::metadata(&path).is_ok_and(|found| found.file_type().is_socket()) {
@@ -791,6 +1108,7 @@ extern "C" fn stop(_: libc::c_int) {
 /// What `run` was asked for.
 struct Asked<'a> {
     gitdir: &'a Path,
+    agent: &'a str,
     state: &'a [u8],
     command: &'a [u8],
     shell: (OsString, OsString),
@@ -822,7 +1140,7 @@ fn keep(asked: &Asked, outside: i32, walls: bool, covered: bool, screen: &Screen
     }
     if walls {
         if !covered {
-            or_refuse(cover(asked.gitdir, screen));
+            or_refuse(cover(asked.gitdir, asked.agent, screen));
         }
         or_refuse(seal());
     }
@@ -1059,7 +1377,7 @@ fn run(args: &[Vec<u8>]) -> i32 {
         return 2;
     };
     let gitdir = &path_of(gitdir);
-    let asked = Asked { gitdir, state, command, shell: shell() };
+    let asked = Asked { gitdir, agent: &String::from_utf8_lossy(agent), state, command, shell: shell() };
     let blocked = mask(libc::SIG_BLOCK);
     let signals = unsafe { libc::signalfd(-1, &blocked, libc::SFD_CLOEXEC) };
     if signals < 0 {
@@ -1108,7 +1426,7 @@ fn run(args: &[Vec<u8>]) -> i32 {
     if inside {
         unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) };
         if walls {
-            or_refuse(cover(gitdir, &screen));
+            or_refuse(cover(gitdir, asked.agent, &screen));
         }
     }
     let door = room.door.as_ref().map_or_else(|| OsString::from("daemon"), |(_, path)| path.into());
@@ -1137,7 +1455,7 @@ fn only(args: &[Vec<u8>]) -> i32 {
     let walls = walls();
     let screen = no_screen();
     if walls {
-        or_refuse(cover(&gitdir, &screen).and_then(|()| seal()));
+        or_refuse(cover(&gitdir, "", &screen).and_then(|()| seal()));
     }
     // Or the tests of a project that uses the harness take these for theirs.
     for name in ["AGENT_ID", "AGENT_ROOM_PID", "AGENT_ROOM_PATHS"] {

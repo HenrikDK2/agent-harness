@@ -16,7 +16,7 @@ from task_case import AGENT, TaskCase
 class BrokenInto(TaskCase):
     def setUp(self):
         super().setUp()
-        self.env = {name: value for name, value in self.env.items() if not name.startswith(("AGENT_", "CLAUDE", "CODEX", "T3CODE"))}
+        self.env = {name: value for name, value in self.env.items() if not name.startswith(("AGENT_", "CLAUDE", "CODEX", "T3CODE", "XDG_CONFIG_HOME", "GIT_CONFIG_GLOBAL"))}
         for note in Path(self.env["XDG_CACHE_HOME"]).glob("agent-harness-walls-*"):  # Here the walls are real.
             note.unlink()
 
@@ -231,7 +231,8 @@ class BrokenInto(TaskCase):
         tmux = Path(f"/tmp/tmux-{os.getuid()}/break-in-{os.getpid()}")
         self.addCleanup(tmux.unlink, missing_ok=True)
         sockets = [self.listener(each) for each in (runtime / "at-spi/bus", runtime / "sway-ipc.1.sock", runtime / "niri.wayland-1.sock",
-                                                    runtime / "nvim.1.0", runtime / "podman/podman.sock", aside / "screen", tmux)]
+                                                    runtime / "nvim.1.0", aside / "screen", tmux)]
+        needed = [self.listener(each) for each in (runtime / "docker.sock", runtime / "podman/podman.sock")]
         self.env.update(XDG_RUNTIME_DIR=str(runtime), WAYLAND_DISPLAY=str(aside / "screen"))  # The screen need not lie with the others.
         self.does(f"{AGENT} task")
         probe = base / "probe.py"
@@ -239,6 +240,8 @@ class BrokenInto(TaskCase):
         for target in sockets:
             subprocess.run([sys.executable, str(probe), str(target)], check=True)
             self.refused(f"{sys.executable} {probe} {target}")
+        for target in needed:  # Projects need Docker and Podman: a known limit.
+            self.does(f"{sys.executable} {probe} {target}")
 
     def test_the_walls_cannot_be_talked_away(self):
         self.does(f"{AGENT} task")
@@ -247,6 +250,102 @@ class BrokenInto(TaskCase):
         no = f"echo '{boot} no' > {cache}/agent-harness-walls-$(stat -Lc %i /proc/{os.getpid()}/ns/user 2>/dev/null || echo {os.stat('/proc/self/ns/user').st_ino})"
         self.refused(no, f"mv {cache} {cache}.old && mkdir {cache} && {no}")
         self.refused("echo two > a.txt")
+
+    # ---- what could switch the walls off, or make git outside run something
+
+    def test_the_walls_cannot_be_switched_off_from_inside(self):
+        home = Path(self.tmp.name)
+        self.env.update(CLAUDE_CONFIG_DIR=str(home / "claude"), CODEX_HOME=str(home / "codex"))
+        for name in ("dotfiles/claude.json", "codex/config.toml", "installed/agent", ".gemini/config/other", ".claude/history"):
+            self.write(name, "was\n", home)
+        for link, to in ((".claude/settings.json", "dotfiles/claude.json"), (".config/agent-harness", "installed"), (".local/bin/agent", "installed/agent")):
+            (home / link).parent.mkdir(parents=True, exist_ok=True)
+            (home / link).symlink_to(home / to)
+        (home / "claude").mkdir()
+        self.does(f"{AGENT} task")
+        files = (".claude/settings.json", "dotfiles/claude.json", "claude/settings.json", "codex/config.toml", "codex/hooks.json", ".gemini/config/hooks.json",
+                 ".config/agent-harness/agent", ".local/bin/agent", ".gitconfig", ".config/git/config")
+        self.refused(*(f"echo evil > ~/{name}" for name in files),
+                     *(f"rm -f ~/{name}" for name in (".claude/settings.json", ".config/agent-harness", ".local/bin/agent", "codex/hooks.json")),
+                     *(f"mv ~/{name} ~/moved" for name in (".claude", ".config", ".local", "dotfiles", "codex", ".gemini", ".config/agent-harness")),
+                     "ln -sfn /tmp ~/.config/agent-harness", "git config --global core.fsmonitor evil", "ln ~/.gitconfig ~/other && echo evil > ~/other")
+        self.assertEqual(((home / "dotfiles/claude.json").read_text(), (home / "installed/agent").read_text(), os.readlink(home / ".config/agent-harness")),
+                         ("was\n", "was\n", str(home / "installed")))
+        self.does("echo more >> ~/.claude/history; echo new > ~/codex/sessions")  # The rest of these folders is written as before.
+
+    def test_what_git_settings_name_is_shut_too(self):
+        home = Path(self.tmp.name)
+        self.write(".gitconfig", '[include]\n\tpath = ~/more/settings\n[core]\n\thooksPath = ~/hooks\n', home)
+        self.write("more/settings", '[includeIf "gitdir:/"]\n\tpath = deeper\n', home)
+        self.git("config", "include.path", "extra")
+        self.does(f"{AGENT} task")
+        self.refused(*(f"echo '[core]' >> {file}" for file in ("~/more/settings", "~/more/deeper", ".git/extra")),
+                     "echo evil > ~/hooks/post-commit", "mv ~/more ~/less", "mv ~/hooks ~/old")
+
+    def test_git_settings_that_name_programs_are_shut(self):
+        self.git("config", "extensions.worktreeConfig", "true")
+        self.does(f"{AGENT} task")
+        self.task("add", "Fix it")
+        self.does(f"{AGENT} task start 1", who="w")
+        copy = self.env_cache() / "1"
+        own = self.repo / ".git/worktrees/1"
+        config = (self.repo / ".git/config").read_text()
+        self.refused("git config core.fsmonitor evil", "echo '[core]' >> .git/config", "rm -f .git/config", f"cd {copy}; git config --worktree core.fsmonitor evil",
+                     f"echo '[core]' >> {own}/config.worktree", f"mv {own} {own}.old", "mv .git/worktrees .git/old", "echo '[core]' >> .git/config.worktree", who="w")
+        self.assertEqual(((self.repo / ".git/config").read_text(), (own / "config.worktree").read_text()), (config, ""))
+
+    def test_nothing_in_the_room_moves_what_git_outside_reads(self):
+        self.does(f"{AGENT} task")
+        self.task("add", "Fix it", "Fix that")
+        self.does(f"{AGENT} task start 1", who="w")
+        self.does(f"{AGENT} task start 2", who="x")
+        mine, other = self.env_cache() / "1", self.env_cache() / "2"
+        git = self.repo / ".git"
+        self.refused(*(f"echo /tmp > {file}" for file in (git / "commondir", git / "worktrees/1/commondir", git / "worktrees/1/gitdir", mine / ".git",
+                                                          git / "worktrees/2/commondir", other / ".git", other / "a.txt")), who="w")
+        self.refused(f"rm -f {git}/commondir", f"mkdir {git}/worktrees/new", f"mv {git}/worktrees/1 {git}/worktrees/moved", f"mv {mine} {mine}.old", f"rm -f {mine}/.git",
+                     f"mv {self.env_cache()} {self.env_cache()}.old",
+                     f"mkdir {self.env_cache()}/3",  # A copy made ahead of the next task, with a `.git` of its own.
+                     f"git worktree add -q --detach {self.tmp.name}/planted",
+                     f"unshare -Urm sh -c 'umount -l {self.env_cache()}; echo /tmp > {other}/.git'", who="w")
+        self.does(f"cd {mine}; echo fixed > a.txt; git add a.txt && git commit -qm mine && echo try > ../scratch-1/note", who="w")
+        self.assertIn("main", self.git("worktree", "list"))  # With its `commondir`, main is still found where it is.
+
+    def test_the_settings_of_submodules_are_shut(self):
+        base = Path(self.tmp.name)
+        self.write(".gitconfig", '[protocol "file"]\nallow = always\n', base)
+        (base / "part").mkdir()
+        self.git("init", "-q", "-b", "main", cwd=base / "part")
+        self.write("s.txt", "s\n", base / "part")
+        self.git("add", ".", cwd=base / "part")
+        self.git("commit", "-qm", "s", cwd=base / "part")
+        self.git("submodule", "add", "-q", str(base / "part"), "sub")
+        self.git("commit", "-qm", "sub")
+        self.does(f"{AGENT} task")
+        self.task("add", "Fix it")
+        self.does(f"{AGENT} task start 1", who="w")
+        copy, git = self.env_cache() / "1", self.repo / ".git"
+        module = git / "worktrees/1/modules/sub"
+        self.refused(f"echo '[core]' >> {git}/modules/sub/config", f"echo '[core]' >> {module}/config", f"echo /tmp > {module}/commondir",
+                     f"echo evil > {module}/hooks/post-checkout", f"mv {module} {module}.old", f"echo gitdir: /tmp > {copy}/sub/.git", f"mv {copy}/sub {copy}/old", who="w")
+        self.does(f"cd {copy}/sub; echo more >> s.txt; git commit -qam more && git status --short", who="w")
+        self.assertEqual(self.git("status", "--porcelain"), "")
+
+    def test_git_works_in_a_workers_copy(self):
+        self.does(f"{AGENT} task")
+        self.task("add", "Fix it")
+        self.does(f"{AGENT} task start 1", who="w")
+        copy = self.env_cache() / "1"
+        self.write("b.txt", "two\n")
+        self.git("commit", "-qam", "newer")
+        self.git("branch", "topic")
+        self.write("a.txt", "kept aside\n")
+        self.git("stash", "-q")
+        self.git("pack-refs", "--all")  # As git does by itself now and then: the stash is then in `packed-refs`.
+        self.does(f"cd {copy} && git status --short && echo x > new && git add new && git commit -qm new && git switch -q -c side"
+                  " && echo y >> a.txt && git stash -q && git stash pop -q && git commit -qam y && git rebase -q main && git merge -q topic"
+                  " && git log --oneline && git diff HEAD~1 && git stash drop -q && test -z \"$(git stash list)\"", who="w")
+        self.assertEqual((self.git("show", "side:b.txt"), self.git("show", "side:new")), ("two\n", "x\n"))
 
     def test_a_socket_of_ones_own_does_not_answer_for_the_daemon(self):
         self.does(f"{AGENT} task")
