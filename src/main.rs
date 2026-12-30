@@ -12,7 +12,8 @@ mod lookup;
 mod room;
 mod sys;
 
-use std::os::unix::ffi::OsStringExt;
+use std::ffi::OsStr;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::process::CommandExt;
 
 pub const USAGE: &str = "usage: agent CMD ...
@@ -92,32 +93,22 @@ fn lookup(args: &[Vec<u8>]) -> i32 {
     served.unwrap_or_else(|| lookup::local(args))
 }
 
-/// The parts that are not rewritten yet run as before, through the old entry script: the door of the closed room and
-/// the checks in front of the guard are there, and must not be passed by. This goes with the last of them.
+/// The parts that are not rewritten yet run in Python: `task`, which has come through the room's door, and `usage`.
+/// This goes with the last of them.
 fn old(args: &[Vec<u8>]) -> i32 {
-    use std::ffi::OsString;
     use std::process::Command;
     let root = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.parent()?.to_path_buf())).unwrap_or_default();
-    let rest: Vec<OsString> = args[1..].iter().map(|a| OsString::from_vec(a.clone())).collect();
     let mut python = Command::new("python3");
-    match args[0].as_slice() {
-        b"task" => {
-            let env = |name| std::env::var(name).ok().filter(|value| !value.is_empty());
-            let cache = env("XDG_CACHE_HOME").or_else(|| env("HOME").map(|home| home + "/.cache"));
-            match cache {
-                Some(cache) => python.args(["-IS", "-X", &format!("pycache_prefix={cache}/agent-harness-python")]),
-                None => python.arg("-ISB"),
-            };
-            python.arg(root.join("lib/task")).args(rest);
-        }
-        b"usage" => {
-            python.arg("-ISB").arg(root.join("lib/task/usage.py"));
-        }
-        _ => {
-            let why = Command::new("sh").arg(root.join("lib/agent.sh")).arg(OsString::from_vec(args[0].clone())).args(rest).exec();
-            eprintln!("agent: sh: {why}");
-            return 127;
-        }
+    if args[0] == b"usage" {
+        python.arg("-ISB").arg(root.join("lib/task/usage.py"));
+    } else {
+        // Python keeps its compiled files in the cache, as the installed folder cannot be written. That halves the start.
+        let env = |name| std::env::var(name).ok().filter(|value| !value.is_empty());
+        match env("XDG_CACHE_HOME").or_else(|| env("HOME").map(|home| home + "/.cache")) {
+            Some(cache) => python.args(["-IS", "-X", &format!("pycache_prefix={cache}/agent-harness-python")]),
+            None => python.arg("-ISB"),
+        };
+        python.arg(root.join("lib/task")).args(args[1..].iter().map(|arg| OsStr::from_bytes(arg)));
     }
     let why = python.exec();
     eprintln!("agent: python3: {why}");

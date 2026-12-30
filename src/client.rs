@@ -116,8 +116,11 @@ fn unit(program: &Path, folder: &Path) -> bool {
     for &byte in folder.as_os_str().as_bytes() {
         name = (name ^ byte as u64).wrapping_mul(0x100000001b3);
     }
+    // A name for each start: what a daemon leaves running (checks, windows for the user) keeps its unit, and the next
+    // one must still get one of its own.
+    let started = std::time::SystemTime::UNIX_EPOCH.elapsed().map_or(0, |time| time.as_nanos());
     Command::new("systemd-run")
-        .args(["--user", "--quiet", "--collect", "--property=Type=notify", "--property=KillMode=process", &format!("--unit=agent-harness-{name:016x}"), "--"])
+        .args(["--user", "--quiet", "--collect", "--property=Type=notify", "--property=KillMode=process", &format!("--unit=agent-harness-{name:016x}-{started:x}"), "--"])
         .arg(program)
         .arg("__daemon")
         .arg(folder)

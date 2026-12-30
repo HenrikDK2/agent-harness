@@ -312,8 +312,13 @@ impl Daemon {
         }
         let mut last = Instant::now();
         loop {
+            // The time counts from the end of the last thing that ran.
+            let open = self.conns.len();
+            self.look();
+            if self.conns.len() < open {
+                last = Instant::now();
+            }
             let mut waits = vec![self.listener.as_raw_fd(), signals.as_raw_fd(), watch];
-            // The connections come last: one that is taken out takes its place among these with it.
             waits.extend(self.apps.waits());
             let base = waits.len();
             waits.extend(self.conns.iter().map(|conn| match conn.state {
@@ -333,12 +338,6 @@ impl Daemon {
             let count = unsafe { libc::poll(waits.as_mut_ptr(), waits.len() as _, left) };
             if count == 0 && self.nothing_runs() && last.elapsed() >= stays {
                 break;
-            }
-            let open = self.conns.len();
-            self.look(&mut waits, base);
-            // The time counts from the end of the last thing that ran.
-            if self.conns.len() < open {
-                last = Instant::now();
             }
             if count <= 0 {
                 continue;
@@ -422,13 +421,12 @@ impl Daemon {
         self.stale = false;
     }
 
-    /// Looks at each room that is due. One whose command this ended is taken out, with its place among what is waited for.
-    fn look(&mut self, waits: &mut Vec<libc::pollfd>, base: usize) {
+    /// Looks at each room that is due. One whose command this ended is taken out.
+    fn look(&mut self) {
         for at in (0..self.conns.len()).rev() {
             let Conn { stream, state: State::Room(room) } = &mut self.conns[at] else { continue };
             if Instant::now() >= room.at && room.look(stream) {
                 self.conns.swap_remove(at);
-                waits.swap_remove(base + at);
             }
         }
     }

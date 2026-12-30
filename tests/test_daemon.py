@@ -142,6 +142,29 @@ class Daemon(unittest.TestCase):
         self.assertGone(daemon)
 
 
+class Unit(unittest.TestCase):
+    """Where systemd runs for the user, the daemon is a unit of its own."""
+
+    setUp = Daemon.setUp
+    daemon = Daemon.daemon
+    RUNTIME = f"/run/user/{os.getuid()}"
+
+    @unittest.skipUnless(Path(RUNTIME, "systemd/private").exists(), "no systemd for this user")
+    def test_each_daemon_gets_a_unit_of_its_own_name(self):
+        self.env["XDG_RUNTIME_DIR"] = self.RUNTIME
+        names = []
+        for _ in range(2):
+            subprocess.run([AGENT, "find", "one"], cwd=self.folder, env=self.env, check=True, capture_output=True, stdin=subprocess.DEVNULL)
+            daemon = self.daemon()
+            pid = next(line.split()[1] for line in Path(f"/proc/self/fdinfo/{daemon}").read_text().splitlines() if line.startswith("Pid:"))
+            names.append(Path(f"/proc/{pid}/cgroup").read_text().strip().rsplit("/", 1)[1])
+            self.socket.unlink()  # A daemon whose socket is gone ends.
+            self.assertTrue(ended(daemon, 5))
+        self.assertTrue(all(name.startswith("agent-harness-") and name.endswith(".service") for name in names), names)
+        # What one left running keeps its unit, so the next must not ask for the same name.
+        self.assertNotEqual(*names)
+
+
 class Remembered(unittest.TestCase):
     """What the daemon remembers of a project is never older than the disk."""
 
