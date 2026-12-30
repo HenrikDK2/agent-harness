@@ -226,7 +226,10 @@ fn resolve(from: RawFd, path: &CString, flags: i32, resolve: u64) -> io::Result<
 /// The rest of an open file. Its size is not asked first, as the library does: for a small file that takes as long as reading.
 pub fn read_all(file: &File, into: &mut Vec<u8>) -> io::Result<()> {
     loop {
-        into.reserve(64 << 10);
+        // A buffer of 128 KB or more is asked of the kernel each time, and the threads wait for each other there.
+        if into.capacity() - into.len() < 4 << 10 {
+            into.reserve(16 << 10);
+        }
         let room = into.spare_capacity_mut();
         let got = sys::again(|| unsafe { libc::read(file.as_raw_fd(), room.as_mut_ptr().cast(), room.len()) as isize })?;
         if got == 0 {
