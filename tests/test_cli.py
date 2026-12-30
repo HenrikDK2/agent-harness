@@ -111,6 +111,11 @@ class AgentCliTests(unittest.TestCase):
         self.assertEqual([line[2:].removeprefix("./") for line in said.splitlines() if line.startswith("@ ")],
                          ["B.txt", "a/b.txt", "a-b/c.txt", "a.txt", "z.txt"])
 
+    def test_find_shortens_a_binary_file_name_between_letters(self):
+        (self.dir / ("\u00fc" * 40 + ".bin")).write_bytes(b"needle\0\n")
+        said = subprocess.run([AGENT, "find", "needle"], cwd=self.dir, capture_output=True, check=True).stdout
+        self.assertIn("\u00fc.bin", said.decode())  # Half a letter would not decode.
+
     def test_outline_python(self):
         f = self.dir / "mod.py"
         f.write_text("class Foo:\n    def bar(self):\n        pass\n")

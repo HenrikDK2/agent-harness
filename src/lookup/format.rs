@@ -153,7 +153,12 @@ impl Format {
             }
             if path.len() > 60 {
                 names.extend_from_slice(b"...");
-                names.extend_from_slice(&path[path.len() - 57..]);
+                // Not into the middle of a letter.
+                let mut from = path.len() - 57;
+                while from < path.len() && path[from] & 0xC0 == 0x80 {
+                    from += 1;
+                }
+                names.extend_from_slice(&path[from..]);
             } else {
                 names.extend_from_slice(path);
             }
