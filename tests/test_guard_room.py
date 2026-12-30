@@ -113,6 +113,22 @@ class Guarded(TaskCase):
         self.assertTrue(walled("echo x >> a.txt", "began"))  # As after `cd`, or with a `workdir`.
         self.assertFalse(walled("echo x", "other"))
 
+    def test_a_session_is_held_only_while_the_project_still_counts(self):
+        walled = lambda cwd: " room run " in self.claude("echo x >> a.txt", cwd=cwd, session_id="began").stdout
+        self.assertTrue(walled(str(self.repo)))
+        self.assertTrue(walled(self.tmp.name))  # The settings are there: `cd` takes nothing away.
+        (self.repo / ".agent.toml").unlink()  # The user took the project out.
+        self.assertFalse(walled(self.tmp.name))
+
+    def test_a_patch_does_not_take_the_settings_away(self):
+        self.task(who="lead")
+        patch = lambda body: self.guard({"tool_name": "apply_patch", "tool_input": {"command": f"*** Begin Patch\n{body}\n*** End Patch"}, "session_id": "w", "cwd": str(self.repo)})
+        for body in ("*** Delete File: .agent.toml", "*** Update File: .agent.toml\n*** Move to: content/old"):
+            said = patch(body)
+            self.assertIn("is not deleted or moved", said.stdout + said.stderr, body)
+        said = patch("*** Update File: .agent.toml\n@@")
+        self.assertNotIn("is not deleted or moved", said.stdout + said.stderr)
+
     def test_what_codex_refuses_by_itself_stays_refused(self):
         # As Codex 0.180.0 did it in a real run outside a project, the same with `never` and with T3's full access.
         refused = ("rm -f a", "rm -rf dir", "sh -c 'rm -f b'", "cd sub && rm -rf c", 'echo "$(rm -f e)"', "X=1 env Y=2 rm --force h",
