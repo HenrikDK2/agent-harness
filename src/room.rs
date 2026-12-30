@@ -1085,7 +1085,8 @@ fn run(args: &[Vec<u8>]) -> i32 {
 
     let slots = slots(gitdir, &own_caches());
     let watched = Watched::new(pid, gitdir, slots.clone());
-    let daemon = client::reach().and_then(|stream| register(&watched, gitdir, stream));
+    // Without walls the daemon may stand outside what shuts the caller in, so the room serves and watches its command itself.
+    let daemon = walls.then(client::reach).flatten().and_then(|stream| register(&watched, gitdir, stream));
     let inside = daemon.is_some();
     let door = if inside { None } else { own_door() };
     let mut room = Room {

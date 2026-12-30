@@ -179,8 +179,6 @@ class BrokenInto(TaskCase):
     def test_without_namespaces_commands_and_agent_task_still_run(self):
         self.env.update(XDG_RUNTIME_DIR=self.tmp.name)
         self.does(f"{AGENT} task")  # The project now has tasks, so the hook takes its commands.
-        # A cloud has no daemon outside its sandbox, and the call above left one there.
-        (Path(self.env["XDG_CACHE_HOME"]) / "agent-harness/daemon.sock").unlink(missing_ok=True)
         # In a user namespace that allows no further ones, as in many clouds.
         cloud = ["unshare", "-r", "sh", "-c", 'echo 0 >/proc/sys/user/max_user_namespaces && exec "$@"', "sh"]
         heard = json.dumps({"tool_name": "Bash", "tool_input": {"command": f"echo out; {AGENT} task | cat; exit 5"}, "session_id": "m", "cwd": str(self.repo)})
