@@ -329,6 +329,20 @@ class QueueTests(TaskCase):
         self.assertEqual(self.states(), {1: "dropped", 2: "judging"})
         self.assertEqual(self.git("show", "main:a.txt"), "one\n")
 
+    def test_a_setting_that_changes_no_check_does_not_wait_in_line(self):
+        self.go.unlink()
+        self.hand_in(a="x\n")
+        self.task()
+        self.until(self.runs.exists)
+        self.task("add", "More workers")
+        self.finish(2, "w2", (self.repo / ".agent.toml").read_text().replace("workers = 2", "workers = 5"), file=".agent.toml")
+        self.assertEqual(self.states()[2], "judging")
+        self.assertIn("workers = 5", self.git("show", "main:.agent.toml"))
+        self.go.touch()
+        self.built()
+        self.assertEqual(self.states(), {1: "judging", 2: "judging"})
+        self.assertEqual(self.runs.read_text(), "a.txt\n")
+
     def test_a_new_check_counts_for_the_next_in_line(self):
         self.task("add", "A stricter check", "Change file b")
         with open(self.repo / ".git/agent/builder.lock", "w") as lock:

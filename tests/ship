@@ -1,0 +1,58 @@
+#!/usr/bin/env python3
+"""Test the last commit in a copy of its own, then push it and make it live here: tests/ship [CONFIG REPO]
+Run it in the background and go on editing. A failing test changes nothing. Without sudo, the config repo (~/nixos) only gets the new version."""
+
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parent.parent
+STATE, LIVE = Path.home() / ".local/state/agent-harness", Path.home() / ".config/agent-harness"
+
+
+def out(*command, cwd=ROOT):
+    return subprocess.run(command, cwd=cwd, check=True, stdout=subprocess.PIPE, text=True).stdout.strip()
+
+
+def activate(sha, folder):
+    """Swap one link, so that every agent has either the old version or the new one."""
+    source = out("nix", "flake", "prefetch", "--json", f"github:HenrikDK2/agent-harness/{sha}").split('"storePath":"')[1].split('"')[0]
+    files = folder / "home-manager-files"
+    shutil.copytree((STATE / "files").resolve(), files, symlinks=True)
+    out("chmod", "-R", "u+w", str(files))
+    link = files / ".config/agent-harness"
+    link.unlink()
+    link.symlink_to(source)
+    files = out("nix-store", "--add", str(files))
+    for name, path in (("files", files), ("source", source)):
+        out("nix-store", "--add-root", str(STATE / name), "--realise", path)
+    new = LIVE.with_name("agent-harness.new")
+    new.unlink(missing_ok=True)
+    new.symlink_to(f"{files}/.config/agent-harness")
+    os.replace(new, LIVE)
+
+
+def main(config):
+    sha = out("git", "rev-parse", "HEAD")
+    with tempfile.TemporaryDirectory(prefix="ship-") as folder:
+        copy = Path(folder) / "copy"
+        out("git", "worktree", "add", "--detach", str(copy), sha)
+        try:
+            if subprocess.run(["tests/check-harness"], cwd=copy).returncode or subprocess.run(["bin/agent", "harness", "check", "."], cwd=copy).returncode:
+                return f"NOT shipped, a check fails: {sha[:7]}"
+        finally:
+            out("git", "worktree", "remove", str(copy))
+        out("git", "push", "origin", f"{sha}:refs/heads/main")
+        activate(sha, Path(folder))
+    print(f"live: {sha[:7]}", flush=True)
+    out("nix", "flake", "update", "agent-harness", "--refresh", cwd=config)
+    if out("git", "status", "--porcelain", "flake.lock", cwd=config):
+        out("git", "commit", "-m", "Update agent-harness", "flake.lock", cwd=config)
+        out("git", "push", cwd=config)
+
+
+if __name__ == "__main__":
+    sys.exit(main(Path(sys.argv[1]) if sys.argv[1:] else Path.home() / "nixos"))

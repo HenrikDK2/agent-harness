@@ -128,9 +128,10 @@ def start(repo, args):
         else:
             may_start(repo, book, task, failed, args)
             used = {each["slot"] for each in book["tasks"] if each["slot"]}
-            free = [n for n in range(1, repo.config["workers"] + 1) if n not in used and repo.is_free(f"done-{n}")]  # A dropped task may still run its check there.
+            places = repo.config["workers"] + sum(map(repo.finishing, book["tasks"]))
+            free = [n for n in range(1, places + 1) if n not in used and repo.is_free(f"done-{n}")]  # A dropped task may still run its check there.
             if not free:
-                raise Stop(f"All {repo.config['workers']} places are in use. Wait until one finishes: end your turn.")
+                raise Stop(f"All {places} places are in use. Wait until one finishes: end your turn.")
             task["slot"] = free[0]
             begin(book, task, args)
         clean = len(failed) >= 2 and len(failed) > task.get("restarted", 0) and not task.get("finished")  # Twice wrong: start over.
@@ -291,7 +292,7 @@ def done(repo, args):
     key, path, task["called"] = task["id"], repo.slot(task["slot"]), args.id
     if repo.config["queue"] and not args.files and task["proof"] and not task.get("proven"):  # It would stop the others in the same build.
         raise Stop(f"The proof has not succeeded in your copy yet. Run it, then `done` again: agent task proof {args.id}")
-    with repo.lock(f"done-{path.name}", busy=IN_USE.format(key)):
+    with repo.lock(f"done-{path.name}", busy=IN_USE.format(key)), repo.lock(f"finish-{path.name}"):
         tidy(path)
         lost_stashes(repo, task)
         live = live_files(repo, task, args.files, resumed)

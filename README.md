@@ -73,6 +73,7 @@ Agents load one only when the work calls for it. You can also ask for one by nam
 
 ```sh
 ./tests/check-harness
+./tests/ship     # in the background: tests the last commit in a copy, pushes it and makes it live on this computer
 python3 tests/eval_suite.py setup  --out /tmp/harness-eval
 python3 tests/eval_suite.py verify --out /tmp/harness-eval
 python3 tests/eval_suite.py clean  --out /tmp/harness-eval

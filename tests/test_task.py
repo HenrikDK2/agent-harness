@@ -6,7 +6,7 @@ import subprocess
 import time
 import unittest
 
-from task_case import CHECKED, TaskCase
+from task_case import AGENT, CHECKED, TaskCase
 
 
 class TaskTests(TaskCase):
@@ -165,6 +165,19 @@ class TaskTests(TaskCase):
         self.write("a.txt", "first and second\n", two)
         self.task("done", "2", "x", cwd=two, who="w2")
         self.assertEqual((self.repo / "a.txt").read_text(), "first and second\n")
+
+    def test_a_worker_in_its_last_check_makes_room(self):
+        said, check = self.repo.parent / "said", (self.repo / "check.sh").read_text()
+        self.write("check.sh", f"(cd {self.repo}; env -u T3CODE_THREAD_ID {AGENT} task; T3CODE_THREAD_ID=w3 {AGENT} task start 3) > {said} 2>&1\n{check}")
+        self.git("commit", "-qam", "check")
+        self.task("add", "Change a", "Change b", "Change c")
+        one = self.begin(1, "w1")
+        self.begin(2, "w2")
+        self.write("a.txt", "x\n", one)
+        self.task("done", "1", "x", cwd=one, who="w1")
+        self.assertIn("1 (in its last check)", said.read_text())
+        self.assertIn("agent task start 3", said.read_text())
+        self.assertEqual((self.one(3)["state"], self.one(3)["slot"]), ("running", 3))
 
     def test_a_silent_worker_loses_the_task_but_not_the_work(self):
         self.task("add", "Slow thing")

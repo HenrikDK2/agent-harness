@@ -252,7 +252,7 @@ def still_checked(repo, path, checked, base, files, now):
     if not checked or checked[3] != now:
         return False
     since = names("diff", "--name-only", checked[0], base, cwd=path)
-    return not set(since).intersection(files) and not rules_changed(repo, checked[0], base, since) and (checked[2] or lines(repo, since).isdisjoint(lines(repo, files)))
+    return not set(since).intersection(files) and not rules_changed(repo, checked[0], base, since) and (checked[2] or lines(repo, set(since) - {CONFIG}).isdisjoint(lines(repo, files)))
 
 
 def look_again(repo, task, live):

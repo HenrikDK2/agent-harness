@@ -207,6 +207,10 @@ class Repo:
             return True
         return False
 
+    def finishing(self, task):
+        """Whether its worker only waits for `done`. Then there is room for another worker."""
+        return task["state"] == "running" and not self.is_free(f"finish-{task['slot']}")
+
     def wait(self, handle, task):
         print("agent task: waiting for another task to land or be compared with main. That can take several checks. Do not stop this", file=sys.stderr)
         alive = self.home / "logs" / f"running-{task['id']}-{os.getpid()}"

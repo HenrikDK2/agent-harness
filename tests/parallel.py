@@ -10,6 +10,8 @@ import unittest
 
 ROOT = Path(__file__).resolve().parent.parent
 LIMIT = 100
+MEMORY = "/dev/shm"  # Each test makes repositories of its own, and a busy disk makes that slow.
+ENV = {**os.environ, **({"TMPDIR": MEMORY} if os.access(MEMORY, os.W_OK) else {})}
 
 
 def names(suite):
@@ -19,7 +21,7 @@ def names(suite):
 
 def run(name):
     try:
-        done = subprocess.run([sys.executable, "-B", "-m", "unittest", name], cwd=ROOT / "tests", capture_output=True, text=True, timeout=LIMIT)
+        done = subprocess.run([sys.executable, "-B", "-m", "unittest", name], cwd=ROOT / "tests", capture_output=True, text=True, timeout=LIMIT, env=ENV)
         return name, done.returncode, done.stderr
     except subprocess.TimeoutExpired:
         return name, 1, f"hangs: stopped after {LIMIT} seconds"
@@ -28,7 +30,7 @@ def run(name):
 def main(words):
     sys.dont_write_bytecode = True
     found = [name for name in names(unittest.defaultTestLoader.discover(str(ROOT / "tests"))) if not words or any(word in name for word in words)]
-    with ThreadPoolExecutor(max(2, (os.cpu_count() or 4) // 2)) as pool:
+    with ThreadPoolExecutor(os.cpu_count() or 4) as pool:
         results = list(pool.map(run, found))
     failed = [(name, said) for name, code, said in results if code]
     for name, said in failed:

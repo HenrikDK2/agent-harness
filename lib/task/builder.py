@@ -7,10 +7,10 @@ import subprocess
 import sys
 import time
 
-from checks import TIMED_OUT, Later, check, checking_files, problems, rewritten, run, take_proof, wait_for_repair
+from checks import TIMED_OUT, Later, check, checking_files, problems, rewritten, rules_changed, run, take_proof, wait_for_repair
 from copies import prepare, put_back, release, settle, submodules, tail, unfinished, unused, within
 from landing import bring_in_main, changed_files, finish, in_the_way, land, landed, still_checked
-from repo import DAY, Stop, event, fault_task, find, first_in_line, git, moved_on, names, now, repairing, short
+from repo import CONFIG, DAY, Stop, event, fault_task, find, first_in_line, git, moved_on, names, now, repairing, short
 
 BEGAN_AS = os.path.realpath(__file__)
 
@@ -25,9 +25,9 @@ def hand_in(repo, task, path, message, left):
     """Conflicts are for the worker, who knows the work. All that takes long comes after they have gone."""
     base = git("rev-parse", repo.main, cwd=path)
     bring_in_main(repo, task, path, base)
-    if not changed_files(repo, path, base):
-        return False  # Nothing to build, so `done` can say at once what is wrong.
-    tip, branch = git("rev-parse", "HEAD", cwd=path), f"agent-work/{task['id']}"
+    files, tip, branch = changed_files(repo, path, base), git("rev-parse", "HEAD", cwd=path), f"agent-work/{task['id']}"
+    if not files or files == [CONFIG] and not rules_changed(repo, base, tip, files):
+        return False  # Nothing to build, so `done` can say at once what is wrong, or land it.
     with repo.book() as book:
         put_back(repo, book, task, "queued", finished=message, left=left[:20], queued=now(), sent_back="")
         if (found := tip_of(repo, task["id"])) != tip:  # Nobody looked at this part, such as for secrets.

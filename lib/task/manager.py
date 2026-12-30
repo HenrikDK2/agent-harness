@@ -1,5 +1,6 @@
 """What the manager does: write down the user's words, hand out work, and doubt every result."""
 
+import contextlib
 import os
 from pathlib import Path
 import re
@@ -257,7 +258,7 @@ def manage(repo, args):
                 task.update(state="queued" if queue else "open", sent=0, queued=now())
                 first_in_line(book, task)
         steps = next_steps(repo, book)
-        running = [f"{task['id']} (active {ago(last_sign(repo, task))} ago)" for task in book["tasks"] if task["state"] == "running"]
+        running = [f"{task['id']} (" + ("in its last check" if repo.finishing(task) else f"active {ago(last_sign(repo, task))} ago") + ")" for task in book["tasks"] if task["state"] == "running"]
         states = [task["state"] for task in book["tasks"] if not task.get("told")]
     print("Told to start or judge a task? Run only that command. Otherwise YOU ARE THE MANAGER: never edit, build, search or test. Workers and the judge do that.\n\n"
           "Did the user just write something? First save it in their words, then run `agent task` again:\n"
@@ -280,7 +281,7 @@ def manage(repo, args):
               f"PAUSED: {book['paused']}\nStart no workers. Finish the steps below, then stop. They want to go on? agent task resume")
     if running:
         if overloaded(len(running)):
-            print("The computer is full, so no new workers now. Those that run finish sooner.")
+            print("The computer's memory is full, so no new workers now. Those that run finish sooner.")
         print(f"Running: {', '.join(running)}\n  One stopped without `done`, `stuck` or `ask`? Tell it to run one. Is it gone? agent task stuck ID \"WHY\" --ended")
     for number, step in enumerate(steps, 1):
         print(f"\n{number}. {step}")
@@ -323,9 +324,10 @@ def next_steps(repo, book):
     silent = [] if book["paused"] else [task for task in by("running") if now() - last_sign(repo, task) > SILENT]
     # Those just asked for keep their place. One that nobody started after that waits behind the rest, or it would block them.
     ready.sort(key=lambda task: (old := now() - task.get("sent", 0) >= JUST_ASKED, old and task.get("sent", 0)))
-    free = 0 if book["paused"] or overloaded(len(by("running"))) else max(0, repo.config["workers"] - len(by("running")))
+    working = sum(not repo.finishing(task) for task in by("running"))
+    free = 0 if book["paused"] or overloaded(len(by("running"))) else max(0, repo.config["workers"] - working)
     if len(by("running")) >= 3:
-        free = min(free, 4)  # The load shows only after a while. So a few at a time, until the computer is full.
+        free = min(free, 8)  # What they need shows only after a while. So some at a time, until the memory is full.
     if starting := silent + ready[:free]:
         steps += ["Start a new worker for each task, on the model named. Only runs things? A cheap one. Its whole message: `Do what this prints: ...`\n" + "\n".join(start_line(task, folder) for task in starting)
                   + "\n     Two get in each other's way? Start one, and: agent task after ID OTHER"
@@ -336,8 +338,14 @@ def next_steps(repo, book):
 
 
 def overloaded(running):
-    """More work than the computer can do makes all of it slower, and every look at a result too."""
-    return running >= 3 and os.getloadavg()[0] > 2 * os.cpu_count()
+    """Little memory left makes everything crawl. A busy processor does not: workers mostly think, and builds have a line of their own."""
+    if running < 3:
+        return False
+    with contextlib.suppress(OSError, KeyError, ValueError, IndexError):
+        memory = {line.split(":")[0]: int(line.split()[1]) for line in Path("/proc/meminfo").read_text().splitlines()}
+        if memory["MemAvailable"] < 0.15 * memory["MemTotal"]:
+            return True
+    return os.getloadavg()[0] > 6 * os.cpu_count()
 
 
 def either(task):
