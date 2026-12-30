@@ -38,7 +38,7 @@ pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result
         let ids = |some: &[&Value]| some.iter().map(|task| task.text("id")).collect::<Vec<_>>().join(", ");
         let tries = |task: &Value| task.list("tries").len() as i64;
         let looked = |task: &Value| task.get("looked").is_some_and(|looked| same(looked, tries(task)));
-        let judging = by("judging");
+        let judging: Vec<&Value> = by("judging").into_iter().filter(|task| !crate::outline::held(book, task)).collect();
         if !judging.is_empty() && judging.iter().all(|task| looked(task)) {
             steps.push(format!("The judge is looking at {}. Only if that judge is gone, start a new one:\n     Do what this prints: cd {folder} && agent task judge", ids(&judging)));
         } else if !judging.is_empty() {
@@ -283,7 +283,7 @@ fn what_can_begin(repo: &Repo, book: &Value) -> Result<(Vec<i64>, Vec<i64>, Vec<
 pub(crate) fn owed(repo: &Repo, book: &Value) -> Result<bool> {
     let (unknown, bare, stuck, starting, _) = what_can_begin(repo, book)?;
     let waits = tasks(book).iter().any(|task| match task.str("state") {
-        "judging" => !task.get("looked").is_some_and(|looked| same(looked, task.list("tries").len() as i64)),
+        "judging" => !crate::outline::held(book, task) && !task.get("looked").is_some_and(|looked| same(looked, task.list("tries").len() as i64)),
         "asking" => !task.is("only"),
         _ => false,
     });

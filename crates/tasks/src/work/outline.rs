@@ -2,7 +2,7 @@
 //! hand-in from then on. Told only in words, details were painted on a shape that the judge was still refusing.
 
 use regex::Regex;
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -72,7 +72,8 @@ pub fn refused(book: &Value, task: &Value) -> Option<String> {
 
 /// Whether `from` waits for `to`, directly or over others, by the manager's own order.
 fn leads_to(book: &Value, from: &Value, to: i64) -> bool {
-    let mut left = vec![from];
+    let from = if from.is_object() { Some(from) } else { find(book, from).ok() };
+    let mut left: Vec<&Value> = from.into_iter().collect();
     let mut seen = HashSet::new();
     while let Some(task) = left.pop() {
         for each in task.list("needs").iter().chain(task.list("behind")).filter_map(Value::as_i64) {
@@ -87,16 +88,63 @@ fn leads_to(book: &Value, from: &Value, to: i64) -> bool {
     false
 }
 
-/// Whose outline it waits for. Of the tasks that shape one picture, the first in the list is the one, until a judge
-/// passed an outline of that picture.
+/// What was last said of a picture's outline: passed by judges, or open again with this task, as one of them sent it
+/// back or a task began it anew. An approval counts for what was approved, and no longer.
+fn last(book: &Value, picture: &str) -> Option<(i64, bool)> {
+    let (by, approved) = (book["outlines"][picture][0].as_i64()?, book["outlines"][picture][1].as_bool()?);
+    // Nothing is left to approve where that task is gone.
+    let there = |task: &Value| task.str("state") != "dropped" && !task.is("apart") && at(task).is_some();
+    (approved || find(book, &Value::from(by)).is_ok_and(there)).then_some((by, approved))
+}
+
+fn record(book: &mut Value, id: i64, pictures: HashSet<String>, approved: bool) {
+    for picture in pictures {
+        book["outlines"][picture] = json!([id, approved]);
+    }
+}
+
+/// A worker starts: at or before the outline, that is open again.
+pub fn begun(book: &mut Value, task: &Value) {
+    if !apart(task) && at(task).is_some_and(|outline| task.int("stage") as usize <= outline) {
+        let pictures = named(book, task);
+        record(book, task.id(), pictures, false);
+    }
+}
+
+/// A judge has answered about a task that was at stage `before`.
+pub fn judged(book: &mut Value, task: &Value, before: usize) {
+    let Some(outline) = at(task).filter(|_| !apart(task)) else { return };
+    let passed = task.int("stage") as usize > outline || task.str("state") == "accepted";
+    // A no of a later stage says nothing about the outline.
+    if !passed || before <= outline {
+        let pictures = named(book, task);
+        record(book, task.id(), pictures, passed);
+    }
+}
+
+/// Whether what it handed in waits, unjudged and unbuilt, for an outline. No failure of the task.
+pub fn held(book: &Value, task: &Value) -> bool {
+    !waiting(book, task).is_empty()
+}
+
+/// Whose outline it waits for: the one that a picture of it is open with. Where nothing was said yet, of the tasks that
+/// shape the picture, the first in the list.
 pub fn waiting(book: &Value, task: &Value) -> Vec<i64> {
     let mut waits = Vec::new();
-    if apart(task) || at(task).is_some_and(|outline| task.int("stage") as usize > outline) {
+    if apart(task) {
         return waits;
     }
     let mut mine = named(book, task);
-    mine.retain(|each| !passed(book, task, each));
-    if mine.is_empty() {
+    mine.retain(|picture| match last(book, picture) {
+        Some((by, approved)) => {
+            if !approved && by != task.id() && !leads_to(book, &Value::from(by), task.id()) && !waits.contains(&by) {
+                waits.push(by);
+            }
+            false
+        }
+        None => !passed(book, task, picture),
+    });
+    if mine.is_empty() || at(task).is_some_and(|outline| task.int("stage") as usize > outline) {
         return waits;
     }
     for other in book.list("tasks") {
@@ -119,6 +167,9 @@ pub fn waiting(book: &Value, task: &Value) -> Vec<i64> {
 
 /// Whether judges passed the outline of this picture, for any task.
 fn passed(book: &Value, task: &Value, picture: &str) -> bool {
+    if let Some((_, approved)) = last(book, picture) {
+        return approved;
+    }
     book.list("tasks").iter().chain([task]).any(|other| {
         at(other).is_some_and(|outline| other.str("state") == "accepted" || other.str("state") != "dropped" && other.int("stage") as usize > outline)
             && named(book, other).contains(picture)

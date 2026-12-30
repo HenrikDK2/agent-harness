@@ -106,6 +106,68 @@ class Outline(TaskCase):
         self.assertEqual(self.stage(), 2)
         self.begin(2, "w9")
 
+    def faster(self, key, who):
+        """A worker of a task that waits for outlines, up to `done`."""
+        slot = self.env_cache() / str(self.one(key)["slot"])
+        self.write("b.txt", "faster\n", slot)
+        self.task("proof", str(key), "cp b.txt quick.png; echo quick.png", cwd=slot, who=who)
+        return self.task("done", str(key), "Faster", cwd=slot, who=who)
+
+    def test_1_an_outline_sent_back_holds_the_details_again(self):
+        self.add()
+        self.task("add", "Draw the knight of front.png faster", "--as", "speed")
+        self.task("add", "Time the shield of front.png and make it cheap", "--as", "speed", "--new")
+        self.approve()
+        self.begin(2, "s2")
+        self.draw(1, "part\n", "w3")
+        self.judge(1, "no", "outline: the back is rounder now", who="c")
+        self.assertIn("needs 1 first", self.task("start", "3", who="s3", code=1))
+        self.assertIn("waits for the outline of task 1", self.faster(2, "s2"))
+        self.assertEqual(self.one(2)["state"], "judging")
+        self.assertFalse(any(each.get("failed") for each in self.one(2)["tries"]))
+        self.assertNotIn("TASK 2", self.task("judge", who="j2"))
+        self.task("judge", "2", "yes", "--checked", "looked at it", who="j2", code=1)
+        self.draw(1, "outline again\n", "w4")
+        self.judge(1, "yes", who="d")
+        self.judge(1, "yes", who="e")
+        self.begin(3, "s3")
+        self.assertIn("TASK 2", self.task("judge", who="j3"))
+
+    def test_1_a_task_that_begins_the_outline_anew_holds_them_too(self):
+        self.add()
+        self.task("add", "Draw the knight of front.png faster", "--as", "speed")
+        self.approve()
+        self.add("The knight anew")
+        self.begin(3, "w5")
+        self.assertIn("needs 3 first", self.task("start", "2", who="s2", code=1))
+
+    def test_2_handing_in_no_change_passes_no_stage_without_its_views(self):
+        self.add()
+        slot = self.begin(1, "n0")
+        self.task("proof", "1", "true", cwd=slot, who="n0")
+        self.task("done", "1", "Nothing to change", cwd=slot, who="n0")  # No view is asked for at `tool`.
+        self.judge(1, "yes", who="t")
+        self.assertEqual(self.stage(), 1)
+        slot = self.begin(1, "n1")
+        self.task("proof", "1", "true", cwd=slot, who="n1")
+        self.assertIn("View 1 is missing", self.task("done", "1", "Nothing to change", cwd=slot, who="n1", code=1))
+        self.assertEqual((self.one()["state"], self.stage()), ("running", 1))
+        # With its comparisons it goes to the judges, though no file of the project changed.
+        self.task("proof", "1", f"python3 {self.proof} good {self.one()['reference'][0]}", cwd=slot, who="n1")
+        self.task("done", "1", "It matches as it is", cwd=slot, who="n1")
+        self.assertEqual((self.one()["state"], len(self.one()["after"]["views"])), ("judging", 2))
+        self.judge(1, "yes", who="a")
+        self.judge(1, "yes", who="b")
+        self.assertEqual(self.stage(), 2)
+        for stage in (2, 3):  # And through to the end.
+            slot = self.begin(1, f"n{stage}")
+            self.task("proof", "1", f"python3 {self.proof} good {self.one()['reference'][0]}", cwd=slot, who=f"n{stage}")
+            self.task("done", "1", "It matches as it is", cwd=slot, who=f"n{stage}")
+            self.judge(1, "yes", who=f"c{stage}")
+            if self.one()["state"] == "judging":
+                self.judge(1, "yes", who=f"d{stage}")
+        self.until(lambda: self.one()["state"] == "accepted")
+
     def test_1_a_screen_has_its_layout_as_outline(self):
         self.add("A start page", "screen")
         said = self.task("start", "1", who="w1")

@@ -1,5 +1,6 @@
 //! The command of a judge.
 
+use crate::outline::held;
 use super::printed;
 use super::titles;
 use std::collections::HashSet;
@@ -29,7 +30,7 @@ pub fn judge(repo: &Repo, args: &Args) -> Result<()> {
                 "You are {used}, and judging needs no more than a middle model. Look at nothing. Report exactly this and stop: send the same to a new judge on a middle model (Sonnet, Terra, Sol, Neon)."
             ));
         }
-        let waiting: Vec<&Value> = book.list("tasks").iter().filter(|task| task.str("state") == "judging" && !agreed(&who, task)).collect();
+        let waiting: Vec<&Value> = book.list("tasks").iter().filter(|task| task.str("state") == "judging" && !agreed(&who, task) && !held(&book, task)).collect();
         // Another judge has the others, unless that one is gone.
         let fresh: Vec<&Value> = waiting.iter().copied().filter(|task| !looked(task)).collect();
         let ids: Vec<i64> = if fresh.is_empty() { waiting } else { fresh }.iter().take(5).map(|task| task.id()).collect();
@@ -288,6 +289,11 @@ fn answer(repo: &Repo, book: &mut Value, id: i64, args: &Args) -> Result<Option<
         );
     }
     issues.retain(|issue| !wished.contains(issue));
+    let waits = crate::outline::waiting(book, &task);
+    if !waits.is_empty() {
+        let waits: Vec<String> = waits.iter().map(i64::to_string).collect();
+        return stop(format!("Task {id} waits for the outline of task {} to be approved. Judge it after that; say nothing of it now.", waits.join(", ")));
+    }
     let tries = task.list("tries").len();
     // One pair of eyes lets too much through.
     let outline = !super::real::matched(&task).is_empty() && crate::outline::at(&task) == Some(task.int("stage") as usize);
@@ -388,7 +394,8 @@ fn answer(repo: &Repo, book: &mut Value, id: i64, args: &Args) -> Result<Option<
             task["finished"] = "".into();
         first = true;
     }
-    *find_mut(book, id)? = task;
+    *find_mut(book, id)? = task.clone();
+    crate::outline::judged(book, &task, stage);
     if first {
         first_in_line(book, id);
     }

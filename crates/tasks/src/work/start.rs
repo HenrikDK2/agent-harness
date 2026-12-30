@@ -75,6 +75,7 @@ fn begin(repo: &Repo, book: &mut Value, task: &mut Value, args: &Args) -> Result
         built_on.push(format!("{}: {said} {done}", part.id()));
     }
     task["built_on"] = built_on.into();
+    crate::outline::begun(book, task);
     event(book, "start", json!({"task": task.id()}));
     Ok(())
 }
