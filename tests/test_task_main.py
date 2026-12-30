@@ -119,7 +119,7 @@ class BrokenOffTests(TaskCase):
         said = self.task()
         self.assertIn("main fails its own check: 1 check today ran twice, until task 2 is done.", said)
         words = self.fault()["words"][0]
-        self.assertIn("Warnings: 1, failures: 1, errors and others: 1. All of them: ", words)
+        self.assertIn("3 problems. All of them: ", words)  # The check's own `FAIL test_old` is the third.
         self.assertIn("A part counts", words)
         listed = words.split("All of them: ")[1].split()[0]
         with open(listed) as file:
