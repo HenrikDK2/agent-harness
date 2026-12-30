@@ -75,7 +75,8 @@ def live_files(repo, task, given, resumed=False):
                 continue
             kept = (task.get("blobs") or {}).get(name)
             raise Stop(f"{name} has no changes in {repo.checkout}. Did you undo them yourself? Then leave that name out."
-                       + (f" Someone else did? The version of this task: git show {kept[1]}" if kept else ""))
+                       + (f" Someone else did? The version of this task: git show {kept[1]}\n"
+                          f'Ask if it is still wanted: agent task ask {called(task)} "..."' if kept else ""))
         if resumed and (saved := (task.get("blobs") or {}).get(name)) and blobs(repo.checkout, [name])[name] != saved:
             raise Stop(f"{name} was changed again while this work waited, maybe by someone who is not done. The version of this task: git show {saved[1]}\n"
                        f"Compare. When all of it may land: agent task done {called(task)} \"WHAT CHANGED\" {shlex.quote(name)} (and the other files). "
@@ -101,12 +102,10 @@ def commit_copy(repo, task, path, message):
     open_conflicts = conflicts(path)
     if both := marked(path, open_conflicts):
         raise Stop("Still in conflict: " + ", ".join(both) + ". Edit both versions into one, then run `done` again.")
-    if undecided := [name for name in open_conflicts if name in task.get("choose", [])]:
-        raise Stop(pick(path, undecided))
-    # From a merge or revert of the worker's own.
-    if gone := [name for name in open_conflicts if any(git("rev-parse", "-q", "--verify", f":{side}:{name}", cwd=path, fine=True).returncode for side in (2, 3))]:
-        raise Stop(f"One side deleted these and the other changed them, so choose. Keep: {git_in(path)} add FILE   Delete: {git_in(path)} rm FILE\n  "
-                   + "\n  ".join(gone) + "\nThen run the same `done` again.")
+    # Without marks: one side deleted it, or it is still as git left it, such as a picture. Also from a merge or revert of the worker's own.
+    version = lambda side, name: git("rev-parse", "-q", "--verify", f":{side}:{name}", cwd=path, fine=True).stdout.strip()
+    if undecided := [name for name in open_conflicts if not version(3, name) or blobs(path, [name])[name][1] in ("", version(2, name))]:
+        raise Stop(pick(path, undecided) + "\nThen run the same `done` again.")
     staged = set(names("diff", "--cached", "--name-only", cwd=path))
     git("add", "-A", "--sparse", cwd=path)
     # Compare with where the task began: an earlier try may have saved such files on the branch.
@@ -143,7 +142,7 @@ def commit_copy(repo, task, path, message):
 
 
 def pick(path, files):
-    return (f"Git cannot join these, so choose. Yours: {git_in(path)} checkout --ours -- FILE   Main's: the same with --theirs. "
+    return (f"Git cannot join these, so choose. Yours: {git_in(path)} checkout --ours -- FILE   The other side's: the same with --theirs. "
             f"Or write a new one. Then: {git_in(path)} add FILE\n"
             f"Did one side delete it (`does not have our version`, or `their version`)? To keep it deleted: {git_in(path)} rm FILE\n  " + "\n  ".join(files))
 
@@ -191,7 +190,6 @@ def bring_in_main(repo, task, path, base):
     choose = [name for name in clash if name not in marked(path, clash)]
     with repo.book() as book:
         event(book, "conflict", task=task["id"])
-        find(book, task["id"])["choose"] = choose
     joined = [name for name in clash if name not in choose]
     raise Stop(f"{repo.main} changed the same lines or files.\n" + (f"Both versions are now in these files in {path}. Edit them into one that keeps both intentions:\n  "
                + "\n  ".join(joined) + "\n" if joined else "") + (pick(path, choose) + "\n" if choose else "") + "Then run the same `done` again.")
@@ -276,7 +274,8 @@ def verify(repo, task, path, files, base):
         moved = ""
         if wrote := rewritten(path, before):
             moved = f"\nThese changed meanwhile, and were put back: {', '.join(wrote[:20])}. The new versions are in {set_apart(repo, task, path, wrote)}"
-        raise Stop(f"The proof fails (exit {shown['code']}): {task['proof']}\n{shown['text']}{moved}{tell_made(repo, task)}\nKeep working, or: agent task stuck {called(task)} \"WHY\"")
+        raise Stop(f"The proof fails (exit {shown['code']}): {task['proof']}\n{shown['text']}{moved}{tell_made(repo, task)}\n"
+                   f'Keep working. The user wants something else since that proof was written? agent task proof {called(task)} "NEW COMMAND"   Cannot solve it? agent task stuck {called(task)} "WHY"')
     not_rewritten(repo, task, path, before)
     return shown
 

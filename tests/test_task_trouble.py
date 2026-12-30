@@ -3,6 +3,7 @@
 import fcntl
 import json
 import os
+import shutil
 import signal
 import subprocess
 import time
@@ -1016,16 +1017,15 @@ class TroubleTests(TaskCase):
         self.task("add", "Change a")
         slot = self.begin()
         self.write("a.txt", "x\n", slot)
-        lock = self.repo / ".git/agent/landing.lock"
-        holder = subprocess.Popen(["flock", str(lock), "sleep", "2"])
-        self.until(lambda: subprocess.run(["flock", "-n", str(lock), "true"]).returncode)
-        run = self.background("done", "1", "x", cwd=slot, who="w1")
-        self.until(lambda: list((self.repo / ".git/agent/logs").glob("running-1-*")))
-        self.book(lambda book: book["tasks"][0].update(seen=1))
-        os.utime(slot / "a.txt", (1, 1))
-        self.assertNotIn("task start 1", self.task())
+        with open(self.repo / ".git/agent/landing.lock", "w") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            run = self.background("done", "1", "x", cwd=slot, who="w1")
+            self.until(lambda: list((self.repo / ".git/agent/logs").glob("running-1-*")))
+            self.book(lambda book: book["tasks"][0].update(seen=1))
+            os.utime(slot / "a.txt", (1, 1))
+            said = self.task()
         self.assertIn("is on main", run.communicate()[0])
-        holder.wait()
+        self.assertNotIn("task start 1", said)
 
     def test_live_work_the_user_committed_early(self):
         self.task("add", "Level")
@@ -2810,6 +2810,45 @@ class TroubleTests(TaskCase):
         self.config("workers = 2\n")
         self.git("checkout", "-q", "old")
         self.assertNotIn("edits that are not on main", self.task())
+
+    # ---- found by the twenty-third review
+
+    def test_a_picture_in_conflict_from_a_merge_by_hand(self):
+        (self.repo / "p.bin").write_bytes(b"\0one")
+        self.git("add", ".")
+        self.git("commit", "-qm", "picture")
+        self.task("add", "Change the picture")
+        slot = self.begin()
+        (slot / "p.bin").write_bytes(b"\0agent")
+        self.git("commit", "-qam", "mine", cwd=slot)
+        (self.repo / "p.bin").write_bytes(b"\0user")
+        self.git("commit", "-qam", "theirs")
+        self.git("merge", "main", cwd=slot, code=1)
+        self.assertIn("so choose", self.task("done", "1", "x", cwd=slot, who="w1", code=1))
+        self.git("checkout", "--theirs", "--", "p.bin", cwd=slot)
+        self.git("add", "p.bin", cwd=slot)
+        self.write("a.txt", "x\n", slot)
+        self.task("done", "1", "x", cwd=slot, who="w1")
+        self.assertEqual((self.repo / "p.bin").read_bytes(), b"\0user")
+
+    def test_a_task_dropped_while_its_copy_is_made(self):
+        self.task("add", "Change a")
+        base = self.repo.parent
+        self.write("bin/git", f"""#!/bin/sh
+case "$*" in *"-b agent-work/1"*) [ -e {base}/once ] || {{ : > {base}/once; (cd {self.repo}; {AGENT} task drop 1 no >{base}/said 2>&1); }};; esac
+exec {shutil.which("git")} "$@"
+""", base)
+        (base / "bin/git").chmod(0o755)
+        self.env["PATH"] = f"{base}/bin:{self.env['PATH']}"
+        said = self.task("start", "1", who="w1", code=None)
+        self.assertIn("Dropped task 1", (base / "said").read_text())
+        self.assertIn("Task 1 is dropped", said)
+        self.assertEqual(self.one()["state"], "dropped")
+
+    def test_names_of_tests_are_no_problems(self):
+        self.assertEqual(self.python(
+            "from checks import problems\n"
+            "print(problems('# Subtest: returns an error\\ntest_returns_error (test_a.T.test_returns_error)', '/x'))"), "{}\n")
 
 
 if __name__ == "__main__":

@@ -39,6 +39,7 @@ GOOD = re.compile(r"[,;|]? *# (?:pass(?:ed|ing)?|skipped|ignored|pending|todo|de
 # Success, and the progress of a build. The name in such a line may well be `returns_error`.
 FINE = re.compile(r"^(?!.*FAIL).*\bPASSED\b|\.\.\. ok(?: \(\d[^)]*\))?$|^\[ +(?:RUN|OK) +\]|^\[ *\d+(?:%|/\d+) ?\] (?:Building|Linking|Built|Generating|Compiling) |^>>> |^\s*(?:✓|✔|√|▶|ok\b|PASS\b|Passed\b|Start +\d+: |=== (?:RUN|PAUSE|CONT|NAME)|--- PASS)|Passed +[\d.]+ sec| OK +[\d.]+ ?s\b|' passed \(|"
                   r"^warning: build failed, waiting for other jobs|^\s*Cancell?ing due to test failure|^A worker process has failed to exit gracefully|"
+                  r"^\s*# Subtest: |^test\w* \([\w.]+\)$|"  # Only names of tests, before they ran.
                   r"Failures: 0, Errors: 0\b|^\S+\.py [.FEsxX]+ *(?:\[.*\])?$|^\s*(?:Compiling|Checking|Download(?:ing|ed)) \S+ v\d|"
                   r"^\s*(?:Running (?:unittests|tests/)|Doc-tests)|^\s*(?:\S*/)?(?:cc|c\+\+|gcc|g\+\+|clang(?:\+\+)?) |^test result: ok\.|^\[INFO\] Running |^\S+\.py: \d+ warnings?$|^\?\s.*\[no test files\]$|^\s*[○↓] ")
 # Only passes on that a command failed, and not why.

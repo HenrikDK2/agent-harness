@@ -27,7 +27,7 @@ def brief(repo, task):
         lines += ["Match these pictures: " + " ".join(task["reference"])]
     direct = [folder for folder in repo.config["direct"] if repo.checkout and not any(
         each.name and (repo.checkout / each / ".git").exists() for each in (Path(folder), *Path(folder).parents))]
-    live = [f"   Except {', '.join(direct)}: edit those in {repo.checkout}, and name every file in `done`. The proof includes them."] if direct else []
+    live = [f"   Except {', '.join(direct)}: edit those in {repo.checkout}"] if direct else []
     end = ["", f'Blocked, or cannot solve it: agent task stuck {key} "WHY".  Only the user can decide: agent task ask {key} "QUESTION".',
            f"Do not start agents, commit to {repo.main}, use `git stash` (the user shares it), or wait for the judge. After `done`, report in five lines: what works now,",
            "the proof, and everything you did not test or are unsure about. Lost? Run `agent task` in your copy."]
@@ -56,7 +56,7 @@ def brief(repo, task):
         lines += [f"Files of an earlier try that git could not save: {task['kept']}"]
     if task["tries"][-1].get("why"):
         lines += [f"The new approach: {task['tries'][-1]['why']}"]
-    lines += ["", f"1. Work in your own copy: cd {quote(str(path))}", *live]
+    lines += ["", f"1. Work in your own copy: cd {quote(str(path))}", *(each + ", and name every file in `done`. The proof includes them." for each in live)]
     if task["proof"]:
         lines += [f"2. See the problem first: agent task proof {key}      ({short(task['proof'], 120)})"]
     else:
@@ -128,11 +128,15 @@ def start(repo, args):
         with repo.book() as book:
             own = find(book, key)
             own["ignored"] = own.get("ignored", before) if same else before
+            if own["state"] != "running":  # Dropped meanwhile.
+                raise Stop(f"Task {key} is {own['state']}. Report that and stop.")
     except BaseException:
         if len(task["tries"]) == tries:  # The task was already this worker's, and still is.
             raise
         with repo.book() as book:
             task = find(book, key)
+            if task["state"] != "running":
+                raise Stop(f"Task {key} is {task['state']}. Report that and stop.")
             task.update(state="open", slot=None)
             del task["tries"][tries:]
         raise
@@ -293,7 +297,7 @@ def done(repo, args):
             left_out = [name for name in left_out if name not in files] + [name for name in task.get("skipped", []) if name in ignored(path)]
             head = git("rev-parse", "HEAD", cwd=path)
             release(repo, task)
-            task.update(state="dropped" if dropped else "judging", left_out=left_out[:20], empty=not landed(repo, task, since=task["tries"][-1]["at"]), left=left[:20], files=[], blobs={}, rewrote=[], after=shown, message=message, seen=now(), landed=commits, made=[], told_made=[], choose=[],
+            task.update(state="dropped" if dropped else "judging", left_out=left_out[:20], empty=not landed(repo, task, since=task["tries"][-1]["at"]), left=left[:20], files=[], blobs={}, rewrote=[], after=shown, message=message, seen=now(), landed=commits, made=[], told_made=[],
                         finished="", check_changed=sorted(set(checking_files(repo, files))))
             for name in ("live", "ignored", "skipped", "stashes"):
                 task.pop(name, None)
