@@ -842,6 +842,21 @@ class TroubleTests(TaskCase):
                 break
         self.assertNotIn("leftover", self.git("branch"))
 
+    def test_old_problems_stay_known_when_other_work_lands(self):
+        runs = self.repo.parent / "runs"
+        self.config(f'check = "case $PWD in */base) echo x >> {runs};; esac; echo error: always; exit 1"\n')
+        compared = lambda: len(runs.read_text().splitlines())
+        self.task("add", "Change a", "Change b", "Change a again", "Change b again")
+        self.finish(1)
+        self.assertEqual(compared(), 1)
+        self.finish(2, "w2", file="b.txt")
+        self.assertEqual(compared(), 1)
+        self.finish(3, "w3", "again\n")  # Main got another a.txt since, so the problem may be this file's.
+        self.assertEqual(compared(), 2)
+        self.book(lambda book: book["tasks"][3].update(fault="main fails"))
+        self.finish(4, "w4", "again\n", file="b.txt")
+        self.assertEqual(self.book()["known"], {})  # A repair landed, so what it repaired is no old problem any more.
+
     def test_a_link_among_live_files_stays_a_link(self):
         self.write("content/song.txt", "la\n")
         os.symlink("song.txt", self.repo / "content/link")

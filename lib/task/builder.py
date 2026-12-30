@@ -6,9 +6,9 @@ import subprocess
 import sys
 import time
 
-from checks import TIMED_OUT, Later, check, problems, rewritten, run, take_proof, wait_for_repair
+from checks import TIMED_OUT, Later, check, checking_files, problems, rewritten, run, take_proof, wait_for_repair
 from copies import prepare, put_back, release, settle, submodules, tail, unfinished, unused, within
-from landing import bring_in_main, changed_files, checking_files, finish, in_the_way, land, landed, still_checked
+from landing import bring_in_main, changed_files, finish, in_the_way, land, landed, still_checked
 from repo import DAY, Stop, event, fault_task, find, first_in_line, git, moved_on, names, now, repairing, short
 
 

@@ -7,9 +7,9 @@ import re
 import shlex
 import time
 
-from checks import Later, check, fingerprint, remark, rewritten, take_proof, tell_made, wait_for_repair
+from checks import Later, check, checking_files, fingerprint, remark, rewritten, take_proof, tell_made, wait_for_repair
 from copies import behind_link, conflicts, fresh_submodules, ignored, marked, origin, put_back, release, set_apart, submodules, unfinished, unused, with_live_files, within
-from repo import CONFIG, Stop, dirty, event, find, git, git_file, git_in, moved_on, names, now, parse_config, short
+from repo import CONFIG, Stop, dirty, event, find, git, git_file, git_in, moved_on, names, now, parse_config, repairing, short
 from results import page
 
 SECRET = re.compile(r"(^|/)(\.env(\.(?!example|sample).*)?|credentials\.json|id_(rsa|ed25519)|.*\.(pem|p12|key))$")
@@ -428,15 +428,6 @@ def landed_files(repo, commits):
     return {name for commit in commits for name in names("show", "--format=", "--name-only", commit, cwd=repo.home)}
 
 
-def checking_files(repo, files):
-    """The changed files that decide how work is checked: the settings, the scripts they name, and what lies beside those scripts."""
-    words = [word.strip("'\"").removeprefix("./") for word in re.split(r"[\s;&|]+", repo.config["check"] + " " + repo.config["daily"])]
-    if re.search(r"\b(make|just|npm|pnpm|yarn|bun)\b", " ".join(words)):  # The command itself is written in these.
-        words += [name for name in files if os.path.basename(name).lower() in ("makefile", "gnumakefile", "justfile", "package.json")]
-    beside = {os.path.dirname(word) for word in words if git("cat-file", "-t", f"{repo.main}:{word}", cwd=repo.home, fine=True).stdout.strip() == "blob"} - {""}
-    return [name for name in files if name == CONFIG or name in words or os.path.dirname(name) in beside]
-
-
 def finish(repo, was, path, message, shown, left=None, head=""):
     """The work is on main. The judge is next."""
     key = was["id"]
@@ -454,6 +445,8 @@ def finish(repo, was, path, message, shown, left=None, head=""):
         left_out = [name for name in left_out if name not in files] + [name for name in task.get("skipped", []) if name in ignored(path)]
         head = head or git("rev-parse", "HEAD", cwd=path)
         release(repo, task)
+        if repairing(book, task):  # What it repaired must not pass as an old problem when it comes back.
+            book["known"] = {}
         task.update(state="dropped" if dropped else "judging", left_out=left_out[:20], empty=not landed(repo, task, since=task["tries"][-1]["at"]), left=task.get("left", []) if left is None else left[:20],
                     files=[], blobs={}, rewrote=[], after=shown, message=message, seen=now(), landed=commits, made=[], told_made=[], finished="", check_changed=sorted(set(checking_files(repo, files))))
         for name in ("live", "ignored", "skipped", "stashes"):

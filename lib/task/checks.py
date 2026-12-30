@@ -173,6 +173,26 @@ def added(ours, theirs):
     return new
 
 
+def known_problems(repo, book, files, base):
+    """The problems main is known to have. One seen before other work landed still counts if none of that touched these files or the check:
+    was it repaired since, then this change has the repair too."""
+    lines, fits = book["known"].get("problems", {}), {base: True}
+    for *_, at in lines.values():
+        if at not in fits:
+            since = names("diff", "--name-only", at, base, cwd=repo.home) if copies.within(at, base, repo.home) else None
+            fits[at] = since is not None and not set(since).intersection(files) and not checking_files(repo, since)
+    return {key: entry for key, (*entry, at) in lines.items() if fits[at]}
+
+
+def checking_files(repo, files):
+    """The changed files that decide how work is checked: the settings, the scripts they name, and what lies beside those scripts."""
+    words = [word.strip("'\"").removeprefix("./") for word in re.split(r"[\s;&|]+", repo.config["check"] + " " + repo.config["daily"])]
+    if re.search(r"\b(make|just|npm|pnpm|yarn|bun)\b", " ".join(words)):  # The command itself is written in these.
+        words += [name for name in files if os.path.basename(name).lower() in ("makefile", "gnumakefile", "justfile", "package.json")]
+    beside = {os.path.dirname(word) for word in words if git("cat-file", "-t", f"{repo.main}:{word}", cwd=repo.home, fine=True).stdout.strip() == "blob"} - {""}
+    return [name for name in files if name == CONFIG or name in words or os.path.dirname(name) in beside]
+
+
 def check_command(repo, task, config, files, cwd, log):
     """The project's check. {files} is every changed name, deleted ones too, in as many runs as the shell can take."""
     command, minutes = config["check"], config["timeout_minutes"]
@@ -224,10 +244,11 @@ def check(repo, task, files, cwd, base):
 
     def all_known():
         with repo.book() as book:
-            known = book["known"] if book["known"].get("base") == base else {}
-        if not named or crashed or code in (TIMED_OUT, *CANNOT_RUN) or added(ours, known.get("lines", {})):
+            known = known_problems(repo, book, files, base)
+            code_known = book["known"].get("code")
+        if not named or crashed or code in (TIMED_OUT, *CANNOT_RUN) or added(ours, known):
             return False
-        remark(repo, task, nothing_new + differs(known.get("code")))
+        remark(repo, task, nothing_new + differs(code_known))
         return True
 
     if all_known():
@@ -269,12 +290,13 @@ def check(repo, task, files, cwd, base):
         # A repair's new check may only need what main does not have yet. That is no fault of main.
         with repo.book() if config["check"] == repo.config["check"] else contextlib.nullcontext({"events": [], "known": {}}) as book:
             event(book, "main fails", text=short(next((lines[0] for _, _, lines in theirs.values()), copies.tail(text_main, 1)), 200))
-            if book["known"].get("base") != base:
-                book["known"] = {"base": base}
-            book["known"]["code"], known = code_main, book["known"].setdefault("lines", {})
+            book["known"]["code"], known = code_main, book["known"].setdefault("problems", {})
             for key, (times, counts, lines) in theirs.items():
-                old = known.get(key, [0, {}, []])
-                known[key] = [max(times, old[0]), most(counts, old[1]), list(dict.fromkeys([*old[2], *lines]))[:20]]
+                old = known.pop(key, [""])
+                old = old if old[-1] == base else [0, {}, []]
+                known[key] = [max(times, old[0]), most(counts, old[1]), list(dict.fromkeys([*old[2], *lines]))[:20], base]
+            recent = list(dict.fromkeys(at for *_, at in known.values()))[-10:]
+            book["known"]["problems"] = {key: entry for key, entry in known.items() if entry[-1] in recent}
         if not new and code != TIMED_OUT and not (crashed and code != code_main):
             alike = lambda output, folder: [same_words(line, folder) for line in output.splitlines()]
             if named or alike(text, cwd) == alike(text_main, clean):
