@@ -147,6 +147,29 @@ class TroubleTests(TaskCase):
         self.assertNotIn("agent task start 1", self.task())
         self.assertIn("needs 2 first", self.task("start", "1", who="w1", code=1))
 
+    def test_a_repair_comes_first_and_waits_behind_nothing(self):
+        self.task("add", "Paint the door", "Mend the roof", "Make main pass")
+        self.book(lambda book: book["tasks"][2].update(fault="main fails", behind=[1], order=[2]))  # As a lead once left it.
+        said = self.task()
+        self.assertLess(said.index("agent task start 3"), said.index("agent task start 1"))
+        self.assertIn("all work meets this fault until then", said)
+        self.assertNotIn("agent task start 2", said)  # It took one of the two places.
+        self.assertIn("waits behind none", self.task("after", "3", "1", code=1))
+        self.book(lambda book: book["tasks"][2].update(needs=[2]))
+        self.assertNotIn("agent task start 3", self.task())  # A part of it still comes first.
+        self.book(lambda book: book["tasks"][2].update(needs=[]))
+        self.begin(3, "w1")
+
+    def test_a_repair_nobody_took_keeps_the_only_place(self):
+        self.config((self.repo / ".agent.toml").read_text() + "workers = 1\n")
+        self.task("add", "Paint the door", "Make main pass")
+        self.book(lambda book: book["tasks"][1].update(fault="main fails"))
+        for _ in range(2):
+            said = self.task()
+            self.assertIn("agent task start 2", said)
+            self.assertNotIn("agent task start 1", said)
+            self.book(lambda book: book["tasks"][1].update(sent=book["tasks"][1]["sent"] - 25000))  # Seven hours, and nobody started it.
+
     def test_a_task_nobody_starts_does_not_block_the_rest(self):
         self.task("add", "Paint the door", "Mend the roof", "Sweep a floor", "Wash all windows")
         self.assertIn("agent task start 1", self.task())
@@ -638,6 +661,23 @@ class TroubleTests(TaskCase):
         self.begin(2, "w3")
         self.write("content/id_rsa", "x\n")
         self.assertIn("look like secrets", self.task("done", "2", "x", "content/id_rsa", who="w3", code=1))
+
+    def test_a_broken_main_gets_its_repair_while_another_is_open(self):
+        self.task("add", "Real work")
+        self.book(lambda book: book["events"].extend([{"at": time.time(), "kind": "silent"}] * 3))
+        self.task()  # A repair for the silent workers.
+        self.book(lambda book: book["events"].extend([{"at": time.time(), "kind": "main fails", "text": "a.txt is wrong"}] * 2))
+        self.task()
+        self.task()
+        self.assertEqual(sorted(task["fault"] for task in self.book()["tasks"] if "fault" in task), ["main fails", "silent workers"])
+
+    def test_a_secret_is_seen_beside_a_file_the_proof_wrote(self):
+        self.task("add", "Change a", "--proof", "echo > shot.log")
+        slot = self.begin()
+        self.task("proof", "1", cwd=slot, who="w1")  # It says which files it wrote, so `done` has no more to say about them.
+        self.write(".env", "KEY=1\n", slot)
+        self.assertIn("look like secrets", self.task("done", "1", "x", cwd=slot, who="w1", code=1))
+        self.assertEqual(self.git("ls-files", ".env"), "")
 
     def test_repairs_never_wait_for_each_other(self):
         self.config('check = "exit 1; $(cat a.txt)"\n')
@@ -1733,6 +1773,7 @@ class TroubleTests(TaskCase):
         self.task("add", "The body", "The armour", "--steps", "--before", "1", "--as", "art")
         whole = {each["id"]: each for each in self.book()["tasks"]}
         self.assertEqual([whole[each].get("behind") for each in (2, 3)], [None, [2]])
+        self.assertIn("after 2 (it needs: the step before it)", self.task("show"))
         self.assertEqual(whole[3]["reference"], whole[1]["reference"])
 
     def test_live_files_left_by_a_killed_proof(self):

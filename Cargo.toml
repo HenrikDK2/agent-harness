@@ -31,3 +31,11 @@ strip = true
 opt-level = 3
 [profile.release.package.memchr]
 opt-level = 3
+
+# The list is parsed at every task command.
+[profile.release.package.serde_json]
+opt-level = 3
+[profile.release.package.indexmap]
+opt-level = 3
+[profile.release.package.serde_core]
+opt-level = 3

@@ -1,5 +1,6 @@
 //! `agent`: one program that is the client, the daemon and, where no daemon can be, both.
 
+mod apps;
 mod client;
 mod daemon;
 mod io;
@@ -8,7 +9,8 @@ mod room;
 mod sys;
 mod task;
 
-use std::os::unix::ffi::OsStringExt;
+use std::ffi::OsStr;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::process::CommandExt;
 
 pub const USAGE: &str = "usage: agent CMD ...
@@ -58,8 +60,8 @@ pub fn command(args: &[Vec<u8>]) -> i32 {
     match cmd {
         b"find" => lookup(args),
         b"files" => lookup(args),
-        b"read" => old(args),
-        b"outline" => old(args),
+        b"read" => lookup(args),
+        b"outline" => lookup(args),
         b"task" => room::door(args).unwrap_or_else(|| {
             if task::ported(args) {
                 client::through_daemon(args).unwrap_or_else(|| task::run(args, std::process::id() as i32))
@@ -95,72 +97,12 @@ fn lookup(args: &[Vec<u8>]) -> i32 {
     served.unwrap_or_else(|| lookup::local(args))
 }
 
-/// The parts that are not rewritten yet run as before. This goes with the last of them.
+/// The parts that are not rewritten yet run as before, through the old entry script: the door of the closed room and
+/// the checks in front of the guard are there, and must not be passed by. This goes with the last of them.
 fn old(args: &[Vec<u8>]) -> i32 {
-    use std::ffi::OsString;
-    use std::io::{Read, Write};
-    use std::process::{Command, Stdio};
+    use std::process::Command;
     let root = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.parent()?.to_path_buf())).unwrap_or_default();
-    let rest: Vec<OsString> = args[1..].iter().map(|a| OsString::from_vec(a.clone())).collect();
-    let mut python = Command::new("python3");
-    match args[0].as_slice() {
-        b"task" => {
-            let env = |name| std::env::var(name).ok().filter(|value| !value.is_empty());
-            let cache = env("XDG_CACHE_HOME").or_else(|| env("HOME").map(|home| home + "/.cache"));
-            match cache {
-                Some(cache) => python.args(["-IS", "-X", &format!("pycache_prefix={cache}/agent-harness-python")]),
-                None => python.arg("-ISB"),
-            };
-            python.arg(root.join("lib/task")).args(rest);
-        }
-        b"usage" => {
-            python.arg("-ISB").arg(root.join("lib/task/usage.py"));
-        }
-        b"harness" => {
-            python.arg("-ISB").arg(root.join("lib/harness.py")).args(&rest);
-            if args.len() == 2 && args[1] == b"guard" {
-                // This runs before every shell command, so Python starts only for a word the guard knows.
-                let mut input = Vec::new();
-                let _ = std::io::stdin().read_to_end(&mut input);
-                while input.last() == Some(&b'\n') {
-                    input.pop();
-                }
-                if !known_word(&input) {
-                    return 0;
-                }
-                input.push(b'\n');
-                let Ok(mut child) = python.stdin(Stdio::piped()).spawn() else { return 1 };
-                if let Some(mut pipe) = child.stdin.take() {
-                    let _ = pipe.write_all(&input);
-                }
-                return child.wait().ok().and_then(|status| status.code()).unwrap_or(1);
-            }
-        }
-        _ => {
-            let why = Command::new("sh").arg(root.join("lib/agent.sh")).arg(OsString::from_vec(args[0].clone())).args(rest).exec();
-            eprintln!("agent: sh: {why}");
-            return 127;
-        }
-    }
-    let why = python.exec();
-    eprintln!("agent: python3: {why}");
+    let why = Command::new("sh").arg(root.join("lib/agent.sh")).args(args.iter().map(|arg| OsStr::from_bytes(arg))).exec();
+    eprintln!("agent: sh: {why}");
     127
-}
-
-fn known_word(input: &[u8]) -> bool {
-    const WORDS: [&str; 18] = ["grep", "egrep", "fgrep", "rg", "ag", "ack", "cat", "head", "tail", "nl", "bat", "batcat", "sed", "gsed", "python", "python3", "git", "rm"];
-    let part = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
-    let holds = |needle: &[u8]| input.windows(needle.len()).any(|w| w == needle);
-    WORDS.iter().any(|word| {
-        let word = word.as_bytes();
-        input.windows(word.len()).enumerate().any(|(at, w)| {
-            w == word
-                && at > 0
-                && input.get(at + word.len()).is_some_and(|&c| !part(c))
-                && (!part(input[at - 1]) || ((word == b"rm" || word == b"git") && at >= 2 && &input[at - 2..at] == b"\\n"))
-        })
-    }) || holds(b"/agent-harness/")
-        || holds(b"\"Edit\"")
-        || holds(b"\"Write\"")
-        || holds(b"\"NotebookEdit\"")
 }

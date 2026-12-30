@@ -62,16 +62,25 @@ pub fn lock(file: &File, wait: bool) -> bool {
     again(|| unsafe { libc::flock(file.as_raw_fd(), how) as isize }).is_ok()
 }
 
-pub fn keep_over_exec(fd: RawFd) {
-    unsafe {
-        libc::fcntl(fd, libc::F_SETFD, 0);
+/// Opens and locks the lock file of this name. A daemon that ends removes its lock files, so what is locked must still
+/// be what the name leads to.
+pub fn lock_file(path: &Path, wait: bool) -> Option<File> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    loop {
+        let file = std::fs::OpenOptions::new().write(true).create(true).truncate(false).mode(0o600).open(path).ok()?;
+        if !lock(&file, wait) {
+            return None;
+        }
+        let now = std::fs::metadata(path).ok().map(|found| found.ino());
+        if now == file.metadata().ok().map(|found| found.ino()) {
+            return Some(file);
+        }
     }
 }
 
-pub fn nonblocking(fd: RawFd, on: bool) {
+pub fn keep_over_exec(fd: RawFd) {
     unsafe {
-        let flags = libc::fcntl(fd, libc::F_GETFL);
-        libc::fcntl(fd, libc::F_SETFL, if on { flags | libc::O_NONBLOCK } else { flags & !libc::O_NONBLOCK });
+        libc::fcntl(fd, libc::F_SETFD, 0);
     }
 }
 
