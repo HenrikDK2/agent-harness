@@ -12,6 +12,9 @@ memchr = "2"
 regex = "1"
 regex-automata = "0.4"
 regex-syntax = "0.8"
+serde = "1"
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
+sha1_smol = "1"
 
 [profile.release]
 opt-level = "z"
@@ -24,4 +27,12 @@ strip = true
 [profile.release.package.regex-automata]
 opt-level = 3
 [profile.release.package.memchr]
+opt-level = 3
+
+# The list is parsed at every task command.
+[profile.release.package.serde_json]
+opt-level = 3
+[profile.release.package.indexmap]
+opt-level = 3
+[profile.release.package.serde_core]
 opt-level = 3

@@ -1,0 +1,130 @@
+//! How each kind of work is done and judged. Each kind is one file in `workflows/`, built into the program.
+
+use serde_json::Value;
+use std::sync::OnceLock;
+
+use super::repo::Fields;
+
+macro_rules! files {
+    ($($name:literal)*) => {
+        &[$(($name, include_str!(concat!("../../workflows/", $name, ".md")))),*]
+    };
+}
+
+/// Sorted by name. A new kind is a new file and its name here.
+const FILES: &[(&str, &str)] = files!("answer" "art" "feature" "fix" "plan" "rework" "screen" "small" "speed" "text");
+
+/// A computer checks that each is there, as a lead in a hurry writes one line and calls it a brief.
+const PARTS: [(&str, &str); 5] = [
+    ("Goal", "what they want to reach with it, and for whom"),
+    ("Parts", "everything it covers, the most important first, also what they did not name but would miss. Something to look at? What is wrong with the outline of the whole comes first, in full, and details get a line"),
+    ("Now", "how it is today and what was tried, with numbers. Look first, and name the files or folders it is about"),
+    ("Good", "how one sees or measures that it is good, and how good it has to be"),
+    ("Keep", "what must stay as it is, and what is likely to go wrong"),
+];
+
+/// When the judge looks: before it is built and on main, after that, or never.
+pub const LOOKS: [&str; 3] = ["first", "after", "none"];
+/// Characters. Less than this says nothing.
+pub const PART: usize = 40;
+
+#[derive(Debug, Default)]
+pub struct Flow {
+    pub name: String,
+    /// (name, what is judged), in order.
+    pub stages: Vec<(String, String)>,
+    pub work: Vec<String>,
+    pub judge: Vec<String>,
+    pub needs: String,
+    pub result: String,
+    pub look: String,
+    /// `For:`
+    pub purpose: String,
+}
+
+pub fn read(text: &str) -> Flow {
+    let mut lines = text.split('\n');
+    let mut flow = Flow { name: lines.next().unwrap_or_default().trim_start_matches(['#', ' ']).to_string(), ..Flow::default() };
+    let mut at = String::new();
+    for line in lines {
+        let word = |text: &str| !text.is_empty() && text.chars().all(|c| c.is_alphanumeric() || c == '_');
+        if let Some(item) = line.strip_prefix("- ") {
+            match at.as_str() {
+                "work" => flow.work.push(item.to_string()),
+                "judge" => flow.judge.push(item.to_string()),
+                _ => {}
+            }
+        } else if let Some((name, judged)) = line.strip_prefix("Stage ").and_then(|rest| rest.split_once(": ")).filter(|(name, judged)| word(name) && !judged.is_empty()) {
+            flow.stages.push((name.to_string(), judged.to_string()));
+        } else if let Some((name, value)) = line.split_once(':').filter(|(name, _)| word(name)) {
+            at = name.to_lowercase();
+            let value = value.trim_start();
+            let field = match at.as_str() {
+                "needs" => &mut flow.needs,
+                "result" => &mut flow.result,
+                "look" => &mut flow.look,
+                "for" => &mut flow.purpose,
+                _ => continue,
+            };
+            if !value.is_empty() {
+                *field = value.to_string();
+            }
+        }
+    }
+    flow
+}
+
+/// (kind, flow), sorted by name.
+pub fn kinds() -> &'static [(String, Flow)] {
+    static KINDS: OnceLock<Vec<(String, Flow)>> = OnceLock::new();
+    KINDS.get_or_init(|| FILES.iter().map(|(name, text)| (name.to_string(), read(text))).collect())
+}
+
+/// The `deeper` text of Python's `DEEPER`.
+pub fn deeper() -> String {
+    let parts: Vec<String> = PARTS.iter().map(|(name, what)| format!("  {name}: {what}")).collect();
+    format!("A worker knows only what it is given. So look into the project, think, and write a brief with these parts, each on a line that begins with its name. Call a guess a guess. The user's words count above yours.\n{}", parts.join("\n"))
+}
+
+/// The parts of a brief that are missing, too short, or not looked up. `there` says whether a name is a file of the project.
+pub fn lacking(words: &str, there: &dyn Fn(&str) -> bool) -> Vec<String> {
+    let heading = regex::Regex::new(r"(?m)^\W*(Goal|Parts|Now|Good|Keep)\W*:").expect("a fixed pattern");
+    let marks: Vec<_> = heading.captures_iter(words).filter_map(|found| Some((found.get(0)?, found.get(1)?.as_str()))).collect();
+    // Of a part named twice, the last one counts.
+    let part = |name: &str| {
+        let at = marks.iter().rposition(|(_, found)| *found == name)?;
+        let end = marks.get(at + 1).map_or(words.len(), |(next, _)| next.start());
+        Some(words[marks[at].0.end()..end].trim())
+    };
+    let short: Vec<String> = PARTS.iter().filter(|(name, _)| part(name).map_or(0, |said| said.chars().count()) < PART).map(|(name, what)| format!("{name}: {what}")).collect();
+    let named = regex::Regex::new(r"[\w./@+-]+").expect("a fixed pattern");
+    if short.is_empty() && !named.find_iter(part("Now").unwrap_or_default()).any(|name| there(name.as_str().trim_end_matches(['.', ':']))) {
+        return vec!["Now: names no file or folder that is in this project. Look where it really is".into()];
+    }
+    short
+}
+
+pub fn kind(task: &Value) -> String {
+    match task.str("kind") {
+        "" if task.is("fault") => "fix".into(),
+        kind => kind.into(),
+    }
+}
+
+pub fn flow(task: &Value) -> &'static Flow {
+    static PLAIN: OnceLock<Flow> = OnceLock::new();
+    let kind = kind(task);
+    // Begun before work had kinds.
+    kinds().iter().find(|(name, _)| *name == kind).map_or_else(|| PLAIN.get_or_init(|| read("# \nLook: after")), |(_, flow)| flow)
+}
+
+/// Whether nobody went deeper into it yet.
+pub fn thin(task: &Value) -> bool {
+    !(task.is("brief") || task.is("fault") || task.is("tries") || flow(task).look == "none")
+}
+
+pub fn menu() -> String {
+    let each: Vec<String> = kinds().iter().map(|(name, flow)| format!("  {name:8} {}", flow.purpose)).collect();
+    each.join("\n")
+        + "\nThink first: would anyone get it right at once? Then it is `small`, whatever it is about, and one sentence is enough. Otherwise it needs a brief, and you choose by the result, not by the words. Two kinds in one wish? Then they are two tasks.\nToo large or too vague for one worker? First a `plan`: it looks at the project and gives you the tasks with their kinds. Does nobody know yet whether it can work? First an `answer`."
+}
