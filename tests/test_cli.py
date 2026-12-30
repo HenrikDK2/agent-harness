@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import shutil
@@ -213,43 +214,34 @@ class AgentCliTests(unittest.TestCase):
         self.assertIn("AGENTS.md:    ok", r.stdout)
 
     def test_cloud_setup_script(self):
-        origin = self.dir / "origin-harness"
-        origin.mkdir()
-        for rel in ("AGENTS.md", "bin/agent", "lib/agent.sh", "lib/harness.py", "lib/hooks.py","cloud-setup.sh"):
-            dst = origin / rel
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(ROOT / rel, dst)
-        env = dict(
-            os.environ,
-            GIT_AUTHOR_NAME="test",
-            GIT_AUTHOR_EMAIL="test@example.com",
-            GIT_COMMITTER_NAME="test",
-            GIT_COMMITTER_EMAIL="test@example.com",
-            HOME=str(self.dir),
-            CODEX_HOME=str(self.dir / ".codex"),
-            XDG_CONFIG_HOME=str(self.dir / ".config"),
-            HARNESS_REPO=str(origin),
-            GIT_ALLOW_PROTOCOL="file",
-        )
-        subprocess.run(["git", "init", "-b", "main", "-q"], cwd=origin, check=True, env=env)
-        subprocess.run(["git", "add", "."], cwd=origin, check=True, env=env)
-        subprocess.run(["git", "commit", "-q", "-m", "snapshot"], cwd=origin, check=True, env=env)
+        """The download against a local folder that stands for the release. The program that it puts there only says how it was called."""
+        released, system = self.dir / "released", self.dir / "system-bin"
+        released.mkdir()
+        system.mkdir()
+        name = f"agent-{os.uname().machine}-linux"
+        program = '#!/bin/sh\necho "$@" >> "$HOME/called"\n'
+        (released / name).write_text(program)
+        (released / f"{name}.sha256").write_text(f"{hashlib.sha256(program.encode()).hexdigest()}  {name}\n")
+        setup = (ROOT / "cloud-setup.sh").read_text().replace("/usr/local/bin", str(system))
+        env = dict(os.environ, HOME=str(self.dir), HARNESS_RELEASE=released.as_uri())
 
-        setup = (ROOT / "cloud-setup.sh").read_text()
-        setup = setup.replace("/usr/local/bin", str(self.dir / "system-bin"))
-        res = subprocess.run(["sh"], input=setup, cwd=self.dir, capture_output=True, text=True, env=env)
+        def install():
+            return subprocess.run(["sh"], input=setup, cwd=self.dir, capture_output=True, text=True, env=env)
+
+        res = install()
         self.assertEqual(res.returncode, 0, res.stderr)
-        self.assertTrue((self.dir / ".local/bin/agent").is_symlink())
-        settings = json.loads((self.dir / ".claude/settings.json").read_text(encoding="utf-8"))
-        self.assertEqual(settings["autoCompactWindow"], 400000)
-        self.assertIn("harness guard", json.dumps(settings["hooks"]["PreToolUse"]))
-        rules = (ROOT / "AGENTS.md").read_text(encoding="utf-8").strip()
-        for target in (
-            self.dir / ".claude/CLAUDE.md",
-            self.dir / ".gemini/GEMINI.md",
-            self.dir / ".codex/AGENTS.md",
-        ):
-            self.assertIn(rules, target.read_text(encoding="utf-8"))
+        installed = self.dir / ".local/bin/agent"
+        self.assertEqual(installed.read_text(), program)
+        self.assertTrue(os.access(installed, os.X_OK))
+        self.assertEqual(os.readlink(system / "agent"), str(installed))
+        self.assertEqual((self.dir / "called").read_text(), "harness hooks\n")
+
+        (released / name).write_text(program + "# changed on the way\n")
+        res = install()
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("nothing was installed", res.stderr)
+        self.assertEqual(installed.read_text(), program)
+        self.assertEqual([each.name for each in installed.parent.iterdir()], ["agent"])
 
 
 if __name__ == "__main__":

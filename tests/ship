@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Test the last commit in a copy of its own, then push it and make it live here: tests/ship [CONFIG REPO]
+"""Build the last commit, test it in a copy of its own, then push it, release the program and make it live here: tests/ship [CONFIG REPO]
 Run it in the background and go on editing. A failing test changes nothing. Without sudo, the config repo (~/nixos) only gets the new version."""
 
+import hashlib
 import os
 from pathlib import Path
+import platform
 import shutil
 import subprocess
 import sys
@@ -11,15 +13,46 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parent.parent
 STATE, LIVE = Path.home() / ".local/state/agent-harness", Path.home() / ".config/agent-harness"
+NIXPKGS = '(builtins.getFlake "nixpkgs").legacyPackages.${builtins.currentSystem}'
 
 
 def out(*command, cwd=ROOT):
     return subprocess.run(command, cwd=cwd, check=True, stdout=subprocess.PIPE, text=True).stdout.strip()
 
 
-def activate(sha, folder):
+def build(copy, folder):
+    """The program for both kinds of processor, once: what is tested, released and made live are these files. Each with its sum, as cloud-setup.sh checks it."""
+    out("nix", "build", "--impure", "--expr", f"import {copy}/package.nix {{ pkgs = {NIXPKGS}; }}", "--out-link", str(folder / "built"))
+    files = []
+    for built in sorted((folder / "built").iterdir()):
+        program = folder / built.name
+        shutil.copyfile(built, program)  # Not its rights: in the store nothing can be written.
+        program.chmod(0o755)
+        total = folder / f"{built.name}.sha256"
+        total.write_text(f"{hashlib.sha256(program.read_bytes()).hexdigest()}  {built.name}\n")
+        files += [program, total]
+    return files
+
+
+def put(program, source):
+    (source / "bin").mkdir(exist_ok=True)
+    (source / "bin/agent").unlink(missing_ok=True)
+    shutil.copy(program, source / "bin/agent")
+
+
+def release(sha, files):
+    """What cloud-setup.sh downloads."""
+    out("gh", "release", "create", f"build-{sha[:12]}", *map(str, files), "--target", sha, "--title", sha[:7], "--notes", "", "--latest")
+
+
+def activate(sha, folder, program):
     """Swap one link, so that every agent has either the old version or the new one."""
-    source = out("nix", "flake", "prefetch", "--json", f"github:HenrikDK2/agent-harness/{sha}").split('"storePath":"')[1].split('"')[0]
+    fetched = out("nix", "flake", "prefetch", "--json", f"github:HenrikDK2/agent-harness/{sha}").split('"storePath":"')[1].split('"')[0]
+    source = folder / "source"
+    shutil.copytree(fetched, source, symlinks=True)
+    out("chmod", "-R", "u+w", str(source))
+    put(program, source)
+    source = out("nix-store", "--add", str(source))
     files = folder / "home-manager-files"
     shutil.copytree((STATE / "files").resolve(), files, symlinks=True)
     out("chmod", "-R", "u+w", str(files))
@@ -56,12 +89,16 @@ def main(config):
         copy = Path(folder) / "copy"
         out("git", "worktree", "add", "--detach", str(copy), sha)
         try:
+            files = build(copy, Path(folder))
+            program = Path(folder) / f"agent-{platform.machine()}-linux"
+            put(program, copy)
             if subprocess.run(["tests/check-harness"], cwd=copy).returncode or subprocess.run(["bin/agent", "harness", "check", "."], cwd=copy).returncode:
                 return f"NOT shipped, a check fails: {sha[:7]}"
         finally:
-            out("git", "worktree", "remove", str(copy))
+            out("git", "worktree", "remove", "--force", str(copy))  # It holds the built program, which git does not know.
         out("git", "push", "origin", f"{sha}:refs/heads/main")
-        activate(sha, Path(folder))
+        release(sha, files)
+        activate(sha, Path(folder), program)
     print(f"live: {sha[:7]}", flush=True)
     out("nix", "flake", "update", "agent-harness", "--refresh", cwd=config)
     if out("git", "status", "--porcelain", "flake.lock", cwd=config):
