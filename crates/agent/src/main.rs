@@ -69,6 +69,9 @@ pub fn command(args: &[Vec<u8>]) -> i32 {
             task::titles::run(&[args[1..].to_vec()]);
             0
         }
+        // Without a daemon nobody looks, so there is nothing to tell.
+        b"__leads" => 0,
+        b"__watch" => task::Caller::own().map_or(0, |caller| if task::stuck::look(&caller) { 3 } else { 0 }),
         b"harness" => harness::run(args),
         b"-h" | b"--help" | b"help" => {
             usage(false);

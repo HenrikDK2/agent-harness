@@ -32,7 +32,7 @@ agent task proof ID ["CMD"]                show how it is now. Run it after ever
 agent task done ID "WHAT CHANGED" [FILE...] [--others]   check it and put it on main
 agent task judge [ID yes|no "ISSUE"... --checked "WHAT YOU LOOKED AT" --worst "WEAKEST THING IN THE PICTURE"]
 agent task told [ID...]                    you told the user about it
-agent task reported [THREAD]               you told the user of the harness's problems, in this thread
+agent task reported                        you told the user of the harness's problems
 agent task stuck ID "WHY" [--ended]        give up this try. Your work is kept. --ended: its worker is gone
 agent task ask ID "QUESTION" [--only WHY]  the manager decides. --only: the user must: login, money, publish, delete, files
 agent task tell ID "USER'S WORDS"          an answer, a correction, or "still wrong"
@@ -74,6 +74,19 @@ impl Caller {
             input: file(io::stdin().as_fd())?,
             output: file(io::stdout().as_fd())?,
             errors: file(io::stderr().as_fd())?,
+        })
+    }
+
+    /// The same caller, as if it stood in this folder.
+    pub(crate) fn in_folder(&self, folder: &std::path::Path) -> io::Result<Caller> {
+        Ok(Caller {
+            folder: folder.to_path_buf(),
+            env: self.env.clone(),
+            pid: self.pid,
+            program: self.program.clone(),
+            input: self.input.try_clone()?,
+            output: self.output.try_clone()?,
+            errors: self.errors.try_clone()?,
         })
     }
 
@@ -353,7 +366,7 @@ const COMMANDS: &[Command] = &[
     Command("pause", control::pause, &["words"], &[]),
     Command("resume", control::resume, &[], &[]),
     Command("awake", screen::awake, &["key"], &[]),
-    Command("reported", problems::reported, &["key?"], &[]),
+    Command("reported", problems::reported, &[], &[]),
     Command("goal", wishes::goal, &["words?"], &["--reached!"]),
     Command("always", wishes::always, &["words?"], &["--drop"]),
     Command("feel", real::feel, &["pictures+"], &[]),

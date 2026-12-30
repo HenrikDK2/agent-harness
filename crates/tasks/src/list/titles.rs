@@ -2,7 +2,8 @@
 //! harness names a thread for its work, and takes it off the active list when that work is over. Only threads that an
 //! agent started, never the lead's.
 //!
-//! The daemon does T3's part, waited for by nobody: `agent __titles name THREAD TITLE` or `settle THREAD...`. It goes
+//! The daemon does T3's part, waited for by nobody: `agent __titles name THREAD TITLE`, `settle THREAD...` or
+//! `warn LEAD` (the harness's one warning thread). It goes
 //! through the `t3` of the running app, and for the name, which that has no command for, through the server's own socket
 //! on this computer, with a sign-in of one minute that is ended at once. What T3 refuses or answers in a new form is
 //! tried once more, and then noted. While that note stands, it is tried again once a day.
@@ -94,7 +95,7 @@ pub(crate) fn apart(job: Vec<String>) {
 
 // ---------------------------------------------------------------- toward T3
 
-enum Fail {
+pub(crate) enum Fail {
     /// T3 is there, and does not do what it did.
     Refused,
     /// Or says it in another form.
@@ -137,8 +138,8 @@ pub(crate) fn refused(caller: &Caller) -> String {
     running.filter(|running| *running == noted).unwrap_or_default()
 }
 
-struct Server<'a> {
-    caller: &'a Caller,
+pub(crate) struct Server<'a> {
+    pub(crate) caller: &'a Caller,
     port: u16,
     program: [PathBuf; 2],
     /// The one sign-in for all names: its ID and its token.
@@ -157,7 +158,7 @@ impl<'a> Server<'a> {
         Ok(Server { caller, port, program, signed: None })
     }
 
-    fn command(&self, words: &[&str]) -> Result<Value, Fail> {
+    pub(crate) fn command(&self, words: &[&str]) -> Result<Value, Fail> {
         let mut printed = temporary().map_err(|_| Fail::Gone)?;
         let mut command = self.caller.command(&self.program[0]);
         command.arg(&self.program[1]).args(words).arg("--base-dir").arg(home(self.caller)).env("ELECTRON_RUN_AS_NODE", "1");
@@ -181,7 +182,7 @@ impl<'a> Server<'a> {
         Ok(serde_json::from_slice(&text).unwrap_or(Value::Null))
     }
 
-    fn thread(&self, key: &str) -> Result<Value, Fail> {
+    pub(crate) fn thread(&self, key: &str) -> Result<Value, Fail> {
         let mut said = self.command(&["thread", "show", key, "--json"])?;
         let thread = said.get_mut("thread").map(Value::take).filter(Value::is_object).ok_or(Fail::Form)?;
         if thread.get("createdBy").is_none() {
@@ -190,13 +191,18 @@ impl<'a> Server<'a> {
         Ok(thread)
     }
 
-    fn rename(&mut self, key: &str, name: &str) -> Result<(), Fail> {
+    pub(crate) fn rename(&mut self, key: &str, name: &str) -> Result<(), Fail> {
+        self.dispatch(json!({"type": "thread.metadata.update", "threadId": key, "title": name}))
+    }
+
+    /// One command of the server's own, under the sign-in.
+    pub(crate) fn dispatch(&mut self, mut command: Value) -> Result<(), Fail> {
         if self.signed.is_none() {
             let issued = self.command(&["auth", "session", "issue", "--scope", "orchestration:operate", "--ttl", "1m", "--label", "agent harness", "--json"])?;
             let part = |name: &str| issued[name].as_str().map(String::from).ok_or(Fail::Form);
             self.signed = Some((part("sessionId")?, part("token")?));
         }
-        let command = json!({"type": "thread.metadata.update", "commandId": format!("agent-harness:{}", hex(&random()?)), "threadId": key, "title": name});
+        command["commandId"] = new_id()?.into();
         self.send(command)
     }
 
@@ -276,6 +282,25 @@ impl<'a> Server<'a> {
     }
 }
 
+/// For a command, a message or a thread that the harness makes.
+pub(crate) fn new_id() -> Result<String, Fail> {
+    Ok(format!("agent-harness:{}", hex(&random()?)))
+}
+
+/// Whether the harness can tell the user through threads of its own.
+pub(crate) fn threads(caller: &Caller) -> bool {
+    listed(caller) && refused(caller).is_empty() && home(caller).join("userdata/server-runtime.json").exists()
+}
+
+/// Work with the running T3, then signed out. Nothing when there is none or it does not do it.
+pub(crate) fn with_server<T>(caller: &Caller, work: impl FnOnce(&mut Server) -> Result<T, Fail>) -> Option<T> {
+    let said = runtime(caller).ok()?;
+    let mut server = Server::new(caller, &said).ok()?;
+    let done = work(&mut server);
+    server.sign_out();
+    done.ok()
+}
+
 fn random() -> Result<[u8; 16], Fail> {
     let mut bytes = [0u8; 16];
     fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
@@ -322,6 +347,7 @@ fn one(server: &mut Server, job: &[String]) -> Result<(), Fail> {
                 }
             }
         }
+        [mode, lead] if mode == "warn" => super::problems::warn(server, lead)?,
         _ => {}
     }
     Ok(())

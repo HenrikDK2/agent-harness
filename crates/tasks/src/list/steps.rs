@@ -258,6 +258,17 @@ fn what_can_begin(repo: &Repo, book: &Value) -> Result<(Vec<i64>, Vec<i64>, Vec<
     Ok((unknown, bare, stuck, starting, more))
 }
 
+/// Something that only the lead can do now: a worker or a judge to start, or a worker's question to decide.
+pub(crate) fn owed(repo: &Repo, book: &Value) -> Result<bool> {
+    let (unknown, bare, stuck, starting, _) = what_can_begin(repo, book)?;
+    let waits = tasks(book).iter().any(|task| match task.str("state") {
+        "judging" => !task.get("looked").is_some_and(|looked| same(looked, task.list("tries").len() as i64)),
+        "asking" => !task.is("only"),
+        _ => false,
+    });
+    Ok(waits || [unknown, bare, stuck, starting].iter().any(|some| !some.is_empty()))
+}
+
 /// Little memory left makes everything crawl. A busy processor does not: workers mostly think, and builds have a line of their own.
 pub(crate) fn overloaded(running: usize) -> bool {
     if running < 3 {
