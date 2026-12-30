@@ -115,8 +115,8 @@ class Kinds(TaskCase):
         self.task("add", "A knight like ref.png", "--as", "art", "--like", "ref.png")
         said = self.task("start", "1", who="w0")
         self.assertIn("NOW: TOOL", said)
-        for part in ("score 40 to 100 value sets", "the best 8 that clearly differ", "the score sorts, your eye chooses", "(no scoring): 12 to 16", "6 to 8 finer",
-                     "parts at once on one sheet", "Over 5 s to draw one? Fewer"):
+        for part in ("Score 40 to 100 value sets", "the best 8 that clearly differ", "The score sorts, your eye chooses", "12 to 16 small ones", "6 to 8 finer",
+                     "Parts that don't touch change at once", "Over 5 s to draw one? Speed that up first"):
             self.assertIn(part, said)
         self.assertNotIn("no score or", said)  # One rule on how many variants, and none against the computer sorting first.
         self.task("stuck", "1", "Gone", "--ended")
