@@ -1,0 +1,27 @@
+[package]
+name = "agent"
+version = "1.0.0"
+edition = "2021"
+publish = false
+
+# Only what would be slower or wrong if written anew: regular expressions, ignore rules, fast byte search.
+[dependencies]
+libc = "0.2"
+ignore = "0.4"
+memchr = "2"
+regex = "1"
+regex-automata = "0.4"
+regex-syntax = "0.8"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+# The search is what runs most, so it is built for speed.
+[profile.release.package.regex-automata]
+opt-level = 3
+[profile.release.package.memchr]
+opt-level = 3
