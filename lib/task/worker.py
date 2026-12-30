@@ -48,7 +48,7 @@ def brief(repo, book, task):
         lines += ["", f"How to do this, as it is {how['name']} work:"] + [f"  - {each}" for each in how["work"]]
     if how["name"] == "plan":
         listed = [f"  {each['id']}: {short(each['words'][0], 90)}" for each in book["tasks"] if each["id"] != task["id"] and each["state"] not in ("accepted", "dropped")]
-        lines += [f'Add your tasks yourself before `done`. One that uses what another makes, or edits the same files, waits for it: agent task after ID OTHER... --needs "WHAT". A brief of yours you may rewrite: agent task brief ID.']
+        lines += ['Add your tasks yourself before `done`. One that uses what another makes, or edits the same files, waits for it: agent task after ID OTHER... --needs "WHAT". A brief of yours you may rewrite: agent task brief ID.']
         if listed:
             lines += ["On the list already. None of it again, and one of yours that edits the same files waits for it:", *listed[-100:]]
     if how["stages"]:
