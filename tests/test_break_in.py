@@ -115,6 +115,62 @@ class BrokenInto(TaskCase):
         self.assertEqual((answered(permission_mode="bypassPermissions"), answered(permission_mode="default"), answered(permission_mode="default", turn_id="t")),
                          ("allow", "ask", ""))
 
+    def screen(self, **shell):
+        """A session with a screen that there is not: no test reaches the user's own. `shell` is what the app's shell says."""
+        for name in ("DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS"):
+            self.env.pop(name, None)
+        fakes = Path(self.tmp.name) / "fakes"
+        self.write("systemctl", "#!/bin/sh\necho WAYLAND_DISPLAY=fake-7\necho DISPLAY=:fake7\n", fakes)
+        self.write("systemd-run", '#!/bin/sh\nwhile case $1 in -*) ;; *) false ;; esac; do shift; done\nexec "$@"\n', fakes)
+        for each in fakes.iterdir():
+            each.chmod(0o755)
+        self.env.update(shell, PATH=f"{fakes}:{self.env['PATH']}", XDG_RUNTIME_DIR=self.tmp.name)
+        self.does(f"{AGENT} task")
+        return fakes
+
+    def test_the_lead_opens_what_the_user_asked_for(self):
+        self.screen(DISPLAY=":app", WAYLAND_DISPLAY="app-1")
+        head, base = self.git("rev-parse", "main"), Path(self.tmp.name)
+        seen, close = base / "seen", base / "close"
+        self.write("window", f'echo "$WAYLAND_DISPLAY $DISPLAY" > opened.txt\ngit commit -q --allow-empty -m x 2>>{seen}; echo "commit $?" >>{seen}\n'
+                             f"while [ -d {base} ] && [ ! -e {close} ]; do sleep 0.1; done\necho closed >>{seen}\n", base)
+        self.addCleanup(close.touch)
+        self.assertIn("Opened", self.does(f"{AGENT} task open 'open my editor' -- sh {base}/window"))  # And it returns while the window is open.
+        self.does(f"{AGENT} task pause 'stop'")
+        close.touch()
+        self.until(lambda: seen.exists() and "closed" in seen.read_text())
+        self.assertEqual((self.repo / "opened.txt").read_text(), "fake-7 :fake7\n")  # In main, with the screen of the session.
+        self.assertIn("Not allowed", seen.read_text())
+        self.assertNotIn("commit 0", seen.read_text())
+        self.assertEqual(self.git("rev-parse", "main"), head)
+        opened = next(each for each in self.book()["events"] if each["kind"] == "opened")
+        self.assertEqual((opened["words"], opened["command"]), ("open my editor", f"sh {base}/window"))
+
+    def test_only_the_lead_opens_and_a_proof_has_no_screen(self):
+        self.screen(DISPLAY=":app", WAYLAND_DISPLAY="app-1")
+        self.task("add", "Fix it")
+        mark = self.repo / "mark"
+        window = f"{AGENT} task open 'open my editor' -- touch {mark}"
+        for who in ({"who": "w"}, {"sub": "a1"}):
+            self.assertIn("only the lead", self.app(window, **who)[1], who)
+        self.does(f"{AGENT} task start 1", who="w")
+        said = self.does(f"cd {self.env_cache() / '1'}; {AGENT} task proof 1 'echo screen=$WAYLAND_DISPLAY$DISPLAY.; {window.replace(chr(39), chr(34))}; true'", who="w")
+        self.assertIn("screen=.", said)
+        self.assertIn("only the lead", said)
+        self.assertIn("in words", self.app(f"{AGENT} task open '' -- touch {mark}")[1])
+        self.assertFalse(mark.exists())
+
+    def test_a_window_that_cannot_open_says_why(self):
+        fakes = self.screen()
+        code, said = self.app(f"{AGENT} task open 'open it' -- sh -c 'echo boom; exit 3'")
+        self.assertNotEqual(code, 0, said)
+        self.assertIn("exit 3", said)
+        self.assertIn("boom", said)
+        self.write("systemctl", "#!/bin/sh\n", fakes)  # As in a cloud.
+        code, said = self.app(f"{AGENT} task open 'open it' -- true")
+        self.assertNotEqual(code, 0, said)
+        self.assertIn("no screen", said)
+
     def test_without_namespaces_commands_and_agent_task_still_run(self):
         self.env.update(XDG_RUNTIME_DIR=self.tmp.name)
         self.does(f"{AGENT} task")  # The project now has tasks, so the hook takes its commands.
