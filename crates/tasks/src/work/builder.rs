@@ -370,6 +370,17 @@ fn holder(file: &Path) -> Option<i32> {
     })
 }
 
+/// Readable once the list was replaced. Set up before the first look, so that nothing is missed.
+pub(super) fn list_watch(repo: &Repo) -> Result<File> {
+    let watch = unsafe { libc::inotify_init1(libc::IN_CLOEXEC | libc::IN_NONBLOCK) };
+    if watch < 0 {
+        return Err(io::Error::last_os_error().into());
+    }
+    let events = unsafe { File::from_raw_fd(watch) };
+    crate::sys::check(unsafe { libc::inotify_add_watch(watch, crate::sys::path(&repo.home).as_ptr(), libc::IN_MOVED_TO) })?;
+    Ok(events)
+}
+
 /// `agent task wait`. For a manager with nobody at work: ends when the builder has something for it, or when another
 /// one is manager. With an id, for the worker that handed in a stage.
 pub fn wait(repo: &Repo, args: &Args) -> Result<()> {
@@ -381,13 +392,7 @@ pub fn wait(repo: &Repo, args: &Args) -> Result<()> {
         let rest = book.list("tasks").iter().filter(|task| !matches!(task.str("state"), "queued" | "building"));
         Ok((book["manager"].clone(), rest.map(|task| (task.id(), task.str("state").to_string())).collect()))
     };
-    // Told when the list is replaced. Watched before the first look, so that nothing is missed.
-    let watch = unsafe { libc::inotify_init1(libc::IN_CLOEXEC | libc::IN_NONBLOCK) };
-    if watch < 0 {
-        return Err(io::Error::last_os_error().into());
-    }
-    let mut events = unsafe { File::from_raw_fd(watch) };
-    crate::sys::check(unsafe { libc::inotify_add_watch(watch, crate::sys::path(&repo.home).as_ptr(), libc::IN_MOVED_TO) })?;
+    let mut events = list_watch(repo)?;
     let (manager, before) = others()?;
     let lock = repo.home.join("builder.lock");
     let mut now = others()?;

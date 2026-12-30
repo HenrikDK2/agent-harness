@@ -1,13 +1,20 @@
 """Work in stages does not stand still while the judge looks: the worker waits for the verdict in its turn and goes on."""
 
+import json
+import os
+from pathlib import Path
+import signal
 import subprocess
+import unittest
 
 from task_case import AGENT, TaskCase
 
 HELD = "goes on by itself"
 
 
-class Waiting(TaskCase):
+class Stage(TaskCase):
+    """The only worker has started a picture that is made in stages."""
+
     def setUp(self):
         super().setUp()
         self.write("ref.png", "wanted")
@@ -18,6 +25,8 @@ class Waiting(TaskCase):
         self.task(who="lead")
         self.task("start", "1", who="w1")
 
+
+class Waiting(Stage):
     def hand_in(self, text):
         slot = self.env_cache() / str(self.one()["slot"])
         self.write("a.txt", text, slot)
@@ -83,3 +92,148 @@ class Waiting(TaskCase):
         said = self.hand_in("done\n")
         self.assertIn("judge looks at it next. Stop", said)
         self.assertNotIn("agent task wait", said)
+
+
+class Walled(Stage):
+    """The same with walls, as in real projects: the worker's commands run in the room, and the wait runs outside it."""
+
+    def setUp(self):
+        if subprocess.run(["unshare", "--user", "--map-current-user", "--mount", "true"], capture_output=True).returncode:
+            self.skipTest("no namespaces here")
+        super().setUp()
+        for note in Path(self.env["XDG_CACHE_HOME"]).glob("agent-harness-walls/*"):
+            note.unlink()
+        self.slot = self.env_cache() / str(self.one()["slot"])
+
+    def app(self, command, who="w1"):
+        """A command of the worker, started as its app starts one."""
+        env = {name: value for name, value in self.env.items() if not name.startswith(("AGENT_", "CLAUDE", "CODEX", "T3CODE"))}
+        env.update(T3CODE_THREAD_ID=who, CLAUDE_CODE_SESSION_ID=who, CLAUDE_PROJECT_DIR=str(self.repo))
+        hook = {"tool_name": "Bash", "tool_input": {"command": command}, "session_id": who, "cwd": str(self.repo)}
+        heard = subprocess.run([AGENT, "harness", "guard"], input=json.dumps(hook), env=env, cwd=self.repo, capture_output=True, text=True, check=True)
+        command = json.loads(heard.stdout)["hookSpecificOutput"]["updatedInput"]["command"]
+        run = subprocess.Popen(["bash", "-c", command], cwd=self.repo, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
+        self.addCleanup(run.wait)
+        self.addCleanup(run.stdout.close)
+        self.addCleanup(lambda: run.poll() is None and os.killpg(run.pid, signal.SIGKILL))
+        return run
+
+    def process(self, *words):
+        """The one of this test whose command begins with these words."""
+        wanted = [os.fsencode(word) for word in words]
+        for entry in os.scandir("/proc"):
+            try:
+                if entry.name.isdigit() and os.readlink(f"{entry.path}/cwd").startswith(f"{self.repo.parent}/") and Path(entry.path, "cmdline").read_bytes().split(b"\0")[:len(wanted)] == wanted:
+                    return int(entry.name)
+            except OSError:
+                pass
+        return None
+
+    def does(self, command, code=0):
+        run = self.app(command)
+        said = run.communicate(timeout=60)[0]
+        self.assertEqual(run.returncode, code, f"{command}\n{said}")
+        return said
+
+    def hand_in(self, text):
+        return self.does(f"cd {self.slot} && echo {text} > a.txt && {AGENT} task proof 1 'cp a.txt shot.png; echo shot.png' && {AGENT} task done 1 'Draw it'")
+
+    def holder(self):
+        """The process that waits for the verdict, by the lock it holds."""
+        lock = self.repo / ".git/agent/verdict-1.lock"
+        if not lock.exists():
+            return None
+        inode = f":{lock.stat().st_ino}"
+        held = [line.split() for line in Path("/proc/locks").read_text().splitlines()]
+        return next((int(each[4]) for each in held if each[1] == "FLOCK" and each[5].endswith(inode)), None)
+
+    def waiting(self):
+        run = self.app(f"cd {self.slot} && {AGENT} task wait 1")
+        self.lasting()
+        return run
+
+    def lasting(self):
+        """The waiting command's process: others try the lock too, for a moment, so it is the one there look after look."""
+        seen = []
+        self.until(lambda: seen.append(self.holder()) or len(seen) >= 15 and seen[-1] and len(set(seen[-15:])) == 1)
+        return seen[-1]
+
+    def stop_daemon(self):
+        """As when the daemon is gone while a command waits: nothing but that command itself is left to notice its caller."""
+        mark = [b"__daemon", os.fsencode(Path(self.env["XDG_CACHE_HOME"]) / "agent-harness")]
+        found = {}
+        for entry in os.scandir("/proc"):
+            try:
+                if entry.name.isdigit() and Path(entry.path, "cmdline").read_bytes().split(b"\0")[1:3] == mark:
+                    found[int(entry.name)] = int(Path(entry.path, "stat").read_text().rsplit(") ", 1)[1].split()[1])
+            except OSError:
+                pass
+        for pid, parent in found.items():
+            if parent not in found:  # Not those it forked for its callers, which look the same.
+                os.kill(pid, signal.SIGKILL)
+                # Gone for good: a group that loses its parent while one in it is held still is ended by the kernel.
+                self.until(lambda: not os.path.exists(f"/proc/{pid}") or Path(f"/proc/{pid}/stat").read_text().rsplit(") ", 1)[1].startswith("Z"))
+
+    def test_a_yes_and_a_no_come_through_the_door_to_the_same_worker_who_keeps_the_place(self):
+        self.task("add", "Fix b", "--as", "small")
+        for answer, issues, wanted in (("yes", (), "NOW: OUTLINE"), ("no", ("outline: it is too flat",), "it is too flat")):
+            self.hand_in(f"{answer}-pieces")
+            run = self.waiting()
+            self.assertIn("All 1 places", self.task("start", "2", who="w3", code=1))
+            self.verdict(1, answer, *issues)
+            said = run.communicate(timeout=60)[0]
+            self.assertEqual(run.returncode, 0, said)
+            self.assertIn(wanted, said)
+            self.assertIn(f"cd {self.slot}\n", said)
+            self.assertIn("`agent task` in your copy.", said)  # Its last line: nothing is cut off.
+            self.assertEqual((self.one()["state"], self.one()["tries"][-1]["who"]), ("running", "w1"))
+            self.assertIn("All 1 places", self.task("start", "2", who="w3", code=1))
+
+    def left(self, end, daemon=True, verdict=False):
+        """The worker's command ends while it waits: the one outside ends too, and nothing goes on for nobody."""
+        self.hand_in("pieces")
+        run = self.waiting()
+        outside = self.holder()
+        if not daemon:
+            self.stop_daemon()
+        if verdict:  # Held still, so that it finds the verdict and the end of its caller at once.
+            os.kill(outside, signal.SIGSTOP)
+            self.verdict(1, "yes")
+        end(run)
+        run.wait(60)
+        self.until(lambda: not self.process(AGENT, "task", "wait", "1"))  # Nothing of it is left in the room.
+        if verdict:
+            os.kill(outside, signal.SIGCONT)
+        run.stdout.read()  # The one outside holds it too.
+        self.until(lambda: not self.holder())
+        if not verdict:
+            self.verdict(1, "yes")
+        self.assertEqual((self.one()["state"], len(self.one()["tries"])), ("open", 1))
+        self.task("start", "1", who="w2")
+
+    def test_a_killed_command_ends_the_wait(self):
+        self.left(lambda run: os.kill(self.process(AGENT, "task", "wait", "1"), signal.SIGKILL))
+
+    def test_a_room_that_is_gone_ends_the_wait(self):
+        self.left(lambda run: os.kill(self.process(AGENT, "room", "run"), signal.SIGKILL))
+
+    def test_an_interrupted_turn_ends_the_wait(self):
+        self.left(lambda run: os.killpg(run.pid, signal.SIGTERM))
+
+    def test_a_stopped_app_ends_the_wait(self):
+        self.left(lambda run: os.killpg(run.pid, signal.SIGKILL))
+
+    def test_a_wait_whose_daemon_is_gone_still_ends_with_its_caller(self):
+        self.left(lambda run: os.killpg(run.pid, signal.SIGKILL), daemon=False)
+
+    def test_a_verdict_in_the_same_moment_as_the_end_starts_nothing(self):
+        self.left(lambda run: os.killpg(run.pid, signal.SIGKILL), daemon=False, verdict=True)
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+
+
+

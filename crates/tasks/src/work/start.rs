@@ -3,7 +3,10 @@
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::fs;
+use std::io::Read;
+use std::os::fd::AsRawFd;
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 use agent_walls::hooks;
 
 use super::titles;
@@ -16,6 +19,7 @@ use super::{checks, climb, signal_fd, stop, stopped, usage, Args, Caller, Error,
 use super::done::landed_unseen;
 use super::claim::{last_try, keep, last, set_last_try, in_use, SILENT};
 use super::brief::brief;
+use super::builder::list_watch;
 use super::give_back::tool_for;
 
 /// Words of a part without the line that each later answer begins.
@@ -248,6 +252,10 @@ pub fn after_verdict(repo: &Repo, args: &Args) -> Result<()> {
     }
     let _held = repo.lock(&verdict_lock(key), "Another command already waits for this verdict.", None)?;
     let end = now() + VERDICT;
+    let mut changed = list_watch(repo)?;
+    // Through the door this runs outside the room, and it has to end when the worker's command does.
+    let asker = agent_walls::room::ASKER.load(Ordering::Relaxed);
+    let gone = || checks::poll(&[asker], 0)[0];
     let task = loop {
         let book = repo.read()?;
         let task = find(&book, &args.id)?;
@@ -260,12 +268,23 @@ pub fn after_verdict(repo: &Repo, args: &Args) -> Result<()> {
         if now() > end {
             return stop("No verdict after 9 minutes. Report that and stop: the manager starts the task again.");
         }
-        checks::poll(&[signal_fd()], 1000);
+        checks::poll(&[changed.as_raw_fd(), signal_fd(), asker], ((end - now()) * 1000.0) as i32 + 1);
         stopped()?;
+        if gone() {
+            return Ok(());
+        }
+        while matches!(changed.read(&mut [0; 4096]), Ok(1..)) {}
     };
     match task.str("state") {
         // Twice wrong starts over, with another worker.
-        "open" if failures(&task).len() < 2 => go_on(repo, &Args { id: args.id.clone(), ..Args::default() }),
+        "open" if failures(&task).len() < 2 => {
+            // Nothing goes on for a worker who left as the verdict came: the task stays open for the next one.
+            stopped()?;
+            if gone() {
+                return Ok(());
+            }
+            go_on(repo, &Args { id: args.id.clone(), ..Args::default() })
+        }
         state => stop(format!("Task {key} is {state}, not yours to go on with: agent task show {key} says why. Report that and stop.")),
     }
 }
