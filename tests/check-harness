@@ -9,7 +9,7 @@ cd "$root"
 echo "check-harness: $root"
 
 # 1. Shell syntax checks
-for f in lib/*.sh cloud-setup.sh tests/build tests/check-harness; do
+for f in cloud-setup.sh tests/build tests/check-harness; do
     [ -f "$f" ] && sh -n "$f"
 done
 echo "ok: shell syntax"
@@ -28,11 +28,6 @@ errors = []
 bin_entries = sorted(p.name for p in (root / "bin").iterdir())
 if bin_entries != ["agent"]:
     errors.append(f"bin/ must contain only ['agent'], got: {bin_entries}")
-
-lib_entries = sorted(p.name for p in (root / "lib").iterdir() if p.name != "__pycache__")
-lib_want = ["agent.sh", "bounds.py", "closed.py", "files.sh", "find.sh", "harness.py", "hooks.py", "outline.sh", "read.sh", "rules.py", "task"]
-if lib_entries != lib_want:
-    errors.append(f"lib/ must contain only {lib_want}, got: {lib_entries}")
 
 crates = sorted(p.name for p in (root / "crates").iterdir())
 if crates != ["agent", "base", "client", "lookup", "tasks", "walls"]:

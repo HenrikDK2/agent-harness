@@ -117,8 +117,6 @@ pub(super) fn cover(gitdir: &Path, agent: &str, screen: &Screen) -> Result<(), S
     for note in &notes {
         let _ = OpenOptions::new().append(true).create(true).open(note);
     }
-    let compiled = caches.join("agent-harness-python");
-    let _ = fs::create_dir_all(&compiled);
     unpack_stash(gitdir);
     let user = switches(gitdir);
     let git = pointers(gitdir, &slots(gitdir, &caches), agent, &here)?;
@@ -141,8 +139,8 @@ pub(super) fn cover(gitdir: &Path, agent: &str, screen: &Screen) -> Result<(), S
     for folder in above.iter().rev() {
         bind(folder, false)?;
     }
-    // Also shut: what the one outside runs (this program and compiled code), and the notes that say walls can be made.
-    let mut shut = vec![file.clone(), gitdir.join("HEAD"), gitdir.join("hooks"), gitdir.join("agent"), gitdir.join("config"), compiled];
+    // Also shut: what the one outside runs (this program), and the notes that say walls can be made.
+    let mut shut = vec![file.clone(), gitdir.join("HEAD"), gitdir.join("hooks"), gitdir.join("agent"), gitdir.join("config")];
     shut.extend(notes);
     // What else decides about main: the index that the user commits from, and what would make git read another commit for
     // one of main's.

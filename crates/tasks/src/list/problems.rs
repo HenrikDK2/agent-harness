@@ -73,24 +73,12 @@ fn mtime_ns(file: &Path) -> Option<u128> {
     Some(fs::metadata(file).ok()?.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_nanos())
 }
 
-fn newest_code(folder: &Path, newest: &mut u128) {
-    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
-        let path = entry.path();
-        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-            newest_code(&path, newest);
-        } else if path.extension() == Some(OsStr::new("py")) {
-            *newest = (*newest).max(mtime_ns(&path).unwrap_or(0));
-        }
-    }
-}
-
 /// Changes with every update of the harness.
 fn version(caller: &Caller) -> String {
     let bytes = caller.program.as_os_str().as_bytes();
     let program = Path::new(OsStr::from_bytes(bytes.strip_suffix(b" (deleted)").unwrap_or(bytes)));
     let root = program.parent().and_then(Path::parent).unwrap_or(Path::new("/"));
-    let mut newest = mtime_ns(&root.join("bin/agent")).unwrap_or(0);
-    newest_code(&root.join("lib"), &mut newest);
+    let newest = mtime_ns(&root.join("bin/agent")).unwrap_or(0);
     format!("{} {newest}", root.display())
 }
 

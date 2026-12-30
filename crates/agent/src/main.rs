@@ -48,7 +48,7 @@ pub fn command(args: &[Vec<u8>]) -> i32 {
         let help = match cmd {
             b"files" => Some("agent files [PATH...] [-u] [-g GLOB]\n  Example: agent files src/ -g '*.py'"),
             b"find" => Some("agent find REGEX [PATH...] [-i -F -w -l -u -C N -g GLOB]\n  Example: agent find -e TODO -e FIXME src/"),
-            b"outline" => Some("agent outline FILE...\n  Example: agent outline README.md lib/harness.py"),
+            b"outline" => Some("agent outline FILE...\n  Example: agent outline README.md src/main.rs"),
             _ => None,
         };
         if let Some(help) = help {

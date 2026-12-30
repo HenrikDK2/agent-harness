@@ -137,7 +137,7 @@ class Problems(TaskCase):
         self.task(who="lead")
         self.task("reported", "thread-7", who="lead")
         state = json.loads(self.state.read_text())
-        newest = max(file.stat().st_mtime_ns for file in [ROOT / "bin/agent", *ROOT.glob("lib/**/*.py")])
+        newest = (ROOT / "bin/agent").stat().st_mtime_ns
         state["crashes"] = {"crash-1": {"run": "agent task", "lines": ["x"], "at": "now", "times": 1, "version": f"{ROOT} {newest}"}}
         for sent, told in ((time.time(), False), (time.time() - 25 * 3600, True)):
             state["sent"] = sent
