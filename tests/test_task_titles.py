@@ -1,6 +1,7 @@
 """The names of the workers' threads, so the user can follow along."""
 
 import json
+import os
 import subprocess
 import sys
 
@@ -34,6 +35,10 @@ while True:
     while file.readline().strip():
         pass
     if os.path.exists(f"{home}/refuses"):
+        with open(f"{home}/refuses") as file:
+            once = file.read()
+        if once:
+            os.unlink(f"{home}/refuses")
         connection.sendall(b"HTTP/1.1 403 Forbidden\r\n\r\n")
     else:
         connection.sendall(b"HTTP/1.1 101 Switching Protocols\r\n\r\n")
@@ -81,10 +86,20 @@ class T3Server(TaskCase):
         self.assertEqual([line for line in said.splitlines() if "settle" in line], ["thread settle worker"])
 
     def test_a_refusal_is_noted_until_t3_has_another_version(self):
+        noted = self.repo.parent / "cache/agent-harness/t3-refused"
+        self.write(".t3/refuses", "once", self.repo.parent)  # One slip is no fault.
+        self.assertIn("socket thread.metadata.update worker new", self.run_it("name", "worker", "new"))
+        self.assertFalse(noted.exists())
         self.write(".t3/refuses", "", self.repo.parent)
-        self.assertIn("auth session revoke s1", self.run_it("name", "worker", "new"))
+        self.assertEqual(self.run_it("name", "worker", "new").count("auth session revoke s1"), 2)
         self.assertEqual(self.run_it("name", "worker", "new"), "")
         self.assertIn("answers the harness otherwise", self.task(who="lead"))
+        os.utime(noted, (0, 0))  # A day later.
+        (self.t3 / "refuses").unlink()
+        self.assertIn("socket", self.run_it("name", "worker", "new"))
+        self.assertNotIn("answers the harness otherwise", self.task(who="lead"))
+        self.write(".t3/refuses", "", self.repo.parent)
+        self.run_it("name", "worker", "new")
         runtime = self.t3 / "userdata/server-runtime.json"
         runtime.write_text(runtime.read_text().replace('"9"', '"10"'))
         self.assertNotIn("answers the harness otherwise", self.task(who="lead"))

@@ -3,8 +3,8 @@ thread for its work, and takes it off the active list when that work is over. On
 
 As a program of its own, outside all rooms and waited for by nobody: titles.py name THREAD TITLE | settle THREAD...
 It goes through the `t3` of the running app, and for the name, which that has no command for, through the server's own socket on
-this computer, with a sign-in of one minute that is ended at once. What T3 refuses or answers in a new form is noted, and then
-nothing is tried until T3 has another version."""
+this computer, with a sign-in of one minute that is ended at once. What T3 refuses or answers in a new form is tried once more,
+and then noted. While that note stands, it is tried again once a day."""
 
 import base64
 import contextlib
@@ -15,6 +15,7 @@ import socket
 import struct
 import subprocess
 import sys
+import time
 
 if __package__ is None:
     sys.path.append(str(Path(__file__).resolve().parent))
@@ -62,6 +63,10 @@ def apart(*words):
 
 # Toward T3.
 
+PAUSE = 3  # Seconds before the second try: a busy T3 refuses once.
+DAY = 24 * 3600
+
+
 class Refused(Exception):
     """T3 is there, and does not do or say what it did."""
 
@@ -80,7 +85,7 @@ def note():
 
 
 def refused():
-    """The version of T3 that refused, when that one still runs. Else empty."""
+    """The version of T3 that refused, when that one still runs and no later try got through. Else empty."""
     with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
         if (version := note().read_text()) == str(runtime()["serverVersion"]):
             return version
@@ -147,26 +152,36 @@ class Server:
         raise Refused("no answer")
 
 
+def work(said, mode, words):
+    server = Server(said)
+    if mode == "name":
+        key, name = words
+        thread = server.thread(key)
+        if thread["createdBy"] == "agent" and thread["title"] != name:  # Never one that the user started.
+            server.rename(key, name)
+            note().unlink(missing_ok=True)
+    else:
+        for key in words:
+            with contextlib.suppress(Refused):  # One that is gone says nothing about T3.
+                thread = server.thread(key)
+                if thread["createdBy"] == "agent" and not thread["settled"]:
+                    server.command("thread", "settle", key)
+
+
 def main(mode, *words):
     version = ""
     try:
         said = runtime()
         version = str(said["serverVersion"])
-        if refused():
+        if refused() and time.time() - note().stat().st_mtime < DAY:
             return
-        server = Server(said)
-        if mode == "name":
-            key, name = words
-            thread = server.thread(key)
-            if thread["createdBy"] == "agent" and thread["title"] != name:  # Never one that the user started.
-                server.rename(key, name)
-                note().unlink(missing_ok=True)
-        else:
-            for key in words:
-                with contextlib.suppress(Refused):  # One that is gone says nothing about T3.
-                    thread = server.thread(key)
-                    if thread["createdBy"] == "agent" and not thread["settled"]:
-                        server.command("thread", "settle", key)
+        for last in (False, True):
+            try:
+                return work(said, mode, words)
+            except (Refused, KeyError, TypeError, ValueError, AttributeError, StopIteration):
+                if last:
+                    raise
+                time.sleep(PAUSE)
     except (Refused, KeyError, TypeError, ValueError, AttributeError, StopIteration):
         if version:
             with contextlib.suppress(OSError):

@@ -148,11 +148,22 @@ class Problems(TaskCase):
         self.codex(trusted=True)
         self.env["CODEX_THREAD_ID"] = "session-12345"
         del self.env["AGENT_DOOR"]
-        said = self.task(who="lead")  # Run open, and the guard saw nothing of this session.
-        self.assertIn(CODEX, said)
+        self.assertNotIn(CODEX, self.task(who="lead"))  # Once can happen.
+        self.assertIn(CODEX, self.task(who="lead"))  # Run open again, and the guard saw nothing of this session.
         subprocess.run([AGENT, "harness", "guard"], env=self.env, cwd=self.repo, capture_output=True, text=True, input=json.dumps(
             {"session_id": "session-12345", "turn_id": "t", "cwd": str(self.repo), "tool_name": "Bash", "tool_input": {"command": "agent task"}}))
         self.assertNotIn(CODEX, self.task(who="lead"))
+
+    def test_a_subagent_of_codex_is_known_by_its_session_file(self):
+        self.codex(trusted=True)
+        del self.env["AGENT_DOOR"]
+        own = "01a2c7e1-3389-7580-b72a-e1d9fbf607a4"
+        subprocess.run([AGENT, "harness", "guard"], env=self.env, cwd=self.repo, capture_output=True, text=True, input=json.dumps(
+            {"session_id": "parent-session", "turn_id": "t", "cwd": str(self.repo), "tool_name": "Bash", "tool_input": {"command": "agent task"},
+             "transcript_path": f"/nowhere/rollout-2026-01-01T00-00-00-{own}.jsonl"}))
+        self.env["CODEX_THREAD_ID"] = own
+        for _ in range(2):
+            self.assertNotIn(CODEX, self.task(who="lead"))
 
     def test_usage_that_cannot_be_read_for_a_day_is_told(self):
         self.write(".claude.json", "{}", self.home)

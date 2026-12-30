@@ -165,7 +165,7 @@ def _cmd_guard(args):
         bash = given.get("tool_name") == "Bash" and isinstance(what.get("command"), str)
         gitdir, slots = _found(given.get("session_id"), cwd, what["command"] if bash else "")
         if app != "agy":
-            _note_seen(given.get("session_id"), app)
+            _note_seen(said, app)
 
         if gitdir and _paused(gitdir, slots, given, cwd):
             if app == "claude":
@@ -355,14 +355,19 @@ def _note_blind(said, app):
         pass
 
 
-def _note_seen(session, app):
-    """For `problems.watch`: this app calls the guard, in this session too."""
+def _note_seen(said, app):
+    """For `problems.watch`: this app calls the guard, in this session too. A subagent of Codex has an ID of its own for its commands,
+    while the hook gets its parent's as the session: its own is at the end of the name of its session file."""
     try:
-        if not re.fullmatch(r"[\w-]{8,}", session or ""):
+        sessions = [said.get("session_id")]
+        if app == "codex" and (own := re.search(r"([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.jsonl$", said.get("transcript_path") or "")):
+            sessions.append(own[1])
+        if not (sessions := [each for each in sessions if re.fullmatch(r"[\w-]{8,}", each or "")]):
             return
         os.makedirs(_cache(), exist_ok=True)
-        with open(os.path.join(_cache(), "seen-" + session), "w"):
-            pass
+        for session in sessions:
+            with open(os.path.join(_cache(), "seen-" + session), "w"):
+                pass
         if os.path.exists(note := os.path.join(_cache(), "unseen-" + app)):
             os.unlink(note)
     except (OSError, TypeError):

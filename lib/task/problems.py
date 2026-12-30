@@ -86,7 +86,8 @@ def cache():
 
 def watch():
     """An agent's command that went through the guard runs in a room, and `agent task` in it reaches out through the door. Neither
-    that, nor did the guard ever see a command of this session: the app does not call it, whatever its settings say."""
+    that, nor did the guard ever see a command of this session: the app does not call it, whatever its settings say. Said the
+    second time only, as a false alarm is worse than a late one."""
     if "AGENT_ROOM" in os.environ or "AGENT_DOOR" in os.environ:
         return
     sessions = [(app, key) for app, variable in (("claude", "CLAUDE_CODE_SESSION_ID"), ("codex", "CODEX_THREAD_ID"))
@@ -97,7 +98,8 @@ def watch():
     with contextlib.suppress(OSError):
         if not (cache() / f"seen-{session}").exists():
             cache().mkdir(parents=True, exist_ok=True)
-            (cache() / f"unseen-{app}").touch()
+            missed = cache() / f"missed-{session}"
+            (cache() / f"unseen-{app}" if missed.exists() else missed).touch()
 
 
 def talked(repo, task):
@@ -155,7 +157,7 @@ def problems(state=None):
                               f"If you are signed in to {APPS[name]}, pass this on to whoever looks after the harness."))
     if refusing := titles.refused():
         found.append(("t3", "Threads are not named or cleared away", f"T3 Code {refusing} answers the harness otherwise than expected, so it no longer names the threads of its workers or clears them away. No work is harmed.",
-                      "Nothing to do but pass this on to whoever looks after the harness. It tries again by itself after the next update of T3 Code."))
+                      "Nothing to do but pass this on to whoever looks after the harness. It tries again by itself once a day."))
     if "AGENT_ROOM" not in os.environ and not closed.walls():  # Inside a room they are there, and no second one can be tried.
         found.append(("walls", "No walls around agents", "This computer cannot wall agents off, so their commands can reach your screen and the main copy of your projects.",
                       "Nothing to do but pass this on to whoever looks after the harness."))
