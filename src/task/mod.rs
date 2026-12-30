@@ -1,0 +1,476 @@
+//! `agent task`: get work done without supervision, in any language.
+//!
+//!   repo      the repository, its settings and the list of tasks
+//!   outlive   proofs that go on without the worker
+//!   usage     what each provider has left
+//!   copies    the workers' copies of the code and their branches
+//!   checks    the project's check and the proofs
+//!   landing   bringing finished work to main
+//!   worker, judge, manager    the commands of each role
+//!   setup, results            first use, and the page with pictures
+
+// Until all parts are joined, much here has no caller yet.
+#![allow(dead_code, unused_variables)]
+
+pub mod builder;
+pub mod checks;
+pub mod copies;
+pub mod judge;
+pub mod landing;
+pub mod manager;
+pub mod outlive;
+pub mod real;
+pub mod repo;
+pub mod results;
+pub mod setup;
+pub mod usage;
+pub mod worker;
+pub mod workflows;
+
+use serde_json::Value;
+use std::ffi::{OsStr, OsString};
+use std::fs::File;
+use std::io::{self, Write};
+use std::os::fd::{AsFd, AsRawFd, IntoRawFd, RawFd};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicI32, Ordering};
+
+use repo::Repo;
+
+pub const USAGE: &str = r#"agent task                                 what to do now. Always start here
+agent task add "WISH" ["WISH"...] --as KIND [--brief "MORE"] [--photo URL | --like PICTURE] [--proof "CMD"] [--before ID] [--steps] [--top] [--new]   in the user's words
+agent task as KIND ID... [--photo URL | --like PICTURE] [--flat] [--from STAGE]  how it is worked on and judged. Without a kind: the list of them
+agent task brief ID "GOAL, PARTS, NOW, GOOD, KEEP"   what the worker needs to do it in depth. The user's words stay as they are
+agent task start ID [--why "NEW APPROACH"] get a task and your own copy of the code
+agent task proof ID ["CMD"]                show how it is now. Run it after every change
+agent task done ID "WHAT CHANGED" [FILE...] [--others]   check it and put it on main
+agent task judge [ID yes|no "ISSUE"... --checked "WHAT YOU LOOKED AT" --worst "WEAKEST THING IN THE PICTURE"]
+agent task told [ID...]                    you told the user about it
+agent task stuck ID "WHY" [--ended]        give up this try. Your work is kept. --ended: its worker is gone
+agent task ask ID "QUESTION" [--only WHY]  the manager decides. --only: the user must: login, money, publish, delete, files
+agent task tell ID "USER'S WORDS"          an answer, a correction, or "still wrong"
+agent task after ID [OTHER...] [--needs "WHAT IT USES OF THEM, OR THE USER'S WORDS"]   offer it after those. Only with --needs does it wait for them. Without others: neither
+agent task drop ID "USER'S WORDS"          the user no longer wants it
+agent task pause "USER'S WORDS" | resume   start nothing new
+agent task goal ["USER'S WORDS" | --reached] what the user wants in the end. Work goes on until then
+agent task always ["USER'S WORDS" | --drop N] how the user always wants it done: models, limits, never this
+agent task feel PICTURE|FOLDER...          the user wants only its mood, so nobody gets it as something to match
+agent task wait                            ends when the builder has something for the manager. Run it in the background
+agent task show [ID]                       the list, or everything about one task
+agent task init [--shared] [--main BRANCH] set up this repository. --shared: all agents here have the same ID. --main: where work goes
+Use - as the words to read them from standard input."#;
+
+/// Whoever asks. Nothing else about them is read from this process: the daemon's own would be wrong.
+pub struct Caller {
+    pub folder: PathBuf,
+    pub env: Vec<(OsString, OsString)>,
+    /// Their process, for what depends on where it runs (its cgroup).
+    pub pid: i32,
+    /// `agent` itself, to start again.
+    pub program: PathBuf,
+    pub input: File,
+    pub output: File,
+    pub errors: File,
+}
+
+impl Caller {
+    /// For a process that has taken the caller's place: without a daemon, or a forked child of it.
+    pub fn own() -> io::Result<Caller> {
+        let file = |fd: std::os::fd::BorrowedFd| fd.try_clone_to_owned().map(File::from);
+        Ok(Caller {
+            folder: std::env::current_dir()?,
+            env: std::env::vars_os().collect(),
+            pid: std::process::id() as i32,
+            program: std::env::current_exe()?,
+            input: file(io::stdin().as_fd())?,
+            output: file(io::stdout().as_fd())?,
+            errors: file(io::stderr().as_fd())?,
+        })
+    }
+
+    pub fn var_os(&self, name: &str) -> Option<&OsStr> {
+        self.env.iter().find(|(key, _)| key == name).map(|(_, value)| value.as_os_str())
+    }
+
+    /// Empty when unset.
+    pub fn var(&self, name: &str) -> &str {
+        self.var_os(name).and_then(OsStr::to_str).unwrap_or("")
+    }
+
+    pub fn home(&self) -> PathBuf {
+        PathBuf::from(self.var_os("HOME").unwrap_or_default())
+    }
+
+    /// A name as the caller means it.
+    pub fn path(&self, name: impl AsRef<Path>) -> PathBuf {
+        self.folder.join(name)
+    }
+
+    /// A program started as the caller would start it.
+    pub fn command(&self, program: impl AsRef<OsStr>) -> std::process::Command {
+        let mut command = std::process::Command::new(program);
+        command.env_clear().envs(self.env.iter().map(|(name, value)| (name, value))).current_dir(&self.folder);
+        command
+    }
+
+    /// `print`. A caller that has gone is no fault.
+    pub fn say(&self, text: impl AsRef<str>) {
+        let _ = (&self.output).write_all(format!("{}\n", text.as_ref()).as_bytes());
+    }
+
+    /// `print(..., file=sys.stderr)`.
+    pub fn warn(&self, text: impl AsRef<str>) {
+        let _ = (&self.errors).write_all(format!("{}\n", text.as_ref()).as_bytes());
+    }
+}
+
+/// What a check wants done once the worker's copy is as it was before it.
+#[derive(Debug)]
+pub struct Later {
+    pub task: Value,
+    pub fault: String,
+    pub text: String,
+}
+
+#[derive(Debug)]
+pub enum Error {
+    /// A refusal. The text says what to do instead.
+    Stop(String),
+    Later(Box<Later>),
+    /// The computer refuses, or something unexpected.
+    Fault(String),
+    /// All is said: only end with this code (`sys.exit`).
+    Exit(i32),
+    /// Ended by this signal. See `stopped`.
+    Stopped(i32),
+}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+/// `raise Stop(text)` is `return stop(text)`.
+pub fn stop<T>(text: impl Into<String>) -> Result<T> {
+    Err(Error::Stop(text.into()))
+}
+
+impl From<io::Error> for Error {
+    fn from(why: io::Error) -> Error {
+        Error::Fault(why.to_string())
+    }
+}
+
+impl From<serde_json::Error> for Error {
+    fn from(why: serde_json::Error) -> Error {
+        Error::Fault(why.to_string())
+    }
+}
+
+/// The only place that turns a result into words and an exit code.
+pub fn report(caller: &Caller, result: Result<()>) -> i32 {
+    match result {
+        Ok(()) => 0,
+        Err(Error::Stop(why)) => {
+            caller.warn(format!("agent task: {why}"));
+            1
+        }
+        Err(Error::Later(why)) => {
+            caller.warn(format!("agent task: {}", why.text));
+            1
+        }
+        Err(Error::Fault(why)) => {
+            caller.warn(format!("agent task: {why}\nThe computer refuses this: no permission, or a full disk. Nothing you can fix with another command. Tell the user."));
+            1
+        }
+        Err(Error::Exit(code)) => code,
+        Err(Error::Stopped(number)) => {
+            caller.warn("agent task: stopped from outside. Your work is kept. Run `agent task` in your copy: it says whether the task is still yours.");
+            128 + number
+        }
+    }
+}
+
+// Rust runs no cleanup when a signal ends the process. So SIGTERM and SIGHUP are only noted here, and
+// whoever waits also polls `signal_fd`, then returns `stopped()?`, which cleans up on the way out.
+static SIGNAL: AtomicI32 = AtomicI32::new(0);
+static SIGNAL_PIPE: [AtomicI32; 2] = [AtomicI32::new(-1), AtomicI32::new(-1)];
+
+extern "C" fn signalled(number: libc::c_int) {
+    SIGNAL.store(number, Ordering::SeqCst);
+    unsafe { libc::write(SIGNAL_PIPE[1].load(Ordering::SeqCst), b"!".as_ptr().cast(), 1) };
+}
+
+fn catch_signals() -> io::Result<()> {
+    let (read, write) = io::pipe()?;
+    SIGNAL_PIPE[0].store(read.into_raw_fd(), Ordering::SeqCst);
+    SIGNAL_PIPE[1].store(write.as_raw_fd(), Ordering::SeqCst);
+    let _ = write.into_raw_fd();
+    for number in [libc::SIGTERM, libc::SIGHUP] {
+        unsafe {
+            let mut action: libc::sigaction = std::mem::zeroed();
+            action.sa_sigaction = signalled as extern "C" fn(libc::c_int) as usize;
+            libc::sigaction(number, &action, std::ptr::null_mut());
+        }
+    }
+    Ok(())
+}
+
+/// Readable once a signal asked to stop. Poll it beside what you wait for.
+pub fn signal_fd() -> RawFd {
+    SIGNAL_PIPE[0].load(Ordering::SeqCst)
+}
+
+pub fn stopped() -> Result<()> {
+    match SIGNAL.load(Ordering::SeqCst) {
+        0 => Ok(()),
+        number => Err(Error::Stopped(number)),
+    }
+}
+
+/// The words of one command. What was not given is empty.
+#[derive(Debug, Default)]
+pub struct Args {
+    pub name: String,
+    pub id: String,
+    pub ids: Vec<String>,
+    /// `add` takes many. Every other command at most one: `text()`.
+    pub words: Vec<String>,
+    pub kind: Option<String>,
+    pub like: Vec<String>,
+    pub photo: Vec<String>,
+    pub flat: bool,
+    pub brief: Option<String>,
+    pub proof: Option<String>,
+    pub before: Option<String>,
+    pub steps: bool,
+    pub top: bool,
+    pub new: bool,
+    /// `--from`
+    pub begin: Option<String>,
+    pub why: Option<String>,
+    pub command: Option<String>,
+    pub here: bool,
+    pub files: Vec<String>,
+    /// `done --others`
+    pub others: bool,
+    pub verdict: Option<String>,
+    pub issues: Vec<String>,
+    pub checked: Option<String>,
+    pub worst: Option<String>,
+    pub ended: bool,
+    pub only: String,
+    /// `after ID OTHER...`
+    pub after: Vec<String>,
+    pub needs: Option<String>,
+    pub key: String,
+    pub reached: bool,
+    pub drop: Option<i64>,
+    pub pictures: Vec<String>,
+    pub shared: bool,
+    pub main: Option<String>,
+}
+
+impl Args {
+    /// The one word of a command, or nothing.
+    pub fn text(&self) -> &str {
+        self.words.first().map_or("", String::as_str)
+    }
+
+    fn set(&mut self, name: &str, value: String) {
+        match name {
+            "id" => self.id = value,
+            "ids" => self.ids.push(value),
+            "words" => self.words.push(value),
+            "kind" => self.kind = Some(value),
+            "--as" => self.kind = Some(value),
+            "--like" => self.like.push(value),
+            "--photo" => self.photo.push(value),
+            "--flat" => self.flat = true,
+            "--brief" => self.brief = Some(value),
+            "--proof" => self.proof = Some(value),
+            "--before" => self.before = Some(value),
+            "--steps" => self.steps = true,
+            "--top" => self.top = true,
+            "--new" => self.new = true,
+            "--from" => self.begin = Some(value),
+            "--why" => self.why = Some(value),
+            "command" => self.command = Some(value),
+            "--here" => self.here = true,
+            "files" => self.files.push(value),
+            "--others" => self.others = true,
+            "verdict" => self.verdict = Some(value),
+            "issues" => self.issues.push(value),
+            "--checked" => self.checked = Some(value),
+            "--worst" => self.worst = Some(value),
+            "--ended" => self.ended = true,
+            "--only" => self.only = value,
+            "others" => self.after.push(value),
+            "--needs" => self.needs = Some(value),
+            "key" => self.key = value,
+            "--reached" => self.reached = true,
+            "pictures" => self.pictures.push(value),
+            "--shared" => self.shared = true,
+            "--main" => self.main = Some(value),
+            _ => {}
+        }
+    }
+}
+
+type Action = fn(&Repo, &Args) -> Result<()>;
+
+/// A word's name, followed by nothing (one), `?` (at most one), `*` (any) or `+` (at least one).
+/// An option's name, followed by nothing (one value), `!` (none) or `+` (values).
+struct Command(&'static str, Action, &'static [&'static str], &'static [&'static str]);
+
+const COMMANDS: &[Command] = &[
+    Command("add", manager::add, &["words+"], &["--as", "--like+", "--photo+", "--flat!", "--brief", "--proof", "--before", "--steps!", "--top!", "--new!"]),
+    Command("as", manager::choose, &["kind?", "ids*"], &["--like+", "--photo+", "--flat!", "--from"]),
+    Command("brief", manager::deepen, &["id", "words"], &[]),
+    Command("start", worker::start, &["id"], &["--why"]),
+    Command("proof", worker::proof, &["id", "command?"], &["--here!"]),
+    Command("done", worker::done, &["id", "words?", "files*"], &["--others!"]),
+    Command("judge", judge::judge, &["id?", "verdict?", "issues*"], &["--checked", "--worst"]),
+    Command("told", manager::told, &["ids*"], &[]),
+    Command("stuck", worker::stuck, &["id", "words"], &["--ended!"]),
+    Command("ask", worker::ask, &["id", "words"], &["--only"]),
+    Command("tell", manager::tell, &["id", "words"], &[]),
+    Command("after", manager::after, &["id", "others*"], &["--needs"]),
+    Command("drop", manager::drop, &["id", "words"], &[]),
+    Command("pause", manager::pause, &["words"], &[]),
+    Command("resume", manager::resume, &[], &[]),
+    Command("awake", manager::awake, &["key"], &[]),
+    Command("goal", manager::goal, &["words?"], &["--reached!"]),
+    Command("always", manager::always, &["words?"], &["--drop"]),
+    Command("feel", real::feel, &["pictures+"], &[]),
+    Command("build", builder::build, &[], &[]),
+    Command("daily", builder::daily, &[], &[]),
+    Command("wait", builder::wait, &[], &[]),
+    Command("show", manager::show, &["id?"], &[]),
+    Command("init", setup::init, &[], &["--shared!", "--main"]),
+];
+
+fn wrong(words: &[String], mut message: String) -> Error {
+    if message.contains("unrecognized") {
+        message.push_str(". Put all the words in one pair of quotes.");
+    }
+    let start = words.first().map(|name| format!("agent task {name}"));
+    let lines: Vec<&str> = USAGE.lines().filter(|line| start.as_deref().is_some_and(|start| line.starts_with(start))).collect();
+    Error::Stop(format!("{message}\n{}", if lines.is_empty() { USAGE.into() } else { lines.join("\n") }))
+}
+
+/// A dash and then a number, or with a space in it, is a word.
+fn is_option(word: &str) -> bool {
+    word.len() > 1 && word.starts_with('-') && !word.contains(' ') && word[1..].parse::<f64>().is_err()
+}
+
+fn parse(words: &[String]) -> Result<(Args, Action)> {
+    let mut args = Args::default();
+    let Some(name) = words.first() else { return Ok((args, manager::manage)) };
+    let Some(&Command(_, action, places, options)) = COMMANDS.iter().find(|command| command.0 == name) else {
+        let all: Vec<&str> = COMMANDS.iter().map(|command| command.0).collect();
+        return Err(wrong(words, format!("argument name: invalid choice: '{name}' (choose from {})", all.join(", "))));
+    };
+    args.name = name.clone();
+    let (mut given, mut unknown) = (Vec::new(), Vec::new());
+    let (mut at, mut only_words) = (1, false);
+    while at < words.len() {
+        let word = &words[at];
+        at += 1;
+        if only_words || !is_option(word) {
+            given.push(word.clone());
+            continue;
+        }
+        if word == "--" {
+            only_words = true;
+            continue;
+        }
+        let (flag, mut value) = match word.split_once('=') {
+            Some((flag, value)) => (flag, Some(value.to_string())),
+            None => (word.as_str(), None),
+        };
+        // The start of an option's name is enough, when only one starts so.
+        let bare = |option: &'static str| option.trim_end_matches(['!', '+']);
+        let fits: Vec<&'static str> = options.iter().copied().filter(|option| flag.starts_with("--") && bare(option).starts_with(flag)).collect();
+        let found = fits.iter().copied().find(|option| bare(option) == flag).or(match fits[..] {
+            [one] => Some(one),
+            _ => None,
+        });
+        let Some(option) = found else {
+            unknown.push(word.clone());
+            continue;
+        };
+        let name = bare(option);
+        if option.ends_with('!') {
+            if let Some(value) = value {
+                return Err(wrong(words, format!("argument {name}: ignored explicit argument '{value}'")));
+            }
+            args.set(name, String::new());
+            continue;
+        }
+        let many = option.ends_with('+');
+        let mut values: Vec<String> = value.take().into_iter().collect();
+        if values.is_empty() {
+            while at < words.len() && !is_option(&words[at]) && (many || values.is_empty()) {
+                values.push(words[at].clone());
+                at += 1;
+            }
+        }
+        if values.is_empty() {
+            return Err(wrong(words, format!("argument {name}: expected {}", if many { "at least one argument" } else { "one argument" })));
+        }
+        if name == "--drop" {
+            match values[0].trim().parse() {
+                Ok(number) => args.drop = Some(number),
+                Err(_) => return Err(wrong(words, format!("argument --drop: invalid int value: '{}'", values[0]))),
+            }
+            continue;
+        }
+        if name == "--only" && !repo::ONLY.iter().any(|(key, _)| *key == values[0]) {
+            let all: Vec<&str> = repo::ONLY.iter().map(|(key, _)| *key).collect();
+            return Err(wrong(words, format!("argument --only: invalid choice: '{}' (choose from {})", values[0], all.join(", "))));
+        }
+        if name == "--like" || name == "--photo" {
+            // The last one given counts.
+            if name == "--like" { args.like.clear() } else { args.photo.clear() }
+        }
+        for value in values {
+            args.set(name, value);
+        }
+    }
+    let needed = |place: &str| !place.ends_with(['?', '*']);
+    let mut rest = given.into_iter().peekable();
+    let mut missing = Vec::new();
+    for (index, place) in places.iter().enumerate() {
+        let name = place.trim_end_matches(['?', '*', '+']);
+        let later = places[index + 1..].iter().filter(|place| needed(place)).count();
+        let mut taken = 0;
+        while rest.len() > 0 && (taken == 0 && needed(place) || rest.len() > later && (taken == 0 || place.ends_with(['*', '+']))) {
+            args.set(name, rest.next().unwrap_or_default());
+            taken += 1;
+        }
+        if taken == 0 && needed(place) {
+            missing.push(name);
+        }
+    }
+    if !missing.is_empty() {
+        return Err(wrong(words, format!("the following arguments are required: {}", missing.join(", "))));
+    }
+    unknown.extend(rest);
+    if !unknown.is_empty() {
+        return Err(wrong(words, format!("unrecognized arguments: {}", unknown.join(" "))));
+    }
+    Ok((args, action))
+}
+
+/// `agent task WORDS`, for this caller.
+pub fn main(caller: &Caller, words: &[Vec<u8>]) -> i32 {
+    let words: Vec<String> = words.iter().map(|word| String::from_utf8_lossy(word).into_owned()).collect();
+    if matches!(words.first().map(String::as_str), Some("-h" | "--help" | "help")) {
+        caller.say(USAGE);
+        return 0;
+    }
+    let done = catch_signals().map_err(Error::from).and_then(|()| {
+        let (args, action) = parse(&words)?;
+        let repo = Repo::open(caller)?;
+        action(&repo, &args)
+    });
+    report(caller, done)
+}

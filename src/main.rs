@@ -5,6 +5,7 @@ mod daemon;
 mod io;
 mod lookup;
 mod sys;
+mod task;
 
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::process::CommandExt;
