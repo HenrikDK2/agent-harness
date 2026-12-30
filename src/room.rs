@@ -1156,6 +1156,8 @@ pub fn main(args: &[Vec<u8>]) -> i32 {
     match args.first().map(Vec::as_slice) {
         Some(b"run") => run(&args[1..]),
         Some(b"only") => only(&args[1..]),
+        // The old script asks again after `door` below said to run it here.
+        Some(b"door") => 125,
         _ => {
             eprintln!("usage: agent room run|only ...");
             2

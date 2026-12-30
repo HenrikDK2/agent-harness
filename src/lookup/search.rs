@@ -56,12 +56,15 @@ fn strip(hir: Hir) -> Result<Hir, String> {
     })
 }
 
+/// rg's words for a pattern that is not UTF-8.
+const NOT_TEXT: &str = "error parsing flag -e: value is not valid UTF-8";
+
 impl Matcher {
     /// The error is what rg says after "rg: ".
     pub fn new(patterns: &[Vec<u8>], fixed: bool, ignore_case: bool, word: bool) -> Result<Matcher, String> {
         let mut parts = Vec::new();
         for pattern in patterns {
-            let pattern = std::str::from_utf8(pattern).map_err(|why| not_text(pattern, why.valid_up_to()))?;
+            let pattern = std::str::from_utf8(pattern).map_err(|_| NOT_TEXT)?;
             if pattern.contains('\n') {
                 return Err(NEWLINE.into());
             }
@@ -84,12 +87,6 @@ impl Matcher {
     pub fn may_match(&self, filter: &Filter) -> bool {
         holds(filter, &self.need)
     }
-}
-
-/// rg's words for a pattern that is not UTF-8.
-fn not_text(pattern: &[u8], at: usize) -> String {
-    let shown: String = pattern.iter().map(|&c| if c.is_ascii_graphic() || c == b' ' { (c as char).to_string() } else { format!("\\x{c:02X}") }).collect();
-    format!("found invalid UTF-8 in pattern at byte offset {at}: {shown} (disable Unicode mode and use hex escape sequences to match arbitrary bytes in a pattern, e.g., '(?-u)\\xFF')")
 }
 
 fn need(hir: &Hir) -> Need {

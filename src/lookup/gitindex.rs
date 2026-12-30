@@ -53,7 +53,6 @@ pub fn entries(data: &[u8], mut each: impl FnMut(Entry)) {
             return;
         }
         let flags = u16::from_be_bytes([data[at + 60], data[at + 61]]);
-        let mode = number(data, at + 24);
         let mut id = [0; 20];
         id.copy_from_slice(&data[at + 40..at + 60]);
         let (seconds, nanos, ino, size) = (number(data, at + 8), number(data, at + 12), number(data, at + 20), number(data, at + 36));
@@ -82,9 +81,8 @@ pub fn entries(data: &[u8], mut each: impl FnMut(Entry)) {
             before.extend_from_slice(name);
             at = start + (at - start - 1) / 8 * 8 + 8;
         }
-        if mode & 0o170000 == 0o100000 {
-            each(Entry { path: &before, id, size, mtime: (seconds, nanos), ino });
-        }
+        // Links and submodules too, as `git ls-files` lists them.
+        each(Entry { path: &before, id, size, mtime: (seconds, nanos), ino });
     }
 }
 
