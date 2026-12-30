@@ -104,7 +104,7 @@ def commit_copy(repo, task, path, message):
         raise Stop("Still in conflict: " + ", ".join(both) + ". Edit both versions into one, then run `done` again.")
     # Without marks: one side deleted it, or it is still as git left it, such as a picture. Also from a merge or revert of the worker's own.
     version = lambda side, name: git("rev-parse", "-q", "--verify", f":{side}:{name}", cwd=path, fine=True).stdout.strip()
-    if undecided := [name for name in open_conflicts if not version(3, name) or blobs(path, [name])[name][1] in ("", version(2, name))]:
+    if undecided := [name for name in open_conflicts if not version(2, name) or not version(3, name) or blobs(path, [name])[name][1] in ("", version(2, name))]:
         raise Stop(pick(path, undecided) + "\nThen run the same `done` again.")
     staged = set(names("diff", "--cached", "--name-only", cwd=path))
     git("add", "-A", "--sparse", cwd=path)

@@ -2845,6 +2845,50 @@ exec {shutil.which("git")} "$@"
         self.assertIn("Task 1 is dropped", said)
         self.assertEqual(self.one()["state"], "dropped")
 
+    # ---- found by the twenty-fourth review
+
+    def test_a_deletion_that_nobody_decided(self):
+        self.task("add", "Take b.txt out", "Another unrelated wish")
+        slot = self.begin()
+        self.git("rm", "-q", "b.txt", cwd=slot)
+        self.finish(2, "w2", "new\n", file="b.txt")
+        for _ in range(2):
+            self.assertIn("so choose", self.task("done", "1", "x", cwd=slot, who="w1", code=1))
+        self.git("rm", "-q", "b.txt", cwd=slot)
+        self.task("done", "1", "x", cwd=slot, who="w1")
+        self.assertFalse((self.repo / "b.txt").exists())
+
+    def test_a_first_check_in_a_script_of_its_own(self):
+        self.config("workers = 2\n")
+        self.task("add", "Change a")
+        self.finish()
+        self.task()
+        self.assertIn("no check", self.one(2)["words"][0])
+        slot = self.begin(2, "w2")
+        self.write("ci/check.sh", ". ci/part.sh\n", slot)
+        self.write("ci/part.sh", "echo FAILED test_old; exit 1\n", slot)
+        self.write(".agent.toml", 'check = "sh ci/check.sh"\n', slot)
+        self.assertIn("did not show that it works", self.task("done", "2", "x", cwd=slot, who="w2"))
+
+    def test_summaries_that_tell_of_more_than_failures(self):
+        self.assertEqual(self.python(
+            "from checks import added, problems\n"
+            "for old, new in (('1 failed, 3 passed', '1 failed, 3 passed, 2 xfailed'), ('9 passed, 1 failed', '9 passed (1 slow, 2 leaky), 1 failed'),\n"
+            "                 ('1 failed | 5 passed (6)', '1 failed | 5 passed | 2 expected fail (8)'), ('Tests: 3, Failures: 1.', 'Tests: 4, Failures: 1, Skipped: 1.'),\n"
+            "                 ('', 'test a::error_case ... ignored')):\n"
+            "    print(added(problems(new, '/x'), problems(old, '/x')))"), "[]\n" * 5)
+
+    def test_a_judge_with_the_same_id_finds_the_way_out(self):
+        self.task("add", "Change a")
+        self.finish(1, "m")
+        self.verdict(1, "yes", who="m", code=1)
+        said = self.task(who="m")
+        self.assertNotIn("is looking at", said)
+        self.assertIn("agent task init --shared", said)
+        self.task("init", "--shared", who="m")
+        self.assertNotIn("same ID", self.task(who="m"))
+        self.verdict(1, "yes", who="m")
+
     def test_names_of_tests_are_no_problems(self):
         self.assertEqual(self.python(
             "from checks import problems\n"

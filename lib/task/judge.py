@@ -40,6 +40,7 @@ def verdict(repo, args):
         refused = repo.worker_slot or me(book) and me(book) in [each["who"] for each in task["tries"]]
         if refused:
             event(book, "judge refused", task=task["id"])
+            task.pop("looked", None)  # Nobody is judging it now.
         else:
             answer(repo, book, task, args)
         left = sum(each["state"] == "judging" for each in book["tasks"])

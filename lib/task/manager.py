@@ -274,8 +274,9 @@ def next_steps(repo, book):
                               + "\n        " + " ".join([*(task["after"] or {}).get("pictures", []), f"agent task show {task['id']}"]) for task in fresh)
                   + '\n     Not what they asked: agent task tell ID "The manager, not the user, says: ...".  Right: tell them, then agent task told ID...']
     refused = [(find(book, each["task"]), each["at"]) for each in book["events"] if each["kind"] == "judge refused"]
-    if any(task["state"] == "judging" and at > task["tries"][-1]["at"] for task, at in refused):
-        steps += ["The judge had the same ID as the worker. Start the judge as a new chat. Cannot? Then tell the user that this waits for a judge."]
+    if not book.get("shared") and any(task["state"] == "judging" and at > task["tries"][-1]["at"] for task, at in refused):
+        steps += ["The judge had the same ID as the worker, so it was refused. Did another agent do the work? Then all of you share one ID. Say so once, "
+                  "and send the judge again: agent task init --shared\n     Did that judge do the work itself? Then let another agent judge."]
     if by("asking"):
         steps += ["Ask the user all of these in one message, then: agent task tell ID \"ANSWER\"\n"
                   + "\n".join(f"     {task['id']}: {task['question']}" + (f"\n{either(task)}" if task.get("about") else "") for task in by("asking"))]

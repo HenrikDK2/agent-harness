@@ -27,17 +27,18 @@ PROBLEM = re.compile(r"error|fail|panic|warning|exception|not ok|traceback|fatal
                      r"segmentation|core dumped|\bsig(?:segv|abrt|bus|ill|fpe|kill)\b|exit success|^(?: *--> *)?[^\s:]+\.\w+:\d|^/\S+\.\w+$", re.I)
 BAD = r"(?:errors?|warnings?|problems?|fail\w*)"
 LABEL = r"(?<!\bexpected )\b(?:errors|warnings|problems|failures|failed|fail)(?::? +|=)"
-BAD_COUNT = re.compile(rf"\b(?P<one>\d+) (?:\w+ )?{BAD}\b|{LABEL}(?P<other>\d+)\b", re.I)
+BAD_COUNT = re.compile(rf"\b(?P<one>\d+) (?!expected )(?:\w+ )?{BAD}\b|{LABEL}(?P<other>\d+)\b", re.I)
 TALLY = re.compile(rf"[,;|]? *(?:# (?:\w+ )?{BAD}\b|{LABEL}#)", re.I)  # `2 failed, 1 error` becomes `1 failed` when some are fixed.
 # What differs between two runs of the same code: times, folders, addresses, and every number that stands alone.
 # A number in a name stays, as in case_1, E0308 or test_add[2-3].
 VARIES = re.compile(r"(?<=/nix/store/)[0-9a-z]{32}|\d{4}-\d\d-\d\d[T ]\d\d:\d\d(?::\d\d)?\S*|(?:/tmp|/var/folders)/[^\s:'\"]+|0x[0-9a-f]+|"
                     r"(?:< ?)?\b(?:\d+(?:\.\d+)? ?(?:h|m|min|minutes?|s|secs?|seconds?|ms|[µun]s)\b ?)+(?:\(\d+:\d\d:\d\d\) ?)?|\[gw\d+\]", re.I)
 NUMBER = re.compile(r"\w\[[^\]]*\]|\b\d+(?:\.\d+)?\b")
-GOOD = re.compile(r"[,;|]? *# (?:pass(?:ed|ing)?|skipped|ignored|pending|todo|deselected|total)\b|[,;|]? *\b(?:skipped|expected failures)=#|"
+GOOD = re.compile(r"[,;|]? *# (?:pass(?:ed|ing)?|skipped|ignored|pending|todo|deselected|total|xfailed|xpassed|expected fail)\b|"
+                  r"[,;|]? *\b(?:(?:skipped|expected failures)=|(?:Skipped|Incomplete|Risky): )#| *\((?:(?:, )?# (?:slow|leaky|flaky))+\)|"
                   r"^There w(?:as|ere) | \((?:run `cargo |# duplicate).*\)$", re.I)  # The first test that passes adds this.
 # Success, and the progress of a build. The name in such a line may well be `returns_error`.
-FINE = re.compile(r"^(?!.*FAIL).*\bPASSED\b|\.\.\. ok(?: \(\d[^)]*\))?$|^\[ +(?:RUN|OK) +\]|^\[ *\d+(?:%|/\d+) ?\] (?:Building|Linking|Built|Generating|Compiling) |^>>> |^\s*(?:✓|✔|√|▶|ok\b|PASS\b|Passed\b|Start +\d+: |=== (?:RUN|PAUSE|CONT|NAME)|--- PASS)|Passed +[\d.]+ sec| OK +[\d.]+ ?s\b|' passed \(|"
+FINE = re.compile(r"^(?!.*FAIL).*\bPASSED\b|\.\.\. (?:ok(?: \(\d[^)]*\))?$|ignored\b)|^\[ +(?:RUN|OK) +\]|^\[ *\d+(?:%|/\d+) ?\] (?:Building|Linking|Built|Generating|Compiling) |^>>> |^\s*(?:✓|✔|√|▶|ok\b|PASS\b|Passed\b|Start +\d+: |=== (?:RUN|PAUSE|CONT|NAME)|--- PASS)|Passed +[\d.]+ sec| OK +[\d.]+ ?s\b|' passed \(|"
                   r"^warning: build failed, waiting for other jobs|^\s*Cancell?ing due to test failure|^A worker process has failed to exit gracefully|"
                   r"^\s*# Subtest: |^test\w* \([\w.]+\)$|"  # Only names of tests, before they ran.
                   r"Failures: 0, Errors: 0\b|^\S+\.py [.FEsxX]+ *(?:\[.*\])?$|^\s*(?:Compiling|Checking|Download(?:ing|ed)) \S+ v\d|"
@@ -234,6 +235,13 @@ def check(repo, task, files, cwd, base):
             return None
         clean = repo.slots / "base"
         copies.prepare(repo, clean, base, keep=False)
+        if repair:  # The script of a new check is not on main yet, nor what lies beside it.
+            words = [word.removeprefix("./") for word in re.split(r"[\s;&|'\"]+", config["check"])]
+            beside = {os.path.dirname(word) for word in words if word in files} - {""}
+            for name in [name for name in files if name in words or os.path.dirname(name) in beside]:
+                if (cwd / name).is_file():
+                    (clean / name).parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy(cwd / name, clean / name)
         print("agent task: the check failed. Checking whether main fails the same way", file=sys.stderr)
 
         def on_main(again):
