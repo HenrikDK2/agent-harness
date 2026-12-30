@@ -528,7 +528,7 @@ def manage(repo, args):
         if own:
             own["read"] = len(own["words"])
         if own or repo.worker_slot:
-            print(brief(repo, book, own) if own else "Your task is finished or was given back. Report and stop.")
+            print(brief(repo, book, own) if own else "Your task is finished or was given back. Stop.")
             if own and not repo.worker_slot:
                 print("\nYou did not start this task, but a helper of yours did? Then all of you share one ID. Say so once: agent task init --shared")
             return
@@ -642,10 +642,10 @@ def next_steps(repo, book, known):
                   f"     Read why: agent task show {task['id']}\n     Then add what is missing as smaller tasks: agent task add \"PART\" --as KIND --before {task['id']}\n"
                   f"     Or change what is wanted, within the user's words: agent task brief {task['id']}"]
     if starting:
-        steps += ["Start a new worker for each task. Its whole message: `Do what this prints: ...`\n"
+        steps += ["Start a new worker for each task. Its whole message: `Do what this prints: ...` Workers and judges only run commands: pass on results, never their words.\n"
                   "     " + (f"On {right}, others are refused. Left of the week: {usage.told(known)}. " if (right := usage.best(known)) else "")
-                  + "Choose model and effort by how hard this one task is, never by its kind: the cheapest that can do it. Deleting, moving, running, a simple edit: the cheapest, low effort. "
-                  "Normal code: one step up. It failed? First remove the cause: no brief, blocked, too large. Opus and Astra are refused until a middle model failed for real.\n" + "\n".join(start_line(task, folder) for task in starting)
+                  + "Choose model and effort by how hard this one task is, never by its kind. Deleting, moving, running, a simple edit: the cheapest, low effort. "
+                  "Normal code: one step up. It failed? First remove the cause. Opus and Astra are refused until a middle model failed for real.\n" + "\n".join(start_line(task, folder) for task in starting)
                   + (f"\n     {more} more wait for a free place." if more else "")
                   + ("\n     Start them yourself. A large system without small tasks? Then let a lead split it: an agent that adds the tasks and ends. None stays to pass "
                      "messages on, as that can cost more than the work, and two agents never start workers from the same list." if repo.config["workers"] > 6 else "")

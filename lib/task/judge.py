@@ -24,9 +24,10 @@ def judge(repo, args):
         for task in waiting:
             task.update(looked=len(task["tries"]), looked_by=me(book))
     if not waiting:
-        print("Nothing to judge. Report your verdicts to the manager, if you gave any, and stop.")
+        print("Nothing to judge. Stop.")
         return
-    print("You are the judge. Trust pictures, output and the running result, never the report. Judge only what is listed.\n")
+    print("You are the judge. Trust pictures, output and the running result, never the report. Judge only what is listed.")
+    print("Write nothing but your commands: what has to be said goes into the list of your `judge` command, and your last message is one short line at most.\n")
     if book.get("always"):
         print("The user wants this in ALL work here. Work that goes against it is a no. What is only about managers, models or reports is not for you:\n" + "\n".join(f"  - {each}" for each in book["always"]) + "\n")
     if not git("cat-file", "-e", f"{repo.main}:{PAGE}", fine=True).returncode:
@@ -75,9 +76,9 @@ def verdict(repo, args):
         left = sum(each["state"] == "judging" and not agreed(book, each) and (each.get("looked") != len(each["tries"]) or each.get("looked_by") == me(book)) for each in book["tasks"])
     start_builder(repo)  # What was only waiting for this yes.
     if refused:
-        raise Stop("Someone who worked on it, or who said yes already, cannot judge it. Report that to the manager and stop.")
+        raise Stop("Someone who worked on it, or who said yes already, cannot judge it. Say that in one line and stop.")
     print(f"Task {task['id']}: {args.verdict}. " + (f"{left} still to judge. Not seen yet? agent task judge" if left else
-          "None left. Report your verdicts to the manager and stop."))
+          "None left. Stop."))
 
 
 def seen(task):
