@@ -1,0 +1,4 @@
+# The shipped program is not position independent: nothing to relocate at every start, so fewer pages of its own.
+# This gives up a random load address for the code; the stack, heap and libraries' mappings stay random.
+[target.'cfg(target_env = "musl")']
+rustflags = ["-C", "relocation-model=static"]
