@@ -208,6 +208,28 @@ pub fn problems(text: &str, cwd: &Path) -> Value {
     Value::Object(found)
 }
 
+/// Whether a line names one of these files of the work at `cwd`: in full, or by the end of its path, as a tool prints it
+/// from a folder further in. The end of another file's longer path is not enough: every package has its own `lib.rs`.
+pub(super) fn names_any(line: &str, files: &[String], cwd: &Path) -> bool {
+    let line = line.replace(&*cwd.to_string_lossy(), "");
+    let found = line.split(|c: char| !(c.is_alphanumeric() || "/._-+@".contains(c))).any(|word| {
+        let word = word.trim_start_matches("./").trim_start_matches('/').trim_end_matches('.');
+        !word.is_empty() && files.iter().any(|file| file.strip_suffix(word).is_some_and(|before| before.is_empty() || before.ends_with('/')))
+    });
+    found
+}
+
+/// The problems of one run that another of the same work has too, as often as both do.
+pub(super) fn shared(one: &Value, other: &Value) -> Value {
+    let less = |a: &Value, b: &Value| a.as_i64().unwrap_or(0).min(b.as_i64().unwrap_or(0));
+    let both = one.as_object().into_iter().flatten().filter_map(|(key, entry)| {
+        let same = other.get(key)?;
+        let kinds: Map<String, Value> = entry[1].as_object()?.iter().map(|(kind, count)| (kind.clone(), less(count, &same[1][kind.as_str()]).into())).collect();
+        Some((key.clone(), json!([less(&entry[0], &same[0]), kinds, entry[2]])))
+    });
+    Value::Object(both.collect())
+}
+
 /// The problems in ours that theirs does not have, or has fewer of.
 pub(super) fn added(ours: &Value, theirs: &Value) -> Vec<String> {
     let mut new = Vec::new();
