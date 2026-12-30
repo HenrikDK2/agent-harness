@@ -122,7 +122,7 @@ class Kinds(TaskCase):
         self.assertIn("only the `outline:`", self.verdict(1, "no", "surface: too shiny", "outline: the head is too big", code=1))
         self.assertIn("three largest", self.verdict(1, "no", *(f"outline: {part}" for part in ("head", "hip", "arms", "legs")), code=1))
         self.verdict(1, "no", "outline: the head is a fifth too wide")
-        self.assertIn("Send it to that one", self.task())
+        self.assertIn("failed 1 time: start a NEW worker, same model, effort high.", self.task())  # A step up, so not the same one again.
         self.draw(1, "better\n")
         self.assertIn("only the outline yet", self.verdict(1, "no", "part: the nose is flat", code=1))
         self.verdict(1, "yes")

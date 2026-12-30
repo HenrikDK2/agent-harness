@@ -1,0 +1,149 @@
+"""A task that keeps failing climbs: effort high, then xhigh, then stronger models, until nothing stronger is there."""
+
+import time
+
+from task_case import BRIEF, TaskCase
+
+MIDDLE = "claude-sonnet-9"
+NEXT = "claude-opus-9"
+
+
+class ClimbTests(TaskCase):
+    def setUp(self):
+        super().setUp()
+        for name in ("CLAUDE_EFFORT", "AGENT_ID", "AGENT_MODEL"):
+            self.env.pop(name, None)
+        self.task("add", "Change a", "--as", "fix")
+        self.task(who="lead")
+
+    def start(self, who, model="", effort="", key=1, code=0):
+        """`start` by a worker whose app says this much about it."""
+        before = dict(self.env)
+        if model:
+            self.write(f".claude/projects/app/{who}-0000000000.jsonl", f'{{"message":{{"model":"{model}"}}}}\n', self.repo.parent)
+            self.env["CLAUDE_CODE_SESSION_ID"] = f"{who}-0000000000"
+        if effort:
+            self.env["CLAUDE_EFFORT"] = effort
+        said = self.task("start", str(key), "--why", "another way", who=who, code=code)
+        self.env = before
+        return said
+
+    def refused(self, who, model="", effort="", issue="a.txt says the wrong thing"):
+        """One try that the judge refuses."""
+        self.start(who, model, effort)
+        slot = self.env_cache() / str(self.one()["slot"])
+        self.write("a.txt", f"by {who}\n", slot)
+        self.task("done", "1", "Change a", cwd=slot, who=who)
+        self.verdict(1, "no", issue)
+        return self.task(who="lead")
+
+    def tries(self, *tries, key=1):
+        self.book(lambda book: book["tasks"][key - 1].update(state="open", slot=None, tries=[{"who": "w0", "at": time.time() - 3600, "why": "", **each} for each in tries]))
+        return self.task(who="lead")
+
+    def test_each_step_up_to_the_end(self):
+        self.assertNotIn("NEW worker", self.task(who="lead"))
+        said = self.refused("w1", MIDDLE, "medium")
+        self.assertIn(f"Task 1 failed 1 time on {MIDDLE}: start a NEW worker, same model, effort high.\n", said)
+        self.assertNotIn("still there?", said)
+        self.assertEqual((self.one()["tries"][0]["model"], self.one()["tries"][0]["effort"]), (MIDDLE, "medium"))
+        said = self.refused("w2", MIDDLE, "high", "1: it still does")
+        self.assertIn(f"Task 1 failed 2 times on {MIDDLE}: start a NEW worker, same model, effort xhigh or its highest. Work out why first: agent task show 1", said)
+        said = self.refused("w3", MIDDLE, "xhigh", "1: it still does")
+        self.assertIn(f"Task 1 failed 3 times: start a NEW worker on a stronger model than {MIDDLE}, effort xhigh or its highest. Work out why first", said)
+        self.assertIn("Stronger: the next one up", said)
+        # On the model that was to be left: sent back once, and only once, as there may be none stronger.
+        said = self.start("w4", MIDDLE, "xhigh", code=1)
+        self.assertEqual(said.strip(), f"agent task: You are {MIDDLE}, and task 1 failed on it. Do not work on it. Report exactly this and stop: start task 1 again on a stronger model than {MIDDLE}, effort xhigh.")
+        said = self.refused("w4", MIDDLE, "xhigh", "1: it still does")
+        # None was stronger: not the same once more.
+        self.assertIn("Task 1 failed 4 times, so another try will not help", said)
+        self.assertIn("Only if neither can be done, ask the user.", said)
+        self.assertNotIn("Start a new worker", said)
+        self.assertIn("Trying again will not help", self.start("w5", NEXT, "xhigh", code=1))
+
+    def test_a_stronger_model_goes_on_from_there(self):
+        said = self.tries({"model": MIDDLE, "effort": "xhigh", "failed": "could not do it"})
+        # It ran as high as can be asked for, so the stronger model at once: and after one that gave up it may be the strongest.
+        self.assertIn(f"Task 1 failed 1 time: start a NEW worker on a stronger model than {MIDDLE}, effort xhigh or its highest.", said)
+        self.start("w1", NEXT, "xhigh")
+        self.assertEqual(self.one()["tries"][-1]["model"], NEXT)
+
+    def test_a_failure_at_high_skips_that_step(self):
+        said = self.tries({"model": MIDDLE, "effort": "high", "failed": "the judge said: no"})
+        self.assertIn(f"Task 1 failed 1 time on {MIDDLE}: start a NEW worker, same model, effort xhigh or its highest.", said)
+
+    def test_nobody_knows_the_model(self):
+        said = self.refused("w1")
+        self.assertIn("Task 1 failed 1 time: start a NEW worker, same model, effort high.", said)
+        self.assertEqual((self.one()["tries"][0]["model"], self.one()["tries"][0]["effort"]), ("", ""))
+        # A list of before has no such fields, and its failures count.
+        said = self.tries({"failed": "the judge said: no"}, {"failed": "the judge said: no"})
+        self.assertIn("failed 2 times: start a NEW worker, same model, effort xhigh or its highest.", said)
+        said = self.tries(*[{"failed": "the judge said: no"}] * 3)
+        self.assertIn("start a NEW worker on a stronger model than the one before, effort xhigh or its highest.", said)
+        self.start("w2", MIDDLE)  # Nobody knows that it is the one, so it is not held up.
+        said = self.tries(*[{"failed": "the judge said: no"}] * 4)
+        self.assertIn("another try will not help", said)
+        # Where each was another model, only the eighth is the end.
+        said = self.tries(*[{"model": f"claude-{each}-9", "failed": "the judge said: no"} for each in range(7)])
+        self.assertIn("start a NEW worker on a stronger model than claude-6-9", said)
+        said = self.tries(*[{"model": f"claude-{each}-9", "failed": "the judge said: no"} for each in range(8)])
+        self.assertIn("another try will not help", said)
+
+    def test_what_is_no_failure(self):
+        said = self.tries({"ended": "went silent"}, {"ended": "stopped"}, {"failed": "the user said: more of it"},
+                          {"failed": "error: check.sh", "sent_back": True}, {"ended": "Waits for the tool of task 9."})
+        self.assertNotIn("NEW worker", said)
+        said = self.tries({"failed": "the user said: more of it"}, {"model": MIDDLE, "failed": "I could not do it"})
+        self.assertIn(f"Task 1 failed 1 time on {MIDDLE}: start a NEW worker, same model, effort high.", said)
+        # Work that is sent back again and again still ends.
+        said = self.tries(*[{"failed": "error: check.sh", "sent_back": True}] * 4)
+        self.assertIn("another try will not help", said)
+
+    def test_the_next_tool_begins_a_step_higher(self):
+        missing = "TOOL MISSING: it must draw the thing, hand drawing was tried, it cost an hour"
+        self.start("w1", MIDDLE, "medium")
+        self.task("stuck", "1", missing, who="w1")
+        said = self.task(who="lead")
+        self.assertNotIn("NEW worker", said)  # The waiting task did not fail, and the first tool is the manager's choice.
+
+        def made(book):
+            tool = next(task for task in book["tasks"] if task["id"] == 2)
+            tool.update(state="accepted", told=True, tries=[{"who": "w2", "at": time.time(), "why": "", "model": MIDDLE, "effort": "high"}])
+        self.book(made)
+        self.start("w3", MIDDLE, "medium")
+        self.task("stuck", "1", missing, who="w3")
+        self.task("brief", "3", BRIEF)
+        said = self.task(who="lead")
+        self.assertIn(f"Task 3 had a tool made that fell short on {MIDDLE}: start a NEW worker, same model, effort xhigh or its highest.", said)
+        self.assertNotIn("Task 1 failed", said)
+
+        def made_again(book):
+            tool = next(task for task in book["tasks"] if task["id"] == 3)
+            tool.update(state="accepted", told=True, tries=[{"who": "w4", "at": time.time(), "why": "", "model": MIDDLE, "effort": "xhigh"}])
+        self.book(made_again)
+        self.start("w5", MIDDLE, "medium")
+        self.task("stuck", "1", missing, who="w5")
+        self.task("brief", "4", BRIEF)
+        self.assertIn(f"Task 4 had a tool made that fell short: start a NEW worker on a stronger model than {MIDDLE}, effort xhigh or its highest.", self.task(who="lead"))
+        # None stronger was taken, and that tool fell short too: the circle ends.
+        self.book(lambda book: next(task for task in book["tasks"] if task["id"] == 4).update(state="accepted", told=True, tries=[{"who": "w6", "at": time.time(), "why": "", "model": MIDDLE, "effort": "xhigh"}]))
+        self.start("w7", MIDDLE, "medium")
+        self.task("stuck", "1", missing, who="w7")
+        self.task("brief", "5", BRIEF)
+        self.assertIn("Task 5 follows tools that fell short, so another try will not help", self.task(who="lead"))
+        self.assertIn("Trying again will not help", self.start("w8", NEXT, "xhigh", key=5, code=1))
+
+    def test_codex_and_antigravity_say_it_their_way(self):
+        session = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0"
+        turn = '{"type":"turn_context","payload":{"model":"gpt-9","collaboration_mode":{"settings":{"reasoning_effort":"low"}},"effort":"%s"}}\n'
+        self.write(f".codex/sessions/2026/12/30/rollout-{session}.jsonl", turn % "medium" + turn % "high", self.repo.parent)
+        self.env["CODEX_THREAD_ID"] = session
+        self.task("start", "1", who="w1")
+        self.assertEqual((self.one()["tries"][0]["model"], self.one()["tries"][0]["effort"]), ("gpt-9", "high"))
+        del self.env["CODEX_THREAD_ID"]
+        self.task("add", "Change b", "--as", "fix")
+        self.env["AGENT_MODEL"] = "gemini-9-flash-medium"
+        self.task("start", "2", who="w2")
+        self.assertEqual((self.one(2)["tries"][0]["model"], self.one(2)["tries"][0]["effort"]), ("gemini-9-flash", "medium"))

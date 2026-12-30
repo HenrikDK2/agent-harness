@@ -10,6 +10,8 @@ pub mod command;
 pub(crate) mod add;
 #[path = "work/brief.rs"]
 pub(crate) mod brief;
+#[path = "work/climb.rs"]
+pub(crate) mod climb;
 #[path = "work/claim.rs"]
 pub(crate) mod claim;
 #[path = "list/control.rs"]

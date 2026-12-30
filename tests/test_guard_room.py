@@ -97,6 +97,12 @@ class Guarded(TaskCase):
         said = self.guard({"rootConversationId": "r", "toolCall": {"name": "run_command", "args": {"CommandLine": "true", "Cwd": str(self.repo)}}})
         self.assertIn(" room run ", self.added(said))
 
+    def test_antigravity_hands_its_model_on_to_the_command(self):
+        # Its session keeps no file that the harness reads, so the hook's word is all there is.
+        said = lambda model: self.added(self.guard({"rootConversationId": "r", "modelName": model, "toolCall": {"name": "run_command", "args": {"CommandLine": "true", "Cwd": str(self.repo)}}}))
+        self.assertIn("AGENT_MODEL=gemini-9-flash-medium ", said("gemini-9-flash-medium"))
+        self.assertNotIn("AGENT_MODEL", said("a b; touch x"))
+
     def test_another_folder_does_not_take_the_walls_away(self):
         away = self.tmp.name
         walled = lambda command, session, cwd=away: " room run " in self.claude(command, cwd=cwd, session_id=session).stdout
