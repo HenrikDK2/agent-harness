@@ -142,5 +142,79 @@ class Daemon(unittest.TestCase):
         self.assertGone(daemon)
 
 
+class Remembered(unittest.TestCase):
+    """What the daemon remembers of a project is never older than the disk."""
+
+    setUp = Daemon.setUp
+    daemon = Daemon.daemon
+
+    def run_in(self, folder, *words, **env):
+        run = subprocess.run([AGENT, *words], cwd=folder, env={**self.env, **env}, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=30)
+        return run.stdout
+
+    def found(self):
+        """Each file and line that has the word, and the files listed."""
+        return self.run_in(self.folder, "find", "needle"), self.run_in(self.folder, "files")
+
+    def check(self, *names, word=True):
+        said, listed = self.found()
+        self.assertEqual(sorted(line[2:] for line in said.splitlines() if line.startswith("@ ")), sorted(f"./{name}" for name in names), said)
+        for name in names:
+            self.assertIn(f"./{name}\n", listed)
+
+    def test_each_change_is_seen_by_the_next_call(self):
+        put = lambda name, text: (self.folder / name).parent.mkdir(parents=True, exist_ok=True) or (self.folder / name).write_text(text)
+        put("sub/deep/one.txt", "needle\n")
+        put("two.txt", "nothing\n")
+        for n in range(100):  # Enough that filters are made and used.
+            put(f"many/{n}.txt", f"file {n}\n")
+        subprocess.run(["git", "add", "-A"], cwd=self.folder, env=self.env, check=True)
+        self.check("sub/deep/one.txt")
+        self.check("sub/deep/one.txt")
+        self.daemon()
+        put("two.txt", "a needle\n")  # Written over.
+        self.check("sub/deep/one.txt", "two.txt")
+        with (self.folder / "many/7.txt").open("a") as file:  # Still open while it is searched.
+            file.write("needle\n")
+            file.flush()
+            self.check("sub/deep/one.txt", "two.txt", "many/7.txt")
+        put("new/er/three.txt", "needle\n")  # New folders.
+        self.check("sub/deep/one.txt", "two.txt", "many/7.txt", "new/er/three.txt")
+        (self.folder / "two.txt").unlink()
+        self.check("sub/deep/one.txt", "many/7.txt", "new/er/three.txt")
+        (self.folder / "sub").rename(self.folder / "moved")
+        self.check("moved/deep/one.txt", "many/7.txt", "new/er/three.txt")
+        put("moved/deep/four.txt", "needle\n")  # In a folder that moved.
+        self.check("moved/deep/one.txt", "moved/deep/four.txt", "many/7.txt", "new/er/three.txt")
+        put("new/.gitignore", "er/\n")
+        self.check("moved/deep/one.txt", "moved/deep/four.txt", "many/7.txt")
+        (self.folder / "new/.gitignore").unlink()
+        self.check("moved/deep/one.txt", "moved/deep/four.txt", "many/7.txt", "new/er/three.txt")
+        put(".git/info/exclude", "many/\n")  # A rule outside the tree.
+        self.check("moved/deep/one.txt", "moved/deep/four.txt", "new/er/three.txt")
+        put(".git/info/exclude", "")
+        (self.folder / "many/7.txt").replace(self.folder / "many/8.txt")  # One renamed over another.
+        self.check("moved/deep/one.txt", "moved/deep/four.txt", "many/8.txt", "new/er/three.txt")
+        os.utime(self.folder / "many/9.txt")
+        put("many/9.txt", "needle\n")
+        self.check("moved/deep/one.txt", "moved/deep/four.txt", "many/8.txt", "many/9.txt", "new/er/three.txt")
+
+    def test_a_copy_of_the_project_has_its_own_files(self):
+        put = lambda name, text: (self.folder / name).write_text(text)
+        git = lambda *words: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *words], cwd=self.folder, env=self.env, check=True, capture_output=True)
+        for n in range(100):
+            put(f"{n}.txt", f"file {n} needle\n" if n == 5 else f"file {n}\n")
+        git("add", "-A")
+        git("commit", "-qm", "first")
+        copy = self.folder.parent / "copy"
+        git("worktree", "add", "-q", str(copy))
+        for _ in range(2):
+            self.assertIn("./5.txt", self.run_in(self.folder, "find", "needle"))
+            self.assertIn("./5.txt", self.run_in(copy, "find", "needle"))
+        (copy / "6.txt").write_text("needle\n")
+        self.assertIn("./6.txt", self.run_in(copy, "find", "needle"))
+        self.assertNotIn("./6.txt", self.run_in(self.folder, "find", "needle"))
+
+
 if __name__ == "__main__":
     unittest.main()
