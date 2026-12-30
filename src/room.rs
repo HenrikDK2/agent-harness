@@ -232,6 +232,9 @@ fn cover(gitdir: &Path, screen: &Screen) -> Result<(), String> {
     let caches = own_caches();
     fs::create_dir_all(gitdir.join("hooks")).map_err(|why| format!("hooks: {why}"))?;
     let here = std::env::current_dir().map_err(|why| format!("the folder: {why}"))?;
+    // Named after the namespace of whoever asks, so before this one gets its own.
+    let runtime = set("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(|| format!("/run/user/{}", sys::uid()).into());
+    let notes: Vec<PathBuf> = [&runtime, &caches].into_iter().filter(|folder| folder.is_dir()).map(|folder| walls_note(folder)).collect();
     own_user(libc::CLONE_NEWNS)?;
     mount(None, Path::new("/"), libc::MS_REC | libc::MS_PRIVATE, None)?;
     let compiled = caches.join("agent-harness-python");
@@ -258,14 +261,10 @@ fn cover(gitdir: &Path, screen: &Screen) -> Result<(), String> {
         bind(&caches, false)?;
     }
     // Also shut: what the one outside runs (this program and compiled code), and the notes that say walls can be made.
-    let runtime = set("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(|| format!("/run/user/{}", sys::uid()).into());
     let mut shut = vec![file.clone(), gitdir.join("HEAD"), gitdir.join("hooks"), gitdir.join("agent"), compiled];
-    for folder in [&runtime, &caches] {
-        if folder.is_dir() {
-            let note = walls_note(folder);
-            let _ = OpenOptions::new().append(true).create(true).open(&note);
-            shut.push(note);
-        }
+    for note in notes {
+        let _ = OpenOptions::new().append(true).create(true).open(&note);
+        shut.push(note);
     }
     // What else decides about main, or runs outside: git's own settings, the index that the user commits from, and what
     // would make git read another commit for one of main's.
