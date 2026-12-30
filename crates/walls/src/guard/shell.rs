@@ -145,7 +145,7 @@ pub(super) fn raw_reader(command: &str) -> Option<String> {
             "cat" | "head" | "tail" | "nl" | "bat" | "batcat" => {
                 let follows = program == "tail" && (rest.iter().any(|word| word == "--follow") || flag(&['f', 'F']));
                 if !follows {
-                    return Some(format!("Use 'agent read FILE [START-END]' (or 'agent outline FILE') instead of raw '{program}'."));
+                    return Some(format!("Use 'agent read FILE:A-B OTHER:C-D' (or 'agent outline FILE') instead of raw '{program}'."));
                 }
             }
             "python" | "python3" => {
