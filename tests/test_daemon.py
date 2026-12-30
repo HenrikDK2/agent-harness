@@ -361,6 +361,42 @@ class Remembered(unittest.TestCase):
         self.assertIn("@ 6.txt\n", self.run_in(copy, "find", "needle"))
         self.assertNotIn("@ 6.txt\n", self.run_in(self.folder, "find", "needle"))
 
+    def test_callers_with_mounts_of_their_own_see_their_own_files(self):
+        put = lambda name, text: (self.folder / name).parent.mkdir(exist_ok=True) or (self.folder / name).write_text(text)
+        put("sub dir/one.txt", "needle\n")
+        put("other/two.txt", "needle\n")
+        put("hidden/three.txt", "nothing\n")
+        inside = lambda mounts, *words, at=self.folder: subprocess.run(
+            ["unshare", "--user", "--map-root-user", "--mount", "sh", "-c", f'{mounts} && cd "$PWD" && exec "$@"', "sh",
+             # No more rights than the daemon has, or it does not answer.
+             "unshare", "--user", f"--map-user={os.getuid()}", f"--map-group={os.getgid()}", AGENT, *(words or ("find", "needle"))],
+            cwd=at, env=self.env, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=30, check=True).stdout
+        bind = lambda name, onto: f"mount --bind '{self.folder / name}' '{self.folder / onto}'"
+        # Laid over itself, as a room does: the same files for all.
+        same = f"{bind('', '')} && {bind('sub dir', 'sub dir')}"
+        both, one, more = ("@ other/two.txt\n", "@ sub dir/one.txt\n"), "@ hidden/one.txt\n", "@ hidden/three.txt\n"
+        names = lambda said: sorted(line for line in said.splitlines(True) if line.startswith("@ "))
+        for _ in range(2):
+            self.assertEqual(names(self.run_in(self.folder, "find", "needle")), [*both])
+            self.assertEqual(names(inside(same)), [*both])
+            self.assertEqual(names(inside(bind("sub dir", "hidden"))), [one, *both])  # Another folder shows in this one.
+            self.assertEqual(names(inside(f"{bind('sub dir', 'hidden')} && {bind('hidden', 'hidden')}")), [one, *both])
+            self.assertEqual(names(inside(f"mount -t tmpfs none '{self.folder / 'sub dir'}'")), [both[0]])
+            link = self.folder.parent / "link"
+            link.is_symlink() or link.symlink_to(self.folder)
+            self.assertEqual(names(inside(bind("sub dir", "hidden"), at=link)), [one, *both])
+            self.assertEqual(names(self.run_in(link, "find", "needle")), [*both])
+        odd = self.folder.parent / "odd #1\\ name"  # The kernel's list of mounts writes some of these characters as numbers.
+        shutil.copytree(self.folder, odd, symlinks=True)
+        for _ in range(2):
+            self.assertEqual(names(self.run_in(odd, "find", "needle")), [*both])
+            self.assertEqual(names(inside(f"mount --bind '{odd / 'sub dir'}' '{odd / 'hidden'}'", at=odd)), [one, *both])
+        put("hidden/three.txt", "needle\n")  # Written outside, and seen inside at once.
+        self.assertEqual(names(inside(same)), [more, *both])
+        self.assertEqual(names(inside(f"{same} && {bind('', '')} && echo needle > '{self.folder / 'hidden/four.txt'}'")), ["@ hidden/four.txt\n", more, *both])
+        (self.folder / "other/two.txt").unlink()
+        self.assertEqual(names(inside(same)), ["@ hidden/four.txt\n", more, both[1]])
+
 
 if __name__ == "__main__":
     unittest.main()

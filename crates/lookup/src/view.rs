@@ -2,12 +2,71 @@
 //! folder, and where the caller lives in mounts of its own, every path is resolved inside the caller's root.
 
 use crate::sys;
+use memchr::{memmem, memrchr};
 use std::ffi::{CString, OsStr};
 use std::fs::File;
-use std::io::{self, Read};
+use std::io::{self, Read, Seek, SeekFrom};
 use std::os::fd::{AsRawFd, FromRawFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
+
+/// The kernel's list of the mounts that this process lives in. It is read again only when the kernel says that it changed.
+pub struct Mounts {
+    list: File,
+    text: Vec<u8>,
+}
+
+impl Mounts {
+    pub fn own() -> Option<Mounts> {
+        let list = File::open("/proc/self/mountinfo").ok()?;
+        let text = mounts(&list)?;
+        Some(Mounts { list, text })
+    }
+
+    pub fn text(&mut self) -> Option<&[u8]> {
+        let mut look = libc::pollfd { fd: self.list.as_raw_fd(), events: libc::POLLPRI, revents: 0 };
+        if unsafe { libc::poll(&mut look, 1, 0) } < 0 || look.revents & (libc::POLLPRI | libc::POLLERR) != 0 {
+            self.text = mounts(&self.list).unwrap_or_default();
+        }
+        (!self.text.is_empty()).then_some(&self.text)
+    }
+}
+
+/// The whole list, with a line break before the first line too.
+pub fn mounts(mut list: &File) -> Option<Vec<u8>> {
+    let mut text = vec![b'\n'];
+    list.seek(SeekFrom::Start(0)).and_then(|_| list.read_to_end(&mut text)).ok()?;
+    (text.len() > 1).then_some(text)
+}
+
+/// Whether below this folder each mount in the caller's list shows only what lies there anyway. The room lays many of that
+/// kind, to make folders read-only. Then the names there are the same for every caller that sees the same folder.
+pub fn plain(view: &View, top: &[u8], text: &[u8]) -> bool {
+    // The list has the real paths, with some characters written as numbers.
+    if !view.without_links(top) {
+        return false;
+    }
+    let mut top: Vec<u8> = top.iter().flat_map(|&c| if b" \t\n\\".contains(&c) { format!("\\{c:03o}").into_bytes() } else { vec![c] }).collect();
+    if top != b"/" {
+        top.push(b'/');
+    }
+    // The mount that one lies on, the device, the folder of it that shows, and where.
+    let parts = |start: usize| -> Option<[&[u8]; 4]> {
+        let mut words = text[start..].splitn(6, |&c| c == b' ').skip(1);
+        Some([words.next()?, words.next()?, words.next()?, words.next()?])
+    };
+    let plain = |start: usize| -> Option<bool> {
+        let [on, device, shows, at] = parts(start)?;
+        if !at.starts_with(&top) {
+            return Some(true);
+        }
+        let [_, under, from, base] = parts(memmem::find(text, &[b"\n", on, b" "].concat())? + 1)?;
+        let rest = |path: &[u8], folder: &[u8]| path.strip_prefix(folder.strip_suffix(b"/").unwrap_or(folder)).map(<[u8]>::to_vec);
+        Some(device == under && rest(shows, from)? == rest(at, base)?)
+    };
+    // A room has hundreds of mounts, and few are in the project.
+    memmem::find_iter(text, &top).all(|found| plain(memrchr(b'\n', &text[..found]).map_or(0, |end| end + 1)) == Some(true))
+}
 
 pub struct View {
     cwd: Option<File>,
@@ -83,16 +142,22 @@ impl View {
                 if path.is_empty() {
                     return Err(io::Error::from_raw_os_error(libc::ENOENT));
                 }
-                let path = name(&join(&self.at, path))?;
-                let mut how: libc::open_how = unsafe { std::mem::zeroed() };
-                how.flags = flags as u64;
-                how.resolve = libc::RESOLVE_IN_ROOT;
-                sys::again(|| unsafe {
-                    libc::syscall(libc::SYS_openat2, root.as_raw_fd(), path.as_ptr(), &how, std::mem::size_of::<libc::open_how>()) as isize
-                })?
+                return resolve(root.as_raw_fd(), &name(&join(&self.at, path))?, flags, libc::RESOLVE_IN_ROOT);
             }
         };
         Ok(unsafe { File::from_raw_fd(fd as RawFd) })
+    }
+
+    /// Whether the caller's mounts are its own.
+    pub fn apart(&self) -> bool {
+        self.root.is_some()
+    }
+
+    /// Whether this full path is there and no part of it is a link.
+    fn without_links(&self, path: &[u8]) -> bool {
+        let Ok(path) = CString::new(path) else { return false };
+        let (root, how) = self.root.as_ref().map_or((libc::AT_FDCWD, 0), |root| (root.as_raw_fd(), libc::RESOLVE_IN_ROOT));
+        resolve(root, &path, libc::O_PATH | libc::O_CLOEXEC, how | libc::RESOLVE_NO_SYMLINKS).is_ok()
     }
 
     /// For reading. A pipe or a device does not make this wait.
@@ -145,6 +210,28 @@ impl View {
         let folder = self.open_as(if path.is_empty() { b"." } else { path }, libc::O_RDONLY | libc::O_DIRECTORY)?;
         let names = entries(&folder)?;
         Ok((folder, names))
+    }
+}
+
+fn resolve(from: RawFd, path: &CString, flags: i32, resolve: u64) -> io::Result<File> {
+    let mut how: libc::open_how = unsafe { std::mem::zeroed() };
+    how.flags = flags as u64;
+    how.resolve = resolve;
+    let fd = sys::again(|| unsafe { libc::syscall(libc::SYS_openat2, from, path.as_ptr(), &how, std::mem::size_of::<libc::open_how>()) as isize })?;
+    Ok(unsafe { File::from_raw_fd(fd as RawFd) })
+}
+
+/// The rest of an open file. Its size is not asked first, as the library does: for a small file that takes as long as reading.
+pub fn read_all(file: &File, into: &mut Vec<u8>) -> io::Result<()> {
+    loop {
+        into.reserve(64 << 10);
+        let room = into.spare_capacity_mut();
+        let got = sys::again(|| unsafe { libc::read(file.as_raw_fd(), room.as_mut_ptr().cast(), room.len()) as isize })?;
+        if got == 0 {
+            return Ok(());
+        }
+        // The kernel has written so many bytes there.
+        unsafe { into.set_len(into.len() + got) };
     }
 }
 

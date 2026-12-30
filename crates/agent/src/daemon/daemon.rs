@@ -165,7 +165,8 @@ struct Job {
     view: View,
     env: Env,
     args: Vec<Vec<u8>>,
-    mounts: u64,
+    /// The list of the caller's mounts, when they are not the daemon's.
+    mounts: Option<File>,
 }
 
 pub fn main(args: &[Vec<u8>]) -> ! {
@@ -255,7 +256,7 @@ fn work(jobs: Arc<Jobs>, spare: Arc<AtomicUsize>, busy: Arc<AtomicUsize>, index:
         drop(waiting);
         // A thread at work is one fewer that may help another.
         let took = spare.try_update(Ordering::Relaxed, Ordering::Relaxed, |free| free.checked_sub(1)).is_ok();
-        let mut ctx = Ctx { view: job.view, env: job.env, out: Out::default(), index: Some((&index, job.mounts)), spare: &spare };
+        let mut ctx = Ctx { view: job.view, env: job.env, out: Out::default(), index: Some((&index, job.mounts.as_ref())), spare: &spare };
         let code = lookup::run(&mut ctx, &job.args);
         answer(&job.stream, &ctx.out, code);
         if took {
@@ -550,8 +551,9 @@ impl Daemon {
                 Some(view) => {
                     let env = Env(request.env.iter().filter_map(|pair| split(pair)).filter(|(name, _)| lookup::ENV.iter().any(|wanted| wanted.as_bytes() == name)).collect());
                     self.busy.fetch_add(1, Ordering::Relaxed);
+                    let mounts = view.apart().then(|| File::open(format!("/proc/{pid}/mountinfo")).ok()).flatten();
                     if let Ok(mut waiting) = self.jobs.waiting.lock() {
-                        waiting.push_back(Job { stream: conn.stream, view, env, args: request.args, mounts: caller.mounts });
+                        waiting.push_back(Job { stream: conn.stream, view, env, args: request.args, mounts });
                     }
                     self.jobs.added.notify_one();
                 }

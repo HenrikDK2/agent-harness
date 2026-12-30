@@ -3,11 +3,12 @@
 //! Filters of files that are as git recorded them are shared by all checkouts and copies.
 
 use super::search::{Filter, Matcher};
-use super::view::{join, Kind, View};
+use super::view::{self, join, Kind, Mounts, View};
 use super::walk::{self, Rules, Tree, Walk, CLOSED, NAMES_OF_RULES};
 use super::{gitindex, Env};
 use ignore::overrides::Override;
 use std::collections::{HashMap, HashSet};
+use std::fs::File;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard, Weak};
@@ -20,7 +21,8 @@ const WRITES: u32 = libc::IN_MODIFY | libc::IN_CLOSE_WRITE | libc::IN_ATTRIB;
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct Key {
-    mounts: u64,
+    /// Not where the daemon's own mounts change what is seen in the project.
+    plain: bool,
     dev: u64,
     ino: u64,
     /// The file that names what is ignored everywhere.
@@ -92,6 +94,8 @@ struct Inner {
 pub struct Index {
     inotify: Option<OwnedFd>,
     inner: Arc<Mutex<Inner>>,
+    /// The daemon's own mounts.
+    own: Mutex<Option<Mounts>>,
     clock: AtomicU64,
     /// Trees being read now.
     reading: AtomicUsize,
@@ -255,7 +259,7 @@ fn outside(view: &View, env: &Env, top: &[u8]) -> Vec<Vec<u8>> {
 impl Index {
     pub fn new() -> Index {
         let fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC | libc::IN_NONBLOCK) };
-        Index { inotify: (fd >= 0).then(|| unsafe { OwnedFd::from_raw_fd(fd) }), inner: Arc::default(), clock: AtomicU64::new(0), reading: AtomicUsize::new(0) }
+        Index { inotify: (fd >= 0).then(|| unsafe { OwnedFd::from_raw_fd(fd) }), inner: Arc::default(), own: Mutex::new(Mounts::own()), clock: AtomicU64::new(0), reading: AtomicUsize::new(0) }
     }
 
     /// Takes in what the kernel has told. A change that was made before a command was run is in the queue by now.
@@ -291,7 +295,7 @@ impl Index {
     }
 
     /// The project that holds `folder`, read now if it must be.
-    pub fn project(&self, view: &View, env: &Env, mounts: u64, folder: &[u8]) -> Option<Cached> {
+    pub fn project(&self, view: &View, env: &Env, mounts: Option<&File>, folder: &[u8]) -> Option<Cached> {
         self.inotify.as_ref()?;
         if folder.split(|&c| c == b'/').any(|part| part == b"..") {
             return None;
@@ -300,7 +304,16 @@ impl Index {
         let (top, _) = gitindex::checkout(view, &full)?;
         let root = view.meta(&top)?;
         let global = walk::global_file(view, env).unwrap_or_default();
-        let key = Key { mounts, dev: root.dev, ino: root.ino, global };
+        let plain = if view.apart() {
+            mounts.and_then(view::mounts).is_some_and(|text| view::plain(view, &top, &text))
+        } else {
+            lock(&self.own).as_mut().and_then(Mounts::text).is_some_and(|text| view::plain(view, &top, text))
+        };
+        // What another caller's mounts show here is not known to be the same, and their numbers are used again.
+        if !plain && view.apart() {
+            return None;
+        }
+        let key = Key { plain, dev: root.dev, ino: root.ino, global };
         let project = {
             let mut inner = lock(&self.inner);
             self.hear(&mut inner);

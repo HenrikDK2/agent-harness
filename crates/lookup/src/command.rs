@@ -1,6 +1,7 @@
 //! `find`, `read`, `files` and `outline`: bounded answers, the same whether the daemon or the client makes them.
 
 pub use crate::io::Out;
+use std::fs::File;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use crate::view::{Kind, View};
 use crate::{files, find, gitindex, index, outline, read};
@@ -49,8 +50,8 @@ pub struct Ctx<'a> {
     pub view: View,
     pub env: Env,
     pub out: Out,
-    /// What the daemon remembers about projects, and the mounts that the caller lives in.
-    pub index: Option<(&'a index::Index, u64)>,
+    /// What the daemon remembers about projects, and the list of the caller's mounts when they are not the daemon's.
+    pub index: Option<(&'a index::Index, Option<&'a File>)>,
     /// How many more threads may help now.
     pub spare: &'a AtomicUsize,
 }
