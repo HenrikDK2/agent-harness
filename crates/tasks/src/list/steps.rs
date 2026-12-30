@@ -267,7 +267,7 @@ fn what_can_begin(repo: &Repo, book: &Value) -> Result<(Vec<i64>, Vec<i64>, Vec<
     let first = |id: i64| find(book, id).is_ok_and(|task| repairing(book, task));
     let mut free = 0;
     if !book.is("paused") && !overloaded(running.len()) {
-        free = (repo.config().workers - running.iter().filter(|task| !repo.finishing(task)).count() as i64).max(0) as usize;
+        free = repo.free_places(book);
     }
     if running.len() >= 3 {
         free = free.min(8); // What they need shows only after a while. So some at a time, until the memory is full.

@@ -283,6 +283,13 @@ impl<'c> Repo<'c> {
         task.str("state") == "running" && !self.is_free(&format!("finish-{}", task.text("slot")))
     }
 
+    /// How many more workers may start now. The list offers by this and `start` refuses by it, so a copy that is only
+    /// kept, or a check left running in one, takes no worker's place.
+    pub fn free_places(&self, book: &Value) -> usize {
+        let at_work = book.list("tasks").iter().filter(|task| task.str("state") == "running" && !self.finishing(task)).count();
+        (self.config().workers - at_work as i64).max(0) as usize
+    }
+
     /// Python's `with repo.book() as book:`. Lock, read once, run, and when it worked and something changed,
     /// write once, on disk before this returns. After an error nothing is saved. Say nothing to the caller inside.
     /// It does not nest (that is a fault, not a deadlock): pass `book` down instead.

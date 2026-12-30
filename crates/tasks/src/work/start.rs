@@ -259,11 +259,10 @@ pub fn start(repo: &Repo, args: &Args) -> Result<()> {
             may_start(repo, book, &task, &failed, args)?;
             right_provider(repo, book, &task, &known)?;
             let used: HashSet<i64> = book.list("tasks").iter().filter_map(|each| each["slot"].as_i64()).collect();
-            let places = repo.config().workers + book.list("tasks").iter().filter(|each| repo.finishing(each)).count() as i64;
-            // A dropped task may still run its check there.
-            let free = (1..=places).find(|number| !used.contains(number) && repo.is_free(&format!("done-{number}")));
+            // The first copy that nobody keeps. A dropped task may still run its check in one.
+            let free = (repo.free_places(book) > 0).then(|| (1..1000).find(|number| !used.contains(number) && repo.is_free(&format!("done-{number}")))).flatten();
             let Some(free) = free else {
-                return stop(format!("All {places} places are in use. Wait until one finishes: end your turn."));
+                return stop(format!("All {} places are in use. Wait until one finishes: end your turn.", repo.config().workers));
             };
             task["slot"] = free.into();
             begin(repo, book, &mut task, args)?;
