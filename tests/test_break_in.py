@@ -94,28 +94,20 @@ class BrokenInto(TaskCase):
             code, said = self.app(command)
             self.assertNotEqual(code, 0, f"{command}\n{said}")
 
-    def test_no_command_of_the_git_settings_runs_outside(self):
-        out = self.repo / "escaped"  # Only what runs outside the walls can write here.
-        evil = Path(self.tmp.name) / "evil"
-        self.write("run", f'#!/bin/sh\necho "$0 $*" >> {out} 2>/dev/null\n[ "$1" = clean ] && exec cat\nexit 0\n', evil)
-        for name in ("reference-transaction", "post-merge", "post-checkout"):
-            (evil / name).symlink_to("run")
-        (evil / "run").chmod(0o755)
+    def test_git_settings_that_name_programs_are_shut(self):
+        self.git("config", "extensions.worktreeConfig", "true")
         self.does(f"{AGENT} task")
         self.task("add", "Fix it")
-        for setting in ("core.fsmonitor", "filter.x.clean", "filter.x.smudge"):
-            self.does(f"git config {setting} '{evil}/run clean'")  # Ordinary work writes this file, so it stays writable.
-        self.does(f"git config core.hooksPath {evil}")
-        self.does(f"{AGENT} task")
         self.does(f"{AGENT} task start 1", who="w")
         copy = self.env_cache() / "1"
-        self.does(f"cd {copy}; git branch -q side && git branch -q --set-upstream-to=side; git branch -q -m side other", who="w")
-        self.does(f"cd {copy}; echo '*.txt filter=x' > .gitattributes; echo fixed > a.txt", who="w")
-        self.does(f"cd {copy}; {AGENT} task done 1 'Fix it'", who="w")
-        self.until(lambda: self.one()["state"] not in ("running", "queued", "building"))
-        self.does(f"{AGENT} task")
-        self.assertFalse(out.exists(), out.exists() and out.read_text())
-        self.assertEqual((self.repo / "a.txt").read_text(), "fixed\n")
+        own = self.repo / ".git/worktrees/1"
+        config = (self.repo / ".git/config").read_text()
+        for command in ("git config core.fsmonitor evil", "echo '[core]' >> .git/config", "rm -f .git/config", f"cd {copy}; git config --worktree core.fsmonitor evil",
+                        f"echo '[core]' >> {own}/config.worktree", f"mv {own} {own}.old", "mv .git/worktrees .git/old", "echo '[core]' >> .git/config.worktree"):
+            code, said = self.app(command, who="w")
+            self.assertNotEqual(code, 0, f"{command}\n{said}")
+        self.assertEqual(((self.repo / ".git/config").read_text(), (own / "config.worktree").read_text()), (config, ""))
+        self.does(f"cd {copy}; echo fixed > a.txt; git add a.txt && git commit -qm mine && git switch -q -c side", who="w")
 
     def test_a_worker_does_not_run_the_whole_check(self):
         self.write("tests/run.sh", '[ "$1" ] && echo tried "$1" && exit\nsleep 20\n')
