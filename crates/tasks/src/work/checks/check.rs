@@ -283,11 +283,13 @@ pub fn check(repo: &Repo, task: &Value, files: &[String], cwd: &Path, base: &str
         // A repair's new check may only need what main does not have yet. That is no fault of main.
         if config.check == repo.config().check {
             let first = firsts(&theirs).next().map_or_else(|| copies::tail(&text_main, 1), String::from);
-            repo.change(|book| {
+            let listed = repo.change(|book| {
                 repo::event(book, "main fails", json!({"text": repo::short(&first, 200)}));
                 note_main(&mut book["known"], code_main, &theirs, base);
-                Ok(())
+                Ok(book["known"]["problems"].as_object().into_iter().flatten().flat_map(|(_, entry)| strings(&entry[2])).collect::<Vec<_>>())
             })?;
+            // All of it, for whoever repairs main.
+            fs::write(repo.home.join(MAIN_PROBLEMS), listed.join("\n") + "\n")?;
         }
         if new.is_empty() && code != TIMED_OUT && !(crashed && code != code_main) {
             let alike = |output: &str, folder: &Path| lines(output).map(|line| same_words(line, &folder.to_string_lossy())).collect::<Vec<_>>();
@@ -353,6 +355,9 @@ pub fn check(repo: &Repo, task: &Value, files: &[String], cwd: &Path, base: &str
     }
     Ok(Some(format!("{shown}\nEverything: {}{put_back}{}", repo.home.join("logs").join(&log).display(), tell_made(repo, task)?)))
 }
+
+/// Where the list's folder holds all that main was last seen to fail with.
+pub const MAIN_PROBLEMS: &str = "logs/main-problems.txt";
 
 /// Keeps what main fails with, for those who come next.
 fn note_main(known: &mut Value, code: i32, theirs: &Value, base: &str) {

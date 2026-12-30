@@ -154,6 +154,12 @@ pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result
             format!("Start a new worker for each task. Its whole message: `Do what this prints: ...` Workers and judges only run commands: pass on results, never their words.\n     {on}{give}Choose model and effort by how hard this one task is, never by its kind. Deleting, moving, running, a simple edit: the cheapest, low effort. Normal code: one step up. Failed? Fix the cause; obey its line. Opus and Astra are refused until a middle model failed for real.\n{lines}{waiting}{lead}\n     (No agents? Run it yourself, and let another judge.)")
         });
     }
+    let twice = book.list("events").iter().filter(|each| each.str("kind") == "main fails" && each.num("at") > now() - DAY).count();
+    let waiting = tasks(book).iter().find(|each| each.str("fault") == "main fails" && matches!(each.str("state"), "open" | "asking"));
+    if let Some(repair) = waiting.filter(|_| twice > 0) {
+        let checks = if twice == 1 { "check" } else { "checks" };
+        steps.push(format!("{} fails its own check: {twice} {checks} today ran twice, until task {} is done.", repo.main, repair.text("id")));
+    }
     let all = tasks(book);
     if !book.is("paused") && book.is("goal") && all.iter().all(|task| task.str("state") == "dropped" || task.str("state") == "accepted" && task.is("told")) {
         steps.push("The list is empty, but the goal may not be reached. See what is missing: agent task add \"Compare the project with the goal, and give the next tasks: ...\" --as plan --new\n     The last such plan found nothing missing? Tell the user, then: agent task goal --reached".into());
