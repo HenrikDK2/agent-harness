@@ -1058,6 +1058,13 @@ pub fn take_proof(repo: &Repo, task: &Value, cwd: &Path, label: &str, again: boo
             }
         }
     }
+    // A measurement takes long on purpose.
+    if cut == 0.0 && code != TIMED_OUT && !CANNOT_RUN.contains(&code) && task.str("kind") != "speed" {
+        repo.change(|book| {
+            repo::event(book, "proof", json!({"seconds": seconds}));
+            Ok(())
+        })?;
+    }
     if own && code != TIMED_OUT {
         // A run that was cut off tells nothing about the whole.
         let mut now = task.clone();

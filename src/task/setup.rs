@@ -148,7 +148,7 @@ cache_gb = {cache}
             ),
         )?;
         fs::write(repo.home.join("settings.toml"), fs::read(&file)?)?;
-        let has = if guess.is_empty() { "It has no check yet. A worker gets the task to find one.".into() } else { format!("Its check is `{guess}`.") };
+        let has = if guess.is_empty() { "It has no check yet. A worker gets the task to find one, or in a new project the first code brings it.".into() } else { format!("Its check is `{guess}`.") };
         caller.say(format!("Wrote {}. {has}", file.display()));
         let open = git(caller, &["branch", "--show-current"], &repo.here)?;
         if open.is_empty() || &open == main {
@@ -168,6 +168,7 @@ cache_gb = {cache}
         save(repo, &root)?;
     }
     install_hook(repo, &root)?;
+    caller.say("Does the check build something? Then it uses the quick build, and the optimized one is for a release only.");
     caller.say("Ready. Now run: agent task");
     Ok(())
 }

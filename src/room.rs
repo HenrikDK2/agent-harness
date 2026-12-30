@@ -218,11 +218,16 @@ fn walls_note(folder: &Path) -> PathBuf {
     folder.join(format!("agent-harness-walls-{space}"))
 }
 
+/// Where this process keeps that.
+pub fn walls_file() -> PathBuf {
+    walls_note(&set("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|folder| folder.is_dir()).unwrap_or_else(own_caches))
+}
+
 /// Whether this computer can make the room at all. Some clouds allow no namespaces, and there commands run without it:
 /// never stop all agents.
 pub fn walls() -> bool {
-    let folder = set("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|folder| folder.is_dir()).unwrap_or_else(own_caches);
-    let note = walls_note(&folder);
+    let note = walls_file();
+    let folder = note.parent().map(Path::to_path_buf).unwrap_or_default();
     let boot = text("/proc/sys/kernel/random/boot_id").trim().to_string();
     let known = text(&note);
     let mut known = known.split_whitespace();

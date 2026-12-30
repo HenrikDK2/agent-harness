@@ -83,6 +83,13 @@ fn doctor() -> i32 {
     println!("bin/agent:    {}", if runs { "ok" } else { "NOT EXECUTABLE" });
     println!("PATH agent:   {}", on_path("agent").map_or_else(|| "(not on PATH)".into(), |file| file.display().to_string()));
     println!("ripgrep:      {}", on_path("rg").map_or_else(|| "(missing; using grep/find fallback)".into(), |file| file.display().to_string()));
+    if let Ok(caller) = crate::task::Caller::own() {
+        let found = crate::task::problems::problems(&caller);
+        println!("problems:     {}", if found.is_empty() { "none" } else { "" });
+        for each in found {
+            println!("- {}\n  What to do: {}", each.wrong, each.todo);
+        }
+    }
     i32::from(!(rules && runs))
 }
 

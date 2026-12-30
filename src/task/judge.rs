@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 use super::builder::start_builder;
 use super::copies::tail;
 use super::real::shown as pictures_of;
-use super::repo::{beside, dearest, event, find, find_mut, first_in_line, me, model, now, quote, short, unopened, Fields, Repo};
+use super::repo::{beside, dearest, event, find, find_mut, first_in_line, follow, git_fine, me, model, now, quote, short, unopened, Fields, Repo, PAGE};
 use super::results::page;
 use super::workflows::{flow, kind, Flow};
 use super::{stop, Args, Result};
@@ -37,13 +37,17 @@ pub fn judge(repo: &Repo, args: &Args) -> Result<()> {
         Ok((book.clone(), taken))
     })?;
     if waiting.is_empty() {
-        caller.say("Nothing to judge. Report your verdicts to the manager, if you gave any, and stop.");
+        caller.say("Nothing to judge. Stop.");
         return Ok(());
     }
-    caller.say("You are the judge. Trust pictures, output and the running result, never the report. Judge only what is listed.\n");
+    caller.say("You are the judge. Trust pictures, output and the running result, never the report. Judge only what is listed.");
+    caller.say("Write nothing but your commands: what has to be said goes into the list of your `judge` command, and your last message is one short line at most.\n");
     if book.is("always") {
         let wishes: Vec<String> = book.strs("always").iter().map(|each| format!("  - {each}")).collect();
         caller.say(format!("The user wants this in ALL work here. Work that goes against it is a no. What is only about managers, models or reports is not for you:\n{}\n", wishes.join("\n")));
+    }
+    if git_fine(caller, &["cat-file", "-e", &format!("{}:{PAGE}", repo.main)], &repo.home)?.status.success() {
+        caller.say(format!("Work that breaks the rules in {PAGE} is a no. {}\n", follow()));
     }
     for task in &waiting {
         caller.say(evidence(task));
@@ -146,9 +150,9 @@ fn verdict(repo: &Repo, args: &Args) -> Result<()> {
     }
     start_builder(repo)?; // What was only waiting for this yes.
     if refused {
-        return stop("Someone who worked on it, or who said yes already, cannot judge it. Report that to the manager and stop.");
+        return stop("Someone who worked on it, or who said yes already, cannot judge it. Say that in one line and stop.");
     }
-    let next = if left > 0 { format!("{left} still to judge. Not seen yet? agent task judge") } else { "None left. Report your verdicts to the manager and stop.".into() };
+    let next = if left > 0 { format!("{left} still to judge. Not seen yet? agent task judge") } else { "None left. Stop.".into() };
     caller.say(format!("Task {id}: {}. {next}", args.verdict.as_deref().unwrap_or("")));
     Ok(())
 }
