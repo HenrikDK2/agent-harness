@@ -13,6 +13,7 @@ use std::process::Stdio;
 
 use super::checks::{self, TIMED_OUT};
 use super::repo::{self, Fields, Repo, CONFIG, DAY};
+use super::start::after_verdict;
 use super::{copies, landing, results, signal_fd, stop, stopped, workflows, Args, Caller, Error, Result};
 
 /// The tasks in the queue, those that came first in front. None while the user wants all to stand still.
@@ -370,8 +371,11 @@ fn holder(file: &Path) -> Option<i32> {
 }
 
 /// `agent task wait`. For a manager with nobody at work: ends when the builder has something for it, or when another
-/// one is manager.
-pub fn wait(repo: &Repo, _args: &Args) -> Result<()> {
+/// one is manager. With an id, for the worker that handed in a stage.
+pub fn wait(repo: &Repo, args: &Args) -> Result<()> {
+    if !args.id.is_empty() {
+        return after_verdict(repo, args);
+    }
     let others = || -> Result<(Value, Vec<(i64, String)>)> {
         let book = repo.read()?;
         let rest = book.list("tasks").iter().filter(|task| !matches!(task.str("state"), "queued" | "building"));

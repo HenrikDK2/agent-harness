@@ -182,6 +182,8 @@ pub(super) fn cover(gitdir: &Path, agent: &str, screen: &Screen) -> Result<(), S
     // Also shut: what the one outside runs (this program), and the notes that say walls can be made.
     let mut shut = vec![file.clone(), gitdir.join("HEAD"), gitdir.join("hooks"), gitdir.join("agent"), gitdir.join("config")];
     shut.extend(notes);
+    // Without it the project's walls are gone, so also a `direct` that opens the whole checkout leaves it shut.
+    shut.extend(checkout.map(|top| top.join(".agent.toml")));
     // What else decides about main: the index that the user commits from, and what would make git read another commit for
     // one of main's.
     let _ = OpenOptions::new().append(true).create(true).open(gitdir.join("packed-refs"));

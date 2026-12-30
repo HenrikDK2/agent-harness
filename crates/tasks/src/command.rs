@@ -393,7 +393,7 @@ const COMMANDS: &[Command] = &[
     Command("feel", real::feel, &["pictures+"], &[]),
     Command("build", builder::build, &[], &[]),
     Command("daily", builder::daily, &[], &[]),
-    Command("wait", builder::wait, &[], &[]),
+    Command("wait", builder::wait, &["id?"], &[]),
     Command("show", show::show, &["id?"], &[]),
     Command("help", screen::help, &[], &[]),
     Command("init", setup::init, &[], &["--shared!", "--main"]),

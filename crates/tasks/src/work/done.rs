@@ -16,7 +16,7 @@ use super::problems::talked;
 use super::workflows::{flow, kind};
 use super::{outlive, stop, Args, Error, Result};
 use super::claim::{last_try, last, mine, keep, in_use};
-use super::brief::look_first;
+use super::brief::{look_first, wakes};
 use super::add::same_wish;
 
 /// Whether a `done` was cut off after its work was on main. Writes to the task with this id in `book`.
@@ -179,9 +179,13 @@ pub fn done(repo: &Repo, args: &Args) -> Result<()> {
     // No kind is a way around the judge for what people see.
     let look = look_first(&task) || !task.is("passed") && (!seen.is_empty() || live.iter().any(|name| repo.people_see(name)));
     if look && hand_in(repo, &mut task, &path, &message, &left, &live, true)? {
-        caller.say(format!(
-            "Task {key} is handed in, and the judge looks at it next. Stop, but stay available: you may get the next stage, as you know the work."
-        ));
+        let book = repo.read()?;
+        caller.say(match wakes(caller, &book, &task) {
+            Some(manager) => format!(
+                "Task {key} is handed in. Do not end your turn. Send the manager this one message now, with t3_thread_send (thread ID {manager}, mode auto): \"Task {key} is handed in: agent task\"\nThen run this, allow it 10 minutes, and do what it says: agent task wait {key}"
+            ),
+            None => format!("Task {key} is handed in, and the judge looks at it next. Stop, but stay available: you may get the next stage, as you know the work."),
+        });
         return Ok(());
     }
     if queue && hand_in(repo, &mut task, &path, &message, &left, &live, false)? {
