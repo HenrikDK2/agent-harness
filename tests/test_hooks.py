@@ -51,12 +51,34 @@ class Hooks(unittest.TestCase):
         self.assertIn("You are the manager", guard("Write", "lead", file_path=str(app / "a.py")))
         self.assertIn("in your copy", guard("Edit", file_path="a.py"))
         self.assertEqual(guard("Edit", file_path=str(self.home / "elsewhere.py")), "")
+        # What git leaves out is nobody's work, what it tracks is, whatever the rules say.
+        (app / ".gitignore").write_text("out/\n*.log\n!keep.log\n")
+        (app / "held.log").write_text("")
+        subprocess.run(["git", "add", "-f", "held.log"], cwd=app, env=self.env, check=True)
+        for name in ("out/deep/a.py", "sub/a.log"):
+            self.assertEqual(guard("Edit", file_path=name), "", name)
+        for name in ("keep.log", "held.log", "out.py"):
+            self.assertIn("in your copy", guard("Edit", file_path=name), name)
         for command in ("git stash drop", "git stash clear"):
             self.assertIn("saved work", guard("Bash", command=command), command)
         task("add", "Fix the door", "--as", "small")
         copy = next(Path(line.split()[-1]) for line in task("start", "1").splitlines() if "/agent-harness/" in line and Path(line.split()[-1]).is_dir())
         self.assertEqual(guard("Edit", file_path=str(copy / "a.py")), "")
         self.assertEqual(guard("Bash", command=f"git -C {copy} stash drop"), "")
+
+    def test_the_guard_decides_with_a_daemon_after_one_was_killed_and_with_none(self):
+        env = {name: value for name, value in self.env.items() if name not in ("XDG_CACHE_HOME", "XDG_RUNTIME_DIR")}
+
+        def guard(**more):
+            said = json.dumps({"tool_name": "Bash", "tool_input": {"command": "cat x"}})
+            run = subprocess.run([AGENT, "harness", "guard"], env={**env, **more}, input=said, capture_output=True, text=True, timeout=60)
+            self.assertEqual((run.returncode, run.stdout), (2, ""), run.stderr)
+            self.assertIn("agent read", run.stderr)
+        guard(AGENT_ROOM="none")  # Nothing can be started from in there.
+        guard()
+        guard()
+        subprocess.run(["pkill", "-KILL", "-f", f"__daemon {self.home}/"])
+        guard()
 
     def test_the_hooks_leave_others_alone(self):
         file = self.home / ".claude/settings.json"

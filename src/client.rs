@@ -52,10 +52,30 @@ pub fn short(folder: &Path, name: &str) -> io::Result<(PathBuf, Option<File>)> {
     Ok((PathBuf::from(format!("/proc/self/fd/{}/{name}", open.as_raw_fd())), Some(open)))
 }
 
-fn connect(folder: &Path) -> Option<UnixStream> {
+pub fn connect(folder: &Path) -> Option<UnixStream> {
     let (socket, _open) = short(folder, "daemon.sock").ok()?;
     let stream = UnixStream::connect(socket).ok()?;
-    (sys::peer(&stream)?.1 == sys::uid()).then_some(stream)
+    genuine(&stream).then_some(stream)
+}
+
+/// Whether the one that listens is this user's daemon and not a process in a room that put a socket of its own there,
+/// which would be told what agents do and could answer the guard for it. Where this process may look at it, it must be
+/// in the same user namespace; where it may not, it is outside of a room that this process is in.
+fn genuine(stream: &UnixStream) -> bool {
+    let Some((pid, uid)) = sys::peer(stream) else { return false };
+    // Alive for as long as it is looked at, so that its number is not another's by then. Older kernels cannot say.
+    let held = sys::peer_process(stream);
+    let same = match fs::read_link(format!("/proc/{pid}/ns/user")) {
+        Ok(theirs) => fs::read_link("/proc/self/ns/user").is_ok_and(|own| own == theirs),
+        Err(why) => why.kind() == io::ErrorKind::PermissionDenied,
+    };
+    uid == sys::uid() && same && held.is_none_or(|held| sys::alive(&held))
+}
+
+/// The daemon of this user, started if none runs.
+pub fn reach() -> Option<UnixStream> {
+    let folder = folder()?;
+    connect(&folder).or_else(|| start(&folder))
 }
 
 /// The path that this program was called by. A link stays a link, so that the daemon sees when it leads to a new version.
@@ -75,8 +95,7 @@ fn start(folder: &Path) -> Option<UnixStream> {
     if std::env::var_os("AGENT_ROOM").is_some() {
         return None;
     }
-    let lock = OpenOptions::new().write(true).create(true).truncate(false).mode(0o600).open(folder.join("start.lock")).ok()?;
-    sys::lock(&lock, true);
+    let _lock = sys::lock_file(&folder.join("start.lock"), true)?;
     if let Some(stream) = connect(folder) {
         return Some(stream);
     }
@@ -98,7 +117,7 @@ fn unit(program: &Path, folder: &Path) -> bool {
         name = (name ^ byte as u64).wrapping_mul(0x100000001b3);
     }
     Command::new("systemd-run")
-        .args(["--user", "--quiet", "--collect", "--property=Type=notify", &format!("--unit=agent-harness-{name:016x}"), "--"])
+        .args(["--user", "--quiet", "--collect", "--property=Type=notify", "--property=KillMode=process", &format!("--unit=agent-harness-{name:016x}"), "--"])
         .arg(program)
         .arg("__daemon")
         .arg(folder)
@@ -143,14 +162,42 @@ pub fn pack<'a>(into: &mut Vec<u8>, words: impl ExactSizeIterator<Item = &'a [u8
     }
 }
 
-/// The exit code, or nothing when the work is still to be done. Nothing is printed before the answer is whole, so that
-/// doing it again after a daemon that was killed says nothing twice.
+/// Sends words without any file.
+pub fn tell(stream: &UnixStream, args: &[Vec<u8>]) -> io::Result<()> {
+    sys::send(stream, &message(b"/", args, &[]), &[])
+}
+
+fn message(at: &[u8], args: &[Vec<u8>], env: &[Vec<u8>]) -> Vec<u8> {
+    let mut message = vec![0; 4];
+    pack(&mut message, [at].into_iter());
+    pack(&mut message, args.iter().map(Vec::as_slice));
+    pack(&mut message, env.iter().map(Vec::as_slice));
+    let size = (message.len() - 4) as u32;
+    message[..4].copy_from_slice(&size.to_le_bytes());
+    message
+}
+
+/// What came of asking.
+pub enum Said {
+    Done(i32),
+    Yourself,
+    /// No answer: it ended, or could not be asked.
+    Gone,
+}
+
+/// The exit code, or nothing when the work is still to be done.
 pub fn through_daemon(args: &[Vec<u8>]) -> Option<i32> {
-    let folder = folder()?;
+    match ask(&reach()?, args) {
+        Said::Done(code) => Some(code),
+        _ => None,
+    }
+}
+
+/// Hands over words, folder, environment and open files. Nothing is printed before the answer is whole, so that doing
+/// it again after a daemon that was killed says nothing twice.
+pub fn ask(stream: &UnixStream, args: &[Vec<u8>]) -> Said {
     let open = |path| OpenOptions::new().read(true).custom_flags(libc::O_PATH | libc::O_DIRECTORY).open(path).ok();
-    let (here, root) = (open(".")?, open("/")?);
-    let at = std::env::current_dir().ok()?;
-    let stream = connect(&folder).or_else(|| start(&folder))?;
+    let (Some(here), Some(root), Ok(at)) = (open("."), open("/"), std::env::current_dir()) else { return Said::Yourself };
     // A lookup reads a few variables: the others are not worth copying and sending every time.
     let few = args.first().is_some_and(|cmd| lookup::is_lookup(cmd));
     let env: Vec<Vec<u8>> = std::env::vars_os()
@@ -162,13 +209,10 @@ pub fn through_daemon(args: &[Vec<u8>]) -> Option<i32> {
             pair
         })
         .collect();
-    let mut message = vec![0; 4];
-    pack(&mut message, [at.as_os_str().as_bytes()].into_iter());
-    pack(&mut message, args.iter().map(Vec::as_slice));
-    pack(&mut message, env.iter().map(Vec::as_slice));
-    let size = (message.len() - 4) as u32;
-    message[..4].copy_from_slice(&size.to_le_bytes());
-    sys::send(&stream, &message, &[0, 1, 2, here.as_raw_fd(), root.as_raw_fd()]).ok()?;
+    let message = message(at.as_os_str().as_bytes(), args, &env);
+    if sys::send(stream, &message, &[0, 1, 2, here.as_raw_fd(), root.as_raw_fd()]).is_err() {
+        return Said::Gone;
+    }
     let mut answer = Vec::new();
     let mut part = [0; 4096];
     let mut parsed = 0;
@@ -178,19 +222,19 @@ pub fn through_daemon(args: &[Vec<u8>]) -> Option<i32> {
             let (tag, size) = (head[0], u32::from_le_bytes([head[1], head[2], head[3], head[4]]) as usize);
             let Some(body) = answer.get(parsed + 5..parsed + 5 + size) else { break };
             match tag {
-                YOURSELF => return None,
+                YOURSELF => return Said::Yourself,
                 DONE => {
                     for (stream, text) in said {
                         crate::io::print_to(stream, &text);
                     }
-                    return Some(i32::from_le_bytes(body.try_into().ok()?));
+                    return body.try_into().map_or(Said::Gone, |code| Said::Done(i32::from_le_bytes(code)));
                 }
                 _ => said.push((tag, body.to_vec())),
             }
             parsed += 5 + size;
         }
-        match (&stream).read(&mut part) {
-            Ok(0) | Err(_) => return None,
+        match (&*stream).read(&mut part) {
+            Ok(0) | Err(_) => return Said::Gone,
             Ok(read) => answer.extend_from_slice(&part[..read]),
         }
     }
