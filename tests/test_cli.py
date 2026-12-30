@@ -14,14 +14,26 @@ import unittest
 import unittest.mock
 from pathlib import Path
 
+import alone
+
 ROOT = Path(__file__).resolve().parent.parent
 AGENT = str(ROOT / "bin/agent")
+
+
+def setUpModule():
+    """A home and a daemon of the tests' own, never the user's."""
+    global OWN
+    base = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+    unittest.addModuleCleanup(base.cleanup)
+    unittest.addModuleCleanup(alone.end, base.name)
+    OWN = alone.environment(base.name)
 
 
 def run_agent(*args, cwd=None, stdin_text=None):
     return subprocess.run(
         [AGENT, *args],
         cwd=cwd or ROOT,
+        env=OWN,
         input=stdin_text,
         capture_output=True,
         text=True,
