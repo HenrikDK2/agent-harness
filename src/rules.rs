@@ -122,7 +122,13 @@ fn inside(text: &str) -> Vec<&str> {
     let mut at = 0;
     while at < bytes.len() {
         if bytes[at..].starts_with(b"$(") {
-            if let Some(end) = closes(at + 2) {
+            let end = closes(at + 2);
+            // The bracket of a `case` pattern does not close this one: then all that follows is read.
+            if text[at + 2..end.unwrap_or(text.len())].split(|c| !is_word(c)).any(|word| word == "case") {
+                found.push(&text[at + 2..]);
+                break;
+            }
+            if let Some(end) = end {
                 found.push(&text[at + 2..end]);
                 at = end + 1;
                 continue;
@@ -165,6 +171,8 @@ struct Scan {
     word: Vec<Word>,
     redirected: String,
     ends: Vec<(String, bool)>,
+    /// The `case` statements that are open within this bracket: whether a pattern of each comes next.
+    cases: Vec<bool>,
 }
 
 impl Scan {
@@ -177,6 +185,7 @@ impl Scan {
         self.word.clear();
         if self.redirected.is_empty() {
             self.words.push((raw, said));
+            self.follow_case();
             return;
         }
         if matches!(self.redirected.trim_start_matches(|c: char| c.is_ascii_digit()), "<<" | "<<-") {
@@ -184,6 +193,17 @@ impl Scan {
             self.ends.push((said.unwrap_or_else(|| raw.trim_matches(['\\', '\'', '"']).to_string()), expands));
         }
         self.redirected.clear();
+    }
+
+    fn follow_case(&mut self) {
+        let is_case = |words: &[Word]| words.len() == 2 && words[0].0 == "case";
+        match bare(&self.words) {
+            [case @ .., last] if last.0 == "in" && is_case(case) => self.cases.push(true),
+            // `in` on a line of its own.
+            [only] if only.0 == "in" && self.found.last().is_some_and(|before| is_case(bare(before))) => self.cases.push(true),
+            [only] if only.0 == "esac" => drop(self.cases.pop()),
+            _ => {}
+        }
     }
 
     fn end_command(&mut self) {
@@ -202,7 +222,7 @@ fn commands(script: &str, depth: usize) -> Result<(Vec<Vec<Word>>, bool), Fault>
     }
     let mut scan = Scan::default();
     // What stood before each bracket that is still open, and whether it is a backtick.
-    let mut outer: Vec<(Vec<Word>, Vec<Word>, bool)> = Vec::new();
+    let mut outer: Vec<(Vec<Word>, Vec<Word>, Vec<bool>, bool)> = Vec::new();
     let mut plain = true;
     let last_brace = memrchr(b'}', script.as_bytes()).unwrap_or(0);
     let mut at = 0;
@@ -210,6 +230,24 @@ fn commands(script: &str, depth: usize) -> Result<(Vec<Vec<Word>>, bool), Fault>
         let (kind, end) = piece(script, at, last_brace);
         let text = &script[at..end];
         at = end;
+        // The brackets of a `case` pattern open nothing: the second ends it, and what follows is a command of its own.
+        if matches!(text, "(" | ")") {
+            scan.end_word();
+            if scan.cases.last() == Some(&true) {
+                if text == ")" {
+                    scan.end_command();
+                    if let Some(pattern) = scan.cases.last_mut() {
+                        *pattern = false;
+                    }
+                    plain = false;
+                    continue;
+                }
+                if scan.words.last().is_none_or(|word| word.0 == "in") {
+                    plain = false;
+                    continue;
+                }
+            }
+        }
         match kind {
             Kind::Quoted => {
                 let within = &text[1..text.len() - 1];
@@ -236,21 +274,27 @@ fn commands(script: &str, depth: usize) -> Result<(Vec<Vec<Word>>, bool), Fault>
                 scan.redirected = text.to_string();
                 plain = false;
             }
-            _ if kind == Kind::Open || kind == Kind::Tick && !outer.last().is_some_and(|each| each.2) => {
+            _ if kind == Kind::Open || kind == Kind::Tick && !outer.last().is_some_and(|each| each.3) => {
                 scan.word.push((text.to_string(), None));
-                outer.push((std::mem::take(&mut scan.words), std::mem::take(&mut scan.word), kind == Kind::Tick));
+                outer.push((std::mem::take(&mut scan.words), std::mem::take(&mut scan.word), std::mem::take(&mut scan.cases), kind == Kind::Tick));
                 plain = false;
             }
             _ if matches!(kind, Kind::Close | Kind::Tick) && !outer.is_empty() => {
                 scan.end_command();
-                if let Some((words, word, _)) = outer.pop() {
+                if let Some((words, word, cases, _)) = outer.pop() {
                     scan.words = words;
                     scan.word = word;
+                    scan.cases = cases;
                 }
             }
             // What joins or ends commands.
             _ => {
                 scan.end_command();
+                if matches!(text, ";;" | ";&" | ";;&") {
+                    if let Some(pattern) = scan.cases.last_mut() {
+                        *pattern = true;
+                    }
+                }
                 plain = plain && matches!(text, "&&" | "||" | ";" | "|" | "\n");
                 if text == "\n" && !scan.ends.is_empty() {
                     for (end, expands) in std::mem::take(&mut scan.ends) {
