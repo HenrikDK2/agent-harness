@@ -129,6 +129,14 @@ struct Daemon {
     apps: Apps,
     /// Set when the last app has ended; a request takes it away.
     deserted: bool,
+    /// What waits to be done in T3, each with its asker's environment, and the process that does the ones before.
+    titles: Vec<Titles>,
+    titling: Option<i32>,
+}
+
+struct Titles {
+    env: Vec<Vec<u8>>,
+    job: Vec<Vec<u8>>,
 }
 
 struct Conn {
@@ -293,11 +301,11 @@ impl Daemon {
             let (jobs, spare, busy, index) = (jobs.clone(), spare.clone(), busy.clone(), index.clone());
             std::thread::Builder::new().stack_size(1 << 20).spawn(move || work(jobs, spare, busy, index))?;
         }
-        Ok(Some(Daemon { folder: options.folder, listener, lock, idle: options.idle, socket: found, program, own, conns: Vec::new(), jobs, busy, stale: false, apps: Apps::default(), deserted: false }))
+        Ok(Some(Daemon { folder: options.folder, listener, lock, idle: options.idle, socket: found, program, own, conns: Vec::new(), jobs, busy, stale: false, apps: Apps::default(), deserted: false, titles: Vec::new(), titling: None }))
     }
 
     fn nothing_runs(&self) -> bool {
-        self.conns.is_empty() && self.busy.load(Ordering::Relaxed) == 0
+        self.conns.is_empty() && self.titling.is_none() && self.busy.load(Ordering::Relaxed) == 0
     }
 
     fn serve(&mut self) {
@@ -512,6 +520,18 @@ impl Daemon {
         }
         // Any other command runs only for a caller that is where this process is.
         let same = caller.rights == self.own.rights && caller.place == self.own.place && caller.root == self.own.root;
+        if request.args.first().is_some_and(|cmd| cmd == b"__titles") {
+            // It starts programs outside all walls, as the caller's folders say: only for one that is where this process is.
+            let conn = self.conns.swap_remove(at);
+            if same {
+                self.titles.push(Titles { env: request.env, job: request.args[1..].to_vec() });
+                answer(&conn.stream, &Out::default(), 0);
+                self.name_threads();
+            } else {
+                yourself(&conn.stream);
+            }
+            return;
+        }
         let child = match same {
             true => match unsafe { libc::fork() } {
                 0 => stand_in(&self.conns[at].stream, request, files, pid),
@@ -525,6 +545,32 @@ impl Daemon {
         } else {
             unsafe { libc::setpgid(child, child) };
             self.conns[at].state = State::Running { child, gone: false };
+        }
+    }
+
+    /// All that waits for T3 goes to one process, so one sign-in does for all of it. The next one starts when it ends.
+    fn name_threads(&mut self) {
+        if self.titling.is_some() || self.titles.is_empty() {
+            return;
+        }
+        let waiting = std::mem::take(&mut self.titles);
+        match unsafe { libc::fork() } {
+            0 => {
+                unsafe {
+                    libc::setpgid(0, 0);
+                    for number in [libc::SIGCHLD, libc::SIGTERM, libc::SIGPIPE, libc::SIGINT, libc::SIGHUP] {
+                        catch(number, libc::SIG_DFL);
+                    }
+                    // A daemon that ends before this is done leaves its place free.
+                    libc::close(self.listener.as_raw_fd());
+                    libc::close(self.lock.as_raw_fd());
+                }
+                take_environment(waiting.first().map_or(&[][..], |first| &first.env));
+                crate::task::titles::run(&waiting.into_iter().map(|each| each.job).collect::<Vec<_>>());
+                unsafe { libc::_exit(0) }
+            }
+            child if child > 0 => self.titling = Some(child),
+            _ => {}
         }
     }
 
@@ -607,6 +653,11 @@ impl Daemon {
             if ended <= 0 {
                 return;
             }
+            if self.titling == Some(ended) {
+                self.titling = None;
+                self.name_threads();
+                continue;
+            }
             let Some(at) = self.conns.iter().position(|conn| matches!(conn.state, State::Running { child, .. } if child == ended)) else { continue };
             // One that ended by itself has given its answer. One that was ended by a signal could not.
             if libc::WIFSIGNALED(status) {
@@ -681,13 +732,7 @@ fn stand_in(stream: &UnixStream, request: Request, files: [File; 5], asker: i32)
         }
     }
     drop(files);
-    let old: Vec<OsString> = std::env::vars_os().map(|(name, _)| name).collect();
-    for name in old {
-        std::env::remove_var(name);
-    }
-    for (name, value) in request.env.iter().filter_map(|pair| split(pair)) {
-        std::env::set_var(OsStr::from_bytes(&name), OsStr::from_bytes(&value));
-    }
+    take_environment(&request.env);
     // What a client sends here is not sent on again.
     let code = match request.args.first().map(Vec::as_slice) {
         Some(b"task" | b"usage") => crate::task::run(&request.args, asker),
@@ -696,4 +741,15 @@ fn stand_in(stream: &UnixStream, request: Request, files: [File; 5], asker: i32)
     let _ = io::stdout().flush();
     answer(stream, &Out::default(), code);
     unsafe { libc::_exit(0) }
+}
+
+/// This process gets the asker's environment in place of the daemon's.
+fn take_environment(env: &[Vec<u8>]) {
+    let old: Vec<OsString> = std::env::vars_os().map(|(name, _)| name).collect();
+    for name in old {
+        std::env::remove_var(name);
+    }
+    for (name, value) in env.iter().filter_map(|pair| split(pair)) {
+        std::env::set_var(OsStr::from_bytes(&name), OsStr::from_bytes(&value));
+    }
 }

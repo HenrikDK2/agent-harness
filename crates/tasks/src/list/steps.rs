@@ -18,6 +18,7 @@ use super::screen::{summary, first_words};
 use super::read::{finished, tasks, same};
 use super::claim::SILENT;
 use super::printed;
+use super::titles;
 
 /// What the manager does now. `known` is what each provider has left.
 pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result<Vec<String>> {
@@ -46,8 +47,9 @@ pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result
             if !second.is_empty() {
                 steps.push(format!("One judge said yes to {}, but a picture needs two. The second is a NEW agent that has not judged it. Do not say that the first one agreed.", ids(&second)));
             }
+            let named = if titles::listed(repo.caller) { format!("\n     title of a new one: \"#{} judge\"", judging[0].id()) } else { String::new() };
             steps.push(format!(
-                "{} waiting for the judge. Send this to {} a new one (a middle model such as Sonnet or Terra, medium effort, {}, new after 20 tasks):\n     Do what this prints: cd {folder} && agent task judge",
+                "{} waiting for the judge. Send this to {} a new one (a middle model such as Sonnet or Terra, medium effort, {}, new after 20 tasks):\n     Do what this prints: cd {folder} && agent task judge{named}",
                 judging.len(),
                 if many { "two judges, the one you have and" } else { "the judge you have, or to" },
                 if other.is_empty() { "another provider than the workers".into() } else { format!("on {other}") }
@@ -121,8 +123,9 @@ pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result
     if !starting.is_empty() {
         let right = usage::best(repo.caller, known, &[]);
         let mut lines = Vec::new();
+        let titled = titles::listed(repo.caller);
         for &id in &starting {
-            lines.push(start_line(find_mut(book, id)?, &folder));
+            lines.push(start_line(find_mut(book, id)?, &folder, titled));
         }
         let on = if right.is_empty() { String::new() } else { format!("On {right}, others are refused. Left of the week: {}. ", usage::told(known)) };
         let waiting = if more > 0 { format!("\n     {more} more wait for a free place.") } else { String::new() };
@@ -132,11 +135,12 @@ pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result
             ""
         };
         let lines = lines.join("\n");
+        let give = if titled { "Where the call takes a title or description, give the one shown. " } else { "" };
         steps.push(if printed::had(repo.caller, book, "start") {
             let on = if on.is_empty() { String::new() } else { format!("\n     {}", on.trim_end()) };
-            format!("Start a new worker for each task, its whole message the line under it. Pass on results, never their words. Model and effort by how hard the task is.{on}\n{lines}{waiting}{lead}")
+            format!("Start a new worker for each task, its whole message the line under it. Pass on results, never their words. {give}Model and effort by how hard the task is.{on}\n{lines}{waiting}{lead}")
         } else {
-            format!("Start a new worker for each task. Its whole message: `Do what this prints: ...` Workers and judges only run commands: pass on results, never their words.\n     {on}Choose model and effort by how hard this one task is, never by its kind. Deleting, moving, running, a simple edit: the cheapest, low effort. Normal code: one step up. It failed? First remove the cause. Opus and Astra are refused until a middle model failed for real.\n{lines}{waiting}{lead}\n     (No agents? Run it yourself, and let another judge.)")
+            format!("Start a new worker for each task. Its whole message: `Do what this prints: ...` Workers and judges only run commands: pass on results, never their words.\n     {on}{give}Choose model and effort by how hard this one task is, never by its kind. Deleting, moving, running, a simple edit: the cheapest, low effort. Normal code: one step up. It failed? First remove the cause. Opus and Astra are refused until a middle model failed for real.\n{lines}{waiting}{lead}\n     (No agents? Run it yourself, and let another judge.)")
         });
     }
     let all = tasks(book);
@@ -276,7 +280,7 @@ pub(crate) fn either(task: &Value) -> String {
     format!("     Repair it: agent task tell {about} \"THEIR WORDS\"\n     Drop it:   agent task drop {id} \"THEIR WORDS\"")
 }
 
-fn start_line(task: &mut Value, folder: &str) -> String {
+fn start_line(task: &mut Value, folder: &str, titled: bool) -> String {
     let tries = if task.is("finished") { 0 } else { failures(task).len() };
     let hard = tries >= 2;
     let knows = task.is("issues") && !hard && !task.is("sent_back");
@@ -285,8 +289,9 @@ fn start_line(task: &mut Value, folder: &str) -> String {
         task["sent"] = now().into();
     }
     let id = task.text("id");
+    let named = if titled { format!("\n       title of this call: \"{}\"", titles::title(task)) } else { String::new() };
     format!(
-        "{}     Task {id} ({}){}{}{}: {}\n       Do what this prints: cd {folder} && agent task start {id}{}",
+        "{}     Task {id} ({}){}{}{}: {}\n       Do what this prints: cd {folder} && agent task start {id}{}{named}",
         if hard { format!("     Task {id} failed {tries} times. Work out why first: agent task show {id}\n") } else { String::new() },
         kind(task),
         if task.str("fault") == "new project" {

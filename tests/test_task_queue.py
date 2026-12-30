@@ -164,7 +164,7 @@ class QueueTests(TaskCase):
             self.go.touch()
             said = self.task()
             self.assertIn("The builder stopped in the middle", said)
-            self.assertEqual("Harness: Finished work gets stuck" in said, bool(twice), said)  # Once can happen.
+            self.assertEqual("Finished work gets stuck" in said, bool(twice), said)  # Once can happen.
             self.built()
             self.until(self.free)
         self.assertEqual(set(self.states().values()), {"judging"})

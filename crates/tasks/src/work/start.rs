@@ -4,6 +4,7 @@ use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::fs;
 
+use super::titles;
 use super::copies::{ignored, last_sign, settle};
 use super::landing::{bring_in_main, live_edits};
 use super::repo::{ago, dearest, event, failures, find, find_mut, research_first, git, me, model, now, quote, short, waits_for, Fields, Repo};
@@ -297,6 +298,15 @@ pub fn start(repo: &Repo, args: &Args) -> Result<()> {
             find_mut(book, key)?["restarted"] = failed.len().into();
             Ok(book.clone())
         })?;
+    }
+    if titles::listed(caller) {
+        let job = repo.change(|book| {
+            let task = find(book, key)?.clone();
+            Ok(titles::take(caller, book, &[task.id()], titles::title(&task), false))
+        })?;
+        if let Some(job) = job {
+            titles::apart(job);
+        }
     }
     caller.say(brief(repo, &book, &task)?);
     // The room of this command was made before the copy was given out.
