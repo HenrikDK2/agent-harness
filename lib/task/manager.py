@@ -186,7 +186,8 @@ def waiting_for(book, task):
     if not (waits := waits_for(book, task)):
         return ""
     why = task.get("uses") if set(waits) & set(task.get("behind", [])) else ""
-    return f" after {', '.join(map(str, waits))}" + (f" (it needs: {short(why, 200)})" if why else "")
+    plan = f" (plan {task['planned_by']} added it and is not accepted yet)" if task.get("planned_by") in waits else ""
+    return f" after {', '.join(map(str, waits))}" + plan + (f" (it needs: {short(why, 200)})" if why else "")
 
 
 def after(repo, args):
@@ -262,12 +263,14 @@ def open_for_user(repo, args):
 
 
 def drop(repo, args):
-    if repo.worker_slot:
-        raise Stop("Only the user drops a task. Use `stuck` or `ask`.")
     words = words_from(args.words)
     with repo.book() as book:
         key = find(book, args.id)["id"]
+        if repo.worker_slot and not planned(repo, book, find(book, key)):
+            raise Stop("Only the user drops a task. Use `stuck` or `ask`.")
         parts = only_for(book, find(book, key))
+        if repo.worker_slot:  # A plan's worker takes back only what its plan added.
+            parts = [each for each in parts if planned(repo, book, find(book, each))]
         alone = [each for each in (key, *parts) if find(book, each)["state"] != "queued"]  # Others may be in the same check.
     for each in alone:
         stop_running(repo, each)
@@ -280,12 +283,16 @@ def drop(repo, args):
         for part in (find(book, each) for each in parts):
             release(repo, part)
             part.update(state="dropped", dropped=words)
+        left = [each["id"] for each in book["tasks"] if each.get("planned_by") == task["id"] and each["state"] == "open"]
     start_builder(repo)  # It stopped if it was busy with this one.
     if live:
         print(still_unsaved(repo, live))
     print(f"Dropped task {task['id']}. If a worker had it, stop that worker.")
     if parts:
         print(f"Dropped its parts too: {', '.join(map(str, parts))}. Stop their workers as well.")
+    if left and not repo.worker_slot:
+        print(f"It was a plan, and these tasks it added are still open: {', '.join(map(str, left))}. They no longer wait for it. Unwanted too? "
+              + " && ".join(f'agent task drop {each} "its plan was dropped"' for each in left))
     if task["landed"]:
         print(f"Its earlier work is still on {repo.main}. Unwanted too? agent task add \"Undo {' '.join(reversed(task['landed']))}\" --as rework")
 

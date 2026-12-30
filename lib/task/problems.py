@@ -81,7 +81,7 @@ def talked(repo, task):
     """At the end of a try: what this worker wrote beside its commands. Said to it, and noted when it was more than a line."""
     try:
         files = notes()
-        text, written = spent(files[0], task["tries"][-1]["at"]) if files else (0, 0)
+        text = spent(files[0], task["tries"][-1]["at"]) if files else 0
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return  # A file of another shape. Nothing is guessed, and no task fails for it.
     if text <= QUIET_ENOUGH:

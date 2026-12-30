@@ -319,12 +319,19 @@ def first_in_line(book, task):
     book["tasks"].insert(0, task)
 
 
+def unjudged_plan(book, task):
+    """The plan that added this task, while it is not accepted. Most plans are sent back, so work begun before that is often thrown away.
+    A dropped plan holds nothing back: the lead hears which tasks it left."""
+    plan = task.get("planned_by")
+    return [plan] if plan and find(book, plan)["state"] not in ("accepted", "dropped") else []
+
+
 def waits_for(book, task):
-    """The unfinished tasks that must come before this one: its parts, and those the manager put before it.
+    """The unfinished tasks that must come before this one: its parts, those the manager put before it, and the plan that added it.
     A repair of the way of working waits for its parts alone, as all other work meets its fault until it is done."""
     from real import proves  # It needs this file.
     before = [] if task.get("fault") else [*task.get("behind", []), *proves(book, task)]
-    return [each for each in dict.fromkeys([*task["needs"], *before]) if find(book, each)["state"] not in ("accepted", "dropped")]
+    return [each for each in dict.fromkeys([*unjudged_plan(book, task), *task["needs"], *before]) if find(book, each)["state"] not in ("accepted", "dropped")]
 
 
 def failures(task):

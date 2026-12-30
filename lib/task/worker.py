@@ -47,7 +47,10 @@ def brief(repo, book, task):
     if how["work"]:
         lines += ["", f"How to do this, as it is {how['name']} work:"] + [f"  - {each}" for each in how["work"]]
     if how["name"] == "plan":
-        listed = [f"  {each['id']}: {short(each['words'][0], 90)}" for each in book["tasks"] if each["id"] != task["id"] and each["state"] not in ("accepted", "dropped")]
+        listed = [f"  {each['id']}: {short(each['words'][0], 90)}" for each in book["tasks"] if each["id"] != task["id"] and each.get("planned_by") != task["id"] and each["state"] not in ("accepted", "dropped")]
+        own = [f"  {each['id']}: {short(each['words'][0], 90)}" for each in book["tasks"] if each.get("planned_by") == task["id"] and each["state"] == "open"]
+        if own:
+            lines += ["Added by an earlier try of this plan. They are yours to keep, order, rewrite, or take back: agent task drop ID \"WHY\"", *own]
         lines += ['Add your tasks yourself before `done`. One that uses what another makes, or edits the same files, waits for it: agent task after ID OTHER... --needs "WHAT". A brief of yours you may rewrite: agent task brief ID.']
         if listed:
             lines += ["On the list already. None of it again, and one of yours that edits the same files waits for it:", *listed[-100:]]

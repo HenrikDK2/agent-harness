@@ -33,21 +33,12 @@ def recent(file, since):
 
 
 def spent(file, since):
-    """(tokens of text beside the commands, all tokens written). Text is counted as four characters to a token."""
-    text, written, first, last = 0, {}, None, None
+    """Tokens of text beside the commands, counted as four characters to a token."""
+    text = 0
     for entry in recent(file, since):
         message, payload = entry.get("message"), entry.get("payload")
         if entry.get("type") == "assistant" and isinstance(message, dict):  # Claude
-            out = (message.get("usage") or {}).get("output_tokens", 0)  # Repeated for each part of one message.
-            written[message.get("id")] = max(out, written.get(message.get("id"), 0))
             text += sum(len(each.get("text", "")) for each in message.get("content") or [] if each.get("type") == "text")
-        elif isinstance(payload, dict):  # Codex
-            if payload.get("type") == "message" and payload.get("role") == "assistant":
-                text += sum(len(each.get("text", "")) for each in payload.get("content") or [])
-            elif payload.get("type") == "token_count" and (info := payload.get("info")):
-                first, last = first or info, info
-    out = sum(written.values())
-    if last:  # Codex counts the whole session.
-        out = (last["total_token_usage"]["output_tokens"] - first["total_token_usage"]["output_tokens"]
-               + first.get("last_token_usage", {}).get("output_tokens", 0))
-    return text // 4, out
+        elif isinstance(payload, dict) and payload.get("type") == "message" and payload.get("role") == "assistant":  # Codex
+            text += sum(len(each.get("text", "")) for each in payload.get("content") or [])
+    return text // 4

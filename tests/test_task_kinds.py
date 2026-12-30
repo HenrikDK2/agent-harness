@@ -332,6 +332,39 @@ class Kinds(TaskCase):
         self.verdict(2, "yes")
         self.assertIn("Add those not on the list yet", self.task())
 
+    def plan_with_two(self):
+        self.task("add", "A shop on the web", "--as", "plan")
+        slot = self.begin()
+        for wish in ("One product can be bought", "It is paid for"):
+            self.task("add", wish, "--as", "screen", cwd=slot, who="w1", brief=False)
+        return slot
+
+    def test_the_tasks_of_a_plan_wait_until_it_is_accepted(self):
+        slot = self.plan_with_two()
+        self.assertIn("needs 1 first", self.task("start", "2", who="w2", code=1))
+        self.task("done", "1", "Two tasks", cwd=slot, who="w1")
+        self.assertIn("after 1 (plan 1 added it and is not accepted yet)", self.task("show"))
+        self.verdict(1, "no", "The second repeats the first")
+        self.assertIn("needs 1 first", self.task("start", "2", who="w2", code=1))
+        slot = self.begin(1, "w3")
+        brief = self.task(cwd=slot, who="w3")
+        self.assertIn("Added by an earlier try of this plan", brief)
+        self.task("after", "3", "2", "--needs", "its product", cwd=slot, who="w3")
+        self.task("brief", "2", BRIEF, cwd=slot, who="w3")
+        self.task("drop", "3", "It repeats the first", cwd=slot, who="w3")
+        self.task("done", "1", "One task", cwd=slot, who="w3")
+        self.verdict(1, "yes")
+        self.assertNotIn("not accepted yet", self.task("show"))
+        self.assertNotIn("needs 1 first", self.task("start", "2", who="w2", code=None))
+
+    def test_a_dropped_plan_names_the_tasks_it_leaves(self):
+        slot = self.plan_with_two()
+        self.task("add", "An old page", "--as", "screen")
+        self.assertIn("Only the user drops", self.task("drop", "4", "No", cwd=slot, who="w1", code=1))
+        said = self.task("drop", "1", "Not wanted")
+        self.assertIn('agent task drop 2 "its plan was dropped" && agent task drop 3 "its plan was dropped"', said)
+        self.assertNotIn("not accepted yet", self.task("show"))
+
     def test_a_proof_that_reads_the_scratch_folder_is_no_answer(self):
         self.task("add", "Which way is faster", "--as", "answer")
         slot = self.begin()
