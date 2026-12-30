@@ -2992,6 +2992,28 @@ exec {shutil.which("git")} "$@"
         shutil.rmtree(self.repo / "live/old")
         self.assertIn("live/old/a.txt", self.task("done", "1", "x", "live/old", cwd=slot, who="w1", code=1))
 
+    # ---- found by the twenty-eighth review
+
+    def test_old_warnings_do_not_hide_what_broke(self):
+        self.write("check.sh", "for i in $(seq 25); do echo \"warning: unused variable v$i in $i.c\"; done\n"
+                               "read -r word < a.txt; [ \"$word\" != broken ] || { echo 'FAILED test_adds'; exit 1; }\n")
+        self.git("add", ".")
+        self.config('check = "sh check.sh"\n')
+        self.task("add", "Change a")
+        slot = self.begin()
+        self.write("a.txt", "broken\n", slot)
+        said = self.task("done", "1", "x", cwd=slot, who="w1", code=1)
+        self.assertIn("FAILED test_adds", said)
+        self.assertNotIn("unused variable", said)
+
+    def test_a_second_try_hears_of_the_live_folder(self):
+        self.write("live/a.txt", "x\n")
+        self.git("add", ".")
+        self.config('check = "true"\ndirect = ["live"]\n')
+        self.task("add", "Change a")
+        self.give_up(1, "w1", "too hard")
+        self.assertIn("Except live:", self.task("start", "1", who="w2"))
+
     def test_names_of_tests_are_no_problems(self):
         self.assertEqual(self.python(
             "from checks import problems\n"

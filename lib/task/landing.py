@@ -260,8 +260,9 @@ def verify(repo, task, path, files, base):
         set_apart(repo, task, path, rewritten(path, before))
         raise
     if broken:
-        hint = ("\nYou changed how work is checked, so problems older than your change can be in that list. Fix those too. Too many? Let the check skip exactly those, "
-                'which is no loosening, and add them as a task: agent task add "Fix ..."') if checking_files(repo, files) else ""
+        ours = ", ".join(checking_files(repo, files)[:5])
+        hint = (f"\nDid your change to {ours} make the check look at more? Only then a problem there can be older than your change. Fix it too. Too many? Let the check "
+                'skip exactly the older ones, which is no loosening, and add them as a task: agent task add "Fix ..."') if ours else ""
         raise Stop(f"The change breaks something that works on {repo.main}:\n{broken}{hint}\nFix it, then run the same `done` again.")
     if not task["proof"]:
         not_rewritten(repo, task, path, before)

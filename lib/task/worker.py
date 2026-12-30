@@ -48,8 +48,8 @@ def brief(repo, task):
     if apart := [name for name in task.get("made", []) if (repo.home / "left-out" / str(task["id"]) / name).exists()]:
         lines += [f"Written by the check or proof, so moved to {repo.home / 'left-out' / str(task['id'])}: {short(', '.join(apart), 300)}",
                   f"  Part of the work? Move them back and add them: {git_in(path)} add FILE"]
-    if len(task["tries"]) > 1 and (live := unnamed(repo, task, [])):
-        lines += [f"Changed in {repo.checkout} since this task began, by an earlier worker or by someone else: {short(', '.join(live), 300)}"]
+    if len(task["tries"]) > 1 and (changed := unnamed(repo, task, [])):
+        lines += [f"Changed in {repo.checkout} since this task began, by an earlier worker or by someone else: {short(', '.join(changed), 300)}"]
     if saved := git("for-each-ref", "--format=%(refname:short)", f"refs/heads/agent-work/{task['id']}-*", cwd=repo.home).split():
         lines += [f"Other work saved for this task: {' '.join(saved[-6:])}"]
     if task.get("kept"):

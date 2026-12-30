@@ -255,7 +255,7 @@ def check(repo, task, files, cwd, base):
         if blamed and all(re.search("warning", line, re.I) and not any(os.path.basename(name) in line for name in files) for line in blamed):
             code_main, text_main = on_main(names("ls-files", cwd=clean))  # Only warnings elsewhere: maybe this copy built what was built there before.
     theirs = problems(text_main, clean)
-    new = added(ours, {})
+    new = added(ours, theirs)
     if code_main == TIMED_OUT:
         needs_repair(repo, task, "slow check", f"The check does not finish within {repo.config['timeout_minutes']} minutes, even on {repo.main}, "
                      "so nothing can be checked. Make it faster, or test only what {files} can affect.")
@@ -272,7 +272,6 @@ def check(repo, task, files, cwd, base):
             for key, (times, counts, lines) in theirs.items():
                 old = known.get(key, [0, {}, []])
                 known[key] = [max(times, old[0]), most(counts, old[1]), list(dict.fromkeys([*old[2], *lines]))[:20]]
-        new = added(ours, theirs)
         if not new and code != TIMED_OUT and not (crashed and code != code_main):
             alike = lambda output, folder: [same_words(line, folder) for line in output.splitlines()]
             if named or alike(text, cwd) == alike(text_main, clean):
