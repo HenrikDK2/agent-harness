@@ -12,6 +12,7 @@ memchr = "2"
 regex = "1"
 regex-automata = "0.4"
 regex-syntax = "0.8"
+serde = "1"
 serde_json = { version = "1", features = ["preserve_order"] }
 sha1_smol = "1"
 

@@ -115,12 +115,12 @@ impl Caller {
 
     /// `print`. A caller that has gone is no fault.
     pub fn say(&self, text: impl AsRef<str>) {
-        let _ = (&self.output).write_all(format!("{}\n", text.as_ref()).as_bytes());
+        let _ = (&self.output).write_all(format!("{}\n", repo::shown(text.as_ref())).as_bytes());
     }
 
     /// `print(..., file=sys.stderr)`.
     pub fn warn(&self, text: impl AsRef<str>) {
-        let _ = (&self.errors).write_all(format!("{}\n", text.as_ref()).as_bytes());
+        let _ = (&self.errors).write_all(format!("{}\n", repo::shown(text.as_ref())).as_bytes());
     }
 }
 
@@ -462,15 +462,16 @@ fn parse(words: &[String]) -> Result<(Args, Action)> {
 
 /// `agent task WORDS`, for this caller.
 pub fn main(caller: &Caller, words: &[Vec<u8>]) -> i32 {
-    let words: Vec<String> = words.iter().map(|word| String::from_utf8_lossy(word).into_owned()).collect();
+    let words: Vec<String> = words.iter().map(|word| repo::decode(word)).collect();
     if matches!(words.first().map(String::as_str), Some("-h" | "--help" | "help")) {
         caller.say(USAGE);
         return 0;
     }
     let done = catch_signals().map_err(Error::from).and_then(|()| {
         let (args, action) = parse(&words)?;
-        let repo = Repo::open(caller)?;
-        action(&repo, &args)
+        // The list is all that `show` needs, so it starts no git before it.
+        let repo = if args.name == "show" { Repo::look(caller)? } else { Repo::open(caller)? };
+        action(&repo, &args).and_then(|()| stopped())
     });
     report(caller, done)
 }
