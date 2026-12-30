@@ -1668,6 +1668,20 @@ class TroubleTests(TaskCase):
         self.task("done", "2", "Fix it", cwd=slot, who="w1")
         self.assertIn("Put ours beside it", self.task("judge", who="judge"))
 
+    def test_a_picture_is_matched_from_large_to_small(self):
+        self.write("ref.png", "x")
+        self.task("add", "A knight like ref.png")
+        self.finish()
+        self.assertIn("its level", self.verdict(1, "no", "the thumb is thin", code=1))
+        self.assertIn("only the `shape:`", self.verdict(1, "no", "surface: too shiny", "shape: the head is too big", code=1))
+        self.assertIn("three largest", self.verdict(1, "no", *(f"shape: {part}" for part in ("head", "hip", "arms", "legs")), code=1))
+        self.verdict(1, "no", "shape: the head is a fifth too wide", "broke: the sword is gone")
+        self.assertIn("nothing smaller", self.task("start", "1", who="w2"))
+        slot = self.env_cache() / str(self.one()["slot"])
+        self.write("a.txt", "again\n", slot)
+        self.task("done", "1", "Fix it", cwd=slot, who="w2")
+        self.verdict(1, "no", "part: the nose is flat")  # Seen only now that the shape fits.
+
     def test_live_files_left_by_a_killed_proof(self):
         self.task("add", "Change a")
         slot = self.begin()

@@ -29,7 +29,8 @@ def brief(repo, task):
         lines += ["Match these pictures: " + " ".join(task["reference"]),
                   "  1. Before any change, draw what you start from, bare and in plain grey if it has a form, from the same side and size as the picture. Look at both. "
                   "Is that already wrong? Repair it where it is made. Never cover it with corrections.",
-                  "  2. The proof draws ours beside the picture. Change the largest difference first: form, then parts, then surface and colour.",
+                  "  2. The proof draws ours beside the picture. Judge it by eye, and build no tool for it. Look after every change, and always take the largest difference that is left: "
+                  "shape and proportions of the whole, then its parts (on a person the face first), then surface and colour. Leave anything smaller alone until the larger fits.",
                   "  3. Two changes, and it is not clearly closer? Then what you build on, or the tool, is at fault: find out which. Not yours to repair? Use `stuck` and name it."]
     direct = [folder for folder in repo.config["direct"] if repo.checkout and not any(
         each.name and (repo.checkout / each / ".git").exists() for each in (Path(folder), *Path(folder).parents))]
@@ -49,7 +50,7 @@ def brief(repo, task):
         why = re.sub(rf"(agent task \w+ ){task['id']}(\.\d+)?\b", rf"\g<1>{key}", task["sent_back"].replace(str(repo.slot("build")), str(path)))
         lines += ["The work was handed in, but it could not land. Your copy has all of it. Solve this:", "  " + why.replace("\n", "\n  ")]
     if task["issues"] or task.get("still"):
-        lines += ["The judge listed these. Fix every one:"]
+        lines += ["The judge named the largest differences. Fix these, the first one first, and nothing smaller:" if task.get("reference") else "The judge listed these. Fix every one:"]
         lines += [f"  {number}. {issue}" for number, issue in enumerate(task["issues"][-1] if task["issues"] else task["still"], 1)]
     if merging := (path / ".git").exists() and git_file(path, "MERGE_HEAD").exists():
         lines += [f"A merge of {repo.main} is half done in your copy. All that it brought belongs to others: keep it. Edit the files in conflict into one, then run `done`."]

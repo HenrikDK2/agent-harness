@@ -8,6 +8,9 @@ from repo import Stop, event, find, first_in_line, me, now, short
 from results import page
 
 
+LEVELS = ("shape", "part", "surface")  # From large to small. What must look like a picture is made in this order.
+
+
 def judge(repo, args):
     if args.id:
         verdict(repo, args)
@@ -24,8 +27,16 @@ def judge(repo, args):
     print("You are the judge. Trust pictures, output and the running result, never the report. Judge only what is listed.\n")
     for task in waiting:
         print(evidence(task) + "\n")
-    if any(task["issues"] for task in waiting):
+    if any(task["issues"] and not task.get("reference") for task in waiting):
         print("Is there a list of issues from last time? Begin each issue you still see with its number there, and new damage with `broke:`.\n")
+    if any(task.get("reference") for task in waiting):
+        print("Has it a reference? Then look from large to small, and stop at the first level that is wrong. Name its three largest differences at most, the largest first, "
+              "each with where and how much. Nothing smaller: it would be made on a wrong form, and made again. Each new look starts at the top, whatever was said before.\n"
+              '  "shape: ..."    size and proportions of the whole and its main parts, and the pose, by eye and from every side there is a picture of.\n'
+              '  "part: ..."     only once the shape fits: the form of a part. On a person the face first\n'
+              '  "surface: ..."  only once the parts fit: material, colour, light, small detail\n'
+              '  "broke: ..."    damage by this change, at any time\n'
+              "Yes, when a stranger sees no difference at the level this step is about. For all others:\n")
     print("You are the last one who looks before the user does. Be their critic: open the proof and hold it against every word they said.\n"
           "Find EVERY issue before you answer: go through each thing they asked for, then what the change could have broken.\n"
           "Do not stop at the first. Issues you leave out now cannot be raised later. Then, once per task:\n"
@@ -61,7 +72,9 @@ def answer(repo, book, task, args):
     issues = [issue.strip() for issue in args.issues if issue.strip()]
     if (args.verdict == "no") != bool(issues):
         raise Stop("`no` needs every issue, each in its own quotes. `yes` takes none: with an open issue it is a no.")
-    if task["issues"] and args.verdict == "no":
+    if task.get("reference"):
+        largest_first(issues)
+    elif task["issues"] and args.verdict == "no":
         only_known(task, issues)
         issues = [in_full(issue, task["issues"][-1]) for issue in issues]
     task.update(checked=args.checked.strip(), judged=len(task["landed"]))
@@ -74,6 +87,18 @@ def answer(repo, book, task, args):
         task["state"] = "open"
         first_in_line(book, task)
     page(repo, book)
+
+
+def largest_first(issues):
+    """A picture is matched from large to small, so nobody works on fingertips while the whole has the wrong shape."""
+    levels = [(re.match(r"(\w+):", issue) or [""])[0].rstrip(":").lower() for issue in issues]
+    if odd := [issue for level, issue in zip(levels, issues) if level not in (*LEVELS, "broke")]:
+        raise Stop(f"Begin each issue with its level, {', '.join(f'`{level}:`' for level in LEVELS)} or `broke:`. Not so: {short(odd[0], 100)}")
+    if len(found := set(levels) - {"broke"}) > 1:
+        first = min(found, key=LEVELS.index)
+        raise Stop(f"Name only the `{first}:` issues now. Smaller ones wait until that fits. Answer again without them.")
+    if len(issues) > 3:
+        raise Stop("Name the three largest only, the largest first. The next look finds what is left. Answer again.")
 
 
 def only_known(task, issues):
@@ -106,7 +131,7 @@ def evidence(task):
     lines += [f"  Claimed: {short(task.get('message', ''), 300)}"]
     if task.get("reference"):
         lines += ["  Reference: " + " ".join(task["reference"]),
-                  "  Put ours beside it, from the same side and size. No such picture? That is an issue. Name the largest difference first: form, then parts, then surface and colour. "
+                  "  Put ours beside it, from the same side and size. No such picture? That is an issue. "
                   "Judge only the step they asked for, as a stranger would: does it look right?"]
     if task["proof"]:
         lines += [f"  Proof: {task['proof']}"]
@@ -140,7 +165,7 @@ def evidence(task):
     if task.get("check_changed"):
         lines += [f"  It changes how all work is checked: {', '.join(task['check_changed'])}. Reject it if checking became weaker."]
     if task["issues"]:
-        lines += ["  Issues last time. Check that each is gone:"] + [f"    {n}. {issue}" for n, issue in enumerate(task["issues"][-1], 1)]
+        lines += ["  Issues last time:" if task.get("reference") else "  Issues last time. Check that each is gone:"] + [f"    {n}. {issue}" for n, issue in enumerate(task["issues"][-1], 1)]
     elif task.get("still"):
         lines += ["  Issues before the user's last words. Check these too:"] + [f"    - {issue}" for issue in task["still"]]
     return "\n".join(line for line in lines if line)
