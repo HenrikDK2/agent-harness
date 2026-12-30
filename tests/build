@@ -1,0 +1,16 @@
+#!/bin/sh
+# Builds the program as it is shipped (static, musl) and puts it at bin/agent, where the tests run it.
+set -eu
+cd "$(dirname "$0")/.."
+if [ "${1-}" != inside ]; then
+    set -- nixpkgs#pkgsStatic.rustPlatform.rust.cargo nixpkgs#pkgsStatic.rustPlatform.rust.rustc nixpkgs#pkgsStatic.stdenv.cc
+    exec nix shell "$@" -c sh tests/build inside
+fi
+target=$(uname -m)-unknown-linux-musl
+CC_PREFIX=$(command -v "$(uname -m)-unknown-linux-musl-gcc")
+CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=$CC_PREFIX CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=$CC_PREFIX \
+    cargo build --release --target "$target"
+mkdir -p bin
+# In place of the old one, never into it: a program that runs cannot be written over.
+cp "target/$target/release/agent" bin/agent.new
+mv bin/agent.new bin/agent
