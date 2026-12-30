@@ -394,6 +394,40 @@ class Kinds(TaskCase):
         self.assertEqual(self.one()["state"], "open")
         self.assertFalse(any(each.get("failed") for each in self.one()["tries"]))
 
+    def test_what_falls_short_is_researched_first(self):
+        self.task("add", "Make the sum faster", "--as", "feature", "--brief", BRIEF)
+        self.task("add", "Rename a word", "--as", "small")
+        self.task("add", "It crashes on start", "--as", "fix", "--brief", BRIEF)
+        first = self.task("start", "1", who="w1")
+        self.assertIn("To make better something of the project that falls short", first)  # Only the worker knows from the words.
+        self.assertIn('agent task ask 1 "FINDING"', first)
+        self.task("drop", "1", "enough")  # There are only so many places.
+        for key, who in ((2, "w2"), (3, "w3")):
+            self.assertNotIn("research", self.task("start", str(key), who=who))
+            self.task("drop", str(key), "enough")
+        twice = [{"who": "a", "at": 0, "why": "", "failed": "no"}] * 2
+        self.task("add", "Another word", "--as", "small")
+        self.task("add", "It still crashes", "--as", "fix", "--brief", BRIEF)
+        self.book(lambda book: [each.update(tries=twice) for each in book["tasks"][-2:]])
+        for key, who in ((4, "w4"), (5, "w5")):
+            said = self.task("start", str(key), "--why", "look it up", who=who)
+            self.assertIn("falls short here, so research it first", said)
+        self.draw_on(5, "word\n", "w5")
+        self.assertIn("It was to be researched first, as what the project has falls short.", self.task("judge", who="j"))
+
+    def test_a_tool_task_is_researched_and_may_end_without_a_tool(self):
+        self.task("add", "A cave like ref.png", "--as", "art", "--like", "ref.png")
+        self.task("start", "1", who="w1")
+        self.task("stuck", "1", "TOOL MISSING: flowing layers of stone. Boxes cost 90000 triangles", cwd=self.env_cache() / str(self.one()["slot"]), who="w1")
+        self.task("brief", "2", BRIEF)
+        self.assertIn("falls short here, so research it first", self.task("start", "2", who="w2"))
+        self.task("ask", "2", "A texture does it: https://example.org 2026. No tool needed.", cwd=self.env_cache() / str(self.one(2)["slot"]), who="w2")
+        self.assertIn("A texture does it", self.task())
+        self.task("drop", "2", "Use a texture instead")
+        said = self.task("start", "1", who="w3")
+        self.assertIn("(NO TOOL is made for this: Use a texture instead)", said)
+        self.assertNotIn("DROPPED", said)
+
     def test_what_the_build_refuses_needs_no_second_look(self):
         self.task("add", "A page", "--as", "screen")
         self.assertIn("layout, use, finish", self.task("as", "screen", "1", "--from", "skin", code=1))

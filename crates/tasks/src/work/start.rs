@@ -57,7 +57,9 @@ fn begin(repo: &Repo, book: &mut Value, task: &mut Value, args: &Args) -> Result
         let said: Vec<String> = std::iter::once(&first).chain(later).map(|words| answers_joined(words)).collect();
         let commits = part.strs("landed");
         let done = if part.str("state") == "dropped" {
-            format!("(DROPPED by the user, so leave it out: {})", short(part.str("dropped"), 200))
+            // A tool that is not made is no part that is left out.
+            let what = if tool_for(task, part) { "NO TOOL is made for this" } else { "DROPPED by the user, so leave it out" };
+            format!("({what}: {})", short(part.str("dropped"), 200))
         } else if !commits.is_empty() {
             format!("(git show {})", last(&commits, 10).join(" "))
         } else {
