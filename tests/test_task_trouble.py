@@ -2669,6 +2669,101 @@ class TroubleTests(TaskCase):
         self.verdict(2, "yes")
         self.assertIn("a bar chart", self.task("start", "1", who="w1"))
 
+    # ---- found by the twenty-first review
+
+    def test_an_older_submodule_on_purpose_after_a_conflict(self):
+        inner = self.with_submodule()
+        self.write("f.txt", "2\n", inner)
+        self.git("commit", "-qam", "2", cwd=inner)
+        self.git("pull", "-q", cwd=self.repo / "sub")
+        self.git("commit", "-qam", "newer sub")
+        self.task("add", "Take sub back")
+        slot = self.begin()
+        self.git("checkout", "-q", "HEAD~1", cwd=slot / "sub")
+        self.git("add", "sub", cwd=slot)
+        older = self.git("rev-parse", "HEAD", cwd=slot / "sub")
+        self.write("a.txt", "agent\n", slot)
+        self.write("a.txt", "user\n")
+        self.git("commit", "-qam", "mine")
+        self.assertIn("changed the same lines", self.task("done", "1", "x", cwd=slot, who="w1", code=1))
+        self.write("a.txt", "both\n", slot)
+        self.task("done", "1", "x", cwd=slot, who="w1")
+        self.assertEqual(self.git("rev-parse", "HEAD:sub"), older)
+
+    def test_a_live_folder_inside_a_submodule_is_not_offered(self):
+        self.with_submodule()
+        self.config('direct = ["sub/content/", "content/"]\n')
+        self.task("add", "Change a")
+        self.assertIn("Except content/:", self.task("start", "1", who="w1"))
+
+    def test_a_lock_file_that_must_change_again(self):
+        self.config('check = "cp a.txt b.txt"\n')
+        self.task("add", "Change a")
+        slot = self.begin()
+        self.write("a.txt", "new\n", slot)
+        self.assertIn("changed while the check ran", self.task("done", "1", "x", cwd=slot, who="w1", code=1))
+        os.replace(self.repo / ".git/agent/left-out/1/b.txt", slot / "b.txt")
+        self.git("add", "b.txt", cwd=slot)
+        self.write("a.txt", "newer\n", slot)
+        self.assertIn("changed while the check ran", self.task("done", "1", "x", cwd=slot, who="w1", code=1))
+        self.task("done", "1", "x", cwd=slot, who="w1")  # Refused, so it does not ask for ever.
+
+    def test_dropping_what_waits_tells_of_its_live_files(self):
+        self.task("add", "Both")
+        slot = self.begin()
+        self.write("a.txt", "agent\n", slot)
+        self.write("content/song.txt", "la\n")
+        self.write("a.txt", "typing\n")
+        self.task("done", "1", "Both", "content/song.txt", cwd=slot, who="w1", code=1)
+        self.assertIn("content/song.txt", self.task("drop", "1", "no"))
+
+    def test_what_a_check_rewrote_before_it_could_not_run(self):
+        self.config('check = "echo x > b.txt; ./missing"\n')
+        self.task("add", "Change a")
+        slot = self.begin()
+        self.write("a.txt", "x\n", slot)
+        self.assertIn("Task 2 repairs", self.task("done", "1", "x", cwd=slot, who="w1", code=1))
+        self.config('check = "true"\n')
+        self.task("drop", "2", "I did it")
+        self.task("done", "1", cwd=self.begin(1, "w2"), who="w2")
+        self.assertEqual(self.git("show", "--format=", "--name-only").split(), ["a.txt"])
+
+    def test_words_that_depend_on_what_else_was_running(self):
+        self.assertEqual(self.python(
+            "from checks import added, problems\n"
+            "for line in ('warning: build failed, waiting for other jobs to finish...', '  Cancelling due to test failure: 3 tests still running',\n"
+            "             'A worker process has failed to exit gracefully and has been force exited.'):\n"
+            "    print(added(problems('error: old\\n' + line, '/x'), problems('error: old', '/x')))"), "[]\n" * 3)
+
+    def test_a_cache_folder_behind_a_link(self):
+        link = self.repo.parent / "link"
+        link.symlink_to(self.repo.parent, target_is_directory=True)
+        self.env["XDG_CACHE_HOME"] = str(link / "cache")
+        self.task("add", "Change a")
+        self.assertIn("Only the user drops", self.task("drop", "1", "x", cwd=self.begin(), who="w1", code=1))
+
+    def test_a_revert_that_nobody_decided(self):
+        self.write("new.txt", "1\n")
+        self.git("add", ".")
+        self.git("commit", "-qm", "new")
+        self.write("new.txt", "2\n")
+        self.git("commit", "-qam", "changed")
+        self.task("add", "Take new.txt out")
+        slot = self.begin()
+        self.git("revert", "--no-edit", "HEAD~1", cwd=slot, code=1)
+        self.write("a.txt", "x\n", slot)
+        self.assertIn("so choose", self.task("done", "1", "x", cwd=slot, who="w1", code=1))
+        self.git("rm", "-q", "new.txt", cwd=slot)
+        self.task("done", "1", "x", cwd=slot, who="w1")
+        self.assertFalse((self.repo / "new.txt").exists())
+
+    def test_a_second_judge_gets_other_work(self):
+        for key in range(1, 7):
+            self.task("add", f"Wish number {key}")
+            self.finish(key, f"w{key}", f"{key}\n")
+        self.assertNotIn("Wish number 6", self.task("judge", who="j1"))
+        self.assertIn("Wish number 6", self.task("judge", who="j2"))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -51,7 +51,8 @@ def brief(repo, task):
     if task["tries"][-1].get("why"):
         lines += [f"The new approach: {task['tries'][-1]['why']}"]
     lines += ["", f"1. Work in your own copy: cd {quote(str(path))}"]
-    if repo.checkout and (direct := [folder for folder in repo.config["direct"] if not (repo.checkout / folder / ".git").exists()]):
+    if repo.checkout and (direct := [folder for folder in repo.config["direct"] if not any(
+            each.name and (repo.checkout / each / ".git").exists() for each in (Path(folder), *Path(folder).parents))]):
         lines += [f"   Except {', '.join(direct)}: edit those in {repo.checkout}, and name every file in `done`. The proof includes them."]
     if task["proof"]:
         lines += [f"2. See the problem first: agent task proof {key}      ({short(task['proof'], 120)})"]

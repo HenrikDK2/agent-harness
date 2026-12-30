@@ -109,7 +109,7 @@ class Repo:
         self.file = self.home / "tasks.json"
         self.open_book = None
         name = common.parent.name if common.name == ".git" else common.stem
-        cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+        cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache").resolve()  # As git names the copies.
         self.slots = cache / "agent-harness" / f"{name}-{hashlib.sha1(str(common).encode()).hexdigest()[:8]}"
         self.main = self.main_branch()
         self.checkout = self.main_folder()

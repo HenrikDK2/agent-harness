@@ -38,11 +38,12 @@ GOOD = re.compile(r"[,;|]? *# (?:pass(?:ed|ing)?|skipped|ignored|pending|todo|de
                   r"^There w(?:as|ere) | \((?:run `cargo |# duplicate).*\)$", re.I)  # The first test that passes adds this.
 # Success, and the progress of a build. The name in such a line may well be `returns_error`.
 FINE = re.compile(r"^(?!.*FAIL).*\bPASSED\b|\.\.\. ok(?: \(\d[^)]*\))?$|^\[ +(?:RUN|OK) +\]|^\[ *\d+(?:%|/\d+) ?\] (?:Building|Linking|Built|Generating|Compiling) |^>>> |^\s*(?:✓|✔|√|▶|ok\b|PASS\b|Passed\b|Start +\d+: |=== (?:RUN|PAUSE|CONT|NAME)|--- PASS)|Passed +[\d.]+ sec| OK +[\d.]+ ?s\b|' passed \(|"
+                  r"^warning: build failed, waiting for other jobs|^\s*Cancell?ing due to test failure|^A worker process has failed to exit gracefully|"
                   r"Failures: 0, Errors: 0\b|^\S+\.py [.FEsxX]+ *(?:\[.*\])?$|^\s*(?:Compiling|Checking|Download(?:ing|ed)) \S+ v\d|"
                   r"^\s*(?:Running (?:unittests|tests/)|Doc-tests)|^\s*(?:\S*/)?(?:cc|c\+\+|gcc|g\+\+|clang(?:\+\+)?) |^test result: ok\.|^\[INFO\] Running |^\S+\.py: \d+ warnings?$|^\?\s.*\[no test files\]$|^\s*[○↓] ")
 # Only passes on that a command failed, and not why.
 PASSED_ON = re.compile(r"^make(?:\[\d+\])?: \*\*\* .*\] Error \d+|^error: Recipe `.*` failed|ELIFECYCLE|[Cc]ommand failed with exit code")
-FAILED = re.compile(r"\bfail(?:ed|ures?)?:? +[1-9]|\b[1-9]\d* fail(?:ed|ures?)\b", re.I)  # `PASS: 3  FAIL: 1` is no success.
+FAILED = re.compile(r"(?<!due to test )\bfail(?:ed|ures?)?:? +[1-9]|\b[1-9]\d* fail(?:ed|ures?)\b", re.I)  # `PASS: 3  FAIL: 1` is no success.
 REPEATED = re.compile(r"([=.*-])\1+")
 
 

@@ -7,7 +7,7 @@ from shlex import quote
 from checks import TIMED_OUT, keep_pictures, stop_running
 from copies import last_sign, release
 from judge import evidence
-from landing import in_the_way, landed, unnamed
+from landing import in_the_way, landed, live_edits, unnamed
 from repo import CONFIG, DAY, Stop, ago, event, failures, fault_task, find, first_in_line, git, me, new_task, now, short, words_from
 from setup import init, protect
 from worker import SILENT, brief, locked, still_unsaved
@@ -91,7 +91,7 @@ def drop(repo, args):
     with repo.book() as book:
         task = find(book, args.id)
         task["landed"] = task["landed"] or landed(repo, task)
-        live = unnamed(repo, task, []) if task["state"] == "running" else []
+        live = unnamed(repo, task, []) if task["state"] == "running" else [name for name in live_edits(repo) if name in task.get("files", [])]
         release(repo, task)
         task.update(state="dropped", dropped=words)
         for part in (find(book, each) for each in parts):

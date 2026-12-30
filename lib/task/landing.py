@@ -103,6 +103,10 @@ def commit_copy(repo, task, path, message):
         raise Stop("Still in conflict: " + ", ".join(both) + ". Edit both versions into one, then run `done` again.")
     if undecided := [name for name in open_conflicts if name in task.get("choose", [])]:
         raise Stop(pick(path, undecided))
+    # From a merge or revert of the worker's own.
+    if gone := [name for name in open_conflicts if any(git("rev-parse", "-q", "--verify", f":{side}:{name}", cwd=path, fine=True).returncode for side in (2, 3))]:
+        raise Stop(f"One side deleted these and the other changed them, so choose. Keep: {git_in(path)} add FILE   Delete: {git_in(path)} rm FILE\n  "
+                   + "\n  ".join(gone) + "\nThen run the same `done` again.")
     staged = set(names("diff", "--cached", "--name-only", cwd=path))
     git("add", "-A", "--sparse", cwd=path)
     # Compare with where the task began: an earlier try may have saved such files on the branch.
@@ -141,7 +145,7 @@ def commit_copy(repo, task, path, message):
 def pick(path, files):
     return (f"Git cannot join these, so choose. Yours: {git_in(path)} checkout --ours -- FILE   Main's: the same with --theirs. "
             f"Or write a new one. Then: {git_in(path)} add FILE\n"
-            f"Did one side delete it (`does not have our version`)? To keep it deleted: {git_in(path)} rm FILE\n  " + "\n  ".join(files))
+            f"Did one side delete it (`does not have our version`, or `their version`)? To keep it deleted: {git_in(path)} rm FILE\n  " + "\n  ".join(files))
 
 
 def own_repositories(task, path, began, staged):
@@ -159,7 +163,8 @@ def own_repositories(task, path, began, staged):
             continue
         merging = git("rev-parse", "-q", "--verify", f"MERGE_HEAD:{name}", cwd=path, fine=True).stdout.strip()
         theirs, inside = merging or was, git_in(path / name)
-        if theirs.strip("0") and (merging or name not in staged) and git("merge-base", "--is-ancestor", theirs, commit, cwd=path / name, fine=True).returncode:
+        meant = name in staged or merging and commit == git("rev-parse", "-q", "--verify", f"HEAD:{name}", cwd=path, fine=True).stdout.strip()
+        if theirs.strip("0") and (theirs != was or not meant) and git("merge-base", "--is-ancestor", theirs, commit, cwd=path / name, fine=True).returncode:
             git("reset", "-q", "--", name, cwd=path)
             raise Stop(f"{name} is a repository of its own. This would take it back to an older version, or lose what main has there. First: {inside} fetch\n"
                        f"Not meant? {inside} checkout -q {theirs}\nBoth moved it? {inside} merge {theirs}   and push that.\n"
@@ -252,7 +257,12 @@ def attempt(repo, task, path, message, live, locked=False):
 
 def verify(repo, task, path, files, base):
     before = set(dirty(path))
-    if files and (broken := check(repo, task, files, path, base)):
+    try:
+        broken = check(repo, task, files, path, base) if files else None
+    except Later:  # The next `done` would take what the check rewrote for the worker's.
+        set_apart(repo, task, path, rewritten(path, before))
+        raise
+    if broken:
         raise Stop(f"The change breaks something that works on {repo.main}:\n{broken}\nFix it, then run the same `done` again.")
     if not task["proof"]:
         not_rewritten(repo, task, path, before)
@@ -276,15 +286,21 @@ def not_rewritten(repo, task, path, before):
     written = rewritten(path, before)
     if not written:
         return
-    folder = set_apart(repo, task, path, written)
     with repo.book() as book:
         current = find(book, task["id"])
         known = current.get("rewrote", [])
         current["rewrote"] = sorted({*known, *written})
-    if set(written) - set(known):
+    # One that belongs to the work may have to change again. The version that the worker already refused may not ask again.
+    text = lambda file: file.read_bytes() if file.is_file() else None
+    refused = repo.home / "left-out" / str(task["id"])
+    again = [name for name in names("diff", "--name-only", origin(task, path, repo.main), "HEAD", cwd=path)
+             if name in written and name in known and text(refused / name) != text(path / name)]
+    folder = set_apart(repo, task, path, written)
+    if again or set(written) - set(known):
         raise Stop(f"These changed while the check ran, by it or by you: {', '.join(written[:20])}. The new versions are in {folder}, and "
                    f"your copy is as before.\nDo they belong to the work (a lock file, for example)? Then move them back to {path} and run {git_in(path)} add FILE. "
-                   f"Either way, run the same `done` again.{tell_made(repo, task)}")
+                   f"Either way, run the same `done` again."
+                   + (f" Different on every run? Leave it as it is on {repo.main}: {git_in(path)} checkout {repo.main} -- FILE" if again else "") + tell_made(repo, task))
 
 
 def heard(repo, task):

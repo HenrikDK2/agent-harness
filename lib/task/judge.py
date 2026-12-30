@@ -13,7 +13,8 @@ def judge(repo, args):
         verdict(repo, args)
         return
     with repo.book() as book:
-        waiting = [task for task in book["tasks"] if task["state"] == "judging"][:5]
+        waiting = [task for task in book["tasks"] if task["state"] == "judging"]
+        waiting = sorted(waiting, key=lambda task: task.get("looked") == len(task["tries"]))[:5]  # Another judge may have the others.
         for task in waiting:
             task["looked"] = len(task["tries"])
     if not waiting:
