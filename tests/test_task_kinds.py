@@ -113,13 +113,21 @@ class Kinds(TaskCase):
 
     def test_what_people_look_at_is_judged_stage_by_stage_before_it_is_built(self):
         self.task("add", "A knight like ref.png", "--as", "art", "--like", "ref.png")
-        self.assertIn("NOW: TOOL", self.task("start", "1", who="w0"))
+        said = self.task("start", "1", who="w0")
+        self.assertIn("NOW: TOOL", said)
+        for part in ("score 40 to 100 value sets", "the best 8 that clearly differ", "the score sorts, your eye chooses", "(no scoring): 12 to 16", "6 to 8 finer",
+                     "parts at once on one sheet", "Over 5 s to draw one? Fewer"):
+            self.assertIn(part, said)
+        self.assertNotIn("no score or", said)  # One rule on how many variants, and none against the computer sorting first.
         self.task("stuck", "1", "Gone", "--ended")
         self.draw(1, "pieces\n")
         self.verdict(1, "yes")
         self.assertIn("judge looks at it next", self.draw(1, "outline\n"))
         self.assertEqual((self.one()["state"], self.main_has()), ("judging", "one\n"))
-        self.assertIn("Not built and not on main yet", self.task("judge", who="j"))
+        shown = self.task("judge", who="j")
+        self.assertIn("Not built and not on main yet", shown)
+        self.assertIn("Your eye judges, not numbers", shown)
+        self.assertNotIn("score", shown)  # Sorting by score is the worker's; the judge only looks.
         self.assertIn("its stage", self.verdict(1, "no", "the thumb is thin", code=1))
         self.assertIn("only the `outline:`", self.verdict(1, "no", "surface: too shiny", "outline: the head is too big", code=1))
         self.assertIn("three largest", self.verdict(1, "no", *(f"outline: {part}" for part in ("head", "hip", "arms", "legs")), code=1))
