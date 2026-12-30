@@ -6,7 +6,7 @@
 
 use crate::json::{self, Value};
 use crate::lookup::{gitindex, view::View};
-use crate::{client, room, rules, sys};
+use crate::{client, room, rules, sys, waste};
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
@@ -111,6 +111,8 @@ fn needed(input: &[u8]) -> bool {
     any_paused()
         || WORDS.iter().any(|each| word(each))
         || ["/agent-harness/", "\"Edit\"", "\"Write\"", "\"NotebookEdit\"", "\"apply_patch\"", "\"write_file\"", "\"edit_file\""].iter().any(|each| holds(each))
+        // The build tools: in a project without `agent task` too.
+        || ["cargo", "cmake", "meson", "ninja", "make", "zig build", "swift ", "dotnet ", "go ", "pytest", "py.test", "npm ", "pnpm ", "yarn "].iter().any(|each| holds(each))
         || roomed(input)
 }
 
@@ -149,7 +151,7 @@ fn roomed(input: &[u8]) -> bool {
         return false;
     }
     // The folder is elsewhere, so the command or its session says which project; or this notes where the session is.
-    let Some(Call { given, .. }) = json::parse(input).filter(|said| matches!(said, Value::Obj(_))).and_then(translate) else { return false };
+    let Some(Call { given, .. }) = json::parse(String::from_utf8_lossy(input).as_bytes()).filter(|said| matches!(said, Value::Obj(_))).and_then(translate) else { return false };
     let cwd = given.get("cwd").and_then(Value::str).filter(|cwd| !cwd.is_empty()).map(path).or_else(|| std::env::current_dir().ok());
     let command = given.get("tool_input").and_then(|what| what.get("command")).and_then(Value::str).filter(|_| bash);
     let project = cwd.and_then(|cwd| found_project(given.get("session_id"), &cwd, command.unwrap_or_default()));
@@ -231,7 +233,10 @@ pub fn all() -> i32 {
 
 /// Nothing: it cannot be decided, so the call goes through.
 fn judge(raw: &[u8]) -> Option<i32> {
-    let said @ Value::Obj(_) = json::parse(raw)? else { return None };
+    // Bytes that are no UTF-8 still say which project it is, and in a project they are refused.
+    let readable = String::from_utf8_lossy(raw);
+    let broken = matches!(readable, std::borrow::Cow::Owned(_));
+    let said @ Value::Obj(_) = json::parse(readable.as_bytes())? else { return None };
     let Call { given, app } = translate(said)?;
     let empty = Value::Obj(Vec::new());
     let cwd = match given.get("cwd").filter(|value| value.truthy()) {
@@ -251,6 +256,9 @@ fn judge(raw: &[u8]) -> Option<i32> {
     if let Some((gitdir, slots)) = &project {
         // In a project no fault lets the call through, not even a crash.
         std::panic::set_hook(Box::new(move |_| unsafe { libc::_exit(fault(app, "panic")) }));
+        if broken {
+            return Some(fault(app, "UnicodeError"));
+        }
         let Some(paused) = paused(gitdir, slots, &given, &cwd) else { return Some(fault(app, "ValueError")) };
         if paused {
             if app == "claude" {
@@ -271,6 +279,14 @@ fn judge(raw: &[u8]) -> Option<i32> {
     let text = String::from_utf8_lossy(command);
     if let Some(why) = raw_reader(&text) {
         return Some(deny(app, why.as_bytes()));
+    }
+    if broken {
+        return None;
+    }
+    if project.is_none() {
+        if let Some(why) = waste::unmanaged(&text, &cwd) {
+            return Some(deny(app, why.as_bytes()));
+        }
     }
     let (gitdir, _) = project?;
     if text.chars().all(is_space) {

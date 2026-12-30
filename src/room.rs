@@ -11,7 +11,7 @@
 //! is a daemon again. Where no daemon can be, `run` stays outside and does the daemon's part for its one command.
 
 use crate::client::{self, Said};
-use crate::{daemon, json, sys};
+use crate::{daemon, json, sys, waste};
 use std::collections::{BTreeSet, HashSet};
 use std::ffi::{CString, OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
@@ -669,7 +669,7 @@ fn below(pid: i32, found: &mut Vec<i32>) {
     }
 }
 
-fn all_below(pid: i32) -> Vec<i32> {
+pub fn all_below(pid: i32) -> Vec<i32> {
     let mut found = Vec::new();
     below(pid, &mut found);
     found
@@ -765,7 +765,7 @@ fn shell_words(line: &str) -> Option<Vec<String>> {
 }
 
 /// A command without the interpreters in front of it, and each file of the project named from its top.
-fn plain(words: &[String], at: &Path, tops: &[&Path]) -> Vec<String> {
+pub fn plain(words: &[String], at: &Path, tops: &[&Path]) -> Vec<String> {
     let base = |word: &str| word.rsplit('/').next().unwrap_or_default().to_string();
     let interpreter = |word: &str| {
         let name = base(word);
@@ -855,6 +855,9 @@ pub struct Watched {
     pub pid: i32,
     slots: PathBuf,
     checkout: PathBuf,
+    gitdir: PathBuf,
+    /// Whether a subagent made the room: then the checkout counts like a copy.
+    agent: bool,
     seen: HashSet<(usize, usize)>,
     /// When to look next.
     pub at: Instant,
@@ -863,23 +866,36 @@ pub struct Watched {
 impl Watched {
     pub fn new(pid: i32, gitdir: &Path, slots: PathBuf) -> Watched {
         let checkout = gitdir.parent().unwrap_or(gitdir).to_path_buf();
-        Watched { pid, slots, checkout, seen: HashSet::new(), at: Instant::now() + FIRST_LOOK }
+        let agent = words_of(format!("/proc/{pid}/cmdline")).get(4).is_some_and(|agent| !agent.is_empty());
+        Watched { pid, slots, checkout, gitdir: gitdir.to_path_buf(), agent, seen: HashSet::new(), at: Instant::now() + FIRST_LOOK }
     }
 
-    /// The project's whole check or daily command, when a process of the room in a worker's copy runs it. The builder
-    /// runs it once for all that waits.
+    /// The project's whole check or daily command, when a process of the room in a worker's copy runs it: the builder
+    /// runs it once for all that waits. In the same pass, what costs too much, there or in a subagent's checkout.
     fn whole_check(&mut self) -> Option<String> {
         let settings = text(self.checkout.join(".agent.toml"));
+        let mut wasted = None;
         for pid in all_below(self.pid) {
             let Ok(at) = fs::read_link(format!("/proc/{pid}/cwd")) else { continue };
             let number = at.strip_prefix(&self.slots).ok().and_then(|rest| rest.components().next()).map(|first| first.as_os_str().to_string_lossy().into_owned());
+            let number = number.filter(|number| !number.is_empty() && number.bytes().all(|c| c.is_ascii_digit()));
+            let copy = number.is_some();
+            let top = match number {
+                Some(number) => self.slots.join(number),
+                None if self.agent && at.starts_with(&self.checkout) => self.checkout.clone(),
+                None => continue,
+            };
             let words: Vec<String> = words_of(format!("/proc/{pid}/cmdline")).iter().map(|word| String::from_utf8_lossy(word).into_owned()).collect();
-            let Some(number) = number.filter(|number| !number.is_empty() && number.bytes().all(|c| c.is_ascii_digit())) else { continue };
             if words.is_empty() {
                 continue;
             }
-            let top = self.slots.join(number);
             let ran = plain(&words, &at, &[&top, &self.checkout]);
+            if wasted.is_none() {
+                wasted = waste::sentence(&ran, &at, &top, &self.gitdir, true);
+            }
+            if !copy {
+                continue;
+            }
             for (which, name) in ["check", "daily"].into_iter().enumerate() {
                 let said = toml_string(&settings, name).unwrap_or_default();
                 let (whole, files) = said.split_once("{files}").map_or((said.as_str(), false), |(whole, _)| (whole, true));
@@ -899,7 +915,7 @@ impl Watched {
                 }
             }
         }
-        None
+        wasted
     }
 
     /// The daemon's look. What it finds, the room is told why and then ended: killed from here, so that a command that

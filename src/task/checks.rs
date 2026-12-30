@@ -1,5 +1,6 @@
 //! The project's check and the proofs.
 
+use crate::waste;
 use regex::{Captures, Regex};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -111,7 +112,8 @@ fn general(number: f64) -> String {
 
 /// Exit code, output and seconds. It runs as `program room only GITDIR COMMAND`.
 /// A command that hangs is stopped with everything it started.
-pub fn run(caller: &Caller, command: &str, cwd: &Path, minutes: f64, log: &Path, key: impl Display) -> Result<(i32, String, f64)> {
+/// `watch` looks at what runs below the command each second, and what it returns stops it too.
+pub fn run(caller: &Caller, command: &str, cwd: &Path, minutes: f64, log: &Path, key: impl Display, mut watch: Option<&mut dyn FnMut(i32) -> Option<String>>) -> Result<(i32, String, f64)> {
     let logs = log.parent().unwrap_or(Path::new("."));
     let gitdir = logs.parent().and_then(Path::parent).unwrap_or(Path::new("."));
     fs::create_dir_all(logs)?;
@@ -143,30 +145,37 @@ pub fn run(caller: &Caller, command: &str, cwd: &Path, minutes: f64, log: &Path,
     let mut child = start.spawn()?;
     let pid = child.id() as i32;
     let mut waited = 0.0;
-    let mut watch = || -> Result<bool> {
+    // Nothing: it ended. Otherwise the code and the last line of what was stopped.
+    let mut wait = || -> Result<Option<(i32, String)>> {
         fs::write(&note, format!("{pid} {}\n{own} {}", repo::started(pid), repo::started(own)))?;
         let ended = pidfd(pid).ok_or_else(io::Error::last_os_error)?;
+        let mut looked = began;
         loop {
-            let step = (minutes * 60.0 + waited - began.elapsed().as_secs_f64()).clamp(0.0, 60.0);
+            let step = (minutes * 60.0 + waited - began.elapsed().as_secs_f64()).clamp(0.0, if watch.is_some() { 1.0 } else { 60.0 });
             let ready = poll(&[ended.as_raw_fd(), signal_fd()], (step * 1000.0).ceil() as i32);
             stopped()?;
             if ready[0] {
-                return Ok(false);
+                return Ok(None);
             }
-            if began.elapsed().as_secs_f64() + 0.001 < minutes * 60.0 + waited && step < 60.0 {
+            if let Some(why) = watch.as_mut().and_then(|watch| watch(pid)) {
+                return Ok(Some((1, format!("stopped: {why}"))));
+            }
+            if looked.elapsed().as_secs_f64() + 0.001 < 60.0 && began.elapsed().as_secs_f64() + 0.001 < minutes * 60.0 + waited {
                 continue;
             }
+            let gap = looked.elapsed().as_secs_f64();
+            looked = Instant::now();
             // A sign of life, so a long check does not look like a silent worker.
             touch(&note, true);
             if waited < 5.0 * minutes * 60.0 && waits_for_lock(pid) {
-                waited += step;
+                waited += gap;
             } else if began.elapsed().as_secs_f64() - waited >= minutes * 60.0 {
-                return Ok(true);
+                return Ok(Some((TIMED_OUT, format!("stopped after {} minutes", general(minutes)))));
             }
         }
     };
-    let watched = watch();
-    let late = !matches!(watched, Ok(false));
+    let watched = wait();
+    let late = !matches!(watched, Ok(None));
     if late {
         kill_group(pid);
     }
@@ -176,14 +185,16 @@ pub fn run(caller: &Caller, command: &str, cwd: &Path, minutes: f64, log: &Path,
         kill_adopted(&before); // Also what made a group of its own.
     }
     let _ = fs::remove_file(&note);
-    let mut code = status?.into_raw();
-    if watched? {
-        code = TIMED_OUT;
-        out.seek(SeekFrom::End(0))?;
-        out.write_all(format!("\nerror: stopped after {} minutes\n", general(minutes)).as_bytes())?;
-    } else {
-        code = if libc::WIFSIGNALED(code) { -libc::WTERMSIG(code) } else { libc::WEXITSTATUS(code) };
-    }
+    let status = status?.into_raw();
+    let code = match watched? {
+        Some((code, line)) => {
+            out.seek(SeekFrom::End(0))?;
+            out.write_all(format!("\nerror: {line}\n").as_bytes())?;
+            code
+        }
+        None if libc::WIFSIGNALED(status) => -libc::WTERMSIG(status),
+        None => libc::WEXITSTATUS(status),
+    };
     out.seek(SeekFrom::Start(0))?;
     let mut said = Vec::new();
     out.read_to_end(&mut said)?;
@@ -545,6 +556,20 @@ pub fn rules_changed(repo: &Repo, old: &str, new: &str, files: &[String]) -> Res
     Ok(false)
 }
 
+/// One sentence when what runs below this process, in this copy, costs too much.
+pub fn wasting(repo: &Repo, cwd: &Path, pid: i32, tests: bool) -> Option<String> {
+    waste::below(pid, cwd, repo.home.parent().unwrap_or(&repo.home), tests)
+}
+
+/// The check is never stopped, or nothing would land. The lead gets one step: repair it.
+pub fn repair_optimized(repo: &Repo, why: &str) -> Result<()> {
+    let text = format!("The check or the daily check makes an optimized build, and there are {}. Seen: {why}", waste::OPTIMIZED);
+    repo.change(|book| {
+        repo::fault_task(book, "optimized check", &text);
+        Ok(())
+    })
+}
+
 /// The project's check. {files} is every changed name, deleted ones too, in as many runs as the shell can take.
 fn check_command(repo: &Repo, task: &Value, config: &Config, files: &[String], cwd: &Path, log: &str) -> Result<(i32, String, f64)> {
     let command = &config.check;
@@ -564,14 +589,23 @@ fn check_command(repo: &Repo, task: &Value, config: &Config, files: &[String], c
     }
     let log = repo.home.join("logs").join(log);
     let (mut code, mut text, mut took) = (0, String::new(), 0.0);
+    let mut seen = None;
     for group in &groups {
-        let (one, said, seconds) = run(repo.caller, &command.replace("{files}", &group.join(" ")), cwd, minutes, &log, task.id())?;
+        // Only noted.
+        let mut look = |pid| {
+            seen = seen.take().or_else(|| wasting(repo, cwd, pid, false));
+            None
+        };
+        let (one, said, seconds) = run(repo.caller, &command.replace("{files}", &group.join(" ")), cwd, minutes, &log, task.id(), Some(&mut look))?;
         code = if code != 0 { code } else { one };
         text.push_str(&said);
         took += seconds;
     }
     if groups.len() > 1 {
         fs::write(&log, &text)?;
+    }
+    if let Some(why) = seen {
+        repair_optimized(repo, &why)?;
     }
     Ok((code, text, took))
 }
@@ -1034,7 +1068,9 @@ pub fn take_proof(repo: &Repo, task: &Value, cwd: &Path, label: &str, again: boo
         let timeout = repo.config().timeout_minutes as f64;
         let minutes = if cut > 0.0 { timeout.min(cut / 60.0) } else { timeout };
         let log = repo.home.join("logs").join(format!("{name}.log"));
-        run(caller, task.str("proof"), cwd, minutes, &log, id)
+        // A repair of the check may have to run it all.
+        let mut watch = |pid| wasting(repo, cwd, pid, !task.is("fault"));
+        run(caller, task.str("proof"), cwd, minutes, &log, id, Some(&mut watch))
     };
     let (code, text, seconds) = if own { remember_made(repo, task, cwd, &before, proof)? } else { proof()? };
     // A reference, or a picture of an earlier run, does not show how it is now. A picture that is itself the work does.

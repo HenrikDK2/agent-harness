@@ -13,6 +13,7 @@ mod room;
 mod rules;
 mod sys;
 mod task;
+mod waste;
 
 use std::os::unix::ffi::OsStringExt;
 

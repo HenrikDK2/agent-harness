@@ -25,7 +25,7 @@ const DEEPEST: usize = 40;
 const KEYWORDS: [&str; 9] = ["if", "then", "elif", "else", "do", "while", "until", "!", "{"];
 
 /// A word as written, and what it surely says.
-type Word = (String, Option<String>);
+pub type Word = (String, Option<String>);
 
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
@@ -216,7 +216,7 @@ impl Scan {
 
 /// Every command in a shell script, also the nested ones, and whether the script is nothing but plain words joined by
 /// `&&`, `||`, `;`, `|`.
-fn commands(script: &str, depth: usize) -> Result<(Vec<Vec<Word>>, bool), Fault> {
+pub fn commands(script: &str, depth: usize) -> Result<(Vec<Vec<Word>>, bool), Fault> {
     if depth > DEEPEST {
         return Err("RecursionError");
     }
@@ -330,7 +330,7 @@ fn assigns(word: &str) -> bool {
 }
 
 /// The command without the keywords and assignments before it.
-fn bare(words: &[Word]) -> &[Word] {
+pub fn bare(words: &[Word]) -> &[Word] {
     let at = words.iter().take_while(|word| KEYWORDS.contains(&word.0.as_str()) || assigns(&word.0)).count();
     &words[at..]
 }
