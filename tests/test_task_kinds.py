@@ -31,7 +31,7 @@ class Kinds(TaskCase):
         for name, flow in kinds().items():
             self.assertEqual(flow["name"], name)
             self.assertIn(flow["look"], LOOKS)
-            self.assertTrue(flow["for"] and flow["worker"] and flow["work"], name)
+            self.assertTrue(flow["for"] and flow["work"], name)
             self.assertEqual(bool(flow["judge"]), flow["look"] != "none", name)
 
     def test_nothing_is_added_without_a_kind(self):
@@ -49,7 +49,7 @@ class Kinds(TaskCase):
         self.assertIn("Nobody chose", self.task("start", "1", who="w1", code=1))
         self.task("as", "art", "1", "--like", "ref.png")
         self.assertEqual((self.one()["kind"], len(self.one()["reference"])), ("art", 1))
-        self.assertIn("(art), strong model", self.task())
+        self.assertIn("(art)", self.task())
 
     def test_a_worker_gets_the_way_of_its_own_kind(self):
         self.task("add", "The command list", "--as", "feature")

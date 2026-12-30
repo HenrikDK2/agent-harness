@@ -27,7 +27,7 @@ def kinds():
     return {file.stem: read(file.read_text()) for file in sorted(FOLDER.glob("*.md"))}
 
 
-PLAIN = read("# \nLook: after\nWorker: mid-tier model, medium effort")  # Begun before work had kinds.
+PLAIN = read("# \nLook: after")  # Begun before work had kinds.
 
 
 def kind(task):
@@ -40,5 +40,5 @@ def flow(task):
 
 def menu():
     return "\n".join(f"  {name:8} {each['for']}" for name, each in kinds().items()) + """
-Choose by the result, not by the words. Two kinds in one wish? Then they are two tasks.
+Think first: would anyone get it right at once? Then it is `small`, whatever it is about, and say it in one sentence. Otherwise choose by the result, not by the words. Two kinds in one wish? Then they are two tasks.
 Too large or too vague for one worker? First a `plan`: it looks at the project and gives you the tasks with their kinds. Does nobody know yet whether it can work? First an `answer`."""

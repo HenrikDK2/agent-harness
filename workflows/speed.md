@@ -1,6 +1,5 @@
 # speed
 For: making something faster, smaller or cheaper, with the same result
-Worker: strong model, medium effort
 Look: after
 Work:
 - Measure first, the real case and at real size, several times. Write down the usual and the worst. The proof is that measurement.

@@ -1,7 +1,6 @@
 # art
 For: something made to be looked at: a model, a character, a texture, an icon, a drawing, an effect, an animation, a place
 Needs: picture
-Worker: strong model that sees pictures well, medium effort
 Look: first
 Work:
 - No picture? Then the user's words say what they want. Make three quick and clearly different sketches, and go on with the one that fits them best.

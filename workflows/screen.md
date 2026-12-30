@@ -1,6 +1,5 @@
 # screen
 For: something people see and operate: a web page, an app window, a form, a menu, a terminal screen
-Worker: strong model that sees pictures well, medium effort
 Look: first
 Work:
 - Start from the parts, colours and sizes the project has. Is there a picture or design? Match it. If not, match the project's best screen. Is there none yet? Choose one clear style that suits its users, and keep to it.

@@ -1,6 +1,5 @@
 # answer
 For: finding something out before anything is made: why, whether, which one, how. Also a trial of something nobody here has done yet
-Worker: strong model, high effort
 Look: after
 Result: words
 Work:

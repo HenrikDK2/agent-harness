@@ -1,6 +1,5 @@
 # rework
-For: changing how it is made and not what it does: tidying, moving, renaming, removing, a newer version of something
-Worker: mid-tier model, medium effort
+For: changing how it is made and not what it does: tidying, splitting, replacing, a newer version of something, where things can break
 Look: after
 Work:
 - Is what it does now covered by tests? If not, add those first, on the old code.

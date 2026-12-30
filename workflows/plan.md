@@ -1,6 +1,5 @@
 # plan
 For: a wish too large or too vague for one worker: a whole site, tool, app, game system or world
-Worker: strongest model, high effort
 Look: after
 Result: words
 Work:

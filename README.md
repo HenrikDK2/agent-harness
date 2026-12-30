@@ -42,13 +42,13 @@ Then tell any agent, in your own words: **"Run `agent task` and do what it print
 
 **Each kind of work has its own way**
 
-The lead gives every task a kind, and nothing starts without one. A kind is one short file in [`workflows/`](workflows/): when to use it, how to work, how it is judged, by what kind of model. They name no project, language or tool.
+The lead gives every task a kind, and nothing starts without one. A kind is one short file in [`workflows/`](workflows/): when to use it, how to work, how it is judged. The lead chooses the model by how hard the one task is: the cheapest that can do it, and a step up only after a failure. The files name no project, language or tool.
 
 | Kind | For | The judge looks |
 | --- | --- | --- |
 | `plan` | A wish too large or vague for one worker: becomes a list of tasks, each with its kind | At the plan |
 | `answer` | Finding out why, whether or how, before anything is made | At the answer |
-| `small` | An edit that needs no thought | Never. The checks do |
+| `small` | Anything simple, whatever it is about: deleting, moving, a typo, a setting | Never. The checks do |
 | `fix` | What should work and does not | After it landed |
 | `feature` | A command, an API, a service, a rule | After it landed |
 | `screen` | A page, an app window, a form | Before it is built: layout, use, finish |

@@ -1,6 +1,5 @@
 # feature
 For: new behaviour that people or programs use: a command, an option, an API, a rule of a game, a service
-Worker: mid-tier model, medium effort
 Look: after
 Work:
 - First write down how it is used: the exact command, call or action, and what comes back. Follow what the project already does for names, output, errors and settings.

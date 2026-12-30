@@ -1,6 +1,5 @@
 # fix
 For: something that should work and does not: an error, a crash, a wrong result, a broken page or build
-Worker: mid-tier model, medium effort
 Look: after
 Work:
 - Make it fail first, the way the user met it. The proof fails now, and succeeds when it is fixed.

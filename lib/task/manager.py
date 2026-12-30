@@ -338,8 +338,8 @@ def manage(repo, args):
           '  about a task, an answer, "still wrong":  agent task tell ID "..."\n'
           '  no longer wanted:  agent task drop ID "..."\n'
           '  stop everything:  agent task pause "..."\n'
-          '  what they want in the end, also with /goal:  agent task goal "..."      how they always want it:  agent task always "..."\n'
-          '  only "you are the manager", "go on" or the like:  save nothing. All you need is below\n'
+          '  the end goal, or /goal:  agent task goal "..."   how they always want it:  agent task always "..."\n'
+          '  "you are the manager":  save nothing, just begin\n'
           "  Words with $, quotes or backticks: agent task tell ID - <<'EOF'   or: agent task add - --as KIND <<'EOF'")
     start_daily(repo)
     if cut_off := start_builder(repo):
@@ -379,7 +379,7 @@ def next_steps(repo, book):
                   f"     Do what this prints: cd {folder} && agent task judge"]
     elif by("judging"):
         many = len(by("judging")) > 5  # A judge gets five at a time.
-        steps += [f"{len(by('judging'))} waiting for the judge. Send this to {'two judges, the one you have and' if many else 'the judge you have, or to'} a new one (strong model, high effort, another "
+        steps += [f"{len(by('judging'))} waiting for the judge. Send this to {'two judges, the one you have and' if many else 'the judge you have, or to'} a new one (a model at least as good as the worker's, medium effort, another "
                   f"provider than the workers, new after 20 tasks):\n     Do what this prints: cd {folder} && agent task judge"]
     if fresh := [task for task in by("accepted") if not task.get("told")][:5]:
         steps += ["Accepted by the judge. Tell the user in one message what changed for them, with the pictures. Then: agent task told ID...\n"
@@ -414,7 +414,9 @@ def next_steps(repo, book):
     if len(by("running")) >= 3:
         free = min(free, 8)  # What they need shows only after a while. So some at a time, until the memory is full.
     if starting := silent + ready[:free]:
-        steps += ["Start a new worker for each task, on the model named. Its whole message: `Do what this prints: ...`\n" + "\n".join(start_line(task, folder) for task in starting)
+        steps += ["Start a new worker for each task. Its whole message: `Do what this prints: ...`\n"
+                  "     Choose model and effort yourself, by how hard this one task really is and never by its kind: the cheapest that can do it. Deleting, moving, running, a simple edit: the provider's cheapest, low effort. "
+                  "Normal code: one step up. More only for what is really hard, or must match a picture. It failed? One step up from the last.\n" + "\n".join(start_line(task, folder) for task in starting)
                   + "\n     Two get in each other's way? Start one, and: agent task after ID OTHER  (ID waits for OTHER)"
                   + (f"\n     {len(ready) - free} more wait for a free place." if len(ready) > free else "")
                   + ("\n     Start them yourself. A large system without small tasks? Then let a lead split it: an agent that adds the tasks and ends. None stays to pass "
@@ -451,7 +453,7 @@ def start_line(task, folder):
     again = now() - task.get("sent", 0) < JUST_ASKED
     task["sent"] = task["sent"] if again else now()
     return ((f"     Task {task['id']} failed {tries} times. Work out why first: agent task show {task['id']}\n" if hard else "")
-            + f"     Task {task['id']} ({kind(task)}), {'strongest model, another provider than before' if hard else flow(task)['worker']}"
+            + f"     Task {task['id']} ({kind(task)}){', strongest model, another provider than before' if hard else ''}"
             + (". The worker that made it is still there? Send it to that one, as it knows the work" if knows else "")
             + (", asked for before, so skip it if already started" if again else "") + f": {short(task['words'][0], 80)}\n"
             f"       Do what this prints: cd {folder} && agent task start {task['id']}" + (' --why "..."' if hard else ""))
