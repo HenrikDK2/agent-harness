@@ -20,6 +20,8 @@ def brief(repo, task):
         key = f"{key}.{len(task['tries'])}"
     lines = [f"TASK {task['id']}" + (f", try {tries + 1}" if tries else ""), "", "The user said:"]
     lines += ["  " + words.replace("\n", "\n  ") for words in task["words"]]
+    if task.get("built_on"):
+        lines += ["Its parts, or what it waited for, are on main already. Do only what is still missing:"] + [f"  {part}" for part in task["built_on"]]
     if task.get("reference"):
         lines += ["Match these pictures: " + " ".join(task["reference"])]
     if task.get("finished"):
@@ -141,6 +143,8 @@ def start(repo, args):
 def begin(book, task, args):
     task.update(state="running", seen=now(), sent=0, read=len(task["words"]), shaky=bool(task.get("finished") and task.get("shaky")))
     task["tries"].append({"who": me(book), "at": now(), "why": args.why or ""})
+    task["built_on"] = [f"{part['id']}: {short(part['words'][0], 100)} (git show {' '.join(part['landed'][-10:])})"
+                        for part in (find(book, n) for n in task["needs"][-20:]) if part["landed"] and not part.get("fault")]
     event(book, "start", task=task["id"])
 
 

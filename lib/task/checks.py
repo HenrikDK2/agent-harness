@@ -39,7 +39,7 @@ GOOD = re.compile(r"[,;|]? *# (?:pass(?:ed|ing)?|skipped|ignored|pending|todo|de
 # Success, and the progress of a build. The name in such a line may well be `returns_error`.
 FINE = re.compile(r"^(?!.*FAIL).*\bPASSED\b|\.\.\. ok(?: \(\d[^)]*\))?$|^\[ +(?:RUN|OK) +\]|^\[ *\d+(?:%|/\d+) ?\] (?:Building|Linking|Built|Generating|Compiling) |^>>> |^\s*(?:✓|✔|√|▶|ok\b|PASS\b|Passed\b|Start +\d+: |=== (?:RUN|PAUSE|CONT|NAME)|--- PASS)|Passed +[\d.]+ sec| OK +[\d.]+ ?s\b|' passed \(|"
                   r"Failures: 0, Errors: 0\b|^\S+\.py [.FEsxX]+ *(?:\[.*\])?$|^\s*(?:Compiling|Checking|Download(?:ing|ed)) \S+ v\d|"
-                  r"^\s*(?:Running (?:unittests|tests/)|Doc-tests)|^\s*(?:\S*/)?(?:cc|c\+\+|gcc|g\+\+|clang(?:\+\+)?) |^test result: ok\.")
+                  r"^\s*(?:Running (?:unittests|tests/)|Doc-tests)|^\s*(?:\S*/)?(?:cc|c\+\+|gcc|g\+\+|clang(?:\+\+)?) |^test result: ok\.|^\[INFO\] Running |^\?\s.*\[no test files\]$|^\s*[○↓] ")
 # Only passes on that a command failed, and not why.
 PASSED_ON = re.compile(r"^make(?:\[\d+\])?: \*\*\* .*\] Error \d+|^error: Recipe `.*` failed|ELIFECYCLE|[Cc]ommand failed with exit code")
 FAILED = re.compile(r"\bfail(?:ed|ures?)?:? +[1-9]|\b[1-9]\d* fail(?:ed|ures?)\b", re.I)  # `PASS: 3  FAIL: 1` is no success.
@@ -146,6 +146,8 @@ def problems(text, cwd):
             entry[0] += 1
             if len(entry[2]) < 20 and line.strip() not in entry[2]:
                 entry[2].append(line.strip())
+            if re.search(r"\d passed", line):  # Another test that passes may use the same old call.
+                line = re.sub(r"\d+ warnings?", "", line)
             entry[1] = most(entry[1], {re.search(BAD, each[0], re.I)[0][:4].lower(): int(each["one"] or each["other"]) for each in BAD_COUNT.finditer(line)})
     return found
 
@@ -243,7 +245,7 @@ def check(repo, task, files, cwd, base):
     if code_main == TIMED_OUT:
         needs_repair(repo, task, "slow check", f"The check does not finish within {repo.config['timeout_minutes']} minutes, even on {repo.main}, "
                      "so nothing can be checked. Make it faster, or test only what {files} can affect.")
-    elif code_main and (code in CANNOT_RUN and code_main in CANNOT_RUN or cannot_start(text) and cannot_start(text_main)):
+    elif code_main in CANNOT_RUN or code_main and cannot_start(text_main):  # The worker may have installed in its copy what is missing there.
         needs_repair(repo, task, "check cannot run", f"The check cannot run in a fresh copy of {repo.main}, so nothing can be checked: "
                      f"{short(copies.tail(text_main, 2), 200)}\nLet the `check` in {CONFIG} first install or build what git does not hold.")
     elif code_main:

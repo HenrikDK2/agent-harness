@@ -69,16 +69,12 @@ def live_files(repo, task, given, resumed=False):
                            "Then run the same `done` again. Not part of it? Leave that name out.")
             if name in landed_files(repo, landed(repo, task, since=task["tries"][-1]["at"])):
                 continue  # An earlier `done` was cut off after landing.
-            if task.get("finished") and (saved := (task.get("blobs") or {}).get(name)):  # It waited meanwhile, and people saved the main checkout.
-                if git("rev-parse", "-q", "--verify", f"HEAD:{name}", cwd=repo.checkout, fine=True).stdout.strip() == saved[1]:
-                    task.setdefault("by_people", []).append(name)
-                    continue
-                raise Stop(f"{name} no longer holds your change, as someone undid it or saved something else. Your version: git show {saved[1]}\n"
-                           f'Put it back, then: agent task done {called(task)} "WHAT CHANGED" FILE...')
             if git("log", "-1", "--format=%h", f"--since=@{int(task['tries'][0]['at'])}", repo.main, "--", name, cwd=repo.checkout):
                 task.setdefault("by_people", []).append(name)  # Committed since the task began, by the user or with another task.
                 continue
-            raise Stop(f"{name} has no changes in {repo.checkout}. Did you undo them yourself? Then leave that name out.")
+            kept = (task.get("blobs") or {}).get(name)
+            raise Stop(f"{name} has no changes in {repo.checkout}. Did you undo them yourself? Then leave that name out."
+                       + (f" Someone else did? The version of this task: git show {kept[1]}" if kept else ""))
         if resumed and (saved := (task.get("blobs") or {}).get(name)) and blobs(repo.checkout, [name])[name] != saved:
             raise Stop(f"{name} was changed again while this work waited, maybe by someone who is not done. The version of this task: git show {saved[1]}\n"
                        f"Compare. When all of it may land: agent task done {called(task)} \"WHAT CHANGED\" {shlex.quote(name)} (and the other files). "
@@ -126,15 +122,16 @@ def commit_copy(repo, task, path, message):
     # A sample key for a test may land once the user has answered about it. The worker and the judge see the answer.
     answer = lambda name: "".join(re.findall(rf"May I commit {re.escape(name)}\?.*?\nThe user answered:\W*([^\n]*)", "\n".join(task["words"]), re.S)[-1:])
     agreed = re.compile(r"(?!.*\b(?:no|not|never|but|don.?t|instead|except)\b)(?:yes|yeah|yep|ok|okay|sure|fine|go ahead)\b", re.I)
+    denied = re.compile(r"(?:no(?! problem)|nope|never|don.?t|do not)\b", re.I)
     secret = [name for name in new if name not in made and SECRET.search(name) and not agreed.match(answer(name))]
     if ignored := [name for name in secret if not git("check-ignore", "-q", "--no-index", "--", name, cwd=path, fine=True,
                                                               env={"GIT_LITERAL_PATHSPECS": "0"}).returncode]:
         git("rm", "-q", "--cached", "--", *ignored, cwd=path)
     if secret := [name for name in secret if name not in ignored]:
-        unasked = next((name for name in secret if not answer(name)), "")
+        unclear = next((name for name in secret if not denied.match(answer(name))), "")
         raise Stop("These look like secrets: " + ", ".join(secret) + f". Not needed on {repo.main}? Delete them, or add them to .gitignore."
-                   + "".join(f'\nAbout {name} the user said: {answer(name)}\nThat is no plain yes, so it must not land.' for name in secret if answer(name))
-                   + (f'\nNeeded? agent task ask {called(task)} "May I commit {unasked}? (yes or no)" and only after a yes: {git_in(path)} add -f {shlex.quote(unasked)}' if unasked else ""))
+                   + "".join(f"\nAbout {name} the user said: {answer(name)}" for name in secret if answer(name))
+                   + (f'\nNeeded? agent task ask {called(task)} "May I commit {unclear}? (exactly yes or no)" and only after a yes: {git_in(path)} add -f {shlex.quote(unclear)}' if unclear else ""))
     own_repositories(task, path, began, staged)
     if names("diff", "--cached", "--name-only", cwd=path) or git_file(path, "MERGE_HEAD").exists():
         git("commit", "-q", "--no-verify", "--allow-empty", "-m", message, cwd=path)
@@ -157,6 +154,10 @@ def own_repositories(task, path, began, staged):
                                                            cwd=path, fine=True).returncode:
             git("reset", "-q", "--", name, cwd=path)
             raise Stop(f"{name} is another git repository inside your copy. Move it out of the copy. Part of the work? Then add it with `git submodule add`.")
+        theirs = git("rev-parse", "-q", "--verify", f"MERGE_HEAD:{name}", cwd=path, fine=True).stdout.strip() if mode == "160000" else ""
+        if theirs not in ("", was) and git("merge-base", "--is-ancestor", theirs, commit, cwd=path / name, fine=True).returncode:
+            raise Stop(f"{name} is a repository of its own, and yours lacks the commit that the merge brought. Join both inside it: "
+                       f"{git_in(path / name)} fetch, then {git_in(path / name)} merge {theirs}\nPush that. Then {git_in(path)} add {name}, and run the same `done` again.")
         if mode == "160000" and name not in staged and not git("merge-base", "--is-ancestor", commit, was, cwd=path / name, fine=True).returncode:
             git("reset", "-q", "--", name, cwd=path)
             raise Stop(f"This would take {name} back to an older version. Not meant? {git_in(path)} submodule update -- {name}   Meant? {git_in(path)} add {name}")

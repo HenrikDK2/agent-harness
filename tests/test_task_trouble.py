@@ -2415,15 +2415,97 @@ class TroubleTests(TaskCase):
         self.write("test.pem", "x\n", slot)
         self.task("ask", "1", "May I commit test.pem? (yes or no)", cwd=slot, who="w1")
         self.task("tell", "1", "OK, but never commit a key")
-        said = self.task("done", "1", "x", cwd=self.begin(1, "w2"), who="w2", code=1)
+        said = self.task("done", "1.2", "x", cwd=self.begin(1, "w2"), who="w2", code=1)
         self.assertIn("the user said: OK, but never commit a key", said)
-        self.assertNotIn("agent task ask", said)
+        self.assertIn('ask 1.2 "May I commit test.pem? (exactly yes or no)"', said)
+        self.task("ask", "1", "May I commit test.pem? (exactly yes or no)", who="w2")
+        self.task("tell", "1", "no")
+        self.assertNotIn("agent task ask", self.task("done", "1", "x", cwd=self.begin(1, "w3"), who="w3", code=1))
 
     def test_the_first_commit_holds_the_project(self):
         new = self.repo.parent / "new"
         self.git("init", "-q", str(new))
         self.write("main.py", "x\n", new)
         self.assertIn("git add -A && git commit --allow-empty -m Start", self.task("add", "x", cwd=new, code=1))
+
+    # ---- found by the eighteenth review
+
+    def test_what_the_user_wrote_after_the_live_edit_stays(self):
+        self.write("content/page.txt", "title\n")
+        self.config('direct = ["content/"]\n')
+        self.git("add", "-A")
+        self.git("commit", "-qm", "content")
+        self.task("add", "Change the title")
+        slot = self.begin()
+        self.write("b.txt", "task\n", slot)
+        self.write("content/page.txt", "TITLE\n")
+        self.write("b.txt", "user\n")
+        self.assertIn("unsaved edits in: b.txt", self.task("done", "1", "x", "content/page.txt", cwd=slot, who="w1", code=1))
+        self.git("checkout", "b.txt")
+        self.write("content/page.txt", "TITLE\nmore\n")
+        self.git("commit", "-qam", "mine")
+        self.task()
+        said = self.task("done", "1", cwd=self.begin(1, "w2"), who="w2")
+        self.assertNotIn("Put it back", said)
+        self.assertEqual(self.git("show", "main:content/page.txt", "main:b.txt"), "TITLE\nmore\ntask\n")
+
+    def test_both_sides_moved_a_submodule(self):
+        inner = self.with_submodule()
+        self.task("add", "Change sub")
+        slot = self.begin()
+        self.write("sub/task.txt", "x\n", slot)
+        self.git("add", ".", cwd=slot / "sub")
+        self.git("commit", "-qm", "task", cwd=slot / "sub")
+        self.git("push", "-q", "origin", "HEAD:refs/heads/side", cwd=slot / "sub")
+        self.git("fetch", "-q", cwd=slot / "sub")
+        self.write("f.txt", "2\n", inner)
+        self.git("commit", "-qam", "2", cwd=inner)
+        self.git("pull", "-q", cwd=self.repo / "sub")
+        self.git("commit", "-qam", "newer sub")
+        theirs = self.git("rev-parse", "HEAD:sub").strip()
+        self.task("done", "1", "x", cwd=slot, who="w1", code=1)
+        self.git("checkout", "--theirs", "--", "sub", cwd=slot)
+        self.git("add", "sub", cwd=slot)
+        self.assertIn(f"merge {theirs}", self.task("done", "1", "x", cwd=slot, who="w1", code=1))
+        self.git("fetch", "-q", cwd=slot / "sub")
+        self.git("merge", "-q", "--no-edit", theirs, cwd=slot / "sub")
+        self.git("push", "-q", "origin", "HEAD:refs/heads/side", cwd=slot / "sub")
+        self.git("fetch", "-q", cwd=slot / "sub")
+        self.git("add", "sub", cwd=slot)
+        self.task("done", "1", "x", cwd=slot, who="w1")
+
+    def test_main_lacks_what_the_worker_installed(self):
+        self.write(".gitignore", "deps\n")
+        self.git("add", "-A")
+        self.config('check = "deps/run"\n')
+        self.task("add", "Change a")
+        slot = self.begin()
+        self.write("deps/run", "#!/bin/sh\necho FAILED test_old\nexit 1\n", slot)
+        (slot / "deps/run").chmod(0o755)
+        self.write("a.txt", "x\n", slot)
+        said = "".join(self.task("done", "1", "x", cwd=slot, who="w1", code=1) for _ in range(2))
+        self.assertIn("cannot run in a fresh copy", said)
+        self.assertNotIn("breaks something", said)
+
+    def test_more_good_lines_with_bad_names(self):
+        self.assertEqual(self.python(
+            "from checks import added, problems\n"
+            "new = lambda main, ours: added(problems(ours, '/x'), problems(main, '/x'))\n"
+            "print(new('', '[INFO] Running com.x.ParseExceptionTest\\n?   \\tm/errors\\t[no test files]\\n↓ handles error [skipped]\\n○ skipped handles error'))\n"
+            "print(new('= 1 failed, 3 passed, 1 warning in 0.1s =', '= 1 failed, 4 passed, 2 warnings in 0.1s ='))\n"
+            "print(new('= 1 failed, 3 passed in 0.1s =', '= 2 failed, 3 passed in 0.1s ='))"),
+            "[]\n[]\n['= 2 failed, 3 passed in 0.1s =']\n")
+
+    def test_the_parts_of_a_task_are_shown(self):
+        self.task("add", "Both files say two")
+        self.task("add", "a says two", "--before", "1")
+        self.finish(2, "w2", "two\n")
+        self.verdict(2, "yes")
+        self.assertIn("2: a says two (git show ", self.task("start", "1", who="w1"))
+        slot = self.env_cache() / str(self.one(1)["slot"])
+        self.write("b.txt", "two\n", slot)
+        self.task("done", "1", "x", cwd=slot, who="w1")
+        self.assertIn("2: a says two (git show ", self.task("judge", who="j"))
 
 
 if __name__ == "__main__":
