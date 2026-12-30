@@ -71,7 +71,7 @@ fn sha1(data: &[u8]) -> [u8; 20] {
     let mut state: [u32; 5] = [0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0];
     let mut all = data.to_vec();
     all.push(0x80);
-    all.resize(all.len() + (119 - all.len() % 64) % 64, 0);
+    all.resize(all.len() + (120 - all.len() % 64) % 64, 0);
     all.extend_from_slice(&((data.len() as u64) * 8).to_be_bytes());
     for block in all.chunks_exact(64) {
         let mut words = [0u32; 80];

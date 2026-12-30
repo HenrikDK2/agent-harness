@@ -117,7 +117,7 @@ fn old(args: &[Vec<u8>]) -> i32 {
                 while input.last() == Some(&b'\n') {
                     input.pop();
                 }
-                if !known_word(&input) {
+                if !known_word(&input) && !roomed(&input) {
                     return 0;
                 }
                 input.push(b'\n');
@@ -139,6 +139,24 @@ fn old(args: &[Vec<u8>]) -> i32 {
     127
 }
 
+/// Whether the guard has to see this for the closed room: a command of a project under `agent task`, or any tool call
+/// while a project is paused. As lib/agent.sh has it, until the guard is rewritten.
+fn roomed(input: &[u8]) -> bool {
+    let set = |name| std::env::var_os(name).filter(|value| !value.is_empty()).map(std::path::PathBuf::from);
+    let cache = set("XDG_CACHE_HOME").or_else(|| set("HOME").map(|home| home.join(".cache")));
+    let paused = cache.and_then(|cache| std::fs::read_dir(cache.join("agent-harness")).ok());
+    if paused.into_iter().flatten().flatten().any(|project| project.path().join("paused").exists()) {
+        return true;
+    }
+    let said = String::from_utf8_lossy(input);
+    if !said.contains("\"Bash\"") && !said.contains("\"run_command\"") {
+        return false;
+    }
+    let cwd = said.split_once("\"cwd\":").and_then(|(_, rest)| rest.split('"').nth(1)).map(std::path::PathBuf::from);
+    let folders = [set("CLAUDE_PROJECT_DIR"), cwd, std::env::current_dir().ok()];
+    folders.into_iter().flatten().any(|folder| folder.ancestors().find(|at| at.join(".git").exists()).is_some_and(|at| at.join(".git/agent/tasks.json").is_file()))
+}
+
 fn known_word(input: &[u8]) -> bool {
     const WORDS: [&str; 18] = ["grep", "egrep", "fgrep", "rg", "ag", "ack", "cat", "head", "tail", "nl", "bat", "batcat", "sed", "gsed", "python", "python3", "git", "rm"];
     let part = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
@@ -155,4 +173,7 @@ fn known_word(input: &[u8]) -> bool {
         || holds(b"\"Edit\"")
         || holds(b"\"Write\"")
         || holds(b"\"NotebookEdit\"")
+        || holds(b"\"apply_patch\"")
+        || holds(b"\"write_file\"")
+        || holds(b"\"edit_file\"")
 }
