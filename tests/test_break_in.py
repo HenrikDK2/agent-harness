@@ -101,11 +101,12 @@ class BrokenInto(TaskCase):
 
     def test_the_user_is_still_asked_where_the_app_asks(self):
         self.does(f"{AGENT} task")
-        def answered(**more):
+        def answered(code=0, **more):
             hook = {"tool_name": "Bash", "tool_input": {"command": "true"}, "session_id": "m", "cwd": str(self.repo), **more}
-            said = subprocess.run([AGENT, "harness", "guard"], input=json.dumps(hook), env=self.env, cwd=self.repo, capture_output=True, text=True, check=True).stdout
-            return said and json.loads(said)["hookSpecificOutput"]["permissionDecision"]
-        self.assertEqual((answered(permission_mode="bypassPermissions"), answered(permission_mode="default"), answered(permission_mode="default", turn_id="t")),
+            said = subprocess.run([AGENT, "harness", "guard"], input=json.dumps(hook), env=self.env, cwd=self.repo, capture_output=True, text=True)
+            self.assertEqual(said.returncode, code, said.stderr)
+            return said.stdout and json.loads(said.stdout)["hookSpecificOutput"]["permissionDecision"]
+        self.assertEqual((answered(permission_mode="bypassPermissions"), answered(permission_mode="default"), answered(2, permission_mode="default", turn_id="t")),
                          ("allow", "ask", ""))
 
     def screen(self, **shell):

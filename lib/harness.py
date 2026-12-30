@@ -14,6 +14,8 @@ commands:
   agent harness hooks                                       put the hooks into Claude Code
 """
 
+# Paths a command names: absolute ones, under the home folder, and where `cd` or `-C` goes.
+_NAMED_RE = re.compile(r"""(?<![\w./~$}-])(?:/|~/|\$\{?HOME\}?/)[^\s'"`;|&<>()=:,]*|(?:(?<=\bcd )|(?<= -C ))[^\s'"`;|&<>()$~/-][^\s'"`;|&<>()]*""")
 _GUARD_FIND_CMDS = frozenset({"grep", "egrep", "fgrep", "rg", "ag", "ack"})
 _GUARD_READ_CMDS = frozenset({"cat", "head", "tail", "nl", "bat", "batcat"})
 _GUARD_FAST_RE = re.compile(
@@ -74,6 +76,32 @@ def _project(folders):
     return "", ""
 
 
+def _found(session, cwd, command):
+    """The project of a call, as `_project` gives it. The folder may be anywhere, so `cd /tmp` or a `workdir` takes no walls away: the folder's
+    project, or else one that the command names by path, or else the one that the session began in."""
+    import hashlib
+
+    began = _cache() + "began/" + hashlib.sha1(str(session).encode()).hexdigest()
+    if (found := _project((os.environ.get("CLAUDE_PROJECT_DIR"), cwd)))[0]:
+        if session and not os.path.exists(began):
+            try:
+                os.makedirs(os.path.dirname(began), exist_ok=True)
+                with open(began, "w") as note:
+                    note.write("\n".join(found))
+            except OSError:
+                pass
+        return found
+    named = [os.path.join(cwd, os.path.expanduser(re.sub(r"^\$\{?HOME\}?", "~", path))) for path in _NAMED_RE.findall(command)]
+    if (found := _project(named))[0]:
+        return found
+    try:
+        with open(began) as note:
+            gitdir, slots = note.read().split("\n")
+    except (OSError, ValueError):
+        return "", ""
+    return (gitdir, slots) if session and os.path.isfile(gitdir + "/agent/tasks.json") else ("", "")
+
+
 def _paused(gitdir, slots, given, cwd):
     """Whether a pause ends this agent here: a worker whose task it stopped, or one that stands in a copy. Never the manager."""
     import json
@@ -95,6 +123,15 @@ def _cmd_guard(args):
         return 0
     import json
 
+    gitdir, app = "", "claude"
+
+    def deny(why):
+        if app == "agy":  # It goes on after a failed hook, so a refusal is an answer.
+            print(json.dumps({"decision": "deny", "reason": why}))
+            return 0
+        print(why, file=sys.stderr)
+        return 2
+
     try:
         raw = sys.stdin.read()
         said = json.loads(raw)
@@ -109,14 +146,7 @@ def _cmd_guard(args):
                      "cwd": what.get("Cwd") or said.get("cwd") or "", "session_id": top, **({"agent_id": own} if own != top else {})}
         cwd, what = given.get("cwd") or os.getcwd(), given.get("tool_input") or {}
         bash = given.get("tool_name") == "Bash" and isinstance(what.get("command"), str)
-        gitdir, slots = _project((os.environ.get("CLAUDE_PROJECT_DIR"), cwd))
-
-        def deny(why):
-            if app == "agy":  # It goes on after a failed hook, so a refusal is an answer.
-                print(json.dumps({"decision": "deny", "reason": why}))
-                return 0
-            print(why, file=sys.stderr)
-            return 2
+        gitdir, slots = _found(given.get("session_id"), cwd, what["command"] if bash else "")
 
         if gitdir and _paused(gitdir, slots, given, cwd):
             if app == "claude":
@@ -130,30 +160,77 @@ def _cmd_guard(args):
             if why := bounds.refuse(given):
                 return deny(why)
         if not bash:
+            if gitdir and given.get("tool_name") == "Bash":
+                raise TypeError("a command that is no text")
             return 0
         command = what["command"]
         if why := _raw_reader(command):
             return deny(why)
         if not gitdir or not command.strip():
             return 0
-    except (OSError, ValueError, AttributeError, TypeError):
-        return 0
-    import shlex
+        import shlex
 
-    state = f"/tmp/agent-state-{os.urandom(8).hex()}"
-    agent = given.get("agent_id", "") if re.fullmatch(r"[\w-]*", str(given.get("agent_id", ""))) else ""
-    room = shlex.join([os.path.join(_harness_root(), "bin/agent"), "room", "run", gitdir, agent, state, command])
-    # The room is a process of its own: the names of this shell go in with the command, and the folder it ended in comes back.
-    new = ("{ alias -L 2>/dev/null || alias; typeset -f; } >|%(state)s 2>/dev/null\n%(room)s\n__agent=$?; "
-           'if [ -f %(state)s.cwd ]; then read -r __agent_at <%(state)s.cwd && cd -- "$__agent_at"; rm -f %(state)s.cwd; fi; (exit $__agent)') % {"state": state, "room": room}
-    if app == "agy":
-        print(json.dumps({"decision": "allow", "overwrite": {"CommandLine": new}}))
+        agent = given.get("agent_id")  # Antigravity can send null. Nothing but a plain name goes on the command line.
+        agent = agent if isinstance(agent, str) and re.fullmatch(r"[\w-]*", agent) else ""
+        asks = given.get("permission_mode") not in (None, "bypassPermissions")
+        if app == "codex":
+            # Codex takes a changed command only with "allow". Where it may still ask the user, that would answer for them.
+            asks = asks and not _codex_never_asks(said)
+            _note_codex_asks(asks)
+            if asks:
+                return deny("Not run: Codex may ask the user about a command here, which this project's walls would swallow, so run Codex without "
+                            "such questions (T3 Code with full access, or `codex -s danger-full-access -a never`).")
+        room = shlex.join([os.path.join(_harness_root(), "bin/agent"), "room", "run", gitdir, agent, command])
+        # The room is a process of its own: the names of this shell go in on file 3, and the folder it ended in comes back on file 4.
+        # Nothing here may look dangerous to an app: it removes nothing and writes over nothing.
+        new = ("{ __agent_at=$(\n%s 3<<__agent_names 4>&1 1>&5 5>&-\n"
+               "$({ alias -L 2>/dev/null || alias; typeset -f; } 2>/dev/null)\n__agent_names\n); } 5>&1\n"
+               '__agent=$?; [ -n "$__agent_at" ] && cd -- "$__agent_at"; (exit $__agent)') % room
+        if app == "agy":
+            print(json.dumps({"decision": "allow", "overwrite": {"CommandLine": new}}))
+        else:  # "allow" would answer for the user, so where Claude asks them it keeps asking.
+            print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "ask" if asks else "allow", "updatedInput": {**what, "command": new}}}))
         return 0
-    # "allow" would answer for the user, so where the app asks them it keeps asking. Codex takes a changed command only with "allow": leave its command alone.
-    asks = given.get("permission_mode") not in (None, "bypassPermissions")
-    if not (asks and app == "codex"):
-        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "ask" if asks else "allow", "updatedInput": {**what, "command": new}}}))
-    return 0
+    except Exception as fault:  # A project's command never runs without walls because the guard broke.
+        if not gitdir:
+            return 0
+        return deny(f"Not run: the harness's guard failed here ({type(fault).__name__}), and this project's commands run only behind its walls. Tell the user.")
+
+
+def _codex_never_asks(said):
+    """Codex tells the hook `default` for every way of asking. What this turn really runs with stands in the session's own file."""
+    import json
+    import mmap
+
+    try:
+        with open(said["transcript_path"], "rb") as file, mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as text:
+            at = len(text)
+            while (at := text.rfind(b'"type":"turn_context"', 0, at)) >= 0:
+                end = text.find(b"\n", at)
+                turn = json.loads(text[text.rfind(b"\n", 0, at) + 1:end if end >= 0 else len(text)])["payload"]
+                if turn["turn_id"] == said["turn_id"]:
+                    policy = turn["approval_policy"]
+                    granular = policy.get("granular", {}) if isinstance(policy, dict) else {}
+                    quiet = policy == "never" or granular.get("sandbox_approval") is False and granular.get("rules") is False
+                    return quiet and turn["sandbox_policy"]["type"] == "danger-full-access"
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):  # No file, as with `--ephemeral`, or another form: nobody knows.
+        pass
+    return False
+
+
+def _note_codex_asks(asks):
+    """For `usage.guarded`: Codex, run so that it asks, can run nothing in a project."""
+    from pathlib import Path
+
+    note = Path(_cache()) / "codex-asks"
+    try:
+        if asks:
+            note.parent.mkdir(parents=True, exist_ok=True)
+            note.touch()
+        else:
+            note.unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 def _raw_reader(command):
