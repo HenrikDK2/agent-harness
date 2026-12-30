@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Build the last commit, test it in a copy of its own, then push it, release the program and make it live here: tests/ship [CONFIG REPO]
-Run it in the background and go on editing. A failing test changes nothing. Without sudo, the config repo (~/nixos) only gets the new version."""
+"""Test the last commit in a copy of its own with the quick build, build the program once, optimized, then release it, push the commit and make it live here:
+tests/ship [CONFIG REPO]. Run it in the background and go on editing. A step that fails leaves the old version live. Without sudo, the config repo
+(~/nixos) only gets the new version, and only when it builds the program: see README.md."""
 
 import hashlib
 import os
@@ -21,15 +22,19 @@ def out(*command, cwd=ROOT):
 
 
 def build(copy, folder):
-    """The program for both kinds of processor, once: what is tested, released and made live are these files. Each with its sum, as cloud-setup.sh checks it."""
-    out("nix", "build", "--impure", "--expr", f"import {copy}/package.nix {{ pkgs = {NIXPKGS}; }}", "--out-link", str(folder / "built"))
+    """The optimized program for both kinds of processor, once each: this one's with tests/build, the other's with nix. Each with its sum, as
+    cloud-setup.sh checks it."""
+    here = platform.machine()
+    other = "aarch64" if here == "x86_64" else "x86_64"
+    out("sh", "tests/build", "ship", cwd=copy)
+    out("nix", "build", "--impure", "--expr", f"(import {copy}/package.nix {{ pkgs = {NIXPKGS}; }}).{other}", "--out-link", str(folder / "built"))
     files = []
-    for built in sorted((folder / "built").iterdir()):
-        program = folder / built.name
+    for arch, built in ((here, copy / "bin/agent"), (other, folder / "built/bin/agent")):
+        program = folder / f"agent-{arch}-linux"
         shutil.copyfile(built, program)  # Not its rights: in the store nothing can be written.
         program.chmod(0o755)
-        total = folder / f"{built.name}.sha256"
-        total.write_text(f"{hashlib.sha256(program.read_bytes()).hexdigest()}  {built.name}\n")
+        total = folder / f"{program.name}.sha256"
+        total.write_text(f"{hashlib.sha256(program.read_bytes()).hexdigest()}  {program.name}\n")
         files += [program, total]
     return files
 
@@ -41,8 +46,10 @@ def put(program, source):
 
 
 def release(sha, files):
-    """What cloud-setup.sh downloads."""
-    out("gh", "release", "create", f"build-{sha[:12]}", *map(str, files), "--target", sha, "--title", sha[:7], "--notes", "", "--latest")
+    """What cloud-setup.sh downloads. The tag brings the commit there, so the release is there before main says to download it."""
+    tag = f"build-{sha[:12]}"
+    out("git", "push", "origin", f"{sha}:refs/tags/{tag}")
+    out("gh", "release", "create", tag, *map(str, files), "--verify-tag", "--title", sha[:7], "--notes", "", "--latest")
 
 
 def activate(sha, folder, program):
@@ -83,23 +90,35 @@ def link_skills():
                 (folder / skill.name).symlink_to(LIVE / "skills" / skill.name)
 
 
+def builds_program(config):
+    """Whether the config repo builds the program from the source. Without that, the new source leaves it without `agent` after a rebuild."""
+    return any("agent-harness" in text and "/package.nix" in text for text in (each.read_text(errors="replace") for each in config.rglob("*.nix")))
+
+
 def main(config):
     sha = out("git", "rev-parse", "HEAD")
+    out("git", "fetch", "origin", "main")
+    if subprocess.run(["git", "merge-base", "--is-ancestor", "origin/main", sha], cwd=ROOT).returncode:
+        return f"NOT shipped, main has commits that {sha[:7]} lacks: merge it first"
     with tempfile.TemporaryDirectory(prefix="ship-") as folder:
         copy = Path(folder) / "copy"
         out("git", "worktree", "add", "--detach", str(copy), sha)
         try:
+            for check in (["sh", "tests/build"], ["tests/check-harness"]):
+                if subprocess.run(check, cwd=copy).returncode:
+                    return f"NOT shipped, {check[-1]} fails: {sha[:7]}"
             files = build(copy, Path(folder))
-            program = Path(folder) / f"agent-{platform.machine()}-linux"
-            put(program, copy)
-            if subprocess.run(["tests/check-harness"], cwd=copy).returncode or subprocess.run(["bin/agent", "harness", "check", "."], cwd=copy).returncode:
+            if subprocess.run(["bin/agent", "harness", "check", "."], cwd=copy).returncode:  # The optimized program runs, and finds nothing left over.
                 return f"NOT shipped, a check fails: {sha[:7]}"
         finally:
             out("git", "worktree", "remove", "--force", str(copy))  # It holds the built program, which git does not know.
-        out("git", "push", "origin", f"{sha}:refs/heads/main")
         release(sha, files)
-        activate(sha, Path(folder), program)
+        out("git", "push", "origin", f"{sha}:refs/heads/main")
+        activate(sha, Path(folder), Path(folder) / f"agent-{platform.machine()}-linux")
     print(f"live: {sha[:7]}", flush=True)
+    if not builds_program(config):
+        print(f"{config}: flake.lock is left alone, as it does not build the program yet. README.md has the lines; then run tests/ship again.")
+        return None
     out("nix", "flake", "update", "agent-harness", "--refresh", cwd=config)
     if out("git", "status", "--porcelain", "flake.lock", cwd=config):
         out("git", "commit", "-m", "Update agent-harness", "flake.lock", cwd=config)
