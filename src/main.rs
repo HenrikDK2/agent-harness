@@ -10,6 +10,7 @@ mod io;
 mod json;
 mod lookup;
 mod room;
+mod rules;
 mod sys;
 
 use std::os::unix::ffi::OsStringExt;

@@ -2,7 +2,7 @@
 //! command is written. Read-only there: the main checkout and what decides about main. Not there: the screen, and what
 //! starts programs outside. `agent task` alone runs outside, for whoever made the room.
 //!
-//!   agent room run GITDIR AGENT STATE COMMAND   what the guard makes of an agent's command
+//!   agent room run GITDIR AGENT COMMAND   what the guard makes of an agent's command
 //!   agent room only GITDIR COMMAND              a proof or a check
 //!
 //! `run` is the process that the app started. It moves into the room itself, and under it a keeper takes the last step
@@ -789,7 +789,6 @@ extern "C" fn stop(_: libc::c_int) {
 /// What `run` was asked for.
 struct Asked<'a> {
     gitdir: &'a Path,
-    state: &'a [u8],
     command: &'a [u8],
     shell: (OsString, OsString),
 }
@@ -836,11 +835,21 @@ fn keep(asked: &Asked, outside: i32, walls: bool, covered: bool, screen: &Screen
     paths.push(own_caches().join("agent-harness"));
     std::env::set_var("AGENT_ROOM", door);
     std::env::set_var("AGENT_ROOM_PATHS", paths);
-    // The names that the app's shell has, then the command, then the folder where it ended.
-    let script = "[ -n \"$BASH_VERSION\" ] && shopt -s expand_aliases; [ -f \"$1\" ] && . \"$1\" 2>/dev/null; rm -f \"$1\"; __state=$1; eval \"set --; $2\"\n\
-                  __code=$?; printf '%s\\n' \"$PWD\" > \"$__state.cwd\"; exit $__code";
+    // The names that the app's shell has (file 3), then the command, then the folder where it ended. That goes through a
+    // pipe of this process, so that nothing the command leaves running holds the app's end of it (file 4).
+    let script = "[ -n \"$BASH_VERSION\" ] && shopt -s expand_aliases; . /dev/fd/3 2>/dev/null; exec 3<&-; eval \"set --; $1\" 4>&-\n\
+                  __code=$?; printf '%s\\n' \"$PWD\" >&4; exit $__code";
+    let Ok((mut ended_in, says)) = io::pipe() else {
+        eprintln!("agent: no pipe for the room");
+        unsafe { libc::_exit(127) };
+    };
     let (shell, called) = asked.shell.clone();
-    let child = Command::new(&shell).arg0(called).arg("-c").arg(script).arg(&shell).arg(OsStr::from_bytes(asked.state)).arg(OsStr::from_bytes(asked.command)).spawn();
+    let mut command = Command::new(&shell);
+    command.arg0(called).arg("-c").arg(script).arg(&shell).arg(OsStr::from_bytes(asked.command));
+    let to = says.as_raw_fd();
+    unsafe { command.pre_exec(move || sys::check(libc::dup2(to, 4)).map(drop)) };
+    let child = command.spawn();
+    drop(says);
     let child = match child {
         Ok(child) => child.id() as i32,
         Err(why) => {
@@ -856,6 +865,14 @@ fn keep(asked: &Asked, outside: i32, walls: bool, covered: bool, screen: &Screen
         let mut status = 0;
         let ended = unsafe { libc::waitpid(-1, &mut status, 0) };
         if ended == child {
+            let mut folder = [0; 1 << 16];
+            unsafe {
+                libc::fcntl(ended_in.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK);
+                libc::signal(libc::SIGPIPE, libc::SIG_IGN);
+            }
+            if let Ok(size) = ended_in.read(&mut folder) {
+                unsafe { libc::write(4, folder.as_ptr().cast(), size) };
+            }
             unsafe { libc::_exit(exit_code(status)) };
         }
     }
@@ -874,7 +891,6 @@ struct Room {
     /// Where `agent task pause` finds this room.
     logs: Option<File>,
     note: CString,
-    state: PathBuf,
     paused: PathBuf,
     /// Its own look, while no daemon looks for it.
     watched: Watched,
@@ -902,7 +918,6 @@ impl Room {
         if let Some(logs) = &self.logs {
             unsafe { libc::unlinkat(logs.as_raw_fd(), self.note.as_ptr(), 0) };
         }
-        let _ = fs::remove_file(&self.state);
         if let Some((_, path)) = self.door.take() {
             let _ = fs::remove_file(&path);
             let _ = path.parent().map(fs::remove_dir);
@@ -1052,12 +1067,20 @@ fn own_door() -> Option<(UnixListener, PathBuf)> {
 }
 
 fn run(args: &[Vec<u8>]) -> i32 {
-    let [gitdir, agent, state, command] = args else {
-        eprintln!("usage: agent room run GITDIR AGENT STATE COMMAND");
+    let [gitdir, agent, command] = args else {
+        eprintln!("usage: agent room run GITDIR AGENT COMMAND");
         return 2;
     };
     let gitdir = &path_of(gitdir);
-    let asked = Asked { gitdir, state, command, shell: shell() };
+    // Files 3 and 4 are the guard's. Where there are none, nothing opened from here on may get one of these numbers.
+    for fd in 3..5 {
+        if unsafe { libc::fcntl(fd, libc::F_GETFD) } < 0 {
+            unsafe { libc::open(c"/dev/null".as_ptr(), libc::O_RDWR) };
+        }
+    }
+    // Nothing that this process starts holds the app's end of file 4.
+    unsafe { libc::fcntl(4, libc::F_SETFD, libc::FD_CLOEXEC) };
+    let asked = Asked { gitdir, command, shell: shell() };
     let blocked = mask(libc::SIG_BLOCK);
     let signals = unsafe { libc::signalfd(-1, &blocked, libc::SFD_CLOEXEC) };
     if signals < 0 {
@@ -1094,7 +1117,6 @@ fn run(args: &[Vec<u8>]) -> i32 {
         keeper: 0,
         logs,
         note,
-        state: path_of(state),
         paused: slots.join("paused"),
         own_watch: !inside,
         watched,
