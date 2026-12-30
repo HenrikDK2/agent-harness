@@ -19,9 +19,11 @@ The new agent is capable, but knows nothing of this conversation. The first mess
 - **Tried**: what failed, and why, so nobody repeats it.
 - **Limits**: what must not be touched, and what needs their yes.
 
-Check what you claim about files, branches and running work: it must be true now. No passwords or keys. Was a `/goal` running here? Then begin the message with `/goal ` and the goal, so that it goes on there.
+Check what you claim about files, branches and running work: it must be true now. No passwords or keys.
 
-**Save nothing in the project**: no file, no commit, no note, no task in its list. The message holds everything. Too long for one, or pictures without a path? Then a file in the computer's folder for temporary files, and its full path in the message. The project has a list of its own, such as `agent task`? Say so in the message, and only what that list does not know.
+**Was a `/goal` running here?** It must go on there, and has to be short. So write all of the above to a file in the folder for temporary files, and send only: `/goal GOAL. Read FILE first, it holds everything you need.`
+
+**Save nothing in the project**: no file, no commit, no note, no task in its list. Pictures without a path go to the computer's folder for temporary files. The project has a list of its own, such as `agent task`? Say so in the message, and only what that list does not know.
 
 ## 2. Start the new thread
 
