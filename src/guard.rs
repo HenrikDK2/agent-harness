@@ -255,7 +255,11 @@ fn judge(raw: &[u8]) -> Option<i32> {
 
     if let Some((gitdir, slots)) = &project {
         // In a project no fault lets the call through, not even a crash.
-        std::panic::set_hook(Box::new(move |_| unsafe { libc::_exit(fault(app, "panic")) }));
+        std::panic::set_hook(Box::new(move |panic| {
+            // Only the place: what a panic says can hold the command.
+            let place = panic.location().map(|at| format!("{}:{}", at.file(), at.line())).unwrap_or_default();
+            unsafe { libc::_exit(faulted(app, "panic", place)) }
+        }));
         if broken {
             return Some(fault(app, "UnicodeError"));
         }
@@ -325,7 +329,17 @@ fn judge(raw: &[u8]) -> Option<i32> {
 }
 
 /// A project's command never runs without walls because the guard broke.
+#[track_caller]
 fn fault(app: &str, kind: &str) -> i32 {
+    let at = std::panic::Location::caller();
+    faulted(app, kind, format!("{}:{}", at.file(), at.line()))
+}
+
+/// The user hears of it: where it happened and which kind, never the command.
+fn faulted(app: &str, kind: &str, place: String) -> i32 {
+    if let Ok(caller) = crate::task::Caller::own() {
+        let _ = crate::task::problems::crashed(&caller, "agent harness guard", &[place, kind.into()]);
+    }
     deny(app, format!("Not run: the harness's guard failed here ({kind}), and this project's commands run only behind its walls. Tell the user.").as_bytes())
 }
 

@@ -2,7 +2,7 @@
 //! as far as the own arguments of the build tool say so surely. Compiler flags are not looked at: many projects optimize
 //! their dependencies in the quick build. Other tools, and builds that a project's own settings make, pass.
 
-use crate::task::checks::LONG;
+use crate::task::checks::long;
 use crate::{guard, room, rules};
 use std::ffi::OsStr;
 use std::fs;
@@ -139,7 +139,7 @@ pub fn sentence(words: &[String], at: &Path, top: &Path, gitdir: &Path, tests: b
     }
     if tests && at == top && all_tests(words, at) {
         let took = check_seconds(gitdir);
-        if took >= LONG {
+        if took >= long() {
             return Some(format!("`{}` runs all tests, which takes about {:.0} min here. Test only what you changed: name a package, a file or a test.", shown(), took / 60.0));
         }
     }
