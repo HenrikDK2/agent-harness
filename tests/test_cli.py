@@ -295,7 +295,8 @@ class AgentCliTests(unittest.TestCase):
                 return "a" * 40 if command[1] == "rev-parse" else " M flake.lock" if command[1] == "status" and changed else ""
             ship.out = out
             ship.subprocess = type("Faked", (), {"run": staticmethod(run)})
-            ship.build = lambda copy, folder: steps.append("build") or list(files)
+            ship.build = lambda copy, folder, env: steps.append("build") or list(files)
+            ship.KEPT = self.dir / "kept"  # Never the real one: a release that tests this holds it.
             ship.release = lambda sha, files: steps.append("release")
             ship.activate = lambda sha, folder, program: steps.append("swap") or dead
             return ship.main(self.dir), steps
