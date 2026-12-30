@@ -71,6 +71,7 @@ pub fn command(args: &[Vec<u8>]) -> i32 {
         }),
         b"usage" => client::through_daemon(args).unwrap_or_else(|| task::run(args, std::process::id() as i32)),
         b"room" => room::main(&args[1..]),
+        b"__alone" => task::outlive::alone(&args[1..]),
         b"harness" => old(args),
         b"-h" | b"--help" | b"help" => {
             usage(false);
