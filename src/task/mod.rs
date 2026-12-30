@@ -24,6 +24,7 @@ pub mod real;
 pub mod repo;
 pub mod results;
 pub mod setup;
+pub mod spent;
 pub mod usage;
 pub mod web;
 pub mod worker;
