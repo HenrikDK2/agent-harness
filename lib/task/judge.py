@@ -5,7 +5,7 @@ from shlex import quote
 
 from builder import start_builder
 from copies import tail
-from repo import DEAREST, Stop, event, find, first_in_line, me, model, now, short
+from repo import DEAREST, Stop, event, find, first_in_line, me, model, now, short, unopened
 from results import page
 from workflows import flow, kind
 
@@ -74,6 +74,8 @@ def answer(repo, book, task, args):
         raise Stop("This work is new since you looked. See it first: agent task judge")
     if args.verdict not in ("yes", "no") or not (args.checked or "").strip():
         raise Stop('Answer yes or no, and say what you looked at: agent task judge ID no "issue" "issue" --checked "..."')
+    if unseen := unopened((task.get("reference", [])[-6:] + (task.get("after") or {}).get("pictures", [])), task["tries"][-1]["at"]):
+        raise Stop("You did not look at these. Open each one, put them beside each other, and only then answer:\n  " + "\n  ".join(unseen))
     issues = [issue.strip() for issue in args.issues if issue.strip()]
     if (args.verdict == "no") != bool(issues):
         raise Stop("`no` needs every issue, each in its own quotes. `yes` takes none: with an open issue it is a no.")

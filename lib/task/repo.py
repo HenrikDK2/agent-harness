@@ -1,6 +1,7 @@
 """The repository, its settings, and the list of tasks on disk."""
 
 import ast
+import calendar
 import contextlib
 import fcntl
 import hashlib
@@ -335,16 +336,34 @@ def me(book):
 DEAREST = re.compile(r"opus|fable|astra", re.I)  # The strongest model of each provider. It costs many times what the middle one does.
 
 
+def notes():
+    """The files in which the app of this agent keeps what it says and does, the last one written in front."""
+    found = []
+    for variable, places in (("CLAUDE_CODE_SESSION_ID", (".claude/projects/*/{}.jsonl", ".claude/projects/*/{}/subagents/*.jsonl")), ("CODEX_THREAD_ID", (".codex/sessions/*/*/*/*{}.jsonl",))):
+        if re.fullmatch(r"[\w-]{8,}", key := os.environ.get(variable, "")):
+            found += [file for place in places for file in Path.home().glob(place.format(key))]
+    with contextlib.suppress(OSError):
+        return sorted(found, key=lambda file: file.stat().st_mtime, reverse=True)
+    return []
+
+
 def model():
     """The model that runs this command, from the notes its own app keeps. Empty when unknown."""
-    found = []
-    for variable, places in (("CLAUDE_CODE_SESSION_ID", ".claude/projects/*/{}.jsonl"), ("CODEX_THREAD_ID", ".codex/sessions/*/*/*/*{}.jsonl")):
-        if re.fullmatch(r"[\w-]{8,}", key := os.environ.get(variable, "")):
-            found += Path.home().glob(places.format(key))
-    with contextlib.suppress(OSError):
-        if found and (named := re.findall(rb'"model":"([a-z][^"]*)"', max(found, key=lambda file: file.stat().st_mtime).read_bytes())):
-            return named[-1].decode()
+    with contextlib.suppress(OSError, IndexError):
+        return re.findall(rb'"model":"([a-z][^"]*)"', notes()[0].read_bytes())[-1].decode()
     return ""
+
+
+def unopened(pictures, since=0):
+    """Those of these pictures that this agent did not open since then, by the notes of its app. None when nobody can know."""
+    wanted = {picture: re.compile(rb'path\W{1,6}[^"\\]*' + re.escape(os.path.basename(picture).encode())) for picture in pictures}
+    files = notes() if wanted else []
+    with contextlib.suppress(OSError):
+        for line in (line for file in files for line in open(file, "rb") if b"path" in line):
+            when = re.search(rb'"timestamp": ?"([\d-]+T[\d:]+)', line)
+            if when and calendar.timegm(time.strptime(when[1].decode(), "%Y-%m-%dT%H:%M:%S")) + 1 >= since:
+                wanted = {picture: name for picture, name in wanted.items() if not name.search(line)}
+    return list(wanted) if files else []
 
 
 def repairing(book, task):

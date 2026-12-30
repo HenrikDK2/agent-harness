@@ -10,7 +10,7 @@ from builder import hand_in
 from checks import keep_pictures, rewritten, stop_orphan, take_proof, tell_made, usual_seconds
 from copies import ignored, last_sign, origin, own_branch, prepare, release, set_apart, settle, tidy, with_live_files
 from landing import blobs, bring_in_main, commit_copy, finish, heard, land, landed, live_edits, live_files, unnamed
-from repo import DEAREST, Stop, ago, dirty, event, failures, find, git, git_file, git_in, me, model, names, new_task, now, short, waits_for, words_from
+from repo import DEAREST, Stop, ago, dirty, event, failures, find, git, git_file, git_in, me, model, names, new_task, now, short, unopened, waits_for, words_from
 from results import page
 import outlive
 import usage
@@ -318,7 +318,7 @@ def proof(repo, args):
         if running and (wrote := rewritten(folder, before)):
             print(f"The proof rewrote {', '.join(wrote[:20])}. Your files are as before, the new versions are in {set_apart(repo, task, folder, wrote)}")
     with repo.book() as book:
-        find(book, args.id).update(proven=not shown["code"], **({"before": shown} if first else {}))
+        find(book, args.id).update(proven=not shown["code"], shown={"pictures": shown["pictures"], "at": now()}, **({"before": shown} if first else {}))
     print(("BEFORE" if first else "NOW") + f"  exit {shown['code']}  in {folder}\n{shown['text']}" + (tell_made(repo, task) if running else ""))
     if shown["pictures"]:
         print("Open: " + " ".join(shown["pictures"] + task.get("reference", [])))
@@ -349,6 +349,9 @@ def done(repo, args):
         raise Stop(f'The judge has to see it. Give a command that makes pictures of it and prints their paths: agent task proof {args.id} "COMMAND"')
     if (repo.config["queue"] or look_first(task)) and task["proof"] and not task.get("proven"):  # It would stop the others in the same build.
         raise Stop(f"The proof has not succeeded in your copy yet. Run it, then `done` again: agent task proof {args.id}")
+    ours = task.get("shown") or {"pictures": [], "at": 0}
+    if unseen := unopened(task.get("reference", [])[-6:]) + unopened(ours["pictures"], ours["at"]):
+        raise Stop("You did not look at these. Open each one, then hold yours against the picture and the user's words. Not right yet? Go on with it. Right? Run the same `done` again:\n  " + "\n  ".join(unseen))
     with repo.lock(f"done-{path.name}", busy=IN_USE.format(key)), repo.lock(f"finish-{path.name}"):
         tidy(path)
         lost_stashes(repo, task)

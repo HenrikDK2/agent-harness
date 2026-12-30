@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import subprocess
 import sys
@@ -78,6 +79,35 @@ class Manager(TaskCase):
         self.task("stuck", "1", "Three ways tried", who="w1", cwd=slot)
         slot = self.begin(1, "w2")
         self.task("stuck", "1", "TOOL MISSING: a way to bend stone", who="w2", cwd=slot)  # That is no excuse.
+
+    def test_pictures_are_opened_before_anyone_says_that_they_are_right(self):
+        def open_all(who, said):
+            for picture in re.findall(r"^  (/\S+\.png)$", said, re.M):
+                when = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
+                with open(self.repo.parent / f".codex/sessions/2026/12/30/rollout-{who}-0000-0000.jsonl", "a") as note:
+                    note.write(json.dumps({"timestamp": when, "input": f'await tools.view_image({{path:"{picture}"}})'}) + "\n")
+
+        def as_agent(who):
+            self.env["CODEX_THREAD_ID"] = f"{who}-0000-0000"
+            self.write(f".codex/sessions/2026/12/30/rollout-{who}-0000-0000.jsonl", '{"model":"gpt-6.1-terra"}\n', self.repo.parent)
+        self.env.pop("CLAUDE_CODE_SESSION_ID", None)
+        self.write("wish.png", "wanted", self.repo.parent)
+        self.task("add", "Make it look so", "--like", str(self.repo.parent / "wish.png"))
+        as_agent("w1")
+        slot = self.begin()
+        self.task("proof", "1", "echo made > ours.png; echo ours.png", cwd=slot, who="w1")
+        self.write("a.txt", "new\n", slot)
+        self.task("proof", "1", cwd=slot, who="w1")
+        said = self.task("done", "1", "Changed", cwd=slot, who="w1", code=1)
+        self.assertEqual(said.count(".png"), 2)
+        open_all("w1", said)
+        self.task("done", "1", "Changed", cwd=slot, who="w1")
+        as_agent("j")
+        self.task("judge", who="j")
+        said = self.task("judge", "1", "yes", "--checked", "all of it", who="j", code=1)
+        self.assertIn("You did not look", said)
+        open_all("j", said)
+        self.task("judge", "1", "yes", "--checked", "all of it", who="j")
 
     def test_a_proof_goes_on_without_its_worker(self):
         self.task("add", "Change a")
