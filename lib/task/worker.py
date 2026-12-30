@@ -12,7 +12,7 @@ from copies import ignored, last_sign, origin, own_branch, prepare, release, set
 from landing import blobs, bring_in_main, commit_copy, finish, heard, land, landed, live_edits, live_files, unnamed
 from repo import Stop, ago, dirty, event, failures, find, git, git_file, git_in, me, names, now, short, waits_for, words_from
 from results import page
-from workflows import flow, kind
+from workflows import flow, kind, thin
 
 IN_USE = "A command is already running for task {}. Wait until that one finishes."
 SILENT = 2 * 3600       # A worker without any sign of life for this long has lost its task.
@@ -24,6 +24,9 @@ def brief(repo, task):
         key = f"{key}.{len(task['tries'])}"
     lines = [f"TASK {task['id']}", "", "The user said:"]
     lines += ["  " + words.replace("\n", "\n  ") for words in task["words"]]
+    if task.get("brief"):
+        lines += ["What the manager found out for you. It says how far this goes, and the user's words count above it. Is something in it not so? Do what is right, and say it in `done`:",
+                  "  " + task["brief"].replace("\n", "\n  ")]
     if task.get("built_on"):
         lines += ["Its parts, or what it waited for. What the user said there counts here too. Do only what is still missing:"] + [f"  {part}" for part in task["built_on"]]
     if task.get("reference"):
@@ -40,8 +43,8 @@ def brief(repo, task):
         each.name and (repo.checkout / each / ".git").exists() for each in (Path(folder), *Path(folder).parents))]
     live = [f"   Except {', '.join(direct)}: edit those in {repo.checkout}"] if direct else []
     end = ["", f'Blocked, or cannot solve it: agent task stuck {key} "WHY".  Only the user can decide: agent task ask {key} "QUESTION".',
-           f"Do not start agents, commit to {repo.main}, use `git stash` (the user shares it), or wait for the judge. After `done`, report in five lines: what works now,",
-           "the proof, and everything you did not test or are unsure about. Lost? Run `agent task` in your copy."]
+           f"Do not start agents, commit to {repo.main}, use `git stash` (the user shares it), or wait for the judge. Write nothing between your tool calls.",
+           "After `done`, report in two lines: the result, and what you did not test or are unsure about. Lost? Run `agent task` in your copy."]
     if task.get("finished"):
         since = task["words"][task.get("done_for", len(task["words"])):]
         more = [f"But since then the user said this, so do it first, in {path}:", *("  " + words.replace("\n", "\n  ") for words in since),
@@ -85,7 +88,7 @@ def brief(repo, task):
         lines += ["2. Choose a command that shows the result where the user would see it" + (", and prints the paths of the pictures it makes:" if look_first(task) else ":"),
                   f'   agent task proof {key} "COMMAND"']
     minutes = (usual_seconds(repo) or 60 * repo.config["timeout_minutes"] * bool(repo.config["check"])) / 60
-    lines += ["3. Change only what the user asked for. Run the proof again after each change.",
+    lines += ["3. Do all of what the user asked for, in depth, and nothing else. Run the proof again after each change.",
               *([] if how["stages"] else ["   Before `done`, hold the result against every sentence above, as the judge will. One thing missing or not shown sends all of it back."]),
               f'4. agent task done {key} "WHAT CHANGED"      ' + ("hands it in. The judge looks before anything is built" if look_first(task) else
                                                                   f"hands it in. A builder checks it and puts it on {repo.main}" if repo.config["queue"] else
@@ -202,6 +205,8 @@ def may_start(repo, book, task, failed, args):
         raise Stop(f"Task {key} needs {', '.join(map(str, waits))} first.")
     if not kind(task):
         raise Stop(f"Nobody chose yet how task {key} is worked on. The manager does that: agent task as")
+    if thin(task):
+        raise Stop(f"Task {key} is only a line so far, too little to do it well. The manager goes deeper first: agent task brief {key}")
     if len(failed) < 2 or task.get("finished"):
         return
     listed = "\n".join(f"  {short(why, 300)}" for why in failed)
@@ -327,15 +332,15 @@ def done(repo, args):
         not_ignored(repo, task, path)
         commit_copy(repo, task, path, message)
         if look_first(task) and hand_in(repo, task, path, message, left, live, look=True):
-            print(f"Task {key} is handed in, and the judge looks at it next. Report now in five lines: what works, the proof, and everything not tested or unsure. "
+            print(f"Task {key} is handed in, and the judge looks at it next. Report now in two lines: the result, and everything not tested or unsure. "
                   "Then stop, but stay available: you may get the next stage, as you know the work.")
             return
         if repo.config["queue"] and hand_in(repo, task, path, message, left, live):
-            print(f"Task {key} is handed in. A builder checks it together with other work and puts it on {repo.main}. Report now in five lines: what works, the proof, "
+            print(f"Task {key} is handed in. A builder checks it together with other work and puts it on {repo.main}. Report now in two lines: the result, "
                   "and everything not tested or unsure. Then stop, and do not wait for it.")
             return
         finish(repo, task, path, message, land(repo, task, path, message, live), left)
-    print("Report now in five lines: what works, the proof, and everything not tested or unsure. Then stop.")
+    print("Report now in two lines: the result, and everything not tested or unsure. Then stop.")
 
 
 def not_ignored(repo, task, path):

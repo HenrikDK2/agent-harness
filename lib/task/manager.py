@@ -13,11 +13,13 @@ from judge import evidence
 from landing import in_the_way, landed, live_edits, unnamed
 from repo import CONFIG, DAY, Stop, ago, event, failures, fault_task, find, first_in_line, git, me, new_task, now, short, waits_for, words_from
 from setup import init, protect
-from workflows import flow, kind, kinds, menu
+from workflows import DEEPER, THIN, flow, kind, kinds, menu, thin
 from worker import SILENT, brief, locked, still_unsaved
 
 SLOW_CHECK = 10 * 60
 MOST_STANDING = 1000
+MOST_BRIEF = 5000
+TELL_EVERY = 20 * 60
 JUST_ASKED = 10 * 60    # A worker that was asked for this recently may still be starting.
 
 
@@ -28,6 +30,7 @@ def add(repo, args):
     if len(wishes) > 1 and (args.proof or args.top):
         raise Stop("--proof and --top belong to one wish. Add that one by itself.")
     known_kind(args.kind, "Say what kind of work it is, with --as KIND:")
+    deeper = in_depth(args.brief) if args.brief else ""
     if not repo.known:
         init(repo, args)
     protect(repo)
@@ -42,6 +45,7 @@ def add(repo, args):
         for words in wishes:
             task = new_task(book, words, args.proof or "", args.top, kind=args.kind)
             task["reference"] = keep_pictures(repo, " ".join([words, *args.like]), Path.cwd(), f"{task['id']}-reference") or list((parent or {}).get("reference", []))
+            task["brief"] = deeper
             if args.steps and added:
                 task["behind"] = [int(added[-1])]
             added.append(str(task["id"]))
@@ -51,6 +55,8 @@ def add(repo, args):
                 book["tasks"].remove(task)
                 book["tasks"].insert(book["tasks"].index(parent), task)
     print(f"Added task {', '.join(added)}. Now run: agent task")
+    if thin(task):
+        print(f"A worker would get only this line, so it does not start before you go deeper. {DEEPER}\n  agent task brief ID - <<'EOF'")
     if not parent and len(wishes) == 1 and flow(task)["look"] != "none" and flow(task)["result"] != "words":
         print('More than one result to see, more than three things to check, or more than a few hours? One miss sends all of it back, so first split it: agent task add "PART" "PART" --as KIND --before ID')
 
@@ -58,6 +64,27 @@ def add(repo, args):
 def known_kind(name, say):
     if name not in kinds():
         raise Stop(f"{say}\n{menu()}")
+
+
+def in_depth(words):
+    words = words_from(words)
+    if not THIN <= len(words) <= MOST_BRIEF:
+        raise Stop(f"Nothing saved. This brief has {len(words)} characters, and it takes {THIN} to {MOST_BRIEF}. {DEEPER}\n"
+                   "Is it so simple that there is no more to say? Then it is `small`: agent task as small ID")
+    return words
+
+
+def deepen(repo, args):
+    """What the manager adds to the user's words, for the worker and the judge. The words themselves stay as they are."""
+    if repo.worker_slot:
+        raise Stop("Only the manager writes the brief.")
+    words = in_depth(args.words)
+    with repo.book() as book:
+        task = find(book, args.id)
+        if task["state"] in ("accepted", "dropped"):
+            raise Stop(f"Task {task['id']} is {task['state']}.")
+        task["brief"] = words
+    print(f"Task {task['id']} has it" + (". Its worker is running: send them the same now." if task["state"] == "running" else ". Now run: agent task"))
 
 
 def ask_for_picture(task):
@@ -120,8 +147,10 @@ def tell(repo, args):
         for other in book["tasks"]:
             if other["state"] == "asking" and other.get("about") == task["id"]:  # Its question was about this repair.
                 other.update(state="open", question="", about=None, needs=[*(n for n in other["needs"] if n != task["id"]), task["id"]])
-    print(f"Task {task['id']} has it" + (". Its worker is running: send them the same words now." if was == "running"
+    print(f"Task {task['id']} has it" + (". Its worker is running: send them the same words now, and that all earlier ones still count." if was == "running"
                                          else " and is first in line. Now run: agent task"))
+    if len(words) < THIN and was not in ("asking", "running") and flow(task)["look"] != "none":
+        print(f"Would a worker know from this line what to do? If not, look into it and write the brief anew: agent task brief {task['id']} - <<'EOF'")
 
 
 def after(repo, args):
@@ -239,6 +268,8 @@ def told(repo, args):
             if task["state"] != "accepted":
                 raise Stop(f"Task {key} is {task['state']}, not accepted. Do not tell the user it is done.")
             task["told"] = True
+            if flow(task)["result"] != "words":
+                book["reported"] = now()
     print("Noted. Now run: agent task")
 
 
@@ -332,8 +363,9 @@ def manage(repo, args):
         steps = next_steps(repo, book)
         running = [f"{task['id']} (" + ("in its last check" if repo.finishing(task) else f"active {ago(last_sign(repo, task))} ago") + ")" for task in book["tasks"] if task["state"] == "running"]
         states = [task["state"] for task in book["tasks"] if not task.get("told")]
-    print("Told to start or judge a task? Run only that command. Otherwise YOU ARE THE MANAGER: never edit, build, search or test. Workers and the judge do that.\n\n"
-          "Did the user just write something? First save it in their words, then run `agent task` again:\n"
+    print("Told to start or judge a task? Run only that. Otherwise YOU ARE THE MANAGER: turn the user's words into what agents can work with, and doubt every result. "
+          "Read all you need for that, but never edit, build or test.\n\n"
+          "Did the user write? First save it in their words, then run `agent task` again:\n"
           '  new:  agent task add "..." "..." --as KIND     (one per result. KIND: agent task as)\n'
           '  about a task, an answer, "still wrong":  agent task tell ID "..."\n'
           '  no longer wanted:  agent task drop ID "..."\n'
@@ -366,7 +398,7 @@ def manage(repo, args):
     for number, step in enumerate(steps, 1):
         print(f"\n{number}. {step}")
     print("\n" + ("Do all steps now, then" if steps else "Nothing for you to do. So")
-          + " end your turn. Never poll, or wait in the foreground. Run `agent task` again when a worker, the judge or the user writes.")
+          + " end your turn. Never poll or wait. Write no text between tool calls. Nothing to tell or ask the user, and they wrote nothing? Then reply only `Working`. Run `agent task` again when a worker, the judge or the user writes.")
 
 
 def next_steps(repo, book):
@@ -381,11 +413,14 @@ def next_steps(repo, book):
         many = len(by("judging")) > 5  # A judge gets five at a time.
         steps += [f"{len(by('judging'))} waiting for the judge. Send this to {'two judges, the one you have and' if many else 'the judge you have, or to'} a new one (a model at least as good as the worker's, medium effort, another "
                   f"provider than the workers, new after 20 tasks):\n     Do what this prints: cd {folder} && agent task judge"]
-    if fresh := [task for task in by("accepted") if not task.get("told")][:5]:
-        steps += ["Accepted by the judge. Tell the user in one message what changed for them, with the pictures. Then: agent task told ID...\n"
-                  + ("     One of them says what to make next? Add those tasks now, each with its kind.\n" if any(flow(task)["result"] == "words" for task in fresh) else "")
-                  + "\n".join(f"     {task['id']}: {short(task['words'][0], 110)}" + (f"\n        and later: {short(task['words'][-1], 110)}" if len(task["words"]) > 1 else "")
-                              + f"\n        now: {short(task.get('message', ''), 2000 if flow(task)['result'] == 'words' else 200)} " + " ".join((task["after"] or {}).get("pictures", [])) for task in fresh)]
+    fresh = [task for task in by("accepted") if not task.get("told")]
+    found, made = [task for task in fresh if flow(task)["result"] == "words"], [task for task in fresh if flow(task)["result"] != "words"]
+    if now() - book.get("reported", 0) < TELL_EVERY and any(map(by, ("running", "queued", "building", "judging"))):
+        made = []  # One message now and then with all of it, instead of one for each.
+    for some, say in ((found[:5], "Accepted by the judge, results in words. They say what to make next? Add those tasks now, each with its kind. Did the user ask this themselves? Then give them the answer in a line or two. After that: agent task told ID..."),
+                      (made[:10], "Accepted by the judge. Tell the user in one message: a short line for each thing they can see or use now, with its newest picture as ![](PATH). No task numbers, and nothing about how. Then: agent task told ID...")):
+        steps += [say + "\n" + "\n".join(f"     {task['id']}: {short(task['words'][0], 110)}" + (f"\n        and later: {short(task['words'][-1], 110)}" if len(task["words"]) > 1 else "")
+                              + f"\n        now: {short(task.get('message', ''), 2000 if flow(task)['result'] == 'words' else 200)} " + " ".join((task["after"] or {}).get("pictures", [])) for task in some)] if some else []
     refused = [(find(book, each["task"]), each["at"]) for each in book["events"] if each["kind"] == "judge refused"]
     if not book.get("shared") and any(task["state"] == "judging" and task.get("looked") != len(task["tries"]) and at > task["tries"][-1]["at"] for task, at in refused):
         steps += ["A judge was refused, as it had the same ID as the worker. Was it a separate agent that did none of the work? Then all of you share one ID. "
@@ -401,6 +436,10 @@ def next_steps(repo, book):
         ready = [task for task in ready if kind(task)]
         steps += ["Choose how each of these is worked on. They start only then: agent task as KIND ID [ID...]\n" + "\n".join(f"     {task['id']}: {short(task['words'][0], 110)}" for task in unknown[:20])
                   + (f"\n     and {len(unknown) - 20} more after that" if len(unknown) > 20 else "") + "\n   The kinds:\n" + menu()]
+    if bare := [task for task in ready if thin(task)]:
+        ready = [task for task in ready if not thin(task)]
+        steps += [f"Go deeper into these. They start only then. {DEEPER}\n     agent task brief ID - <<'EOF'\n" + "\n".join(f"     {task['id']}: {short(task['words'][0], 300)}" for task in bare[:10])
+                  + (f"\n     and {len(bare) - 10} more after that" if len(bare) > 10 else "")]
     for task in [task for task in ready if locked(book, task)]:
         ready.remove(task)
         steps += [f"Task {task['id']} failed {len(failures(task))} times, so another try will not help: {short(task['words'][0], 110)}\n"

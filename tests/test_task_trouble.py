@@ -1325,7 +1325,7 @@ class TroubleTests(TaskCase):
         said = self.task().replace(str(self.repo), "/project")
         self.assertEqual(said.count("Start a new worker"), 1)
         self.assertEqual(said.count("Do what this prints: cd /project && agent task start"), 2)
-        self.assertLess(len(said), 1750)
+        self.assertLess(len(said), 1850)
 
     def test_the_judge_knows_when_it_is_finished(self):
         self.task("add", "Change a", "Change b")

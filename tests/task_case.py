@@ -11,6 +11,7 @@ import unittest
 ROOT = Path(__file__).resolve().parent.parent
 AGENT = str(ROOT / "bin/agent")
 CHECKED = ("--checked", "the output and the change")
+BRIEF = "Where it is, how it is now, and how one sees that it is good. " * 5
 
 
 class TaskCase(unittest.TestCase):
@@ -42,9 +43,11 @@ class TaskCase(unittest.TestCase):
     def git(self, *args, cwd=None, who=None, code=0):
         return self.call(["git", *args], cwd, who, code)
 
-    def task(self, *args, cwd=None, who=None, code=0, stdin=None):
+    def task(self, *args, cwd=None, who=None, code=0, stdin=None, brief=True):
         if args[:1] == ("add",) and "--as" not in args:  # Most tests are about something else.
             args += ("--as", "fix")
+        if args[:1] == ("add",) and "--brief" not in args and brief:
+            args += ("--brief", BRIEF)
         return self.call([AGENT, "task", *args], cwd, who, code, stdin)
 
     def call(self, command, cwd, who, code, stdin=None):

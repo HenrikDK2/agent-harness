@@ -36,7 +36,7 @@ Then tell any agent, in your own words: **"Run `agent task` and do what it print
 
 | Who | Does | Cannot |
 | --- | --- | --- |
-| Lead | Writes down your words, chooses for each task the way of working that fits, starts workers, tells you what was accepted. Never tests, so it has time for you | Count a worker's report as done |
+| Lead | Writes down your words, looks into the project and turns them into a brief that agents can work with, chooses for each task the way of working that fits, starts workers, and at most every 20 minutes tells you in a few lines and pictures what is new. Never tests, so it has time for you | Count a worker's report as done |
 | Worker | One task in its own copy of the code. Shows the problem, fixes it, shows it again, lands it | Reach main with a new problem or a failing proof |
 | Judge | One shared agent. Holds the result against your words. Looks at what people see before it is built, stage by stage, and at the rest after it has landed, so nobody waits | Judge its own work, or raise old issues late |
 
@@ -52,7 +52,7 @@ The lead gives every task a kind, and nothing starts without one. A kind is one 
 | `fix` | What should work and does not | After it landed |
 | `feature` | A command, an API, a service, a rule | After it landed |
 | `screen` | A page, an app window, a form | Before it is built: layout, use, finish |
-| `art` | A model, a texture, a drawing, a place, a motion | Before it is built: shape, part, surface. Always beside a picture |
+| `art` | A model, a texture, a drawing, a place, a motion | Before it is built: the bare outline, then the parts, then the surface. Always beside a picture |
 | `speed` | Faster, smaller, cheaper, same result | After it landed |
 | `rework` | Other code, same behaviour | After it landed |
 | `text` | Words that people read | After it landed |
@@ -60,6 +60,8 @@ The lead gives every task a kind, and nothing starts without one. A kind is one 
 With stages, the judge names at most three issues, only of the first stage that is not right yet. So nobody polishes details of something that has the wrong form, and reaching the next stage is progress, not a failed try. Only what the judge accepted is built and put on main.
 
 To change how a kind of work is done, edit its file. To add one, add a file.
+
+**A short wish is enough.** "Improve build time, and test time" says little to a worker, and agents do weak work with weak directions. So nothing that is more than `small` starts on one line: the lead first adds what you want to reach, every part it covers, how it is now, how good it has to be and what must stay. Your words stay as you wrote them and count above that, and the judge holds the result against both.
 
 **When things go wrong**
 

@@ -42,6 +42,30 @@ class Kinds(TaskCase):
         self.assertNotIn(" open ", self.task("show"))
         self.assertIn("kind of work", self.task("add", "A page", "--as", "website", code=1))
 
+    def test_a_short_wish_starts_only_when_the_lead_went_deeper(self):
+        wish, deeper = "Improve build time, and test time", "Builds from nothing take 9 minutes, most of it linking. " * 6
+        self.assertIn("every part it covers", self.task("add", wish, "--as", "speed", brief=False))
+        self.assertIn("Go deeper into these", said := self.task())
+        self.assertNotIn("agent task start 1", said)
+        self.assertIn("only a line", self.task("start", "1", who="w1", code=1))
+        self.assertIn("Nothing saved", self.task("brief", "1", "Make it fast", code=1))
+        self.task("brief", "1", "-", stdin=deeper)
+        self.assertIn("agent task start 1", self.task())
+        said = self.task("start", "1", who="w1")
+        self.assertLess(said.index(wish), said.index("most of it linking"))
+        self.assertEqual(self.one()["words"], [wish])
+
+    def test_the_judge_holds_the_work_against_the_brief_too(self):
+        self.task("add", "Make it good")
+        self.finish()
+        self.assertIn("how one sees that it is good", self.task("judge", who="j"))
+
+    def test_simple_long_and_begun_tasks_need_no_brief(self):
+        self.task("add", "Delete a.txt", "--as", "small", brief=False)
+        self.task("add", "Say more. " * 40, "--as", "fix", brief=False)
+        self.task("start", "1", who="w1")
+        self.task("start", "2", who="w2")
+
     def test_older_tasks_get_a_kind_before_they_start(self):
         self.task("add", "One", "--as", "fix")
         self.book(lambda book: book["tasks"][0].pop("kind"))
@@ -73,13 +97,13 @@ class Kinds(TaskCase):
 
     def test_what_people_look_at_is_judged_stage_by_stage_before_it_is_built(self):
         self.task("add", "A knight like ref.png", "--as", "art")
-        self.assertIn("judge looks at it next", self.draw(1, "shape\n"))
+        self.assertIn("judge looks at it next", self.draw(1, "outline\n"))
         self.assertEqual((self.one()["state"], self.main_has()), ("judging", "one\n"))
         self.assertIn("Not built and not on main yet", self.task("judge", who="j"))
         self.assertIn("its stage", self.verdict(1, "no", "the thumb is thin", code=1))
-        self.assertIn("only the `shape:`", self.verdict(1, "no", "surface: too shiny", "shape: the head is too big", code=1))
-        self.assertIn("three largest", self.verdict(1, "no", *(f"shape: {part}" for part in ("head", "hip", "arms", "legs")), code=1))
-        self.verdict(1, "no", "shape: the head is a fifth too wide")
+        self.assertIn("only the `outline:`", self.verdict(1, "no", "surface: too shiny", "outline: the head is too big", code=1))
+        self.assertIn("three largest", self.verdict(1, "no", *(f"outline: {part}" for part in ("head", "hip", "arms", "legs")), code=1))
+        self.verdict(1, "no", "outline: the head is a fifth too wide")
         self.assertIn("Send it to that one", self.task())
         self.draw(1, "better\n")
         self.verdict(1, "no", "part: the nose is flat")
@@ -123,6 +147,23 @@ class Kinds(TaskCase):
         self.task("add", "Say two", "--as", "small")
         self.finish(text="two\n")
         self.assertEqual((self.one()["state"], self.main_has()), ("accepted", "two\n"))
+
+    def test_the_user_hears_of_results_in_batches(self):
+        self.task("add", "Say one", "Say two", "Say three", "Say four", "--as", "small")
+        self.finish(1, "w1", "1\n")
+        self.assertIn("Tell the user", self.task())
+        self.task("told", "1")
+        self.finish(2, "w2", "2\n")
+        self.task("start", "4", who="w4")
+        self.assertNotIn("Tell the user", self.task())  # Just told, and others still work.
+        self.finish(3, "w3", "3\n")
+        self.book(lambda book: book.update(reported=book["reported"] - 21 * 60))
+        self.assertIn("agent task told", said := self.task())
+        self.assertTrue("2: Say two" in said and "3: Say three" in said)
+        self.book(lambda book: book.update(reported=book["reported"] + 21 * 60))
+        self.task("stuck", "4", "gone", "--ended")
+        self.task("drop", "4", "no longer")
+        self.assertIn("2: Say two", self.task())  # Nobody works any more, so nothing would bring it later.
 
     def test_a_small_edit_of_the_check_is_judged(self):
         self.task("add", "Check less", "--as", "small")

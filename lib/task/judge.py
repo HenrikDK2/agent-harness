@@ -33,7 +33,7 @@ def judge(repo, args):
             print("  - It is made in stages, from large to small. Start at the first, whatever was said before, and stop at the first one that is not right:\n"
                   + "\n".join(f'      "{name}: ..."  {what}' for name, what in how["stages"].items())
                   + '\n      "broke: ..."  damage by this change, at any time\n'
-                  "    Name the three largest issues of that one stage at most, the largest first, each with where and how much. Nothing of a later stage: you are asked again then. Yes, when all stages are right.")
+                  "    Name the three largest issues of that one stage at most, the largest first, each with where and how much. Nothing of a later stage: you are asked again then. Yes, when all stages are right. One that this task leaves to others counts as right.")
         print()
     if any(task["issues"] and not flow(task)["stages"] for task in waiting):
         print("Is there a list of issues from last time, and are there no stages? Begin each issue you still see with its number there, and new damage with `broke:`.\n")
@@ -134,6 +134,9 @@ def in_full(issue, earlier):
 
 def evidence(task):
     lines = [f"TASK {task['id']} ({kind(task) or 'no kind'}). The user said:"] + ["  " + words.replace("\n", "\n  ") for words in task["words"]]
+    if task.get("brief"):
+        lines += ["  What the manager added for the worker. A part of it that is missing without a good reason is an issue, unless the user's words say otherwise" + (", or it belongs to a later stage:" if flow(task)["stages"] else ":"),
+                  "    " + task["brief"].replace("\n", "\n    ")]
     if task["landed"]:
         lines += [f"  On main, oldest first. See all of it: git show {' '.join(task['landed'][-10:])}"]
     if task.get("see"):
