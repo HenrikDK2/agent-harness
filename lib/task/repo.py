@@ -319,11 +319,29 @@ def first_in_line(book, task):
     book["tasks"].insert(0, task)
 
 
+def unjudged_plan(book, task):
+    """The plan that added this task, while it is not accepted. Most plans are sent back, so work begun before that is often thrown away.
+    A dropped plan holds nothing back: the lead hears which tasks it left."""
+    plan = task.get("planned_by")
+    return [plan] if plan and find(book, plan)["state"] not in ("accepted", "dropped") else []
+
+
+PAGE = "ARCHITECTURE.md"  # The parts of the project and their rules, as the research of a new one wrote them.
+FOLLOW = f"{PAGE} says the parts of the project, what each may use of the others, where new things go and how long a small change may take."
+
+
+def research_first(book, task):
+    """The open research of a new project, when this task writes code and so waits for it."""
+    from workflows import flow, kind  # It needs this file.
+    research = next((each for each in book["tasks"] if each.get("fault") == "new project" and each["state"] not in ("accepted", "dropped")), None)
+    return research["id"] if research and not repairing(book, task) and flow(task)["result"] != "words" and kind(task) not in ("text", "art") else None
+
+
 def waits_for(book, task):
-    """The unfinished tasks that must come before this one: its parts, and those the manager put before it.
+    """The unfinished tasks that must come before this one: its parts, those the manager put before it, and the plan that added it.
     A repair of the way of working waits for its parts alone, as all other work meets its fault until it is done."""
     from real import proves  # It needs this file.
-    before = [] if task.get("fault") else [*task.get("behind", []), *proves(book, task)]
+    before = [] if task.get("fault") else [*unjudged_plan(book, task), *task.get("behind", []), *proves(book, task), *filter(None, [research_first(book, task)])]
     return [each for each in dict.fromkeys([*task["needs"], *before]) if find(book, each)["state"] not in ("accepted", "dropped")]
 
 
@@ -364,6 +382,12 @@ def notes():
     return []
 
 
+def same_wish(one, other):
+    """The same words, apart from little ones. A single other word can be another wish: level 2, level 3."""
+    words = lambda text: [word for word in re.findall(r"\w+", text.lower()) if word not in ("the", "a", "an", "please", "still", "is", "are")]
+    return words(one) == words(other)
+
+
 def model():
     """The model that runs this command, from the notes its own app keeps. Empty when unknown."""
     with contextlib.suppress(OSError, IndexError):
@@ -394,8 +418,22 @@ def repairing(book, task):
                                           and each["state"] not in ("accepted", "dropped"))
 
 
+CHECK_FAULTS = ("slow check", "optimized check")
+
+
 def fault_task(book, name, text):
     """The open task that repairs this fault in the way of working, made or reopened when there is none."""
+    if name == "slow check":  # A check is one command with one time, so which part of it is slow only a look can tell.
+        text += ("\nLead, before anyone starts it: find out from the times in .git/agent/logs whether building or testing takes it. Testing? Then `agent task drop` this one, "
+                 "and add a speed task for the tests. Building? Then this task makes the quick build quick: only what changed is built again, code split into parts that build "
+                 "by themselves, one cache for all copies, a quick linker, no optimizing, tools started once. Its proof: the time of the same small change, before and after.")
+    other = next((each for each in book["tasks"] if name in CHECK_FAULTS and each.get("fault") in CHECK_FAULTS and each["fault"] != name
+                  and each["state"] not in ("accepted", "dropped")), None)
+    if other:  # Two workers would change the same check at once.
+        if name not in other.setdefault("also", []):
+            other["also"].append(name)
+            other["words"].append(f"Also in this check: {text}")
+        return other
     task = next((each for each in reversed(book["tasks"]) if each.get("fault") == name), None)
     if not task:
         return new_task(book, f"Fix the way of working: {text}\nChange the cause, not the symptom. Never loosen a check to get past it. "
@@ -407,6 +445,6 @@ def fault_task(book, name, text):
         tries = [] if rounds is None else [*rounds, {"who": "", "at": now(), "why": "", "back": True, "failed": f"accepted, but it came back: {short(text)}"}]
         # A new round. What proved the last one says nothing about this one.
         task.update(state="open", added=now(), told=False, judged=0, proof="", before=None, after=None, landed=[], tries=tries, issues=[], still=[],
-                    changed_proof=[], message="", restarted=0, looked=None)
+                    changed_proof=[], message="", restarted=0, looked=None, also=[])
         first_in_line(book, task)
     return task

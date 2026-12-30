@@ -6,7 +6,7 @@ import re
 import urllib.request
 
 from checks import IMAGE, keep_pictures
-from repo import Stop, find
+from repo import Stop, find, unjudged_plan
 from workflows import flow
 
 REAL = re.compile(r"photo-?\s?real|like (?:a |real )?photo", re.I)
@@ -97,7 +97,7 @@ def proves(book, task):
     draws = lambda each: flow(each)["needs"] == "picture" and each["state"] not in ("accepted", "dropped", "asking")
     if not draws(task) or book.get("standard") or not wants_real(book):
         return []
-    waits = lambda each: any(find(book, key)["state"] not in ("accepted", "dropped") for key in [*each["needs"], *each.get("behind", [])])
+    waits = lambda each: unjudged_plan(book, each) or any(find(book, key)["state"] not in ("accepted", "dropped") for key in [*each["needs"], *each.get("behind", [])])
     first = next((each for each in sorted(book["tasks"], key=lambda each: each["state"] == "open") if draws(each) and not waits(each)), task)
     return [] if first is task or task["state"] != "open" else [first["id"]]
 

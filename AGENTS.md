@@ -1,7 +1,7 @@
 # Rules
-- `.agent.toml` in repo: run `agent task` first, do what it prints.
+- `.agent.toml` or many agents: run `agent task` first, obey it.
 - Inspect in parallel once (400 lines / 8,000 bytes): `agent files [PATH]`, `find REGEX [PATH]`, `outline FILE`, `read FILE:A-B`.
-- Finish: test, `agent harness check DIR` (fix FAIL), `git status/diff` once, remove scratch.
+- Finish: quick builds only, test your change, `agent harness check DIR` (fix), diff, tidy.
 - NEVER run `grep`, `rg`, `cat`, `head`, `tail` (except `-f`), `sed -n` or Python `open`/`os.walk`/`glob`/`inspect.getsource`.
 - NEVER poll background tasks or sleep: end turn.
 - NEVER invent repo config/env vars/keys/algorithms. On zero `agent find` matches, skip ONLY that item, finish rest, reply `BLOCKED: <missing>`.

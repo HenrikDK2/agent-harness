@@ -6,7 +6,7 @@ from shlex import quote
 from builder import start_builder
 from copies import tail
 from real import shown as pictures_of
-from repo import beside, DEAREST, Stop, event, find, first_in_line, me, model, now, short, unopened
+from repo import FOLLOW, PAGE, git, beside, DEAREST, Stop, event, find, first_in_line, me, model, now, short, unopened
 from results import page
 from workflows import flow, kind
 
@@ -24,11 +24,14 @@ def judge(repo, args):
         for task in waiting:
             task.update(looked=len(task["tries"]), looked_by=me(book))
     if not waiting:
-        print("Nothing to judge. Report your verdicts to the manager, if you gave any, and stop.")
+        print("Nothing to judge. Stop.")
         return
-    print("You are the judge. Trust pictures, output and the running result, never the report. Judge only what is listed.\n")
+    print("You are the judge. Trust pictures, output and the running result, never the report. Judge only what is listed.")
+    print("Write nothing but your commands: what has to be said goes into the list of your `judge` command, and your last message is one short line at most.\n")
     if book.get("always"):
         print("The user wants this in ALL work here. Work that goes against it is a no. What is only about managers, models or reports is not for you:\n" + "\n".join(f"  - {each}" for each in book["always"]) + "\n")
+    if not git("cat-file", "-e", f"{repo.main}:{PAGE}", fine=True).returncode:
+        print(f"Work that breaks the rules in {PAGE} is a no. {FOLLOW}\n")
     for task in waiting:
         print(evidence(task))
         if seen(task) and (others := beside(book, task)):
@@ -47,6 +50,9 @@ def judge(repo, args):
         print("Is there a list of issues from last time, and are there no stages? Begin each issue you still see with its number there, and new damage with `broke:`.\n")
     if not all(flow(task)["stages"] for task in waiting):
         print(f"Task {', '.join(str(task['id']) for task in waiting if not flow(task)['stages'])}, without stages: hold it against every word they said, then look for what the change could have broken. Find EVERY issue now, as one you leave out cannot be raised later.\n")
+    if any(kind(task) == "plan" for task in waiting):
+        print("A plan: what one command repairs, repair yourself, then say yes and name it in --checked. A missing wait: agent task after ID OTHER... --needs \"WHAT\" (name all it waits for). "
+              "A brief that is wrong, repeats another task or misses a rule: agent task brief ID - <<'EOF' (the whole new brief). No is for what needs the planner: something asked for is missing, or the work is cut wrong.\n")
     print("What took long was run and written down by the computer, not by the worker. Read that, and try only single things yourself. Never run the whole check, all tests or a whole measurement again.\n")
     print("You are the last one who looks before the user does. Be their critic, and open the proof. Then, once per task:\n"
           '  agent task judge ID yes --checked "everything you looked at"\n'
@@ -73,9 +79,9 @@ def verdict(repo, args):
         left = sum(each["state"] == "judging" and not agreed(book, each) and (each.get("looked") != len(each["tries"]) or each.get("looked_by") == me(book)) for each in book["tasks"])
     start_builder(repo)  # What was only waiting for this yes.
     if refused:
-        raise Stop("Someone who worked on it, or who said yes already, cannot judge it. Report that to the manager and stop.")
+        raise Stop("Someone who worked on it, or who said yes already, cannot judge it. Say that in one line and stop.")
     print(f"Task {task['id']}: {args.verdict}. " + (f"{left} still to judge. Not seen yet? agent task judge" if left else
-          "None left. Report your verdicts to the manager and stop."))
+          "None left. Stop."))
 
 
 def seen(task):

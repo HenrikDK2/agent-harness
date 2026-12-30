@@ -9,12 +9,11 @@ import subprocess
 import sys
 import time
 import unittest
-from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib/task"))
 from task_case import AGENT, TaskCase
-import usage
+import repo
 
 
 class Manager(TaskCase):
@@ -76,15 +75,17 @@ class Manager(TaskCase):
 
     def test_only_a_provider_with_a_guard_is_named(self):
         home = self.repo.parent
-        known = {name: {"week": week, "hours": None} for name, week in (("Claude", 10), ("Codex", 90), ("Google", 80))}
-        with mock.patch.dict(os.environ, {"HOME": str(home), "CODEX_HOME": str(home / ".codex"), "XDG_CACHE_HOME": str(home / "cache")}):
-            self.assertEqual(usage.best(known), "")
-            self.write(".claude/settings.json", '{"hooks": "agent harness guard"}', home)
-            self.write(".codex/hooks.json", json.dumps({"hooks": {"PreToolUse": [{"hooks": [{"command": "agent harness guard"}]}]}}), home)
-            self.write(".codex/config.toml", "[hooks.state]\n", home)
-            self.assertEqual(usage.best(known), "Claude")  # Codex has the most left, but nobody trusted its hook. Google has none.
-            self.write(".codex/config.toml", f'[hooks.state."{home}/.codex/hooks.json:pre_tool_use:0:0"]\ntrusted_hash = "x"\n', home)
-            self.assertEqual(usage.best(known), "Codex")
+        self.env["CODEX_HOME"] = str(home / ".codex")
+        self.left(Claude=10, Codex=90, Google=80)
+        self.task("add", "Fix the door", who="lead")
+        self.assertIn("agent task start 1", self.task(who="lead"))
+        self.assertEqual(self.named(), [])
+        self.write(".claude/settings.json", '{"hooks": "agent harness guard"}', home)
+        self.write(".codex/hooks.json", json.dumps({"hooks": {"PreToolUse": [{"hooks": [{"command": "agent harness guard"}]}]}}), home)
+        self.write(".codex/config.toml", "[hooks.state]\n", home)
+        self.assertEqual(self.named(), ["Claude"])  # Codex has the most left, but nobody trusted its hook. Google has none.
+        self.write(".codex/config.toml", f'[hooks.state."{home}/.codex/hooks.json:pre_tool_use:0:0"]\ntrusted_hash = "x"\n', home)
+        self.assertEqual(self.named(), ["Codex"])
 
     def empty(self, **files):
         """The project as a new one: nothing that git knows is code, and it has no check."""
@@ -155,6 +156,16 @@ class Manager(TaskCase):
         self.took(1100)
         (again,) = self.repairs()
         self.assertEqual((again["state"], again["usual"]), ("open", 1100))
+
+    def test_a_check_gets_one_repair_at_a_time(self):
+        self.task(who="lead")
+        self.took(700)
+        (step,) = self.repairs()
+        for _ in range(2):
+            self.book(lambda book: repo.fault_task(book, "optimized check", "It builds optimized."))
+        faults = [task for task in self.book()["tasks"] if task.get("fault")]
+        self.assertEqual([task["id"] for task in faults], [step["id"]])
+        self.assertEqual(faults[0]["words"][1:], ["Also in this check: It builds optimized."])
 
     def test_no_quick_build_step_where_testing_takes_long(self):
         self.task(who="lead")  # The list of tasks is there from here on.

@@ -6,10 +6,14 @@ import os
 import shutil
 import signal
 import subprocess
+import tempfile
+import threading
 import time
+import tomllib
 import unittest
+from pathlib import Path
 
-from task_case import AGENT, CHECKED, TaskCase
+from task_case import AGENT, BRIEF, CHECKED, TaskCase
 
 
 class TroubleTests(TaskCase):
@@ -21,6 +25,31 @@ class TroubleTests(TaskCase):
     def give_up(self, key, who, why, *more):
         slot = self.begin(key, who, *more)
         self.task("stuck", str(key), why, cwd=slot, who=who)
+
+    def printed(self, main, ours, first="error: as before\n"):
+        """What `done` says when the project's check prints `main` on main and `ours` in the worker's copy, and fails on both."""
+        home = self.repo.parent
+        if not (home / "print.sh").exists():
+            # The check writes into a file of the copy, so `done` stops also when nothing is new: one task serves every pair.
+            self.write("print.sh", f"case $PWD in */base) cat {home}/on-main;; *) echo more >> b.txt; cat {home}/in-copy;; esac; exit 1\n", home)
+            self.config(f'check = "sh {home}/print.sh"\n')
+            self.task("add", "Change a")
+            self.slot = self.begin()
+            self.write("a.txt", "x\n", self.slot)
+            self.kept = self.one()
+        self.write("on-main", f"{first}{main}\n", home)
+        self.write("in-copy", f"{first}{ours}\n", home)
+        self.book(lambda book: (book.pop("known", None), book.pop("events", None), book["tasks"].__setitem__(0, self.kept)))
+        return self.task("done", "1", "x", cwd=self.slot, who="w1", code=1)
+
+    def reported(self, main, ours):
+        """The lines `done` shows as new. Both outputs also name a problem that stays, or a main that names none is another matter."""
+        said = self.printed(main, ours)
+        if "breaks something" not in said:
+            self.assertIn("These changed while the check ran", said)
+            return []
+        shown = said.split("works on main:\n", 1)[1].split("\nEverything: ", 1)[0]
+        return [line[2:] for line in shown.split("\n")]
 
     # ---- nobody's files are damaged
 
@@ -1747,11 +1776,9 @@ class TroubleTests(TaskCase):
         self.assertNotIn("Fix the way of working", said)
 
     def test_lines_that_moved_are_not_new(self):
-        code = ("import sys; sys.path.insert(0, sys.argv[1]); from checks import added, problems\n"
-                "old = 'src/a.ts(12,5): error TS1\\n  12:5  error  bad\\nt.py::test_old FAILED [ 50%]\\n\u25cf old broken'\n"
-                "new = 'src/a.ts(13,5): error TS1\\n  13:5  error  bad\\nt.py::test_old FAILED [ 66%]\\n\u25cf add works'\n"
-                "print(added(problems(new, '.'), problems(old, '.')))")
-        self.assertEqual(self.call(["python3", "-c", code, AGENT.removesuffix("bin/agent") + "lib/task"], None, None, 0), "['\u25cf add works']\n")
+        old = "src/a.ts(12,5): error TS1\n  12:5  error  bad\nt.py::test_old FAILED [ 50%]\n\u25cf old broken"
+        new = "src/a.ts(13,5): error TS1\n  13:5  error  bad\nt.py::test_old FAILED [ 66%]\n\u25cf add works"
+        self.assertEqual(self.reported(old, new), ["\u25cf add works"])
 
     def test_nothing_a_proof_starts_stays(self):
         self.task("add", "Change a")
@@ -1863,10 +1890,7 @@ class TroubleTests(TaskCase):
                ("error: test failed, to rerun pass --lib", "error: test failed, to rerun pass --lib\n  process didn't exit successfully: `x` (signal: 11, SIGSEGV)"),
                ("a.py:3:1: F401 `os` imported but unused", "b.py:3:1: F401 `os` imported but unused"), ("error[E0308]: x", "error[E0309]: x"),
                ("warning: unused\n  --> src/a.rs:9:5", "warning: unused\n  --> src/b.rs:9:5"), ("error: x", "error: x\nSegmentation fault (core dumped)")]
-        code = ("import sys, json; sys.path.insert(0, sys.argv[1]); from checks import added, problems\n"
-                "print(json.dumps([bool(added(problems(b, '.'), problems(a, '.'))) for a, b in json.loads(sys.argv[2])]))")
-        said = self.call(["python3", "-c", code, AGENT.removesuffix("bin/agent") + "lib/task", json.dumps(same + new)], None, None, 0)
-        self.assertEqual(json.loads(said), [False] * len(same) + [True] * len(new))
+        self.assertEqual([(a, b, bool(self.reported(a, b))) for a, b in same + new], [(a, b, False) for a, b in same] + [(a, b, True) for a, b in new])
 
     def test_dropping_stops_a_waiting_done_and_the_parts(self):
         self.config('check = "sleep 20; false"\n')
@@ -1934,14 +1958,30 @@ class TroubleTests(TaskCase):
         self.begin()
 
     def test_a_repair_that_does_not_help_ends_with_the_user(self):
-        code = ("import sys; sys.path.insert(0, sys.argv[1]); from repo import fault_task, now; from worker import locked\n"
-                "book = {'next': 1, 'tasks': []}; seen = []\n"
-                "for name in ('slow check', 'daily'):\n"
-                "    for _ in range(5):\n"
-                "        task = fault_task(book, name, 'x'); seen.append(locked(book, task)); task.update(state='accepted', closed=now())\n"
-                "print(seen)")
-        said = self.call(["python3", "-c", code, AGENT.removesuffix("bin/agent") + "lib/task"], None, None, 0)
-        self.assertEqual(said, f"{[False] * 4 + [True] + [False] * 5}\n")
+        stuck = []
+
+        def look(fault):
+            """Whether the manager is told to give up on the repair. Then it counts as done, so that the fault can come back."""
+            key = str(next(each["id"] for each in self.book()["tasks"] if each.get("fault") == fault))
+            if not stuck or len(stuck) == 5:
+                self.task("as", "fix", key)
+                self.task("brief", key, BRIEF)
+            stuck.append(any(f"Task {key} failed" in line and "another try will not help" in line for line in self.task().splitlines()))
+            self.book(lambda book: [each.update(state="accepted", closed=time.time()) for each in book["tasks"] if each.get("fault")])
+
+        self.config('check = "sleep 5"\ntimeout_minutes = 0\n')  # No time at all, so every check is a slow one.
+        self.task("add", "Change a")
+        for _ in range(5):
+            slot = self.begin()
+            self.write("a.txt", "x\n", slot)
+            self.task("done", "1", "x", cwd=slot, who="w1", code=None)
+            look("slow check")
+        self.config('daily = "false"\n')
+        for _ in range(5):
+            self.book(lambda book: book.update(daily=0))
+            self.task("daily")
+            look("daily")
+        self.assertEqual(stuck, [False] * 4 + [True] + [False] * 5)
 
     def test_no_permission_is_said_plainly(self):
         self.task("add", "Change a")
@@ -1995,15 +2035,22 @@ class TroubleTests(TaskCase):
         self.assertTrue((self.repo / "sub/new.txt").exists())
 
     def test_guessed_checks(self):
-        code = ("import sys, pathlib; sys.path.insert(0, sys.argv[1]); from setup import guess_check; print(guess_check(pathlib.Path(sys.argv[2])))")
-        guess = lambda: self.call(["python3", "-c", code, AGENT.removesuffix("bin/agent") + "lib/task", str(self.repo)], None, None, 0)
-        self.write("Gemfile", "")
-        self.assertEqual(guess(), "\n")
-        self.write("spec/spec_helper.rb", "")
-        self.assertEqual(guess(), "bundle exec rspec\n")
-        self.write("package.json", '{"scripts": {"test": "jest"}}')
-        self.write("package-lock.json", "{}")
-        self.assertIn("npm ci", guess())
+        files = {}
+
+        def guess(more):
+            files.update(more)
+            root = Path(tempfile.mkdtemp(dir=self.repo.parent))
+            for name, text in files.items():
+                self.write(name, text, root)
+            self.git("init", "-q", "-b", "main", cwd=root)
+            self.git("add", ".", cwd=root)
+            self.git("commit", "-qm", "first", cwd=root)
+            self.task("init", cwd=root)
+            return tomllib.loads((root / ".agent.toml").read_text())["check"]
+
+        self.assertEqual(guess({"Gemfile": ""}), "")
+        self.assertEqual(guess({"spec/spec_helper.rb": ""}), "bundle exec rspec")
+        self.assertIn("npm ci", guess({"package.json": '{"scripts": {"test": "jest"}}', "package-lock.json": "{}"}))
 
     # ---- found by the tenth review
 
@@ -2099,29 +2146,44 @@ class TroubleTests(TaskCase):
 
     # ---- found by the eleventh review
 
-    def python(self, code):
-        return self.call(["python3", "-c", "import sys; sys.path.insert(0, sys.argv[1])\n" + code, AGENT.removesuffix("bin/agent") + "lib/task"], None, None, 0)
 
     def test_what_names_a_problem(self):
-        self.assertEqual(self.python(
-            "from checks import added, problems\n"
-            "new = lambda main, ours: bool(added(problems(ours, '/x'), problems(main, '/x')))\n"
-            "print(new('PASS: 1  FAIL: 1', 'PASS: 0  FAIL: 2'), new('ok 1 - a', 'ok 1 - a\\nok 2 - shows 2 errors'))\n"
-            "print(new('== 1 failed, 4 passed in 58.90s ==', '== 1 failed, 4 passed in 61.20s (0:01:01) =='))\n"
-            "print(new('[gw0] [ 50%] FAILED t.py::test_old', '[gw3] [ 75%] FAILED t.py::test_old'), new('Failed Old [1 ms]', 'Failed Old [< 1 ms]'))\n"
-            "print(len(problems('make: *** [Makefile:2: check] Error 1', '/x')), len(problems('make: *** missing separator', '/x')))\n"
-            "print(new('error: old', 'error: old\\ntest result: ok. 1 passed; 0 failed; 0 ignored'), new('✖ old', '✖ other'))"),
-            "True False\nFalse\nFalse False\n1 1\nFalse True\n")
+        new = lambda main, ours: bool(self.reported(main, ours))
+        self.assertEqual((new("PASS: 1  FAIL: 1", "PASS: 0  FAIL: 2"), new("ok 1 - a", "ok 1 - a\nok 2 - shows 2 errors")), (True, False))
+        self.assertFalse(new("== 1 failed, 4 passed in 58.90s ==", "== 1 failed, 4 passed in 61.20s (0:01:01) =="))
+        self.assertEqual((new("[gw0] [ 50%] FAILED t.py::test_old", "[gw3] [ 75%] FAILED t.py::test_old"), new("Failed Old [1 ms]", "Failed Old [< 1 ms]")), (False, False))
+        self.assertEqual((new("", "make: *** [Makefile:2: check] Error 1"), new("", "make: *** missing separator")), (True, True))
+        self.assertEqual((new("error: old", "error: old\ntest result: ok. 1 passed; 0 failed; 0 ignored"), new("\u2716 old", "\u2716 other")), (False, True))
 
     def test_a_process_has_one_beginning(self):
-        self.assertEqual(self.python("import os; from repo import started\nseen = set()\n"
-                                     "for zone in ('UTC0', 'XYZ-5'):\n    os.environ['TZ'] = zone; seen.add(started(os.getpid()))\nprint(len(seen))"), "1\n")
+        # A check looks at the others that run, and stops those whose owner began at another time than noted: is that another process now?
+        go = self.repo.parent / "go"
+        self.config(f'check = "while [ ! -e {go} ]; do sleep 0.1; done"\n')
+        self.task("add", "Change a", "Change b")
+        logs = self.repo / ".git/agent/logs"
+        noted = lambda: sum(bool(note.read_text()) for note in logs.glob("running-*"))
+        runs = []
+        for key, name, zone in ((1, "a.txt", "UTC0"), (2, "b.txt", "XYZ-5")):
+            slot = self.begin(key, f"w{key}")
+            self.write(name, "x\n", slot)
+            self.env["TZ"] = zone
+            runs.append(self.background("done", str(key), "x", cwd=slot, who=f"w{key}"))
+            self.until(lambda: noted() == key)
+        go.touch()
+        for run in runs:
+            said = run.communicate()
+            self.assertEqual(run.returncode, 0, said)
 
     def test_another_program_has_the_lock_for_a_moment(self):
-        self.write("a.txt", "x\n")
-        self.python(f"import pathlib, threading; from repo import git\nlock = pathlib.Path({str(self.repo / '.git/index.lock')!r}); lock.touch()\n"
-                    "threading.Timer(0.4, lock.unlink).start(); git('add', 'a.txt')")
-        self.assertEqual(self.git("status", "--porcelain"), "M  a.txt\n")
+        self.git("rm", "-q", ".agent.toml")
+        self.git("commit", "-qm", "none")
+        lock = self.repo / ".git/index.lock"
+        lock.touch()
+        threading.Timer(0.4, lock.unlink).start()
+        began = time.monotonic()
+        self.task("init")  # It saves the settings with `git add`.
+        self.assertGreater(time.monotonic() - began, 0.35)
+        self.assertEqual((self.git("log", "-1", "--format=%s"), self.git("status", "--porcelain")), ("Settings for agent task\n", ""))
 
     def test_what_the_user_took_back_stays_away(self):
         self.task("add", "Change a")
@@ -2357,14 +2419,12 @@ class TroubleTests(TaskCase):
     # ---- found by the thirteenth review
 
     def test_fixing_some_of_many_problems(self):
-        self.assertEqual(self.python(
-            "from checks import added, problems\n"
-            "new = lambda main, ours: bool(added(problems(ours, '/x'), problems(main, '/x')))\n"
-            "for main, ours in (('FAILED (failures=1, errors=1)', 'FAILED (failures=1)'), ('== 1 failed, 1 error in 0.1s ==', '== 1 failed, 1 passed in 0.2s =='),\n"
-            "                   ('Found 2 errors in 2 files (checked 3 source files)', 'Found 1 error in 1 file (checked 3 source files)'),\n"
-            "                   ('Found 2 errors.', 'Found 1 error.'), ('✖ 3 problems (2 errors, 1 warning)', '✖ 1 problem (1 error, 0 warnings)')):\n"
-            "    print(new(main, ours), new(ours, main))\n"
-            "print(new('FAILED (failures=1, errors=1)', 'FAILED (failures=2)'))"), "False True\n" * 5 + "True\n")
+        new = lambda main, ours: bool(self.reported(main, ours))
+        for main, ours in (("FAILED (failures=1, errors=1)", "FAILED (failures=1)"), ("== 1 failed, 1 error in 0.1s ==", "== 1 failed, 1 passed in 0.2s =="),
+                           ("Found 2 errors in 2 files (checked 3 source files)", "Found 1 error in 1 file (checked 3 source files)"),
+                           ("Found 2 errors.", "Found 1 error."), ("\u2716 3 problems (2 errors, 1 warning)", "\u2716 1 problem (1 error, 0 warnings)")):
+            self.assertEqual((new(main, ours), new(ours, main)), (False, True), (main, ours))
+        self.assertTrue(new("FAILED (failures=1, errors=1)", "FAILED (failures=2)"))
 
     def test_a_third_look_keeps_every_word(self):
         self.task("add", "Change a")
@@ -2445,10 +2505,9 @@ class TroubleTests(TaskCase):
     # ---- found by the fourteenth review
 
     def test_names_of_tests_and_of_builds(self):
-        self.assertEqual(self.python(
-            "from checks import problems\n"
-            "print(len(problems('''▶ error handling\\n    Start 2: error_handling\\n=== PAUSE TestError\\n=== CONT  TestError\\n1/2 p:error_handling OK 0.02s''', '/x')))\n"
-            "print(len(problems('error: cannot build /nix/store/' + 'a1' * 16 + '-t.drv\\nerror: cannot build /nix/store/' + 'b2' * 16 + '-t.drv', '/x')))"), "0\n1\n")
+        self.assertEqual(self.reported("", "\u25b6 error handling\n    Start 2: error_handling\n=== PAUSE TestError\n=== CONT  TestError\n1/2 p:error_handling OK 0.02s"), [])
+        first, other = ("error: cannot build /nix/store/" + part * 16 + "-t.drv" for part in ("a1", "b2"))
+        self.assertEqual((self.reported("", first), self.reported(first, other)), ([first], []))
 
     def test_another_task_that_is_landing_is_no_person(self):
         self.task("add", "Change a")
@@ -2502,12 +2561,10 @@ class TroubleTests(TaskCase):
         self.assertEqual(self.git("show", "--format=", "--name-only", "main"), "a.txt\n", said)
 
     def test_more_words_of_test_tools(self):
-        self.assertEqual(self.python(
-            "from checks import added, problems\n"
-            "print(len(problems('''[ RUN      ] Parser.ReturnsError\\n[       OK ] Parser.ReturnsError (0 ms)\\nreturns error ... ok (0ms)\\n>>> A=halt_on_error=1''', '/x')))\n"
-            "new = lambda main, ours: bool(added(problems(ours, '/x'), problems(main, '/x')))\n"
-            "print(new('FAILED (failures=1)', 'FAILED (failures=1, skipped=1)'), new('FAILED (failures=1)', 'FAILED (failures=1, expected failures=2)'),\n"
-            "      new('FAILED (failures=1)', 'FAILED (failures=2)'))"), "0\nFalse False True\n")
+        self.assertEqual(self.reported("", "[ RUN      ] Parser.ReturnsError\n[       OK ] Parser.ReturnsError (0 ms)\nreturns error ... ok (0ms)\n>>> A=halt_on_error=1"), [])
+        new = lambda main, ours: bool(self.reported(main, ours))
+        self.assertEqual((new("FAILED (failures=1)", "FAILED (failures=1, skipped=1)"), new("FAILED (failures=1)", "FAILED (failures=1, expected failures=2)"),
+                          new("FAILED (failures=1)", "FAILED (failures=2)")), (False, False, True))
 
     def test_a_judge_who_forgets_the_numbers(self):
         self.task("add", "Change a")
@@ -2567,14 +2624,15 @@ class TroubleTests(TaskCase):
                 self.task("stuck", "1", "no key", cwd=slot, who=f"v{number}")
 
     def test_old_problems_that_look_new(self):
-        self.assertEqual(self.python(
-            "from checks import added, cannot_start, problems\n"
-            "new = lambda main, ours: bool(added(problems(ours, '/x'), problems(main, '/x')))\n"
-            "print(new('There were 2 failures:', 'There was 1 failure:'), new('There was 1 failure:', 'There were 2 failures:'))\n"
-            "print(new('warning: `c` (lib) generated 2 warnings (run `cargo fix --lib` to apply 1 suggestion)', 'warning: `c` (lib) generated 1 warning'))\n"
-            "print(new('Unexpected failures: 1', 'Unexpected failures: 3'))\n"
-            "print(cannot_start(\"a.ts(1,20): error TS2307: Cannot find module 'old'\"), cannot_start(\"Error: Cannot find module 'x'\\n  code: 'MODULE_NOT_FOUND'\"))"),
-            "False True\nFalse\nTrue\nFalse True\n")
+        new = lambda main, ours: bool(self.reported(main, ours))
+        self.assertEqual((new("There were 2 failures:", "There was 1 failure:"), new("There was 1 failure:", "There were 2 failures:")), (False, True))
+        self.assertFalse(new("warning: `c` (lib) generated 2 warnings (run `cargo fix --lib` to apply 1 suggestion)", "warning: `c` (lib) generated 1 warning"))
+        self.assertTrue(new("Unexpected failures: 1", "Unexpected failures: 3"))
+        # Whether main's output says that the check could not even start.
+        missing = "a.ts(1,20): error TS2307: Cannot find module 'old'"
+        self.assertNotIn("cannot run", self.printed(missing, missing, first=""))
+        missing = "Error: Cannot find module 'x'\n  code: 'MODULE_NOT_FOUND'"
+        self.assertIn("The check cannot run in a fresh copy of main", self.printed(missing, missing, first=""))
 
     def test_a_worker_is_not_told_to_end_a_pause(self):
         self.task("add", "Change a")
@@ -2625,13 +2683,9 @@ class TroubleTests(TaskCase):
         self.task("done", "1", "x", cwd=slot, who="w1")
 
     def test_what_is_shown_as_new(self):
-        self.assertEqual(self.python(
-            "from checks import added, problems\n"
-            "new = lambda main, ours: added(problems(ours, '/x'), problems(main, '/x'))\n"
-            "print(new('FAIL src/api.test.js', 'FAIL src/api.test.js (5.204 s)'))\n"
-            "print(new('a.py:1:8: error: x', 'a.py:1:8: error: x\\na.py:40:8: error: x'))\n"
-            "print(new('', '[1/2] Building CXX object error_handler.cpp.o\\n[ 50%] Building CXX object error_handler.cpp.o'))"),
-            "[]\n['a.py:40:8: error: x']\n[]\n")
+        self.assertEqual(self.reported("FAIL src/api.test.js", "FAIL src/api.test.js (5.204 s)"), [])
+        self.assertEqual(self.reported("a.py:1:8: error: x", "a.py:1:8: error: x\na.py:40:8: error: x"), ["a.py:40:8: error: x"])
+        self.assertEqual(self.reported("", "[1/2] Building CXX object error_handler.cpp.o\n[ 50%] Building CXX object error_handler.cpp.o"), [])
 
     def test_main_is_checked_once_for_all_who_wait(self):
         ran = self.repo.parent / "ran"
@@ -2728,13 +2782,9 @@ class TroubleTests(TaskCase):
         self.assertNotIn("breaks something", said)
 
     def test_more_good_lines_with_bad_names(self):
-        self.assertEqual(self.python(
-            "from checks import added, problems\n"
-            "new = lambda main, ours: added(problems(ours, '/x'), problems(main, '/x'))\n"
-            "print(new('', '[INFO] Running com.x.ParseExceptionTest\\n?   \\tm/errors\\t[no test files]\\n↓ handles error [skipped]\\n○ skipped handles error'))\n"
-            "print(new('= 1 failed, 3 passed, 1 warning in 0.1s =', '= 1 failed, 4 passed, 2 warnings in 0.1s ='))\n"
-            "print(new('= 1 failed, 3 passed in 0.1s =', '= 2 failed, 3 passed in 0.1s ='))"),
-            "[]\n[]\n['= 2 failed, 3 passed in 0.1s =']\n")
+        self.assertEqual(self.reported("", "[INFO] Running com.x.ParseExceptionTest\n?   \tm/errors\t[no test files]\n\u2193 handles error [skipped]\n\u25cb skipped handles error"), [])
+        self.assertEqual(self.reported("= 1 failed, 3 passed, 1 warning in 0.1s =", "= 1 failed, 4 passed, 2 warnings in 0.1s ="), [])
+        self.assertEqual(self.reported("= 1 failed, 3 passed in 0.1s =", "= 2 failed, 3 passed in 0.1s ="), ["= 2 failed, 3 passed in 0.1s ="])
 
     def test_the_parts_of_a_task_are_shown(self):
         self.task("add", "Both files say two")
@@ -2896,9 +2946,7 @@ class TroubleTests(TaskCase):
             self.task("done", str(key), "x", cwd=slot, who=f"w{key}")
 
     def test_pytest_counts_warnings_per_file(self):
-        self.assertEqual(self.python(
-            "from checks import added, problems\n"
-            "print(added(problems('tests/test_a.py: 13 warnings', '/x'), problems('tests/test_a.py: 12 warnings', '/x')))"), "[]\n")
+        self.assertEqual(self.reported("tests/test_a.py: 12 warnings", "tests/test_a.py: 13 warnings"), [])
 
     def test_the_last_words_about_a_part_are_shown(self):
         self.task("add", "All of it")
@@ -2969,11 +3017,9 @@ class TroubleTests(TaskCase):
         self.assertEqual(self.git("show", "--format=", "--name-only").split(), ["a.txt"])
 
     def test_words_that_depend_on_what_else_was_running(self):
-        self.assertEqual(self.python(
-            "from checks import added, problems\n"
-            "for line in ('warning: build failed, waiting for other jobs to finish...', '  Cancelling due to test failure: 3 tests still running',\n"
-            "             'A worker process has failed to exit gracefully and has been force exited.'):\n"
-            "    print(added(problems('error: old\\n' + line, '/x'), problems('error: old', '/x')))"), "[]\n" * 3)
+        for line in ("warning: build failed, waiting for other jobs to finish...", "  Cancelling due to test failure: 3 tests still running",
+                     "A worker process has failed to exit gracefully and has been force exited."):
+            self.assertEqual(self.reported("error: old", "error: old\n" + line), [])
 
     def test_a_cache_folder_behind_a_link(self):
         link = self.repo.parent / "link"
@@ -3028,10 +3074,8 @@ class TroubleTests(TaskCase):
         self.assertIn("The manager decided: semicolons", self.task("start", "1", who="w1"))
 
     def test_padding_that_depends_on_the_number_of_tests(self):
-        self.assertEqual(self.python(
-            "from checks import added, problems\n"
-            "for old, new in (('t.py::test_old FAILED   [100%]', 't.py::test_old FAILED   [ 66%]'), ('FAIL [   0.012s] ( 5/12) app old', 'FAIL [  10.012s] (11/18) app old')):\n"
-            "    print(added(problems(new, '/x'), problems(old, '/x')))"), "[]\n" * 2)
+        for old, new in (("t.py::test_old FAILED   [100%]", "t.py::test_old FAILED   [ 66%]"), ("FAIL [   0.012s] ( 5/12) app old", "FAIL [  10.012s] (11/18) app old")):
+            self.assertEqual(self.reported(old, new), [])
 
     def test_finished_work_comes_with_the_way_out(self):
         self.task("add", "Both")
@@ -3111,12 +3155,10 @@ exec {shutil.which("git")} "$@"
         self.assertIn("no loosening", self.task("done", "2", "x", cwd=slot, who="w2", code=1))
 
     def test_summaries_that_tell_of_more_than_failures(self):
-        self.assertEqual(self.python(
-            "from checks import added, problems\n"
-            "for old, new in (('1 failed, 3 passed', '1 failed, 3 passed, 2 xfailed'), ('9 passed, 1 failed', '9 passed (1 slow, 2 leaky), 1 failed'),\n"
-            "                 ('1 failed | 5 passed (6)', '1 failed | 5 passed | 2 expected fail (8)'), ('Tests: 3, Failures: 1.', 'Tests: 4, Failures: 1, Skipped: 1.'),\n"
-            "                 ('', 'test a::error_case ... ignored')):\n"
-            "    print(added(problems(new, '/x'), problems(old, '/x')))"), "[]\n" * 5)
+        for old, new in (("1 failed, 3 passed", "1 failed, 3 passed, 2 xfailed"), ("9 passed, 1 failed", "9 passed (1 slow, 2 leaky), 1 failed"),
+                         ("1 failed | 5 passed (6)", "1 failed | 5 passed | 2 expected fail (8)"), ("Tests: 3, Failures: 1.", "Tests: 4, Failures: 1, Skipped: 1."),
+                         ("", "test a::error_case ... ignored")):
+            self.assertEqual(self.reported(old, new), [])
 
     def test_a_judge_with_the_same_id_finds_the_way_out(self):
         self.task("add", "Change a")
@@ -3377,16 +3419,15 @@ exec {shutil.which("git")} "$@"
         self.assertEqual([each.name for each in slot.parent.iterdir() if "broken" in each.name], [])
 
     def test_seconds_are_no_count_of_failures(self):
-        self.assertEqual(self.python(
-            "from checks import added, problems\n"
-            "line = '1/1 Test #1: old ....***Failed    %s sec'\n"
-            "print(added(problems(line % '2.11', '/x'), problems(line % '1.10', '/x')))"), "[]\n")
+        line = "1/1 Test #1: old ....***Failed    %s sec"
+        self.assertEqual(self.reported(line % "1.10", line % "2.11"), [])
 
     def test_npm_only_passes_on_that_a_script_failed(self):
-        self.assertEqual(self.python(
-            "from checks import PASSED_ON\n"
-            "for line in ('npm error Lifecycle script `fmt` failed with error:', 'npm error code 1', 'npm error command failed', 'npm ERR! code ERESOLVE'):\n"
-            "    print(bool(PASSED_ON.search(line)))"), "True\nTrue\nTrue\nFalse\n")
+        # A line that only passes on that something failed is not shown as the news: the end of all the output is, instead.
+        for line, passed_on in (("npm error Lifecycle script `fmt` failed with error:", True), ("npm error code 1", True), ("npm error command failed", True),
+                                ("npm ERR! code ERESOLVE unable to resolve", False)):
+            said = self.printed("", line)
+            self.assertIn("works on main:\n" + ("  error: as before\n" if passed_on else "") + f"  {line}\nEverything: ", said)
 
     # ---- found by the thirty-first review
 
@@ -3584,9 +3625,7 @@ exec {shutil.which("git")} "$@"
         self.assertIn("1:a bug", self.task("done", "1", "x", cwd=slot, who="w1", code=1))
 
     def test_names_of_tests_are_no_problems(self):
-        self.assertEqual(self.python(
-            "from checks import problems\n"
-            "print(problems('# Subtest: returns an error\\ntest_returns_error (test_a.T.test_returns_error)', '/x'))"), "{}\n")
+        self.assertEqual(self.reported("", "# Subtest: returns an error\ntest_returns_error (test_a.T.test_returns_error)"), [])
 
 
 if __name__ == "__main__":

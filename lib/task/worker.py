@@ -12,14 +12,17 @@ from builder import hand_in
 from checks import LONG, TIMED_OUT, keep_pictures, last_proof, rewritten, same_again, stop_orphan, take_proof, tell_made, usual_seconds
 from copies import ignored, last_sign, origin, own_branch, prepare, release, set_apart, settle, tidy, with_live_files
 from landing import blobs, bring_in_main, commit_copy, finish, heard, land, landed, live_edits, live_files, unnamed
+from problems import talked
 from real import not_to_match, shown as pictures_of
-from repo import beside, DEAREST, Stop, ago, dirty, event, failures, find, git, git_file, git_in, me, model, names, new_task, now, short, unopened, waits_for, words_from
+from repo import FOLLOW, PAGE, research_first, beside, DEAREST, Stop, ago, dirty, event, failures, find, same_wish, git, git_file, git_in, me, model, names, new_task, now, short, unopened, waits_for, words_from
 import outlive
 import usage
 from workflows import flow, kind, thin
 
 IN_USE = "A command is already running for task {}. Wait until that one finishes."
 SILENT = 2 * 3600       # A worker without any sign of life for this long has lost its task.
+QUIET = ("Write nothing but your commands: what has to be said, such as what you did not test or are unsure about, goes into `done`, `stuck` or `ask`, "
+         "and your last message is one short line at most.")
 TOO_SOON = 10 * 60      # Nobody has really tried before that. Those who gave up earlier all had an excuse.
 
 
@@ -27,12 +30,14 @@ def brief(repo, book, task):
     key, path, tries = task["id"], repo.slot(task["slot"]), len(failures(task))
     if len(task["tries"]) > 1:  # Tells this worker's commands from those of the one before.
         key = f"{key}.{len(task['tries'])}"
-    lines = [f"TASK {task['id']}", "", "The user said:"]
+    lines = [f"TASK {task['id']}", QUIET, "", "The user said:"]
     lines += ["  " + words.replace("\n", "\n  ") for words in task["words"]]
     if task.get("brief"):
         lines += ["What the manager found out for you. It says how far this goes, and the user's words count above it. Is something in it not so? Do what is right, and say it in `done`:",
                   "  " + task["brief"].replace("\n", "\n  ")]
     lines += wishes(book)
+    if (path / PAGE).is_file():
+        lines += [f"Read {PAGE} first and keep to it. {FOLLOW}" + ("" if repo.config["check"] else " There is no check yet: build its skeleton and its check first.")]
     if task.get("built_on"):
         lines += ["Its parts, or what it waited for. What the user said there counts here too. Do only what is still missing:"] + [f"  {part}" for part in task["built_on"]]
     if task.get("reference"):
@@ -43,6 +48,14 @@ def brief(repo, book, task):
         lines += ["What the judges accepted here last. Yours has to look as if the same hand made it for the same place, so open these too: " + " ".join(others)]
     if how["work"]:
         lines += ["", f"How to do this, as it is {how['name']} work:"] + [f"  - {each}" for each in how["work"]]
+    if how["name"] == "plan":
+        listed = [f"  {each['id']}: {short(each['words'][0], 90)}" for each in book["tasks"] if each["id"] != task["id"] and each.get("planned_by") != task["id"] and each["state"] not in ("accepted", "dropped")]
+        own = [f"  {each['id']}: {short(each['words'][0], 90)}" for each in book["tasks"] if each.get("planned_by") == task["id"] and each["state"] == "open"]
+        if own:
+            lines += ["Added by an earlier try of this plan. They are yours to keep, order, rewrite, or take back: agent task drop ID \"WHY\"", *own]
+        lines += ['Add your tasks yourself before `done`. One that uses what another makes, or edits the same files, waits for it: agent task after ID OTHER... --needs "WHAT". A brief of yours you may rewrite: agent task brief ID.']
+        if listed:
+            lines += ["On the list already. None of it again, and one of yours that edits the same files waits for it:", *listed[-100:]]
     if how["stages"]:
         stage = [*how["stages"]][task.get("stage", 0)]
         lines += ["It is made in stages, from large to small:"] + [f"  {name}: {what}" for name, what in how["stages"].items()]
@@ -52,8 +65,7 @@ def brief(repo, book, task):
         each.name and (repo.checkout / each / ".git").exists() for each in (Path(folder), *Path(folder).parents))]
     live = [f"   Except {', '.join(direct)}: edit those in {repo.checkout}"] if direct else []
     end = ["", f'Blocked, or cannot solve it: agent task stuck {key} "WHY".  Must someone else decide? agent task ask {key} "QUESTION".',
-           f"Do not start agents, commit to {repo.main}, use `git stash` (the user shares it), or wait for the judge. Write nothing between your tool calls.",
-           "After `done`, report in two lines: the result, and what you did not test or are unsure about. Lost? Run `agent task` in your copy."]
+           f"Do not start agents, commit to {repo.main}, use `git stash` (the user shares it), or wait for the judge. Lost? Run `agent task` in your copy."]
     if task.get("finished"):
         since = task["words"][task.get("done_for", len(task["words"])):]
         more = [f"But since then the user said this, so do it first, in {path}:", *("  " + words.replace("\n", "\n  ") for words in since),
@@ -88,7 +100,7 @@ def brief(repo, book, task):
     lines += ["", f"1. Work in your own copy: cd {quote(str(path))}", *(f"{each}. The proof includes them.\n   Name each one: agent task done {key} \"WHAT CHANGED\" FILE...   Did others change some there too? Add --others. Edits from before your task stay out by themselves." for each in live),
               f"   Scratch files, such as a before and after: only in {repo.scratch(task['slot'])}. It is deleted when you hand in or stop. "
               "Never copy the whole project or its builds, as that fills the disk.",
-              "   Test only what you changed. Never run the check or tests of the whole project, or a measurement that keeps others from building: all of them would wait for you."]
+              "   Test only what you changed. Quick builds only: the optimized one is for a release. Never run the check or tests of the whole project, or a measurement that keeps others from building: all of them would wait for you."]
     if task["proof"]:
         lines += [f"2. See the problem first: agent task proof {key}      ({short(task['proof'], 120)})"]
         if task["issues"] or task.get("still"):
@@ -203,6 +215,8 @@ def start(repo, args):
         with repo.book() as book:
             find(book, key)["restarted"] = len(failed)
     print(brief(repo, book, task))
+    if os.environ.get("AGENT_DOOR"):  # The room of this command was made before the copy was given out.
+        print("\nYour copy can be written from your next command on, not in the one that ran `start`.")
 
 
 def begin(book, task, args):
@@ -223,7 +237,8 @@ def may_start(repo, book, task, failed, args):
     if task["state"] != "open":
         raise Stop(f"Task {key} is {task['state']}. Report that and stop.")
     if waits := waits_for(book, task):
-        raise Stop(f"Task {key} needs {', '.join(map(str, waits))} first.")
+        why = ": the research on how this project is built" if research_first(book, task) in waits else ""
+        raise Stop(f"Task {key} needs {', '.join(map(str, waits))} first{why}.")
     if not kind(task):
         raise Stop(f"Nobody chose yet how task {key} is worked on. The manager does that: agent task as")
     if thin(task):
@@ -390,6 +405,15 @@ def done(repo, args):
     if outlive.pending(repo, task["id"]):  # It takes out of the copy what was changed while it ran, and only what it said tells that.
         raise Stop(f"Your proof still runs, or you have not read what it said. This waits for it and shows it: agent task proof {args.id}   Then `done` again.")
     key, path, task["called"] = task["id"], repo.slot(task["slot"]), args.id
+    if kind(task) == "plan":
+        with repo.book() as book:
+            there = [each["words"][0] for each in book["tasks"] if each["state"] != "dropped"]
+        if missing := [wish for wish in re.findall(r'agent task add +"([^"]+)"', message) if not any(same_wish(wish, each) for each in there)]:
+            raise Stop("These tasks are only written down, not added. Run their lines, then `done` again:\n" + "\n".join(f"  {short(each, 100)}" for each in missing[:10]))
+    scratch = repo.scratch(task["slot"]).name
+    if flow(task)["result"] == "words" and re.search(rf"\b{scratch}\b", task["proof"] or ""):  # The judge could not run it.
+        raise Stop("Your proof reads your scratch folder, which is deleted when you hand in. Write what it needs into the command itself, or put it in your copy. "
+                   f'Then: agent task proof {args.id} "COMMAND", and `done` again.')
     if look_first(task) and flow(task)["stages"] and not task["proof"]:
         raise Stop(f'The judge has to see it. Give a command that makes pictures of it and prints their paths: agent task proof {args.id} "COMMAND"')
     if (repo.config["queue"] and not look_first(task) or flow(task)["stages"] and look_first(task)) and task["proof"] and not task.get("proven"):  # It would stop the others in the same build.
@@ -415,21 +439,22 @@ def done(repo, args):
         own_branch(repo, task, path, strict=True)
         not_ignored(repo, task, path)
         commit_copy(repo, task, path, message)
+        talked(repo, task)
         seen = blobs(path, [name for name in names("diff", "--name-only", f"{repo.main}...HEAD", cwd=path) if repo.people_see(name)])
         if task.get("passed") and seen != task.get("saw", seen):  # Changed after the judges said yes.
             with repo.book() as book:
                 find(book, key)["passed"] = task["passed"] = False
         # No kind is a way around the judge for what people see.
         if (look_first(task) or not task.get("passed") and (seen or any(map(repo.people_see, live)))) and hand_in(repo, task, path, message, left, live, look=True):
-            print(f"Task {key} is handed in, and the judge looks at it next. Report now in two lines: the result, and everything not tested or unsure. "
-                  "Then stop, but stay available: you may get the next stage, as you know the work.")
+            print(f"Task {key} is handed in, and the judge looks at it next. Stop, "
+                  "but stay available: you may get the next stage, as you know the work.")
             return
         if repo.config["queue"] and hand_in(repo, task, path, message, left, live):
-            print(f"Task {key} is handed in. A builder checks it together with other work and puts it on {repo.main}. Report now in two lines: the result, "
-                  "and everything not tested or unsure. Then stop, and do not wait for it.")
+            print(f"Task {key} is handed in. A builder checks it together with other work and puts it on {repo.main}. "
+                  "Stop, and do not wait for it.")
             return
         finish(repo, task, path, message, land(repo, task, path, message, live), left)
-    print("Report now in two lines: the result, and everything not tested or unsure. Then stop.")
+    print("Stop.")
 
 
 def not_ignored(repo, task, path):
@@ -540,7 +565,8 @@ def give_back(repo, args, state):
     if live:
         print(still_unsaved(repo, live))
     if not ran:
-        print("Saved. Were you told to start this task? Then report and stop. The manager runs: agent task")
+        print("Saved. Were you told to start this task? Then stop. The manager runs: agent task")
         return
+    talked(repo, task)
     print(f"Saved. The work so far is in {saved}. "
-          + ("Others continue while that is decided." if state == "asking" else "Someone will take a new approach.") + " Report and stop.")
+          + ("Others continue while that is decided." if state == "asking" else "Someone will take a new approach.") + " Stop.")

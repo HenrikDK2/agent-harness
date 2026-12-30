@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Test the last commit in a copy of its own with the quick build, build the program once, optimized, then release it, push the commit and make it live here:
 tests/ship [CONFIG REPO]. Run it in the background and go on editing. A step that fails leaves the old version live. Without sudo, the config repo
-(~/nixos) only gets the new version, and only when it builds the program: see README.md."""
+(~/nixos) only gets the new version, and only when it builds the program: with the lines in NIXOS."""
 
 import hashlib
 import os
@@ -15,6 +15,18 @@ import tempfile
 ROOT = Path(__file__).resolve().parent.parent
 STATE, LIVE = Path.home() / ".local/state/agent-harness", Path.home() / ".config/agent-harness"
 NIXPKGS = '(builtins.getFlake "nixpkgs").legacyPackages.${builtins.currentSystem}'
+# What a NixOS config needs, so that the program is built from its flake input. It works with the older sources too.
+# `${harness}` then stands for the input, for `bin/agent` and for `xdg.configFile."agent-harness".source`.
+NIXOS = """  harnessSrc = inputs.agent-harness;
+  # The source with the program built into it as bin/agent. An older source has a bin/agent of its own.
+  harness =
+    if !builtins.pathExists "${harnessSrc}/package.nix" then harnessSrc
+    else pkgs.runCommand "agent-harness" { } ''
+      cp -r ${harnessSrc} $out
+      chmod -R u+w $out
+      mkdir -p $out/bin
+      cp ${(import "${harnessSrc}/package.nix" { inherit pkgs; }).program}/bin/agent $out/bin/agent
+    '';"""
 
 
 def out(*command, cwd=ROOT):
@@ -117,7 +129,7 @@ def main(config):
         activate(sha, Path(folder), Path(folder) / f"agent-{platform.machine()}-linux")
     print(f"live: {sha[:7]}", flush=True)
     if not builds_program(config):
-        print(f"{config}: flake.lock is left alone, as it does not build the program yet. README.md has the lines; then run tests/ship again.")
+        print(f"{config}: flake.lock is left alone, as it does not build the program yet. It needs these lines, then run tests/ship again:\n{NIXOS}\nwith `${{harness}}` for bin/agent and for xdg.configFile."agent-harness".source.")
         return None
     out("nix", "flake", "update", "agent-harness", "--refresh", cwd=config)
     if out("git", "status", "--porcelain", "flake.lock", cwd=config):

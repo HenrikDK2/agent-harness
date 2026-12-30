@@ -89,6 +89,15 @@ class TaskCase(unittest.TestCase):
             self.assertLess(time.time(), end, "took too long")
             subprocess.run(["true"], check=True)
 
+    def left(self, **weeks):
+        """What each provider has left of its week, as if just asked."""
+        now = time.time()
+        self.write(".local/state/agent-harness/usage.json", json.dumps({name: {"asked": now, "at": now, "week": week, "hours": None} for name, week in weeks.items()}), self.repo.parent)
+
+    def named(self):
+        """The provider the manager is told to start workers on, if any."""
+        return re.findall(r"On (\w+), others are refused", self.task(who="lead"))
+
     def one(self, key=1):
         return next(each for each in self.book()["tasks"] if each["id"] == key)
 

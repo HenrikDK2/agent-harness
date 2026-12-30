@@ -80,15 +80,15 @@ class Guarded(TaskCase):
         home = Path(self.tmp.name)
         self.write(".codex/hooks.json", json.dumps({"hooks": {"PreToolUse": [{"hooks": [{"command": "agent harness guard"}]}]}}), home)
         self.write(".codex/config.toml", f'[hooks.state."{home}/.codex/hooks.json:pre_tool_use:0:0"]\ntrusted_hash = "x"\n', home)
-        self.env.update(HOME=str(home))
-        lib = str(Path(AGENT).parents[1] / "lib")
-        guarded = lambda: subprocess.run(["python3", "-c", f"import sys; sys.path.insert(0, {lib!r}); from task import usage; print(usage.guarded('Codex'))"],
-                                         env=self.env, capture_output=True, text=True, check=True).stdout.strip()
-        self.assertEqual(guarded(), "True")
+        self.env.update(HOME=str(home), CODEX_HOME=str(home / ".codex"))
+        self.left(Codex=90)
+        self.task("add", "Fix the door", who="lead")
+        self.assertEqual(self.named(), ["Codex"])
         self.codex(policy="on-request")
-        self.assertEqual(guarded(), "False")
+        self.assertIn("agent task start 1", self.task(who="lead"))
+        self.assertEqual(self.named(), [])
         self.codex(policy=QUIET)
-        self.assertEqual(guarded(), "True")
+        self.assertEqual(self.named(), ["Codex"])
 
     def test_a_name_that_is_no_text_stays_in_the_room(self):
         for name in (None, 7, ["a"], "a b; x"):
@@ -110,7 +110,9 @@ class Guarded(TaskCase):
     def test_what_codex_refuses_by_itself_stays_refused(self):
         # As Codex 0.180.0 did it in a real run outside a project, the same with `never` and with T3's full access.
         refused = ("rm -f a", "rm -rf dir", "sh -c 'rm -f b'", "cd sub && rm -rf c", 'echo "$(rm -f e)"', "X=1 env Y=2 rm --force h",
-                   "if true; then /bin/rm -f a; fi", "sudo rm -f a", "trap 'rm -f a' EXIT", "cat <<E\n$(rm -f a)\nE", "r'm' $X -f a")
+                   "if true; then /bin/rm -f a; fi", "sudo rm -f a", "trap 'rm -f a' EXIT", "cat <<E\n$(rm -f a)\nE", "r'm' $X -f a",
+                   "case x in (a) rm -f b;; esac", "case x in a) ls;; (b|c) rm -f b;; esac", "(case x in (a) ls;; esac); rm -f b",
+                   'echo "$(case x in (a) rm -f b;; esac)"')
         allowed = ("sudo -n true", "time rm -f f", "\\rm -f g", "rm a", "rm -- -f", "echo 'rm -f a'", "grep -r 'x; rm -f' . | wc -l",
                    "cat <<'E'\nrm -f a\nE", "xargs rm -f", "echo hi # ; rm -f a", "git rm -f a")
         for command in refused:
