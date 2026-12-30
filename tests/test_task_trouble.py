@@ -3037,7 +3037,7 @@ exec {shutil.which("git")} "$@"
         self.task("add", "Change a")
         slot = self.begin()
         self.write("a.txt", "broken\n", slot)
-        self.assertIn("inside submodules are left out: sub/new [1]/, sub/y", self.task("done", "1", "x", cwd=slot, who="w1", code=1))
+        self.assertIn("inside submodules are left out: sub/new [1]/x, sub/y", self.task("done", "1", "x", cwd=slot, who="w1", code=1))
         self.assertEqual((slot / "sub/f.txt").read_text(), "1\n")
         self.write("a.txt", "x\n", slot)
         said = self.task("done", "1", "x", cwd=slot, who="w1", code=1)
@@ -3060,6 +3060,75 @@ exec {shutil.which("git")} "$@"
             "from checks import PASSED_ON\n"
             "for line in ('npm error Lifecycle script `fmt` failed with error:', 'npm error code 1', 'npm error command failed', 'npm ERR! code ERESOLVE'):\n"
             "    print(bool(PASSED_ON.search(line)))"), "True\nTrue\nTrue\nFalse\n")
+
+    # ---- found by the thirty-first review
+
+    def test_the_last_submodule_was_removed(self):
+        self.with_submodule()
+        self.git("rm", "-qf", "sub")
+        self.git("commit", "-qm", "no sub")
+        self.assertEqual((self.repo / ".gitmodules").read_text(), "")
+        self.task("add", "Change a")
+        self.finish()
+
+    def test_a_check_that_writes_in_a_submodule_of_a_submodule(self):
+        inner, leaf = self.with_submodule(), self.repo.parent / "leaf"
+        self.git("clone", "-q", str(inner), str(leaf))
+        self.git("submodule", "add", "-q", str(leaf), "leaf", cwd=inner)
+        self.git("commit", "-qm", "leaf", cwd=inner)
+        self.git("pull", "-q", cwd=self.repo / "sub")
+        self.git("submodule", "update", "-q", "--init", cwd=self.repo / "sub")
+        self.git("commit", "-qam", "newer sub")
+        self.config('check = "echo x > sub/leaf/made"\n')
+        self.task("add", "Change a")
+        self.finish()
+        slot = self.env_cache() / "1"
+        self.assertTrue((slot / "sub/leaf/made").exists())
+        self.assertEqual([each.name for each in slot.parent.iterdir() if "broken" in each.name], [])
+
+    def test_a_check_that_makes_a_repository(self):
+        self.config('check = "test -d deps/x || git init -q deps/x; touch deps/x/f"\n')
+        self.task("add", "Change a")
+        self.finish()
+        slot = self.env_cache() / "1"
+        self.assertEqual([each.name for each in slot.parent.iterdir() if "broken" in each.name], [])
+
+    def test_a_picture_rewritten_in_a_submodule_comes_back(self):
+        self.with_submodule()
+        self.config("check = \"printf 'a\\\\000b' > sub/f.txt\"\n")
+        self.task("add", "Change a")
+        slot = self.begin()
+        self.write("a.txt", "x\n", slot)
+        said = self.task("done", "1", "x", cwd=slot, who="w1", code=1)
+        patch = self.repo / ".git/agent/left-out/1/sub.patch"
+        self.assertIn(f"/sub apply {patch}", said)
+        self.git("apply", str(patch), cwd=slot / "sub")
+        self.assertEqual((slot / "sub/f.txt").read_bytes(), b"a\0b")
+
+    def test_work_beside_what_a_proof_wrote_in_a_submodule(self):
+        self.with_submodule()
+        self.task("add", "Change sub")
+        slot = self.begin()
+        self.write("a.txt", "x\n", slot)
+        self.task("proof", "1", "mkdir -p sub/gen; echo x > sub/gen/log", cwd=slot, who="w1")
+        self.task("proof", "1", cwd=slot, who="w1")
+        self.write("sub/gen/mine.txt", "x\n", slot)
+        self.assertEqual(self.git("status", "--porcelain", "-uall", cwd=slot / "sub").strip(), "?? gen/mine.txt")
+
+    def test_a_half_done_merge_on_a_branch_of_the_worker(self):
+        for number, leave in enumerate((("stuck", "too hard"), ("start",)), 1):
+            self.task("add", f"Change {number}")
+            slot = self.begin(number, f"w{number}")
+            self.git("checkout", "-qb", f"mine{number}", cwd=slot)
+            self.write("a.txt", f"agent {number}\n", slot)
+            self.write(f"work{number}.txt", "x\n", slot)
+            self.git("add", ".", cwd=slot)
+            self.git("commit", "-qm", "my work", cwd=slot)
+            self.write("a.txt", f"user {number}\n")
+            self.git("commit", "-qam", "mine")
+            self.git("merge", "-q", "main", cwd=slot, code=1)
+            self.task(leave[0], str(number), *leave[1:], cwd=slot, who=f"w{number}")
+            self.git("cat-file", "-e", f"agent-work/{number}:work{number}.txt")
 
     def test_names_of_tests_are_no_problems(self):
         self.assertEqual(self.python(

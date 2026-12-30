@@ -45,16 +45,20 @@ def unfinished(path):
     return next((name for file, name in steps.items() if git_file(path, file).exists()), "")
 
 
-def save_leftovers(path, name, branch="agent-work/leftover"):
-    """Commit whatever is unfinished in a copy, so nothing is ever lost."""
+def undo_half(path, name, branch):
+    """Keep a half-made merge on a branch of its own. The work itself goes back to before it."""
     if operation := unfinished(path):
-        # Keep the half-made result on a branch of its own. The work itself goes back to before the merge.
         index = {"GIT_INDEX_FILE": str(git_file(path, "agent-index"))}
         git("read-tree", "HEAD", cwd=path, env=index)
         git("add", "-A", cwd=path, env=index)
         commit = git("commit-tree", git("write-tree", cwd=path, env=index), "-p", "HEAD", "-m", f"Half a {operation}: {name}", cwd=path)
         git("branch", unused(f"{branch}-half-merged", path), commit, cwd=path)
         git(operation, "reset" if operation == "bisect" else "--abort", cwd=path)
+
+
+def save_leftovers(path, name, branch="agent-work/leftover"):
+    """Commit whatever is unfinished in a copy, so nothing is ever lost."""
+    undo_half(path, name, branch)
     if dirty(path):
         git("add", "-A", "--sparse", cwd=path)
         if left := names("diff", "--name-only", "--ignore-submodules=none", cwd=path):
@@ -161,13 +165,18 @@ def prepare(repo, path, revision, keep=True):
     fresh_submodules(repo, path)
 
 
-def inside_submodules(path):
-    """The new files in each submodule: (submodule, name). A new folder counts as one name."""
+def submodules(path):
+    """The submodules that are there, also those of submodules."""
     if not (path / ".gitmodules").is_file():
-        return set()
-    modules = [entry.partition("\n")[2] for entry in names("config", "-f", ".gitmodules", "--get-regexp", r"\.path$", cwd=path)]
-    return {(module, name) for module in modules if (path / module / ".git").exists()
-            for name in names("ls-files", "--others", "--exclude-standard", "--directory", cwd=path / module)}
+        return []
+    listed = git("config", "-z", "-f", ".gitmodules", "--get-regexp", r"\.path$", cwd=path, fine=True).stdout  # Fails when the last one was removed.
+    found = [entry.partition("\n")[2] for entry in listed.split("\0") if entry]
+    return [name for module in found if (path / module / ".git").exists() for name in (module, *(f"{module}/{inner}" for inner in submodules(path / module)))]
+
+
+def inside_submodules(path):
+    """The new files in each submodule: (submodule, name)."""
+    return {(module, name) for module in submodules(path) for name in names("ls-files", "--others", "--exclude-standard", cwd=path / module)}
 
 
 def hide(path, files):
@@ -182,12 +191,13 @@ def hide(path, files):
 def set_apart(repo, task, path, files):
     """Take files that a check or proof wrote out of the copy, so the check sees what main will have. Where they are now."""
     folder = repo.home / "left-out" / str(task["id"])
+    modules = submodules(path)
     for name in files:
-        if (path / name / ".git").exists():  # A submodule stays where it is, and its changes become a patch.
+        if name in modules:  # It stays where it is, and its changes become a patch.
             commit = git("rev-parse", f"HEAD:{name}", cwd=path)
             (folder / name).parent.mkdir(parents=True, exist_ok=True)
-            Path(f"{folder / name}.patch").write_text(git("diff", "--binary", commit, cwd=path / name) + "\n", errors="surrogateescape")
-            git("submodule", "update", "-q", "--force", "--", name, cwd=path)
+            git("diff", "--binary", "--submodule=diff", f"--output={folder / name}.patch", commit, cwd=path / name)
+            git("submodule", "update", "-q", "--force", "--recursive", "--", name, cwd=path)
             continue
         if os.path.lexists(path / name):
             (folder / name).parent.mkdir(parents=True, exist_ok=True)
@@ -242,7 +252,10 @@ def settle(repo, task, clean=False, same=False):
 def own_branch(repo, task, path, strict=False):
     """Agents like to make branches. What they made there moves to the task's branch. What was not made for this task
     never does: `done` refuses it (strict), and otherwise it is kept on a branch of its own."""
-    branch, current = f"agent-work/{task['id']}", git("branch", "--show-current", cwd=path)
+    branch, showing = f"agent-work/{task['id']}", lambda: git("branch", "--show-current", cwd=path)
+    if not strict and showing() != branch:  # Else the half-made merge hides the branch that it is made on.
+        undo_half(path, f"task {task['id']}", branch)
+    current = showing()
     operation, steps = unfinished(path), git_file(path, "sequencer/todo")
     if strict and (operation in ("rebase", "bisect") or steps.exists()):  # Only some of the commits are there now.
         operation = operation or ("revert" if steps.read_text().startswith("revert") else "cherry-pick")

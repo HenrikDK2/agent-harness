@@ -7,7 +7,7 @@ import shlex
 import time
 
 from checks import Later, check, fingerprint, remark, rewritten, take_proof, tell_made, wait_for_repair
-from copies import behind_link, conflicts, fresh_submodules, marked, origin, put_back, set_apart, unfinished, with_live_files, within
+from copies import behind_link, conflicts, fresh_submodules, marked, origin, put_back, set_apart, submodules, unfinished, with_live_files, within
 from repo import CONFIG, Stop, dirty, event, find, git, git_file, git_in, names, parse_config
 
 SECRET = re.compile(r"(^|/)(\.env(\.(?!example|sample).*)?|credentials\.json|id_(rsa|ed25519)|.*\.(pem|p12|key))$")
@@ -293,11 +293,12 @@ def not_rewritten(repo, task, path, before):
         # One that belongs to the work may have to change again. Ask that once, as some differ on every run.
         again = [name for name in names("diff", "--name-only", origin(task, path, repo.main), "HEAD", cwd=path) if name in written and known.count(name) == 1]
         current["rewrote"] = [*known, *again, *sorted(set(written) - set(known))]
-    folder = set_apart(repo, task, path, written)
+    folder, patched = set_apart(repo, task, path, written), set(written).intersection(submodules(path))
     if again or set(written) - set(known):
         raise Stop(f"These changed while the check ran, by it or by you: {', '.join(written[:20])}. The new versions are in {folder}, and "
                    f"your copy is as before.\nDo they belong to the work (a lock file, for example)? Then move them back to {path} and run {git_in(path)} add FILE. "
-                   f"Either way, run the same `done` again.{tell_made(repo, task)}")
+                   + "".join(f"For the submodule {name}: {git_in(path / name)} apply {shlex.quote(str(folder / name))}.patch, then commit and push it there. " for name in patched)
+                   + f"Either way, run the same `done` again.{tell_made(repo, task)}")
 
 
 def heard(repo, task):
