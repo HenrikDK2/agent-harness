@@ -59,6 +59,11 @@ pub fn awake(repo: &Repo, args: &Args) -> Result<()> {
     todo!()
 }
 
+/// `agent task open`.
+pub fn open_for_user(repo: &Repo, args: &Args) -> Result<()> {
+    todo!()
+}
+
 /// End each command that runs in a room of this project, but those of the manager.
 pub fn stop_rooms(repo: &Repo, spare: &[i32]) -> Result<Vec<i32>> {
     todo!()

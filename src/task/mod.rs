@@ -51,6 +51,7 @@ agent task ask ID "QUESTION" [--only WHY]  the manager decides. --only: the user
 agent task tell ID "USER'S WORDS"          an answer, a correction, or "still wrong"
 agent task after ID [OTHER...] [--needs "WHAT IT USES OF THEM, OR THE USER'S WORDS"]   offer it after those. Only with --needs does it wait for them. Without others: neither
 agent task drop ID "USER'S WORDS"          the user no longer wants it
+agent task open "USER'S WORDS" -- COMMAND... open for the user what they asked for, with the screen. Only the lead
 agent task pause "USER'S WORDS" | resume   start nothing new
 agent task goal ["USER'S WORDS" | --reached] what the user wants in the end. Work goes on until then
 agent task always ["USER'S WORDS" | --drop N] how the user always wants it done: models, limits, never this
@@ -266,6 +267,8 @@ pub struct Args {
     pub pictures: Vec<String>,
     pub shared: bool,
     pub main: Option<String>,
+    /// `open WORDS -- COMMAND...`
+    pub run: Vec<String>,
 }
 
 impl Args {
@@ -309,6 +312,7 @@ impl Args {
             "pictures" => self.pictures.push(value),
             "--shared" => self.shared = true,
             "--main" => self.main = Some(value),
+            "run" => self.run.push(value),
             _ => {}
         }
     }
@@ -334,6 +338,7 @@ const COMMANDS: &[Command] = &[
     Command("tell", manager::tell, &["id", "words"], &[]),
     Command("after", manager::after, &["id", "others*"], &["--needs"]),
     Command("drop", manager::drop, &["id", "words"], &[]),
+    Command("open", manager::open_for_user, &["words", "run*"], &[]),
     Command("pause", manager::pause, &["words"], &[]),
     Command("resume", manager::resume, &[], &[]),
     Command("awake", manager::awake, &["key"], &[]),
