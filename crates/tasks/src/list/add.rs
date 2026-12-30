@@ -122,6 +122,9 @@ pub fn add(repo: &Repo, args: &Args) -> Result<()> {
             caller.say(
                 "Several results that have nothing to do with each other? Split it: agent task add \"PART\" \"PART\" --as KIND --before ID\nWhat one run finds, what is in the same files, or what needs the same build stays ONE task, with all of it as a list in the brief.",
             );
+            if kind(&task) == "art" {
+                caller.say("Form and look of one matched thing can be two tasks at once, each in its own file, joined by one small step.");
+            }
         }
     })
 }

@@ -98,7 +98,9 @@ class Kinds(TaskCase):
         self.assertIn("NOW: LAYOUT", page)
 
     def test_art_without_a_picture_waits_until_the_lead_says_how_it_looks(self):
-        self.assertIn("waits for you", self.task("add", "A knight", "--as", "art"))
+        said = self.task("add", "A knight", "--as", "art")
+        self.assertIn("waits for you", said)
+        self.assertIn("can be two tasks at once", said)  # The one sentence on splitting art, where the splitting is read.
         self.assertIn("What should it look like?", self.task())
         self.task("tell", "1", "Dented steel, like the gate")
         self.assertEqual(self.one()["state"], "open")
