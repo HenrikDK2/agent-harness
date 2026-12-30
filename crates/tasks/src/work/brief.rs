@@ -88,6 +88,9 @@ pub fn brief(repo: &Repo, book: &Value, task: &Value) -> Result<String> {
              the judge says what comes next, and sends back more than this stage.",
             stage.to_uppercase()
         ));
+        if task.is("named") {
+            lines.push(format!("The judge passed the last stage and named: {}", task.str("named")));
+        }
     }
     let config = repo.config().clone();
     let checkout = repo.checkout();

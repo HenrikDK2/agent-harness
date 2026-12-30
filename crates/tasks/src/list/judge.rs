@@ -154,7 +154,7 @@ pub fn judge(repo: &Repo, args: &Args) -> Result<()> {
              \x20 agent task judge ID no \"issue\" \"issue\" \"issue\" --checked \"everything you looked at\"\n\
              No tool here can make it well and cheaply? One issue: \"TOOL MISSING: what it must be able to do, what was tried, what it cost\". Brute force counts, good look or not.\n\
              Not an issue: taste, extra wishes, and problems that were there before.\n\
-             Missing only on paper (a label, number or sentence) while the result can be judged without it? No reason for a no: say yes and name it in --checked.",
+             Missing only on paper (a label, number or sentence) while the result can be judged without it? No reason for a no: say yes and name it with --worst \"WHAT\".",
         );
     }
     if waiting.iter().any(seen) && !had.contains("judge picture") {
@@ -321,6 +321,8 @@ fn answer(repo: &Repo, book: &mut Value, id: i64, args: &Args) -> Result<Option<
     let issues: Vec<String> = wished.into_iter().chain(issues).collect();
     let weakest = if worst.is_empty() { String::new() } else { format!(". The weakest: {}", worst.trim()) };
     task["checked"] = format!("{checked}{weakest}").into();
+    // For the worker of the next stage only; the next verdict takes it away.
+    task["named"] = if further.is_empty() { "" } else { worst.trim() }.into();
     task["judged"] = task.list("landed").len().into();
     event(book, "judged", json!({"task": id, "yes": yes}));
     if yes && looks {

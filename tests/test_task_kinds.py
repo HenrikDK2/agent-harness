@@ -127,9 +127,12 @@ class Kinds(TaskCase):
         self.assertIn("only the outline yet", self.verdict(1, "no", "part: the nose is flat", code=1))
         self.verdict(1, "yes")
         self.assertEqual([bool(each.get("failed")) for each in self.one()["tries"]][-2:], [True, False])  # The next stage is no failure.
-        self.assertIn("NOW: PART", self.task("start", "1", who="w1"))
+        said = self.task("start", "1", who="w1")
+        self.assertIn("NOW: PART", said)
+        self.assertIn("The judge passed the last stage and named: Nothing that anyone would mind here", said)
         self.draw(1, "blob\n")
         self.verdict(1, "no", "part: the nose is flat")  # The first no of a new stage: the one before it passed.
+        self.assertFalse(self.one()["named"])  # Said once.
         self.assertEqual(self.one()["tries"][-1]["closer"], "the stage before it passed")
         self.assertIn("came nearer, the judge says, so no step up", self.task())
         self.draw(1, "bent\n")
