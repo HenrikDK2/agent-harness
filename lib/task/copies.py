@@ -7,7 +7,7 @@ import re
 import shutil
 import sys
 
-from repo import DAY, Stop, dirty, find, git, git_file, git_in, names, now
+from repo import DAY, Stop, dirty, find, git, git_file, git_in, moved_on, names, now
 
 
 def tail(text, lines=12):
@@ -331,9 +331,11 @@ def release(repo, task):
             task["kept"] = set_aside(path)
 
 
-def put_back(repo, book, key, state, needs=None, **more):
-    """Finished work that cannot land yet. It is not a failed try."""
-    task = find(book, key)
+def put_back(repo, book, was, state, needs=None, **more):
+    """Finished work that cannot land yet. It is not a failed try. Never takes a copy from someone who began anew."""
+    task = find(book, was["id"])
+    if moved_on(book, was):
+        raise Stop(f"Task {task['id']} is {task['state']} now. Report that and stop.")
     release(repo, task)
     task.update(state=state, **more)
     if needs and needs not in task["needs"]:

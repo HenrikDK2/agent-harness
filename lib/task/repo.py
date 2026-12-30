@@ -290,6 +290,12 @@ def find(book, key):
     raise Stop(f"There is no task {key}. See `agent task show`.")
 
 
+def moved_on(book, task):
+    """Whether it is no longer the try that was seen: dropped, corrected, or begun anew."""
+    own = find(book, task["id"])
+    return own["state"] != task["state"] or len(own["tries"]) != len(task["tries"])
+
+
 def new_task(book, words, proof="", top=False, **more):
     task = {"id": book["next"], "words": [words], "state": "open", "proof": proof, "changed_proof": [], "issues": [],
             "tries": [], "needs": [], "slot": None, "before": None, "after": None, "landed": [], "added": now(), **more}

@@ -308,7 +308,7 @@ def done(repo, args):
             print(f"Task {key} is handed in. A builder checks it together with other work and puts it on {repo.main}. Report now in five lines: what works, the proof, "
                   "and everything not tested or unsure. Then stop, and do not wait for it.")
             return
-        finish(repo, key, path, message, land(repo, task, path, message, live), left)
+        finish(repo, task, path, message, land(repo, task, path, message, live), left)
     print("Report now in five lines: what works, the proof, and everything not tested or unsure. Then stop.")
 
 

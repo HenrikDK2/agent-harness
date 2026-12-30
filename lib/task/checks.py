@@ -386,14 +386,15 @@ def wait_for_repair(repo, task, fault, text):
     with repo.book() as book:
         dropped = next((each for each in reversed(book["tasks"]) if each.get("fault") == fault), {"state": ""})
         if dropped["state"] == "dropped":
-            copies.put_back(repo, book, task["id"], "asking", about=dropped["id"], finished=find(book, task["id"]).get("said", ""),
+            copies.put_back(repo, book, task, "asking", about=dropped["id"], finished=find(book, task["id"]).get("said", ""),
                             question=f"{text} You dropped the repair, task {dropped['id']}. This work cannot land without it. "
                                      "Repair it after all, or drop this one too?")
     if dropped["state"] == "dropped":
         raise Stop(f"{text}\nThe user dropped the repair of that, so the user is asked. Your work is kept. Report and stop.")
     with repo.book() as book:
         repair = fault_task(book, fault, text)
-        copies.put_back(repo, book, task["id"], "open", needs=repair["id"], finished=find(book, task["id"]).get("said", ""))
+    with repo.book() as book:
+        copies.put_back(repo, book, task, "open", needs=repair["id"], finished=find(book, task["id"]).get("said", ""))
     raise Stop(f"{text}\nTask {repair['id']} repairs that first. Your work is kept and lands after it. Report and stop.")
 
 
@@ -416,9 +417,15 @@ def take_proof(repo, task, cwd, label):
     """Run the proof. Files it creates are remembered, so `done` leaves them out of the work."""
     before = set(dirty(cwd))
     own, began = task.get("slot") and cwd == repo.slot(task["slot"]), now()
+    unseen = set(ignored(cwd))
     with remember_made(repo, task, cwd, before) if own else contextlib.nullcontext():
         code, text, _ = run(task["proof"], cwd, repo.config["timeout_minutes"], repo.home / "logs" / f"{task['id']}-{label}.log", task["id"])
     # A reference, or a picture of an earlier run, does not show how it is now. A picture that is itself the work does.
     work = {cwd / name for name in before.union(names("diff", "--name-only", repo.main, cwd=cwd)).difference(task.get("made", []))}
     fresh = lambda file: file.stat().st_mtime > began - 0.05 or file in work
-    return {"code": code, "text": copies.tail(text), "pictures": keep_pictures(repo, text + " " + task["proof"], cwd, f"{task['id']}-{label}", fresh)}
+    shown = {"code": code, "text": copies.tail(text), "pictures": keep_pictures(repo, text + " " + task["proof"], cwd, f"{task['id']}-{label}", fresh)}
+    if cwd == repo.slot("build"):  # The next proof there may not lean on this one. A build cache may stay.
+        for name in set(ignored(cwd)) - unseen:
+            if not (cwd / name / "CACHEDIR.TAG").exists():
+                copies.remove(cwd / name)
+    return shown

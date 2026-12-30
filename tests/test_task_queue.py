@@ -2,6 +2,7 @@
 
 import fcntl
 import os
+import shutil
 import signal
 import subprocess
 import time
@@ -400,3 +401,109 @@ class QueueTests(TaskCase):
         self.until(self.free)
         self.assertEqual(self.states(), {1: "open"})
         self.assertIn("make it y", self.task("start", "1", who="w9"))
+
+    # ---- found by the thirty-ninth review
+
+    def wrap_git(self, script):
+        """A `git` in front of the real one, that runs this for some command."""
+        real = shutil.which("git")
+        self.write("bin/git", f'#!/bin/sh\ncase "$*" in {script}\nesac\nexec {real} "$@"\n'.replace("REAL", real), self.repo.parent)
+        (self.repo.parent / "bin/git").chmod(0o755)
+        self.env["PATH"] = f"{self.repo.parent}/bin:{self.env['PATH']}"
+
+    def test_edits_after_the_commit_do_not_slip_in(self):
+        self.wrap_git('*"--allow-empty -m Change a") REAL "$@" || exit; echo x > .env; echo late > a.txt; exit;;')
+        self.hand_in(a="x\n", b="x\n")
+        self.task()
+        self.built()
+        self.assertEqual(self.git("show", "main:a.txt"), "x\n")
+        self.assertNotIn(".env", self.git("ls-tree", "--name-only", "main"))
+        self.assertEqual(self.git("show", "agent-work/1-late:a.txt"), "late\n")
+
+    def cut_off_after_landing(self, **files):
+        hook = self.repo / ".git/hooks/post-merge"
+        hook.write_text("#!/bin/sh\nkill -9 $(ps -o ppid= -p $PPID)\n")
+        hook.chmod(0o755)
+        self.hand_in(**files)
+        self.task()
+        self.until(lambda: self.git("log", "--format=%s", "-1").startswith("Change") and self.free())
+        hook.unlink()
+        self.assertTrue({"queued", "building"}.intersection(self.states().values()))
+
+    def test_undone_by_people_after_a_builder_was_killed(self):
+        for files in ({"a": "x\n", "b": "x\n"}, {"c": "x\n"}):
+            self.cut_off_after_landing(**files)
+            self.git("revert", "--no-edit", "HEAD")
+            self.task()
+            self.built()
+            self.assertEqual(set(self.states().values()), {"judging"})
+            self.assertTrue(self.git("log", "-1", "--format=%s").startswith("Revert"))
+        self.assertEqual(self.git("branch", "--list", "agent-work/*"), "")
+
+    def test_killed_after_its_branch_was_deleted(self):
+        flag = self.repo.parent / "flag"
+        self.wrap_git(f'*"branch -D agent-work/1") REAL "$@"; [ -e {flag} ] || {{ touch {flag}; kill -9 $PPID; }}; exit;;')
+        self.hand_in(a="x\n", b="x\n")
+        self.task()
+        self.until(lambda: flag.exists() and self.free())
+        self.task()
+        self.built()
+        self.assertEqual(self.states(), {1: "judging", 2: "judging"})
+        self.assertEqual(self.git("log", "--format=%s", "--grep=^Task: ").splitlines(), ["Change b", "Change a"])
+
+    def test_corrected_and_handed_in_right_after_landing(self):
+        hook = self.repo / ".git/hooks/post-merge"
+        hook.write_text(f"""#!/bin/sh
+[ ! -e {self.runs}.once ] || exit 0
+touch {self.runs}.once
+exec > {self.runs}.log 2>&1
+unset GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE GIT_COMMON_DIR GIT_PREFIX
+{AGENT} task tell 1 "set b too"
+{AGENT} task start 1
+cd {self.env["XDG_CACHE_HOME"]}/agent-harness/*/1 && echo y > b.txt && {AGENT} task done 1.2 corrected
+""")
+        hook.chmod(0o755)
+        self.hand_in(a="x\n")
+        self.task()
+        self.until(lambda: self.states() == {1: "judging"} and len(self.one()["landed"]) == 2)
+        self.assertEqual([self.git("show", f"main:{name}.txt") for name in "ab"], ["x\n", "y\n"])
+        self.assertEqual(len(self.one()["landed"]), 2)
+
+    def test_a_check_that_cannot_run_leaves_others_alone(self):
+        self.during(f"cd {self.repo}; {AGENT} task drop 2 no; {AGENT} task tell 1 more; {AGENT} task start 1; "
+                    f"echo mine > {self.env['XDG_CACHE_HOME']}/agent-harness/*/1/a.txt", "exit 127")
+        self.write("check.sh", (self.repo / "check.sh").read_text().replace("echo mine > ", "cd ").replace("/1/a.txt", "/1 \\&\\& echo mine > a.txt").replace("\\&", "&"))
+        self.git("commit", "-qam", "check again")
+        self.hand_in(a="x\n", b="x\n")
+        self.task()
+        self.until(lambda: self.states().get(3) and self.free())
+        self.assertEqual(self.states(), {1: "running", 2: "dropped", 3: "open"})
+        self.assertEqual((self.env_cache() / "1/a.txt").read_text(), "mine\n")
+
+    def test_a_new_check_during_a_build_counts(self):
+        self.during(f"cd {self.repo}; printf 'check = \"cmp a.txt c.txt\"\\nqueue = true\\n' > .agent.toml; AGENT_TASK=1 git commit -qm stricter .agent.toml")
+        self.hand_in(a="x\n", b="x\n")
+        self.task()
+        self.built()
+        self.assertEqual(self.states(), {1: "open", 2: "judging"})
+        self.assertEqual(self.git("show", "main:a.txt"), "one\n")
+
+    def test_a_proof_does_not_lean_on_ignored_files_of_another(self):
+        self.write(".gitignore", "evidence\ncache/\n")
+        self.git("add", ".")
+        self.git("commit", "-qm", "ignore")
+        self.task("add", "Change file a", "Change file b")
+        with open(self.repo / ".git/agent/builder.lock", "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            for key, (name, proof) in enumerate((("a", "touch evidence; mkdir -p cache; touch cache/CACHEDIR.TAG"), ("b", "test -f evidence")), 1):
+                slot = self.begin(key, f"w{key}")
+                self.write("evidence", "", slot)
+                self.task("proof", str(key), proof, cwd=slot, who=f"w{key}")
+                self.write(f"{name}.txt", "x\n", slot)
+                self.task("done", str(key), "x", cwd=slot, who=f"w{key}", code=None)
+                if self.one(key)["state"] == "running":
+                    self.task("done", str(key), "x", cwd=slot, who=f"w{key}")
+        self.task()
+        self.built()
+        self.assertEqual(self.states(), {1: "judging", 2: "open"})
+        self.assertTrue((self.env_cache() / "build/cache").exists())  # Building it again would take long.

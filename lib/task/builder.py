@@ -7,9 +7,9 @@ import sys
 import time
 
 from checks import Later, check, rewritten, take_proof, wait_for_repair
-from copies import prepare, put_back, release, settle, submodules, tail, unfinished, within
-from landing import bring_in_main, changed_files, checking_files, finish, in_the_way, land, still_checked
-from repo import Stop, event, find, first_in_line, git, names, now, repairing
+from copies import prepare, put_back, release, settle, submodules, tail, unfinished, unused, within
+from landing import bring_in_main, changed_files, checking_files, finish, in_the_way, land, landed, still_checked
+from repo import Stop, event, find, first_in_line, git, moved_on, names, now, repairing, short
 
 
 def waiting(repo):
@@ -24,11 +24,15 @@ def hand_in(repo, task, path, message, left):
     bring_in_main(repo, task, path, base)
     if not changed_files(repo, path, base):
         return False  # Nothing to build, so `done` can say at once what is wrong.
+    tip, branch = git("rev-parse", "HEAD", cwd=path), f"agent-work/{task['id']}"
     with repo.book() as book:
-        own = find(book, task["id"])
-        if own["state"] != "running" or len(own["tries"]) != len(task["tries"]):
-            raise Stop(f"Task {own['id']} is {own['state']} now. Report that and stop.")
-        put_back(repo, book, own["id"], "queued", finished=message, left=left[:20], queued=now(), sent_back="")
+        put_back(repo, book, task, "queued", finished=message, left=left[:20], queued=now(), sent_back="")
+        if (found := tip_of(repo, task["id"])) != tip:  # Nobody looked at this part, such as for secrets.
+            late = unused(f"{branch}-late", repo.home)
+            git("branch", "-m", branch, late, cwd=repo.home)
+            git("branch", branch, tip, cwd=repo.home)
+            print(f"NOT handed in: files that changed while `done` was running. They are on branch {late}. Say so in your report: "
+                  + short(", ".join(names("diff", "--name-only", tip, found, cwd=repo.home)), 300))
     start_builder(repo)
     return True
 
@@ -50,17 +54,26 @@ def start_builder(repo):
 def build(repo, args):
     while waiting(repo):  # Look again after letting go of the lock: work may have come in at that moment.
         with repo.lock("builder"):
-            with repo.book() as book:
-                for task in book["tasks"]:
-                    if task["state"] == "building":  # Its builder was cut off. What a check left in the copy is not the work.
-                        prepare(repo, repo.slot("build"), repo.main, keep=False)
-                        git("branch", "-f", f"agent-work/{task['id']}", task["tip"], cwd=repo.home)
-                        task.update(state="queued", slot=None)
+            pick_up(repo)
             while tasks := waiting(repo):
                 groups = [[task["id"] for task in tasks]]
                 while groups:
                     groups += reversed(together(repo, groups.pop()))
         (repo.home / "logs" / "builder.log").write_text("")  # It ended well.
+
+
+def pick_up(repo):
+    """What a builder that was cut off left behind."""
+    with repo.book() as book:
+        for task in book["tasks"]:
+            if task["state"] == "building":  # What a check left in the copy is not the work.
+                prepare(repo, repo.slot("build"), repo.main, keep=False)
+                git("branch", "-f", f"agent-work/{task['id']}", task["tip"], cwd=repo.home)
+                task.update(state="queued", slot=None)
+            if task["state"] == "queued" and set(landed(repo, task, since=task["tries"][-1]["at"])).difference(task["landed"]):
+                # It is on main already. Never again, as people may have undone it since.
+                tip = git("rev-parse", "-q", "--verify", f"refs/heads/agent-work/{task['id']}", cwd=repo.home, fine=True).stdout.strip()
+                finish(repo, task, repo.slot("build"), task["finished"], None, head=tip)
 
 
 def wait(repo, args):
@@ -126,7 +139,7 @@ def together(repo, keys):
                 about = find(book, ids[0]).get("unchecked", "")
                 for task, _, _ in joined:
                     find(book, task["id"])["unchecked"] = about
-                    finish(repo, task["id"], path, task["finished"], shown[task["id"]], head=task["tip"])
+                    finish(repo, task, path, task["finished"], shown[task["id"]], head=task["tip"])
     return [[key] for key in apart]
 
 
@@ -153,8 +166,7 @@ def join(repo, path, keys, base):
 
 def changed(repo, book, task):
     """Whether this is no longer the work that was checked: dropped, corrected, or handed in anew."""
-    own = find(book, task["id"])
-    return own["state"] != "queued" or len(own["tries"]) != len(task["tries"]) or task["tip"] != tip_of(repo, task["id"])
+    return moved_on(book, task) or task["tip"] != tip_of(repo, task["id"])
 
 
 def tip_of(repo, key):
@@ -187,16 +199,17 @@ def by_itself(repo, key):
         task.update(state="building", slot="build", seen=now(), tip=tip_of(repo, key))
     try:
         settle(repo, task)
+        git("checkout", "-q", "--detach", cwd=path)  # The branch may get a new worker meanwhile.
         shown = land(repo, task, path, task["finished"], [])
-        finish(repo, key, path, task["finished"], shown)
+        finish(repo, task, path, task["finished"], shown)
     except Stop as why:
         if unfinished(path):  # A conflict. The next worker gets it in their own copy.
             git("merge", "--abort", cwd=path)
         with repo.book() as book:
             own = find(book, key)
-            if own["state"] != "building":  # It waits for people or a repair, or the user said more.
+            if moved_on(book, task):  # It waits for people or a repair, or the user said more.
                 return
-            put_back(repo, book, key, "open", finished="", sent=0, sent_back=str(why))
+            put_back(repo, book, task, "open", finished="", sent=0, sent_back=str(why))
             if len(own["tries"]) > 1 and own["tries"][-2].get("sent_back"):  # Twice in a row is a failed try.
                 own["tries"][-1]["failed"] = own["sent_back"].replace(str(path), "the copy")
             own["tries"][-1]["sent_back"] = True

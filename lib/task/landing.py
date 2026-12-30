@@ -9,7 +9,7 @@ import time
 
 from checks import Later, check, fingerprint, remark, rewritten, take_proof, tell_made, wait_for_repair
 from copies import behind_link, conflicts, fresh_submodules, ignored, marked, origin, put_back, release, set_apart, submodules, unfinished, unused, with_live_files, within
-from repo import CONFIG, Stop, dirty, event, find, git, git_file, git_in, names, now, parse_config, short
+from repo import CONFIG, Stop, dirty, event, find, git, git_file, git_in, moved_on, names, now, parse_config, short
 from results import page
 
 SECRET = re.compile(r"(^|/)(\.env(\.(?!example|sample).*)?|credentials\.json|id_(rsa|ed25519)|.*\.(pem|p12|key))$")
@@ -228,12 +228,12 @@ def in_line(repo, task, path, live):
 
 
 def still_checked(repo, path, checked, base, files, now):
-    """Whether what main got since that check cannot matter here: other files, and either after a check that all others
-    waited for, or only from the other line. The daily check sees those together."""
+    """Whether what main got since that check cannot matter here: other files, none that decide how work is checked, and either
+    after a check that all others waited for, or only from the other line. The daily check sees those together."""
     if not checked or checked[3] != now:
         return False
     since = names("diff", "--name-only", checked[0], base, cwd=path)
-    return not set(since).intersection(files) and (checked[2] or lines(repo, since).isdisjoint(lines(repo, files)) and not checking_files(repo, since))
+    return not set(since).intersection(files) and not checking_files(repo, since) and (checked[2] or lines(repo, since).isdisjoint(lines(repo, files)))
 
 
 def look_again(repo, task, live):
@@ -256,6 +256,7 @@ def changed_files(repo, path, base):
 def attempt(repo, task, path, message, live, locked=False):
     """[proof result], or None when main moved meanwhile."""
     look_again(repo, task, live)
+    repo.config = repo.settings()  # What landed since may have changed them.
     base, checked = git("rev-parse", repo.main, cwd=path), task.get("checked_on")
     bring_in_main(repo, task, path, base)
     files = changed_files(repo, path, base)
@@ -376,7 +377,7 @@ def move(repo, task, path, message, base, files, live):
         if git("rev-parse", repo.main, cwd=path) != base:
             return False
         with repo.book() as book:
-            put_back(repo, book, task["id"], "asking", finished=find(book, task["id"]).get("said", ""), question=f"The work is finished, but git refuses to put it on {repo.main} in "
+            put_back(repo, book, task, "asking", finished=find(book, task["id"]).get("said", ""), question=f"The work is finished, but git refuses to put it on {repo.main} in "
                      f"{repo.checkout}: {moved.stderr.strip()[:500]} Can you clear that up?")
         raise Stop(f"Git refuses to update {repo.main}. The user is asked. Your work is kept. Report and stop.")
     for name in files:  # Else the user's next commit takes a submodule back.
@@ -416,9 +417,13 @@ def checking_files(repo, files):
     return [name for name in files if name == CONFIG or name in words or os.path.dirname(name) in beside]
 
 
-def finish(repo, key, path, message, shown, left=None, head=""):
+def finish(repo, was, path, message, shown, left=None, head=""):
     """The work is on main. The judge is next."""
+    key = was["id"]
     with repo.book() as book:
+        if moved_on(book, was) and find(book, key)["state"] != "dropped":  # Corrected in the moment when it landed. That is still to do.
+            find(book, key)["landed"] = landed(repo, was)
+            return
         task = find(book, key)
         dropped = task["state"] == "dropped"  # In the moment when it landed.
         commits = landed(repo, task)
@@ -508,5 +513,5 @@ def hold(repo, task, message, live, waits, why):
     reason = f"{repo.checkout} has unsaved edits in: {', '.join(waits[:10])}" if waits else f"{repo.checkout} is not ready: {why}"
     with repo.book() as book:
         event(book, "main has edits", task=task["id"])
-        put_back(repo, book, task["id"], "held", finished=message, files=live, waits=waits, reason=reason)
+        put_back(repo, book, task, "held", finished=message, files=live, waits=waits, reason=reason)
     raise Stop(f"{reason}\nThat is someone else's work: do not touch it. Yours is finished and kept, and lands when that is committed or put back. Report and stop.")
