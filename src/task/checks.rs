@@ -16,7 +16,7 @@ use std::sync::LazyLock;
 use std::time::{Instant, UNIX_EPOCH};
 
 use super::repo::{self, Config, Fields, Repo, CONFIG};
-use super::{builder, copies, signal_fd, stop, stopped, Caller, Error, Later, Result};
+use super::{builder, cleaning, copies, signal_fd, stop, stopped, Caller, Error, Later, Result};
 
 pub const TIMED_OUT: i32 = 124;
 /// Seconds. A run that takes this long is not for trying things out.
@@ -129,7 +129,7 @@ pub fn run(caller: &Caller, command: &str, cwd: &Path, minutes: f64, log: &Path,
     if builder::cgroup(own) != builder::cgroup(caller.pid) {
         words.extend(builder::of_its_own(caller, false).into_iter().map(OsString::from));
     }
-    words.extend([caller.program.clone().into_os_string(), "room".into(), "only".into(), gitdir.into(), command.into()]);
+    words.extend([builder::program(caller).into_os_string(), "room".into(), "only".into(), gitdir.into(), command.into()]);
     unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1) };
     let before: HashSet<i32> = processes().into_iter().filter(|each| each.1 == own).map(|each| each.0).collect();
     let mut start = caller.command(&words[0]);
@@ -828,7 +828,13 @@ fn remember_made<T>(repo: &Repo, task: &Value, cwd: &Path, before: &BTreeSet<Str
     let inside = copies::inside_submodules(caller, cwd)?;
     let done = what();
     // Also when it is stopped from outside, or the next `done` would take these files for the worker's.
-    let new: BTreeSet<(String, String)> = copies::inside_submodules(caller, cwd)?.difference(&inside).cloned().collect();
+    cleaning(|| leave_out(repo, task, cwd, before, &unseen, &inside, done.is_err()))?;
+    done
+}
+
+fn leave_out(repo: &Repo, task: &Value, cwd: &Path, before: &BTreeSet<String>, unseen: &HashSet<String>, inside: &BTreeSet<(String, String)>, stopped: bool) -> Result<()> {
+    let caller = repo.caller;
+    let new: BTreeSet<(String, String)> = copies::inside_submodules(caller, cwd)?.difference(inside).cloned().collect();
     if !new.is_empty() {
         copies::hide(caller, cwd, &new)?;
         let mut names: Vec<String> = new.iter().map(|(module, name)| format!("{module}/{name}")).collect();
@@ -850,7 +856,7 @@ fn remember_made<T>(repo: &Repo, task: &Value, cwd: &Path, before: &BTreeSet<Str
             Ok(())
         })?;
     }
-    if !wrote.is_empty() && done.is_err() {
+    if !wrote.is_empty() && stopped {
         let folder = copies::set_apart(repo, task, cwd, &wrote)?;
         caller.warn(format!(
             "These changed while it ran, and were put back: {}. The new versions are in {}",
@@ -858,7 +864,7 @@ fn remember_made<T>(repo: &Repo, task: &Value, cwd: &Path, before: &BTreeSet<Str
             folder.display()
         ));
     }
-    done
+    Ok(())
 }
 
 /// Say once which new files will be left out.

@@ -127,7 +127,7 @@ fn in_background(repo: &Repo, name: &str, log: &Path) -> Result<()> {
 }
 
 /// The path that leads to this program also after an update: a link stays a link.
-fn program(caller: &Caller) -> PathBuf {
+pub fn program(caller: &Caller) -> PathBuf {
     let called = std::env::args_os().next().map(PathBuf::from);
     called.filter(|path| path.is_absolute() && path.is_file()).unwrap_or_else(|| caller.program.clone())
 }
