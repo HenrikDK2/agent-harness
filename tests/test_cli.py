@@ -7,6 +7,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -15,6 +16,7 @@ import unittest.mock
 from pathlib import Path
 
 import alone
+import parallel
 
 ROOT = Path(__file__).resolve().parent.parent
 AGENT = str(ROOT / "bin/agent")
@@ -141,6 +143,23 @@ class AgentCliTests(unittest.TestCase):
         self.assertLessEqual(len(lines) - 1, 400)
         self.assertEqual(lines[-1], f"... [truncated: {600 - len(listed)} more file(s); narrow path or pass -g GLOB]")
         self.assertTrue(lines[-2].startswith("  "), lines[-3:])
+
+    def test_files_left_by_a_killed_test_run_go_with_the_next(self):
+        holder = ("import parallel, sys, time\n"
+                  "with parallel.run_folder(sys.argv[1]) as (folder, _):\n"
+                  "    print(folder, flush=True)\n"
+                  "    time.sleep(60)\n")
+        for number, stays in ((signal.SIGTERM, False), (signal.SIGKILL, True)):
+            run = subprocess.Popen([sys.executable, "-B", "-c", holder, str(self.dir)], cwd=ROOT / "tests", stdout=subprocess.PIPE, text=True)
+            folder = Path(run.stdout.readline().strip())
+            parallel.sweep(self.dir)
+            self.assertTrue(folder.is_dir())  # It lives.
+            run.send_signal(number)
+            run.wait(30)
+            run.stdout.close()
+            self.assertEqual(folder.exists(), stays)
+            parallel.sweep(self.dir)
+            self.assertFalse(folder.exists())
 
     def test_find_order_is_stable(self):
         for name in ("a/b.txt", "a.txt", "a-b/c.txt", "z.txt", "B.txt"):
