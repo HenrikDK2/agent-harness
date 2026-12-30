@@ -13,12 +13,12 @@ const NO_SCREEN: &str = r#"[ -z "$CLAUDE_ENV_FILE" ] || echo "unset DISPLAY WAYL
 /// The line that Codex was asked to trust: it never changes.
 const GUARD: &str = "agent harness guard";
 
-const RULES: &str = include_str!("../AGENTS.md");
+const RULES: &str = include_str!("../../../../AGENTS.md");
 /// Every folder of `skills/` (a test holds that none is missing).
 const SKILLS: [(&str, &str); 3] = [
-    ("goal-prompt", include_str!("../skills/goal-prompt/SKILL.md")),
-    ("grill-me", include_str!("../skills/grill-me/SKILL.md")),
-    ("handoff", include_str!("../skills/handoff/SKILL.md")),
+    ("goal-prompt", include_str!("../../../../skills/goal-prompt/SKILL.md")),
+    ("grill-me", include_str!("../../../../skills/grill-me/SKILL.md")),
+    ("handoff", include_str!("../../../../skills/handoff/SKILL.md")),
 ];
 /// Claude's settings, where the user has said nothing about it.
 const SETTINGS: &str = r#"{"skillListingMaxDescChars": 120, "disableClaudeAiConnectors": true, "enableArtifact": false, "enableWorkflows": false,

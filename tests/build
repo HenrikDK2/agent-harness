@@ -3,23 +3,20 @@
 # Without a word the build is quick. `ship` is the optimized one, made for a release only.
 set -eu
 cd "$(dirname "$0")/.."
-if [ "${1-}" != inside ]; then
-    kind=${1-}
-    case $kind in
-        "" | ship) ;;
-        *) echo "usage: tests/build [ship]" >&2; exit 2 ;;
-    esac
-    set -- nixpkgs#pkgsStatic.rustPlatform.rust.cargo nixpkgs#pkgsStatic.rustPlatform.rust.rustc nixpkgs#pkgsStatic.stdenv.cc
-    exec nix shell "$@" -c sh tests/build inside "${kind:-quick}"
-fi
-case $2 in
+case ${1-} in
+    "") profile=quick features=--features=for-tests ;;
     ship) profile=release features= ;;
-    *) profile=quick features=--features=for-tests ;;
+    *) echo "usage: tests/build [ship]" >&2; exit 2 ;;
 esac
+# The tools are asked of nix once and kept under a name that changes with this file; nothing is installed.
+tools=${XDG_CACHE_HOME:-$HOME/.cache}/agent-harness-build/tools-$(cksum < tests/build | tr -cd 0-9)
+[ -e "$tools/tool" ] || nix build --out-link "$tools/tool" nixpkgs#pkgsStatic.rustPlatform.rust.cargo \
+    nixpkgs#pkgsStatic.rustPlatform.rust.rustc nixpkgs#pkgsStatic.stdenv.cc
+for bin in "$tools"/tool*/bin; do PATH=$bin:$PATH; done
 target=$(uname -m)-unknown-linux-musl
 CC_PREFIX=$(command -v "$(uname -m)-unknown-linux-musl-gcc")
 CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=$CC_PREFIX CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=$CC_PREFIX \
-    cargo build --profile "$profile" $features --target "$target"
+    cargo build -p agent --profile "$profile" $features --target "$target"
 mkdir -p bin
 # In place of the old one, never into it: a program that runs cannot be written over.
 cp "target/$target/$profile/agent" bin/agent.new

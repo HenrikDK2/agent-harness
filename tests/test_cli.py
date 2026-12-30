@@ -257,7 +257,7 @@ class AgentCliTests(unittest.TestCase):
 
     def test_the_release_source_holds_all_the_program_carries(self):
         held = [ROOT / each for each in re.search(r"fileset\.unions \[([^\]]*)\]", (ROOT / "package.nix").read_text())[1].split()]
-        carried = [(code.parent / name).resolve() for code in (ROOT / "src").rglob("*.rs") for name in re.findall(r'include_(?:str|bytes)!\((?:concat!\()?"([^"]+)"', code.read_text())]
+        carried = [(code.parent / name).resolve() for code in (ROOT / "crates").rglob("*.rs") for name in re.findall(r'include_(?:str|bytes)!\((?:concat!\()?"([^"]+)"', code.read_text())]
         self.assertTrue(carried)
         for file in carried:
             self.assertTrue(any(file == each or each in file.parents for each in held), f"package.nix leaves out {file}")

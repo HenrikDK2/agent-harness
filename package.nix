@@ -6,7 +6,7 @@ let
   source = pkgs.lib.fileset.toSource {
     root = ./.;
     # The program carries the rules, the skills and the workflows.
-    fileset = pkgs.lib.fileset.unions [ ./Cargo.toml ./Cargo.lock ./src ./AGENTS.md ./skills ./workflows ];
+    fileset = pkgs.lib.fileset.unions [ ./Cargo.toml ./Cargo.lock ./crates ./AGENTS.md ./skills ./workflows ];
   };
   build = arch: cross:
     let

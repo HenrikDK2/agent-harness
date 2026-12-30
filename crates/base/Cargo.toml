@@ -1,0 +1,8 @@
+[package]
+name = "agent-base"
+version = "1.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+libc.workspace = true

@@ -1,0 +1,10 @@
+[package]
+name = "agent-client"
+version = "1.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+agent-base.workspace = true
+agent-lookup.workspace = true
+libc.workspace = true

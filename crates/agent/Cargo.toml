@@ -1,0 +1,17 @@
+[package]
+name = "agent"
+version = "1.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+agent-base.workspace = true
+agent-client.workspace = true
+agent-lookup.workspace = true
+agent-walls.workspace = true
+agent-tasks.workspace = true
+libc.workspace = true
+regex.workspace = true
+
+[features]
+for-tests = ["agent-tasks/for-tests"]

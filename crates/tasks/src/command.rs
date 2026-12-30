@@ -10,25 +10,7 @@
 //!   setup, results            first use, and the page with pictures
 
 // Until all parts are joined, much here has no caller yet.
-#![allow(dead_code, unused_variables)]
 
-pub mod builder;
-pub mod checks;
-pub mod copies;
-pub mod judge;
-pub mod landing;
-pub mod manager;
-pub mod outlive;
-pub mod problems;
-pub mod real;
-pub mod repo;
-pub mod results;
-pub mod setup;
-pub mod spent;
-pub mod usage;
-pub mod web;
-pub mod worker;
-pub mod workflows;
 
 use serde_json::Value;
 use std::ffi::{OsStr, OsString};
@@ -38,7 +20,8 @@ use std::os::fd::{AsFd, AsRawFd, IntoRawFd, RawFd};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI32, Ordering};
 
-use repo::Repo;
+use crate::repo::Repo;
+use crate::{builder, judge, manager, problems, real, repo, setup, usage, worker};
 
 pub const USAGE: &str = r#"agent task                                 what to do now. Always start here
 agent task add "WISH" ["WISH"...] --as KIND [--brief "MORE"] [--photo URL | --like PICTURE] [--proof "CMD"] [--before ID] [--steps] [--top] [--new]   in the user's words

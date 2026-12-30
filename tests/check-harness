@@ -34,6 +34,10 @@ lib_want = ["agent.sh", "bounds.py", "closed.py", "files.sh", "find.sh", "harnes
 if lib_entries != lib_want:
     errors.append(f"lib/ must contain only {lib_want}, got: {lib_entries}")
 
+crates = sorted(p.name for p in (root / "crates").iterdir())
+if crates != ["agent", "base", "client", "lookup", "tasks", "walls"]:
+    errors.append(f"crates/ must contain only the parts of the program, got: {crates}")
+
 agents_md = root / "AGENTS.md"
 if not agents_md.is_file():
     errors.append("missing AGENTS.md")
@@ -47,7 +51,7 @@ else:
         if hit:
             errors.append(f"hardcoded model name '{hit.group(0)}' in {rel}")
     # The same numbers in the rules, in the source and in what the program that is shipped really does.
-    caps = (root / "src/lookup/mod.rs").read_text(encoding="utf-8")
+    caps = (root / "crates/lookup/src/command.rs").read_text(encoding="utf-8")
     for said, name, number, lines in (("400 lines", "MAX_LINES", 400, "x\n" * 500), ("8,000 bytes", "MAX_BYTES", 8000, ("x" * 99 + "\n") * 200)):
         with tempfile.TemporaryDirectory() as folder:
             (pathlib.Path(folder) / "long").write_text(lines)

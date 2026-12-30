@@ -35,8 +35,7 @@ agent usage            # how much each AI provider has left, and which one works
 
 ## Where things are
 
-- `bin/`: the `agent` command.
-- `lib/`: the program behind it.
+- `crates/`: the `agent` program, in Rust. `tests/build` puts it at `bin/agent`.
 - `workflows/`: how each kind of work is done and checked. Edit a file to change it.
 - `skills/`: help for things that come back often.
 - `tests/`: the tests, and the script that makes a change live.

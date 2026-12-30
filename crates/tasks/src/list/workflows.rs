@@ -7,7 +7,7 @@ use super::repo::Fields;
 
 macro_rules! files {
     ($($name:literal)*) => {
-        &[$(($name, include_str!(concat!("../../workflows/", $name, ".md")))),*]
+        &[$(($name, include_str!(concat!("../../../../workflows/", $name, ".md")))),*]
     };
 }
 

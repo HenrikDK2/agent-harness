@@ -1,11 +1,17 @@
-[package]
-name = "agent"
-version = "1.0.0"
-edition = "2021"
-publish = false
+# One crate for one job, and each uses only those below it:
+#   base < lookup < client < walls < tasks < agent (the program: command line and daemon)
+# A change builds its own crate and what stands on it.
+[workspace]
+members = ["crates/*"]
+resolver = "2"
 
 # Only what would be slower or wrong if written anew: regular expressions, ignore rules, fast byte search.
-[dependencies]
+[workspace.dependencies]
+agent-base = { path = "crates/base" }
+agent-lookup = { path = "crates/lookup" }
+agent-client = { path = "crates/client" }
+agent-walls = { path = "crates/walls" }
+agent-tasks = { path = "crates/tasks" }
 libc = "0.2"
 ignore = "0.4"
 memchr = "2"
@@ -18,10 +24,6 @@ sha1_smol = "1"
 # Only to fetch the photo of a task: TLS compiled in, so that no program has to be installed.
 ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
-
-[features]
-# tests/build turns it on for the quick build, never for the released one: AGENT_TEST_LONG shortens what counts as long.
-for-tests = []
 
 [profile.release]
 opt-level = "z"
@@ -44,10 +46,15 @@ opt-level = 3
 [profile.release.package.serde_core]
 opt-level = 3
 
-# What tests/build makes by itself: the same program, built quickly. `tests/build ship` makes the release one.
+# What tests/build makes by itself, for the shortest time from a saved file to a program: our code is not optimized and
+# is built in many small units, the dependencies are optimized once. `tests/build ship` makes the release one.
 [profile.quick]
 inherits = "release"
+opt-level = 0
+debug = false
 lto = false
-codegen-units = 16
+codegen-units = 256
 incremental = true
 panic = "abort"
+[profile.quick.package."*"]
+opt-level = 2
