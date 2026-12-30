@@ -1,0 +1,32 @@
+//! The room: what an agent of a project under `agent task` runs, runs where the computer itself says no, however the
+//! command is written. Read-only there: the main checkout and what decides about main. Not there: the screen, and what
+//! starts programs outside. `agent task` alone runs outside, for whoever made the room.
+//!
+//!   agent room run GITDIR AGENT COMMAND   what the guard makes of an agent's command
+//!   agent room only GITDIR COMMAND              a proof or a check
+//!
+//! `run` is the process that the app started. It moves into the room itself, and under it a keeper takes the last step
+//! (a user namespace that cannot undo the mounts, Landlock) and runs the shell. The daemon watches it and runs its
+//! `agent task`. A daemon that dies changes nothing about the walls or the exit code: `run` watches itself until there
+//! is a daemon again. Where no daemon can be, `run` stays outside and does the daemon's part for its one command.
+
+mod door;
+mod mounts;
+mod places;
+mod pointers;
+mod processes;
+mod runner;
+mod settings;
+mod supervisor;
+mod walls;
+mod watch;
+mod who;
+mod words;
+
+pub use door::{GONE, door, serve_task};
+pub use processes::all_below;
+pub use runner::main;
+pub use walls::{walls, walls_file};
+pub use watch::Watched;
+pub use who::{apart, below_this, made_a_room, registered, room_of};
+pub use words::plain;

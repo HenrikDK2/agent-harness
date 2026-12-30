@@ -1,0 +1,263 @@
+//! The command runner: `agent room run` and `agent room only`, and the keeper that runs the shell.
+
+use crate::client::{self};
+use crate::sys;
+use std::ffi::{CString, OsStr, OsString};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Write};
+use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::process::CommandExt;
+use std::path::Path;
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use super::mounts::failed;
+use super::places::{own_caches, path_of, slots, words_of};
+use super::processes::{kill_below, stat};
+use super::supervisor::{Room, own_door, register};
+use super::walls::{Screen, cover, no_screen, or_refuse, seal, walls};
+use super::watch::Watched;
+
+pub(super) fn exit_code(status: libc::c_int) -> i32 {
+    if libc::WIFSIGNALED(status) {
+        128 + libc::WTERMSIG(status)
+    } else {
+        libc::WEXITSTATUS(status)
+    }
+}
+
+const HEARD: [libc::c_int; 4] = [libc::SIGCHLD, libc::SIGTERM, libc::SIGHUP, libc::SIGINT];
+
+pub(super) fn mask(how: libc::c_int) -> libc::sigset_t {
+    unsafe {
+        let mut signals: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut signals);
+        for number in HEARD {
+            libc::sigaddset(&mut signals, number);
+        }
+        libc::sigprocmask(how, &signals, std::ptr::null_mut());
+        signals
+    }
+}
+
+static STOPPED: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn stop(_: libc::c_int) {
+    STOPPED.store(true, Ordering::Relaxed);
+}
+
+/// What `run` was asked for.
+struct Asked<'a> {
+    gitdir: &'a Path,
+    agent: &'a str,
+    command: &'a [u8],
+    shell: (OsString, OsString),
+}
+
+/// The shell that wrote the command, when it is one that can run it here, and its `$0`.
+fn shell() -> (OsString, OsString) {
+    let parent = unsafe { libc::getppid() };
+    if let Ok(found) = fs::read_link(format!("/proc/{parent}/exe")) {
+        if found.file_name().is_some_and(|name| name == "bash" || name == "zsh") {
+            let called = words_of(format!("/proc/{parent}/cmdline")).into_iter().next().filter(|word| !word.is_empty()).map(OsString::from_vec);
+            return (found.clone().into(), called.unwrap_or_else(|| found.into()));
+        }
+    }
+    ("bash".into(), "bash".into())
+}
+
+/// The process between `run` and the shell. It dies with `run`, and all below it with itself.
+fn keep(asked: &Asked, outside: i32, walls: bool, covered: bool, screen: &Screen, door: &OsStr) -> ! {
+    unsafe {
+        let mut action: libc::sigaction = std::mem::zeroed();
+        action.sa_sigaction = stop as *const () as usize;
+        libc::sigaction(libc::SIGTERM, &action, std::ptr::null_mut());
+        libc::signal(libc::SIGINT, libc::SIG_DFL);
+        libc::signal(libc::SIGHUP, libc::SIG_DFL);
+        libc::signal(libc::SIGXFSZ, libc::SIG_DFL);
+        // What loses its parent stays below this one.
+        libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0);
+    }
+    if walls {
+        if !covered {
+            or_refuse(cover(asked.gitdir, asked.agent, screen));
+        }
+        or_refuse(seal());
+    }
+    // Told only now, as a new user namespace forgets it.
+    unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM, 0, 0, 0) };
+    if unsafe { libc::getppid() } != outside {
+        unsafe { libc::_exit(128) };
+    }
+    mask(libc::SIG_UNBLOCK);
+    let checkout = asked.gitdir.parent().unwrap_or(asked.gitdir);
+    let mut paths = checkout.as_os_str().to_os_string();
+    paths.push(":");
+    paths.push(own_caches().join("agent-harness"));
+    std::env::set_var("AGENT_ROOM", door);
+    std::env::set_var("AGENT_ROOM_PATHS", paths);
+    // The names that the app's shell has (file 3), then the command, then the folder where it ended. That goes through a
+    // pipe of this process, so that nothing the command leaves running holds the app's end of it (file 4).
+    let script = "[ -n \"$BASH_VERSION\" ] && shopt -s expand_aliases; . /dev/fd/3 2>/dev/null; exec 3<&-; eval \"set --; $1\" 4>&-\n\
+                  __code=$?; printf '%s\\n' \"$PWD\" >&4; exit $__code";
+    let Ok((mut ended_in, says)) = io::pipe() else {
+        eprintln!("agent: no pipe for the room");
+        unsafe { libc::_exit(127) };
+    };
+    let (shell, called) = asked.shell.clone();
+    let mut command = Command::new(&shell);
+    command.arg0(called).arg("-c").arg(script).arg(&shell).arg(OsStr::from_bytes(asked.command));
+    let to = says.as_raw_fd();
+    unsafe { command.pre_exec(move || sys::check(libc::dup2(to, 4)).map(drop)) };
+    let child = command.spawn();
+    drop(says);
+    let child = match child {
+        Ok(child) => child.id() as i32,
+        Err(why) => {
+            eprintln!("agent: {}: {why}", shell.to_string_lossy());
+            unsafe { libc::_exit(127) };
+        }
+    };
+    loop {
+        if STOPPED.load(Ordering::Relaxed) {
+            kill_below(std::process::id() as i32);
+            unsafe { libc::_exit(128 + libc::SIGTERM) };
+        }
+        let mut status = 0;
+        let ended = unsafe { libc::waitpid(-1, &mut status, 0) };
+        if ended == child {
+            let mut folder = [0; 1 << 16];
+            unsafe {
+                libc::fcntl(ended_in.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK);
+                libc::signal(libc::SIGPIPE, libc::SIG_IGN);
+            }
+            if let Ok(size) = ended_in.read(&mut folder) {
+                unsafe { libc::write(4, folder.as_ptr().cast(), size) };
+            }
+            unsafe { libc::_exit(exit_code(status)) };
+        }
+    }
+}
+
+fn run(args: &[Vec<u8>]) -> i32 {
+    let [gitdir, agent, command] = args else {
+        eprintln!("usage: agent room run GITDIR AGENT COMMAND");
+        return 2;
+    };
+    let gitdir = &path_of(gitdir);
+    // Files 3 and 4 are the guard's. Where there are none, nothing opened from here on may get one of these numbers.
+    for fd in 3..5 {
+        if unsafe { libc::fcntl(fd, libc::F_GETFD) } < 0 {
+            unsafe { libc::open(c"/dev/null".as_ptr(), libc::O_RDWR) };
+        }
+    }
+    // Nothing that this process starts holds the app's end of file 4.
+    unsafe { libc::fcntl(4, libc::F_SETFD, libc::FD_CLOEXEC) };
+    let asked = Asked { gitdir, agent: &String::from_utf8_lossy(agent), command, shell: shell() };
+    let blocked = mask(libc::SIG_BLOCK);
+    let signals = unsafe { libc::signalfd(-1, &blocked, libc::SFD_CLOEXEC) };
+    if signals < 0 {
+        or_refuse(Err(failed("signalfd")));
+    }
+    let signals = unsafe { File::from_raw_fd(signals) };
+    let walls = walls();
+    let screen = no_screen();
+    let pid = std::process::id() as i32;
+
+    // Opened before the mounts are made: from in the room this folder cannot be written any more.
+    let logs = gitdir.join("agent/logs");
+    let _ = fs::create_dir_all(&logs);
+    let logs = OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY).open(logs).ok();
+    let note = CString::new(format!("room-{pid}")).unwrap_or_default();
+    if let Some(folder) = &logs {
+        let fd = unsafe { libc::openat(folder.as_raw_fd(), note.as_ptr(), libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC | libc::O_CLOEXEC, 0o644) };
+        if fd >= 0 {
+            let thread = std::env::var("T3CODE_THREAD_ID").unwrap_or_default();
+            let agent = String::from_utf8_lossy(agent);
+            let who = if agent.is_empty() { thread } else { format!("{thread}:{agent}") };
+            let _ = writeln!(unsafe { File::from_raw_fd(fd) }, "{} {who}", stat(pid).get(19).map_or("", String::as_str));
+        }
+    }
+
+    let slots = slots(gitdir, &own_caches());
+    let watched = Watched::new(pid, gitdir, slots.clone());
+    // Without walls the daemon may stand outside what shuts the caller in, so the room serves and watches its command itself.
+    let daemon = walls.then(client::reach).flatten().and_then(|stream| register(&watched, gitdir, stream));
+    let inside = daemon.is_some();
+    let door = if inside { None } else { own_door() };
+    let mut room = Room {
+        pid,
+        keeper: 0,
+        logs,
+        note,
+        paused: slots.join("paused"),
+        own_watch: !inside,
+        watched,
+        daemon,
+        inside,
+        door,
+        served: Vec::new(),
+    };
+    if inside {
+        unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) };
+        if walls {
+            or_refuse(cover(gitdir, asked.agent, &screen));
+        }
+    }
+    let door = room.door.as_ref().map_or_else(|| OsString::from("daemon"), |(_, path)| path.into());
+    room.keeper = unsafe { libc::fork() };
+    if room.keeper == 0 {
+        // Nothing that reaches outside stays open for the commands to take.
+        room.logs = None;
+        room.daemon = None;
+        room.door = None;
+        drop(signals);
+        keep(&asked, pid, walls, inside, &screen, &door);
+    }
+    if room.keeper < 0 {
+        or_refuse(Err(failed("fork")));
+    }
+    room.wait(&signals, gitdir)
+}
+
+/// A proof or a check: in the same room, without a door.
+fn only(args: &[Vec<u8>]) -> i32 {
+    let [gitdir, command] = args else {
+        eprintln!("usage: agent room only GITDIR COMMAND");
+        return 2;
+    };
+    let gitdir = path_of(gitdir);
+    let walls = walls();
+    let screen = no_screen();
+    if walls {
+        or_refuse(cover(&gitdir, "", &screen).and_then(|()| seal()));
+    }
+    // Or the tests of a project that uses the harness take these for theirs.
+    for name in ["AGENT_ID", "AGENT_ROOM_PID", "AGENT_ROOM_PATHS"] {
+        std::env::remove_var(name);
+    }
+    if std::env::var_os("AGENT_DOOR").is_some() {
+        std::env::set_var("AGENT_DOOR", "check"); // No proof or check is the lead.
+    }
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+        libc::signal(libc::SIGXFSZ, libc::SIG_DFL);
+    }
+    let why = Command::new("/bin/sh").arg0("sh").arg("-c").arg(OsStr::from_bytes(command)).exec();
+    eprintln!("agent: sh: {why}");
+    127
+}
+
+pub fn main(args: &[Vec<u8>]) -> i32 {
+    match args.first().map(Vec::as_slice) {
+        Some(b"run") => run(&args[1..]),
+        Some(b"only") => only(&args[1..]),
+        // The old script asks again after `door` below said to run it here.
+        Some(b"door") => 125,
+        _ => {
+            eprintln!("usage: agent room run|only ...");
+            2
+        }
+    }
+}
