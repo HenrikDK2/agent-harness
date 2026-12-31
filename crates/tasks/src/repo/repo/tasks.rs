@@ -174,6 +174,14 @@ pub fn repairing(book: &Value, task: &Value) -> bool {
         })
 }
 
+/// Whether main waits for this task to pass its own check again, itself or what that repair needs first.
+pub fn mends_main(book: &Value, task: &Value) -> bool {
+    task.str("fault") == "main fails"
+        || book.list("tasks").iter().any(|each| {
+            each.list("needs").iter().any(|need| need.as_i64() == Some(task.id())) && !matches!(each.str("state"), "accepted" | "dropped") && mends_main(book, each)
+        })
+}
+
 /// Both are about the project's check, which two workers would change at once, so they are one repair.
 const CHECK_FAULTS: [&str; 2] = ["slow check", "optimized check"];
 

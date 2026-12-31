@@ -9,7 +9,7 @@ use std::time::UNIX_EPOCH;
 const JUST_ASKED: f64 = 10.0 * 60.0;
 
 use super::copies::last_sign;
-use super::repo::{ago, failures, find, find_mut, now, quote, repairing, short, unlimited, waits_among, Fields, Repo, DAY, ONLY};
+use super::repo::{ago, failures, find, find_mut, mends_main, now, quote, repairing, short, unlimited, waits_among, Fields, Repo, DAY, ONLY};
 use super::usage;
 use super::workflows::{deeper, flow, kind, menu, thin};
 use super::{Caller, Result};
@@ -329,13 +329,18 @@ fn what_can_begin(repo: &Repo, book: &Value) -> Result<(Vec<i64>, Vec<i64>, Vec<
     order.sort_by(|(a, _), (b, _)| (a.0, a.1, a.2, a.3, a.4, a.5).cmp(&(b.0, b.1, b.2, b.3, b.4, b.5)).then(a.6.total_cmp(&b.6)));
     let first = |id: i64| find(book, id).is_ok_and(|task| repairing(book, task));
     let mut free = 0;
-    if !book.is("paused") && !overloaded(repo.caller, running.len()) {
+    if !book.is("paused") {
         free = repo.free_places(book);
     }
     if running.len() >= 3 && !unlimited(repo.caller) {
         free = free.min(8); // What they need shows only after a while. So some at a time, until the memory is full.
     }
-    let more = order.len().saturating_sub(free);
+    let waiting = order.len();
+    // A busy computer starts nothing new, but the repair of main: every check is paid for until it lands.
+    if overloaded(repo.caller, running.len()).is_some() {
+        order.retain(|&(_, id)| find(book, id).is_ok_and(|task| mends_main(book, task)));
+    }
+    let more = waiting - order.len().min(free);
     starting.extend(order.into_iter().take(free).map(|(_, id)| id));
     starting.sort_by_key(|&id| !first(id));
     Ok((unknown, bare, stuck, starting, more))
@@ -391,42 +396,70 @@ pub(crate) fn owed(repo: &Repo, book: &Value) -> Result<bool> {
     Ok(waits || [unknown, bare, stuck, starting].iter().any(|some| !some.is_empty()))
 }
 
-/// Whether all programs stood still for memory for more than 3 % of the last minute, which the free memory does not say
-/// while swapping: it was 29 % free with 5 % standing still when the computer lagged.
-fn starved() -> bool {
-    let file = "/proc/pressure/memory";
-    // Only the build that the tests run has this.
-    #[cfg(feature = "for-tests")]
-    let file = std::env::var("AGENT_TEST_PRESSURE").unwrap_or_else(|_| file.into());
-    let said = fs::read_to_string(file).unwrap_or_default();
-    let full = said.lines().find_map(|line| line.strip_prefix("full ")?.split(' ').find_map(|each| each.strip_prefix("avg60=")));
-    full.and_then(|each| each.parse::<f64>().ok()).is_some_and(|each| each > 3.0)
+/// What a test says in place of a file of this computer, in the build that the tests run. While it says anything, nothing
+/// else of this computer counts.
+#[cfg(feature = "for-tests")]
+fn said_by_test(name: &str) -> Option<std::io::Result<String>> {
+    let set = |name: &str| std::env::var_os(name);
+    (set("AGENT_TEST_PRESSURE").is_some() || set("AGENT_TEST_CPU").is_some()).then(|| set(name).map_or_else(|| Ok(String::new()), fs::read_to_string))
 }
 
-/// Little memory left makes everything crawl. A busy processor does not: workers mostly think, and builds have a line of their own.
-pub(crate) fn overloaded(caller: &Caller, running: usize) -> bool {
+/// The average that the kernel gives in a line of /proc/pressure, such as `some` and `avg300`.
+fn average(said: &str, line: &str, name: &str) -> Option<f64> {
+    let found = said.lines().find_map(|each| each.strip_prefix(line)?.strip_prefix(' '))?;
+    found.split(' ').find_map(|each| each.strip_prefix(name)?.strip_prefix('='))?.parse().ok()
+}
+
+/// Whether all programs stood still for memory for more than 3 % of the last minute, which the free memory does not say
+/// while swapping: it was 29 % free with 5 % standing still when the computer lagged.
+fn starved(said: &str) -> bool {
+    average(said, "full", "avg60").is_some_and(|each| each > 3.0)
+}
+
+/// Percent of the last five minutes in which some program waited for a processor, above which no new worker starts.
+/// At 75, with 12 workers on 12 threads and a load of 45, a type-check took 15 minutes and 88 of 100 hours of work were
+/// waiting. Half is where somebody waits more often than not; what 3 to 6 building workers give was not measured alone.
+const BUSY: f64 = 50.0;
+
+/// Where the kernel does not say who waits, the load of the last five minutes: twice the processors.
+fn busy(said: std::io::Result<String>) -> bool {
+    if let Ok(said) = said {
+        return average(&said, "some", "avg300").is_some_and(|each| each > BUSY);
+    }
+    let mut load = [0f64; 3];
+    let processors = unsafe { libc::sysconf(libc::_SC_NPROCESSORS_ONLN) };
+    unsafe { libc::getloadavg(load.as_mut_ptr(), 3) };
+    load[1] > (2 * processors) as f64
+}
+
+const NO_MEMORY: &str = "The computer's memory is full";
+const NO_PROCESSOR: &str = "Programs wait for the computer's processors";
+
+/// Why no new worker starts now. Little memory left makes everything crawl, and so do more builds and tests than there
+/// are processors. Those that run go on, three may always run, and a machine without a limit is never too busy.
+pub(crate) fn overloaded(caller: &Caller, running: usize) -> Option<&'static str> {
     if running < 3 || unlimited(caller) {
-        return false;
+        return None;
     }
-    // The tests say what the memory does, and nothing of this computer counts then.
     #[cfg(feature = "for-tests")]
-    if std::env::var_os("AGENT_TEST_PRESSURE").is_some() {
-        return starved();
+    if let (Some(memory), Some(processor)) = (said_by_test("AGENT_TEST_PRESSURE"), said_by_test("AGENT_TEST_CPU")) {
+        return if starved(&memory.unwrap_or_default()) { Some(NO_MEMORY) } else { busy(processor).then_some(NO_PROCESSOR) };
     }
-    if starved() {
-        return true;
+    if starved(&fs::read_to_string("/proc/pressure/memory").unwrap_or_default()) {
+        return Some(NO_MEMORY);
     }
     let memory = fs::read_to_string("/proc/meminfo").unwrap_or_default();
     let of = |name: &str| memory.lines().find_map(|line| line.strip_prefix(name)?.strip_prefix(':')?.split_whitespace().next()?.parse::<f64>().ok());
     if let (Some(left), Some(all)) = (of("MemAvailable"), of("MemTotal")) {
         if left < 0.33 * all {
-            return true;
+            return Some(NO_MEMORY);
         }
     }
-    let mut load = [0f64; 1];
-    let processors = unsafe { libc::sysconf(libc::_SC_NPROCESSORS_ONLN) };
-    unsafe { libc::getloadavg(load.as_mut_ptr(), 1) };
-    load[0] > (6 * processors) as f64
+    // The tests run on a computer that is busy with them: only what a test says counts there.
+    if cfg!(feature = "for-tests") {
+        return None;
+    }
+    busy(fs::read_to_string("/proc/pressure/cpu")).then_some(NO_PROCESSOR)
 }
 
 pub(crate) fn either(task: &Value) -> String {
