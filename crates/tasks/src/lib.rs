@@ -79,6 +79,8 @@ pub mod repo;
 pub mod results;
 #[path = "list/setup.rs"]
 pub mod setup;
+#[path = "list/rounds.rs"]
+pub mod rounds;
 #[path = "list/spent.rs"]
 pub mod spent;
 #[path = "list/usage.rs"]

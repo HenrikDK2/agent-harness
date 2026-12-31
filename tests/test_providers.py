@@ -37,6 +37,7 @@ FEATURES = {
     "a scout of the harness's own, the user's kept": ALL_THREE("Each.test_a_scout_of_the_users_stays"),
     "the strongest model is not taken for a helper": ALL_THREE("Each.test_no_helper_on_the_strongest"),
     "paused workers stop": ALL_THREE("Paused.test_each_is_stopped"),
+    "told that lookups go together": ALL_THREE_AT("test_fewer_tokens.Lookups.test_one_by_one_is_told_once"),
     "each role has a profile, and its waste is found": ALL_THREE("Waste.test_each_app_is_measured_and_judged"),
     "kept off main by git, in T3 Code or not": ALL_THREE("Main.test_no_agent_moves_main_by_itself"),
     "a scout only looks, and not for ever": {**ALL_THREE("Each.test_a_scout_only_looks"), "Google": "no: agy's hook does not say which type of helper calls"},

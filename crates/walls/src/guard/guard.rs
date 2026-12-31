@@ -13,6 +13,7 @@ use std::io::{Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
+pub mod batch;
 mod left_out;
 mod models;
 mod project;
@@ -75,11 +76,17 @@ pub fn run() -> i32 {
     if let Some(told) = scout::held(&input).or_else(|| scout::sent(&input)) {
         return told;
     }
-    if !needed(&input) {
-        return 0;
+    batch::watch(&input);
+    let code = if needed(&input) {
+        input.push(b'\n');
+        decide(&input)
+    } else {
+        0
+    };
+    if code == 0 {
+        batch::say();
     }
-    input.push(b'\n');
-    decide(&input)
+    code
 }
 
 /// The input without the line ends at its end and without NULs, as a shell takes it.
@@ -171,7 +178,25 @@ fn invocation(input: &[u8]) -> Option<i32> {
     let given = Value::object([("session_id", said.get("rootConversationId").cloned().unwrap_or(own.clone())), ("agent_id", own), ("tool_name", Value::text(""))]);
     let projects = any_paused().then(|| found_projects(given.get("session_id"), &folder, b"")).flatten().unwrap_or_default();
     let held = projects.iter().any(|(gitdir, slots)| paused(gitdir, slots, &given, &folder) == Some(true));
-    say(1, if held { br#"{"terminationBehavior": "terminate"}"# } else { b"{}" });
+    let mut answer = Value::Obj(Vec::new());
+    if held {
+        answer.set("terminationBehavior", Value::text("terminate"));
+    } else {
+        // Antigravity has no word beside the answer to a tool call: what there is to say goes in here.
+        let text = |key: &str| said.get(key).and_then(Value::str).map(|text| String::from_utf8_lossy(text).into_owned());
+        let own = text("conversationId").unwrap_or_default();
+        let top = text("rootConversationId").filter(|top| !top.is_empty()).unwrap_or_else(|| own.clone());
+        let helper = if own == top { "" } else { &own };
+        let told: Vec<Value> = [batch::owed(&top, helper).map(String::from)]
+            .into_iter()
+            .flatten()
+            .map(|word| Value::object([("systemMessage", Value::object([("systemMessage", Value::text(word))]))]))
+            .collect();
+        if !told.is_empty() {
+            answer.set("injectSteps", Value::Arr(told));
+        }
+    }
+    say(1, &json::dump(&answer, false));
     Some(0)
 }
 
@@ -193,6 +218,10 @@ fn project_folder(given: Option<&Value>) -> Option<PathBuf> {
 const PROJECT_FOLDER: &str = "CLAUDE_PROJECT_DIR";
 
 fn say(stream: i32, text: &[u8]) {
+    // One answer to a call: what answered has said all there is.
+    if stream == 1 {
+        batch::word();
+    }
     let line = [text, b"\n"].concat();
     let _ = match stream {
         1 => std::io::stdout().write_all(&line).and_then(|()| std::io::stdout().flush()),
@@ -635,6 +664,9 @@ fn wrap(given: &Value, what: &Value, app: Provider, projects: &[(PathBuf, PathBu
             output.set("permissionDecisionReason", Value::text(why));
         }
         output.set("updatedInput", updated);
+        if let Some(word) = batch::word() {
+            output.set("additionalContext", Value::text(word));
+        }
         Value::object([("hookSpecificOutput", output)])
     };
     say(1, &json::dump(&answer, false));
