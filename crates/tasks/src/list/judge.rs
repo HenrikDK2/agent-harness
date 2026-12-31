@@ -107,6 +107,12 @@ pub fn judge(repo: &Repo, args: &Args) -> Result<()> {
             shown = shown.replace(&text, "  What is said above on research counts for this task too.");
         }
         caller.say(shown);
+        if task.str("fault") == "main fails" {
+            caller.say(format!(
+                "  It repairs a failing {}, and a part counts: yes when what it changes is right and breaks or weakens nothing. That {0} still fails, or did so before this change, is no issue: what is left comes back by itself.",
+                repo.main
+            ));
+        }
         if seen(task) {
             let others = beside(&book, task);
             if !others.is_empty() {

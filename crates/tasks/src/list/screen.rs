@@ -272,8 +272,11 @@ pub fn manage(repo: &Repo, args: &Args) -> Result<()> {
         caller.say(format!("The user was asked this already, so do not repeat it. All else goes on without the answer. When it comes: agent task tell ID \"ANSWER\"\n{}", put.join("\n")));
     }
     if !running.is_empty() {
-        if overloaded(repo.caller, running.len()) {
-            caller.say("The computer's memory is full, so no new workers now. Those that run finish sooner.");
+        if let Some(why) = overloaded(repo.caller, running.len()) {
+            // Once: that nothing new is offered says it from then on.
+            if !repo.change(|book| Ok(printed::had(repo.caller, book, why)))? {
+                caller.say(format!("{why}, so no new workers now. Those that run finish sooner."));
+            }
         }
         caller.say(format!(
             "Running: {}\n  One stopped without `done`, `stuck` or `ask`? Tell it to run one. Is it gone? agent task stuck ID \"WHY\" --ended",

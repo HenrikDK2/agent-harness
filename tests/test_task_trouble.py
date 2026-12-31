@@ -221,9 +221,10 @@ class TroubleTests(TaskCase):
         self.task("add", "Paint the door", "Mend the roof", "Make main pass")
         self.book(lambda book: book["tasks"][2].update(fault="main fails", behind=[1], order=[2]))  # As a lead once left it.
         said = self.task()
-        self.assertLess(said.index("agent task start 3"), said.index("agent task start 1"))
+        self.assertIn("agent task start 3", said)
         self.assertIn("all work meets this fault until then", said)
-        self.assertNotIn("agent task start 2", said)  # It took one of the two places.
+        for other in ("agent task start 1", "agent task start 2"):
+            self.assertNotIn(other, said)  # Nothing else starts until the repair of main has its worker.
         self.book(lambda book: book["tasks"][2].update(needs=[2]))
         self.assertNotIn("agent task start 3", self.task())  # A part of it still comes first.
         self.book(lambda book: book["tasks"][2].update(needs=[]))

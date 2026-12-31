@@ -162,7 +162,8 @@ pub fn program(caller: &Caller) -> PathBuf {
 pub fn apart(repo: &Repo, first: bool, code: Option<&Path>, words: &[OsString], folder: &Path, out: File) -> Result<i32> {
     let caller = repo.caller;
     let mut all: Vec<OsString> = of_its_own(caller, first).into_iter().map(OsString::from).collect();
-    all.extend([program(caller).into_os_string(), "__alone".into()]);
+    let newer = newer().filter(|_| words.first().is_some_and(|word| word == "build"));
+    all.extend([newer.unwrap_or_else(|| program(caller)).into_os_string(), "__alone".into()]);
     if let Some(code) = code {
         all.extend(["--code".into(), code.into()]);
     }
@@ -274,11 +275,21 @@ pub fn daily(repo: &Repo, _args: &Args) -> Result<()> {
     })
 }
 
-/// Whether a newer `agent` was installed since this process began.
+fn identity(file: &Path) -> Option<(u64, u64)> {
+    fs::metadata(file).ok().map(|found| (found.dev(), found.ino()))
+}
+
+/// The installed `agent`, where that is another program than this one.
+fn newer() -> Option<PathBuf> {
+    let installed = agent_walls::hooks::folder().join("bin/agent");
+    identity(&installed).filter(|&new| Some(new) != identity(Path::new("/proc/self/exe"))).map(|_| installed)
+}
+
+/// Whether the builder should make place for a newer `agent`. The path it was called by does not say that alone: one
+/// that was started by the file itself, not by the link to it, ran a release of the morning all day.
 fn updated() -> bool {
-    let identity = |file: &Path| fs::metadata(file).ok().map(|found| (found.dev(), found.ino()));
     let called = std::env::args_os().next().map(PathBuf::from).filter(|path| path.is_absolute());
-    called.and_then(|path| identity(&path)).is_some_and(|new| Some(new) != identity(Path::new("/proc/self/exe")))
+    newer().is_some() || called.and_then(|path| identity(&path)).is_some_and(|new| Some(new) != identity(Path::new("/proc/self/exe")))
 }
 
 /// `agent task build`.
@@ -319,9 +330,11 @@ pub fn build(repo: &Repo, args: &Args) -> Result<()> {
                     group.retain(|key| keys.contains(key));
                 }
                 smaller.retain(|group| !group.is_empty());
-                // Work on the check itself goes before the rest: it may be what makes checking them quick, and they are checked by it later anyway.
-                let mut rules = None;
-                for &key in keys.iter().filter(|key| !alone.contains(*key)) {
+                // The repair of a failing main goes before all, as every check of the others pays for that. Then work on the
+                // check itself: it may be what makes checking them quick, and they are checked by it later anyway.
+                let book = repo.read()?;
+                let mut rules = keys.iter().copied().find(|key| !alone.contains(key) && repo::find(&book, *key).is_ok_and(|task| repo::mends_main(&book, task)));
+                for &key in keys.iter().filter(|key| rules.is_none() && !alone.contains(*key)) {
                     if on_the_check(repo, key)? {
                         rules = Some(key);
                         break;
