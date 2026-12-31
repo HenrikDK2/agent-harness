@@ -24,7 +24,7 @@ const SKILLS: [(&str, &str); 4] = [
 ];
 /// Claude's settings, where the user has said nothing about it.
 const SETTINGS: &str = r#"{"skillListingMaxDescChars": 120, "disableClaudeAiConnectors": true, "enableArtifact": false, "enableWorkflows": false,
-"attribution": {"commit": "", "pr": ""}, "autoCompactWindow": 183000, "env": {"CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH": "2"}}"#;
+"attribution": {"commit": "", "pr": ""}, "autoCompactWindow": 333000, "env": {"CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH": "2"}}"#;
 
 /// Nothing: the reason is said.
 type Done = Option<()>;
@@ -229,18 +229,17 @@ fn ours(command: &[u8]) -> bool {
         || text.match_indices("agent harness ").any(|(at, found)| !text[..at].chars().next_back().is_some_and(part) && text[at + found.len()..].chars().next().is_some_and(part))
 }
 
-/// Sizes that the harness wrote or set before: replaced. Any other is the user's.
-const OLD_LIMITS: [&str; 2] = ["300000", "400000"];
-
-/// Claude compacts about 33,000 tokens below its window, so 183000 above means this too.
-const CODEX_LIMIT: &str = "model_auto_compact_token_limit = 150000";
+/// The user wants long sessions made short at 300,000 tokens. Claude does it about 33,000 below its window, so 333000
+/// above means this too. Only the 150,000 that one version set by itself is replaced: any other size is the user's.
+const CODEX_LIMIT: &str = "model_auto_compact_token_limit = 300000";
+const CODEX_WRONG: &str = "model_auto_compact_token_limit = 150000";
 
 fn claude(line: &str) -> Done {
     let file = Provider::Claude.hook_file(&folder_of(Provider::Claude));
     let mut settings = read(&file)?;
     let was = settings.clone();
-    if OLD_LIMITS.iter().any(|old| settings.get("autoCompactWindow").is_some_and(|held| held.same(&json::parse(old.as_bytes()).expect("a number")))) {
-        settings.set("autoCompactWindow", json::parse(b"183000").expect("a number"));
+    if settings.get("autoCompactWindow").is_some_and(|held| held.same(&json::parse(b"183000").expect("a number"))) {
+        settings.set("autoCompactWindow", json::parse(b"333000").expect("a number"));
     }
     add(&mut settings, &json::parse(SETTINGS.as_bytes()).expect("written above"));
     // Every tool: a paused worker ends at any.
@@ -451,7 +450,7 @@ fn set_up_codex(file: &Path) -> Done {
     }
     // Only above the first table: one in a table of the user's is theirs.
     for line in old.split_inclusive('\n').take_while(|line| !line.trim_start().starts_with('[')) {
-        if OLD_LIMITS.iter().any(|size| line.trim_end() == format!("model_auto_compact_token_limit = {size}")) {
+        if line.trim_end() == CODEX_WRONG {
             new = new.replacen(line.trim_end(), CODEX_LIMIT, 1);
         }
     }

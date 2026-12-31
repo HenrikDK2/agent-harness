@@ -418,7 +418,7 @@ fn off_words(thing: &Thing) -> Vec<String> {
     let places: Vec<String> = thing.places.iter().take(MOST).map(|p| format!("{} {}", p.at, p.what)).collect();
     let more = thing.places.len().saturating_sub(MOST);
     if places.is_empty() {
-        said.push(if said.is_empty() { "Where it is measured, nothing is off by more than 0.6 %".to_string() } else { "Besides that nothing is off by more than 0.6 % where it is measured".to_string() });
+        said.push(if said.is_empty() { "Where it is measured, nothing is off by more than 0.6 %, which says nothing about the rest".to_string() } else { "Besides that nothing is off by more than 0.6 % where it is measured".to_string() });
     } else {
         let more = if more > 0 { format!("; {more} smaller") } else { String::new() };
         said.push(format!("{}: {}{more}", if said.is_empty() { "OURS IS" } else { "BESIDES THAT" }, places.join("; ")));

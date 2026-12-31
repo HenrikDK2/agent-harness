@@ -257,12 +257,13 @@ class Compare(Case):
     def test_after_its_time_it_stops_and_says_not_measured(self):
         """The real limit, 23 seconds, cannot be set higher than what leaves the sheet its time: the build refuses that."""
         self.env["AGENT_TEST_COMPARE_SECONDS"] = "1"
+        before = self.worked()
         result = self.run_compare(self.theirs, self.ours())
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("was not measured within 1 seconds, the computer is too busy", result.stderr)
         self.assertIn("NOT MEASURED, the time ran out", result.stdout)
         self.assertEqual([p.name for p in self.answers.iterdir()], ["lock"])
-        self.assertLess(self.worked(), 20)
+        self.assertLess(self.worked() - before, 20)
 
     def test_the_same_two_pictures_are_answered_from_what_is_kept(self):
         ours = self.ours({"door": (0.02, 0, 1, 1)})
