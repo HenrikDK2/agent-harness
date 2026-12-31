@@ -59,7 +59,7 @@ fn only_looks(command: &str) -> bool {
 }
 
 /// What an awk program or its options can write or start with.
-static AWK_ACTS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"system\s*\(|getline|printf?\b[^;}\n]*(?:>|\|[^|])|@|\s-[a-eg-ln-uw-zE]|\s--").unwrap());
+static AWK_ACTS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"system\s*\(|getline|printf?\b[^;}\n]*(?:>|\|[^|])|@|\s-[^Fv\s]|\s--").unwrap());
 static DISCARDED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"2>&1|(?:[12&])?>>?\s*/dev/null\b").unwrap());
 
 /// The command with all that is quoted or escaped blanked, byte for byte. Nothing where a part of it runs inside another.
