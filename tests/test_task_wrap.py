@@ -62,7 +62,7 @@ class WrapTests(WrapCase):
         self.write(".gitignore", "*.local\n.env\n")
         self.git("add", ".gitignore")
         self.git("commit", "-qm", "ignore")
-        self.task("add", "Paint the door", "--like", self.picture())
+        self.task("add", "Paint the door", "--like", self.picture(), "--apart")
         self.half_done()
         self.git("branch", "side")
         self.git("tag", "v1")
@@ -283,7 +283,7 @@ class OriginTests(WrapCase):
         away = "ssh://git@127.0.0.1:1/o/r"
         self.git("remote", "set-url", "origin", away)
         self.git("config", f"url.{self.origin}.insteadOf", away)
-        self.task("add", "Match it", "--like", self.picture())
+        self.task("add", "Match it", "--like", self.picture(), "--apart")
         said = self.wrap("wrap it all up")
         self.assertIn("counts as public", said)
         self.assertIn("Ask the user once", said)
@@ -485,7 +485,7 @@ class WrapLossTests(WrapCase):
         self.assertEqual([str(each) for each in left.rglob("wrap-proof*")], [])
 
     def test_only_what_the_user_gave_and_how_it_was_before_goes_up(self):
-        self.task("add", "Paint the door", "--like", self.picture())
+        self.task("add", "Paint the door", "--like", self.picture(), "--apart")
         self.half_done()
         pictures = self.repo / ".git/agent/pictures"
         for name in ("1-before.png", "1-after.png"):
