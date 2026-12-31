@@ -568,7 +568,8 @@ pub fn evidence(task: &Value) -> String {
     if task.is("photos") {
         lines.push("  First: is that really a photo of such a thing? A drawing or a render is a `tool:` issue. Then ours beside it for ONE second: would a stranger know which of the two is not real? Then it is a no, and say what gave it away.".into());
     }
-    lines.extend(judge_research(task));
+    lines.extend(judge_research(task).filter(|_| !task.is("scope")));
+    lines.extend(crate::refactor::evidence(task));
     if task.is("proof") {
         lines.push(format!("  Proof: {}", task.str("proof")));
     }

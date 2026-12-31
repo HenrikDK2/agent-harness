@@ -1,0 +1,161 @@
+"""A refactor of a whole project: the program makes the tasks, notes what was read, keeps the plan file and brings it back."""
+
+from pathlib import Path
+import json
+import shutil
+import unittest
+
+from task_case import AGENT, TaskCase
+
+
+class Refactor(TaskCase):
+    def setUp(self):
+        super().setUp()
+        for folder in ("one", "two", "three", "four", "five", "six"):
+            self.write(f"{folder}/{folder}.py", "".join(f"value_{n} = {n}\n" for n in range(2000)))
+        self.git("add", ".")
+        self.git("commit", "-qm", "the project")
+
+    def start(self, *more, limit="4000"):
+        said = self.task("add", "refactor it all, says me@home.example", "--as", "refactor", *more, who="lead")
+        self.assertIn("The program measured", said)
+        self.assertIn("one question first", self.task(who="lead"))
+        self.task("speed", "none", "--limit", limit, who="lead")
+        return self.task(who="lead")
+
+    def tasks(self, state="open"):
+        return [task for task in self.book()["tasks"] if task.get("scope") is not None and task["state"] == state]
+
+    def read(self, slot, task, who):
+        for name in task["scope"]:
+            total = len((slot / name).read_text().splitlines()) if (slot / name).exists() else 0
+            for first in range(1, total + 1, 200):
+                self.call([AGENT, "read", name, str(first), str(first + 199)], slot, who, 0)
+
+    def through(self, task, who="w1", edit=None):
+        """The worker reads all, changes something and hands in; then the judge says yes."""
+        key = task["id"]
+        slot = self.begin(key, who)
+        self.read(slot, task, who)
+        if edit is None:
+            name = task["scope"][0]
+            edit = lambda slot: self.write(name, (slot / name).read_text() + "done = True\n", slot)
+        edit(slot)
+        said = self.task("done", str(key), "done", cwd=slot, who=who)
+        if self.one(key)["state"] == "judging":
+            self.verdict(key, "yes")
+        self.until(lambda: self.one(key)["state"] == "accepted")
+
+    def plan(self, name="REFACTOR.md"):
+        return self.git("show", f"main:{name}")
+
+    def test_the_whole_way_and_on_in_a_clone(self):
+        said = self.start()
+        self.assertIn("refactor: 0 of 9 files, wave 1 of", said)
+        first = self.tasks()
+        self.assertGreater(len(first), 1)
+        self.through(first[0])
+        said = self.task(who="lead")
+        self.assertIn(f"refactor: {len(first[0]['scope'])} of", said)
+        self.assertIn("- [x]", self.plan())
+        data = self.plan("REFACTOR.json")
+        for private in ("home.example", self.tmp.name):
+            self.assertNotIn(private, data + self.plan())
+
+        # Stopped in the middle of the second task, then another machine.
+        second = self.tasks()[0]
+        slot = self.begin(second["id"], "w1")
+        self.write("half.py", "half = 1\n", slot)
+        self.git("add", ".", cwd=slot)
+        self.git("commit", "-qm", "half", cwd=slot)
+        base = Path(self.tmp.name)
+        self.git("init", "-q", "--bare", "-b", "main", str(base / "origin.git"))
+        self.git("remote", "add", "origin", str(base / "origin.git"))
+        self.write(".local/state/agent-harness/throwaway", "", base)
+        self.assertIn("may I push these branches", self.task(who="lead"))
+        said = self.task("push", "yes", who="lead")
+        self.assertIn(f"agent-work/{second['id']}", said)
+
+        other = base / "elsewhere"
+        other.mkdir()
+        self.git("clone", "-q", str(base / "origin.git"), str(other / "app"))
+        self.repo = other / "app"
+        self.env.update(HOME=str(other), XDG_CACHE_HOME=str(other / "cache"))
+        for name in ("cache/agent-harness-walls", ".local/state/agent-harness/problems.json"):
+            source = base / name
+            (other / name).parent.mkdir(parents=True, exist_ok=True)
+            (shutil.copytree if source.is_dir() else shutil.copy)(source, other / name)
+        said = self.task(who="lead")
+        self.assertIn("taken from its plan file", said)
+        self.assertEqual([task["state"] for task in self.book()["tasks"]].count("accepted"), 1)
+        self.assertEqual(self.one(second["id"])["scope"], second["scope"])
+        self.assertIn(f"agent-work/{second['id']}", self.git("branch", "--list", "agent-work/*"))
+
+        for _ in range(20):
+            open_tasks = self.tasks()
+            if not open_tasks:
+                break
+            self.through(open_tasks[0])
+            said = self.task(who="lead")
+        self.assertIn("The refactor is done", said)
+        self.assertIn("closed", self.plan())
+        self.assertNotIn("The refactor is done", self.task(who="lead"))
+
+    def test_done_is_refused(self):
+        self.start(limit="1000")
+        task = self.tasks()[0]
+        key = task["id"]
+        slot = self.begin(key, "w1")
+        name = task["scope"][0]
+        self.call([AGENT, "read", name, "1", "300"], slot, "w1", 0)
+        said = self.task("done", str(key), "done", cwd=slot, who="w1", code=1)
+        self.assertIn(f"{name} 301-", said)
+        self.read(slot, task, "w1")
+        said = self.task("done", str(key), "done", cwd=slot, who="w1", code=1)
+        self.assertIn("more than 1000", said)
+        for each in task["scope"]:
+            self.write(each, "# TODO later\nx = thing.unwrap()\n", slot)
+        said = self.task("done", str(key), "done", cwd=slot, who="w1", code=1)
+        self.assertIn("TODO", said)
+        self.assertIn("panics or swallowed errors", said)
+
+    def test_slower_is_refused_and_the_users_computer_pushes_nothing(self):
+        self.write("speed.sh", "test ! -e slow || sleep 1\n")
+        self.git("add", ".")
+        self.git("commit", "-qm", "speed")
+        self.task("add", "refactor it", "--as", "refactor", who="lead")
+        self.task("speed", "sh speed.sh", "--limit", "4000", who="lead")
+        self.task(who="lead")
+        self.assertIn("user's computer", self.task("push", "yes", who="lead", code=1))
+        task = self.tasks()[0]
+        slot = self.begin(task["id"], "w1")
+        self.read(slot, task, "w1")
+        self.write("slow", "", slot)
+        self.assertIn("slower:", self.task("done", str(task["id"]), "done", cwd=slot, who="w1", code=1))
+
+    def test_the_guard_notes_the_apps_own_read(self):
+        self.start()
+        task = self.tasks()[0]
+        slot = self.begin(task["id"], "w1")
+        for name in task["scope"]:
+            call = {"hook_event_name": "PreToolUse", "tool_name": "Read", "cwd": str(slot), "tool_input": {"file_path": str(slot / name)}}
+            self.call([AGENT, "harness", "guard"], slot, "w1", 0, stdin=json.dumps(call))
+        self.task("done", str(task["id"]), "done", cwd=slot, who="w1")
+
+    def test_a_file_changed_outside_is_open_again_and_skipping_needs_a_reason(self):
+        self.start()
+        task = self.tasks()[0]
+        self.through(task)
+        name = task["scope"][0]
+        before = self.task(who="lead")
+        self.write(name, "changed = True\n")
+        self.git("commit", "-qam", "by hand")
+        self.assertIn(f"refactor: {len(task['scope']) - 1} of", self.task(who="lead"), before)
+        self.task("skip", "two", "", who="lead", code=1)
+        self.assertIn("Tell the user", self.task("skip", "two", "made by a tool", who="lead"))
+        self.assertIn("of 8 files", self.task(who="lead"))
+        self.task("as", "refactor", str(self.tasks()[0]["id"]), who="lead", code=1)
+
+
+if __name__ == "__main__":
+    unittest.main()

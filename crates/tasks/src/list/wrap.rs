@@ -33,6 +33,7 @@ mod save;
 #[path = "wrap/take.rs"]
 mod take;
 
+pub use save::PUSH;
 pub use take::{pick_up, resume_from, tidy_later};
 
 /// The branch without history that holds what a clone lacks.

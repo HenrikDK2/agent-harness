@@ -158,7 +158,9 @@ pub fn manage(repo: &Repo, args: &Args) -> Result<()> {
             .filter(|task| task.str("state") == "asking" && task.is("only") && now() - task.num("put") < DAY)
             .map(|task| format!("  {}: {}", task.text("id"), short(&task.text("question"), 200)))
             .collect();
+        crate::refactor::advance(repo, book)?;
         let mut steps = next_steps(repo, book, &known)?;
+        steps.extend(crate::refactor::steps(repo, book)?);
         steps.extend(stay_awake(repo, book));
         let again = printed::had(caller, book, "lead");
         let always = match standing_wishes(book) {
@@ -226,6 +228,9 @@ pub fn manage(repo: &Repo, args: &Args) -> Result<()> {
         caller.say(format!("\nHow each kind of work is done differs, so you choose the KIND:\n{}", menu()));
     }
     let counts = counts.join(", ");
+    if let Some(line) = crate::refactor::save(repo, false)? {
+        caller.say(format!("\n{line}"));
+    }
     caller.say(format!("\nNow: {}", if !counts.is_empty() { &counts } else if any { "nothing open" } else { "no tasks yet" }));
     if !goal.is_empty() {
         caller.say(format!("GOAL: {goal}"));

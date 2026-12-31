@@ -11,6 +11,28 @@ use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+/// The app's own read tool is noted like `agent read`.
+pub(super) fn note_read(given: &Value) {
+    if given.get("tool_name").and_then(Value::str) != Some(b"Read") {
+        return;
+    }
+    let Some(what) = given.get("tool_input") else { return };
+    let Some(file) = what.get("file_path").and_then(Value::str) else { return };
+    let count = |name: &str| match what.get(name) {
+        Some(Value::Int(raw)) => raw.parse::<u64>().ok(),
+        _ => None,
+    };
+    let cwd = given.get("cwd").and_then(Value::str).unwrap_or(b".");
+    let file = child(&child(Path::new("."), cwd), file);
+    let limit = count("limit");
+    // Without a range the app gives nothing of a file this long.
+    if limit.is_none() && fs::metadata(&file).map_or(true, |found| found.len() > 90_000) {
+        return;
+    }
+    let from = count("offset").unwrap_or(1).max(1);
+    crate::lookup::notes::read(&file, from, from.saturating_add(limit.unwrap_or(2000).clamp(1, 2000) - 1));
+}
+
 /// Why this tool call is refused, or nothing.
 pub(super) fn refuse(given: &Value) -> Option<Vec<u8>> {
     let what = given.get("tool_input")?;

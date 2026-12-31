@@ -20,7 +20,7 @@ mod tools;
 pub use project::real;
 use project::{caches, parent, paused, project_of, sha1};
 use shell::raw_reader;
-use tools::refuse;
+use tools::{note_read, refuse};
 
 const PAUSED: &str = "Paused. End your turn.";
 
@@ -233,6 +233,7 @@ fn judge(raw: &[u8]) -> Option<i32> {
     let Some(said @ Value::Obj(_)) = json::parse(readable.as_bytes()) else { return unreadable(&readable) };
     note_blind(&said);
     let Call { given, app } = translate(said)?;
+    note_read(&given);
     let empty = Value::Obj(Vec::new());
     let cwd = match given.get("cwd").filter(|value| value.truthy()) {
         Some(value) => path(value.str()?),

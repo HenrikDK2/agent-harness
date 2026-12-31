@@ -63,7 +63,8 @@ pub fn brief(repo: &Repo, book: &Value, task: &Value) -> Result<String> {
         lines.push(format!("How to do {} work:", how.name));
         lines.extend(how.work.iter().map(|each| format!("  - {each}")));
     }
-    if let Some(text) = research(task, &key).filter(|_| !task.is("finished")) {
+    lines.extend(crate::refactor::brief(book, task, &key));
+    if let Some(text) = research(task, &key).filter(|_| !task.is("finished") && !task.is("scope")) {
         lines.push(String::new());
         lines.push(text);
     }
