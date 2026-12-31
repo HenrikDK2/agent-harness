@@ -1,12 +1,13 @@
 //! `agent compare`: our picture laid against the one it has to match, in sheets small enough to be looked at whole.
 //!
 //! Where a list of point pairs says which point of ours is which of theirs, the places that moved are found, ranked and
-//! shown large. Nothing is found in the pictures themselves, so any background and any light will do. It never says
-//! pass: the eye decides.
+//! shown large. The pictures are only asked whether they bear out what the points say, by where their edges run, so any
+//! background and any light will do. It never says pass: the eye decides.
 
 mod draw;
 pub mod pairs;
 pub mod picture;
+pub mod proof;
 mod sheets;
 
 use pairs::{Analysis, Pair, Place};
@@ -119,7 +120,7 @@ fn view(theirs: Picture, ours: Picture, their_name: &Path, our_name: &Path) -> R
     if count > 0 && off * 2 < count * 3 {
         return Err(format!("{file} is almost a copy of {}: that is not a render", name(their_name)));
     }
-    let analysis = pairs.map(|pairs| pairs::analyse(&pairs, theirs.w as f32, theirs.h as f32));
+    let analysis = pairs.map(|pairs| proof::checked(&pairs, &theirs, &ours));
     Ok(View { theirs, ours, name: file, analysis })
 }
 
@@ -290,8 +291,26 @@ fn compare(words: &[PathBuf]) -> Result<Vec<String>, String> {
             }
         }
     }
+    // Said by the points, denied or not borne out by the pictures: never as a place.
+    let known = || views.iter().enumerate().filter_map(|(n, v)| Some((n + 1, v.analysis.as_ref()?)));
+    let mut unsure: Vec<String> = known().filter_map(|(n, a)| Some(format!("view {n} whole picture \"{}\"", camera_words(a.unsure_camera.as_ref()?, a.h)))).collect();
+    let mut places: Vec<(usize, &Place)> = known().flat_map(|(n, a)| a.unsure.iter().map(move |p| (n, p))).collect();
+    places.sort_by(|a, b| b.1.weight.total_cmp(&a.1.weight));
+    unsure.extend(places.iter().map(|(n, p)| format!("view {n} {} \"{}\"", p.name, p.what)));
+    if unsure.len() > 6 {
+        let more = unsure.len() - 5;
+        unsure.truncate(5);
+        unsure.push(format!("{more} more"));
+    }
+    let mut look = Vec::new();
     if !blind.is_empty() {
-        lines.push(format!("not measured, look yourself: {}", blind.join("; ")));
+        look.push(format!("not measured: {}", blind.join("; ")));
+    }
+    if !unsure.is_empty() {
+        look.push(format!("UNSURE, points say so but the pictures do not bear it out: {}", unsure.join("; ")));
+    }
+    if !look.is_empty() {
+        lines.push(format!("look yourself. {}", look.join(". ")));
     }
     lines.extend(since(&folder, &scores));
     let more = if all > listed.len() { format!("{} more places are marked in N-points.png only. ", all - listed.len()) } else { String::new() };

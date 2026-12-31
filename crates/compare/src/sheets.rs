@@ -1,7 +1,7 @@
 //! What the eye is shown. All layout and colour is here, and only here; nothing else knows how a sheet looks.
 
 use crate::draw::width;
-use crate::pairs::{Analysis, Place, Spot};
+use crate::pairs::{distance, Analysis, Place, Spot};
 use crate::picture::Picture;
 
 /// A model shrinks a larger picture before looking at it.
@@ -39,24 +39,31 @@ pub fn shown(ours: &Picture) -> Picture {
 }
 
 impl Picture {
-    fn disc(&mut self, at: Spot, radius: f32, colour: [u8; 3]) {
-        let reach = radius.ceil() as isize;
-        let (cx, cy) = (at[0].round() as isize, at[1].round() as isize);
-        for y in (cy - reach).max(0)..=(cy + reach).min(self.h as isize - 1) {
-            for x in (cx - reach).max(0)..=(cx + reach).min(self.w as isize - 1) {
-                if (x as f32 - at[0]).hypot(y as f32 - at[1]) <= radius {
-                    self.rgb[y as usize * self.w + x as usize] = colour;
+    /// A line with round ends, smooth at its edges. A dot is one that ends where it begins.
+    fn stroke(&mut self, from: Spot, to: Spot, thick: f32, colour: [u8; 3]) {
+        let half = thick / 2.0;
+        let (dx, dy) = (to[0] - from[0], to[1] - from[1]);
+        let long = (dx * dx + dy * dy).max(1e-6);
+        let span = |c: usize, limit: usize| {
+            let (low, high) = (from[c].min(to[c]) - half - 1.0, from[c].max(to[c]) + half + 1.0);
+            low.max(0.0) as usize..(high.max(0.0).ceil() as usize).min(limit)
+        };
+        for y in span(1, self.h) {
+            for x in span(0, self.w) {
+                // Pixel (0, 0) has its middle at (0.5, 0.5), as the points have it.
+                let (px, py) = (x as f32 + 0.5 - from[0], y as f32 + 0.5 - from[1]);
+                let t = ((px * dx + py * dy) / long).clamp(0.0, 1.0);
+                let cover = (half + 0.5 - (px - t * dx).hypot(py - t * dy)).clamp(0.0, 1.0);
+                if cover > 0.0 {
+                    let pixel = &mut self.rgb[y * self.w + x];
+                    *pixel = std::array::from_fn(|c| (pixel[c] as f32 + (colour[c] as f32 - pixel[c] as f32) * cover).round() as u8);
                 }
             }
         }
     }
 
-    fn stroke(&mut self, from: Spot, to: Spot, thick: f32, colour: [u8; 3]) {
-        let steps = (from[0] - to[0]).hypot(from[1] - to[1]).ceil().max(1.0) as usize;
-        for n in 0..=steps {
-            let t = n as f32 / steps as f32;
-            self.disc([from[0] + (to[0] - from[0]) * t, from[1] + (to[1] - from[1]) * t], thick / 2.0, colour);
-        }
+    fn disc(&mut self, at: Spot, radius: f32, colour: [u8; 3]) {
+        self.stroke(at, at, 2.0 * radius, colour);
     }
 }
 
@@ -79,64 +86,56 @@ impl Window {
     }
 }
 
-/// How many times moves are drawn, so that a small one is seen: the middle one about 18 pixels long, at most 5 times.
-fn lengthened(analysis: &Analysis, members: &[usize], by: f32) -> u32 {
-    let mut lengths: Vec<f32> = members.iter().map(|&i| analysis.points[i].off[0].hypot(analysis.points[i].off[1]) * by).collect();
-    lengths.sort_by(f32::total_cmp);
-    let middle = lengths.get(lengths.len() / 2).copied().unwrap_or(0.0);
-    (18.0 / middle.max(1.0)).round().clamp(1.0, 5.0) as u32
-}
-
-/// Theirs with the areas of no sure point dimmed and named, and on it every shown point with its line.
-fn marked(panel: &mut Picture, analysis: &Analysis, window: Window, times: u32) {
-    let (mut blind, mut sum) = (0usize, [0f32; 2]);
+/// Theirs with the points on it, each move as long as it is: small dots, so that what they mark is seen, and where they
+/// crowd only the surest of them. What no shown point is near fades to grey.
+fn marked(panel: &mut Picture, analysis: &Analysis, window: Window) {
     for y in 0..panel.h {
         for x in 0..panel.w {
-            if analysis.blind(window.x + (x as f32 + 0.5) / window.by, window.y + (y as f32 + 0.5) / window.by) {
+            let blind = analysis.blind(window.x + (x as f32 + 0.5) / window.by, window.y + (y as f32 + 0.5) / window.by);
+            if blind > 0.0 {
                 let pixel = &mut panel.rgb[y * panel.w + x];
-                let stripe = (x + y) % 12 < 2;
-                *pixel = std::array::from_fn(|c| if stripe { 110 } else { pixel[c] / 2 });
-                blind += 1;
-                sum[0] += x as f32;
-                sum[1] += y as f32;
+                let grey = 20.0 + (pixel[0] as f32 * 0.3 + pixel[1] as f32 * 0.59 + pixel[2] as f32 * 0.11) * 0.72;
+                *pixel = pixel.map(|v| (v as f32 + (grey - v as f32) * blind) as u8);
             }
         }
     }
-    let (w, h) = (panel.w as f32 + 20.0, panel.h as f32 + 20.0);
-    let inside = |p: Spot| p[0] > -20.0 && p[1] > -20.0 && p[0] < w && p[1] < h;
-    for point in analysis.points.iter().filter(|p| p.shown) {
-        let from = window.on(point.theirs);
-        if !inside(from) {
+    let placed: std::collections::BTreeSet<usize> = analysis.places.iter().flat_map(|p| p.members.iter().copied()).collect();
+    let mut order: Vec<usize> = (0..analysis.points.len()).filter(|&i| analysis.points[i].shown).collect();
+    order.sort_by(|a, b| placed.contains(b).cmp(&placed.contains(a)).then(analysis.points[*b].sure.total_cmp(&analysis.points[*a].sure)).then(a.cmp(b)));
+    let mut drawn: Vec<(Spot, Spot)> = Vec::new();
+    for i in order {
+        let from = window.on(analysis.points[i].theirs);
+        if from[0] < 0.0 || from[1] < 0.0 || from[0] >= panel.w as f32 || from[1] >= panel.h as f32 {
             continue;
         }
-        let to = [from[0] + point.off[0] * window.by * times as f32, from[1] + point.off[1] * window.by * times as f32];
-        panel.stroke(from, to, 4.0, [0; 3]);
-        panel.disc(from, 6.0, [0; 3]);
-        panel.stroke(from, to, 2.0, LINE_COLOUR);
-        panel.disc(from, 4.8, THEIRS_DOT);
-        panel.disc(to, 3.2, OURS_DOT);
-    }
-    if blind * 8 > panel.w * panel.h {
-        // In the middle of what is dimmed, or in its corner where that middle is not dimmed.
-        let middle = [sum[0] / blind as f32, sum[1] / blind as f32];
-        let free = |p: Spot| analysis.blind(window.x + p[0] / window.by, window.y + p[1] / window.by);
-        let corners = [[70.0, 12.0], [panel.w as f32 - 70.0, 12.0], [70.0, panel.h as f32 - 12.0], [panel.w as f32 - 70.0, panel.h as f32 - 12.0]];
-        if let Some(at) = [middle].into_iter().chain(corners).find(|&p| free(p)) {
-            let text = "not measured";
-            panel.badge((at[0] as usize).saturating_sub(width(text, SCALE) / 2), (at[1] as usize).saturating_sub(9), text, SCALE, WHITE, GROUND);
+        // Those that sit right say less, so fewer of them do.
+        let room = if placed.contains(&i) { 20.0 } else { 34.0 };
+        if drawn.iter().all(|d| distance(d.0, from) >= room) {
+            let off = analysis.points[i].off;
+            drawn.push((from, [from[0] + off[0] * window.by, from[1] + off[1] * window.by]));
         }
+    }
+    for &(from, to) in &drawn {
+        panel.stroke(from, to, 3.2, [0; 3]);
+        panel.disc(from, 3.9, [0; 3]);
+        panel.disc(to, 3.0, [0; 3]);
+    }
+    for (from, to) in drawn {
+        panel.stroke(from, to, 1.4, LINE_COLOUR);
+        panel.disc(from, 2.9, THEIRS_DOT);
+        panel.disc(to, 2.0, OURS_DOT);
     }
 }
 
 fn legend(sheet: &mut Picture) {
-    sheet.disc([14.0, 13.0], 7.0, THEIRS_DOT);
+    sheet.disc([14.0, 13.0], 5.0, THEIRS_DOT);
     sheet.text(26, 6, "where it is in theirs", SCALE, WHITE);
-    sheet.disc([302.0, 13.0], 6.0, OURS_DOT);
+    sheet.disc([302.0, 13.0], 4.0, OURS_DOT);
     sheet.text(314, 6, "where ours has it", SCALE, WHITE);
     sheet.stroke([538.0, 13.0], [566.0, 13.0], 3.0, LINE_COLOUR);
     sheet.text(574, 6, "from theirs to ours", SCALE, WHITE);
-    sheet.fill(824, 5, 22, 17, [70, 70, 72]);
-    sheet.text(852, 6, "dimmed: not measured", SCALE, WHITE);
+    sheet.fill(824, 5, 22, 17, [84, 84, 84]);
+    sheet.text(852, 6, "grey: not measured", SCALE, WHITE);
 }
 
 /// A view as the sheets see it.
@@ -172,14 +171,12 @@ pub fn look(views: &[Shown], places: &[(usize, usize, &Place)]) -> Picture {
         let wide = tall * aspect;
         let held = |middle: f32, size: f32, limit: f32| if size >= limit { (limit - size) / 2.0 } else { (middle - size / 2.0).clamp(0.0, limit - size) };
         let window = Window { x: held((l + r) / 2.0, wide, analysis.w), y: held((t + b) / 2.0, tall, analysis.h), by: panel_h as f32 / tall };
-        let times = lengthened(analysis, &place.members, window.by);
-        let drawn = if times > 1 { format!("   [moves drawn {times}x]") } else { String::new() };
         sheet.fill(0, y, WIDE, LINE - 2, [52, 52, 58]);
-        sheet.text(6, y + 5, &format!("{number}  view {}  {}: {}{drawn}", shown.number, place.name, place.what), SCALE, WHITE);
+        sheet.text(6, y + 5, &format!("{number}  view {}  {}: {}", shown.number, place.name, place.what), SCALE, WHITE);
         let theirs = window.cut(shown.theirs, analysis.w, panel_w, panel_h);
         let ours = window.cut(shown.ours, analysis.w, panel_w, panel_h);
         let mut points = theirs.clone();
-        marked(&mut points, analysis, window, times);
+        marked(&mut points, analysis, window);
         for (column, panel) in [points, theirs, ours].iter().enumerate() {
             sheet.paste(column * (panel_w + GAP), y + LINE, panel);
         }
@@ -187,27 +184,41 @@ pub fn look(views: &[Shown], places: &[(usize, usize, &Place)]) -> Picture {
     sheet
 }
 
-/// All of a view: theirs with every shown point, the unmeasured areas, and the numbers of its places.
+/// All of a view: theirs with the shown points. The numbers of its places stand beside the picture, never on it: a thin
+/// line leads from each to the corner of its place.
 pub fn points(shown: &Shown, numbers: &[(usize, &Place)]) -> Picture {
+    const SIDE: usize = 40;
     let analysis = shown.analysis;
-    let (w, h) = fit(shown.theirs.w, shown.theirs.h, WIDE, TALL - 2 * LINE, 4.0);
+    let (w, h) = fit(shown.theirs.w, shown.theirs.h, WIDE - 2 * SIDE, TALL - 2 * LINE, 4.0);
     let window = Window { x: 0.0, y: 0.0, by: w as f32 / analysis.w };
-    let all: Vec<usize> = analysis.places.iter().flat_map(|p| p.members.iter().copied()).collect();
-    let times = lengthened(analysis, &all, window.by);
     let mut picture = shown.theirs.scaled(w, h);
-    marked(&mut picture, analysis, window, times);
+    marked(&mut picture, analysis, window);
+    let mut sheet = Picture::new((w + 2 * SIDE).max(1100), h + 2 * LINE, GROUND);
+    legend(&mut sheet);
+    let left = if analysis.camera.is_some() { ", what is left after the camera error" } else { "" };
+    sheet.text(4, LINE + 8, &format!("moves as long as they are{left}; numbers as in look.png"), SCALE, FAINT);
+    let (x, y) = ((sheet.w - w) / 2, 2 * LINE);
+    sheet.paste(x, y, &picture);
+    let mut taken: Vec<(bool, usize)> = Vec::new();
     for &(number, place) in numbers {
         let [l, t, r, b] = place.area;
-        let right = window.on([r, 0.0])[0] as usize + 10;
-        let x = if right + 24 < w { right } else { (window.on([l, 0.0])[0] as usize).saturating_sub(34) };
-        picture.badge(x, (window.on([0.0, (t + b) / 2.0])[1] as usize).saturating_sub(10), &number.to_string(), 3, GROUND, LINE_COLOUR);
+        let to_left = l + r < analysis.w;
+        let mut at = (window.on([l, (t + b) / 2.0])[1] as usize + y).saturating_sub(11);
+        while let Some(&(_, other)) = taken.iter().find(|&&(side, other)| side == to_left && at.abs_diff(other) < 26) {
+            at = other + 26;
+        }
+        let at = at.min(sheet.h - 23);
+        taken.push((to_left, at));
+        let from = [if to_left { x as f32 - 2.0 } else { (x + w) as f32 + 2.0 }, at as f32 + 11.0];
+        let spots = place.members.iter().map(|&i| window.on(analysis.points[i].theirs)).map(|p| [p[0] + x as f32, p[1] + y as f32]);
+        // Shortest where it can be level: a line up or down crosses more.
+        if let Some(to) = spots.min_by(|a, b| { let far = |p: &Spot| (p[0] - from[0]).abs() + 2.0 * (p[1] - from[1]).abs(); far(a).total_cmp(&far(b)) }) {
+            let long = distance(from, to).max(1.0);
+            let short = |c: usize| to[c] - (to[c] - from[c]) / long * 6.0;
+            sheet.stroke(from, [short(0), short(1)], 0.7, LINE_COLOUR);
+        }
+        sheet.badge(if to_left { x - 30 } else { x + w + 8 }, at, &number.to_string(), 3, GROUND, LINE_COLOUR);
     }
-    let mut sheet = Picture::new(w.max(1100).min(WIDE), h + 2 * LINE, GROUND);
-    legend(&mut sheet);
-    let drawn = if times > 1 { format!("moves drawn {times}x their length") } else { "moves drawn as long as they are".into() };
-    let left = if analysis.camera.is_some() { "; what is left after the camera error" } else { "" };
-    sheet.text(4, LINE + 8, &format!("{drawn}; numbers as in look.png{left}"), SCALE, FAINT);
-    sheet.paste((sheet.w - w) / 2, 2 * LINE, &picture);
     sheet
 }
 

@@ -75,13 +75,4 @@ impl Picture {
         self.fill(x, y, w, h, plate);
         self.text(x + scale, y + scale, text, scale, colour);
     }
-
-    /// A square dot around (x, y).
-    pub fn dot(&mut self, x: f32, y: f32, size: usize, colour: [u8; 3]) {
-        let left = (x - size as f32 / 2.0).round();
-        let top = (y - size as f32 / 2.0).round();
-        if left > -(size as f32) && top > -(size as f32) {
-            self.fill(left.max(0.0) as usize, top.max(0.0) as usize, size, size, colour);
-        }
-    }
 }

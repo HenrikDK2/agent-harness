@@ -69,39 +69,31 @@ impl Picture {
         }
         let across = Weights::new(x, cw, self.w, w);
         let down = Weights::new(y, ch, self.h, h);
-        // Rows first, only those that are used.
-        let (top, bottom) = down.used();
-        let mut rows = vec![[0f32; 3]; w * (bottom - top)];
-        for row in top..bottom {
-            let source = &self.rgb[row * self.w..(row + 1) * self.w];
-            for (column, (first, weights)) in across.each.iter().enumerate() {
-                let mut sum = [0f32; 3];
-                for (step, weight) in weights.iter().enumerate() {
-                    let p = source[first + step];
-                    for c in 0..3 {
-                        sum[c] += p[c] as f32 * weight;
-                    }
-                }
-                rows[(row - top) * w + column] = sum;
-            }
-        }
+        // Down first, whole rows at a time, then across; only what is used.
+        let (left, right) = across.used();
         let mut out = Picture::new(w, h, outside);
+        let mut sum = vec![0f32; (right - left) * 3];
         for (line, (first, weights)) in down.each.iter().enumerate() {
             if !down.inside[line] {
                 continue;
             }
-            for column in 0..w {
-                if !across.inside[column] {
-                    continue;
+            sum.fill(0.0);
+            for (step, weight) in weights.iter().enumerate() {
+                let row = (first + step) * self.w;
+                for (to, from) in sum.iter_mut().zip(self.rgb[row + left..row + right].as_flattened()) {
+                    *to += *from as f32 * weight;
                 }
-                let mut sum = [0f32; 3];
-                for (step, weight) in weights.iter().enumerate() {
-                    let p = rows[(first + step - top) * w + column];
-                    for c in 0..3 {
-                        sum[c] += p[c] * weight;
+            }
+            for (column, (first, weights)) in across.each.iter().enumerate() {
+                if across.inside[column] {
+                    let mut mean = [0.5f32; 3];
+                    for (pixel, weight) in sum.as_chunks::<3>().0[first - left..].iter().zip(weights) {
+                        for c in 0..3 {
+                            mean[c] += pixel[c] * weight;
+                        }
                     }
+                    out.rgb[line * w + column] = mean.map(|v| v as u8);
                 }
-                out.rgb[line * w + column] = sum.map(|v| (v + 0.5).clamp(0.0, 255.0) as u8);
             }
         }
         out

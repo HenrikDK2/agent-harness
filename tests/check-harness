@@ -30,7 +30,7 @@ if bin_entries != ["agent"]:
     errors.append(f"bin/ must contain only ['agent'], got: {bin_entries}")
 
 crates = sorted(p.name for p in (root / "crates").iterdir())
-if crates != ["agent", "base", "client", "lookup", "tasks", "walls"]:
+if crates != ["agent", "base", "client", "compare", "lookup", "tasks", "walls"]:
     errors.append(f"crates/ must contain only the parts of the program, got: {crates}")
 
 agents_md = root / "AGENTS.md"

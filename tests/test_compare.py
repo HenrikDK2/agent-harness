@@ -36,6 +36,15 @@ class Canvas:
             if part > 0:
                 self.span(row, cx - rx * math.sqrt(part), cx + rx * math.sqrt(part), colour)
 
+    def nearer(self, by, right):
+        """The same seen from nearer: larger around the middle, and moved right by some pixels."""
+        other = Canvas(self.w, self.h, (0, 0, 0))
+        across = [min(self.w - 1, max(0, int((x - right - self.w / 2) / by + self.w / 2))) for x in range(self.w)]
+        for y in range(self.h):
+            row = self.rows[min(self.h - 1, max(0, int((y - self.h / 2) / by + self.h / 2)))]
+            other.rows[y] = bytearray(b"".join(row[3 * x:3 * x + 3] for x in across))
+        return other
+
     def png(self, path):
         def chunk(name, data):
             return struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name + data))
@@ -198,22 +207,48 @@ class Compare(unittest.TestCase):
         self.assertRegex(places[0][1], "further right")
         self.assertRegex(places[1][1], r"ours is \d+ % too large here")
 
-    def test_a_moved_camera_is_said_first_and_not_as_places(self):
-        pairs = points({}, wrong=0.1)
+    def from_nearer(self):
+        """The point pairs of a render that is 4 % larger and 2 % of the width too far right."""
         moved = []
-        for line in pairs.splitlines():
+        for line in points({}, wrong=0.1).splitlines():
             ox, oy, tx, ty, sure, *part = line.split()
             moved.append(f"{(float(ox) - 300) * 1.04 + 312} {(float(oy) - 400) * 1.04 + 400} {tx} {ty} {sure} {' '.join(part)}")
-        ours = self.ours(pairs=False)
         (self.folder / "front.points.txt").write_text("\n".join(moved))
+
+    def test_a_moved_camera_is_said_first_and_not_as_places(self):
+        ours = head({}, False).nearer(1.04, 12).png(self.folder / "front.png")
+        self.from_nearer()
         text = self.told(self.theirs, ours)
         self.assertRegex(text, r"CAMERA FIRST: view 1 ours sits 1\.[3-7] % right and is 4 % too large")
         self.assertEqual(self.places(text), [], text)
 
+    def test_a_camera_error_the_pictures_do_not_show_is_unsure(self):
+        ours = self.ours(pairs=False)
+        self.from_nearer()
+        text = self.told(self.theirs, ours)
+        self.assertNotIn("CAMERA FIRST", text)
+        self.assertEqual(self.places(text), [], text)
+        self.assertRegex(text, r"UNSURE.*view 1 whole picture")
+
+    def test_a_part_whose_points_are_all_wrong_together_is_unsure_and_no_place(self):
+        for part, change in [("mouth", (0, 0.02, 1)), ("left eye", (0.02, 0, 1)), ("nose", (0.015, -0.015, 1)), ("right eye", (0, 0, 1.3))]:
+            ours = self.ours()
+            (self.folder / "front.points.txt").write_text(points({part: change}, wrong=0.1))
+            text = self.told(self.theirs, ours)
+            self.assertEqual(self.places(text), [], text)
+            self.assertRegex(text, rf"UNSURE.*view 1 {part}\b")
+
+    def test_beside_points_that_are_wrong_together_a_true_move_is_still_found(self):
+        ours = self.ours({"mouth": (0, 0.02, 1)})
+        (self.folder / "front.points.txt").write_text(points({"mouth": (0, 0.02, 1), "left eye": (0.03, 0, 1)}, wrong=0.1))
+        text = self.told(self.theirs, ours)
+        self.assertEqual([p[0] for p in self.places(text)], ["mouth"], text)
+        self.assertRegex(text, r"UNSURE.*view 1 left eye\b")
+
     def test_what_has_no_points_is_not_measured_and_marks_nothing(self):
         text = self.told(self.theirs, self.ours({"right eye": (0, 0.03, 1)}, keep=lambda x, y: x < 0.5))
         self.assertEqual(self.places(text), [], text)
-        self.assertRegex(text, r"not measured, look yourself: view 1 .*\bright\b")
+        self.assertRegex(text, r"look yourself\. not measured: view 1 .*\bright\b")
 
     def test_unsure_and_lone_points_make_no_place(self):
         ours = self.ours()
