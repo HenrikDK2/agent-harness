@@ -57,8 +57,10 @@ class Kinds(TaskCase):
 
     def test_a_short_wish_starts_only_when_the_lead_went_deeper(self):
         wish, deeper = "Improve build time, and test time", BRIEF + ". Most of it is linking"
-        self.assertIn("everything it covers", self.task("add", wish, "--as", "speed", brief=False))
+        self.assertIn("Goal: Parts: Now: Good: Keep:", self.task("add", wish, "--as", "speed", brief=False))
         self.assertIn("Go deeper into these", said := self.task())
+        self.assertIn("everything it covers", said)
+        self.assertIn("everything it covers", self.task("brief", "1", "Goal: x", code=1))  # The refusal explains them.
         self.assertNotIn("agent task start 1", said)
         self.assertIn("no brief", self.task("start", "1", who="w1", code=1))
         for lazy in ("Make it fast. " * 40, BRIEF.replace("Keep:", "And:"), BRIEF.replace("Now: in a.txt", "Now: in nowhere.txt"), "Goal: x\nParts: x\nNow: a.txt\nGood: x\nKeep: x"):
@@ -513,18 +515,16 @@ class Kinds(TaskCase):
         self.task("add", "Say one", "Say two", "Say three", "Say four", "--as", "small")
         self.finish(1, "w1", "1\n")
         self.assertIn("every 20 minutes", self.task())
-        self.task("told", "1")
         self.finish(2, "w2", "2\n")
         self.task("start", "4", who="w4")
         self.assertNotIn("every 20 minutes", self.task())  # Just told, and others still work.
         self.finish(3, "w3", "3\n")
         self.book(lambda book: book.update(reported=book["reported"] - 21 * 60))
-        self.assertIn("agent task told", said := self.task())
-        self.assertTrue("2: Say two" in said and "3: Say three" in said)
-        self.book(lambda book: book.update(reported=book["reported"] + 21 * 60))
-        self.task("stuck", "4", "gone", "--ended")
-        self.task("drop", "4", "no longer")
-        self.assertIn("2: Say two", self.task())  # Nobody works any more, so nothing would bring it later.
+        said = self.task()
+        self.assertTrue("- Say two" in said and "- Say three" in said, said)
+        self.assertNotIn("- Say one", said)  # Told when it was shown.
+        self.finish(4, "w4", "4\n", file="b.txt")
+        self.assertIn("- Say four", self.task())  # Nobody works any more, so nothing would bring it later.
 
     def test_a_small_edit_of_the_check_is_judged(self):
         self.task("add", "Check less", "--as", "small")
@@ -540,7 +540,7 @@ class Kinds(TaskCase):
         self.assertIn("THE END", self.task())
 
     def test_a_plan_is_added_and_ordered_by_its_own_worker(self):
-        self.assertIn("  plan ", self.task())
+        self.assertRegex(self.task(), r"KINDS: [a-z, ]*\bplan\b")
         self.task("add", "An old page", "--as", "screen")
         self.task("add", "A shop on the web", "--as", "plan")
         slot = self.begin(2)

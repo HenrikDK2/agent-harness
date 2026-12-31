@@ -16,8 +16,8 @@ use super::wishes::{for_task, unsorted};
 use super::{Caller, Error, Result};
 use super::claim::{last_try, last};
 
-const WAITING: &str = "Long command? Wait in the same call, up to 10 minutes; background it only if longer or you have other work.";
-const QUIET: &str = "Write only commands, no status notes, also none to end your thinking; forced to speak, only `Working.` A blocker goes into `stuck` or `ask`, your report (untested and unsure too) into `done`; then one short line at most.";
+const WAITING: &str = "Long command? Wait in the call (10 min); background it only if longer or you have other work.";
+const QUIET: &str = "Commands only, no status notes or closing thoughts; forced to speak, `Working.` Blockers go into `stuck` or `ask`, the report (untested and unsure too) into `done`; then one short line at most.";
 pub fn brief(repo: &Repo, book: &Value, task: &Value) -> Result<String> {
     let caller = repo.caller;
     let id = task.id();
@@ -112,8 +112,8 @@ pub fn brief(repo: &Repo, book: &Value, task: &Value) -> Result<String> {
     let judge = if how.look == "none" || wakes(caller, book, task).is_some() { "" } else { " or wait for the judge" };
     let end = [
         String::new(),
-        format!("Cannot solve it: agent task stuck {key} \"WHY\".  Someone else must decide: agent task ask {key} \"QUESTION\"."),
-        format!("Do not start agents, commit to {}, `git stash` (the user shares it){judge}. Lost? `agent task` in your copy.", repo.main),
+        format!("Stuck: agent task stuck {key} \"WHY\". Someone else must decide: agent task ask {key} \"QUESTION\"."),
+        format!("No agents, commit to {}, `git stash` (the user's){judge}. Lost? `agent task` in your copy.", repo.main),
         WAITING.into(),
     ];
     if task.is("finished") {
@@ -211,17 +211,16 @@ pub fn brief(repo: &Repo, book: &Value, task: &Value) -> Result<String> {
     lines.push(String::new());
     lines.push(format!("1. Your own copy: cd {quoted}"));
     lines.extend(live.iter().map(|each| {
-        format!("{each}. The proof includes them.\n   Name each one: agent task done {key} \"WHAT CHANGED\" FILE...   Others changed some there too? Add --others. Older edits stay out by themselves.")
+        format!("{each}. The proof has them.\n   Name each: agent task done {key} \"WHAT CHANGED\" FILE...   Others changed some there too: --others.")
     }));
-    lines.push(format!(
-        "   Scratch files only in {}, deleted at `done` or `stuck`. Never copy the project or its builds.",
-        text(&repo.scratch(task.text("slot")))
-    ));
-    // Speed is shown by the whole, before and after.
-    let tested = if how.name == "speed" { "Measure the whole once before and once after, between them only what you changed," } else { "Test only what you changed, never the whole project," };
-    lines.push(format!("   {tested} with quick builds (optimized: releases only). No measurement that keeps others from building."));
+    lines.push(format!("   Scratch only in {}. Never copy the project or its builds.", text(&repo.scratch(task.text("slot")))));
+    // Speed is shown by the whole, before and after. An optimized build or all tests of a long project the guard refuses.
+    let tested = if how.name == "speed" { "Measure the whole once before and once after, between them only what you changed," } else { "Test only what you changed," };
+    lines.push(format!("   {tested} quick builds; nothing that keeps others from building."));
+    // Where `done` shows the result itself, a run after the last change is one too many.
+    let again = if staged { "" } else { "; `done` runs it again" };
     if task.is("proof") {
-        lines.push(format!("2. See the problem first: agent task proof {key}      ({})", short(task.str("proof"), 120)));
+        lines.push(format!("2. See the problem first: agent task proof {key}      ({}){again}", short(task.str("proof"), 120)));
         if !issues.is_empty() {
             lines.push(format!("   Does it not show what the judge listed? Then give one that does: agent task proof {key} \"COMMAND\""));
         }
@@ -229,7 +228,7 @@ pub fn brief(repo: &Repo, book: &Value, task: &Value) -> Result<String> {
         // How work in stages is done says itself that the proof prints them.
         let pictures = if !staged && !config.seen.is_empty() { ", and prints the paths of the pictures it makes:" } else { ":" };
         lines.push(format!("2. Choose a command that shows the result where the user would see it{pictures}"));
-        lines.push(format!("   agent task proof {key} \"COMMAND\""));
+        lines.push(format!("   agent task proof {key} \"COMMAND\"{again}"));
     }
     let usual = usual_seconds(repo)?;
     let limit = if config.check.is_empty() { 0.0 } else { 60.0 * config.timeout_minutes as f64 };
@@ -241,13 +240,13 @@ pub fn brief(repo: &Repo, book: &Value, task: &Value) -> Result<String> {
     } else if words || how.name == "speed" {
         ""
     } else {
-        " Get every fault from ONE run, repair them all, try each alone with the smallest command that shows it, then run the whole once more."
+        " One run gets every fault: repair all, try each alone with the smallest command, then run the whole once."
     };
     let all = if staged { "Do all the user asked that belongs to this stage" } else { "Do all the user asked" };
     lines.push(format!("3. {all}, in depth, and nothing else.{how_far}"));
     // Where nobody looks, nothing is sent back.
     if !staged && how.look != "none" {
-        lines.push("   Before `done`, check it against every sentence above: one thing missing or not shown sends it all back.".into());
+        lines.push("   Before `done`, check every sentence above: one missing or not shown sends it all back.".into());
     }
     let goes = if look_first(task) {
         "hands it in; the judge looks before any build".to_string()

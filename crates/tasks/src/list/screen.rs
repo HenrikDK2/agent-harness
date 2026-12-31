@@ -17,9 +17,9 @@ use super::stuck;
 use super::repo::{ago, find, find_mut, first_in_line, me, now, short, Fields, Repo, CONFIG, DAY};
 use super::setup::protect;
 use super::usage;
-use super::workflows::{flow, menu};
+use super::workflows::{flow, kind_names};
 use super::{Args, Result};
-use super::steps::{drawn, next_steps, told_line, overloaded};
+use super::steps::{drawn, next_steps, overloaded};
 use super::repair::improve;
 use super::read::{finished, tasks, same};
 use super::brief::brief;
@@ -45,12 +45,9 @@ const HELP: &str = concat!(
     "  \"open the editor\":  agent task open \"THEIR WORDS\" -- COMMAND\n",
     "  Words with $, quotes or backticks: agent task tell ID - <<'EOF'   or: agent task add - --as KIND <<'EOF'"
 );
-const HELP_AGAIN: &str = concat!(
-    "YOU ARE THE MANAGER (told to start or judge a task? Run only that). Never edit, build or test, and doubt every result.\n",
-    "The user wrote something? First save it in their words: agent task add, tell, drop, pause, goal, always, feel or open, as your first screen showed. All of it again: agent task help"
-);
+const HELP_AGAIN: &str = "YOU ARE THE MANAGER (told to start or judge a task? Run only that): never edit, build or test, doubt every result, save the user's words first. All of it again: agent task help";
+/// Printed once to each lead, as the whole text is.
 const CLOSING: &str = "end your turn. Never poll or wait. Write no text between tool calls. Nothing to tell the user, and they wrote nothing? Then reply only `Working`. Run `agent task` again when a worker, the judge or the user writes.";
-const CLOSING_AGAIN: &str = "end your turn: no polling, waiting or text between commands. Nothing for the user? Reply only `Working`. Next `agent task` when a worker, the judge or the user writes.";
 
 /// The standing wishes as the manager sees them, all of them, each with its mark.
 fn standing_wishes(book: &Value) -> Option<(String, String)> {
@@ -223,7 +220,10 @@ pub fn manage(repo: &Repo, args: &Args) -> Result<()> {
         .map(|state| format!("{} {state}", states.iter().filter(|each| each == state).count()))
         .collect();
     if states.iter().all(|state| state == "accepted" || state == "dropped") {
-        caller.say(format!("\nHow each kind of work is done differs, so you choose the KIND:\n{}", menu()));
+        caller.say(format!(
+            "\nKINDS: {} (what each is for: agent task as). Simple? `small`. Too large or vague? `plan`. Nobody knows if it can work? `answer`.",
+            kind_names()
+        ));
     }
     let counts = counts.join(", ");
     caller.say(format!("\nNow: {}", if !counts.is_empty() { &counts } else if any { "nothing open" } else { "no tasks yet" }));
@@ -258,13 +258,12 @@ pub fn manage(repo: &Repo, args: &Args) -> Result<()> {
     for (number, step) in steps.iter().enumerate() {
         caller.say(format!("\n{}. {step}", number + 1));
     }
-    let so = match (steps.is_empty(), again) {
-        (true, false) => "Nothing for you to do. So",
-        (false, false) => "Do all steps now, then",
-        (true, true) => "Nothing for you to do. Then",
-        (false, true) => "Then",
-    };
-    caller.say(format!("\n{so} {}", if again { CLOSING_AGAIN } else { CLOSING }));
+    if !again {
+        let so = if steps.is_empty() { "Nothing for you to do. So" } else { "Do all steps now, then" };
+        caller.say(format!("\n{so} {CLOSING}"));
+    } else if steps.is_empty() {
+        caller.say("\nNothing for you to do.");
+    }
     Ok(())
 }
 
@@ -286,6 +285,23 @@ pub(crate) fn first_words(task: &Value, limit: usize) -> String {
     short(task.strs("words").first().copied().unwrap_or(""), limit)
 }
 
+/// A line of the summary, as the manager can pass it on: no task number.
+fn passed_on(task: &Value, now_so: &str, pictures: &[String]) -> String {
+    let words = task.strs("words");
+    let mut line = format!("- {}", first_words(task, 80));
+    // What was asked and decided on the way is no news to them.
+    if let Some(later) = words.iter().skip(1).rev().find(|each| !each.starts_with("Asked: ")) {
+        line += &format!(" (and later: {})", short(later, 80));
+    }
+    if !now_so.is_empty() {
+        line += &format!(": {now_so}");
+    }
+    for each in pictures {
+        line += &format!(" ![]({each})");
+    }
+    line
+}
+
 /// What changed since the user last heard of it, also work on its way: (lines, accepted tasks). Nothing when it is too early or nothing changed.
 pub(crate) fn summary(repo: &Repo, book: &Value) -> Result<Option<(Vec<String>, Vec<i64>)>> {
     let all = tasks(book);
@@ -305,13 +321,13 @@ pub(crate) fn summary(repo: &Repo, book: &Value) -> Result<Option<(Vec<String>, 
     let proven = |task: &Value| task.get("after").map_or(Vec::new(), |after| after.strs("pictures").iter().map(|each| each.to_string()).collect());
     let mut add = |title: &str, some: &[&Value], says: &dyn Fn(&Value) -> String, pictures: &dyn Fn(&Value) -> Vec<String>| {
         if !some.is_empty() {
-            lines.push(format!("   {title}:"));
+            lines.push(format!("{title}:"));
         }
         for task in some.iter().take(10) {
             let mut mine = pictures(task);
             mine.truncate(if shown < 8 { 2 } else { 0 });
             shown += mine.len();
-            lines.push(told_line(task, &says(task), &mine));
+            lines.push(passed_on(task, &says(task), &mine));
         }
     };
     let message = |task: &Value| short(&task.text("message"), 200);

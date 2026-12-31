@@ -33,6 +33,8 @@ pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result
     steps.extend(crate::wrap::step(book));
     let news = summary(repo, book)?;
     let (unknown, bare, stuck, starting, more) = what_can_begin(repo, book)?;
+    let judged_before = printed::has(repo.caller, book, "judging");
+    let mut judge_sent = false;
     {
         let all = tasks(book);
         let by = |state: &str| all.iter().filter(|task| task.str("state") == state).collect::<Vec<_>>();
@@ -57,12 +59,15 @@ pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result
                 steps.push(format!("One judge said yes to {}, but a picture needs two. The second is a NEW agent that has not judged it. Do not say that the first one agreed.", ids(&second)));
             }
             let named = if titles::listed(repo.caller) { format!("\n     title of a new one: \"{}\"", titles::judge_title(judging[0])) } else { String::new() };
-            steps.push(format!(
-                "{} waiting for the judge. Send this to {} a new one (a middle model such as {middle}, medium effort, {}, new after 20 tasks):\n     Do what this prints: cd {folder} && agent task judge{named}",
-                judging.len(),
-                if many { "two judges, the one you have and" } else { "the judge you have, or to" },
-                if other.is_empty() && gone.is_empty() { "another provider than the workers".into() } else if other.is_empty() { format!("a NEW agent that did not work on it, on {}", usage::instead(repo.caller, &[])) } else if other == "Claude" && titles::listed(repo.caller) && slim::on(repo.caller) { format!("on Claude: delegate_task on {}", slim::NAME) } else { format!("on {other}") }
-            ));
+            let who = if other.is_empty() && gone.is_empty() { "another provider than the workers".into() } else if other.is_empty() { format!("a NEW agent that did not work on it, on {}", usage::instead(repo.caller, &[])) } else if other == "Claude" && titles::listed(repo.caller) && slim::on(repo.caller) { format!("on Claude: delegate_task on {}", slim::NAME) } else { format!("on {other}") };
+            let (count, two) = (judging.len(), if many { "two judges, the one you have and" } else { "the judge you have, or to" });
+            let how = if judged_before {
+                format!("{count} for the judge. {} a new one (middle model, {who}):", if many { "Two judges, yours and" } else { "Yours, or" })
+            } else {
+                format!("{count} waiting for the judge. Send this to {two} a new one (a middle model such as {middle}, medium effort, {who}, new after 20 tasks):")
+            };
+            judge_sent = true;
+            steps.push(format!("{how}\n     Do what this prints: cd {folder} && agent task judge{named}"));
         }
         let fresh: Vec<&Value> = by("accepted").into_iter().filter(|task| !task.is("told")).collect();
         let found: Vec<String> = fresh.iter().filter(|task| flow(task).result == "words").take(5).map(|task| told_line(task, &short(&task.text("message"), 2000), &[])).collect();
@@ -70,13 +75,6 @@ pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result
             steps.push(format!(
                 "Accepted by the judge, results in words. They say what to make next? Add those not on the list yet, each with its kind. Did the user ask this themselves? Then give them the answer in a line or two. After that: agent task told ID...\n{}",
                 found.join("\n")
-            ));
-        }
-        if let Some((lines, ready)) = news {
-            steps.push(format!(
-                "The user wants to see every 20 minutes how it goes. Your reply at the end of this turn is that summary, made from this. At most 10 short lines in plain words, for someone who does not program: what each thing is now, and what is still wrong with it. Open each picture first, and say so when it does not look good yet. Show the pictures as they stand here. No task numbers, and nothing about how. Then: agent task told {}\n{}",
-                ready.iter().map(i64::to_string).collect::<Vec<_>>().join(" "),
-                lines.join("\n")
             ));
         }
         let mut refused = Vec::new();
@@ -131,20 +129,33 @@ pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result
             ));
         }
     }
+    if judge_sent {
+        printed::had(repo.caller, book, "judging");
+    }
+    // Shown is told: the program wrote it down, so nobody types it in or says that they did.
+    if let Some((lines, ready)) = news {
+        let summary = lines.join("\n");
+        for &id in &ready {
+            find_mut(book, id)?["told"] = true.into();
+        }
+        book["reported"] = now().into();
+        book["summary"] = summary.as_str().into();
+        super::results::page(repo, book)?;
+        steps.push(format!(
+            "The user wants to see every 20 minutes how it goes. End this turn with this as your reply, in plain words for someone who does not program, at most 10 short lines: what each thing is now and what is still wrong with it, nothing about how. Open each picture first, and say so when it does not look good yet. It is on the results page too: {}\n{summary}",
+            repo.home.join("results.html").display()
+        ));
+    }
     if !starting.is_empty() {
         let right = usage::best(repo.caller, known, &[]);
         let mut lines = Vec::new();
         let titled = titles::listed(repo.caller);
-        let mut unnamed = Vec::new();
         let (mut climbs, mut stronger) = (false, false);
         for &id in &starting {
             let task = find_mut(book, id)?;
             let step = if task.is("finished") { climb::Step::default() } else { climb::step(task) };
             climbs |= step.level > 0;
             stronger |= step.level >= climb::STRONGER && !step.nearer;
-            if titled && task.str("name").is_empty() {
-                unnamed.push(format!("{id} \"...\""));
-            }
             lines.push(start_line(repo.caller, task, &folder, titled, &right));
         }
         let but = if climbs { " (a failed task: as its line says)" } else { "" };
@@ -165,9 +176,6 @@ pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result
             ""
         };
         let mut lines = lines.join("\n");
-        if !unnamed.is_empty() {
-            lines.push_str(&format!("\n     Name them in 2-5 words, as its title: agent task name {}", unnamed.join(" ")));
-        }
         if stronger {
             lines.push_str("\n     No stronger one? Not the same again: split the task or change the way; only if neither can be done, ask the user.");
         }
@@ -176,7 +184,7 @@ pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result
         let give = if slim { format!("A Claude model: delegate_task on {}. {give}", slim::NAME) } else { give.to_string() };
         steps.push(if printed::had(repo.caller, book, "start") {
             let on = if on.is_empty() { String::new() } else { format!("\n     {}", on.trim_end()) };
-            format!("Start a new worker for each task{all}, its whole message the line under it. Pass on results, never their words. {give}{on}\n{lines}{waiting}{lead}")
+            format!("A new worker per task{all}, its whole message the line under it. {give}{on}\n{lines}{waiting}{lead}")
         } else {
             format!("Start a new worker for each task{all}. Its whole message: `Do what this prints: ...` Workers and judges only run commands: pass on results, never their words.\n     {on}{give}Failed? Fix the cause; obey its line.\n{lines}{waiting}{lead}\n     (No agents? Run it yourself, and let another judge.)")
         });

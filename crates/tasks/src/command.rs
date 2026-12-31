@@ -29,9 +29,9 @@ agent task as KIND ID... [--photo URL | --like PICTURE] [--flat] [--from STAGE] 
 agent task name ID "2-5 WORDS" [ID "..."]   what each is about, as its thread is called
 agent task brief ID "GOAL, PARTS, NOW, GOOD, KEEP"   what the worker needs to do it in depth. The user's words stay as they are
 agent task start ID [--why "NEW APPROACH"] get a task and your own copy of the code
-agent task proof ID ["CMD"]                show how it is now. Run it after every change
-agent task done ID "WHAT CHANGED" [FILE...] [--others]   check it and put it on main
-agent task judge [ID yes|no "ISSUE"... --checked "WHAT YOU LOOKED AT" --worst "WEAKEST THING IN THE PICTURE" --closer "WHAT IS BETTER"]
+agent task proof ID ["CMD"]                show how it is now, before you change and as you go
+agent task done ID "WHAT CHANGED" [FILE...] [--others]   check it and put it on main; runs the proof once more
+agent task judge [ID yes|no "ISSUE"... --worst "WEAKEST THING IN THE PICTURE" --closer "WHAT IS BETTER" --checked "WHAT YOU LOOKED AT"]   --checked: pictures, or a change it cannot see you open
 agent task told [ID...]                    you told the user about it
 agent task reported                        you told the user of the harness's problems
 agent task stuck ID "WHY" [--ended]        give up this try. Your work is kept. --ended: its worker is gone

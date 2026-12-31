@@ -47,8 +47,8 @@ class TaskTests(TaskCase):
         self.task("judge", "1", "yes", *CHECKED, who="j")
         said = self.task()
         self.assertIn("Ready, the judge accepted it", said)
-        self.assertIn("now: Fix it", said)
-        self.task("told", "1")
+        self.assertIn("- Make a say fixed: Fix it", said)
+        self.assertTrue(self.one()["told"])  # Shown is told: nothing to type.
         self.assertIn("Nothing for you to do", self.task())
         self.assertIn("Accepted: 1", self.task("show"))
         self.assertIn("Make a say fixed", (self.repo / ".git/agent/results.html").read_text())

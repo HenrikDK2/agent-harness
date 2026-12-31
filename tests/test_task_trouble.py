@@ -1753,8 +1753,7 @@ class TroubleTests(TaskCase):
         self.assertIn("The judge is looking at 1", self.task())
         self.task("judge", "1", "yes", *CHECKED, who="j")
         said = self.task()
-        self.assertIn("1: Export every row\n        and later: also make it bold", said)
-        self.assertIn("now: Fix it", said)
+        self.assertIn("- Export every row (and later: also make it bold): Fix it", said)
 
     def test_the_screen_covers_what_users_say(self):
         said = self.task("add", "Make the button blue", "Repair the login page") + self.task("pause", "lunch") + self.task()

@@ -180,7 +180,12 @@ fn take(repo: &Repo, args: &Args, kept: &mut bool) -> Result<()> {
     let queue = repo.config().queue;
     // It would stop the others in the same build.
     if (queue && !look_first(&task) || staged && look_first(&task)) && task.is("proof") && !task.is("proven") {
-        return stop(format!("The proof has not succeeded in your copy yet. Run it, then `done` again: agent task proof {}", args.id));
+        // Run here, so that the worker need not. What it says is printed, and only a success goes on.
+        super::proof::proof(repo, &Args { id: args.id.clone(), ..Args::default() })?;
+        task = find(&repo.read()?, &args.id)?.clone();
+        if !task.is("proven") {
+            return stop(format!("The proof has not succeeded in your copy, as it says above. Repair it, then `done` again. Run it alone: agent task proof {}", args.id));
+        }
     }
     let shown = if task.is("shown") { task["shown"].clone() } else { json!({"pictures": [], "at": 0}) };
     let reference: Vec<String> = last(&task.strs("reference"), 6).iter().map(|each| each.to_string()).collect();
