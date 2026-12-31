@@ -178,9 +178,12 @@ pub fn resume_from(repo: &Repo, task: &Value, branch: &str) -> Result<bool> {
         // The commit that the work goes on from, and so all that may be deleted on origin once it is done.
         if book["tips"].is_object() {
             book["tips"][name.as_str()] = from.as_str().into();
-            if !book["saved"].is_object() {
-                book["saved"] = json!({});
+            for key in ["saved", "had"] {
+                if !book[key].is_object() {
+                    book[key] = json!({});
+                }
             }
+            book["had"][name.as_str()] = from.as_str().into();
             book["saved"][name.as_str()] = task.id().into();
         }
         Ok(())
@@ -248,8 +251,9 @@ pub fn tidy_later(repo: &Repo, book: &mut Value) -> Result<()> {
     Ok(())
 }
 
-/// Deletes by name the branches that are due, and the list's when no other is left and all it holds was taken over. Each
-/// only while origin has the exact commit that was saved or taken over here: else somebody put work on it.
+/// Deletes by name the branches that are due, and the list's when no other is left and all it holds was taken over. A
+/// task's only while origin has the exact commit that this work had (`had`), the list's the one last noted: else somebody
+/// put work on it.
 pub fn tidy(repo: &Repo) -> Result<()> {
     let _held = repo.lock("wrapup", "Another wrap-up works here now. Wait for it.", None)?;
     let book = repo.read()?;
@@ -271,11 +275,13 @@ pub fn tidy(repo: &Repo) -> Result<()> {
             break; // The list's branch goes only after all others.
         }
         if remote.saved.contains_key(&name) {
-            let lease = format!("--force-with-lease=refs/heads/{name}:{}", book["tips"].str(&name));
+            // Nothing noted: git then deletes nothing that is there.
+            let noted = if name == LIST { &book["tips"] } else { &book["had"] };
+            let lease = format!("--force-with-lease=refs/heads/{name}:{}", noted.str(&name));
             let delete = format!(":refs/heads/{name}");
             let run = talk(repo, &[&save::PUSH[..], &[lease.as_str(), delete.as_str()]].concat())?;
             if !run.status.success() {
-                repo.caller.warn(format!("{name} stays on origin: it is not at the commit that was taken over here. {}", short(&decode(&run.stderr), 200)));
+                repo.caller.warn(format!("{name} stays on origin: it is not at the commit that this work had. {}", short(&decode(&run.stderr), 200)));
                 stays = true;
                 continue;
             }
@@ -285,7 +291,7 @@ pub fn tidy(repo: &Repo) -> Result<()> {
     }
     repo.change(|book| {
         for name in &gone {
-            for key in ["saved", "tips"] {
+            for key in ["saved", "tips", "had"] {
                 if let Some(all) = book[key].as_object_mut() {
                     all.shift_remove(name);
                 }

@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::files::{holds_large, secret_text, under};
+use super::files::{holds_large, secret_text, tag_objects, under};
 use super::items::{Item, Kind};
 use super::{base, folder, save, talk_in};
 use crate::repo::{decode, git, git_fine, git_with, os, text, Repo};
@@ -78,13 +78,17 @@ pub fn all(repo: &Repo, book: &Value, items: &[Item], url: &str) -> Result<Vec<S
 
     // A tag that restores to nothing.
     // All in one call: there may be thousands.
-    let tags = git(repo.caller, &["for-each-ref", "--format=%(refname)%00%(objecttype)%00%(*objecttype)%00%(contents)%01", "refs/tags"], &cwd)?;
+    let tags = git(repo.caller, &["for-each-ref", "--format=%(refname)%00%(objecttype)%00%(*objecttype)%00%(type)%00%(object)%00%(contents)%01", "refs/tags"], &cwd)?;
     for tag in tags.split('\u{1}') {
-        let [name, kind, under, message] = tag.trim_start_matches('\n').splitn(4, '\0').collect::<Vec<_>>()[..] else { continue };
+        let [name, kind, under, tags, object, message] = tag.trim_start_matches('\n').splitn(6, '\0').collect::<Vec<_>>()[..] else { continue };
         if kind != "commit" && under != "commit" {
             found.push(format!("{name}: a tag of a tree or a file, which cannot be saved. Delete it: git update-ref -d {name}"));
-        } else if kind == "tag" && secret_text(message.as_bytes()) {
-            found.push(format!("{name}: its message looks like a secret. Make the tag again without it"));
+        } else if kind == "tag" {
+            // Each tag object that goes up: also those that this one tags.
+            let inner = if tags == "tag" { tag_objects(repo, object)? } else { Vec::new() };
+            if secret_text(message.as_bytes()) || inner.iter().any(|(_, raw)| secret_text(raw)) {
+                found.push(format!("{name}: its message looks like a secret. Make the tag again without it"));
+            }
         }
     }
     large(repo, url, &mut found)?;

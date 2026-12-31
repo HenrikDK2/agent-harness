@@ -63,9 +63,11 @@ fn gone(repo: &Repo, book: &Value, remote: &Remote) -> Result<Vec<String>> {
             wrong.push(format!("origin's {} lacks commits of the one here: agent task wrap-up save", repo.main));
         }
     }
+    // What `save` said it cannot take is not waited for: the user is asked about it.
+    let told = |file: &Path| book["wrapup"].strs("unsaved").iter().any(|line| line.starts_with(&format!("{}: ", path_text(file))));
     for name in book.strs("given") {
         let here = source(repo, name);
-        if here.symlink_metadata().is_ok() && !unlisted(repo, book, &here, &remote.list)?.1.is_empty() {
+        if here.symlink_metadata().is_ok() && unlisted(repo, book, &here, &remote.list)?.1.iter().any(|file| !told(file)) {
             wrong.push(format!("origin's list lacks what {} holds now: agent task wrap-up save", here.display()));
         }
     }

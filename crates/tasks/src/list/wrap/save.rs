@@ -311,15 +311,12 @@ fn list_tree(repo: &Repo, book: &Value, found: &Origin, remote: &Remote, left: &
     for tag in tags.lines() {
         let Some((line, kind)) = tag.rsplit_once(' ') else { continue };
         lines.push(line);
-        // An annotated tag is an object of its own, with words and a date, and may be a tag on another one.
-        let mut next = line.split_once(' ').map(|(_, at)| at.to_string()).filter(|_| kind == "tag");
-        while let Some(at) = next {
-            let raw = git_with(repo.caller, &["cat-file", "tag", &at], &base(repo), &[], None)?.stdout;
-            let said = decode(&raw);
-            let inner = said.strip_prefix("object ").and_then(|rest| rest.split_once("\ntype tag\n")).map(|(object, _)| object.to_string());
-            fs::write(made.join(&at), raw)?;
-            files.push((format!("tags/{at}"), made.join(&at)));
-            next = inner;
+        // An annotated tag is an object of its own, with words and a date.
+        if let Some((_, at)) = line.split_once(' ').filter(|_| kind == "tag") {
+            for (at, raw) in files::tag_objects(repo, at)? {
+                fs::write(made.join(&at), raw)?;
+                files.push((format!("tags/{at}"), made.join(&at)));
+            }
         }
     }
     all["tags"] = lines.into();
@@ -331,7 +328,7 @@ fn list_tree(repo: &Repo, book: &Value, found: &Origin, remote: &Remote, left: &
     let mut words = all.clone();
     if let Some(words) = words.as_object_mut() {
         // Written by this program itself as it saves.
-        for key in ["tips", "saved", "tidied"] {
+        for key in ["tips", "had", "saved", "tidied"] {
             words.shift_remove(key);
         }
     }
@@ -369,7 +366,13 @@ fn note_given(repo: &Repo, args: &Args, words: &[String]) -> Result<()> {
             }
         };
         // A name that is a file as well is both.
-        match repo.caller.path(word).canonicalize() {
+        // A link given by its name is the link: only the folders that lead to it are resolved.
+        let path = repo.caller.path(word);
+        let resolved = match (path.symlink_metadata(), path.parent(), path.file_name()) {
+            (Ok(it), Some(folder), Some(name)) if it.is_symlink() => folder.canonicalize().map(|folder| folder.join(name)),
+            _ => path.canonicalize(),
+        };
+        match resolved {
             Ok(path) if !word.starts_with("refs/") => given.push(in_list(repo, &path)),
             _ if full.is_none() => return stop(format!("There is no {word}.")),
             _ => {}
@@ -447,16 +450,14 @@ pub fn save(repo: &Repo, args: &Args, words: &[String]) -> Result<()> {
     // Where others can read, only main and what the user said yes to go up.
     let shown: BTreeSet<&str> = book["wrapup"].strs("shown").into_iter().collect();
     let mut waiting: BTreeMap<String, String> = BTreeMap::new();
+    let mut others: BTreeSet<String> = BTreeSet::new();
     for item in all {
         let held = &item.held;
         if !missing.contains(held) || item.ours && landed(repo, &main, held)? || item.stray() {
-            // Also where a save was killed after its push: origin's branch of an open task is listed as that.
-            if let Some(id) = open_task(&book, &item).map(Fields::id) {
-                let plain = format!("unfinished/{id}");
-                if let Some((name, there)) = remote.saved.iter().find(|(name, _)| **name == plain || name.starts_with(&format!("{plain}-"))) {
-                    pushed.entry(name.clone()).or_insert_with(|| there.clone());
-                    branches.insert(name.clone(), Some(id));
-                }
+            // A save that was killed after its push: a branch that nothing is noted for, at exactly what is held here.
+            for (name, there) in remote.saved.iter().filter(|(name, there)| *name != LIST && *there == held && book["tips"][name.as_str()].is_null()) {
+                pushed.entry(name.clone()).or_insert_with(|| there.clone());
+                branches.entry(name.clone()).or_insert_with(|| open_task(&book, &item).map(Fields::id));
             }
             continue;
         }
@@ -479,13 +480,20 @@ pub fn save(repo: &Repo, args: &Args, words: &[String]) -> Result<()> {
         } else if !found.private && !shown.contains(held.as_str()) {
             waiting.insert(name, held.clone());
         } else if let Some(done) = send(repo, &name, held, &remote, &mut failed)? {
+            // It went on top of what others put there: this work does not have that, so no tidy may take it away.
+            if let Some(there) = remote.saved.get(&name) {
+                let had = book["had"][name.as_str()].as_str();
+                if !ancestor(repo, there, held)? && !had.map_or(Ok(false), |had| ancestor(repo, there, had))? {
+                    others.insert(name.clone());
+                }
+            }
             pushed.insert(name.clone(), done);
             branches.insert(name, open_task(&book, &item).map(Fields::id));
         }
     }
     let saved: Map<String, Value> = branches.iter().map(|(name, task)| (name.clone(), json!(task))).collect();
     repo.change(|book| {
-        for key in ["saved", "tips"] {
+        for key in ["saved", "tips", "had"] {
             if !book[key].is_object() {
                 book[key] = json!({});
             }
@@ -494,9 +502,13 @@ pub fn save(repo: &Repo, args: &Args, words: &[String]) -> Result<()> {
         for (name, task) in &saved {
             book["saved"][name.as_str()] = task.clone();
         }
-        // The exact commit of each: what must stay on origin, and all that may be deleted there later.
+        // The exact commit of each, which must stay on origin. `had`: of those, the ones whose all is this work's, and so
+        // all that may be deleted there later.
         for (name, done) in &pushed {
             book["tips"][name.as_str()] = done.as_str().into();
+            if !others.contains(name) {
+                book["had"][name.as_str()] = done.as_str().into();
+            }
         }
         Ok(())
     })?;
@@ -587,7 +599,7 @@ fn forget(repo: &Repo, pushed: &BTreeMap<String, String>, remote: &Remote, left:
     }
     repo.change(|book| {
         for name in &lost {
-            for key in ["saved", "tips"] {
+            for key in ["saved", "tips", "had"] {
                 if let Some(all) = book[key].as_object_mut() {
                     all.shift_remove(name);
                 }

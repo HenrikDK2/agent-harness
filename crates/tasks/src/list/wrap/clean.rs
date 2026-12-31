@@ -81,7 +81,7 @@ pub fn survey(repo: &Repo, book: &Value, inv: Inventory) -> Result<Survey> {
     // Branches that a folder which stays has open.
     let mut open = Vec::new();
     for (at, item) in found.items.iter().enumerate() {
-        let here = item.kind == Kind::Tree && item.dir.as_ref().is_some_and(|dir| repo.here.starts_with(dir));
+        let here = matches!(item.kind, Kind::Tree | Kind::Rescue) && item.dir.as_ref().is_some_and(|dir| repo.here.starts_with(dir));
         let stays = item.kind == Kind::Main || here;
         if stays {
             open.push(item.full.clone());
@@ -330,7 +330,7 @@ pub fn clean(repo: &Repo, args: &Args, names: &[String]) -> Result<()> {
         Kind::Branch => 1,
         _ => 2,
     });
-    let (mut removed, mut refused, mut gone) = (Vec::new(), found.stays.clone(), Vec::new());
+    let (mut removed, mut refused, mut gone, mut went) = (Vec::new(), found.stays.clone(), Vec::new(), BTreeSet::new());
     refused.extend(found.unproven.iter().cloned());
     if args.yes.is_some() {
         refused.extend(may_not.iter().map(|&at| format!("{}: what would go with it is not answered", found.items[at].name)));
@@ -345,6 +345,7 @@ pub fn clean(repo: &Repo, args: &Args, names: &[String]) -> Result<()> {
         match remove(repo, &book, item, &found)? {
             Some(why) => refused.push(why),
             None => {
+                went.insert(at);
                 removed.push(if item.kind == Kind::Stash { format!("stash {}", &item.head[..10]) } else { item.name.clone() });
                 gone.push(item.head.clone());
             }
@@ -352,7 +353,9 @@ pub fn clean(repo: &Repo, args: &Args, names: &[String]) -> Result<()> {
     }
     removed.extend(caches(repo)?);
     let upload = yes.iter().any(|&at| found.ask[at].group == "upload");
-    let rest: Vec<&Entry> = found.ask.iter().enumerate().filter(|(at, entry)| !(yes.contains(at) && entry.item.is_some()) && !(yes.contains(at) || answered(&book, entry))).map(|(_, entry)| entry).collect();
+    // Answered is only what really went, and what has nothing of its own to remove: all else is asked again.
+    let done = |at: usize| yes.contains(&at) && found.ask[at].item.is_none_or(|item| went.contains(&item));
+    let rest: Vec<&Entry> = found.ask.iter().enumerate().filter(|(at, entry)| !done(*at) && !answered(&book, entry)).map(|(_, entry)| entry).collect();
     repo.change(|book| {
         let wrapup = &mut book["wrapup"];
         for key_of in ["removed", "answered", "asked"] {
@@ -368,7 +371,7 @@ pub fn clean(repo: &Repo, args: &Args, names: &[String]) -> Result<()> {
             wrapup["gone"] = json!([]);
         }
         wrapup.list_mut("gone").extend(gone.iter().map(|head| Value::from(head.as_str())));
-        for &at in &yes {
+        for &at in yes.iter().filter(|&&at| done(at)) {
             wrapup["answered"][key(&found.ask[at]).as_str()] = found.ask[at].held.clone().into();
         }
         for entry in &rest {

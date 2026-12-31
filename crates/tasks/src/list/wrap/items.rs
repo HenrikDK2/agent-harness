@@ -320,7 +320,7 @@ fn unseen(repo: &Repo, book: &Value, item: &Item, dir: &Path, list: &List) -> Re
         }
         let weighed: Vec<(u64, u64)> = files.iter().map(|file| weigh(file)).collect();
         let bytes = weighed.iter().map(|(bytes, _)| bytes).sum();
-        let stamp = if built { 0 } else { weighed.iter().fold(0, |all, (_, stamp)| all ^ stamp) };
+        let stamp = weighed.iter().fold(0, |all, (_, stamp)| all ^ stamp);
         found.push(Unsaved { stamp, ..Unsaved::new(name, "", bytes) });
     }
     Ok(found)

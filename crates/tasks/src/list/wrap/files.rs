@@ -49,6 +49,17 @@ pub struct Blob {
     pub large: Option<String>,
 }
 
+/// An annotated tag's object and, where it tags a tag, that one too: each is an object of its own that goes up.
+pub fn tag_objects(repo: &Repo, at: &str) -> Result<Vec<(String, Vec<u8>)>> {
+    let (mut found, mut next) = (Vec::new(), Some(at.to_string()));
+    while let Some(at) = next {
+        let raw = git_with(repo.caller, &["cat-file", "tag", &at], &base(repo), &[], None)?.stdout;
+        next = decode(&raw).strip_prefix("object ").and_then(|rest| rest.split_once("\ntype tag\n")).map(|(object, _)| object.to_string());
+        found.push((at, raw));
+    }
+    Ok(found)
+}
+
 /// Each of these that is a file: its size, and what its content says. Some are read at a time, whatever their size.
 pub fn blobs(repo: &Repo, names: &[&str]) -> Result<BTreeMap<String, Blob>> {
     let cwd = base(repo);

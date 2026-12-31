@@ -716,5 +716,159 @@ class SecondReviewTests(WrapCase):
         self.ready()
         self.assertIn("default branch", self.through().split("NOT ready")[1])
 
+class ThirdReviewTests(WrapCase):
+    """A third reviewer's claims, by their numbers."""
+
+    ready, commit, ignore, through, cloned, tree, landed = (ReviewTests.ready, ReviewTests.commit, ReviewTests.ignore, ReviewTests.through,
+                                                            ReviewTests.cloned, SecondReviewTests.tree, SecondReviewTests.landed)
+
+    def unfinished(self):
+        """One task half done and saved; returns its copy and its branch on origin."""
+        self.task("add", "Paint the door")
+        slot = self.begin(1, "w1")
+        self.write("door.txt", "half a door\n", slot)
+        self.task("stuck", "1", "needs paint", cwd=slot, who="w1")
+        self.ready()
+        self.wrap("save")
+        return slot, self.saved("unfinished/1-")
+
+    def others(self, name):
+        """Somebody else puts a commit on origin's branch, which nothing here works on."""
+        theirs = self.git("commit-tree", f"{name}^{{tree}}", "-p", name, "-m", "theirs", cwd=self.origin).strip()
+        self.git("update-ref", f"refs/heads/{name}", theirs, cwd=self.origin)
+        return theirs
+
+    def finished(self, name):
+        """The task is over, and the tidy that follows has had its turn."""
+        self.book(lambda book: book["tasks"][0].update(state="accepted", told=True, landed=[]))
+        self.task()
+        log = self.repo / ".git/agent/logs/tidy.log"
+        self.until(lambda: log.exists() and ("stays on origin" in log.read_text() or f"Deleted {name}" in log.read_text()))
+
+    def holds(self, commit):
+        return self.git("for-each-ref", "--contains", commit, cwd=self.origin)
+
+    def test_1_a_save_does_not_take_the_commit_of_another_for_its_own(self):
+        _, name = self.unfinished()
+        theirs = self.others(name)
+        self.wrap("save")
+        self.finished(name)
+        self.assertTrue(self.holds(theirs))
+
+    def test_1_tidy_leaves_a_branch_whose_saved_work_went_on_top_of_others(self):
+        slot, name = self.unfinished()
+        theirs = self.others(name)
+        self.write("more.txt", "more\n", slot)
+        self.wrap("save")
+        self.finished(name)
+        self.assertTrue(self.holds(theirs))
+
+    def test_1_tidy_still_deletes_what_was_saved_here_twice(self):
+        slot, name = self.unfinished()
+        self.write("more.txt", "more\n", slot)
+        self.wrap("save")
+        self.finished(name)
+        self.assertNotIn(name, self.heads())
+
+    def test_2_a_users_branch_pushed_by_a_killed_save_is_listed(self):
+        self.git("branch", "mine", self.git("commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "mine alone").strip())
+        self.ready()
+        self.wrap("save")
+        self.git("update-ref", "-d", "refs/heads/unfinished/list", cwd=self.origin)
+        self.book(lambda book: [book.pop(key, None) for key in ("saved", "tips", "had")])
+        self.wrap("save")
+        self.assertIn("unfinished/x-mine", json.loads(self.shown("unfinished/list", "tasks.json"))["tips"])
+        self.git("update-ref", "-d", "refs/heads/unfinished/x-mine", cwd=self.origin)
+        self.assertIn("unfinished/x-mine", self.wrap("proof").split("NOT ready")[1])
+
+    def test_3_a_secret_in_the_message_of_an_inner_tag_is_refused(self):
+        self.git("tag", "-a", "inner", "-m", f"key {TOKEN}")
+        self.git("tag", "-a", "outer", "-m", "outer words", "inner")
+        self.git("tag", "-d", "inner")
+        self.ready()
+        self.assertIn("secret", self.wrap("save", code=1))
+        self.assertEqual(self.heads().keys(), {"main"})
+
+    def test_4_a_file_written_into_a_built_folder_of_the_user_after_the_question_stays(self):
+        self.ignore("cache/", "node_modules/")
+        tree = self.tree()
+        self.write("cache/CACHEDIR.TAG", "Signature: 8a477f597d28d172789f06886806bc55\n", tree)
+        self.write("node_modules/a.js", "a\n")
+        self.ready()
+        self.wrap("save")
+        self.wrap("clean")
+        self.write("cache/late.txt", "only here\n", tree)
+        self.wrap("clean", *YES)
+        self.assertTrue((tree / "cache/late.txt").exists())
+        self.wrap("clean", *YES)
+        self.write("node_modules/late.txt", "only here\n")
+        self.assertIn("node_modules", self.wrap("proof").split("NOT ready")[1])
+
+    def test_5_a_folder_that_could_not_be_removed_is_not_answered_for(self):
+        tree = self.tree()
+        self.git("worktree", "lock", str(tree))
+        self.ready()
+        self.wrap("save")
+        self.wrap("clean")
+        self.wrap("clean", *YES)
+        self.assertTrue(tree.exists())
+        said = self.wrap("proof")
+        self.assertIn("NOT ready", said)
+        self.assertIn(str(tree), said)
+
+    def test_5_a_branch_that_was_skipped_is_not_answered_for(self):
+        self.git("checkout", "-q", "-b", "side")
+        self.commit("side.txt", "kept\n")
+        self.commit("side.txt", "taken back\n")
+        self.git("reset", "-q", "--hard", "HEAD~1")
+        self.git("checkout", "-q", "main")
+        self.ready()
+        self.wrap("save")
+        self.wrap("clean")
+        # What only the log knows would go with the branch, and is not answered yet.
+        self.wrap("clean", *YES, "refs/heads/side")
+        self.wrap("clean", *YES, "--group", "history")
+        self.assertIn("side", self.git("branch", "--list", "side"))
+        self.assertIn("NOT ready", self.wrap("proof"))
+
+    def test_6_a_link_that_was_given_is_saved_as_the_link(self):
+        self.ignore("*.local")
+        self.write("real.local", "the target\n")
+        (self.repo / "link.local").symlink_to("real.local")
+        self.ready()
+        self.wrap("save", "link.local")
+        listed = self.git("ls-tree", "-r", "unfinished/list", cwd=self.origin)
+        self.assertRegex(listed, "120000 blob [0-9a-f]+\tfiles/link.local")
+        self.assertNotIn("files/real.local", listed)
+
+    def test_7_a_given_folder_with_a_repository_inside_is_ready_after_the_yes(self):
+        self.ignore("kept/")
+        self.write("kept/a.txt", "a\n")
+        self.git("init", "-q", str(self.repo / "kept/inner"))
+        self.write("kept/inner/b.txt", "b\n")
+        self.ready()
+        self.wrap("save", "kept")
+        self.wrap("clean")
+        self.wrap("clean", *YES)
+        self.assertIn("READY.", self.wrap("proof"))
+        # One that came after the save is not passed over.
+        self.ready()
+        self.wrap("save")
+        self.git("init", "-q", str(self.repo / "kept/later"))
+        self.write("kept/later/c.txt", "c\n")
+        self.assertIn("NOT ready", self.wrap("proof"))
+
+    def test_8_a_folder_set_aside_as_broken_is_not_removed_under_ones_feet(self):
+        self.landed()  # So the folder of the copies is there.
+        kept = self.env_cache() / "2-broken-5"
+        self.git("worktree", "add", "-q", "--detach", str(kept))
+        self.write("only copy.txt", "kept\n", kept)
+        self.ready()
+        self.wrap("save")
+        self.wrap("clean", cwd=kept)
+        self.wrap("clean", *YES, cwd=kept)
+        self.assertTrue((kept / "only copy.txt").exists())
+
+
 if __name__ == "__main__":
     unittest.main()
