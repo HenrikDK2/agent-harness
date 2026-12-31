@@ -4,7 +4,8 @@
 //!
 //! In this order, and only as far as needed: build folders in the scratch of ended tasks; old versions beside a newer one
 //! of the same thing; cargo's `incremental` of copies that nobody holds; their whole build folders, the longest unused
-//! first; `incremental` of copies that are held but idle. Leftovers of ended tasks and dead processes go at each sweep.
+//! first; in copies that are held but idle, `incremental` and a comparison build folder unused for a day. Leftovers of
+//! ended tasks and dead processes go at each sweep.
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
@@ -28,6 +29,7 @@ const MOST: u64 = 100_000_000_000;
 /// The free space below which less is kept: a twentieth of the disk, at most this.
 const RESERVE: u64 = 30_000_000_000;
 const HOUR: f64 = 3600.0;
+const DAY: f64 = 24.0 * HOUR;
 const SMALL: u64 = 1_000_000;
 const PICTURES: [&str; 9] = ["png", "jpg", "jpeg", "webp", "gif", "bmp", "mp4", "webm", "mov"];
 const LOCKS: [&str; 3] = [".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock"];
@@ -417,59 +419,166 @@ fn inside_build(folder: &Path, depth: u8, profiles: &mut Vec<PathBuf>, own: &mut
     }
 }
 
-/// Of each group of versions all but the newest.
-fn older(groups: HashMap<String, Vec<(i64, Vec<PathBuf>)>>) -> (Vec<(i64, Vec<PathBuf>)>, Vec<(i64, Vec<PathBuf>)>) {
-    let (mut old, mut newest) = (Vec::new(), Vec::new());
-    for mut versions in groups.into_values() {
-        versions.sort_by(|a, b| b.cmp(a));
-        newest.push(versions.remove(0));
-        old.append(&mut versions);
-    }
-    (old, newest)
+/// One unit that cargo built: one crate for one target, such as its library, a binary or a test.
+struct Built {
+    package: String,
+    /// All that is its own.
+    paths: Vec<PathBuf>,
+    fingerprint: PathBuf,
+    /// Its lists of sources, `.d`.
+    sources: Vec<PathBuf>,
 }
 
-/// The versions of crates in one profile, as cargo lays them out, old and new way.
-fn versions(profile: &Path, place: usize, held: bool, units: &mut Vec<Unit>) {
-    // By `name-hash`: all files of one version.
-    let mut old_way: HashMap<String, Vec<PathBuf>> = HashMap::new();
-    let mut groups: HashMap<String, Vec<(i64, Vec<PathBuf>)>> = HashMap::new();
-    for (name, path, is_folder) in entries(&profile.join("build")) {
-        if hashed(&name).is_some() {
-            old_way.entry(name.replace('-', "_")).or_default().push(path);
-        } else if is_folder {
-            for (_, version, _) in entries(&path).filter(|(hash, _, _)| is_hash(hash)) {
-                let changed = entries(&version).map(|(_, each, _)| modified(&each)).fold(modified(&version), i64::max);
-                groups.entry(name.clone()).or_default().push((changed, vec![version]));
-            }
+/// The units of a profile, as cargo lays them out: each in `build/<crate>/<hash>`, or before that with a fingerprint in
+/// `.fingerprint/<package>-<hash>` and its files in `build` and, by the hash in their names, in `deps` and `examples`.
+fn built_units(profile: &Path) -> Vec<Built> {
+    let dep_files = |folder: &Path| entries(folder).map(|(_, path, _)| path).filter(|path| path.extension().is_some_and(|end| end == "d")).collect::<Vec<_>>();
+    let mut found = Vec::new();
+    for (package, path, is_folder) in entries(&profile.join("build")) {
+        if !is_folder || hashed(&package).is_some() {
+            continue;
+        }
+        for (_, unit, _) in entries(&path).filter(|(hash, _, _)| is_hash(hash)) {
+            let (fingerprint, sources) = (unit.join("fingerprint"), dep_files(&unit.join("out")));
+            found.push(Built { package: package.clone(), paths: vec![unit], fingerprint, sources });
         }
     }
-    for folder in [".fingerprint", "deps"] {
+    let mut by_hash: HashMap<String, Vec<PathBuf>> = HashMap::new();
+    for folder in ["deps", "examples"] {
         for (name, path, _) in entries(&profile.join(folder)) {
-            let stem = name.split('.').next().unwrap_or_default();
-            let library = folder == "deps" && [".rlib", ".rmeta", ".so", ".a"].iter().any(|end| name.ends_with(end));
-            let stem = if library { stem.strip_prefix("lib").unwrap_or(stem) } else { stem };
-            if let Some(name) = hashed(stem) {
-                // `-` in a package's name is `_` in the files of its crate.
-                let key = format!("{}{}", name.replace('-', "_"), &stem[name.len()..]);
-                old_way.entry(key).or_default().push(path);
+            if let Some((_, hash)) = name.split('.').next().unwrap_or_default().rsplit_once('-').filter(|(_, hash)| is_hash(hash)) {
+                by_hash.entry(hash.to_string()).or_default().push(path);
             }
         }
     }
-    for (key, paths) in old_way {
-        let changed = paths.iter().map(|each| modified(each)).max().unwrap_or(0);
-        let name = hashed(&key).unwrap_or(&key).replace('-', "_");
-        groups.entry(name).or_default().push((changed, paths));
+    for (name, fingerprint, _) in entries(&profile.join(".fingerprint")) {
+        let Some((package, hash)) = name.rsplit_once('-').filter(|(_, hash)| is_hash(hash)) else { continue };
+        let mut paths = by_hash.remove(hash).unwrap_or_default();
+        let mut sources: Vec<PathBuf> = paths.iter().filter(|path| path.extension().is_some_and(|end| end == "d")).cloned().collect();
+        let build = profile.join("build").join(&name);
+        if build.is_dir() {
+            sources.extend(dep_files(&build));
+            paths.push(build);
+        }
+        paths.push(fingerprint.clone());
+        found.push(Built { package: package.to_string(), paths, fingerprint, sources });
     }
-    let unit = |rank: u8, (age, paths): (i64, Vec<PathBuf>)| Unit { rank, age, place, paths, profiles: vec![profile.to_path_buf()], plain: true };
-    units.extend(older(groups).0.into_iter().map(|each| unit(OLD, each)));
-    let mut sessions: HashMap<String, Vec<(i64, Vec<PathBuf>)>> = HashMap::new();
+    found
+}
+
+/// The part of a version that cargo never builds twice beside each other: `1`, `0.7` or `0.0.3`.
+fn compatible(version: &str) -> String {
+    let parts: Vec<&str> = version.split(['.', '+', '-']).collect();
+    let used = parts.iter().position(|part| *part != "0").map_or(parts.len(), |at| at + 1);
+    parts[..used.min(parts.len())].join(".")
+}
+
+/// From a list of sources: the version of a downloaded crate, and whether clippy was the compiler.
+fn told_by(sources: &[PathBuf], package: &str) -> (Option<String>, bool) {
+    let (mut version, mut clippy) = (None, false);
+    for text in sources.iter().filter_map(|file| fs::read_to_string(file).ok()) {
+        clippy |= text.contains("env-dep:CLIPPY");
+        let own = format!("/{package}-");
+        version = version.or_else(|| {
+            text.split("/registry/src/").skip(1).find_map(|rest| {
+                let after = &rest[rest.find(&own)? + own.len()..];
+                let number = after.split('/').next()?;
+                number.starts_with(|c: char| c.is_ascii_digit()).then(|| compatible(number))
+            })
+        });
+    }
+    (version, clippy)
+}
+
+/// The name of a unit's fingerprint, such as `lib-serde` or `test-integration-test-x`, and what cargo wrote in it.
+fn fingerprint(folder: &Path) -> Option<(String, Value)> {
+    let file = entries(folder).map(|(_, path, _)| path).find(|path| path.extension().is_some_and(|end| end == "json"))?;
+    let said = read_json(&file)?;
+    Some((file.file_stem()?.to_str()?.to_string(), said))
+}
+
+/// Of each unit what it is: two with one answer are an older and a newer version of the same thing. Not in it is what,
+/// changed, makes the old one old: `deps`, `local`, `rustflags` and `rustc`. Without a fingerprint: no answer.
+fn kinds(units: &[Built]) -> Vec<Option<String>> {
+    let read: Vec<Option<(String, Value)>> = units.iter().map(|unit| fingerprint(&unit.fingerprint)).collect();
+    // By the hash that cargo keeps beside each fingerprint, and that those who depend on it carry.
+    let mut build_scripts: HashMap<String, String> = HashMap::new();
+    let mut found: Vec<Option<String>> = units
+        .iter()
+        .zip(&read)
+        .map(|(unit, read)| {
+            let (name, said) = read.as_ref()?;
+            if name.starts_with("run-build-script") {
+                return None;
+            }
+            let [target, profile, features, compile_kind, path] = ["target", "profile", "features", "compile_kind", "path"].map(|key| said.get(key));
+            let (version, clippy) = told_by(&unit.sources, &unit.package);
+            // A downloaded crate's path changes with each version, so the version says which are beside each other.
+            let source = version.unwrap_or_else(|| format!("at {}", path.unwrap_or(&Value::Null)));
+            let kind = format!("{} {name} {} {} {} {} {source} {clippy}", unit.package, target?, profile?, features?, compile_kind?);
+            if name.starts_with("build-script") {
+                if let Ok(hash) = fs::read_to_string(unit.fingerprint.join(name)) {
+                    build_scripts.insert(hash, kind.clone());
+                }
+            }
+            Some(kind)
+        })
+        .collect();
+    // A run of a build script says nothing of itself (all zero), only which build script it ran.
+    for ((unit, read), kind) in units.iter().zip(&read).zip(&mut found) {
+        let Some((name, said)) = read.as_ref().filter(|(name, _)| name.starts_with("run-build-script")) else { continue };
+        let script = said["deps"][0][3].as_u64().map(|hash| hash.to_le_bytes().iter().map(|byte| format!("{byte:02x}")).collect::<String>());
+        let script = script.and_then(|hash| build_scripts.get(&hash));
+        *kind = script.map(|script| format!("{} {name} {} run of {script}", unit.package, said["compile_kind"]));
+    }
+    found
+}
+
+/// The last time a unit was written: its files are one or two folders down.
+fn written(paths: &[PathBuf]) -> i64 {
+    fn down(path: &Path, depth: u8) -> i64 {
+        let own = modified(path);
+        if depth == 0 {
+            return own;
+        }
+        entries(path).map(|(_, each, _)| down(&each, depth - 1)).fold(own, i64::max)
+    }
+    paths.iter().map(|path| down(path, 2)).max().unwrap_or(0)
+}
+
+/// What can go of one profile: versions of units that a newer one stands beside, and `incremental`. `spare`: the
+/// newest `incremental` of a held copy's own comparison build goes only with the whole folder.
+fn versions(profile: &Path, place: usize, held: bool, spare: bool, units: &mut Vec<Unit>) {
+    let unit = |rank: u8, age: i64, paths: Vec<PathBuf>| Unit { rank, age, place, paths, profiles: vec![profile.to_path_buf()], plain: true };
+    let built = built_units(profile);
+    let mut groups: HashMap<String, Vec<(i64, Vec<PathBuf>)>> = HashMap::new();
+    for (kind, built) in kinds(&built).into_iter().zip(built) {
+        if let Some(kind) = kind {
+            groups.entry(kind).or_default().push((written(&built.paths), built.paths));
+        }
+    }
+    for mut versions in groups.into_values() {
+        versions.sort_by(|a, b| b.cmp(a));
+        // A worker goes back and forth between two states, so a young one stays too.
+        let old = versions.into_iter().skip(1).filter(|(changed, _)| (*changed as f64) < now() - HOUR);
+        units.extend(old.map(|(changed, paths)| unit(OLD, changed, paths)));
+    }
+    // Their names do not say which target of a crate they are of, so one counts as old only when a day has passed too.
+    let mut sessions: HashMap<String, Vec<(i64, PathBuf)>> = HashMap::new();
     for (name, path, _) in entries(&profile.join("incremental")) {
         let of = name.rsplit_once('-').map_or(name.as_str(), |(of, _)| of).to_string();
-        sessions.entry(of).or_default().push((newest(&path), vec![path]));
+        sessions.entry(of).or_default().push((newest(&path), path));
     }
-    let (old, newest) = older(sessions);
-    units.extend(old.into_iter().map(|each| unit(OLD, each)));
-    units.extend(newest.into_iter().map(|each| unit(if held { HELD } else { INCREMENTAL }, each)));
+    for mut of_one in sessions.into_values() {
+        of_one.sort_by(|a, b| b.cmp(a));
+        for (at, (changed, path)) in of_one.into_iter().enumerate() {
+            if at > 0 && (changed as f64) < now() - DAY {
+                units.push(unit(OLD, changed, vec![path]));
+            } else if !spare {
+                units.push(unit(if held { HELD } else { INCREMENTAL }, changed, vec![path]));
+            }
+        }
+    }
 }
 
 /// The last time anything was built in one of these.
@@ -479,7 +588,7 @@ fn built(profiles: &[PathBuf]) -> i64 {
 }
 
 /// What can go of one build folder, or of another folder that git ignores.
-fn units_of(folder: &Path, place: usize, held: bool, used: i64, units: &mut Vec<Unit>) {
+fn units_of(folder: &Path, place: usize, held: bool, spare: bool, used: i64, units: &mut Vec<Unit>) {
     let cache = folder.file_name().is_some_and(|name| name == "node_modules" || name == "__pycache__");
     if !folder.join("CACHEDIR.TAG").is_file() {
         if !held {
@@ -490,18 +599,20 @@ fn units_of(folder: &Path, place: usize, held: bool, used: i64, units: &mut Vec<
     let (mut profiles, mut own) = (Vec::new(), Vec::new());
     inside_build(folder, 2, &mut profiles, &mut own);
     for profile in &profiles {
-        versions(profile, place, held, units);
+        versions(profile, place, held, spare, units);
     }
     let last = built(&profiles);
     for each in own {
         let (mut inner, mut deeper) = (Vec::new(), Vec::new());
         inside_build(&each, 2, &mut inner, &mut deeper);
         let changed = built(&inner).max(modified(&each));
-        // A build folder of its own beside one that was used since, such as one of a comparison: an old version of it.
-        if changed < last && (changed as f64) < now() - HOUR {
-            units.push(Unit { rank: OLD, age: changed, place, paths: vec![each.clone()], profiles: inner, plain: false });
+        // A build folder of its own, such as one of a comparison. In a held copy it may be the "before" that runs hours
+        // later, so it goes last. In a free one, beside a folder that was used since, it is an old version of that.
+        let goes = if held { (changed as f64) < now() - DAY } else { changed < last && (changed as f64) < now() - HOUR };
+        if goes {
+            units.push(Unit { rank: if held { HELD } else { OLD }, age: changed, place, paths: vec![each.clone()], profiles: inner, plain: false });
         }
-        units_of(&each, place, held, used, units);
+        units_of(&each, place, held, held, used, units);
     }
     if !held {
         units.push(Unit { rank: WHOLE, age: used.max(last), place, paths: vec![folder.to_path_buf()], profiles, plain: false });
@@ -553,7 +664,7 @@ fn collect(caller: &Caller, projects: &[Project], places: &[Place]) -> Vec<Unit>
                 continue;
             }
             if path.is_dir() && !path.is_symlink() {
-                units_of(&path, at, held, used, &mut units);
+                units_of(&path, at, held, false, used, &mut units);
             // A small file frees little, and may be one that someone wrote, such as settings.
             } else if !held && fs::symlink_metadata(&path).is_ok_and(|about| about.len() >= SMALL) {
                 units.push(Unit { rank: WHOLE, age: used, place: at, paths: vec![path], profiles: Vec::new(), plain: false });
@@ -616,7 +727,7 @@ fn leftovers(projects: &[Project], running: &Running) {
     if !ours(&folder) {
         return;
     }
-    let day_old = |path: &Path| (newest(path) as f64) < now() - 24.0 * HOUR;
+    let day_old = |path: &Path| (newest(path) as f64) < now() - DAY;
     for (name, path, _) in entries(&folder) {
         let Some((key, of)) = name.split_once('-') else { continue };
         let Some(project) = projects.iter().find(|project| tmp::key(&project.slots) == key) else {
