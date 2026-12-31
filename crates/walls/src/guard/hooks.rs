@@ -75,8 +75,8 @@ fn keep_off_the_screen(file: &Path) -> Done {
     Some(())
 }
 
-fn hook() -> Value {
-    Value::object([("type", Value::text("command")), ("command", Value::text(GUARD)), ("timeout", Value::Int("10".into()))])
+fn hook(line: &str) -> Value {
+    Value::object([("type", Value::text("command")), ("command", Value::text(line)), ("timeout", Value::Int("10".into()))])
 }
 
 /// The hooks of one group, where it is a group.
@@ -106,21 +106,85 @@ pub fn link_t3(home: &Path, settings: &Path) -> std::io::Result<bool> {
     }
 }
 
-/// Codex and Antigravity ask the same guard. Codex asks the user to trust a hook once, by its text and place: so the text never changes and it is never moved.
-fn guard_the_others(codex: &Path) -> Done {
+/// A path as one word of a shell, quoted only where it needs it.
+fn word(path: &str) -> String {
+    if path.chars().all(|c| c.is_alphanumeric() || !c.is_ascii() || "/._-+,:@%=~".contains(c)) {
+        path.into()
+    } else {
+        format!("'{}'", path.replace('\'', "'\\''"))
+    }
+}
+
+/// The program of a guard line that names a whole path: the line is that path and `harness guard`, and nothing else.
+fn whole_path(line: &str) -> Option<PathBuf> {
+    let said = line.strip_suffix(" harness guard")?;
+    let path = said.strip_prefix('\'').and_then(|said| said.strip_suffix('\'')).map_or_else(|| said.into(), |quoted| quoted.replace("'\\''", "'"));
+    (word(&path) == said && path.starts_with('/') && path.ends_with("/agent")).then(|| path.into())
+}
+
+fn command(hook: &Value) -> Option<&str> {
+    hook.get("command").and_then(Value::str).and_then(|line| std::str::from_utf8(line).ok())
+}
+
+/// A guard hook of ours, with the bare line or a whole path.
+fn guards(hook: &Value) -> bool {
+    command(hook).is_some_and(|line| line == GUARD || whole_path(line).is_some())
+}
+
+/// How well a line of ours works here, nothing for one that does not. The bare one works where `agent` on PATH is this
+/// program (`found`), or where it is the line to have; a whole path where it leads to this program.
+fn rank(held: &str, found: bool, line: &str) -> u8 {
+    let this = std::env::current_exe().and_then(fs::canonicalize).ok();
+    match whole_path(held) {
+        Some(path) if this.is_some() && fs::canonicalize(&path).ok() == this => 2 - u8::from(found),
+        Some(_) => 0,
+        None if held != GUARD => 0,
+        None if found => 2,
+        None => u8::from(line == GUARD),
+    }
+}
+
+/// The one line to have, where these hooks are there: one of ours that works stays as it is, else it is `line`.
+fn kept<'a>(hooks: impl DoubleEndedIterator<Item = &'a Value>, found: bool, line: &str) -> String {
+    let held = hooks.filter_map(command).map(|held| (rank(held, found, line), held)).filter(|(rank, _)| *rank > 0);
+    // The first of the best.
+    held.rev().max_by_key(|(rank, _)| *rank).map_or(line, |(_, held)| held).to_string()
+}
+
+/// The hooks of all these groups.
+fn all(groups: &[Value]) -> impl DoubleEndedIterator<Item = &Value> {
+    groups.iter().filter_map(inside).flatten()
+}
+
+/// Codex and Antigravity ask the same guard. Codex asks the user to trust a hook once, by its text and place: so nothing
+/// is taken from its list, and where a hook of ours works for all tools, nothing changes. `line` is the one to have.
+fn guard_the_others(codex: &Path, found: bool, line: &str) -> Done {
     if codex.is_dir() {
         let file = codex.join("hooks.json");
         let mut settings = read(&file)?;
         let mut hooks = settings.get("hooks").cloned().unwrap_or(Value::Obj(Vec::new()));
         let Value::Obj(_) = hooks else { return strange(&file) };
         let Value::Arr(mut groups) = hooks.get("PreToolUse").cloned().unwrap_or(Value::Arr(Vec::new())) else { return strange(&file) };
-        let mut there = false;
-        for group in &groups {
-            let Some(held) = inside(group) else { return strange(&file) };
-            there |= held.iter().any(|each| each.get("command").and_then(Value::str) == Some(GUARD.as_bytes()));
+        if groups.iter().any(|group| inside(group).is_none()) {
+            return strange(&file);
         }
-        if !there {
-            groups.push(Value::object([("hooks", Value::Arr(vec![hook()]))]));
+        // One that is for some tools only guards too little, and is left as it is.
+        let wide = |group: &Value| matches!(group.get("matcher").and_then(Value::str), None | Some(b"" | b"*" | b".*"));
+        let works = groups.iter().filter(|group| wide(group)).filter_map(inside).flatten().filter_map(command).any(|held| rank(held, found, line) > 0);
+        if !works {
+            // The first of ours gets the right line, where it is. None there: one more at the end.
+            let mut placed = false;
+            for group in groups.iter_mut().filter(|group| wide(group)) {
+                let Some(Value::Arr(mut list)) = group.get("hooks").cloned() else { continue };
+                if let Some(first) = list.iter_mut().find(|each| !placed && guards(each)) {
+                    first.set("command", Value::text(line));
+                    placed = true;
+                    group.set("hooks", Value::Arr(list));
+                }
+            }
+            if !placed {
+                groups.push(Value::object([("hooks", Value::Arr(vec![hook(line)]))]));
+            }
             hooks.set("PreToolUse", Value::Arr(groups));
             settings.set("hooks", hooks);
             write(&file, &settings)?;
@@ -131,7 +195,11 @@ fn guard_the_others(codex: &Path) -> Done {
     if google.is_dir() {
         let file = google.join("hooks.json");
         let mut settings = read(&file)?;
-        let group = Value::object([("matcher", Value::text(".*")), ("hooks", Value::Arr(vec![hook()]))]);
+        let held = match settings.get("agent-harness").and_then(|held| held.get("PreToolUse")) {
+            Some(Value::Arr(groups)) => groups.as_slice(),
+            _ => &[],
+        };
+        let group = Value::object([("matcher", Value::text(".*")), ("hooks", Value::Arr(vec![hook(&kept(all(held), found, line))]))]);
         let ours = Value::object([("PreToolUse", Value::Arr(vec![group]))]);
         if !settings.get("agent-harness").is_some_and(|held| held.same(&ours)) {
             settings.set("agent-harness", ours);
@@ -156,13 +224,20 @@ fn ours(command: &[u8]) -> bool {
         || text.match_indices("agent harness ").any(|(at, found)| !text[..at].chars().next_back().is_some_and(part) && text[at + found.len()..].chars().next().is_some_and(part))
 }
 
-fn claude(command: &str) -> Done {
+fn claude(line: &str) -> Done {
     let file = guard::home().join(".claude/settings.json");
     if !file.parent().is_some_and(Path::is_dir) {
         return Some(());
     }
     let mut settings = read(&file)?;
+    let was = settings.clone();
     add(&mut settings, &json::parse(SETTINGS.as_bytes()).expect("written above"));
+    // Every tool: a paused worker ends at any.
+    let wanted = [("PreToolUse", line), ("SessionStart", NO_SCREEN)].map(|(event, line)| {
+        let entry = Value::object([("type", Value::text("command")), ("command", Value::text(line)), ("timeout", Value::Int("10".into()))]);
+        (event, Value::object([("hooks", Value::Arr(vec![entry]))]))
+    });
+    let mut there = Vec::new();
     let mut hooks = Value::Obj(Vec::new());
     match settings.get("hooks") {
         Some(Value::Obj(events)) => {
@@ -171,17 +246,22 @@ fn claude(command: &str) -> Done {
                 let mut kept = Vec::new();
                 for group in groups {
                     let Some(held) = inside(group) else { return strange(&file) };
-                    let mut old = false;
-                    for each in held {
-                        let Value::Obj(_) = each else { return strange(&file) };
-                        match each.get("command") {
-                            Some(Value::Str(line)) => old |= ours(line),
-                            None => {}
-                            _ => return strange(&file),
-                        }
+                    if held.iter().any(|each| !matches!(each, Value::Obj(_)) || !matches!(each.get("command"), None | Some(Value::Str(_)))) {
+                        return strange(&file);
                     }
-                    if !old {
+                    let theirs: Vec<Value> = held.iter().filter(|each| !guards(each) && !command(each).is_some_and(|held| ours(held.as_bytes()))).cloned().collect();
+                    // Only ours goes: what the user put beside it stays, with the group's matcher.
+                    let exact = wanted.iter().find(|(name, ours)| event.as_slice() == name.as_bytes() && group.same(ours) && !there.contains(name));
+                    if let Some((name, _)) = exact {
+                        // Where it is, so the file stays as it is when nothing else is to do.
+                        there.push(*name);
                         kept.push(group.clone());
+                    } else if theirs.len() == held.len() {
+                        kept.push(group.clone());
+                    } else if !theirs.is_empty() {
+                        let mut group = group.clone();
+                        group.set("hooks", Value::Arr(theirs));
+                        kept.push(group);
                     }
                 }
                 if let (false, Value::Obj(pairs)) = (kept.is_empty(), &mut hooks) {
@@ -192,17 +272,18 @@ fn claude(command: &str) -> Done {
         None => {}
         _ => return strange(&file),
     }
-    // Every tool: a paused worker ends at any.
-    for (event, line) in [("PreToolUse", format!("{command} harness guard")), ("SessionStart", NO_SCREEN.to_string())] {
-        let entry = Value::object([("type", Value::text("command")), ("command", Value::text(line)), ("timeout", Value::Int("10".into()))]);
+    for (event, ours) in wanted.into_iter().filter(|(event, _)| !there.contains(event)) {
         let mut groups = match hooks.get(event) {
             Some(Value::Arr(groups)) => groups.clone(),
             _ => Vec::new(),
         };
-        groups.push(Value::object([("hooks", Value::Arr(vec![entry]))]));
+        groups.push(ours);
         hooks.set(event, Value::Arr(groups));
     }
     settings.set("hooks", hooks);
+    if settings.same(&was) {
+        return Some(());
+    }
     write(&file, &settings)
 }
 
@@ -270,7 +351,7 @@ fn skills(harness: &Path) -> Done {
 
 /// The rules in the file that an app reads for all projects, between two marks, beside what the user wrote there.
 /// A link is someone else's to write.
-fn rules(file: &Path) -> Done {
+fn rules(file: &Path, named: Option<&str>) -> Done {
     const BEGIN: &str = "<!-- agent-harness:begin -->";
     const END: &str = "<!-- agent-harness:end -->";
     let old = match fs::symlink_metadata(file) {
@@ -279,7 +360,8 @@ fn rules(file: &Path) -> Done {
         Err(why) if why.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(why) => return told(file, Err(why)),
     };
-    let block = format!("{BEGIN}\n{}\n{END}\n", RULES.trim());
+    let whole = named.map_or_else(String::new, |program| format!("\n- PATH does not find `agent` here: write `{program}` for it."));
+    let block = format!("{BEGIN}\n{}{whole}\n{END}\n", RULES.trim());
     let new = match old.split_once(BEGIN).and_then(|(head, tail)| Some((head, tail.split_once(END)?.1))) {
         Some((head, rest)) => {
             let gap = if head.trim().is_empty() { "" } else { "\n\n" };
@@ -294,17 +376,27 @@ fn rules(file: &Path) -> Done {
     put(file, &new)
 }
 
-/// Set up the apps. What others put there stays, and what an older version put there goes.
-pub fn install(command: &str) -> i32 {
+/// Set up the apps. What others put there stays, and what an older version put there goes. `command` is "agent", or for
+/// `here` the path of the program; `found`: `agent` on PATH is this program. Where it is not, `here` names the path in all
+/// apps and their rules.
+pub fn install(command: &str, found: bool) -> i32 {
+    let here = command != "agent";
+    let claudes = if here { format!("{} harness guard", word(command)) } else { GUARD.into() };
+    let whole = here && !found;
+    let line = if whole { claudes.clone() } else { GUARD.into() };
+    let named = whole.then(|| word(command));
+    let named = named.as_deref();
     let codex = std::env::var_os("CODEX_HOME").filter(|at| !at.is_empty()).map_or_else(|| guard::home().join(".codex"), PathBuf::from);
-    // In this order: an app gets its hooks where its folder is, and the skills make those of Claude and Gemini.
+    // In this order: an app gets its hooks where its folder is, and the skills make those of Claude and Gemini. Codex's
+    // is made for its rules below, so it is there first: one setup is all that a cloud machine gets.
     let done = [
         skills(&folder()),
-        keep_off_the_screen(&codex.join("config.toml")).and_then(|()| guard_the_others(&codex)),
-        claude(command),
-        rules(&guard::home().join(".claude/CLAUDE.md")),
-        rules(&guard::home().join(".gemini/GEMINI.md")),
-        rules(&codex.join("AGENTS.md")),
+        told(&codex, fs::create_dir_all(&codex)),
+        keep_off_the_screen(&codex.join("config.toml")).and_then(|()| guard_the_others(&codex, found, &line)),
+        claude(&claudes),
+        rules(&guard::home().join(".claude/CLAUDE.md"), named),
+        rules(&guard::home().join(".gemini/GEMINI.md"), named),
+        rules(&codex.join("AGENTS.md"), named),
     ];
     i32::from(done.contains(&None))
 }

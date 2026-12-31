@@ -165,6 +165,20 @@ class Problems(TaskCase):
         self.env.update(AGENT_ROOM="door", AGENT_ROOM_PATHS="/nowhere:/nowhere")  # Inside a room, another cannot be tried, and there is no need.
         self.assertNotIn("agent task reported", self.task(who="lead"))
 
+    def test_a_throwaway_computer_is_not_warned_of_its_screen(self):
+        self.state.unlink()
+        boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+        self.write(f"cache/agent-harness-walls/{os.stat('/proc/self/ns/user').st_ino}", f"{boot} no\n", self.home)
+        self.env.update(DISPLAY=":0")
+        note, worked = (self.home / f".local/state/agent-harness/{name}" for name in ("throwaway", "walls-worked"))
+        self.write(str(note.relative_to(self.home)), "", self.home)  # As cloud-setup.sh leaves it.
+        self.assertNotIn("No walls", self.task(who="lead"))
+        note.unlink()
+        self.assertIn("No walls", self.task(who="lead"))
+        self.write(str(note.relative_to(self.home)), "", self.home)
+        self.write(str(worked.relative_to(self.home)), "", self.home)  # Walls that were there and are gone.
+        self.assertIn("No walls", self.task(who="lead"))
+
     def test_a_codex_that_asks_is_told_apart_and_once(self):
         self.codex(trusted=True)
         note = self.home / "cache/agent-harness/codex-asks"

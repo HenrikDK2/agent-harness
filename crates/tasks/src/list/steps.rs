@@ -158,7 +158,7 @@ pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result
         };
         let waiting = if more > 0 { format!("\n     {more} more wait for a free place.") } else { String::new() };
         let lead = if repo.config().workers > 6 {
-            "\n     Start them yourself. A large system without small tasks? Then let a lead split it: an agent that adds the tasks and ends. None stays to pass messages on, as that can cost more than the work, and two agents never start workers from the same list."
+            "\n     Start them yourself. A large system without small tasks? Then let a lead split it: an agent whose message says to add the tasks with `agent task add` and end. None stays to pass messages on, as that can cost more than the work, and two agents never start workers from the same list."
         } else {
             ""
         };

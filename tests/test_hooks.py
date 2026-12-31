@@ -125,11 +125,13 @@ class Hooks(unittest.TestCase):
             ".gemini/config/hooks.json": text(GEMINI_HOOKS),
             ".codex/AGENTS.md": RULES,
         }
+        # One run is enough: Codex has its hook from the first one, as a cloud machine sets up only once.
         self.install()
-        self.assertEqual(self.there(), want)
+        first = self.there()
+        self.assertEqual({name: first[name] for name in want}, want)
+        self.assertEqual(set(first) - set(want), {".codex/hooks.json", ".codex/config.toml"})
         run = subprocess.run([AGENT, "harness", "doctor"], env=self.env, cwd=self.home, capture_output=True, text=True)
         self.assertIn("AGENTS.md:    ok", run.stdout, run.stderr)
-        # Codex has a folder now, so the second run gives it its hook, as it did before the program.
         self.install()
         codex = self.there()
         codex.pop(".local/state/agent-harness/walls-worked", None)  # The doctor above may have found walls here, and keeps that.
@@ -139,6 +141,7 @@ class Hooks(unittest.TestCase):
         again = self.there()
         again.pop(".local/state/agent-harness/walls-worked", None)
         self.assertEqual(again, codex)
+        self.assertEqual({name: codex[name] for name in first}, first)
 
     def test_what_the_user_has_survives(self):
         def write(name, what):
@@ -193,7 +196,8 @@ class Hooks(unittest.TestCase):
         old = lambda command: {"hooks": [{"type": "command", "command": command}]}
         file.write_text(json.dumps({"model": "x", "hooks": {"Stop": [mine, old("agent harness said || exit 0")], "SessionStart": [old("agent harness sync")]}}))
         self.install()
-        self.assertEqual(os.listdir(self.home / ".codex"), ["AGENTS.md"])  # The rules, and no hooks for an app that is not there.
+        # Its rules make Codex's folder, so its hook is there from the first run on.
+        self.assertEqual(sorted(os.listdir(self.home / ".codex")), ["AGENTS.md", "config.toml", "hooks.json"])
         self.install()
         now = json.loads(file.read_text())
         self.assertEqual((now["model"], now["hooks"]["Stop"]), ("x", [mine]))

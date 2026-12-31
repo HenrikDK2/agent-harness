@@ -87,9 +87,14 @@ pub fn walls() -> bool {
     can
 }
 
-/// Unlike the note above, kept for good: this computer made the room once.
+/// A note of the harness that is kept for good.
+fn kept(name: &str) -> PathBuf {
+    PathBuf::from(set("HOME").unwrap_or_else(|| "/".into())).join(".local/state/agent-harness").join(name)
+}
+
+/// Unlike the note above: this computer made the room once.
 fn worked_file() -> PathBuf {
-    PathBuf::from(set("HOME").unwrap_or_else(|| "/".into())).join(".local/state/agent-harness/walls-worked")
+    kept("walls-worked")
 }
 
 fn remember() {
@@ -109,9 +114,10 @@ fn screen() -> bool {
 }
 
 /// Missing walls are worth a warning where they worked before, or where there is a screen to protect. A cloud's container
-/// that never had them has neither, and nobody can repair it there.
+/// that never had them has neither, and nobody can repair it there. A virtual screen of a machine that is thrown away is
+/// none of the user's: cloud-setup.sh notes such a machine as `throwaway`. That note silences this warning and nothing else.
 pub fn walls_missed() -> bool {
-    !walls() && (worked_file().exists() || screen())
+    !walls() && (worked_file().exists() || !kept("throwaway").exists() && screen())
 }
 
 fn can_now() -> bool {

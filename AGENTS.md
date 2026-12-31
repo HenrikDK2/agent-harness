@@ -1,5 +1,5 @@
 # Rules
-- `.agent.toml` or many agents: run `agent task` first, obey it.
+- `.agent.toml`, many agents: `agent task` first, obey; no app helpers instead.
 - Inspect in parallel once (400 lines / 8,000 bytes): `agent files [PATH]`, `find REGEX [PATH]`, `outline FILE`, `read FILE:A-B`.
 - Finish: quick builds only, test your change, `agent harness check DIR` (fix), diff, tidy.
 - NEVER run `grep`, `rg`, `cat`, `head`, `tail` (except `-f`), `sed -n` or Python `open`/`os.walk`/`glob`/`inspect.getsource`.
