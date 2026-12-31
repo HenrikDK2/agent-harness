@@ -454,7 +454,7 @@ fn head_branch(head: &Path) -> Option<String> {
 }
 
 /// The files that fit a pattern of names, each with at most one `*`.
-pub(super) fn matching(folder: &Path, pattern: &str) -> Vec<PathBuf> {
+pub(crate) fn matching(folder: &Path, pattern: &str) -> Vec<PathBuf> {
     let (first, rest) = pattern.split_once('/').map_or((pattern, None), |(first, rest)| (first, Some(rest)));
     let here: Vec<PathBuf> = match first.split_once('*') {
         None => Some(folder.join(first)).filter(|file| file.exists()).into_iter().collect(),

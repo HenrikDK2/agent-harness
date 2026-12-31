@@ -152,6 +152,7 @@ pub fn builder_stopped(caller: &Caller, home: &Path, log: &Path) -> io::Result<(
 /// At the end of a try: what this worker wrote beside its commands. Said to it, and noted when it was more than a line.
 pub fn talked(repo: &Repo, task: &Value) {
     let caller = repo.caller;
+    crate::spent::note(caller);
     let began = task.list("tries").last().map(|last| last.num("at"));
     // A file of another shape, or none. Nothing is guessed, and no task fails for it.
     let Some(text) = began.and_then(|began| spent(repo::notes(caller).first()?, began).ok()) else { return };

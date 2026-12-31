@@ -10,6 +10,7 @@ use std::process::{Child, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
 
+use super::spent;
 use super::climb;
 use super::repo::{ascii, me, now, Fields, Repo};
 use super::{report, stop, Caller, Result};
@@ -326,6 +327,24 @@ pub fn main(caller: &Caller, words: &[String]) -> i32 {
             let or = |text: String, other: &str| if text.is_empty() { other.into() } else { text };
             let next = if switched_off(caller).is_empty() { or(best(caller, &known, &[]), "any") } else { instead(caller, &[]) };
             caller.say(format!("Use {next}. Left of the week: {}", or(told(&known), "unknown")));
+            if spent::concerns(caller) {
+                let lines = spent::largest(caller, 3, false);
+                if !lines.is_empty() {
+                    caller.say(format!("Largest waste:\n{}", lines.join("\n")));
+                }
+            }
+            0
+        }
+        ["waste"] => {
+            caller.say(spent::largest(caller, 20, false).join("\n"));
+            0
+        }
+        ["waste", "release"] => {
+            caller.say(spent::largest(caller, 3, true).join("\n"));
+            0
+        }
+        ["starts"] => {
+            caller.say(spent::starts().to_string());
             0
         }
         [how @ ("off" | "on"), name] => report(caller, switch(caller, how == "off", name)),

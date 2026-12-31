@@ -36,6 +36,7 @@ FEATURES = {
     "a scout of the harness's own, the user's kept": ALL_THREE("Each.test_a_scout_of_the_users_stays"),
     "the strongest model is not taken for a helper": ALL_THREE("Each.test_no_helper_on_the_strongest"),
     "paused workers stop": ALL_THREE("Paused.test_each_is_stopped"),
+    "each role has a profile, and its waste is found": ALL_THREE("Waste.test_each_app_is_measured_and_judged"),
     "kept off main by git, in T3 Code or not": ALL_THREE("Main.test_no_agent_moves_main_by_itself"),
     "a scout only looks, and not for ever": {**ALL_THREE("Each.test_a_scout_only_looks"), "Google": "no: agy's hook does not say which type of helper calls"},
     "a slim worker entry in T3 Code": {**ALL_THREE("Slim.test_each_that_can_gets_one"), "Google": "no: T3 Code's entry for agy takes no arguments and no variables"},
@@ -212,6 +213,73 @@ class Main(TaskCase):
                     self.env.pop(name, None)
                 self.env[marks[app]] = "1"
                 self.assertIn("Not allowed: agents change main", self.call(["git", "update-ref", "refs/heads/main", "side"], None, None, None))
+
+
+class Waste(Each):
+    """What each role carries is measured from the files of its own app, and the largest waste is told."""
+
+    def session(self, app, key, command):
+        """One session of 45 calls of the model, with a tool that it never uses, in the form of the app."""
+        lines = []
+        if app == "Claude":
+            lines.append({"type": "attachment", "attachment": {"type": "prompt_snapshot", "tools": [{"name": "Bash"}, {"name": "Skill", "about": "x" * 4000}]}})
+            for round in range(45):
+                call = [{"type": "tool_use", "name": "Bash", "input": {"command": command}}] if not round else []
+                usage = {"input_tokens": 1000, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 29000}
+                lines += [{"type": "assistant", "message": {"id": f"m{round}", "model": "claude-sonnet-9", "usage": usage, "content": call}}] * 2
+            file = f".claude/projects/p/{key}.jsonl"
+        elif app == "Codex":
+            lines.append({"type": "turn_context", "payload": {"model": "gpt-9-sol"}})
+            lines.append({"type": "response_item", "payload": {"type": "additional_tools", "tools": [{"name": "functions"}, {"name": "clock", "about": "x" * 4000}]}})
+            lines.append({"type": "response_item", "payload": {"type": "custom_tool_call", "name": "exec", "input": command}})
+            for round in range(45):
+                info = {"last_token_usage": {"input_tokens": 30000, "cached_input_tokens": 29000}, "total_token_usage": {"total_tokens": round}}
+                lines += [{"type": "event_msg", "payload": {"type": "token_count", "info": info}}] * 2
+            file = f".codex/sessions/2026/01/01/rollout-{key}.jsonl"
+        else:
+            lines = [{"type": "PLANNER_RESPONSE", "content": "SECRET", "tool_calls": [{"name": "run_command", "args": {"CommandLine": command}}]}] * 130
+            file = f".gemini/antigravity/brain/{key}/.system_generated/logs/transcript.jsonl"
+        self.write(file, "".join(json.dumps(line, separators=(",", ":")) + "\n" for line in lines))
+
+    def waste(self, *words, **env):
+        done = subprocess.run([AGENT, "usage", "waste", *words], env={**self.env, **env}, cwd=self.home, capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        return done.stdout
+
+    def test_each_app_is_measured_and_judged(self):
+        for app in PROVIDERS:
+            for number in range(5):
+                self.session(app, f"{app}-secret-{number}", "agent task pass 1")
+        said = self.waste()
+        for name, unused in (("Claude judge", "Skill"), ("Codex judge", "clock")):
+            self.assertIn(f"{name}: carries {unused}, unused in 5 sessions", said)
+        self.assertIn("Claude judge: starts with 30k, budget 18k", said)
+        self.assertIn("Google judge: takes 130 rounds, budget 60", said)  # Its files hold no count of tokens.
+        self.assertIn("full + ", said)
+        state = (self.home / ".local/state/agent-harness/carried.json").read_text()
+        self.assertNotIn("SECRET", state)
+        self.assertNotIn("agent task", state)
+        self.assertEqual(self.waste(), said)  # Nothing is read twice.
+
+    def test_a_release_tells_the_change_since_the_last(self):
+        for number in range(3):
+            self.session("Claude", f"a-{number}", "agent task done 1 x")
+        self.assertNotIn("release", self.waste("release"))
+        self.assertIn("as at the last release", self.waste("release"))
+
+    def test_the_users_other_projects_hear_nothing(self):
+        for number in range(3):
+            self.session("Claude", f"a-{number}", "agent task done 1 x")
+        self.write(".local/state/agent-harness/usage.json", "{}")
+        for env, shown in (({}, True), ({"CLAUDECODE": "1"}, False)):
+            done = subprocess.run([AGENT, "usage"], env={**{name: value for name, value in self.env.items() if name not in ("CLAUDECODE", "CODEX_THREAD_ID", "ANTIGRAVITY_CONVERSATION_ID")}, **env, "PATH": "/nowhere"},
+                                  cwd=self.home, capture_output=True, text=True, timeout=60)
+            self.assertEqual("Largest waste:" in done.stdout, shown, done.stdout + done.stderr)
+            self.assertLessEqual(len(done.stdout.partition("Largest waste:")[2].strip().splitlines()), 3)
+
+    def test_every_role_has_what_it_starts_with(self):
+        done = subprocess.run([AGENT, "usage", "starts"], env=self.env, cwd=self.home, capture_output=True, text=True, timeout=30)
+        self.assertEqual(len(json.loads(done.stdout)), 5 * len(PROVIDERS), done.stdout + done.stderr)
 
 
 class Slim(TaskCase):

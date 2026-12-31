@@ -3,7 +3,7 @@
 //! and Claude's changed only once, where it still holds the words of an earlier version that kept workers from sending
 //! scouts. Google's entry has nothing that could say less. The settings can hold secrets, so nothing of them is printed or noted.
 
-use agent_base::provider::{Provider, ALL};
+use agent_base::provider::{Provider, ALL, Role};
 use serde_json::{json, Map, Value};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
@@ -12,16 +12,14 @@ use std::path::{Path, PathBuf};
 
 use super::Caller;
 
-const ARGS: &str = "--disallowedTools=AskUserQuestion,ScheduleWakeup,ReportFindings,ListAgents,Skill --disable-slash-commands";
 const NO_SCOUTS: &str = "--disallowedTools=Agent,AskUserQuestion,";
 const SCOUTS: &str = "--disallowedTools=AskUserQuestion,";
 const LESS: [&str; 2] = ["CLAUDE_CODE_DISABLE_AUTO_MEMORY", "CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS"];
-/// What Codex's workers never use. `hooks` (the guard), `multi_agent` (scouts) and `view_image` stay on.
-const CODEX_ARGS: &str = "--disable apps --disable plugins --disable image_generation --disable browser_use --disable browser_use_external --disable in_app_browser --disable computer_use --disable goals --disable tool_suggest --disable skill_mcp_dependency_install --disable workspace_dependencies";
 
 /// What the workers' entry of one app says less with.
 struct Less {
-    args: &'static str,
+    /// From the worker's profile. For Codex `hooks` (the guard), `multi_agent` (scouts) and `view_image` stay on.
+    args: String,
     /// Variables set to 1.
     env: &'static [&'static str],
     /// The start of an option of the user's own that would be lost to ours.
@@ -29,9 +27,10 @@ struct Less {
 }
 
 fn less(app: Provider) -> Option<Less> {
+    let drops = app.profile(Role::Worker).drops;
     match app {
-        Provider::Claude => Some(Less { args: ARGS, env: &LESS, lost: "--disallowed" }),
-        Provider::Codex => Some(Less { args: CODEX_ARGS, env: &[], lost: "--enable" }),
+        Provider::Claude => Some(Less { args: format!("--disallowedTools={} --disable-slash-commands", drops.join(",")), env: &LESS, lost: "--disallowed" }),
+        Provider::Codex => Some(Less { args: drops.iter().map(|feature| format!("--disable {feature}")).collect::<Vec<_>>().join(" "), env: &[], lost: "--enable" }),
         Provider::Google => None,
     }
 }
@@ -91,7 +90,7 @@ fn entry(usual: &Value, app: Provider) -> Option<Value> {
     if own.split_whitespace().any(|word| word == "--" || word.starts_with(less.lost)) {
         return None;
     }
-    let args = if own.is_empty() { less.args.to_string() } else { format!("{own} {}", less.args) };
+    let args = if own.is_empty() { less.args } else { format!("{own} {}", less.args) };
     config.insert("launchArgs".into(), args.into());
     Some(json!({"driver": app.instance(), "displayName": format!("{} worker", app.name()), "enabled": true, "usageAccess": "allowed", "environment": environment, "config": config}))
 }
