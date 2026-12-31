@@ -221,7 +221,8 @@ pub fn brief(repo: &Repo, book: &Value, task: &Value) -> Result<String> {
     lines.extend(live.iter().map(|each| {
         format!("{each}. The proof has them.\n   Name each: agent task done {key} \"WHAT CHANGED\" FILE...   Others changed some there too: --others.")
     }));
-    lines.push(format!("   Scratch only in {}. Never copy the project or its builds.", text(&repo.scratch(task.text("slot")))));
+    let kept = crate::kept::hand_out(repo, task.id());
+    lines.push(format!("   Scratch only in {}, files to keep in {}/. Never copy the project or its builds.", text(&repo.scratch(task.text("slot"))), text(&kept)));
     // Speed is shown by the whole, before and after. An optimized build or all tests of a long project the guard refuses.
     let tested = if how.name == "speed" { "Measure the whole once before and once after, between them only what you changed," } else { "Test only what you changed," };
     lines.push(format!("   {tested} quick builds; nothing that keeps others from building."));

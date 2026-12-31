@@ -155,6 +155,8 @@ struct Scan {
     words: Vec<Word>,
     word: Vec<Word>,
     redirected: String,
+    /// What output is sent to, with the number of its command.
+    outputs: Vec<(usize, Word)>,
     ends: Vec<(String, bool)>,
     /// The `case` statements that are open within this bracket: whether a pattern of each comes next.
     cases: Vec<bool>,
@@ -176,6 +178,8 @@ impl Scan {
         if matches!(self.redirected.trim_start_matches(|c: char| c.is_ascii_digit()), "<<" | "<<-") {
             let expands = said.as_ref() == Some(&raw);
             self.ends.push((said.unwrap_or_else(|| raw.trim_matches(['\\', '\'', '"']).to_string()), expands));
+        } else if self.redirected.contains('>') && !(self.redirected.ends_with('&') && raw.bytes().all(|c| c.is_ascii_digit() || c == b'-')) {
+            self.outputs.push((self.found.len(), (raw, said)));
         }
         self.redirected.clear();
     }
@@ -202,6 +206,12 @@ impl Scan {
 /// Every command in a shell script, also the nested ones, and whether the script is nothing but plain words joined by
 /// `&&`, `||`, `;`, `|`.
 pub fn commands(script: &str, depth: usize) -> Result<(Vec<Vec<Word>>, bool), Fault> {
+    commands_and_outputs(script, depth).map(|(found, plain, _)| (found, plain))
+}
+
+/// What a script's commands are, whether it is plain, and what each command sends its output to.
+#[allow(clippy::type_complexity)]
+pub fn commands_and_outputs(script: &str, depth: usize) -> Result<(Vec<Vec<Word>>, bool, Vec<(usize, Word)>), Fault> {
     if depth > DEEPEST {
         return Err("RecursionError");
     }
@@ -297,7 +307,7 @@ pub fn commands(script: &str, depth: usize) -> Result<(Vec<Vec<Word>>, bool), Fa
     scan.end_command();
     let simple = |each: &Vec<Word>| !KEYWORDS.contains(&each[0].1.as_deref().unwrap_or("")) && !assigns(&each[0].0) && each.iter().all(|word| word.1.is_some());
     let plain = plain && scan.found.iter().all(simple);
-    Ok((scan.found, plain))
+    Ok((scan.found, plain, scan.outputs))
 }
 
 /// `name=`, `name+=` or `name[..]=` at the start.

@@ -22,7 +22,7 @@ use std::sync::atomic::{AtomicI32, Ordering};
 
 use crate::repo::Repo;
 use crate::refactor;
-use crate::{add, builder, control, done, give_back, judge, open, problems, proof, real, repo, screen, setup, show, start, usage, wishes, wrap};
+use crate::{add, builder, control, done, give_back, judge, kept, open, problems, proof, real, repo, screen, setup, show, start, usage, wishes, wrap};
 
 pub const USAGE: &str = r#"agent task                                 what to do now. Always start here
 agent task add "WISH" ["WISH"...] --as KIND [--brief "MORE"] [--photo URL | --like PICTURE] [--proof "CMD"] [--before ID] [--steps] [--top] [--new] [--apart] [--name "SHORT"]   in the user's words; --like: only a picture that the user wants matched
@@ -293,6 +293,7 @@ pub struct Args {
     pub worst: Option<String>,
     pub closer: Option<String>,
     pub ended: bool,
+    pub kept: bool,
     pub only: String,
     /// `after ID OTHER...`
     pub after: Vec<String>,
@@ -354,6 +355,7 @@ impl Args {
             "--worst" => self.worst = Some(value),
             "--closer" => self.closer = Some(value),
             "--ended" => self.ended = true,
+            "--kept" => self.kept = true,
             "--only" => self.only = value,
             "others" => self.after.push(value),
             "--needs" => self.needs = Some(value),
@@ -395,7 +397,8 @@ const COMMANDS: &[Command] = &[
     Command("ask", give_back::ask, &["id", "words"], &["--only"]),
     Command("tell", add::tell, &["id", "words"], &[]),
     Command("after", add::after, &["id", "others*"], &["--needs"]),
-    Command("drop", control::drop, &["id", "words"], &[]),
+    Command("drop", control::drop, &["id", "words"], &["--kept!"]),
+    Command("sweep", kept::sweep, &[], &[]),
     Command("open", open::open_for_user, &["words", "run*"], &[]),
     Command("pause", control::pause, &["words"], &[]),
     Command("resume", control::resume, &[], &[]),

@@ -26,6 +26,8 @@ pub(crate) mod open;
 pub(crate) mod proof;
 #[path = "list/printed.rs"]
 pub(crate) mod printed;
+#[path = "list/kept.rs"]
+pub(crate) mod kept;
 #[path = "list/read.rs"]
 pub(crate) mod read;
 #[path = "list/refactor.rs"]

@@ -110,6 +110,8 @@ pub fn add(repo: &Repo, args: &Args) -> Result<()> {
             }
             if let Some(plan) = planning {
                 task["planned_by"] = plan.into();
+            } else if args.top {
+                task["top"] = true.into(); // The user's wish that should not wait behind the started ones.
             }
             if let (true, Some(previous)) = (args.steps, added.last()) {
                 task["behind"] = json!([previous]);

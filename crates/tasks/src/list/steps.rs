@@ -9,7 +9,7 @@ use std::time::UNIX_EPOCH;
 const JUST_ASKED: f64 = 10.0 * 60.0;
 
 use super::copies::last_sign;
-use super::repo::{failures, find, find_mut, now, quote, repairing, short, unlimited, waits_among, Fields, Repo, DAY, ONLY};
+use super::repo::{ago, failures, find, find_mut, now, quote, repairing, short, unlimited, waits_among, Fields, Repo, DAY, ONLY};
 use super::usage;
 use super::workflows::{deeper, flow, kind, menu, thin};
 use super::{Caller, Result};
@@ -282,16 +282,19 @@ fn what_can_begin(repo: &Repo, book: &Value) -> Result<(Vec<i64>, Vec<i64>, Vec<
         }
     }
     // A repair of the way of working is first until a worker has it: all other work meets its fault until then.
-    // Of the others, one that was asked for and that nobody started waits behind the rest, or it would block them.
-    // Just after asking it only keeps its place in the list, so what is put above it is offered first.
+    // Then a new wish put on top with `--top`, which should not wait. Then what a worker had already, or half done
+    // work piles up: first what the user spoke of since, then what was
+    // left longest. Of each kind, one that was asked for and that nobody started waits behind the rest, or it would
+    // block them. Just after asking it only keeps its place in the list, so what is put above it is offered first.
     // One that only is to come after others goes behind the rest, and takes a place that none of them wants.
     let mut order = Vec::new();
     for task in ready {
-        let mut key = (false, false, false, 0.0);
+        let mut key = (false, false, false, false, false, false, 0.0);
         if !repairing(book, task) {
+            let started = task.is("tries");
             let mut later = false;
             // Not one that had a worker: sent back by a judge, it waited behind all that was added since.
-            if !task.is("tries") {
+            if !started {
                 for other in task.list("order") {
                     if !finished(find(book, other.as_i64().unwrap_or_default())?) {
                         later = true;
@@ -300,11 +303,17 @@ fn what_can_begin(repo: &Repo, book: &Value) -> Result<(Vec<i64>, Vec<i64>, Vec<
                 }
             }
             let stale = task.is("sent") && now() - task.num("sent") >= JUST_ASKED;
-            key = (true, stale, later, if stale { task.num("sent") } else { 0.0 });
+            let unspoken = started && task.num("helped") <= task.list("tries").last().map_or(0.0, |last| last.num("at"));
+            let since = if stale { task.num("sent") } else if started { touched(task) } else { 0.0 };
+            key = if task.is("top") && !started && !later {
+                (true, false, false, false, false, false, 0.0)
+            } else {
+                (true, true, !started, stale, later, unspoken, since)
+            };
         }
         order.push((key, task.id()));
     }
-    order.sort_by(|(a, _), (b, _)| (a.0, a.1, a.2).cmp(&(b.0, b.1, b.2)).then(a.3.total_cmp(&b.3)));
+    order.sort_by(|(a, _), (b, _)| (a.0, a.1, a.2, a.3, a.4, a.5).cmp(&(b.0, b.1, b.2, b.3, b.4, b.5)).then(a.6.total_cmp(&b.6)));
     let first = |id: i64| find(book, id).is_ok_and(|task| repairing(book, task));
     let mut free = 0;
     if !book.is("paused") && !overloaded(repo.caller, running.len()) {
@@ -317,6 +326,44 @@ fn what_can_begin(repo: &Repo, book: &Value) -> Result<(Vec<i64>, Vec<i64>, Vec<
     starting.extend(order.into_iter().take(free).map(|(_, id)| id));
     starting.sort_by_key(|&id| !first(id));
     Ok((unknown, bare, stuck, starting, more))
+}
+
+/// When a worker last had this, or its work landed.
+fn touched(task: &Value) -> f64 {
+    task.list("tries").last().map_or(0.0, |last| last.num("at")).max(task.num("seen"))
+}
+
+/// How much is started and not finished, the one left longest, and those that will not go on by themselves, which
+/// else get old unseen. Nothing where all that was started is finished.
+pub(crate) fn unfinished(book: &Value) -> Result<Option<String>> {
+    let (mut count, mut oldest, mut stopped) = (0, None::<(f64, i64)>, Vec::new());
+    for task in tasks(book).iter().filter(|task| task.is("tries") && !matches!(task.str("state"), "accepted" | "dropped")) {
+        count += 1;
+        let at = touched(task);
+        if task.str("state") != "running" && oldest.is_none_or(|(least, _)| at < least) {
+            oldest = Some((at, task.id()));
+        }
+        let why = match task.str("state") {
+            "asking" => "asks",
+            "held" => "held",
+            "open" if locked(book, task)? => "locked",
+            _ => continue,
+        };
+        stopped.push(format!("{} {why}", task.id()));
+    }
+    if count == 0 {
+        return Ok(None);
+    }
+    let mut line = format!("Unfinished: {count} started");
+    if let Some((at, id)) = oldest {
+        line += &format!(", oldest task {id} ({})", ago(at));
+    }
+    if !stopped.is_empty() {
+        let more = if stopped.len() > 6 { format!(" and {} more", stopped.len() - 6) } else { String::new() };
+        stopped.truncate(6);
+        line += &format!(". Cannot go on alone: {}{more}", stopped.join(", "));
+    }
+    Ok(Some(line))
 }
 
 /// Something that only the lead can do now: a worker or a judge to start, or a worker's question to decide.
