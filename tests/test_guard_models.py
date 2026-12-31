@@ -122,6 +122,21 @@ class Models(unittest.TestCase):
         now = self.swapped(self.guard("spawn_agent", {"message": "m", "agent_type": "explorer", "fork_turns": "none"},
                                       [{"type": "turn_context", "payload": {"model": ASTRA}}], turn_id="t"))
         self.assertEqual(now["reasoning_effort"], "low")
+        # A scout is small under a middle model too, unless a model was asked for.
+        for kind, small in (("Explore", True), ("web-fetch", True), ("Plan", False), ("general-purpose", False)):
+            done = self.guard("Agent", {"prompt": "p", "subagent_type": kind}, [said(SONNET)])
+            self.assertEqual(self.swapped(done)["model"], "haiku") if small else self.passes(done)
+        effort = lambda prompt="p", **given: self.swapped(self.guard("Agent", {"prompt": prompt, "subagent_type": "Explore", **given}, [said(SONNET)]))["effort"]
+        self.assertEqual((effort(), effort("Where is the door made?"), effort(model="haiku")), ("low",) * 3)
+        some = "Where is the door made? Who opens it?"
+        self.assertEqual((effort(some), effort(some, model="sonnet", effort="low"), effort("Compare a.rs with b.rs"), effort("word " * 100)), ("medium",) * 4)
+        for much in ("Where? Who calls it? What tests it? What else?", "Read:\n- a\n- b\n- c\n- d", "Compare a.rs, b.rs, src/c.rs and d.rs.", "word " * 300):
+            self.assertEqual(effort(much), "high", much[:40])
+        self.passes(self.guard("Agent", {"prompt": "p", "subagent_type": "Explore", "model": "haiku", "effort": "high"}, [said(SONNET)]))
+        self.passes(self.guard("Agent", {"prompt": "p", "subagent_type": "Explore"}, [said("claude-haiku-9")]))
+        now = self.swapped(self.guard("spawn_agent", {"message": "m", "agent_type": "explorer", "fork_turns": "none"},
+                                      [{"type": "turn_context", "payload": {"model": SOL}}], turn_id="t"))
+        self.assertEqual((now["model"], now["reasoning_effort"]), ("gpt-9-luna", "low"))
         # One whose own definition names a model keeps it, wherever the definition lies and whatever its file is called.
         self.write(".claude/agents/a.md", "---\nname: tidy\nmodel: haiku\n---\nTidy.\n")
         self.write("app/.claude/agents/more/b.md", "---\nname: Explore\nmodel: sonnet\n---\nLook.\n")

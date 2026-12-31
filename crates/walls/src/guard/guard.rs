@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 mod left_out;
 mod models;
 mod project;
+mod scout;
 mod shell;
 mod tools;
 
@@ -63,6 +64,9 @@ fn join(folder: &Path, name: &str) -> PathBuf {
 /// `agent harness guard` as the app calls it. It decides in its own process: asking the daemon costs more than it saves.
 pub fn run() -> i32 {
     let mut input = stdin();
+    if let Some(told) = scout::sent(&input) {
+        return told;
+    }
     if !needed(&input) {
         return 0;
     }

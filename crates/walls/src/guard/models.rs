@@ -163,22 +163,36 @@ impl Call<'_> {
         let parent = if fork || asked.is_none() { Some(self.parent()) } else { None };
         // A fork runs on its parent's model, whatever it names.
         let model = if fork { parent.clone()? } else { asked.map(str::to_string).or(parent)? };
-        if !dearest(&model) || self.may(&model, message) {
+        let kind = text(what, if tool == "spawn_agent" { "agent_type" } else { "subagent_type" }).unwrap_or_default();
+        // A scout takes the small model also under a middle one. A plan is thought out, so it is none.
+        let scout = !fork && asked.is_none() && matches!(kind, "Explore" | "web-fetch" | "claude-code-guide" | "explorer");
+        let small = |model: &str| provider(model).is_empty() || model.contains(sizes(provider(model)).1);
+        // One with a model of its own choice still gets an effort that is up to it.
+        if matches!(kind, "Explore" | "explorer" | "web-fetch") && !fork && asked.is_some_and(|model| !dearest(model)) {
+            let key = if tool == "spawn_agent" { "reasoning_effort" } else { "effort" };
+            if !matches!(text(what, key), None | Some("low" | "minimal")) || text(what, key) == Some(how_hard(message)) {
+                return None;
+            }
+            let mut new = what.clone();
+            new.set(key, Value::text(how_hard(message)));
+            return Some(Verdict::Swap(new));
+        }
+        if !dearest(&model) && (!scout || small(&model)) || dearest(&model) && self.may(&model, message) {
             return None;
         }
-        let kind = text(what, if tool == "spawn_agent" { "agent_type" } else { "subagent_type" }).unwrap_or_default();
         // A type that names its own model runs on that. A plugin's is not looked for.
         if !fork && asked.is_none() && tool != "spawn_agent" && (kind.contains(':') || self.own_model(kind)) {
             return None;
         }
         // Looking something up stays cheap.
         let look = asked.is_none() && if tool == "spawn_agent" { kind == "explorer" } else { LOOK.contains(&kind.as_bytes()) };
-        let effort = Value::text(if look { "low" } else { "medium" });
+        let effort = Value::text(if look { how_hard(message) } else { "medium" });
         let mut new = what.clone();
         if tool == "spawn_agent" {
             match self.size(&model, "codex", look) {
                 Some(middle) if !fork => new.set("model", Value::text(middle)),
-                None if look && !fork => return Some(Verdict::Deny(format!("Not started: use model {}, effort low.", sizes("Codex").1))),
+                None if !dearest(&model) => return None,
+                None if look && !fork => return Some(Verdict::Deny(format!("Not started: use model {}, effort {}.", sizes("Codex").1, how_hard(message)))),
                 _ => return self.deny(&model, ", fork_turns \"none\""),
             }
             new.set("reasoning_effort", effort);
@@ -398,6 +412,31 @@ pub(super) fn judge(given: &Value, app: &str) -> Option<Verdict> {
             TOOLS.contains(&tool).then(|| call.t3(tool, what))?
         }
     }
+}
+
+/// The effort of a scout, by how much it has to find out: low for one short question or file, high for a long list.
+fn how_hard(message: &str) -> &'static str {
+    let asked = message.matches('?').count();
+    let listed = message.lines().filter(|line| line.trim_start().starts_with(|c: char| c == '-' || c == '*' || c.is_ascii_digit())).count();
+    // Files and pages, each with an ending or an address.
+    let named = message.split_whitespace().filter(|word| word.contains('/') || word.trim_end_matches(['.', ',', ')', '`', '?']).rsplit_once('.').is_some_and(|(name, end)| !name.is_empty() && !end.is_empty())).count();
+    if !message.contains(char::is_whitespace) && message.len() > 100 {
+        return "medium"; // Sealed by Codex: nobody can read it.
+    }
+    match asked.max(listed).max(named) {
+        0..=1 if message.len() <= 300 => "low",
+        0..=3 if message.len() <= 1200 => "medium",
+        _ => "high",
+    }
+}
+
+/// Whether this agent only looks something up itself, or runs on the small model anyway.
+pub(super) fn is_scout(given: &Value, app: &str) -> bool {
+    let call = Call { given, app, session: Default::default() };
+    let lines = call.session();
+    let head = &lines[..memchr::memchr(b'\n', lines).unwrap_or(lines.len())];
+    let model = call.parent();
+    memmem::find(head, br#""thread_source":"subagent""#).is_some() || !provider(&model).is_empty() && model.contains(sizes(provider(&model)).1)
 }
 
 /// Whether Codex may ask the user about a call, so that "allow" would answer for them.

@@ -12,7 +12,7 @@ use super::Caller;
 
 pub(crate) const NAME: &str = "claudeWorker";
 const USUAL: &str = "claudeAgent";
-const ARGS: &str = "--disallowedTools=Agent,AskUserQuestion,ScheduleWakeup,ReportFindings,ListAgents,Skill --disable-slash-commands";
+const ARGS: &str = "--disallowedTools=AskUserQuestion,ScheduleWakeup,ReportFindings,ListAgents,Skill --disable-slash-commands";
 const LESS: [&str; 2] = ["CLAUDE_CODE_DISABLE_AUTO_MEMORY", "CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS"];
 /// What an entry of the known form can have.
 const FORM: [&str; 7] = ["driver", "displayName", "accentColor", "environment", "enabled", "usageAccess", "config"];
