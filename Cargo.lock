@@ -49,7 +49,9 @@ dependencies = [
 name = "agent-compare"
 version = "1.0.0"
 dependencies = [
+ "agent-base",
  "image-webp",
+ "libc",
  "png",
  "sha1_smol",
  "zune-jpeg",

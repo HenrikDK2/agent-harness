@@ -1,27 +1,38 @@
-//! `agent compare`: our picture laid against the one it has to match, in sheets small enough to be looked at whole.
+//! `agent compare`: our picture laid against the one it has to match.
 //!
-//! A matcher says which point of ours is which of theirs; out of that the areas that are off are found, ranked and shown
-//! large, whatever the thing is. The pictures are only asked whether they bear out what the points say, by where their
-//! edges run, so any background and any light will do. It never says pass: the eye decides.
+//! Points that both pictures show are found and only those shown that are sure; out of them comes how all of a thing is
+//! off and which areas are off besides, whatever the thing is. It never says that they match: the eye decides.
 
+mod answers;
 mod areas;
 pub mod changes;
 mod draw;
+pub mod field;
 pub mod matcher;
 pub mod pairs;
 pub mod picture;
-pub mod proof;
+pub mod pixels;
 mod sheets;
+pub mod signs;
+pub mod things;
 
-use pairs::{Analysis, Place};
+use pairs::Thing;
 use picture::Picture;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc};
+use std::time::{Duration, Instant};
 
 pub const USAGE: &str = "agent compare THEIRS OURS                    where our picture is off from the one it has to match
 agent compare THEIRS OURS [THEIRS OURS]...   the same for several views
 agent compare THEIRS --variants OURS...      one sheet: theirs, then each of ours, large, nearest first
-  PNG, JPEG or WebP, of any thing; ours in the shape (aspect ratio) of theirs. Open the sheet it names: each area that
-  is off has its number there and in the text. Beside it lie N-points.png, N-beside.png and N-overlay.png of view N.";
+  PNG, JPEG or WebP, of any thing; ours in the shape (aspect ratio) of theirs. Open the sheets it names: green is a
+  point in theirs, red the same point in ours. A bare place is not sure, it is NOT the same. On a straight edge only the
+  move across it is measured. A few seconds a view, never more than 30; it needs nothing else and no picture leaves
+  this computer.";
+
+/// After so long a view that is not measured stays so: with the sheet that makes 30 seconds at most.
+const LIMIT: Duration = Duration::from_secs(25);
 
 /// One of ours with its theirs.
 struct View {
@@ -30,7 +41,8 @@ struct View {
     ours: Picture,
     /// The file name of ours.
     name: String,
-    analysis: Option<Analysis>,
+    /// What it shows, once that was looked at.
+    thing: Option<Thing>,
 }
 
 pub fn run(args: &[Vec<u8>]) -> i32 {
@@ -79,7 +91,6 @@ fn view(theirs: Picture, ours: Picture, their_name: &Path, our_name: &Path) -> R
     if (x - y).abs() > x.max(y) * 0.012 {
         return Err(format!("{} is {}x{} and {file} is {}x{}: another aspect ratio; render ours in the shape of theirs", name(their_name), theirs.w, theirs.h, ours.w, ours.h));
     }
-    let pairs = matcher::pairs(&theirs, &ours, our_name)?;
     let clear = ours.alpha.clone();
     let ours = sheets::shown(&ours);
     let first = ours.rgb[0];
@@ -104,8 +115,14 @@ fn view(theirs: Picture, ours: Picture, their_name: &Path, our_name: &Path) -> R
     if count > 0 && off * 2 < count * 3 {
         return Err(format!("{file} is almost a copy of {}: that is not a render", name(their_name)));
     }
-    let analysis = pairs.map(|pairs| proof::checked(&pairs, &theirs, &ours));
-    Ok(View { theirs, ours, name: file, analysis })
+    Ok(View { theirs, ours, name: file, thing: None })
+}
+
+/// Where all that is kept goes: in the caches, or in the temporary folder where those are shut.
+fn homes() -> impl Iterator<Item = PathBuf> {
+    let set = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+    let caches = set("XDG_CACHE_HOME").or_else(|| set("HOME").map(|home| home.join(".cache")));
+    caches.map(|c| c.join("agent-harness/compare")).into_iter().chain([std::env::temp_dir().join("agent-compare")])
 }
 
 /// Where the sheets of these pictures go: one folder for each theirs and place of work, overwritten at each call.
@@ -116,10 +133,7 @@ fn folder(of: &[&[u8]]) -> Result<PathBuf, String> {
         key.update(&sha1_smol::Sha1::from(bytes).digest().bytes());
     }
     let key = &key.digest().to_string()[..12];
-    let set = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
-    // In the caches, or in the temporary folder where those are shut.
-    let caches = set("XDG_CACHE_HOME").or_else(|| set("HOME").map(|home| home.join(".cache")));
-    for top in caches.map(|c| c.join("agent-harness/compare")).into_iter().chain([std::env::temp_dir().join("agent-compare")]) {
+    for top in homes() {
         let folder = top.join(key);
         if std::fs::create_dir_all(&folder).is_ok() {
             // The sheets of the last call: fewer this time must not leave some of them.
@@ -150,32 +164,83 @@ fn since(folder: &Path, scores: &[Option<f32>], only: bool) -> Option<String> {
     }
     let told: Vec<String> = before.iter().zip(scores).enumerate().filter_map(|(n, (old, new))| {
         let (old, new) = ((*old)?, (*new)?);
-        let word = if new < old * 0.88 - 0.4 { "BETTER" } else if new > old * 1.12 + 0.4 { "WORSE" } else { "same" };
+        let word = if new < old * 0.88 - 0.1 { "BETTER" } else if new > old * 1.12 + 0.1 { "WORSE" } else { "same" };
         Some(if only { word.to_string() } else { format!("view {} {word}", n + 1) })
     }).collect();
     (!told.is_empty()).then(|| format!("Since the last call: {}", told.join(", ")))
 }
 
-/// How far a variant's points are from theirs, in percent of the height: the mean over those that may be shown.
-fn difference(analysis: &Analysis) -> Option<f32> {
-    let off: Vec<f32> = analysis.points.iter().filter(|p| p.shown).map(|p| {
-        let due = analysis.camera.map_or(p.theirs, |c| c.carry(p.theirs));
-        (due[0] + p.off[0] - p.theirs[0]).hypot(due[1] + p.off[1] - p.theirs[1])
-    }).collect();
-    (off.len() >= 8).then(|| off.iter().sum::<f32>() / off.len() as f32 / analysis.h * 100.0)
+impl View {
+    /// How far ours is from theirs, in percent of what was measured.
+    fn off(&self) -> Option<f32> {
+        self.thing.as_ref().and_then(Thing::off)
+    }
 }
 
-fn variants(files: &[&PathBuf], bytes: &[Vec<u8>], mut pictures: Vec<Picture>) -> Result<Vec<String>, String> {
+/// What `work` makes, or `None` where that takes longer than `limit`. It is told to stop then, and does so soon.
+fn within<T: Send + 'static>(limit: Duration, work: impl FnOnce(&AtomicBool) -> Option<T> + Send + 'static) -> (Option<T>, std::thread::JoinHandle<()>) {
+    let stop = Arc::new(AtomicBool::new(false));
+    let told = stop.clone();
+    let (say, hear) = mpsc::channel();
+    let thread = std::thread::spawn(move || {
+        let _ = say.send(work(&told));
+    });
+    let made = hear.recv_timeout(limit).ok().flatten();
+    stop.store(true, Ordering::Relaxed);
+    (made, thread)
+}
+
+/// One view after the other, and one comparison at a time on the whole computer, behind all other work. What was measured
+/// before is not measured again. `keys`: the bytes of theirs and ours of each view.
+fn measured(mut views: Vec<View>, keys: &[[&[u8]; 2]], mut began: Instant) -> Result<Vec<View>, String> {
+    // It cannot fail for a higher number, and nothing hangs on it.
+    unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, 19) };
+    let answers = answers::Answers::open(homes())?;
+    let mut alone = None;
+    let mut before: Option<std::thread::JoinHandle<()>> = None;
+    for (view, key) in views.iter_mut().zip(keys) {
+        let size = (view.theirs.w as f32, view.theirs.h as f32);
+        view.thing = answers.of(key, size);
+        if view.thing.is_none() && alone.is_none() {
+            let (turn, waited) = answers.turn()?;
+            alone = Some(turn);
+            if waited {
+                began = Instant::now();
+                view.thing = answers.of(key, size);
+            }
+        }
+        if view.thing.is_some() {
+            continue;
+        }
+        if let Some(thread) = before.take() {
+            let _ = thread.join();
+            began = Instant::now();
+        }
+        let (theirs, ours) = (view.theirs.clone(), view.ours.clone());
+        let (thing, thread) = within(LIMIT.saturating_sub(began.elapsed()), move |stop| matcher::measure(&theirs, &ours, stop));
+        before = Some(thread);
+        if let Some(thing) = &thing {
+            answers.keep(key, thing);
+        } else {
+            eprintln!("agent compare: {} was not measured within {} seconds, the computer is too busy: call it again later", view.name, LIMIT.as_secs());
+        }
+        view.thing = Some(thing.unwrap_or_else(|| Thing::new(size.0.max(size.1), [0.0, 0.0, 1.0, size.1 / size.0], 0.0, Vec::new(), size)));
+    }
+    Ok(views)
+}
+
+fn variants(files: &[&PathBuf], bytes: &[Vec<u8>], mut pictures: Vec<Picture>, began: Instant) -> Result<Vec<String>, String> {
     let theirs = pictures.remove(0);
     let made = together(pictures.into_iter().zip(&files[1..]).collect(), |(ours, file)| view(theirs.clone(), ours, files[0], file));
-    let mut views = made.into_iter().collect::<Result<Vec<View>, String>>()?;
+    let keys: Vec<[&[u8]; 2]> = bytes[1..].iter().map(|ours| [&bytes[0][..], ours]).collect();
+    let mut views = measured(made.into_iter().collect::<Result<_, _>>()?, &keys, began)?;
     // Ranked only where every one can be measured.
-    let ranked = views.iter().all(|v| v.analysis.as_ref().and_then(difference).is_some());
+    let ranked = views.iter().all(|v| v.off().is_some());
     if ranked {
-        views.sort_by(|a, b| a.analysis.as_ref().and_then(difference).partial_cmp(&b.analysis.as_ref().and_then(difference)).unwrap_or(std::cmp::Ordering::Equal));
+        views.sort_by(|a, b| a.off().partial_cmp(&b.off()).unwrap_or(std::cmp::Ordering::Equal));
     }
     let named: Vec<(Picture, String)> = views.into_iter().enumerate().map(|(n, v)| {
-        let off = v.analysis.as_ref().and_then(difference).filter(|_| ranked).map_or(String::new(), |d| format!(": off {d:.1} %"));
+        let off = v.off().filter(|_| ranked).map_or(String::new(), |d| format!(": off {d:.1} %"));
         (v.ours, format!("{}. {}{off}", n + 1, v.name))
     }).collect();
     let folder = folder(&[&bytes[0], b"variants"])?;
@@ -185,6 +250,7 @@ fn variants(files: &[&PathBuf], bytes: &[Vec<u8>], mut pictures: Vec<Picture>) -
 }
 
 fn compare(words: &[PathBuf]) -> Result<Vec<String>, String> {
+    let began = Instant::now();
     let many = words.get(1).is_some_and(|w| w.as_os_str() == "--variants");
     let files: Vec<&PathBuf> = words.iter().enumerate().filter(|&(n, _)| !(many && n == 1)).map(|(_, w)| w).collect();
     if let Some(option) = files.iter().find(|f| f.as_os_str().as_encoded_bytes().starts_with(b"--")) {
@@ -205,7 +271,7 @@ fn compare(words: &[PathBuf]) -> Result<Vec<String>, String> {
     }
     let pictures: Vec<Picture> = together((0..files.len()).collect(), |i: usize| decode(files[i], &bytes[i])).into_iter().collect::<Result<_, _>>()?;
     if many {
-        return variants(&files, &bytes, pictures);
+        return variants(&files, &bytes, pictures, began);
     }
     let theirs: Vec<&[u8]> = bytes.iter().step_by(2).map(Vec::as_slice).collect();
     let mut pictures = pictures.into_iter();
@@ -214,99 +280,70 @@ fn compare(words: &[PathBuf]) -> Result<Vec<String>, String> {
         let (Some(a), Some(b)) = (pictures.next(), pictures.next()) else { break };
         given.push((a, b, files[2 * n], files[2 * n + 1]));
     }
-    let views: Vec<View> = together(given, |(a, b, their_name, our_name)| view(a, b, their_name, our_name)).into_iter().collect::<Result<_, _>>()?;
+    let views = together(given, |(a, b, their_name, our_name)| view(a, b, their_name, our_name)).into_iter().collect::<Result<Vec<View>, String>>()?;
+    let keys: Vec<[&[u8]; 2]> = bytes.chunks_exact(2).map(|pair| [&pair[0][..], &pair[1][..]]).collect();
+    let views = measured(views, &keys, began)?;
     let folder = folder(&theirs)?;
-
-    // The worst places over all views, numbered.
-    let shown: Vec<sheets::Shown> = views.iter().enumerate().filter_map(|(n, v)| Some(sheets::Shown { number: n + 1, theirs: &v.theirs, ours: &v.ours, analysis: v.analysis.as_ref()? })).collect();
-    let mut worst: Vec<(usize, &Place)> = shown.iter().enumerate().flat_map(|(s, v)| v.analysis.places.iter().map(move |p| (s, p))).collect();
-    worst.sort_by(|a, b| b.1.weight.total_cmp(&a.1.weight));
-    let all = worst.len();
-    let camera_known = shown.iter().any(|v| v.analysis.camera.is_some());
-    worst.truncate(sheets::PLACES - camera_known as usize);
-    let listed: Vec<(usize, usize, &Place)> = worst.iter().enumerate().map(|(n, &(s, p))| (n + 1, s, p)).collect();
-
-    let mut jobs: Vec<(String, Box<dyn FnOnce() -> Picture + Send + '_>)> = Vec::new();
-    if !listed.is_empty() {
-        let (shown, listed) = (&shown, &listed);
-        jobs.push(("look.png".into(), Box::new(move || sheets::look(shown, listed))));
-    }
-    for (n, view) in views.iter().enumerate() {
-        let number = n + 1;
-        jobs.push((format!("{number}-beside.png"), Box::new(move || sheets::beside(&view.theirs, &view.ours))));
-        jobs.push((format!("{number}-overlay.png"), Box::new(move || sheets::overlay(&view.theirs, &view.ours))));
-        if let Some(s) = shown.iter().position(|v| v.number == number) {
-            let on: Vec<(usize, &Place)> = listed.iter().filter(|l| l.1 == s).map(|l| (l.0, l.2)).collect();
-            let shown = &shown[s];
-            jobs.push((format!("{number}-points.png"), Box::new(move || sheets::points(shown, &on))));
-        }
-    }
-    together(jobs, |(file, draw)| write(&folder, &file, &draw())).into_iter().collect::<Result<(), String>>()?;
-
-    let scores: Vec<Option<f32>> = views.iter().map(|v| v.analysis.as_ref().map(Analysis::score)).collect();
     let only = views.len() == 1;
-    let of = |n: usize| if only { String::new() } else { format!("view {} ", n + 1) };
-    let known = || views.iter().enumerate().filter_map(|(n, v)| Some((n, v.analysis.as_ref()?)));
-    let mut head = if shown.is_empty() {
-        format!("NOT MEASURED: no matcher is built in yet. Compare by eye: {}/N-beside.png, N-overlay.png", folder.display())
-    } else if listed.is_empty() {
-        format!("nothing found where it could be measured; that is NOT a pass: {}/N-beside.png, N-overlay.png", folder.display())
-    } else {
-        format!("{}: ours is (moves in % of the height, sizes in % of the area)", folder.join("look.png").display())
-    };
-    if let Some(since) = since(&folder, &scores, only) {
+    let mut files = Vec::new();
+    let mut lines = Vec::new();
+    let mut jobs = Vec::new();
+    for (n, view) in views.iter().enumerate() {
+        let Some(thing) = &view.thing else { continue };
+        let file = format!("{}.png", n + 1);
+        let of = if only { String::new() } else { format!("view {}, ", n + 1) };
+        lines.push(format!("{of}{}", [vec![measure_words(thing)], off_words(thing)].concat().join(". ")));
+        files.push(file.clone());
+        jobs.push((file, view, thing));
+    }
+    together(jobs, |(file, view, thing)| {
+        let mut words = vec![measure_words(thing)];
+        if thing.measured {
+            words.push("Green = where it is in theirs, red = the same point in ours; on a straight edge only across it. Bare places = not sure, not \"the same\".".into());
+        } else {
+            words.push("Left: theirs. Right: ours. This says nothing about whether they are the same.".into());
+        }
+        words.extend(off_words(thing));
+        write(&folder, &file, &sheets::thing(&view.theirs, &view.ours, thing, &words))
+    }).into_iter().collect::<Result<(), String>>()?;
+    let mut head = format!("{}/{}: look at each. In % of the thing's longer side; bare places = not sure, not the same; nothing here says that they match", folder.display(), files.join(", "));
+    if let Some(since) = since(&folder, &views.iter().map(View::off).collect::<Vec<_>>(), only) {
         head = format!("{head}. {since}");
     }
-    let mut lines = vec![head];
-    let cameras: Vec<String> = known().filter_map(|(n, a)| Some(format!("{}{}", of(n), camera_words(a.camera.as_ref()?, a.h)))).collect();
-    if !cameras.is_empty() {
-        lines.push(format!("CAMERA FIRST: {}; the rest is what is left after that", cameras.join("; ")));
-    }
-    lines.extend(listed.iter().map(|&(number, s, place)| sheets::said(number, shown[s].number, views.len(), place)));
-    let mut look = Vec::new();
-    if all > listed.len() {
-        look.push(format!("{} smaller areas are in N-points.png only", all - listed.len()));
-    }
-    let blind: Vec<String> = views.iter().enumerate().filter(|_| !shown.is_empty()).filter_map(|(n, v)| {
-        let areas = v.analysis.as_ref().map_or(vec!["all"], Analysis::blind_areas);
-        (!areas.is_empty()).then(|| format!("{}{}", of(n), areas.join(", ")))
-    }).collect();
-    if !blind.is_empty() {
-        look.push(format!("not measured: {}", blind.join("; ")));
-    }
-    // What the matcher says and the pictures do not bear out: never as an area.
-    let mut unsure: Vec<String> = known().filter_map(|(n, a)| a.unsure_camera.is_some().then(|| format!("{}the whole picture", of(n)))).collect();
-    let mut places: Vec<(usize, &Place)> = known().flat_map(|(n, a)| a.unsure.iter().map(move |p| (n, p))).collect();
-    places.sort_by(|a, b| b.1.weight.total_cmp(&a.1.weight));
-    unsure.extend(places.iter().map(|(n, p)| format!("{}{}", of(*n), p.at)));
-    if unsure.len() > 4 {
-        let more = unsure.len() - 3;
-        unsure.truncate(3);
-        unsure.push(format!("{more} more"));
-    }
-    if !unsure.is_empty() {
-        look.push(format!("unsure: {}", unsure.join("; ")));
-    }
-    if !look.is_empty() {
-        lines.push(format!("look yourself: {}", look.join(". ")));
+    lines.insert(0, head);
+    if lines.len() > LINES {
+        let rest = lines.split_off(LINES - 1);
+        lines.push(rest.join(" | "));
     }
     Ok(lines)
 }
 
-fn camera_words(camera: &pairs::Camera, tall: f32) -> String {
+/// The most lines the command says.
+const LINES: usize = 8;
+
+/// How much of it was measured.
+fn measure_words(thing: &Thing) -> String {
+    let covered = thing.covered * 100.0;
+    if thing.measured { format!("measured, {covered:.0} % of it covered") } else { format!("NOT MEASURED, too little is sure ({covered:.0} % of it covered)") }
+}
+
+/// How ours is off, the largest first.
+fn off_words(thing: &Thing) -> Vec<String> {
+    const MOST: usize = 7;
+    if !thing.measured {
+        return Vec::new();
+    }
     let mut said = Vec::new();
-    for (value, more, less) in [(camera.shift[0], "right", "left"), (camera.shift[1], "low", "high")] {
-        let percent = value / tall * 100.0;
-        if percent.abs() >= 0.6 {
-            said.push(format!("sits {:.1} % {}", percent.abs(), if percent > 0.0 { more } else { less }));
-        }
+    if let Some(whole) = &thing.whole {
+        said.push(format!("OURS IS, all of it, {} (its shape, or the camera)", whole.words(thing.size, 0.0)));
     }
-    let size = (camera.size - 1.0) * 100.0;
-    if size.abs() > 1.2 {
-        said.push(format!("is {:.0} % too {}", size.abs(), if size > 0.0 { "large" } else { "small" }));
+    let places: Vec<String> = thing.places.iter().take(MOST).map(|p| format!("{} {}", p.at, p.what)).collect();
+    let more = thing.places.len().saturating_sub(MOST);
+    if places.is_empty() {
+        said.push(if said.is_empty() { "Where it is measured, nothing is off by more than 0.6 %".to_string() } else { "Besides that nothing is off by more than 0.6 % where it is measured".to_string() });
+    } else {
+        let more = if more > 0 { format!("; {more} smaller") } else { String::new() };
+        said.push(format!("{}: {}{more}", if said.is_empty() { "OURS IS" } else { "BESIDES THAT" }, places.join("; ")));
     }
-    if camera.tilt.abs() > 0.8 {
-        said.push(format!("is turned {:.1} degrees {}", camera.tilt.abs(), if camera.tilt > 0.0 { "clockwise" } else { "anticlockwise" }));
-    }
-    format!("ours {}", said.join(" and "))
+    said
 }

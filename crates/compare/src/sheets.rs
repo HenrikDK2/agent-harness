@@ -1,28 +1,26 @@
 //! What the eye is shown. All layout and colour is here, and only here; nothing else knows how a sheet looks.
 
 use crate::draw::width;
-use crate::pairs::{distance, Analysis, Place, Spot};
+use crate::pairs::{Point, Spot, Thing};
 use crate::picture::Picture;
 
 /// A model shrinks a larger picture before looking at it.
 pub const WIDE: usize = 1344;
-pub const TALL: usize = 896;
-const GROUND: [u8; 3] = [24, 24, 26];
+pub const TALL: usize = 1008;
+const GROUND: [u8; 3] = [24, 24, 24];
 const WHITE: [u8; 3] = [240, 240, 240];
-const FAINT: [u8; 3] = [120, 120, 125];
+const GOOD: [u8; 3] = [120, 255, 90];
+const BAD: [u8; 3] = [255, 130, 80];
 /// What our transparent background is shown on: black hair and white cloth both stand out from it.
 pub const BEHIND: [u8; 3] = [128, 128, 128];
-/// Where a point is in theirs, where ours has it, and the line from the one to the other.
-pub const THEIRS_DOT: [u8; 3] = [0, 255, 60];
-pub const OURS_DOT: [u8; 3] = [255, 30, 30];
-const LINE_COLOUR: [u8; 3] = [255, 235, 0];
+/// Where a point is in theirs, where ours has it, and the way between.
+pub const THEIRS_DOT: [u8; 3] = [60, 255, 80];
+pub const OURS_DOT: [u8; 3] = [255, 60, 60];
+const LINE_COLOUR: [u8; 3] = [255, 230, 0];
 const SCALE: usize = 2;
 const LINE: usize = 26;
-/// Places on one sheet, a row each.
-const ROWS: usize = 3;
-
-/// The most places the sheet holds: up to three in rows, more in two columns.
-pub const PLACES: usize = 2 * ROWS;
+/// What stands above the pictures takes this many lines at most.
+const WORDS: usize = 5;
 
 /// (width, height) of a `w` by `h` picture that fits in the box, not enlarged more than `most` times.
 fn fit(w: usize, h: usize, wide: usize, tall: usize, most: f32) -> (usize, usize) {
@@ -70,7 +68,7 @@ impl Picture {
     }
 }
 
-/// A part of their picture on a panel: `x`, `y` its corner and `by` panel pixels to one of theirs.
+/// A part of a picture on a panel: its corner in parts of the picture's width, and panel pixels to one width.
 #[derive(Clone, Copy)]
 struct Window {
     x: f32,
@@ -79,124 +77,86 @@ struct Window {
 }
 
 impl Window {
-    fn on(&self, p: Spot) -> Spot {
-        [(p[0] - self.x) * self.by, (p[1] - self.y) * self.by]
+    /// The part that holds `area`, with room around it, and the size of its panel.
+    fn around(area: [f32; 4], of: &Picture, wide: usize, tall: usize) -> (Window, usize, usize) {
+        let whole = [1.0, of.h as f32 / of.w as f32];
+        let room = (area[2] - area[0]).max(area[3] - area[1]) * 0.07;
+        let low: [f32; 2] = std::array::from_fn(|c| (area[c] - room).max(0.0));
+        let size: [f32; 2] = std::array::from_fn(|c| (area[c + 2] + room).min(whole[c]) - low[c]);
+        let by = (wide as f32 / size[0]).min(tall as f32 / size[1]);
+        (Window { x: low[0], y: low[1], by }, ((size[0] * by) as usize).max(1), ((size[1] * by) as usize).max(1))
     }
 
-    fn cut(&self, from: &Picture, theirs_w: f32, w: usize, h: usize) -> Picture {
-        let scale = from.w as f32 / theirs_w;
-        from.cut(self.x * scale, self.y * scale, w as f32 / self.by * scale, h as f32 / self.by * scale, w, h, GROUND)
+    fn on(&self, p: Spot, wide: f32) -> Spot {
+        [(p[0] / wide - self.x) * self.by, (p[1] / wide - self.y) * self.by]
+    }
+
+    fn cut(&self, from: &Picture, w: usize, h: usize) -> Picture {
+        let k = from.w as f32;
+        from.cut(self.x * k, self.y * k, w as f32 / self.by * k, h as f32 / self.by * k, w, h, GROUND)
     }
 }
 
-/// Theirs with the points on it, each move as long as it is: small dots, so that what they mark is seen, and where they
-/// crowd only the surest of them. What no shown point is near fades to grey.
-fn marked(panel: &mut Picture, analysis: &Analysis, window: Window) {
-    for y in 0..panel.h {
-        for x in 0..panel.w {
-            let blind = analysis.blind(window.x + (x as f32 + 0.5) / window.by, window.y + (y as f32 + 0.5) / window.by);
-            if blind > 0.0 {
-                let pixel = &mut panel.rgb[y * panel.w + x];
-                let grey = 20.0 + (pixel[0] as f32 * 0.3 + pixel[1] as f32 * 0.59 + pixel[2] as f32 * 0.11) * 0.72;
-                *pixel = pixel.map(|v| (v as f32 + (grey - v as f32) * blind) as u8);
-            }
-        }
-    }
-    // The points of a place are drawn as its text says, not each by itself.
-    let said: std::collections::BTreeMap<usize, Spot> = analysis.places.iter().flat_map(|p| analysis.said(p)).collect();
-    let mut order: Vec<usize> = (0..analysis.points.len()).filter(|&i| analysis.points[i].shown).collect();
-    order.sort_by(|a, b| said.contains_key(b).cmp(&said.contains_key(a)).then(analysis.points[*b].sure.total_cmp(&analysis.points[*a].sure)).then(a.cmp(b)));
-    let mut drawn: Vec<(Spot, Spot)> = Vec::new();
-    for i in order {
-        let from = window.on(analysis.points[i].theirs);
-        if from[0] < 0.0 || from[1] < 0.0 || from[0] >= panel.w as f32 || from[1] >= panel.h as f32 {
-            continue;
-        }
-        // Those that sit right say less, so fewer of them do.
-        let room = if said.contains_key(&i) { 20.0 } else { 34.0 };
-        if drawn.iter().all(|d| distance(d.0, from) >= room) {
-            let off = said.get(&i).copied().unwrap_or(analysis.points[i].off);
-            drawn.push((from, [from[0] + off[0] * window.by, from[1] + off[1] * window.by]));
-        }
-    }
-    for &(from, to) in &drawn {
-        panel.stroke(from, to, 3.2, [0; 3]);
-        panel.disc(from, 3.9, [0; 3]);
-        panel.disc(to, 3.0, [0; 3]);
-    }
-    for (from, to) in drawn {
-        panel.stroke(from, to, 1.4, LINE_COLOUR);
-        panel.disc(from, 2.9, THEIRS_DOT);
-        panel.disc(to, 2.0, OURS_DOT);
-    }
+/// The points that are drawn: the surest in each small square of a thing, one whose whole move is sure before one that is
+/// sure only across its edge.
+fn drawn(thing: &Thing) -> Vec<&Point> {
+    let cell = thing.size * 0.06;
+    let mut order: Vec<&Point> = thing.points.iter().collect();
+    order.sort_by(|a, b| a.across.is_some().cmp(&b.across.is_some()).then(a.risk.total_cmp(&b.risk)));
+    let mut taken = std::collections::HashSet::new();
+    order.retain(|p| taken.insert(p.ours.map(|v| (v / cell).floor() as i32)));
+    order
 }
 
-fn legend(sheet: &mut Picture) {
-    sheet.disc([14.0, 13.0], 5.0, THEIRS_DOT);
-    sheet.text(26, 6, "where it is in theirs", SCALE, WHITE);
-    sheet.disc([302.0, 13.0], 4.0, OURS_DOT);
-    sheet.text(314, 6, "where ours has it", SCALE, WHITE);
-    sheet.stroke([538.0, 13.0], [566.0, 13.0], 3.0, LINE_COLOUR);
-    sheet.text(574, 6, "from theirs to ours", SCALE, WHITE);
-    sheet.fill(824, 5, 22, 17, [84, 84, 84]);
-    sheet.text(852, 6, "grey: not measured", SCALE, WHITE);
-}
-
-/// A view as the sheets see it.
-pub struct Shown<'a> {
-    /// The view's number, as the caller counts them from 1.
-    pub number: usize,
-    pub theirs: &'a Picture,
-    pub ours: &'a Picture,
-    pub analysis: &'a Analysis,
-}
-
-/// The worst places over all views, numbered: theirs with the points, theirs clean, ours clean. Where they are more than
-/// the rows, two stand side by side, without the clean one of theirs.
-pub fn look(views: &[Shown], places: &[(usize, usize, &Place)]) -> Picture {
-    const GAP: usize = 6;
-    let columns = if places.len() > ROWS { 2 } else { 1 };
-    let panels: &[&str] = if columns == 1 { &["THEIRS with points", "THEIRS", "OURS"] } else { &["THEIRS with points", "OURS"] };
-    let panel_w = (WIDE + GAP) / (columns * panels.len()) - GAP;
-    let top = 2 * LINE;
-    let rows = places.len().div_ceil(columns).max(1);
-    let captions: Vec<Vec<String>> = places.iter().map(|&(number, view, place)| wrapped(&said(number, views[view].number, views.len(), place), (panels.len() * (panel_w + GAP) - GAP - 12) / width("0", SCALE))).collect();
-    let head = LINE + 18 * (captions.iter().map(Vec::len).max().unwrap_or(1) - 1);
-    // With fewer places than rows each gets more room, not more than a square.
-    let panel_h = ((TALL - top) / rows - head - GAP).min(panel_w);
-    let mut sheet = Picture::new(WIDE, top + rows * (head + panel_h + GAP), GROUND);
-    legend(&mut sheet);
-    for n in 0..columns * panels.len() {
-        sheet.text(n * (panel_w + GAP) + 4, LINE + 8, panels[n % panels.len()], SCALE, FAINT);
+/// Theirs large, with where each point is there and in ours; beside it both as they are, untouched. Above it in words what
+/// was measured and what that says. Where nothing was, both stand side by side.
+pub fn thing(theirs: &Picture, ours: &Picture, thing: &Thing, words: &[String]) -> Picture {
+    let widest = WIDE / width("0", SCALE) - 2;
+    let first = if thing.measured { GOOD } else { BAD };
+    let mut lines: Vec<(String, [u8; 3])> = words.iter().enumerate().flat_map(|(n, text)| wrapped(text, widest).into_iter().map(move |line| (line, if n == 0 { first } else { WHITE }))).collect();
+    if lines.len() > WORDS {
+        // All of it is in what the command says.
+        lines.truncate(WORDS);
+        let last = &mut lines[WORDS - 1].0;
+        *last = last.chars().take(widest - 4).collect::<String>() + " ...";
     }
-    for (n, (&(_, view, place), caption)) in places.iter().zip(&captions).enumerate() {
-        let shown = &views[view];
-        let analysis = shown.analysis;
-        let (x, y) = (n % columns * panels.len() * (panel_w + GAP), top + n / columns * (head + panel_h + GAP));
-        let [l, t, r, b] = place.area;
-        let aspect = panel_w as f32 / panel_h as f32;
-        // Room around it to know where one is.
-        let tall = ((b - t) * 1.5).max((r - l) * 1.35 / aspect).max(analysis.h * 0.16).min(analysis.h.max(analysis.w / aspect));
-        let wide = tall * aspect;
-        let held = |middle: f32, size: f32, limit: f32| if size >= limit { (limit - size) / 2.0 } else { (middle - size / 2.0).clamp(0.0, limit - size) };
-        let window = Window { x: held((l + r) / 2.0, wide, analysis.w), y: held((t + b) / 2.0, tall, analysis.h), by: panel_h as f32 / tall };
-        sheet.fill(x, y, panels.len() * (panel_w + GAP) - GAP, head - 2, [52, 52, 58]);
-        for (n, line) in caption.iter().enumerate() {
-            sheet.text(x + 6, y + 5 + 18 * n, line, SCALE, WHITE);
-        }
-        let theirs = window.cut(shown.theirs, analysis.w, panel_w, panel_h);
-        let mut points = theirs.clone();
-        marked(&mut points, analysis, window);
-        sheet.paste(x, y + head, &points);
-        if columns == 1 {
-            sheet.paste(x + panel_w + GAP, y + head, &theirs);
-        }
-        sheet.paste(x + (panels.len() - 1) * (panel_w + GAP), y + head, &window.cut(shown.ours, analysis.w, panel_w, panel_h));
+    let top = lines.len() * LINE + 8;
+    let tall = TALL - top;
+    let (small, count) = if thing.measured { (2, 1) } else { (1, 2) };
+    let (window, w, h) = Window::around(thing.area, theirs, if thing.measured { WIDE * 2 / 3 } else { WIDE / count - 3 }, tall);
+    let (sw, sh) = (w / small, h / small);
+    // A narrow picture still has its words above it.
+    let long = lines.iter().map(|l| width(&l.0, SCALE)).max().unwrap_or(0) + 16;
+    let mut sheet = Picture::new((w + 6 + sw).max(long).min(WIDE), top + h, GROUND);
+    for (n, (line, colour)) in lines.iter().enumerate() {
+        sheet.text(8, n * LINE + 8, line, SCALE, *colour);
     }
+    let mut large = window.cut(theirs, w, h);
+    if thing.measured {
+        let wide = theirs.w as f32;
+        // As large as they were on the sheet that was agreed on: 1200 pixels high.
+        let size = h.max(w) as f32 / 1200.0;
+        let ways: Vec<(Spot, Spot)> = drawn(thing).into_iter().map(|p| { let off = p.sure(); (window.on(p.ours, wide), window.on([p.ours[0] - off[0], p.ours[1] - off[1]], wide)) }).collect();
+        for &(from, to) in &ways {
+            large.stroke(from, to, 7.0 * size, [0; 3]);
+        }
+        for (from, to) in ways {
+            large.stroke(from, to, 3.4 * size, LINE_COLOUR);
+            large.disc(from, 7.5 * size, [0; 3]);
+            large.disc(from, 5.5 * size, OURS_DOT);
+            large.disc(to, 9.5 * size, [0; 3]);
+            large.disc(to, 7.5 * size, THEIRS_DOT);
+        }
+        let clean = Window { by: window.by / small as f32, ..window };
+        sheet.paste(w + 6, top, &clean.cut(theirs, sw, sh));
+        sheet.paste(w + 6, top + h - sh, &clean.cut(ours, sw, sh));
+    } else {
+        sheet.paste(w + 6, top, &window.cut(ours, w, h));
+    }
+    sheet.paste(0, top, &large);
     sheet
 }
 
-/// The text in lines of at most `fits` signs, broken between words.
 fn wrapped(text: &str, fits: usize) -> Vec<String> {
     let mut lines = vec![String::new()];
     for word in text.split(' ') {
@@ -209,79 +169,6 @@ fn wrapped(text: &str, fits: usize) -> Vec<String> {
         }
     }
     lines
-}
-
-/// "2: 22 % narrower", with its view where there are several.
-pub fn said(number: usize, view: usize, views: usize, place: &Place) -> String {
-    let view = if views > 1 { format!("view {view}, ") } else { String::new() };
-    format!("{number}: {view}{}", place.what)
-}
-
-/// All of a view: theirs with the shown points. The numbers of its places stand beside the picture, never on it: a thin
-/// line leads from each to the corner of its place.
-pub fn points(shown: &Shown, numbers: &[(usize, &Place)]) -> Picture {
-    const SIDE: usize = 40;
-    let analysis = shown.analysis;
-    let (w, h) = fit(shown.theirs.w, shown.theirs.h, WIDE - 2 * SIDE, TALL - 2 * LINE, 4.0);
-    let window = Window { x: 0.0, y: 0.0, by: w as f32 / analysis.w };
-    let mut picture = shown.theirs.scaled(w, h);
-    marked(&mut picture, analysis, window);
-    let mut sheet = Picture::new((w + 2 * SIDE).max(1100), h + 2 * LINE, GROUND);
-    legend(&mut sheet);
-    let left = if analysis.camera.is_some() { ", what is left after the camera error" } else { "" };
-    sheet.text(4, LINE + 8, &format!("moves as long as they are{left}; numbers as in look.png"), SCALE, FAINT);
-    let (x, y) = ((sheet.w - w) / 2, 2 * LINE);
-    sheet.paste(x, y, &picture);
-    let mut taken: Vec<(bool, usize)> = Vec::new();
-    for &(number, place) in numbers {
-        let [l, t, r, b] = place.area;
-        let to_left = l + r < analysis.w;
-        let mut at = (window.on([l, (t + b) / 2.0])[1] as usize + y).saturating_sub(11);
-        while let Some(&(_, other)) = taken.iter().find(|&&(side, other)| side == to_left && at.abs_diff(other) < 26) {
-            at = other + 26;
-        }
-        let at = at.min(sheet.h - 23);
-        taken.push((to_left, at));
-        let from = [if to_left { x as f32 - 2.0 } else { (x + w) as f32 + 2.0 }, at as f32 + 11.0];
-        let spots = place.members.iter().map(|&i| window.on(analysis.points[i].theirs)).map(|p| [p[0] + x as f32, p[1] + y as f32]);
-        // Shortest where it can be level: a line up or down crosses more.
-        if let Some(to) = spots.min_by(|a, b| { let far = |p: &Spot| (p[0] - from[0]).abs() + 2.0 * (p[1] - from[1]).abs(); far(a).total_cmp(&far(b)) }) {
-            let long = distance(from, to).max(1.0);
-            let short = |c: usize| to[c] - (to[c] - from[c]) / long * 6.0;
-            sheet.stroke(from, [short(0), short(1)], 0.7, LINE_COLOUR);
-        }
-        sheet.badge(if to_left { x - 30 } else { x + w + 8 }, at, &number.to_string(), 3, GROUND, LINE_COLOUR);
-    }
-    sheet
-}
-
-/// Theirs and ours, untouched and at one size, with the same faint height marks between and beside them.
-pub fn beside(theirs: &Picture, ours: &Picture) -> Picture {
-    const SIDE: usize = 44;
-    let (w, h) = fit(theirs.w, theirs.h, (WIDE - 3 * SIDE) / 2, TALL - LINE, 4.0);
-    let mut sheet = Picture::new(2 * w + 3 * SIDE, h + LINE, GROUND);
-    sheet.text(SIDE, 6, "THEIRS", SCALE, WHITE);
-    sheet.text(2 * SIDE + w, 6, "OURS", SCALE, WHITE);
-    sheet.paste(SIDE, LINE, &theirs.scaled(w, h));
-    sheet.paste(2 * SIDE + w, LINE, &ours.scaled(w, h));
-    for tenth in 1..10 {
-        let y = LINE + h * tenth / 10;
-        for x in [0, SIDE + w, 2 * SIDE + 2 * w] {
-            sheet.fill(x + 3, y, SIDE - 6, 1, FAINT);
-            sheet.text(x + (SIDE - width("00", SCALE)) / 2, y.saturating_sub(17), &format!("{}", tenth * 10), SCALE, FAINT);
-        }
-    }
-    sheet
-}
-
-/// An exact half of each, with nothing drawn on it.
-pub fn overlay(theirs: &Picture, ours: &Picture) -> Picture {
-    let (w, h) = fit(theirs.w, theirs.h, WIDE, TALL, 3.0);
-    let mut out = theirs.scaled(w, h);
-    for (pixel, ours) in out.rgb.iter_mut().zip(ours.scaled(w, h).rgb) {
-        *pixel = std::array::from_fn(|c| ((pixel[c] as u16 + ours[c] as u16 + 1) / 2) as u8);
-    }
-    out
 }
 
 /// Theirs, then each variant in the order given, large enough to see.

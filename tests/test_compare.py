@@ -1,5 +1,6 @@
-"""`agent compare`: drawn things, made-up point pairs with planted changes and wrong pairs, and what the command says."""
+"""`agent compare`: drawn things with planted changes, and what the command says about them."""
 
+import fcntl
 import math
 import os
 import random
@@ -7,6 +8,7 @@ import re
 import struct
 import subprocess
 import tempfile
+import time
 import unittest
 import zlib
 from pathlib import Path
@@ -36,13 +38,11 @@ class Canvas:
             if part > 0:
                 self.span(row, cx - rx * math.sqrt(part), cx + rx * math.sqrt(part), colour)
 
-    def nearer(self, by, right):
-        """The same seen from nearer: larger around the middle, and moved right by some pixels."""
-        other = Canvas(self.w, self.h, (0, 0, 0))
-        across = [min(self.w - 1, max(0, int((x - right - self.w / 2) / by + self.w / 2))) for x in range(self.w)]
-        for y in range(self.h):
-            row = self.rows[min(self.h - 1, max(0, int((y - self.h / 2) / by + self.h / 2)))]
-            other.rows[y] = bytearray(b"".join(row[3 * x:3 * x + 3] for x in across))
+    def times(self, by):
+        """The same with so many pixels for each."""
+        other = Canvas(self.w * by, self.h * by, (0, 0, 0))
+        wide = [bytearray(b"".join(bytes(row[3 * x:3 * x + 3]) * by for x in range(self.w))) for row in self.rows]
+        other.rows = [row for row in wide for _ in range(by)]
         return other
 
     def png(self, path):
@@ -87,82 +87,64 @@ def webp(canvas, path):
     return str(path)
 
 
-# The parts of three drawn things, from back to front: a shape, its middle and half sizes in parts of the width and
-# height, and its colour in theirs and in ours.
+# The parts of two drawn things, from back to front: a shape, its middle and half sizes in parts of the width and height,
+# and its colour in theirs and in ours.
 THINGS = {
-    "head": {
-        "hair": ("ellipse", 0.50, 0.42, 0.33, 0.32, (30, 26, 28), (12, 12, 16)),
-        "face": ("ellipse", 0.50, 0.475, 0.27, 0.27, (205, 160, 140), (188, 150, 128)),
-        "left eye": ("ellipse", 0.39, 0.40, 0.065, 0.028, (235, 232, 230), (215, 215, 220)),
-        "right eye": ("ellipse", 0.61, 0.40, 0.065, 0.028, (235, 232, 230), (215, 215, 220)),
-        "mouth": ("ellipse", 0.50, 0.60, 0.09, 0.025, (170, 80, 85), (150, 90, 90)),
-        "nose": ("ellipse", 0.50, 0.49, 0.035, 0.050, (188, 138, 120), (170, 130, 112)),
-    },
     "house": {
         "wall": ("rect", 0.50, 0.55, 0.36, 0.30, (200, 188, 160), (178, 170, 150)),
         "roof": ("rect", 0.50, 0.21, 0.42, 0.05, (120, 50, 40), (96, 48, 44)),
-        "left window": ("rect", 0.30, 0.42, 0.08, 0.06, (60, 90, 130), (50, 70, 100)),
-        "right window": ("rect", 0.70, 0.42, 0.08, 0.06, (60, 90, 130), (50, 70, 100)),
+        "chimney": ("rect", 0.72, 0.13, 0.05, 0.04, (150, 80, 60), (120, 74, 62)),
+        "round window": ("ellipse", 0.50, 0.33, 0.06, 0.045, (60, 90, 130), (50, 70, 100)),
+        "left window": ("rect", 0.27, 0.42, 0.08, 0.06, (60, 90, 130), (50, 70, 100)),
+        "right window": ("rect", 0.73, 0.42, 0.08, 0.06, (60, 90, 130), (50, 70, 100)),
+        "low left window": ("rect", 0.27, 0.66, 0.08, 0.06, (60, 90, 130), (50, 70, 100)),
+        "low right window": ("rect", 0.73, 0.66, 0.08, 0.06, (60, 90, 130), (50, 70, 100)),
+        "sign": ("ellipse", 0.50, 0.52, 0.10, 0.04, (210, 170, 60), (180, 150, 70)),
         "door": ("rect", 0.50, 0.73, 0.07, 0.11, (90, 60, 40), (70, 50, 42)),
     },
-    "chair": {
-        "back": ("rect", 0.50, 0.28, 0.24, 0.18, (150, 95, 50), (130, 90, 60)),
-        "hole": ("ellipse", 0.50, 0.26, 0.10, 0.06, (240, 225, 200), (40, 34, 30)),
-        "seat": ("rect", 0.50, 0.53, 0.30, 0.04, (180, 60, 60), (140, 60, 64)),
-        "left leg": ("rect", 0.24, 0.74, 0.025, 0.17, (110, 70, 40), (96, 66, 48)),
-        "right leg": ("rect", 0.76, 0.74, 0.025, 0.17, (110, 70, 40), (96, 66, 48)),
+    "wagon": {
+        "box": ("rect", 0.50, 0.45, 0.40, 0.16, (170, 60, 50), (140, 66, 60)),
+        "board": ("rect", 0.50, 0.36, 0.34, 0.03, (220, 190, 120), (190, 170, 120)),
+        "lamp": ("ellipse", 0.20, 0.48, 0.05, 0.04, (240, 225, 120), (210, 200, 130)),
+        "hatch": ("rect", 0.50, 0.50, 0.10, 0.06, (70, 90, 80), (60, 74, 70)),
+        "badge": ("ellipse", 0.78, 0.48, 0.06, 0.05, (60, 90, 160), (60, 80, 130)),
+        "left wheel": ("ellipse", 0.27, 0.66, 0.12, 0.09, (50, 46, 44), (66, 62, 60)),
+        "right wheel": ("ellipse", 0.73, 0.66, 0.12, 0.09, (50, 46, 44), (66, 62, 60)),
+        "shaft": ("rect", 0.50, 0.66, 0.08, 0.02, (120, 110, 100), (110, 104, 96)),
     },
 }
 
 
 def place(thing, part, change):
-    """The part in pixels, after `change` of it: (move right, move down) in parts of the height, and a factor of size, or
-    one of its width and one of its height."""
+    """The part in pixels, after `change` of it: (move right, move down) in parts of the height, a factor of its width and one
+    of its height. "all" is the whole thing, around the middle of the picture."""
     _, cx, cy, rx, ry, *_ = THINGS[thing][part]
-    dx, dy, wide, *tall = change.get(part, (0, 0, 1))
-    return cx * W + dx * H, cy * H + dy * H, rx * W * wide, ry * H * (tall[0] if tall else wide)
+    dx, dy, wide, tall = change.get(part, (0, 0, 1, 1))
+    x, y, rx, ry = cx * W + dx * H, cy * H + dy * H, rx * W * wide, ry * H * tall
+    dx, dy, wide, tall = change.get("all", (0, 0, 1, 1))
+    return (x - W / 2) * wide + W / 2 + dx * H, (y - H / 2) * tall + H / 2 + dy * H, rx * wide, ry * tall
 
 
-def drawn(change, theirs, thing="head"):
-    """Theirs before a busy background, with a shadow; ours flat, and in other colours."""
-    canvas = Canvas(W, H, (38, 52, 74) if theirs else (128, 128, 128))
+def drawn(change, theirs, thing="house"):
+    """Theirs before a sky with clouds, lit from the left; ours flat, on plain grey, and in other colours."""
+    canvas = Canvas(W, H, (150, 180, 210) if theirs else (128, 128, 128))
     if theirs:
-        dice = random.Random(3)
-        for _ in range(140):
-            canvas.rect(dice.randrange(-40, W), dice.randrange(-40, H), dice.randrange(10, 130), dice.randrange(10, 130), [dice.randrange(256) for _ in range(3)])
-        canvas.ellipse(0.62 * W, 0.52 * H, 0.33 * W, 0.34 * H, (25, 20, 22))
+        for x, y, r in [(90, 90, 60), (480, 60, 80), (30, 700, 70), (560, 720, 60)]:
+            canvas.ellipse(x, y, r, r / 2, (225, 230, 235))
     for part, (shape, *_, there, here) in THINGS[thing].items():
         cx, cy, rx, ry = place(thing, part, change)
         colour = there if theirs else here
-        if shape == "rect":
-            canvas.rect(cx - rx, cy - ry, 2 * rx, 2 * ry, colour)
-        else:
-            canvas.ellipse(cx, cy, rx, ry, colour)
+        # An edge around it, a frame inside, and a mark that is not in its middle.
+        for by, shade in [(1, 0.55), (0.86, 1), (0.62, 0.75), (0.5, 1.15)]:
+            tint = [min(255, int(v * shade)) for v in colour]
+            if shape == "rect":
+                canvas.rect(cx - rx * by, cy - ry * by, 2 * rx * by, 2 * ry * by, tint)
+                if theirs:
+                    canvas.rect(cx - rx * by, cy - ry * by, rx * by * 0.4, 2 * ry * by, [min(255, int(v * 1.08)) for v in tint])
+            else:
+                canvas.ellipse(cx, cy, rx * by, ry * by, tint)
+        canvas.ellipse(cx - rx * 0.2, cy + ry * 0.15, min(rx, ry) * 0.2, min(rx, ry) * 0.2, [int(v * 0.4) for v in colour])
     return canvas
-
-
-def points(change, wrong=0.0, noise=0.7, seed=1, keep=lambda x, y: True, thing="head"):
-    """Lines of point pairs on the outlines and insides of the parts: the truth, a little noise, and wrong pairs."""
-    dice = random.Random(seed)
-    lines = []
-    for part, (shape, _, _, wide, tall, *_) in THINGS[thing].items():
-        count = 40 if wide * tall > 0.03 else 16
-        cx, cy, rx, ry = place(thing, part, {})
-        ox, oy, orx, ory = place(thing, part, change)
-        spots = [(math.cos(2 * math.pi * n / count), math.sin(2 * math.pi * n / count)) for n in range(count)]
-        if shape == "rect":
-            spots = [(a / max(abs(a), abs(b)), b / max(abs(a), abs(b))) for a, b in spots]
-        spots += [(0.5 * a, 0.5 * b) for a, b in spots[::2]]
-        for a, b in spots:
-            theirs = (cx + a * rx, cy + b * ry)
-            if not keep(theirs[0] / W, theirs[1] / H):
-                continue
-            ours = (ox + a * orx + dice.gauss(0, noise), oy + b * ory + dice.gauss(0, noise))
-            sure = round(dice.uniform(0.6, 1.0), 2)
-            if dice.random() < wrong:
-                ours = (min(W - 1, max(0, theirs[0] + dice.uniform(-90, 90))), min(H - 1, max(0, theirs[1] + dice.uniform(-90, 90))))
-            lines.append(f"{ours[0]:.2f} {ours[1]:.2f} {theirs[0]:.2f} {theirs[1]:.2f} {sure}")
-    return "\n".join(lines) + "\n"
 
 
 def size_of(path):
@@ -175,17 +157,14 @@ class Compare(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
         self.env = {"PATH": os.environ["PATH"], "HOME": str(self.folder / "home"), "XDG_CACHE_HOME": str(self.folder / "cache")}
+        self.answers = self.folder / "cache/agent-harness/compare/answers"
         self.theirs = drawn({}, True).png(self.folder / "theirs.png")
 
-    def ours(self, change=None, name="front", pairs=True, thing="head", said=None, **how):
-        """Ours with `change`, and points that say so, or that say `said`."""
-        path = drawn(change or {}, False, thing).png(self.folder / f"{name}.png")
-        if pairs:
-            (self.folder / f"{name}.points.txt").write_text(points((change or {}) if said is None else said, thing=thing, **how))
-        return path
+    def ours(self, change=None, name="front", thing="house"):
+        return drawn(change or {}, False, thing).png(self.folder / f"{name}.png")
 
     def run_compare(self, *words):
-        return subprocess.run([AGENT, "compare", *words], cwd=self.folder, env=self.env, capture_output=True, text=True)
+        return subprocess.run([AGENT, "compare", *words], cwd=self.folder, env=self.env, capture_output=True, text=True, timeout=60)
 
     def told(self, *words):
         result = self.run_compare(*words)
@@ -193,140 +172,97 @@ class Compare(unittest.TestCase):
         self.assertLessEqual(len(result.stdout.splitlines()), 8, result.stdout)
         return result.stdout
 
-    def places(self, text):
-        return re.findall(r"^\d: (.*)$", text, re.M)
-
     def sheets(self, text):
         return Path(re.search(r"(/\S+)/[^/\s]+\.png", text).group(1))
 
-    def test_no_move_no_place_whatever_is_wrong(self):
-        for wrong in (0.0, 0.1, 0.3):
-            for seed in range(4):
-                text = self.told(self.theirs, self.ours(wrong=wrong, seed=seed))
-                self.assertEqual(self.places(text), [], f"wrong {wrong} seed {seed}: {text}")
-                self.assertNotIn("CAMERA", text)
-                self.assertIn("NOT a pass", text)
-
-    def test_a_planted_move_is_the_one_place(self):
-        for thing, part in [("head", "mouth"), ("house", "door"), ("chair", "hole")]:
+    def test_what_is_in_place_is_not_said_to_be_off_nor_to_match(self):
+        for thing in THINGS:
             theirs = drawn({}, True, thing).png(self.folder / "theirs.png")
-            for wrong in (0.0, 0.1, 0.3):
-                text = self.told(theirs, self.ours({part: (0, 0.02, 1)}, thing=thing, wrong=wrong))
-                places = self.places(text)
-                self.assertEqual(len(places), 1, text)
-                self.assertRegex(places[0], r"^(1\.[7-9]|2\.[0-3]) % lower$")
-                self.assertNotIn("CAMERA", text)
+            text = self.told(theirs, self.ours(thing=thing))
+            self.assertRegex(text, r"\nmeasured, \d+ % of it covered\. Where it is measured, nothing is off")
+            self.assertIn("nothing here says that they match", text)
 
-    def test_two_changes_come_largest_first(self):
-        text = self.told(self.theirs, self.ours({"mouth": (0.03, 0, 1), "left eye": (0, 0, 1.3)}, wrong=0.1))
-        self.assertRegex(text, r"\n1: (2\.[7-9]|3\.[0-3]) % further right\n2: (2[6-9]|3[0-4]) % larger\n")
+    def test_a_part_that_is_off_is_named_with_its_way_and_how_far(self):
+        for thing, part, at in [("house", "door", "50 % across, 7[05] % down"), ("wagon", "badge", "(75|80) % across, (45|50) % down")]:
+            theirs = drawn({}, True, thing).png(self.folder / "theirs.png")
+            text = self.told(theirs, self.ours({part: (0.02, 0, 1, 1)}, thing=thing))
+            self.assertNotIn("all of it", text)
+            self.assertRegex(text, rf"OURS IS: {at} [23]\.\d % further right")
 
-    def test_what_changed_is_said_by_the_simplest_word_and_its_size(self):
-        """Its two sides move against each other: together they are no move at all."""
-        for change, said in [((0, 0, 0.75, 1), r"^2[2-8] % narrower$"), ((0, 0, 1.25, 1), r"^2[2-8] % wider$"),
-                             ((0, 0, 1, 1.4), r"^(3[6-9]|4[0-4]) % taller$"), ((0, 0, 1.3), r"^(2[7-9]|3[0-3]) % larger$")]:
-            for thing, part in [("head", "mouth"), ("house", "left window"), ("chair", "hole")]:
-                theirs = drawn({}, True, thing).png(self.folder / "theirs.png")
-                text = self.told(theirs, self.ours({part: change}, thing=thing, wrong=0.1))
-                places = self.places(text)
-                self.assertEqual(len(places), 1, f"{part} {change}: {text}")
-                self.assertRegex(places[0], said, part)
+    def test_all_of_it_wider_flatter_larger_or_moved_is_said_first(self):
+        for change, said in [((0, 0, 1.06, 1), "[567] % wider"), ((0, 0, 1, 0.94), "[567] % flatter"), ((0, 0, 1.05, 1.05), "[456] % larger"),
+                             ((0.03, 0, 1, 1), r"[34]\.\d % further right")]:
+            text = self.told(self.theirs, self.ours({"all": change}))
+            self.assertRegex(text, rf"\nmeasured, \d+ % of it covered\. OURS IS, all of it, {said}", str(change))
 
-    def test_where_one_edge_stays_only_the_other_is_named(self):
-        theirs = drawn({}, True, "house").png(self.folder / "theirs.png")
-        text = self.told(theirs, self.ours({"door": (0, 0.0275, 1, 0.75)}, thing="house", wrong=0.1))
-        self.assertRegex(text, r"\n1: top edge (5\.[0-9]|6\.0) % lower\n")
+    def test_another_thing_is_not_measured_and_that_is_said(self):
+        text = self.told(self.theirs, self.ours(thing="wagon"))
+        self.assertIn("NOT MEASURED, too little is sure", text)
+        self.assertNotIn("OURS IS", text)
 
-    def test_a_width_the_pictures_do_not_show_is_unsure(self):
-        text = self.told(self.theirs, self.ours(said={"mouth": (0, 0, 0.7, 1), "left eye": (0, 0, 1, 1.8)}, wrong=0.1))
-        self.assertEqual(self.places(text), [], text)
-        self.assertRegex(text, r"unsure: .*50 % across, 60 % down")
+    def test_the_sheet_is_no_larger_than_a_model_looks_at(self):
+        folder = self.sheets(self.told(self.theirs, self.ours({"door": (0.02, 0, 1, 1)})))
+        self.assertEqual([p.name for p in folder.glob("*.png")], ["1.png"])
+        width, height = size_of(folder / "1.png")
+        self.assertLessEqual(width, 1344)
+        self.assertLessEqual(height, 1008)
 
-    def from_nearer(self):
-        """The point pairs of a render that is 4 % larger and 2 % of the width too far right."""
-        moved = []
-        for line in points({}, wrong=0.1).splitlines():
-            ox, oy, tx, ty, sure = line.split()
-            moved.append(f"{(float(ox) - 300) * 1.04 + 312} {(float(oy) - 400) * 1.04 + 400} {tx} {ty} {sure}")
-        (self.folder / "front.points.txt").write_text("\n".join(moved))
+    def test_no_comparison_takes_over_30_seconds(self):
+        """Large pictures, as they come from a camera and a render."""
+        big = [drawn(change, theirs).times(4).png(self.folder / name) for change, theirs, name in [({}, True, "a.png"), ({"door": (0.02, 0, 1, 1)}, False, "b.png")]]
+        began = time.monotonic()
+        text = self.told(*big)
+        self.assertLess(time.monotonic() - began, 30)
+        self.assertIn("% of it covered", text)
 
-    def test_a_moved_camera_is_said_first_and_not_as_places(self):
-        ours = drawn({}, False).nearer(1.04, 12).png(self.folder / "front.png")
-        self.from_nearer()
-        text = self.told(self.theirs, ours)
-        self.assertRegex(text, r"CAMERA FIRST: ours sits 1\.[3-7] % right and is 4 % too large")
-        self.assertEqual(self.places(text), [], text)
+    def test_the_same_two_pictures_are_answered_from_what_is_kept(self):
+        ours = self.ours({"door": (0.02, 0, 1, 1)})
+        first = self.told(self.theirs, ours)
+        kept = [p for p in self.answers.iterdir() if p.name != "lock"]
+        self.assertEqual(len(kept), 1)
+        os.utime(kept[0], (1, 1))
+        # While another one runs, too: nothing is measured.
+        with open(self.answers / "lock") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            again = self.told(self.theirs, ours)
+        self.assertEqual(again.splitlines()[1:], first.splitlines()[1:])
+        self.assertEqual(kept[0].stat().st_mtime, 1)
+        # One that was cut off is measured again.
+        kept[0].write_text(kept[0].read_text()[:200])
+        self.assertEqual(self.told(self.theirs, ours).splitlines()[1:], first.splitlines()[1:])
 
-    def test_a_camera_error_the_pictures_do_not_show_is_unsure(self):
-        ours = self.ours(pairs=False)
-        self.from_nearer()
-        text = self.told(self.theirs, ours)
-        self.assertNotIn("CAMERA FIRST", text)
-        self.assertEqual(self.places(text), [], text)
-        self.assertRegex(text, r"unsure: the whole picture")
-
-    def test_a_part_whose_points_are_all_wrong_together_is_unsure_and_no_place(self):
-        for part, change in [("mouth", (0, 0.02, 1)), ("left eye", (0.02, 0, 1)), ("nose", (0.015, -0.015, 1)), ("right eye", (0, 0, 1.3))]:
-            text = self.told(self.theirs, self.ours(said={part: change}, wrong=0.1))
-            self.assertEqual(self.places(text), [], text)
-            self.assertIn("unsure: ", text)
-
-    def test_beside_points_that_are_wrong_together_a_true_move_is_still_found(self):
-        text = self.told(self.theirs, self.ours({"mouth": (0, 0.02, 1)}, said={"mouth": (0, 0.02, 1), "left eye": (0.03, 0, 1)}, wrong=0.1))
-        self.assertEqual(len(self.places(text)), 1, text)
-        self.assertRegex(self.places(text)[0], "% lower$")
-        self.assertRegex(text, r"unsure: 40 % across, 40 % down")
-
-    def test_what_has_no_points_is_not_measured_and_marks_nothing(self):
-        text = self.told(self.theirs, self.ours({"right eye": (0, 0.03, 1)}, keep=lambda x, y: x < 0.5))
-        self.assertEqual(self.places(text), [], text)
-        self.assertRegex(text, r"look yourself: not measured: .*\bright\b")
-
-    def test_unsure_and_lone_points_make_no_place(self):
-        ours = self.ours()
-        lines = (self.folder / "front.points.txt").read_text().splitlines()
-        lines += [f"300 {100 + n * 3} 300 {60 + n * 3} 0.4" for n in range(12)]
-        lines += ["300 790 300 720 0.99"]
-        (self.folder / "front.points.txt").write_text("\n".join(lines))
-        self.assertEqual(self.places(self.told(self.theirs, ours)), [])
-
-    def test_the_sheets_are_no_larger_than_a_model_looks_at(self):
-        text = self.told(self.theirs, self.ours({"mouth": (0, 0.02, 1)}))
-        folder = self.sheets(text)
-        self.assertEqual(sorted(p.name for p in folder.glob("*.png")), ["1-beside.png", "1-overlay.png", "1-points.png", "look.png"])
-        for sheet in folder.glob("*.png"):
-            width, height = size_of(sheet)
-            self.assertLessEqual(width, 1344, sheet.name)
-            self.assertLessEqual(height, 896, sheet.name)
-
-    def test_without_point_pairs_nothing_is_measured_and_that_is_said(self):
-        text = self.told(self.theirs, self.ours(pairs=False))
-        self.assertIn("NOT MEASURED", text)
-        self.assertEqual(sorted(p.name for p in self.sheets(text).glob("*.png")), ["1-beside.png", "1-overlay.png"])
+    def test_one_comparison_at_a_time(self):
+        self.answers.mkdir(parents=True)
+        with open(self.answers / "lock", "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            second = subprocess.Popen([AGENT, "compare", self.theirs, self.ours()], cwd=self.folder, env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            self.assertIn("waiting, for another comparison runs", second.stderr.readline())
+        out, _ = second.communicate(timeout=60)
+        self.assertEqual(second.returncode, 0)
+        self.assertIn("of it covered", out)
 
     def test_the_next_call_says_better_or_worse(self):
-        first = self.told(self.theirs, self.ours({"mouth": (0, 0.03, 1)}))
+        first = self.told(self.theirs, self.ours({"all": (0.03, 0, 1, 1)}))
         self.assertNotIn("Since the last call", first)
-        self.assertIn("Since the last call: BETTER", self.told(self.theirs, self.ours({"mouth": (0, 0.012, 1)}, seed=5)))
-        self.assertIn("Since the last call: same", self.told(self.theirs, self.ours({"mouth": (0, 0.012, 1)}, seed=6)))
-        self.assertIn("Since the last call: WORSE", self.told(self.theirs, self.ours({"mouth": (0, 0.04, 1)}, seed=7)))
+        for far, said in [(0.015, "BETTER"), (0.0151, "same"), (0.04, "WORSE")]:
+            self.assertIn(f"Since the last call: {said}", self.told(self.theirs, self.ours({"all": (far, 0, 1, 1)})))
 
     def test_a_webp_is_read_like_the_same_png(self):
         theirs = webp(drawn({}, True), self.folder / "theirs.webp")
-        ours = self.ours({"mouth": (0, 0.02, 1)})
-        self.assertEqual(self.places(self.told(theirs, ours)), self.places(self.told(self.theirs, ours)))
-        # Not only read: read right. Ours laid on theirs is the same picture from either file.
-        first = (self.sheets(self.told(theirs, ours)) / "1-overlay.png").read_bytes()
-        self.assertEqual(first, (self.sheets(self.told(self.theirs, ours)) / "1-overlay.png").read_bytes())
+        ours = self.ours({"door": (0.02, 0, 1, 1)})
+        # Not only read: read right. What is drawn is the same from either file.
+        first, second = [self.told(file, ours) for file in (theirs, self.theirs)]
+        self.assertEqual(first.splitlines()[1:], second.splitlines()[1:])
+        self.assertEqual(*[(self.sheets(text) / "1.png").read_bytes() for text in (first, second)])
 
     def test_variants_come_nearest_first(self):
-        far = self.ours({"mouth": (0, 0.05, 1), "left eye": (0.02, 0, 1)}, name="far")
-        near = self.ours({"mouth": (0, 0.01, 1)}, name="near")
+        far = self.ours({"all": (0.04, 0, 1, 1)}, name="far")
+        near = self.ours({"all": (0.01, 0, 1, 1)}, name="near")
         text = self.told(self.theirs, "--variants", far, near)
         self.assertIn("nearest first", text)
         self.assertEqual(Path(text.splitlines()[0]).name, "variants.png")
-        unmeasured = self.ours(name="bare", pairs=False)
-        self.assertIn("NOT ranked", self.told(self.theirs, "--variants", far, unmeasured))
+        other = self.ours(name="other", thing="wagon")
+        self.assertIn("NOT ranked", self.told(self.theirs, "--variants", far, other))
 
     def test_one_line_for_each_thing_that_cannot_be_compared(self):
         ours = self.ours()
@@ -349,9 +285,6 @@ class Compare(unittest.TestCase):
             self.assertEqual(result.returncode, 2, f"{words}: {result.stdout}")
             self.assertIn(said, result.stderr)
             self.assertEqual(len(result.stderr.splitlines()), 1, result.stderr)
-        for pairs, said in [("1 2 3 4\n", "line 1: want")]:
-            (self.folder / "front.points.txt").write_text(pairs)
-            self.assertIn(said, self.run_compare(self.theirs, ours).stderr)
 
 
 if __name__ == "__main__":

@@ -75,21 +75,7 @@ impl Change {
         self
     }
 
-    /// The same without its second kind.
-    pub fn first(&self) -> Change {
-        let mut only = Change::none(self.middle, self.area);
-        only.kinds = self.kinds[..1].to_vec();
-        match self.kinds[0] {
-            Kind::Moved => only.shift = self.shift,
-            Kind::Width => only.grown[0] = self.grown[0],
-            Kind::Height => only.grown[1] = self.grown[1],
-            Kind::Size => only.grown = self.grown,
-            Kind::Turned => only.turn = self.turn,
-        }
-        only
-    }
-
-    /// "22 % narrower", "top edge 1.1 % lower". Moves are in percent of `h`, the picture's height, sizes in percent of the
+    /// "22 % narrower", "top edge 1.1 % lower". Moves are in percent of `h`, the size of the thing, sizes in percent of the
     /// area itself. An edge off by no more than `tolerance` stays.
     pub fn words(&self, h: f32, tolerance: f32) -> String {
         for (kind, c, names) in [(Kind::Width, 0, ["left edge", "right edge"]), (Kind::Height, 1, ["top edge", "bottom edge"])] {
@@ -147,17 +133,13 @@ fn sums(points: &[(Spot, Spot)], weights: &[f32]) -> Sums {
     Sums { middle, spread: [spread(0), spread(1)], total }
 }
 
-/// (where in theirs, how far off): what they say together, however many of them are wrong. `None` where they say that
-/// nothing changed, or nothing simple.
-pub fn fit(points: &[(Spot, Spot)], tolerance: f32) -> Option<Fit> {
-    if points.len() < 3 {
-        return None;
-    }
+/// Any change that keeps straight lines straight, however many of the points are wrong: (the middle, for across and down
+/// how far there, and how much more with each pixel across and down, how much each point counts).
+fn straight(points: &[(Spot, Spot)], tolerance: f32) -> (Spot, [[f32; 3]; 2], Vec<f32>) {
     let middling = |mut values: Vec<f32>| {
         values.sort_by(f32::total_cmp);
         values[values.len() / 2]
     };
-    // First any change that keeps straight lines straight, only to learn which points are wrong.
     let mut rows = [[0f32; 3]; 2];
     for (c, row) in rows.iter_mut().enumerate() {
         row[0] = middling(points.iter().map(|p| p.1[c]).collect());
@@ -187,9 +169,60 @@ pub fn fit(points: &[(Spot, Spot)], tolerance: f32) -> Option<Fit> {
             *row = [mean, (x * yy - y * xy) / det, (y * xx - x * xy) / det];
         }
     }
+    (middle, rows, weights)
+}
+
+/// How far the points that `weights` counts reach: left, top, right, bottom.
+fn reach(points: &[(Spot, Spot)], weights: &[f32]) -> [f32; 4] {
+    let side = |c: usize, high: bool| points.iter().zip(weights).filter(|p| *p.1 > 0.2).map(|(p, _)| p.0[c]).fold(if high { f32::MIN } else { f32::MAX }, if high { f32::max } else { f32::min });
+    [side(0, false), side(1, false), side(0, true), side(1, true)]
+}
+
+/// How all of a thing is off, if most of its points say so: moved, larger or smaller, wider, taller, turned.
+pub fn whole(points: &[(Spot, Spot)], tolerance: f32) -> Option<Change> {
+    // So many of the points hold to it, and it leaves so little of how far they were off.
+    const MOST: f32 = 0.5;
+    const LEFT: f32 = 0.75;
+    if points.len() < 12 {
+        return None;
+    }
+    let (middle, rows, weights) = straight(points, tolerance);
+    let area = reach(points, &weights);
+    let mut change = Change { shift: [rows[0][0], rows[1][0]], grown: [rows[0][1], rows[1][2]], turn: (rows[1][1] - rows[0][2]) / 2.0, ..Change::none(middle, area) };
+    let centre = [(area[0] + area[2]) / 2.0, (area[1] + area[3]) / 2.0];
+    change.shift = change.off(centre);
+    change.middle = centre;
+    // What takes no edge farther than counts is no change.
+    let half = [(area[2] - area[0]) / 2.0, (area[3] - area[1]) / 2.0];
+    let edge = |by: f32, half: f32| (by * half).abs() > 0.8 * tolerance;
+    let grown = [edge(change.grown[0], half[0]), edge(change.grown[1], half[1])];
+    let alike = (change.grown[0] - change.grown[1]).abs() < 0.4 * change.grown[0].abs().max(change.grown[1].abs());
+    if alike && (grown[0] || grown[1]) {
+        change.kinds.push(Kind::Size);
+        change.grown = [(change.grown[0] + change.grown[1]) / 2.0; 2];
+    } else {
+        [Kind::Width, Kind::Height].into_iter().enumerate().for_each(|(c, kind)| if grown[c] { change.kinds.push(kind) } else { change.grown[c] = 0.0 });
+    }
+    if edge(change.turn, half[0].max(half[1])) { change.kinds.push(Kind::Turned) } else { change.turn = 0.0 }
+    if change.shift[0].hypot(change.shift[1]) > tolerance { change.kinds.insert(0, Kind::Moved) } else { change.shift = [0.0; 2] }
+    let before: Vec<f32> = points.iter().map(|p| p.1[0].hypot(p.1[1])).collect();
+    let after: Vec<f32> = points.iter().map(|p| { let said = change.off(p.0); (p.1[0] - said[0]).hypot(p.1[1] - said[1]) }).collect();
+    // A point that is far off may miss by more: a part that changed besides still sits on a thing that moved.
+    let held = after.iter().zip(&before).filter(|(a, b)| **a <= tolerance.max(0.35 * **b)).count() as f32;
+    let least = |far: &[f32]| far.iter().map(|v| v.min(4.0 * tolerance)).sum::<f32>();
+    (!change.kinds.is_empty() && held >= MOST * points.len() as f32 && least(&after) < LEFT * least(&before)).then_some(change)
+}
+
+/// (where in theirs, how far off): what they say together, however many of them are wrong. `None` where they say that
+/// nothing changed, or nothing simple.
+pub fn fit(points: &[(Spot, Spot)], tolerance: f32) -> Option<Fit> {
+    if points.len() < 3 {
+        return None;
+    }
+    // First any change, only to learn which points are wrong.
+    let (_, _, weights) = straight(points, tolerance);
     let s = sums(points, &weights);
-    let side = |c: usize, high: bool| points.iter().zip(&weights).filter(|p| *p.1 > 0.2).map(|(p, _)| p.0[c]).fold(if high { f32::MIN } else { f32::MAX }, if high { f32::max } else { f32::min });
-    let mut change = Change::none(s.middle, [side(0, false), side(1, false), side(0, true), side(1, true)]);
+    let mut change = Change::none(s.middle, reach(points, &weights));
     let all = points.iter().zip(&weights).map(|(p, w)| (p.1[0].powi(2) + p.1[1].powi(2)) * w).sum::<f32>().max(1e-6);
     let far = |spread: f32| (spread / s.total).sqrt() * 1.4;
     for round in 0..2 {

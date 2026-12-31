@@ -6,6 +6,8 @@ publish = false
 
 # `agent compare`: our picture against the one it has to match. It runs in the caller's process and sends nothing anywhere.
 [dependencies]
+agent-base.workspace = true
+libc.workspace = true
 png.workspace = true
 zune-jpeg.workspace = true
 image-webp.workspace = true
