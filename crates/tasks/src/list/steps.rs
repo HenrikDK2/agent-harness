@@ -318,10 +318,30 @@ pub(crate) fn owed(repo: &Repo, book: &Value) -> Result<bool> {
     Ok(waits || [unknown, bare, stuck, starting].iter().any(|some| !some.is_empty()))
 }
 
+/// Whether all programs stood still for memory for more than 3 % of the last minute, which the free memory does not say
+/// while swapping: it was 29 % free with 5 % standing still when the computer lagged.
+fn starved() -> bool {
+    let file = "/proc/pressure/memory";
+    // Only the build that the tests run has this.
+    #[cfg(feature = "for-tests")]
+    let file = std::env::var("AGENT_TEST_PRESSURE").unwrap_or_else(|_| file.into());
+    let said = fs::read_to_string(file).unwrap_or_default();
+    let full = said.lines().find_map(|line| line.strip_prefix("full ")?.split(' ').find_map(|each| each.strip_prefix("avg60=")));
+    full.and_then(|each| each.parse::<f64>().ok()).is_some_and(|each| each > 3.0)
+}
+
 /// Little memory left makes everything crawl. A busy processor does not: workers mostly think, and builds have a line of their own.
 pub(crate) fn overloaded(caller: &Caller, running: usize) -> bool {
     if running < 3 || unlimited(caller) {
         return false;
+    }
+    // The tests say what the memory does, and nothing of this computer counts then.
+    #[cfg(feature = "for-tests")]
+    if std::env::var_os("AGENT_TEST_PRESSURE").is_some() {
+        return starved();
+    }
+    if starved() {
+        return true;
     }
     let memory = fs::read_to_string("/proc/meminfo").unwrap_or_default();
     let of = |name: &str| memory.lines().find_map(|line| line.strip_prefix(name)?.strip_prefix(':')?.split_whitespace().next()?.parse::<f64>().ok());
