@@ -1,6 +1,7 @@
 # speed
 For: making something faster, smaller or cheaper, with the same result
 Look: first
+Outline: waits
 Work:
 - One run gives the whole list. Is there a log or a profile already? Then not even that one. It says where all the time goes, the largest first: every slow test, step, file or call, with its time and its cause, for each case that people meet: from nothing, after a small change, nothing changed. Your proof prints that list.
 - Then repair EVERYTHING on it that counts, all in one go, never one tweak, build and test at a time.

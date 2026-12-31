@@ -243,6 +243,9 @@ pub fn proves(book: &Value, task: &Value) -> Result<Vec<i64>> {
         if unjudged_plan(book, each)?.is_some() {
             return Ok(true);
         }
+        if !crate::outline::waiting(book, each).is_empty() {
+            return Ok(true);
+        }
         for key in each.list("needs").iter().chain(each.list("behind")) {
             if !closed(find(book, key)?) {
                 return Ok(true);

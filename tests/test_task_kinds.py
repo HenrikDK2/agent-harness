@@ -24,7 +24,8 @@ class Kinds(TaskCase):
     def draw_on(self, key, text, who="w1"):
         slot = self.env_cache() / str(self.one(key)["slot"])
         self.write("a.txt", text, slot)
-        self.task("proof", str(key), "cp a.txt shot.png; echo shot.png", cwd=slot, who=who)
+        proof = "cp a.txt shot.png; echo shot.png" + self.views(key)
+        self.task("proof", str(key), proof, cwd=slot, who=who)
         return self.task("done", str(key), "Draw it", cwd=slot, who=who)
 
     def main_has(self, name="a.txt"):
@@ -113,13 +114,21 @@ class Kinds(TaskCase):
 
     def test_what_people_look_at_is_judged_stage_by_stage_before_it_is_built(self):
         self.task("add", "A knight like ref.png", "--as", "art", "--like", "ref.png")
-        self.assertIn("NOW: TOOL", self.task("start", "1", who="w0"))
+        said = self.task("start", "1", who="w0")
+        self.assertIn("NOW: TOOL", said)
+        for part in ("6 to 8 clearly different ones", "something you do not vary. Name it, and vary that.", "12 to 16 small ones", "6 to 8 finer",
+                     "Parts that don't touch change at once", "Over 5 s to draw one? Speed that up first"):
+            self.assertIn(part, said)
+        self.assertNotIn("no score or", said)  # One rule on how many variants, and none against the computer sorting first.
         self.task("stuck", "1", "Gone", "--ended")
         self.draw(1, "pieces\n")
         self.verdict(1, "yes")
         self.assertIn("judge looks at it next", self.draw(1, "outline\n"))
         self.assertEqual((self.one()["state"], self.main_has()), ("judging", "one\n"))
-        self.assertIn("Not built and not on main yet", self.task("judge", who="j"))
+        shown = self.task("judge", who="j")
+        self.assertIn("Not built and not on main yet", shown)
+        self.assertIn("Your eye judges, not numbers", shown)
+        self.assertNotIn("score", shown)  # Sorting by score is the worker's; the judge only looks.
         self.assertIn("its stage", self.verdict(1, "no", "the thumb is thin", code=1))
         self.assertIn("only the `outline:`", self.verdict(1, "no", "surface: too shiny", "outline: the head is too big", code=1))
         self.assertIn("three largest", self.verdict(1, "no", *(f"outline: {part}" for part in ("head", "hip", "arms", "legs")), code=1))
@@ -317,9 +326,9 @@ class Kinds(TaskCase):
         """The user: "only if a reference exist, and I want it to match"."""
         self.assertIn("waits for you", self.task("add", "A knight like ref.png", "--as", "art"))
         self.task("add", "Make the button like ref.png", "--as", "feature")
-        self.task("add", "Make the tab like ref.png", "--as", "feature", "--like", "ref.png")
-        self.assertEqual([(len(each.get("reference", [])), len(each.get("sent_pictures", []))) for each in self.book()["tasks"]], [(0, 1), (0, 1), (1, 0)])
         worker = self.task("start", "2", who="w2")
+        self.task("add", "Make the tab like ref.png", "--as", "screen", "--like", "ref.png")
+        self.assertEqual([(len(each.get("reference", [])), len(each.get("sent_pictures", []))) for each in self.book()["tasks"]], [(0, 1), (0, 1), (1, 0)])
         self.assertIn("They are not to be matched", worker)
         self.assertNotIn("to match", worker.replace("not to be matched", ""))
         self.assertIn("only a picture that the user wants matched", self.task("--help"))

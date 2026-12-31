@@ -63,6 +63,8 @@ pub mod outlive;
 pub mod problems;
 #[path = "list/stuck.rs"]
 pub mod stuck;
+#[path = "work/outline.rs"]
+pub mod outline;
 #[path = "work/real.rs"]
 pub mod real;
 #[path = "repo/repo.rs"]

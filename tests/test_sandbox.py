@@ -70,10 +70,7 @@ class Sandboxed(TaskCase):
 
     def end(self):
         for pid in self.daemons():
-            pidfd = os.pidfd_open(pid)
-            signal.pidfd_send_signal(pidfd, signal.SIGTERM)
-            self.until(lambda: not os.path.exists(f"/proc/{pid}") or Path(f"/proc/{pid}/stat").read_text().rsplit(") ", 1)[1][0] == "Z")
-            os.close(pidfd)
+            self.kill(pid, signal.SIGTERM)
 
     def restart(self):
         before = self.daemons()
