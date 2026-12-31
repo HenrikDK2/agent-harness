@@ -709,7 +709,7 @@ pub fn done(repo: &Repo, task: &mut Value, path: &Path) -> Result<()> {
     if !task.is("audited") {
         let unread: Vec<String> = scope.iter().filter_map(|name| missing(name)).collect();
         if !unread.is_empty() {
-            return stop(format!("Not done: nobody read these lines. Send a scout for them in your copy, fix what it reports, then `done` again:\n{}", unread.iter().take(20).cloned().collect::<Vec<_>>().join("\n")));
+            return stop(format!("Not done: nobody read these lines. Send a scout for them in your copy (`agent read` counts), fix what it reports, then `done` again:\n{}", unread.iter().take(20).cloned().collect::<Vec<_>>().join("\n")));
         }
     }
     let (markers, swallowed) = debt()?;
@@ -891,6 +891,10 @@ pub fn save(repo: &Repo, all: bool) -> Result<Option<String>> {
             data.remove("stamp");
             data.remove("push");
             data.remove("doubles");
+            // It would be public with the repository. Elsewhere it is asked for again.
+            if refactor.str("speed") != scrub(refactor.str("speed")) {
+                data.remove("speed");
+            }
         }
         let data = json!({"refactor": data, "tasks": tasks.iter().map(|task| kept(task)).collect::<Vec<_>>()});
         commit(repo, &[(PLAN, plan(refactor, &tasks, &line)), (DATA, format!("{data:#}\n"))])?;

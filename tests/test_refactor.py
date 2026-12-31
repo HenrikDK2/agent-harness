@@ -131,6 +131,9 @@ class Refactor(TaskCase):
         self.git("add", ".")
         self.git("commit", "-qm", "speed")
         self.task("add", "refactor it", "--as", "refactor", who="lead")
+        self.task("speed", "test ! -e /home/example/x", who="lead")
+        self.task(who="lead")
+        self.assertNotIn("/home/example", self.plan("REFACTOR.json") + self.plan())  # The repository may be public.
         self.task("speed", "sh speed.sh", "--limit", "4000", who="lead")
         self.docs()
         self.assertIn("user's computer", self.task("push", "yes", who="lead", code=1))
