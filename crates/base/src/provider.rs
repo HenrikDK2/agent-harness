@@ -149,6 +149,11 @@ impl Provider {
         ALL.into_iter().find(|each| each.families().iter().any(|family| name.starts_with(family)))
     }
 
+    /// The word people use for this model: `sonnet` of `claude-sonnet-5`. The makers' own names stand first, so last.
+    pub fn family(self, model: &str) -> Option<&'static str> {
+        self.families().iter().rev().copied().find(|family| model.contains(family))
+    }
+
     /// The middle, the small and the strongest model.
     pub fn sizes(self) -> (&'static str, &'static str, &'static str) {
         match self {
@@ -387,6 +392,12 @@ impl Provider {
             Codex => &[SCOUT, "explorer"],
             Google => &[SCOUT, "research"],
         }
+    }
+
+    /// Whether a helper that was given a name and no type is a scout by its name, as `explore` or `find_callers`.
+    pub fn named_scout(name: &str) -> bool {
+        let first = name.split(|c: char| !c.is_ascii_alphabetic()).next().unwrap_or_default().to_ascii_lowercase();
+        matches!(first.as_str(), "scout" | "explore" | "explorer" | "research" | "search" | "find" | "look" | "lookup" | "locate")
     }
 
     pub fn profile(self, role: Role) -> Profile {

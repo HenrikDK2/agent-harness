@@ -36,6 +36,7 @@ FEATURES = {
     "told to send a scout": ALL_THREE("Each.test_told_to_send_a_scout"),
     "a scout of the harness's own, the user's kept": ALL_THREE("Each.test_a_scout_of_the_users_stays"),
     "the strongest model is not taken for a helper": ALL_THREE("Each.test_no_helper_on_the_strongest"),
+    "a scout takes the small model": ALL_THREE_AT("test_guard_models.Models.test_a_scout_is_small_whatever_an_agent_asks_for"),
     "paused workers stop": ALL_THREE("Paused.test_each_is_stopped"),
     "each role has a profile, and its waste is found": ALL_THREE("Waste.test_each_app_is_measured_and_judged"),
     "kept off main by git, in T3 Code or not": ALL_THREE("Main.test_no_agent_moves_main_by_itself"),

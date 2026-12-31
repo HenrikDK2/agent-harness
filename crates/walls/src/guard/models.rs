@@ -70,7 +70,11 @@ impl Call<'_> {
     /// Whether the last message that is the user's own words names this model. What a tool, another agent or the app
     /// itself says is not the user's, and a later turn of those ends the user's yes.
     fn named(&self, model: &str) -> bool {
-        let Some(family) = dearest_family(model) else { return false };
+        dearest_family(model).is_some_and(|family| self.named_as(family))
+    }
+
+    /// The same for the word that people use for a model.
+    fn named_as(&self, family: &str) -> bool {
         // Google's app hands the hook the user's last words themselves.
         if self.app == Provider::Google {
             return text(self.given, "last_words").is_some_and(|words| !relayed(words) && yes(&unpasted(&words.to_lowercase()), family));
@@ -138,6 +142,11 @@ impl Call<'_> {
         self.size(model, "", false).unwrap_or_else(|| self.maker(model).sizes().0.into())
     }
 
+    /// A scout runs on the small model, whatever an agent asks for: only the user's own word gives it another.
+    fn by_user(&self, model: &str) -> bool {
+        self.maker(model).family(model).is_some_and(|family| self.named_as(family))
+    }
+
     fn deny(&self, model: &str, more: &str) -> Option<Verdict> {
         Some(Verdict::Deny(format!("Not started: use model {}, effort medium{more}.", self.instead(model))))
     }
@@ -160,12 +169,15 @@ impl Call<'_> {
         // A fork runs on its parent's model, whatever it names.
         let model = if fork { parent.clone()? } else { asked.map(str::to_string).or(parent)? };
         let kind = text(what, of.kind_field()).unwrap_or_default();
-        // A scout takes the small model also under a middle one. A plan is thought out, so it is none.
-        let scout = !fork && asked.is_none() && of.scout_kinds().contains(&kind);
+        // A lead on the strongest named its helper `explore`, gave no type, and it ran on the strongest too.
+        let kind = if codex && kind.is_empty() && text(what, "task_name").is_some_and(Provider::named_scout) { SCOUT } else { kind };
+        // A plan is thought out, so it is none.
+        let looks = of.scout_kinds().contains(&kind);
+        let scout = looks && !asked.is_some_and(|model| self.by_user(model));
         let small = |model: &str| Provider::of_model(model).is_none_or(|maker| model.contains(maker.sizes().1));
         let key = of.effort_field()?;
         // One with a model of its own choice still gets an effort that is up to it.
-        if (kind == SCOUT || kind == of.builtin_scout() || kind == "web-fetch") && !fork && asked.is_some_and(|model| !dearest(model)) {
+        if (kind == SCOUT || kind == of.builtin_scout() || kind == "web-fetch") && !fork && asked.is_some_and(|model| !dearest(model) && (small(model) || !scout)) {
             if !matches!(text(what, key), None | Some("low" | "minimal")) || text(what, key) == Some(how_hard(message)) {
                 return None;
             }
@@ -173,7 +185,7 @@ impl Call<'_> {
             new.set(key, Value::text(how_hard(message)));
             return Some(Verdict::Swap(new));
         }
-        if !dearest(&model) && (!scout || small(&model)) || dearest(&model) && self.may(&model, message) {
+        if !dearest(&model) && (!scout || small(&model)) || dearest(&model) && if looks { self.named(&model) } else { self.may(&model, message) } {
             return None;
         }
         // A type that names its own model runs on that. A plugin's is not looked for.
@@ -181,14 +193,18 @@ impl Call<'_> {
             return None;
         }
         // Looking something up stays cheap.
-        let look = asked.is_none() && of.look_kinds().contains(&kind);
+        let look = scout || asked.is_none() && of.look_kinds().contains(&kind);
         let effort = Value::text(if look { how_hard(message) } else { "medium" });
         let mut new = what.clone();
         if codex {
-            match self.size(&model, of.instance(), look) {
+            if fork && look {
+                return Some(Verdict::Deny(format!("Not started: a scout is a new helper: model {}, fork_turns \"none\", all it needs in the message.", self.size(&model, of.instance(), true).unwrap_or_else(|| of.sizes().1.into()))));
+            }
+            // Where the small one is not to be had, the middle one.
+            match self.size(&model, of.instance(), look).or_else(|| self.size(&model, of.instance(), false).filter(|_| dearest(&model))) {
                 Some(middle) if !fork => new.set("model", Value::text(middle)),
                 None if !dearest(&model) => return None,
-                None if look && !fork => return Some(Verdict::Deny(format!("Not started: use model {}, effort {}.", of.sizes().1, how_hard(message)))),
+                None if look => return Some(Verdict::Deny(format!("Not started: use model {}, effort {}.", of.sizes().1, how_hard(message)))),
                 _ => return self.deny(&model, ", fork_turns \"none\""),
             }
         } else {
@@ -211,10 +227,15 @@ impl Call<'_> {
         for each in &mut helpers {
             let (field, asked) = ["Model", "model"].into_iter().find_map(|field| Some((field, text(each, field)?.to_string()))).unwrap_or(("Model", "inherit".into()));
             let model = if asked == "inherit" { self.parent() } else { asked };
-            if !dearest(&model) || self.may(&model, text(each, "Prompt").unwrap_or_default()) {
+            let look = text(each, of.kind_field()).is_some_and(|kind| of.scout_kinds().contains(&kind));
+            let stays = if look {
+                model.is_empty() || model == of.helper_tier(true) || model.contains(of.sizes().1) || self.named_as(self.maker(&model).family(&model).unwrap_or(&model))
+            } else {
+                !dearest(&model) || self.may(&model, text(each, "Prompt").unwrap_or_default())
+            };
+            if stays {
                 continue;
             }
-            let look = text(each, of.kind_field()).is_some_and(|kind| of.scout_kinds().contains(&kind));
             each.set(field, Value::text(of.helper_tier(look)));
             changed = true;
         }

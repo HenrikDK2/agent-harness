@@ -146,6 +146,34 @@ class Models(unittest.TestCase):
         self.assertEqual(self.swapped(self.guard("Agent", {"prompt": "p", "subagent_type": "heir"}, [said(OPUS)], cwd=str(self.home / "app")))["model"], "sonnet")
         self.passes(start("someplugin:helper"))  # A plugin's definition is not looked for, so it may name one.
 
+    def test_a_scout_is_small_whatever_an_agent_asks_for(self):
+        """The user: "when using scouts, prefer haiku/luna (if available)". Only their own word gives a scout more."""
+        for asked in ("sonnet", "opus", SONNET, OPUS):
+            for kind in ("scout", "Explore", "web-fetch", "claude-code-guide"):
+                start = lambda lines: self.guard("Agent", {"prompt": "p", "subagent_type": kind, "model": asked}, lines)
+                self.assertEqual(self.swapped(start([user("x"), said(OPUS)]))["model"], "haiku", (asked, kind))
+                self.passes(start([user("Take opus and sonnet for the scouts"), said(OPUS)])) if kind == "claude-code-guide" else None
+        self.passes(self.guard("Agent", {"prompt": "p", "subagent_type": "Plan", "model": "sonnet"}, [user("x"), said(OPUS)]))
+        # Codex, also by its name alone: a lead gave no type and sealed the message, and the scout ran on the strongest,
+        # as some task of the project had earned that one.
+        self.write("app/.git/agent/tasks.json", json.dumps({"tasks": [{"id": 1, "state": "open", "dearest": True}]}))
+        sealed = "g" * 200
+        spawn = lambda parent, **given: self.guard("spawn_agent", {"message": sealed, "fork_turns": "none", **given}, [{"type": "turn_context", "payload": {"model": parent}}],
+                                                   turn_id="t", cwd=str(self.home / "app"))
+        for parent in (ASTRA, SOL):
+            for given in ({"task_name": "explore"}, {"task_name": "find_callers"}, {"agent_type": "scout", "task_name": "n"}, {"agent_type": "scout", "model": SOL}, {"task_name": "scout", "model": ASTRA}):
+                self.assertEqual(self.swapped(spawn(parent, **given))["model"], "gpt-9-luna", (parent, given))
+            self.refused(spawn(parent, task_name="explore", fork_turns="all"), "gpt-9-luna", "fork_turns")
+        self.passes(spawn(SOL, task_name="finder_screen"))
+        # Google.
+        start = lambda model, **given: json.loads(self.raw(json.dumps({"rootConversationId": "r", "conversationId": "r", "modelName": model, "toolCall": {
+            "name": "invoke_subagent", "args": {"Subagents": [{"Prompt": "p", **given}]}}})).stdout or "{}").get("overwrite", {"Subagents": [None]})["Subagents"][0]
+        for given in ({}, {"Model": "inherit"}, {"Model": "flash"}, {"Model": "pro"}):
+            self.assertEqual(start("gemini-4-neon", TypeName="scout", **given)["Model"], "flash_lite", given)
+        self.assertIsNone(start("gemini-4-neon", TypeName="scout", Model="flash_lite"))
+        self.assertIsNone(start("gemini-4-helium", TypeName="research"))
+        self.assertIsNone(start("gemini-4-neon"))
+
     def test_a_no_before_the_name_is_no_yes(self):
         for words in ("I want you to stop using opus for everything.", "Don't use Opus.", "don’t use opus", "Never take opus for this",
                       "no opus please", "This is not a job for claude-opus-9.1", "Use opus. Or rather, do not use opus!"):
