@@ -119,21 +119,26 @@ class FinishFirst(TaskCase):
         self.write(file, f"task {key}\n", slot)
         return slot
 
-    def test_after_a_pause_by_mistake_just_the_interrupted_go_on(self):
+    def test_after_a_pause_by_mistake_all_that_has_work_goes_on(self):
         self.task("add", "wish one", "wish two", "wish three", "--as", "fix", who="lead")
         self.lead()
         for key in (1, 2):
             self.write("a.txt", f"half of {key}\n", self.begin(key, f"w{key}"))
+        self.task("add", "wish four", "--as", "fix", who="lead")
+        self.begin(4, "w4")
+        self.hand_in(4, "c.txt")
+        self.until(lambda: self.state(4) == "judging")
+        self.verdict(4, "no", "not yet")  # Sent back, and nobody is at it: begun all the same.
         said = self.task("pause", "stop", who="lead")
         self.assertIn('Meant to let them finish? agent task pause "WORDS" --finish', said)
-        self.task("pause", "stop, I said", who="lead")  # A second one forgets none.
+        self.task("pause", "stop, I said", who="lead")
         said = self.task("pause", "finish what you have", "--finish", who="lead")
         self.assertIn("The full pause is lifted.", said)
-        self.assertIn("goes on, to its end: 1, 2.", said)
+        self.assertIn("goes on, to its end: 1, 2, 4.", said)
         self.assertFalse((self.env_cache() / "paused").exists())
         said = self.lead()
         self.assertNotIn("PAUSED", said)
-        self.assertEqual(self.offered(said), [1, 2])
+        self.assertEqual(self.offered(said), [1, 2, 4])
         self.assertEqual((self.begin(1, "new") / "a.txt").read_text(), "half of 1\n")
         self.task("start", "3", who="w3", code=1)
 

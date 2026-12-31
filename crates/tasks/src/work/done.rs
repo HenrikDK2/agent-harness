@@ -15,7 +15,7 @@ use super::repo::{dirty, event, find, find_mut, git, git_in, names, now, quote, 
 use super::results::page;
 use super::repo::{path as named, text};
 use super::problems::talked;
-use super::workflows::{flow, kind};
+use super::workflows::{flow, kind, untraced};
 use super::{outlive, stop, Args, Error, Result};
 use super::claim::{last_try, set_last_try, last, mine, keep, in_use, not_yours};
 use super::brief::{look_first, wakes};
@@ -165,6 +165,11 @@ fn take(repo: &Repo, args: &Args, kept: &mut bool) -> Result<()> {
             .collect();
         if !missing.is_empty() {
             return stop(format!("These tasks are only written down, not added. Run their lines, then `done` again:\n{}", missing.join("\n")));
+        }
+        // Cut up by the parts one knows, what happens before them is nobody's.
+        let own = book.list("tasks").iter().filter(|each| each.get("planned_by").and_then(Value::as_i64) == Some(key) && each.str("state") != "dropped");
+        if let Some(gap) = own.map(kind).find_map(|kind| untraced(&message, &kind, &|name| name.contains(['/', '.']) && path.join(name).exists())) {
+            return stop(format!("Your words lack the whole way that this work takes, so what happens before the parts you know is nobody's. Look, add what is missing, then `done` again, with a line that begins\n  {gap}"));
         }
     }
     crate::refactor::done(repo, &mut task, &path)?;

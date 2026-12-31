@@ -28,7 +28,7 @@ pub const USAGE: &str = r#"agent task                                 what to do
 agent task add "WISH" ["WISH"...] --as KIND [--brief "MORE"] [--photo URL | --like PICTURE] [--proof "CMD"] [--before ID] [--steps] [--top] [--new] [--apart] [--name "SHORT"]   in the user's words; --like: only a picture that the user wants matched
 agent task as KIND ID... [--photo URL | --like PICTURE] [--flat] [--from STAGE] [--apart]  how it is worked on and judged. Without a kind: the list of them
 agent task name ID "2-5 WORDS" [ID "..."]   what each is about, as its thread is called
-agent task brief ID "GOAL, PARTS, NOW, GOOD, KEEP"   what the worker needs to do it in depth. The user's words stay as they are
+agent task brief ID "GOAL, PARTS, NOW, GOOD, KEEP"   (speed: also PATH) what the worker needs to do it in depth. The user's words stay as they are
 agent task start ID [--why "NEW APPROACH"] get a task and your own copy of the code
 agent task proof ID ["CMD"]                show how it is now, before you change and as you go
 agent task done ID "WHAT CHANGED" [FILE...] [--others]   check it and put it on main; runs the proof once more
@@ -42,7 +42,7 @@ agent task after ID [OTHER...] [--needs "WHAT IT USES OF THEM, OR THE USER'S WOR
 agent task drop ID "USER'S WORDS"          the user no longer wants it
 agent task open "USER'S WORDS" -- COMMAND... open for the user what they asked for, with the screen. Only the lead
 agent task pause "USER'S WORDS"            "stop", "pause": ends ALL running work at once
-agent task pause "USER'S WORDS" --finish [ID...]   "finish what you have", "no new tasks", "wrap up what runs": stops nothing
+agent task pause "USER'S WORDS" --finish [ID...]   "finish what you have", "no new tasks": stops nothing
 agent task resume                          offer everything again
 agent task goal ["USER'S WORDS" | --reached] what the user wants in the end. Work goes on until then
 agent task always ["USER'S WORDS" | NUMBER] [--for all-work|looked-at-work|manager-only] [--drop N]   how the user always wants it done

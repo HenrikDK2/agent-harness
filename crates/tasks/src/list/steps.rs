@@ -125,12 +125,13 @@ pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result
             steps.push(format!("Choose how each of these is worked on. They start only then: agent task as KIND ID [ID...]\n{}{over}\n   The kinds:\n{}", lines.join("\n"), menu()));
         }
         if !bare.is_empty() {
-            let mut lines = Vec::new();
+            let (mut lines, mut of) = (Vec::new(), Vec::new());
             for &id in bare.iter().take(10) {
+                of.push(kind(find(book, id)?));
                 lines.push(format!("     {id}: {}", first_words(find(book, id)?, 300)));
             }
             let over = if bare.len() > 10 { format!("\n     and {} more after that", bare.len() - 10) } else { String::new() };
-            steps.push(format!("Go deeper into these. They start only then. {}\n     agent task brief ID - <<'EOF'\n{}{over}", deeper(), lines.join("\n")));
+            steps.push(format!("Go deeper into these. They start only then. {}\n     agent task brief ID - <<'EOF'\n{}{over}", deeper(&of), lines.join("\n")));
         }
         for &id in &stuck {
             let task = find(book, id)?;

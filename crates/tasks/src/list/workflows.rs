@@ -43,6 +43,8 @@ pub struct Flow {
     pub outline: String,
     /// `For:`
     pub purpose: String,
+    /// What a brief must say of the way from the cause to the result, for kinds that have to know all of it.
+    pub path: String,
 }
 
 pub fn read(text: &str) -> Flow {
@@ -68,6 +70,7 @@ pub fn read(text: &str) -> Flow {
                 "look" => &mut flow.look,
                 "outline" => &mut flow.outline,
                 "for" => &mut flow.purpose,
+                "path" => &mut flow.path,
                 _ => continue,
             };
             if !value.is_empty() {
@@ -84,15 +87,50 @@ pub fn kinds() -> &'static [(String, Flow)] {
     KINDS.get_or_init(|| FILES.iter().map(|(name, text)| (name.to_string(), read(text))).collect())
 }
 
-/// The `deeper` text of Python's `DEEPER`.
-pub fn deeper() -> String {
-    let parts: Vec<String> = PARTS.iter().map(|(name, what)| format!("  {name}: {what}")).collect();
+/// What a brief of this kind says of its path, if it must.
+pub fn path(kind: &str) -> Option<&'static str> {
+    kinds().iter().find(|(name, flow)| name == kind && !flow.path.is_empty()).map(|(_, flow)| flow.path.as_str())
+}
+
+/// What a lead is told about writing briefs for tasks of these kinds.
+pub fn deeper(of: &[String]) -> String {
+    let mut parts: Vec<String> = PARTS.iter().map(|(name, what)| format!("  {name}: {what}")).collect();
+    let also = kinds().iter().filter(|(name, flow)| !flow.path.is_empty() && of.contains(name));
+    parts.extend(also.map(|(name, flow)| format!("  Path (only for {name}): {}", flow.path)));
     format!("A worker knows only what it is given. So look into the project, think, and write a brief with these parts, each on a line that begins with its name. Call a guess a guess. The user's words count above yours.\n{}", parts.join("\n"))
 }
 
+/// Whether the words after `Path:` follow the work from its cause to what people get, or say with numbers why one place is
+/// enough. Whether a step is left out only a judge can tell.
+fn traced(path: &str, there: &dyn Fn(&str) -> bool) -> bool {
+    let number = |text: &str| text.chars().any(|c| c.is_ascii_digit());
+    let path = path.trim_start_matches(|c: char| !c.is_alphanumeric());
+    if path.get(..5).is_some_and(|first| first.eq_ignore_ascii_case("only ")) {
+        return path.split_once("because").is_some_and(|(_, why)| number(why));
+    }
+    let steps: Vec<&str> = path.split("->").flat_map(|part| part.split('→')).collect();
+    steps.len() >= STEPS && steps.iter().all(|step| number(step) || step.to_lowercase().contains("unknown")) && names_a_file(path, there)
+}
+
+/// Fewer steps than this are one part of the way.
+const STEPS: usize = 4;
+
+fn names_a_file(words: &str, there: &dyn Fn(&str) -> bool) -> bool {
+    let named = Regex::new(r"[\w./@+-]+").expect("a fixed pattern");
+    let found = named.find_iter(words).any(|name| there(name.as_str().trim_end_matches(['.', ':'])));
+    found
+}
+
+/// What is wrong with the path in a plan's result, if anything.
+pub fn untraced(words: &str, kind: &str, there: &dyn Fn(&str) -> bool) -> Option<String> {
+    let what = path(kind)?;
+    let start = Regex::new(r"(?m)^\W*Path\W*:").expect("a fixed pattern").find(words);
+    (!start.is_some_and(|found| traced(&words[found.end()..], there))).then(|| format!("Path: {what}"))
+}
+
 /// The parts of a brief that are missing, too short, or not looked up. `there` says whether a name is a file of the project.
-pub fn lacking(words: &str, there: &dyn Fn(&str) -> bool) -> Vec<String> {
-    let heading = Regex::new(r"(?m)^\W*(Goal|Parts|Now|Good|Keep)\W*:").expect("a fixed pattern");
+pub fn lacking(words: &str, kind: &str, there: &dyn Fn(&str) -> bool) -> Vec<String> {
+    let heading = Regex::new(r"(?m)^\W*(Goal|Parts|Now|Good|Keep|Path)\W*:").expect("a fixed pattern");
     let marks: Vec<_> = heading.captures_iter(words).filter_map(|found| Some((found.get(0)?, found.get(1)?.as_str()))).collect();
     // Of a part named twice, the last one counts.
     let part = |name: &str| {
@@ -100,9 +138,11 @@ pub fn lacking(words: &str, there: &dyn Fn(&str) -> bool) -> Vec<String> {
         let end = marks.get(at + 1).map_or(words.len(), |(next, _)| next.start());
         Some(words[marks[at].0.end()..end].trim())
     };
-    let short: Vec<String> = PARTS.iter().filter(|(name, _)| part(name).map_or(0, |said| said.chars().count()) < PART).map(|(name, what)| format!("{name}: {what}")).collect();
-    let named = Regex::new(r"[\w./@+-]+").expect("a fixed pattern");
-    if short.is_empty() && !named.find_iter(part("Now").unwrap_or_default()).any(|name| there(name.as_str().trim_end_matches(['.', ':']))) {
+    let mut short: Vec<String> = PARTS.iter().filter(|(name, _)| part(name).map_or(0, |said| said.chars().count()) < PART).map(|(name, what)| format!("{name}: {what}")).collect();
+    if let Some(what) = path(kind).filter(|_| !part("Path").is_some_and(|said| said.chars().count() >= PART && traced(said, there))) {
+        short.push(format!("Path: {what}"));
+    }
+    if short.is_empty() && !names_a_file(part("Now").unwrap_or_default(), there) {
         return vec!["Now: names no file or folder that is in this project. Look where it really is".into()];
     }
     short
@@ -135,7 +175,7 @@ pub fn thin(task: &Value) -> bool {
 /// How what falls short is made better, for all kinds of work. `KEY` is the worker's, `PAGE` the project's.
 const RESEARCH: &str = "\
 \x20 a) Say in one sentence what people shall see or get, naming no tool or way of today (\"ground that looks bumpy up close\", not \"faster bump modelling\").
-  b) Before design or code, search online how the best reach that now: papers, talks, leading products, kept-up open source, docs, measurements. Primary sources, newest first, dated; an old way only if shown to still win.
+  b) Before design or code, let a scout search online how the best reach that now: papers, talks, leading products, kept-up open source, docs, measurements. Primary sources, newest first, dated; an old way only if shown to still win.
   c) Weigh a wholly different kind too: another technique or stage, something the project has already, not doing that work at all. Today's way made better is only one candidate.
   d) Report the best 2 or 3, each with link and date, by the same measures: how it looks or works, cost to run and to make, where it breaks, licence if used. Which fits here and why, what is unknown. Then try it small beside ours, measured. \"Ours is as good\" counts, if shown.
   e) A tool or way that the words name is a first guess, unless the user said it. Another kind wins? Don't build the named one: `agent task ask KEY \"FINDING\"`, and the manager decides about this task and what waits for it.
@@ -200,7 +240,7 @@ fn falls_short(task: &Value) -> Option<bool> {
 /// What the worker of such a task is told. `key` is theirs.
 pub fn research(task: &Value, key: &str) -> Option<String> {
     if !falls_short(task)? {
-        return Some("To better something that falls short, or new and no well-known way? Research online first how the best do it today, and name dated sources in `done`.".into());
+        return Some("To better something that falls short, or new and no well-known way? Let a scout look online first how the best do it today, and name dated sources in `done`.".into());
     }
     // A result in words changes no files.
     let keep = if flow(task).result == "words" { "yours goes into your result, not into them" } else { "add yours, and name the file in `done`" };

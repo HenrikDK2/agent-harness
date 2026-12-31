@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parent.parent
 AGENT = str(ROOT / "bin/agent")
 CHECKED = ("--checked", "the output and the change; 1: the whole outline meets")
 BRIEF = "\n".join(f"{name}: in a.txt, and here is enough about that for someone who knows nothing yet" for name in ("Goal", "Parts", "Now", "Good", "Keep"))
+BRIEF += "\nPath: only a.txt, because reading it takes 9 of the 10 seconds"
 
 
 class TaskCase(unittest.TestCase):
@@ -128,7 +129,7 @@ class TaskCase(unittest.TestCase):
         return command
 
     def env_cache(self):
-        return next(each for each in (Path(self.env["XDG_CACHE_HOME"]) / "agent-harness").iterdir() if each.is_dir())
+        return next(each for each in (Path(self.env["XDG_CACHE_HOME"]) / "agent-harness").iterdir() if each.is_dir() and not each.name.startswith("."))
 
     def finish(self, key=1, who="w1", text="fixed\n", *more, file="a.txt"):
         slot = self.begin(key, who, *more)

@@ -7,6 +7,14 @@ const NAMES: [&str; 3] = ["webrun", "web__run", "web.run"];
 /// The words that tell a call of it apart before it is read.
 pub(super) const QUOTED: [&str; 3] = ["\"webrun\"", "\"web__run\"", "\"web.run\""];
 
+/// Whether the call asks for a search, and not only for pages that are known. The app may hand it over as text.
+pub(super) fn searches(what: &Value) -> bool {
+    match what.str() {
+        Some(text) => memchr::memmem::find(text, b"search_query").is_some(),
+        None => what.get("search_query").is_some_and(Value::truthy),
+    }
+}
+
 /// The call with the name that the rules know.
 pub(super) fn named(mut given: Value) -> Value {
     if given.get("tool_name").and_then(Value::str).is_some_and(|name| NAMES.iter().any(|each| name == each.as_bytes())) {

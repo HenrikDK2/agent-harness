@@ -149,10 +149,8 @@ fn finish_first(repo: &Repo, args: &Args) -> Result<()> {
         let lifted = book.is("paused");
         if !book.is("finish") {
             for task in tasks(book) {
-                let last = task.list("tries").last();
-                // A pause by mistake ended these in the middle: they were begun as much as those that run.
-                let interrupted = lifted && last.is_some_and(|last| last.str("ended") == "paused" && book.list("stopped").contains(&last["who"]));
-                if matches!(task.str("state"), "running" | "queued" | "building" | "judging" | "asking") || task.str("state") == "open" && (interrupted || awaited(repo, task)) {
+                // One that was sent back, went silent or was paused is begun too: its work is there and nobody is at it.
+                if matches!(task.str("state"), "running" | "queued" | "building" | "judging" | "asking") || task.str("state") == "open" && (!task.list("tries").is_empty() || awaited(repo, task)) {
                     add(task.id());
                 }
             }
@@ -187,14 +185,11 @@ pub fn pause(repo: &Repo, args: &Args) -> Result<()> {
         if book.str("paused").contains("init --main") {
             return stop(format!("Nothing starts already. It waits for this: {}", book.str("paused")));
         }
-        // A second pause keeps those of the first: `--finish` gets them back.
-        let before = if book.is("paused") { book.list("stopped").to_vec() } else { Vec::new() };
         book["paused"] = words?.into();
         let running: Vec<&Value> = tasks(book).iter().filter(|task| task.str("state") == "running").collect();
         // The guard ends these at their next step.
-        let mut stopped: Vec<Value> = running.iter().filter_map(|task| task.list("tries").last()).map(|last| last["who"].clone()).collect();
+        let stopped: Vec<Value> = running.iter().filter_map(|task| task.list("tries").last()).map(|last| last["who"].clone()).collect();
         let working = !stopped.is_empty();
-        stopped.extend(before);
         let mut keys: Vec<i64> = tasks(book).iter().filter(|task| matches!(task.str("state"), "queued" | "building")).map(|task| task.id()).collect();
         keys.extend(running.iter().map(|task| task.id()));
         let mut spare: Vec<String> = book.get("manager").and_then(Value::as_str).map(str::to_string).into_iter().collect();

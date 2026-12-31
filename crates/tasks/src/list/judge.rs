@@ -631,7 +631,7 @@ pub fn evidence(task: &Value) -> String {
     for (name, kept) in report {
         claimed = claimed.replace(name, kept);
     }
-    lines.push(format!("  Claimed: {}", short(&claimed, if how.result == "words" { 4000 } else { 1000 })));
+    lines.push(format!("  Claimed: {}", short(&claimed, if how.result == "words" { 8000 } else { 1000 })));
     lines.extend(crate::doubles::evidence(task));
     let matched = super::real::matched(task);
     if !matched.is_empty() {
