@@ -235,6 +235,16 @@ impl Provider {
         }
     }
 
+    /// The folders in which the app keeps its sessions: `folder`, and for Google also those that T3 Code made for one
+    /// agent each.
+    pub fn session_folders(self, home: &Path, moved: Option<OsString>) -> Vec<PathBuf> {
+        let mut folders = vec![self.folder(home, moved)];
+        if self == Google {
+            folders.extend(std::fs::read_dir(t3_antigravity(home)).into_iter().flatten().flatten().map(|each| each.path()));
+        }
+        folders
+    }
+
     /// `folder` as this process is told it.
     pub fn own_folder(self, home: &Path) -> PathBuf {
         self.folder(home, std::env::var_os(self.folder_names().1))
@@ -293,7 +303,8 @@ impl Provider {
             Claude if agent.is_empty() => vec![format!("projects/*/{session}.jsonl"), format!("projects/*/{session}/subagents/*.jsonl")],
             Claude => vec![format!("projects/*/{session}/subagents/agent-{agent}.jsonl")],
             Codex => vec![format!("sessions/*/*/*/*{session}.jsonl")],
-            Google => ["antigravity-cli", "antigravity"].map(|home| format!("{home}/brain/{session}/.system_generated/logs/transcript.jsonl")).to_vec(),
+            // T3 Code runs agy as `antigravity-acp`.
+            Google => ["antigravity-cli", "antigravity-acp", "antigravity"].map(|home| format!("{home}/brain/{session}/.system_generated/logs/transcript.jsonl")).to_vec(),
         }
     }
 
@@ -317,6 +328,18 @@ impl Provider {
             Claude => "subagent_type",
             Codex => "agent_type",
             Google => "TypeName",
+        }
+    }
+
+    /// What the field `Model` of that tool takes in place of a model's name, for a helper that works or only looks.
+    /// Google's takes `inherit`, `flash`, `pro` and `flash_lite`, and no model's name; the others take names.
+    pub fn helper_tier(self, look: bool) -> &'static str {
+        let (middle, little, _) = self.sizes();
+        match self {
+            Claude | Codex if look => little,
+            Claude | Codex => middle,
+            Google if look => "flash_lite",
+            Google => "flash",
         }
     }
 

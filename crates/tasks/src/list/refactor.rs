@@ -805,7 +805,7 @@ pub fn brief(book: &Value, task: &Value, key: &str) -> Vec<String> {
     let mut lines = Vec::new();
     let scope = task.strs("scope");
     if !scope.is_empty() {
-        lines.push(format!("\nYOUR FILES. A scout (`Explore`, `explorer`) reads every line of them in your copy and reports each fault as FILE:LINE; read yourself only what you change.\n  {}", scope.join("\n  ")));
+        lines.push(format!("\nYOUR FILES. A `scout` reads every line of them in your copy and reports each fault as FILE:LINE; read yourself only what you change.\n  {}", scope.join("\n  ")));
     }
     if task.is("merge") {
         lines.push(format!("{}\nWhat the two share is written once. `done` checks that the old one is gone.", task.text("brief")).trim_start().to_string());

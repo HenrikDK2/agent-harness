@@ -156,8 +156,16 @@ class Refactor(TaskCase):
         first, second = self.tasks()[:2]
         slot = self.begin(first["id"], "w1")
         name = first["scope"][0]
-        self.assertIn("A scout (`Explore`, `explorer`) reads every line", self.task(cwd=slot, who="w1"))
+        self.assertIn("A `scout` reads every line", self.task(cwd=slot, who="w1"))
         self.assertIn("Send a scout", self.task("done", str(first["id"]), "done", cwd=slot, who="w1", code=1))
+        # agy's own read names the path and the lines otherwise, its numbers as words.
+        read = lambda tool, given: self.call([AGENT, "harness", "guard"], slot, "w1", 0, stdin=json.dumps(
+            {"conversationId": "s", "toolCall": {"name": tool, "args": given}}))
+        read("read_file", {"Path": str(slot / name), "StartLine": "1", "EndLine": "3"})
+        self.assertIn(f"{name} 4-", self.task("done", str(first["id"]), "done", cwd=slot, who="w1", code=1))
+        read("view_file", {"AbsolutePath": str(slot / name), "StartLine": 4})
+        # With no last line it shows 800 lines.
+        self.assertIn(f"{name} 804-", self.task("done", str(first["id"]), "done", cwd=slot, who="w1", code=1))
         for name in first["scope"]:
             self.hook(slot, "Read", {"file_path": str(slot / name)})
         self.task("done", str(first["id"]), "done", cwd=slot, who="w1")

@@ -202,20 +202,20 @@ impl Call<'_> {
         Some(Verdict::Swap(new))
     }
 
-    /// Google's app starts several at once. agy 1.6.7 offers no model argument for them, so only one that a call names
-    /// all the same is swapped, under the field it came in.
+    /// Google's app starts several at once. `Model` is a tier and `inherit`, which also none means, is the parent's
+    /// model: a helper that would run on one of the strongest is put on a cheaper tier.
     fn helpers(&self, of: Provider, what: &Value) -> Option<Verdict> {
         let Some(Value::Arr(helpers)) = what.get("Subagents") else { return None };
         let mut helpers = helpers.clone();
         let mut changed = false;
         for each in &mut helpers {
-            let Some((field, model)) = ["Model", "model"].into_iter().find_map(|field| Some((field, text(each, field)?.to_string()))) else { continue };
+            let (field, asked) = ["Model", "model"].into_iter().find_map(|field| Some((field, text(each, field)?.to_string()))).unwrap_or(("Model", "inherit".into()));
+            let model = if asked == "inherit" { self.parent() } else { asked };
             if !dearest(&model) || self.may(&model, text(each, "Prompt").unwrap_or_default()) {
                 continue;
             }
             let look = text(each, of.kind_field()).is_some_and(|kind| of.scout_kinds().contains(&kind));
-            let Some(cheaper) = self.size(&model, "", look) else { return self.deny(&model, "") };
-            each.set(field, Value::text(cheaper));
+            each.set(field, Value::text(of.helper_tier(look)));
             changed = true;
         }
         changed.then(|| {

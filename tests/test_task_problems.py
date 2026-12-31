@@ -300,6 +300,18 @@ class Problems(TaskCase):
                    {"type": "event_msg", "payload": {"type": "token_count", "info": total}})
         self.assertIn("about 1000 tokens of text beside your commands", self.task("stuck", "2", "No way", cwd=slot, who="w2"))
 
+    def test_the_text_of_a_google_worker_counts(self):
+        self.task("add", "Change a")
+        slot = self.begin(1, "w1")
+        # As T3 Code runs agy: a settings folder for this one agent, and the time under `created_at`.
+        folder = self.home / ".t3/userdata/providers/antigravity/abc"
+        self.env.update(CLAUDE_CODE_SESSION_ID="", CODEX_THREAD_ID="", ANTIGRAVITY_CONVERSATION_ID="conversation-1", GEMINI_HOME=str(folder))
+        said = {"type": "PLANNER_RESPONSE", "created_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"), "content": "x" * 4000}
+        file = folder / "antigravity-acp/brain/conversation-1/.system_generated/logs/transcript.jsonl"
+        file.parent.mkdir(parents=True)
+        file.write_text(json.dumps(said) + "\n")
+        self.assertIn("about 1000 tokens of text beside your commands", self.task("stuck", "1", "No way", cwd=slot, who="w1"))
+
     def test_doctor_shows_the_same_list(self):
         self.codex(trusted=False)
         said = self.call([AGENT, "harness", "doctor"], None, None, 0)

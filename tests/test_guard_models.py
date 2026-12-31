@@ -198,7 +198,14 @@ class Models(unittest.TestCase):
         done = self.raw(json.dumps({"rootConversationId": "r", "conversationId": "r", "toolCall": {"name": "invoke_subagent", "args": helpers}}))
         said_so = json.loads(done.stdout)  # agy takes a changed input as `overwrite`.
         first, second = (each["Model"] for each in said_so["overwrite"]["Subagents"])
-        self.assertTrue("neon" in first and "helium" in second, (first, second, done.stderr))
+        # agy takes a tier, not a model's name.
+        self.assertEqual((first, second), ("flash", "flash_lite"), done.stderr)
+        # Under the strongest, a helper that names none or `inherit` would run on it too.
+        inherit = {"Subagents": [{"Prompt": "p"}, {"Prompt": "p", "Model": "inherit"}]}
+        for model, wanted in (("gemini-4-carbon", ["flash", "flash"]), ("gemini-4-neon", None)):
+            done = self.raw(json.dumps({"rootConversationId": "r", "conversationId": "r", "modelName": model, "toolCall": {"name": "invoke_subagent", "args": inherit}}))
+            swapped = json.loads(done.stdout or "{}").get("overwrite")
+            self.assertEqual(swapped and [each["Model"] for each in swapped["Subagents"]], wanted, done.stderr)
         # Codex that may ask the user: "allow" would answer for them.
         self.refused(self.guard("spawn_agent", {"message": "m", "model": ASTRA, "fork_turns": "none"}, turn_id="t", permission_mode="default"), SOL)
 

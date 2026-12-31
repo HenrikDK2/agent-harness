@@ -29,7 +29,8 @@ LITERAL = re.compile(r"'(?:\\.|[^'\\])'|//[^\n]*|r(#*)\"(.*?)\"\1|\"((?:\\.|[^\"
 
 # What the harness does for an app: the test that shows it, or why the app cannot.
 HERE = "test_providers"
-ALL_THREE = lambda test: dict.fromkeys(PROVIDERS, f"{HERE}.{test}")
+ALL_THREE_AT = lambda test: dict.fromkeys(PROVIDERS, test)
+ALL_THREE = lambda test: ALL_THREE_AT(f"{HERE}.{test}")
 FEATURES = {
     "guard, rules and skills installed, where the variable says": ALL_THREE("Each.test_installed_where_its_variable_says"),
     "told to send a scout": ALL_THREE("Each.test_told_to_send_a_scout"),
@@ -44,7 +45,11 @@ FEATURES = {
     "commits carry no attribution line": {"Claude": "test_hooks.Hooks.test_what_the_user_has_survives", "Codex": "no: Codex 0.180.0 has no key for it", "Google": "no: agy 1.6.7 documents no key for it"},
     "talk of its workers is counted": {"Claude": "test_task_problems.Problems.test_a_proof_already_says_it_and_working_is_no_talk",
                                        "Codex": "test_task_problems.Problems.test_the_text_of_a_codex_worker_counts_and_no_file_counts_nothing",
-                                       "Google": "no: nothing shows which key of agy's transcript holds the time"},
+                                       "Google": "test_task_problems.Problems.test_the_text_of_a_google_worker_counts"},
+    "a refactor goes through every file": ALL_THREE_AT("test_refactor.Refactor.test_the_whole_way_and_on_in_a_clone"),
+    "doubles are named at the start": ALL_THREE_AT("test_doubles.Doubles.test_the_brief_names_what_is_there"),
+    "doubles are asked about at done": ALL_THREE_AT("test_doubles.Doubles.test_a_second_one_is_refused_once_and_the_judge_sees_why"),
+    "lines read are noted for a refactor": ALL_THREE_AT("test_refactor.Refactor.test_what_a_scout_reads_counts"),
     "the user's refusals of commands hold in the room": {"Claude": "test_guard_room.Guarded.test_the_users_claude_and_antigravity_rules_still_hold", "Codex": "test_guard_room.Guarded.test_the_users_codex_rules_still_hold",
                                                          "Google": "test_guard_room.Guarded.test_the_users_claude_and_antigravity_rules_still_hold"},
 }
@@ -152,7 +157,7 @@ class Each(unittest.TestCase):
         for app, (tool, given) in calls.items():
             with self.subTest(app=app):
                 said = self.guard(app, tool, given)
-                self.assertIn(MIDDLE[app], said)
+                self.assertIn("flash" if app == "Google" else MIDDLE[app], said)
                 self.assertNotIn(DEAREST[app], said)
 
     def test_a_scout_only_looks(self):
@@ -184,6 +189,12 @@ class Each(unittest.TestCase):
         codex = (self.home / ".codex/config.toml").read_text()
         self.assertIn("model_auto_compact_token_limit = 400000\n", codex)
         self.assertIn("max_depth = 2\n", codex)
+        # A value of the user's own stays.
+        self.write(".codex/config.toml", "model_auto_compact_token_limit = 300000\n")
+        self.install()
+        codex = (self.home / ".codex/config.toml").read_text()
+        self.assertIn("model_auto_compact_token_limit = 300000\n", codex)
+        self.assertNotIn("400000", codex)
 
 
 class Paused(TaskCase):
@@ -237,8 +248,10 @@ class Waste(Each):
                 lines += [{"type": "event_msg", "payload": {"type": "token_count", "info": info}}] * 2
             file = f".codex/sessions/2026/01/01/rollout-{key}.jsonl"
         else:
-            lines = [{"type": "PLANNER_RESPONSE", "content": "SECRET", "tool_calls": [{"name": "run_command", "args": {"CommandLine": command}}]}] * 130
-            file = f".gemini/antigravity/brain/{key}/.system_generated/logs/transcript.jsonl"
+            call = {"type": "PLANNER_RESPONSE", "created_at": "2026-01-01T00:00:00Z", "model": "gemini-4-neon", "input_tokens": 1000, "cache_read_tokens": 29000, "content": "SECRET"}
+            lines = [{**call, "tool_calls": [{"name": "run_command", "args": {"CommandLine": command}}]}] + [call] * 129
+            # Where T3 Code's agents of Google's write: a folder of their own each.
+            file = f".t3/userdata/providers/antigravity/abc/antigravity-acp/brain/{key}/.system_generated/logs/transcript.jsonl"
         self.write(file, "".join(json.dumps(line, separators=(",", ":")) + "\n" for line in lines))
 
     def waste(self, *words, **env):
@@ -254,7 +267,8 @@ class Waste(Each):
         for name, unused in (("Claude judge", "Skill"), ("Codex judge", "clock")):
             self.assertIn(f"{name}: carries {unused}, unused in 5 sessions", said)
         self.assertIn("Claude judge: starts with 30k, budget 18k", said)
-        self.assertIn("Google judge: takes 130 rounds, budget 60", said)  # Its files hold no count of tokens.
+        self.assertIn("Google judge: takes 130 rounds, budget 60", said)
+        self.assertIn("Google judge: starts with 30k, budget 18k", said)
         self.assertIn("full + ", said)
         state = (self.home / ".local/state/agent-harness/carried.json").read_text()
         self.assertNotIn("SECRET", state)

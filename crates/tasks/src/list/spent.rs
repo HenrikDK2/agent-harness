@@ -31,7 +31,8 @@ fn seconds(said: &str) -> Option<f64> {
 
 pub(crate) fn entry(line: &[u8]) -> Option<(f64, Value)> {
     let entry: Value = serde_json::from_slice(line).ok()?;
-    Some((seconds(entry.get("timestamp")?.as_str()?)?, entry))
+    // agy calls it `created_at`.
+    Some((seconds(entry.get("timestamp").or_else(|| entry.get("created_at"))?.as_str()?)?, entry))
 }
 
 /// The end of a session file, back to a line older than this time. Read from the end, so an old session costs
@@ -67,13 +68,16 @@ pub fn spent(file: &Path, since: f64) -> io::Result<usize> {
     let length = |parts: &[Value], only_text: bool| parts.iter().filter(|each| !only_text || each.str("type") == "text").filter(talk).map(|each| each.str("text").chars().count()).sum::<usize>();
     let mut text = 0;
     // What an agent said has its app's word for it, so nothing else (most of a session) is read as JSON.
-    let own = memmem::Finder::new("\"assistant\"");
-    for (_, entry) in data.split(|&c| c == b'\n').filter(|line| own.find(line).is_some()).filter_map(entry).filter(|(at, _)| *at >= since) {
+    let own = [memmem::Finder::new("\"assistant\""), memmem::Finder::new("\"PLANNER_RESPONSE\"")];
+    for (_, entry) in data.split(|&c| c == b'\n').filter(|line| own.iter().any(|word| word.find(line).is_some())).filter_map(entry).filter(|(at, _)| *at >= since) {
         let (message, payload) = (&entry["message"], &entry["payload"]);
         if entry.str("type") == "assistant" && message.is_object() {
             text += length(message.list("content"), true); // Claude
         } else if payload.str("type") == "message" && payload.str("role") == "assistant" {
             text += length(payload.list("content"), false); // Codex
+        } else if entry.str("type") == "PLANNER_RESPONSE" {
+            let said = entry.str("content");
+            text += if said.trim().trim_end_matches('.') == "Working" { 0 } else { said.chars().count() }; // Google
         }
     }
     Ok(text / 4)
@@ -216,9 +220,13 @@ fn add(record: &mut Value, app: Provider, line: &[u8]) {
                 _ => {}
             }
         }
-        // Its file holds no count of tokens that is known: rounds and tools only.
         Provider::Google => {
-            count(record, "rounds", 1);
+            // `input_tokens` is what was read beside the cache.
+            let part = |name: &str| entry[name].as_u64().unwrap_or(0);
+            round(record, part("input_tokens") + part("cache_read_tokens"), part("cache_read_tokens"));
+            if !entry.str("model").is_empty() {
+                record["model"] = entry["model"].clone();
+            }
             for call in entry.list("tool_calls") {
                 used(record, call.str("name"));
                 told_role(record, call["args"].str("CommandLine"));
@@ -259,22 +267,23 @@ fn measure(state: &mut Value, app: Provider, file: &Path, budget: &mut u64) -> O
     Some(())
 }
 
-fn folder_of(caller: &Caller, app: Provider) -> PathBuf {
-    app.folder(&caller.home(), caller.var_os(app.folder_names().1).map(Into::into))
+fn folders_of(caller: &Caller, app: Provider) -> Vec<PathBuf> {
+    app.session_folders(&caller.home(), caller.var_os(app.folder_names().1).map(Into::into))
 }
 
 /// At a hand-in or a judgement: this session and its helpers.
 pub fn note(caller: &Caller) {
     let mut state = kept(&caller.home());
-    let mut budget = u64::MAX;
+    // In the caller's time, so only so much: what is left is read the next time.
+    let mut budget = SOME;
     for (app, session) in sessions(caller) {
         for pattern in app.transcripts(session, "") {
-            for file in matching(&folder_of(caller, app), &pattern) {
+            for file in folders_of(caller, app).iter().flat_map(|folder| matching(folder, &pattern)) {
                 measure(&mut state, app, &file, &mut budget);
             }
         }
     }
-    if budget < u64::MAX {
+    if budget < SOME {
         let _ = keep(&caller.home(), &mut state);
     }
 }
@@ -283,7 +292,7 @@ pub fn note(caller: &Caller) {
 fn sweep(caller: &Caller, state: &mut Value, mut budget: u64) {
     for app in ALL {
         for pattern in app.all_transcripts() {
-            for file in matching(&folder_of(caller, app), &pattern) {
+            for file in folders_of(caller, app).iter().flat_map(|folder| matching(folder, &pattern)) {
                 measure(state, app, &file, &mut budget);
             }
         }

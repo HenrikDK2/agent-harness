@@ -217,6 +217,24 @@ fn speaker(said: &Value) -> Provider {
     }
 }
 
+/// agy's `read_file` and `view_file` name the path and the lines `Path` or `AbsolutePath`, `StartLine` and `EndLine`,
+/// both ends counted. A number can come as words.
+fn lines_read(what: &Value, input: &mut Value) {
+    let number = |name: &str| match what.get(name)? {
+        Value::Int(raw) => raw.parse::<u64>().ok(),
+        Value::Str(word) => std::str::from_utf8(word).ok()?.trim_matches('"').parse().ok(),
+        _ => None,
+    };
+    if let Some(path) = what.get("AbsolutePath").filter(|_| what.get("Path").is_none()) {
+        input.set("file_path", path.clone());
+    }
+    let from = number("StartLine").unwrap_or(1).max(1);
+    // One read shows 800 lines at most: no result in agy's own logs holds more.
+    let count = number("EndLine").map_or(800, |to| (to + 1).saturating_sub(from).min(800));
+    input.set("offset", Value::Int(from.to_string().into()));
+    input.set("limit", Value::Int(count.to_string().into()));
+}
+
 fn translate(said: Value) -> Option<Call> {
     let app = speaker(&said);
     let Some(call) = said.get("toolCall").filter(|call| call.truthy()) else { return Some(Call { given: said, app }) };
@@ -248,6 +266,9 @@ fn translate(said: Value) -> Option<Call> {
     // What it reads or searches for tells one look from another, however its app names the argument.
     if matches!(name.str(), Some(b"Read" | b"WebSearch" | b"WebFetch")) && input.get("file_path").is_none_or(|file| !file.truthy()) {
         input.set("file_path", Value::text(json::dump(what, false)));
+    }
+    if name.str() == Some(b"Read") {
+        lines_read(what, &mut input);
     }
     if let Some(helpers) = what.get("Subagents") {
         input.set("Subagents", helpers.clone());
