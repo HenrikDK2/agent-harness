@@ -11,8 +11,8 @@ use super::real::{matched, shown as pictures_of};
 use super::repo::{beside, failures, follow, git, git_file, git_in, names, quote, short, Fields, Repo, PAGE};
 use super::repo::{path as named, text};
 use super::judge::{later, place, to_fix};
-use super::workflows::{always, flow, names as names_of, research};
-use super::wishes::{for_task, unsorted};
+use super::workflows::{always, flow, moves, names as names_of, research};
+use super::wishes::{elsewhere, for_task, unsorted};
 use super::{Caller, Error, Result};
 use super::claim::{last_try, last};
 
@@ -65,7 +65,9 @@ pub fn brief(repo: &Repo, book: &Value, task: &Value) -> Result<String> {
     if !how.work.is_empty() {
         lines.push(String::new());
         lines.push(format!("How to do {} work:", how.name));
-        lines.extend(how.work.iter().map(String::as_str).chain(always(&how.name)).map(|each| format!("  - {each}")));
+        // What builds nothing needs no word on building it well.
+        let every = if moves(task) { Vec::new() } else { always(&how.name) };
+        lines.extend(how.work.iter().map(String::as_str).chain(every).map(|each| format!("  - {each}")));
     }
     lines.extend(crate::doubles::already(repo, task));
     lines.extend(crate::refactor::brief(book, task, &key));
@@ -218,14 +220,18 @@ pub fn brief(repo: &Repo, book: &Value, task: &Value) -> Result<String> {
     }
     lines.push(String::new());
     lines.push(format!("1. Your own copy: cd {quoted}"));
-    lines.extend(live.iter().map(|each| {
+    // A result in words changes no files.
+    lines.extend(live.iter().filter(|_| how.result != "words").map(|each| {
         format!("{each}. The proof has them.\n   Name each: agent task done {key} \"WHAT CHANGED\" FILE...   Others changed some there too: --others.")
     }));
     let kept = crate::kept::hand_out(repo, task.id());
     lines.push(format!("   Scratch only in {}, files to keep in {}/. Never copy the project or its builds.", text(&repo.scratch(task.text("slot"))), text(&kept)));
     // Speed is shown by the whole, before and after. An optimized build or all tests of a long project the guard refuses.
     let tested = if how.name == "speed" { "Measure the whole once before and once after, between them only what you changed," } else { "Test only what you changed," };
-    lines.push(format!("   {tested} quick builds; nothing that keeps others from building."));
+    // A result in words builds nothing.
+    if how.result != "words" {
+        lines.push(format!("   {tested} quick builds; nothing that keeps others from building."));
+    }
     // Where `done` shows the result itself, a run after the last change is one too many.
     let again = if staged { "" } else { "; `done` runs it again" };
     if task.is("proof") {
@@ -246,7 +252,7 @@ pub fn brief(repo: &Repo, book: &Value, task: &Value) -> Result<String> {
     // Speed work says this itself, and a result in words has no faults to repair.
     let how_far = if staged {
         " Run the proof again after each round of changes."
-    } else if words || how.name == "speed" {
+    } else if words || how.name == "speed" || matches!(how.name.as_str(), "small" | "text") || moves(task) {
         ""
     } else {
         " One run gets every fault: repair all, try each alone with the smallest command, then run the whole once."
@@ -301,11 +307,12 @@ fn judged(task: &Value) -> Option<Vec<&str>> {
 /// How the user wants everything done. Whoever does the work or judges it has to see that, not only the manager.
 fn wishes(book: &Value, task: &Value) -> Vec<String> {
     let wished = for_task(book, task);
-    if wished.is_empty() {
-        return Vec::new();
+    let mut lines: Vec<String> = wished.iter().map(|each| format!("  - {each}")).collect();
+    if !lines.is_empty() {
+        lines.insert(0, format!("The user always wants this, above every project document{}:", unsorted(book)));
     }
-    let first = format!("The user always wants this, above every project document{}:", unsorted(book));
-    std::iter::once(first).chain(wished.iter().map(|each| format!("  - {each}"))).collect()
+    lines.extend(elsewhere(book, std::slice::from_ref(task)));
+    lines
 }
 
 /// Whether the judge sees it before it is built. A look costs a minute, and a build that is then rejected costs everyone.

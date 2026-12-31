@@ -25,7 +25,7 @@ use super::kept;
 use super::repair::improve;
 use super::read::{finished, tasks, same};
 use super::brief::brief;
-use super::wishes::labelled;
+use super::wishes::{labelled, propose};
 use super::printed;
 use super::titles;
 use super::slim;
@@ -173,11 +173,14 @@ pub fn manage(repo: &Repo, args: &Args) -> Result<()> {
         steps.extend(stay_awake(repo, book));
         steps.extend(kept::step(book));
         let again = printed::had(caller, book, "lead");
-        let always = match standing_wishes(book) {
+        let mut always = match standing_wishes(book) {
             Some((name, list)) if !printed::had(caller, book, &name) => list,
             Some(_) => "ALWAYS: your standing wishes from the first screen still count (agent task help shows them).".into(),
             None => String::new(),
         };
+        if let Some(line) = propose(book) {
+            always = format!("{always}\n{line}");
+        }
         let mut running = Vec::new();
         for task in tasks(book).iter().filter(|task| task.str("state") == "running") {
             let how = if repo.finishing(task) { "in its last check".into() } else { format!("active {} ago", ago(last_sign(repo, task)?)) };

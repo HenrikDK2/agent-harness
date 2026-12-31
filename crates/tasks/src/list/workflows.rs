@@ -1,5 +1,6 @@
 //! How each kind of work is done and judged. Each kind is one file in `workflows/`, built into the program.
 
+use regex::Regex;
 use serde_json::Value;
 use std::sync::OnceLock;
 
@@ -91,7 +92,7 @@ pub fn deeper() -> String {
 
 /// The parts of a brief that are missing, too short, or not looked up. `there` says whether a name is a file of the project.
 pub fn lacking(words: &str, there: &dyn Fn(&str) -> bool) -> Vec<String> {
-    let heading = regex::Regex::new(r"(?m)^\W*(Goal|Parts|Now|Good|Keep)\W*:").expect("a fixed pattern");
+    let heading = Regex::new(r"(?m)^\W*(Goal|Parts|Now|Good|Keep)\W*:").expect("a fixed pattern");
     let marks: Vec<_> = heading.captures_iter(words).filter_map(|found| Some((found.get(0)?, found.get(1)?.as_str()))).collect();
     // Of a part named twice, the last one counts.
     let part = |name: &str| {
@@ -100,7 +101,7 @@ pub fn lacking(words: &str, there: &dyn Fn(&str) -> bool) -> Vec<String> {
         Some(words[marks[at].0.end()..end].trim())
     };
     let short: Vec<String> = PARTS.iter().filter(|(name, _)| part(name).map_or(0, |said| said.chars().count()) < PART).map(|(name, what)| format!("{name}: {what}")).collect();
-    let named = regex::Regex::new(r"[\w./@+-]+").expect("a fixed pattern");
+    let named = Regex::new(r"[\w./@+-]+").expect("a fixed pattern");
     if short.is_empty() && !named.find_iter(part("Now").unwrap_or_default()).any(|name| there(name.as_str().trim_end_matches(['.', ':']))) {
         return vec!["Now: names no file or folder that is in this project. Look where it really is".into()];
     }
@@ -151,36 +152,67 @@ pub fn always(name: &str) -> Vec<&'static str> {
     }
 }
 
-/// Whether this is to be researched before it is designed. Some(true): what the project has falls short for certain.
-/// Some(false): only the words can tell.
+/// Whether it only moves or removes what is there, as its first words or its goal say.
+pub fn moves(task: &Value) -> bool {
+    static MOVES: OnceLock<Regex> = OnceLock::new();
+    let moves = MOVES.get_or_init(|| Regex::new(r"(?i)^\W*(please |now |then |also )?(remove|delete|move|rename|archive|merge|commit|drop|clean ?up)\b").expect("a fixed pattern"));
+    let goal = task.str("brief").lines().find_map(|line| line.trim_start().strip_prefix("Goal:")).unwrap_or_default();
+    task.strs("words").first().is_some_and(|words| moves.is_match(words)) || moves.is_match(goal)
+}
+
+/// Whether a failed try says that the result is not good enough: how it looks or runs, and not that something was
+/// forgotten, as a proof, a record or a file.
+fn fell_short(failed: &str) -> bool {
+    static SHORT: OnceLock<(Regex, Regex)> = OnceLock::new();
+    let (bad, forgotten) = SHORT.get_or_init(|| {
+        (
+            Regex::new(r"(?i)\b(looks?|looked|ugly|cheap|flat|blurry|blurred|fake|unreal\w*|realis\w*|photo\w*|quality|slow\w*|fps|stutter\w*|lag(s|gy)?|jagged|noisy|shimmer\w*|flicker\w*|popping|smooth\w*|shapes?|silhouette|proportions?|outline|textures?|worse|no better|not (good|real|smooth|fast) ?enough|not better|still wrong)\b").expect("a fixed pattern"),
+            Regex::new(r"(?i)\b(proof|records?|missing|not shown|not recorded|(does|did) not show|no tests?|report|commit\w*|check fails?|compile\w*|crash\w*)\b").expect("a fixed pattern"),
+        )
+    });
+    let said = ["the judge said: ", "the user said: ", "accepted, but it came back: "].iter().find_map(|by| failed.strip_prefix(by));
+    let stage = |issue: &str| issue.split_once(':').is_some_and(|(name, _)| name == "wish" || kinds().iter().any(|(_, flow)| flow.stages.iter().any(|(stage, _)| stage == name)));
+    said.is_some_and(|said| said.split("; ").any(|issue| !forgotten.is_match(issue) && (stage(issue) || bad.is_match(issue))))
+}
+
+/// Whether this is to be researched before it is designed. Some(true): it surely is. Some(false): only the words can tell.
 fn falls_short(task: &Value) -> Option<bool> {
-    if task.get("asked_by").and_then(Value::as_i64).is_some() || failures(task).len() >= 2 {
+    // A tool that was missing is something new.
+    if task.get("asked_by").and_then(Value::as_i64).is_some() {
         return Some(true);
     }
-    // A plain fault, a small change, or a later stage of what was looked into at its first.
-    (!task.is("fault") && !matches!(kind(task).as_str(), "small" | "fix") && task.int("stage") == 0).then_some(false)
+    // A plain fault, a small change, a tidying or a move makes nothing new and nothing better.
+    if task.is("fault") || matches!(kind(task).as_str(), "small" | "fix" | "text" | "refactor") || moves(task) {
+        return None;
+    }
+    // An answer that one gets by looking.
+    let looking = Regex::new(r"(?i)^\W*(find|check|look|list|count|where|why|what|which|is|are|does|show)\b").expect("a fixed pattern");
+    if kind(task) == "answer" && task.strs("words").first().is_some_and(|words| looking.is_match(words)) {
+        return None;
+    }
+    if failures(task).into_iter().filter(|failed| fell_short(failed)).count() >= 2 {
+        return Some(true);
+    }
+    // A later stage of what was looked into at its first.
+    (task.int("stage") == 0).then_some(false)
 }
 
 /// What the worker of such a task is told. `key` is theirs.
 pub fn research(task: &Value, key: &str) -> Option<String> {
-    let begins = if falls_short(task)? {
-        "What the project has falls short here, so research it first:"
-    } else {
-        "To make better something of the project that falls short (not a plain fault, small change or well-known new thing)? Research it first, else skip this:"
-    };
+    if !falls_short(task)? {
+        return Some("New, or a result that is not good enough? Research online first how the best do it today, and name dated sources in `done`.".into());
+    }
     // A result in words changes no files.
     let keep = if flow(task).result == "words" { "yours goes into your result, not into them" } else { "add yours, and name the file in `done`" };
-    Some(format!("{begins}\n{}", RESEARCH.replace("KEY", key).replace("PAGE", PAGE).replace("KEEP", keep)))
+    Some(format!("What the project has falls short here, so research it first:\n{}", RESEARCH.replace("KEY", key).replace("PAGE", PAGE).replace("KEEP", keep)))
 }
 
 /// What its judge is told.
 pub fn judge_research(task: &Value) -> Option<String> {
-    let begins = if falls_short(task)? {
-        "It was to be researched first, as what the project has falls short."
-    } else {
-        "Is this to make better something that falls short, not a plain fault, small change or well-known new thing? Then it was to be researched first."
-    };
-    Some(format!("  {begins} No sources (here or in a doc it names), only old ones without a reason, a choice that its own findings speak against, or today's way polished with no other kind tried or refuted with a reason? Then it is a no. Open the one or two links that the choice rests on."))
+    if !falls_short(task)? {
+        return Some("  New, or to better a result that fell short? Then no dated source for the choice is a no.".into());
+    }
+    Some("  It was to be researched first, as what the project has falls short. No sources (here or in a doc it names), only old ones without a reason, a choice that its own findings speak against, or today's way polished with no other kind tried or refuted with a reason? Then it is a no. Open the one or two links that the choice rests on.".into())
 }
 
 /// Only what the kinds are called; `menu` also says what each is for.

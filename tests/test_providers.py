@@ -34,6 +34,7 @@ ALL_THREE = lambda test: ALL_THREE_AT(f"{HERE}.{test}")
 FEATURES = {
     "guard, rules and skills installed, where the variable says": ALL_THREE("Each.test_installed_where_its_variable_says"),
     "told to send a scout": ALL_THREE("Each.test_told_to_send_a_scout"),
+    "a wish goes only to the tasks it is about": ALL_THREE_AT("test_task_topics.Topics.test_a_wish_for_topics_goes_to_the_tasks_that_have_one_and_the_judge_gets_the_same"),
     "a scout of the harness's own, the user's kept": ALL_THREE("Each.test_a_scout_of_the_users_stays"),
     "the strongest model is not taken for a helper": ALL_THREE("Each.test_no_helper_on_the_strongest"),
     "paused workers stop": ALL_THREE("Paused.test_each_is_stopped"),
