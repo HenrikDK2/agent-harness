@@ -62,20 +62,6 @@ fn words(name: &str) -> Vec<String> {
     found
 }
 
-fn test(file: &str) -> bool {
-    let mut parts: Vec<&str> = file.split('/').collect();
-    let name = parts.pop().unwrap_or("");
-    let stem = name.split('.').next().unwrap_or("");
-    parts.iter().any(|part| matches!(*part, "tests" | "test" | "__tests__" | "testdata" | "fixtures" | "benches" | "examples") || part.ends_with("_tests"))
-        || stem.starts_with("test_")
-        || stem.starts_with("tests_")
-        || stem.ends_with("_test")
-        || stem.ends_with("_tests")
-        || matches!(stem, "tests" | "conftest")
-        || name.contains(".test.")
-        || name.contains(".spec.")
-}
-
 /// The language: names are only compared within one, so that two sides of a binding are no doubles.
 fn family(file: &str) -> &str {
     match file.rsplit_once('.').map_or("", |(_, end)| end) {
@@ -134,7 +120,7 @@ pub struct Index {
 
 impl Index {
     pub fn of_main(repo: &Repo) -> Result<Index> {
-        let files: Vec<Source> = sources(repo)?.into_iter().filter(|each| !test(&each.name)).collect();
+        let files: Vec<Source> = sources(repo)?.into_iter().filter(|each| !agent_base::ui::test(&each.name)).collect();
         let kept = kept_by_blob(repo, "refactor-definitions", &files, |file, content| encode(&definitions(file.as_bytes(), content.as_bytes())))?;
         let defs = files.iter().zip(&kept).flat_map(|(file, payload)| made_of(&file.name, decode(payload))).collect();
         Ok(Index::of(defs))
@@ -327,7 +313,7 @@ pub fn added(repo: &Repo, folder: &Path, base: &str) -> Result<Vec<Double>> {
     changed.extend(names(repo.caller, &["ls-files", "--others", "--exclude-standard"], folder)?);
     let mut fresh: Vec<Def> = Vec::new();
     let mut now: HashMap<&str, HashSet<String>> = HashMap::new();
-    for file in changed.iter().filter(|file| !test(file)) {
+    for file in changed.iter().filter(|file| !agent_base::ui::test(file)) {
         let content = fs::read(folder.join(file)).unwrap_or_default();
         let found = definitions(file.as_bytes(), &content);
         now.insert(file, found.iter().map(|each| each.name.clone()).collect());

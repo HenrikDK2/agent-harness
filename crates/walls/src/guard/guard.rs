@@ -23,7 +23,7 @@ mod tools;
 pub use project::real;
 use project::{caches, parent, paused, project_of, sha1};
 use shell::raw_reader;
-use tools::{note_read, refuse};
+use tools::{new_screen, note_read, refuse};
 
 const PAUSED: &str = "Paused. End your turn.";
 
@@ -397,6 +397,11 @@ fn judge(raw: &[u8]) -> Option<i32> {
             return Some(deny(app, &why));
         }
     }
+    if !projects.is_empty() {
+        if let Some(told) = new_screen(&given, &projects) {
+            return Some(say_screen(app, &told));
+        }
+    }
     if let Some(verdict) = models::judge(&given, app) {
         return Some(swap(&given, app, verdict));
     }
@@ -456,6 +461,19 @@ fn judge(raw: &[u8]) -> Option<i32> {
         }
     }
     Some(wrap(&given, what, app, &projects, command, asks, ruled).unwrap_or_else(|| fault(app, "UnicodeError")))
+}
+
+/// Claude takes a word along with a call that goes on. The others get it as a refusal, which each of them reads, and
+/// write the file again.
+fn say_screen(app: Provider, told: &str) -> i32 {
+    match app {
+        Provider::Claude => {
+            let output = Value::object([("hookEventName", Value::text("PreToolUse")), ("additionalContext", Value::text(told))]);
+            say(1, &json::dump(&Value::object([("hookSpecificOutput", output)]), false));
+            0
+        }
+        Provider::Codex | Provider::Google => deny(app, format!("{told}\nThis write was not made: make it again.").as_bytes()),
+    }
 }
 
 /// The call with another model, or why it does not start.
