@@ -270,8 +270,8 @@ pub fn proves(outlines: &Outlines, task: &Value) -> Result<Vec<i64>> {
 }
 
 /// Where one of these waits is `proves`' own: what it is for, and how the manager lifts it.
-pub fn lift(book: &Value, task: &Value, waits: &[i64]) -> Result<Option<String>> {
-    let proving = proves(&Outlines::of(book), task)?.iter().any(|id| waits.contains(id));
+pub fn lift(outlines: &Outlines, task: &Value, waits: &[i64]) -> Result<Option<String>> {
+    let proving = proves(outlines, task)?.iter().any(|id| waits.contains(id));
     Ok(proving.then(|| format!("one picture is proven real first; side by side: agent task after {}", task.id())))
 }
 

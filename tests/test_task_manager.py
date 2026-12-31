@@ -16,6 +16,17 @@ from task_case import AGENT, TaskCase
 
 
 class Manager(TaskCase):
+    def test_a_task_that_had_a_worker_is_not_put_back_by_the_order(self):
+        for words in ("Mend the saw", "Mend the axe"):
+            self.task("add", words, "--as", "small")
+        self.task("after", "1", "2")
+        said = self.task(who="lead")
+        self.assertLess(said.index("start 2"), said.index("start 1"))
+        self.book(lambda book: book["tasks"][0].update(tries=[{"who": "old", "at": 1.0, "failed": "the judge said: no"}]))
+        said = self.task(who="lead")
+        self.assertLess(said.index("start 1"), said.index("start 2"))
+        self.assertIn("had a worker", self.task("after", "1", "2"))
+
     def test_the_app_wakes_the_lead_as_long_as_there_is_work(self):
         self.assertNotIn("schedule_task", self.task(who="lead"))
         self.task("add", "One", who="lead")

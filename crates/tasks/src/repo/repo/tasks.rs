@@ -88,19 +88,19 @@ pub fn waits_for(book: &Value, task: &Value) -> Result<Vec<i64>> {
 
 /// The same for one of several tasks of one list.
 pub fn waits_among(outlines: &Outlines, task: &Value) -> Result<Vec<i64>> {
-    unfinished(outlines, task, crate::real::proves(outlines, task)?)
+    unfinished(outlines, task, crate::real::proves(outlines, task)?, true)
 }
 
 /// The same without what only `proves` puts there: that order gives way to the manager's.
 pub fn waits_for_real(book: &Value, task: &Value) -> Result<Vec<i64>> {
-    unfinished(&Outlines::of(book), task, Vec::new())
+    unfinished(&Outlines::of(book), task, Vec::new(), true)
 }
 
 /// These tasks and all that must be done before them.
 pub fn with_before(book: &Value, mut all: Vec<i64>) -> Result<Vec<i64>> {
     let (outlines, mut at) = (Outlines::of(book), 0);
     while at < all.len() {
-        for more in unfinished(&outlines, find(book, all[at])?, Vec::new())? {
+        for more in unfinished(&outlines, find(book, all[at])?, Vec::new(), false)? {
             if !all.contains(&more) {
                 all.push(more);
             }
@@ -110,31 +110,35 @@ pub fn with_before(book: &Value, mut all: Vec<i64>) -> Result<Vec<i64>> {
     Ok(all)
 }
 
-fn unfinished(outlines: &Outlines, task: &Value, proving: Vec<i64>) -> Result<Vec<i64>> {
+/// What holds a task beside the outlines of others: the plan that added it, the research, its parts, and what the manager
+/// put it behind. `release`: not one that it only needs the outline of, once that is approved.
+pub fn orders(outlines: &Outlines, task: &Value, release: bool) -> Result<Vec<i64>> {
     let book = outlines.book;
     let fault = task.is("fault");
-    let mut before: Vec<i64> = Vec::new();
+    let mut before: Vec<i64> = task.list("needs").iter().filter_map(Value::as_i64).collect();
     if !fault {
         before.extend(unjudged_plan(book, task)?);
     }
     // What the manager put a repair behind holds it too; what an older list left there does not.
     if !fault || task.is("ordered") {
-        before.extend(task.list("behind").iter().filter_map(Value::as_i64));
+        let holds = |id: &i64| !release || !find(book, id).is_ok_and(|other| outlines.released(task, other));
+        before.extend(task.list("behind").iter().filter_map(Value::as_i64).filter(holds));
     }
     if !fault {
-        before.extend(proving);
         before.extend(research_first(book, task)?);
+    }
+    Ok(before)
+}
+
+fn unfinished(outlines: &Outlines, task: &Value, proving: Vec<i64>, release: bool) -> Result<Vec<i64>> {
+    let mut before = orders(outlines, task, release)?;
+    if !task.is("fault") {
+        before.extend(proving);
         before.extend(outlines.waiting(task));
     }
-    let mut found: Vec<i64> = Vec::new();
-    for each in task.list("needs").iter().filter_map(Value::as_i64).chain(before) {
-        if !found.contains(&each) {
-            found.push(each);
-        }
-    }
     let mut waits = Vec::new();
-    for each in found {
-        if !matches!(find(book, each)?.str("state"), "accepted" | "dropped") {
+    for each in before {
+        if !waits.contains(&each) && !matches!(find(outlines.book, each)?.str("state"), "accepted" | "dropped") {
             waits.push(each);
         }
     }

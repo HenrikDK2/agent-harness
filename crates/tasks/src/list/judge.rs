@@ -13,7 +13,7 @@ use super::copies::tail;
 use super::real::shown as pictures_of;
 use super::repo::{beside, dearest, event, find, find_mut, first_in_line, follow, git_fine, me, model, now, quote, short, unopened, Fields, Repo, PAGE};
 use super::results::page;
-use super::workflows::{flow, judge_research, kind, Flow};
+use super::workflows::{flow, judge_research, kind, names, Flow};
 use super::wishes::for_judge;
 use super::{stop, usage, Args, Result};
 
@@ -354,6 +354,10 @@ fn answer(repo: &Repo, book: &mut Value, id: i64, args: &Args) -> Result<Option<
         let earlier: Vec<String> = task.list("issues").last().and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(String::from).collect();
         issues = issues.iter().map(|issue| in_full(issue, &earlier)).collect();
     }
+    // What names no stage is of this one, and says so when it is read at another.
+    for issue in issues.iter_mut().filter(|issue| !stages.is_empty() && place(&stages, issue).is_none()) {
+        *issue = format!("broke: {}: {}", stages[task.int("stage") as usize], issue.split_once(':').map_or("", |(_, rest)| rest.trim()));
+    }
     let issues: Vec<String> = wished.into_iter().chain(issues).collect();
     let weakest = if worst.is_empty() { String::new() } else { format!(". The weakest: {}", worst.trim()) };
     task["checked"] = format!("{checked}{weakest}").into();
@@ -462,15 +466,29 @@ fn named(issue: &str) -> String {
     }
 }
 
+/// The stage that an issue names. `broke: outline:` is damage to an approved stage: it goes back there.
+pub(crate) fn place(stages: &[&str], issue: &str) -> Option<usize> {
+    let name = named(issue);
+    let inner = if name == "broke" { issue.split_once(':').map(|(_, rest)| named(rest.trim_start())) } else { None };
+    let name = inner.unwrap_or(name);
+    stages.iter().position(|stage| stage.eq_ignore_ascii_case(&name))
+}
+
+/// Whether an issue belongs to a stage after this one, and so to nobody who works or judges there: it is found again.
+pub(crate) fn later(stages: &[&str], stage: usize, issue: &str) -> bool {
+    place(stages, issue).is_some_and(|at| at > stage) || named(issue) == "wish" && stage + 1 < stages.len()
+}
+
+/// What is still to be fixed at the stage it is at now: of the judge's last no, or of the one before the user's last words.
+pub(crate) fn to_fix(task: &Value) -> Vec<&str> {
+    let last = task.list("issues").last().or_else(|| task.get("still")).and_then(Value::as_array);
+    let (stages, stage) = (names(task), task.int("stage") as usize);
+    last.into_iter().flatten().filter_map(Value::as_str).filter(|issue| !later(&stages, stage, issue)).collect()
+}
+
 /// The number of the stage these issues belong to. Later ones wait, so nobody works on details while the whole is wrong.
 fn first_wrong(stages: &[&str], issues: &[String]) -> Result<Option<usize>> {
-    // `broke: outline:` is damage to an approved stage: it goes back there.
-    let stage_of = |issue: &String| {
-        let name = named(issue);
-        let inner = issue.split_once(':').map(|(_, rest)| named(rest.trim_start())).unwrap_or_default();
-        if name == "broke" && stages.contains(&inner.as_str()) { inner } else { name }
-    };
-    let names: Vec<String> = issues.iter().map(stage_of).collect();
+    let names: Vec<String> = issues.iter().map(|issue| place(stages, issue).map_or_else(|| named(issue), |at| stages[at].into())).collect();
     if let Some((_, odd)) = names.iter().zip(issues).find(|(name, _)| *name != "broke" && !stages.contains(&name.as_str())) {
         let listed: Vec<String> = stages.iter().map(|name| format!("`{name}:`")).collect();
         return stop(format!("Begin each issue with its stage, {} or `broke:`. Not so: {}", listed.join(", "), short(odd, 100)));
@@ -627,12 +645,13 @@ pub fn evidence(task: &Value) -> String {
             "  Beside the last try: clearly nearer to what is wanted? Then add to a no: --closer \"WHAT is better\". Fewer words, new paperwork, another camera or a fault swapped for another as large is not.{beside}"
         ));
     }
-    if let Some(latest) = task.list("issues").last() {
+    let issues = to_fix(task);
+    if !issues.is_empty() && task.is("issues") {
         lines.push(if how.stages.is_empty() { "  Issues last time. Check that each is gone:" } else { "  Issues last time:" }.into());
-        lines.extend(latest.as_array().into_iter().flatten().filter_map(Value::as_str).enumerate().map(|(n, issue)| format!("    {}. {issue}", n + 1)));
-    } else if task.is("still") {
+        lines.extend(issues.iter().enumerate().map(|(n, issue)| format!("    {}. {issue}", n + 1)));
+    } else if !issues.is_empty() {
         lines.push("  Issues before the user's last words. Check these too:".into());
-        lines.extend(task.strs("still").iter().map(|issue| format!("    - {issue}")));
+        lines.extend(issues.iter().map(|issue| format!("    - {issue}")));
     }
     lines.retain(|line| !line.is_empty());
     lines.join("\n")

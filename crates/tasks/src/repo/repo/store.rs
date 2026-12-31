@@ -307,6 +307,7 @@ impl<'c> Repo<'c> {
     let done = self.lock("tasks", "", None).and_then(|_held| {
         let mut book = self.load(false)?;
         let before = book.clone();
+        crate::outline::settle(&mut book);
         let done = what(&mut book)?;
         stopped()?;
         if book != before {
