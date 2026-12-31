@@ -8,6 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::builder::hand_in;
+use super::checks::quick;
 use super::copies::{ignored, own_branch, release, tidy};
 use super::landing::{blobs, commit_copy, finish, heard, land, landed, live_edits, live_files, unnamed};
 use super::repo::{dirty, event, find, find_mut, git, git_in, names, now, quote, short, unopened, words_from, Fields, Repo};
@@ -244,6 +245,12 @@ fn take(repo: &Repo, args: &Args, kept: &mut bool) -> Result<()> {
     not_ignored(repo, &task, &path)?;
     commit_copy(repo, &mut task, &path, &message)?;
     talked(repo, &task);
+    let start = git(caller, &["merge-base", &repo.main, "HEAD"], &path)?;
+    let wrong = quick(repo, &task, &names(caller, &["diff", "--name-only", &start, "HEAD"], &path)?, &path)?;
+    if !wrong.is_empty() {
+        let shown: Vec<String> = wrong.iter().take(10).map(|line| format!("  {}", short(line, 200))).collect();
+        return stop(format!("`quick` fails:\n{}\nFix it, then run the same `done` again.", shown.join("\n")));
+    }
     let changed: Vec<String> = names(caller, &["diff", "--name-only", &format!("{}...HEAD", repo.main)], &path)?.into_iter().filter(|name| repo.people_see(name)).collect();
     let seen = blobs(caller, &path, &changed)?;
     // Changed after the judges said yes.

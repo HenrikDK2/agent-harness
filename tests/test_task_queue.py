@@ -79,7 +79,10 @@ class QueueTests(TaskCase):
         self.task()
         self.built()
         self.assertEqual(self.states(), {1: "judging", 2: "open", 3: "judging"})
-        self.assertEqual(self.runs.read_text().splitlines(), ["a.txt b.txt c.txt", "a.txt c.txt", "b.txt"])
+        # What the batch told is not asked again: b.txt goes back without a check of its own.
+        self.assertEqual(self.runs.read_text().splitlines(), ["a.txt b.txt c.txt", "a.txt c.txt"])
+        self.assertIn("b.txt:1:bug", self.one(2)["sent_back"])
+        self.assertTrue((self.repo / ".git/agent/logs/check-2.log").is_file())
         slot = self.begin(2, "again")
         said = self.task(cwd=slot, who="again")
         self.assertIn("it could not land", said)
@@ -94,6 +97,49 @@ class QueueTests(TaskCase):
         self.task("done", "2.3", "Right", cwd=slot, who="third")
         self.built()
         self.assertEqual(self.states()[2], "judging")
+
+    def test_a_file_that_is_named_without_a_place_is_checked_by_itself(self):
+        self.write("check.sh", f'echo "$*" >> {self.runs}\n[ "$(cat b.txt)" != two ] || {{ echo "error: something is off with b.txt"; exit 1; }}\n')
+        self.git("commit", "-qam", "check")
+        self.hand_in(a="x\n", b="two\n", c="x\n")
+        self.task()
+        self.built()
+        self.assertEqual(self.states(), {1: "judging", 2: "open", 3: "judging"})
+        self.assertIn("b.txt", self.runs.read_text().splitlines())
+
+    def quick(self, command="sh quick.sh {files}"):
+        self.write("quick.sh", 'grep -Hn bug -- "$@" | sed "s/^/error: /" | { ! grep . ; }\n')
+        self.write("c.txt", "bug\n")
+        self.write(".agent.toml", (self.repo / ".agent.toml").read_text() + f'quick = "{command}"\n')
+        self.git("add", ".")
+        self.git("commit", "-qm", "quick")
+        self.task("add", "Change a file")
+        return self.begin()
+
+    def test_a_new_problem_that_quick_finds_is_told_at_done(self):
+        slot = self.quick()
+        self.write("a.txt", "bug\n", slot)
+        said = self.task("done", "1", "x", cwd=slot, who="w1", code=1)
+        self.assertIn("a.txt:1:bug", said)
+        self.assertNotIn(self.one()["state"], ("queued", "building", "judging"))
+        self.assertFalse(self.runs.exists())
+        self.write("a.txt", "x\n", slot)
+        self.assertIn("is handed in", self.task("done", "1", "x", cwd=slot, who="w1"))
+        self.built()
+
+    def test_what_main_has_in_that_file_passes_quick(self):
+        slot = self.quick()
+        self.write("c.txt", "bug\nmore\n", slot)
+        self.assertIn("is handed in", self.task("done", "1", "x", cwd=slot, who="w1"))
+        self.built()
+
+    def test_a_slow_quick_lets_the_work_through(self):
+        slot = self.quick("sleep 30; false")
+        self.write("a.txt", "x\n", slot)
+        self.env["AGENT_TEST_MINUTES"] = str(1 / 60)
+        self.assertIn("is handed in", self.task("done", "1", "x", cwd=slot, who="w1"))
+        self.assertIn("quick too slow", [each["kind"] for each in self.book()["events"]])
+        self.built()
 
     def test_a_break_that_names_no_file_is_found_by_halves(self):
         self.write("check.sh", f'echo "$*" >> {self.runs}\n[ "$(cat c.txt)" != two ] || {{ echo "error: something is off"; exit 1; }}\n')

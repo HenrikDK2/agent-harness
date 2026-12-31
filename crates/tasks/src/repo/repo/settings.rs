@@ -29,7 +29,7 @@ pub fn parse_config(text: &str) -> Result<Map<String, Value>> {
                 found.insert(name.to_string(), value);
             }
             None => {
-                let known = "check, daily, workers, timeout_minutes, direct, seen, queue, cache_gb, main";
+                let known = "check, quick, daily, workers, timeout_minutes, direct, seen, queue, cache_gb, main";
                 return stop(format!("{CONFIG} line {} is wrong: {line}\nIt knows: {known}", number + 1));
             }
         }
@@ -49,6 +49,7 @@ pub fn read_config(file: &Path) -> Result<Map<String, Value>> {
 #[derive(Clone, Debug)]
 pub struct Config {
     pub check: String,
+    pub quick: String,
     pub daily: String,
     pub workers: i64,
     pub timeout_minutes: i64,
@@ -61,7 +62,7 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Config {
-        Config { check: String::new(), daily: String::new(), workers: 4, timeout_minutes: 30, direct: Vec::new(), seen: Vec::new(), queue: false, cache_gb: 10, main: String::new() }
+        Config { check: String::new(), quick: String::new(), daily: String::new(), workers: 4, timeout_minutes: 30, direct: Vec::new(), seen: Vec::new(), queue: false, cache_gb: 10, main: String::new() }
     }
 }
 
@@ -69,7 +70,7 @@ impl Config {
     /// Whether the value is of the type this name has.
     fn takes(&self, name: &str, value: &Value) -> bool {
         match name {
-            "check" | "daily" | "main" => value.is_string(),
+            "check" | "quick" | "daily" | "main" => value.is_string(),
             "workers" | "timeout_minutes" | "cache_gb" => value.is_i64(),
             "direct" | "seen" => value.is_array(),
             "queue" => value.is_boolean(),
@@ -87,6 +88,7 @@ impl Config {
     let number = |key: &str, old: i64| found.get(key).and_then(Value::as_i64).unwrap_or(old);
     Config {
         check: string("check", self.check),
+        quick: string("quick", self.quick),
         daily: string("daily", self.daily),
         workers: number("workers", self.workers),
         timeout_minutes: number("timeout_minutes", self.timeout_minutes),
