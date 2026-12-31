@@ -1405,6 +1405,35 @@ class TroubleTests(TaskCase):
         self.assertIn("by an earlier worker: a.txt", self.task("start", "1", who="w2"))
         self.assertNotIn("Earlier tries failed", self.task(who="w2"))
 
+    def test_the_next_worker_and_show_get_what_the_manager_said_of_a_gone_one(self):
+        self.task("add", "Change a")
+        self.begin()
+        self.task("stuck", "1", "the proof takes 9 minutes", "--ended", who="m")
+        self.assertIn("the proof takes 9 minutes", self.task("start", "1", who="w2"))
+        self.assertIn("the proof takes 9 minutes", self.task("show", "1", who="m"))
+        self.task("pause", "stop for now", who="m")  # The harness's own words are not the manager's.
+        self.task("resume", who="m")
+        said = self.task("start", "1", who="w3")
+        self.assertIn("the proof takes 9 minutes", said)
+        self.assertNotIn("paused", said)
+
+    def test_the_scratch_of_a_gone_worker_goes_to_the_next_one(self):
+        self.task("add", "Change a")
+        slot = self.begin()
+        self.write(f"scratch-{slot.name}/measure.sh", "echo 9\n", slot.parent)
+        self.task("stuck", "1", "it stopped", "--ended", who="m")
+        said = self.task("start", "1", who="w2")
+        earlier = slot.parent / f"scratch-{slot.name}/earlier"
+        self.assertEqual((earlier / "measure.sh").read_text(), "echo 9\n")
+        self.assertIn(str(earlier), said)
+        self.task("stuck", "1", "cannot be done", cwd=slot, who="w2")  # A real one.
+        self.assertFalse(earlier.parent.exists())
+        self.task("start", "1", who="w3")
+        self.write(f"scratch-{slot.name}/measure.sh", "echo 9\n", slot.parent)
+        self.task("stuck", "1", "it stopped", "--ended", who="m")
+        self.task("drop", "1", "never mind", who="m")
+        self.assertEqual(list(slot.parent.glob("scratch-*")), [])
+
     def test_files_rewritten_before_a_failing_proof(self):
         self.config('check = "echo CHECK > b.txt"\n')
         self.task("add", "Change a", "--proof", "echo PROOF > check.sh; grep good a.txt")

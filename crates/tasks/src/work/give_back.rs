@@ -27,6 +27,7 @@ pub fn stuck(repo: &Repo, args: &Args) -> Result<()> {
 
 /// The manager frees a task whose worker is gone. That is not a failed try.
 fn ended(repo: &Repo, args: &Args) -> Result<()> {
+    let words = words_from(repo.caller, args.text())?;
     let over = repo.change(|book| {
         let task = find(book, &args.id)?;
         let id = task.id();
@@ -52,8 +53,13 @@ fn ended(repo: &Repo, args: &Args) -> Result<()> {
         let over = landed_unseen(repo, book, id)?;
         if !over {
             let mut task = find(book, id)?.clone();
+            // What they tried out goes to the next one, so it is put aside before the copy is freed.
+            let kept = repo.scratch(format!("kept-{id}"));
+            let _ = fs::remove_dir_all(&kept);
+            let _ = fs::rename(repo.scratch(task.text("slot")), kept);
             release(repo, &mut task)?;
-            set_last_try(&mut task, "ended", args.text().into());
+            set_last_try(&mut task, "ended", words.as_str().into());
+            set_last_try(&mut task, "manager", words.as_str().into()); // Unlike `ended`, never the harness's own words.
             task["state"] = "open".into();
             task["sent"] = 0.into();
             keep(book, &task)?;

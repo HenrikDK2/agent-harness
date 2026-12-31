@@ -439,6 +439,10 @@ fn go_on(repo: &Repo, args: &Args) -> Result<()> {
             return Err(why);
         }
     };
+    let kept = repo.scratch(format!("kept-{}", task.id()));
+    if kept.exists() {
+        let _ = std::fs::rename(kept, repo.scratch(task.text("slot")).join("earlier"));
+    }
     if clean {
         book = repo.change(|book| {
             find_mut(book, key)?["restarted"] = failed.len().into();

@@ -69,6 +69,9 @@ pub fn show(repo: &Repo, args: &Args) -> Result<()> {
     for why in failures(task) {
         caller.say(format!("  Failed: {why}"));
     }
+    if let Some(words) = crate::brief::said_of_gone(task) {
+        caller.say(format!("  The manager, when a worker was gone: {words}"));
+    }
     let id = task.text("id");
     let (own, tried) = (format!("agent-work/{id}"), format!("agent-work/{id}-"));
     let old = git(caller, &["branch", "--list", "--format=%(refname:short)"], &repo.home)?;

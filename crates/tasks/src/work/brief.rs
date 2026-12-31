@@ -196,6 +196,13 @@ pub fn brief(repo: &Repo, book: &Value, task: &Value) -> Result<String> {
     if task.is("kept") {
         lines.push(format!("Files of an earlier try that git could not save: {}", task.text("kept")));
     }
+    if let Some(words) = said_of_gone(task) {
+        lines.push(format!("The manager, when an earlier worker was gone: {words}"));
+    }
+    let earlier = repo.scratch(task.text("slot")).join("earlier");
+    if earlier.exists() {
+        lines.push(format!("Scratch files of the worker before: {}", text(&earlier)));
+    }
     let now_try = last_try(task);
     if now_try.is("why") {
         lines.push(format!("The new approach: {}", now_try.str("why")));
@@ -277,6 +284,11 @@ fn wishes(book: &Value, task: &Value) -> Vec<String> {
 /// What repairs the check is shown right by the check itself, and all others wait for it.
 pub(crate) fn look_first(task: &Value) -> bool {
     flow(task).look == "first" && !task.is("passed") && !task.is("fault")
+}
+
+/// What the manager said when they freed the task, the last time they did.
+pub(crate) fn said_of_gone(task: &Value) -> Option<&str> {
+    task.list("tries").iter().rev().map(|each| each.str("manager")).find(|words| !words.is_empty())
 }
 
 /// For a stage that is not the last: the manager whom this worker can tell of it, as one T3 thread tells another. It

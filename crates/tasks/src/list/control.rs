@@ -53,12 +53,14 @@ pub fn drop(repo: &Repo, args: &Args) -> Result<()> {
             live_edits(repo)?.keys().filter(|name| files.contains(&name.as_str())).cloned().collect()
         };
         release(repo, task)?;
+        let _ = std::fs::remove_dir_all(repo.scratch(format!("kept-{}", task.id())));
         task["state"] = "dropped".into();
         task["dropped"] = words.as_str().into();
         let (id, earlier) = (task.id(), task.strs("landed").iter().rev().copied().collect::<Vec<_>>().join(" "));
         for &each in &parts {
             let part = find_mut(book, each)?;
             release(repo, part)?;
+            let _ = std::fs::remove_dir_all(repo.scratch(format!("kept-{each}")));
             part["state"] = "dropped".into();
             part["dropped"] = words.as_str().into();
         }
