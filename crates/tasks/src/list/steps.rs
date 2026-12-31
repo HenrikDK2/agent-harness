@@ -21,6 +21,7 @@ use super::climb;
 use super::printed;
 use super::titles;
 use super::slim;
+use super::control::{left, not_begun};
 use agent_base::provider::Provider;
 
 /// What the manager does now. `known` is what each provider has left.
@@ -218,7 +219,7 @@ pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result
         steps.push(format!("{} fails its own check: {twice} {checks} today ran twice, until task {} is done.", repo.main, repair.text("id")));
     }
     let all = tasks(book);
-    if !book.is("paused") && book.is("goal") && all.iter().all(|task| task.str("state") == "dropped" || task.str("state") == "accepted" && task.is("told")) {
+    if !book.is("paused") && !book.is("finish") && book.is("goal") && all.iter().all(|task| task.str("state") == "dropped" || task.str("state") == "accepted" && task.is("told")) {
         steps.push("The list is empty, but the goal may not be reached. See what is missing: agent task add \"Compare the project with the goal, and give the next tasks: ...\" --as plan --new\n     The last such plan found nothing missing? Tell the user, then: agent task goal --reached".into());
     } else if all.is_empty() {
         steps.push("Nothing is asked for yet. The user said nothing either? Ask them once what they want to have in the end.".into());
@@ -241,6 +242,10 @@ pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result
     }
     for id in drawn_now {
         find_mut(book, id)?["first_shown"] = true.into();
+    }
+    if !book.is("paused") && book.is("finish") && !book["finish"].is("told") && left(book).is_empty() {
+        book["finish"]["told"] = true.into();
+        steps.push("All that was begun is finished. Tell the user, and that the rest waits for their word (then: agent task resume).".into());
     }
     Ok(steps)
 }
@@ -279,7 +284,7 @@ fn what_can_begin(repo: &Repo, book: &Value) -> Result<(Vec<i64>, Vec<i64>, Vec<
     let (mut unknown, mut bare, mut stuck, mut ready) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let outlines = crate::outline::Outlines::of(book);
     for task in tasks(book).iter().filter(|task| task.str("state") == "open") {
-        if !waits_among(&outlines, task)?.is_empty() || crate::wrap::held(book, task) || awaited(repo, task) {
+        if !waits_among(&outlines, task)?.is_empty() || crate::wrap::held(book, task) || awaited(repo, task) || not_begun(book, task) {
             continue;
         }
         if kind(task).is_empty() || crate::outline::refused(book, task).is_some() {

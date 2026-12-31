@@ -41,7 +41,9 @@ agent task tell ID "USER'S WORDS"          an answer, a correction, or "still wr
 agent task after ID [OTHER...] [--needs "WHAT IT USES OF THEM, OR THE USER'S WORDS"]   offer it after those. Only with --needs does it wait for them. Without others: neither
 agent task drop ID "USER'S WORDS"          the user no longer wants it
 agent task open "USER'S WORDS" -- COMMAND... open for the user what they asked for, with the screen. Only the lead
-agent task pause "USER'S WORDS" | resume   start nothing new
+agent task pause "USER'S WORDS"            "stop", "pause": ends ALL running work at once
+agent task pause "USER'S WORDS" --finish [ID...]   "finish what you have", "no new tasks", "wrap up what runs": stops nothing
+agent task resume                          offer everything again
 agent task goal ["USER'S WORDS" | --reached] what the user wants in the end. Work goes on until then
 agent task always ["USER'S WORDS" | NUMBER] [--for all-work|looked-at-work|manager-only] [--drop N]   how the user always wants it done
 agent task feel PICTURE|FOLDER...          the user wants only its mood, so nobody gets it as something to match
@@ -293,6 +295,8 @@ pub struct Args {
     pub worst: Option<String>,
     pub closer: Option<String>,
     pub ended: bool,
+    /// `pause --finish`
+    pub finish: bool,
     pub kept: bool,
     pub only: String,
     /// `after ID OTHER...`
@@ -355,6 +359,7 @@ impl Args {
             "--worst" => self.worst = Some(value),
             "--closer" => self.closer = Some(value),
             "--ended" => self.ended = true,
+            "--finish" => self.finish = true,
             "--kept" => self.kept = true,
             "--only" => self.only = value,
             "others" => self.after.push(value),
@@ -400,7 +405,7 @@ const COMMANDS: &[Command] = &[
     Command("drop", control::drop, &["id", "words"], &["--kept!"]),
     Command("sweep", kept::sweep, &[], &[]),
     Command("open", open::open_for_user, &["words", "run*"], &[]),
-    Command("pause", control::pause, &["words"], &[]),
+    Command("pause", control::pause, &["words", "ids*"], &["--finish!"]),
     Command("resume", control::resume, &[], &[]),
     Command("awake", screen::awake, &["key"], &[]),
     Command("reported", problems::reported, &[], &[]),

@@ -21,6 +21,7 @@ use super::done::landed_unseen;
 use super::claim::{last_try, keep, last, set_last_try, in_use, SILENT};
 use super::brief::brief;
 use super::builder::list_watch;
+use super::control::not_begun;
 use super::give_back::tool_for;
 
 /// Words of a part without the line that each later answer begins.
@@ -92,6 +93,9 @@ fn may_start(repo: &Repo, book: &Value, task: &Value, failed: &[String], args: &
     }
     if task.str("state") != "open" {
         return stop(format!("Task {key} is {}. Report that and stop.", task.str("state")));
+    }
+    if not_begun(book, task) {
+        return stop(format!("Task {key} is not started: the user wants only begun work finished. They ask for it? agent task pause \"THEIR WORDS\" --finish {key}"));
     }
     let waits = waits_for(book, task)?;
     if !waits.is_empty() {
@@ -207,7 +211,7 @@ fn send_off(repo: &Repo, args: &Args) -> Result<()> {
     let why = repo.change(|book| {
         let task = find(book, &args.id)?;
         let (key, step, who) = (task.id(), climb::step(task), me(caller, book));
-        let ready = task.str("state") == "open" && !task.is("finished") && !book.is("paused") && waits_for(book, task)?.is_empty();
+        let ready = task.str("state") == "open" && !task.is("finished") && !book.is("paused") && !not_begun(book, task) && waits_for(book, task)?.is_empty();
         let worker = !who.is_empty() && !manages(book, &who);
         let asked = step.level >= climb::STRONGER && !step.nearer && task["sent_off"].as_u64() != Some(step.level as u64);
         if !(ready && worker && asked && !step.model.is_empty() && climb::ran_on(caller).0 == step.model && climb::certain(caller)) {

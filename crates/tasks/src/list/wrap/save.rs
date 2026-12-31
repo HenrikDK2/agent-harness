@@ -186,7 +186,7 @@ pub fn named_in(repo: &Repo, value: &Value, found: &mut BTreeSet<PathBuf>) {
 pub fn listed(book: &Value) -> Value {
     let mut book = book.clone();
     if let Some(book) = book.as_object_mut() {
-        for key in ["wrapup", "manager", "sessions", "events", "paused", "stopped", "keeps_list", "list_made"] {
+        for key in ["wrapup", "manager", "sessions", "events", "paused", "stopped", "finish", "keeps_list", "list_made"] {
             book.shift_remove(key);
         }
     }

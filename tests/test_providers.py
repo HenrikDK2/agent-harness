@@ -39,6 +39,7 @@ FEATURES = {
     "the strongest model is not taken for a helper": ALL_THREE("Each.test_no_helper_on_the_strongest"),
     "a scout takes the small model": ALL_THREE_AT("test_guard_models.Models.test_a_scout_is_small_whatever_an_agent_asks_for"),
     "paused workers stop": ALL_THREE("Paused.test_each_is_stopped"),
+    "finishing first stops no worker": ALL_THREE("Paused.test_finishing_first_stops_none"),
     "told again who it is after the conversation was shortened": {"Claude": "test_fewer_tokens.Shortened.test_claude_hears_who_it_is",
                                                                  "Codex": "test_fewer_tokens.Shortened.test_codex_hears_it_with_its_next_call",
                                                                  "Google": "test_fewer_tokens.Shortened.test_google_hears_it_after_its_checkpoint"},
@@ -223,6 +224,21 @@ class Paused(TaskCase):
                     hook = {"session_id": "w1", "cwd": str(slot), "tool_name": "Read", "tool_input": {"file_path": "a.txt"}, **({"turn_id": "t"} if app == "Codex" else {})}
                 said = self.call([AGENT, "harness", "guard"], slot, "w1", None, json.dumps(hook))
                 self.assertIn({"Claude": '"continue": false', "Codex": "Paused. End your turn.", "Google": '"terminationBehavior": "terminate"'}[app], said)
+
+    def test_finishing_first_stops_none(self):
+        self.task("add", "do it", who="lead", brief=True)
+        self.task("start", "1", who="w1")
+        slot = self.env_cache() / "1"
+        self.task("pause", "finish what you have", "--finish", who="lead")
+        for app in PROVIDERS:
+            with self.subTest(app=app):
+                if app == "Google":
+                    hook = {"invocationNum": 1, "conversationId": "w1", "workspacePaths": [str(slot)]}
+                else:
+                    hook = {"session_id": "w1", "cwd": str(slot), "tool_name": "Read", "tool_input": {"file_path": "a.txt"}, **({"turn_id": "t"} if app == "Codex" else {})}
+                said = self.call([AGENT, "harness", "guard"], slot, "w1", None, json.dumps(hook))
+                for stops in ('"continue": false', "Paused", '"terminationBehavior": "terminate"'):
+                    self.assertNotIn(stops, said)
 
 
 class Main(TaskCase):

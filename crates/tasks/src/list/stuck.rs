@@ -315,7 +315,7 @@ struct Found {
 fn look_at(caller: &Caller, note: &Value, daemon: &str) -> Option<Found> {
     let repo = Repo::open(caller).ok()?;
     let book = repo.read().ok()?;
-    let unfinished = book.list("tasks").iter().any(|task| !matches!(task.str("state"), "accepted" | "dropped") && !(task.str("state") == "asking" && task.is("only")));
+    let unfinished = book.list("tasks").iter().any(|task| !matches!(task.str("state"), "accepted" | "dropped") && !(task.str("state") == "asking" && task.is("only")) && !crate::control::not_begun(&book, task));
     let in_t3 = !note.str("thread").is_empty();
     let closed = !in_t3 && repo::began(note.int("pid") as i32) != Some(note.int("began"));
     let mut found = Found { stuck: None, quiet: 0.0, thread: Value::Null, seen: note["seen"].clone(), watched: unfinished && !closed };
