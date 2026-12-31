@@ -54,8 +54,13 @@ class AgentCliTests(unittest.TestCase):
     def test_empty_lines_carry_no_number(self):
         a = self.dir / "gaps.txt"
         a.write_text("one\n\n  \nfour\n")
-        self.assertEqual(run_agent("read", str(a)).stdout, "1: one\n\n3:   \n4: four\n")
-        self.assertTrue(run_agent("read", f"{a}:1-4", f"{a}:2-3").stdout.endswith("1: one\n\n3:   \n4: four\n\n3:   \n"))
+        self.assertEqual(run_agent("read", str(a)).stdout, "1: one\n\n  \nfour\n")
+        self.assertTrue(run_agent("read", f"{a}:1-4", f"{a}:2-3").stdout.endswith("1: one\n\n  \nfour\n\n3:   \n"))
+
+    def test_read_numbers_the_first_line_and_each_fifth(self):
+        a = self.dir / "long.txt"
+        a.write_text("".join("\n" if n == 10 else f"x{n}\n" for n in range(1, 17)))
+        self.assertEqual(run_agent("read", f"{a}", "3-16").stdout, "3: x3\nx4\n5: x5\nx6\nx7\nx8\nx9\n\n11: x11\nx12\nx13\nx14\n15: x15\nx16\n")
 
     def test_read_bounded_and_multi_target(self):
         a = self.dir / "a.txt"

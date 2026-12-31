@@ -88,6 +88,16 @@ pub fn left(caller: &Caller) -> Value {
             let _ = write(caller, &known);
         }
     }
+    recent(known)
+}
+
+/// The same from what is already known, without asking: a provider can take half a minute to answer, which is longer
+/// than an app waits for a command.
+pub fn known(caller: &Caller) -> Value {
+    recent(read(caller))
+}
+
+fn recent(mut known: Map<String, Value>) -> Value {
     known.retain(|_, each| each.is("off") || now() - each.num("at") < OLD);
     Value::Object(known)
 }

@@ -315,6 +315,7 @@ fn answer(repo: &Repo, book: &mut Value, id: i64, args: &Args) -> Result<Option<
     let reference = task.strs("reference");
     let mut pictures = owned(&reference[reference.len().saturating_sub(6)..]);
     pictures.extend(owned(&task["after"].strs("pictures")));
+    pictures.extend(task.list("report").iter().filter_map(|each| each[1].as_str()).map(String::from));
     if seen(&task) {
         pictures.extend(beside(book, &task));
     }
@@ -607,7 +608,14 @@ pub fn evidence(task: &Value) -> String {
         lines.push("  Its parts, or what it waited for. What the user said there counts here too:".into());
         lines.extend(task.strs("built_on").iter().map(|part| format!("    {part}")));
     }
-    lines.push(format!("  Claimed: {}", short(task.str("message"), if how.result == "words" { 4000 } else { 1000 })));
+    // What it names in the scratch folder is gone by now, so it is named where it is kept.
+    let mut claimed = task.str("message").to_string();
+    let mut report: Vec<(&str, &str)> = task.list("report").iter().filter_map(|each| Some((each[0].as_str()?, each[1].as_str()?))).collect();
+    report.sort_by_key(|each| std::cmp::Reverse(each.0.len()));
+    for (name, kept) in report {
+        claimed = claimed.replace(name, kept);
+    }
+    lines.push(format!("  Claimed: {}", short(&claimed, if how.result == "words" { 4000 } else { 1000 })));
     let matched = super::real::matched(task);
     if !matched.is_empty() {
         lines.push(format!("  Reference, to match, small details too: {}", matched.join(" ")));

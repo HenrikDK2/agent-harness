@@ -237,6 +237,23 @@ fn positive(word: &[u8]) -> bool {
     word.iter().all(u8::is_ascii_digit) && word.iter().any(|&c| c != b'0')
 }
 
+/// Which lines show their number: the first and each fifth. On every line they are a tenth of what a reader pays for.
+/// An empty line shows none.
+#[derive(Default)]
+struct Numbers {
+    next: u64,
+}
+
+impl Numbers {
+    fn before(&mut self, row: u64, empty: bool) -> String {
+        if empty || row < self.next {
+            return String::new();
+        }
+        self.next = row - row % 5 + 5;
+        format!("{row}: ")
+    }
+}
+
 /// Adds to a number written in digits, without a limit on its length.
 fn added(digits: &[u8], mut more: u64) -> Vec<u8> {
     let mut sum = digits.to_vec();
@@ -323,6 +340,7 @@ fn shown(ctx: &mut Ctx, path: &[u8], raw_start: &[u8], raw_end: Option<&[u8]>, c
     let mut kept = Vec::new();
     let (mut bytes, mut printed, mut more) = (0, 0, false);
     let (mut short_line, mut rest) = (None, None);
+    let mut numbers = Numbers::default();
     while !binary {
         let cut = if row + 1 == first { column - 1 } else { 0 };
         let Some(line) = lines.next(cut, limit, &mut kept) else { break };
@@ -339,8 +357,7 @@ fn shown(ctx: &mut Ctx, path: &[u8], raw_start: &[u8], raw_end: Option<&[u8]>, c
             short_line = Some(line.bytes);
             break;
         }
-        let prefix = format!("{row}: ");
-        // An empty line needs no number: its neighbours have one.
+        let prefix = numbers.before(row, line.bytes == 0);
         let length = if line.bytes == 0 { 0 } else { (line.bytes - cut).saturating_add(prefix.len() as u64) };
         let mut out = if length == 0 { Vec::new() } else { [prefix.as_bytes(), &kept].concat() };
         if bytes as u64 + length + 1 > limit as u64 {
@@ -556,6 +573,7 @@ fn span(ctx: &mut Ctx, shared: &mut Shared, spec: &[u8]) {
     let mut lines = Lines::new(file);
     let (mut row, mut binary) = lines.skip(first - 1);
     let (mut shown, mut full) = (false, false);
+    let mut numbers = Numbers::default();
     let mut kept = Vec::new();
     while !binary {
         let Some(line) = lines.next(0, limit, &mut kept) else { break };
@@ -567,8 +585,8 @@ fn span(ctx: &mut Ctx, shared: &mut Shared, spec: &[u8]) {
         if last > 0 && row > last {
             break;
         }
-        let number = row.to_string();
-        let size = line.bytes.saturating_add(number.len() as u64 + 3);
+        let number = numbers.before(row, line.bytes == 0);
+        let size = line.bytes.saturating_add(number.len() as u64 + 1);
         if (shared.bytes as u64).saturating_add(size) > limit as u64 || shared.total >= MAX_LINES {
             if size > limit as u64 && shared.total < MAX_LINES {
                 let note = format!("agent: line {row} has {} bytes; read it alone", line.bytes);
@@ -587,7 +605,7 @@ fn span(ctx: &mut Ctx, shared: &mut Shared, spec: &[u8]) {
         if kept.is_empty() {
             shared.say(ctx, b"");
         } else {
-            shared.say(ctx, &[number.as_bytes(), b": ", &kept].concat());
+            shared.say(ctx, &[number.as_bytes(), &kept].concat());
         }
         shown = true;
         shared.total += 1;
