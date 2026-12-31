@@ -154,6 +154,7 @@ pub fn proof(repo: &Repo, args: &Args) -> Result<()> {
         }
         let own = find_mut(book, &args.id)?;
         own["proven"] = (code == 0).into();
+        own["measures"] = shown["measures"].clone();
         own["shown"] = json!({"pictures": shown["pictures"], "views": shown["views"], "at": now()});
         if first {
             own["before"] = shown.clone();

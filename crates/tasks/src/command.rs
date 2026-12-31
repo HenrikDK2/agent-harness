@@ -22,7 +22,7 @@ use std::sync::atomic::{AtomicI32, Ordering};
 
 use crate::repo::Repo;
 use crate::refactor;
-use crate::{add, builder, control, done, give_back, judge, kept, open, problems, proof, real, repo, screen, setup, show, start, usage, wishes, wrap};
+use crate::{add, builder, control, done, give_back, judge, kept, measure, open, problems, proof, real, repo, screen, setup, show, start, usage, wishes, wrap};
 
 pub const USAGE: &str = r#"agent task                                 what to do now. Always start here
 agent task add "WISH" ["WISH"...] --as KIND [--brief "MORE"] [--photo URL | --like PICTURE] [--proof "CMD"] [--before ID] [--steps] [--top] [--new] [--apart] [--name "SHORT"]   in the user's words; --like: only a picture that the user wants matched
@@ -294,6 +294,8 @@ pub struct Args {
     pub checked: Option<String>,
     pub worst: Option<String>,
     pub closer: Option<String>,
+    /// `judge --left`: what is worth it and the worker did not name.
+    pub more: Option<String>,
     pub ended: bool,
     /// `pause --finish`
     pub finish: bool,
@@ -358,6 +360,7 @@ impl Args {
             "--checked" => self.checked = Some(value),
             "--worst" => self.worst = Some(value),
             "--closer" => self.closer = Some(value),
+            "--left" => self.more = Some(value),
             "--ended" => self.ended = true,
             "--finish" => self.finish = true,
             "--kept" => self.kept = true,
@@ -396,7 +399,7 @@ const COMMANDS: &[Command] = &[
     Command("start", start::start, &["id"], &["--why", "--from"]),
     Command("proof", proof::proof, &["id", "command?"], &["--here!"]),
     Command("done", done::done, &["id", "words?", "files*"], &["--others!"]),
-    Command("judge", judge::judge, &["id?", "verdict?", "issues*"], &["--checked", "--worst", "--closer"]),
+    Command("judge", judge::judge, &["id?", "verdict?", "issues*"], &["--checked", "--worst", "--closer", "--left"]),
     Command("told", show::told, &["ids*"], &[]),
     Command("stuck", give_back::stuck, &["id", "words"], &["--ended!"]),
     Command("ask", give_back::ask, &["id", "words"], &["--only"]),
@@ -413,6 +416,7 @@ const COMMANDS: &[Command] = &[
     Command("always", wishes::always, &["words?"], &["--drop", "--for"]),
     Command("feel", real::feel, &["pictures+"], &[]),
     Command("build", builder::build, &[], &[]),
+    Command("measure", measure::measure, &[], &[]),
     Command("daily", builder::daily, &[], &[]),
     Command("wait", builder::wait, &["id?"], &[]),
     Command("show", show::show, &["id?"], &[]),

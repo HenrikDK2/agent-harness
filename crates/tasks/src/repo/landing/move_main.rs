@@ -250,11 +250,18 @@ pub fn finish(repo: &Repo, was: &Value, path: &Path, message: &str, shown: &Valu
             }
         }
         let unchecked = task.str("unchecked").to_string();
+        let goes_on = seen && !dropped && crate::parts::landed(&mut task);
+        if goes_on {
+            task["closed"] = Value::Null;
+        }
         *find_mut(book, key)? = task;
+        if goes_on {
+            crate::repo::first_in_line(book, key);
+        }
         page(repo, book)?;
-        Ok(Some((dropped, seen, commits, left_out, head, unchecked)))
+        Ok(Some((dropped, seen, goes_on, commits, left_out, head, unchecked)))
     })?;
-    let Some((dropped, seen, commits, left_out, head, unchecked)) = done else { return Ok(()) };
+    let Some((dropped, seen, goes_on, commits, left_out, head, unchecked)) = done else { return Ok(()) };
     let branch = format!("agent-work/{key}");
     let tip = git_said(caller, &["rev-parse", "-q", "--verify", &format!("refs/heads/{branch}")], &repo.home)?;
     if tip == head {
@@ -269,6 +276,8 @@ pub fn finish(repo: &Repo, was: &Value, path: &Path, message: &str, shown: &Valu
     let then = if dropped {
         let undo: Vec<&str> = commits.iter().rev().map(String::as_str).collect();
         format!("But the user dropped it at that moment. Say so in your report. Unwanted there too? agent task add \"Undo {}\" --as rework", undo.join(" "))
+    } else if goes_on {
+        "This part is done; the task goes on with what is left.".into()
     } else if seen {
         "It is done.".into()
     } else {

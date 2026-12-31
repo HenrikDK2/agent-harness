@@ -175,6 +175,9 @@ fn take(repo: &Repo, args: &Args, kept: &mut bool) -> Result<()> {
     if outlive::pending(repo, task.id()) {
         return stop(format!("Your proof still runs, or you have not read what it said. This waits for it and shows it: agent task proof {}   Then `done` again.", args.id));
     }
+    if let Some(wanted) = crate::parts::lacking(&task, &message) {
+        return stop(wanted);
+    }
     let key = task.id();
     let path = repo.slot(task.text("slot"));
     let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
@@ -338,6 +341,7 @@ fn take(repo: &Repo, args: &Args, kept: &mut bool) -> Result<()> {
         }
         let book = repo.read()?;
         caller.say(match wakes(caller, &book, &task) {
+            _ if find(&book, key)?.is("measure_due") => format!("Task {key} is handed in. The program measures it now, then the judge looks. Stop: do not wait and do not measure yourself. What fails comes back as a task to start."),
             Some(manager) => format!(
                 "Task {key} is handed in. Do not end your turn. Send the manager this one message now, with t3_thread_send (thread ID {manager}, mode auto): \"Task {key} is handed in: agent task\"\nThen run this, allow it 10 minutes, and do what it says: agent task wait {key}"
             ),

@@ -156,6 +156,11 @@ pub fn brief(repo: &Repo, book: &Value, task: &Value) -> Result<String> {
             lines.push(format!("The judge found the last one nearer. Keep this: {}", short(better, 400)));
         }
     }
+    let parts = crate::parts::start(task);
+    if !parts.is_empty() {
+        lines.push(String::new());
+        lines.extend(parts);
+    }
     if task.is("sent_back") {
         let why = task.str("sent_back").replace(&text(&repo.slot("build")), &text(&path));
         let again = Regex::new(&format!(r"(agent task \w+ ){id}(\.\d+)?\b")).map_err(|why| Error::Fault(why.to_string()))?;
@@ -227,7 +232,7 @@ pub fn brief(repo: &Repo, book: &Value, task: &Value) -> Result<String> {
     let kept = crate::kept::hand_out(repo, task.id());
     lines.push(format!("   Scratch only in {}, files to keep in {}/. Never copy the project or its builds.", text(&repo.scratch(task.text("slot"))), text(&kept)));
     // Speed is shown by the whole, before and after. An optimized build or all tests of a long project the guard refuses.
-    let tested = if how.name == "speed" { "Measure the whole once before and once after, between them only what you changed," } else { "Test only what you changed," };
+    let tested = if how.name == "speed" { "Measure the whole once before your changes, then only what you changed," } else { "Test only what you changed," };
     // A result in words builds nothing.
     if how.result != "words" {
         lines.push(format!("   {tested} quick builds; nothing that keeps others from building."));

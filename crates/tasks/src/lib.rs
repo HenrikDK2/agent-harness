@@ -50,6 +50,10 @@ pub(crate) mod screen;
 pub(crate) mod slim;
 #[path = "list/show.rs"]
 pub(crate) mod show;
+#[path = "work/measure.rs"]
+pub(crate) mod measure;
+#[path = "work/parts.rs"]
+pub(crate) mod parts;
 #[path = "work/start.rs"]
 pub(crate) mod start;
 #[path = "list/steps.rs"]

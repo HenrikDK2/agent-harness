@@ -1,0 +1,126 @@
+"""Speed work: the program measures main against the work, a proven part lands at once, and the same task goes on."""
+import shutil
+import subprocess
+import unittest
+
+from task_case import AGENT, TaskCase
+
+# The measuring file of the work; main has none. `ms` is the thing measured.
+MEASURE = 'echo "measure: load $(cat ms) ms"\n'
+LEFT = "Cut the load\nLeft: parse, 20 ms of 100\n  draw, 10 ms\nTried: a cache of the parse\nWish: not reached: 50 ms, 5 ms"
+
+
+class Speed(TaskCase):
+    def setUp(self):
+        super().setUp()
+        self.write("ms", "100\n")
+        self.git("add", "ms")
+        self.git("commit", "-qm", "as slow as it is")
+        self.task("add", "Make loading take 5 ms", "--as", "speed")
+
+    def work(self, value="50\n", script=MEASURE, who="w1"):
+        slot = self.begin(1, who)
+        self.write("tests/m.sh", script, slot)
+        self.task("proof", "1", "sh tests/m.sh", cwd=slot, who=who)
+        self.write("ms", value, slot)
+        return slot
+
+    def hand_in(self, slot, words=LEFT, who="w1", code=0):
+        said = self.task("done", "1", words, cwd=slot, who=who, code=code)
+        if not code:
+            self.until(lambda: not self.one().get("measure_due"))
+        return said
+
+    def land(self, judge="j"):
+        self.verdict(1, "yes", who=judge)
+        self.until(lambda: self.one()["state"] in ("open", "accepted"))
+
+    def row(self):
+        return self.one()["measure"]["rows"][0]
+
+    def test_a_proven_part_lands_and_two_small_ones_end_it(self):
+        self.hand_in(self.work())
+        self.assertEqual(("judging", "better", 100, 50), (self.one()["state"], self.row()["verdict"], self.row()["before"], self.row()["after"]))
+        self.assertEqual(["tests/m.sh"], self.one()["measure"]["given"])  # Main has no such file.
+        said = self.task("judge", who="j")
+        for wanted in ("load | 100 ms | 50 ms | ±0 ms | better", "too few to tell a slow tail", "also with large entries left"):
+            self.assertIn(wanted, said)
+        self.land()
+        self.assertEqual("50\n", (self.repo / "ms").read_text())
+        self.assertEqual(("open", 1), (self.one()["state"], len(self.one()["landed"])))
+        # The next part starts with what is left and what was tried, and is measured against main as it is now.
+        said = self.task("start", "1", who="w2")
+        for wanted in ("on main (gained 50 %)", "parse, 20 ms of 100; draw, 10 ms", "not again: a cache of the parse"):
+            self.assertIn(wanted, said)
+        slot = self.env_cache() / str(self.one()["slot"])
+        for number, value in ((2, "49\n"), (3, "48\n")):
+            self.task("proof", "1", "sh tests/m.sh", cwd=slot, who=f"w{number}", code=None)
+            self.write("ms", value, slot)
+            self.hand_in(slot, who=f"w{number}")
+            self.assertEqual("same", self.row()["verdict"])  # 2 % is under what anyone could tell.
+            self.land(f"j{number}")
+            if number == 2:
+                self.assertEqual("open", self.one()["state"])
+                self.task("start", "1", who="w3")
+                slot = self.env_cache() / str(self.one()["slot"])
+        self.assertEqual("accepted", self.one()["state"])
+        self.assertIn("WISH NOT REACHED, say so plainly (not reached: 50 ms, 5 ms)", self.task(who="lead"))
+
+    def test_nothing_left_ends_it_and_the_judge_can_name_more(self):
+        self.hand_in(self.work(), "Cut it\nLeft: nothing\nWish: reached")
+        self.task("judge", who="j")
+        self.task("judge", "1", "yes", "--checked", "the change and the numbers", "--left", "draw, 10 ms", who="j")
+        self.until(lambda: self.one()["state"] == "open")
+        self.assertEqual("draw, 10 ms", self.one()["rest"])
+
+    def test_the_words_must_say_what_is_left(self):
+        slot = self.work()
+        self.assertIn("Left: nothing", self.hand_in(slot, "Cut it", code=1))
+
+    def test_noise_is_the_same_and_the_log_outlives_the_copies(self):
+        # The same code takes 10.8 in one run and 6.8 in the next.
+        runs = self.repo.parent / "runs"
+        script = f'echo x >> {runs}; [ $(($(wc -l < {runs}) % 2)) = 0 ] && v=10.8 || v=6.8; echo "measure: load $v ms"\n'
+        self.hand_in(self.work("96\n", script))
+        self.assertEqual("same", self.row()["verdict"])
+        measured = self.one()["measure"]
+        shutil.rmtree(self.env_cache())
+        log = (self.repo / ".git/agent/logs/1-measure.log").read_text()
+        for wanted in ("sh tests/m.sh", measured["base"], measured["work"], "Load "):
+            self.assertIn(wanted, log)
+
+    def test_clearly_worse_is_shown_and_can_be_refused(self):
+        self.hand_in(self.work("130\n"))
+        self.assertEqual("worse", self.row()["verdict"])
+        self.assertIn("| worse", self.task("judge", who="j"))
+        self.verdict(1, "no", "load is 30 % slower")
+        self.assertEqual("open", self.one()["state"])
+
+    def test_a_failing_run_on_main_is_no_number(self):
+        slot = self.work(script='echo "measure: load $(cat only-here) ms" && test -f only-here\n')
+        self.write("only-here", "1\n", slot)
+        self.task("proof", "1", cwd=slot, who="w1")
+        self.hand_in(slot)
+        self.assertEqual(("open", None), (self.one()["state"], self.one().get("measure")))
+        self.assertIn("The measuring run fails on main: exit 1", self.one()["sent_back"])
+        self.assertIn("The measuring run fails on main", self.task("start", "1", who="w2"))
+
+    def test_no_agent_waits_for_the_numbers(self):
+        gate, go = self.repo.parent / "gate", self.repo.parent / "go"
+        slot = self.work(script=f'while [ -e {gate} ] && [ ! -e {go} ]; do sleep 0.05; done\n{MEASURE}')
+        gate.touch()
+        self.addCleanup(go.touch)
+        self.assertIn("The program measures it now, then the judge looks. Stop", self.task("done", "1", LEFT, cwd=slot, who="w1"))
+        self.assertEqual("queued", self.one()["state"])
+        self.assertIn("Nothing to judge", self.task("judge", who="j"))
+        # Nor does the lead look again and again: the wait lasts as long as the measurement.
+        waits = subprocess.Popen([AGENT, "task", "wait"], cwd=self.repo, env={**self.env, "T3CODE_THREAD_ID": "lead"}, stdout=subprocess.PIPE, text=True)
+        self.addCleanup(waits.kill)
+        self.assertRaises(subprocess.TimeoutExpired, waits.wait, 2)
+        go.touch()
+        self.assertIn("Now run: agent task", waits.communicate(timeout=60)[0])
+        self.assertEqual("judging", self.one()["state"])
+
+
+if __name__ == "__main__":
+    unittest.main()

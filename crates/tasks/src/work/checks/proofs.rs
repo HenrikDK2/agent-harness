@@ -275,7 +275,7 @@ pub fn take_proof(repo: &Repo, task: &Value, cwd: &Path, label: &str, again: boo
         None => (Vec::new(), String::new()),
     };
     pictures.extend(views.iter().cloned());
-    let shown = json!({"code": code, "text": copies::tail(&text, 12) + &left_out, "pictures": pictures, "views": views, "unproven": unproven});
+    let shown = json!({"code": code, "text": copies::tail(&text, 12) + &left_out, "pictures": pictures, "views": views, "unproven": unproven, "measures": crate::measure::said_numbers(&text)});
     if cwd == repo.slot("build") {
         // The next proof there may not lean on this one. A build cache may stay.
         for name in copies::ignored(caller, cwd)?.iter().filter(|name| !unseen.contains(*name)) {

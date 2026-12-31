@@ -429,23 +429,19 @@ fn answer(repo: &Repo, book: &mut Value, id: i64, args: &Args) -> Result<Option<
     }
     let mut first = false;
     if !further.is_empty() {
-        if let Some(last) = task.list_mut("tries").last_mut() {
-            last["ended"] = format!("All before {further} is right. Now {further}.").into();
-        }
-        task["state"] = "open".into();
-        task["see"] = "".into();
-        task["finished"] = "".into();
-        task["issues"] = json!([]);
-        task["still"] = json!([]);
+        crate::parts::go_on(&mut task, format!("All before {further} is right. Now {further}."));
         first = true;
     } else if yes {
         task["issues"] = json!([]);
         task["still"] = json!([]);
+        crate::parts::judged(&mut task, args.more.as_deref().unwrap_or("").trim());
         if task.is("see") {
             task["state"] = "queued".into();
             task["passed"] = true.into();
             task["queued"] = now().into();
             task["see"] = "".into();
+        } else if crate::parts::landed(&mut task) {
+            first = true;
         } else {
             task["state"] = "accepted".into();
             task["told"] = false.into();
@@ -663,12 +659,18 @@ pub fn evidence(task: &Value) -> String {
         }
     }
     let (before, after) = (&task["before"], &task["after"]);
-    if task.is("proof") && !task.is("before") {
+    if task.is("gains") {
+        lines.push("  Parts of this task landed before. Judge this one; what is left comes after it.".into());
+    }
+    if task.is("measure") {
+        lines.push("  Measured by the program, main against this work:".into());
+        lines.extend(task["measure"].str("table").lines().map(|line| format!("    {line}")));
+    } else if task.is("proof") && !task.is("before") {
         lines.push("  Nobody showed how it was before. Is this proof really about what the user said?".into());
     } else if task.is("proof") && after.is("pictures") && !before.is("pictures") {
         lines.push("  No picture shows how it was before. Changed in place? Save the old one and look at it: git show COMMIT~1:FILE > /tmp/before.png (or its own ending)".into());
     }
-    if before.is("late") {
+    if before.is("late") && !task.is("measure") {
         lines.push("  `Before` was taken after the work had begun, so it proves nothing. Look at how it was yourself: git show COMMIT~1:FILE".into());
     }
     if before.is("live") {

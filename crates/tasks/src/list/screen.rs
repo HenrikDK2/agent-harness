@@ -400,7 +400,10 @@ pub(crate) fn summary(repo: &Repo, book: &Value) -> Result<Option<(Vec<String>, 
             lines.push(passed_on(task, &says(task), &mine));
         }
     };
-    let message = |task: &Value| short(&task.text("message"), 200);
+    let message = |task: &Value| {
+        let unreached = if task.is("unreached") { format!("WISH NOT REACHED, say so plainly ({}). ", short(task.str("unreached"), 120)) } else { String::new() };
+        unreached + &short(&task.text("message"), 200)
+    };
     add("Ready, the judge accepted it", &ready, &message, &proven);
     add("Made, and still being checked", &made, &|task| short(&if task.is("finished") { task.text("finished") } else { task.text("message") }, 200), &proven);
     let sent_back: Vec<&Value> = all.iter().filter(|task| back.contains(&task.text("id")) && task.is("issues") && matches!(task.str("state"), "open" | "running")).collect();

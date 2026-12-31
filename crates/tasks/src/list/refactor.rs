@@ -1,6 +1,7 @@
 //! A refactor of a whole project. Whatever a program can do, no agent does: it plans the waves from the files, notes what
 //! was read, measures, keeps the plan file and, on a machine that is thrown away, says what to push.
 
+use crate::measure::{fastest as speed, slower};
 use crate::repo::{find_mut, git, git_fine, git_with, names, new_task, sha1, short, text, Fields, Repo};
 use crate::{stop, Args, Caller, Result};
 use regex::Regex;
@@ -17,8 +18,6 @@ const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 /// About 35,000 tokens: what one worker can truly read.
 const TASK_LINES: u64 = 3000;
 const WAVE: usize = 5;
-/// Slower by less than this is noise.
-const NOISE: (f64, f64) = (1.1, 0.05);
 
 pub(crate) struct Source {
     pub(crate) name: String,
@@ -319,27 +318,6 @@ fn said_numbers(numbers: &Value, limit: u64) -> String {
         "{} files, {} lines, over {limit} lines: {}, TODOs: {}, panics or swallowed errors: {}, repeated blocks: {}",
         get("files"), get("lines"), get("over"), get("markers"), get("swallowed"), get("copies")
     )
-}
-
-/// The faster of two runs, so a first build does not count.
-fn speed(repo: &Repo, command: &str, cwd: &Path) -> Result<f64> {
-    let logs = repo.home.join("logs");
-    fs::create_dir_all(&logs)?;
-    // Several workers measure at once.
-    let log = logs.join(format!("refactor-speed-{}", repo.caller.pid));
-    let mut best = f64::MAX;
-    for _ in 0..2 {
-        let (code, output, seconds) = crate::checks::run(repo.caller, command, cwd, repo.config().timeout_minutes as f64, &log, format!("refactor-{}", repo.caller.pid), None)?;
-        if code != 0 {
-            return stop(format!("The speed command fails: {command}\n{}", short(&output, 600)));
-        }
-        best = best.min(seconds);
-    }
-    Ok(best)
-}
-
-fn slower(now: f64, then: f64) -> bool {
-    now > then * NOISE.0 + NOISE.1
 }
 
 /// The speed of the commit the refactor began at, measured now, in a copy of its own. Fails where the command needs

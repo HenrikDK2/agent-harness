@@ -26,7 +26,7 @@ fn waiting(repo: &Repo) -> Result<Vec<Value>> {
         return Ok(Vec::new());
     }
     let outlines = crate::outline::Outlines::of(&book);
-    let mut tasks: Vec<Value> = book.list("tasks").iter().filter(|task| task.str("state") == "building" || task.str("state") == "queued" && !outlines.held(task)).cloned().collect();
+    let mut tasks: Vec<Value> = book.list("tasks").iter().filter(|task| task.str("state") == "building" || task.str("state") == "queued" && !outlines.held(task) && !task.is("measure_due")).cloned().collect();
     tasks.sort_by(|one, other| one.num("queued").total_cmp(&other.num("queued")));
     Ok(tasks)
 }
@@ -53,10 +53,13 @@ pub fn hand_in(repo: &Repo, task: &mut Value, path: &Path, message: &str, left: 
         return Ok(false); // Nothing to build, so `done` can say at once what is wrong, or land it.
     }
     let mut more = json!({});
+    // The program measures apart from the worker, who does not wait for it, and then the judge gets the numbers.
+    let measure = look && crate::measure::due(task) && task.is("measures");
+    let state = if look && !measure { "judging" } else { "queued" };
     if look {
         // The judge first. It is built only once that one says yes.
         let seen: Vec<String> = files.iter().filter(|name| repo.people_see(name)).cloned().collect();
-        let shown = match task.is("proof") {
+        let shown = match task.is("proof") && (!measure || !seen.is_empty()) {
             true => checks::take_proof(repo, task, path, "after", false, 0.0)?,
             false => json!({"code": 0, "text": "", "pictures": []}),
         };
@@ -92,7 +95,7 @@ pub fn hand_in(repo: &Repo, task: &mut Value, path: &Path, message: &str, left: 
         more = json!({"see": format!("git diff {}...{branch}", repo.main), "after": shown, "message": message, "empty": false,
                       "saw": landing::blobs(caller, path, &seen)?, "check_changed": rules,
                       // Where it was handed in from, to see later whether the worker went on there.
-                      "copy": [task.text("slot"), tip, super::claim::last_try(task)["at"]]});
+                      "copy": [task.text("slot"), tip, super::claim::last_try(task)["at"]], "measure": null, "measure_due": measure});
         if let Some(first) = first.filter(|_| new) {
             more["first_look"] = first.into();
         }
@@ -104,7 +107,7 @@ pub fn hand_in(repo: &Repo, task: &mut Value, path: &Path, message: &str, left: 
         fields.extend(more.clone());
     }
     let late = repo.change(|book| {
-        copies::put_back(repo, book, task, if look { "judging" } else { "queued" }, None, fields)?;
+        copies::put_back(repo, book, task, state, None, fields)?;
         let found = tip_of(repo, id)?;
         let mut late = None;
         if found != tip {
@@ -126,7 +129,7 @@ pub fn hand_in(repo: &Repo, task: &mut Value, path: &Path, message: &str, left: 
             repo::short(&changed.join(", "), 300)
         ));
     }
-    if !look {
+    if state == "queued" {
         start_builder(repo)?;
     }
     Ok(true)
@@ -135,6 +138,10 @@ pub fn hand_in(repo: &Repo, task: &mut Value, path: &Path, message: &str, left: 
 /// Start one if work waits and none is there. It outlives the agent that started it. Returns what the last one said
 /// if that was cut off.
 pub fn start_builder(repo: &Repo) -> Result<String> {
+    // What waits for numbers has its own process, so that no landing waits for a measurement.
+    if crate::wrap::away::here(&repo.read()?).is_none() {
+        crate::measure::start(repo)?;
+    }
     let log = repo.home.join("logs").join("builder.log");
     if waiting(repo)?.is_empty() || !repo.is_free("builder") {
         return Ok(String::new());
@@ -459,7 +466,7 @@ pub fn wait(repo: &Repo, args: &Args) -> Result<()> {
     let mut looked = None;
     let every = look_every(repo);
     let away = || -> Result<bool> { Ok(!crate::wrap::away::gone(&repo.read()?).is_empty()) };
-    while now.0 == manager && now.1 == before && (!waiting(repo)?.is_empty() || away()?) {
+    while now.0 == manager && now.1 == before && (!waiting(repo)?.is_empty() || crate::measure::next(repo)?.is_some() || away()?) {
         start_builder(repo)?;
         // Origin, about once a minute: the program looks, never an agent.
         if away()? && looked.is_none_or(|at: Instant| at.elapsed() >= every) {
