@@ -7,6 +7,7 @@ use std::io::Read;
 use std::os::fd::AsRawFd;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
+use agent_base::provider::Provider;
 use agent_walls::hooks;
 
 use super::titles;
@@ -222,9 +223,9 @@ fn send_off(repo: &Repo, args: &Args) -> Result<()> {
 /// What helps an Antigravity agent of T3 Code, which has a settings folder of its own: the hooks are put into it here,
 /// as T3 can make a new one at any time. None for any other agent.
 fn in_t3_antigravity(caller: &Caller) -> Option<String> {
-    let settings = PathBuf::from(caller.var_os("GEMINI_HOME")?);
+    let settings = PathBuf::from(caller.var_os(Provider::Google.folder_names().1)?);
     // An agent of another app that such an agent started has the variable too.
-    let other = ["CODEX_THREAD_ID", "CLAUDE_CODE_SESSION_ID"].iter().any(|name| !caller.var(name).is_empty());
+    let other = [Provider::Codex, Provider::Claude].iter().any(|app| !caller.var(app.session_var()).is_empty());
     if other || settings.parent() != Some(&hooks::t3_antigravity(&caller.home())) {
         return None;
     }
@@ -323,7 +324,7 @@ fn go_on(repo: &Repo, args: &Args) -> Result<()> {
         let who = me(caller, book);
         if !who.is_empty() && !manages(book, &who) && caller.var("AGENT_DOOR").is_empty() {
             // Its commands run open.
-            let fix = if caller.var("CODEX_THREAD_ID").is_empty() { "The user runs `agent harness hooks` and starts the app again." } else { "The user opens Codex once and trusts its hook with /hooks." };
+            let fix = if caller.var(Provider::Codex.session_var()).is_empty() { "The user runs `agent harness hooks` and starts the app again." } else { "The user opens Codex once and trusts its hook with /hooks." };
             let fix = in_t3_antigravity(caller).unwrap_or_else(|| fix.into());
             return stop(format!("Not started: the harness's hook did not put this command into the closed room, so nothing would keep you out of main. {fix}"));
         }

@@ -11,6 +11,7 @@ use std::time::UNIX_EPOCH;
 use serde_json::{json, Map, Value};
 
 use super::repo::{self, now, Fields, Repo};
+use agent_base::provider::{Provider, ALL};
 use super::spent::spent;
 use super::titles;
 use super::{stop, usage, Args, Caller, Result, STOPPED};
@@ -23,10 +24,11 @@ const HELD: f64 = 30.0 * 60.0;
 const QUIET_ENOUGH: usize = 100;
 /// Only this much is worth the user's time, and only when three tasks in a day have it.
 const MUCH: usize = 500;
-const APPS: [(&str, &str); 3] = [("Claude", "Claude Code"), ("Codex", "Codex"), ("Google", "Google's app (agy)")];
 
 /// The apps whose input the guard may no longer read: the note's name, what to call it, and in a title.
-const BLIND: [(&str, &str, &str); 4] = [("claude", "Claude Code", "Claude"), ("codex", "Codex", "Codex"), ("agy", "Google's app (agy)", "Google"), ("app", "one of your apps", "")];
+fn blind() -> impl Iterator<Item = (&'static str, &'static str, &'static str)> {
+    ALL.into_iter().map(|each| (each.app(), each.title(), each.name())).chain([("app", "one of your apps", "")])
+}
 
 pub struct Problem {
     pub key: String,
@@ -183,13 +185,11 @@ pub fn watch(caller: &Caller) {
     if caller.var_os("AGENT_ROOM").is_some() || caller.var_os("AGENT_DOOR").is_some() {
         return;
     }
-    let sessions: Vec<(&str, &str)> = [("claude", "CLAUDE_CODE_SESSION_ID"), ("codex", "CODEX_THREAD_ID")]
-        .into_iter()
-        .map(|(app, variable)| (app, caller.var(variable)))
-        .filter(|(_, key)| key.chars().count() >= 8 && key.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '-'))
-        .collect();
+    let mut sessions = repo::sessions(caller);
+    sessions.retain(|(_, key)| key.chars().count() >= 8 && key.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '-'));
     // One app's agent inside another's: nobody knows whose command this is.
     let [(app, session)] = sessions[..] else { return };
+    let app = app.app();
     let cache = cache(caller);
     if cache.join(format!("seen-{session}")).exists() || fs::create_dir_all(&cache).is_err() {
         return;
@@ -207,7 +207,8 @@ pub fn problems(caller: &Caller) -> Vec<Problem> {
     for (key, each) in state["stuck"].as_object().into_iter().flatten() {
         add(key, &format!("The lead of {} is stuck", name(key, true)), each.str("wrong"), each.str("todo").into());
     }
-    for (name, app) in APPS {
+    for each in ALL {
+        let (name, app) = (each.name(), each.title());
         if !usage::signed_in(caller, name) {
             continue;
         }
@@ -229,7 +230,7 @@ pub fn problems(caller: &Caller) -> Vec<Problem> {
             continue;
         }
         let mut todo = "Run `agent harness hooks` in a terminal, then close the app and open it again.";
-        if name == "Codex" {
+        if name == Provider::Codex.name() {
             let hooks = usage::codex_home(caller).join("hooks.json");
             todo = "Open Codex, type /hooks, and trust the hook that runs `agent harness guard`.";
             if !fs::read(&hooks).is_ok_and(|text| String::from_utf8_lossy(&text).contains("harness guard")) {
@@ -239,7 +240,7 @@ pub fn problems(caller: &Caller) -> Vec<Problem> {
         let wrong = format!("{app} does not run the harness's safety check, so its agents are not guarded and get no work from the harness.");
         add(&format!("hook-{}", name.to_lowercase()), &format!("{app} is not guarded"), &wrong, todo.into());
     }
-    for (who, app, _) in BLIND {
+    for (who, app, _) in blind() {
         // One that still cannot be read notes it again.
         let lately = fs::metadata(cache(caller).join(format!("blind-{who}"))).and_then(|found| found.modified()).is_ok_and(|at| at.elapsed().map_or(true, |age| age.as_secs_f64() < DAY));
         if lately {
@@ -250,7 +251,7 @@ pub fn problems(caller: &Caller) -> Vec<Problem> {
     let known: Value = fs::read(folder(caller).join("usage.json")).ok().and_then(|said| serde_json::from_slice(&said).ok()).unwrap_or_default();
     for (name, each) in known.as_object().into_iter().flatten() {
         let failing = each.get("failing").and_then(Value::as_f64).is_some_and(|since| now() - since > DAY);
-        if let Some((_, app)) = APPS.iter().find(|(each, _)| each == name).filter(|_| failing && !each.is("off") && each.get("at").is_some() && usage::signed_in(caller, name)) {
+        if let Some((_, app)) = ALL.into_iter().map(|each| (each.name(), each.title())).find(|(each, _)| each == name).filter(|_| failing && !each.is("off") && each.get("at").is_some() && usage::signed_in(caller, name)) {
             let wrong = format!("For a day the harness has not been able to read how much of your {name} limit is left, so it may send work to the wrong one.");
             add(&format!("usage-{}", name.to_lowercase()), &format!("What is left of {app} cannot be read"), &wrong, format!("If you are signed in to {app}, pass this on to whoever looks after the harness."));
         }
@@ -320,7 +321,7 @@ fn name(key: &str, alone: bool) -> String {
         return project.1.to_string();
     }
     if let Some(who) = key.strip_prefix("blind-") {
-        let short = BLIND.iter().find(|(each, _, _)| *each == who).map_or("", |(_, _, short)| short);
+        let short = blind().find(|(each, _, _)| *each == who).map_or("", |(_, _, short)| short);
         return if short.is_empty() { pick("guard blind", "guard") } else { pick(&format!("{short} not guarded"), short) };
     }
     if let Some(who) = key.strip_prefix("hook-") {
@@ -333,8 +334,8 @@ fn name(key: &str, alone: bool) -> String {
     }
     match key {
         "t3" => pick("T3 answers wrong", "T3"),
-        "codex-unread" => pick("Codex blocked", "Codex"),
-        "codex-asks" => pick("Codex asks", "Codex"),
+        "codex-unread" => pick("Codex blocked", Provider::Codex.name()),
+        "codex-asks" => pick("Codex asks", Provider::Codex.name()),
         "walls" => pick("no walls", "walls"),
         "builder" => pick("work stuck", "stuck work"),
         "talk" => "agents talk".into(),
@@ -521,7 +522,7 @@ pub fn step(repo: &Repo, who: &str) -> io::Result<Option<String>> {
         }
         return Ok(None);
     }
-    let session = if who.is_empty() { [caller.var("CLAUDE_CODE_SESSION_ID"), caller.var("CODEX_THREAD_ID")].concat() } else { who.to_string() };
+    let session = if who.is_empty() { ALL.map(|app| caller.var(app.session_var())).concat() } else { who.to_string() };
     let who = format!("{} {session}", repo::text(&repo.home));
     let news = noted(caller, |state| {
         let (news, _) = untold(state, &found, false);

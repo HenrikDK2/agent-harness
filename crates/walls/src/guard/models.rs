@@ -3,9 +3,9 @@
 //! `agent task` printed the start after failures. The session's file is read only when one of the strongest is asked for.
 
 use super::home;
-use super::tools::LOOK;
 use crate::json::{self, Value};
-use agent_base::models::{dearest, latest, sizes, DEAREST};
+use agent_base::models::{dearest, dearest_family, latest};
+use agent_base::provider::{Provider, SCOUT};
 use memchr::memmem;
 use std::path::{Path, PathBuf};
 
@@ -21,36 +21,17 @@ fn text<'a>(from: &'a Value, name: &str) -> Option<&'a str> {
     from.get(name).and_then(Value::str).and_then(|text| std::str::from_utf8(text).ok()).filter(|text| !text.is_empty())
 }
 
-fn provider(name: &str) -> &'static str {
-    let name = name.to_ascii_lowercase();
-    let holds = |each: &[&str]| each.iter().any(|one| name.starts_with(one));
-    match () {
-        _ if holds(&["claude", "opus", "sonnet", "haiku", "fable"]) => "Claude",
-        _ if holds(&["gpt", "codex"]) => "Codex",
-        _ if holds(&["gemini", "antigravity"]) => "Google",
-        _ => "",
-    }
-}
-
 struct Call<'a> {
     given: &'a Value,
-    app: &'a str,
+    app: Provider,
     session: std::cell::OnceCell<Vec<u8>>,
 }
 
 impl Call<'_> {
-    fn mine(&self) -> &'static str {
-        match self.app {
-            "codex" => "Codex",
-            "agy" => "Google",
-            _ => "Claude",
-        }
-    }
-
     /// The lines of this session's file, the last one first. A subagent of Claude has a file of its own.
     fn lines(&self, own: bool) -> Vec<u8> {
         let Some(file) = text(self.given, "transcript_path") else { return Vec::new() };
-        let agent = text(self.given, "agent_id").filter(|id| own && self.app == "claude" && !id.contains('/'));
+        let agent = text(self.given, "agent_id").filter(|id| own && self.app == Provider::Claude && !id.contains('/'));
         match (agent, file.strip_suffix(".jsonl")) {
             (Some(id), Some(base)) => std::fs::read(format!("{base}/subagents/agent-{id}.jsonl")).unwrap_or_default(),
             _ => std::fs::read(file).unwrap_or_default(),
@@ -66,8 +47,13 @@ impl Call<'_> {
         if let Some(model) = text(self.given, "model_name") {
             return model.into();
         }
-        let (mark, at) = if self.app == "codex" { (r#""type":"turn_context""#, "payload") } else { (r#""type":"assistant""#, "message") };
-        let own = (self.app == "claude" && self.given.get("agent_id").is_some()).then(|| self.lines(true));
+        let (mark, at) = match self.app {
+            Provider::Codex => (r#""type":"turn_context""#, "payload"),
+            Provider::Claude => (r#""type":"assistant""#, "message"),
+            // Its hook is told the model, and nothing known of its files names one.
+            Provider::Google => return String::new(),
+        };
+        let own = (self.app == Provider::Claude && self.given.get("agent_id").is_some()).then(|| self.lines(true));
         let lines = own.as_deref().unwrap_or_else(|| self.session());
         for line in lines.rsplit(|&c| c == b'\n').filter(|line| memmem::find(line, mark.as_bytes()).is_some()) {
             let Some(said) = json::parse(line) else { continue };
@@ -84,12 +70,15 @@ impl Call<'_> {
     /// Whether the last message that is the user's own words names this model. What a tool, another agent or the app
     /// itself says is not the user's, and a later turn of those ends the user's yes.
     fn named(&self, model: &str) -> bool {
-        let model = model.to_ascii_lowercase();
-        let Some(family) = DEAREST.iter().find(|name| model.contains(*name)) else { return false };
+        let Some(family) = dearest_family(model) else { return false };
+        // Google's app hands the hook the user's last words themselves.
+        if self.app == Provider::Google {
+            return text(self.given, "last_words").is_some_and(|words| !relayed(words) && yes(&unpasted(&words.to_lowercase()), family));
+        }
         let lines = self.session();
         let head = &lines[..memchr::memchr(b'\n', lines).unwrap_or(lines.len())];
         // Codex's helpers and runs from a script hear only agents.
-        if self.app == "codex" && [r#""thread_source":"subagent""#, r#""originator":"codex_exec""#].iter().any(|mark| memmem::find(head, mark.as_bytes()).is_some()) {
+        if self.app == Provider::Codex && [r#""thread_source":"subagent""#, r#""originator":"codex_exec""#].iter().any(|mark| memmem::find(head, mark.as_bytes()).is_some()) {
             return false;
         }
         for line in lines.rsplit(|&c| c == b'\n') {
@@ -97,7 +86,11 @@ impl Call<'_> {
                 continue;
             }
             let Some(said) = json::parse(line) else { continue };
-            let turn = if self.app == "codex" { codex_turn(&said) } else { claude_turn(&said) };
+            let turn = match self.app {
+                Provider::Codex => codex_turn(&said),
+                Provider::Claude => claude_turn(&said),
+                Provider::Google => return false,
+            };
             if let Some(words) = turn {
                 return words.is_some_and(|words| yes(&unpasted(&words.to_lowercase()), family));
             }
@@ -132,15 +125,17 @@ impl Call<'_> {
 
     /// The model to take instead, the middle or the small one, as T3 Code and Codex name it.
     fn size(&self, model: &str, instance: &str, small: bool) -> Option<String> {
-        let provider = Some(provider(model)).filter(|name| !name.is_empty()).unwrap_or_else(|| self.mine());
-        let codex = std::env::var_os("CODEX_HOME").filter(|folder| !folder.is_empty()).map_or_else(|| home().join(".codex"), PathBuf::from);
-        let family = if small { sizes(provider).1 } else { sizes(provider).0 };
-        latest(&home(), &codex, family, instance)
+        let (middle, little, _) = self.maker(model).sizes();
+        latest(&home(), &Provider::Codex.own_folder(&home()), if small { little } else { middle }, instance)
+    }
+
+    /// Whose model this is; the caller's where nothing says.
+    fn maker(&self, model: &str) -> Provider {
+        Provider::of_model(model).unwrap_or(self.app)
     }
 
     fn instead(&self, model: &str) -> String {
-        let provider = Some(provider(model)).filter(|name| !name.is_empty()).unwrap_or_else(|| self.mine());
-        self.size(model, "", false).unwrap_or_else(|| sizes(provider).0.into())
+        self.size(model, "", false).unwrap_or_else(|| self.maker(model).sizes().0.into())
     }
 
     fn deny(&self, model: &str, more: &str) -> Option<Verdict> {
@@ -151,25 +146,26 @@ impl Call<'_> {
     fn own_model(&self, kind: &str) -> bool {
         let cwd = text(self.given, "cwd").map(PathBuf::from).unwrap_or_default();
         let home = home();
-        let places = cwd.ancestors().chain([home.as_path()]).map(|folder| folder.join(".claude/agents"));
+        let places = cwd.ancestors().chain([home.as_path()]).map(|folder| folder.join(Provider::Claude.folder_names().0).join("agents"));
         !kind.is_empty() && places.into_iter().find_map(|folder| defined(&folder, kind, 3)).unwrap_or(false)
     }
 
-    /// A helper of the app's own, of Claude or Codex.
-    fn helper(&self, tool: &str, what: &Value) -> Option<Verdict> {
+    /// A helper of the app's own, of Claude or Codex, where the tool is `of`'s.
+    fn helper(&self, of: Provider, what: &Value) -> Option<Verdict> {
+        let codex = of == Provider::Codex;
         let asked = text(what, "model");
         let message = text(what, "prompt").or_else(|| text(what, "message")).unwrap_or_default();
-        let fork = if tool == "spawn_agent" { matches!(text(what, "fork_turns"), None | Some("all")) } else { text(what, "subagent_type") == Some("fork") };
+        let fork = if codex { matches!(text(what, "fork_turns"), None | Some("all")) } else { text(what, of.kind_field()) == Some("fork") };
         let parent = if fork || asked.is_none() { Some(self.parent()) } else { None };
         // A fork runs on its parent's model, whatever it names.
         let model = if fork { parent.clone()? } else { asked.map(str::to_string).or(parent)? };
-        let kind = text(what, if tool == "spawn_agent" { "agent_type" } else { "subagent_type" }).unwrap_or_default();
+        let kind = text(what, of.kind_field()).unwrap_or_default();
         // A scout takes the small model also under a middle one. A plan is thought out, so it is none.
-        let scout = !fork && asked.is_none() && matches!(kind, "Explore" | "web-fetch" | "claude-code-guide" | "explorer");
-        let small = |model: &str| provider(model).is_empty() || model.contains(sizes(provider(model)).1);
+        let scout = !fork && asked.is_none() && of.scout_kinds().contains(&kind);
+        let small = |model: &str| Provider::of_model(model).is_none_or(|maker| model.contains(maker.sizes().1));
+        let key = of.effort_field()?;
         // One with a model of its own choice still gets an effort that is up to it.
-        if matches!(kind, "Explore" | "explorer" | "web-fetch") && !fork && asked.is_some_and(|model| !dearest(model)) {
-            let key = if tool == "spawn_agent" { "reasoning_effort" } else { "effort" };
+        if (kind == SCOUT || kind == of.builtin_scout() || kind == "web-fetch") && !fork && asked.is_some_and(|model| !dearest(model)) {
             if !matches!(text(what, key), None | Some("low" | "minimal")) || text(what, key) == Some(how_hard(message)) {
                 return None;
             }
@@ -181,51 +177,70 @@ impl Call<'_> {
             return None;
         }
         // A type that names its own model runs on that. A plugin's is not looked for.
-        if !fork && asked.is_none() && tool != "spawn_agent" && (kind.contains(':') || self.own_model(kind)) {
+        if !fork && asked.is_none() && !codex && (kind.contains(':') || self.own_model(kind)) {
             return None;
         }
         // Looking something up stays cheap.
-        let look = asked.is_none() && if tool == "spawn_agent" { kind == "explorer" } else { LOOK.contains(&kind.as_bytes()) };
+        let look = asked.is_none() && of.look_kinds().contains(&kind);
         let effort = Value::text(if look { how_hard(message) } else { "medium" });
         let mut new = what.clone();
-        if tool == "spawn_agent" {
-            match self.size(&model, "codex", look) {
+        if codex {
+            match self.size(&model, of.instance(), look) {
                 Some(middle) if !fork => new.set("model", Value::text(middle)),
                 None if !dearest(&model) => return None,
-                None if look && !fork => return Some(Verdict::Deny(format!("Not started: use model {}, effort {}.", sizes("Codex").1, how_hard(message)))),
+                None if look && !fork => return Some(Verdict::Deny(format!("Not started: use model {}, effort {}.", of.sizes().1, how_hard(message)))),
                 _ => return self.deny(&model, ", fork_turns \"none\""),
             }
-            new.set("reasoning_effort", effort);
         } else {
+            let (middle, little, _) = of.sizes();
             if fork {
-                return self.deny("sonnet", ", in a new helper, not a fork");
+                return self.deny(middle, ", in a new helper, not a fork");
             }
-            new.set("model", Value::text(if look { "haiku" } else { "sonnet" }));
-            new.set("effort", effort);
+            new.set("model", Value::text(if look { little } else { middle }));
         }
+        new.set(key, effort);
         Some(Verdict::Swap(new))
+    }
+
+    /// Google's app starts several at once. agy 1.6.7 offers no model argument for them, so only one that a call names
+    /// all the same is swapped, under the field it came in.
+    fn helpers(&self, of: Provider, what: &Value) -> Option<Verdict> {
+        let Some(Value::Arr(helpers)) = what.get("Subagents") else { return None };
+        let mut helpers = helpers.clone();
+        let mut changed = false;
+        for each in &mut helpers {
+            let Some((field, model)) = ["Model", "model"].into_iter().find_map(|field| Some((field, text(each, field)?.to_string()))) else { continue };
+            if !dearest(&model) || self.may(&model, text(each, "Prompt").unwrap_or_default()) {
+                continue;
+            }
+            let look = text(each, of.kind_field()).is_some_and(|kind| of.scout_kinds().contains(&kind));
+            let Some(cheaper) = self.size(&model, "", look) else { return self.deny(&model, "") };
+            each.set(field, Value::text(cheaper));
+            changed = true;
+        }
+        changed.then(|| {
+            let mut new = what.clone();
+            new.set("Subagents", Value::Arr(helpers));
+            Verdict::Swap(new)
+        })
     }
 
     /// The new form of a `target` or `modelSelection` of T3 Code, where it asks for one of the strongest.
     fn chosen(&self, chosen: &Value, instance: &str, review: bool, message: &str) -> Option<Result<Value, String>> {
         let named = text(chosen, "model");
-        let other = provider(text(chosen, instance).or_else(|| text(chosen, "driverKind")).unwrap_or_default());
+        let other = Provider::of_model(text(chosen, instance).or_else(|| text(chosen, "driverKind")).unwrap_or_default());
         // With no model on the parent's provider, its model is taken over.
         let model = match named {
             Some(model) => model.to_string(),
-            None if other.is_empty() || other == self.mine() => self.parent(),
+            None if other.is_none_or(|other| other == self.app) => self.parent(),
             None => return None,
         };
-        let theirs = Some(provider(&model)).filter(|name| !name.is_empty()).unwrap_or(other);
-        if !dearest(&model) || review && !theirs.is_empty() && theirs != self.mine() || self.may(&model, message) {
+        let theirs = Provider::of_model(&model).or(other);
+        if !dearest(&model) || review && theirs.is_some_and(|theirs| theirs != self.app) || self.may(&model, message) {
             return None;
         }
         let Some(middle) = self.size(&model, text(chosen, instance).unwrap_or_default(), false) else { return Some(Err(model)) };
-        let effort = match provider(&middle) {
-            "Codex" => "reasoningEffort",
-            "Google" => "thought_level",
-            _ => "effort",
-        };
+        let effort = self.maker(&middle).t3_effort();
         let mut new = chosen.clone();
         new.set("model", Value::text(middle));
         new.set("options", Value::object([(effort, Value::text("medium"))]));
@@ -269,7 +284,7 @@ impl Call<'_> {
                 // Without one, `t3_thread_configure` only reads, and a new thread takes over the caller's.
                 let selection = match what.get("modelSelection") {
                     Some(selection @ Value::Obj(_)) => selection.clone(),
-                    None if tool == "t3_thread_launch" => Value::object([("instanceId", Value::text(if self.app == "codex" { "codex" } else { "claudeAgent" }))]),
+                    None if tool == "t3_thread_launch" => Value::object([("instanceId", Value::text(self.app.instance()))]),
                     _ => return None,
                 };
                 match self.chosen(&selection, "instanceId", false, text(what, "message").unwrap_or_default())? {
@@ -392,22 +407,15 @@ fn yes(words: &str, name: &str) -> bool {
 }
 
 /// What is to happen with this call instead, or nothing.
-pub(super) fn judge(given: &Value, app: &str) -> Option<Verdict> {
+pub(super) fn judge(given: &Value, app: Provider) -> Option<Verdict> {
     let what = given.get("tool_input")?;
     let Value::Obj(_) = what else { return None };
     let name = text(given, "tool_name")?;
     let call = Call { given, app, session: Default::default() };
-    match name {
-        "Agent" | "Task" | "spawn_agent" => call.helper(name, what),
-        "invoke_subagent" => {
-            let Some(Value::Arr(helpers)) = what.get("Subagents") else { return None };
-            let strong = helpers.iter().find_map(|each| {
-                let model = text(each, "Model").or_else(|| text(each, "model")).filter(|model| dearest(model))?;
-                (!call.printed(text(each, "Prompt").unwrap_or_default())).then_some(model)
-            })?;
-            call.deny(strong, "")
-        }
-        _ => {
+    match Provider::of_helper_tool(name) {
+        Some(of @ (Provider::Claude | Provider::Codex)) => call.helper(of, what),
+        Some(of @ Provider::Google) => call.helpers(of, what),
+        None => {
             let tool = name.strip_prefix("mcp__").filter(|rest| rest.contains("t3"))?.rsplit("__").next()?;
             TOOLS.contains(&tool).then(|| call.t3(tool, what))?
         }
@@ -431,12 +439,12 @@ fn how_hard(message: &str) -> &'static str {
 }
 
 /// Whether this agent only looks something up itself, or runs on the small model anyway.
-pub(super) fn is_scout(given: &Value, app: &str) -> bool {
+pub(super) fn is_scout(given: &Value, app: Provider) -> bool {
     let call = Call { given, app, session: Default::default() };
     let lines = call.session();
     let head = &lines[..memchr::memchr(b'\n', lines).unwrap_or(lines.len())];
     let model = call.parent();
-    memmem::find(head, br#""thread_source":"subagent""#).is_some() || !provider(&model).is_empty() && model.contains(sizes(provider(&model)).1)
+    memmem::find(head, br#""thread_source":"subagent""#).is_some() || Provider::of_model(&model).is_some_and(|maker| model.contains(maker.sizes().1))
 }
 
 /// Whether Codex may ask the user about a call, so that "allow" would answer for them.

@@ -7,6 +7,7 @@ use super::shell::refuse_command;
 use super::{bytes, join, real};
 use crate::json::Value;
 use crate::room::NOTES;
+use agent_base::provider::Provider;
 use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -48,18 +49,14 @@ pub(super) fn refuse(given: &Value) -> Option<Vec<u8>> {
         }
         b"Edit" | b"Write" => refuse_edit(&child(&folder, file("file_path")?), given)?,
         b"NotebookEdit" => refuse_edit(&child(&folder, file("notebook_path")?), given)?,
-        tool @ (b"Agent" | b"Task" | b"spawn_agent" | b"invoke_subagent") => refuse_helper(tool, what, &folder),
-        _ => None,
+        tool => refuse_helper(Provider::of_helper_tool(std::str::from_utf8(tool).ok()?)?, what, &folder),
     }
 }
-
-/// The types of helper that only look something up.
-pub(super) const LOOK: [&[u8]; 4] = [b"Explore", b"Plan", b"claude-code-guide", b"web-fetch"];
 
 /// Why the app does not start this helper of its own: in a main checkout with `.agent.toml`, also one without a list of
 /// tasks yet, as in a fresh clone, a helper is sent to `agent task`. One that only looks something up is not, and a call
 /// in a form that is not known here passes.
-fn refuse_helper(tool: &[u8], what: &Value, folder: &Path) -> Option<Vec<u8>> {
+fn refuse_helper(app: Provider, what: &Value, folder: &Path) -> Option<Vec<u8>> {
     let folder = real(folder);
     let root = folder.ancestors().find(|each| join(each, ".git").exists())?;
     if folder.starts_with(real(&caches().join("agent-harness"))) || !join(root, ".git").is_dir() || !join(root, ".agent.toml").is_file() {
@@ -76,8 +73,9 @@ fn refuse_helper(tool: &[u8], what: &Value, folder: &Path) -> Option<Vec<u8>> {
             !part(prompt[..at].last()) && rest.strip_prefix(b" task").is_some_and(|after| !part(after.first()))
         })
     };
-    let kept_back = match tool {
-        b"spawn_agent" => {
+    let looks = |kind: Option<Vec<u8>>| kind.is_some_and(|kind| app.look_kinds().iter().any(|each| each.as_bytes() == kind));
+    let kept_back = match app {
+        Provider::Codex => {
             let prompt = text(what, "message").or_else(|| match what.get("items") {
                 Some(Value::Arr(items)) => Some(items.iter().filter_map(|item| text(item, "text")).collect::<Vec<_>>().join(&b' ')),
                 _ => None,
@@ -85,15 +83,13 @@ fn refuse_helper(tool: &[u8], what: &Value, folder: &Path) -> Option<Vec<u8>> {
             // Codex's server can seal the message, which only it reads then: one long word of base64, in whatever form it
             // takes. A sealed text taken for a task would stop every worker of a Codex lead, which costs far more.
             let sealed = prompt.len() >= 100 && prompt.iter().all(|&c| c.is_ascii_alphanumeric() || b"+/-_=.".contains(&c));
-            !prompt.is_empty() && !sealed && !sent(&prompt) && text(what, "agent_type").as_deref() != Some(b"explorer")
+            !prompt.is_empty() && !sealed && !sent(&prompt) && !looks(text(what, app.kind_field()))
         }
-        b"invoke_subagent" => match what.get("Subagents") {
-            Some(Value::Arr(helpers)) => helpers.iter().any(|each| text(each, "Prompt").is_some_and(|prompt| !sent(&prompt)) && text(each, "TypeName").as_deref() != Some(b"research")),
+        Provider::Google => match what.get("Subagents") {
+            Some(Value::Arr(helpers)) => helpers.iter().any(|each| text(each, "Prompt").is_some_and(|prompt| !sent(&prompt)) && !looks(text(each, app.kind_field()))),
             _ => false,
         },
-        _ => {
-            !sent(&text(what, "prompt")?) && !text(what, "subagent_type").is_some_and(|kind| LOOK.contains(&kind.as_slice()))
-        }
+        Provider::Claude => !sent(&text(what, "prompt")?) && !looks(text(what, app.kind_field())),
     };
     kept_back.then(|| b"Not started: this project's work goes through `agent task`. Run it first and do what it prints: it says how to start the workers.".to_vec())
 }

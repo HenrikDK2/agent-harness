@@ -21,6 +21,7 @@ use super::climb;
 use super::printed;
 use super::titles;
 use super::slim;
+use agent_base::provider::Provider;
 
 /// What the manager does now. `known` is what each provider has left.
 pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result<Vec<String>> {
@@ -52,14 +53,14 @@ pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result
             let other = usage::best(repo.caller, known, &makers);
             // Not who made it, though the numbers name none: made by all that are left, a new agent will do.
             let other = if other.is_empty() && !gone.is_empty() { usage::instead(repo.caller, &makers) } else { other };
-            let middle = usage::models(repo.caller, &["Sonnet", "Sol", "Neon"]).into_iter().take(2).collect::<Vec<_>>().join(" or ");
+            let middle = usage::middles(repo.caller).into_iter().take(2).collect::<Vec<_>>().join(" or ");
             let many = judging.len() > 5; // A judge gets five at a time.
             let second: Vec<&Value> = judging.iter().copied().filter(|task| task.list("agreed").first().is_some_and(|first| same(first, tries(task)))).collect();
             if !second.is_empty() {
                 steps.push(format!("One judge said yes to {}, but a picture needs two. The second is a NEW agent that has not judged it. Do not say that the first one agreed.", ids(&second)));
             }
             let named = if titles::listed(repo.caller) { format!("\n     title of a new one: \"{}\"", titles::judge_title(judging[0])) } else { String::new() };
-            let who = if other.is_empty() && gone.is_empty() { "another provider than the workers".into() } else if other.is_empty() { format!("a NEW agent that did not work on it, on {}", usage::instead(repo.caller, &[])) } else if other == "Claude" && titles::listed(repo.caller) && slim::on(repo.caller) { format!("on Claude: delegate_task on {}", slim::NAME) } else { format!("on {other}") };
+            let who = if other.is_empty() && gone.is_empty() { "another provider than the workers".into() } else if other.is_empty() { format!("a NEW agent that did not work on it, on {}", usage::instead(repo.caller, &[])) } else if let Some(entry) = Provider::named(&other).filter(|_| titles::listed(repo.caller)).and_then(|app| slim::on(repo.caller, app)) { format!("on {other}: delegate_task on {entry}") } else { format!("on {other}") };
             let (count, two) = (judging.len(), if many { "two judges, the one you have and" } else { "the judge you have, or to" });
             let how = if judged_before {
                 format!("{count} for the judge. {} a new one (middle model, {who}):", if many { "Two judges, yours and" } else { "Yours, or" })
@@ -180,8 +181,12 @@ pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result
             lines.push_str("\n     No stronger one? Not the same again: split the task or change the way; only if neither can be done, ask the user.");
         }
         let give = if titled { "Where the call takes a title or description, give the one shown. " } else { "" };
-        let slim = titled && matches!(right.as_str(), "" | "Claude") && !gone.contains(&"Claude") && slim::on(repo.caller);
-        let give = if slim { format!("A Claude model: delegate_task on {}. {give}", slim::NAME) } else { give.to_string() };
+        let app = Provider::named(&right).unwrap_or_else(|| climb::mine(repo.caller));
+        let slim = slim::on(repo.caller, app).filter(|_| titled && !gone.contains(&app.name()));
+        let give = match slim {
+            Some(entry) => format!("A {} model: delegate_task on {entry}. {give}", app.name()),
+            None => give.to_string(),
+        };
         steps.push(if printed::had(repo.caller, book, "start") {
             let on = if on.is_empty() { String::new() } else { format!("\n     {}", on.trim_end()) };
             format!("A new worker per task{all}, its whole message the line under it. {give}{on}\n{lines}{waiting}{lead}")

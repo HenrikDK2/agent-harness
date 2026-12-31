@@ -7,7 +7,8 @@ use std::fs;
 use super::repo::{dearest, model, notes, Fields};
 use super::workflows::kind;
 use super::{usage, Caller};
-use agent_base::models::{above, latest, sizes};
+use agent_base::models::{above, latest};
+use agent_base::provider::Provider;
 
 /// From this step on the model has to be a stronger one.
 pub(crate) const STRONGER: usize = 3;
@@ -105,6 +106,12 @@ pub(crate) fn stands_still(task: &Value) -> bool {
     task.list("tries").iter().rev().find(|each| !each.str("failed").is_empty()).is_some_and(|each| !real(each))
 }
 
+/// The provider of the agent that runs this. Claude Code hands its own variables on to what it starts, so the others' go first.
+pub(crate) fn mine(caller: &Caller) -> Provider {
+    let own = [Provider::Codex, Provider::Google].into_iter().find(|app| !caller.var(app.session_var()).is_empty());
+    own.or_else(|| Provider::of_model(caller.var("AGENT_MODEL"))).unwrap_or(Provider::Claude)
+}
+
 /// The line that names the model and effort of a task's next worker, where `line` says no "same model". `right` is the
 /// provider that is next, "" for the caller's own. A task that has earned a strongest model is marked for the guard.
 pub(crate) fn start_with(caller: &Caller, task: &mut Value, right: &str, titled: bool) -> String {
@@ -113,32 +120,36 @@ pub(crate) fn start_with(caller: &Caller, task: &mut Value, right: &str, titled:
     if earned || task.get("dearest").is_some() {
         task["dearest"] = earned.into();
     }
-    let mine = if !caller.var("CODEX_THREAD_ID").is_empty() { "Codex" } else { Some(usage::provider(caller.var("AGENT_MODEL"))).filter(|name| !name.is_empty()).unwrap_or("Claude") };
+    let mine = mine(caller).name();
     let provider = match right {
         "" if usage::off(caller, mine) => usage::instead(caller, &[]).split(" or ").next().unwrap_or(mine).to_string(),
         "" => mine.to_string(),
         right => right.to_string(),
     };
-    let (middle, small, strongest) = sizes(&provider);
+    let app = Provider::named(&provider).unwrap_or(Provider::Claude);
+    let (middle, small, strongest) = app.sizes();
     let (family, effort) = match step.level {
         0 if kind(task) == "small" => (small, "low"),
         0 => (middle, "medium"),
-        level if level >= STRONGER && !step.nearer => (if strongest == "opus" && step.model.contains("opus") { "fable" } else { strongest }, "xhigh"),
+        level if level >= STRONGER && !step.nearer => (app.strongest().iter().copied().find(|each| !step.model.contains(each)).unwrap_or(strongest), "xhigh"),
         _ => return String::new(),
     };
     if family.is_empty() {
         return String::new();
     }
     // Claude's own start tool takes the family's name, the others a model's whole one.
-    let whole = (titled || provider != "Claude").then(|| latest(&caller.home(), &usage::codex_home(caller), family, "")).flatten();
+    let whole = (titled || app != Provider::Claude).then(|| latest(&caller.home(), &usage::codex_home(caller), family, "")).flatten();
     // Terra lies between the two, and only who knows the task can tell. What is new is never for it: that is Sol's.
-    let between = match &*kind(task) {
-        _ if step.level > 0 || provider != "Codex" => None,
-        "feature" => None,
-        "small" => Some("harder"),
-        _ => Some("easier"),
+    let between = match app {
+        Provider::Codex if step.level == 0 => match &*kind(task) {
+            "feature" => None,
+            "small" => Some("harder"),
+            _ => Some("easier"),
+        },
+        Provider::Claude | Provider::Codex | Provider::Google => None,
     };
-    let or = between.and_then(|when| Some(format!(" ({when} than that: {}, medium)", latest(&caller.home(), &usage::codex_home(caller), "terra", "")?)));
+    let step_up = |when| Some(format!(" ({when} than that: {}, medium)", latest(&caller.home(), &usage::codex_home(caller), app.above(app.sizes().1, true)?, "")?));
+    let or = between.and_then(step_up);
     format!("\n       model {}, effort {effort}{}", whole.as_deref().unwrap_or(family), or.unwrap_or_default())
 }
 
@@ -185,7 +196,9 @@ pub(crate) fn taken_over(before: &Value) -> Vec<Value> {
 
 /// The model and effort this agent runs on, "" where nobody can know.
 pub(crate) fn ran_on(caller: &Caller) -> (String, String) {
-    let Some(file) = notes(caller).into_iter().next() else {
+    // Google's app names no model in its file: its hook is told it.
+    let google = !caller.var(Provider::Google.session_var()).is_empty();
+    let Some(file) = notes(caller).into_iter().next().filter(|_| !google) else {
         // Antigravity hands its hook one word for both, NAME-LEVEL, and the guard passes it on.
         let named = caller.var("AGENT_MODEL");
         return match named.rsplit_once('-') {
@@ -193,11 +206,11 @@ pub(crate) fn ran_on(caller: &Caller) -> (String, String) {
             _ => (named.into(), String::new()),
         };
     };
-    let codex = caller.var("CODEX_THREAD_ID");
+    let codex = caller.var(Provider::Codex.session_var());
     let effort = if !codex.is_empty() && file.file_name().is_some_and(|name| name.to_string_lossy().contains(codex)) {
         turn_effort(&fs::read(&file).unwrap_or_default())
     } else {
-        caller.var("CLAUDE_EFFORT").into()
+        Provider::Claude.effort_var().map_or("", |name| caller.var(name)).into()
     };
     (model(caller), effort)
 }

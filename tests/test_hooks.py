@@ -24,7 +24,10 @@ def hook(command):
 
 
 CLAUDE_HOOKS = {"PreToolUse": [{"hooks": [hook("agent harness guard")]}], "SessionStart": [{"hooks": [hook(NO_SCREEN)]}]}
-GEMINI_HOOKS = {"agent-harness": {"PreToolUse": [{"matcher": ".*", "hooks": [hook("agent harness guard")]}]}}
+GEMINI_HOOKS = {"agent-harness": {"PreToolUse": [{"matcher": ".*", "hooks": [hook("agent harness guard")]}], "PreInvocation": [hook("agent harness guard")]}}
+CODEX_SETTINGS = {"model_auto_compact_token_limit": 400000, "agents": {"max_depth": 2}}
+# What the harness writes beside what a test names, the scout among it.
+BESIDE = {".codex/hooks.json", ".codex/config.toml", ".codex/agents/scout.toml", ".claude/agents/scout.md", ".gemini/config/plugins/agent-harness/plugin.json", ".gemini/config/plugins/agent-harness/agents/scout.md"}
 
 
 def text(settings):
@@ -129,14 +132,14 @@ class Hooks(unittest.TestCase):
         self.install()
         first = self.there()
         self.assertEqual({name: first[name] for name in want}, want)
-        self.assertEqual(set(first) - set(want), {".codex/hooks.json", ".codex/config.toml"})
+        self.assertEqual(set(first) - set(want), BESIDE)
         run = subprocess.run([AGENT, "harness", "doctor"], env=self.env, cwd=self.home, capture_output=True, text=True)
         self.assertIn("AGENTS.md:    ok", run.stdout, run.stderr)
         self.install()
         codex = self.there()
         codex.pop(".local/state/agent-harness/walls-worked", None)  # The doctor above may have found walls here, and keeps that.
         self.assertEqual({name: codex[name] for name in want}, want)
-        self.assertEqual(set(codex) - set(want), {".codex/hooks.json", ".codex/config.toml"})
+        self.assertEqual(set(codex) - set(want), BESIDE)
         self.install()
         again = self.there()
         again.pop(".local/state/agent-harness/walls-worked", None)
@@ -172,7 +175,8 @@ class Hooks(unittest.TestCase):
         self.assertEqual(list(claude)[:6], ["model", "autoCompactWindow", "attribution", "env", "permissions", "hooks"])
         self.assertEqual(now[".claude/CLAUDE.md"], f"# Mine\n\nStay.\n\n{RULES}")
         self.assertEqual(now[".codex/AGENTS.md"], f"before\n\n{RULES}after\n")
-        self.assertTrue(now[".codex/config.toml"].startswith('model = "x"\n'))
+        config = tomllib.loads(now[".codex/config.toml"])
+        self.assertEqual({key: config[key] for key in ("model", *CODEX_SETTINGS)}, {"model": "x", **CODEX_SETTINGS})
         self.assertEqual(json.loads(now[".codex/hooks.json"])["hooks"]["PreToolUse"], [mine, {"hooks": [hook("agent harness guard")]}])
         self.assertEqual(json.loads(now[".gemini/config/hooks.json"]), {"mine": {"PreToolUse": []}, **GEMINI_HOOKS})
         self.assertEqual((now[".gemini/GEMINI.md"], now["dotfiles/gemini.md"]), (f"-> {self.home}/dotfiles/gemini.md", "linked\n"))
@@ -197,7 +201,7 @@ class Hooks(unittest.TestCase):
         file.write_text(json.dumps({"model": "x", "hooks": {"Stop": [mine, old("agent harness said || exit 0")], "SessionStart": [old("agent harness sync")]}}))
         self.install()
         # Its rules make Codex's folder, so its hook is there from the first run on.
-        self.assertEqual(sorted(os.listdir(self.home / ".codex")), ["AGENTS.md", "config.toml", "hooks.json"])
+        self.assertEqual(sorted(os.listdir(self.home / ".codex")), ["AGENTS.md", "agents", "config.toml", "hooks.json"])
         self.install()
         now = json.loads(file.read_text())
         self.assertEqual((now["model"], now["hooks"]["Stop"]), ("x", [mine]))
@@ -211,13 +215,13 @@ class Hooks(unittest.TestCase):
         file.write_text('model = "x"')
         for _ in range(2):
             self.install()
-        self.assertEqual(tomllib.loads(file.read_text()), {"model": "x", "shell_environment_policy": {"exclude": ["DISPLAY", "WAYLAND_DISPLAY"]}})
+        self.assertEqual(tomllib.loads(file.read_text()), {**CODEX_SETTINGS, "model": "x", "shell_environment_policy": {"exclude": ["DISPLAY", "WAYLAND_DISPLAY"]}})
         start = json.loads((self.home / ".claude/settings.json").read_text())["hooks"]["SessionStart"][0]["hooks"][0]["command"]
         subprocess.run(start, shell=True, check=True, env={**self.env, "CLAUDE_ENV_FILE": str(asked)})
         self.assertEqual(asked.read_text(), "unset DISPLAY WAYLAND_DISPLAY\n")
         file.write_text('[shell_environment_policy]\ninherit = "core"\n')
         self.install()
-        self.assertEqual(file.read_text(), '[shell_environment_policy]\ninherit = "core"\n')
+        self.assertEqual(tomllib.loads(file.read_text()), {**CODEX_SETTINGS, "shell_environment_policy": {"inherit": "core"}})
 
 
 if __name__ == "__main__":

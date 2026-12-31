@@ -1,6 +1,6 @@
 # Rules
 - `.agent.toml`, many agents: `agent task` first, obey.
-- Research, several files: ONE scout (`Explore`), all questions. Yourself only what you edit, in parallel (400 lines / 8,000 bytes): `agent files`, `find REGEX [PATH]`, `outline FILE`, `read FILE:A-B`.
+- Research, several files: ONE `scout`, all questions. Yourself only what you edit, in parallel (400 lines / 8,000 bytes): `agent files`, `find REGEX [PATH]`, `outline FILE`, `read FILE:A-B`.
 - Finish: quick builds, test your change, `agent harness check DIR` (fix), diff, tidy.
 - NEVER run `grep`, `rg`, `cat`, `head`, `tail` (except `-f`), `sed -n` or Python `open`/`os.walk`/`glob`/`inspect.getsource`.
 - NEVER poll or sleep: end turn. Own command: long wait.

@@ -3,6 +3,7 @@
 
 use crate::guard;
 use crate::json::{self, Value};
+use agent_base::provider::{Provider, ALL, WRITTEN};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -89,14 +90,17 @@ fn inside(group: &Value) -> Option<&[Value]> {
     }
 }
 
-/// Where T3 Code keeps the settings folders of its Antigravity agents, one each, which `agy` gets as `GEMINI_HOME`.
-pub fn t3_antigravity(home: &Path) -> PathBuf {
-    home.join(".t3/userdata/providers/antigravity")
+pub use agent_base::provider::t3_antigravity;
+
+/// The user's folder of this app.
+fn folder_of(app: Provider) -> PathBuf {
+    app.own_folder(&guard::home())
 }
 
 /// Gives such a folder the user's hooks, as `config/hooks.json` there. A file or a link that is there stays.
 pub fn link_t3(home: &Path, settings: &Path) -> std::io::Result<bool> {
-    let (ours, config) = (home.join(".gemini/config/hooks.json"), settings.join("config"));
+    let app = Provider::Google;
+    let (ours, config) = (app.hook_file(&app.own_folder(home)), settings.join("config"));
     if !ours.is_file() || !config.is_dir() {
         return Ok(false);
     }
@@ -158,9 +162,9 @@ fn all(groups: &[Value]) -> impl DoubleEndedIterator<Item = &Value> {
 
 /// Codex and Antigravity ask the same guard. Codex asks the user to trust a hook once, by its text and place: so nothing
 /// is taken from its list, and where a hook of ours works for all tools, nothing changes. `line` is the one to have.
-fn guard_the_others(codex: &Path, found: bool, line: &str) -> Done {
-    if codex.is_dir() {
-        let file = codex.join("hooks.json");
+fn guard_the_others(found: bool, line: &str) -> Done {
+    {
+        let file = Provider::Codex.hook_file(&folder_of(Provider::Codex));
         let mut settings = read(&file)?;
         let mut hooks = settings.get("hooks").cloned().unwrap_or(Value::Obj(Vec::new()));
         let Value::Obj(_) = hooks else { return strange(&file) };
@@ -191,16 +195,17 @@ fn guard_the_others(codex: &Path, found: bool, line: &str) -> Done {
             println!("Codex runs it only after you opened Codex once and trusted it with /hooks.");
         }
     }
-    let google = guard::home().join(".gemini/config");
-    if google.is_dir() {
-        let file = google.join("hooks.json");
+    {
+        let file = Provider::Google.hook_file(&folder_of(Provider::Google));
         let mut settings = read(&file)?;
         let held = match settings.get("agent-harness").and_then(|held| held.get("PreToolUse")) {
             Some(Value::Arr(groups)) => groups.as_slice(),
             _ => &[],
         };
-        let group = Value::object([("matcher", Value::text(".*")), ("hooks", Value::Arr(vec![hook(&kept(all(held), found, line))]))]);
-        let ours = Value::object([("PreToolUse", Value::Arr(vec![group]))]);
+        let line = kept(all(held), found, line);
+        let group = Value::object([("matcher", Value::text(".*")), ("hooks", Value::Arr(vec![hook(&line)]))]);
+        // Before each call of the model too, where alone a paused agent's turn can end. Its form there has no matcher.
+        let ours = Value::object([("PreToolUse", Value::Arr(vec![group])), ("PreInvocation", Value::Arr(vec![hook(&line)]))]);
         if !settings.get("agent-harness").is_some_and(|held| held.same(&ours)) {
             settings.set("agent-harness", ours);
             write(&file, &settings)?;
@@ -225,10 +230,7 @@ fn ours(command: &[u8]) -> bool {
 }
 
 fn claude(line: &str) -> Done {
-    let file = guard::home().join(".claude/settings.json");
-    if !file.parent().is_some_and(Path::is_dir) {
-        return Some(());
-    }
+    let file = Provider::Claude.hook_file(&folder_of(Provider::Claude));
     let mut settings = read(&file)?;
     let was = settings.clone();
     add(&mut settings, &json::parse(SETTINGS.as_bytes()).expect("written above"));
@@ -329,8 +331,8 @@ fn skills(harness: &Path) -> Done {
             }
         }
     }
-    for apps in [".agents/skills", ".claude/skills", ".gemini/config/skills"] {
-        let apps = guard::home().join(apps);
+    for app in ALL {
+        let apps = app.skills(&guard::home(), &folder_of(app));
         told(&apps, fs::create_dir_all(&apps))?;
         for (name, _) in SKILLS {
             let (link, to) = (apps.join(name), harness.join("skills").join(name));
@@ -386,17 +388,54 @@ pub fn install(command: &str, found: bool) -> i32 {
     let line = if whole { claudes.clone() } else { GUARD.into() };
     let named = whole.then(|| word(command));
     let named = named.as_deref();
-    let codex = std::env::var_os("CODEX_HOME").filter(|at| !at.is_empty()).map_or_else(|| guard::home().join(".codex"), PathBuf::from);
-    // In this order: an app gets its hooks where its folder is, and the skills make those of Claude and Gemini. Codex's
-    // is made for its rules below, so it is there first: one setup is all that a cloud machine gets.
-    let done = [
-        skills(&folder()),
-        told(&codex, fs::create_dir_all(&codex)),
-        keep_off_the_screen(&codex.join("config.toml")).and_then(|()| guard_the_others(&codex, found, &line)),
-        claude(&claudes),
-        rules(&guard::home().join(".claude/CLAUDE.md"), named),
-        rules(&guard::home().join(".gemini/GEMINI.md"), named),
-        rules(&codex.join("AGENTS.md"), named),
-    ];
+    // Every app gets all of it, also one that was never used here: one setup is all that a cloud machine gets.
+    let mut done: Vec<Done> = ALL.iter().map(|&app| told(&folder_of(app), fs::create_dir_all(folder_of(app)))).collect();
+    done.push(skills(&folder()));
+    let config = folder_of(Provider::Codex).join("config.toml");
+    done.push(keep_off_the_screen(&config).and_then(|()| set_up_codex(&config)).and_then(|()| guard_the_others(found, &line)));
+    done.push(claude(&claudes));
+    done.extend(ALL.iter().map(|&app| rules(&folder_of(app).join(app.rules_file()), named)));
+    done.extend(ALL.iter().map(|&app| scout(app, &folder_of(app))));
     i32::from(done.contains(&None))
+}
+
+/// The harness's scout. A definition of the user's under that name stays, and so does all that belongs to it.
+fn scout(app: Provider, folder: &Path) -> Done {
+    let ours = |file: &Path| match fs::read_to_string(file) {
+        Ok(text) => text.contains(WRITTEN),
+        Err(why) => why.kind() == std::io::ErrorKind::NotFound,
+    };
+    if !ours(&app.scout_file(folder)) {
+        return Some(());
+    }
+    for (file, text) in app.scout_files(folder) {
+        if ours(&file) && !fs::read(&file).is_ok_and(|held| held == text.as_bytes()) {
+            put(&file, &text)?;
+        }
+    }
+    Some(())
+}
+
+/// What Claude's settings say, in Codex's words, where the user has said nothing: when a long session is made short and
+/// how deep a helper starts helpers. Codex 0.180.0 has no key that leaves the attribution off.
+fn set_up_codex(file: &Path) -> Done {
+    let old = if file.exists() { told(file, fs::read_to_string(file))? } else { String::new() };
+    let mut new = old.clone();
+    if !old.contains("model_auto_compact_token_limit") {
+        new.insert_str(0, "model_auto_compact_token_limit = 400000\n");
+    }
+    // A table that is written by dotted names elsewhere cannot be opened again.
+    if !old.contains("max_depth") && !old.lines().any(|line| line.trim_start().starts_with("agents.") || line.trim_start().starts_with("agents =")) {
+        match new.find("\n[agents]\n") {
+            Some(at) => new.insert_str(at + "\n[agents]\n".len(), "max_depth = 2\n"),
+            None => {
+                let gap = if new.ends_with('\n') { "" } else { "\n" };
+                new.push_str(&format!("{gap}\n[agents]\nmax_depth = 2\n"));
+            }
+        }
+    }
+    if new == old {
+        return Some(());
+    }
+    put(file, &new)
 }

@@ -130,7 +130,7 @@ pub fn manage(repo: &Repo, args: &Args) -> Result<()> {
         lead = who.split(':').next().unwrap_or("").to_string();
         book["manager"] = who.into();
         // The hooks know it by these.
-        book["sessions"] = json!(["CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID"].iter().map(|name| caller.var(name)).filter(|key| !key.is_empty()).collect::<Vec<_>>());
+        book["sessions"] = json!(crate::repo::sessions(caller).into_iter().map(|(_, key)| key).collect::<Vec<_>>());
         if repo.known.get() {
             improve(repo, book)?;
         }

@@ -34,7 +34,7 @@ class Models(unittest.TestCase):
         self.home = Path(tmp.name)
         self.env = {**os.environ, "HOME": str(self.home), "XDG_CACHE_HOME": str(self.home / "cache"), "CODEX_HOME": str(self.home / ".codex")}
         self.env.pop("CLAUDE_PROJECT_DIR", None)
-        for name, slugs in (("claudeAgent", [OPUS, "claude-sonnet-8", SONNET, "claude-haiku-9"]), ("codex", [ASTRA, "gpt-9-sol", SOL, "gpt-9-luna"])):
+        for name, slugs in (("claudeAgent", [OPUS, "claude-sonnet-8", SONNET, "claude-haiku-9"]), ("codex", [ASTRA, "gpt-9-sol", SOL, "gpt-9-luna"]), ("antigravity", ["gemini-4-neon", "gemini-4-carbon", "gemini-helium"])):
             self.write(f".t3/caches/{name}.json", json.dumps({"models": [{"slug": slug} for slug in slugs]}, indent=2))
 
     def write(self, name, text):
@@ -194,9 +194,11 @@ class Models(unittest.TestCase):
             self.assertEqual(self.swapped(start(key))["model"], "sonnet")
 
     def test_where_the_input_cannot_be_changed(self):
-        helpers = {"Subagents": [{"Prompt": "p", "Model": "claude-opus-9"}]}
+        helpers = {"Subagents": [{"Prompt": "p", "Model": "gemini-4-carbon"}, {"Prompt": "p", "Model": "gemini-4-carbon", "TypeName": "research"}]}
         done = self.raw(json.dumps({"rootConversationId": "r", "conversationId": "r", "toolCall": {"name": "invoke_subagent", "args": helpers}}))
-        self.assertEqual(json.loads(done.stdout)["decision"], "deny", done.stderr)
+        said_so = json.loads(done.stdout)  # agy takes a changed input as `overwrite`.
+        first, second = (each["Model"] for each in said_so["overwrite"]["Subagents"])
+        self.assertTrue("neon" in first and "helium" in second, (first, second, done.stderr))
         # Codex that may ask the user: "allow" would answer for them.
         self.refused(self.guard("spawn_agent", {"message": "m", "model": ASTRA, "fork_turns": "none"}, turn_id="t", permission_mode="default"), SOL)
 

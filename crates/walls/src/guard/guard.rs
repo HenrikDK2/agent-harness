@@ -6,6 +6,7 @@
 
 use crate::json::{self, Value};
 use crate::{rules, sys, waste};
+use agent_base::provider::{Provider, ALL};
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io::{Read, Write};
@@ -26,8 +27,12 @@ use tools::refuse;
 
 const PAUSED: &str = "Paused. End your turn.";
 
-/// The tools with which an app starts a helper of its own, as they stand in the input.
-const HELPERS: [&str; 4] = ["\"Agent\"", "\"Task\"", "\"spawn_agent\"", "\"invoke_subagent\""];
+/// Whether one of the tools with which an app starts a helper of its own stands in the input.
+fn starts_a_helper(input: &[u8]) -> bool {
+    ALL.iter().flat_map(|each| each.helper_tools()).any(|tool| {
+        memchr::memmem::find_iter(input, tool.as_bytes()).any(|at| at > 0 && input[at - 1] == b'"' && input.get(at + tool.len()) == Some(&b'"'))
+    })
+}
 
 /// The words that make the guard look. Most tool calls have none of them.
 const WORDS: [&str; 18] = ["grep", "egrep", "fgrep", "rg", "ag", "ack", "cat", "head", "tail", "nl", "bat", "batcat", "sed", "gsed", "python", "python3", "git", "rm"];
@@ -64,7 +69,10 @@ fn join(folder: &Path, name: &str) -> PathBuf {
 /// `agent harness guard` as the app calls it. It decides in its own process: asking the daemon costs more than it saves.
 pub fn run() -> i32 {
     let mut input = stdin();
-    if let Some(told) = scout::sent(&input) {
+    if let Some(told) = invocation(&input) {
+        return told;
+    }
+    if let Some(told) = scout::held(&input).or_else(|| scout::sent(&input)) {
         return told;
     }
     if !needed(&input) {
@@ -99,7 +107,7 @@ fn needed(input: &[u8]) -> bool {
     any_paused()
         || WORDS.iter().any(|each| word(each))
         || ["/agent-harness/", "agent task", "\"Edit\"", "\"Write\"", "\"NotebookEdit\"", "\"apply_patch\"", "\"write_file\"", "\"edit_file\""].iter().any(|each| holds(each))
-        || HELPERS.iter().any(|each| holds(each))
+        || starts_a_helper(input)
         || models::TOOLS.iter().any(|each| holds(each))
         || holds("systemd-run")
         // The build tools: in a project without `agent task` too.
@@ -128,7 +136,7 @@ fn roomed(input: &[u8]) -> bool {
         .and_then(|at| memchr::memchr(b'"', &input[at + 6..]).map(|quote| &input[at + 6 + quote + 1..]))
         .unwrap_or(input);
     let said = &said[..memchr::memchr(b'"', said).unwrap_or(said.len())];
-    let project = std::env::var_os("CLAUDE_PROJECT_DIR").unwrap_or_default();
+    let project = std::env::var_os(PROJECT_FOLDER).unwrap_or_default();
     let here = std::env::current_dir().unwrap_or_default();
     let found = [project.as_bytes(), said, bytes(&here)].into_iter().any(|folder| {
         let mut at = folder;
@@ -153,6 +161,37 @@ fn roomed(input: &[u8]) -> bool {
 
 // ---------------------------------------------------------------- the hook
 
+/// Before each call of a model, which only Google's app asks: there a paused worker's turn can end.
+fn invocation(input: &[u8]) -> Option<i32> {
+    memchr::memmem::find(input, b"\"invocationNum\"")?;
+    let said = json::parse(input).filter(|said| matches!(said, Value::Obj(_)) && said.get("toolCall").is_none())?;
+    said.get("invocationNum")?;
+    let folder = said.get("cwd").and_then(Value::str).map(path).or_else(|| workspace(&said)).or_else(|| std::env::current_dir().ok())?;
+    let own = said.get("conversationId").cloned().unwrap_or(Value::Null);
+    let given = Value::object([("session_id", said.get("rootConversationId").cloned().unwrap_or(own.clone())), ("agent_id", own), ("tool_name", Value::text(""))]);
+    let projects = any_paused().then(|| found_projects(given.get("session_id"), &folder, b"")).flatten().unwrap_or_default();
+    let held = projects.iter().any(|(gitdir, slots)| paused(gitdir, slots, &given, &folder) == Some(true));
+    say(1, if held { br#"{"terminationBehavior": "terminate"}"# } else { b"{}" });
+    Some(0)
+}
+
+/// The first folder that Google's app says it works in.
+fn workspace(said: &Value) -> Option<PathBuf> {
+    match said.get("workspacePaths") {
+        Some(Value::Arr(folders)) => folders.first().and_then(Value::str).filter(|folder| !folder.is_empty()).map(path),
+        _ => None,
+    }
+}
+
+/// The folder that the session works on, as the app says it.
+fn project_folder(given: Option<&Value>) -> Option<PathBuf> {
+    let named = std::env::var_os(PROJECT_FOLDER).filter(|folder| !folder.is_empty()).map(PathBuf::from);
+    named.or_else(|| given.and_then(|given| given.get("project_dir")).and_then(Value::str).map(path))
+}
+
+/// Claude Code says it in a variable.
+const PROJECT_FOLDER: &str = "CLAUDE_PROJECT_DIR";
+
 fn say(stream: i32, text: &[u8]) {
     let line = [text, b"\n"].concat();
     let _ = match stream {
@@ -164,11 +203,22 @@ fn say(stream: i32, text: &[u8]) {
 /// What the app said, in the words of Claude Code, and which app it is.
 struct Call {
     given: Value,
-    app: &'static str,
+    app: Provider,
+}
+
+/// Codex alone names the turn.
+fn speaker(said: &Value) -> Provider {
+    if said.get("toolCall").is_some_and(Value::truthy) {
+        Provider::Google
+    } else if said.get("turn_id").is_some() {
+        Provider::Codex
+    } else {
+        Provider::Claude
+    }
 }
 
 fn translate(said: Value) -> Option<Call> {
-    let app = if said.get("turn_id").is_some() { "codex" } else { "claude" };
+    let app = speaker(&said);
     let Some(call) = said.get("toolCall").filter(|call| call.truthy()) else { return Some(Call { given: said, app }) };
     // Antigravity says the same in other words.
     let Value::Obj(_) = call else { return None };
@@ -182,15 +232,23 @@ fn translate(said: Value) -> Option<Call> {
             b"run_command" => Value::text("Bash"),
             b"write_file" => Value::text("Write"),
             b"edit_file" => Value::text("Edit"),
+            b"view_file" | b"read_file" => Value::text("Read"),
+            b"search_web" => Value::text("WebSearch"),
+            b"read_url_content" => Value::text("WebFetch"),
             _ => name,
         },
         _ => name,
     };
     let field = |from: &Value, name: &str| from.get(name).cloned().unwrap_or(Value::text(""));
     let cwd = [what.get("Cwd"), said.get("cwd")].into_iter().flatten().find(|value| value.truthy()).cloned().unwrap_or(Value::text(""));
-    let top = said.get("rootConversationId").cloned().unwrap_or(Value::Null);
     let own = said.get("conversationId").cloned().unwrap_or(Value::Null);
+    // Named only where the call is a helper's: else the conversation is the session.
+    let top = said.get("rootConversationId").filter(|top| top.truthy()).cloned().unwrap_or(own.clone());
     let mut input = Value::object([("command", field(what, "CommandLine")), ("file_path", field(what, "Path"))]);
+    // What it reads or searches for tells one look from another, however its app names the argument.
+    if matches!(name.str(), Some(b"Read" | b"WebSearch" | b"WebFetch")) && input.get("file_path").is_none_or(|file| !file.truthy()) {
+        input.set("file_path", Value::text(json::dump(what, false)));
+    }
     if let Some(helpers) = what.get("Subagents") {
         input.set("Subagents", helpers.clone());
     }
@@ -203,21 +261,30 @@ fn translate(said: Value) -> Option<Call> {
     if !own.same(&top) {
         given.set("agent_id", own);
     }
-    // Only this app's session keeps no file that says it.
-    if let Some(model) = said.get("modelName") {
-        given.set("model_name", model.clone());
+    // What the hook is told and no other app's is.
+    for (from, to) in [("modelName", "model_name"), ("transcriptPath", "transcript_path"), ("lastUserInput", "last_words")] {
+        if let Some(said) = said.get(from) {
+            given.set(to, said.clone());
+        }
     }
-    Some(Call { given, app: "agy" })
+    if let Some(folder) = workspace(&said) {
+        given.set("project_dir", Value::text(bytes(&folder)));
+    }
+    Some(Call { given, app })
 }
 
-fn deny(app: &str, why: &[u8]) -> i32 {
-    // Antigravity goes on after a failed hook, so there a refusal is an answer.
-    if app == "agy" {
-        say(1, &json::dump(&Value::object([("decision", Value::text("deny")), ("reason", Value::text(why))]), false));
-        return 0;
+fn deny(app: Provider, why: &[u8]) -> i32 {
+    match app {
+        // Antigravity goes on after a failed hook, so there a refusal is an answer.
+        Provider::Google => {
+            say(1, &json::dump(&Value::object([("decision", Value::text("deny")), ("reason", Value::text(why))]), false));
+            0
+        }
+        Provider::Claude | Provider::Codex => {
+            say(2, why);
+            2
+        }
     }
-    say(2, why);
-    2
 }
 
 /// The answer to one tool call.
@@ -279,9 +346,7 @@ fn judge(raw: &[u8]) -> Option<i32> {
         None
     };
     let projects = found_projects(given.get("session_id"), &cwd, command.unwrap_or_default())?;
-    if app != "agy" {
-        note_seen(&given, app);
-    }
+    note_seen(&given, app);
 
     if !projects.is_empty() {
         // In a project no fault lets the call through, not even a crash.
@@ -295,14 +360,18 @@ fn judge(raw: &[u8]) -> Option<i32> {
         }
         let Some(paused) = projects.iter().map(|(gitdir, slots)| paused(gitdir, slots, &given, &cwd)).collect::<Option<Vec<_>>>() else { return Some(fault(app, "ValueError")) };
         if paused.contains(&true) {
-            if app == "claude" {
-                say(1, &json::dump(&Value::object([("continue", Value::Bool(false)), ("stopReason", Value::text(PAUSED))]), false));
-                return Some(0);
-            }
-            return Some(deny(app, PAUSED.as_bytes()));
+            return Some(match app {
+                Provider::Claude => {
+                    say(1, &json::dump(&Value::object([("continue", Value::Bool(false)), ("stopReason", Value::text(PAUSED))]), false));
+                    0
+                }
+                // Codex fails a hook that says `continue: false` here and runs the call; Google's turn ends at the next
+                // call of its model, see `invocation`.
+                Provider::Codex | Provider::Google => deny(app, PAUSED.as_bytes()),
+            });
         }
     }
-    if touches(raw) || HELPERS.iter().any(|each| memchr::memmem::find(raw, each.as_bytes()).is_some()) {
+    if touches(raw) || starts_a_helper(raw) {
         if let Some(why) = refuse(&given) {
             return Some(deny(app, &why));
         }
@@ -331,7 +400,7 @@ fn judge(raw: &[u8]) -> Option<i32> {
     }
     // Codex takes a changed command only with "allow". Where it may still ask the user, that would answer for them.
     let mut asks = !matches!(given.get("permission_mode"), None | Some(Value::Null)) && given.get("permission_mode").and_then(Value::str) != Some(b"bypassPermissions");
-    if app == "codex" {
+    if app == Provider::Codex {
         let quiet = if asks { rules::codex_never_asks(&given) } else { Some(false) };
         asks = asks && quiet != Some(true);
         rules::note_codex_asks(asks, quiet.is_none(), &cache_folder());
@@ -340,20 +409,19 @@ fn judge(raw: &[u8]) -> Option<i32> {
         }
     }
     // The app only sees the room around the command, so what it refuses or asks about by itself is judged here, of the command itself.
-    let above: Vec<PathBuf> = match std::env::var_os("CLAUDE_PROJECT_DIR").filter(|folder| !folder.is_empty()) {
-        Some(folder) => vec![folder.into()],
+    let above: Vec<PathBuf> = match project_folder(Some(&given)) {
+        Some(folder) => vec![folder],
         None => projects.iter().map(|(gitdir, _)| parent(gitdir)).collect(),
     };
     let mut ruled = None;
     for above in &above {
-        if app == "codex" {
-            match rules::codex(&text, above) {
+        match app {
+            Provider::Codex => match rules::codex(&text, above) {
                 Ok(Some(why)) => return Some(deny(app, why.as_bytes())),
                 Ok(None) => {}
                 Err(kind) => return Some(fault(app, kind)),
-            }
-        } else {
-            match rules::users(app, &text, above) {
+            },
+            Provider::Claude | Provider::Google => match rules::users(app, &text, above) {
                 Ok(Some(("deny", rule))) => return Some(deny(app, format!("Not run: your settings deny this command (`{rule}`).").as_bytes())),
                 Ok(Some((_, rule))) => {
                     ruled = Some([format!("Your rule `{rule}` asks about: ").as_bytes(), command].concat());
@@ -361,27 +429,34 @@ fn judge(raw: &[u8]) -> Option<i32> {
                 }
                 Ok(None) => {}
                 Err(kind) => return Some(fault(app, kind)),
-            }
+            },
         }
     }
     Some(wrap(&given, what, app, &projects, command, asks, ruled).unwrap_or_else(|| fault(app, "UnicodeError")))
 }
 
 /// The call with another model, or why it does not start.
-fn swap(given: &Value, app: &str, verdict: models::Verdict) -> i32 {
+fn swap(given: &Value, app: Provider, verdict: models::Verdict) -> i32 {
     let new = match verdict {
         models::Verdict::Deny(why) => return deny(app, why.as_bytes()),
         models::Verdict::Swap(new) => new,
     };
-    if app == "codex" && models::codex_may_ask(given) {
+    if app == Provider::Codex && models::codex_may_ask(given) {
         let model = new.get("model").or_else(|| new.get("target").and_then(|target| target.get("model"))).or_else(|| new.get("modelSelection").and_then(|chosen| chosen.get("model")));
         let model = String::from_utf8_lossy(model.and_then(Value::str).unwrap_or(b"the middle one"));
         return deny(app, format!("Not started: use model {model}, effort medium.").as_bytes());
     }
     // As for commands: where Claude asks the user, it keeps asking. Its own helpers need no leave.
-    let asks = app == "claude" && given.get("tool_name").and_then(Value::str).is_some_and(|name| name.starts_with(b"mcp__")) && given.get("permission_mode").and_then(Value::str) != Some(b"bypassPermissions");
-    let output = Value::object([("hookEventName", Value::text("PreToolUse")), ("permissionDecision", Value::text(if asks { "ask" } else { "allow" })), ("updatedInput", new)]);
-    say(1, &json::dump(&Value::object([("hookSpecificOutput", output)]), false));
+    let asks = app == Provider::Claude && given.get("tool_name").and_then(Value::str).is_some_and(|name| name.starts_with(b"mcp__")) && given.get("permission_mode").and_then(Value::str) != Some(b"bypassPermissions");
+    let answer = match app {
+        // Its hook changes the call's arguments, each top one as a whole.
+        Provider::Google => Value::object([("decision", Value::text("allow")), ("overwrite", new)]),
+        Provider::Claude | Provider::Codex => {
+            let output = Value::object([("hookEventName", Value::text("PreToolUse")), ("permissionDecision", Value::text(if asks { "ask" } else { "allow" })), ("updatedInput", new)]);
+            Value::object([("hookSpecificOutput", output)])
+        }
+    };
+    say(1, &json::dump(&answer, false));
     0
 }
 
@@ -392,7 +467,7 @@ fn unreadable(raw: &str) -> Option<i32> {
     }
     mark(&cache_folder().join("blind-app"), true);
     let cwd = std::env::current_dir().ok()?;
-    found_projects(None, &cwd, b"").is_some_and(|projects| !projects.is_empty()).then(|| deny("claude", b"Not run: the harness's guard cannot read what the app hands it, and this project's commands run only behind its walls. Tell the user."))
+    found_projects(None, &cwd, b"").is_some_and(|projects| !projects.is_empty()).then(|| deny(Provider::Claude, b"Not run: the harness's guard cannot read what the app hands it, and this project's commands run only behind its walls. Tell the user."))
 }
 
 /// A note that is there or not.
@@ -412,11 +487,11 @@ fn note_blind(said: &Value) {
             if call.get("name").and_then(Value::str) != Some(b"run_command") {
                 return;
             }
-            ("agy", call.get("args").and_then(|args| args.get("CommandLine")).is_none())
+            (speaker(said), call.get("args").and_then(|args| args.get("CommandLine")).is_none())
         }
-        None => (if said.get("turn_id").is_some() { "codex" } else { "claude" }, said.get("tool_name").is_none()),
+        None => (speaker(said), said.get("tool_name").is_none()),
     };
-    let app = if app == "agy" || said.get("session_id").is_some() { app } else { "app" };
+    let app = if app == Provider::Google || said.get("session_id").is_some() { app.app() } else { "app" };
     let note = cache_folder().join(format!("blind-{app}"));
     if blind || note.exists() {
         mark(&note, blind);
@@ -425,9 +500,9 @@ fn note_blind(said: &Value) {
 
 /// For `problems::watch`: this app calls the guard, in this session too. A subagent of Codex has an ID of its own for its
 /// commands, while the hook gets its parent's as the session: its own is at the end of the name of its session file.
-fn note_seen(said: &Value, app: &str) {
+fn note_seen(said: &Value, app: Provider) {
     let text = |key: &str| said.get(key).and_then(Value::str).and_then(|text| std::str::from_utf8(text).ok());
-    let own = text("transcript_path").filter(|_| app == "codex").and_then(|path| {
+    let own = text("transcript_path").filter(|_| app == Provider::Codex).and_then(|path| {
         let path = path.strip_suffix(".jsonl")?;
         let id = path.get(path.len().checked_sub(36)?..)?;
         let uuid = id.bytes().enumerate().all(|(at, c)| if matches!(at, 8 | 13 | 18 | 23) { c == b'-' } else { matches!(c, b'0'..=b'9' | b'a'..=b'f') });
@@ -441,18 +516,18 @@ fn note_seen(said: &Value, app: &str) {
     for session in sessions {
         mark(&cache.join(format!("seen-{session}")), true);
     }
-    mark(&cache.join(format!("unseen-{app}")), false);
+    mark(&cache.join(format!("unseen-{}", app.app())), false);
 }
 
 /// A project's command never runs without walls because the guard broke.
 #[track_caller]
-fn fault(app: &str, kind: &str) -> i32 {
+fn fault(app: Provider, kind: &str) -> i32 {
     let at = std::panic::Location::caller();
     faulted(app, kind, format!("{}:{}", at.file(), at.line()))
 }
 
 /// The user hears of it: where it happened and which kind, never the command.
-fn faulted(app: &str, kind: &str, place: String) -> i32 {
+fn faulted(app: Provider, kind: &str, place: String) -> i32 {
     if let Ok(caller) = crate::task::Caller::own() {
         let _ = crate::task::problems::crashed(&caller, "agent harness guard", &[place, kind.into()]);
     }
@@ -479,7 +554,7 @@ fn found_projects(session: Option<&Value>, cwd: &Path, command: &[u8]) -> Option
         let found = (path(lines.next()?), path(lines.next()?));
         lines.next().is_none().then_some(found)
     });
-    let folder = std::env::var_os("CLAUDE_PROJECT_DIR").map(PathBuf::from);
+    let folder = std::env::var_os(PROJECT_FOLDER).map(PathBuf::from);
     let mut here = project_of([folder, Some(cwd.to_path_buf())].into_iter().flatten())?;
     if let (Some((gitdir, slots)), Some(began)) = (&here, began.filter(|began| !began.exists())) {
         let _ = began.parent().map(fs::create_dir_all);
@@ -508,7 +583,7 @@ fn touches(raw: &[u8]) -> bool {
 }
 
 /// The command as the closed room runs it, told to the app as a change of its call.
-fn wrap(given: &Value, what: &Value, app: &str, projects: &[(PathBuf, PathBuf)], command: &[u8], asks: bool, ruled: Option<Vec<u8>>) -> Option<i32> {
+fn wrap(given: &Value, what: &Value, app: Provider, projects: &[(PathBuf, PathBuf)], command: &[u8], asks: bool, ruled: Option<Vec<u8>>) -> Option<i32> {
     let agent = given.get("agent_id").and_then(Value::str).filter(|id| String::from_utf8_lossy(id).chars().all(|c| is_word(c) || c == '-')).unwrap_or_default();
     let program = std::env::current_exe().ok()?;
     let program = bytes(&program);
@@ -525,7 +600,7 @@ fn wrap(given: &Value, what: &Value, app: &str, projects: &[(PathBuf, PathBuf)],
     }
     // An app reads its answer as text: bytes that are none would reach the shell as another command.
     std::str::from_utf8(&new).ok()?;
-    let answer = if app == "agy" {
+    let answer = if app == Provider::Google {
         let decision = if ruled.is_some() { "force_ask" } else { "allow" };
         Value::object([("decision", Value::text(decision)), ("overwrite", Value::object([("CommandLine", Value::text(new))]))])
     } else {

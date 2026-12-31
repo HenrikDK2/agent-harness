@@ -47,7 +47,7 @@ class Scout(unittest.TestCase):
     def test_the_fourth_file(self):
         self.assertEqual(self.look("agent read a.rs:1-20 b.rs c.rs:5-9 1-40"), "")
         self.assertEqual(self.look("agent read a.rs:30-40"), "")
-        self.assertIn("Agent, subagent_type `Explore`", self.look("cd x && agent outline d.rs"))
+        self.assertIn("Agent, subagent_type `scout`, else `Explore`", self.look("cd x && agent outline d.rs"))
         self.assertEqual(self.look("cd x && agent outline d.rs"), "")  # Its own to read: the same again passes.
 
     def test_files_read_by_the_apps_own_tool_and_pages(self):

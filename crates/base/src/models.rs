@@ -1,29 +1,21 @@
 //! The models by size, for the guard and for `agent task` alike.
 
+use crate::provider::ALL;
 use std::path::Path;
 
-/// The strongest model of each provider.
-pub const DEAREST: [&str; 3] = ["opus", "fable", "astra"];
-
 pub fn dearest(model: &str) -> bool {
+    dearest_family(model).is_some()
+}
+
+/// The name of the strongest model that this one is.
+pub fn dearest_family(model: &str) -> Option<&'static str> {
     let model = model.to_ascii_lowercase();
-    DEAREST.iter().any(|name| model.contains(name))
+    ALL.into_iter().flat_map(|each| each.strongest()).find(|name| model.contains(**name)).copied()
 }
 
-/// The middle and the small model of "Claude", "Codex" or "Google", and the strongest where one can be asked for.
-pub fn sizes(provider: &str) -> (&'static str, &'static str, &'static str) {
-    match provider {
-        "Codex" => ("sol", "luna", "astra"),
-        "Google" => ("neon", "helium", ""),
-        _ => ("sonnet", "haiku", "opus"),
-    }
-}
-
-/// What follows a model below the middle one that failed, before any more effort. Terra lies between Luna and Sol, so a
-/// `small` task that was too hard for Luna goes there.
+/// What follows a model below the middle one that failed, before any more effort.
 pub fn above(model: &str, small: bool) -> Option<&'static str> {
-    let steps = [("haiku", "sonnet"), ("luna", if small { "terra" } else { "sol" }), ("terra", "sol"), ("helium", "neon")];
-    steps.into_iter().find(|(below, _)| model.contains(below)).map(|(_, next)| next)
+    ALL.into_iter().find_map(|each| each.above(model, small))
 }
 
 /// The highest version of this family that T3 Code or Codex lists here: in the list of `instance` first, then in any.
@@ -32,6 +24,7 @@ pub fn latest(home: &Path, codex: &Path, family: &str, instance: &str) -> Option
     let lists = |names: &[&str]| {
         let mut best: Option<(Vec<u32>, String)> = None;
         for name in names {
+            // Codex keeps a list of its own.
             let file = if *name == "models_cache" { codex.join("models_cache.json") } else { caches.join(format!("{name}.json")) };
             let Ok(text) = std::fs::read_to_string(file) else { continue };
             for after in text.split("\"slug\"").skip(1) {
@@ -44,5 +37,6 @@ pub fn latest(home: &Path, codex: &Path, family: &str, instance: &str) -> Option
         }
         best.map(|(_, slug)| slug)
     };
-    Some(instance).filter(|name| !name.is_empty() && !name.contains('/')).and_then(|name| lists(&[name])).or_else(|| lists(&["claudeAgent", "claudeWorker", "codex", "models_cache", "antigravity"]))
+    let all: Vec<&str> = ALL.into_iter().flat_map(|each| each.model_lists()).copied().collect();
+    Some(instance).filter(|name| !name.is_empty() && !name.contains('/')).and_then(|name| lists(&[name])).or_else(|| lists(&all))
 }

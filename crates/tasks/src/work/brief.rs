@@ -20,7 +20,7 @@ const WAITING: &str = "Long command? Wait in the call (10 min); background it on
 const QUIET: &str = "Commands only, no status notes or closing thoughts; forced to speak, `Working.` Blockers go into `stuck` or `ask`, the report (untested and unsure too) into `done`; then one short line at most.";
 /// Looking around is most of a worker's calls, and a small model does it for a twentieth of the price. T3 Code tells every
 /// worker to use no helpers unless its task says so.
-const SCOUT: &str = "Find out (code, online) or read several files: by one scout (`Explore`, `explorer`), all questions at once.";
+const SCOUT: &str = "Find out (code, online) or read several files: by one `scout`, all questions at once.";
 pub fn brief(repo: &Repo, book: &Value, task: &Value) -> Result<String> {
     let caller = repo.caller;
     let id = task.id();

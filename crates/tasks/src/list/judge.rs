@@ -37,7 +37,7 @@ pub fn judge(repo: &Repo, args: &Args) -> Result<()> {
         if dearest(&used) && !who.is_empty() && book.get("manager").is_some_and(|manager| manager.as_str() != Some(&who)) {
             return stop(format!(
                 "You are {used}, and judging needs no more than a middle model. Look at nothing. Report exactly this and stop: send the same to a new judge on a middle model ({}).",
-                usage::models(caller, &["Sonnet", "Sol", "Neon"]).join(", ")
+                usage::middles(caller).join(", ")
             ));
         }
         let outlines = Outlines::of(&book);

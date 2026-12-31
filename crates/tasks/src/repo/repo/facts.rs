@@ -8,6 +8,7 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 use crate::{stop, Caller, Result};
+use agent_base::provider::{Provider, ALL};
 use super::*;
 
 // ---------------------------------------------------------------- names
@@ -213,22 +214,18 @@ pub fn me(caller: &Caller, book: &Value) -> String {
 pub fn notes(caller: &Caller) -> Vec<PathBuf> {
     let agent = caller.var("AGENT_ID"); // A subagent has a file of its own, and only that one says what it did.
     let mut found = Vec::new();
-    for (variable, claude) in [("CLAUDE_CODE_SESSION_ID", true), ("CODEX_THREAD_ID", false)] {
-        let key = caller.var(variable);
+    for (app, key) in sessions(caller) {
         if key.chars().count() < 8 || !key.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '-') {
             continue;
         }
-        let places = match (claude, agent) {
-            (false, _) => vec![format!(".codex/sessions/*/*/*/*{key}.jsonl")],
-            (true, "") => vec![format!(".claude/projects/*/{key}.jsonl"), format!(".claude/projects/*/{key}/subagents/*.jsonl")],
-            (true, _) => vec![format!(".claude/projects/*/{key}/subagents/agent-{agent}.jsonl")],
+        // Also a folder that was made for this one agent: its session is written there.
+        let (usual, variable) = app.folder_names();
+        let folder = match caller.var_os(variable).filter(|folder| !folder.is_empty()) {
+            Some(folder) => caller.folder.join(folder),
+            None => caller.home().join(usual),
         };
-        let moved = caller.var_os("CODEX_HOME").filter(|folder| !claude && !folder.is_empty());
-        for place in places {
-            found.extend(match moved {
-                Some(folder) => matching(&caller.folder.join(folder), place.trim_start_matches(".codex/")),
-                None => matching(&caller.home(), &place),
-            });
+        for place in app.transcripts(key, agent) {
+            found.extend(matching(&folder, &place));
         }
     }
     let mut dated = Vec::new();
@@ -238,6 +235,11 @@ pub fn notes(caller: &Caller) -> Vec<PathBuf> {
     }
     dated.sort_by(|one, other| other.0.cmp(&one.0));
     dated.into_iter().map(|(_, file)| file).collect()
+}
+
+/// The apps whose session this command says it is in: two where one's agent runs inside another's.
+pub fn sessions(caller: &Caller) -> Vec<(Provider, &str)> {
+    ALL.into_iter().map(|app| (app, caller.var(app.session_var()))).filter(|(_, key)| !key.is_empty()).collect()
 }
 
 pub fn model(caller: &Caller) -> String {
