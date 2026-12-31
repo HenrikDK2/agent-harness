@@ -1,7 +1,7 @@
 //! `agent task wrap-up`: all that the project holds goes to origin, is proven there, and only then is removed here.
 //! The skill `wrap-up` has the order and the judgement. Here is what must be exact.
 //!
-//!   items   everything here that could hold work, and what of it origin has: the one inventory
+//!   items   everything here that could hold work, the one look at each folder, and what of it origin has
 //!   files   secrets, sizes, the trees that go up, the given files
 //!   refuse  what cannot be saved safely
 //!   save    main and the `unfinished/` branches
@@ -67,7 +67,23 @@ fn talk(repo: &Repo, args: &[&str]) -> Result<std::process::Output> {
     talk_in(repo, args, &base(repo))
 }
 
+/// Where git pushes to, when its own rewriting makes that another address than the one it fetches from: what is pushed
+/// is looked for there.
+fn rewritten(repo: &Repo) -> Result<Option<String>> {
+    let resolved = |push: &[&str]| git_fine(repo.caller, &[&["remote", "get-url"][..], push, &["origin"]].concat(), &base(repo));
+    let (from, to) = (resolved(&[])?, resolved(&["--push"])?);
+    Ok((to.status.success() && to.stdout != from.stdout).then(|| decode(&to.stdout).trim().to_string()))
+}
+
+/// Origin, as git is to be asked for it.
+fn place(repo: &Repo) -> Result<String> {
+    Ok(rewritten(repo)?.unwrap_or_else(|| "origin".into()))
+}
+
 fn address(repo: &Repo) -> Result<Option<String>> {
+    if let Some(other) = rewritten(repo)? {
+        return Ok(Some(other));
+    }
     for key in ["remote.origin.pushurl", "remote.origin.url"] {
         let found = git_fine(repo.caller, &["config", "--get", key], &base(repo))?;
         if found.status.success() {
@@ -79,7 +95,8 @@ fn address(repo: &Repo) -> Result<Option<String>> {
 
 /// A folder of this computer, as a path.
 fn folder(repo: &Repo, url: &str) -> Option<PathBuf> {
-    let path = url.strip_prefix("file://").unwrap_or(url);
+    // `file://HOST/path`: git takes no other host than this computer.
+    let path = url.strip_prefix("file://").map_or(url, |rest| &rest[rest.find('/').unwrap_or(0)..]);
     (path.starts_with('/') || path.starts_with('.') || !url.contains(':')).then(|| base(repo).join(path))
 }
 

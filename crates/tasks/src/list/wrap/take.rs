@@ -162,7 +162,14 @@ pub fn take_over(repo: &Repo, say: bool) -> Result<bool> {
 /// The task's branch, made from the one saved on origin when there is no other. True: it is there now.
 pub fn resume_from(repo: &Repo, task: &Value, branch: &str) -> Result<bool> {
     let book = repo.read()?;
-    let Some(name) = book["saved"].as_object().into_iter().flatten().find(|(_, id)| id.as_i64() == Some(task.id())).map(|(name, _)| name.clone()) else { return Ok(false) };
+    let mut name = book["saved"].as_object().into_iter().flatten().find(|(_, id)| id.as_i64() == Some(task.id())).map(|(name, _)| name.clone());
+    // A save that was killed may have pushed it before the list named it.
+    if name.is_none() && book["tips"].is_object() {
+        let start = format!("refs/remotes/origin/unfinished/{}", task.id());
+        let found = git(repo.caller, &["for-each-ref", "--format=%(refname:lstrip=3)", &start, &format!("{start}-*")], &base(repo))?;
+        name = found.lines().next().map(str::to_string);
+    }
+    let Some(name) = name else { return Ok(false) };
     let Some(from) = sha(repo, &format!("refs/remotes/origin/{name}"))? else { return Ok(false) };
     git(repo.caller, &["branch", branch, &from], &base(repo))?;
     let since = git(repo.caller, &["merge-base", &repo.main, &from], &base(repo))?;
@@ -171,6 +178,10 @@ pub fn resume_from(repo: &Repo, task: &Value, branch: &str) -> Result<bool> {
         // The commit that the work goes on from, and so all that may be deleted on origin once it is done.
         if book["tips"].is_object() {
             book["tips"][name.as_str()] = from.as_str().into();
+            if !book["saved"].is_object() {
+                book["saved"] = json!({});
+            }
+            book["saved"][name.as_str()] = task.id().into();
         }
         Ok(())
     })?;

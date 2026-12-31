@@ -4,20 +4,20 @@
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use super::files::{source, unlisted};
-use super::items::{self, ignored, inventory, proven, reflog_only, state, Inventory, Item, Kind};
-use super::{base, ours, path_text, sha, size};
+use super::items::{self, inventory, landed, look, proven, reflog_only, token, Inventory, Item, Kind, List};
+use super::{base, ours, path_text, size};
 use crate::repo::{decode, git, git_fine, git_with, os, short, text, Fields, Repo};
 use crate::{stop, Args, Result};
 
 /// The groups of the question, in its order, and what each says.
-const GROUPS: [(&str, &str); 8] = [
+const GROUPS: [(&str, &str); 9] = [
     ("users", "Not made by the harness. All they hold is on origin: remove here?"),
     ("history", "NOT on origin: what only git's reflog holds. Lost with the folder. Not needed? Else: wrap-up save COMMIT"),
     ("old-tries", "Old tries and branches of finished tasks, NOT saved: remove, and their content is gone?"),
     ("lost", "NOT on origin and not saved: remove, and it is gone for good?"),
+    ("rescue", "Folders that git could not save and set aside, NOT saved: remove them with all their files?"),
     ("refs", "Snapshots that apps keep in refs, very many, NOT saved, lost with the folder. Not needed? Else: wrap-up save REF"),
     ("ignored", "Files that git ignores, NOT saved, lost with the folder. Can all be made again? Else: wrap-up save PATH"),
     ("unsaved", "NOT saved, lost with the folder. Not needed?"),
@@ -35,12 +35,6 @@ pub struct Entry {
     pub item: Option<usize>,
 }
 
-/// What an item held when it was proven or listed: it goes only while that is still so.
-pub struct Seen {
-    held: String,
-    ignored: Option<Vec<(String, u64)>>,
-}
-
 pub struct Survey {
     pub items: Vec<Item>,
     /// Goes by itself.
@@ -50,40 +44,17 @@ pub struct Survey {
     pub ask: Vec<Entry>,
     /// Stays whatever anybody says.
     pub stays: Vec<String>,
-    /// The main checkout stays, and origin lacks something that it holds.
-    pub unproven: Option<String>,
-    seen: BTreeMap<usize, Seen>,
+    /// What stays, and holds what origin lacks.
+    pub unproven: Vec<String>,
     /// The files of origin's list, as they were for this look.
-    list: BTreeMap<String, (String, String)>,
-    /// The entries about an item's ignored files.
+    list: List,
+    /// The entries about what goes with an item.
     needs: BTreeMap<usize, Vec<usize>>,
 }
 
 /// Whether the user said yes to exactly this.
 pub fn answered(book: &Value, entry: &Entry) -> bool {
     book["wrapup"]["answered"][format!("{} {}", entry.group, entry.name).as_str()].as_str() == Some(&entry.held)
-}
-
-/// The ignored files that would be lost with a folder. In the harness's own copies, what builds make again is not named.
-/// What the user gave counts as saved file by file: as far as origin's list holds that file as it is now.
-fn unseen(repo: &Repo, book: &Value, item: &Item, dir: &Path, list: &BTreeMap<String, (String, String)>) -> Result<Vec<(String, u64)>> {
-    let given: Vec<PathBuf> = book.strs("given").iter().map(|name| source(repo, name)).collect();
-    let mut found = Vec::new();
-    for (name, bytes) in ignored(repo, dir, item.ours)? {
-        let path = dir.join(os(&name)).components().collect::<PathBuf>();
-        if !given.iter().any(|kept| path.starts_with(kept) || kept.starts_with(&path)) {
-            found.push((name, bytes));
-            continue;
-        }
-        let (all, missing) = unlisted(repo, book, &path, list)?;
-        if missing.is_empty() {
-            continue;
-        }
-        let bytes = missing.iter().map(|file| items::weight(file)).sum();
-        let name = if missing.len() < all { format!("{name} ({} files not saved)", missing.len()) } else { name };
-        found.push((name, bytes));
-    }
-    Ok(found)
 }
 
 /// Whether a copy of the harness may hold what an unfinished task made. A finished task's does not, and the builder's
@@ -96,81 +67,83 @@ fn unfinished_copy(book: &Value, item: &Item, dir: &Path) -> bool {
     held || !done && name.bytes().all(|c| c.is_ascii_digit())
 }
 
-/// `hidden`: others can read origin and the user has not said yes, so what `save` would push waits, unasked.
-pub fn survey(repo: &Repo, book: &Value, inv: Inventory, hidden: bool) -> Result<Survey> {
+pub fn survey(repo: &Repo, book: &Value, inv: Inventory) -> Result<Survey> {
     let cwd = base(repo);
-    let (remote, missing, on_main) = (inv.remote, inv.missing, inv.on_main);
-    let mut found = Survey { items: inv.items, sure: Vec::new(), waits: Vec::new(), ask: Vec::new(), stays: Vec::new(), unproven: None, seen: BTreeMap::new(), list: remote.list.clone(), needs: BTreeMap::new() };
+    let (remote, missing, main) = (inv.remote, inv.missing, inv.main);
+    // Others can read origin: what `save` holds back for the user's yes is neither removed nor asked about.
+    let pending: Vec<&str> = book["wrapup"].strs("waiting").into_iter().filter(|token| token.len() == 40).collect();
+    let helds: Vec<&str> = inv.items.iter().map(|item| item.held.as_str()).collect();
+    let later = items::missing(repo, &helds, &items::everything(&remote).into_iter().chain(pending).collect::<Vec<_>>())?;
+    let mut found = Survey { items: inv.items, sure: Vec::new(), waits: Vec::new(), ask: Vec::new(), stays: Vec::new(), unproven: Vec::new(), list: remote.list.clone(), needs: BTreeMap::new() };
+    let asked = |group, name: String, held: String, bytes, note, item| Entry { group, name, held, bytes, note, item };
     // The ignored files of unfinished tasks' copies, by name: ten copies with one such folder are one line.
-    let mut copies: BTreeMap<String, Vec<(usize, PathBuf, u64)>> = BTreeMap::new();
+    let mut copies: BTreeMap<String, Vec<(usize, String, u64, u64)>> = BTreeMap::new();
     // Branches that a folder which stays has open.
     let mut open = Vec::new();
     for (at, item) in found.items.iter().enumerate() {
-        let here = item.dir.as_ref().is_some_and(|dir| repo.here.starts_with(dir) && item.kind == Kind::Tree);
-        if item.kind == Kind::Main || here {
+        let here = item.kind == Kind::Tree && item.dir.as_ref().is_some_and(|dir| repo.here.starts_with(dir));
+        let stays = item.kind == Kind::Main || here;
+        if stays {
             open.push(item.full.clone());
-            if here {
-                found.stays.push(format!("{}: you stand in it", item.name));
-            }
+        }
+        if here {
+            found.stays.push(format!("{}: you stand in it", item.name));
         }
         if item.kind == Kind::Refs {
-            found.ask.push(Entry { group: "refs", name: item.name.clone(), held: item.name.clone(), bytes: 0, note: String::new(), item: None });
+            found.ask.push(asked("refs", item.name.clone(), item.name.clone(), 0, String::new(), None));
             continue;
         }
-        // A commit that the user named: nothing here to remove.
-        if item.kind == Kind::Ref && item.full.is_empty() {
-            continue;
+        // What will never go up, of every folder, also of those that stay.
+        for each in &item.left {
+            found.ask.push(asked("unsaved", each.line(), each.stamp.to_string(), 0, String::new(), None));
         }
-        let proven = proven(repo, item, &missing, &on_main)?;
-        if item.kind == Kind::Main && !proven {
-            found.unproven = Some(format!("{} holds what origin lacks: agent task wrap-up save", item.name));
+        let proven = proven(repo, item, &missing, &main, stays)?;
+        // A commit that no branch names: nothing here to remove.
+        let named = item.kind == Kind::Ref && item.full.is_empty();
+        if (stays || named) && !proven && item.kind != Kind::Rescue {
+            found.unproven.push(format!("{} holds what origin lacks: agent task wrap-up save", item.name));
         }
         // A tag on what origin has costs nothing to lose and nothing to keep: the list holds it.
-        if item.full.starts_with("refs/tags/") && proven {
+        if named || item.full.starts_with("refs/tags/") && proven {
             continue;
         }
-        let listed = match &item.dir {
-            Some(dir) if item.kind == Kind::Main || !item.ours => Some(unseen(repo, book, item, dir, &remote.list)?),
-            Some(dir) if unfinished_copy(book, item, dir) => {
-                let all = unseen(repo, book, item, dir, &remote.list)?;
-                for (name, bytes) in &all {
-                    copies.entry(name.clone()).or_default().push((at, dir.clone(), *bytes));
-                }
-                Some(all)
-            }
-            _ => None,
-        };
         // Never removed, or not while its folder stays: only what would be lost is said.
-        if item.kind == Kind::Main || here || open.contains(&item.full) && item.kind == Kind::Branch {
-            if item.kind == Kind::Main {
-                for (name, bytes) in listed.into_iter().flatten() {
-                    found.ask.push(Entry { group: "ignored", name, held: bytes.to_string(), bytes, note: String::new(), item: None });
-                }
+        if stays || open.contains(&item.full) && item.kind == Kind::Branch {
+            for each in &item.ignored {
+                let name = if here { format!("{}: {}", item.name, each.name) } else { each.name.clone() };
+                found.ask.push(asked("ignored", name, each.stamp.to_string(), each.bytes, String::new(), None));
             }
             continue;
         }
-        if hidden && !proven && !item.old && !item.stray() && missing.contains(&item.held) {
+        if !proven && !item.old && !item.stray() && missing.contains(&item.held) && !later.contains(&item.held) {
             continue;
         }
-        found.seen.insert(at, Seen { held: item.held.clone(), ignored: listed.clone() });
+        let unfinished = item.dir.as_ref().is_some_and(|dir| item.ours && unfinished_copy(book, item, dir));
+        if unfinished {
+            let dir = item.dir.as_deref().unwrap_or(Path::new(""));
+            let place = path_text(dir.strip_prefix(&repo.slots).unwrap_or(dir));
+            for each in &item.ignored {
+                copies.entry(each.name.clone()).or_default().push((at, place.clone(), each.bytes, each.stamp));
+            }
+        }
         if item.ours && proven {
             found.sure.push(at);
             continue;
         }
         let group = match (proven, item.old) {
+            _ if item.kind == Kind::Rescue => "rescue",
             (true, _) => "users",
             (false, true) => "old-tries",
             (false, false) => "lost",
         };
         let mut notes: Vec<String> = Vec::new();
-        let against = remote.main.as_deref().filter(|main| !proven && !item.held.is_empty() && sha(repo, main).is_ok_and(|found| found.is_some()));
-        if let Some(main) = against {
-            let (mut from, mut first) = (main.to_string(), String::new());
+        if !proven && !item.held.is_empty() && !main.is_empty() && item.kind != Kind::Rescue {
+            let (mut from, mut first) = (main.clone(), String::new());
             if item.stray() {
                 // What it holds beyond the last of its commits that main has.
                 for line in git(repo.caller, &["log", "--first-parent", "--format=%H %s", &format!("{main}..{}", item.held)], &cwd)?.lines() {
                     let (commit, subject) = line.split_once(' ').unwrap_or((line, ""));
-                    if on_main.has(repo, commit)? {
+                    if landed(repo, &main, commit)? {
                         from = commit.to_string();
                         break;
                     }
@@ -181,21 +154,18 @@ pub fn survey(repo: &Repo, book: &Value, inv: Inventory, hidden: bool) -> Result
             let files = format!("{} files", files.lines().count());
             notes.push(if item.stray() { format!("'{}', {files}, keep it: wrap-up save {}", short(&first, 80), &item.head[..10]) } else { files });
         }
-        if !item.ours && matches!(item.kind, Kind::Branch | Kind::Tree) && on_main.has(repo, &item.held)? {
+        if !item.ours && matches!(item.kind, Kind::Branch | Kind::Tree) && landed(repo, &main, &item.held)? {
             notes.push("main has all of it".into());
         }
-        let unsaved = listed.filter(|all| !item.ours && !all.is_empty());
-        if let Some(all) = unsaved {
-            let bytes: u64 = all.iter().map(|(_, bytes)| bytes).sum();
-            notes.push(format!("ignored files in it, not saved: {} ({})", all.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(" "), size(bytes)));
+        if !item.ours && !item.ignored.is_empty() && item.kind != Kind::Rescue {
+            let bytes: u64 = item.ignored.iter().map(|each| each.bytes).sum();
+            notes.push(format!("ignored files in it, not saved: {} ({})", item.ignored.iter().map(|each| each.name.as_str()).collect::<Vec<_>>().join(" "), size(bytes)));
         }
         let name = if item.kind == Kind::Stash { format!("stash {}", &item.head[..10]) } else { item.name.clone() };
-        // A yes is for what is in it and for the commits it has now.
-        let left: u64 = item.left.iter().map(|each| each.bytes).sum();
-        found.ask.push(Entry { group, name, held: format!("{} {} {left}", item.held, item.head), bytes: 0, note: notes.join("; "), item: Some(at) });
+        found.ask.push(asked(group, name, item.mark(), item.ignored.iter().filter(|_| item.kind == Kind::Rescue).map(|each| each.bytes).sum(), notes.join("; "), Some(at)));
     }
     let known: Vec<&str> = book["wrapup"]["answered"].as_object().into_iter().flatten().filter_map(|(_, held)| held.as_str()).flat_map(str::split_whitespace).chain(book["wrapup"].strs("gone")).filter(|word| word.len() == 40).collect();
-    let logged = reflog_only(repo, &remote, &on_main, &known)?;
+    let logged = reflog_only(repo, &remote, &main, &known)?;
     if !logged.is_empty() {
         let some: Vec<&str> = logged.iter().take(3).map(|(_, said)| said.as_str()).collect();
         let note = format!("{}, the newest: {}; one is kept by: wrap-up save COMMIT", logged.len(), some.join(", "));
@@ -205,9 +175,9 @@ pub fn survey(repo: &Repo, book: &Value, inv: Inventory, hidden: bool) -> Result
         for at in going {
             let item = &found.items[at];
             let (from, dir) = match &item.dir {
-                Some(dir) => ("HEAD", dir.clone()),
+                Some(dir) if item.kind != Kind::Rescue => ("HEAD", dir.clone()),
                 None if !item.full.is_empty() => (item.full.as_str(), cwd.clone()),
-                None => continue,
+                _ => continue,
             };
             let was = git_fine(repo.caller, &["log", "-g", "--format=%H", from], &dir)?;
             if decode(&was.stdout).lines().any(|commit| commits.contains(commit)) {
@@ -216,57 +186,58 @@ pub fn survey(repo: &Repo, book: &Value, inv: Inventory, hidden: bool) -> Result
         }
         // All of them: a yes is for these, and they are not asked about again.
         let held = commits.into_iter().collect::<Vec<_>>().join(" ");
-        found.ask.push(Entry { group: "history", name: "commits that only the reflog knows".into(), held, bytes: 0, note, item: None });
+        found.ask.push(asked("history", "commits that only the reflog knows".into(), held, 0, note, None));
     }
     for (name, all) in copies {
-        let bytes: u64 = all.iter().map(|(_, _, bytes)| bytes).sum();
-        let places = all.iter().map(|(_, dir, _)| path_text(dir.strip_prefix(&repo.slots).unwrap_or(dir))).collect::<Vec<_>>().join(", ");
-        for (at, _, _) in &all {
+        let bytes: u64 = all.iter().map(|(_, _, bytes, _)| bytes).sum();
+        let places = all.iter().map(|(_, place, _, _)| place.as_str()).collect::<Vec<_>>().join(", ");
+        for (at, ..) in &all {
             found.needs.entry(*at).or_default().push(found.ask.len());
         }
-        let copies = if all.len() == 1 { "copy" } else { "copies" };
-        let note = format!("{} in {} {copies} under {}: {places}", size(bytes), all.len(), path_text(&repo.slots));
-        found.ask.push(Entry { group: "ignored", name: format!("{name} in the harness's copies"), held: format!("{bytes} {places}"), bytes, note, item: None });
+        let held = token(&all.iter().map(|(_, place, _, stamp)| (place, stamp)).collect::<Vec<_>>());
+        let folders = if all.len() == 1 { "copy" } else { "copies" };
+        let note = format!("{} in {} {folders} under {}: {places}", size(bytes), all.len(), path_text(&repo.slots));
+        found.ask.push(asked("ignored", format!("{name} in the harness's copies"), held, bytes, note, None));
     }
     for line in book["wrapup"].strs("unsaved") {
-        let group = if line.contains(UPLOAD) { "upload" } else { "unsaved" };
-        found.ask.push(Entry { group, name: line.to_string(), held: line.to_string(), bytes: 0, note: String::new(), item: None });
+        // A yes for an upload is for what waits now, and nothing made later.
+        let (group, held) = if line.contains(UPLOAD) { ("upload", token(&book["wrapup"].strs("waiting"))) } else { ("unsaved", line.to_string()) };
+        found.ask.push(asked(group, line.to_string(), held, 0, String::new(), None));
     }
     let answered_all = |at: &usize| found.needs.get(at).is_none_or(|all| all.iter().all(|&entry| answered(book, &found.ask[entry])));
     (found.sure, found.waits) = std::mem::take(&mut found.sure).into_iter().partition(answered_all);
     Ok(found)
 }
 
-/// Looks at a folder again, directly before it goes: minutes may have passed.
-fn changed(repo: &Repo, book: &Value, item: &Item, seen: &Seen, list: &BTreeMap<String, (String, String)>) -> Result<bool> {
-    let Some(dir) = &item.dir else { return Ok(false) };
-    if !dir.is_dir() {
+/// The same look again, directly before a folder goes: minutes may have passed.
+fn changed(repo: &Repo, book: &Value, item: &Item, list: &List) -> Result<bool> {
+    if !item.dir.as_ref().is_some_and(|dir| dir.is_dir()) {
         return Ok(false);
     }
-    let head = git_fine(repo.caller, &["rev-parse", "-q", "--verify", "HEAD"], dir)?;
-    if crate::repo::decode(&head.stdout).trim() != item.head {
-        return Ok(true);
-    }
-    if state(repo, item)?.0 != seen.held {
-        return Ok(true);
-    }
-    Ok(match &seen.ignored {
-        Some(listed) => unseen(repo, book, item, dir, list)? != *listed,
-        None => false,
-    })
+    let mut now = item.clone();
+    look(repo, book, &mut now, list)?;
+    Ok(now.mark() != item.mark())
 }
 
 /// Removes one by its name, and a ref only while it is where it was. What stays is said.
-fn remove(repo: &Repo, book: &Value, item: &Item, found: &Survey, at: usize) -> Result<Option<String>> {
+fn remove(repo: &Repo, book: &Value, item: &Item, found: &Survey) -> Result<Option<String>> {
     let cwd = base(repo);
+    if changed(repo, book, item, &found.list).unwrap_or(true) {
+        return Ok(Some(format!("{}: something in it changed since the look. Run save and clean again", item.name)));
+    }
     let stash;
     let args: Vec<&str> = match item.kind {
         Kind::Main | Kind::Refs => return Ok(None),
-        Kind::Tree => {
-            if found.seen.get(&at).is_some_and(|seen| changed(repo, book, item, seen, &found.list).unwrap_or(true)) {
-                return Ok(Some(format!("{}: something in it changed since the look. Run save and clean again", item.name)));
+        Kind::Tree => vec!["worktree", "remove", "--force", &item.name],
+        Kind::Rescue => {
+            let dir = item.dir.as_deref().unwrap_or(Path::new(""));
+            let forget = || git_with(repo.caller, &["worktree", "remove", "-f", "-f", &path_text(dir)], &cwd, &[], None);
+            // git may know nothing of it, or not be able to remove it.
+            if !forget()?.status.success() && dir.is_dir() {
+                fs::remove_dir_all(dir)?;
+                forget()?;
             }
-            vec!["worktree", "remove", "--force", &item.name]
+            return Ok(None);
         }
         Kind::Branch => {
             // `update-ref` deletes also what a folder has open.
@@ -286,7 +257,7 @@ fn remove(repo: &Repo, book: &Value, item: &Item, found: &Survey, at: usize) -> 
         }
     };
     let run = git_with(repo.caller, &args, &cwd, &[], None)?;
-    Ok((!run.status.success()).then(|| format!("{}: {}", item.name, crate::repo::short(&crate::repo::decode(&run.stderr), 200))))
+    Ok((!run.status.success()).then(|| format!("{}: {}", item.name, short(&decode(&run.stderr), 200))))
 }
 
 /// The copies' folder, once no copy of git's is left in it: builds and what workers tried out.
@@ -298,7 +269,7 @@ fn caches(repo: &Repo) -> Result<Option<String>> {
     if used || broken || !repo.slots.is_dir() || repo.here.starts_with(&repo.slots) {
         return Ok(None);
     }
-    let bytes = items::weight(&repo.slots);
+    let bytes = items::weigh(&repo.slots).0;
     fs::remove_dir_all(&repo.slots)?;
     Ok(Some(format!("{} ({})", path_text(&repo.slots), size(bytes))))
 }
@@ -338,7 +309,7 @@ pub fn clean(repo: &Repo, args: &Args, names: &[String]) -> Result<()> {
     if !inv.refused.is_empty() {
         return stop(format!("Nothing was removed. First settle:\n  {}", inv.refused.join("\n  ")));
     }
-    let found = survey(repo, &book, inv, !origin.private && !book["wrapup"].is("shown"))?;
+    let found = survey(repo, &book, inv)?;
     let listed = &book["wrapup"]["asked"];
     let key = |entry: &Entry| format!("{} {}", entry.group, entry.name);
     // A yes is only for what the list named, as it was then.
@@ -360,7 +331,7 @@ pub fn clean(repo: &Repo, args: &Args, names: &[String]) -> Result<()> {
         _ => 2,
     });
     let (mut removed, mut refused, mut gone) = (Vec::new(), found.stays.clone(), Vec::new());
-    refused.extend(found.unproven.clone());
+    refused.extend(found.unproven.iter().cloned());
     if args.yes.is_some() {
         refused.extend(may_not.iter().map(|&at| format!("{}: what would go with it is not answered", found.items[at].name)));
     }
@@ -371,7 +342,7 @@ pub fn clean(repo: &Repo, args: &Args, names: &[String]) -> Result<()> {
     }
     for at in going {
         let item = &found.items[at];
-        match remove(repo, &book, item, &found, at)? {
+        match remove(repo, &book, item, &found)? {
             Some(why) => refused.push(why),
             None => {
                 removed.push(if item.kind == Kind::Stash { format!("stash {}", &item.head[..10]) } else { item.name.clone() });
@@ -407,7 +378,8 @@ pub fn clean(repo: &Repo, args: &Args, names: &[String]) -> Result<()> {
             wrapup["yes"] = words.clone().into();
         }
         if upload {
-            wrapup["shown"] = true.into();
+            let all: BTreeSet<String> = ["shown", "waiting"].iter().flat_map(|key| wrapup.strs(key)).map(str::to_string).collect();
+            wrapup["shown"] = json!(all);
         }
         Ok(())
     })?;

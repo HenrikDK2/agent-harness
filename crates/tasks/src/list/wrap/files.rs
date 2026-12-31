@@ -196,13 +196,16 @@ pub fn under(name: &str, path: &Path, found: &mut Vec<(String, PathBuf)>, empty:
         found.push((name.to_string(), path.to_path_buf()));
         return;
     }
+    // A repository of its own: none of it is taken. (`files/`: the project itself.)
+    if name != "files/" && path.join(".git").symlink_metadata().is_ok() {
+        repos.push(path.to_path_buf());
+        return;
+    }
     let Ok(entries) = fs::read_dir(path) else { return };
     let mut none = true;
     for entry in entries.flatten() {
         none = false;
-        if entry.file_name() == ".git" {
-            repos.push(path.to_path_buf());
-        } else {
+        if entry.file_name() != ".git" {
             under(&format!("{name}/{}", text(Path::new(&entry.file_name()))), &entry.path(), found, empty, repos);
         }
     }

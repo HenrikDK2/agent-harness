@@ -9,7 +9,7 @@ use super::items::{self, inventory, Remote};
 use super::save::{named_files, settings_saved, still_has};
 use super::{ancestor, base, clean, folder, ours, path_text, sha, take, LIST};
 use crate::checks::{self, TIMED_OUT};
-use crate::repo::{git, os, quote, short, Fields, Repo};
+use crate::repo::{git, git_fine, os, quote, short, Fields, Repo, CONFIG};
 use crate::workflows::kind;
 use crate::{stop, Result};
 
@@ -77,6 +77,10 @@ fn clone_of(repo: &Repo, book: &Value, remote: &Remote, url: &str, at: &Path) ->
     let mut wrong = Vec::new();
     let from = folder(repo, url).map_or_else(|| url.to_string(), |path| path_text(&path));
     git(repo.caller, &["clone", "-q", &from, &path_text(at)], &base(repo))?;
+    if !git_fine(repo.caller, &["rev-parse", "-q", "--verify", "HEAD"], at)?.status.success() {
+        let main = &repo.main;
+        return Ok((vec![format!("origin's default branch is not {main}, so a plain clone checks nothing out. Set it there (on the host, or in a folder: git symbolic-ref HEAD refs/heads/{main}), then prove again")], String::new()));
+    }
     let caller = repo.caller.in_folder(at)?;
     let clone = Repo::open(&caller)?;
     let _ = fs::remove_dir_all(&clone.slots); // Of a proof that was killed.
@@ -84,7 +88,7 @@ fn clone_of(repo: &Repo, book: &Value, remote: &Remote, url: &str, at: &Path) ->
     if !take::take_over(&clone, false)? {
         return Ok((vec!["a clone finds no saved list on origin".into()], String::new()));
     }
-    let tags = |folder: &Path| git(repo.caller, &["for-each-ref", "--format=%(refname:short) %(objectname)", "refs/tags"], folder);
+    let tags = |folder: &Path| git(repo.caller, &["for-each-ref", "--format=%(refname:lstrip=2) %(objectname)", "refs/tags"], folder);
     let there = tags(at)?;
     let missing: Vec<String> = tags(&base(repo))?.lines().filter(|line| !there.lines().any(|other| other == *line)).filter_map(|line| line.split(' ').next()).map(str::to_string).collect();
     if !missing.is_empty() {
@@ -140,15 +144,19 @@ pub fn proof(repo: &Repo) -> Result<()> {
     if !faults.is_empty() {
         wrong.push(format!("known faults are not fixed: tasks {}", faults.join(", ")));
     }
-    if !settings_saved(repo)? {
-        wrong.push(format!("{} is not committed, so a clone has no settings", crate::repo::CONFIG));
-    }
     // Looked at afresh, after the build: minutes have passed, here and on origin.
     let inv = inventory(repo, &book, &found.url)?;
     if inv.refused.is_empty() {
         wrong.extend(gone(repo, &book, &inv.remote)?);
-        let survey = clean::survey(repo, &book, inv, !found.private && !book["wrapup"].is("shown"))?;
+        let holds_settings = inv.remote.list.contains_key(&format!("files/{CONFIG}"));
+        let survey = clean::survey(repo, &book, inv)?;
         wrong.extend(survey.unproven.clone());
+        if !settings_saved(repo)? && !holds_settings {
+            wrong.push(format!("{CONFIG} is not committed and not in origin's list, so a clone has no settings"));
+        }
+        if !book["wrapup"].strs("waiting").is_empty() {
+            wrong.push("what waits for the user's yes is not on origin yet: agent task wrap-up save".into());
+        }
         if !survey.sure.is_empty() {
             wrong.push("agent task wrap-up clean has not removed all yet".into());
         }

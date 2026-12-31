@@ -1,8 +1,10 @@
 """`agent task wrap-up` against losing, leaking or saying ready too early: one test for each fault that a review found."""
 
+import json
 import os
 import unittest
 
+from task_case import AGENT
 from test_task_wrap import YES, WrapCase
 
 TOKEN = "ghp_" + "a1B2" * 9
@@ -394,6 +396,325 @@ class ReviewTests(WrapCase):
         self.assertEqual(self.heads()[first], theirs[first])
         self.assertEqual(self.heads()["unfinished/list"], theirs["unfinished/list"])
 
+
+class SecondReviewTests(WrapCase):
+    """A second reviewer's claims, by their numbers."""
+
+    ready, commit, ignore, through, cloned, listed, submodule, public = (ReviewTests.ready, ReviewTests.commit, ReviewTests.ignore, ReviewTests.through,
+                                                                        ReviewTests.cloned, ReviewTests.listed, ReviewTests.submodule, ReviewTests.public)
+
+    def tree(self, name="its tree", branch="feature"):
+        tree = self.repo.parent / name
+        self.git("worktree", "add", "-q", "-b", branch, str(tree))
+        return tree
+
+    def landed(self):
+        """A task done and landed; returns the copy, which still holds the task's own commit."""
+        self.task("add", "Paint the door")
+        slot = self.begin(1, "w1")
+        self.write("door.txt", "a door\n", slot)
+        self.task("done", "1", "Painted it", cwd=slot, who="w1")
+        return slot
+
+    def test_01_work_that_main_took_and_took_back_is_not_done(self):
+        slot = self.landed()
+        work = self.git("rev-parse", "HEAD", cwd=slot).strip()
+        self.git("revert", "--no-edit", "HEAD")
+        self.git("push", "-q", "origin", "main")
+        self.ready()
+        self.wrap("save")
+        # Only the harness's copy holds it: the user is asked.
+        said = self.wrap("clean")
+        self.assertIn(str(slot), said.split("Ask the user")[1])
+        self.assertTrue(slot.exists())
+        # The task's own branch holds it: it is saved.
+        self.git("branch", "agent-work/1", work)
+        self.wrap("save")
+        self.assertIn("a door", self.git("log", "--all", "--format=", "-p", "--not", "main", "--", "door.txt", cwd=self.origin))
+
+    def test_02_the_list_of_another_clone_is_never_overwritten(self):
+        early = self.repo.parent / "early"
+        self.git("clone", "-q", str(self.origin), str(early))
+        self.task("init", cwd=early)
+        self.call([AGENT, "task", "add", "Fix the roof", "--as", "fix"], early, None, 0)
+        self.task("add", "Paint the door")
+        self.ready()
+        self.wrap("save")
+        self.wrap("wrap it all up", cwd=early)
+        self.assertIn("another clone", self.wrap("save", cwd=early, code=1))
+        self.assertIn("Paint the door", self.shown("unfinished/list", "tasks.json"))
+        # One that took the list over knows it, and after its save the first one is behind.
+        later = self.cloned("later")
+        self.call([AGENT, "task", "add", "Mend the step", "--as", "fix"], later, None, 0)
+        self.wrap("wrap it all up", cwd=later)
+        self.wrap("save", cwd=later)
+        self.assertIn("another clone", self.wrap("save", code=1))
+        self.assertIn("Mend the step", self.shown("unfinished/list", "tasks.json"))
+
+    def test_03_an_ignored_file_made_between_the_list_and_the_yes_stays(self):
+        self.ignore("*.local")
+        tree = self.tree()
+        self.ready()
+        self.wrap("save")
+        self.wrap("clean")
+        self.write("late.local", "only here\n", tree)
+        self.wrap("clean", *YES)
+        self.assertTrue((tree / "late.local").exists())
+        self.assertIn("NOT ready", self.wrap("proof"))
+
+    def test_04_a_secret_written_right_before_a_removal_stays(self):
+        slot = self.landed()
+        tree = self.tree()
+        self.ready()
+        self.wrap("save")
+        self.env["AGENT_TEST_BEFORE_REMOVE"] = f"printf '{TOKEN}' > '{slot}/token.txt'"
+        self.wrap("clean")
+        self.assertTrue((slot / "token.txt").exists())
+        self.env["AGENT_TEST_BEFORE_REMOVE"] = f"printf '{TOKEN}' > '{tree}/token.txt'"
+        self.wrap("clean", *YES)
+        self.assertTrue((tree / "token.txt").exists())
+
+    def test_05_the_worktree_one_stands_in_is_looked_at_too(self):
+        self.ignore("*.local")
+        tree = self.tree()
+        self.ready()
+        self.wrap("save")
+        self.wrap("clean", cwd=tree)
+        self.wrap("clean", *YES, cwd=tree)
+        self.write("late.local", "only here\n", tree)
+        self.assertIn("late.local", self.wrap("proof", cwd=tree).split("NOT ready")[1])
+        (tree / "late.local").unlink()
+        self.write("a.txt", "written later\n", tree)
+        self.assertIn("NOT ready", self.wrap("proof", cwd=tree))
+
+    def test_06_a_secret_made_in_the_main_checkout_after_the_save_is_said(self):
+        self.ready()
+        self.assertIn("READY.", self.through())
+        self.ready()
+        self.wrap("save")
+        self.wrap("clean")
+        self.write("key.pem", KEY)
+        said = self.wrap("proof")
+        self.assertIn("NOT ready", said)
+        self.assertIn("key.pem", said)
+        said = self.wrap("clean")
+        self.assertIn("key.pem", said)
+        self.wrap("clean", *YES)
+        self.assertIn("READY.", self.wrap("proof"))
+
+    def test_07_a_save_that_was_killed_after_its_push_is_made_good(self):
+        self.task("add", "Paint the door")
+        self.half_done()
+        self.ready()
+        self.wrap("save")
+        # As a kill between the pushes and the writing of the list leaves it.
+        self.git("update-ref", "-d", "refs/heads/unfinished/list", cwd=self.origin)
+        self.book(lambda book: [book.pop(key) for key in ("saved", "tips")])
+        self.wrap("save")
+        self.assertIn("unfinished/1", json.dumps(json.loads(self.shown("unfinished/list", "tasks.json"))["saved"]))
+        again = self.cloned()
+        # And where the list on origin is from before the push.
+        file = again / ".git/agent/tasks.json"
+        book = json.loads(file.read_text())
+        del book["saved"]
+        file.write_text(json.dumps(book))
+        self.task("start", "1", "--why", "go on", cwd=again, who="w2")
+        slot = next((self.repo.parent / "cache/agent-harness").glob("again-*/1"))
+        self.assertEqual((slot / "door.txt").read_text(), "half a door\n")
+
+    def test_08_what_a_submodule_that_is_not_checked_out_holds_is_refused(self):
+        part = self.submodule()
+        self.git("push", "-q", "origin", "main")
+        was = self.git("rev-parse", "HEAD", cwd=part).strip()
+        kept = f"--git-dir={self.repo}/.git/modules/part"
+        self.ready()
+        for case in ("detached", "tag", "annotated", "stash"):
+            self.git("-c", "protocol.file.allow=always", "submodule", "update", "-q", "--init")
+            if case == "stash":
+                self.write("m.txt", "stashed\n", part)
+                self.git("stash", cwd=part)
+            elif case == "annotated":
+                self.git("tag", "-a", "t2", "-m", "only here", cwd=part)
+            else:
+                self.git("checkout", "-q", "--detach", cwd=part)
+                self.write("m.txt", "only here\n", part)
+                self.git("commit", "-qam", "only here", cwd=part)
+                if case == "tag":
+                    self.git("tag", "t1", cwd=part)
+                    self.git("checkout", "-q", "--detach", was, cwd=part)
+            self.git("submodule", "deinit", "-q", "-f", "part")
+            self.assertIn("modules/part", self.wrap("save", code=1), case)
+            self.git(kept, "--work-tree=.", "update-ref", "--no-deref", "HEAD", was)
+            for ref in ("refs/stash", "refs/tags/t1", "refs/tags/t2"):
+                self.git(kept, "--work-tree=.", "update-ref", "-d", ref)
+            self.wrap("save")
+
+    def test_09_a_folder_that_was_set_aside_as_broken_is_said(self):
+        self.landed()
+        kept = self.env_cache() / "1-broken-123"
+        self.write("only copy.txt", "kept\n", kept)
+        self.write(".git", "gitdir: /nowhere\n", kept)
+        self.ready()
+        self.wrap("save")
+        said = self.wrap("clean")
+        self.assertIn(str(kept), said.split("Ask the user")[1])
+        self.assertTrue(kept.exists())
+        self.assertIn("NOT ready", self.wrap("proof"))
+        self.wrap("clean", *YES)
+        self.assertFalse(kept.exists())
+        self.assertIn("READY.", self.wrap("proof"))
+
+    def test_10_a_branch_and_a_tag_of_one_name(self):
+        side = self.git("commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "beside").strip()
+        self.git("branch", "v1", side)
+        self.git("tag", "-a", "v1", "-m", "the release")
+        self.ready()
+        self.assertIn("READY.", self.through())
+        again = self.cloned()
+        self.assertEqual(self.git("for-each-ref", "--format=%(refname) %(objecttype)", "refs/tags", cwd=again), "refs/tags/v1 tag\n")
+
+    def test_10_a_tag_on_a_tag(self):
+        self.git("tag", "-a", "inner", "-m", "inner words")
+        self.git("tag", "-a", "outer", "-m", "outer words", "inner")
+        self.git("tag", "-d", "inner")
+        self.ready()
+        self.assertIn("READY.", self.through())
+        again = self.cloned()
+        inner = self.git("cat-file", "-p", "outer", cwd=again).split()[1]
+        self.assertIn("inner words", self.git("cat-file", "-p", inner, cwd=again))
+
+    def test_11_a_yes_for_a_public_origin_is_for_what_was_shown(self):
+        self.task("add", "Paint the door")
+        self.half_done()
+        self.public()
+        # A proof clones outside the project: the address is rewritten for it too.
+        self.git("config", "--global", f"url.{self.origin}.insteadOf", "ssh://git@127.0.0.1:1/o/r")
+        self.wrap("save")
+        self.wrap("clean")
+        self.wrap("clean", *YES)
+        self.wrap("save")
+        self.assertIn("unfinished/list", self.heads())
+        shown = self.heads()
+        self.git("branch", "later", self.git("commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "a later try").strip())
+        self.task("add", "Hide the client name")
+        self.wrap("save")
+        self.assertEqual(self.heads(), shown)
+        self.assertNotIn("client", self.shown("unfinished/list", "tasks.json"))
+        self.assertIn("goes up only with the user's yes", self.wrap("clean"))
+        self.assertIn("NOT ready", self.wrap("proof"))
+        self.wrap("clean", *YES)
+        self.wrap("save")
+        self.assertEqual(len(self.heads()), len(shown) + 1)
+        self.assertIn("client", self.shown("unfinished/list", "tasks.json"))
+
+    def test_12_an_origin_inside_the_project_by_another_address(self):
+        self.ignore("vault.git/")
+        self.git("init", "-q", "--bare", "-b", "main", str(self.repo / "vault.git"))
+        self.git("remote", "set-url", "origin", f"file://localhost{self.repo / 'vault.git'}")
+        self.git("push", "-q", "origin", "main")
+        self.wrap("wrap it all up", "--mine", "mine")
+        self.assertIn("inside", self.wrap("save", code=1))
+
+    def test_13_content_of_git_lfs_that_is_only_here(self):
+        sum = "ab" * 32
+        pointer = f"version https://git-lfs.github.com/spec/v1\noid sha256:{sum}\nsize 5\n"
+        self.git("checkout", "-q", "-b", "art")
+        self.write(".gitattributes", "*.bin filter=lfs -text\n")
+        self.git("add", ".gitattributes")
+        self.commit("model.bin", pointer)
+        self.git("push", "-q", "origin", "art")
+        self.git("checkout", "-q", "main")
+        self.write(f".git/lfs/objects/ab/ab/{sum}", "large")
+        self.ready()
+        self.assertIn("LFS", self.wrap("save", code=1))
+        self.git("push", "-q", "origin", "--delete", "art")
+        self.git("branch", "-D", "art")
+        self.write(".git/info/attributes", "*.bin filter=lfs -text\n")
+        self.commit("model.bin", pointer)
+        self.git("push", "-q", "origin", "main")
+        self.assertIn("LFS", self.wrap("save", code=1))
+        self.write(f"lfs/objects/ab/ab/{sum}", "large", self.origin)
+        self.wrap("save")
+
+    def test_14_very_many_refs_on_origin(self):
+        head = self.git("rev-parse", "HEAD").strip()
+        (self.origin / "packed-refs").write_text("# pack-refs with: peeled fully-peeled sorted \n" + "".join(f"{head} refs/tags/n{number:05}\n" for number in range(55000)))
+        self.commit("a.txt", "two\n")
+        self.git("reset", "-q", "--hard", "HEAD~1")
+        self.ready()
+        self.wrap("save")
+        self.assertIn("only the reflog knows", self.wrap("clean"))
+
+    def test_15_a_same_size_change_of_an_ignored_file_after_the_answer(self):
+        self.ignore("*.local")
+        tree = self.tree()
+        self.write("data.local", "aaaa\n", tree)
+        self.ready()
+        self.wrap("save")
+        self.wrap("clean")
+        self.write("data.local", "bbbb\n", tree)
+        self.wrap("clean", *YES)
+        self.assertTrue((tree / "data.local").exists())
+
+    def test_15_what_a_repository_inside_a_given_folder_holds_is_not_uploaded(self):
+        self.ignore("kept/")
+        self.write("kept/notes.txt", "ours\n")
+        self.git("init", "-q", "-b", "main", str(self.repo / "kept/other"))
+        self.write("kept/other/theirs.txt", "not ours to upload\n")
+        self.ready()
+        said = self.wrap("save", "kept")
+        self.assertIn("a repository of its own", said)
+        self.assertIn("files/kept/notes.txt", self.listed())
+        self.assertNotIn("theirs.txt", self.listed())
+
+    def test_16_a_push_address_that_git_rewrites(self):
+        other = self.repo.parent / "same.git"
+        other.symlink_to(self.origin)
+        self.git("config", f"url.{other}.pushInsteadOf", str(self.origin))
+        self.task("add", "Paint the door")
+        self.half_done()
+        self.ready()
+        self.wrap("save")
+        self.assertIn("unfinished/list", self.heads())
+
+    def test_16_a_key_file_that_origin_has_already(self):
+        self.git("branch", "side")
+        self.commit("cert.pem", KEY)
+        self.commit(".env.test", "A=1\n")
+        self.git("push", "-q", "origin", "main")
+        self.git("checkout", "-q", "side")
+        self.commit("s.txt", "side\n")
+        self.git("checkout", "-q", "main")
+        self.git("merge", "-q", "--no-edit", "side")
+        self.ready()
+        self.wrap("save")
+        self.assertEqual(self.heads()["main"], self.git("rev-parse", "main").strip())
+
+    def test_16_settings_that_git_is_told_to_leave_out(self):
+        self.git("rm", "-q", "--cached", ".agent.toml")
+        self.write(".git/info/exclude", ".agent.toml\n")
+        self.git("commit", "-qm", "settings stay out")
+        self.git("push", "-q", "origin", "main")
+        self.task("add", "Paint the door")
+        self.half_done()
+        self.ready()
+        self.task("drop", "1", "not wanted")
+        said = self.through()
+        self.assertIn("READY.", said)
+        again = self.cloned()
+        self.assertEqual((again / ".agent.toml").read_text(), (self.repo / ".agent.toml").read_text())
+
+    def test_16_a_main_branch_of_another_name(self):
+        self.git("branch", "-M", "trunk")
+        self.git("push", "-q", "origin", "trunk")
+        self.git("symbolic-ref", "HEAD", "refs/heads/trunk", cwd=self.origin)
+        self.git("update-ref", "-d", "refs/heads/main", cwd=self.origin)
+        self.ready()
+        self.assertIn("READY.", self.through())
+        # Where origin's default is a branch that is not there, a clone checks nothing out.
+        self.git("symbolic-ref", "HEAD", "refs/heads/main", cwd=self.origin)
+        self.ready()
+        self.assertIn("default branch", self.through().split("NOT ready")[1])
 
 if __name__ == "__main__":
     unittest.main()

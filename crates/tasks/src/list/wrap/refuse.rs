@@ -6,10 +6,10 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::files::{blobs, holds_large, secret_text};
+use super::files::{holds_large, secret_text, under};
 use super::items::{Item, Kind};
-use super::{base, folder, save, sha, talk_in, tree};
-use crate::repo::{decode, git, git_fine, os, text, Repo};
+use super::{base, folder, save, talk_in};
+use crate::repo::{decode, git, git_fine, git_with, os, text, Repo};
 use crate::Result;
 
 pub fn all(repo: &Repo, book: &Value, items: &[Item], url: &str) -> Result<Vec<String>> {
@@ -20,7 +20,10 @@ pub fn all(repo: &Repo, book: &Value, items: &[Item], url: &str) -> Result<Vec<S
     // Where it goes is what was looked at, and is not lost with the folder.
     let urls = |push: &[&str]| git(repo.caller, &[&["remote", "get-url", "--all"][..], push, &["origin"]].concat(), &cwd);
     let (from, to) = (urls(&[])?, urls(&["--push"])?);
-    if to.lines().count() != 1 || Some(to.as_str()) != from.lines().next() {
+    // git's own rewriting (pushInsteadOf) names the same place another way; an address set for pushing may not.
+    let set = |key: &str| -> Result<String> { Ok(decode(&git_fine(repo.caller, &["config", "--get-all", key], &cwd)?.stdout).trim().to_string()) };
+    let other = set("remote.origin.pushurl")?;
+    if to.lines().count() != 1 || from.lines().count() != 1 || !other.is_empty() && other != set("remote.origin.url")? {
         found.push(format!("origin: its push address is another than the one looked at, or there are several ({}). Keep one: git config --unset-all remote.origin.pushurl", to.replace('\n', ", ")));
     }
     if let Some(path) = folder(repo, url).and_then(|path| path.canonicalize().ok()) {
@@ -62,11 +65,12 @@ pub fn all(repo: &Repo, book: &Value, items: &[Item], url: &str) -> Result<Vec<S
     let mut kept = vec![repo.home.parent().unwrap_or(&repo.home).join("modules")];
     while let Some(dir) = kept.pop() {
         if dir.join("HEAD").is_file() {
+            // As a folder of its own: the one it was checked out in may be gone.
             let at = format!("--git-dir={}", text(&dir));
-            let only = git_fine(repo.caller, &[&at, "log", "-1", "--format=%h", "--branches", "--not", "--remotes"], &cwd)?;
-            if !only.stdout.is_empty() {
-                found.push(format!("{}: a submodule's repository with commits that its origin lacks. Push them there", dir.display()));
+            if let Some(why) = lacks(repo, &[&at, "--work-tree=."], &dir)? {
+                found.push(format!("{}: a submodule's repository with {why}. Push it from there", dir.display()));
             }
+            kept.push(dir.join("modules"));
         } else {
             kept.extend(fs::read_dir(&dir).into_iter().flatten().flatten().map(|entry| entry.path()).filter(|path| path.is_dir()));
         }
@@ -83,7 +87,7 @@ pub fn all(repo: &Repo, book: &Value, items: &[Item], url: &str) -> Result<Vec<S
             found.push(format!("{name}: its message looks like a secret. Make the tag again without it"));
         }
     }
-    large(repo, &folders, url, &mut found)?;
+    large(repo, url, &mut found)?;
     let list = format!("{} {}", save::listed(book), book["wrapup"]["from"]);
     if secret_text(list.as_bytes()) {
         found.push("the task list: it holds what looks like a secret, and the list goes to origin. Take it out of .git/agent/tasks.json".into());
@@ -122,7 +126,30 @@ fn hidden(repo: &Repo, dir: &Path, name: &str, modules: &mut Vec<String>, found:
     Ok(())
 }
 
-/// What a repository inside has that its own origin lacks.
+/// What a repository has, checked out or not, that its own origin lacks. `at`: tells git which one.
+fn lacks(repo: &Repo, at: &[&str], dir: &Path) -> Result<Option<&'static str>> {
+    let run = |args: &[&str]| git(repo.caller, &[at, args].concat(), dir);
+    if git_fine(repo.caller, &[at, &["rev-parse", "-q", "--verify", "refs/stash"]].concat(), dir)?.status.success() {
+        return Ok(Some("a stash"));
+    }
+    let fetched = talk_in(repo, &[at, &["fetch", "-q", "--no-tags", "--no-prune", "origin"]].concat(), dir)?;
+    let asked = talk_in(repo, &[at, &["ls-remote", "--heads", "--tags", "origin"]].concat(), dir)?;
+    if !fetched.status.success() || !asked.status.success() {
+        return Ok(Some("no origin that can be asked"));
+    }
+    let said = decode(&asked.stdout);
+    // On its input: there may be more of them than a command can hold.
+    let had: String = said.lines().filter_map(|line| line.split_once('\t')).map(|(commit, _)| format!("^{commit}\n")).collect();
+    let only = git_with(repo.caller, &[at, &["rev-list", "--max-count=1", "--ignore-missing", "--stdin", "HEAD", "--branches", "--tags"]].concat(), dir, &[], Some(had.as_bytes()))?;
+    if !only.status.success() || !only.stdout.is_empty() {
+        return Ok(Some("commits that its origin lacks"));
+    }
+    let there: BTreeSet<&str> = said.lines().collect();
+    let tags = run(&["for-each-ref", "--format=%(objectname)%09%(refname)", "refs/tags"])?;
+    Ok(tags.lines().any(|tag| !there.contains(tag)).then_some("a tag that its origin lacks"))
+}
+
+/// What a repository inside has that is not on its own origin.
 fn module(repo: &Repo, dir: &Path) -> Result<Option<&'static str>> {
     if !dir.join(".git").exists() {
         return Ok(None);
@@ -130,19 +157,8 @@ fn module(repo: &Repo, dir: &Path) -> Result<Option<&'static str>> {
     if !git(repo.caller, &["status", "--porcelain"], dir)?.is_empty() {
         return Ok(Some("changes that are not committed"));
     }
-    if !git(repo.caller, &["stash", "list"], dir)?.is_empty() {
-        return Ok(Some("a stash"));
-    }
-    let fetched = talk_in(repo, &["fetch", "-q", "--no-tags", "--no-prune", "origin"], dir)?;
-    let asked = talk_in(repo, &["ls-remote", "--heads", "--tags", "origin"], dir)?;
-    if !fetched.status.success() || !asked.status.success() {
-        return Ok(Some("no origin that can be asked"));
-    }
-    let said = decode(&asked.stdout);
-    let there: Vec<&str> = said.lines().filter_map(|line| line.split_once('\t')).map(|(at, _)| at).collect();
-    let only = [&["rev-list", "--max-count=1", "--ignore-missing", "HEAD", "--branches", "--tags", "--not"][..], &there].concat();
-    if !git(repo.caller, &only, dir)?.is_empty() {
-        return Ok(Some("commits that its origin lacks"));
+    if let Some(why) = lacks(repo, &[], dir)? {
+        return Ok(Some(why));
     }
     let listed = git(repo.caller, &["ls-files", "-s", "-z"], dir)?;
     for (_, path) in listed.split('\0').filter_map(|line| line.split_once('\t')).filter(|(about, _)| about.starts_with("160000")) {
@@ -153,35 +169,15 @@ fn module(repo: &Repo, dir: &Path) -> Result<Option<&'static str>> {
     Ok(None)
 }
 
-/// Pointers of git LFS, where what they stand for is not shown to be on origin.
-fn large(repo: &Repo, folders: &[&Item], url: &str, found: &mut Vec<String>) -> Result<()> {
-    let cwd = base(repo);
-    let mut trees = BTreeSet::new();
-    for head in folders.iter().map(|item| item.head.clone()).chain([format!("refs/heads/{}", repo.main)]) {
-        if sha(repo, &head)?.is_some() {
-            trees.insert(tree(repo, &head)?);
-        }
-    }
-    let trees: Vec<&str> = trees.iter().map(String::as_str).collect();
-    let uses = git_fine(repo.caller, &[&["grep", "-q", "filter=lfs"][..], &trees, &["--", ":(glob)**/.gitattributes"]].concat(), &cwd)?;
-    if trees.is_empty() || !uses.status.success() {
-        return Ok(());
-    }
-    let mut small = Vec::new();
-    for tree in &trees {
-        let listed = git(repo.caller, &["ls-tree", "-r", "-l", "-z", "--full-tree", tree], &cwd)?;
-        for (about, path) in listed.split('\0').filter_map(|line| line.split_once('\t')) {
-            let words: Vec<&str> = about.split_whitespace().collect();
-            if let [_, "blob", sum, bytes] = words[..] {
-                if bytes.parse::<u64>().is_ok_and(|bytes| bytes < 1024) {
-                    small.push((sum.to_string(), path.to_string()));
-                }
-            }
-        }
-    }
-    let read = blobs(repo, &small.iter().map(|(sum, _)| sum.as_str()).collect::<Vec<_>>())?;
+/// Content of git LFS that is here, and that origin does not show: whatever names it, a branch or a rule of this clone.
+fn large(repo: &Repo, url: &str, found: &mut Vec<String>) -> Result<()> {
+    let set = git_fine(repo.caller, &["config", "--get", "lfs.storage"], &base(repo))?;
+    let set = decode(&set.stdout);
+    let store = repo.home.parent().unwrap_or(&repo.home).join(os(if set.trim().is_empty() { "lfs" } else { set.trim() })).join("objects");
     let origin = folder(repo, url);
-    let lost: BTreeSet<&str> = small.iter().filter(|(sum, _)| read.get(sum).and_then(|blob| blob.large.as_ref()).is_some_and(|large| !holds_large(origin.as_deref(), large))).map(|(_, path)| path.as_str()).collect();
+    let (mut files, mut empty, mut repos) = (Vec::new(), Vec::new(), Vec::new());
+    under("objects", &store, &mut files, &mut empty, &mut repos);
+    let lost: Vec<&str> = files.iter().filter_map(|(name, _)| name.rsplit('/').next()).filter(|sum| sum.len() == 64 && !holds_large(origin.as_deref(), sum)).collect();
     if let Some(first) = lost.first() {
         let how = if origin.is_some() { "git lfs push origin --all" } else { "wrap-up cannot look into a hosted origin: upload them (git lfs push origin --all), check there that they are, then delete the folder yourself; wrap-up will not call it ready" };
         found.push(format!("{} files of git LFS ({first}): origin does not show their content. {how}", lost.len()));
