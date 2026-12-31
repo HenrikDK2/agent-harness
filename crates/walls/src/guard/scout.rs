@@ -3,7 +3,7 @@
 //! context. The rules said so all along, and hardly any agent did it.
 
 use super::project::{caches, real, sha1};
-use super::{deny, home, join, models, translate, Call};
+use super::{codex_web, deny, home, join, models, translate, Call};
 use crate::json::{self, Value};
 use crate::room::NOTES;
 use agent_base::provider::{Provider, SCOUT, SCOUT_ROUNDS, WRITTEN};
@@ -165,7 +165,7 @@ pub(super) fn held(input: &[u8]) -> Option<i32> {
 pub(super) fn sent(input: &[u8]) -> Option<i32> {
     let holds = |each: &&str| memchr::memmem::find(input, each.as_bytes()).is_some();
     let commands = [" files", " find", " outline", " read", "git "];
-    if !LOOKS.iter().any(|each| holds(&each)) && !ENDS.iter().any(|each| holds(&each)) && !commands.iter().any(|each| holds(&each)) {
+    if !LOOKS.iter().chain(&codex_web::QUOTED).any(|each| holds(&each)) && !ENDS.iter().any(|each| holds(&each)) && !commands.iter().any(|each| holds(&each)) {
         return None;
     }
     let said = json::parse(input).filter(|said| matches!(said, Value::Obj(_)))?;

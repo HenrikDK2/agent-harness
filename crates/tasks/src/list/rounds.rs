@@ -1,5 +1,6 @@
 //! `agent usage rounds`: from the sessions of the last 14 days of all apps, how many calls of a model went on one lookup
-//! each, one after another, and so how many the word about them (`guard/batch.rs`) can save. It only reads.
+//! each, one after another, and so how many the word about them (`guard/batch.rs`) can save. And how many calls of Codex's
+//! web tool its hook has seen. It only reads.
 
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader};
@@ -175,5 +176,8 @@ pub fn report(caller: &Caller) -> Vec<String> {
             lines.push(format!("  told after {threshold}: {} stretches, {} rounds less, about {} million tokens not read again", sum.told[at], sum.saved[at], sum.saved[at] * context / 1_000_000));
         }
     }
+    let cache = caller.var_os("XDG_CACHE_HOME").filter(|folder| !folder.is_empty()).map_or_else(|| caller.home().join(".cache"), Into::into);
+    let seen = fs::metadata(cache.join(agent_walls::room::NOTES).join("web-seen-codex")).map_or(0, |about| about.len());
+    lines.push(format!("Calls of Codex's web tool that its hook has seen: {seen}"));
     lines
 }

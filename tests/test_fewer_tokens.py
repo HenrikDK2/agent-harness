@@ -1,4 +1,5 @@
-"""Fewer tokens in every session: lookups that come one by one, and what is told after a conversation was shortened."""
+"""Fewer tokens in every session: lookups that come one by one, what is told after a conversation was shortened, and
+Codex's web tool under the scout rule."""
 import json
 import os
 import subprocess
@@ -63,6 +64,36 @@ class Lookups(unittest.TestCase):
                 self.assertEqual([self.heard(app, f"agent find {word}", later=False) for word in "abc"], [False] * 3)
                 self.heard(app, "true")
                 self.assertEqual([self.heard(app, command) for command in ("agent files src", "agent find a", "agent outline a.rs", "agent read a.rs:1-9")], [False] * 4)
+
+
+class Web(unittest.TestCase):
+    setUp, write, guard, later = Each.setUp, Each.write, Each.guard, Each.later
+    TOOLS = {"Claude": ("WebSearch", {"query": "q"}), "Codex": ("webrun", {"search_query": [{"q": "a"}, {"q": "b"}], "response_length": "short"}), "Google": ("search_web", {"query": "q"})}
+
+    def searches(self, app, times, tool=None, **more):
+        name, given = self.TOOLS[app]
+        out = []
+        for _ in range(times):
+            self.later()
+            out.append("scout" in self.guard(app, tool or name, given, **more))
+        return out
+
+    def test_a_search_is_a_round_of_looking(self):
+        for app in PROVIDERS:
+            with self.subTest(app=app):
+                for note in (self.home / "cache").rglob("looks/*"):
+                    note.unlink()
+                self.assertEqual(self.searches(app, 7), [False] * 6 + [True])
+
+    def test_each_name_of_codex_and_who_may_search(self):
+        for tool in ("web__run", "web.run"):
+            for note in (self.home / "cache").rglob("looks/*"):
+                note.unlink()
+            self.assertEqual(self.searches("Codex", 7, tool=tool), [False] * 6 + [True])
+        self.assertEqual(self.searches("Codex", 9, agent="scout"), [False] * 9)
+        self.assertEqual(self.searches("Codex", 9, agent="worker"), [False] * 9)
+        seen = subprocess.run([AGENT, "usage", "rounds"], env=self.env, cwd=self.home, capture_output=True, text=True, timeout=30).stdout
+        self.assertIn("Codex's web tool that its hook has seen: 32", seen)
 
 
 class Shortened(TaskCase):

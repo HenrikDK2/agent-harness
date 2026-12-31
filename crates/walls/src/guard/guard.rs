@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 
 mod again;
 pub mod batch;
+mod codex_web;
 mod left_out;
 mod models;
 mod project;
@@ -74,6 +75,7 @@ pub fn run() -> i32 {
     if let Some(told) = again::started(&input).or_else(|| invocation(&input)) {
         return told;
     }
+    codex_web::count(&input);
     if let Some(told) = scout::held(&input).or_else(|| scout::sent(&input)) {
         return told;
     }
@@ -267,7 +269,7 @@ fn lines_read(what: &Value, input: &mut Value) {
 
 fn translate(said: Value) -> Option<Call> {
     let app = speaker(&said);
-    let Some(call) = said.get("toolCall").filter(|call| call.truthy()) else { return Some(Call { given: said, app }) };
+    let Some(call) = said.get("toolCall").filter(|call| call.truthy()) else { return Some(Call { given: codex_web::named(said), app }) };
     // Antigravity says the same in other words.
     let Value::Obj(_) = call else { return None };
     let none = Value::Obj(Vec::new());

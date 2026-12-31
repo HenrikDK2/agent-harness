@@ -418,6 +418,22 @@ pub fn install(command: &str, found: bool) -> i32 {
     i32::from(done.contains(&None))
 }
 
+/// Every call of Codex's web tool carries this, so little is read back. What the user said about it stays.
+fn web_search_low(old: &str, new: &mut String) {
+    let mut table = "";
+    let theirs = old.lines().map(str::trim).any(|line| {
+        if line.starts_with('[') {
+            table = line;
+        }
+        // Set already, or written in a way after which the table cannot be opened.
+        line.starts_with("[tools.web_search") || line.starts_with("tools.") || line.starts_with("tools =") || table == "[tools]" && line.starts_with("web_search")
+    });
+    if !theirs {
+        let gap = if new.ends_with('\n') { "" } else { "\n" };
+        new.push_str(&format!("{gap}\n[tools.web_search]\ncontext_size = \"low\"\n"));
+    }
+}
+
 /// The harness's scout. A definition of the user's under that name stays, and so does all that belongs to it.
 fn scout(app: Provider, folder: &Path) -> Done {
     let ours = |file: &Path| match fs::read_to_string(file) {
@@ -453,6 +469,7 @@ fn set_up_codex(file: &Path) -> Done {
             }
         }
     }
+    web_search_low(&old, &mut new);
     if new == old {
         return Some(());
     }
