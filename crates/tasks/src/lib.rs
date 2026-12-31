@@ -42,6 +42,8 @@ pub(crate) mod start;
 pub(crate) mod steps;
 #[path = "list/wishes.rs"]
 pub(crate) mod wishes;
+#[path = "list/wrap.rs"]
+pub(crate) mod wrap;
 
 #[path = "list/titles.rs"]
 pub mod titles;

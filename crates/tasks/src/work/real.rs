@@ -1,6 +1,7 @@
 //! What a picture may be used for. Agents match whatever picture they find, also one that the user wanted only for
 //! its mood, and what has to look real becomes a copy of a drawing.
 
+use crate::outline::Outlines;
 use regex::Regex;
 use serde_json::{json, Map, Value};
 use std::fs;
@@ -233,7 +234,8 @@ fn fetch(repo: &Repo, url: &str, name: &str) -> Result<PathBuf> {
 
 /// Nobody makes a coast who cannot make a stone. Until one thing was accepted as real, only the first task that draws
 /// may go on, and all others that draw wait for it, unless the manager set their order with `after`.
-pub fn proves(book: &Value, task: &Value) -> Result<Vec<i64>> {
+pub fn proves(outlines: &Outlines, task: &Value) -> Result<Vec<i64>> {
+    let book = outlines.book;
     let closed = |each: &Value| ["accepted", "dropped"].contains(&each.str("state"));
     let draws = |each: &Value| flow(each).needs == "picture" && !closed(each) && each.str("state") != "asking";
     if !draws(task) || task.is("ordered") || book.is("standard") || !wants_real(book, task) {
@@ -243,7 +245,7 @@ pub fn proves(book: &Value, task: &Value) -> Result<Vec<i64>> {
         if unjudged_plan(book, each)?.is_some() {
             return Ok(true);
         }
-        if !crate::outline::waiting(book, each).is_empty() {
+        if outlines.held(each) {
             return Ok(true);
         }
         for key in each.list("needs").iter().chain(each.list("behind")) {
@@ -269,7 +271,7 @@ pub fn proves(book: &Value, task: &Value) -> Result<Vec<i64>> {
 
 /// Where one of these waits is `proves`' own: what it is for, and how the manager lifts it.
 pub fn lift(book: &Value, task: &Value, waits: &[i64]) -> Result<Option<String>> {
-    let proving = proves(book, task)?.iter().any(|id| waits.contains(id));
+    let proving = proves(&Outlines::of(book), task)?.iter().any(|id| waits.contains(id));
     Ok(proving.then(|| format!("one picture is proven real first; side by side: agent task after {}", task.id())))
 }
 

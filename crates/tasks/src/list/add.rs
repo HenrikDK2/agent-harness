@@ -124,6 +124,17 @@ pub fn add(repo: &Repo, args: &Args) -> Result<()> {
                 }
             }
         }
+        for &id in &added {
+            let task = find(book, id)?;
+            let waits = crate::outline::at(task).map(|_| crate::outline::waiting(book, task)).unwrap_or_default();
+            if !waits.is_empty() {
+                let waits: Vec<String> = waits.iter().map(i64::to_string).collect();
+                said.push(format!(
+                    "Task {id} waits for the outline of {}. Is it an outline of its own (another part of the same thing)? agent task as {work} {id} --from outline",
+                    waits.join(", ")
+                ));
+            }
+        }
         for line in said.drain(..) {
             caller.say(line);
         }
@@ -308,6 +319,7 @@ pub fn choose(repo: &Repo, args: &Args) -> Result<()> {
                 return stop(format!("Task {id} is {}. Its kind can change only before someone works on it.", task.str("state")));
             }
             if task.get("kind").and_then(Value::as_str) != Some(work) {
+                task["anew"] = false.into();
                 task["kind"] = work.into();
                 task["stage"] = 0.into();
                 task["passed"] = false.into();
@@ -319,7 +331,9 @@ pub fn choose(repo: &Repo, args: &Args) -> Result<()> {
             reference.extend(given(repo, book, &mut task, args, "")?.into_iter().map(Value::from));
             task["reference"] = reference.into();
             task["apart"] = args.apart.into();
-            task["anew"] = begin.is_some().into();
+            if begin.is_some() {
+                task["anew"] = true.into();
+            }
             if let Some(why) = crate::outline::refused(book, &task) {
                 return stop(format!("Nothing chosen. {why}"));
             }

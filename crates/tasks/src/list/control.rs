@@ -202,6 +202,9 @@ pub fn resume(repo: &Repo, args: &Args) -> Result<()> {
         }
         book["paused"] = "".into();
         book["stopped"] = json!([]);
+        if let Some(book) = book.as_object_mut() {
+            book.shift_remove("wrapup");
+        }
         Ok(())
     })?;
     let _ = fs::remove_file(repo.slots.join("paused"));

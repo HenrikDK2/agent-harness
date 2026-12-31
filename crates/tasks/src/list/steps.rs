@@ -9,7 +9,7 @@ use std::time::UNIX_EPOCH;
 const JUST_ASKED: f64 = 10.0 * 60.0;
 
 use super::copies::last_sign;
-use super::repo::{failures, find, find_mut, now, quote, repairing, short, waits_for, Fields, Repo, DAY, ONLY};
+use super::repo::{failures, find, find_mut, now, quote, repairing, short, waits_among, Fields, Repo, DAY, ONLY};
 use super::usage;
 use super::workflows::{deeper, flow, kind, menu, thin};
 use super::Result;
@@ -30,6 +30,7 @@ pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result
     if paused.contains("init --main") {
         steps.push(paused.clone());
     }
+    steps.extend(crate::wrap::step(book));
     let news = summary(repo, book)?;
     let (unknown, bare, stuck, starting, more) = what_can_begin(repo, book)?;
     {
@@ -38,7 +39,8 @@ pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result
         let ids = |some: &[&Value]| some.iter().map(|task| task.text("id")).collect::<Vec<_>>().join(", ");
         let tries = |task: &Value| task.list("tries").len() as i64;
         let looked = |task: &Value| task.get("looked").is_some_and(|looked| same(looked, tries(task)));
-        let judging: Vec<&Value> = by("judging").into_iter().filter(|task| !crate::outline::held(book, task)).collect();
+        let outlines = crate::outline::Outlines::of(book);
+        let judging: Vec<&Value> = by("judging").into_iter().filter(|task| !outlines.held(task)).collect();
         if !judging.is_empty() && judging.iter().all(|task| looked(task)) {
             steps.push(format!("The judge is looking at {}. Only if that judge is gone, start a new one:\n     Do what this prints: cd {folder} && agent task judge", ids(&judging)));
         } else if !judging.is_empty() {
@@ -228,8 +230,9 @@ pub(crate) fn drawn(repo: &Repo, names: &[String], task: &Value, since: f64) -> 
 #[allow(clippy::type_complexity)]
 fn what_can_begin(repo: &Repo, book: &Value) -> Result<(Vec<i64>, Vec<i64>, Vec<i64>, Vec<i64>, usize)> {
     let (mut unknown, mut bare, mut stuck, mut ready) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let outlines = crate::outline::Outlines::of(book);
     for task in tasks(book).iter().filter(|task| task.str("state") == "open") {
-        if !waits_for(book, task)?.is_empty() || awaited(repo, task) {
+        if !waits_among(&outlines, task)?.is_empty() || crate::wrap::held(book, task) || awaited(repo, task) {
             continue;
         }
         if kind(task).is_empty() || crate::outline::refused(book, task).is_some() {
@@ -289,8 +292,9 @@ fn what_can_begin(repo: &Repo, book: &Value) -> Result<(Vec<i64>, Vec<i64>, Vec<
 /// Something that only the lead can do now: a worker or a judge to start, or a worker's question to decide.
 pub(crate) fn owed(repo: &Repo, book: &Value) -> Result<bool> {
     let (unknown, bare, stuck, starting, _) = what_can_begin(repo, book)?;
+    let outlines = crate::outline::Outlines::of(book);
     let waits = tasks(book).iter().any(|task| match task.str("state") {
-        "judging" => !crate::outline::held(book, task) && !task.get("looked").is_some_and(|looked| same(looked, task.list("tries").len() as i64)),
+        "judging" => !outlines.held(task) && !task.get("looked").is_some_and(|looked| same(looked, task.list("tries").len() as i64)),
         "asking" => !task.is("only"),
         _ => false,
     });

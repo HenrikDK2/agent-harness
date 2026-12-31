@@ -15,10 +15,11 @@ const GUARD: &str = "agent harness guard";
 
 const RULES: &str = include_str!("../../../../AGENTS.md");
 /// Every folder of `skills/` (a test holds that none is missing).
-const SKILLS: [(&str, &str); 3] = [
+const SKILLS: [(&str, &str); 4] = [
     ("goal-prompt", include_str!("../../../../skills/goal-prompt/SKILL.md")),
     ("grill-me", include_str!("../../../../skills/grill-me/SKILL.md")),
     ("handoff", include_str!("../../../../skills/handoff/SKILL.md")),
+    ("wrap-up", include_str!("../../../../skills/wrap-up/SKILL.md")),
 ];
 /// Claude's settings, where the user has said nothing about it.
 const SETTINGS: &str = r#"{"skillListingMaxDescChars": 120, "disableClaudeAiConnectors": true, "enableArtifact": false, "enableWorkflows": false,

@@ -96,7 +96,7 @@ fn may_start(repo: &Repo, book: &Value, task: &Value, failed: &[String], args: &
     if !waits.is_empty() {
         let research = research_first(book, task)?.is_some_and(|id| waits.contains(&id));
         let why = if research { Some("the research on how this project is built".to_string()) } else { crate::real::lift(book, task, &waits)? };
-        let outline = || (!crate::outline::waiting(book, task).is_empty()).then(|| "its outline is not approved yet, and this starts by itself once it is".to_string());
+        let outline = || (!crate::outline::waiting(book, task).is_empty()).then(|| "its outline is not approved yet (every outline of its pictures needs its yes), and this starts by itself once it is".to_string());
         let why = why.or_else(outline).map_or(String::new(), |why| format!(": {why}"));
         return stop(format!("Task {key} needs {} first{why}.", waits.iter().map(i64::to_string).collect::<Vec<_>>().join(", ")));
     }
@@ -353,6 +353,9 @@ fn go_on(repo: &Repo, args: &Args) -> Result<()> {
                 begin(repo, book, &mut task, args)?;
             }
         } else {
+            if crate::wrap::held(book, &task) {
+                return stop(format!("Not begun: the project is wrapping up, and only known faults are worked on now. Is task {key} one? agent task as fix {key}. To stop wrapping up: agent task resume"));
+            }
             may_start(repo, book, &task, &failed, args)?;
             right_provider(repo, book, &task, &known)?;
             let used: HashSet<i64> = book.list("tasks").iter().filter_map(|each| each["slot"].as_i64()).collect();

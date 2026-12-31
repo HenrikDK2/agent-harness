@@ -1,5 +1,6 @@
 //! The tasks in the list.
 
+use crate::outline::Outlines;
 use serde_json::{json, Value};
 use std::fmt::Display;
 use crate::{stop, Result};
@@ -82,19 +83,24 @@ pub fn unjudged_plan(book: &Value, task: &Value) -> Result<Option<i64>> {
 /// The unfinished tasks that must come before this one: its parts, those the manager put before it, and the plan that added it.
 /// A repair of the way of working waits for its parts and for what the manager put it behind, as all other work meets its fault until it is done.
 pub fn waits_for(book: &Value, task: &Value) -> Result<Vec<i64>> {
-    unfinished(book, task, crate::real::proves(book, task)?)
+    waits_among(&Outlines::of(book), task)
+}
+
+/// The same for one of several tasks of one list.
+pub fn waits_among(outlines: &Outlines, task: &Value) -> Result<Vec<i64>> {
+    unfinished(outlines, task, crate::real::proves(outlines, task)?)
 }
 
 /// The same without what only `proves` puts there: that order gives way to the manager's.
 pub fn waits_for_real(book: &Value, task: &Value) -> Result<Vec<i64>> {
-    unfinished(book, task, Vec::new())
+    unfinished(&Outlines::of(book), task, Vec::new())
 }
 
 /// These tasks and all that must be done before them.
 pub fn with_before(book: &Value, mut all: Vec<i64>) -> Result<Vec<i64>> {
-    let mut at = 0;
+    let (outlines, mut at) = (Outlines::of(book), 0);
     while at < all.len() {
-        for more in waits_for_real(book, find(book, all[at])?)? {
+        for more in unfinished(&outlines, find(book, all[at])?, Vec::new())? {
             if !all.contains(&more) {
                 all.push(more);
             }
@@ -104,7 +110,8 @@ pub fn with_before(book: &Value, mut all: Vec<i64>) -> Result<Vec<i64>> {
     Ok(all)
 }
 
-fn unfinished(book: &Value, task: &Value, proving: Vec<i64>) -> Result<Vec<i64>> {
+fn unfinished(outlines: &Outlines, task: &Value, proving: Vec<i64>) -> Result<Vec<i64>> {
+    let book = outlines.book;
     let fault = task.is("fault");
     let mut before: Vec<i64> = Vec::new();
     if !fault {
@@ -117,7 +124,7 @@ fn unfinished(book: &Value, task: &Value, proving: Vec<i64>) -> Result<Vec<i64>>
     if !fault {
         before.extend(proving);
         before.extend(research_first(book, task)?);
-        before.extend(crate::outline::waiting(book, task));
+        before.extend(outlines.waiting(task));
     }
     let mut found: Vec<i64> = Vec::new();
     for each in task.list("needs").iter().filter_map(Value::as_i64).chain(before) {

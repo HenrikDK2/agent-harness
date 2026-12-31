@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI32, Ordering};
 
 use crate::repo::Repo;
-use crate::{add, builder, control, done, give_back, judge, open, problems, proof, real, repo, screen, setup, show, start, usage, wishes};
+use crate::{add, builder, control, done, give_back, judge, open, problems, proof, real, repo, screen, setup, show, start, usage, wishes, wrap};
 
 pub const USAGE: &str = r#"agent task                                 what to do now. Always start here
 agent task add "WISH" ["WISH"...] --as KIND [--brief "MORE"] [--photo URL | --like PICTURE] [--proof "CMD"] [--before ID] [--steps] [--top] [--new] [--apart] [--name "SHORT"]   in the user's words; --like: only a picture that the user wants matched
@@ -48,6 +48,8 @@ agent task wait                            ends when the builder has something f
 agent task show [ID]                       the list, or everything about one task
 agent task help                              the lead's full text and the ALWAYS list again
 agent task init [--shared] [--main BRANCH] set up this repository. --shared: all agents here have the same ID. --main: where work goes
+agent task wrap-up ["USER'S WORDS"] [--mine|--theirs "THEIR WORDS"]   only when the user asks: save all to origin, clean up, prove it (skill wrap-up)
+agent task wrap-up save [PATH|BRANCH|COMMIT...] [--from "WHERE"] | clean [--yes "THEIR WORDS" [NAME...] [--group G]] | proof
 Use - as the words to read them from standard input."#;
 
 /// Whoever asks. Nothing else about them is read from this process: the daemon's own would be wrong.
@@ -298,6 +300,12 @@ pub struct Args {
     pub pictures: Vec<String>,
     pub shared: bool,
     pub main: Option<String>,
+    /// `wrap-up`: the user's words about an origin, and their yes to a list.
+    pub mine: Option<String>,
+    pub theirs: Option<String>,
+    pub yes: Option<String>,
+    /// `wrap-up clean`: whole groups of the list, apart from single names.
+    pub group: Vec<String>,
     /// `open WORDS -- COMMAND...`
     pub run: Vec<String>,
 }
@@ -346,6 +354,10 @@ impl Args {
             "pictures" => self.pictures.push(value),
             "--shared" => self.shared = true,
             "--main" => self.main = Some(value),
+            "--mine" => self.mine = Some(value),
+            "--theirs" => self.theirs = Some(value),
+            "--yes" => self.yes = Some(value),
+            "--group" => self.group.push(value),
             "--for" => self.whom = Some(value),
             "run" => self.run.push(value),
             _ => {}
@@ -388,6 +400,7 @@ const COMMANDS: &[Command] = &[
     Command("show", show::show, &["id?"], &[]),
     Command("help", screen::help, &[], &[]),
     Command("init", setup::init, &[], &["--shared!", "--main"]),
+    Command("wrap-up", wrap::wrapup, &["words*"], &["--from", "--mine", "--theirs", "--yes", "--group"]),
 ];
 
 fn wrong(words: &[String], mut message: String) -> Error {
@@ -548,10 +561,14 @@ pub fn main(caller: &Caller, words: &[Vec<u8>]) -> i32 {
     let done = catch_signals().map_err(Error::from).and_then(|()| {
         let (args, action) = parse(&words)?;
         // The list is all that `show` needs, so it starts no git before it.
-        let repo = if args.name == "show" { Repo::look(caller)? } else { Repo::open(caller)? };
+        let mut repo = if args.name == "show" { Repo::look(caller)? } else { Repo::open(caller)? };
         // A trial in a worktree once set up the user's own checkout.
         if args.name != "show" && !repo.known.get() && repo.in_added_worktree() {
             return stop("Nothing is set up here: this project does not use agent task, and only a run in its own folder, not in a worktree, sets it up. Is it meant to? Ask the user. Report this and stop.");
+        }
+        // A clone without a list takes the one saved on origin.
+        if args.name != "show" && wrap::pick_up(&repo, &args)? {
+            repo = Repo::open(caller)?;
         }
         if repo.known.get() {
             problems::watch(caller);
