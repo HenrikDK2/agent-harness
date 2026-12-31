@@ -2,4 +2,5 @@
 
 pub mod io;
 pub mod json;
+pub mod models;
 pub mod sys;

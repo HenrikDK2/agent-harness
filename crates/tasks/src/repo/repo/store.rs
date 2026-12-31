@@ -13,6 +13,12 @@ use crate::{stop, stopped, Caller, Error, Result};
 use crate::sys;
 use super::*;
 
+/// Whether cloud-setup.sh set this machine up, to be thrown away. It is not the user's computer, so no worker is held back
+/// here, neither by the `workers` that was committed for that one nor by this one's memory and load.
+pub fn unlimited(caller: &Caller) -> bool {
+    caller.home().join(".local/state/agent-harness/throwaway").exists()
+}
+
 /// See `Repo::known`.
 const KNOWN: &str = "known.json";
 
@@ -291,6 +297,9 @@ impl<'c> Repo<'c> {
     /// How many more workers may start now. The list offers by this and `start` refuses by it, so a copy that is only
     /// kept, or a check left running in one, takes no worker's place.
     pub fn free_places(&self, book: &Value) -> usize {
+        if unlimited(self.caller) {
+            return usize::MAX;
+        }
         // A worker that waits for a verdict keeps its place.
         let works = |task: &&Value| task.str("state") == "running" && !self.finishing(task) || task.str("state") == "judging" && crate::start::awaited(self, task);
         let at_work = book.list("tasks").iter().filter(works).count();
@@ -307,6 +316,7 @@ impl<'c> Repo<'c> {
     let done = self.lock("tasks", "", None).and_then(|_held| {
         let mut book = self.load(false)?;
         let before = book.clone();
+        crate::outline::settle(&mut book);
         let done = what(&mut book)?;
         stopped()?;
         if book != before {

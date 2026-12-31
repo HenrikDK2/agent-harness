@@ -2,6 +2,8 @@
 
 import hashlib
 from pathlib import Path
+import random
+import re
 import sys
 import unittest
 
@@ -45,7 +47,13 @@ class Outline(TaskCase):
 
     def add(self, words="A knight", kind="art", *pictures, **more):
         liked = ["--like", *(f"{name}.png" for name in pictures or ("front",))]
+        if before := more.pop("before", None):
+            liked += ["--before", before]
         return self.task("add", words, "--as", kind, *liked, **more)
+
+    def older(self, change):
+        """A list from before it was kept who makes and who approved an outline: state and tries are all it tells."""
+        self.book(lambda book: (change(book), book.pop("outlined", None)))
 
     def shoot(self, key, text, who="w1", how="good", *more):
         """One round of a worker up to `done`."""
@@ -154,7 +162,7 @@ class Outline(TaskCase):
         for name in views[3:]:
             (self.repo / f"{name}.png").write_bytes(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR" + name.encode() + b"IEND\xaeB`\x82")
         said = [self.add(words, "art", *views) for words in ("Clothed body", "Head and hair")]
-        self.book(lambda book: [task.update(stage=1, tries=[{"who": "old", "at": 1.0}]) for task in book["tasks"]])
+        self.older(lambda book: [task.update(stage=1, tries=[{"who": "old", "at": 1.0}]) for task in book["tasks"]])
         said = [self.add(f"{part} of the figure", "art", *views) for part in ("Head", "Face", "Skin", "Hair", "Clothes")]
         self.assertIn("waits for the outline of 1, 2. Is it an outline of its own", said[0])
         self.assertIn("agent task as art 3 --from outline", said[0])
@@ -204,11 +212,160 @@ class Outline(TaskCase):
         self.task("proof", str(key), f"python3 {self.proof} good {' '.join(self.one(key)['reference'])}", cwd=slot, who=who)
         return self.task("done", str(key), "Draw it", cwd=slot, who=who)
 
+    def test_9_the_users_words_never_send_a_task_back_before_its_outline(self):
+        self.add()
+        self.task("tell", "1", "Broader shoulders")
+        self.assertEqual(self.stage(1), 0)  # Its tool is not proven yet.
+        self.approve()
+        self.task("tell", "1", "Broader shoulders still")
+        self.assertEqual(self.stage(1), 1)
+        self.add("Cloth of the knight")
+        self.begin(2, "cloth")  # The approval stands: who waited for nobody still does not.
+        self.assertIn("NOW: OUTLINE", self.task("start", "1", who="again"))
+        self.assertEqual(self.stage(1), 1)  # Its maker is not put past what the words may be about.
+
+    def test_9_words_about_a_maker_from_before_the_gate_keep_its_approval(self):
+        self.add()
+        passed = {"who": "old", "at": 1.0, "ended": "All before part is right. Now part."}
+        self.older(lambda book: book["tasks"][0].update(state="accepted", checked="seen", stage=3, tries=[passed]))
+        self.task("tell", "1", "The back is flat")
+        self.assertEqual(self.stage(1), 1)
+        self.add("Cloth of the knight")
+        self.begin(2, "cloth")
+        self.assertEqual(self.stage(2), 2)
+
+    def test_9_words_never_change_who_makes_the_outline(self):
+        self.add()
+        self.add("Hair of the knight")
+        self.older(lambda book: [task.update(stage=stage, tries=[{"who": "old", "at": 1.0}]) for task, stage in zip(book["tasks"], (1, 2))])
+        self.task("tell", "2", "Longer hair")
+        self.assertEqual(self.stage(2), 2)
+        self.assertIn("needs 1 first", self.task("start", "2", who="hair", code=1))
+
+    def test_9_remarks_of_a_later_stage_stay_out_after_the_users_words(self):
+        self.add()
+        self.approve()
+        self.book(lambda book: book["tasks"][0].update(stage=3, issues=[["surface: the lashes are missing"]]))
+        self.task("tell", "1", "Broader shoulders")
+        said = self.task("start", "1", who="again")
+        self.assertNotIn("lashes", said)
+
+    def parts(self):
+        """Head (1) and body (2), two outlines of one picture, both worked on."""
+        self.add("Head of the knight")
+        self.add("Body of the knight")
+        self.older(lambda book: [task.update(stage=1, tries=[{"who": "old", "at": 1.0}]) for task in book["tasks"]])
+
+    def test_10_a_detail_waits_for_the_outline_that_its_order_names(self):
+        self.parts()
+        self.task("add", "Mend the sound", "--as", "fix")
+        for key, (part, named) in enumerate((("Eyes", 1), ("Belt", 2), ("Teeth", 3), ("Nose", None)), 4):
+            said = self.add(f"{part} of the knight")
+            self.assertIn(f"agent task after {key} ID --needs", said)
+            if named:
+                self.task("after", str(key), str(named), "--needs", "its outline")
+        self.draw(1, "outline\n", "h")
+        self.judge(1, "yes", who="a")
+        self.judge(1, "yes", who="b")
+        self.begin(4, "eyes")  # The head is not accepted: its outline is what it waited for.
+        self.assertEqual(self.stage(4), 2)
+        for key in (5, 7):
+            self.assertIn("needs 2", self.task("start", str(key), who=f"d{key}", code=1))
+        self.assertIn("first", self.task("start", "6", who="teeth", code=1))  # The sound makes no outline.
+
+    def test_10_parts_of_a_whole_are_waited_for_until_they_are_finished(self):
+        self.add("The knight as a whole")
+        for part in ("Head", "Body"):
+            self.add(f"{part} of the knight", "art", "front", before="1")
+        self.task("as", "art", "3", "--from", "outline")
+        self.older(lambda book: [task.update(stage=1, tries=[{"who": "old", "at": 1.0}]) for task in book["tasks"] if task["id"] > 1])
+        for key in (2, 3):
+            self.draw(key, "outline\n", f"w{key}")
+            self.judge(key, "yes", who=f"a{key}")
+            self.judge(key, "yes", who=f"b{key}")
+        self.assertIn("needs 2, 3 first", self.task("start", "1", who="whole", code=1))
+
+    def steps(self):
+        """Two in a row on one picture, the first with its outline approved."""
+        self.task("add", "The head", "Skin on the face", "--steps", "--as", "art", "--like", "front.png")
+        self.to_outline()
+        self.draw(1, "outline\n", "h")
+        self.judge(1, "yes", who="a")
+        self.judge(1, "yes", who="b")
+
+    def test_12_the_next_step_waits_until_the_one_before_is_finished(self):
+        self.steps()
+        self.assertIn("needs 1 first", self.task("start", "2", who="skin", code=1))
+
+    def test_12_only_words_that_name_the_outline_release_at_its_yes(self):
+        self.steps()
+        self.task("after", "2", "1", "--needs", "its accepted mesh")
+        self.assertIn("needs 1 first", self.task("start", "2", who="skin", code=1))
+        self.task("after", "2", "1", "--needs", "its Outline")
+        self.begin(2, "skin")
+
+    def test_11_a_view_added_after_the_yes_opens_the_outline_again(self):
+        self.add()
+        self.approve()
+        said = self.task("as", "art", "1", "--like", "side.png")
+        self.assertIn("opens the approved outline again", said)
+        self.assertEqual(self.stage(1), 1)
+        self.add("Cloth of the knight")
+        self.task("after", "2", "1", "--needs", "its outline")
+        self.assertIn("needs 1 first", self.task("start", "2", who="cloth", code=1))
+        self.draw(1, "outline\n", "w3")
+        self.judge(1, "yes", views=2, who="b")
+        self.judge(1, "yes", views=2, who="c")
+        self.begin(2, "cloth")
+        self.assertEqual(self.stage(2), 2)
+
+    def test_11_a_recorded_yes_of_another_leaves_what_the_tries_tell(self):
+        self.add("Head of the knight")
+        self.add("Body of the knight")
+        passed = {"who": "old", "at": 1.0, "ended": "All before part is right. Now part."}
+        self.older(lambda book: book["tasks"][0].update(state="accepted", checked="seen", stage=3, tries=[passed]))
+        front = hashlib.sha1((self.repo / "front.png").read_bytes()).hexdigest()
+        self.older(lambda book: book.update(outlines={front: {"2": True}}))
+        self.add("Eyes of the knight")
+        self.task("after", "3", "1", "--needs", "its outline")
+        self.begin(3, "eyes")
+
+    def test_11_the_yes_of_one_maker_neither_takes_nor_gives_anothers(self):
+        for part in ("Head", "Body", "Belt"):
+            self.add(f"{part} of the knight")
+        worked = {"stage": 1, "tries": [{"who": "old", "at": 1.0}]}
+        self.older(lambda book: [task.update(worked) for task in book["tasks"]])
+        self.older(lambda book: book["tasks"][0].update(state="accepted", checked="seen", stage=3, tries=[]))  # From before the gate.
+        self.draw(3, "outline\n", "belt")
+        self.judge(3, "yes", who="a")
+        self.judge(3, "yes", who="b")
+        self.add("Eyes of the knight")
+        self.task("after", "4", "1", "--needs", "its outline")
+        self.begin(4, "eyes")  # The head's approval is still its own.
+        self.book(lambda book: book["tasks"][3].update(state="accepted", checked="seen", slot=None))
+        self.add("Lashes of the knight")
+        self.task("after", "5", "4", "--needs", "its outline")
+        self.assertIn("needs 2 first", self.task("start", "5", who="lashes", code=1))  # The eyes made no outline.
+
+    def test_10_a_named_outline_that_is_opened_again_or_dropped_frees_nothing(self):
+        self.parts()
+        self.draw(1, "outline\n", "h")
+        self.judge(1, "yes", who="a")
+        self.judge(1, "yes", who="b")
+        for part in ("Eyes", "Nose"):
+            self.add(f"{part} of the knight")
+        for key in (3, 4):
+            self.task("after", str(key), "1", "--needs", "its outline")
+        self.task("as", "art", "1", "--from", "outline")
+        self.assertIn("needs 1 first", self.task("start", "3", who="eyes", code=1))
+        self.task("drop", "1", "no longer wanted")
+        self.assertIn("needs 2 first", self.task("start", "4", who="nose", code=1))
+
     def test_1_a_record_of_the_first_release_is_read(self):
         self.figure()
         sums = [hashlib.sha1(Path(each).read_bytes()).hexdigest() for each in self.one(2)["reference"]]
         for approved, first in ((False, "1, 2"), (True, "1")):
-            self.book(lambda book: book.update(outlines={each: [2, approved] for each in sums}))
+            self.older(lambda book: book.update(outlines={each: [2, approved] for each in sums}))
             self.book(lambda book: book["tasks"][1].update(stage=2 if approved else 1))
             self.waits(first, 3, 8)
 
@@ -337,6 +494,367 @@ class Outline(TaskCase):
             self.judge(1, "yes", who=f"{who}1")
             self.judge(1, "yes", who=f"{who}2")
             self.assertEqual(self.stage(), 2)
+
+    # ---- the six of the review
+
+    def yes(self, key, who):
+        """Two judges say yes to what it hands in now, at its outline."""
+        views = len(self.one(key)["reference"])
+        self.draw(key, f"outline {who}\n", who)
+        self.judge(key, "yes", views=views, who=f"{who}a")
+        self.judge(key, "yes", views=views, who=f"{who}b")
+
+    def refuses(self, key, *said, who="late"):
+        text = self.task("start", str(key), who=f"{who}{key}", code=1)
+        for each in said:
+            self.assertIn(each, text)
+
+    def test_13_a_view_added_closes_no_circle(self):
+        self.add("Head of the knight")
+        self.add("Body of the knight", "art", "side")
+        self.add("Eyes of the knight")
+        self.add("Belt of the knight", "art", "side")
+        self.approve()
+        self.task("after", "1", "4", "--needs", "the belt mesh")
+        self.task("after", "2", "3", "--needs", "the eyes mesh")
+        self.task("as", "art", "1", "--like", "back.png")
+        begun = [key for key in range(1, 5) if self.task("start", str(key), who=f"c{key}", code=None).startswith(f"TASK {key}")]
+        self.assertTrue(begun)
+        for key in begun:  # Let go without the approval, it makes that outline itself.
+            self.assertLessEqual(self.stage(key), 1)
+
+    def test_13_a_follower_never_becomes_a_maker(self):
+        self.add("Head of the knight")
+        self.approve()
+        self.add("Hair of the knight")
+        self.begin(2, "hair")
+        self.book(lambda book: next(task for task in book["tasks"] if task["id"] == 2).update(state="accepted", checked="seen", stage=3, slot=None))
+        self.add("Locks of the knight")
+        self.task("after", "3", "2", "--needs", "its outline")
+        self.task("as", "art", "1", "--from", "outline")
+        self.refuses(3, "needs 1 first")
+        self.task("tell", "2", "Longer hair")
+        self.assertEqual([each.get("2") for each in self.book()["outlines"].values()], [None])
+        self.assertEqual(self.stage(2), 2)
+
+    def test_13_no_stage_goes_past_an_outline_of_its_own_that_has_no_yes(self):
+        self.add("Head of the knight")
+        self.approve()
+        self.add("Body of the knight")
+        self.task("as", "art", "2", "--from", "outline")
+        self.assertIn("No judge passed this outline", self.task("as", "art", "2", "--from", "surface", code=1))
+        self.add("Belt of the knight")
+        self.refuses(3, "needs 2 first")
+
+    def test_13_a_view_added_after_the_users_words_holds_all_others(self):
+        self.add("Head of the knight")
+        self.approve()
+        self.task("tell", "1", "See the other side")
+        self.task("as", "art", "1", "--like", "side.png")
+        self.add("Eyes of the knight")
+        self.add("Belt of the knight")
+        self.task("after", "3", "1", "--needs", "its outline")
+        self.refuses(2, "needs 1 first")
+        self.refuses(3, "needs 1 first")
+
+    def test_13_remarks_of_a_later_stage_reach_nobody_at_the_outline(self):
+        self.add("Head of the knight")
+        self.approve()
+        self.book(lambda book: book["tasks"][0].update(stage=3))
+        self.draw(1, "surface\n", "s1")
+        self.judge(1, "no", "surface: the lashes are missing; and sparse", "broke: surface: the brows are gone", "broke: the freckles too", who="c")
+        self.draw(1, "surface 2\n", "s2")
+        self.judge(1, "no", "surface: the lips are pale", who="d")
+        self.assertIn("lashes", self.task("start", "1", "--why", "told", who="s3"))
+        self.book(lambda book: book["tasks"][0].update(state="open", slot=None))
+        self.task("tell", "1", "Broader shoulders")
+        said = self.task("start", "1", "--why", "told", who="again")
+        self.assertIn("NOW: OUTLINE", said)
+        for word in ("lashes", "sparse", "brows", "freckles", "lips"):
+            self.assertNotIn(word, said)
+
+    def test_13_a_view_that_cannot_be_read_is_not_approved(self):
+        self.add("Head of the knight", "art", "front", "side")
+        self.add("Eyes of the knight")
+        self.task("after", "2", "1", "--needs", "its outline")
+        self.approve(views=2)
+        side = next(Path(each) for each in self.one(1)["reference"] if b"side" in Path(each).read_bytes())
+        kept = side.read_bytes()
+        side.unlink()
+        self.refuses(2, "needs 1 first")
+        self.refuses(1, str(side), "cannot be read")
+        side.write_bytes(kept)
+        self.begin(2, "eyes")
+
+    def test_13_a_view_given_to_a_follower_opens_that_view_alone(self):
+        self.add("Head of the knight")
+        self.approve()
+        self.add("Hair of the knight")
+        self.begin(2, "hair")
+        self.book(lambda book: next(task for task in book["tasks"] if task["id"] == 2).update(state="open", slot=None))
+        self.task("as", "art", "2", "--like", "side.png")
+        self.assertEqual(self.stage(2), 1)
+        self.add("Eyes of the knight")
+        self.add("Belt of the knight", "art", "side")
+        self.refuses(4, "needs 2 first")
+        self.begin(3, "eyes")  # The front has the yes of its maker still.
+        self.assertEqual(self.stage(3), 2)
+
+    def test_15_an_older_list_gives_no_yes_to_who_followed_an_outline_that_is_open_again(self):
+        self.add("Head of the knight")
+        self.add("Hair of the knight")
+        front = hashlib.sha1((self.repo / "front.png").read_bytes()).hexdigest()
+        self.older(lambda book: (book["tasks"][0].update(stage=1, tries=[{"who": "old", "at": 1.0}]), book["tasks"][1].update(state="accepted", checked="seen", stage=3),
+                                 book.update(outlines={front: {"1": False}})))
+        self.add("Locks of the knight")
+        self.task("after", "3", "2", "--needs", "its outline")
+        self.refuses(3, "needs 1 first")
+        self.assertEqual(self.book()["outlines"], {front: {"1": False}})
+
+    def test_15_an_older_list_that_kept_the_yes_of_one_view_keeps_that_of_the_other(self):
+        self.add("Head of the knight", "art", "front", "side")
+        front = hashlib.sha1((self.repo / "front.png").read_bytes()).hexdigest()
+        passed = {"who": "old", "at": 1.0, "ended": "All before part is right. Now part."}
+        self.older(lambda book: (book["tasks"][0].update(stage=2, tries=[passed]), book.update(outlines={front: [1, True]})))
+        self.add("Brow of the knight", "art", "side")
+        self.begin(2, "brow")
+        self.assertEqual(self.stage(2), 2)
+
+    def test_15_a_view_that_opens_the_outline_leaves_later_remarks_for_later(self):
+        self.add("Head of the knight")
+        self.approve()
+        self.draw(1, "part\n", "p1")
+        self.judge(1, "no", "part: the left boot buckle is missing", who="c")
+        self.task("as", "art", "1", "--like", "side.png")
+        said = self.task("start", "1", who="p2")
+        self.assertIn("NOW: OUTLINE", said)
+        self.assertNotIn("buckle", said)
+        self.assertNotIn("what is most wrong", said)
+        self.book(lambda book: book["tasks"][0].update(state="open", slot=None))
+        self.draw(1, "outline again\n", "p3")
+        self.assertNotIn("buckle", self.task("judge", who="d"))
+        self.judge(1, "yes", views=2, who="d")
+        self.judge(1, "yes", views=2, who="e")
+        said = self.task("start", "1", who="p4")
+        self.assertIn("NOW: PART", said)
+        self.assertIn("buckle", said)
+
+    def test_15_a_picture_gone_between_the_two_judges_gets_no_yes(self):
+        self.add("Head of the knight", "art", "front", "side")
+        self.add("Brow of the knight")
+        self.task("after", "2", "1", "--needs", "its outline")
+        self.to_outline(views=2)
+        self.draw(1, "outline\n", "w2")
+        self.judge(1, "yes", views=2, who="a")
+        next(Path(each) for each in self.one(1)["reference"] if b"side" in Path(each).read_bytes()).unlink()
+        self.judge(1, "yes", views=2, who="b")
+        front = hashlib.sha1((self.repo / "front.png").read_bytes()).hexdigest()
+        self.assertEqual([picture for picture, said in self.book()["outlines"].items() if said["1"]], [front])
+        self.refuses(2, "needs 1 first")
+
+    # ---- small lists at random
+
+    def shown_waits(self):
+        """What each open task waits for, as the program says it."""
+        found = re.findall(r"(?m)^ *(\d+) open .*?(?: after ([\d, ]+))?(?: \(.*)?$", self.task("show"))
+        return {int(key): [int(each) for each in after.split(", ") if each] for key, after in found}
+
+    def histories(self, dice, views, said):
+        """Makes the list one from before the record, each task with a past of its own, and fills `said` with what a judge
+        or the older program said of each outline. What the list still kept of that is all of it, a part, or nothing."""
+        old = {"who": "old", "at": 1.0}
+        passed = {**old, "ended": "All before part is right. Now part."}
+        past = {"fresh": {}, "worked": {"tries": [old]}, "passed": {"stage": 2, "tries": [passed]}, "taken back": {"tries": [passed, old]},
+                "follows": {"stage": 2, "tries": [old]}, "followed": {"stage": 3, "state": "accepted", "checked": "seen", "tries": [old]}}
+        was = {key: dice.choice(list(past)) for key in views}
+        truth = {"worked": False, "passed": True, "taken back": False}
+        first, much = dice.random() < 0.3, dice.choice((0, 0.5, 1))  # The first release kept the last task alone of each picture.
+        kept = {}
+        for key, seen in views.items():
+            for name in sorted(seen):
+                if was[key] in truth and dice.random() < much:
+                    kept[name] = {**({} if first else kept.get(name, {})), key: truth[was[key]]}
+        for key, seen in views.items():
+            own = [kept.get(name, {}).get(key) for name in seen]
+            for name in seen:
+                if (yes := kept.get(name, {}).get(key)) is not None:
+                    said[key, name] = yes
+                elif was[key] == "passed" or was[key] == "followed" and name not in kept:
+                    said[key, name] = True
+                elif was[key] in ("worked", "taken back") and own == [None] * len(own):
+                    said[key, name] = False
+        record = {self.sums[name]: list(*each.items()) if first else {str(key): yes for key, yes in each.items()} for name, each in kept.items()}
+        self.older(lambda book: (book.update(outlines=record), [task.update(past[was[task["id"]]]) for task in book["tasks"]]))
+        return was, kept
+
+    def at_random(self, seed, older):
+        """One list: steps at random, and after each the three rules. `said` is kept here, from the verdicts alone."""
+        dice, log, said, views, parts = random.Random(seed), [], {}, {}, ["Head", "Body", "Eyes", "Belt", "Hair"]
+        names = ("front", "side", "back")[: dice.randint(1, 3)]
+
+        def do(*args, **more):
+            log.append(args)
+            return self.task(*args, code=None, **more)
+
+        def add():
+            key = len(views) + 1
+            views[key] = set(dice.sample(names, dice.randint(1, len(names))))
+            do("add", f"{parts[key - 1]} of the knight", "--as", "art", "--like", *(f"{name}.png" for name in sorted(views[key])))
+
+        def state():
+            return {task["id"]: task for task in self.book()["tasks"]}
+
+        def note(key, approved, pictures=None):
+            said.update({(key, name): approved for name in (views[key] if pictures is None else pictures)})
+
+        def allowed(key, tasks):
+            """A task past the outline needs a yes for each picture, and no open outline of it that it has to wait for."""
+            task, behind = tasks[key], [each for each in tasks[key].get("behind", []) if tasks[each]["state"] not in ("accepted", "dropped")]
+            for each in behind:
+                whole = all(said.get((each, name)) for name in views[each]) and views[each] & views[key]
+                self.assertTrue(whole and "outline" in task["uses"], f"{key} did not wait for {each}")
+            for name in views[key] if task.get("stage", 0) > 1 else ():
+                self.assertIsNot(said.get((key, name)), False, f"{key} went past its own outline of {name}")
+                self.assertTrue(any(yes for (_, seen), yes in said.items() if seen == name), f"nobody approved {name} for {key}")
+                makers = [each for (each, seen), yes in said.items() if seen == name and not yes and tasks[each]["state"] not in ("accepted", "dropped")]
+                ordered = [each for each in task.get("behind", []) if (each, name) in said and tasks[each]["state"] != "dropped"]
+                if not said.get((key, name)):  # With a yes of its own it may be let go out of a circle.
+                    self.assertFalse(set(makers) & set(ordered) if ordered else makers, f"{key} began while {name} was open")
+
+        def start(key):
+            self.assertIn(f"TASK {key}", do("start", str(key), "--why", "told", who=f"w{len(log)}"))
+            tasks = state()
+            allowed(key, tasks)
+            if tasks[key].get("stage", 0) < 2:  # It makes what nobody approved for it.
+                kept = self.book().get("outlines", {})
+                note(key, False, [name for name in views[key] if kept.get(self.sums[name], {}).get(str(key)) is False])
+
+        def judged(key, yes):
+            """What it hands in goes to the judges. The try is taken as a clean one, so nothing is given up here."""
+            def hand(book):
+                task = next(task for task in book["tasks"] if task["id"] == key)
+                task.update(state="judging", slot=None, finished="")
+            self.book(hand)
+            tasks = state()
+            if self.shown_held(key):
+                return
+            stage = tasks[key].get("stage", 0)
+            wrong = "tool" if stage < 1 else dice.choice(("outline", ("tool", "outline", "part", "surface")[stage]))
+            for judge in ("a", "b") if yes else ("a",):
+                if state()[key]["state"] != "judging" or state()[key].get("stage", 0) != stage:
+                    break
+                who = f"{judge}{len(log)}"
+                self.task("judge", who=who)
+                words = "; ".join(f"{number}: {SAID}" for number in range(1, len(tasks[key]["reference"]) + 1))
+                do("judge", str(key), *(("yes", "--worst", "Nothing that anyone would mind here") if yes else ("no", f"{wrong}: it is off")), "--checked", words, who=who)
+            now = state()[key]
+            self.assertTrue(now["state"] == "accepted" or now["state"] == "open", log[-1])
+            if yes and stage == 1 or not yes and stage >= 1 and now.get("stage", 0) <= 1:
+                note(key, yes)
+            self.book(lambda book: next(task for task in book["tasks"] if task["id"] == key).update(tries=[{"who": "w", "at": 1.0}], issues=[]))
+
+        def step():
+            tasks = state()
+            there = [each for each in tasks if tasks[each]["state"] != "dropped"]
+            key = dice.choice(there)
+            what = dice.choice(("work", "work", "work", "work", "after", "after", "after", "tell", "from", "from", "like", "like", "add", "drop"))
+            if what == "work":
+                ready = [each for each, waits in self.shown_waits().items() if not waits]
+                running = [each for each in tasks if tasks[each]["state"] == "running"]
+                if running and dice.random() < 0.6:
+                    judged(dice.choice(running), dice.random() < 0.8)
+                elif ready:
+                    key = dice.choice(ready)
+                    start(key)
+                    if dice.random() < 0.7:
+                        judged(key, dice.random() < 0.8)
+            elif what == "after":
+                others = dice.sample([each for each in tasks if each != key], dice.randint(0, 1))
+                do("after", str(key), *map(str, others), *(("--needs", dice.choice(("its outline", "its outline", "the mesh"))) if others else ()))
+            elif what == "tell":
+                do("tell", str(key), "Broader shoulders")
+            elif what in ("from", "like") and (free := [each for each in there if tasks[each]["state"] == "open"]):
+                key = dice.choice(free)
+            if what == "from":
+                stage = dice.choice(("tool", "outline", "outline", "surface"))
+                if "Now run" in do("as", "art", str(key), "--from", stage) and stage != "surface":
+                    note(key, False)
+            elif what == "like":
+                name, makes = dice.choice(names), any(each == key for each, _ in said)
+                if "Now run" in do("as", "art", str(key), "--like", f"{name}.png") and name not in views[key]:
+                    views[key].add(name)
+                    if makes:
+                        note(key, False)
+            elif what == "add" and len(tasks) < 5:
+                add()
+            elif what == "drop" and len(tasks) > 2 and dice.random() < 0.4:
+                do("drop", str(key), "no longer wanted")
+
+        def rules():
+            tasks = state()
+            if tasks and not any(task["state"] in ("running", "judging") for task in tasks.values()):
+                waits = self.shown_waits()
+                self.assertTrue(not waits or not all(waits.values()), f"nothing can start: {waits}")
+            given = {(int(key), name) for name in names for key, yes in self.book().get("outlines", {}).get(self.sums[name], {}).items() if yes}
+            self.assertEqual(given, {each for each, yes in said.items() if yes}, "a yes that nobody gave, or one lost")
+
+        try:
+            for _ in range(dice.randint(2, 4)):
+                add()
+            self.book(lambda book: [task.update(stage=1) for task in book["tasks"]])  # Each tool is good: it is about the outlines.
+            if older:
+                log.append([str(each) for each in self.histories(dice, views, said)])
+                waits = self.shown_waits()
+                do("name", "1", "The old knight")  # The first change writes down what only reading it guessed.
+                self.assertEqual(self.shown_waits(), waits)
+                rules()
+            for _ in range(24):
+                step()
+                rules()
+            for _ in range(60):  # And with only yes from here on, all of it gets done.
+                tasks = state()
+                if running := [key for key in tasks if tasks[key]["state"] in ("running", "judging") and not self.shown_held(key)]:
+                    judged(running[0], True)
+                elif ready := [key for key, waits in self.shown_waits().items() if not waits]:
+                    start(ready[0])
+                rules()
+            self.assertEqual({task["state"] for task in state().values()} - {"accepted", "dropped"}, set())
+        except AssertionError as why:
+            raise AssertionError(f"seed {seed}: {why}\n" + "\n".join(" ".join(args)[:120] for args in log)) from None
+
+    def shown_held(self, key):
+        """Whether what it handed in waits for the outline of another: no judge gets it."""
+        return self.one(key)["state"] == "judging" and f"TASK {key} " not in self.task("judge", who=f"held{key}")
+
+    def lists(self, seeds, older=False):
+        self.write(".agent.toml", (self.repo / ".agent.toml").read_text().replace("workers = 2", "workers = 12"))
+        self.git("commit", "-qam", "twelve workers")
+        self.sums = {name: hashlib.sha1((self.repo / f"{name}.png").read_bytes()).hexdigest() for name in ("front", "side", "back")}
+        for seed in seeds:
+            with self.subTest(seed=seed):
+                for name in ("tasks.json", "tasks.bak"):
+                    (self.repo / ".git/agent" / name).unlink(missing_ok=True)
+                self.at_random(seed, older)
+
+    # Two for each test, as they run side by side. The first of each once failed, each by another of the rules.
+
+    def test_14_lists_at_random_1(self):
+        self.lists((5, 0))
+
+    def test_14_lists_at_random_2(self):
+        self.lists((11, 7))
+
+    def test_14_lists_at_random_3(self):
+        self.lists((19, 15))
+
+    def test_14_lists_at_random_4(self):
+        self.lists((22, 21))
+
+    def test_14_older_lists_at_random_1(self):
+        self.lists((3, 12), older=True)
+
+    def test_14_older_lists_at_random_2(self):
+        self.lists((14, 18), older=True)
 
     def test_without_a_picture_to_match_all_is_as_before(self):
         self.task("add", "A knight with the mood of front.png", "--as", "art")

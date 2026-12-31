@@ -9,7 +9,7 @@ use std::time::UNIX_EPOCH;
 const JUST_ASKED: f64 = 10.0 * 60.0;
 
 use super::copies::last_sign;
-use super::repo::{failures, find, find_mut, now, quote, repairing, short, waits_among, Fields, Repo, DAY, ONLY};
+use super::repo::{failures, find, find_mut, now, quote, repairing, short, unlimited, waits_among, Fields, Repo, DAY, ONLY};
 use super::usage;
 use super::workflows::{deeper, flow, kind, menu, thin};
 use super::{Caller, Result};
@@ -145,7 +145,7 @@ pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result
             if titled && task.str("name").is_empty() {
                 unnamed.push(format!("{id} \"...\""));
             }
-            lines.push(start_line(repo.caller, task, &folder, titled));
+            lines.push(start_line(repo.caller, task, &folder, titled, &right));
         }
         let but = if climbs { " (a failed task: as its line says)" } else { "" };
         let gone = usage::switched_off(repo.caller);
@@ -156,8 +156,10 @@ pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result
         } else {
             String::new()
         };
+        let unlimited = unlimited(repo.caller);
+        let all = if unlimited { " and all of them now" } else { "" };
         let waiting = if more > 0 { format!("\n     {more} more wait for a free place.") } else { String::new() };
-        let lead = if repo.config().workers > 6 {
+        let lead = if unlimited || repo.config().workers > 6 {
             "\n     Start them yourself. A large system without small tasks? Then let a lead split it: an agent whose message says to add the tasks with `agent task add` and end. None stays to pass messages on, as that can cost more than the work, and two agents never start workers from the same list."
         } else {
             ""
@@ -167,16 +169,16 @@ pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result
             lines.push_str(&format!("\n     Name them in 2-5 words, as its title: agent task name {}", unnamed.join(" ")));
         }
         if stronger {
-            lines.push_str("\n     Stronger: the next one up that your start tool offers, of the same provider, else of another. None at all? Not the same again: split the task or change the way; only if neither can be done, ask the user.");
+            lines.push_str("\n     No stronger one? Not the same again: split the task or change the way; only if neither can be done, ask the user.");
         }
         let give = if titled { "Where the call takes a title or description, give the one shown. " } else { "" };
         let slim = titled && matches!(right.as_str(), "" | "Claude") && !gone.contains(&"Claude") && slim::on(repo.caller);
         let give = if slim { format!("A Claude model: delegate_task on {}. {give}", slim::NAME) } else { give.to_string() };
         steps.push(if printed::had(repo.caller, book, "start") {
             let on = if on.is_empty() { String::new() } else { format!("\n     {}", on.trim_end()) };
-            format!("Start a new worker for each task, its whole message the line under it. Pass on results, never their words. {give}Model and effort by how hard the task is.{on}\n{lines}{waiting}{lead}")
+            format!("Start a new worker for each task{all}, its whole message the line under it. Pass on results, never their words. {give}{on}\n{lines}{waiting}{lead}")
         } else {
-            format!("Start a new worker for each task. Its whole message: `Do what this prints: ...` Workers and judges only run commands: pass on results, never their words.\n     {on}{give}Choose model and effort by how hard this one task is, never by its kind. Deleting, moving, running, a simple edit: the cheapest, low effort. Normal code: one step up. Failed? Fix the cause; obey its line. Opus and Astra are refused until a middle model failed for real.\n{lines}{waiting}{lead}\n     (No agents? Run it yourself, and let another judge.)")
+            format!("Start a new worker for each task{all}. Its whole message: `Do what this prints: ...` Workers and judges only run commands: pass on results, never their words.\n     {on}{give}Failed? Fix the cause; obey its line.\n{lines}{waiting}{lead}\n     (No agents? Run it yourself, and let another judge.)")
         });
     }
     let twice = book.list("events").iter().filter(|each| each.str("kind") == "main fails" && each.num("at") > now() - DAY).count();
@@ -275,10 +277,13 @@ fn what_can_begin(repo: &Repo, book: &Value) -> Result<(Vec<i64>, Vec<i64>, Vec<
         let mut key = (false, false, false, 0.0);
         if !repairing(book, task) {
             let mut later = false;
-            for other in task.list("order") {
-                if !finished(find(book, other.as_i64().unwrap_or_default())?) {
-                    later = true;
-                    break;
+            // Not one that had a worker: sent back by a judge, it waited behind all that was added since.
+            if !task.is("tries") {
+                for other in task.list("order") {
+                    if !finished(find(book, other.as_i64().unwrap_or_default())?) {
+                        later = true;
+                        break;
+                    }
                 }
             }
             let stale = task.is("sent") && now() - task.num("sent") >= JUST_ASKED;
@@ -289,10 +294,10 @@ fn what_can_begin(repo: &Repo, book: &Value) -> Result<(Vec<i64>, Vec<i64>, Vec<
     order.sort_by(|(a, _), (b, _)| (a.0, a.1, a.2).cmp(&(b.0, b.1, b.2)).then(a.3.total_cmp(&b.3)));
     let first = |id: i64| find(book, id).is_ok_and(|task| repairing(book, task));
     let mut free = 0;
-    if !book.is("paused") && !overloaded(running.len()) {
+    if !book.is("paused") && !overloaded(repo.caller, running.len()) {
         free = repo.free_places(book);
     }
-    if running.len() >= 3 {
+    if running.len() >= 3 && !unlimited(repo.caller) {
         free = free.min(8); // What they need shows only after a while. So some at a time, until the memory is full.
     }
     let more = order.len().saturating_sub(free);
@@ -314,8 +319,8 @@ pub(crate) fn owed(repo: &Repo, book: &Value) -> Result<bool> {
 }
 
 /// Little memory left makes everything crawl. A busy processor does not: workers mostly think, and builds have a line of their own.
-pub(crate) fn overloaded(running: usize) -> bool {
-    if running < 3 {
+pub(crate) fn overloaded(caller: &Caller, running: usize) -> bool {
+    if running < 3 || unlimited(caller) {
         return false;
     }
     let memory = fs::read_to_string("/proc/meminfo").unwrap_or_default();
@@ -336,7 +341,7 @@ pub(crate) fn either(task: &Value) -> String {
     format!("     Repair it: agent task tell {about} \"THEIR WORDS\"\n     Drop it:   agent task drop {id} \"THEIR WORDS\"")
 }
 
-fn start_line(caller: &Caller, task: &mut Value, folder: &str, titled: bool) -> String {
+fn start_line(caller: &Caller, task: &mut Value, folder: &str, titled: bool, right: &str) -> String {
     let tries = if task.is("finished") { 0 } else { failures(task).len() };
     let nearer = !task.is("finished") && climb::step(task).nearer;
     let hard = tries >= 2 && !nearer;
@@ -354,8 +359,9 @@ fn start_line(caller: &Caller, task: &mut Value, folder: &str, titled: bool) -> 
     }
     let id = task.text("id");
     let named = if titled { format!("\n       title of this call: \"{}\"", titles::title(task)) } else { String::new() };
+    let with = climb::start_with(caller, task, right, titled);
     format!(
-        "{}     Task {id} ({}){}{}{}: {}\n       Do what this prints: cd {folder} && agent task start {id}{}{named}",
+        "{}     Task {id} ({}){}{}{}: {}\n       Do what this prints: cd {folder} && agent task start {id}{}{named}{with}",
         head,
         kind(task),
         if task.str("fault") == "new project" {

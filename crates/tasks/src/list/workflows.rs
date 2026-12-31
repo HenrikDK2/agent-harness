@@ -121,6 +121,11 @@ pub fn flow(task: &Value) -> &'static Flow {
     kinds().iter().find(|(name, _)| *name == kind).map_or_else(|| PLAIN.get_or_init(|| read("# \nLook: after")), |(_, flow)| flow)
 }
 
+/// The names of its stages, in order.
+pub fn names(task: &Value) -> Vec<&'static str> {
+    flow(task).stages.iter().map(|(name, _)| name.as_str()).collect()
+}
+
 /// Whether nobody went deeper into it yet.
 pub fn thin(task: &Value) -> bool {
     !(task.is("brief") || task.is("fault") || task.is("tries") || flow(task).look == "none")

@@ -115,7 +115,8 @@ fn screen() -> bool {
 
 /// Missing walls are worth a warning where they worked before, or where there is a screen to protect. A cloud's container
 /// that never had them has neither, and nobody can repair it there. A virtual screen of a machine that is thrown away is
-/// none of the user's: cloud-setup.sh notes such a machine as `throwaway`. That note silences this warning and nothing else.
+/// none of the user's: cloud-setup.sh notes such a machine as `throwaway`. That note silences this warning and lifts the
+/// caps on workers (agent-tasks, `unlimited`). It switches no walls off and loosens nothing in the guard.
 pub fn walls_missed() -> bool {
     !walls() && (worked_file().exists() || !kept("throwaway").exists() && screen())
 }
