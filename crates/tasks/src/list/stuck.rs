@@ -467,6 +467,7 @@ pub fn look(caller: &Caller) -> bool {
     // Another daemon, or none before, has seen nothing: after a restart all is counted anew.
     let above = unsafe { libc::getppid() };
     let daemon = format!("{above} {}", repo::began(above).unwrap_or_default());
+    crate::copies::disk::look(caller);
     let mut watched = false;
     for entry in fs::read_dir(folder(&caller.home())).into_iter().flatten().flatten() {
         if entry.path().extension().is_some_and(|end| end == "json") {

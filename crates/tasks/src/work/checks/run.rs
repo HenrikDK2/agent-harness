@@ -145,6 +145,13 @@ pub fn run(caller: &Caller, command: &str, cwd: &Path, minutes: f64, log: &Path,
     let before: HashSet<i32> = processes().into_iter().filter(|each| each.1 == own).map(|each| each.0).collect();
     let mut start = caller.command(&words[0]);
     start.args(&words[1..]).current_dir(cwd).stdin(Stdio::null()).stdout(out.try_clone()?).stderr(out.try_clone()?);
+    // What a check writes to /tmp goes after it, also when that is after the task.
+    if let Some(slots) = cwd.parent().filter(|slots| slots.parent().is_some_and(|above| above.ends_with("agent-harness"))) {
+        let folder = agent_base::tmp::of(slots, &format!("c{own}"));
+        if agent_base::tmp::make(&folder) {
+            start.env("TMPDIR", folder);
+        }
+    }
     unsafe {
         start.pre_exec(|| {
             libc::setsid();

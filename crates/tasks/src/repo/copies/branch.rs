@@ -241,6 +241,7 @@ pub fn release(repo: &Repo, task: &mut Value) -> Result<()> {
     let Some(path) = path else { return Ok(()) };
     crate::outlive::end(repo, task.id());
     crate::room::end_left(&repo.home.join("logs"), &number);
+    super::disk::task_ended(repo, &number, task);
     remove(&repo.scratch(number));
     if !path.join(".git").exists() {
         return Ok(());
