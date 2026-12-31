@@ -91,6 +91,9 @@ pub fn judge(repo: &Repo, args: &Args) -> Result<()> {
     } else {
         caller.say("You are the judge: trust pictures, output and the running result, never the report, and judge only what is listed. Only commands: what must be said goes into `judge`, and your last message is one short line at most.\n");
     }
+    if !had.contains("judge") && waiting.iter().any(|task| task["after"].is("pictures")) {
+        caller.say(format!("{EACH}.\n"));
+    }
     if let Some(wishes) = for_judge(&book, &waiting) {
         caller.say(wishes);
     }
@@ -245,6 +248,9 @@ fn verdict(repo: &Repo, args: &Args) -> Result<()> {
     Ok(())
 }
 
+/// How pictures are looked at: on a sheet of many, each is too small to see what is wrong with it.
+pub const EACH: &str = "Open each picture itself, by its own path: a sheet you made of several does not count";
+
 /// Whether only the judge can say what was looked at: pictures, and views compared one by one.
 fn by_hand(task: &Value) -> bool {
     task["after"].is("pictures") || !super::real::matched(task).is_empty() && crate::outline::at(task) == Some(task.int("stage") as usize)
@@ -319,7 +325,8 @@ fn answer(repo: &Repo, book: &mut Value, id: i64, args: &Args) -> Result<Option<
     let mut pictures = owned(&reference[reference.len().saturating_sub(6)..]);
     pictures.extend(owned(&task["after"].strs("pictures")));
     pictures.extend(task.list("report").iter().filter_map(|each| each[1].as_str()).map(String::from));
-    if seen(&task) {
+    // What stands beside it is needed to say that it fits there. A no stands without it.
+    if yes && seen(&task) {
         pictures.extend(beside(book, &task));
     }
     if !closer.is_empty() {
@@ -327,7 +334,7 @@ fn answer(repo: &Repo, book: &mut Value, id: i64, args: &Args) -> Result<Option<
     }
     let unseen = unopened(caller, &pictures, since).unwrap_or_default();
     if !unseen.is_empty() {
-        return stop(format!("You did not look at these. Open each one, put them beside each other, and only then answer:\n  {}", unseen.join("\n  ")));
+        return stop(format!("You did not look at these. {EACH}, hold them against each other, and only then answer:\n  {}", unseen.join("\n  ")));
     }
     let issues: Vec<String> = args.issues.iter().map(|issue| issue.trim()).filter(|issue| !issue.is_empty()).map(String::from).collect();
     if (verdict == "no") == issues.is_empty() {

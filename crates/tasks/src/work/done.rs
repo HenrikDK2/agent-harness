@@ -19,6 +19,7 @@ use super::workflows::{flow, kind};
 use super::{outlive, stop, Args, Error, Result};
 use super::claim::{last_try, set_last_try, last, mine, keep, in_use, not_yours};
 use super::brief::{look_first, wakes};
+use super::judge::EACH;
 use super::add::same_wish;
 
 /// Whether a `done` was cut off after its work was on main. Writes to the task with this id in `book`.
@@ -214,7 +215,7 @@ fn take(repo: &Repo, args: &Args, kept: &mut bool) -> Result<()> {
     unseen.extend(unopened(caller, &ours, shown.num("at")).unwrap_or_default());
     if !unseen.is_empty() {
         return stop(format!(
-            "You did not look at these. Open each one, then hold yours against the picture and the user's words. Not right yet? Go on with it. Right? Run the same `done` again:\n  {}",
+            "You did not look at these. {EACH}. Then hold yours against the picture and the user's words. Not right yet? Go on with it. Right? Run the same `done` again:\n  {}",
             unseen.join("\n  ")
         ));
     }
