@@ -331,9 +331,18 @@ pub fn choose(repo: &Repo, args: &Args) -> Result<()> {
                 task["stage"] = stages.iter().position(|name| *name == stage).unwrap_or(0).into();
             }
             let mut reference = task.list("reference").to_vec();
-            reference.extend(given(repo, book, &mut task, args, "")?.into_iter().map(Value::from));
+            let added = given(repo, book, &mut task, args, "")?;
+            if !added.is_empty() {
+                crate::outline::write_down(book);
+            }
+            let views = !added.is_empty();
+            reference.extend(added.into_iter().map(Value::from));
             task["reference"] = reference.into();
             task["apart"] = args.apart.into();
+            let widened = views && crate::outline::widened(book, &task);
+            if widened {
+                task["stage"] = crate::outline::at(&task).unwrap_or(0).into();
+            }
             if begin.is_some() {
                 task["anew"] = true.into();
             }
@@ -357,7 +366,7 @@ pub fn choose(repo: &Repo, args: &Args) -> Result<()> {
                 ask_for_picture(book, &mut task, &mut said)?;
             }
             *find_mut(book, id)? = task;
-            if begin.is_some() {
+            if begin.is_some() || widened {
                 let task = find(book, id)?.clone();
                 if let Some(held) = crate::outline::reopen(book, &task) {
                     let held: Vec<String> = held.iter().map(i64::to_string).collect();

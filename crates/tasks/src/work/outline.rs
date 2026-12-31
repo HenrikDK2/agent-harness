@@ -159,9 +159,12 @@ fn passed_once(task: &Value) -> bool {
         return false;
     }
     let Some(outline) = at(task) else { return false };
-    if task.str("state") == "accepted" && task.is("checked") {
-        return true;
-    }
+    task.str("state") == "accepted" && task.is("checked") || tried_past(task)
+}
+
+/// Whether one of its tries says that it got past its outline.
+fn tried_past(task: &Value) -> bool {
+    let Some(outline) = at(task) else { return false };
     let after = flow(task).stages.get(outline + 1).map(|(name, _)| format!("All before {name} "));
     after.is_some_and(|after| task.list("tries").iter().any(|each| each.str("ended").starts_with(&after)))
 }
@@ -177,13 +180,45 @@ fn said_yes(book: &Value, picture: &str) -> bool {
 
 /// Whether the outline that this task made of the picture is approved.
 fn approves(book: &Value, task: &Value, picture: &str) -> bool {
-    let before_the_gate = || entry(book, picture, task.id()).is_none() && !said_yes(book, picture) && passed_once(task);
+    // Nothing is kept of it from before the gate. Its own tries tell, or else that nobody else has a yes to follow.
+    let before_the_gate = || unkept(book, task) && passed_once(task) && (tried_past(task) || !said_yes(book, picture));
     task.str("state") != "dropped" && shows_picture(task, picture) && (entry(book, picture, task.id()) == Some(true) || before_the_gate())
 }
 
-/// What the manager's own order puts before a task.
+/// Whether nothing is kept of any picture it has to match.
+fn unkept(book: &Value, task: &Value) -> bool {
+    matched(task).into_iter().filter_map(sum).all(|each| entry(book, &each, task.id()).is_none())
+}
+
+/// What only state and tries tell of an approval is written down, before another's yes or a new view can hide it.
+pub fn write_down(book: &mut Value) {
+    let mut told = Vec::new();
+    for task in book.list("tasks") {
+        for picture in matched(task).into_iter().filter_map(sum) {
+            if entry(book, &picture, task.id()).is_none() && approves(book, task, &picture) {
+                told.push((task.id(), picture));
+            }
+        }
+    }
+    for (id, picture) in told {
+        record(book, id, &picture, true);
+    }
+}
+
+/// Whether a view that it was just given has to be outlined first: all before it was approved without that view.
+pub fn widened(book: &Value, task: &Value) -> bool {
+    if at(task).is_none_or(|outline| apart(task) || task.int("stage") as usize <= outline) {
+        return false;
+    }
+    match unkept(book, task) {
+        true => !approved(book, task),
+        false => !matched(task).into_iter().filter_map(sum).all(|picture| approves(book, task, &picture)),
+    }
+}
+
+/// What the manager put a task behind. Its parts, in `needs`, name no outline: they are waited for whole.
 fn ordered(task: &Value) -> impl Iterator<Item = i64> + '_ {
-    task.list("needs").iter().chain(task.list("behind")).filter_map(Value::as_i64)
+    task.list("behind").iter().filter_map(Value::as_i64)
 }
 
 /// Where the user's words send a task: to its outline at the most, and one that follows to the stage after it. Who makes
@@ -196,11 +231,7 @@ pub fn sent_back(book: &mut Value, task: &Value) -> usize {
         return stage.min(outline);
     }
     // What only its state and tries tell of an approval changes now, so it is written down first.
-    if passed_once(task) {
-        for picture in pictures.iter().filter(|picture| !said_yes(book, picture)).collect::<Vec<_>>() {
-            record(book, task.id(), picture, true);
-        }
-    }
+    write_down(book);
     let follows = pictures.iter().all(|picture| entry(book, picture, task.id()).is_none());
     outline + usize::from(follows)
 }
@@ -260,7 +291,7 @@ impl<'a> Outlines<'a> {
         let recorded = book["outlines"].as_object().into_iter().flatten().map(|(picture, _)| picture);
         approved.extend(recorded.filter(|picture| said_yes(book, picture)).cloned());
         for (task, pictures) in all.iter().filter(|(task, pictures)| !pictures.is_empty() && passed_once(task)) {
-            approved.extend(pictures.iter().filter(|picture| entry(book, picture, task.id()).is_none()).cloned());
+            approved.extend(pictures.iter().filter(|picture| approves(book, task, picture)).cloned());
         }
         let open: Vec<_> = all.iter().filter(|(task, pictures)| !pictures.is_empty() && before_outline(task)).collect();
         let mut founders = HashMap::new();
@@ -316,7 +347,8 @@ impl<'a> Outlines<'a> {
             return false;
         }
         let shared: Vec<String> = matched(task).into_iter().filter_map(sum).filter(|picture| shows_picture(other, picture)).collect();
-        !shared.is_empty() && shared.iter().all(|picture| approves(self.book, other, picture))
+        // Every view that the other has to match now needs its yes, also one that this task does not have.
+        !shared.is_empty() && matched(other).into_iter().filter_map(sum).all(|picture| approves(self.book, other, &picture))
     }
 
     /// Whose outlines it waits for: every open one of a picture it names. Who makes an outline waits for no other: two
@@ -397,6 +429,9 @@ pub fn judged(book: &mut Value, task: &Value, before: usize) {
     // Said of the outline: passed or refused at that stage, or sent back to it from a later one.
     if !(passed && before <= outline || !passed && before >= outline) {
         return;
+    }
+    if passed {
+        write_down(book);
     }
     for picture in named(book, task) {
         record(book, task.id(), &picture, passed);

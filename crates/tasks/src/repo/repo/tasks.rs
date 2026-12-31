@@ -119,7 +119,9 @@ fn unfinished(outlines: &Outlines, task: &Value, proving: Vec<i64>, release: boo
     }
     // What the manager put a repair behind holds it too; what an older list left there does not.
     if !fault || task.is("ordered") {
-        before.extend(task.list("behind").iter().filter_map(Value::as_i64));
+        // One that is put behind an approved outline, for that alone, is not waited for to its end.
+        let holds = |id: &i64| !release || !find(book, &Value::from(*id)).is_ok_and(|other| outlines.released(task, other));
+        before.extend(task.list("behind").iter().filter_map(Value::as_i64).filter(holds));
     }
     if !fault {
         before.extend(proving);
@@ -127,14 +129,7 @@ fn unfinished(outlines: &Outlines, task: &Value, proving: Vec<i64>, release: boo
         before.extend(outlines.waiting(task));
     }
     let mut found: Vec<i64> = Vec::new();
-    let mut needs: Vec<i64> = task.list("needs").iter().filter_map(Value::as_i64).collect();
-    if release {
-        // What the order names for its approved outline alone holds no longer.
-        let holds = |id: &i64| !find(book, &Value::from(*id)).is_ok_and(|other| outlines.released(task, other));
-        needs.retain(holds);
-        before.retain(holds);
-    }
-    for each in needs.into_iter().chain(before) {
+    for each in task.list("needs").iter().filter_map(Value::as_i64).chain(before) {
         if !found.contains(&each) {
             found.push(each);
         }

@@ -276,10 +276,12 @@ fn what_can_begin(repo: &Repo, book: &Value) -> Result<(Vec<i64>, Vec<i64>, Vec<
         if !repairing(book, task) {
             let mut later = false;
             // Not one that had a worker: sent back by a judge, it waited behind all that was added since.
-            for other in task.list("order").iter().filter(|_| !task.is("tries")) {
-                if !finished(find(book, other.as_i64().unwrap_or_default())?) {
-                    later = true;
-                    break;
+            if !task.is("tries") {
+                for other in task.list("order") {
+                    if !finished(find(book, other.as_i64().unwrap_or_default())?) {
+                        later = true;
+                        break;
+                    }
                 }
             }
             let stale = task.is("sent") && now() - task.num("sent") >= JUST_ASKED;

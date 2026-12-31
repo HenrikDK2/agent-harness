@@ -45,6 +45,8 @@ class Outline(TaskCase):
 
     def add(self, words="A knight", kind="art", *pictures, **more):
         liked = ["--like", *(f"{name}.png" for name in pictures or ("front",))]
+        if before := more.pop("before", None):
+            liked += ["--before", before]
         return self.task("add", words, "--as", kind, *liked, **more)
 
     def shoot(self, key, text, who="w1", how="good", *more):
@@ -264,6 +266,61 @@ class Outline(TaskCase):
         for key in (5, 7):
             self.assertIn("needs 2", self.task("start", str(key), who=f"d{key}", code=1))
         self.assertIn("first", self.task("start", "6", who="teeth", code=1))  # The sound makes no outline.
+
+    def test_10_parts_of_a_whole_are_waited_for_until_they_are_finished(self):
+        self.add("The knight as a whole")
+        for part in ("Head", "Body"):
+            self.add(f"{part} of the knight", "art", "front", before="1")
+        self.task("as", "art", "3", "--from", "outline")
+        self.book(lambda book: [task.update(stage=1, tries=[{"who": "old", "at": 1.0}]) for task in book["tasks"] if task["id"] > 1])
+        for key in (2, 3):
+            self.draw(key, "outline\n", f"w{key}")
+            self.judge(key, "yes", who=f"a{key}")
+            self.judge(key, "yes", who=f"b{key}")
+        self.assertIn("needs 2, 3 first", self.task("start", "1", who="whole", code=1))
+
+    def test_11_a_view_added_after_the_yes_opens_the_outline_again(self):
+        self.add()
+        self.approve()
+        said = self.task("as", "art", "1", "--like", "side.png")
+        self.assertIn("opens the approved outline again", said)
+        self.assertEqual(self.stage(1), 1)
+        self.add("Cloth of the knight")
+        self.task("after", "2", "1", "--needs", "its outline")
+        self.assertIn("needs 1 first", self.task("start", "2", who="cloth", code=1))
+        self.draw(1, "outline\n", "w3")
+        self.judge(1, "yes", views=2, who="b")
+        self.judge(1, "yes", views=2, who="c")
+        self.begin(2, "cloth")
+        self.assertEqual(self.stage(2), 2)
+
+    def test_11_a_recorded_yes_of_another_leaves_what_the_tries_tell(self):
+        self.add("Head of the knight")
+        self.add("Body of the knight")
+        passed = {"who": "old", "at": 1.0, "ended": "All before part is right. Now part."}
+        self.book(lambda book: book["tasks"][0].update(state="accepted", checked="seen", stage=3, tries=[passed]))
+        front = hashlib.sha1((self.repo / "front.png").read_bytes()).hexdigest()
+        self.book(lambda book: book.update(outlines={front: {"2": True}}))
+        self.add("Eyes of the knight")
+        self.task("after", "3", "1", "--needs", "its outline")
+        self.begin(3, "eyes")
+
+    def test_11_the_yes_of_one_maker_neither_takes_nor_gives_anothers(self):
+        for part in ("Head", "Body", "Belt"):
+            self.add(f"{part} of the knight")
+        worked = {"stage": 1, "tries": [{"who": "old", "at": 1.0}]}
+        self.book(lambda book: [task.update(worked) for task in book["tasks"]])
+        self.book(lambda book: book["tasks"][0].update(state="accepted", checked="seen", stage=3, tries=[]))  # From before the gate.
+        self.draw(3, "outline\n", "belt")
+        self.judge(3, "yes", who="a")
+        self.judge(3, "yes", who="b")
+        self.add("Eyes of the knight")
+        self.task("after", "4", "1", "--needs", "its outline")
+        self.begin(4, "eyes")  # The head's approval is still its own.
+        self.book(lambda book: book["tasks"][3].update(state="accepted", checked="seen", slot=None))
+        self.add("Lashes of the knight")
+        self.task("after", "5", "4", "--needs", "its outline")
+        self.assertIn("needs 2 first", self.task("start", "5", who="lashes", code=1))  # The eyes made no outline.
 
     def test_10_a_named_outline_that_is_opened_again_or_dropped_frees_nothing(self):
         self.parts()
