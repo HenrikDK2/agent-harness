@@ -393,6 +393,12 @@ fn answer(repo: &Repo, book: &mut Value, id: i64, args: &Args) -> Result<Option<
         let waits: Vec<String> = waits.iter().map(i64::to_string).collect();
         return stop(format!("Task {id} waits for the outline of task {} to be approved. Judge it after that; say nothing of it now.", waits.join(", ")));
     }
+    if !args.fixes.is_empty() {
+        if !yes || flow(&task).result != "words" {
+            return stop("`--fix` goes with a yes on a result in words. A correction that changes the advice is no small one: that is a no.");
+        }
+        crate::answer::correct(&mut task, &args.fixes)?;
+    }
     let trades: Vec<String> = issues.iter().filter(|issue| stages.is_empty() && crate::faults::is_trade(issue)).cloned().collect();
     if trades.len() > 1 {
         return stop("One question at a time: the largest trade first.");
@@ -780,7 +786,7 @@ pub fn evidence(task: &Value) -> String {
     for (name, kept) in report {
         claimed = claimed.replace(name, kept);
     }
-    lines.push(format!("  Claimed: {}", short(&claimed, if how.result == "words" { 8000 } else { 1000 })));
+    lines.push(format!("  Claimed: {}", short(&claimed, if how.result == "words" { crate::show::CUT } else { 1000 })));
     if !came_back(task).is_empty() {
         let new = news(&claimed);
         lines.push(format!("  Came twice in a row, so other settings of the same way are a no. Said to be new, check it: {}", if new.is_empty() { "nothing".into() } else { short(&new.join("; "), 500) }));

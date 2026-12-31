@@ -82,6 +82,14 @@ fn away_done(repo: &Repo, task: &mut Value, path: &Path, message: &str, left: &[
     crate::wrap::away::hand_back(repo)
 }
 
+/// An answer without the few lines for the user is refused once: the user gets them as they stand.
+fn short_first(repo: &Repo, task: &Value, message: &str) -> Result<()> {
+    match crate::answer::lacking(message).filter(|_| kind(task) == "answer") {
+        Some(why) if crate::people::once(repo, &format!("answer {}", task.id()))? => stop(why),
+        _ => Ok(()),
+    }
+}
+
 /// While the judge has not answered, who handed it in may say it better.
 fn reword(repo: &Repo, args: &Args, words: &str) -> Result<()> {
     let caller = repo.caller;
@@ -167,6 +175,7 @@ fn take(repo: &Repo, args: &Args, kept: &mut bool) -> Result<()> {
         ));
     }
     if task.str("state") == "judging" && !args.text().is_empty() {
+        short_first(repo, task, &message)?;
         return reword(repo, args, &message);
     }
     let mut task = repo.change(|book| {
@@ -189,6 +198,9 @@ fn take(repo: &Repo, args: &Args, kept: &mut bool) -> Result<()> {
     }
     if let Some(wanted) = crate::parts::lacking(&task, &message) {
         return stop(wanted);
+    }
+    if !resumed {
+        short_first(repo, &task, &message)?;
     }
     let key = task.id();
     let path = repo.slot(task.text("slot"));

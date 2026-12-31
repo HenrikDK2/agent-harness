@@ -48,6 +48,8 @@ pub mod people;
 pub(crate) mod screen;
 #[path = "list/slim.rs"]
 pub(crate) mod slim;
+#[path = "list/answer.rs"]
+pub(crate) mod answer;
 #[path = "list/show.rs"]
 pub(crate) mod show;
 #[path = "work/measure.rs"]

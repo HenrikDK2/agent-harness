@@ -32,8 +32,8 @@ agent task brief ID "GOAL, PARTS, NOW, GOOD, KEEP"   (speed: also PATH) what the
 agent task start ID [--why "NEW APPROACH"] get a task and your own copy of the code
 agent task proof ID ["CMD"]                show how it is now, before you change and as you go
 agent task done ID "WHAT CHANGED" [FILE...] [--others]   check it and put it on main; runs the proof once more
-agent task judge [ID yes|no "ISSUE"... --worst "WEAKEST THING IN THE PICTURE" --closer "WHAT IS BETTER" --checked "WHAT YOU LOOKED AT"]   --checked: pictures, or a change it cannot see you open
-agent task told [ID...]                    you told the user about it
+agent task judge [ID yes|no "ISSUE"... --worst "WEAKEST THING IN THE PICTURE" --closer "WHAT IS BETTER" --checked "WHAT YOU LOOKED AT"]   --checked: pictures, or a change it cannot see you open. An answer, with yes: --fix "WRONG | RIGHT | SOURCE"
+agent task told [ID...] [--add all|1,2]    you told the user about it. --add: these finds of an answer become tasks
 agent task reported                        you told the user of the harness's problems
 agent task stuck ID "WHY" [--ended]        give up this try. Your work is kept. --ended: its worker is gone
 agent task ask ID "QUESTION" [--only WHY]  the manager decides. --only: the user must: login, money, publish, delete, files
@@ -296,6 +296,10 @@ pub struct Args {
     pub closer: Option<String>,
     /// `judge --left`: what is worth it and the worker did not name.
     pub more: Option<String>,
+    /// `judge --fix`: what the judge corrects in an answer.
+    pub fixes: Vec<String>,
+    /// `told --add`: which of the finds become tasks.
+    pub add: Option<String>,
     pub ended: bool,
     /// `pause --finish`
     pub finish: bool,
@@ -361,6 +365,8 @@ impl Args {
             "--worst" => self.worst = Some(value),
             "--closer" => self.closer = Some(value),
             "--left" => self.more = Some(value),
+            "--fix" => self.fixes.push(value),
+            "--add" => self.add = Some(value),
             "--ended" => self.ended = true,
             "--finish" => self.finish = true,
             "--kept" => self.kept = true,
@@ -399,8 +405,8 @@ const COMMANDS: &[Command] = &[
     Command("start", start::start, &["id"], &["--why", "--from"]),
     Command("proof", proof::proof, &["id", "command?"], &["--here!"]),
     Command("done", done::done, &["id", "words?", "files*"], &["--others!"]),
-    Command("judge", judge::judge, &["id?", "verdict?", "issues*"], &["--checked", "--worst", "--closer", "--left"]),
-    Command("told", show::told, &["ids*"], &[]),
+    Command("judge", judge::judge, &["id?", "verdict?", "issues*"], &["--checked", "--worst", "--closer", "--left", "--fix"]),
+    Command("told", show::told, &["ids*"], &["--add"]),
     Command("stuck", give_back::stuck, &["id", "words"], &["--ended!"]),
     Command("ask", give_back::ask, &["id", "words"], &["--only"]),
     Command("tell", add::tell, &["id", "words"], &[]),
