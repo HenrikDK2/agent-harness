@@ -1958,8 +1958,9 @@ class TroubleTests(TaskCase):
         self.write("go", "", slot.parent)
         self.until((logs / "proof-1.code").exists)
         self.assertIn("you have not read", self.task("done", "1", "x", cwd=slot, who="w1", code=1))
-        self.assertIn("rewrote a.txt", self.task("proof", "1", cwd=slot, who="w1"))
-        self.write("a.txt", "x\n", slot)
+        self.assertIn("ran, by you or by the proof: a.txt", self.task("proof", "1", cwd=slot, who="w1"))
+        self.assertEqual((slot / "a.txt").read_text(), "x\n")
+        self.task("done", "1", "x", cwd=slot, who="w1", code=1)  # Whose it is, is asked once.
         self.task("done", "1", "x", cwd=slot, who="w1")
         self.assertEqual(self.git("show", "--format=", "--name-only"), "a.txt\n")
 

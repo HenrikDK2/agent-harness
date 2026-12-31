@@ -17,7 +17,7 @@ use std::time::Duration;
 const ROUNDS: u32 = 6;
 const SIDE_BY_SIDE: Duration = Duration::from_millis(1500);
 /// After this the agent is at something else.
-const LATER: Duration = Duration::from_secs(30 * 60);
+pub(super) const LATER: Duration = Duration::from_secs(30 * 60);
 const DAY: Duration = Duration::from_secs(24 * 3600);
 
 const LOOKS: [&str; 5] = ["\"Read\"", "\"Grep\"", "\"Glob\"", "\"WebFetch\"", "\"WebSearch\""];
@@ -122,7 +122,7 @@ pub(super) fn sent(input: &[u8]) -> Option<i32> {
     Some(deny(app, format!("Not run: a scout is far cheaper than looking around or reading several files yourself. Send one with all your questions, answers as FILE:LINE: {how}. Only what you change or judge, read yourself: for that, run this again.").as_bytes()))
 }
 
-fn tidy(folder: &Path) {
+pub(super) fn tidy(folder: &Path) {
     for each in fs::read_dir(folder).into_iter().flatten().flatten() {
         let old = each.metadata().and_then(|found| found.modified()).is_ok_and(|at| at.elapsed().is_ok_and(|age| age > DAY));
         if old {

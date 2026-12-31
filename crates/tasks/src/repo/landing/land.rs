@@ -121,7 +121,7 @@ fn attempt(repo: &Repo, task: &mut Value, path: &Path, message: &str, live: &[St
             // An earlier `done` was cut off after landing.
             return Ok(Some(task.get("after").cloned().unwrap_or(Value::Null)));
         }
-        if !task.is("proof") && !task.is("by_people") && flow(task).result != "words" {
+        if !task.is("proof") && !task.is("by_people") && flow(task).result != "words" && !task.is("unchanged") {
             return stop(format!(
                 "Nothing changed in {}. Did you edit somewhere else? Make the change there, and undo the other one if it was surely yours.\nAlready fine without changes? Show it: agent task proof {} \"COMMAND\", then `done` again.",
                 text(&path),

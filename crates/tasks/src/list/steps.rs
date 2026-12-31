@@ -86,7 +86,7 @@ pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result
         {
             steps.push("A judge was refused, as it had the same ID as the worker. Was it a separate agent that did none of the work? Then all of you share one ID. Say so once, and send it again: agent task init --shared\n     Otherwise let another agent judge.".into());
         }
-        let asking = by("asking");
+        let asking: Vec<_> = by("asking").into_iter().filter(|task| !crate::unify::ours(book, task)).collect();
         let yours: Vec<String> = asking.iter().filter(|task| !task.is("only")).map(|task| format!("     {}: {}", task.text("id"), task.text("question"))).collect();
         if !yours.is_empty() {
             let only = ONLY.iter().map(|(name, why)| format!("{name} ({why})")).collect::<Vec<_>>().join(", ");
@@ -203,7 +203,7 @@ pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result
     }
     let mut theirs = Vec::new();
     let mut lines = Vec::new();
-    for task in all.iter().filter(|task| task.str("state") == "asking" && task.is("only") && now() - task.num("put") >= DAY) {
+    for task in all.iter().filter(|task| task.str("state") == "asking" && task.is("only") && now() - task.num("put") >= DAY && !crate::unify::ours(book, task)) {
         theirs.push(task.id());
         let about = if task.is("about") { format!("\n{}", either(task)) } else { String::new() };
         lines.push(format!("     {}: {}{about}", task.text("id"), task.text("question")));
@@ -277,13 +277,14 @@ fn what_can_begin(repo: &Repo, book: &Value) -> Result<(Vec<i64>, Vec<i64>, Vec<
         }
     }
     // A repair of the way of working is first until a worker has it: all other work meets its fault until then.
-    // Then what a worker had already, or half done work piles up: first what the user spoke of since, then what was
+    // Then a new wish put on top with `--top`, which should not wait. Then what a worker had already, or half done
+    // work piles up: first what the user spoke of since, then what was
     // left longest. Of each kind, one that was asked for and that nobody started waits behind the rest, or it would
     // block them. Just after asking it only keeps its place in the list, so what is put above it is offered first.
     // One that only is to come after others goes behind the rest, and takes a place that none of them wants.
     let mut order = Vec::new();
     for task in ready {
-        let mut key = (false, false, false, false, false, 0.0);
+        let mut key = (false, false, false, false, false, false, 0.0);
         if !repairing(book, task) {
             let started = task.is("tries");
             let mut later = false;
@@ -299,11 +300,15 @@ fn what_can_begin(repo: &Repo, book: &Value) -> Result<(Vec<i64>, Vec<i64>, Vec<
             let stale = task.is("sent") && now() - task.num("sent") >= JUST_ASKED;
             let unspoken = started && task.num("helped") <= task.list("tries").last().map_or(0.0, |last| last.num("at"));
             let since = if stale { task.num("sent") } else if started { touched(task) } else { 0.0 };
-            key = (true, !started, stale, later, unspoken, since);
+            key = if task.is("top") && !started && !later {
+                (true, false, false, false, false, false, 0.0)
+            } else {
+                (true, true, !started, stale, later, unspoken, since)
+            };
         }
         order.push((key, task.id()));
     }
-    order.sort_by(|(a, _), (b, _)| (a.0, a.1, a.2, a.3, a.4).cmp(&(b.0, b.1, b.2, b.3, b.4)).then(a.5.total_cmp(&b.5)));
+    order.sort_by(|(a, _), (b, _)| (a.0, a.1, a.2, a.3, a.4, a.5).cmp(&(b.0, b.1, b.2, b.3, b.4, b.5)).then(a.6.total_cmp(&b.6)));
     let first = |id: i64| find(book, id).is_ok_and(|task| repairing(book, task));
     let mut free = 0;
     if !book.is("paused") && !overloaded(repo.caller, running.len()) {

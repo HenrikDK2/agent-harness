@@ -619,6 +619,7 @@ pub fn evidence(task: &Value) -> String {
         claimed = claimed.replace(name, kept);
     }
     lines.push(format!("  Claimed: {}", short(&claimed, if how.result == "words" { 4000 } else { 1000 })));
+    lines.extend(crate::doubles::evidence(task));
     let matched = super::real::matched(task);
     if !matched.is_empty() {
         lines.push(format!("  Reference, to match, small details too: {}", matched.join(" ")));
@@ -636,7 +637,7 @@ pub fn evidence(task: &Value) -> String {
     if task.is("photos") {
         lines.push("  First: is that really a photo of such a thing? A drawing or a render is a `tool:` issue. Then ours beside it for ONE second: would a stranger know which of the two is not real? Then it is a no, and say what gave it away.".into());
     }
-    lines.extend(judge_research(task));
+    lines.extend(judge_research(task).filter(|_| !task.is("scope")));
     if task.is("proof") {
         lines.push(format!("  Proof: {}", task.str("proof")));
     }

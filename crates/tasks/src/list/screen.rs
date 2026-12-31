@@ -5,6 +5,7 @@ use std::hash::{Hash, Hasher};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::fs;
+use std::path::Path;
 
 const TELL_EVERY: f64 = 20.0 * 60.0;
 const WAKE: f64 = TELL_EVERY;
@@ -37,6 +38,7 @@ const HELP: &str = concat!(
     "Read all you need for that, but never edit, build or test.\n\n",
     "Did the user write? First save it in their words, then run `agent task` again:\n",
     "  new:  agent task add \"...\" \"...\" --as KIND     (one per result. KIND: agent task as)\n",
+    "  must not wait: add it alone, with --top\n",
     "  about a task, an answer, \"still wrong\":  agent task tell ID \"...\"\n",
     "  no longer wanted:  agent task drop ID \"...\"\n",
     "  stop everything:  agent task pause \"...\"\n",
@@ -67,7 +69,9 @@ fn standing_name(always: &[String]) -> String {
 
 /// Where the manager's own files go, as a worker's brief says it.
 fn kept_rule(repo: &Repo) -> String {
-    format!("  Files to keep: {}/ID/, nothing new beside the project.", kept::folder(repo).display())
+    let folder = kept::folder(repo);
+    let short = folder.strip_prefix(repo.caller.home()).map(|rest| Path::new("~").join(rest));
+    format!("  Keep files in {}/ID/, not beside the project.", short.as_deref().unwrap_or(&folder).display())
 }
 
 /// `agent task help`: all the lead was told once.
@@ -98,6 +102,7 @@ pub fn manage(repo: &Repo, args: &Args) -> Result<()> {
     let mut said = Vec::new();
     let mut lead = String::new();
     let mut settle = None;
+    crate::refactor::advance(repo)?;
     let screen = repo.change(|book| {
         let who = me(caller, book);
         let slot = repo.worker_slot();
@@ -164,6 +169,7 @@ pub fn manage(repo: &Repo, args: &Args) -> Result<()> {
             .map(|task| format!("  {}: {}", task.text("id"), short(&task.text("question"), 200)))
             .collect();
         let mut steps = next_steps(repo, book, &known)?;
+        steps.extend(crate::refactor::steps(repo, book)?);
         steps.extend(stay_awake(repo, book));
         steps.extend(kept::step(book));
         let again = printed::had(caller, book, "lead");
@@ -239,6 +245,9 @@ pub fn manage(repo: &Repo, args: &Args) -> Result<()> {
         ));
     }
     let counts = counts.join(", ");
+    if let Some(line) = crate::refactor::save(repo, false)? {
+        caller.say(format!("\n{line}"));
+    }
     caller.say(format!("\nNow: {}", if !counts.is_empty() { &counts } else if any { "nothing open" } else { "no tasks yet" }));
     if let Some(line) = unfinished {
         caller.say(line);

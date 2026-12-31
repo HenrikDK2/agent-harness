@@ -140,7 +140,7 @@ pub fn forward(repo: &Repo, path: &Path, commit: &str, base: &str, ready: &[Stri
     Ok(moved)
 }
 
-pub(super) fn tree(caller: &Caller, path: &Path, start: &str, changes: &Map<String, Value>) -> Result<String> {
+pub(crate) fn tree(caller: &Caller, path: &Path, start: &str, changes: &Map<String, Value>) -> Result<String> {
     let file = text(&git_file(caller, path, "agent-index")?);
     let index = [("GIT_INDEX_FILE", file.as_str())];
     git_given(caller, &["read-tree", start], path, &index, None)?;

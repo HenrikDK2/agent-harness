@@ -44,6 +44,19 @@ class FinishFirst(TaskCase):
         self.change(t2=worker(1000.0), t3=worker(2000.0, helped=3000.0), t4=worker(500.0))
         self.assertEqual(self.offered(self.task(who="lead")), [3, 4])
 
+    def test_a_wish_put_on_top_comes_after_repairs_and_before_the_started_ones(self):
+        self.add(3)
+        self.change(t1=worker(1000.0), t2=worker(2000.0))
+        self.task("add", "Mend the roof before all else", "--as", "small", "--top")
+        self.assertEqual(self.offered(self.task(who="lead")), [4, 1])
+        self.change(t4={"sent": 1.0}, t3={"fault": True})
+        self.assertEqual(self.offered(self.task(who="lead")), [3, 4], "a repair first, and the wish still ahead after a while")
+        self.change(t3={"fault": False}, t4=worker(3000.0, sent=0))
+        self.assertEqual(self.offered(self.task(who="lead")), [1, 2], "once a worker had it, it waits its turn")
+
+    def test_the_manager_reads_when_to_use_top(self):
+        self.assertIn("must not wait: add it alone, with --top", self.task(who="lead"))
+
     def test_new_work_starts_where_no_started_task_can(self):
         self.add(5)
         self.change(t1=worker(1.0, state="held", waits=["a.txt"], reason="not saved"), t2=worker(2.0, state="asking", question="Oak?", only="files", put=time.time()),
@@ -75,7 +88,7 @@ class Kept(TaskCase):
 
     def test_the_worker_and_the_manager_are_told_the_place(self):
         self.task("add", "Mend the saw", "--as", "small")
-        self.assertIn(f"{self.kept}/ID/", self.task(who="lead"))
+        self.assertIn("Keep files in ~/.local/share/agent-harness/app/ID/, not beside the project.", self.task(who="lead"))
         self.assertIn(f"files to keep in {self.kept}/1/", self.task("start", "1", who="w1"))
 
     def test_data_home_moves_the_place(self):
@@ -172,8 +185,13 @@ class Beside(TaskCase):
 
     def guard(self, tool, given, cwd=None):
         hook = {"tool_name": tool, "tool_input": given, "session_id": "s", "agent_id": "a", "cwd": str(cwd or self.repo), "permission_mode": "bypassPermissions"}
+        return self.answer(hook)
+
+    def answer(self, hook):
         run = subprocess.run([AGENT, "harness", "guard"], input=json.dumps(hook), env=self.env, cwd=self.repo, capture_output=True, text=True, timeout=30)
-        return run.stderr if run.returncode == 2 else ""
+        if "conversationId" not in hook and run.returncode == 2:
+            return run.stderr
+        return run.stdout if '"deny"' in run.stdout else ""
 
     def bash(self, command, cwd=None):
         return self.guard("Bash", {"command": command}, cwd)
@@ -188,6 +206,20 @@ class Beside(TaskCase):
             self.assertIn(f"{self.home}/.local/share/agent-harness/app/TASK-ID/", said)
         for tool, given in (("Write", {"file_path": f"{new}/report.md", "content": ""}), ("apply_patch", {"command": "*** Begin Patch\n*** Add File: ../new.md\n+x\n*** End Patch"})):
             self.assertIn("beside the project", self.guard(tool, given), tool)
+
+    def test_the_same_call_again_passes_for_every_app(self):
+        said = self.bash("git clone https://example.com/x/tool.git ../tool")
+        self.assertIn("The user wants it exactly there? Run it again.", said)
+        self.assertEqual(self.bash("git clone https://example.com/x/tool.git ../tool"), "")
+        self.assertIn("beside the project", self.bash("mv a.txt ../other"), "another call is refused in its turn")
+        write = {"file_path": str(self.base / "report.md"), "content": "one"}
+        self.assertIn("beside the project", self.guard("Write", write))
+        self.assertEqual(self.guard("Write", {**write, "content": "two"}), "")
+        # Codex and Google, as they call the hook.
+        for hook in ({"tool_name": "Bash", "tool_input": {"command": "mkdir ../by-codex"}, "session_id": "c", "turn_id": "t1", "cwd": str(self.repo), "permission_mode": "bypassPermissions"},
+                     {"toolCall": {"name": "run_command", "args": {"CommandLine": "mkdir ../by-google", "Cwd": str(self.repo)}}, "conversationId": "g", "workspacePaths": [str(self.repo)]}):
+            self.assertIn("Run it again", self.answer(hook), hook)
+            self.assertNotIn("beside the project", self.answer(hook), hook)
 
     def test_a_worker_is_told_its_own_folder(self):
         self.env["XDG_DATA_HOME"] = str(self.base / "data")

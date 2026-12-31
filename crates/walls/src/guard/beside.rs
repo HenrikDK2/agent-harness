@@ -3,10 +3,12 @@
 //! Not done in the closed room: a read-only parent with each neighbour bound into it would break saving them by a
 //! rename, and a project in the home folder would lose all of it.
 
-use super::project::{book, parent, sha1, thread};
+use super::project::{book, caches, parent, sha1, thread};
+use super::scout::{tidy, LATER};
 use crate::rules::{bare, commands_and_outputs, Word};
 use super::{bytes, home, join, real};
 use crate::json::{self, Value};
+use crate::room::NOTES;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
@@ -68,10 +70,34 @@ pub(super) fn refuse(given: &Value, projects: &[(PathBuf, PathBuf)], cwd: &Path)
         if new {
             let data = std::env::var_os("XDG_DATA_HOME");
             let keep = folder(data, &home(), gitdir).join(task(gitdir, slots, cwd));
-            return Some(format!("Not made: nothing new goes beside the project, so put it in {}/ instead.", keep.display()).into_bytes());
+            if !first_time(given, &made) {
+                return None;
+            }
+            return Some(format!("Not made: nothing new goes beside the project, so put it in {}/ instead. The user wants it exactly there? Run it again.", keep.display()).into_bytes());
         }
     }
     None
+}
+
+/// Whether this agent makes this call for the first time: the same one again passes, as the user may want a clone or
+/// a new name exactly there. Where that cannot be noted it passes too, or it would be refused each time.
+fn first_time(given: &Value, made: &[PathBuf]) -> bool {
+    let part = |name: &str| given.get(name).map_or_else(Vec::new, |value| json::dump(value, false));
+    // What an edit writes may differ the second time, and so may what an app says of a command.
+    let call = match given.get("tool_input").and_then(|what| what.get("command")) {
+        Some(command) if given.get("tool_name").and_then(Value::str) == Some(b"Bash") => json::dump(command, false),
+        _ => made.iter().flat_map(|path| [bytes(path), b"\n"].concat()).collect(),
+    };
+    let name: String = sha1(&[part("session_id"), part("agent_id"), call].concat()).iter().map(|word| format!("{word:08x}")).collect();
+    let notes = join(&real(&caches()), &format!("{NOTES}/beside"));
+    let note = notes.join(name);
+    let age = fs::metadata(&note).and_then(|found| found.modified()).ok().and_then(|at| at.elapsed().ok());
+    if age.is_some_and(|age| age < LATER) {
+        return false;
+    }
+    let _ = fs::create_dir_all(&notes);
+    tidy(&notes);
+    fs::write(note, "").is_ok()
 }
 
 /// The folder that the project's checkout lies in, where that is one to keep clean: not the home folder or above it,
