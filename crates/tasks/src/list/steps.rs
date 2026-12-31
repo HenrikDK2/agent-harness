@@ -275,7 +275,8 @@ fn what_can_begin(repo: &Repo, book: &Value) -> Result<(Vec<i64>, Vec<i64>, Vec<
         let mut key = (false, false, false, 0.0);
         if !repairing(book, task) {
             let mut later = false;
-            for other in task.list("order") {
+            // Not one that had a worker: sent back by a judge, it waited behind all that was added since.
+            for other in task.list("order").iter().filter(|_| !task.is("tries")) {
                 if !finished(find(book, other.as_i64().unwrap_or_default())?) {
                     later = true;
                     break;

@@ -26,6 +26,7 @@ Judge:
 - No picture to match? Hold it against the user's words and the best of its kind in the project.
 - Picture to be matched? Assume nothing, look for differences in silhouette and each shape. One visible mismatch of this stage in one view is a no, the largest first; "close" is no yes. Your eye judges, not numbers.
 - What differs from a picture to be matched, small things too, goes back at its stage. Disagreeing pictures excuse nothing the user has not decided. From any other, differing is no fault.
+- At `outline`, and at `tool` with a picture to be matched, form alone counts: look is no reason for a no.
 - At `tool`: two real ways tried and counted, on a typical piece, not an easy one? Would a master of this craft make it so? Many pieces assembled by hand, a form the tool cannot really make, too high a cost for the whole, or the whole thing made already, is a `tool:` issue.
 - Later cost counts too: far more than said at `tool`, for what one sees, is an issue of that stage.
 - At `outline`, hold it against the list, if any. A real detail in ours is an `outline:` issue, however good.

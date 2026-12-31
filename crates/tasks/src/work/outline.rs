@@ -166,6 +166,45 @@ fn passed_once(task: &Value) -> bool {
     after.is_some_and(|after| task.list("tries").iter().any(|each| each.str("ended").starts_with(&after)))
 }
 
+/// Whether anything kept says that a judge said yes to an outline of this picture.
+fn said_yes(book: &Value, picture: &str) -> bool {
+    let kept = &book["outlines"][picture];
+    match kept.as_array() {
+        Some(old) => old.get(1).and_then(Value::as_bool) == Some(true),
+        None => kept.as_object().is_some_and(|each| each.values().any(|said| said.as_bool() == Some(true))),
+    }
+}
+
+/// Whether the outline that this task made of the picture is approved.
+fn approves(book: &Value, task: &Value, picture: &str) -> bool {
+    let before_the_gate = || entry(book, picture, task.id()).is_none() && !said_yes(book, picture) && passed_once(task);
+    task.str("state") != "dropped" && shows_picture(task, picture) && (entry(book, picture, task.id()) == Some(true) || before_the_gate())
+}
+
+/// What the manager's own order puts before a task.
+fn ordered(task: &Value) -> impl Iterator<Item = i64> + '_ {
+    task.list("needs").iter().chain(task.list("behind")).filter_map(Value::as_i64)
+}
+
+/// Where the user's words send a task: to its outline at the most, and one that follows to the stage after it. Who makes
+/// the outline and who waits stays as it was.
+pub fn sent_back(book: &mut Value, task: &Value) -> usize {
+    let stage = task.int("stage") as usize;
+    let Some(outline) = at(task) else { return 0 };
+    let pictures: Vec<String> = matched(task).into_iter().filter_map(sum).collect();
+    if stage <= outline || apart(task) || pictures.is_empty() {
+        return stage.min(outline);
+    }
+    // What only its state and tries tell of an approval changes now, so it is written down first.
+    if passed_once(task) {
+        for picture in pictures.iter().filter(|picture| !said_yes(book, picture)).collect::<Vec<_>>() {
+            record(book, task.id(), picture, true);
+        }
+    }
+    let follows = pictures.iter().all(|picture| entry(book, picture, task.id()).is_none());
+    outline + usize::from(follows)
+}
+
 /// Whether it is open, and at or before its outline stage.
 fn before_outline(task: &Value) -> bool {
     unfinished(task) && !apart(task) && at(task).is_some_and(|outline| task.int("stage") as usize <= outline)
@@ -218,22 +257,17 @@ impl<'a> Outlines<'a> {
         let all: Vec<(&Value, Vec<String>)> = tasks.map(|task| (task, sums(task, alike))).collect();
         let theirs = all.iter().flat_map(|(_, pictures)| pictures.clone()).collect();
         let mut approved = HashSet::new();
-        for (picture, kept) in book["outlines"].as_object().into_iter().flatten() {
-            let yes = match kept.as_array() {
-                Some(old) => old.get(1).and_then(Value::as_bool) == Some(true),
-                None => kept.as_object().is_some_and(|each| each.values().any(|said| said.as_bool() == Some(true))),
-            };
-            if yes {
-                approved.insert(picture.clone());
-            }
-        }
+        let recorded = book["outlines"].as_object().into_iter().flatten().map(|(picture, _)| picture);
+        approved.extend(recorded.filter(|picture| said_yes(book, picture)).cloned());
         for (task, pictures) in all.iter().filter(|(task, pictures)| !pictures.is_empty() && passed_once(task)) {
             approved.extend(pictures.iter().filter(|picture| entry(book, picture, task.id()).is_none()).cloned());
         }
         let open: Vec<_> = all.iter().filter(|(task, pictures)| !pictures.is_empty() && before_outline(task)).collect();
         let mut founders = HashMap::new();
         for (task, pictures) in &open {
-            for picture in pictures.iter().filter(|picture| !approved.contains(*picture)) {
+            // One that the order puts behind an outline of the picture follows that one, wherever it stands in the list.
+            let follows = |picture: &String| ordered(task).any(|id| open.iter().any(|(other, theirs)| other.id() == id && theirs.contains(picture)));
+            for picture in pictures.iter().filter(|picture| !approved.contains(*picture) && !follows(picture)) {
                 founders.entry(picture.clone()).or_insert(task.id());
             }
         }
@@ -258,8 +292,31 @@ impl<'a> Outlines<'a> {
     }
 
     /// Whether this picture's outline is approved, as far as other tasks than this one go.
-    fn approved_picture(&self, picture: &str, id: i64) -> bool {
-        self.approved.contains(picture) && self.makers.get(picture).is_none_or(|makers| makers.iter().all(|&each| each == id))
+    fn approved_picture(&self, picture: &str, task: &Value) -> bool {
+        self.approved.contains(picture) && self.wanted(picture, task).iter().all(|&each| each == task.id())
+    }
+
+    /// The open outlines of a picture that a task waits for: those that the manager's order names, where it names one
+    /// that makes or made an outline of it, as details of a head need not wait for the body. Else all of them.
+    fn wanted(&self, picture: &str, task: &Value) -> Vec<i64> {
+        let mut makers = self.makers.get(picture).cloned().unwrap_or_default();
+        let named: Vec<i64> = ordered(task)
+            .filter(|id| makers.contains(id) || find(self.book, &Value::from(*id)).is_ok_and(|other| approves(self.book, other, picture)))
+            .collect();
+        if !named.is_empty() {
+            makers.retain(|each| named.contains(each));
+        }
+        makers
+    }
+
+    /// Whether the order puts `other` before this task for its outline alone, which is approved: then nothing more of
+    /// it is waited for.
+    pub fn released(&self, task: &Value, other: &Value) -> bool {
+        if apart(task) || at(task).is_none() {
+            return false;
+        }
+        let shared: Vec<String> = matched(task).into_iter().filter_map(sum).filter(|picture| shows_picture(other, picture)).collect();
+        !shared.is_empty() && shared.iter().all(|picture| approves(self.book, other, picture))
     }
 
     /// Whose outlines it waits for: every open one of a picture it names. Who makes an outline waits for no other: two
@@ -274,7 +331,7 @@ impl<'a> Outlines<'a> {
             return waits;
         }
         for picture in among(mine, task, &self.theirs) {
-            for &id in self.makers.get(&picture).into_iter().flatten() {
+            for id in self.wanted(&picture, task) {
                 if id != task.id() && !waits.contains(&id) && !leads_to(self.book, &Value::from(id), task.id()) {
                     waits.push(id);
                 }
@@ -304,9 +361,11 @@ pub fn begun(book: &mut Value, task: &mut Value) {
     let mut pictures = named(book, task);
     pictures.retain(|picture| {
         let makes = unfinished(task) && own.contains(picture) && claims(book, task, picture, started, known.founders.get(picture).copied());
-        makes || !known.approved_picture(picture, task.id())
+        makes || !known.approved_picture(picture, task)
     });
-    if !shaper && pictures.is_empty() && !own.is_empty() {
+    // One with an outline of its own on record was put back to it by the user's words: it stays there.
+    let kept = own.iter().any(|picture| entry(book, picture, task.id()).is_some());
+    if !shaper && !kept && pictures.is_empty() && !own.is_empty() {
         task["stage"] = (outline + 1).into();
     }
     for picture in pictures {
@@ -352,7 +411,7 @@ pub fn waiting(book: &Value, task: &Value) -> Vec<i64> {
 /// Whether every picture it has to match has its approval.
 pub fn approved(book: &Value, task: &Value) -> bool {
     let known = Outlines::about(book, task);
-    named(book, task).iter().all(|picture| known.approved_picture(picture, task.id()))
+    named(book, task).iter().all(|picture| known.approved_picture(picture, task))
 }
 
 /// Whether it is a whole picture by its first and last bytes. No library here decodes one.

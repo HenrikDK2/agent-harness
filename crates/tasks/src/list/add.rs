@@ -133,6 +133,9 @@ pub fn add(repo: &Repo, args: &Args) -> Result<()> {
                     "Task {id} waits for the outline of {}. Is it an outline of its own (another part of the same thing)? agent task as {work} {id} --from outline",
                     waits.join(", ")
                 ));
+                if waits.len() > 1 {
+                    said.push(format!("Of one of them alone, as a detail of one part? agent task after {id} ID --needs \"its outline\""));
+                }
             }
         }
         for line in said.drain(..) {
@@ -420,11 +423,20 @@ pub fn tell(repo: &Repo, args: &Args) -> Result<()> {
         let helped = if own || manager { task.get("helped").cloned().unwrap_or(json!(0)) } else { json!(now()) }; // Else it could go on for ever.
         let still = task.list("issues").last().cloned().unwrap_or_else(|| task.get("still").cloned().unwrap_or(json!([])));
         task["helped"] = helped;
-        task["stage"] = 0.into();
+        let stage = crate::outline::sent_back(book, &task);
+        // Remarks of a later stage are not for the worker of this one, nor for its judge. Each is found again there.
+        let stages = &flow(&task).stages;
+        let later = |issue: &Value| {
+            let name = issue.as_str().and_then(|issue| issue.split_once(':')).map_or("", |(name, _)| name.trim());
+            let past = stages.iter().position(|(each, _)| name.eq_ignore_ascii_case(each)).is_some_and(|at| at > stage);
+            past || name.eq_ignore_ascii_case("wish") && stage + 1 < stages.len()
+        };
+        let still: Vec<Value> = still.as_array().into_iter().flatten().filter(|issue| !later(issue)).cloned().collect();
+        task["stage"] = stage.into();
         task["passed"] = false.into();
         task["see"] = "".into();
         task["issues"] = json!([]);
-        task["still"] = still;
+        task["still"] = still.into();
         if was != "running" {
             let done = if matches!(was.as_str(), "asking" | "held" | "open") { task.get("finished").cloned().unwrap_or(json!("")) } else { json!("") };
             task["state"] = "open".into();
@@ -492,7 +504,7 @@ pub fn after(repo: &Repo, args: &Args) -> Result<()> {
     if why == Some("") {
         return stop("Refused: each worker has its own copy, and the builder joins them. Give what it uses of the other, or the user's words.");
     }
-    let (id, others, waits, running, holds) = repo.change(|book| {
+    let (id, others, waits, running, had, holds) = repo.change(|book| {
         let id = find(book, &args.id)?.id();
         if repo.worker_slot().is_some() && !planned(repo, book, find(book, id)?) {
             return stop("Only the manager orders the tasks.");
@@ -523,10 +535,12 @@ pub fn after(repo: &Repo, args: &Args) -> Result<()> {
             task["uses"] = why.into();
         }
         let task = find(book, id)?;
-        Ok((id, others, waiting_for(book, task)?, task.str("state") == "running", holds))
+        Ok((id, others, waiting_for(book, task)?, task.str("state") == "running", task.is("tries"), holds))
     })?;
     let mut said = format!("Task {id} {}", if waits.is_empty() { "waits for no other task.".into() } else { format!("starts{waits}.") });
-    if !others.is_empty() && !holds {
+    if !others.is_empty() && !holds && had {
+        said = format!("Task {id} had a worker, so it keeps its place. To hold it back: --needs \"WHAT\"");
+    } else if !others.is_empty() && !holds {
         said = format!(
             "Task {id} is offered after {}, and beside them as soon as a place is free: each worker has its own copy. Does it use something of theirs? Then it waits only with --needs \"WHAT\"",
             joined(&others)

@@ -204,6 +204,81 @@ class Outline(TaskCase):
         self.task("proof", str(key), f"python3 {self.proof} good {' '.join(self.one(key)['reference'])}", cwd=slot, who=who)
         return self.task("done", str(key), "Draw it", cwd=slot, who=who)
 
+    def test_9_the_users_words_never_send_a_task_back_before_its_outline(self):
+        self.add()
+        self.task("tell", "1", "Broader shoulders")
+        self.assertEqual(self.stage(1), 0)  # Its tool is not proven yet.
+        self.approve()
+        self.task("tell", "1", "Broader shoulders still")
+        self.assertEqual(self.stage(1), 1)
+        self.add("Cloth of the knight")
+        self.begin(2, "cloth")  # The approval stands: who waited for nobody still does not.
+        self.assertIn("NOW: OUTLINE", self.task("start", "1", who="again"))
+        self.assertEqual(self.stage(1), 1)  # Its maker is not put past what the words may be about.
+
+    def test_9_words_about_a_maker_from_before_the_gate_keep_its_approval(self):
+        self.add()
+        passed = {"who": "old", "at": 1.0, "ended": "All before part is right. Now part."}
+        self.book(lambda book: book["tasks"][0].update(state="accepted", checked="seen", stage=3, tries=[passed]))
+        self.task("tell", "1", "The back is flat")
+        self.assertEqual(self.stage(1), 1)
+        self.add("Cloth of the knight")
+        self.begin(2, "cloth")
+        self.assertEqual(self.stage(2), 2)
+
+    def test_9_words_never_change_who_makes_the_outline(self):
+        self.add()
+        self.add("Hair of the knight")
+        self.book(lambda book: [task.update(stage=stage, tries=[{"who": "old", "at": 1.0}]) for task, stage in zip(book["tasks"], (1, 2))])
+        self.task("tell", "2", "Longer hair")
+        self.assertEqual(self.stage(2), 2)
+        self.assertIn("needs 1 first", self.task("start", "2", who="hair", code=1))
+
+    def test_9_remarks_of_a_later_stage_stay_out_after_the_users_words(self):
+        self.add()
+        self.approve()
+        self.book(lambda book: book["tasks"][0].update(stage=3, issues=[["surface: the lashes are missing"]]))
+        self.task("tell", "1", "Broader shoulders")
+        said = self.task("start", "1", who="again")
+        self.assertNotIn("lashes", said)
+
+    def parts(self):
+        """Head (1) and body (2), two outlines of one picture, both worked on."""
+        self.add("Head of the knight")
+        self.add("Body of the knight")
+        self.book(lambda book: [task.update(stage=1, tries=[{"who": "old", "at": 1.0}]) for task in book["tasks"]])
+
+    def test_10_a_detail_waits_for_the_outline_that_its_order_names(self):
+        self.parts()
+        self.task("add", "Mend the sound", "--as", "fix")
+        for key, (part, named) in enumerate((("Eyes", 1), ("Belt", 2), ("Teeth", 3), ("Nose", None)), 4):
+            said = self.add(f"{part} of the knight")
+            self.assertIn(f"agent task after {key} ID --needs", said)
+            if named:
+                self.task("after", str(key), str(named), "--needs", "its outline")
+        self.draw(1, "outline\n", "h")
+        self.judge(1, "yes", who="a")
+        self.judge(1, "yes", who="b")
+        self.begin(4, "eyes")  # The head is not accepted: its outline is what it waited for.
+        self.assertEqual(self.stage(4), 2)
+        for key in (5, 7):
+            self.assertIn("needs 2", self.task("start", str(key), who=f"d{key}", code=1))
+        self.assertIn("first", self.task("start", "6", who="teeth", code=1))  # The sound makes no outline.
+
+    def test_10_a_named_outline_that_is_opened_again_or_dropped_frees_nothing(self):
+        self.parts()
+        self.draw(1, "outline\n", "h")
+        self.judge(1, "yes", who="a")
+        self.judge(1, "yes", who="b")
+        for part in ("Eyes", "Nose"):
+            self.add(f"{part} of the knight")
+        for key in (3, 4):
+            self.task("after", str(key), "1", "--needs", "its outline")
+        self.task("as", "art", "1", "--from", "outline")
+        self.assertIn("needs 1 first", self.task("start", "3", who="eyes", code=1))
+        self.task("drop", "1", "no longer wanted")
+        self.assertIn("needs 2 first", self.task("start", "4", who="nose", code=1))
+
     def test_1_a_record_of_the_first_release_is_read(self):
         self.figure()
         sums = [hashlib.sha1(Path(each).read_bytes()).hexdigest() for each in self.one(2)["reference"]]

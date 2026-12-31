@@ -88,19 +88,19 @@ pub fn waits_for(book: &Value, task: &Value) -> Result<Vec<i64>> {
 
 /// The same for one of several tasks of one list.
 pub fn waits_among(outlines: &Outlines, task: &Value) -> Result<Vec<i64>> {
-    unfinished(outlines, task, crate::real::proves(outlines, task)?)
+    unfinished(outlines, task, crate::real::proves(outlines, task)?, true)
 }
 
 /// The same without what only `proves` puts there: that order gives way to the manager's.
 pub fn waits_for_real(book: &Value, task: &Value) -> Result<Vec<i64>> {
-    unfinished(&Outlines::of(book), task, Vec::new())
+    unfinished(&Outlines::of(book), task, Vec::new(), true)
 }
 
 /// These tasks and all that must be done before them.
 pub fn with_before(book: &Value, mut all: Vec<i64>) -> Result<Vec<i64>> {
     let (outlines, mut at) = (Outlines::of(book), 0);
     while at < all.len() {
-        for more in unfinished(&outlines, find(book, all[at])?, Vec::new())? {
+        for more in unfinished(&outlines, find(book, all[at])?, Vec::new(), false)? {
             if !all.contains(&more) {
                 all.push(more);
             }
@@ -110,7 +110,7 @@ pub fn with_before(book: &Value, mut all: Vec<i64>) -> Result<Vec<i64>> {
     Ok(all)
 }
 
-fn unfinished(outlines: &Outlines, task: &Value, proving: Vec<i64>) -> Result<Vec<i64>> {
+fn unfinished(outlines: &Outlines, task: &Value, proving: Vec<i64>, release: bool) -> Result<Vec<i64>> {
     let book = outlines.book;
     let fault = task.is("fault");
     let mut before: Vec<i64> = Vec::new();
@@ -127,7 +127,14 @@ fn unfinished(outlines: &Outlines, task: &Value, proving: Vec<i64>) -> Result<Ve
         before.extend(outlines.waiting(task));
     }
     let mut found: Vec<i64> = Vec::new();
-    for each in task.list("needs").iter().filter_map(Value::as_i64).chain(before) {
+    let mut needs: Vec<i64> = task.list("needs").iter().filter_map(Value::as_i64).collect();
+    if release {
+        // What the order names for its approved outline alone holds no longer.
+        let holds = |id: &i64| !find(book, &Value::from(*id)).is_ok_and(|other| outlines.released(task, other));
+        needs.retain(holds);
+        before.retain(holds);
+    }
+    for each in needs.into_iter().chain(before) {
         if !found.contains(&each) {
             found.push(each);
         }
