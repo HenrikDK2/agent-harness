@@ -226,12 +226,20 @@ class BrokenInto(TaskCase):
 
     def test_the_user_is_still_asked_where_the_app_asks(self):
         self.does(f"{AGENT} task")
-        def answered(code=0, **more):
-            hook = {"tool_name": "Bash", "tool_input": {"command": "true"}, "session_id": "m", "cwd": str(self.repo), **more}
+        def answered(code=0, command="true", **more):
+            hook = {"tool_name": "Bash", "tool_input": {"command": command}, "session_id": "m", "cwd": str(self.repo), **more}
             said = subprocess.run([AGENT, "harness", "guard"], input=json.dumps(hook), env=self.env, cwd=self.repo, capture_output=True, text=True)
             self.assertEqual(said.returncode, code, said.stderr)
             return said.stdout and json.loads(said.stdout)["hookSpecificOutput"]["permissionDecision"]
         self.assertEqual((answered(permission_mode="bypassPermissions"), answered(permission_mode="default"), answered(2, permission_mode="default", turn_id="t")),
+                         ("allow", "ask", ""))
+        # A machine that is thrown away has no mode without questions, so there the harness makes none of its own.
+        self.write(".local/state/agent-harness/throwaway", "", Path(self.env["HOME"]))
+        modes = ("default", "acceptEdits", "auto", "plan", "dontAsk")
+        self.assertEqual([answered(permission_mode=mode) for mode in modes], ["allow", "allow", "allow", "ask", "ask"])
+        self.assertEqual((answered(permission_mode="default", turn_id="t"), answered(2, permission_mode="plan", turn_id="t")), ("allow", ""))
+        self.write(".claude/settings.json", json.dumps({"permissions": {"ask": ["Bash(git push:*)"], "deny": ["Bash(git tag:*)"]}}), Path(self.env["HOME"]))
+        self.assertEqual((answered(permission_mode="auto"), answered(command="git push", permission_mode="auto"), answered(2, "git tag x", permission_mode="auto")),
                          ("allow", "ask", ""))
 
     def screen(self, **shell):

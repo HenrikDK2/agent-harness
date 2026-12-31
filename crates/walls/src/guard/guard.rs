@@ -449,7 +449,7 @@ fn judge(raw: &[u8]) -> Option<i32> {
         return None;
     }
     // Codex takes a changed command only with "allow". Where it may still ask the user, that would answer for them.
-    let mut asks = !matches!(given.get("permission_mode"), None | Some(Value::Null)) && given.get("permission_mode").and_then(Value::str) != Some(b"bypassPermissions");
+    let mut asks = models::asks_user(&given);
     if app == Provider::Codex {
         let quiet = if asks { rules::codex_never_asks(&given) } else { Some(false) };
         asks = asks && quiet != Some(true);
@@ -510,7 +510,7 @@ fn swap(given: &Value, app: Provider, verdict: models::Verdict) -> i32 {
         return deny(app, format!("Not started: use model {model}, effort medium.").as_bytes());
     }
     // As for commands: where Claude asks the user, it keeps asking. Its own helpers need no leave.
-    let asks = app == Provider::Claude && given.get("tool_name").and_then(Value::str).is_some_and(|name| name.starts_with(b"mcp__")) && given.get("permission_mode").and_then(Value::str) != Some(b"bypassPermissions");
+    let asks = app == Provider::Claude && given.get("tool_name").and_then(Value::str).is_some_and(|name| name.starts_with(b"mcp__")) && models::asks_user(given);
     let answer = match app {
         // Its hook changes the call's arguments, each top one as a whole.
         Provider::Google => Value::object([("decision", Value::text("allow")), ("overwrite", new)]),
