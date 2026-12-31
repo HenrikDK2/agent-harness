@@ -61,6 +61,8 @@ pub fn command(args: &[Vec<u8>]) -> i32 {
         b"files" => lookup(args),
         b"read" => lookup(args),
         b"outline" => lookup(args),
+        // Pictures are the caller's own, and take memory a daemon should not keep.
+        b"compare" => agent_compare::run(&args[1..]),
         b"task" => room::door(args).unwrap_or_else(|| task_here(args)),
         // Switching a provider writes where a room cannot: through its door.
         b"usage" if args.len() > 1 => room::door(args).unwrap_or_else(|| task_here(args)),

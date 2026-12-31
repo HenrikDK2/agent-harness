@@ -1,0 +1,12 @@
+[package]
+name = "agent-compare"
+version = "1.0.0"
+edition = "2021"
+publish = false
+
+# `agent compare`: our picture against the one it has to match. It runs in the caller's process and sends nothing anywhere.
+[dependencies]
+png.workspace = true
+zune-jpeg.workspace = true
+image-webp.workspace = true
+sha1_smol.workspace = true
