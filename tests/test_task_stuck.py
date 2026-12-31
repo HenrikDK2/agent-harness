@@ -223,6 +223,18 @@ class Stuck(WithT3):
         self.task("start", "1", who="w1")
         self.assertEqual(self.acts(self.quiet_for(2000)), [])
 
+    def test_a_fresh_context_is_no_stuck_lead(self):
+        self.thread()
+        self.session(ENDED)
+        self.lead()
+        self.assertEqual(self.acts(self.quiet_for(5000)), [])  # The new session already runs in the thread.
+        self.write(".claude/projects/p/fresh-session.jsonl", json.dumps(user("go")) + "\n" + json.dumps(call("a")) + "\n", self.repo.parent)
+        env = {**self.env, "T3CODE_THREAD_ID": "lead", "CLAUDE_CODE_SESSION_ID": "fresh-session"}
+        subprocess.run([AGENT, "task"], cwd=self.repo, env=env, capture_output=True, check=True)
+        note = next((self.repo.parent / ".local/state/agent-harness/leads").glob("*.json"))
+        self.assertTrue(json.loads(note.read_text())["file"].endswith("fresh-session.jsonl"))
+        self.assertEqual(self.acts(self.quiet_for(5000)), [])
+
     def test_a_daemon_that_started_just_now_counts_from_its_start(self):
         self.begin_hanging()
         self.look()

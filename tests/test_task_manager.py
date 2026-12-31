@@ -431,6 +431,29 @@ class Manager(TaskCase):
         for part in whole:
             self.assertIn(part, said)
 
+    def test_a_fresh_context_in_the_same_thread_is_still_the_manager(self):
+        self.task("add", "Fix the door")
+        self.in_a_session()
+        self.note(type="user")
+        self.task(who="lead")
+        self.task("start", "1", who="w1")
+        self.assertIn("All of it again", self.task(who="lead"))  # The short one.
+        running = self.book()["tasks"][0]["tries"]
+        self.env["CLAUDE_CODE_SESSION_ID"] = "session-2"
+        self.write(".claude/projects/app/session-2.jsonl", "", Path(self.env["HOME"]))
+
+        def guard(tool, **given):
+            said = {"tool_name": tool, "tool_input": given, "session_id": "session-2", "cwd": str(self.repo)}
+            return subprocess.run([AGENT, "harness", "guard"], env=self.env, cwd=self.repo, input=json.dumps(said), capture_output=True, text=True)
+        self.assertEqual(guard("Bash", command="agent task").returncode, 0)  # Its first step.
+        said = self.task(who="lead")
+        self.assertNotIn("All of it again", said)
+        self.assertIn("Did the user write?", said)
+        book = self.book()
+        self.assertEqual((book["manager"], book["sessions"]), ("lead", ["session-2"]))  # Workers report hand-ins to the manager.
+        self.assertEqual((book["tasks"][0]["state"], book["tasks"][0]["tries"]), ("running", running))
+        self.assertIn("You are the manager", guard("Write", file_path=str(self.repo / "a.txt")).stderr)
+
     def test_a_judge_gets_its_long_texts_once_and_show_only_what_is_new(self):
         self.task("add", "Fix the door")
         self.finish()
