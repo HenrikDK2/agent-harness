@@ -150,8 +150,8 @@ pub(super) struct Screen {
     bus: String,
 }
 
-/// The user's settings and state (`~/.config`, `~/.local/state`, and where XDG names others) as the room of a worker,
-/// judge, helper, proof or check has them: as they are, and what it writes there stays in `upper` and goes with it.
+/// The user's settings and state (`~/.config`, `~/.local/state`, and where XDG names others) as the room of a helper, a
+/// started thread, a proof or a check has them: as they are, and what it writes there stays in `upper` and goes with it.
 /// `~/.local/share` stays open, as kept evidence and installed tools are there: a known limit. So is a folder that is a
 /// link, that holds one of `needed`, or on which no overlay can be mounted: no command is refused for this.
 fn own_settings(upper: &Path, needed: &[PathBuf]) {
@@ -184,6 +184,20 @@ fn own_settings(upper: &Path, needed: &[PathBuf]) {
             }
             done.push(whole);
         }
+    }
+}
+
+/// Says so where a command that ran in such a room changed the settings and names them: it meant to. Not what a program
+/// writes there by itself.
+pub(super) fn tell_lost(upper: &Path, command: &[u8]) {
+    let changed = || fs::read_dir(upper).into_iter().flatten().flatten().any(|each| each.file_name().as_bytes().starts_with(b"up") && fs::read_dir(each.path()).is_ok_and(|mut inside| inside.next().is_some()));
+    // A whole name: `vite.config.js` is not `.config`.
+    let part = |c: Option<&u8>| c.is_some_and(|c| c.is_ascii_alphanumeric() || b"_-".contains(c));
+    let named = |name: &[u8]| memchr::memmem::find_iter(command, name).any(|at| !part(command[..at].last()) && !part(command.get(at + name.len())) && command.get(at + name.len()) != Some(&b'.'));
+    let variables = ["XDG_CONFIG_HOME", "XDG_STATE_HOME"];
+    let names = [".config", ".local/state"].iter().chain(&variables).any(|name| named(name.as_bytes())) || variables.iter().filter_map(|name| set(name)).any(|folder| named(folder.as_bytes()));
+    if names && changed() {
+        eprintln!("Your change to the user's settings is gone with this command: only the lead or the user's own chat may change them. Needed for good? Say so to the lead.");
     }
 }
 

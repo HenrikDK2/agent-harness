@@ -38,8 +38,8 @@ class BrokenInto(TaskCase):
             note.unlink()
 
     def app(self, command, who="m", sub="", tool="Bash", of="Claude", at=None, **given):
-        at = at or self.repo
         """One tool call of an agent: its exit code and what it printed."""
+        at = at or self.repo
         env = {**self.env, "T3CODE_THREAD_ID": who, "CLAUDE_CODE_SESSION_ID": who, "CLAUDE_PROJECT_DIR": str(self.repo)}
         hook = {"tool_name": tool, "tool_input": given or {"command": command}, "session_id": who, "cwd": str(at), **({"agent_id": sub} if sub else {})}
         if of == "Codex":
@@ -580,6 +580,9 @@ class BrokenInto(TaskCase):
     CHANGE = ("for at in ~/.config/app ~/.local/state/app; do cd $at && echo new > added && echo changed > edited && rm gone && mv old moved "
               "&& echo $(cat added edited moved) $(ls) || exit 1; done")
     CHANGED = "new changed was added edited moved\n" * 2
+    GONE = ("Your change to the user's settings is gone with this command: only the lead or the user's own chat may change them. "
+            "Needed for good? Say so to the lead.\n")
+    JUDGE = "thread:delegated-task:j"  # As T3 names a thread that another one started.
 
     def settings(self):
         """The user's own, as they were before. Returns what tells their state now."""
@@ -596,19 +599,21 @@ class BrokenInto(TaskCase):
 
     def test_what_a_worker_a_judge_or_a_helper_writes_to_the_users_settings_goes_with_its_room(self):
         copy = self.working()
+        self.assertIn("w", self.book()["threads"])  # Known by the work it took, not by its name.
         for app in ("Claude", "Codex", "Google"):
-            for who in ({"who": "w"}, {"who": "j"}, {"sub": "a1"}):
+            for who in ({"who": "w"}, {"who": self.JUDGE}, {"sub": "a1"}):
                 with self.subTest(app=app, **who):
                     now = self.settings()
                     before = now()
-                    self.assertEqual(self.does(self.CHANGE, of=app, **who), self.CHANGED)
+                    self.assertEqual(self.does(self.CHANGE, of=app, **who), self.CHANGED + self.GONE)
                     self.assertEqual(now(), before)
                     self.assertEqual(self.rooms_left(), [])
-            with self.subTest(app=app, who="the lead"):
-                now = self.settings()
-                before = now()
-                self.assertEqual(self.does(self.CHANGE, of=app), self.CHANGED)
-                self.assertNotEqual(now(), before)
+            for who in ("m", "chat"):  # The lead, and a chat that the user opened beside them.
+                with self.subTest(app=app, who=who):
+                    now = self.settings()
+                    before = now()
+                    self.assertEqual(self.does(self.CHANGE, of=app, who=who), self.CHANGED)
+                    self.assertNotEqual(now(), before)
         # The lead who stands in a copy is not at their own work, and without a daemon the room is made the same way.
         for alone in (False, True):
             with self.subTest(alone=alone):
@@ -616,7 +621,7 @@ class BrokenInto(TaskCase):
                     self.no_daemon()
                 now = self.settings()
                 before = now()
-                self.assertEqual(self.does(self.CHANGE, at=copy), self.CHANGED)
+                self.assertEqual(self.does(self.CHANGE, at=copy), self.CHANGED + self.GONE)
                 self.assertEqual(now(), before)
                 self.assertEqual(self.rooms_left(), [])
 
@@ -626,9 +631,9 @@ class BrokenInto(TaskCase):
         before = now()
         meet = Path(self.tmp.name) / "tmp"
         room = lambda mine, other: self.does(f"cd ~/.config/app && echo {mine} > edited && touch {meet}/{mine} && "
-                                             f"timeout 60 sh -c 'until [ -e {meet}/{other} ]; do sleep 0.05; done' && cat edited", who=mine)
+                                             f"timeout 60 sh -c 'until [ -e {meet}/{other} ]; do sleep 0.05; done' && cat edited", who="thread:delegated-task:" + mine)
         with ThreadPoolExecutor() as both:
-            self.assertEqual(list(both.map(room, ("j", "k"), ("k", "j"))), ["j\n", "k\n"])
+            self.assertEqual(list(both.map(room, ("j", "k"), ("k", "j"))), ["j\n" + self.GONE, "k\n" + self.GONE])
         self.assertEqual(now(), before)
 
     def test_the_harnesses_own_stay_the_live_ones_and_shut(self):
@@ -636,7 +641,7 @@ class BrokenInto(TaskCase):
         self.does(f"{AGENT} task")
         meet = Path(self.tmp.name) / "tmp"
         with ThreadPoolExecutor() as both:
-            seen = both.submit(self.does, f"touch {meet}/in && timeout 60 sh -c 'until [ -e {meet}/written ]; do sleep 0.05; done' && while read -r line; do echo \"$line\"; done < {own}/later", who="j")
+            seen = both.submit(self.does, f"touch {meet}/in && timeout 60 sh -c 'until [ -e {meet}/written ]; do sleep 0.05; done' && while read -r line; do echo \"$line\"; done < {own}/later", who=self.JUDGE)
             self.until(lambda: seen.done() or (meet / "in").exists())
             self.assertFalse(seen.done(), seen.done() and seen.result())
             (own / "later").write_text("written outside\n")
@@ -644,23 +649,23 @@ class BrokenInto(TaskCase):
             self.assertEqual(seen.result(), "written outside\n")
         for folder in (own, Path(self.tmp.name) / ".config/agent-harness"):
             folder.mkdir(parents=True, exist_ok=True)
-            self.refused(f"echo x > {folder}/made", who="j")
+            self.refused(f"echo x > {folder}/made", who=self.JUDGE)
 
     def test_a_project_below_the_settings_and_a_settings_folder_that_is_a_link_are_left_as_they_are(self):
         now = self.settings()
         before = now()
         self.env["XDG_CONFIG_HOME"] = self.tmp.name  # The project lies below it, and so does `.config`.
         self.does(f"{AGENT} task")
-        self.does(f"echo x > {self.tmp.name}/beside && git status --short", who="j")
+        self.does(f"echo x > {self.tmp.name}/beside && git status --short", who=self.JUDGE)
         self.assertTrue((Path(self.tmp.name) / "beside").exists())
-        self.assertEqual(self.does(self.CHANGE, who="j"), self.CHANGED)
+        self.assertEqual(self.does(self.CHANGE, who=self.JUDGE), self.CHANGED + self.GONE)
         self.assertEqual(now()[1], before[1])  # The state folder holds nothing of the project.
         del self.env["XDG_CONFIG_HOME"]
         config = Path(self.tmp.name) / ".config"
         config.rename(config.with_name("dotfiles"))
         config.symlink_to("dotfiles")
         now = self.settings()
-        self.assertEqual(self.does(self.CHANGE, who="j"), self.CHANGED)
+        self.assertEqual(self.does(self.CHANGE, who=self.JUDGE), self.CHANGED + self.GONE)
         self.assertEqual([len(folder) for folder in now()], [3, 3])
         self.assertEqual([name for name, _ in now()[0]], ["added", "edited", "moved"])  # Through the link: written.
 
@@ -669,7 +674,7 @@ class BrokenInto(TaskCase):
         now = self.settings()
         before = now()
         # The shell's parent keeps the room, and that one's parent made it.
-        self.app(f"{self.CHANGE}; read -r _ _ _ made _ < /proc/$PPID/stat; kill -9 $made; sleep 5", who="j")
+        self.app(f"{self.CHANGE}; read -r _ _ _ made _ < /proc/$PPID/stat; kill -9 $made; sleep 5", who=self.JUDGE)
         self.assertEqual(now(), before)
         [rest] = self.rooms_left()
         self.assertTrue(list(rest.glob("work*/work")), "overlay made none")
@@ -706,14 +711,50 @@ class BrokenInto(TaskCase):
         state.mkdir()
         odd.mkdir()
         self.env.update(XDG_STATE_HOME=str(state), XDG_CONFIG_HOME=str(odd))
-        self.does(f"echo x > {state}/made && echo x > {odd}/made && cat {state}/made > /dev/null", who="j")
+        self.does(f"echo x > {state}/made && echo x > {odd}/made && cat {state}/made > /dev/null", who=self.JUDGE)
         self.assertEqual((list(state.iterdir()), [file.name for file in odd.glob("made")]), ([], ["made"]))
         now = self.settings()
         before = now()
         see = "while read -r line; do echo $line; done < ~/.config/app/edited"
         within = f"{AGENT} room run {self.repo}/.git a1 'echo deeper > ~/.config/app/edited && {see}'"
-        self.assertEqual(self.does(f"echo outer > ~/.config/app/edited && {within} && {see}", who="j"), "deeper\nouter\n")  # Each its own.
+        self.assertEqual(self.does(f"echo outer > ~/.config/app/edited && {within} && {see}", who=self.JUDGE), "deeper\nouter\n" + self.GONE * 2)  # Each its own, and each says so.
+        # As the guard wraps for two projects, the outer room writes nothing itself: one line.
+        self.assertEqual(self.does(within, who=self.JUDGE), "deeper\n" + self.GONE)
         self.assertEqual(now(), before)
+
+    def test_a_program_that_writes_to_the_settings_unnamed_and_a_command_that_only_reads_them_say_nothing(self):
+        self.does(f"{AGENT} task")
+        now = self.settings()
+        before = now()
+        script = Path(self.tmp.name) / "tmp/write.sh"
+        script.write_text("echo by itself > ~/.config/app/edited\n")
+        self.assertEqual(self.does(f"sh {script}", who=self.JUDGE), "")
+        self.assertEqual(self.does("read -r line < ~/.config/app/edited && echo $line", who=self.JUDGE), "was\n")
+        self.assertEqual(self.does(f"sh {script} && echo vite.config.js", who=self.JUDGE), "vite.config.js\n")
+        self.assertEqual(now(), before)
+
+    def test_a_proof_that_times_out_leaves_nothing_of_its_room(self):
+        self.settings()
+        self.does(f"{AGENT} task")
+        ran = Path(self.tmp.name) / "tmp/ran"
+        self.task("add", "Fix it", "--proof", f"echo x > ~/.config/app/added && touch {ran} && sleep 200")
+        self.does(f"{AGENT} task start 1", who="w")
+        now = self.settings()
+        before = now()
+        said = self.app(f"cd {self.env_cache() / '1'}; {AGENT} task proof 1", who="w")[1]
+        self.assertIn("stopped after 1 minutes", said)
+        self.assertTrue(ran.exists())
+        self.does(f"{AGENT} task drop 1 'not wanted'")
+        self.assertEqual((self.rooms_left(), now()), ([], before))
+
+    def test_a_server_that_a_command_left_keeps_the_rooms_folder_until_the_task_ends(self):
+        copy = self.working()
+        self.settings()
+        self.does("echo x > ~/.config/app/added; setsid sleep 30 > /dev/null 2>&1 &", who="w", at=copy)
+        [rest] = self.rooms_left()
+        self.assertTrue(rest.parent.name.endswith("-1"), rest)
+        self.does(f"{AGENT} task drop 1 'not wanted'")
+        self.assertEqual(self.rooms_left(), [])
 
     def test_the_processes_that_hold_the_room_take_the_command_with_them(self):
         copy = self.working()

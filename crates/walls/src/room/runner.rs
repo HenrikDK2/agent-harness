@@ -18,7 +18,7 @@ use super::mounts::failed;
 use super::places::{own_caches, own_upper, path_of, slots, temporary_of, words_of};
 use super::processes::{kill_below, stat};
 use super::supervisor::{Room, own_door, register};
-use super::walls::{Screen, cover, no_screen, or_refuse, remove_own, seal, walls};
+use super::walls::{Screen, cover, no_screen, or_refuse, remove_own, seal, tell_lost, walls};
 use super::watch::Watched;
 
 pub(super) fn exit_code(status: libc::c_int) -> i32 {
@@ -55,7 +55,7 @@ struct Asked<'a> {
     agent: &'a str,
     command: &'a [u8],
     shell: (OsString, OsString),
-    /// Where what it writes to the user's settings stays. Nothing: the lead's, whose writes arrive.
+    /// Where what it writes to the user's settings stays. Nothing: its writes arrive (`guard::settings_go`).
     own: Option<PathBuf>,
 }
 
@@ -199,7 +199,7 @@ fn run(args: &[Vec<u8>]) -> i32 {
     let slots = slots(gitdir, &own_caches());
     let watched = Watched::new(pid, gitdir, slots.clone());
     let here = std::env::current_dir().unwrap_or_default();
-    if walls && !crate::guard::lead(gitdir, &slots, asked.agent, &here) {
+    if walls && crate::guard::settings_go(gitdir, &slots, asked.agent, &here) {
         // The temporary folders are made first: its parts go in there.
         asked.own = tmp::make(&temporary_of(&slots, &here)).then(|| own_upper(&slots, pid));
     }
@@ -255,6 +255,9 @@ fn run(args: &[Vec<u8>]) -> i32 {
     let _ = leaves.read_to_string(&mut said);
     if let Some(logs) = &room.logs {
         left::keep(logs.as_raw_fd(), &said);
+    }
+    if let Some(own) = &asked.own {
+        tell_lost(own, asked.command);
     }
     // What still runs there sees these mounts: then it stays, and goes with the task.
     if let Some(own) = asked.own.as_deref().filter(|_| said.is_empty()) {

@@ -98,7 +98,7 @@ pub fn help(repo: &Repo, _args: &Args) -> Result<()> {
 /// Whether somebody else started this agent for a part of their work: a subagent of any app, or a thread of T3 below another.
 fn helps(caller: &crate::Caller, book: &Value, who: &str) -> bool {
     let led = !matches!(book.str("manager"), "") && book.str("manager") != who;
-    !caller.var("AGENT_ID").is_empty() || led && who.starts_with("thread:delegated-task:")
+    !caller.var("AGENT_ID").is_empty() || led && who.starts_with(agent_base::DELEGATED)
 }
 
 pub fn manage(repo: &Repo, args: &Args) -> Result<()> {

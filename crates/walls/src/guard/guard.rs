@@ -19,7 +19,7 @@ mod codex_web;
 mod left_out;
 mod models;
 mod project;
-pub(crate) use project::lead;
+pub(crate) use project::settings_go;
 mod scout;
 mod shell;
 mod tools;
