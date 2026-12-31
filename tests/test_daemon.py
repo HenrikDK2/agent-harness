@@ -274,7 +274,13 @@ class Unit(unittest.TestCase):
             subprocess.run([AGENT, "find", "one"], cwd=self.folder, env=self.env, check=True, capture_output=True, stdin=subprocess.DEVNULL)
             daemon = self.daemon()
             pid = next(line.split()[1] for line in Path(f"/proc/self/fdinfo/{daemon}").read_text().splitlines() if line.startswith("Pid:"))
-            names.append(Path(f"/proc/{pid}/cgroup").read_text().strip().rsplit("/", 1)[1])
+            group, name = Path(f"/proc/{pid}/cgroup").read_text().strip().rsplit("/", 1)
+            names.append(name)
+            limits = subprocess.run(["systemctl", "--user", "show", "-p", "MemoryMax,MemorySwapMax,OOMPolicy", name], env=self.env, capture_output=True, text=True).stdout
+            self.assertEqual(sorted(limits.split()), ["MemoryMax=2147483648", "MemorySwapMax=0", "OOMPolicy=continue"])
+            # Under the limit that an app gave all its agents together, where the caller is under one.
+            slices = [part for part in Path("/proc/self/cgroup").read_text().strip().split("/") if part.endswith("-agents.slice")]
+            self.assertTrue(group.endswith(slices[0] if slices else "/app.slice"), group)
             self.socket.unlink()  # A daemon whose socket is gone ends.
             self.assertTrue(ended(daemon, 5))
         self.assertTrue(all(name.startswith("agent-harness-") and name.endswith(".service") for name in names), names)

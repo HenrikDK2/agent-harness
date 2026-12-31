@@ -449,7 +449,7 @@ impl Index {
         };
         let mut rules = Rules::above(view, env, top);
         let tree = walk::walk(view, top, &mut rules, &Walk { no_ignore: false, only: None, before }, Some(&mut watch));
-        unsure |= !tree.failed.is_empty() || tree.nodes.len() > MOST_NODES || view.refused();
+        unsure |= !tree.failed.is_empty() || tree.over || tree.nodes.len() > MOST_NODES || view.refused();
 
         // Files that this tree is the first to tell of were not looked at before they were read: the next call reads it again.
         state.stale = led_to(view, top, &tree) != led;

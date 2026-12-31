@@ -12,3 +12,7 @@ memchr.workspace = true
 regex.workspace = true
 regex-automata.workspace = true
 regex-syntax.workspace = true
+
+[features]
+# Only the build that the tests run.
+for-tests = []

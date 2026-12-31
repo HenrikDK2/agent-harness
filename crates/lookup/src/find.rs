@@ -12,6 +12,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 const BATCH: usize = 1024;
 /// A search that has more files than this to make filters of does it alone, so that others need not read them too.
 const MANY_UNKNOWN: usize = 64;
+/// The largest file that is read in a search of folders, and one given by its name: it stands in memory whole, one for
+/// each thread. A search of the whole disk once took 15 GB.
+const LARGEST: usize = 16 << 20;
+const LARGEST_NAMED: usize = 128 << 20;
+/// So many files that could not be read are told.
+const TOLD: usize = 20;
 
 #[derive(Default)]
 struct Options {
@@ -172,13 +178,17 @@ struct File {
 enum Searched {
     Read(Found),
     Failed(String),
+    Large,
     Skipped,
 }
 
 fn look(view: &View, matcher: &Matcher, file: &File, data: &mut Vec<u8>, seen: &mut Vec<u64>) -> Searched {
     data.clear();
-    if let Err(why) = view.open(&file.path).and_then(|open| super::view::read_all(&open, data)) {
-        return Searched::Failed(format!("{} (os error {})", super::reason(&why), why.raw_os_error().unwrap_or(0)));
+    data.shrink_to(1 << 20);
+    match view.open(&file.path).and_then(|open| super::view::read_all(&open, data, if file.direct { LARGEST_NAMED } else { LARGEST })) {
+        Ok(true) => {}
+        Ok(false) => return Searched::Large,
+        Err(why) => return Searched::Failed(format!("{} (os error {})", super::reason(&why), why.raw_os_error().unwrap_or(0))),
     }
     decode(data);
     if let Some(learn) = &file.learn {
@@ -280,7 +290,10 @@ fn search(ctx: &mut Ctx, o: &Options, paths: &[Vec<u8>], single: bool) -> Outcom
         let mut rules = if o.no_ignore { Rules::none() } else { Rules::above(&ctx.view, &ctx.env, path) };
         let how = Walk { no_ignore: o.no_ignore, only: Some((&overrides, true, path)), before: None };
         let tree = walk::walk(&ctx.view, path, &mut rules, &how, None);
-        for (failed, why) in &tree.failed {
+        if tree.over {
+            return nothing(walk::too_many(path));
+        }
+        for (failed, why) in tree.failed.iter().take(TOLD) {
             let failed = if failed.is_empty() { path.clone() } else { join(path, failed) };
             errors.extend(text(&[b"rg: ", &failed, b": ", why.as_bytes(), b"\n"]));
         }
@@ -289,11 +302,17 @@ fn search(ctx: &mut Ctx, o: &Options, paths: &[Vec<u8>], single: bool) -> Outcom
 
     let single = if single { Some(paths[0].as_slice()) } else { None };
     let mut format = Format::new(single, o.counts, o.before, o.after);
+    let (mut large, mut failed) = (Vec::new(), 0);
     'all: for batch in files.chunks(BATCH) {
         for (file, found) in batch.iter().zip(search_all(ctx, &matcher, batch)) {
             match found {
                 Searched::Skipped => {}
-                Searched::Failed(why) => errors.extend(text(&[b"rg: ", &file.path, b": ", why.as_bytes(), b"\n"])),
+                Searched::Large => large.push(&file.path),
+                Searched::Failed(_) if failed >= TOLD => {}
+                Searched::Failed(why) => {
+                    failed += 1;
+                    errors.extend(text(&[b"rg: ", &file.path, b": ", why.as_bytes(), b"\n"]));
+                }
                 Searched::Read(found) => {
                     let name = single.is_none().then_some(file.path.as_slice());
                     if (found.count > 0 && !found.rows.is_empty()) && !format.file(name, found.rows, found.count) {
@@ -308,6 +327,11 @@ fn search(ctx: &mut Ctx, o: &Options, paths: &[Vec<u8>], single: bool) -> Outcom
     }
     drop(learning);
     let matched = format.finish(&ctx.view, &mut ctx.out);
+    if let Some(first) = large.first() {
+        let more = if large.len() > 1 { format!(", +{} more", large.len() - 1) } else { String::new() };
+        let (most, how) = if direct { (LARGEST_NAMED >> 20, "read it with awk") } else { (LARGEST >> 20, "to search one, name the file itself") };
+        ctx.out.line(text(&[format!("... [over {most} MB, not searched: ").as_bytes(), first, more.as_bytes(), b"; ", how.as_bytes(), b"]"]));
+    }
     Outcome { code: if matched { 0 } else { 1 }, errors }
 }
 

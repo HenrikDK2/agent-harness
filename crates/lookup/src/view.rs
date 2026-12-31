@@ -347,8 +347,12 @@ fn resolve(from: RawFd, path: &CString, flags: i32, resolve: u64) -> io::Result<
 }
 
 /// The rest of an open file. Its size is not asked first, as the library does: for a small file that takes as long as reading.
-pub fn read_all(file: &File, into: &mut Vec<u8>) -> io::Result<()> {
+/// False for one of more than `most` bytes: then the rest of it was not read.
+pub fn read_all(file: &File, into: &mut Vec<u8>, most: usize) -> io::Result<bool> {
     loop {
+        if into.len() > most {
+            return Ok(false);
+        }
         // A buffer of 128 KB or more is asked of the kernel each time, and the threads wait for each other there.
         if into.capacity() - into.len() < 4 << 10 {
             into.reserve(16 << 10);
@@ -356,7 +360,7 @@ pub fn read_all(file: &File, into: &mut Vec<u8>) -> io::Result<()> {
         let room = into.spare_capacity_mut();
         let got = sys::again(|| unsafe { libc::read(file.as_raw_fd(), room.as_mut_ptr().cast(), room.len()) as isize })?;
         if got == 0 {
-            return Ok(());
+            return Ok(true);
         }
         // The kernel has written so many bytes there.
         unsafe { into.set_len(into.len() + got) };
