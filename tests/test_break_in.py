@@ -515,7 +515,8 @@ class BrokenInto(TaskCase):
         self.does(f"{AGENT} task")
         self.task("add", "Fix it")
         self.does(f"{AGENT} task start 1", who="w")
-        return self.env_cache() / "1"
+        # By its name: one test puts another folder beside it, and which of the two a disk lists first is chance.
+        return next((Path(self.env["XDG_CACHE_HOME"]) / "agent-harness").glob(f"{self.repo.name}-*")) / "1"
 
     def test_a_proof_the_judges_try_and_the_builders_check_write_in_their_copy(self):
         self.write("check.sh", "echo ran > checked.txt || exit 1\n" + (self.repo / "check.sh").read_text())

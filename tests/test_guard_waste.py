@@ -87,8 +87,10 @@ class Waste(TaskCase):
                                    ("cargo build", copy, 0), ("cargo test one_name", copy, 0)):
             said = self.hook(command, cwd)
             self.assertEqual(said.returncode, code, f"{command} in {cwd}: {said.stderr}")
-        running = subprocess.Popen(["cargo", "test"], cwd=self.repo, env=self.env)
-        self.addCleanup(running.wait)
+        # One that runs until this test is over, however long the hook takes on a busy computer.
+        self.write("tools/cargo", "#!/bin/sh\nread -r _\n", Path(self.tmp.name))
+        running = subprocess.Popen(["cargo", "test"], cwd=self.repo, env=self.env, stdin=subprocess.PIPE)
+        self.addCleanup(running.communicate)
         said = self.hook("cargo build", copy)
         self.assertEqual(said.returncode, 2, said.stdout)
         self.assertIn("put it under `agent task` first", said.stderr)
