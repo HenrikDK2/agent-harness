@@ -3,8 +3,11 @@
 
 use super::view::Kind;
 use super::{require_file, usage, Ctx, MAX_BYTES, MAX_LINES};
+use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{Read, Seek};
+use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
 
 const USAGE: &str = "agent read FILE [A-B] | read FILE:A-B OTHER:C-D";
 
@@ -391,6 +394,10 @@ fn shown(ctx: &mut Ctx, path: &[u8], raw_start: &[u8], raw_end: Option<&[u8]>, c
         printed += 1;
     }
 
+    if printed > 0 {
+        note(ctx, path, first, first + printed - 1);
+    }
+
     if binary {
         let at = row + 1;
         if printed == 0 {
@@ -438,6 +445,11 @@ fn quoted(word: &[u8]) -> Vec<u8> {
     }
     out.push(b'\'');
     out
+}
+
+fn note(ctx: &Ctx, path: &[u8], from: u64, to: u64) {
+    let at = Path::new(OsStr::from_bytes(&ctx.view.at));
+    crate::notes::read(&at.join(OsStr::from_bytes(path)), from, to);
 }
 
 /// What several ranges share: the room that is left, and what did not fit any more.
@@ -572,7 +584,7 @@ fn span(ctx: &mut Ctx, shared: &mut Shared, spec: &[u8]) {
     }
     let mut lines = Lines::new(file);
     let (mut row, mut binary) = lines.skip(first - 1);
-    let (mut shown, mut full) = (false, false);
+    let (mut shown, mut full, mut upto) = (false, false, 0);
     let mut numbers = Numbers::default();
     let mut kept = Vec::new();
     while !binary {
@@ -609,6 +621,10 @@ fn span(ctx: &mut Ctx, shared: &mut Shared, spec: &[u8]) {
         }
         shown = true;
         shared.total += 1;
+        upto = row;
+    }
+    if upto > 0 {
+        note(ctx, path, first, upto);
     }
     if binary {
         row += 1;

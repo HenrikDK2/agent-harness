@@ -166,6 +166,10 @@ fn take(repo: &Repo, args: &Args, kept: &mut bool) -> Result<()> {
             return stop(format!("These tasks are only written down, not added. Run their lines, then `done` again:\n{}", missing.join("\n")));
         }
     }
+    crate::refactor::done(repo, &mut task, &path)?;
+    if !resumed {
+        crate::doubles::refuse(repo, &mut task, &path, !args.text().is_empty()).inspect_err(|_| *kept = false)?;
+    }
     // The judge could not run it.
     let scratch = Regex::new(&format!(r"\bscratch-{}\b", task.text("slot"))).map_err(|why| Error::Fault(why.to_string()))?;
     if flow(&task).result == "words" && scratch.is_match(task.str("proof")) {
@@ -282,7 +286,8 @@ fn take(repo: &Repo, args: &Args, kept: &mut bool) -> Result<()> {
         task["passed"] = false.into();
     }
     // No kind is a way around the judge for what people see.
-    let look = look_first(&task) || !task.is("passed") && (!seen.is_empty() || live.iter().any(|name| repo.people_see(name)));
+    // A refactor task that changed nothing leaves a judge nothing to read.
+    let look = !task.is("unchanged") && (look_first(&task) || !task.is("passed") && (!seen.is_empty() || live.iter().any(|name| repo.people_see(name))));
     if look && hand_in(repo, &mut task, &path, &message, &left, &live, true)? {
         let waits = crate::outline::waiting(&repo.read()?, &task);
         if !waits.is_empty() {
@@ -299,7 +304,7 @@ fn take(repo: &Repo, args: &Args, kept: &mut bool) -> Result<()> {
         });
         return Ok(());
     }
-    if queue && hand_in(repo, &mut task, &path, &message, &left, &live, false)? {
+    if queue && !task.is("unchanged") && hand_in(repo, &mut task, &path, &message, &left, &live, false)? {
         caller.say(format!(
             "Task {key} is handed in. A builder checks it together with other work and puts it on {}. Stop, and do not wait for it.",
             repo.main

@@ -201,7 +201,8 @@ pub fn own_branch(repo: &Repo, task: &Value, path: &Path, strict: bool) -> Resul
         log.push(&not_branch);
     }
     let made: Vec<i64> = git(caller, &log, path)?.split_whitespace().filter_map(|when| when.parse().ok()).collect();
-    let began = task.list("tries").first().map_or(0.0, |first| first.num("at")) as i64;
+    // `began`: when another machine did, whose unfinished work came along.
+    let began = if task.is("began") { task.num("began") } else { task.list("tries").first().map_or(0.0, |first| first.num("at")) } as i64;
     let foreign = made.iter().any(|&when| when < began) && !task.is("mixed");
     if !behind && !foreign {
         if current != branch {

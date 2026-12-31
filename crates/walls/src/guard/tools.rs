@@ -9,7 +9,42 @@ use crate::json::Value;
 use crate::room::NOTES;
 use std::ffi::OsStr;
 use std::fs;
+use std::io::{BufRead, BufReader};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+
+/// The app's own read tool is noted like `agent read`.
+pub(super) fn note_read(given: &Value) {
+    if given.get("tool_name").and_then(Value::str) != Some(b"Read") {
+        return;
+    }
+    let Some(what) = given.get("tool_input") else { return };
+    let Some(file) = what.get("file_path").and_then(Value::str) else { return };
+    let count = |name: &str| match what.get(name) {
+        Some(Value::Int(raw)) => raw.parse::<u64>().ok(),
+        _ => None,
+    };
+    let cwd = given.get("cwd").and_then(Value::str).unwrap_or(b".");
+    let file = child(&child(Path::new("."), cwd), file);
+    let from = count("offset").unwrap_or(1).max(1);
+    let to = from.saturating_add(count("limit").unwrap_or(2000).clamp(1, 2000) - 1);
+    if !file.as_os_str().as_bytes().windows(15).any(|part| part == b"/agent-harness/") {
+        return;
+    }
+    // A range longer than the app gives, about 25,000 tokens, is refused by it: nobody saw those lines.
+    let Ok(open) = fs::File::open(&file) else { return };
+    let mut bytes = 0;
+    for (at, line) in (1..).zip(BufReader::new(open).split(b'\n')).take_while(|(at, _)| *at <= to) {
+        let Ok(line) = line else { return };
+        if at >= from {
+            bytes += line.len().min(2000) + 1;
+        }
+        if bytes > 90_000 {
+            return;
+        }
+    }
+    crate::lookup::notes::read(&file, from, to);
+}
 
 /// Why this tool call is refused, or nothing.
 pub(super) fn refuse(given: &Value) -> Option<Vec<u8>> {

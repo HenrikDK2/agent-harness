@@ -40,7 +40,7 @@ class Kinds(TaskCase):
 
     def test_every_workflow_is_complete(self):
         kinds, looks = self.kinds()
-        self.assertEqual({"small", "plan", "fix", "feature", "screen", "art", "speed", "rework", "text", "answer"}, set(kinds))
+        self.assertEqual({"small", "plan", "fix", "feature", "screen", "art", "speed", "rework", "refactor", "text", "answer"}, set(kinds))
         for name, flow in kinds.items():
             self.assertEqual(flow["name"], name)
             self.assertIn(flow["look"], looks)

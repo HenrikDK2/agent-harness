@@ -28,6 +28,12 @@ pub(crate) mod proof;
 pub(crate) mod printed;
 #[path = "list/read.rs"]
 pub(crate) mod read;
+#[path = "list/refactor.rs"]
+pub mod refactor;
+#[path = "list/doubles.rs"]
+pub mod doubles;
+#[path = "list/unify.rs"]
+mod unify;
 #[path = "list/repair.rs"]
 pub(crate) mod repair;
 #[path = "list/screen.rs"]
