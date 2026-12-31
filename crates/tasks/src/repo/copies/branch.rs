@@ -238,6 +238,7 @@ pub fn release(repo: &Repo, task: &mut Value) -> Result<()> {
     let number = task.text("slot");
     task["slot"] = Value::Null;
     let Some(path) = path else { return Ok(()) };
+    crate::outlive::end(repo, task.id());
     crate::room::end_left(&repo.home.join("logs"), &number);
     remove(&repo.scratch(number));
     if !path.join(".git").exists() {

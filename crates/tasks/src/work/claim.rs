@@ -12,7 +12,7 @@ pub const SILENT: f64 = 2.0 * 3600.0;
 pub(crate) const TOO_SOON: f64 = 10.0 * 60.0;
 
 pub(crate) fn in_use(key: i64) -> String {
-    format!("A command is already running for task {key}. Wait until that one finishes.")
+    format!("A command is already running for task {key}. Wait until that one finishes, then run this again.")
 }
 
 /// The last `count` of a list.

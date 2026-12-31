@@ -3,6 +3,7 @@
 import fcntl
 import json
 import os
+import select
 import shutil
 import signal
 import subprocess
@@ -1929,6 +1930,113 @@ class TroubleTests(TaskCase):
         self.write("a.txt", "x\n", slot)
         self.task("done", "1", "x", cwd=slot, who="w1")
         self.assertEqual(self.git("show", "--format=", "--name-only"), "a.txt\n")
+
+    def cut_off_proof(self):
+        """A proof that runs until `go` is there, and whose caller was killed midway."""
+        self.task("add", "Change a")
+        slot = self.begin()
+        run = self.background("proof", "1", "echo ran >> ../runs; while [ ! -e ../go ]; do sleep 0.1; done; echo first-result", cwd=slot, who="w1")
+        self.until((slot.parent / "runs").exists)
+        run.kill()
+        run.communicate()
+        self.addCleanup(self.write, "go", "", slot.parent)
+        return slot
+
+    def test_a_later_worker_joins_the_proof_that_runs(self):
+        slot = self.cut_off_proof()
+        self.book(lambda book: book["tasks"][0]["tries"].append({"who": "w2", "at": time.time()}))
+        run = self.background("proof", "1.2", cwd=slot, who="w2")
+        self.assertIn("Joined", run.stdout.readline())
+        self.write("go", "", slot.parent)
+        self.assertIn("first-result", run.communicate()[0])
+        self.assertEqual((run.returncode, (slot.parent / "runs").read_text()), (0, "ran\n"))
+
+    def test_another_proof_waits_for_the_one_that_runs(self):
+        slot = self.cut_off_proof()
+        run = self.background("proof", "1", "echo second-result", cwd=slot, who="w1")
+        self.assertIn("waits for it", run.stdout.readline())
+        self.write("go", "", slot.parent)
+        self.assertIn("second-result", run.communicate()[0])
+        self.assertEqual(run.returncode, 0)
+
+    def test_a_proof_ends_when_its_task_is_given_back(self):
+        slot = self.cut_off_proof()
+        pidfd = os.pidfd_open(int((self.repo / ".git/agent/logs/proof-1.run").read_text().split()[0]))
+        self.addCleanup(os.close, pidfd)
+        self.book(lambda book: book["tasks"][0]["tries"][-1].update(at=time.time() - 3600))
+        self.task("stuck", "1", "cannot be done", cwd=slot, who="w1")
+        self.assertTrue(select.select([pidfd], [], [], 20)[0], "the proof runs on")
+
+    def test_a_waiter_whose_caller_is_gone_ends_and_the_proof_goes_on(self):
+        self.task("add", "Change a")
+        slot = self.begin()
+        self.addCleanup(self.write, "go", "", slot.parent)
+        command = "echo ran >> ../runs; while [ ! -e ../go ]; do sleep 0.1; done"
+        shell = subprocess.Popen(["sh", "-c", f"'{AGENT}' task proof 1 '{command}'; :"], cwd=slot, env={**self.env, "T3CODE_THREAD_ID": "w1"},
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.until((slot.parent / "runs").exists)
+        waiter = os.pidfd_open(int(Path(f"/proc/{shell.pid}/task/{shell.pid}/children").read_text().split()[0]))
+        self.addCleanup(os.close, waiter)
+        run = os.pidfd_open(int((self.repo / ".git/agent/logs/proof-1.run").read_text().split()[0]))
+        self.addCleanup(os.close, run)
+        shell.kill()
+        shell.wait()
+        ended = select.select([waiter], [], [], 20)[0]
+        if not ended:
+            signal.pidfd_send_signal(waiter, signal.SIGKILL)
+        self.assertTrue(ended, "it waits on for nobody")
+        self.assertFalse(select.select([run], [], [], 0)[0], "the proof ended with it")
+
+    def test_a_new_worker_is_not_held_up_by_a_proof_nobody_waits_for(self):
+        slot = self.cut_off_proof()
+        self.book(lambda book: book["tasks"][0]["tries"].append({"who": "w2", "at": time.time()}))
+        run = self.background("proof", "1.2", "echo own-result", cwd=slot, who="w2")
+        self.addCleanup(run.kill)
+        self.assertIn("own-result", run.communicate(timeout=30)[0])
+
+    def test_a_worker_who_still_waits_keeps_their_proof(self):
+        self.task("add", "Change a")
+        slot = self.begin()
+        self.addCleanup(self.write, "go", "", slot.parent)
+        first = self.background("proof", "1", "echo ran >> ../runs; while [ ! -e ../go ]; do sleep 0.1; done; echo first-result", cwd=slot, who="w1")
+        self.until((slot.parent / "runs").exists)
+        self.book(lambda book: book["tasks"][0]["tries"].append({"who": "w2", "at": time.time()}))
+        second = self.background("proof", "1.2", "echo second-result", cwd=slot, who="w2")
+        self.assertIn("waits for it", second.stdout.readline())
+        self.write("go", "", slot.parent)
+        self.assertIn("first-result", first.communicate()[0])
+        self.assertIn("second-result", second.communicate()[0])
+
+    def test_pictures_in_a_folder_the_proof_names_are_kept_but_no_old_one(self):
+        self.task("add", "Change a")
+        slot = self.begin()
+        scratch = slot.parent / "scratch-1"
+        self.write("native/old.png", "old", scratch)
+        os.utime(scratch / "native/old.png", (1, 1))
+        said = self.task("proof", "1", f"d={scratch}/native; n=new; mkdir -p $d/view && echo new > $d/view/$n.png && echo wrote $d", cwd=slot, who="w1")
+        kept = [Path(each).read_text() for each in self.one()["before"]["pictures"]]
+        self.assertEqual(kept, ["new\n"], said)
+
+    def test_the_judge_is_given_the_pictures_the_report_names_in_the_scratch_folder(self):
+        self.task("add", "Change a", "--as", "fix")
+        slot = self.begin()
+        shot = slot.parent / "scratch-1/shot.png"
+        self.write("shot.png", "picture", shot.parent)
+        self.write("a.txt", "x\n", slot)
+        self.task("done", "1", f"Look at {shot}", cwd=slot, who="w1")
+        self.assertFalse(shot.exists())
+        said = self.task("judge", who="j")
+        kept = self.one()["report"][0][1]
+        self.assertEqual(Path(kept).read_text(), "picture")
+        self.assertIn(f"Claimed: Look at {kept}", said)
+
+    def test_a_saved_proof_works_in_another_copy(self):
+        self.task("add", "Change a")
+        slot = self.begin()
+        old, scratch = slot.parent / "9", slot.parent / "scratch-9"  # The copy and scratch folder it was saved in.
+        self.book(lambda book: book["tasks"][0].update(proof=f"echo hi > {scratch}/out && test -f {old}/a.txt"))
+        self.assertIn("exit 0", self.task("proof", "1", cwd=slot, who="w1"))
+        self.assertEqual((slot.parent / "scratch-1/out").read_text(), "hi\n")
 
     def test_the_same_start_twice(self):
         self.task("add", "Change a")

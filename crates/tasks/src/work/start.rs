@@ -307,7 +307,7 @@ pub fn start(repo: &Repo, args: &Args) -> Result<()> {
 fn go_on(repo: &Repo, args: &Args) -> Result<()> {
     send_off(repo, args)?;
     let caller = repo.caller;
-    let known = usage::left(caller);
+    let known = usage::known(caller); // The manager's `agent task` asks. Here the worker waits for its instructions.
     let over = repo.change(|book| {
         let task = find(book, &args.id)?.clone();
         let over = task.str("state") == "running" && now() - last_sign(repo, &task)? > SILENT && landed_unseen(repo, book, task.id())?;
