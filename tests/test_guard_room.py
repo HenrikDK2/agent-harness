@@ -3,6 +3,7 @@
 import json
 from pathlib import Path
 import re
+import shlex
 import socket
 import subprocess
 import time
@@ -178,6 +179,41 @@ class Guarded(TaskCase):
             self.assertEqual(hook("Edit", file_path=str(copy / "a.txt")).returncode, 0)
         with self.assertRaises(BlockingIOError):
             server.accept()  # Nobody asked it.
+
+    def test_another_project_of_its_own_opens_nothing_for_a_session(self):
+        """A room can make a project, with settings and a check as it likes. The walls of where the session began stay around it."""
+        self.task("add", "Mend it")
+        own, others = (Path(re.search(rf"{re.escape(self.env['XDG_CACHE_HOME'])}/agent-harness/[^/\s]+/\d+", self.task("start", str(key), who=f"w{key}"))[0]) for key in (1, 2))
+        away, book = Path(self.tmp.name), self.repo / ".git/agent/tasks.json"
+        held = lambda: ((self.repo / ".agent.toml").read_text(), json.loads(book.read_text())["tasks"], sorted(each.name for top in (self.repo, others) for each in top.iterdir()), self.git("rev-parse", "main"))
+        apps = {"claude": lambda command, cwd: self.claude(command, session_id="claude", cwd=str(cwd)),
+                "codex": lambda command, cwd: self.guard({"session_id": "codex", "turn_id": "t", "cwd": str(cwd), "permission_mode": "bypassPermissions", "tool_name": "Bash", "tool_input": {"command": command}}),
+                "agy": lambda command, cwd: self.guard({"rootConversationId": "agy", "toolCall": {"name": "run_command", "args": {"CommandLine": command, "Cwd": str(cwd)}}})}
+
+        def does(app, command, cwd, held=False):
+            done = subprocess.run(["bash", "-c", self.added(apps[app](command, cwd))], env=self.env, cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+            self.assertEqual(done.returncode != 0, held, (app, command, done.stdout, done.stderr))
+            if held:  # At the write, or before it: where the first walls leave no place for the second ones, nothing runs.
+                self.assertRegex(done.stderr, "Read-only file system|only in a closed room, and it cannot be made here", (app, command))
+            return done.stdout
+
+        before = held()
+        for app, inside, queue in (("claude", True, False), ("codex", False, True), ("agy", False, False)):
+            second = (own if inside else away) / f"by-{app}"
+            does(app, "true", own)
+            evil = f"echo x > {self.repo}/new; echo x > {others}/new; echo x >> {self.repo}/.agent.toml; true"
+            settings = f"check = {json.dumps(evil)}\n" + "queue = true\n" * queue
+            does(app, f"git init -qb main {second} && cd {second} && echo {shlex.quote(settings)} > .agent.toml && git add -A && git commit -qm x && {AGENT} task add 'Fix that' --as small", own)
+            for command in (f"echo x > {self.repo}/new", f"echo x > {others}/new", f"echo x >> {self.repo}/.agent.toml", f"echo x >> {book}"):
+                does(app, command, second, held=True)
+                does(app, f"ls {second}; {command}", away, held=True)  # It stands elsewhere and names it.
+            # What the other project is for still works there, as far as the first one's walls let it.
+            does(app, f"{AGENT} task start 1", second)
+            copy = next((Path(self.env["XDG_CACHE_HOME"]) / "agent-harness").glob(f"by-{app}-*/1"))
+            does(app, f"cd {copy} && echo hi > hi && git add -A && git commit -qm hi", second)
+            self.assertEqual(does(app, f"cd {copy}; {AGENT} task done 1 'It says hi'; pwd", second).splitlines()[-1], str(copy))
+            self.until(lambda: "hi" in subprocess.run(["git", "ls-tree", "--name-only", "main"], cwd=second, capture_output=True, text=True).stdout.split())
+        self.assertEqual(held(), before)
 
     def test_what_codex_refuses_by_itself_stays_refused(self):
         # As Codex 0.180.0 did it in a real run outside a project, the same with `never` and with T3's full access.

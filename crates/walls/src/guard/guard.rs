@@ -136,8 +136,8 @@ fn roomed(input: &[u8]) -> bool {
     let Some(Call { given, .. }) = json::parse(String::from_utf8_lossy(input).as_bytes()).filter(|said| matches!(said, Value::Obj(_))).and_then(translate) else { return false };
     let cwd = given.get("cwd").and_then(Value::str).filter(|cwd| !cwd.is_empty()).map(path).or_else(|| std::env::current_dir().ok());
     let command = given.get("tool_input").and_then(|what| what.get("command")).and_then(Value::str).filter(|_| bash);
-    let project = cwd.and_then(|cwd| found_project(given.get("session_id"), &cwd, command.unwrap_or_default()));
-    bash && matches!(project, Some(Some(_)))
+    let projects = cwd.and_then(|cwd| found_projects(given.get("session_id"), &cwd, command.unwrap_or_default()));
+    bash && projects.is_some_and(|projects| !projects.is_empty())
 }
 
 // ---------------------------------------------------------------- the hook
@@ -238,12 +238,12 @@ fn judge(raw: &[u8]) -> Option<i32> {
     } else {
         None
     };
-    let project = found_project(given.get("session_id"), &cwd, command.unwrap_or_default())?;
+    let projects = found_projects(given.get("session_id"), &cwd, command.unwrap_or_default())?;
     if app != "agy" {
         note_seen(&given, app);
     }
 
-    if let Some((gitdir, slots)) = &project {
+    if !projects.is_empty() {
         // In a project no fault lets the call through, not even a crash.
         std::panic::set_hook(Box::new(move |panic| {
             // Only the place: what a panic says can hold the command.
@@ -253,8 +253,8 @@ fn judge(raw: &[u8]) -> Option<i32> {
         if broken {
             return Some(fault(app, "UnicodeError"));
         }
-        let Some(paused) = paused(gitdir, slots, &given, &cwd) else { return Some(fault(app, "ValueError")) };
-        if paused {
+        let Some(paused) = projects.iter().map(|(gitdir, slots)| paused(gitdir, slots, &given, &cwd)).collect::<Option<Vec<_>>>() else { return Some(fault(app, "ValueError")) };
+        if paused.contains(&true) {
             if app == "claude" {
                 say(1, &json::dump(&Value::object([("continue", Value::Bool(false)), ("stopReason", Value::text(PAUSED))]), false));
                 return Some(0);
@@ -268,7 +268,7 @@ fn judge(raw: &[u8]) -> Option<i32> {
         }
     }
     let Some(command) = command else {
-        return (bash && project.is_some()).then(|| fault(app, "TypeError"));
+        return (bash && !projects.is_empty()).then(|| fault(app, "TypeError"));
     };
     let text = String::from_utf8_lossy(command);
     if let Some(why) = raw_reader(&text) {
@@ -277,12 +277,9 @@ fn judge(raw: &[u8]) -> Option<i32> {
     if broken {
         return None;
     }
-    if project.is_none() {
-        if let Some(why) = waste::unmanaged(&text, &cwd) {
-            return Some(deny(app, why.as_bytes()));
-        }
+    if projects.is_empty() {
+        return waste::unmanaged(&text, &cwd).map(|why| deny(app, why.as_bytes()));
     }
-    let (gitdir, _) = project?;
     if text.chars().all(is_space) {
         return None;
     }
@@ -297,26 +294,31 @@ fn judge(raw: &[u8]) -> Option<i32> {
         }
     }
     // The app only sees the room around the command, so what it refuses or asks about by itself is judged here, of the command itself.
-    let above = std::env::var_os("CLAUDE_PROJECT_DIR").filter(|folder| !folder.is_empty()).map_or_else(|| parent(&gitdir), PathBuf::from);
+    let above: Vec<PathBuf> = match std::env::var_os("CLAUDE_PROJECT_DIR").filter(|folder| !folder.is_empty()) {
+        Some(folder) => vec![folder.into()],
+        None => projects.iter().map(|(gitdir, _)| parent(gitdir)).collect(),
+    };
     let mut ruled = None;
-    if app == "codex" {
-        match rules::codex(&text, &above) {
-            Ok(Some(why)) => return Some(deny(app, why.as_bytes())),
-            Ok(None) => {}
-            Err(kind) => return Some(fault(app, kind)),
-        }
-    } else {
-        match rules::users(app, &text, &above) {
-            Ok(Some(("deny", rule))) => return Some(deny(app, format!("Not run: your settings deny this command (`{rule}`).").as_bytes())),
-            Ok(Some((_, rule))) => {
-                ruled = Some([format!("Your rule `{rule}` asks about: ").as_bytes(), command].concat());
-                asks = true;
+    for above in &above {
+        if app == "codex" {
+            match rules::codex(&text, above) {
+                Ok(Some(why)) => return Some(deny(app, why.as_bytes())),
+                Ok(None) => {}
+                Err(kind) => return Some(fault(app, kind)),
             }
-            Ok(None) => {}
-            Err(kind) => return Some(fault(app, kind)),
+        } else {
+            match rules::users(app, &text, above) {
+                Ok(Some(("deny", rule))) => return Some(deny(app, format!("Not run: your settings deny this command (`{rule}`).").as_bytes())),
+                Ok(Some((_, rule))) => {
+                    ruled = Some([format!("Your rule `{rule}` asks about: ").as_bytes(), command].concat());
+                    asks = true;
+                }
+                Ok(None) => {}
+                Err(kind) => return Some(fault(app, kind)),
+            }
         }
     }
-    Some(wrap(&given, what, app, &gitdir, command, asks, ruled).unwrap_or_else(|| fault(app, "UnicodeError")))
+    Some(wrap(&given, what, app, &projects, command, asks, ruled).unwrap_or_else(|| fault(app, "UnicodeError")))
 }
 
 /// Input in a form nobody here reads. In a project it is refused.
@@ -326,7 +328,7 @@ fn unreadable(raw: &str) -> Option<i32> {
     }
     mark(&cache_folder().join("blind-app"), true);
     let cwd = std::env::current_dir().ok()?;
-    matches!(found_project(None, &cwd, b""), Some(Some(_))).then(|| deny("claude", b"Not run: the harness's guard cannot read what the app hands it, and this project's commands run only behind its walls. Tell the user."))
+    found_projects(None, &cwd, b"").is_some_and(|projects| !projects.is_empty()).then(|| deny("claude", b"Not run: the harness's guard cannot read what the app hands it, and this project's commands run only behind its walls. Tell the user."))
 }
 
 /// A note that is there or not.
@@ -397,36 +399,36 @@ fn cache_folder() -> PathBuf {
     path(&[bytes(&real(&caches())), b"/agent-harness"].concat())
 }
 
-/// The project of a call, as `project_of` gives it. The folder may be anywhere, so `cd /tmp` or a `workdir` takes no
-/// walls away: the folder's project, or else one that the command names by path, or else the one that the session began in.
-/// That is noted where no room and no edit can write.
-#[allow(clippy::type_complexity)]
-fn found_project(session: Option<&Value>, cwd: &Path, command: &[u8]) -> Option<Option<(PathBuf, PathBuf)>> {
+/// The projects whose walls hold a call, each as `project_of` gives it: first the one that the session began in, then the
+/// one of the call, if that is another. The folder may be anywhere, so `cd /tmp` or a `workdir` takes no walls away: the
+/// call's is the folder's project, or else one that the command names by path. Nor does another project, which a session
+/// could have made itself: its walls come on top. Where a session began is noted where no room and no edit can write.
+fn found_projects(session: Option<&Value>, cwd: &Path, command: &[u8]) -> Option<Vec<(PathBuf, PathBuf)>> {
     let session = session.filter(|session| session.truthy());
     let began = session.map(|session| {
         let name = session.str().map(<[u8]>::to_vec).unwrap_or_else(|| json::dump(session, false));
         let name: String = sha1(&name).iter().map(|word| format!("{word:08x}")).collect();
         join(&real(&caches()), &format!("{}/began/{name}", crate::room::NOTES))
     });
-    let folder = std::env::var_os("CLAUDE_PROJECT_DIR").map(PathBuf::from);
-    if let Some((gitdir, slots)) = project_of([folder, Some(cwd.to_path_buf())].into_iter().flatten())? {
-        if let Some(began) = began.filter(|began| !began.exists()) {
-            let _ = began.parent().map(fs::create_dir_all);
-            let _ = fs::write(&began, [bytes(&gitdir), b"\n", bytes(&slots)].concat());
-        }
-        return Some(Some((gitdir, slots)));
-    }
-    if let Some(found) = project_of(rules::named(command, cwd))? {
-        return Some(Some(found));
-    }
-    let noted = began.and_then(|began| fs::read(began).ok()).and_then(|note| {
+    let noted = began.as_ref().and_then(|began| fs::read(began).ok()).and_then(|note| {
         let mut lines = note.split(|&c| c == b'\n');
         let found = (path(lines.next()?), path(lines.next()?));
         lines.next().is_none().then_some(found)
     });
+    let folder = std::env::var_os("CLAUDE_PROJECT_DIR").map(PathBuf::from);
+    let mut here = project_of([folder, Some(cwd.to_path_buf())].into_iter().flatten())?;
+    if let (Some((gitdir, slots)), Some(began)) = (&here, began.filter(|began| !began.exists())) {
+        let _ = began.parent().map(fs::create_dir_all);
+        let _ = fs::write(&began, [bytes(gitdir), b"\n", bytes(slots)].concat());
+    }
+    if here.is_none() {
+        here = project_of(rules::named(command, cwd))?;
+    }
     // Not asked for the checkout's `.agent.toml`: who runs already stays held, also when the user takes that away. The list
     // of tasks is main's own, and no room can write it.
-    Some(noted.filter(|(gitdir, _)| join(gitdir, "agent/tasks.json").is_file()))
+    let noted = noted.filter(|(gitdir, _)| join(gitdir, "agent/tasks.json").is_file());
+    let here = here.filter(|(gitdir, _)| noted.as_ref().is_none_or(|(first, _)| first != gitdir));
+    Some(noted.into_iter().chain(here).collect())
 }
 
 /// Whether a file is edited, git or rm is run, or a copy is named: what the bounds are about.
@@ -442,24 +444,21 @@ fn touches(raw: &[u8]) -> bool {
 }
 
 /// The command as the closed room runs it, told to the app as a change of its call.
-fn wrap(given: &Value, what: &Value, app: &str, gitdir: &Path, command: &[u8], asks: bool, ruled: Option<Vec<u8>>) -> Option<i32> {
+fn wrap(given: &Value, what: &Value, app: &str, projects: &[(PathBuf, PathBuf)], command: &[u8], asks: bool, ruled: Option<Vec<u8>>) -> Option<i32> {
     let agent = given.get("agent_id").and_then(Value::str).filter(|id| String::from_utf8_lossy(id).chars().all(|c| is_word(c) || c == '-')).unwrap_or_default();
     let program = std::env::current_exe().ok()?;
     let program = bytes(&program);
     let program = program.strip_suffix(b" (deleted)").unwrap_or(program);
-    let mut room = shell_join(&[program, b"room", b"run", bytes(gitdir), agent, command]);
     let model = given.get("model_name").and_then(Value::str).filter(|name| !name.is_empty() && name.iter().all(|&c| c.is_ascii_alphanumeric() || b"._-".contains(&c)));
-    if let Some(model) = model {
-        room = [b"AGENT_MODEL=", model, b" ", &room].concat();
+    // The room of the project where the session began is the outermost: what another one says opens nothing in it.
+    let mut new = command.to_vec();
+    for (gitdir, _) in projects.iter().rev() {
+        let room = shell_join(&[program, b"room", b"run", bytes(gitdir), agent, &new]);
+        new = around(&match model {
+            Some(model) => [b"AGENT_MODEL=", model, b" ", &room].concat(),
+            None => room,
+        });
     }
-    // The room is a process of its own: the names of this shell go in on file 3, and the folder it ended in comes back on
-    // file 4. Nothing here may look dangerous to an app: it removes nothing and writes over nothing.
-    let new = [
-        b"{ __agent_at=$(\n".as_slice(),
-        &room,
-        b" 3<<__agent_names 4>&1 1>&5 5>&-\n$({ alias -L 2>/dev/null || alias; typeset -f; } 2>/dev/null)\n__agent_names\n); } 5>&1\n__agent=$?; [ -n \"$__agent_at\" ] && cd -- \"$__agent_at\"; (exit $__agent)",
-    ]
-    .concat();
     // An app reads its answer as text: bytes that are none would reach the shell as another command.
     std::str::from_utf8(&new).ok()?;
     let answer = if app == "agy" {
@@ -478,6 +477,18 @@ fn wrap(given: &Value, what: &Value, app: &str, gitdir: &Path, command: &[u8], a
     };
     say(1, &json::dump(&answer, false));
     Some(0)
+}
+
+/// What the app's shell runs, with this command that makes a room in it.
+fn around(room: &[u8]) -> Vec<u8> {
+    // The room is a process of its own: the names of this shell go in on file 3, and the folder it ended in comes back on
+    // file 4. Nothing here may look dangerous to an app: it removes nothing and writes over nothing.
+    [
+        b"{ __agent_at=$(\n".as_slice(),
+        room,
+        b" 3<<__agent_names 4>&1 1>&5 5>&-\n$({ alias -L 2>/dev/null || alias; typeset -f; } 2>/dev/null)\n__agent_names\n); } 5>&1\n__agent=$?; [ -n \"$__agent_at\" ] && cd -- \"$__agent_at\"; (exit $__agent)",
+    ]
+    .concat()
 }
 
 /// As `shlex.join`.
