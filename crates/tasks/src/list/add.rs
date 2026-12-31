@@ -509,7 +509,11 @@ pub fn tell(repo: &Repo, args: &Args) -> Result<()> {
         }
         Ok((id, was, looked))
     })?;
-    let next = if was == "running" {
+    let away = find(&repo.read()?, id).ok().filter(|task| crate::wrap::away::is_away(task)).map(crate::wrap::away::place);
+    let away = away.map(|place| format!(". Its worker is on another machine and does not see this by itself: say the same words in {place}."));
+    let next = if let Some(away) = &away {
+        away.as_str()
+    } else if was == "running" {
         ". Its worker is running: send them the same words now, and that all earlier ones still count."
     } else {
         " and is first in line. Now run: agent task"

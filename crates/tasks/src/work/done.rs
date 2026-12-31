@@ -9,8 +9,9 @@ use std::path::{Path, PathBuf};
 
 use super::builder::hand_in;
 use super::checks::{keep_pictures, quick, IMAGE};
-use super::copies::{ignored, own_branch, release, tidy};
-use super::landing::{blobs, commit_copy, finish, heard, land, landed, live_edits, live_files, unnamed};
+use super::checks::check;
+use super::copies::{ignored, own_branch, put_back, release, tidy};
+use super::landing::{blobs, bring_in_main, changed_files, commit_copy, finish, heard, land, landed, live_edits, live_files, unnamed};
 use super::repo::{dirty, event, find, find_mut, git, git_in, names, now, quote, short, unopened, words_from, Fields, Repo};
 use super::results::page;
 use super::repo::{path as named, text};
@@ -46,6 +47,10 @@ fn quoted(names: &[String]) -> String {
 }
 
 pub fn done(repo: &Repo, args: &Args) -> Result<()> {
+    // Handed in on a machine of its own, but origin did not get it yet.
+    if crate::wrap::away::unsent(repo, &args.id)? {
+        return crate::wrap::away::hand_back(repo);
+    }
     let mut kept = false;
     match take(repo, args, &mut kept) {
         Err(Error::Stop(why)) if kept => stop(format!(
@@ -54,6 +59,27 @@ pub fn done(repo: &Repo, args: &Args) -> Result<()> {
         )),
         other => other,
     }
+}
+
+/// On a machine of its own the worker's checks all run here, and nothing lands: the lead's machine takes it from there.
+fn away_done(repo: &Repo, task: &mut Value, path: &Path, message: &str, left: &[String], live: &[String], look: bool) -> Result<()> {
+    let base = git(repo.caller, &["rev-parse", &repo.main], path)?;
+    bring_in_main(repo, task, path, &base)?;
+    let files = changed_files(repo, path, &base)?;
+    if files.is_empty() && live.is_empty() && !task.is("proof") && !task.is("by_people") && flow(task).result != "words" && !task.is("unchanged") {
+        return stop(format!("Nothing changed in {}. Did you edit somewhere else? Make the change there, then `done` again.", text(path)));
+    }
+    if !files.is_empty() {
+        if let Some(broken) = check(repo, task, &files, path, &base, &mut Vec::new())?.filter(|broken| !broken.is_empty()) {
+            return stop(format!("The change breaks something that works on {}:\n{broken}\nFix it, then run the same `done` again.", repo.main));
+        }
+    }
+    let handed = (look || !files.is_empty() || !live.is_empty()) && hand_in(repo, task, path, message, left, live, look)?;
+    if !handed {
+        let state = if files.is_empty() && live.is_empty() { "accepted" } else { "queued" };
+        repo.change(|book| put_back(repo, book, task, state, None, json!({"finished": message, "left": left})))?;
+    }
+    crate::wrap::away::hand_back(repo)
 }
 
 /// While the judge has not answered, who handed it in may say it better.
@@ -300,6 +326,9 @@ fn take(repo: &Repo, args: &Args, kept: &mut bool) -> Result<()> {
     // No kind is a way around the judge for what people see.
     // A refactor task that changed nothing leaves a judge nothing to read.
     let look = !task.is("unchanged") && (look_first(&task) || !task.is("passed") && (!seen.is_empty() || live.iter().any(|name| repo.people_see(name))));
+    if crate::wrap::away::here(&repo.read()?).is_some() {
+        return away_done(repo, &mut task, &path, &message, &left, &live, look);
+    }
     if look && hand_in(repo, &mut task, &path, &message, &left, &live, true)? {
         let waits = crate::outline::waiting(&repo.read()?, &task);
         if !waits.is_empty() {

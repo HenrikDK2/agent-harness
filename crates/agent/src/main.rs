@@ -69,6 +69,7 @@ pub fn command(args: &[Vec<u8>]) -> i32 {
         b"usage" => task_here(args),
         b"room" => room::main(&args[1..]),
         b"__alone" => task::outlive::alone(&args[1..]),
+        b"__away" => task::away_hook(&args[1..]),
         b"__titles" => {
             task::titles::run(&[args[1..].to_vec()]);
             0

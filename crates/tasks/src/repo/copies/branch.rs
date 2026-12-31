@@ -293,6 +293,10 @@ pub fn put_back(repo: &Repo, book: &mut Value, was: &Value, state: &str, needs: 
 
 /// When this task last showed life: a command, a running check or proof, or an edit in its copy or the live folders.
 pub fn last_sign(repo: &Repo, task: &Value) -> Result<f64> {
+    // Its copy is not here, and quiet is all that can be seen of it: it never counts as gone.
+    if crate::wrap::away::is_away(task) {
+        return Ok(now());
+    }
     let (seen, path) = (task.num("seen"), repo.slot(task.text("slot")));
     let running = format!("running-{}-", task.id());
     let mut files: Vec<PathBuf> = fs::read_dir(repo.home.join("logs"))

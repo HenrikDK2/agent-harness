@@ -17,6 +17,7 @@ serde_json.workspace = true
 sha1_smol.workspace = true
 ureq.workspace = true
 rustls.workspace = true
+ring.workspace = true
 
 [features]
 # tests/build turns it on for the quick build, never for the released one: AGENT_TEST_LONG shortens what counts as long.

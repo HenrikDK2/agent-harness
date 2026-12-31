@@ -104,6 +104,11 @@ fn helps(caller: &crate::Caller, book: &Value, who: &str) -> bool {
 
 pub fn manage(repo: &Repo, args: &Args) -> Result<()> {
     let caller = repo.caller;
+    if let Some(from) = crate::wrap::away::here(&repo.read()?) {
+        let id = from.text("task");
+        caller.say(format!("This machine does task {id} of another list, and nothing else. About it: agent task show {id}. Hand it in with done, stuck or ask."));
+        return Ok(());
+    }
     protect(repo)?;
     let known = usage::left(caller);
     let mut said = Vec::new();
@@ -192,11 +197,20 @@ pub fn manage(repo: &Repo, args: &Args) -> Result<()> {
         };
         let mut running = Vec::new();
         for task in tasks(book).iter().filter(|task| task.str("state") == "running") {
-            let how = if repo.finishing(task) { "in its last check".into() } else { format!("active {} ago", ago(last_sign(repo, task)?)) };
+            let how = if crate::wrap::away::is_away(task) {
+                format!("on another machine for {}", ago(task["away"].num("at")))
+            } else if repo.finishing(task) {
+                "in its last check".into()
+            } else {
+                format!("active {} ago", ago(last_sign(repo, task)?))
+            };
             running.push(format!("{} ({how})", task.text("id")));
         }
+        said.extend(crate::wrap::away::late(book));
+        let away = !crate::wrap::away::gone(book).is_empty();
         let states: Vec<String> = tasks(book).iter().filter(|task| !task.is("told")).map(|task| task.str("state").to_string()).collect();
         Ok(Some(Screen {
+            away,
             steps,
             running,
             states,
@@ -222,7 +236,7 @@ pub fn manage(repo: &Repo, args: &Args) -> Result<()> {
     for line in said {
         caller.say(line);
     }
-    let Some(Screen { mut steps, running, states, put, any, goal, always, again, paused, finishing, unfinished }) = screen else { return Ok(()) };
+    let Some(Screen { away, mut steps, running, states, put, any, goal, always, again, paused, finishing, unfinished }) = screen else { return Ok(()) };
     caller.say(if again { HELP_AGAIN } else { HELP });
     if !again {
         caller.say(kept_rule(repo));
@@ -233,7 +247,9 @@ pub fn manage(repo: &Repo, args: &Args) -> Result<()> {
         steps.push(format!("The builder stopped in the middle, and was started again. It said:\n{cut_off}"));
     }
     let has = |state: &str| states.iter().any(|each| each == state);
-    if running.is_empty() && steps.is_empty() && (has("queued") || has("building")) {
+    if away && steps.is_empty() {
+        steps.push("Your one step: run `agent task wait` in the background, then end your turn.".into());
+    } else if running.is_empty() && steps.is_empty() && (has("queued") || has("building")) {
         steps.push("Nobody works now, but the builder does. Run this in the background, as it ends when there is something for you: agent task wait".into());
     }
     // No work stops because of it.
@@ -318,6 +334,8 @@ pub fn manage(repo: &Repo, args: &Args) -> Result<()> {
 
 /// What the manager's screen shows of the list.
 struct Screen {
+    /// Whether tasks are on other machines.
+    away: bool,
     steps: Vec<String>,
     running: Vec<String>,
     /// Of all the user was not told about.

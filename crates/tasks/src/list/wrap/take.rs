@@ -104,6 +104,7 @@ pub fn take_over(repo: &Repo, say: bool) -> Result<bool> {
             if matches!(task.str("state"), "running" | "queued" | "building") || task.str("state") == "judging" && !task.is("landed") {
                 task["state"] = "open".into();
                 task["slot"] = Value::Null;
+                super::away::forget(task);
             }
             if task.is("last_pictures") {
                 let there: Vec<Value> = task.strs("last_pictures").into_iter().filter(|file| Path::new(&os(file)).is_file()).map(Value::from).collect();

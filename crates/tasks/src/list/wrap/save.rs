@@ -65,7 +65,7 @@ fn push(repo: &Repo, what: &str, to: &str, failed: &mut Vec<String>) -> Result<b
 
 /// What a push would take up that may not: every name in every commit that is new there, also what a later one
 /// removed, and what their messages say. `range`: revisions, `^` for what origin has.
-fn unpushable(repo: &Repo, range: &[String], of: &str, why: &str, url: &str) -> Result<Vec<Unsaved>> {
+pub(super) fn unpushable(repo: &Repo, range: &[String], of: &str, why: &str, url: &str) -> Result<Vec<Unsaved>> {
     let cwd = base(repo);
     let given: String = range.iter().map(|each| format!("{each}\n")).collect();
     let log = |how: &[&str]| -> Result<String> {
@@ -156,7 +156,7 @@ fn send(repo: &Repo, name: &str, new: &str, remote: &Remote, failed: &mut Vec<St
     Ok(push(repo, &new, name, failed)?.then_some(new))
 }
 
-fn commit(repo: &Repo, tree: &str, parents: &[&str], message: &str) -> Result<String> {
+pub(super) fn commit(repo: &Repo, tree: &str, parents: &[&str], message: &str) -> Result<String> {
     let mut args = vec!["commit-tree", tree, "-m", message];
     for parent in parents {
         args.extend(["-p", parent]);
@@ -186,9 +186,13 @@ pub fn named_in(repo: &Repo, value: &Value, found: &mut BTreeSet<PathBuf>) {
 pub fn listed(book: &Value) -> Value {
     let mut book = book.clone();
     if let Some(book) = book.as_object_mut() {
-        for key in ["wrapup", "manager", "sessions", "events", "paused", "stopped", "finish", "keeps_list", "list_made"] {
+        for key in ["wrapup", "manager", "sessions", "events", "paused", "stopped", "finish", "keeps_list", "list_made", "away_from"] {
             book.shift_remove(key);
         }
+    }
+    // What is away holds the key to what lies on origin.
+    for task in book.get_mut("tasks").and_then(Value::as_array_mut).into_iter().flatten().filter_map(Value::as_object_mut) {
+        task.shift_remove("away");
     }
     // The list cannot name its own commit, and one that did would differ each time.
     if let Some(tips) = book["tips"].as_object_mut() {

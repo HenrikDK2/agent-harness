@@ -28,9 +28,13 @@ pub fn stuck(repo: &Repo, args: &Args) -> Result<()> {
 /// The manager frees a task whose worker is gone. That is not a failed try.
 fn ended(repo: &Repo, args: &Args) -> Result<()> {
     let words = words_from(repo.caller, args.text())?;
+    let mut elsewhere = String::new();
     let over = repo.change(|book| {
         let task = find(book, &args.id)?;
         let id = task.id();
+        if crate::wrap::away::is_away(task) {
+            elsewhere = format!("{}\n", crate::wrap::away::cannot_stop(task));
+        }
         if task.str("state") != "running" || repo.worker_slot().is_some_and(|slot| slot != 0) {
             return stop(format!("Task {id} is {}. Only the manager frees a running task, and not from a worker's copy.", task.str("state")));
         }
@@ -62,13 +66,14 @@ fn ended(repo: &Repo, args: &Args) -> Result<()> {
             set_last_try(&mut task, "manager", words.as_str().into()); // Unlike `ended`, never the harness's own words.
             task["state"] = "open".into();
             task["sent"] = 0.into();
+            crate::wrap::away::forget(&mut task);
             keep(book, &task)?;
             event(book, "silent", json!({"task": id}));
         }
         Ok(over)
     })?;
     let what = if over { format!("Its work is already on {} and waits for the judge.", repo.main) } else { "Freed. Its work is kept for the next worker.".into() };
-    repo.caller.say(format!("{what} Now run: agent task"));
+    repo.caller.say(format!("{elsewhere}{what} Now run: agent task"));
     Ok(())
 }
 
@@ -135,6 +140,9 @@ pub(crate) fn tool_first(book: &mut Value, id: i64, words: &str) -> Result<()> {
 
 fn give_back(repo: &Repo, args: &Args, state: &str) -> Result<()> {
     let caller = repo.caller;
+    if crate::wrap::away::unsent(repo, &args.id)? {
+        return crate::wrap::away::hand_back(repo);
+    }
     let words = words_from(caller, args.text())?;
     if state == "open" && tool_missing(&words) {
         tool_described(&words)?;
@@ -209,6 +217,13 @@ fn give_back(repo: &Repo, args: &Args, state: &str) -> Result<()> {
         return Ok(());
     }
     talked(repo, &task);
+    if crate::wrap::away::here(&repo.read()?).is_some() {
+        repo.change(|book| {
+            book["away_from"]["words"] = words.as_str().into();
+            Ok(())
+        })?;
+        return crate::wrap::away::hand_back(repo);
+    }
     let next = if state == "asking" { "Others continue while that is decided." } else { "Someone will take a new approach." };
     caller.say(format!("Saved. The work so far is in {saved}. {next} Stop."));
     Ok(())

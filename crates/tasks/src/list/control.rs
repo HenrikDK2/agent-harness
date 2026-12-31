@@ -48,7 +48,15 @@ pub fn drop(repo: &Repo, args: &Args) -> Result<()> {
     for each in alone {
         stop_running(repo, each);
     }
+    let mut elsewhere = Vec::new();
     let (id, earlier, live, left) = repo.change(|book| {
+        for &each in [find(book, &args.id)?.id()].iter().chain(&parts) {
+            let task = find_mut(book, each)?;
+            if crate::wrap::away::is_away(task) {
+                elsewhere.push(crate::wrap::away::cannot_stop(task));
+                crate::wrap::away::forget(task);
+            }
+        }
         let task = find_mut(book, &args.id)?;
         if !task.is("landed") {
             task["landed"] = json!(landed(repo, task, None)?);
@@ -79,6 +87,9 @@ pub fn drop(repo: &Repo, args: &Args) -> Result<()> {
         caller.say(still_unsaved(repo, &live));
     }
     caller.say(format!("Dropped task {id}. If a worker had it, stop that worker."));
+    for line in &elsewhere {
+        caller.say(line);
+    }
     if !parts.is_empty() {
         caller.say(format!("Dropped its parts too: {}. Stop their workers as well.", joined(&parts)));
     }
@@ -207,6 +218,7 @@ pub fn pause(repo: &Repo, args: &Args) -> Result<()> {
             stop_orphan(&note);
         }
     }
+    let mut elsewhere = Vec::new();
     repo.change(|book| {
         let running: Vec<i64> = tasks(book).iter().filter(|task| task.str("state") == "running").map(|task| task.id()).collect();
         for id in running {
@@ -221,6 +233,10 @@ pub fn pause(repo: &Repo, args: &Args) -> Result<()> {
                 }
             }
             release(repo, task)?;
+            if crate::wrap::away::is_away(task) {
+                elsewhere.push(crate::wrap::away::cannot_stop(task));
+                crate::wrap::away::forget(task);
+            }
             if let Some(last) = task.list_mut("tries").last_mut() {
                 last["ended"] = "paused".into();
             }
@@ -230,6 +246,9 @@ pub fn pause(repo: &Repo, args: &Args) -> Result<()> {
         Ok(())
     })?;
     caller.say("Paused. The builder, the proofs and the commands of workers are stopped, and nothing new starts. Their tasks are open again with all work kept. A worker ends at its next step, where its app runs the guard. Later: agent task resume");
+    for line in &elsewhere {
+        caller.say(line);
+    }
     if working {
         caller.say("Meant to let them finish? agent task pause \"WORDS\" --finish");
     }

@@ -301,7 +301,8 @@ impl<'c> Repo<'c> {
             return usize::MAX;
         }
         // A worker that waits for a verdict keeps its place.
-        let works = |task: &&Value| task.str("state") == "running" && !self.finishing(task) || task.str("state") == "judging" && crate::start::awaited(self, task);
+        // One on another machine takes no place here.
+        let works = |task: &&Value| task.str("state") == "running" && !crate::wrap::away::is_away(task) && !self.finishing(task) || task.str("state") == "judging" && crate::start::awaited(self, task);
         let at_work = book.list("tasks").iter().filter(works).count();
         (self.config().workers - at_work as i64).max(0) as usize
     }
