@@ -476,19 +476,20 @@ class Kinds(TaskCase):
         self.task("add", "Rename a word", "--as", "small")
         self.task("add", "It crashes on start", "--as", "fix", "--brief", BRIEF)
         first = self.task("start", "1", who="w1")
-        self.assertIn("To make better something of the project that falls short", first)  # Only the worker knows from the words.
-        self.assertIn('agent task ask 1 "FINDING"', first)
+        self.assertIn("Research online first how the best do it today", first)  # Only the worker knows from the words.
+        self.assertNotIn('agent task ask 1 "FINDING"', first)
         self.task("drop", "1", "enough")  # There are only so many places.
         for key, who in ((2, "w2"), (3, "w3")):
             self.assertNotIn("research", self.task("start", str(key), who=who))
             self.task("drop", str(key), "enough")
-        twice = [{"who": "a", "at": 0, "why": "", "failed": "no"}] * 2
-        self.task("add", "Another word", "--as", "small")
-        self.task("add", "It still crashes", "--as", "fix", "--brief", BRIEF)
+        twice = [{"who": "a", "at": 0, "why": "", "failed": "the judge said: it looks no better"}] * 2
+        self.task("add", "Draw the sum", "--as", "feature", "--brief", BRIEF)
+        self.task("add", "Show the sum", "--as", "feature", "--brief", BRIEF)
         self.book(lambda book: [each.update(tries=twice) for each in book["tasks"][-2:]])
         for key, who in ((4, "w4"), (5, "w5")):
             said = self.task("start", str(key), "--why", "look it up", who=who)
             self.assertIn("falls short here, so research it first", said)
+            self.assertIn(f'agent task ask {key}.3 "FINDING"', said)
         self.draw_on(5, "word\n", "w5")
         self.assertIn("It was to be researched first, as what the project has falls short.", self.task("judge", who="j"))
 
