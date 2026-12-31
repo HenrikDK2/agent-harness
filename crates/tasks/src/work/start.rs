@@ -79,6 +79,7 @@ fn begin(repo: &Repo, book: &mut Value, task: &mut Value, args: &Args) -> Result
         built_on.push(format!("{}: {said} {done}", part.id()));
     }
     task["built_on"] = built_on.into();
+    crate::outline::begun(book, task);
     event(book, "start", json!({"task": task.id()}));
     Ok(())
 }
@@ -95,11 +96,15 @@ fn may_start(repo: &Repo, book: &Value, task: &Value, failed: &[String], args: &
     if !waits.is_empty() {
         let research = research_first(book, task)?.is_some_and(|id| waits.contains(&id));
         let why = if research { Some("the research on how this project is built".to_string()) } else { crate::real::lift(book, task, &waits)? };
-        let why = why.map_or(String::new(), |why| format!(": {why}"));
+        let outline = || (!crate::outline::waiting(book, task).is_empty()).then(|| "its outline is not approved yet, and this starts by itself once it is".to_string());
+        let why = why.or_else(outline).map_or(String::new(), |why| format!(": {why}"));
         return stop(format!("Task {key} needs {} first{why}.", waits.iter().map(i64::to_string).collect::<Vec<_>>().join(", ")));
     }
     if kind(task).is_empty() {
         return stop(format!("Nobody chose yet how task {key} is worked on. The manager does that: agent task as"));
+    }
+    if let Some(why) = crate::outline::refused(book, task) {
+        return stop(format!("{why}\nThe manager does that. Report this and stop."));
     }
     if thin(task) {
         return stop(format!("Task {key} has no brief yet, so a worker would have to guess. The manager writes it first: agent task brief {key}"));

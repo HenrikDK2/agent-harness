@@ -24,7 +24,8 @@ class Kinds(TaskCase):
     def draw_on(self, key, text, who="w1"):
         slot = self.env_cache() / str(self.one(key)["slot"])
         self.write("a.txt", text, slot)
-        self.task("proof", str(key), "cp a.txt shot.png; echo shot.png", cwd=slot, who=who)
+        proof = "cp a.txt shot.png; echo shot.png" + self.views(key)
+        self.task("proof", str(key), proof, cwd=slot, who=who)
         return self.task("done", str(key), "Draw it", cwd=slot, who=who)
 
     def main_has(self, name="a.txt"):
@@ -325,9 +326,9 @@ class Kinds(TaskCase):
         """The user: "only if a reference exist, and I want it to match"."""
         self.assertIn("waits for you", self.task("add", "A knight like ref.png", "--as", "art"))
         self.task("add", "Make the button like ref.png", "--as", "feature")
-        self.task("add", "Make the tab like ref.png", "--as", "feature", "--like", "ref.png")
-        self.assertEqual([(len(each.get("reference", [])), len(each.get("sent_pictures", []))) for each in self.book()["tasks"]], [(0, 1), (0, 1), (1, 0)])
         worker = self.task("start", "2", who="w2")
+        self.task("add", "Make the tab like ref.png", "--as", "screen", "--like", "ref.png")
+        self.assertEqual([(len(each.get("reference", [])), len(each.get("sent_pictures", []))) for each in self.book()["tasks"]], [(0, 1), (0, 1), (1, 0)])
         self.assertIn("They are not to be matched", worker)
         self.assertNotIn("to match", worker.replace("not to be matched", ""))
         self.assertIn("only a picture that the user wants matched", self.task("--help"))

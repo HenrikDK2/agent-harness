@@ -92,6 +92,15 @@ pub fn add(repo: &Repo, args: &Args) -> Result<()> {
             }
             task["reference"] = reference.into();
             task["brief"] = detail.as_str().into();
+            task["apart"] = args.apart.into();
+            task["shows"] = crate::outline::shows(repo, &[words, &detail]).into();
+            if crate::outline::refused(book, &task).is_some() {
+                // The list is not saved, so the number in it was never given.
+                let kind = &work;
+                return stop(format!(
+                    "Nothing added: it names a picture to be matched, and `{kind}` has no outline stage. The same `agent task add` with --as art (a screen: --as screen). Only a tool, motion or another thing? The same with --apart"
+                ));
+            }
             if let Some(name) = &name {
                 task["name"] = name.as_str().into();
             }
@@ -131,7 +140,7 @@ pub fn add(repo: &Repo, args: &Args) -> Result<()> {
                 "Several results that have nothing to do with each other? Split it: agent task add \"PART\" \"PART\" --as KIND --before ID\nWhat one run finds, what is in the same files, or what needs the same build stays ONE task, with all of it as a list in the brief.",
             );
             if kind(&task) == "art" {
-                caller.say("Form and look of one matched thing can be two tasks at once, each in its own file, joined by one small step.");
+                caller.say("Form and look of one thing can be two tasks at once, each in its own file, joined by one small step; with a matched picture the look waits for the outline.");
             }
         }
     })
@@ -184,8 +193,15 @@ pub fn deepen(repo: &Repo, args: &Args) -> Result<()> {
             return stop(format!("Task {} is {}.", task.text("id"), task.str("state")));
         }
         not_to_match(book, &words)?;
+        let mut changed = find(book, &args.id)?.clone();
+        changed["brief"] = words.as_str().into();
+        let said: Vec<&str> = changed.strs("words").into_iter().chain([words.as_str()]).collect();
+        changed["shows"] = crate::outline::shows(repo, &said).into();
+        if let Some(why) = crate::outline::refused(book, &changed) {
+            return stop(format!("Nothing saved. {why}"));
+        }
         let task = find_mut(book, &args.id)?;
-        task["brief"] = words.as_str().into();
+        *task = changed;
         Ok((task.id(), task.str("state") == "running"))
     })?;
     let next = if running { ". Its worker is running: send them the same now." } else { ". Now run: agent task" };
@@ -302,6 +318,20 @@ pub fn choose(repo: &Repo, args: &Args) -> Result<()> {
             let mut reference = task.list("reference").to_vec();
             reference.extend(given(repo, book, &mut task, args, "")?.into_iter().map(Value::from));
             task["reference"] = reference.into();
+            task["apart"] = args.apart.into();
+            task["anew"] = begin.is_some().into();
+            if let Some(why) = crate::outline::refused(book, &task) {
+                return stop(format!("Nothing chosen. {why}"));
+            }
+            let past = begin.is_some() && crate::outline::at(&task).is_some_and(|outline| task.int("stage") as usize > outline);
+            if past && !crate::real::matched(&task).is_empty() {
+                let mut early = task.clone();
+                early["stage"] = 0.into();
+                if !crate::outline::approved(book, &early) {
+                    let first = &flow(&task).outline;
+                    return stop(format!("Nothing chosen. No judge passed this outline yet, so nothing begins after it: agent task as {work} {id} --from {first}"));
+                }
+            }
             if task.str("state") == "asking" && task.is("asked_picture") && (task.is("reference") || flow(&task).needs != "picture") {
                 task["state"] = "open".into();
                 task["question"] = "".into();
@@ -310,6 +340,16 @@ pub fn choose(repo: &Repo, args: &Args) -> Result<()> {
                 ask_for_picture(book, &mut task, &mut said)?;
             }
             *find_mut(book, id)? = task;
+            if begin.is_some() {
+                let task = find(book, id)?.clone();
+                if let Some(held) = crate::outline::reopen(book, &task) {
+                    let held: Vec<String> = held.iter().map(i64::to_string).collect();
+                    said.push(match held.is_empty() {
+                        true => format!("Task {id} opens the approved outline again. No other task waits for it now."),
+                        false => format!("Task {id} opens the approved outline again: tasks {} wait until it is approved.", held.join(", ")),
+                    });
+                }
+            }
         }
         Ok(())
     })?;

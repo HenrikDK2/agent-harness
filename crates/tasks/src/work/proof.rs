@@ -37,6 +37,12 @@ fn once(repo: &Repo, args: &Args) -> Result<bool> {
                 same["shown"].text("code"),
                 same["shown"].str("text")
             ));
+            // For a new worker that changed nothing, this is its run too: else `done` never takes it.
+            let ran = same["shown"]["code"].as_i64() == Some(0);
+            repo.change(|book| {
+                find_mut(book, &args.id)?["proven"] = ran.into();
+                Ok(())
+            })?;
             talked(repo, &task);
             return Ok(true);
         }

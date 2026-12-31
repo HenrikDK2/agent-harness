@@ -13,7 +13,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parent.parent
 AGENT = str(ROOT / "bin/agent")
-CHECKED = ("--checked", "the output and the change")
+CHECKED = ("--checked", "the output and the change; 1: the whole outline meets")
 BRIEF = "\n".join(f"{name}: in a.txt, and here is enough about that for someone who knows nothing yet" for name in ("Goal", "Parts", "Now", "Good", "Keep"))
 
 
@@ -117,6 +117,14 @@ class TaskCase(unittest.TestCase):
     def begin(self, key=1, who="w1", *more):
         self.task("start", str(key), *more, who=who)
         return self.env_cache() / str(self.one(key)["slot"])
+
+    def views(self, key=1):
+        """What a proof adds for each picture to be matched, asked for from the outline on. No single quotes, so it fits in them."""
+        command = ""
+        for number, picture in enumerate(self.one(key).get("reference", []), 1):
+            command += "".join(f'; (printf "\\211PNG\\r\\n\\032\\n0000IHDR{number}{name}"; cat a.txt; printf IEND) > {name}{number}.png' for name in ("beside", "over"))
+            command += f'; echo "compare: {picture} | beside{number}.png | over{number}.png"'
+        return command
 
     def env_cache(self):
         return next(each for each in (Path(self.env["XDG_CACHE_HOME"]) / "agent-harness").iterdir() if each.is_dir())

@@ -1,6 +1,7 @@
 # speed
 For: making something faster, smaller or cheaper, with the same result
 Look: first
+Outline: waits
 Work:
 - One run gives the whole list, or a log or profile that is there already. It says where all the time goes, the largest first: every slow test, step, file or call, with time and cause, for each case people meet: from nothing, one part changed, nothing changed, and how much was reused. Your proof prints that list.
 - Repair EVERYTHING on it that counts. That list, and why a cache missed, finds more than variants do. The same cause in ten places is one repair.

@@ -23,7 +23,7 @@ fn waiting(repo: &Repo) -> Result<Vec<Value>> {
     if book.is("paused") {
         return Ok(Vec::new());
     }
-    let mut tasks: Vec<Value> = book.list("tasks").iter().filter(|task| matches!(task.str("state"), "queued" | "building")).cloned().collect();
+    let mut tasks: Vec<Value> = book.list("tasks").iter().filter(|task| task.str("state") == "building" || task.str("state") == "queued" && !crate::outline::held(&book, task)).cloned().collect();
     tasks.sort_by(|one, other| one.num("queued").total_cmp(&other.num("queued")));
     Ok(tasks)
 }
@@ -42,9 +42,11 @@ pub fn hand_in(repo: &Repo, task: &mut Value, path: &Path, message: &str, left: 
         return Ok(false);
     }
     let files = landing::changed_files(repo, path, &base)?;
+    // From the outline on, "it matches as it is" has to be seen too, with its comparisons.
+    let compare = look && crate::outline::gated(task);
     let tip = repo::git(caller, &["rev-parse", "HEAD"], path)?;
     let branch = format!("agent-work/{id}");
-    if files.is_empty() || files == [CONFIG] && !checks::rules_changed(repo, &base, &tip, &files)? {
+    if !compare && files.is_empty() || files == [CONFIG] && !checks::rules_changed(repo, &base, &tip, &files)? {
         return Ok(false); // Nothing to build, so `done` can say at once what is wrong, or land it.
     }
     let mut more = json!({});
@@ -60,6 +62,13 @@ pub fn hand_in(repo: &Repo, task: &mut Value, path: &Path, message: &str, left: 
             copies::set_apart(repo, task, path, &wrote)?;
         }
         let failed = shown.is("code");
+        if !failed && crate::outline::gated(task) && shown.is("unproven") {
+            return stop(format!(
+                "Each picture to be matched needs its view, made by one run of the proof, one model for all:\n{}\nIts output has for each: {}",
+                shown.str("unproven"),
+                crate::outline::LINE
+            ));
+        }
         if failed || !shown.is("pictures") && (!seen.is_empty() || !workflows::flow(task).stages.is_empty()) {
             let why = if failed {
                 format!("The proof fails:\n{}", shown.str("text"))

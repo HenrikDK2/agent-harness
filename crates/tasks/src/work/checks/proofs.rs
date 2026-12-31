@@ -103,9 +103,14 @@ pub fn take_proof(repo: &Repo, task: &Value, cwd: &Path, label: &str, again: boo
     let name = format!("{id}-{label}");
     if !again {
         let last = same_again(repo, task, cwd)?;
-        if last.is("shown") {
+        // One from before views were compared says nothing about them.
+        if last.is("shown") && (!crate::outline::gated(task) || last["shown"].get("views").is_some()) {
             let mut shown = last["shown"].clone();
-            shown["pictures"] = json!(keep_pictures(repo, &shown.strs("pictures").join(" "), cwd, &name, &|_| true)?);
+            let views: Vec<String> = shown.strs("views").iter().map(|each| each.to_string()).collect();
+            let rest: Vec<&str> = shown.strs("pictures").into_iter().filter(|each| !views.iter().any(|view| view == each)).collect();
+            let mut kept = keep_pictures(repo, &rest.join(" "), cwd, &name, &|_| true)?;
+            kept.extend(views);
+            shown["pictures"] = json!(kept);
             return Ok(shown);
         }
     }
@@ -138,8 +143,14 @@ pub fn take_proof(repo: &Repo, task: &Value, cwd: &Path, label: &str, again: boo
         let written = file.metadata().and_then(|found| found.modified()).ok().and_then(|at| at.duration_since(UNIX_EPOCH).ok());
         written.is_some_and(|at| at.as_secs_f64() > began - 0.05) || work.contains(file)
     };
-    let pictures = keep_pictures(repo, &format!("{text} {}", task.str("proof")), cwd, &name, &fresh)?;
-    let shown = json!({"code": code, "text": copies::tail(&text, 12), "pictures": pictures});
+    let (lines, rest): (Vec<&str>, Vec<&str>) = text.lines().partition(|line| line.trim_start().starts_with("compare:"));
+    let mut pictures = keep_pictures(repo, &format!("{} {}", rest.join("\n"), task.str("proof")), cwd, &name, &fresh)?;
+    let (views, unproven) = match crate::outline::at(task) {
+        Some(_) => crate::outline::compared(repo, task, cwd, &lines.join("\n"), began, &name)?,
+        None => (Vec::new(), String::new()),
+    };
+    pictures.extend(views.iter().cloned());
+    let shown = json!({"code": code, "text": copies::tail(&text, 12), "pictures": pictures, "views": views, "unproven": unproven});
     if cwd == repo.slot("build") {
         // The next proof there may not lean on this one. A build cache may stay.
         for name in copies::ignored(caller, cwd)?.iter().filter(|name| !unseen.contains(*name)) {

@@ -257,6 +257,12 @@ fn take(repo: &Repo, args: &Args, kept: &mut bool) -> Result<()> {
     // No kind is a way around the judge for what people see.
     let look = look_first(&task) || !task.is("passed") && (!seen.is_empty() || live.iter().any(|name| repo.people_see(name)));
     if look && hand_in(repo, &mut task, &path, &message, &left, &live, true)? {
+        let waits = crate::outline::waiting(&repo.read()?, &task);
+        if !waits.is_empty() {
+            let waits: Vec<String> = waits.iter().map(i64::to_string).collect();
+            caller.say(format!("Task {key} is handed in and saved. It waits for the outline of task {} to be approved, and then goes on by itself. Stop.", waits.join(", ")));
+            return Ok(());
+        }
         let book = repo.read()?;
         caller.say(match wakes(caller, &book, &task) {
             Some(manager) => format!(

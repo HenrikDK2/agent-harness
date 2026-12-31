@@ -44,6 +44,10 @@ pub fn brief(repo: &Repo, book: &Value, task: &Value) -> Result<String> {
     let matched = matched(task);
     if !matched.is_empty() {
         lines.push(format!("What it should look like, small details too. Open it first: {}", matched.join(" ")));
+        if let Some(at) = crate::outline::at(task) {
+            let from = &flow(task).stages[at].0;
+            lines.push(format!("From `{from}` on, your proof prints for each: {}", crate::outline::LINE));
+        }
     }
     lines.extend(pictures_of(task));
     let how = flow(task);

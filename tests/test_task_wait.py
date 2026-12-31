@@ -73,7 +73,7 @@ class Waiting(Stage):
     def hand_in(self, text):
         slot = self.env_cache() / str(self.one()["slot"])
         self.write("a.txt", text, slot)
-        self.task("proof", "1", "cp a.txt shot.png; echo shot.png", cwd=slot, who="w1")
+        self.task("proof", "1", "cp a.txt shot.png; echo shot.png" + self.views(), cwd=slot, who="w1")
         return self.task("done", "1", "Draw it", cwd=slot, who="w1")
 
     def waiting(self):
@@ -183,7 +183,7 @@ class Walled(Rooms):
         self.slot = self.env_cache() / str(self.one()["slot"])
 
     def hand_in(self, text):
-        return self.does(f"cd {self.slot} && echo {text} > a.txt && {AGENT} task proof 1 'cp a.txt shot.png; echo shot.png' && {AGENT} task done 1 'Draw it'")
+        return self.does(f"cd {self.slot} && echo {text} > a.txt && {AGENT} task proof 1 'cp a.txt shot.png; echo shot.png{self.views()}' && {AGENT} task done 1 'Draw it'")
 
     def holder(self):
         """The process that waits for the verdict, by the lock it holds."""
@@ -268,8 +268,9 @@ class Replaced(Rooms):
         super().setUp()
         self.write(".agent.toml", (self.repo / ".agent.toml").read_text().replace("workers = 1", "workers = 12"))
         self.git("commit", "-qam", "ten workers")
-        for key in range(2, 11):
-            self.task("add", f"Knight {key} like ref.png", "--as", "art", "--like", "ref.png")
+        for key in range(2, 11):  # Each its own picture: of one picture, the others would wait for the first one's outline.
+            self.write(f"ref{key}.png", f"wanted {key}")
+            self.task("add", f"Knight {key} like ref{key}.png", "--as", "art", "--like", f"ref{key}.png")
             self.task("start", str(key), who=f"w{key}")
         for key in range(1, 11):
             slot = self.env_cache() / str(self.one(key)["slot"])
