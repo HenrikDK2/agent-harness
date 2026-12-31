@@ -19,7 +19,10 @@ const LINE_COLOUR: [u8; 3] = [255, 235, 0];
 const SCALE: usize = 2;
 const LINE: usize = 26;
 /// Places on one sheet, a row each.
-pub const ROWS: usize = 3;
+const ROWS: usize = 3;
+
+/// The most places the sheet holds: up to three in rows, more in two columns.
+pub const PLACES: usize = 2 * ROWS;
 
 /// (width, height) of a `w` by `h` picture that fits in the box, not enlarged more than `most` times.
 fn fit(w: usize, h: usize, wide: usize, tall: usize, most: f32) -> (usize, usize) {
@@ -99,9 +102,10 @@ fn marked(panel: &mut Picture, analysis: &Analysis, window: Window) {
             }
         }
     }
-    let placed: std::collections::BTreeSet<usize> = analysis.places.iter().flat_map(|p| p.members.iter().copied()).collect();
+    // The points of a place are drawn as its text says, not each by itself.
+    let said: std::collections::BTreeMap<usize, Spot> = analysis.places.iter().flat_map(|p| analysis.said(p)).collect();
     let mut order: Vec<usize> = (0..analysis.points.len()).filter(|&i| analysis.points[i].shown).collect();
-    order.sort_by(|a, b| placed.contains(b).cmp(&placed.contains(a)).then(analysis.points[*b].sure.total_cmp(&analysis.points[*a].sure)).then(a.cmp(b)));
+    order.sort_by(|a, b| said.contains_key(b).cmp(&said.contains_key(a)).then(analysis.points[*b].sure.total_cmp(&analysis.points[*a].sure)).then(a.cmp(b)));
     let mut drawn: Vec<(Spot, Spot)> = Vec::new();
     for i in order {
         let from = window.on(analysis.points[i].theirs);
@@ -109,9 +113,9 @@ fn marked(panel: &mut Picture, analysis: &Analysis, window: Window) {
             continue;
         }
         // Those that sit right say less, so fewer of them do.
-        let room = if placed.contains(&i) { 20.0 } else { 34.0 };
+        let room = if said.contains_key(&i) { 20.0 } else { 34.0 };
         if drawn.iter().all(|d| distance(d.0, from) >= room) {
-            let off = analysis.points[i].off;
+            let off = said.get(&i).copied().unwrap_or(analysis.points[i].off);
             drawn.push((from, [from[0] + off[0] * window.by, from[1] + off[1] * window.by]));
         }
     }
@@ -147,23 +151,28 @@ pub struct Shown<'a> {
     pub analysis: &'a Analysis,
 }
 
-/// The worst places over all views, numbered, a row each: theirs with the points, theirs clean, ours clean.
+/// The worst places over all views, numbered: theirs with the points, theirs clean, ours clean. Where they are more than
+/// the rows, two stand side by side, without the clean one of theirs.
 pub fn look(views: &[Shown], places: &[(usize, usize, &Place)]) -> Picture {
     const GAP: usize = 6;
-    let panel_w = (WIDE - 2 * GAP) / 3;
+    let columns = if places.len() > ROWS { 2 } else { 1 };
+    let panels: &[&str] = if columns == 1 { &["THEIRS with points", "THEIRS", "OURS"] } else { &["THEIRS with points", "OURS"] };
+    let panel_w = (WIDE + GAP) / (columns * panels.len()) - GAP;
     let top = 2 * LINE;
-    let rows = places.len().max(1);
+    let rows = places.len().div_ceil(columns).max(1);
+    let captions: Vec<Vec<String>> = places.iter().map(|&(number, view, place)| wrapped(&said(number, views[view].number, views.len(), place), (panels.len() * (panel_w + GAP) - GAP - 12) / width("0", SCALE))).collect();
+    let head = LINE + 18 * (captions.iter().map(Vec::len).max().unwrap_or(1) - 1);
     // With fewer places than rows each gets more room, not more than a square.
-    let panel_h = ((TALL - top) / rows - LINE - GAP).min(panel_w);
-    let mut sheet = Picture::new(WIDE, top + rows * (LINE + panel_h + GAP), GROUND);
+    let panel_h = ((TALL - top) / rows - head - GAP).min(panel_w);
+    let mut sheet = Picture::new(WIDE, top + rows * (head + panel_h + GAP), GROUND);
     legend(&mut sheet);
-    for (column, title) in ["THEIRS with points", "THEIRS", "OURS"].iter().enumerate() {
-        sheet.text(column * (panel_w + GAP) + 4, LINE + 8, title, SCALE, FAINT);
+    for n in 0..columns * panels.len() {
+        sheet.text(n * (panel_w + GAP) + 4, LINE + 8, panels[n % panels.len()], SCALE, FAINT);
     }
-    for (row, &(number, view, place)) in places.iter().enumerate() {
+    for (n, (&(_, view, place), caption)) in places.iter().zip(&captions).enumerate() {
         let shown = &views[view];
         let analysis = shown.analysis;
-        let y = top + row * (LINE + panel_h + GAP);
+        let (x, y) = (n % columns * panels.len() * (panel_w + GAP), top + n / columns * (head + panel_h + GAP));
         let [l, t, r, b] = place.area;
         let aspect = panel_w as f32 / panel_h as f32;
         // Room around it to know where one is.
@@ -171,17 +180,41 @@ pub fn look(views: &[Shown], places: &[(usize, usize, &Place)]) -> Picture {
         let wide = tall * aspect;
         let held = |middle: f32, size: f32, limit: f32| if size >= limit { (limit - size) / 2.0 } else { (middle - size / 2.0).clamp(0.0, limit - size) };
         let window = Window { x: held((l + r) / 2.0, wide, analysis.w), y: held((t + b) / 2.0, tall, analysis.h), by: panel_h as f32 / tall };
-        sheet.fill(0, y, WIDE, LINE - 2, [52, 52, 58]);
-        sheet.text(6, y + 5, &format!("{number}  view {}  {}: {}", shown.number, place.name, place.what), SCALE, WHITE);
+        sheet.fill(x, y, panels.len() * (panel_w + GAP) - GAP, head - 2, [52, 52, 58]);
+        for (n, line) in caption.iter().enumerate() {
+            sheet.text(x + 6, y + 5 + 18 * n, line, SCALE, WHITE);
+        }
         let theirs = window.cut(shown.theirs, analysis.w, panel_w, panel_h);
-        let ours = window.cut(shown.ours, analysis.w, panel_w, panel_h);
         let mut points = theirs.clone();
         marked(&mut points, analysis, window);
-        for (column, panel) in [points, theirs, ours].iter().enumerate() {
-            sheet.paste(column * (panel_w + GAP), y + LINE, panel);
+        sheet.paste(x, y + head, &points);
+        if columns == 1 {
+            sheet.paste(x + panel_w + GAP, y + head, &theirs);
         }
+        sheet.paste(x + (panels.len() - 1) * (panel_w + GAP), y + head, &window.cut(shown.ours, analysis.w, panel_w, panel_h));
     }
     sheet
+}
+
+/// The text in lines of at most `fits` signs, broken between words.
+fn wrapped(text: &str, fits: usize) -> Vec<String> {
+    let mut lines = vec![String::new()];
+    for word in text.split(' ') {
+        let line = lines.last_mut().expect("starts with one");
+        if !line.is_empty() && line.chars().count() + 1 + word.chars().count() > fits {
+            lines.push(word.to_string());
+        } else {
+            *line += if line.is_empty() { "" } else { " " };
+            *line += word;
+        }
+    }
+    lines
+}
+
+/// "2: 22 % narrower", with its view where there are several.
+pub fn said(number: usize, view: usize, views: usize, place: &Place) -> String {
+    let view = if views > 1 { format!("view {view}, ") } else { String::new() };
+    format!("{number}: {view}{}", place.what)
 }
 
 /// All of a view: theirs with the shown points. The numbers of its places stand beside the picture, never on it: a thin

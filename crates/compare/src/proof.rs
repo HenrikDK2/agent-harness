@@ -1,9 +1,10 @@
-//! Whether the pictures bear out what the points say. Points of one part can all be wrong together, and then agree; so
+//! Whether the pictures bear out what the points say. Points of one area can all be wrong together, and then agree; so
 //! ours, moved back by what they say, has to lie better on theirs around that place than ours left as it is.
 //!
 //! Compared is only which way the edges run and where, never how light or what colour anything is.
 
-use crate::pairs::{alike, analyse, analyse_still, distance, Analysis, Pair, Spot, Verdict};
+use crate::changes::Change;
+use crate::pairs::{alike, analyse, analyse_still, distance, Analysis, Pair, Pictures, Said, Spot, Verdict};
 use crate::picture::Picture;
 
 /// Which way the edges run at each pixel, as twice the angle, so that dark on light is the same as light on dark. The
@@ -167,7 +168,10 @@ pub fn prove(theirs: &Edges, ours: &Edges, points: &[(Spot, Spot, Spot)], turn: 
             }
             if most > 0.05 {
                 if let Some(way) = theirs.at(x, y) {
-                    spots.push((due.map(|v| v / sum), off.map(|v| v / sum), way, most));
+                    let off = off.map(|v| v / sum);
+                    // Where a change moves little, as in the middle of what grew, there is little to see of it.
+                    let weight = most * (off[0].hypot(off[1]) / (0.5 * far)).min(1.0);
+                    spots.push((due.map(|v| v / sum), off, way, weight));
                 }
             }
             x += step;
@@ -244,9 +248,10 @@ pub fn prove(theirs: &Edges, ours: &Edges, points: &[(Spot, Spot, Spot)], turn: 
 }
 
 impl Proof {
-    pub fn verdict(&self) -> Verdict {
+    /// `clear`: how much better ours has to lie.
+    pub fn verdict(&self, clear: f32) -> Verdict {
         let more = self.said - self.still;
-        if more > 0.02 && self.votes > 0.5 && self.best - self.said < 0.03 {
+        if more > clear && self.votes > 1.2 && self.best - self.said < 0.03 {
             Verdict::Borne
         } else if more < -0.02 {
             Verdict::Against
@@ -254,6 +259,80 @@ impl Proof {
             Verdict::Unclear
         }
     }
+}
+
+/// The points say what changed; how much, they often say too small. That the pictures know better: the amount with which
+/// ours, moved back, lies best on theirs, from half to twice what the points say.
+fn amount(theirs: &Edges, ours: &Edges, analysis: &Analysis, members: &[usize], change: &Change, turn: f32) -> Change {
+    let by = theirs.by;
+    let near = theirs.h as f32 * 0.018;
+    let at: Vec<Spot> = members.iter().map(|&i| analysis.points[i].theirs.map(|v| v * by)).collect();
+    let end = |c: usize, high: bool| at.iter().map(|p| p[c]).fold(if high { f32::MIN } else { f32::MAX }, if high { f32::max } else { f32::min });
+    let (low, high) = ([end(0, false) - near, end(1, false) - near], [end(0, true) + near, end(1, true) + near]);
+    let step = 2.0f32.max(((high[0] - low[0]) * (high[1] - low[1]) / 3000.0).sqrt());
+    let mut spots: Vec<(Spot, Spot, [f32; 2], f32)> = Vec::new();
+    for j in 0..=((high[1] - low[1]) / step) as usize {
+        for i in 0..=((high[0] - low[0]) / step) as usize {
+            let p = [low[0] + i as f32 * step, low[1] + j as f32 * step];
+            let nearest = at.iter().map(|q| distance(*q, p)).fold(f32::MAX, f32::min);
+            if let Some(way) = theirs.at(p[0], p[1]).filter(|_| nearest < 1.5 * near) {
+                let full = p.map(|v| v / by);
+                spots.push((full, analysis.due(full), way, (-(nearest / near).powi(2)).exp()));
+            }
+        }
+    }
+    let (sin, cos) = (2.0 * turn).sin_cos();
+    let lies = |change: &Change| {
+        let (mut both, mut a, mut b) = (0f32, 1e-6f32, 1e-6f32);
+        for (p, due, way, weight) in &spots {
+            let off = change.off(*p);
+            if let Some(o) = ours.at((due[0] + off[0]) * by, (due[1] + off[1]) * by) {
+                let o = [o[0] * cos + o[1] * sin, o[1] * cos - o[0] * sin];
+                both += weight * (way[0] * o[0] + way[1] * o[1]);
+                a += weight * (way[0] * way[0] + way[1] * way[1]);
+                b += weight * (o[0] * o[0] + o[1] * o[1]);
+            }
+        }
+        both / (a * b).sqrt()
+    };
+    let mut now = change.clone();
+    let part = |change: &mut Change, n: usize, by: f32, add: f32| match n {
+        0 => change.shift[0] = change.shift[0] * by + add,
+        1 => change.shift[1] = change.shift[1] * by + add,
+        2 => change.grown[0] *= by,
+        3 => change.grown[1] *= by,
+        _ => change.turn *= by,
+    };
+    for _ in 0..2 {
+        for n in [2, 3, 4, 0, 1] {
+            let start = [change.shift[0], change.shift[1], change.grown[0], change.grown[1], change.turn][n];
+            // A move of next to nothing has no amount to take a part of.
+            let scaled = start != 0.0 && (n >= 2 || start.abs() >= analysis.tolerance);
+            let tries: Vec<(f32, f32)> = if scaled {
+                (0..=12).map(|k| (0.5 + k as f32 * 0.125, 0.0)).collect()
+            } else if n < 2 {
+                (-4..=4).map(|k| (1.0, k as f32 * 0.25 * analysis.tolerance)).collect()
+            } else {
+                continue;
+            };
+            let tried: Vec<(f32, Change)> = tries.iter().map(|&(by, add)| {
+                let mut with = now.clone();
+                match n {
+                    0 | 1 => with.shift[n] = start,
+                    2 | 3 => with.grown[n - 2] = start,
+                    _ => with.turn = start,
+                }
+                part(&mut with, n, by, add);
+                // What the points say stands where the pictures hardly mind.
+                let far = if scaled { by - 1.0 } else { add / analysis.tolerance };
+                (lies(&with) - 0.03 * far * far, with)
+            }).collect();
+            if let Some(best) = tried.into_iter().max_by(|a, b| a.0.total_cmp(&b.0)) {
+                now = best.1;
+            }
+        }
+    }
+    now.settled(analysis.tolerance)
 }
 
 /// What the points say and the pictures bear out.
@@ -274,25 +353,56 @@ pub fn checked(pairs: &[Pair], theirs: &Picture, ours: &Picture) -> Analysis {
             let due = camera.carry(p.theirs);
             (p.theirs, p.theirs, [due[0] - p.theirs[0], due[1] - p.theirs[1]])
         }).collect();
-        if prove(&theirs, &ours, &near, camera.tilt.to_radians()).verdict() != Verdict::Borne {
+        if prove(&theirs, &ours, &near, camera.tilt.to_radians()).verdict(0.02) != Verdict::Borne {
             analysis = analyse_still(pairs, w, h);
             analysis.unsure_camera = Some(camera);
         }
     }
     let turn = analysis.camera.map_or(0.0, |c| c.tilt.to_radians());
-    let of = |a: &Analysis, members: &[usize]| {
-        let points: Vec<(Spot, Spot, Spot)> = members.iter().map(|&i| (a.points[i].theirs, a.due(a.points[i].theirs), a.points[i].off)).collect();
-        prove(&theirs, &ours, &points, turn)
-    };
-    analysis.settle(|a, members| {
-        // Each point by itself: where ours clearly lies better moved otherwise. One such is chance, some together that
-        // want the same are not.
-        let otherwise: Vec<(usize, Spot, Spot)> = members.iter().filter_map(|&i| {
-            let (point, proof) = (&a.points[i], of(a, &[i]));
-            let away = (h * 0.006).max(0.5 * point.off[0].hypot(point.off[1]));
-            (proof.best > 0.5 && proof.best - proof.said > 0.1 && distance(proof.at, point.off) > away).then_some((i, point.theirs, proof.at))
-        }).collect();
-        Some(alike(&otherwise, h)).filter(|group| group.len() >= 4).unwrap_or_default()
-    }, |a, members| of(a, members).verdict());
+    analysis.settle(&Both { theirs, ours, turn });
     analysis
+}
+
+/// The two pictures, and by how many radians all of ours is turned.
+struct Both {
+    theirs: Edges,
+    ours: Edges,
+    turn: f32,
+}
+
+impl Both {
+    fn prove(&self, a: &Analysis, said: &[Said]) -> Proof {
+        let points: Vec<(Spot, Spot, Spot)> = said.iter().map(|&(i, off)| (a.points[i].theirs, a.due(a.points[i].theirs), off)).collect();
+        prove(&self.theirs, &self.ours, &points, self.turn)
+    }
+}
+
+impl Pictures for Both {
+    fn judge(&self, a: &Analysis, said: &[Said]) -> Verdict {
+        self.prove(a, said).verdict(if said.len() < 8 { 0.05 } else { 0.02 })
+    }
+
+    fn denied(&self, a: &Analysis, said: &[Said]) -> Vec<usize> {
+        // Where all of it together is beyond doubt, a point alone that sees only the nearest edge says nothing.
+        let whole = self.prove(a, said);
+        if whole.said - whole.still > 0.2 {
+            return Vec::new();
+        }
+        // Each point by itself: where ours clearly lies better moved otherwise, or not at all. One such is chance, some
+        // together that want the same are not.
+        let otherwise: Vec<(usize, Spot, Spot)> = said.iter().filter_map(|&(i, off)| {
+            let far = off[0].hypot(off[1]);
+            let proof = self.prove(a, &[(i, off)]);
+            let at = a.points[i].theirs;
+            if proof.still - proof.said > 0.1 {
+                return Some((i, at, [0.0; 2]));
+            }
+            (proof.best > 0.5 && proof.best - proof.said > 0.1 && distance(proof.at, off) > a.tolerance.max(0.5 * far)).then_some((i, at, proof.at))
+        }).collect();
+        Some(alike(&otherwise, a.h)).filter(|group| group.len() >= 4).unwrap_or_default()
+    }
+
+    fn refine(&self, a: &Analysis, members: &[usize], change: &Change) -> Change {
+        amount(&self.theirs, &self.ours, a, members, change, self.turn)
+    }
 }

@@ -1,7 +1,10 @@
-//! Point pairs: where a point is in theirs, where ours has the same point, how sure that is, and its part if known.
+//! Point pairs: where a point is in theirs, where ours has the same point, how sure that is.
 //! Out of them: whether all of ours is moved, the places that moved together, and the areas nothing is known about.
 //!
 //! Some pairs are wrong. A pair counts only where its neighbours say the same, so a lone or unsure point makes no place.
+
+use crate::areas::{self, Area};
+use crate::changes::Change;
 
 /// Pairs less sure than this are left out.
 pub const SURE: f32 = 0.5;
@@ -14,30 +17,6 @@ pub struct Pair {
     pub ours: Spot,
     pub theirs: Spot,
     pub sure: f32,
-    pub part: String,
-}
-
-/// One pair to a line: `ours_x ours_y theirs_x theirs_y sure [part]`, each position in the pixels of its own picture,
-/// from the upper left. Lines that are empty or begin with `#` say nothing.
-pub fn read(text: &str) -> Result<Vec<Pair>, String> {
-    let mut pairs = Vec::new();
-    for (number, line) in text.lines().enumerate() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let mut words = line.split_whitespace();
-        let values: Vec<f32> = words.by_ref().take(5).filter_map(|w| w.parse().ok()).filter(|v: &f32| v.is_finite()).collect();
-        let &[ox, oy, tx, ty, sure] = &values[..] else {
-            return Err(format!("line {}: want `ours_x ours_y theirs_x theirs_y sure [part]`", number + 1));
-        };
-        if !(0.0..=1.0).contains(&sure) {
-            return Err(format!("line {}: how sure is from 0 to 1, not {sure}", number + 1));
-        }
-        let part = words.collect::<Vec<_>>().join(" ");
-        pairs.push(Pair { ours: [ox, oy], theirs: [tx, ty], sure, part });
-    }
-    Ok(pairs)
 }
 
 /// How all of ours lies against theirs.
@@ -65,7 +44,6 @@ pub struct Point {
     /// How far ours is from where it belongs, after the camera error if there is one.
     pub off: Spot,
     pub sure: f32,
-    pub part: String,
     /// It sits where it belongs, and its neighbours do not all say otherwise.
     still: bool,
     /// Still, or of a place: it may be shown.
@@ -79,12 +57,17 @@ pub struct Place {
     pub area: [f32; 4],
     /// How far, in percent of the picture's height: nine in ten of its points are off by less.
     pub far: f32,
-    /// "mouth", or where it is in words.
-    pub name: String,
-    /// "ours is 2.1 % lower"
+    /// Where it is, in words.
+    pub at: String,
+    /// "2.1 % lower"
     pub what: String,
+    /// What explains its points.
+    pub change: Change,
     pub weight: f32,
 }
+
+/// A point, by its index, and how far off it is said to be.
+pub type Said = (usize, Spot);
 
 pub struct Analysis {
     pub points: Vec<Point>,
@@ -102,7 +85,7 @@ pub struct Analysis {
     pub w: f32,
     pub h: f32,
     /// Moves no longer than this are none.
-    tolerance: f32,
+    pub tolerance: f32,
     /// How far apart neighbours are at most.
     radius: f32,
     /// How far from a shown point is still measured.
@@ -117,6 +100,15 @@ pub enum Verdict {
     Against,
 }
 
+/// What is asked of the pictures.
+pub trait Pictures {
+    fn judge(&self, analysis: &Analysis, said: &[Said]) -> Verdict;
+    /// Points of a place around which the pictures say something else.
+    fn denied(&self, analysis: &Analysis, said: &[Said]) -> Vec<usize>;
+    /// The change by the amount the pictures show.
+    fn refine(&self, analysis: &Analysis, members: &[usize], change: &Change) -> Change;
+}
+
 impl Analysis {
     /// Where ours has a point of theirs if nothing but the camera is off.
     pub fn due(&self, theirs: Spot) -> Spot {
@@ -126,72 +118,95 @@ impl Analysis {
     /// Keeps of each place what `judge` finds borne out by the pictures. The rest goes to `unsure`, and its points are
     /// shown no more. So does all that lies around the points of a place that `denied` gives: there the pictures say
     /// something else, and then the points beside it are not to be trusted either.
-    pub fn settle(&mut self, denied: impl Fn(&Analysis, &[usize]) -> Vec<usize>, judge: impl Fn(&Analysis, &[usize]) -> Verdict) {
+    pub fn settle(&mut self, pictures: &impl Pictures) {
         let (mut borne, mut unsure) = (Vec::new(), Vec::new());
         for place in std::mem::take(&mut self.places) {
-            let denied = denied(self, &place.members);
+            let denied = pictures.denied(self, &self.said(&place));
+            if denied.is_empty() {
+                let mut rest = Vec::new();
+                self.halved(place, pictures, &mut borne, &mut rest);
+                unsure.push(rest);
+                continue;
+            }
             let near = |i: usize| denied.iter().any(|&j| distance(self.points[i].theirs, self.points[j].theirs) < self.h * 0.12);
             let (mut rest, members): (Vec<usize>, Vec<usize>) = place.members.into_iter().partition(|&i| near(i));
-            for part in self.joined(members) {
-                if part.len() >= 3 {
-                    self.halved(part, &judge, &mut borne, &mut rest);
-                } else {
-                    rest.extend(part);
-                }
-            }
-            if rest.len() >= 3 {
-                unsure.push(rest);
-            }
+            self.split(members, pictures, &mut borne, &mut rest);
+            unsure.push(rest);
         }
-        let made = |from: Vec<Vec<usize>>| {
-            let mut places: Vec<Place> = from.into_iter().map(|m| place(&self.points, m, self.tolerance, self.w, self.h)).collect();
+        self.places = borne;
+        self.unsure = unsure.into_iter().flat_map(|rest| self.places_of(&rest)).collect();
+        for places in [&mut self.places, &mut self.unsure] {
             places.sort_by(|a, b| b.weight.total_cmp(&a.weight).then_with(|| a.members.cmp(&b.members)));
-            places
-        };
-        (self.places, self.unsure) = (made(borne), made(unsure));
+        }
         self.show();
     }
 
-    /// Points that hang together, once what was between them is gone.
-    fn joined(&self, mut left: Vec<usize>) -> Vec<Vec<usize>> {
-        let mut parts = Vec::new();
-        while let Some(first) = left.pop() {
-            let mut part = vec![first];
-            let mut at = 0;
-            while at < part.len() {
-                let from = self.points[part[at]].theirs;
-                let (near, far) = left.into_iter().partition(|&i| distance(self.points[i].theirs, from) <= self.radius);
-                left = far;
-                part.extend::<Vec<usize>>(near);
-                at += 1;
-            }
-            part.sort_unstable();
-            parts.push(part);
+    fn places_of(&self, among: &[usize]) -> Vec<Place> {
+        let points: Vec<(Spot, Spot)> = self.points.iter().map(|p| (p.theirs, p.off)).collect();
+        areas::areas(&points, among, self.radius, self.tolerance, self.h).into_iter().map(|area| self.place(area)).collect()
+    }
+
+    fn place(&self, Area { members, change }: Area) -> Place {
+        let points = || members.iter().map(|&i| &self.points[i]);
+        let mut lengths: Vec<f32> = points().map(|p| change.off(p.theirs)).map(|o| o[0].hypot(o[1])).collect();
+        lengths.sort_by(f32::total_cmp);
+        let far = lengths[(lengths.len() - 1) * 9 / 10] / self.h * 100.0;
+        let end = |c: usize, high: bool| points().map(|p| p.theirs[c]).fold(if high { f32::MIN } else { f32::MAX }, if high { f32::max } else { f32::min });
+        let area = [end(0, false), end(1, false), end(0, true), end(1, true)];
+        let percent = |a: f32, b: f32, of: f32| (((a + b) / 2.0 / of * 20.0).round() * 5.0).clamp(0.0, 100.0);
+        let at = format!("{} % across, {} % down", percent(area[0], area[2], self.w), percent(area[1], area[3], self.h));
+        let what = change.words(self.h, self.tolerance);
+        let weight = far * points().map(|p| p.sure).sum::<f32>().sqrt();
+        Place { area, far, at, what, weight, members, change }
+    }
+
+    /// How far each point of a place is off by the change found.
+    pub fn said(&self, place: &Place) -> Vec<Said> {
+        place.members.iter().map(|&i| (i, place.change.off(self.points[i].theirs))).collect()
+    }
+
+    /// The areas of some points, each judged for itself.
+    fn split(&self, members: Vec<usize>, pictures: &impl Pictures, borne: &mut Vec<Place>, rest: &mut Vec<usize>) {
+        let places = self.places_of(&members);
+        rest.extend(members.into_iter().filter(|i| !places.iter().any(|p| p.members.contains(i))));
+        for place in places {
+            self.halved(place, pictures, borne, rest);
         }
-        parts
     }
 
     /// A place that holds as a whole and in both its halves is one place. Otherwise each half stands for itself.
-    fn halved(&self, mut members: Vec<usize>, judge: &impl Fn(&Analysis, &[usize]) -> Verdict, borne: &mut Vec<Vec<usize>>, rest: &mut Vec<usize>) {
-        let whole = judge(self, &members);
-        if members.len() < 8 {
-            if whole == Verdict::Borne { borne.push(members) } else { rest.extend(members) }
-            return;
-        }
-        let wide = |c: usize| {
-            let at = || members.iter().map(|&i| self.points[i].theirs[c]);
-            at().fold(f32::MIN, f32::max) - at().fold(f32::MAX, f32::min)
+    fn halved(&self, place: Place, pictures: &impl Pictures, borne: &mut Vec<Place>, rest: &mut Vec<usize>) {
+        let c = if place.area[2] - place.area[0] > place.area[3] - place.area[1] { 0 } else { 1 };
+        let mut members = place.members;
+        members.sort_by(|&a, &b| self.points[a].theirs[c].total_cmp(&self.points[b].theirs[c]).then(a.cmp(&b)));
+        let small = members.len() < 8;
+        let half = members.len().div_ceil(2);
+        let holds = |change: &Change| {
+            let said: Vec<Said> = members.iter().map(|&i| (i, change.off(self.points[i].theirs))).collect();
+            pictures.judge(self, &said) == Verdict::Borne && (small || said.chunks(half).all(|part| pictures.judge(self, part) != Verdict::Against))
         };
-        let c = if wide(0) > wide(1) { 0 } else { 1 };
-        members.sort_by(|&i, &j| self.points[i].theirs[c].total_cmp(&self.points[j].theirs[c]).then(i.cmp(&j)));
-        let half = members.len() / 2;
-        if whole == Verdict::Borne && members.chunks(half + 1).all(|part| judge(self, part) != Verdict::Against) {
-            borne.push(members);
-            return;
+        let better = pictures.refine(self, &members, &place.change);
+        // By how much, a few points alone do not say well enough to be put right.
+        let change = if holds(&place.change) || !small && holds(&better) {
+            Some(better)
+        } else {
+            // Not both changes, but the first of them.
+            Some(place.change.first()).filter(|first| place.change.kinds.len() > 1 && holds(first)).map(|first| pictures.refine(self, &members, &first))
+        };
+        if let Some(change) = change {
+            members.sort_unstable();
+            let place = self.place(Area { members, change });
+            // By the pictures it can turn out smaller than is worth a word.
+            if place.far * self.h / 100.0 >= 0.75 * self.tolerance {
+                borne.push(place);
+            }
+        } else if small {
+            rest.extend(members);
+        } else {
+            for part in members.chunks(half) {
+                self.split(part.to_vec(), pictures, borne, rest);
+            }
         }
-        let other = members.split_off(half);
-        self.halved(members, judge, borne, rest);
-        self.halved(other, judge, borne, rest);
     }
 
     /// Which points may be shown, and where nothing is known because none of those is near.
@@ -339,12 +354,6 @@ fn camera(pairs: &[(Spot, Spot, f32)], h: f32) -> Option<Camera> {
     (camera.shift[0].hypot(camera.shift[1]) > h * 0.006 || (camera.size - 1.0).abs() > 0.012 || camera.tilt.abs() > 0.8).then_some(camera)
 }
 
-/// Where a spot lies, in words.
-fn zone(p: Spot, w: f32, h: f32) -> String {
-    let percent = |v: f32, of: f32| ((v / of * 20.0).round() * 5.0).clamp(0.0, 100.0);
-    format!("{} % across, {} % down", percent(p[0], w), percent(p[1], h))
-}
-
 /// All of it in theirs pixels: `pairs` already brought to their size.
 pub fn analyse(pairs: &[Pair], w: f32, h: f32) -> Analysis {
     let sure = sure(pairs, w, h);
@@ -364,7 +373,7 @@ fn sure(pairs: &[Pair], w: f32, h: f32) -> Vec<&Pair> {
 fn under(sure: &[&Pair], camera: Option<Camera>, w: f32, h: f32) -> Analysis {
     let mut points: Vec<Point> = sure.iter().map(|p| {
         let due = camera.map_or(p.theirs, |c| c.carry(p.theirs));
-        Point { theirs: p.theirs, off: [p.ours[0] - due[0], p.ours[1] - due[1]], sure: p.sure, part: p.part.clone(), still: false, shown: false }
+        Point { theirs: p.theirs, off: [p.ours[0] - due[0], p.ours[1] - due[1]], sure: p.sure, still: false, shown: false }
     }).collect();
     let n = points.len();
     let tolerance = (h * 0.006).max(2.0);
@@ -377,37 +386,12 @@ fn under(sure: &[&Pair], camera: Option<Camera>, w: f32, h: f32) -> Analysis {
         near.into_iter().take(12).map(|(_, j)| j).collect()
     }).collect();
     // Two points say the same where their moves differ by no more than a smooth change of shape would.
-    let alike = |i: usize, j: usize| distance(points[i].off, points[j].off) <= tolerance.max(0.35 * distance(points[i].theirs, points[j].theirs));
+    let alike = |i: usize, j: usize| distance(points[i].off, points[j].off) <= tolerance.max(0.5 * distance(points[i].theirs, points[j].theirs));
     let moved: Vec<bool> = points.iter().map(|p| p.off[0].hypot(p.off[1]) > tolerance).collect();
     let held: Vec<bool> = (0..n).map(|i| {
         let same = neighbours[i].iter().filter(|&&j| alike(i, j)).count();
         same >= 2 && same * 100 >= neighbours[i].len() * 45
     }).collect();
-    let mut group: Vec<usize> = (0..n).collect();
-    fn root(group: &mut [usize], mut i: usize) -> usize {
-        while group[i] != i {
-            group[i] = group[group[i]];
-            i = group[i];
-        }
-        i
-    }
-    for i in 0..n {
-        for &j in &neighbours[i] {
-            if moved[i] && moved[j] && held[i] && held[j] && alike(i, j) {
-                let (a, b) = (root(&mut group, i), root(&mut group, j));
-                group[a] = b;
-            }
-        }
-    }
-    let mut together: std::collections::BTreeMap<usize, Vec<usize>> = Default::default();
-    for i in (0..n).filter(|&i| moved[i] && held[i]) {
-        together.entry(root(&mut group, i)).or_default().push(i);
-    }
-    let mut places = Vec::new();
-    for members in together.into_values().filter(|m| m.len() >= 3) {
-        places.push(place(&points, members, tolerance, w, h));
-    }
-    places.sort_by(|a, b| b.weight.total_cmp(&a.weight).then_with(|| a.members.cmp(&b.members)));
     let still: Vec<bool> = (0..n).map(|i| {
         // A point that says "no move" in the middle of a part that moved is a wrong one, not a right one.
         let otherwise = neighbours[i].iter().filter(|&&j| moved[j] && held[j] && !alike(i, j)).count();
@@ -419,55 +403,9 @@ fn under(sure: &[&Pair], camera: Option<Camera>, w: f32, h: f32) -> Analysis {
     let cell = (h / 48.0).max(4.0);
     let (across, down) = (((w / cell).ceil() as usize).max(1), ((h / cell).ceil() as usize).max(1));
     let cover = (radius * 0.75).max(h * 0.045);
-    let mut analysis = Analysis { points, places, camera, unsure: Vec::new(), unsure_camera: None, away: Vec::new(), across, down, cell, w, h, tolerance, radius, cover };
+    let mut analysis = Analysis { points, places: Vec::new(), camera, unsure: Vec::new(), unsure_camera: None, away: Vec::new(), across, down, cell, w, h, tolerance, radius, cover };
+    analysis.places = analysis.places_of(&(0..n).collect::<Vec<_>>());
+    analysis.places.sort_by(|a, b| b.weight.total_cmp(&a.weight).then_with(|| a.members.cmp(&b.members)));
     analysis.show();
     analysis
-}
-
-fn place(points: &[Point], members: Vec<usize>, tolerance: f32, w: f32, h: f32) -> Place {
-    let of = |f: &dyn Fn(&Point) -> f32| members.iter().map(|&i| f(&points[i])).collect::<Vec<f32>>();
-    let by = [median(of(&|p| p.off[0])), median(of(&|p| p.off[1]))];
-    let mut lengths = of(&|p| p.off[0].hypot(p.off[1]));
-    lengths.sort_by(f32::total_cmp);
-    let far = lengths[(lengths.len() - 1) * 9 / 10] / h * 100.0;
-    let count = members.len() as f32;
-    let centre = [of(&|p| p.theirs[0]).iter().sum::<f32>() / count, of(&|p| p.theirs[1]).iter().sum::<f32>() / count];
-    let mean = [of(&|p| p.off[0]).iter().sum::<f32>() / count, of(&|p| p.off[1]).iter().sum::<f32>() / count];
-    // Larger or smaller: moves that point away from the middle, or towards it.
-    let (mut out, mut spread) = (0.0f32, 0.0f32);
-    for &i in &members {
-        let p = &points[i];
-        let arm = [p.theirs[0] - centre[0], p.theirs[1] - centre[1]];
-        out += arm[0] * (p.off[0] - mean[0]) + arm[1] * (p.off[1] - mean[1]);
-        spread += arm[0] * arm[0] + arm[1] * arm[1];
-    }
-    let grown = out / spread.max(1.0);
-    let effect = grown.abs() * (spread / count).sqrt() * 1.4;
-    let length = by[0].hypot(by[1]);
-    let what = if effect > length && effect > tolerance {
-        format!("ours is {:.0} % too {} here", grown.abs() * 100.0, if grown > 0.0 { "large" } else { "small" })
-    } else if length > tolerance * 0.6 {
-        let vertical = if by[1] > 0.0 { "lower" } else { "higher" };
-        let level = if by[0] > 0.0 { "further right" } else { "further left" };
-        let way = match (by[1].abs() * 2.2 >= by[0].abs(), by[0].abs() * 2.2 >= by[1].abs()) {
-            (true, true) => format!("{vertical} and {level}"),
-            (true, false) => vertical.to_string(),
-            _ => level.to_string(),
-        };
-        format!("ours is {:.1} % {way}", length / h * 100.0)
-    } else {
-        format!("ours has another shape, off by {far:.1} %")
-    };
-    let mut names: std::collections::BTreeMap<&str, usize> = Default::default();
-    for &i in members.iter().filter(|&&i| !points[i].part.is_empty()) {
-        *names.entry(points[i].part.as_str()).or_default() += 1;
-    }
-    let name = names.into_iter().max_by_key(|&(_, count)| count).filter(|&(_, count)| count * 2 >= members.len()).map_or_else(|| zone(centre, w, h), |(name, _)| name.to_string());
-    let xs = of(&|p| p.theirs[0]);
-    let ys = of(&|p| p.theirs[1]);
-    let low = |v: &[f32]| v.iter().copied().fold(f32::MAX, f32::min);
-    let high = |v: &[f32]| v.iter().copied().fold(f32::MIN, f32::max);
-    let area = [low(&xs), low(&ys), high(&xs), high(&ys)];
-    let weight = far * of(&|p| p.sure).iter().sum::<f32>().sqrt();
-    Place { members, area, far, name, what, weight }
 }

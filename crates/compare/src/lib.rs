@@ -1,24 +1,27 @@
 //! `agent compare`: our picture laid against the one it has to match, in sheets small enough to be looked at whole.
 //!
-//! Where a list of point pairs says which point of ours is which of theirs, the places that moved are found, ranked and
-//! shown large. The pictures are only asked whether they bear out what the points say, by where their edges run, so any
-//! background and any light will do. It never says pass: the eye decides.
+//! A matcher says which point of ours is which of theirs; out of that the areas that are off are found, ranked and shown
+//! large, whatever the thing is. The pictures are only asked whether they bear out what the points say, by where their
+//! edges run, so any background and any light will do. It never says pass: the eye decides.
 
+mod areas;
+pub mod changes;
 mod draw;
+pub mod matcher;
 pub mod pairs;
 pub mod picture;
 pub mod proof;
 mod sheets;
 
-use pairs::{Analysis, Pair, Place};
+use pairs::{Analysis, Place};
 use picture::Picture;
 use std::path::{Path, PathBuf};
 
-pub const USAGE: &str = "agent compare THEIRS OURS [THEIRS OURS]...    our pictures against the ones they have to match
+pub const USAGE: &str = "agent compare THEIRS OURS                    where our picture is off from the one it has to match
+agent compare THEIRS OURS [THEIRS OURS]...   the same for several views
 agent compare THEIRS --variants OURS...      one sheet: theirs, then each of ours, large, nearest first
-  PNG, JPEG or WebP; each pair of one shape (aspect ratio). Point pairs are read from NAME.points.txt beside OURS
-  NAME.png, a pair a line: `ours_x ours_y theirs_x theirs_y sure [part]`, pixels of each picture from its upper left,
-  sure from 0 to 1. Without that file nothing is measured: the pictures are only laid beside and over each other.";
+  PNG, JPEG or WebP, of any thing; ours in the shape (aspect ratio) of theirs. Open the sheet it names: each area that
+  is off has its number there and in the text. Beside it lie N-points.png, N-beside.png and N-overlay.png of view N.";
 
 /// One of ours with its theirs.
 struct View {
@@ -69,25 +72,6 @@ fn decode(path: &Path, bytes: &[u8]) -> Result<Picture, String> {
     Picture::read(bytes).map_err(|why| format!("{}: {why}", path.display()))
 }
 
-/// The pairs beside ours, in theirs pixels; none where there is no such file.
-fn pairs_of(our_name: &Path, theirs: &Picture, ours: &Picture) -> Result<Option<Vec<Pair>>, String> {
-    let file = our_name.with_extension("points.txt");
-    if !file.is_file() {
-        return Ok(None);
-    }
-    let text = String::from_utf8(read(&file)?).map_err(|_| format!("{}: not text", name(&file)))?;
-    let mut pairs = pairs::read(&text).map_err(|why| format!("{} {why}", name(&file)))?;
-    let outside = |p: [f32; 2], of: &Picture| p[0] < -1.0 || p[1] < -1.0 || p[0] > of.w as f32 + 1.0 || p[1] > of.h as f32 + 1.0;
-    if pairs.iter().filter(|p| outside(p.theirs, theirs) || outside(p.ours, ours)).count() * 10 > pairs.len() {
-        return Err(format!("{}: points lie outside the pictures; give pixels of ours and of theirs, in that order", name(&file)));
-    }
-    let by = theirs.w as f32 / ours.w as f32;
-    for pair in &mut pairs {
-        pair.ours = pair.ours.map(|v| v * by);
-    }
-    Ok(Some(pairs))
-}
-
 /// Ours against theirs: the render that failed and the render that is none are told at once.
 fn view(theirs: Picture, ours: Picture, their_name: &Path, our_name: &Path) -> Result<View, String> {
     let file = name(our_name);
@@ -95,7 +79,7 @@ fn view(theirs: Picture, ours: Picture, their_name: &Path, our_name: &Path) -> R
     if (x - y).abs() > x.max(y) * 0.012 {
         return Err(format!("{} is {}x{} and {file} is {}x{}: another aspect ratio; render ours in the shape of theirs", name(their_name), theirs.w, theirs.h, ours.w, ours.h));
     }
-    let pairs = pairs_of(our_name, &theirs, &ours)?;
+    let pairs = matcher::pairs(&theirs, &ours, our_name)?;
     let clear = ours.alpha.clone();
     let ours = sheets::shown(&ours);
     let first = ours.rgb[0];
@@ -155,7 +139,7 @@ fn write(folder: &Path, file: &str, sheet: &Picture) -> Result<(), String> {
 }
 
 /// How each view stood against the last call of these pictures. Then this call is kept.
-fn since(folder: &Path, scores: &[Option<f32>]) -> Option<String> {
+fn since(folder: &Path, scores: &[Option<f32>], only: bool) -> Option<String> {
     let file = folder.join("last");
     let before = std::fs::read_to_string(&file).unwrap_or_default();
     let before: Vec<Option<f32>> = before.split_whitespace().map(|v| v.parse().ok()).collect();
@@ -167,9 +151,9 @@ fn since(folder: &Path, scores: &[Option<f32>]) -> Option<String> {
     let told: Vec<String> = before.iter().zip(scores).enumerate().filter_map(|(n, (old, new))| {
         let (old, new) = ((*old)?, (*new)?);
         let word = if new < old * 0.88 - 0.4 { "BETTER" } else if new > old * 1.12 + 0.4 { "WORSE" } else { "same" };
-        Some(format!("view {} {word}", n + 1))
+        Some(if only { word.to_string() } else { format!("view {} {word}", n + 1) })
     }).collect();
-    (!told.is_empty()).then(|| format!("since the last call: {}", told.join(", ")))
+    (!told.is_empty()).then(|| format!("Since the last call: {}", told.join(", ")))
 }
 
 /// How far a variant's points are from theirs, in percent of the height: the mean over those that may be shown.
@@ -196,7 +180,7 @@ fn variants(files: &[&PathBuf], bytes: &[Vec<u8>], mut pictures: Vec<Picture>) -
     }).collect();
     let folder = folder(&[&bytes[0], b"variants"])?;
     write(&folder, "variants.png", &sheets::variants(&theirs, &named))?;
-    let how = if ranked { "nearest first by their points: a hint, your eye decides" } else { "in the order given, NOT ranked: not every one has point pairs" };
+    let how = if ranked { "nearest first by their points: a hint, your eye decides" } else { "in the order given, NOT ranked: not every one could be measured" };
     Ok(vec![format!("{}", folder.join("variants.png").display()), format!("theirs first, then ours {how}")])
 }
 
@@ -238,14 +222,14 @@ fn compare(words: &[PathBuf]) -> Result<Vec<String>, String> {
     let mut worst: Vec<(usize, &Place)> = shown.iter().enumerate().flat_map(|(s, v)| v.analysis.places.iter().map(move |p| (s, p))).collect();
     worst.sort_by(|a, b| b.1.weight.total_cmp(&a.1.weight));
     let all = worst.len();
-    worst.truncate(2 * sheets::ROWS);
+    let camera_known = shown.iter().any(|v| v.analysis.camera.is_some());
+    worst.truncate(sheets::PLACES - camera_known as usize);
     let listed: Vec<(usize, usize, &Place)> = worst.iter().enumerate().map(|(n, &(s, p))| (n + 1, s, p)).collect();
 
     let mut jobs: Vec<(String, Box<dyn FnOnce() -> Picture + Send + '_>)> = Vec::new();
-    for (sheet, rows) in listed.chunks(sheets::ROWS).enumerate() {
-        let file = if sheet == 0 { "look.png" } else { "look-2.png" };
-        let shown = &shown;
-        jobs.push((file.into(), Box::new(move || sheets::look(shown, rows))));
+    if !listed.is_empty() {
+        let (shown, listed) = (&shown, &listed);
+        jobs.push(("look.png".into(), Box::new(move || sheets::look(shown, listed))));
     }
     for (n, view) in views.iter().enumerate() {
         let number = n + 1;
@@ -260,62 +244,52 @@ fn compare(words: &[PathBuf]) -> Result<Vec<String>, String> {
     together(jobs, |(file, draw)| write(&folder, &file, &draw())).into_iter().collect::<Result<(), String>>()?;
 
     let scores: Vec<Option<f32>> = views.iter().map(|v| v.analysis.as_ref().map(Analysis::score)).collect();
-    let mut lines = vec![format!("sheets in {}/", folder.display())];
-    let cameras: Vec<String> = views.iter().enumerate().filter_map(|(n, v)| {
-        let analysis = v.analysis.as_ref()?;
-        Some(format!("view {} {}", n + 1, camera_words(analysis.camera.as_ref()?, analysis.h)))
-    }).collect();
-    if shown.is_empty() {
-        lines.push("NOT MEASURED: no view has point pairs (NAME.points.txt beside ours). Compare by eye; this never says pass".into());
+    let only = views.len() == 1;
+    let of = |n: usize| if only { String::new() } else { format!("view {} ", n + 1) };
+    let known = || views.iter().enumerate().filter_map(|(n, v)| Some((n, v.analysis.as_ref()?)));
+    let mut head = if shown.is_empty() {
+        format!("NOT MEASURED: no matcher is built in yet. Compare by eye: {}/N-beside.png, N-overlay.png", folder.display())
     } else if listed.is_empty() {
-        lines.push("no place found where points are sure: that is NOT a pass; check what is not measured by eye".into());
+        format!("nothing found where it could be measured; that is NOT a pass: {}/N-beside.png, N-overlay.png", folder.display())
     } else {
-        lines.push("open look.png first: green = where a point is in theirs, red = where ours has it. This never says pass".into());
+        format!("{}: ours is (moves in % of the height, sizes in % of the area)", folder.join("look.png").display())
+    };
+    if let Some(since) = since(&folder, &scores, only) {
+        head = format!("{head}. {since}");
     }
+    let mut lines = vec![head];
+    let cameras: Vec<String> = known().filter_map(|(n, a)| Some(format!("{}{}", of(n), camera_words(a.camera.as_ref()?, a.h)))).collect();
     if !cameras.is_empty() {
-        lines.push(format!("CAMERA FIRST: {}. Places below are what is left after that", cameras.join("; ")));
+        lines.push(format!("CAMERA FIRST: {}; the rest is what is left after that", cameras.join("; ")));
     }
-    for &(number, s, place) in &listed {
-        lines.push(format!("{number}. view {} {}: {}", shown[s].number, place.name, place.what));
-    }
-    let mut blind: Vec<String> = Vec::new();
-    for (n, view) in views.iter().enumerate() {
-        match &view.analysis {
-            None if !shown.is_empty() => blind.push(format!("all of view {} ({}: no points file)", n + 1, view.name)),
-            None => {}
-            Some(analysis) => {
-                let areas = analysis.blind_areas();
-                if !areas.is_empty() {
-                    blind.push(format!("view {} {}", n + 1, areas.join(", ")));
-                }
-            }
-        }
-    }
-    // Said by the points, denied or not borne out by the pictures: never as a place.
-    let known = || views.iter().enumerate().filter_map(|(n, v)| Some((n + 1, v.analysis.as_ref()?)));
-    let mut unsure: Vec<String> = known().filter_map(|(n, a)| Some(format!("view {n} whole picture \"{}\"", camera_words(a.unsure_camera.as_ref()?, a.h)))).collect();
-    let mut places: Vec<(usize, &Place)> = known().flat_map(|(n, a)| a.unsure.iter().map(move |p| (n, p))).collect();
-    places.sort_by(|a, b| b.1.weight.total_cmp(&a.1.weight));
-    unsure.extend(places.iter().map(|(n, p)| format!("view {n} {} \"{}\"", p.name, p.what)));
-    if unsure.len() > 6 {
-        let more = unsure.len() - 5;
-        unsure.truncate(5);
-        unsure.push(format!("{more} more"));
-    }
+    lines.extend(listed.iter().map(|&(number, s, place)| sheets::said(number, shown[s].number, views.len(), place)));
     let mut look = Vec::new();
+    if all > listed.len() {
+        look.push(format!("{} smaller areas are in N-points.png only", all - listed.len()));
+    }
+    let blind: Vec<String> = views.iter().enumerate().filter(|_| !shown.is_empty()).filter_map(|(n, v)| {
+        let areas = v.analysis.as_ref().map_or(vec!["all"], Analysis::blind_areas);
+        (!areas.is_empty()).then(|| format!("{}{}", of(n), areas.join(", ")))
+    }).collect();
     if !blind.is_empty() {
         look.push(format!("not measured: {}", blind.join("; ")));
     }
+    // What the matcher says and the pictures do not bear out: never as an area.
+    let mut unsure: Vec<String> = known().filter_map(|(n, a)| a.unsure_camera.is_some().then(|| format!("{}the whole picture", of(n)))).collect();
+    let mut places: Vec<(usize, &Place)> = known().flat_map(|(n, a)| a.unsure.iter().map(move |p| (n, p))).collect();
+    places.sort_by(|a, b| b.1.weight.total_cmp(&a.1.weight));
+    unsure.extend(places.iter().map(|(n, p)| format!("{}{}", of(*n), p.at)));
+    if unsure.len() > 4 {
+        let more = unsure.len() - 3;
+        unsure.truncate(3);
+        unsure.push(format!("{more} more"));
+    }
     if !unsure.is_empty() {
-        look.push(format!("UNSURE, points say so but the pictures do not bear it out: {}", unsure.join("; ")));
+        look.push(format!("unsure: {}", unsure.join("; ")));
     }
     if !look.is_empty() {
-        lines.push(format!("look yourself. {}", look.join(". ")));
+        lines.push(format!("look yourself: {}", look.join(". ")));
     }
-    lines.extend(since(&folder, &scores));
-    let more = if all > listed.len() { format!("{} more places are marked in N-points.png only. ", all - listed.len()) } else { String::new() };
-    let sheets = if shown.is_empty() { "N-beside.png, N-overlay.png" } else if listed.len() > sheets::ROWS { "look-2.png, N-points.png, N-beside.png, N-overlay.png" } else { "N-points.png, N-beside.png, N-overlay.png" };
-    lines.push(format!("{more}also there: {sheets}"));
     Ok(lines)
 }
 
