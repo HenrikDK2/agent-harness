@@ -86,7 +86,7 @@ fn begin(repo: &Repo, book: &mut Value, task: &mut Value, args: &Args) -> Result
     Ok(())
 }
 
-fn may_start(repo: &Repo, book: &Value, task: &Value, failed: &[String], args: &Args) -> Result<()> {
+pub(crate) fn may_start(repo: &Repo, book: &Value, task: &Value, failed: &[String], args: &Args) -> Result<()> {
     let key = task.id();
     if book.is("paused") {
         return stop(format!("Paused: {}. Report that and stop.", book.text("paused")));
@@ -339,6 +339,9 @@ fn go_on(repo: &Repo, args: &Args) -> Result<()> {
                  agent task init --shared\nIs it yours? Finish it first: agent task",
                 other.id()
             ));
+        }
+        if crate::wrap::away::is_away(&task) {
+            return stop(format!("Task {key} runs on another machine, so it is not started here. Run this in the background and end your turn: agent task wait"));
         }
         let same = task.str("state") == "running";
         if same {

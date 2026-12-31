@@ -86,8 +86,13 @@ pub fn init(repo: &Repo, args: &Args) -> Result<()> {
     let fresh;
     let mut repo = repo;
     if let Some(branch) = branch {
-        if !git_fine(caller, &["rev-parse", "-q", "--verify", &format!("refs/heads/{branch}")], &caller.folder)?.status.success() {
-            return stop(format!("There is no branch {branch}."));
+        let has = |name: String| Ok::<_, crate::Error>(git_fine(caller, &["rev-parse", "-q", "--verify", &name], &caller.folder)?.status.success());
+        if !has(format!("refs/heads/{branch}"))? {
+            // Only origin has it, as in a fresh clone.
+            if !has(format!("refs/remotes/origin/{branch}"))? {
+                return stop(format!("There is no branch {branch}."));
+            }
+            git(caller, &["branch", "-q", branch, &format!("refs/remotes/origin/{branch}")], &caller.folder)?;
         }
         let begun = repo.change(|book| {
             Ok(book

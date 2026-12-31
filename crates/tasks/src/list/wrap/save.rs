@@ -65,7 +65,7 @@ fn push(repo: &Repo, what: &str, to: &str, failed: &mut Vec<String>) -> Result<b
 
 /// What a push would take up that may not: every name in every commit that is new there, also what a later one
 /// removed, and what their messages say. `range`: revisions, `^` for what origin has.
-fn unpushable(repo: &Repo, range: &[String], of: &str, why: &str, url: &str) -> Result<Vec<Unsaved>> {
+pub(super) fn unpushable(repo: &Repo, range: &[String], of: &str, why: &str, url: &str) -> Result<Vec<Unsaved>> {
     let cwd = base(repo);
     let given: String = range.iter().map(|each| format!("{each}\n")).collect();
     let log = |how: &[&str]| -> Result<String> {
@@ -156,7 +156,7 @@ fn send(repo: &Repo, name: &str, new: &str, remote: &Remote, failed: &mut Vec<St
     Ok(push(repo, &new, name, failed)?.then_some(new))
 }
 
-fn commit(repo: &Repo, tree: &str, parents: &[&str], message: &str) -> Result<String> {
+pub(super) fn commit(repo: &Repo, tree: &str, parents: &[&str], message: &str) -> Result<String> {
     let mut args = vec!["commit-tree", tree, "-m", message];
     for parent in parents {
         args.extend(["-p", parent]);

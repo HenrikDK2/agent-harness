@@ -393,7 +393,7 @@ const COMMANDS: &[Command] = &[
     Command("as", add::choose, &["kind?", "ids*"], &["--like+", "--photo+", "--flat!", "--from", "--name", "--apart!"]),
     Command("name", add::name, &["words+"], &[]),
     Command("brief", add::deepen, &["id", "words"], &[]),
-    Command("start", start::start, &["id"], &["--why"]),
+    Command("start", start::start, &["id"], &["--why", "--from"]),
     Command("proof", proof::proof, &["id", "command?"], &["--here!"]),
     Command("done", done::done, &["id", "words?", "files*"], &["--others!"]),
     Command("judge", judge::judge, &["id?", "verdict?", "issues*"], &["--checked", "--worst", "--closer"]),
@@ -555,6 +555,19 @@ pub fn run(args: &[Vec<u8>], asker: i32) -> i32 {
     }
 }
 
+/// `agent __away`, for the hook of a start: one line on what happened.
+pub fn away_hook(words: &[Vec<u8>]) -> i32 {
+    let Ok(caller) = Caller::own() else { return 1 };
+    let words: Vec<String> = words.iter().map(|word| repo::decode(word)).collect();
+    let said = Repo::open(&caller).and_then(|repo| wrap::away::hook(&repo, &words));
+    caller.say(match said {
+        Ok(line) => line,
+        Err(Error::Stop(why)) => format!("no {}", why.lines().next().unwrap_or_default()),
+        Err(_) => "no the harness could not read or write here".into(),
+    });
+    0
+}
+
 /// `agent task WORDS`, for this caller.
 pub fn main(caller: &Caller, words: &[Vec<u8>]) -> i32 {
     let words: Vec<String> = words.iter().map(|word| repo::decode(word)).collect();
@@ -581,6 +594,16 @@ pub fn main(caller: &Caller, words: &[Vec<u8>]) -> i32 {
     }
     let done = catch_signals().map_err(Error::from).and_then(|()| {
         let (args, action) = parse(&words)?;
+        // The worker of another machine's task: its session may begin in the folder above the clone.
+        let from = args.begin.as_ref().filter(|_| args.name == "start");
+        let moved;
+        let caller = match from {
+            Some(_) => {
+                moved = caller.in_folder(&wrap::away::clone_of(caller)?)?;
+                &moved
+            }
+            None => caller,
+        };
         // The list is all that `show` needs, so it starts no git before it.
         let mut repo = if args.name == "show" { Repo::look(caller)? } else { Repo::open(caller)? };
         // A trial in a worktree once set up the user's own checkout.
@@ -588,11 +611,21 @@ pub fn main(caller: &Caller, words: &[Vec<u8>]) -> i32 {
             return stop("Nothing is set up here: this project does not use agent task, and only a run in its own folder, not in a worktree, sets it up. Is it meant to? Ask the user. Report this and stop.");
         }
         // A clone without a list takes the one saved on origin.
-        if args.name != "show" && (wrap::pick_up(&repo, &args)? || refactor::restore(&repo)?) {
+        if let Some(branch) = from {
+            wrap::away::set_up(&repo, &args.id, branch)?;
+            repo = Repo::open(caller)?;
+        } else if args.name != "show" && (wrap::pick_up(&repo, &args)? || refactor::restore(&repo)?) {
             repo = Repo::open(caller)?;
         }
         if repo.known.get() {
             problems::watch(caller);
+            // What other machines handed back is taken in first, so that every command sees it.
+            // `wait` looks itself, after it noted how things stand.
+            if !matches!(args.name.as_str(), "show" | "help" | "wait") && repo.worker_slot().is_none() {
+                if let Err(Error::Stop(why)) = wrap::away::take_back(&repo) {
+                    caller.warn(format!("agent task: what is away was not looked at: {why}"));
+                }
+            }
         }
         action(&repo, &args).and_then(|()| stopped())
     });
