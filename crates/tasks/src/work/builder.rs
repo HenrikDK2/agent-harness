@@ -26,7 +26,7 @@ fn waiting(repo: &Repo) -> Result<Vec<Value>> {
         return Ok(Vec::new());
     }
     let outlines = crate::outline::Outlines::of(&book);
-    let mut tasks: Vec<Value> = book.list("tasks").iter().filter(|task| task.str("state") == "building" || task.str("state") == "queued" && !outlines.held(task)).cloned().collect();
+    let mut tasks: Vec<Value> = book.list("tasks").iter().filter(|task| task.str("state") == "building" || task.str("state") == "queued" && !outlines.held(task) && !task.is("measure_due")).cloned().collect();
     tasks.sort_by(|one, other| one.num("queued").total_cmp(&other.num("queued")));
     Ok(tasks)
 }
@@ -53,10 +53,14 @@ pub fn hand_in(repo: &Repo, task: &mut Value, path: &Path, message: &str, left: 
         return Ok(false); // Nothing to build, so `done` can say at once what is wrong, or land it.
     }
     let mut more = json!({});
+    // The program measures apart from the worker, who does not wait for it, and then the judge gets the numbers.
+    // A worker on a machine of its own leaves it to the lead's machine.
+    let measure = look && crate::measure::due(task) && task.is("measures") && crate::wrap::away::here(&repo.read()?).is_none();
+    let state = if look && !measure { "judging" } else { "queued" };
     if look {
         // The judge first. It is built only once that one says yes.
         let seen: Vec<String> = files.iter().filter(|name| repo.people_see(name)).cloned().collect();
-        let shown = match task.is("proof") {
+        let shown = match task.is("proof") && (!measure || !seen.is_empty()) {
             true => checks::take_proof(repo, task, path, "after", false, 0.0)?,
             false => json!({"code": 0, "text": "", "pictures": []}),
         };
@@ -92,7 +96,8 @@ pub fn hand_in(repo: &Repo, task: &mut Value, path: &Path, message: &str, left: 
         more = json!({"see": format!("git diff {}...{branch}", repo.main), "after": shown, "message": message, "empty": false,
                       "saw": landing::blobs(caller, path, &seen)?, "check_changed": rules,
                       // Where it was handed in from, to see later whether the worker went on there.
-                      "copy": [task.text("slot"), tip, super::claim::last_try(task)["at"]]});
+                      "copy": [task.text("slot"), tip, super::claim::last_try(task)["at"]], "measure": null, "measure_due": measure,
+                      "split": null, "keep": null, "trade": null, "stayed": null});
         if let Some(first) = first.filter(|_| new) {
             more["first_look"] = first.into();
         }
@@ -104,7 +109,7 @@ pub fn hand_in(repo: &Repo, task: &mut Value, path: &Path, message: &str, left: 
         fields.extend(more.clone());
     }
     let late = repo.change(|book| {
-        copies::put_back(repo, book, task, if look { "judging" } else { "queued" }, None, fields)?;
+        copies::put_back(repo, book, task, state, None, fields)?;
         let found = tip_of(repo, id)?;
         let mut late = None;
         if found != tip {
@@ -126,7 +131,7 @@ pub fn hand_in(repo: &Repo, task: &mut Value, path: &Path, message: &str, left: 
             repo::short(&changed.join(", "), 300)
         ));
     }
-    if !look {
+    if state == "queued" {
         start_builder(repo)?;
     }
     Ok(true)
@@ -135,6 +140,10 @@ pub fn hand_in(repo: &Repo, task: &mut Value, path: &Path, message: &str, left: 
 /// Start one if work waits and none is there. It outlives the agent that started it. Returns what the last one said
 /// if that was cut off.
 pub fn start_builder(repo: &Repo) -> Result<String> {
+    // What waits for numbers has its own process, so that no landing waits for a measurement.
+    if crate::wrap::away::here(&repo.read()?).is_none() {
+        crate::measure::start(repo)?;
+    }
     let log = repo.home.join("logs").join("builder.log");
     if waiting(repo)?.is_empty() || !repo.is_free("builder") {
         return Ok(String::new());
@@ -459,7 +468,7 @@ pub fn wait(repo: &Repo, args: &Args) -> Result<()> {
     let mut looked = None;
     let every = look_every(repo);
     let away = || -> Result<bool> { Ok(!crate::wrap::away::gone(&repo.read()?).is_empty()) };
-    while now.0 == manager && now.1 == before && (!waiting(repo)?.is_empty() || away()?) {
+    while now.0 == manager && now.1 == before && (!waiting(repo)?.is_empty() || crate::measure::next(repo)?.is_some() || away()?) {
         start_builder(repo)?;
         // Origin, about once a minute: the program looks, never an agent.
         if away()? && looked.is_none_or(|at: Instant| at.elapsed() >= every) {
@@ -663,7 +672,7 @@ fn join(repo: &Repo, path: &Path, keys: &[i64], base: &str) -> Result<(Vec<Joine
             true => repo::names(caller, &["diff", "--name-only", begun, &tip], path)?,
             false => Vec::new(),
         };
-        let mut alone = repair || files.is_empty() || !checks::checking_files(repo, &files)?.is_empty() || !copies::submodules(caller, path)?.is_empty();
+        let mut alone = repair || task.is("split") || files.is_empty() || !checks::checking_files(repo, &files)?.is_empty() || !copies::submodules(caller, path)?.is_empty();
         if !alone {
             let handed = &task["handed"];
             let others: Vec<String> = files.iter().filter(|name| handed.get(name.as_str()).is_none()).cloned().collect();
@@ -718,6 +727,8 @@ fn clean(repo: &Repo, path: &Path) -> Result<()> {
     Ok(())
 }
 
+const NONE: &str = "No fault that passed holds alone on main, with its proof failing there before and succeeding after.";
+
 /// As when a worker lands its own work. What a worker would have to solve goes back to one.
 fn by_itself(repo: &Repo, key: i64, verdict: Option<Verdict>) -> Result<()> {
     let caller = repo.caller;
@@ -737,6 +748,9 @@ fn by_itself(repo: &Repo, key: i64, verdict: Option<Verdict>) -> Result<()> {
     })?;
     let Some(mut task) = task else { return Ok(()) };
     let landed = (|| {
+        if task.is("split") && !crate::faults::pick(repo, &mut task, &path)? {
+            return stop(NONE);
+        }
         copies::settle(repo, &task, false, false)?;
         repo::git(caller, &["checkout", "-q", "--detach"], &path)?; // The branch may get a new worker meanwhile.
         let message = task.str("finished").to_string();
@@ -762,8 +776,26 @@ fn by_itself(repo: &Repo, key: i64, verdict: Option<Verdict>) -> Result<()> {
         if repo::moved_on(book, &task)? {
             return Ok(()); // It waits for people or a repair, or the user said more.
         }
-        copies::put_back(repo, book, &task, "open", None, json!({"finished": "", "sent": 0, "sent_back": why}))?;
+        let split = task.is("split");
+        if split {
+            // The next worker gets all the work again, with what the judge said of it.
+            repo::git(caller, &["checkout", "-q", "--detach"], &path)?;
+            repo::git(caller, &["branch", "-f", &format!("agent-work/{key}"), task.str("tip")], &repo.home)?;
+        }
+        copies::put_back(repo, book, &task, "open", None, json!({"finished": "", "sent": 0, "sent_back": why, "split": null, "keep": null, "trade": null, "stayed": null}))?;
+        if split {
+            repo::find_mut(book, key)?["passed"] = false.into();
+        }
         let own = repo::find_mut(book, key)?;
+        if why == NONE {
+            own["sent_back"] = "".into();
+            let said = own.list("issues").last().and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join("; ");
+            if let Some(last) = own.list_mut("tries").last_mut() {
+                last["failed"] = format!("the judge said: {said}. {NONE}").into();
+            }
+            repo::first_in_line(book, key);
+            return Ok(());
+        }
         let sent_back = own.str("sent_back").replace(&*path.to_string_lossy(), "the copy");
         let tries = own.list_mut("tries");
         let count = tries.len();

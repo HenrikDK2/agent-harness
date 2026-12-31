@@ -120,7 +120,7 @@ class Manager(TaskCase):
         self.task("start", "2", who="w2")  # Text is no code.
         slot = self.begin(research["id"], "w3")
         self.write("ARCHITECTURE.md", "Parts: core, ui.\nSmall change: 20 seconds\n", slot)
-        self.task("done", str(research["id"]), "Core and ui, checked in two skeletons", cwd=slot, who="w3")
+        self.task("done", str(research["id"]), "Core and ui.\nDetails:\nchecked in two skeletons", cwd=slot, who="w3")
         self.verdict(research["id"], "yes")
         self.task(who="lead")
         self.assertEqual(sum(task.get("fault") == "new project" for task in self.book()["tasks"]), 1)
@@ -315,7 +315,7 @@ class Manager(TaskCase):
         self.write("a.txt", "new\n", slot)
         self.task("proof", "1", "cat a.txt", cwd=slot, who="w1")
         self.task("done", "1", "Faster", cwd=slot, who="w1")
-        self.task("done", "2", "Because", cwd=self.env_cache() / "2", who="w2")
+        self.task("done", "2", "Because.\nDetails:\nread it", cwd=self.env_cache() / "2", who="w2")
         judged = self.task("judge", who="j")
         self.assertNotIn("NO FILE WAS CHANGED", judged)  # An answer is meant to change none.
         self.task("judge", "1", "no", "Still slow", "--checked", "the output and the change", who="j")

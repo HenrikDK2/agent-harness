@@ -25,7 +25,7 @@ def hook(command):
 
 CLAUDE_HOOKS = {"PreToolUse": [{"hooks": [hook("agent harness guard")]}], "SessionStart": [{"hooks": [hook(NO_SCREEN), hook("agent harness guard")]}]}
 GEMINI_HOOKS = {"agent-harness": {"PreToolUse": [{"matcher": ".*", "hooks": [hook("agent harness guard")]}], "PreInvocation": [hook("agent harness guard")]}}
-CODEX_SETTINGS = {"model_auto_compact_token_limit": 300000, "agents": {"max_depth": 2}, "tools": {"web_search": {"context_size": "low"}}}
+CODEX_SETTINGS = {"model_auto_compact_token_limit": 300000, "model_context_window": 350000, "agents": {"max_depth": 2}, "tools": {"web_search": {"context_size": "low"}}}
 # What the harness writes beside what a test names, the scout among it.
 BESIDE = {".codex/hooks.json", ".codex/config.toml", ".codex/agents/scout.toml", ".claude/agents/scout.md", ".gemini/config/plugins/agent-harness/plugin.json", ".gemini/config/plugins/agent-harness/agents/scout.md"}
 

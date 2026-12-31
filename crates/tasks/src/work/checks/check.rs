@@ -12,7 +12,7 @@ use crate::{cleaning, copies, stop, Caller, Error, Later, Result};
 use super::*;
 
 /// What a shell answers when the command itself is missing.
-pub(super) const CANNOT_RUN: [i32; 2] = [126, 127];
+pub(crate) const CANNOT_RUN: [i32; 2] = [126, 127];
 
 pattern!(MISSING, r"(?i)No module named|MODULE_NOT_FOUND|command not found|\bsh: .*: not found|executable file not found|is not recognized");
 pattern!(RAN, r"\b(\d+ (passed|failed|tests?)|FAIL|FAILED|PASS)\b");

@@ -601,10 +601,10 @@ class Kinds(TaskCase):
     def test_an_answer_needs_no_files(self):
         self.task("add", "Which one?", "--as", "answer")
         slot = self.begin()
-        self.task("done", "1", "Take the second. " + "Because. " * 100 + "THE END", cwd=slot, who="w1")
+        self.task("done", "1", "Take the second.\nDetails:\n" + "Because. " * 100 + "THE END", cwd=slot, who="w1")
         self.assertIn("THE END", self.task("judge", who="j"))
         self.task("judge", "1", "yes", "--checked", "tried it", who="j")
-        self.assertIn("THE END", self.task())
+        self.assertIn("Take the second.", self.task())
 
     def test_a_plan_is_added_and_ordered_by_its_own_worker(self):
         self.assertRegex(self.task(), r"KINDS: [a-z, ]*\bplan\b")
@@ -666,9 +666,10 @@ class Kinds(TaskCase):
         scratch = slot.parent / f"scratch-{slot.name}"
         self.write("try.sh", "echo 4\n", scratch)
         self.task("proof", "1", f"sh {scratch}/try.sh", cwd=slot, who="w1", code=None)
-        self.assertIn("deleted when you hand in", self.task("done", "1", "The first", cwd=slot, who="w1", code=1))
+        said = "The first.\nDetails:\nit is"
+        self.assertIn("deleted when you hand in", self.task("done", "1", said, cwd=slot, who="w1", code=1))
         self.task("proof", "1", "echo 4", cwd=slot, who="w1", code=None)
-        self.task("done", "1", "The first", cwd=slot, who="w1")
+        self.task("done", "1", said, cwd=slot, who="w1")
 
     def test_no_general_advice_against_the_stages(self):
         self.task("add", "A page", "--as", "screen")

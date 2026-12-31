@@ -526,7 +526,8 @@ pub(crate) fn rekind(task: &mut Value, work: &str) {
 /// same was said a second time, so on purpose.
 fn seen_again(repo: &Repo, work: &str, texts: &[&str], nothing: &str) -> Result<bool> {
     match crate::people::ask(repo, work, texts)? {
-        crate::people::Words::Refused(how) => stop(format!("{nothing} {how}")),
+        // Slow or broken is asked only as a task is filed: the program files some itself, and a brief may tell of slowness.
+        crate::people::Words::Refused(how) if how != crate::people::ASK_SLOW || nothing == "Nothing added." => stop(format!("{nothing} {how}")),
         said => Ok(said == crate::people::Words::Again),
     }
 }

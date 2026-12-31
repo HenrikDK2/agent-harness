@@ -822,7 +822,10 @@ fn apply(repo: &Repo, task: &Value, back: &str, made: &str) -> std::result::Resu
                 // An answer has no work to build, so the judge reads it, where its kind has one.
                 let answered = files.is_empty() && state == "accepted" && crate::workflows::flow(&own).look == "none";
                 let next = if files.is_empty() { if answered { "accepted" } else { "judging" } } else if state == "judging" { "judging" } else { "queued" };
-                own["state"] = next.into();
+                // Measured here, on the lead's machine, before the judge sees it.
+                let measure = next == "judging" && !files.is_empty() && crate::measure::due(&own);
+                own["measure_due"] = measure.into();
+                own["state"] = if measure { "queued" } else { next }.into();
                 own["sent_back"] = "".into();
                 own["queued"] = now().into();
                 own["files"] = json!([]);

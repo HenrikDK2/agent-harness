@@ -73,6 +73,20 @@ FEATURES = {
     "talk of its workers is counted": {"Claude": "test_task_problems.Problems.test_a_proof_already_says_it_and_working_is_no_talk",
                                        "Codex": "test_task_problems.Problems.test_the_text_of_a_codex_worker_counts_and_no_file_counts_nothing",
                                        "Google": "test_task_problems.Problems.test_the_text_of_a_google_worker_counts"},
+    "speed work is measured by the program, main against the work": ALL_THREE_AT("test_task_speed.Speed.test_a_failing_run_on_main_is_no_number"),
+    "no agent waits for a measurement": ALL_THREE_AT("test_task_speed.Speed.test_no_agent_waits_for_the_numbers"),
+    "a proven part lands and the same task goes on": ALL_THREE_AT("test_task_speed.Speed.test_a_proven_part_lands_and_two_small_ones_end_it"),
+    "a list of faults is judged and landed fault by fault": ALL_THREE_AT("test_task_faults.Faults.test_the_proven_faults_land_and_the_rest_stays_in_the_task"),
+    "a judge cannot widen a closed issue or call it broken what never worked": ALL_THREE_AT("test_task_faults.Faults.test_a_case_that_works_is_closed_and_a_rarer_one_is_its_own_task"),
+    "a trade-off ends in one question": ALL_THREE_AT("test_task_faults.Faults.test_a_trade_ends_in_one_question"),
+    "slow or look work filed as a fix is refused once": ALL_THREE_AT("test_task_faults.Faults.test_slow_or_look_work_filed_as_fix_is_refused_once"),
+    "the lead sees the short part of an answer": ALL_THREE_AT("test_task_answers.Answers.test_the_lead_sees_the_short_part_and_where_the_rest_is"),
+    "an answer without the part for the user is refused once": ALL_THREE_AT("test_task_answers.Answers.test_an_answer_without_the_short_part_is_refused_once"),
+    "a judge corrects a small mistake in an answer": ALL_THREE_AT("test_task_answers.Answers.test_a_yes_with_corrections_changes_the_kept_answer"),
+    "finds of an answer become tasks only on confirmation": ALL_THREE_AT("test_task_answers.Answers.test_finds_are_offered_and_added_only_on_confirmation"),
+    "an unknown left open is no reason for a no": ALL_THREE_AT("test_task_answers.Answers.test_an_unknown_left_open_is_accepted"),
+    "what stayed of a list of faults is named to the next worker": ALL_THREE_AT("test_task_faults.Faults.test_the_next_worker_can_take_over_what_stayed"),
+    "work that cannot be measured goes back to a worker": ALL_THREE_AT("test_task_speed.Speed.test_what_the_computer_refuses_goes_back_too"),
     "a refactor goes through every file": ALL_THREE_AT("test_refactor.Refactor.test_the_whole_way_and_on_in_a_clone"),
     "doubles are named at the start": ALL_THREE_AT("test_doubles.Doubles.test_the_brief_names_what_is_there"),
     "doubles are asked about at done": ALL_THREE_AT("test_doubles.Doubles.test_a_second_one_is_refused_once_and_the_judge_sees_why"),
@@ -228,6 +242,8 @@ class Each(unittest.TestCase):
             self.assertEqual(json.loads((self.home / ".claude/settings.json").read_text())["autoCompactWindow"], claude_after)
             codex = (self.home / ".codex/config.toml").read_text()
             self.assertIn(f"model_auto_compact_token_limit = {codex_after}\n", codex)
+            # Codex shortens at 90 % of the window at the latest, so 300,000 needs a larger one.
+            self.assertEqual(codex.count("model_context_window = 350000\n"), int(codex_after == 300000))
             self.assertIn("[profiles.big]\nmodel_auto_compact_token_limit = 400000\n", codex)
 
 

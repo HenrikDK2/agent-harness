@@ -11,7 +11,14 @@ use super::claim::last;
 use super::add::waiting_for;
 use super::outline::Outlines;
 
+/// So much of a result in words stands among the rest of a task.
+pub(crate) const CUT: usize = 8000;
+
 pub fn told(repo: &Repo, args: &Args) -> Result<()> {
+    let finds = match &args.add {
+        Some(said) => picked(repo, args, said)?,
+        None => Vec::new(),
+    };
     repo.change(|book| {
         for key in &args.ids {
             let task = find_mut(book, key)?;
@@ -29,8 +36,37 @@ pub fn told(repo: &Repo, args: &Args) -> Result<()> {
         }
         Ok(())
     })?;
+    for (from, kind, what) in finds {
+        let words = format!("{what} (found by task {from}: agent task show {from})");
+        let new = Args { words: vec![words], kind: Some(kind), ..Args::default() };
+        match super::add::add(repo, &new) {
+            // What is on the list already, or needs a word first, does not keep the others out.
+            Err(super::Error::Stop(why)) => repo.caller.say(why),
+            done => done?,
+        }
+    }
     repo.caller.say("Noted. Now run: agent task");
     Ok(())
+}
+
+/// The finds that the lead wants as tasks: whose they are, their kind and their words.
+fn picked(repo: &Repo, args: &Args, said: &str) -> Result<Vec<(i64, String, String)>> {
+    if args.ids.is_empty() || args.ids.len() > 1 && said.trim() != "all" {
+        return stop("Numbers belong to one answer: agent task told ID --add 1,2");
+    }
+    let book = repo.read()?;
+    let mut picked = Vec::new();
+    for key in &args.ids {
+        let task = find(&book, key)?;
+        let finds = crate::answer::finds(task.str("message"));
+        if task.str("state") != "accepted" || task.is("told") || finds.is_empty() {
+            return stop(format!("Task {key} has no finds to add: they stand on your screen once."));
+        }
+        for at in crate::answer::chosen(said, finds.len())? {
+            picked.push((task.id(), finds[at].0.clone(), finds[at].1.clone()));
+        }
+    }
+    Ok(picked)
 }
 
 pub fn show(repo: &Repo, args: &Args) -> Result<()> {
@@ -67,6 +103,10 @@ pub fn show(repo: &Repo, args: &Args) -> Result<()> {
         && printed::has(caller, &book, &shown_name(task));
     let all = if shown { format!("Task {} is as your screen showed it.", task.text("id")) } else { evidence(task) };
     caller.say(format!("{}\n{all}{starts}", task.str("state").to_uppercase()));
+    // A long answer is cut above.
+    if flow(task).result == "words" && task.str("message").chars().count() > CUT {
+        caller.say(format!("  All of the result:\n{}", task.str("message")));
+    }
     for why in failures(task) {
         caller.say(format!("  Failed: {why}"));
     }

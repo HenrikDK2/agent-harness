@@ -182,8 +182,7 @@ pub fn same_again(repo: &Repo, task: &Value, cwd: &Path) -> Result<Value> {
 
 /// The saved command as it is for this copy: one written in another names that copy and its scratch folder, which are
 /// not this one's, and closed here.
-fn in_this_copy(repo: &Repo, task: &Value, cwd: &Path) -> Result<String> {
-    let proof = task.str("proof");
+pub fn in_this_copy(repo: &Repo, proof: &str, cwd: &Path) -> Result<String> {
     let (Some(name), true) = (cwd.file_name(), cwd.parent() == Some(&repo.slots)) else { return Ok(proof.into()) };
     let other = format!(r"{}/(scratch-)?(?:\d+|base|build)([^\w.-]|$)", regex::escape(&repo.slots.to_string_lossy()));
     let other = Regex::new(&other).map_err(|why| Error::Fault(why.to_string()))?;
@@ -216,7 +215,7 @@ pub fn take_proof(repo: &Repo, task: &Value, cwd: &Path, label: &str, again: boo
     let before: BTreeSet<String> = repo::dirty(caller, cwd, &[])?.into_iter().collect();
     let own = task.is("slot") && cwd == repo.slot(task.text("slot"));
     let began = repo::now();
-    let command = in_this_copy(repo, task, cwd)?;
+    let command = in_this_copy(repo, task.str("proof"), cwd)?;
     let unseen: HashSet<String> = copies::ignored(caller, cwd)?.into_iter().collect();
     let mut stopped = false;
     let mut proof = || {
@@ -275,7 +274,7 @@ pub fn take_proof(repo: &Repo, task: &Value, cwd: &Path, label: &str, again: boo
         None => (Vec::new(), String::new()),
     };
     pictures.extend(views.iter().cloned());
-    let shown = json!({"code": code, "text": copies::tail(&text, 12) + &left_out, "pictures": pictures, "views": views, "unproven": unproven});
+    let shown = json!({"code": code, "text": copies::tail(&text, 12) + &left_out, "pictures": pictures, "views": views, "unproven": unproven, "measures": crate::measure::said_numbers(&text)});
     if cwd == repo.slot("build") {
         // The next proof there may not lean on this one. A build cache may stay.
         for name in copies::ignored(caller, cwd)?.iter().filter(|name| !unseen.contains(*name)) {

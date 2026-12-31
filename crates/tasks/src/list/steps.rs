@@ -86,7 +86,23 @@ pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result
             steps.push(format!("Paste to the user now, and go on:\n{}", lines.join("\n")));
         }
         let fresh: Vec<&Value> = by("accepted").into_iter().filter(|task| !task.is("told")).collect();
-        let found: Vec<String> = fresh.iter().filter(|task| flow(task).result == "words").take(5).map(|task| told_line(task, &short(&task.text("message"), 2000), &[])).collect();
+        // An answer has its own lines for the user. What does not fit here comes when these are told.
+        let (mut answers, mut length) = (Vec::new(), 0);
+        for task in fresh.iter().filter(|task| kind(task) == "answer") {
+            let lines = crate::answer::shown(task, told_line(task, "", &[]));
+            length += lines.chars().count();
+            if !answers.is_empty() && length > 900 {
+                break;
+            }
+            answers.push(lines);
+        }
+        if !answers.is_empty() {
+            steps.push(format!(
+                "Answers the judge accepted. Pass the user their lines as they stand. Numbered finds become tasks only so: agent task told ID --add all|1,2  None: agent task told ID\n{}",
+                answers.join("\n")
+            ));
+        }
+        let found: Vec<String> = fresh.iter().filter(|task| flow(task).result == "words" && kind(task) != "answer").take(5).map(|task| told_line(task, &short(&task.text("message"), 2000), &[])).collect();
         if !found.is_empty() {
             steps.push(format!(
                 "Accepted by the judge, results in words. They say what to make next? Add those not on the list yet, each with its kind. Did the user ask this themselves? Then give them the answer in a line or two. After that: agent task told ID...\n{}",

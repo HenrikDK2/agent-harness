@@ -98,7 +98,8 @@ pub const ORDER: &str = "broken things (wrong collision, a false measurement, da
 /// Work without stages whose proof shows pictures, unless it is about speed or its result is words.
 pub fn pictured(task: &Value) -> bool {
     let how = flow(task);
-    how.stages.is_empty() && how.name != "speed" && how.result != "words" && ["before", "after", "shown"].iter().any(|key| task[*key].is("pictures"))
+    // In a list of faults what has no issue lands, so each one is named: no limit there.
+    how.stages.is_empty() && how.name != "speed" && how.result != "words" && !crate::faults::listed(task) && ["before", "after", "shown"].iter().any(|key| task[*key].is("pictures"))
 }
 
 pub fn by_look(task: &Value) -> bool {

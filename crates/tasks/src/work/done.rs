@@ -82,6 +82,14 @@ fn away_done(repo: &Repo, task: &mut Value, path: &Path, message: &str, left: &[
     crate::wrap::away::hand_back(repo)
 }
 
+/// An answer without the few lines for the user is refused once: the user gets them as they stand.
+fn short_first(repo: &Repo, task: &Value, message: &str) -> Result<()> {
+    match crate::answer::lacking(message).filter(|_| kind(task) == "answer") {
+        Some(why) if crate::people::once(repo, &format!("answer {}", task.id()))? => stop(why),
+        _ => Ok(()),
+    }
+}
+
 /// While the judge has not answered, who handed it in may say it better.
 fn reword(repo: &Repo, args: &Args, words: &str) -> Result<()> {
     let caller = repo.caller;
@@ -167,6 +175,7 @@ fn take(repo: &Repo, args: &Args, kept: &mut bool) -> Result<()> {
         ));
     }
     if task.str("state") == "judging" && !args.text().is_empty() {
+        short_first(repo, task, &message)?;
         return reword(repo, args, &message);
     }
     let mut task = repo.change(|book| {
@@ -186,6 +195,12 @@ fn take(repo: &Repo, args: &Args, kept: &mut bool) -> Result<()> {
     // It takes out of the copy what was changed while it ran, and only what it said tells that.
     if outlive::pending(repo, task.id()) {
         return stop(format!("Your proof still runs, or you have not read what it said. This waits for it and shows it: agent task proof {}   Then `done` again.", args.id));
+    }
+    if let Some(wanted) = crate::parts::lacking(&task, &message) {
+        return stop(wanted);
+    }
+    if !resumed {
+        short_first(repo, &task, &message)?;
     }
     let key = task.id();
     let path = repo.slot(task.text("slot"));
@@ -317,6 +332,10 @@ fn take(repo: &Repo, args: &Args, kept: &mut bool) -> Result<()> {
     }
     own_branch(repo, &task, &path, true)?;
     not_ignored(repo, &task, &path)?;
+    // Live files get a commit of their own later, which no fault could claim.
+    if live.is_empty() {
+        crate::faults::handed(repo, &mut task, &path)?;
+    }
     commit_copy(repo, &mut task, &path, &message)?;
     talked(repo, &task);
     let start = git(caller, &["merge-base", &repo.main, "HEAD"], &path)?;
@@ -350,6 +369,7 @@ fn take(repo: &Repo, args: &Args, kept: &mut bool) -> Result<()> {
         }
         let book = repo.read()?;
         caller.say(match wakes(caller, &book, &task) {
+            _ if find(&book, key)?.is("measure_due") => format!("Task {key} is handed in. The program measures it now, then the judge looks. Stop: do not wait and do not measure yourself. What fails comes back as a task to start."),
             Some(manager) => format!(
                 "Task {key} is handed in. Do not end your turn. Send the manager this one message now, with t3_thread_send (thread ID {manager}, mode auto): \"Task {key} is handed in: agent task\"\nThen run this, allow it 10 minutes, and do what it says: agent task wait {key}"
             ),

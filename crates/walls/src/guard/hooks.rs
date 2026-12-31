@@ -232,6 +232,9 @@ fn ours(command: &[u8]) -> bool {
 /// The user wants long sessions made short at 300,000 tokens. Claude does it about 33,000 below its window, so 333000
 /// above means this too. Only the 150,000 that one version set by itself is replaced: any other size is the user's.
 const CODEX_LIMIT: &str = "model_auto_compact_token_limit = 300000";
+/// Codex never waits longer than 90 % of what it takes a model to hold, 272,000 for some that hold far more, and lowers
+/// this again to what each model can.
+const CODEX_WINDOW: &str = "model_context_window = 350000";
 const CODEX_WRONG: &str = "model_auto_compact_token_limit = 150000";
 
 fn claude(line: &str) -> Done {
@@ -452,6 +455,12 @@ fn set_up_codex(file: &Path) -> Done {
     for line in old.split_inclusive('\n').take_while(|line| !line.trim_start().starts_with('[')) {
         if line.trim_end() == CODEX_WRONG {
             new = new.replacen(line.trim_end(), CODEX_LIMIT, 1);
+        }
+    }
+    if !old.contains("model_context_window") {
+        let top = new.find("\n[").unwrap_or(new.len());
+        if let Some(at) = new[..top].find(CODEX_LIMIT) {
+            new.insert_str(at + CODEX_LIMIT.len(), &format!("\n{CODEX_WINDOW}"));
         }
     }
     // A table that is written by dotted names elsewhere cannot be opened again.

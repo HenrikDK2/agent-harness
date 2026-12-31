@@ -131,6 +131,7 @@ pub enum Words {
 
 pub const ASK: &str = "People look at it? --as screen. Only the inside of one? The same again.";
 pub const ASK_LOOK: &str = "It has to LOOK a certain way? --as art. Not about its look? The same again.";
+pub const ASK_SLOW: &str = "Is it too slow or too big? --as speed, which measures it. Is something broken? The same again.";
 
 /// Whether these words ask that something looks real: like life or a photo.
 pub fn real_in(words: &str) -> bool {
@@ -151,6 +152,13 @@ pub fn looks_in(words: &str) -> bool {
         .is_ok_and(|looks| looks.is_match(words))
 }
 
+fn slow_in(words: &str) -> bool {
+    // As a complaint: "a slow thing" may be any name.
+    Regex::new(r"(?ix)\b(?:(?:is|are|too|so|very|feels?|runs?|loads?|opens?|starts?|got|gets?|become)\s+(?:\w+\s+)?slow(?:ly)?|slower|sluggish|laggy|lags|lagging|stutter(?:s|ing)?
+        |takes?\s+(?:too\s+long|forever|ages|\d+(?:\.\d+)?\s*(?:ms|s|sec|seconds|min|minutes))|faster|speed\s+(?:it\s+)?up)\b")
+        .is_ok_and(|slow| slow.is_match(words))
+}
+
 /// Refused once: that it was said is kept in the list, so the same command a second time passes.
 pub fn ask(repo: &Repo, work: &str, texts: &[&str]) -> Result<Words> {
     let how = crate::workflows::kinds().iter().find(|(name, _)| name == work).map(|(_, flow)| flow);
@@ -161,6 +169,8 @@ pub fn ask(repo: &Repo, work: &str, texts: &[&str]) -> Result<Words> {
         ASK
     } else if work != "speed" && texts.iter().any(|text| looks_in(text)) {
         ASK_LOOK
+    } else if work == "fix" && texts.iter().any(|text| slow_in(text)) {
+        ASK_SLOW
     } else {
         return Ok(Words::Silent);
     };
