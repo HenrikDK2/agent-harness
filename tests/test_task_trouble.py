@@ -221,9 +221,10 @@ class TroubleTests(TaskCase):
         self.task("add", "Paint the door", "Mend the roof", "Make main pass")
         self.book(lambda book: book["tasks"][2].update(fault="main fails", behind=[1], order=[2]))  # As a lead once left it.
         said = self.task()
-        self.assertLess(said.index("agent task start 3"), said.index("agent task start 1"))
+        self.assertIn("agent task start 3", said)
         self.assertIn("all work meets this fault until then", said)
-        self.assertNotIn("agent task start 2", said)  # It took one of the two places.
+        for other in ("agent task start 1", "agent task start 2"):
+            self.assertNotIn(other, said)  # Nothing else starts until the repair of main has its worker.
         self.book(lambda book: book["tasks"][2].update(needs=[2]))
         self.assertNotIn("agent task start 3", self.task())  # A part of it still comes first.
         self.book(lambda book: book["tasks"][2].update(needs=[]))
@@ -263,6 +264,24 @@ class TroubleTests(TaskCase):
         said = self.task()
         self.assertIn("agent task start 6", said)
         self.assertNotIn("agent task start 1", said)
+
+    def test_what_was_told_last_is_offered_first_also_before_what_had_a_worker(self):
+        self.task("add", "Paint the door", "Mend the roof", "Sweep a floor", "Wash all windows")
+        for number in (1, 2):
+            self.give_up(number, f"w{number}", "no")
+        said = self.task()
+        self.assertIn("agent task start 1", said)
+        self.assertNotIn("agent task start 3", said)
+        for number in (3, 4):
+            self.assertIn("first in line", self.task("tell", str(number), "This one now"))
+        said = self.task()
+        self.assertLess(said.index("agent task start 4"), said.index("agent task start 3"))
+        self.assertNotIn("agent task start 1", said)
+        self.begin(4, "w4")
+        self.assertNotIn("agent task start 1", self.task(), "the other told one keeps its place")
+        self.give_up(4, "w4", "no")
+        said = self.task()
+        self.assertIn("agent task start 3", said)
 
     def test_code_and_live_content_land_together(self):
         self.write("content/l.txt", "old\n")

@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parent.parent
 AGENT = str(ROOT / "bin/agent")
 CHECKED = ("--checked", "the output and the change; 1: the whole outline meets")
 BRIEF = "\n".join(f"{name}: in a.txt, and here is enough about that for someone who knows nothing yet" for name in ("Goal", "Parts", "Now", "Good", "Keep"))
+BRIEF += "\nPath: only a.txt, because reading it takes 9 of the 10 seconds"
 
 
 class TaskCase(unittest.TestCase):
@@ -28,10 +29,11 @@ class TaskCase(unittest.TestCase):
         base = Path(self.tmp.name)
         self.repo = base / "app"
         self.repo.mkdir()
-        self.env = {key: value for key, value in os.environ.items() if key not in ("XDG_DATA_HOME", "T3CODE_THREAD_ID", "CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "CODEX_HOME")}
+        (base / "tmp").mkdir()  # In place of /tmp, so that no test sweeps the computer's.
+        self.env = {key: value for key, value in os.environ.items() if key not in ("XDG_DATA_HOME", "XDG_CONFIG_HOME", "T3CODE_THREAD_ID", "CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "CODEX_HOME")}
         self.env.update(HOME=str(base), XDG_CACHE_HOME=str(base / "cache"), GIT_CONFIG_NOSYSTEM="1",
                         GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t",
-                        AGENT_DOOR="1", XDG_RUNTIME_DIR="")  # As if each command came through the closed room, which test_break_in.py tries for real.
+                        AGENT_DOOR="1", XDG_RUNTIME_DIR="", AGENT_TEST_TMP=str(base / "tmp"))  # As if each command came through the closed room, which test_break_in.py tries for real.
         # Without walls, as in a cloud that has none: many checks here stand in for the user and write to main.
         boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
         self.write(f"cache/agent-harness-walls/{os.stat('/proc/self/ns/user').st_ino}", f"{boot} no\n", base)
@@ -127,7 +129,7 @@ class TaskCase(unittest.TestCase):
         return command
 
     def env_cache(self):
-        return next(each for each in (Path(self.env["XDG_CACHE_HOME"]) / "agent-harness").iterdir() if each.is_dir())
+        return next(each for each in (Path(self.env["XDG_CACHE_HOME"]) / "agent-harness").iterdir() if each.is_dir() and not each.name.startswith("."))
 
     def finish(self, key=1, who="w1", text="fixed\n", *more, file="a.txt"):
         slot = self.begin(key, who, *more)

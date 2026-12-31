@@ -40,6 +40,18 @@ pub(super) fn slots(gitdir: &Path, caches: &Path) -> PathBuf {
     caches.join("agent-harness").join(format!("{of}-{:02x}{:02x}{:02x}{:02x}", sum[0], sum[1], sum[2], sum[3]))
 }
 
+/// The temporary folder of the copy that `here` is in, or of all else of this project.
+pub(super) fn temporary_of(slots: &Path, here: &Path) -> PathBuf {
+    let name = here.strip_prefix(slots).ok().and_then(|below| below.components().next()).map(|first| first.as_os_str().to_string_lossy().into_owned());
+    let copy = name.map(|name| name.strip_prefix("scratch-").map(String::from).unwrap_or(name)).filter(|name| !name.is_empty() && name.bytes().all(|c| c.is_ascii_digit()));
+    agent_base::tmp::of(slots, copy.as_deref().unwrap_or("other"))
+}
+
+/// Where the room of this process keeps what it writes to the user's settings. Hidden, so `rm $TMPDIR/*` leaves it.
+pub(super) fn own_upper(slots: &Path, pid: i32) -> PathBuf {
+    temporary_of(slots, &std::env::current_dir().unwrap_or_default()).join(format!(".own-{pid}"))
+}
+
 fn sha1(data: &[u8]) -> [u8; 20] {
     let mut state: [u32; 5] = [0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0];
     let mut all = data.to_vec();

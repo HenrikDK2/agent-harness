@@ -4,6 +4,7 @@ use crate::sys;
 use std::collections::BTreeSet;
 use std::ffi::CString;
 use std::fs::{self, File};
+use std::os::unix::ffi::OsStrExt;
 use std::io::{self};
 use std::os::fd::{AsRawFd, FromRawFd, RawFd};
 use std::path::{Component, Path, PathBuf};
@@ -37,6 +38,30 @@ pub(super) fn bind(path: &Path, read_only: bool) -> Result<(), String> {
     let flags = kept.iter().filter(|(seen, _)| held.f_flag & seen != 0).fold(0, |flags, (_, flag)| flags | *flag as libc::c_ulong);
     let read_only = if read_only { libc::MS_RDONLY } else { 0 };
     mount(None, path, libc::MS_REMOUNT | libc::MS_BIND | read_only | flags, None)
+}
+
+/// `folder` as it is, with all that is written there kept in `up`.
+pub(super) fn overlay(folder: &Path, up: &Path, work: &Path) -> Result<(), String> {
+    // Or the kernel reads a name as more than one.
+    if [folder, up, work].iter().any(|path| path.as_os_str().as_bytes().iter().any(|c| b",:\\".contains(c))) {
+        return Err(format!("overlay {}: the name has a comma or colon", folder.display()));
+    }
+    let data = [&b"userxattr,lowerdir="[..], folder.as_os_str().as_bytes(), b",upperdir=", up.as_os_str().as_bytes(), b",workdir=", work.as_os_str().as_bytes()].concat();
+    let data = CString::new(data).map_err(|why| why.to_string())?;
+    let done = unsafe { libc::mount(c"overlay".as_ptr(), sys::path(folder).as_ptr(), c"overlay".as_ptr(), libc::MS_NOSUID | libc::MS_NODEV, data.as_ptr().cast()) };
+    sure(done as _, format_args!("overlay {}", folder.display())).map(drop)
+}
+
+/// What is at `path`, as a mount of its own that is not yet anywhere. A link is taken as the link.
+pub(super) fn tree(path: &Path, more: libc::c_int) -> Result<File, String> {
+    let flags = 1 | libc::AT_SYMLINK_NOFOLLOW | libc::O_CLOEXEC | more;
+    let tree = sure(unsafe { libc::syscall(libc::SYS_open_tree, libc::AT_FDCWD, sys::path(path).as_ptr(), flags) }, format_args!("open {}", path.display()))?;
+    Ok(unsafe { File::from_raw_fd(tree as RawFd) })
+}
+
+pub(super) fn attach(tree: &File, path: &Path) -> Result<(), String> {
+    let done = unsafe { libc::syscall(libc::SYS_move_mount, tree.as_raw_fd(), c"".as_ptr(), libc::AT_FDCWD, sys::path(path).as_ptr(), 4) };
+    sure(done, format_args!("mount {}", path.display())).map(drop)
 }
 
 /// A user namespace in which the user is still themself.
@@ -125,12 +150,7 @@ pub(super) fn hold(paths: &[PathBuf]) -> Result<(), String> {
     held.folders.iter().try_for_each(|folder| pin(folder))?;
     // A mount on the link itself, which only the newer calls can make.
     for link in &held.links {
-        let name = sys::path(link);
-        let flags = 1 | libc::AT_SYMLINK_NOFOLLOW | libc::O_CLOEXEC;
-        let tree = sure(unsafe { libc::syscall(libc::SYS_open_tree, libc::AT_FDCWD, name.as_ptr(), flags) }, format_args!("open {}", link.display()))?;
-        let tree = unsafe { File::from_raw_fd(tree as RawFd) };
-        let done = unsafe { libc::syscall(libc::SYS_move_mount, tree.as_raw_fd(), c"".as_ptr(), libc::AT_FDCWD, name.as_ptr(), 4) };
-        sure(done, format_args!("mount {}", link.display()))?;
+        attach(&tree(link, 0)?, link)?;
     }
     held.files.iter().try_for_each(|file| bind(file, true))
 }

@@ -18,6 +18,8 @@ use super::repo::{decode, git, git_fine, git_with, now, text, words_from, Fields
 use super::workflows::kind;
 use super::{stop, Args, Result};
 
+#[path = "wrap/away.rs"]
+pub mod away;
 #[path = "wrap/clean.rs"]
 mod clean;
 #[path = "wrap/files.rs"]

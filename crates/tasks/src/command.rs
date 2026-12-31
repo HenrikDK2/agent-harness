@@ -28,7 +28,7 @@ pub const USAGE: &str = r#"agent task                                 what to do
 agent task add "WISH" ["WISH"...] --as KIND [--brief "MORE"] [--photo URL | --like PICTURE] [--proof "CMD"] [--before ID] [--steps] [--top] [--new] [--apart] [--name "SHORT"]   in the user's words; --like: only a picture that the user wants matched
 agent task as KIND ID... [--photo URL | --like PICTURE] [--flat] [--from STAGE] [--apart]  how it is worked on and judged. Without a kind: the list of them
 agent task name ID "2-5 WORDS" [ID "..."]   what each is about, as its thread is called
-agent task brief ID "GOAL, PARTS, NOW, GOOD, KEEP"   what the worker needs to do it in depth. The user's words stay as they are
+agent task brief ID "GOAL, PARTS, NOW, GOOD, KEEP"   (speed: also PATH) what the worker needs to do it in depth. The user's words stay as they are
 agent task start ID [--why "NEW APPROACH"] get a task and your own copy of the code
 agent task proof ID ["CMD"]                show how it is now, before you change and as you go
 agent task done ID "WHAT CHANGED" [FILE...] [--others]   check it and put it on main; runs the proof once more
@@ -41,7 +41,9 @@ agent task tell ID "USER'S WORDS"          an answer, a correction, or "still wr
 agent task after ID [OTHER...] [--needs "WHAT IT USES OF THEM, OR THE USER'S WORDS"]   offer it after those. Only with --needs does it wait for them. Without others: neither
 agent task drop ID "USER'S WORDS"          the user no longer wants it
 agent task open "USER'S WORDS" -- COMMAND... open for the user what they asked for, with the screen. Only the lead
-agent task pause "USER'S WORDS" | resume   start nothing new
+agent task pause "USER'S WORDS"            "stop", "pause": ends ALL running work at once
+agent task pause "USER'S WORDS" --finish [ID...]   "finish what you have", "no new tasks": stops nothing
+agent task resume                          offer everything again
 agent task goal ["USER'S WORDS" | --reached] what the user wants in the end. Work goes on until then
 agent task always ["USER'S WORDS" | NUMBER] [--for all-work|looked-at-work|manager-only] [--drop N]   how the user always wants it done
 agent task feel PICTURE|FOLDER...          the user wants only its mood, so nobody gets it as something to match
@@ -293,6 +295,8 @@ pub struct Args {
     pub worst: Option<String>,
     pub closer: Option<String>,
     pub ended: bool,
+    /// `pause --finish`
+    pub finish: bool,
     pub kept: bool,
     pub only: String,
     /// `after ID OTHER...`
@@ -355,6 +359,7 @@ impl Args {
             "--worst" => self.worst = Some(value),
             "--closer" => self.closer = Some(value),
             "--ended" => self.ended = true,
+            "--finish" => self.finish = true,
             "--kept" => self.kept = true,
             "--only" => self.only = value,
             "others" => self.after.push(value),
@@ -388,7 +393,7 @@ const COMMANDS: &[Command] = &[
     Command("as", add::choose, &["kind?", "ids*"], &["--like+", "--photo+", "--flat!", "--from", "--name", "--apart!"]),
     Command("name", add::name, &["words+"], &[]),
     Command("brief", add::deepen, &["id", "words"], &[]),
-    Command("start", start::start, &["id"], &["--why"]),
+    Command("start", start::start, &["id"], &["--why", "--from"]),
     Command("proof", proof::proof, &["id", "command?"], &["--here!"]),
     Command("done", done::done, &["id", "words?", "files*"], &["--others!"]),
     Command("judge", judge::judge, &["id?", "verdict?", "issues*"], &["--checked", "--worst", "--closer"]),
@@ -400,7 +405,7 @@ const COMMANDS: &[Command] = &[
     Command("drop", control::drop, &["id", "words"], &["--kept!"]),
     Command("sweep", kept::sweep, &[], &[]),
     Command("open", open::open_for_user, &["words", "run*"], &[]),
-    Command("pause", control::pause, &["words"], &[]),
+    Command("pause", control::pause, &["words", "ids*"], &["--finish!"]),
     Command("resume", control::resume, &[], &[]),
     Command("awake", screen::awake, &["key"], &[]),
     Command("reported", problems::reported, &[], &[]),
@@ -550,6 +555,19 @@ pub fn run(args: &[Vec<u8>], asker: i32) -> i32 {
     }
 }
 
+/// `agent __away`, for the hook of a start: one line on what happened.
+pub fn away_hook(words: &[Vec<u8>]) -> i32 {
+    let Ok(caller) = Caller::own() else { return 1 };
+    let words: Vec<String> = words.iter().map(|word| repo::decode(word)).collect();
+    let said = Repo::open(&caller).and_then(|repo| wrap::away::hook(&repo, &words));
+    caller.say(match said {
+        Ok(line) => line,
+        Err(Error::Stop(why)) => format!("no {}", why.lines().next().unwrap_or_default()),
+        Err(_) => "no the harness could not read or write here".into(),
+    });
+    0
+}
+
 /// `agent task WORDS`, for this caller.
 pub fn main(caller: &Caller, words: &[Vec<u8>]) -> i32 {
     let words: Vec<String> = words.iter().map(|word| repo::decode(word)).collect();
@@ -576,6 +594,16 @@ pub fn main(caller: &Caller, words: &[Vec<u8>]) -> i32 {
     }
     let done = catch_signals().map_err(Error::from).and_then(|()| {
         let (args, action) = parse(&words)?;
+        // The worker of another machine's task: its session may begin in the folder above the clone.
+        let from = args.begin.as_ref().filter(|_| args.name == "start");
+        let moved;
+        let caller = match from {
+            Some(_) => {
+                moved = caller.in_folder(&wrap::away::clone_of(caller)?)?;
+                &moved
+            }
+            None => caller,
+        };
         // The list is all that `show` needs, so it starts no git before it.
         let mut repo = if args.name == "show" { Repo::look(caller)? } else { Repo::open(caller)? };
         // A trial in a worktree once set up the user's own checkout.
@@ -583,11 +611,21 @@ pub fn main(caller: &Caller, words: &[Vec<u8>]) -> i32 {
             return stop("Nothing is set up here: this project does not use agent task, and only a run in its own folder, not in a worktree, sets it up. Is it meant to? Ask the user. Report this and stop.");
         }
         // A clone without a list takes the one saved on origin.
-        if args.name != "show" && (wrap::pick_up(&repo, &args)? || refactor::restore(&repo)?) {
+        if let Some(branch) = from {
+            wrap::away::set_up(&repo, &args.id, branch)?;
+            repo = Repo::open(caller)?;
+        } else if args.name != "show" && (wrap::pick_up(&repo, &args)? || refactor::restore(&repo)?) {
             repo = Repo::open(caller)?;
         }
         if repo.known.get() {
             problems::watch(caller);
+            // What other machines handed back is taken in first, so that every command sees it.
+            // `wait` looks itself, after it noted how things stand.
+            if !matches!(args.name.as_str(), "show" | "help" | "wait") && repo.worker_slot().is_none() {
+                if let Err(Error::Stop(why)) = wrap::away::take_back(&repo) {
+                    caller.warn(format!("agent task: what is away was not looked at: {why}"));
+                }
+            }
         }
         action(&repo, &args).and_then(|()| stopped())
     });

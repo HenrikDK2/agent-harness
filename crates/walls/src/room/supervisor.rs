@@ -198,7 +198,11 @@ pub(super) fn own_door() -> Option<(UnixListener, PathBuf)> {
         let folder = PathBuf::from(format!("/tmp/agent-room-{}-{:016x}", std::process::id(), u64::from_ne_bytes(random)));
         if fs::DirBuilder::new().mode(0o700).create(&folder).is_ok() {
             let path = folder.join("door");
-            return Some((UnixListener::bind(&path).ok()?, path));
+            let Ok(listener) = UnixListener::bind(&path) else {
+                let _ = fs::remove_dir(&folder);
+                return None;
+            };
+            return Some((listener, path));
         }
     }
     None

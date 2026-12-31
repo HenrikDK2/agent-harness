@@ -29,6 +29,11 @@ static LOOK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(?:\S*/)?agent (?:
 static BESIDE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(?:cd|awk|jq|echo|printf|ls|wc|sort|uniq|true|pwd)\b|^$").unwrap());
 static GIT_STATUS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^git (?:-C \S+ )?status\b").unwrap());
 
+/// Whether it asks a search engine. To open a page that is known already is reading, which Codex does with the same tool.
+fn searches(tool: &str, what: &Value, app: Provider) -> bool {
+    tool == "WebSearch" && (app != Provider::Codex || codex_web::searches(what))
+}
+
 /// The files that an `agent read` or `outline` names, without their ranges.
 fn files(command: &str) -> Vec<String> {
     let mut found = Vec::new();
@@ -175,8 +180,13 @@ pub(super) fn sent(input: &[u8]) -> Option<i32> {
     }
     let text = |from: &Value, key: &str| from.get(key).and_then(Value::str).map(|text| String::from_utf8_lossy(text).into_owned());
     let what = given.get("tool_input")?;
+    let tool = text(&given, "tool_name")?;
+    // Not counted: each search brings pages of text, and the first is seldom the last.
+    if searches(&tool, what, app) && !models::is_scout(&given, app) {
+        return Some(deny(app, format!("Not run: only a scout searches the web. Send one with all your questions, answers with links: {}. A page you know already you may open yourself.", app.send_a_scout()).as_bytes()));
+    }
     let mut read = Vec::new();
-    let looks = match text(&given, "tool_name")?.as_str() {
+    let looks = match tool.as_str() {
         "Read" | "Grep" | "Glob" | "WebFetch" | "WebSearch" => {
             read.extend(text(what, "file_path").or_else(|| text(what, "url")));
             true

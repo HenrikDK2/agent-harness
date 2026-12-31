@@ -468,8 +468,21 @@ pub(super) fn is_scout(given: &Value, app: Provider) -> bool {
     memmem::find(head, br#""thread_source":"subagent""#).is_some() || Provider::of_model(&model).is_some_and(|maker| model.contains(maker.sizes().1))
 }
 
-/// Whether Codex may ask the user about a call, so that "allow" would answer for them.
+/// Whether the app may ask the user about a call, so that "allow" would answer for them. Every command is changed here, so
+/// "ask" means a question for each one. On a machine that cloud-setup.sh noted as thrown away nothing is the user's own
+/// and the app has no mode without questions: there only the modes that hold the agent back on purpose keep asking.
+pub(super) fn asks_user(given: &Value) -> bool {
+    match given.get("permission_mode") {
+        None | Some(Value::Null) => false,
+        _ => match text(given, "permission_mode") {
+            Some("bypassPermissions") => false,
+            Some("plan" | "dontAsk") => true,
+            _ => !crate::room::throwaway(),
+        },
+    }
+}
+
+/// The same for Codex, whose own settings may say that it never asks.
 pub(super) fn codex_may_ask(given: &Value) -> bool {
-    let mode = given.get("permission_mode");
-    !matches!(mode, None | Some(Value::Null)) && text(given, "permission_mode") != Some("bypassPermissions") && super::rules::codex_never_asks(given) != Some(true)
+    asks_user(given) && super::rules::codex_never_asks(given) != Some(true)
 }

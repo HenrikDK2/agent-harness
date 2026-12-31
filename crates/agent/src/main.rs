@@ -63,22 +63,24 @@ pub fn command(args: &[Vec<u8>]) -> i32 {
         b"files" => lookup(args),
         b"read" => lookup(args),
         b"outline" => lookup(args),
-        // Pictures are the caller's own, and take memory a daemon should not keep.
-        b"compare" => agent_compare::run(&args[1..]),
         b"task" => room::door(args).unwrap_or_else(|| task_here(args)),
         // Switching a provider writes where a room cannot: through its door.
         b"usage" if args.len() > 1 => room::door(args).unwrap_or_else(|| task_here(args)),
         b"usage" => task_here(args),
         b"room" => room::main(&args[1..]),
         b"__alone" => task::outlive::alone(&args[1..]),
+        b"__away" => task::away_hook(&args[1..]),
         b"__titles" => {
             task::titles::run(&[args[1..].to_vec()]);
             0
         }
         // Without a daemon nobody looks, so there is nothing to tell.
         b"__leads" => 0,
+        b"__disk" => task::Caller::own().map_or(0, |caller| task::copies::disk::run(&caller)),
         b"__watch" => task::Caller::own().map_or(0, |caller| if task::stuck::look(&caller) { 3 } else { 0 }),
         b"harness" => harness::run(args),
+        // Pictures are the caller's own, and take memory a daemon should not keep.
+        b"compare" => agent_compare::run(&args[1..]),
         b"layout" => agent_layout::command(&args[1..].iter().map(|arg| String::from_utf8_lossy(arg).into_owned()).collect::<Vec<_>>()),
         b"-h" | b"--help" | b"help" => {
             usage(false);

@@ -16,4 +16,4 @@ libc.workspace = true
 regex.workspace = true
 
 [features]
-for-tests = ["agent-tasks/for-tests"]
+for-tests = ["agent-tasks/for-tests", "agent-base/for-tests"]

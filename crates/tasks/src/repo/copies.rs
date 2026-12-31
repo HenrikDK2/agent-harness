@@ -6,6 +6,8 @@ mod branch;
 mod live;
 #[path = "copies/modules.rs"]
 mod modules;
+#[path = "copies/disk.rs"]
+pub mod disk;
 #[path = "copies/slot.rs"]
 mod slot;
 

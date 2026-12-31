@@ -315,7 +315,7 @@ struct Found {
 fn look_at(caller: &Caller, note: &Value, daemon: &str) -> Option<Found> {
     let repo = Repo::open(caller).ok()?;
     let book = repo.read().ok()?;
-    let unfinished = book.list("tasks").iter().any(|task| !matches!(task.str("state"), "accepted" | "dropped") && !(task.str("state") == "asking" && task.is("only")));
+    let unfinished = book.list("tasks").iter().any(|task| !matches!(task.str("state"), "accepted" | "dropped") && !(task.str("state") == "asking" && task.is("only")) && !crate::control::not_begun(&book, task));
     let in_t3 = !note.str("thread").is_empty();
     let closed = !in_t3 && repo::began(note.int("pid") as i32) != Some(note.int("began"));
     let mut found = Found { stuck: None, quiet: 0.0, thread: Value::Null, seen: note["seen"].clone(), watched: unfinished && !closed };
@@ -467,6 +467,7 @@ pub fn look(caller: &Caller) -> bool {
     // Another daemon, or none before, has seen nothing: after a restart all is counted anew.
     let above = unsafe { libc::getppid() };
     let daemon = format!("{above} {}", repo::began(above).unwrap_or_default());
+    crate::copies::disk::look(caller);
     let mut watched = false;
     for entry in fs::read_dir(folder(&caller.home())).into_iter().flatten().flatten() {
         if entry.path().extension().is_some_and(|end| end == "json") {

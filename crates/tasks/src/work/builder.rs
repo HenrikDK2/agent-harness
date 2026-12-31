@@ -11,6 +11,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
 
 use super::checks::{self, TIMED_OUT};
 use super::repo::{self, Fields, Repo, CONFIG, DAY};
@@ -20,7 +21,8 @@ use super::{copies, landing, results, signal_fd, stop, stopped, workflows, Args,
 /// The tasks in the queue, those that came first in front. None while the user wants all to stand still.
 fn waiting(repo: &Repo) -> Result<Vec<Value>> {
     let book = repo.read()?;
-    if book.is("paused") {
+    // On a machine that works on one task for another list, nothing lands.
+    if book.is("paused") || crate::wrap::away::here(&book).is_some() {
         return Ok(Vec::new());
     }
     let outlines = crate::outline::Outlines::of(&book);
@@ -162,13 +164,18 @@ pub fn program(caller: &Caller) -> PathBuf {
 pub fn apart(repo: &Repo, first: bool, code: Option<&Path>, words: &[OsString], folder: &Path, out: File) -> Result<i32> {
     let caller = repo.caller;
     let mut all: Vec<OsString> = of_its_own(caller, first).into_iter().map(OsString::from).collect();
-    all.extend([program(caller).into_os_string(), "__alone".into()]);
+    let newer = newer().filter(|_| words.first().is_some_and(|word| word == "build"));
+    all.extend([newer.unwrap_or_else(|| program(caller)).into_os_string(), "__alone".into()]);
     if let Some(code) = code {
         all.extend(["--code".into(), code.into()]);
     }
     all.extend_from_slice(words);
     let mut command = caller.command(&all[0]);
     command.args(&all[1..]).current_dir(folder).stdin(Stdio::null()).stdout(out.try_clone()?).stderr(out);
+    // It goes on after the task, whose temporary folder is then emptied.
+    if Path::new(caller.var("TMPDIR")).starts_with(agent_base::tmp::folder()) {
+        command.env_remove("TMPDIR");
+    }
     if first {
         command.env("AGENT_BUILDER", "1"); // So that the project's own line for builds can let this one go first.
     }
@@ -222,6 +229,7 @@ fn daily_due(repo: &Repo) -> Result<bool> {
     let book = repo.read()?;
     Ok(!repo.config().daily.is_empty()
         && !book.is("paused")
+        && !book.is("finish")
         && repo::now() - book.num("daily") > DAY
         && !book.list("tasks").iter().any(|task| task.str("fault") == "daily" && !matches!(task.str("state"), "accepted" | "dropped")))
 }
@@ -274,11 +282,21 @@ pub fn daily(repo: &Repo, _args: &Args) -> Result<()> {
     })
 }
 
-/// Whether a newer `agent` was installed since this process began.
+fn identity(file: &Path) -> Option<(u64, u64)> {
+    fs::metadata(file).ok().map(|found| (found.dev(), found.ino()))
+}
+
+/// The installed `agent`, where that is another program than this one.
+fn newer() -> Option<PathBuf> {
+    let installed = agent_walls::hooks::folder().join("bin/agent");
+    identity(&installed).filter(|&new| Some(new) != identity(Path::new("/proc/self/exe"))).map(|_| installed)
+}
+
+/// Whether the builder should make place for a newer `agent`. The path it was called by does not say that alone: one
+/// that was started by the file itself, not by the link to it, ran a release of the morning all day.
 fn updated() -> bool {
-    let identity = |file: &Path| fs::metadata(file).ok().map(|found| (found.dev(), found.ino()));
     let called = std::env::args_os().next().map(PathBuf::from).filter(|path| path.is_absolute());
-    called.and_then(|path| identity(&path)).is_some_and(|new| Some(new) != identity(Path::new("/proc/self/exe")))
+    newer().is_some() || called.and_then(|path| identity(&path)).is_some_and(|new| Some(new) != identity(Path::new("/proc/self/exe")))
 }
 
 /// `agent task build`.
@@ -319,9 +337,11 @@ pub fn build(repo: &Repo, args: &Args) -> Result<()> {
                     group.retain(|key| keys.contains(key));
                 }
                 smaller.retain(|group| !group.is_empty());
-                // Work on the check itself goes before the rest: it may be what makes checking them quick, and they are checked by it later anyway.
-                let mut rules = None;
-                for &key in keys.iter().filter(|key| !alone.contains(*key)) {
+                // The repair of a failing main goes before all, as every check of the others pays for that. Then work on the
+                // check itself: it may be what makes checking them quick, and they are checked by it later anyway.
+                let book = repo.read()?;
+                let mut rules = keys.iter().copied().find(|key| !alone.contains(key) && repo::find(&book, *key).is_ok_and(|task| repo::mends_main(&book, task)));
+                for &key in keys.iter().filter(|key| rules.is_none() && !alone.contains(*key)) {
                     if on_the_check(repo, key)? {
                         rules = Some(key);
                         break;
@@ -405,6 +425,16 @@ pub(super) fn list_watch(repo: &Repo) -> Result<File> {
     Ok(events)
 }
 
+/// How often `wait` looks at origin while tasks are on other machines.
+fn look_every(repo: &Repo) -> Duration {
+    // Only in the build for tests: a test cannot wait a minute.
+    #[cfg(feature = "for-tests")]
+    if let Ok(minutes) = repo.caller.var("AGENT_TEST_MINUTES").parse::<f64>() {
+        return Duration::from_secs_f64(minutes * 60.0);
+    }
+    Duration::from_secs(60)
+}
+
 /// `agent task wait`. For a manager with nobody at work: ends when the builder has something for it, or when another
 /// one is manager. With an id, for the worker that handed in a stage.
 pub fn wait(repo: &Repo, args: &Args) -> Result<()> {
@@ -413,21 +443,44 @@ pub fn wait(repo: &Repo, args: &Args) -> Result<()> {
     }
     let others = || -> Result<(Value, Vec<(i64, String)>)> {
         let book = repo.read()?;
-        let rest = book.list("tasks").iter().filter(|task| !matches!(task.str("state"), "queued" | "building"));
+        // A new wish asks nothing of the one who waits.
+        let rest = book.list("tasks").iter().filter(|task| !matches!(task.str("state"), "queued" | "building") && !(task.str("state") == "open" && task.list("tries").is_empty()));
         Ok((book["manager"].clone(), rest.map(|task| (task.id(), task.str("state").to_string())).collect()))
+    };
+    // A second one would only pile up. The lock goes with its process, so a killed one holds nothing.
+    let Ok(_one) = repo.lock("wait", "held", None) else {
+        repo.caller.say("Another `agent task wait` already waits for this list. End your turn.");
+        return Ok(());
     };
     let mut events = list_watch(repo)?;
     let (manager, before) = others()?;
     let lock = repo.home.join("builder.lock");
     let mut now = others()?;
-    while now.0 == manager && now.1 == before && !waiting(repo)?.is_empty() {
+    let mut looked = None;
+    let every = look_every(repo);
+    let away = || -> Result<bool> { Ok(!crate::wrap::away::gone(&repo.read()?).is_empty()) };
+    while now.0 == manager && now.1 == before && (!waiting(repo)?.is_empty() || away()?) {
         start_builder(repo)?;
+        // Origin, about once a minute: the program looks, never an agent.
+        if away()? && looked.is_none_or(|at: Instant| at.elapsed() >= every) {
+            looked = Some(Instant::now());
+            if let Err(Error::Stop(why)) = crate::wrap::away::take_back(repo) {
+                repo.caller.warn(format!("agent task: {why}"));
+            }
+            now = others()?;
+            continue;
+        }
         // Its end wakes this too. One that was just started may not hold the lock yet.
         let builder = holder(&lock).and_then(checks::pidfd);
         let asker = agent_walls::room::ASKER.load(Ordering::Relaxed);
         let mut waits = vec![asker, events.as_raw_fd(), signal_fd()];
         waits.extend(builder.as_ref().map(|builder| builder.as_raw_fd()));
-        let ready = checks::poll(&waits, if builder.is_some() { 60_000 } else { 2_000 });
+        let minute = Duration::from_secs(60);
+        let mut longest = if builder.is_some() || waiting(repo)?.is_empty() { minute } else { Duration::from_secs(2) };
+        if let Some(at) = looked.filter(|_| away().unwrap_or(false)) {
+            longest = longest.min(every.saturating_sub(at.elapsed()) + Duration::from_millis(10));
+        }
+        let ready = checks::poll(&waits, longest.as_millis() as i32);
         stopped()?;
         if ready[0] {
             return Ok(()); // Nobody is there to be told: behind a daemon, only this process can know.

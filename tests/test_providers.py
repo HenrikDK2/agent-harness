@@ -39,10 +39,18 @@ FEATURES = {
     "the strongest model is not taken for a helper": ALL_THREE("Each.test_no_helper_on_the_strongest"),
     "a scout takes the small model": ALL_THREE_AT("test_guard_models.Models.test_a_scout_is_small_whatever_an_agent_asks_for"),
     "paused workers stop": ALL_THREE("Paused.test_each_is_stopped"),
+    "in the provider's cloud, a machine for each worker": {"Claude": "test_task_away.Away.test_the_whole_way",
+                                                         "Codex": "no: Codex cloud documents no way for a running agent to start another machine, so workers stay ordinary helpers",
+                                                         "Google": "no: Jules documents no way for a running agent to start another machine, so workers stay ordinary helpers"},
+    "the lead's wait is put in the background for as long as the app lets it": {"Claude": "test_task_away.Away.test_the_leads_wait_runs_in_the_background_as_long_as_it_may",
+                                                                             "Codex": "no: `wait` is the same there; only Claude ends a background command by itself after a time",
+                                                                             "Google": "no: `wait` is the same there; only Claude ends a background command by itself after a time"},
+    "finishing first stops no worker": ALL_THREE("Paused.test_finishing_first_stops_none"),
     "told again who it is after the conversation was shortened": {"Claude": "test_fewer_tokens.Shortened.test_claude_hears_who_it_is",
                                                                  "Codex": "test_fewer_tokens.Shortened.test_codex_hears_it_with_its_next_call",
                                                                  "Google": "test_fewer_tokens.Shortened.test_google_hears_it_after_its_checkpoint"},
-    "web searches count toward the scout": ALL_THREE_AT("test_fewer_tokens.Web.test_a_search_is_a_round_of_looking"),
+    "only a scout searches the web": ALL_THREE_AT("test_fewer_tokens.Web.test_only_a_scout_searches"),
+    "pages opened count toward the scout": ALL_THREE_AT("test_fewer_tokens.Web.test_to_open_a_page_is_a_round_of_looking"),
     "less read back by each web search": {"Codex": "test_hooks.Hooks.test_agents_have_no_way_to_the_screen",
                                           "Claude": "no: Claude Code's WebSearch has no setting for how much it reads", "Google": "no: agy documents no setting for how much its search reads"},
     "each role has a profile, and its waste is found": ALL_THREE("Waste.test_each_app_is_measured_and_judged"),
@@ -60,6 +68,8 @@ FEATURES = {
     "a new screen file turns the task into a screen": ALL_THREE_AT("test_layout_first.Layout.test_the_guard_for_each"),
     "a screen's alignment and spacing are measured at proof and done": ALL_THREE_AT("test_layout.Screens.test_a_screen_is_measured_refused_once_and_the_judge_sees_what_stayed"),
     "lines read are noted for a refactor": ALL_THREE_AT("test_refactor.Refactor.test_what_a_scout_reads_counts"),
+    "a worker's writes to the user's settings go with its room": ALL_THREE_AT("test_break_in.BrokenInto.test_what_a_worker_a_judge_or_a_helper_writes_to_the_users_settings_goes_with_its_room"),
+    "temporary files go with their task": ALL_THREE_AT("test_disk.Temporary.test_they_go_with_the_task_for_each"),
     "the user's refusals of commands hold in the room": {"Claude": "test_guard_room.Guarded.test_the_users_claude_and_antigravity_rules_still_hold", "Codex": "test_guard_room.Guarded.test_the_users_codex_rules_still_hold",
                                                          "Google": "test_guard_room.Guarded.test_the_users_claude_and_antigravity_rules_still_hold"},
 }
@@ -221,6 +231,21 @@ class Paused(TaskCase):
                     hook = {"session_id": "w1", "cwd": str(slot), "tool_name": "Read", "tool_input": {"file_path": "a.txt"}, **({"turn_id": "t"} if app == "Codex" else {})}
                 said = self.call([AGENT, "harness", "guard"], slot, "w1", None, json.dumps(hook))
                 self.assertIn({"Claude": '"continue": false', "Codex": "Paused. End your turn.", "Google": '"terminationBehavior": "terminate"'}[app], said)
+
+    def test_finishing_first_stops_none(self):
+        self.task("add", "do it", who="lead", brief=True)
+        self.task("start", "1", who="w1")
+        slot = self.env_cache() / "1"
+        self.task("pause", "finish what you have", "--finish", who="lead")
+        for app in PROVIDERS:
+            with self.subTest(app=app):
+                if app == "Google":
+                    hook = {"invocationNum": 1, "conversationId": "w1", "workspacePaths": [str(slot)]}
+                else:
+                    hook = {"session_id": "w1", "cwd": str(slot), "tool_name": "Read", "tool_input": {"file_path": "a.txt"}, **({"turn_id": "t"} if app == "Codex" else {})}
+                said = self.call([AGENT, "harness", "guard"], slot, "w1", None, json.dumps(hook))
+                for stops in ('"continue": false', "Paused", '"terminationBehavior": "terminate"'):
+                    self.assertNotIn(stops, said)
 
 
 class Main(TaskCase):

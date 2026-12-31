@@ -14,11 +14,13 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 mod again;
+mod away;
 mod beside;
 mod codex_web;
 mod left_out;
 mod models;
 mod project;
+pub(crate) use project::settings_go;
 mod scout;
 mod shell;
 mod tools;
@@ -410,6 +412,9 @@ fn judge(raw: &[u8]) -> Option<i32> {
             });
         }
     }
+    if let Some(why) = away::refuses(&given, app, !projects.is_empty()) {
+        return Some(deny(app, why.as_bytes()));
+    }
     if touches(raw) || starts_a_helper(raw) {
         if let Some(why) = refuse(&given) {
             return Some(deny(app, &why));
@@ -423,8 +428,13 @@ fn judge(raw: &[u8]) -> Option<i32> {
             return Some(say_screen(app, &told));
         }
     }
-    if let Some(verdict) = models::judge(&given, app) {
-        return Some(swap(&given, app, verdict));
+    // In a cloud session a worker's start also gets a machine of its own: one answer with both changes.
+    let (verdict, note) = away::judge(&given, app, &cwd, models::judge(&given, app));
+    if let Some(verdict) = verdict {
+        return Some(swap(&given, app, verdict, note));
+    }
+    if let Some(note) = note {
+        return Some(say_screen(app, &note));
     }
     let Some(command) = command else {
         // Only here, so a read that is refused does not count.
@@ -448,7 +458,7 @@ fn judge(raw: &[u8]) -> Option<i32> {
         return None;
     }
     // Codex takes a changed command only with "allow". Where it may still ask the user, that would answer for them.
-    let mut asks = !matches!(given.get("permission_mode"), None | Some(Value::Null)) && given.get("permission_mode").and_then(Value::str) != Some(b"bypassPermissions");
+    let mut asks = models::asks_user(&given);
     if app == Provider::Codex {
         let quiet = if asks { rules::codex_never_asks(&given) } else { Some(false) };
         asks = asks && quiet != Some(true);
@@ -498,7 +508,7 @@ fn say_screen(app: Provider, told: &str) -> i32 {
 }
 
 /// The call with another model, or why it does not start.
-fn swap(given: &Value, app: Provider, verdict: models::Verdict) -> i32 {
+fn swap(given: &Value, app: Provider, verdict: models::Verdict, note: Option<String>) -> i32 {
     let new = match verdict {
         models::Verdict::Deny(why) => return deny(app, why.as_bytes()),
         models::Verdict::Swap(new) => new,
@@ -509,12 +519,15 @@ fn swap(given: &Value, app: Provider, verdict: models::Verdict) -> i32 {
         return deny(app, format!("Not started: use model {model}, effort medium.").as_bytes());
     }
     // As for commands: where Claude asks the user, it keeps asking. Its own helpers need no leave.
-    let asks = app == Provider::Claude && given.get("tool_name").and_then(Value::str).is_some_and(|name| name.starts_with(b"mcp__")) && given.get("permission_mode").and_then(Value::str) != Some(b"bypassPermissions");
+    let asks = app == Provider::Claude && given.get("tool_name").and_then(Value::str).is_some_and(|name| name.starts_with(b"mcp__")) && models::asks_user(given);
     let answer = match app {
         // Its hook changes the call's arguments, each top one as a whole.
         Provider::Google => Value::object([("decision", Value::text("allow")), ("overwrite", new)]),
         Provider::Claude | Provider::Codex => {
-            let output = Value::object([("hookEventName", Value::text("PreToolUse")), ("permissionDecision", Value::text(if asks { "ask" } else { "allow" })), ("updatedInput", new)]);
+            let mut output = Value::object([("hookEventName", Value::text("PreToolUse")), ("permissionDecision", Value::text(if asks { "ask" } else { "allow" })), ("updatedInput", new)]);
+            if let Some(note) = note {
+                output.set("additionalContext", Value::text(note));
+            }
             Value::object([("hookSpecificOutput", output)])
         }
     };
@@ -669,6 +682,7 @@ fn wrap(given: &Value, what: &Value, app: Provider, projects: &[(PathBuf, PathBu
         // "allow" would answer for the user, so where Claude asks them it keeps asking.
         let mut updated = what.clone();
         updated.set("command", Value::text(new));
+        away::waits_long(given, app, command, &mut updated);
         let mut output = Value::object([("hookEventName", Value::text("PreToolUse")), ("permissionDecision", Value::text(if asks { "ask" } else { "allow" }))]);
         if let Some(why) = ruled {
             output.set("permissionDecisionReason", Value::text(why));

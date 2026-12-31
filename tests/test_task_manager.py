@@ -356,11 +356,20 @@ class Manager(TaskCase):
         open_all("w1", said)
         self.task("done", "1", "Changed", cwd=slot, who="w1")
         as_agent("j")
-        self.task("judge", who="j")
+        self.assertIn("a sheet you made of several does not count", self.task("judge", who="j"))
         said = self.task("judge", "1", "yes", "--checked", "all of it", who="j", code=1)
         self.assertIn("You did not look", said)
+        self.assertIn("a sheet you made of several does not count", said)
         open_all("j", said)
         self.assertIn("weakest", self.task("judge", "1", "yes", "--checked", "all of it", who="j", code=1))
+        # What was accepted before is only needed to say that it fits there: a no is taken without it.
+        self.write("other.png", "accepted", self.repo.parent)
+        other = str(self.repo.parent / "other.png")
+        self.book(lambda book: book.update(standard=[[99, other]]))
+        self.assertIn(other, self.task("judge", "1", "yes", "--checked", "all of it", who="j", code=1))
+        before = json.dumps(self.one())
+        self.assertIn("Task 1: no", self.task("judge", "1", "no", "The edge is crooked", "--checked", "all of it", who="j"))
+        self.book(lambda book: book.update(standard=[], tasks=[json.loads(before)]))
         yes = ("judge", "1", "yes", "--checked", "all of it", "--worst", "The edge is a little rough, which nobody minds")
         self.assertIn("first yes", self.task(*yes, who="j"))
         as_agent("k")
@@ -440,6 +449,23 @@ class Manager(TaskCase):
         said = self.task(who="lead")
         for part in whole:
             self.assertIn(part, said)
+
+    def test_a_helper_never_takes_the_place_of_the_lead(self):
+        self.task("add", "Fix the door", who="lead")
+        self.task(who="lead")
+        helper = "thread:delegated-task:one"
+        for who, agent in (("lead", "sub"), (helper, "")):
+            self.env["AGENT_ID"] = agent
+            said = self.task(who=who)
+            self.assertIn("You are a helper", said)
+            self.assertNotIn("Fix the door", said)
+            self.assertEqual(self.book()["manager"], "lead")
+        self.env["AGENT_ID"] = ""
+        self.assertIn("THE MANAGER", self.task(who="lead"))
+        self.assertIn("Fix the door", self.task("show", "1", who=helper))
+        self.assertIn("THE MANAGER", self.task(who="another"))  # A new thread of the user's may take over.
+        self.book(lambda book: book.pop("manager"))
+        self.assertIn("THE MANAGER", self.task(who=helper))  # Nobody leads yet: it was started for that.
 
     def test_a_fresh_context_in_the_same_thread_is_still_the_manager(self):
         self.task("add", "Fix the door")

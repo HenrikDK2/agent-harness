@@ -23,27 +23,28 @@ use super::{Args, Result};
 use super::steps::{drawn, next_steps, overloaded, unfinished};
 use super::kept;
 use super::repair::improve;
-use super::read::{finished, tasks, same};
+use super::read::{finished, joined, tasks, same};
 use super::brief::brief;
 use super::wishes::labelled;
 use super::printed;
 use super::titles;
 use super::slim;
+use super::control::left;
 
 // ---------------------------------------------------------------- the manager's screen
 
 /// The lead's text, whole. A lead that still has it gets two lines.
 const HELP: &str = concat!(
     "Told to start or judge a task? Run only that. Otherwise YOU ARE THE MANAGER: turn the user's words into what agents can work with, and doubt every result. ",
-    "Read all you need for that, but never edit, build or test.\n\n",
+    "A scout looks up code and web. Never edit, build or test.\n\n",
     "Did the user write? First save it in their words, then run `agent task` again:\n",
-    "  new:  agent task add \"...\" \"...\" --as KIND     (one per result. KIND: agent task as)\n",
+    "  new:  agent task add \"...\" \"...\" --as KIND  (one per result. KIND: agent task as)\n",
     "  must not wait: add it alone, with --top\n",
     "  about a task, an answer, \"still wrong\":  agent task tell ID \"...\"\n",
     "  no longer wanted:  agent task drop ID \"...\"\n",
-    "  stop everything:  agent task pause \"...\"\n",
+    "  stop all running work:  agent task pause \"...\"   finish it, start no other:  add --finish\n",
     "  the end goal, or /goal:  agent task goal \"...\"   how they always want it:  agent task always \"...\"\n",
-    "  a picture only for the feel:  agent task feel PICTURE\n",
+    "  a picture for the feel:  agent task feel PICTURE\n",
     "  \"you are the manager\":  save nothing, just begin\n",
     "  \"open the editor\":  agent task open \"THEIR WORDS\" -- COMMAND\n",
     "  Words with $, quotes or backticks: agent task tell ID - <<'EOF'   or: agent task add - --as KIND <<'EOF'"
@@ -95,8 +96,19 @@ pub fn help(repo: &Repo, _args: &Args) -> Result<()> {
     Ok(())
 }
 
+/// Whether somebody else started this agent for a part of their work: a subagent of any app, or a thread of T3 below another.
+fn helps(caller: &crate::Caller, book: &Value, who: &str) -> bool {
+    let led = !matches!(book.str("manager"), "") && book.str("manager") != who;
+    !caller.var("AGENT_ID").is_empty() || led && who.starts_with(agent_base::DELEGATED)
+}
+
 pub fn manage(repo: &Repo, args: &Args) -> Result<()> {
     let caller = repo.caller;
+    if let Some(from) = crate::wrap::away::here(&repo.read()?) {
+        let id = from.text("task");
+        caller.say(format!("This machine does task {id} of another list, and nothing else. About it: agent task show {id}. Hand it in with done, stuck or ask."));
+        return Ok(());
+    }
     protect(repo)?;
     let known = usage::left(caller);
     let mut said = Vec::new();
@@ -137,6 +149,11 @@ pub fn manage(repo: &Repo, args: &Args) -> Result<()> {
             if own.is_some() && slot.is_none() {
                 said.push("\nYou did not start this task, but a helper of yours did? Then all of you share one ID. Say so once: agent task init --shared".into());
             }
+            return Ok(None);
+        }
+        // The shared rules send everyone here. A helper that became the lead would lock out the one the user talks to.
+        if helps(caller, book, &who) {
+            said.push("You are a helper, and no task here is yours. Do only what you were told, and leave this list alone.".into());
             return Ok(None);
         }
         lead = who.split(':').next().unwrap_or("").to_string();
@@ -180,11 +197,20 @@ pub fn manage(repo: &Repo, args: &Args) -> Result<()> {
         };
         let mut running = Vec::new();
         for task in tasks(book).iter().filter(|task| task.str("state") == "running") {
-            let how = if repo.finishing(task) { "in its last check".into() } else { format!("active {} ago", ago(last_sign(repo, task)?)) };
+            let how = if crate::wrap::away::is_away(task) {
+                format!("on another machine for {}", ago(task["away"].num("at")))
+            } else if repo.finishing(task) {
+                "in its last check".into()
+            } else {
+                format!("active {} ago", ago(last_sign(repo, task)?))
+            };
             running.push(format!("{} ({how})", task.text("id")));
         }
+        said.extend(crate::wrap::away::late(book));
+        let away = !crate::wrap::away::gone(book).is_empty();
         let states: Vec<String> = tasks(book).iter().filter(|task| !task.is("told")).map(|task| task.str("state").to_string()).collect();
         Ok(Some(Screen {
+            away,
             steps,
             running,
             states,
@@ -194,6 +220,7 @@ pub fn manage(repo: &Repo, args: &Args) -> Result<()> {
             always,
             again,
             paused: book.text("paused"),
+            finishing: book.is("finish").then(|| (book["finish"].text("words"), left(book))),
             unfinished: unfinished(book)?,
         }))
     })?;
@@ -209,7 +236,7 @@ pub fn manage(repo: &Repo, args: &Args) -> Result<()> {
     for line in said {
         caller.say(line);
     }
-    let Some(Screen { mut steps, running, states, put, any, goal, always, again, paused, unfinished }) = screen else { return Ok(()) };
+    let Some(Screen { away, mut steps, running, states, put, any, goal, always, again, paused, finishing, unfinished }) = screen else { return Ok(()) };
     caller.say(if again { HELP_AGAIN } else { HELP });
     if !again {
         caller.say(kept_rule(repo));
@@ -220,7 +247,9 @@ pub fn manage(repo: &Repo, args: &Args) -> Result<()> {
         steps.push(format!("The builder stopped in the middle, and was started again. It said:\n{cut_off}"));
     }
     let has = |state: &str| states.iter().any(|each| each == state);
-    if running.is_empty() && steps.is_empty() && (has("queued") || has("building")) {
+    if away && steps.is_empty() {
+        steps.push("Your one step: run `agent task wait` in the background, then end your turn.".into());
+    } else if running.is_empty() && steps.is_empty() && (has("queued") || has("building")) {
         steps.push("Nobody works now, but the builder does. Run this in the background, as it ends when there is something for you: agent task wait".into());
     }
     // No work stops because of it.
@@ -267,13 +296,22 @@ pub fn manage(repo: &Repo, args: &Args) -> Result<()> {
         } else {
             format!("PAUSED: {paused}\nStart no workers. Finish the steps below, then stop. They want to go on? agent task resume")
         });
+    } else if let Some((words, left)) = finishing {
+        let left = match left.len() {
+            0 => "none left".to_string(),
+            count => format!("{count} left: {}", joined(&left)),
+        };
+        caller.say(format!("ONLY FINISHING: {words} ({left}). Nothing else starts until the user says: agent task resume"));
     }
     if !put.is_empty() {
         caller.say(format!("The user was asked this already, so do not repeat it. All else goes on without the answer. When it comes: agent task tell ID \"ANSWER\"\n{}", put.join("\n")));
     }
     if !running.is_empty() {
-        if overloaded(repo.caller, running.len()) {
-            caller.say("The computer's memory is full, so no new workers now. Those that run finish sooner.");
+        if let Some(why) = overloaded(repo.caller, running.len()) {
+            // Once: that nothing new is offered says it from then on.
+            if !repo.change(|book| Ok(printed::had(repo.caller, book, why)))? {
+                caller.say(format!("{why}, so no new workers now. Those that run finish sooner."));
+            }
         }
         caller.say(format!(
             "Running: {}\n  One stopped without `done`, `stuck` or `ask`? Tell it to run one. Is it gone? agent task stuck ID \"WHY\" --ended",
@@ -296,6 +334,8 @@ pub fn manage(repo: &Repo, args: &Args) -> Result<()> {
 
 /// What the manager's screen shows of the list.
 struct Screen {
+    /// Whether tasks are on other machines.
+    away: bool,
     steps: Vec<String>,
     running: Vec<String>,
     /// Of all the user was not told about.
@@ -306,6 +346,8 @@ struct Screen {
     always: String,
     again: bool,
     paused: String,
+    /// The user's words for `pause --finish`, and the tasks still left of it.
+    finishing: Option<(String, Vec<i64>)>,
     unfinished: Option<String>,
 }
 
@@ -378,7 +420,7 @@ fn stay_awake(repo: &Repo, book: &Value) -> Option<String> {
     let mine = who.split(':').next().unwrap_or(""); // The app wakes a thread.
     let empty = json!({});
     let has = if book.is("awake") { &book["awake"] } else { &empty };
-    let idle = tasks(book).iter().all(finished) && !book.is("goal");
+    let idle = tasks(book).iter().all(finished) && !book.is("goal") || book.is("finish") && left(book).is_empty();
     if idle && has.is("id") {
         return Some(format!("All is done, so stop what wakes you: call the tool `delete_scheduled_task` with {}, then: agent task awake off", has.text("id")));
     }

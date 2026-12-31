@@ -1,4 +1,4 @@
-//! Pause, drop and resume.
+//! Pause, finishing first, drop and resume.
 
 use serde_json::{json, Value};
 use std::fs;
@@ -9,12 +9,13 @@ use super::builder::start_builder;
 use super::checks::{stop_orphan, stop_running};
 use super::copies::release;
 use super::landing::{landed, live_edits, unnamed};
-use super::repo::{find, find_mut, git_file, me, words_from, Fields, Repo};
+use super::repo::{event, find, find_mut, git_file, me, mends_main, words_from, Fields, Repo};
 use super::{stop, Args, Result};
 use super::read::{finished, joined, tasks, holds};
 use super::open::{pidfd, wait_for};
 use super::done::{landed_unseen, still_unsaved};
 use super::add::planned;
+use super::start::awaited;
 
 pub fn drop(repo: &Repo, args: &Args) -> Result<()> {
     let caller = repo.caller;
@@ -47,7 +48,15 @@ pub fn drop(repo: &Repo, args: &Args) -> Result<()> {
     for each in alone {
         stop_running(repo, each);
     }
+    let mut elsewhere = Vec::new();
     let (id, earlier, live, left) = repo.change(|book| {
+        for &each in [find(book, &args.id)?.id()].iter().chain(&parts) {
+            let task = find_mut(book, each)?;
+            if crate::wrap::away::is_away(task) {
+                elsewhere.push(crate::wrap::away::cannot_stop(task));
+                crate::wrap::away::forget(task);
+            }
+        }
         let task = find_mut(book, &args.id)?;
         if !task.is("landed") {
             task["landed"] = json!(landed(repo, task, None)?);
@@ -78,6 +87,9 @@ pub fn drop(repo: &Repo, args: &Args) -> Result<()> {
         caller.say(still_unsaved(repo, &live));
     }
     caller.say(format!("Dropped task {id}. If a worker had it, stop that worker."));
+    for line in &elsewhere {
+        caller.say(line);
+    }
     if !parts.is_empty() {
         caller.say(format!("Dropped its parts too: {}. Stop their workers as well.", joined(&parts)));
     }
@@ -113,10 +125,74 @@ fn only_for(book: &Value, whole: i64) -> Result<Vec<i64>> {
     Ok(gone.split_off(1))
 }
 
-pub fn pause(repo: &Repo, args: &Args) -> Result<()> {
+/// Under `pause --finish` only what was begun goes on, with the parts it needs and the repair of main.
+pub(crate) fn not_begun(book: &Value, task: &Value) -> bool {
+    fn held(book: &Value, id: i64) -> bool {
+        holds(&book["finish"], "tasks", id) || tasks(book).iter().any(|each| !finished(each) && holds(each, "needs", id) && held(book, each.id()))
+    }
+    book.is("finish") && !held(book, task.id()) && !mends_main(book, task)
+}
+
+/// What still has to come to its end before all that `--finish` holds for is done.
+pub(crate) fn left(book: &Value) -> Vec<i64> {
+    let mut left: Vec<i64> = tasks(book).iter().filter(|task| !finished(task) && task.str("state") != "held" && !not_begun(book, task)).map(|task| task.id()).collect();
+    left.sort_unstable(); // The list's order changes as tasks are put first.
+    left
+}
+
+/// `pause --finish`: nothing is stopped. The list notes what was begun, and nothing else starts.
+fn finish_first(repo: &Repo, args: &Args) -> Result<()> {
     let caller = repo.caller;
+    let words = words_from(caller, args.text())?;
+    let (lifted, left) = repo.change(|book| {
+        if book.str("paused").contains("init --main") {
+            return stop(format!("Nothing starts already. It waits for this: {}", book.str("paused")));
+        }
+        let mut held = book["finish"]["tasks"].as_array().cloned().unwrap_or_default();
+        let mut add = |id: i64| {
+            if !held.contains(&id.into()) {
+                held.push(id.into());
+            }
+        };
+        for id in &args.ids {
+            add(find(book, id)?.id());
+        }
+        let lifted = book.is("paused");
+        if !book.is("finish") {
+            for task in tasks(book) {
+                // One that was sent back, went silent or was paused is begun too: its work is there and nobody is at it.
+                if matches!(task.str("state"), "running" | "queued" | "building" | "judging" | "asking") || task.str("state") == "open" && (!task.list("tries").is_empty() || awaited(repo, task)) {
+                    add(task.id());
+                }
+            }
+        }
+        let first = if book.is("finish") { book["finish"]["words"].clone() } else { words.as_str().into() };
+        book["finish"] = json!({"words": first, "tasks": held});
+        book["paused"] = "".into();
+        book["stopped"] = json!([]);
+        event(book, "finish", json!({"words": words}));
+        Ok((lifted, left(book)))
+    })?;
+    if lifted {
+        let _ = fs::remove_file(repo.slots.join("paused"));
+        start_builder(repo)?;
+    }
+    let lifted = if lifted { "The full pause is lifted. " } else { "" };
+    let these = if left.is_empty() { "Nothing begun is left".to_string() } else { format!("Only what was begun goes on, to its end: {}", joined(&left)) };
+    caller.say(format!("{lifted}{these}. Nothing was stopped, and nothing else starts. All again, on the user's word: agent task resume\nNow run: agent task"));
+    Ok(())
+}
+
+pub fn pause(repo: &Repo, args: &Args) -> Result<()> {
+    if args.finish {
+        return finish_first(repo, args);
+    }
+    let caller = repo.caller;
+    if !args.ids.is_empty() {
+        return stop("Task IDs go only with --finish: agent task pause \"THEIR WORDS\" --finish ID");
+    }
     let words = words_from(caller, args.text());
-    let (keys, spare) = repo.change(|book| {
+    let (keys, spare, working) = repo.change(|book| {
         if book.str("paused").contains("init --main") {
             return stop(format!("Nothing starts already. It waits for this: {}", book.str("paused")));
         }
@@ -124,12 +200,13 @@ pub fn pause(repo: &Repo, args: &Args) -> Result<()> {
         let running: Vec<&Value> = tasks(book).iter().filter(|task| task.str("state") == "running").collect();
         // The guard ends these at their next step.
         let stopped: Vec<Value> = running.iter().filter_map(|task| task.list("tries").last()).map(|last| last["who"].clone()).collect();
+        let working = !stopped.is_empty();
         let mut keys: Vec<i64> = tasks(book).iter().filter(|task| matches!(task.str("state"), "queued" | "building")).map(|task| task.id()).collect();
         keys.extend(running.iter().map(|task| task.id()));
         let mut spare: Vec<String> = book.get("manager").and_then(Value::as_str).map(str::to_string).into_iter().collect();
         spare.push(me(caller, book));
         book["stopped"] = stopped.into();
-        Ok((keys, spare))
+        Ok((keys, spare, working))
     })?;
     fs::create_dir_all(&repo.slots)?;
     fs::File::options().create(true).append(true).open(repo.slots.join("paused"))?; // The hooks look for this before they look at anything else.
@@ -141,6 +218,7 @@ pub fn pause(repo: &Repo, args: &Args) -> Result<()> {
             stop_orphan(&note);
         }
     }
+    let mut elsewhere = Vec::new();
     repo.change(|book| {
         let running: Vec<i64> = tasks(book).iter().filter(|task| task.str("state") == "running").map(|task| task.id()).collect();
         for id in running {
@@ -155,6 +233,10 @@ pub fn pause(repo: &Repo, args: &Args) -> Result<()> {
                 }
             }
             release(repo, task)?;
+            if crate::wrap::away::is_away(task) {
+                elsewhere.push(crate::wrap::away::cannot_stop(task));
+                crate::wrap::away::forget(task);
+            }
             if let Some(last) = task.list_mut("tries").last_mut() {
                 last["ended"] = "paused".into();
             }
@@ -164,6 +246,12 @@ pub fn pause(repo: &Repo, args: &Args) -> Result<()> {
         Ok(())
     })?;
     caller.say("Paused. The builder, the proofs and the commands of workers are stopped, and nothing new starts. Their tasks are open again with all work kept. A worker ends at its next step, where its app runs the guard. Later: agent task resume");
+    for line in &elsewhere {
+        caller.say(line);
+    }
+    if working {
+        caller.say("Meant to let them finish? agent task pause \"WORDS\" --finish");
+    }
     Ok(())
 }
 
@@ -204,19 +292,22 @@ pub fn stop_rooms(repo: &Repo, spare: &[String]) -> Result<()> {
 }
 
 pub fn resume(repo: &Repo, args: &Args) -> Result<()> {
-    repo.change(|book| {
+    let finishing = repo.change(|book| {
         if book.str("paused").contains("init --main") {
             return stop(format!("First: {}", book.str("paused")));
         }
+        let finishing = book.is("finish");
         book["paused"] = "".into();
         book["stopped"] = json!([]);
         if let Some(book) = book.as_object_mut() {
             book.shift_remove("wrapup");
+            book.shift_remove("finish");
         }
-        Ok(())
+        Ok(finishing)
     })?;
     let _ = fs::remove_file(repo.slots.join("paused"));
     start_builder(repo)?;
-    repo.caller.say("Resumed. Now run: agent task");
+    let too = if finishing { " The order to only finish is over too." } else { "" };
+    repo.caller.say(format!("Resumed: all open tasks are offered again.{too} Now run: agent task"));
     Ok(())
 }

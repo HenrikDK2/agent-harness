@@ -62,7 +62,7 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Config {
-        Config { check: String::new(), quick: String::new(), daily: String::new(), workers: 4, timeout_minutes: 30, direct: Vec::new(), seen: Vec::new(), queue: false, cache_gb: 10, main: String::new() }
+        Config { check: String::new(), quick: String::new(), daily: String::new(), workers: 4, timeout_minutes: 30, direct: Vec::new(), seen: Vec::new(), queue: false, cache_gb: -1, main: String::new() }
     }
 }
 

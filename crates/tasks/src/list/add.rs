@@ -7,7 +7,7 @@ use super::real::{given, not_to_match, wants_real, WANT_PHOTO};
 use super::repo::{event, find, find_mut, first_in_line, new_task, now, repairing, research_first, short, waits_among, with_before, words_from, Fields, Repo};
 use super::setup::{init, protect};
 use super::outline::Outlines;
-use super::workflows::{flow, kind, kinds, lacking, menu, thin};
+use super::workflows::{flow, kind, kinds, lacking, menu, path, thin};
 use super::{stop, Args, Result};
 use super::steps::either;
 use super::read::{finished, joined, tasks, same, holds};
@@ -32,7 +32,7 @@ pub fn add(repo: &Repo, args: &Args) -> Result<()> {
         return stop("Each task needs a brief of its own. Add them without --brief, and then: agent task brief ID");
     }
     let detail = match written {
-        Some(words) => in_depth(repo, words)?,
+        Some(words) => in_depth(repo, work, words)?,
         None => String::new(),
     };
     if !repo.known.get() {
@@ -159,7 +159,11 @@ pub fn add(repo: &Repo, args: &Args) -> Result<()> {
     .map(|(added, task, part)| {
         caller.say(format!("Added task {}. Now run: agent task", joined(&added)));
         if thin(&task) {
-            caller.say("No start without a brief from a look at the project, lines Goal: Parts: Now: Good: Keep: (a refusal says what each needs; call a guess a guess): agent task brief ID - <<'EOF'");
+            let path = if path(&kind(&task)).is_some() { " Path:" } else { "" };
+            caller.say(format!("No start without a brief from a look at the project, lines Goal: Parts: Now: Good: Keep:{path} (a refusal says what each needs; call a guess a guess): agent task brief ID - <<'EOF'"));
+        }
+        if !part && !task.is("planned_by") && path(&kind(&task)).is_some() {
+            caller.say(format!("Is it about the whole program, or several systems? Then a plan first looks at all of them, also those nobody named: agent task as plan {}", task.id()));
         }
         if !part && wishes.len() == 1 && flow(&task).look != "none" && flow(&task).result != "words" {
             caller.say(
@@ -183,14 +187,14 @@ fn word(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
-fn in_depth(repo: &Repo, words: &str) -> Result<String> {
+fn in_depth(repo: &Repo, kind: &str, words: &str) -> Result<String> {
     let words = words_from(repo.caller, words)?;
     let length = words.chars().count();
     if length > MOST_BRIEF {
         return stop(format!("Nothing saved. This brief has {length} characters, and nobody follows more than {MOST_BRIEF}. Split the task, or say less."));
     }
     let root = repo.checkout().unwrap_or_else(|| repo.here.clone());
-    let gaps = lacking(&words, &|name| name.chars().count() > 1 && name.chars().any(word) && root.join(name).exists());
+    let gaps = lacking(&words, kind, &|name| name.chars().count() > 1 && name.chars().any(word) && root.join(name).exists());
     if !gaps.is_empty() {
         return stop(format!(
             "Nothing saved. Missing, or too short to help anyone, each on a line that begins with its name:\n  {}\nSo simple that there is no more to say? Then it is `small`: agent task as small ID",
@@ -209,10 +213,10 @@ pub(crate) fn planned(repo: &Repo, book: &Value, task: &Value) -> bool {
 
 /// What the manager adds to the user's words, for the worker and the judge. The words themselves stay as they are.
 pub fn deepen(repo: &Repo, args: &Args) -> Result<()> {
-    let words = in_depth(repo, args.text())?;
     let mut inside = false;
     let book = repo.read()?;
     let task = find(&book, &args.id)?;
+    let words = in_depth(repo, &kind(task), args.text())?;
     if !task.is("apart") && !task.is("inside") && !finished(task) {
         let texts: Vec<&str> = task.strs("words").into_iter().chain([words.as_str()]).collect();
         inside = seen_again(repo, &kind(task), &texts, "Nothing saved.")?;
@@ -486,6 +490,7 @@ pub fn tell(repo: &Repo, args: &Args) -> Result<()> {
             task["question"] = "".into();
             task["finished"] = done;
             task["sent"] = 0.into();
+            task["first"] = now().into();
         }
         let looked = flow(&task).look != "none";
         *find_mut(book, id)? = task;
@@ -505,7 +510,11 @@ pub fn tell(repo: &Repo, args: &Args) -> Result<()> {
         }
         Ok((id, was, looked))
     })?;
-    let next = if was == "running" {
+    let away = find(&repo.read()?, id).ok().filter(|task| crate::wrap::away::is_away(task)).map(crate::wrap::away::place);
+    let away = away.map(|place| format!(". Its worker is on another machine and does not see this by itself: say the same words in {place}."));
+    let next = if let Some(away) = &away {
+        away.as_str()
+    } else if was == "running" {
         ". Its worker is running: send them the same words now, and that all earlier ones still count."
     } else {
         " and is first in line. Now run: agent task"

@@ -318,7 +318,9 @@ pub fn check(repo: &Repo, task: &Value, files: &[String], cwd: &Path, base: &str
         code_main != 0 && code_main != TIMED_OUT && blamed.iter().any(|line| elsewhere(line)) && (none_shared() || own() && blamed.iter().any(|line| untouched(line)))
     };
     // What main's earlier runs already tell is not run again, and only the files they did not see are.
-    let same_check = !repair && config.check == repo.config().check;
+    // A repair may have to change the check itself, and then main's earlier runs say nothing of it. One that did not is
+    // held against them like any work: they count only where neither its files nor the check changed since.
+    let same_check = config.check == repo.config().check && (!repair || checking_files(repo, files)?.is_empty());
     let earlier = if same_check && named && !crashed && code != TIMED_OUT && !CANNOT_RUN.contains(&code) { measured(repo, files, base)? } else { None };
     let mut told = None;
     if let Some(before) = earlier {

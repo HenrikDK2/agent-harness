@@ -173,6 +173,23 @@ class BrokenOffTests(TaskCase):
         self.assertIn("a.txt:1:bug", self.hand(2, 1, a="bug\n"))
         self.assertEqual(self.ran.read_text(), "a.txt\n")
 
+    def test_a_repair_that_left_the_check_alone_does_not_run_main_again(self):
+        self.measured()
+        self.hand(1, 1, a="bug\n")
+        self.book(lambda book: book["tasks"][1].update(fault="main fails"))
+        self.assertIn("a.txt:1:bug", self.hand(2, 1, a="bug\n"))  # Its own fault is still its own.
+        self.assertEqual(self.ran.read_text(), "a.txt\n")
+
+    def test_a_repair_of_the_check_runs_main_by_its_new_check(self):
+        self.measured()
+        self.hand(1, 1, a="bug\n")
+        self.book(lambda book: book["tasks"][1].update(fault="main fails"))
+        slot = self.begin(2, "w2")
+        self.write("a.txt", "bug\n", slot)
+        self.write("check.sh", (slot / "check.sh").read_text() + "# looks again\n", slot)
+        self.task("done", "2", "x", cwd=slot, who="w2", code=1)
+        self.assertEqual(self.ran.read_text(), "a.txt\na.txt check.sh\n")
+
     def test_main_is_run_only_for_what_it_has_not_told(self):
         self.measured()
         self.hand(1, 1, a="bug\n")
@@ -226,6 +243,25 @@ class BrokenOffTests(TaskCase):
         listed = words.split("All of them: ")[1].split()[0]
         with open(listed) as file:
             self.assertIn("warning: b.txt is long", file.read())
+
+    def test_the_repair_of_main_goes_alone_tells_main_as_it_is_and_a_part_counts(self):
+        self.task("add", "Change a", "Change b")
+        self.book(lambda book: book["events"].append({"at": time.time(), "kind": "main fails", "text": "a.txt is wrong"}))
+        said = self.task()
+        self.assertIn("task start 3", said)
+        self.assertNotIn("task start 1", said)
+        self.assertIn("2 more come once the repair of main has its worker.", said)
+        self.assertIn("First: a.txt is wrong", self.one(3)["words"][0])
+        # Main was looked at again since: the task that nobody has says all of it.
+        self.write(".git/agent/known.json", json.dumps({"problems": {key: [1, {}, [f"error: {key}"], ""] for key in ("one", "two")}}))
+        self.task()
+        self.assertIn("2 problems. All of them: ", self.one(3)["words"][0])
+        slot = self.begin(3, "w3")
+        self.assertIn("task start 1", self.task())
+        self.write("a.txt", "fixed\n", slot)
+        self.task("done", "3", "Repaired one", cwd=slot, who="w3")
+        self.until(lambda: self.one(3)["state"] == "judging")
+        self.assertIn("a part counts", self.task("judge", who="j1"))
 
     def test_a_repair_in_part_is_no_failure(self):
         failing = lambda: self.book(lambda book: book["events"].append({"at": time.time(), "kind": "main fails", "text": "a.txt is wrong"}))

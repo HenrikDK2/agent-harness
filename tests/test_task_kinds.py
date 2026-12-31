@@ -57,7 +57,7 @@ class Kinds(TaskCase):
 
     def test_a_short_wish_starts_only_when_the_lead_went_deeper(self):
         wish, deeper = "Improve build time, and test time", BRIEF + ". Most of it is linking"
-        self.assertIn("Goal: Parts: Now: Good: Keep:", self.task("add", wish, "--as", "speed", brief=False))
+        self.assertIn("Goal: Parts: Now: Good: Keep: Path:", self.task("add", wish, "--as", "speed", brief=False))
         self.assertIn("Go deeper into these", said := self.task())
         self.assertIn("everything it covers", said)
         self.assertIn("everything it covers", self.task("brief", "1", "Goal: x", code=1))  # The refusal explains them.
@@ -71,6 +71,40 @@ class Kinds(TaskCase):
         said = self.task("start", "1", who="w1")
         self.assertLess(said.index(wish), said.index("Most of it is linking"))
         self.assertEqual(self.one()["words"], [wish])
+
+    LOCAL = "\nPath: the culling in a.txt takes 2 ms, and the shadows in a.txt take 3 ms of each frame"
+    WHOLE = "\nPath: the world is opened, unknown -> all of it is built in a.txt, 900 ms -> sent whole in b.txt, 40 ms -> drawn, 9 ms. There but unused: c.txt builds only what is near"
+
+    def test_speed_work_starts_from_the_whole_way(self):
+        parts = BRIEF[:BRIEF.index("\nPath:")]
+        self.task("add", "Optimize the engine", "--as", "speed", brief=False)
+        self.assertIn("Path (only for speed)", self.task())
+        self.assertIn("agent task as plan 2", self.task("add", "Draw faster", "--as", "speed", "--new", brief=False))
+        self.task("drop", "2", "Not wanted", who="lead")
+        short = "\nPath: built in a.txt, 900 ms -> drawn in b.txt, 9 ms"
+        costless = self.WHOLE.replace(", unknown", "")
+        nowhere = self.WHOLE.replace("a.txt", "x.txt").replace("b.txt", "y.txt").replace("c.txt", "z.txt")
+        for part in ("", self.LOCAL, short, costless, nowhere, "\nPath: only the culling in a.txt, because it looks slow to everyone here"):
+            said = self.task("brief", "1", parts + part, code=1)
+            self.assertIn("from what causes the work", said, part)
+            self.assertNotIn("Goal:", said)
+        for part in ("\nPath: only the culling in a.txt, because it takes 8 of the 9 ms of a frame", self.WHOLE):
+            self.task("brief", "1", parts + part)
+        self.assertIn("must it be done, and all of it", self.task("start", "1", who="w1"))
+        # Other work needs no path, and nobody is told of one.
+        self.task("add", "Make c", "--as", "feature", brief=False)
+        self.assertNotIn("Path", self.task())
+        self.task("brief", "3", parts)
+
+    def test_a_plan_for_speed_shows_the_whole_way(self):
+        self.task("add", "Optimize the whole engine", "--as", "plan")
+        slot = self.begin()
+        self.assertIn("List every system the project has", self.task(cwd=slot, who="w1"))
+        self.assertNotIn("as plan", self.task("add", "Cull faster", "--as", "speed", cwd=slot, who="w1", brief=False))
+        said = self.task("done", "1", "Culling first, then shadows." + self.LOCAL, cwd=slot, who="w1", code=1)
+        self.assertIn("from what causes the work", said)
+        self.task("done", "1", "Build only what is near." + self.WHOLE, cwd=slot, who="w1")
+        self.assertIn("is a system of the project missing", self.task("judge", who="j"))
 
     def test_the_judge_holds_the_work_against_the_brief_too(self):
         self.task("add", "Make it good")
@@ -476,7 +510,7 @@ class Kinds(TaskCase):
         self.task("add", "Rename a word", "--as", "small")
         self.task("add", "It crashes on start", "--as", "fix", "--brief", BRIEF)
         first = self.task("start", "1", who="w1")
-        self.assertIn("Research online first how the best do it today", first)  # Only the worker knows from the words.
+        self.assertIn("Let a scout look online first how the best do it today", first)  # Only the worker knows from the words.
         self.assertNotIn('agent task ask 1 "FINDING"', first)
         self.task("drop", "1", "enough")  # There are only so many places.
         for key, who in ((2, "w2"), (3, "w3")):

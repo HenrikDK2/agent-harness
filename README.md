@@ -23,7 +23,9 @@ In T3 Code, the first `agent task` adds a second Claude entry to T3's settings, 
 2. Once, run `agent task init` in the project and commit `.agent.toml`: a cloud clone has only what is committed.
 3. Tell the agent: "Run `agent task` and do what it prints. I want ..."
 
-On such a machine nothing caps the workers: not `workers`, its memory or its load.
+On such a machine nothing caps the workers: not `workers`, its memory or its load. Commands run without a question each, except in plan mode and where your own rules ask.
+
+In a Claude cloud session each worker gets a machine of its own. A task goes there and back over branches `claude/agent-task-...` on origin, which are deleted once it is done. Its words, your settings and its pictures are encrypted there; the code and commit messages are as public as the project. In the clouds of Codex and Google, workers share the lead's machine.
 
 Where the app runs hooks, a helper that is not sent to `agent task` is refused. Where it runs none, only the words of the rules hold the agent to it.
 

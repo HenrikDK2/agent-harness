@@ -6,3 +6,7 @@ publish = false
 
 [dependencies]
 libc.workspace = true
+
+[features]
+# Only the build that the tests run.
+for-tests = []

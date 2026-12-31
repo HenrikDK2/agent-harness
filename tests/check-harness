@@ -14,11 +14,7 @@ for f in cloud-setup.sh tests/build tests/check-harness; do
 done
 echo "ok: shell syntax"
 
-# 2. Core CLI & harness unit tests
-tests/parallel.py
-echo "ok: unit tests"
-
-# 3. Minimal layout, skills, AGENTS.md char cap, cap parity, and no hardcoded model names
+# 2. What takes a second, before the tests that take minutes: minimal layout, skills, AGENTS.md char cap, cap parity, and no hardcoded model names
 python3 - <<'PY'
 import pathlib, re, subprocess, sys, tempfile
 
@@ -30,7 +26,7 @@ if bin_entries != ["agent"]:
     errors.append(f"bin/ must contain only ['agent'], got: {bin_entries}")
 
 crates = sorted(p.name for p in (root / "crates").iterdir())
-if crates != ["agent", "base", "client", "compare", "lookup", "tasks", "walls"]:
+if crates != ["agent", "base", "client", "compare", "layout", "lookup", "tasks", "walls"]:
     errors.append(f"crates/ must contain only the parts of the program, got: {crates}")
 
 agents_md = root / "AGENTS.md"
@@ -66,3 +62,7 @@ if errors:
     sys.exit(1)
 print(f"ok: AGENTS.md ({len(text)} chars), layout, cap parity, no hardcoded model names")
 PY
+
+# 3. Core CLI & harness unit tests
+tests/parallel.py
+echo "ok: unit tests"

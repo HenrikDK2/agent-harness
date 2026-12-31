@@ -19,26 +19,34 @@ class Web(unittest.TestCase):
     setUp, write, guard, later = Each.setUp, Each.write, Each.guard, Each.later
     TOOLS = {"Claude": ("WebSearch", {"query": "q"}), "Codex": ("webrun", {"search_query": [{"q": "a"}, {"q": "b"}], "response_length": "short"}), "Google": ("search_web", {"query": "q"})}
 
-    def searches(self, app, times, tool=None, **more):
-        name, given = self.TOOLS[app]
+    PAGES = {"Claude": ("WebFetch", {"url": "https://a.b/c", "prompt": "p"}), "Codex": ("webrun", {"open": [{"ref_id": "https://a.b/c"}], "response_length": "short"}), "Google": ("read_url_content", {"Url": "https://a.b/c"})}
+
+    def searches(self, app, times, tool=None, tools=None, **more):
+        name, given = (tools or self.TOOLS)[app]
         out = []
         for _ in range(times):
             self.later()
             out.append("scout" in self.guard(app, tool or name, given, **more))
         return out
 
-    def test_a_search_is_a_round_of_looking(self):
+    def test_only_a_scout_searches(self):
+        for app in PROVIDERS:
+            with self.subTest(app=app):
+                self.assertEqual(self.searches(app, 3), [True] * 3)
+
+    def test_to_open_a_page_is_a_round_of_looking(self):
         for app in PROVIDERS:
             with self.subTest(app=app):
                 for note in (self.home / "cache").rglob("looks/*"):
                     note.unlink()
-                self.assertEqual(self.searches(app, 7), [False] * 6 + [True])
+                self.assertEqual(self.searches(app, 7, tools=self.PAGES), [False] * 6 + [True])
 
     def test_each_name_of_codex_and_who_may_search(self):
         for tool in ("web__run", "web.run"):
             for note in (self.home / "cache").rglob("looks/*"):
                 note.unlink()
-            self.assertEqual(self.searches("Codex", 7, tool=tool), [False] * 6 + [True])
+            self.assertEqual(self.searches("Codex", 2, tool=tool), [True] * 2)
+            self.assertEqual(self.searches("Codex", 7, tool=tool, tools=self.PAGES), [False] * 6 + [True])
         self.assertEqual(self.searches("Codex", 9, agent="scout"), [False] * 9)
         self.assertEqual(self.searches("Codex", 9, agent="worker"), [False] * 9)
 

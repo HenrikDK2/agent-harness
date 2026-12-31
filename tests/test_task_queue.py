@@ -3,6 +3,7 @@
 import fcntl
 import json
 import os
+from pathlib import Path
 import shutil
 import signal
 import subprocess
@@ -45,7 +46,7 @@ class QueueTests(TaskCase):
         """All that waited is built, and the builder has ended: it writes a state first, and cleans up after it."""
         self.until(lambda: not {"queued", "building"}.intersection(self.states().values()) and self.free())
 
-    def hand_in(self, **files):
+    def hand_in(self, held=lambda: None, **files):
         """One task per file, handed in while the builder is held back, so that they wait together."""
         self.task("add", *(f"Change file {name}" for name in files))
         first = len(self.book()["tasks"]) - len(files) + 1
@@ -55,6 +56,7 @@ class QueueTests(TaskCase):
                 slot = self.begin(key, f"w{key}")
                 self.write(f"{name}.txt", text, slot)
                 self.assertIn("is handed in", self.task("done", str(key), f"Change {name}", cwd=slot, who=f"w{key}"))
+            held()
 
     def kill_builder(self):
         notes = lambda: [text for note in (self.repo / ".git/agent/logs").glob("running-*") if len((text := note.read_text()).splitlines()) == 2]
@@ -73,6 +75,31 @@ class QueueTests(TaskCase):
         self.assertEqual((self.repo / "d.txt").read_text(), "x\n")
         self.assertEqual(self.git("status", "--porcelain"), "")
         self.assertEqual(self.git("branch", "--list", "agent-work/*"), "")
+
+    def test_the_repair_of_main_is_checked_before_all_that_waits(self):
+        self.hand_in(a="x\n", b="x\n", c="x\n", held=lambda: self.book(lambda book: book["tasks"][2].update(fault="main fails")))
+        self.task()
+        self.built()
+        self.assertEqual(self.runs.read_text().splitlines(), ["c.txt", "a.txt b.txt"])
+
+    def test_a_builder_started_by_an_older_file_makes_place_for_the_installed_one(self):
+        installed = Path(self.tmp.name) / ".config/agent-harness/bin/agent"
+        installed.parent.mkdir(parents=True)
+        shutil.copy(AGENT, installed)
+        by = Path(self.tmp.name) / "by"
+        # The check notes which program the builder above it is.
+        look = f"""p=$$
+while [ $p -gt 1 ]; do
+    case $(tr '\\0' ' ' </proc/$p/cmdline) in *"__alone build"*) readlink /proc/$p/exe >>{by}; break;; esac
+    p=$(awk '/^PPid/ {{print $2}}' /proc/$p/status)
+done
+"""
+        self.write("check.sh", look + (self.repo / "check.sh").read_text())
+        self.git("commit", "-qam", "check says who builds")
+        self.hand_in(a="x\n")
+        self.task()
+        self.built()
+        self.assertEqual(by.read_text().splitlines(), [str(installed)])
 
     def test_a_broken_one_goes_back_and_the_others_land(self):
         self.hand_in(a="x\n", b="bug\n", c="x\n")

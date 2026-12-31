@@ -2,6 +2,7 @@
 
 use crate::client::{self};
 use crate::sys;
+use agent_base::tmp;
 use std::ffi::{CString, OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -9,15 +10,15 @@ use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use super::left;
 use super::mounts::failed;
-use super::places::{own_caches, path_of, slots, words_of};
+use super::places::{own_caches, own_upper, path_of, slots, temporary_of, words_of};
 use super::processes::{kill_below, stat};
 use super::supervisor::{Room, own_door, register};
-use super::walls::{Screen, cover, no_screen, or_refuse, seal, walls};
+use super::walls::{Screen, cover, no_screen, or_refuse, remove_own, seal, tell_lost, walls};
 use super::watch::Watched;
 
 pub(super) fn exit_code(status: libc::c_int) -> i32 {
@@ -54,6 +55,8 @@ struct Asked<'a> {
     agent: &'a str,
     command: &'a [u8],
     shell: (OsString, OsString),
+    /// Where what it writes to the user's settings stays. Nothing: its writes arrive (`guard::settings_go`).
+    own: Option<PathBuf>,
 }
 
 /// The shell that wrote the command, when it is one that can run it here, and its `$0`.
@@ -66,6 +69,15 @@ fn shell() -> (OsString, OsString) {
         }
     }
     ("bash".into(), "bash".into())
+}
+
+/// A worker's temporary files go into a folder of its copy, which is emptied with its task. All else of this project,
+/// such as a lead's or a judge's, goes into one whose old entries are removed.
+fn own_temporary(slots: &Path) {
+    let folder = temporary_of(slots, &std::env::current_dir().unwrap_or_default());
+    if tmp::make(&folder) {
+        std::env::set_var("TMPDIR", folder);
+    }
 }
 
 /// The process between `run` and the shell. It dies with `run`, and all below it with itself.
@@ -82,7 +94,7 @@ fn keep(asked: &Asked, outside: i32, walls: bool, covered: bool, screen: &Screen
     }
     if walls {
         if !covered {
-            or_refuse(cover(asked.gitdir, asked.agent, screen));
+            or_refuse(cover(asked.gitdir, asked.agent, screen, asked.own.as_deref()));
         }
         or_refuse(seal());
     }
@@ -98,6 +110,7 @@ fn keep(asked: &Asked, outside: i32, walls: bool, covered: bool, screen: &Screen
     paths.push(own_caches().join("agent-harness"));
     std::env::set_var("AGENT_ROOM", door);
     std::env::set_var("AGENT_ROOM_PATHS", paths);
+    own_temporary(slots);
     // The names that the app's shell has (file 3), then the command, then the folder where it ended. That goes through a
     // pipe of this process, so that nothing the command leaves running holds the app's end of it (file 4).
     let script = "[ -n \"$BASH_VERSION\" ] && shopt -s expand_aliases; . /dev/fd/3 2>/dev/null; exec 3<&-; eval \"set --; $1\" 4>&-\n\
@@ -157,7 +170,7 @@ fn run(args: &[Vec<u8>]) -> i32 {
     }
     // Nothing that this process starts holds the app's end of file 4.
     unsafe { libc::fcntl(4, libc::F_SETFD, libc::FD_CLOEXEC) };
-    let asked = Asked { gitdir, agent: &String::from_utf8_lossy(agent), command, shell: shell() };
+    let mut asked = Asked { gitdir, agent: &String::from_utf8_lossy(agent), command, shell: shell(), own: None };
     let blocked = mask(libc::SIG_BLOCK);
     let signals = unsafe { libc::signalfd(-1, &blocked, libc::SFD_CLOEXEC) };
     if signals < 0 {
@@ -185,6 +198,11 @@ fn run(args: &[Vec<u8>]) -> i32 {
 
     let slots = slots(gitdir, &own_caches());
     let watched = Watched::new(pid, gitdir, slots.clone());
+    let here = std::env::current_dir().unwrap_or_default();
+    if walls && crate::guard::settings_go(gitdir, &slots, asked.agent, &here) {
+        // The temporary folders are made first: its parts go in there.
+        asked.own = tmp::make(&temporary_of(&slots, &here)).then(|| own_upper(&slots, pid));
+    }
     // Without walls the daemon may stand outside what shuts the caller in, so the room serves and watches its command itself.
     let daemon = walls.then(client::reach).flatten().and_then(|stream| register(&watched, gitdir, stream));
     let inside = daemon.is_some();
@@ -205,7 +223,7 @@ fn run(args: &[Vec<u8>]) -> i32 {
     if inside {
         unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) };
         if walls {
-            or_refuse(cover(gitdir, asked.agent, &screen));
+            or_refuse(cover(gitdir, asked.agent, &screen, asked.own.as_deref()));
         }
     }
     let door = room.door.as_ref().map_or_else(|| OsString::from("daemon"), |(_, path)| path.into());
@@ -232,11 +250,18 @@ fn run(args: &[Vec<u8>]) -> i32 {
     }
     let code = room.wait(&signals, gitdir);
     // The keeper has ended, so what it said is all there. Nothing else holds the other end.
+    let mut said = String::new();
+    unsafe { libc::fcntl(leaves.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) };
+    let _ = leaves.read_to_string(&mut said);
     if let Some(logs) = &room.logs {
-        let mut said = String::new();
-        unsafe { libc::fcntl(leaves.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) };
-        let _ = leaves.read_to_string(&mut said);
         left::keep(logs.as_raw_fd(), &said);
+    }
+    if let Some(own) = &asked.own {
+        tell_lost(own, asked.command);
+    }
+    // What still runs there sees these mounts: then it stays, and goes with the task.
+    if let Some(own) = asked.own.as_deref().filter(|_| said.is_empty()) {
+        remove_own(own);
     }
     code
 }
@@ -251,7 +276,11 @@ fn only(args: &[Vec<u8>]) -> i32 {
     let walls = walls();
     let screen = no_screen();
     if walls {
-        or_refuse(cover(&gitdir, "", &screen).and_then(|()| seal()));
+        // No proof or check is the lead. Who waits for it removes what it wrote (`forget`).
+        let slots = slots(&gitdir, &own_caches());
+        let here = std::env::current_dir().unwrap_or_default();
+        let own = tmp::make(&temporary_of(&slots, &here)).then(|| own_upper(&slots, std::process::id() as i32));
+        or_refuse(cover(&gitdir, "", &screen, own.as_deref()).and_then(|()| seal()));
     }
     // Or the tests of a project that uses the harness take these for theirs.
     for name in ["AGENT_ID", "AGENT_ROOM_PID", "AGENT_ROOM_PATHS"] {
@@ -267,6 +296,13 @@ fn only(args: &[Vec<u8>]) -> i32 {
     let why = Command::new("/bin/sh").arg0("sh").arg("-c").arg(OsStr::from_bytes(command)).exec();
     eprintln!("agent: sh: {why}");
     127
+}
+
+/// What the proof or check that ran as `pid` wrote to the user's settings goes, now that it has ended.
+pub fn forget(pid: i32) {
+    for folder in fs::read_dir(tmp::folder()).into_iter().flatten().flatten() {
+        remove_own(&folder.path().join(format!(".own-{pid}")));
+    }
 }
 
 pub fn main(args: &[Vec<u8>]) -> i32 {

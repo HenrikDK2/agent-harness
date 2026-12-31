@@ -22,7 +22,7 @@ def environment(base):
     for name in ("home", "cache", "tmp"):
         (base / name).mkdir(parents=True, exist_ok=True)
     env = {name: value for name, value in os.environ.items() if not name.startswith(HIDDEN)}
-    env.update(HOME=str(base / "home"), XDG_CACHE_HOME=str(base / "cache"), XDG_RUNTIME_DIR="", TMPDIR=str(base / "tmp"), LANG="C.UTF-8", LC_ALL="C.UTF-8",
+    env.update(HOME=str(base / "home"), XDG_CACHE_HOME=str(base / "cache"), XDG_RUNTIME_DIR="", TMPDIR=str(base / "tmp"), AGENT_TEST_TMP=str(base / "tmp"), LANG="C.UTF-8", LC_ALL="C.UTF-8",
                GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="maintenance.auto", GIT_CONFIG_VALUE_0="false",  # None of git's own work in the back.
                GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
     return env

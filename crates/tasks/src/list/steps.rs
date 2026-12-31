@@ -9,7 +9,7 @@ use std::time::UNIX_EPOCH;
 const JUST_ASKED: f64 = 10.0 * 60.0;
 
 use super::copies::last_sign;
-use super::repo::{ago, failures, find, find_mut, now, quote, repairing, short, unlimited, waits_among, Fields, Repo, DAY, ONLY};
+use super::repo::{ago, failures, find, find_mut, mends_main, now, quote, repairing, short, unlimited, waits_among, Fields, Repo, DAY, ONLY};
 use super::usage;
 use super::workflows::{deeper, flow, kind, menu, thin};
 use super::{Caller, Result};
@@ -21,6 +21,7 @@ use super::climb;
 use super::printed;
 use super::titles;
 use super::slim;
+use super::control::{left, not_begun};
 use agent_base::provider::Provider;
 
 /// What the manager does now. `known` is what each provider has left.
@@ -32,6 +33,7 @@ pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result
         steps.push(paused.clone());
     }
     steps.extend(crate::wrap::step(book));
+    steps.extend(crate::copies::disk::said(repo));
     let news = summary(repo, book)?;
     let (unknown, bare, stuck, starting, more) = what_can_begin(repo, book)?;
     let judged_before = printed::has(repo.caller, book, "judging");
@@ -123,12 +125,13 @@ pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result
             steps.push(format!("Choose how each of these is worked on. They start only then: agent task as KIND ID [ID...]\n{}{over}\n   The kinds:\n{}", lines.join("\n"), menu()));
         }
         if !bare.is_empty() {
-            let mut lines = Vec::new();
+            let (mut lines, mut of) = (Vec::new(), Vec::new());
             for &id in bare.iter().take(10) {
+                of.push(kind(find(book, id)?));
                 lines.push(format!("     {id}: {}", first_words(find(book, id)?, 300)));
             }
             let over = if bare.len() > 10 { format!("\n     and {} more after that", bare.len() - 10) } else { String::new() };
-            steps.push(format!("Go deeper into these. They start only then. {}\n     agent task brief ID - <<'EOF'\n{}{over}", deeper(), lines.join("\n")));
+            steps.push(format!("Go deeper into these. They start only then. {}\n     agent task brief ID - <<'EOF'\n{}{over}", deeper(&of), lines.join("\n")));
         }
         for &id in &stuck {
             let task = find(book, id)?;
@@ -180,7 +183,13 @@ pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result
         };
         let unlimited = unlimited(repo.caller);
         let all = if unlimited { " and all of them now" } else { "" };
-        let waiting = if more > 0 { format!("\n     {more} more wait for a free place.") } else { String::new() };
+        let waiting = if more == 0 {
+            String::new()
+        } else if starting.iter().any(|&id| find(book, id).is_ok_and(|task| mends_main(book, task))) {
+            format!("\n     {more} more come once the repair of {} has its worker.", repo.main)
+        } else {
+            format!("\n     {more} more wait for a free place.")
+        };
         let lead = if unlimited || repo.config().workers > 6 {
             "\n     Start them yourself. A large system without small tasks? Then let a lead split it: an agent whose message says to add the tasks with `agent task add` and end. None stays to pass messages on, as that can cost more than the work, and two agents never start workers from the same list."
         } else {
@@ -211,7 +220,7 @@ pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result
         steps.push(format!("{} fails its own check: {twice} {checks} today ran twice, until task {} is done.", repo.main, repair.text("id")));
     }
     let all = tasks(book);
-    if !book.is("paused") && book.is("goal") && all.iter().all(|task| task.str("state") == "dropped" || task.str("state") == "accepted" && task.is("told")) {
+    if !book.is("paused") && !book.is("finish") && book.is("goal") && all.iter().all(|task| task.str("state") == "dropped" || task.str("state") == "accepted" && task.is("told")) {
         steps.push("The list is empty, but the goal may not be reached. See what is missing: agent task add \"Compare the project with the goal, and give the next tasks: ...\" --as plan --new\n     The last such plan found nothing missing? Tell the user, then: agent task goal --reached".into());
     } else if all.is_empty() {
         steps.push("Nothing is asked for yet. The user said nothing either? Ask them once what they want to have in the end.".into());
@@ -234,6 +243,10 @@ pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result
     }
     for id in drawn_now {
         find_mut(book, id)?["first_shown"] = true.into();
+    }
+    if !book.is("paused") && book.is("finish") && !book["finish"].is("told") && left(book).is_empty() {
+        book["finish"]["told"] = true.into();
+        steps.push("All that was begun is finished. Tell the user, and that the rest waits for their word (then: agent task resume).".into());
     }
     Ok(steps)
 }
@@ -272,7 +285,7 @@ fn what_can_begin(repo: &Repo, book: &Value) -> Result<(Vec<i64>, Vec<i64>, Vec<
     let (mut unknown, mut bare, mut stuck, mut ready) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let outlines = crate::outline::Outlines::of(book);
     for task in tasks(book).iter().filter(|task| task.str("state") == "open") {
-        if !waits_among(&outlines, task)?.is_empty() || crate::wrap::held(book, task) || awaited(repo, task) {
+        if !waits_among(&outlines, task)?.is_empty() || crate::wrap::held(book, task) || awaited(repo, task) || not_begun(book, task) {
             continue;
         }
         if kind(task).is_empty() || crate::outline::refused(book, task).is_some() {
@@ -295,6 +308,7 @@ fn what_can_begin(repo: &Repo, book: &Value) -> Result<(Vec<i64>, Vec<i64>, Vec<
         }
     }
     // A repair of the way of working is first until a worker has it: all other work meets its fault until then.
+    // Then what `tell` just called first in line, the newest first: else all that once had a worker would come before it.
     // Then a new wish put on top with `--top`, which should not wait. Then what a worker had already, or half done
     // work piles up: first what the user spoke of since, then what was
     // left longest. Of each kind, one that was asked for and that nobody started waits behind the rest, or it would
@@ -318,7 +332,9 @@ fn what_can_begin(repo: &Repo, book: &Value) -> Result<(Vec<i64>, Vec<i64>, Vec<
             let stale = task.is("sent") && now() - task.num("sent") >= JUST_ASKED;
             let unspoken = started && task.num("helped") <= task.list("tries").last().map_or(0.0, |last| last.num("at"));
             let since = if stale { task.num("sent") } else if started { touched(task) } else { 0.0 };
-            key = if task.is("top") && !started && !later {
+            key = if task.is("first") && !later && !stale {
+                (true, false, false, false, false, false, -task.num("first"))
+            } else if task.is("top") && !started && !later {
                 (true, false, false, false, false, false, 0.0)
             } else {
                 (true, true, !started, stale, later, unspoken, since)
@@ -329,13 +345,20 @@ fn what_can_begin(repo: &Repo, book: &Value) -> Result<(Vec<i64>, Vec<i64>, Vec<
     order.sort_by(|(a, _), (b, _)| (a.0, a.1, a.2, a.3, a.4, a.5).cmp(&(b.0, b.1, b.2, b.3, b.4, b.5)).then(a.6.total_cmp(&b.6)));
     let first = |id: i64| find(book, id).is_ok_and(|task| repairing(book, task));
     let mut free = 0;
-    if !book.is("paused") && !overloaded(repo.caller, running.len()) {
+    if !book.is("paused") {
         free = repo.free_places(book);
     }
     if running.len() >= 3 && !unlimited(repo.caller) {
         free = free.min(8); // What they need shows only after a while. So some at a time, until the memory is full.
     }
-    let more = order.len().saturating_sub(free);
+    let waiting = order.len();
+    // While the repair of main has no worker, nothing else new starts: every check is paid for until it lands. And a
+    // busy computer starts nothing new, but that repair.
+    let mends = |id: i64| find(book, id).is_ok_and(|task| mends_main(book, task));
+    if order.iter().any(|&(_, id)| mends(id)) || overloaded(repo.caller, running.len()).is_some() {
+        order.retain(|&(_, id)| mends(id));
+    }
+    let more = waiting - order.len().min(free);
     starting.extend(order.into_iter().take(free).map(|(_, id)| id));
     starting.sort_by_key(|&id| !first(id));
     Ok((unknown, bare, stuck, starting, more))
@@ -391,42 +414,70 @@ pub(crate) fn owed(repo: &Repo, book: &Value) -> Result<bool> {
     Ok(waits || [unknown, bare, stuck, starting].iter().any(|some| !some.is_empty()))
 }
 
-/// Whether all programs stood still for memory for more than 3 % of the last minute, which the free memory does not say
-/// while swapping: it was 29 % free with 5 % standing still when the computer lagged.
-fn starved() -> bool {
-    let file = "/proc/pressure/memory";
-    // Only the build that the tests run has this.
-    #[cfg(feature = "for-tests")]
-    let file = std::env::var("AGENT_TEST_PRESSURE").unwrap_or_else(|_| file.into());
-    let said = fs::read_to_string(file).unwrap_or_default();
-    let full = said.lines().find_map(|line| line.strip_prefix("full ")?.split(' ').find_map(|each| each.strip_prefix("avg60=")));
-    full.and_then(|each| each.parse::<f64>().ok()).is_some_and(|each| each > 3.0)
+/// What a test says in place of a file of this computer, in the build that the tests run. While it says anything, nothing
+/// else of this computer counts.
+#[cfg(feature = "for-tests")]
+fn said_by_test(name: &str) -> Option<std::io::Result<String>> {
+    let set = |name: &str| std::env::var_os(name);
+    (set("AGENT_TEST_PRESSURE").is_some() || set("AGENT_TEST_CPU").is_some()).then(|| set(name).map_or_else(|| Ok(String::new()), fs::read_to_string))
 }
 
-/// Little memory left makes everything crawl. A busy processor does not: workers mostly think, and builds have a line of their own.
-pub(crate) fn overloaded(caller: &Caller, running: usize) -> bool {
+/// The average that the kernel gives in a line of /proc/pressure, such as `some` and `avg300`.
+fn average(said: &str, line: &str, name: &str) -> Option<f64> {
+    let found = said.lines().find_map(|each| each.strip_prefix(line)?.strip_prefix(' '))?;
+    found.split(' ').find_map(|each| each.strip_prefix(name)?.strip_prefix('='))?.parse().ok()
+}
+
+/// Whether all programs stood still for memory for more than 3 % of the last minute, which the free memory does not say
+/// while swapping: it was 29 % free with 5 % standing still when the computer lagged.
+fn starved(said: &str) -> bool {
+    average(said, "full", "avg60").is_some_and(|each| each > 3.0)
+}
+
+/// Percent of the last five minutes in which some program waited for a processor, above which no new worker starts.
+/// At 75, with 12 workers on 12 threads and a load of 45, a type-check took 15 minutes and 88 of 100 hours of work were
+/// waiting. Half is where somebody waits more often than not; what 3 to 6 building workers give was not measured alone.
+const BUSY: f64 = 50.0;
+
+/// Where the kernel does not say who waits, the load of the last five minutes: twice the processors.
+fn busy(said: std::io::Result<String>) -> bool {
+    if let Ok(said) = said {
+        return average(&said, "some", "avg300").is_some_and(|each| each > BUSY);
+    }
+    let mut load = [0f64; 3];
+    let processors = unsafe { libc::sysconf(libc::_SC_NPROCESSORS_ONLN) };
+    unsafe { libc::getloadavg(load.as_mut_ptr(), 3) };
+    load[1] > (2 * processors) as f64
+}
+
+const NO_MEMORY: &str = "The computer's memory is full";
+const NO_PROCESSOR: &str = "Programs wait for the computer's processors";
+
+/// Why no new worker starts now. Little memory left makes everything crawl, and so do more builds and tests than there
+/// are processors. Those that run go on, three may always run, and a machine without a limit is never too busy.
+pub(crate) fn overloaded(caller: &Caller, running: usize) -> Option<&'static str> {
     if running < 3 || unlimited(caller) {
-        return false;
+        return None;
     }
-    // The tests say what the memory does, and nothing of this computer counts then.
     #[cfg(feature = "for-tests")]
-    if std::env::var_os("AGENT_TEST_PRESSURE").is_some() {
-        return starved();
+    if let (Some(memory), Some(processor)) = (said_by_test("AGENT_TEST_PRESSURE"), said_by_test("AGENT_TEST_CPU")) {
+        return if starved(&memory.unwrap_or_default()) { Some(NO_MEMORY) } else { busy(processor).then_some(NO_PROCESSOR) };
     }
-    if starved() {
-        return true;
+    if starved(&fs::read_to_string("/proc/pressure/memory").unwrap_or_default()) {
+        return Some(NO_MEMORY);
     }
     let memory = fs::read_to_string("/proc/meminfo").unwrap_or_default();
     let of = |name: &str| memory.lines().find_map(|line| line.strip_prefix(name)?.strip_prefix(':')?.split_whitespace().next()?.parse::<f64>().ok());
     if let (Some(left), Some(all)) = (of("MemAvailable"), of("MemTotal")) {
         if left < 0.33 * all {
-            return true;
+            return Some(NO_MEMORY);
         }
     }
-    let mut load = [0f64; 1];
-    let processors = unsafe { libc::sysconf(libc::_SC_NPROCESSORS_ONLN) };
-    unsafe { libc::getloadavg(load.as_mut_ptr(), 1) };
-    load[0] > (6 * processors) as f64
+    // The tests run on a computer that is busy with them: only what a test says counts there.
+    if cfg!(feature = "for-tests") {
+        return None;
+    }
+    busy(fs::read_to_string("/proc/pressure/cpu")).then_some(NO_PROCESSOR)
 }
 
 pub(crate) fn either(task: &Value) -> String {

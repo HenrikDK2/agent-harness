@@ -20,7 +20,7 @@ class StartText(TaskCase):
         for words, kind, why in (("Archive the old notes", "feature", ugly), ("Add a tide", "small", ugly), ("Add a harbour", "feature", forgotten), ("Add a ferry", "feature", ugly)):
             self.task("add", words, "--as", kind)
             self.book(lambda book: book["tasks"][-1].update(tries=twice(why)))
-        full, short = "falls short here, so research it first", "Research online first how the best do it today"
+        full, short = "falls short here, so research it first", "Let a scout look online first how the best do it today"
         for key, has, lacks in ((1, "", "esearch"), (2, "", "esearch"), (3, short, full), (4, full, short)):
             said = self.task("start", str(key), "--why", "again", who=f"w{key}")
             self.assertIn(has, said)

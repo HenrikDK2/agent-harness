@@ -386,6 +386,7 @@ class TaskTests(TaskCase):
         self.assertTrue((slot / "target").exists())  # It is still at work.
         self.task("done", "1", "x", cwd=slot, who="w1")
         self.assertFalse(scratch.exists())
+        self.call([AGENT, "__disk"], None, None, 0)  # The sweep that the daemon's look and each handing out start.
         self.assertEqual(self.begin(2, "w2"), slot)
         self.assertFalse((slot / "target").exists())
         self.assertEqual((slot / "a.txt").read_text(), "x\n")

@@ -15,12 +15,12 @@ pub const USAGE: &str = "usage: agent CMD ...
   read FILE [A-B] | read FILE:A-B OTHER:C-D
   find REGEX [PATH...] [-i -F -w -l -u -C N -g GLOB]
   outline FILE...
-  compare THEIRS OURS  see where our picture differs from the one to match (compare --help)
   task                 work without supervision: what to do now
   usage                what each provider has left, and which one to use now
   harness guard
   harness check [DIR]
   harness doctor
+  compare THEIRS OURS  see where our picture differs from the one to match (compare --help)
   layout PICTURE...    alignment and spacing faults of a screen, measured and marked";
 
 /// The variables of the caller that a lookup depends on.
