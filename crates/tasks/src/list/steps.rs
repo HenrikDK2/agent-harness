@@ -9,7 +9,7 @@ use std::time::UNIX_EPOCH;
 const JUST_ASKED: f64 = 10.0 * 60.0;
 
 use super::copies::last_sign;
-use super::repo::{failures, find, find_mut, now, quote, repairing, short, waits_among, Fields, Repo, DAY, ONLY};
+use super::repo::{failures, find, find_mut, now, quote, repairing, short, unlimited, waits_among, Fields, Repo, DAY, ONLY};
 use super::usage;
 use super::workflows::{deeper, flow, kind, menu, thin};
 use super::{Caller, Result};
@@ -156,8 +156,10 @@ pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result
         } else {
             String::new()
         };
+        let unlimited = unlimited(repo.caller);
+        let all = if unlimited { " and all of them now" } else { "" };
         let waiting = if more > 0 { format!("\n     {more} more wait for a free place.") } else { String::new() };
-        let lead = if repo.config().workers > 6 {
+        let lead = if unlimited || repo.config().workers > 6 {
             "\n     Start them yourself. A large system without small tasks? Then let a lead split it: an agent whose message says to add the tasks with `agent task add` and end. None stays to pass messages on, as that can cost more than the work, and two agents never start workers from the same list."
         } else {
             ""
@@ -174,9 +176,9 @@ pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result
         let give = if slim { format!("A Claude model: delegate_task on {}. {give}", slim::NAME) } else { give.to_string() };
         steps.push(if printed::had(repo.caller, book, "start") {
             let on = if on.is_empty() { String::new() } else { format!("\n     {}", on.trim_end()) };
-            format!("Start a new worker for each task, its whole message the line under it. Pass on results, never their words. {give}{on}\n{lines}{waiting}{lead}")
+            format!("Start a new worker for each task{all}, its whole message the line under it. Pass on results, never their words. {give}{on}\n{lines}{waiting}{lead}")
         } else {
-            format!("Start a new worker for each task. Its whole message: `Do what this prints: ...` Workers and judges only run commands: pass on results, never their words.\n     {on}{give}Failed? Fix the cause; obey its line.\n{lines}{waiting}{lead}\n     (No agents? Run it yourself, and let another judge.)")
+            format!("Start a new worker for each task{all}. Its whole message: `Do what this prints: ...` Workers and judges only run commands: pass on results, never their words.\n     {on}{give}Failed? Fix the cause; obey its line.\n{lines}{waiting}{lead}\n     (No agents? Run it yourself, and let another judge.)")
         });
     }
     let twice = book.list("events").iter().filter(|each| each.str("kind") == "main fails" && each.num("at") > now() - DAY).count();
@@ -292,10 +294,10 @@ fn what_can_begin(repo: &Repo, book: &Value) -> Result<(Vec<i64>, Vec<i64>, Vec<
     order.sort_by(|(a, _), (b, _)| (a.0, a.1, a.2).cmp(&(b.0, b.1, b.2)).then(a.3.total_cmp(&b.3)));
     let first = |id: i64| find(book, id).is_ok_and(|task| repairing(book, task));
     let mut free = 0;
-    if !book.is("paused") && !overloaded(running.len()) {
+    if !book.is("paused") && !overloaded(repo.caller, running.len()) {
         free = repo.free_places(book);
     }
-    if running.len() >= 3 {
+    if running.len() >= 3 && !unlimited(repo.caller) {
         free = free.min(8); // What they need shows only after a while. So some at a time, until the memory is full.
     }
     let more = order.len().saturating_sub(free);
@@ -317,8 +319,8 @@ pub(crate) fn owed(repo: &Repo, book: &Value) -> Result<bool> {
 }
 
 /// Little memory left makes everything crawl. A busy processor does not: workers mostly think, and builds have a line of their own.
-pub(crate) fn overloaded(running: usize) -> bool {
-    if running < 3 {
+pub(crate) fn overloaded(caller: &Caller, running: usize) -> bool {
+    if running < 3 || unlimited(caller) {
         return false;
     }
     let memory = fs::read_to_string("/proc/meminfo").unwrap_or_default();
