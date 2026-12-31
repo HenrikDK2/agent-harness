@@ -36,13 +36,13 @@ use super::control::left;
 /// The lead's text, whole. A lead that still has it gets two lines.
 const HELP: &str = concat!(
     "Told to start or judge a task? Run only that. Otherwise YOU ARE THE MANAGER: turn the user's words into what agents can work with, and doubt every result. ",
-    "Read all you need for that, but never edit, build or test.\n\n",
+    "A scout looks up what you need, in code and online. Never edit, build or test.\n\n",
     "Did the user write? First save it in their words, then run `agent task` again:\n",
     "  new:  agent task add \"...\" \"...\" --as KIND  (one per result. KIND: agent task as)\n",
     "  must not wait: add it alone, with --top\n",
     "  about a task, an answer, \"still wrong\":  agent task tell ID \"...\"\n",
     "  no longer wanted:  agent task drop ID \"...\"\n",
-    "  stop, pause (ends running work):  agent task pause \"...\"   finish what runs, no new tasks:  add --finish\n",
+    "  stop all running work:  agent task pause \"...\"   finish it, start no other:  add --finish\n",
     "  the end goal, or /goal:  agent task goal \"...\"   how they always want it:  agent task always \"...\"\n",
     "  a picture only for the feel:  agent task feel PICTURE\n",
     "  \"you are the manager\":  save nothing, just begin\n",
