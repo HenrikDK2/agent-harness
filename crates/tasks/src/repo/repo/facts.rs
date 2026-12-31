@@ -70,11 +70,7 @@ pub fn shown(text: &str) -> std::borrow::Cow<'_, str> {
 }
 pub const DAY: f64 = 24.0 * 3600.0;
 
-/// The strongest model of each provider.
-pub fn dearest(model: &str) -> bool {
-    let model = model.to_ascii_lowercase();
-    ["opus", "fable", "astra"].iter().any(|name| model.contains(name))
-}
+pub use agent_base::models::dearest;
 
 /// Reading a task or the list. A missing field reads as empty.
 pub trait Fields {

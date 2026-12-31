@@ -410,7 +410,7 @@ class Manager(TaskCase):
         self.in_a_session()
         self.task("add", "Fix the door", who="lead")
         self.task("always", "Use oak", who="lead")
-        whole = ("Did the user write?", "Use oak", "never by its kind")
+        whole = ("Did the user write?", "Use oak", "Workers and judges only run commands")
         for _ in range(2):  # No session file: whole each time.
             said = self.task(who="lead")
             for part in whole:

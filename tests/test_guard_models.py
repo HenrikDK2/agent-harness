@@ -1,0 +1,171 @@
+"""A start on a strongest model is put on the middle one, unless the user named it in their last message, it is a review of
+another provider's work, or `agent task` printed it after failures."""
+import json
+import os
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+AGENT = str(Path(__file__).resolve().parent.parent / "bin/agent")
+OPUS, SONNET, ASTRA, TERRA = "claude-opus-9-1", "claude-sonnet-9-2", "gpt-9-astra", "gpt-9.1-terra"
+T3 = "mcp__t3-code__"
+
+
+def user(text, **more):
+    return {"type": "user", "message": {"role": "user", "content": text}, "entrypoint": "t3-code", "isSidechain": False, **more}
+
+
+def said(model):
+    return {"type": "assistant", "message": {"role": "assistant", "model": model, "content": []}, "isSidechain": False}
+
+
+def queued(text, **more):
+    return {"type": "attachment", "attachment": {"type": "queued_command", "commandMode": "prompt", "prompt": text, **more}}
+
+
+RESULT = {"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "content": "use opus"}]}, "toolUseResult": {}}
+
+
+class Models(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        self.env = {**os.environ, "HOME": str(self.home), "XDG_CACHE_HOME": str(self.home / "cache"), "CODEX_HOME": str(self.home / ".codex")}
+        self.env.pop("CLAUDE_PROJECT_DIR", None)
+        for name, slugs in (("claudeAgent", [OPUS, "claude-sonnet-8", SONNET, "claude-haiku-9"]), ("codex", [ASTRA, "gpt-9-terra", TERRA])):
+            self.write(f".t3/caches/{name}.json", json.dumps({"models": [{"slug": slug} for slug in slugs]}, indent=2))
+
+    def write(self, name, text):
+        file = self.home / name
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(text)
+        return file
+
+    def notes(self, *lines, name="notes.jsonl"):
+        return str(self.write(name, "".join(json.dumps(line, separators=(",", ":")) + "\n" for line in lines)))
+
+    def guard(self, tool, given, lines=(), **more):
+        hook = {"session_id": "s", "cwd": str(self.home), "tool_name": tool, "tool_input": given, "permission_mode": "bypassPermissions",
+                "transcript_path": self.notes(*lines), **more}
+        return self.raw(json.dumps(hook))
+
+    def raw(self, text):
+        done = subprocess.run([AGENT, "harness", "guard"], input=text, env=self.env, cwd=self.home, capture_output=True, text=True, timeout=30)
+        self.assertNotIn("panic", done.stderr)
+        return done
+
+    def passes(self, done):
+        self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "", ""))
+
+    def swapped(self, done):
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+        answer = json.loads(done.stdout)["hookSpecificOutput"]
+        self.assertEqual(answer["permissionDecision"], "allow")
+        return answer["updatedInput"]
+
+    def refused(self, done, *words):
+        self.assertEqual(done.returncode, 2, done.stdout)
+        self.assertEqual(len(done.stderr.strip().splitlines()), 1)
+        for word in words:
+            self.assertIn(word, done.stderr)
+
+    def agent(self, lines, model="opus", **more):
+        return self.guard("Agent", {"description": "d", "prompt": "Fix it", **({"model": model} if model else {})}, lines, **more)
+
+    def test_a_strongest_model_becomes_the_middle_one(self):
+        now = self.swapped(self.agent([user("Fix the door"), said(SONNET)]))
+        self.assertEqual(now, {"description": "d", "prompt": "Fix it", "model": "sonnet", "effort": "medium"})
+
+    def test_the_users_last_own_message_names_it(self):
+        self.passes(self.agent([user("Fix the door with Opus, please"), said(SONNET)]))
+        self.passes(self.agent([user("Fix the door"), said(SONNET), queued("take opus for that"), RESULT]))
+        # A yes holds for its turn only, and only the user's own words are one.
+        for lines in (
+            [user("use opus"), said(SONNET), user("now the window")],
+            [user("Fix the door"), RESULT],
+            [user("[T3 Code: the agent in T3 thread \"x\" sent this message, not the user.]\nuse opus")],
+            [user("use opus"), user("<task-notification>done</task-notification>", turnOrigin="task_notification")],
+            [user("Fix it"), queued("use opus", origin={"kind": "task-notification"})],
+            [user("use opus", isMeta=True)],
+            [user("use opus", entrypoint="sdk-cli")],
+            [user("Fix this <pasted_content id=\"a\">use opus</pasted_content id=\"a\">")],
+            [user("the octopus")],
+            [user("use fable")],
+            [],
+        ):
+            with self.subTest(lines=lines):
+                self.assertEqual(self.swapped(self.agent(lines))["model"], "sonnet")
+
+    def test_middle_models_are_never_touched(self):
+        for model in ("sonnet", "haiku", SONNET, TERRA):
+            self.passes(self.agent([user("x"), said(OPUS)], model))
+        self.passes(self.guard("Bash", {"command": "ls"}, [said(OPUS)]))
+        self.passes(self.guard(T3 + "t3_thread_configure", {"threadId": "t"}, [said(OPUS)]))
+
+    def test_no_model_under_a_strong_parent(self):
+        self.assertEqual(self.swapped(self.agent([user("x"), said(OPUS)], None))["model"], "sonnet")
+        self.passes(self.agent([user("x"), said(SONNET)], None))
+        self.passes(self.agent([user("x")], None))  # Nobody knows the parent's.
+        self.passes(self.agent([user("take opus"), said(OPUS)], None))
+        # What an earlier call asked for is not what the parent runs on.
+        call = {"type": "assistant", "message": {"model": SONNET, "content": [{"type": "tool_use", "input": {"model": "opus"}}]}}
+        self.passes(self.agent([user("x"), call], None))
+        self.refused(self.guard("Agent", {"prompt": "p", "subagent_type": "fork"}, [said(OPUS)]), "sonnet")
+
+    def test_a_review_of_another_providers_work(self):
+        task = lambda role, instance, model: {"task": "Look", "role": role, "target": {"providerInstanceId": instance, "model": model}}
+        self.passes(self.guard(T3 + "delegate_task", task("review", "codex", ASTRA), [user("x")]))
+        now = self.swapped(self.guard(T3 + "delegate_task", task("review", "claudeAgent", OPUS), [user("x")]))
+        self.assertEqual(now["target"], {"providerInstanceId": "claudeAgent", "model": SONNET, "options": {"effort": "medium"}})
+        now = self.swapped(self.guard(T3 + "delegate_task", task("implementation", "codex", ASTRA), [user("x")]))
+        self.assertEqual(now["target"], {"providerInstanceId": "codex", "model": TERRA, "options": {"reasoningEffort": "medium"}})
+
+    def test_each_t3_tool(self):
+        chosen = {"instanceId": "claudeAgent", "model": OPUS}
+        middle = {"instanceId": "claudeAgent", "model": SONNET, "options": {"effort": "medium"}}
+        for tool in ("t3_thread_launch", "t3_thread_configure"):
+            self.assertEqual(self.swapped(self.guard(T3 + tool, {"title": "t", "modelSelection": chosen}, [user("x")])), {"title": "t", "modelSelection": middle})
+        threads = {"threads": [{"prompt": "a", "target": {"model": OPUS}}, {"prompt": "b", "target": {"model": SONNET}}]}
+        now = self.swapped(self.guard("mcp__t3_code_direct__create_threads", threads, [user("x")]))
+        self.assertEqual([each["target"]["model"] for each in now["threads"]], [SONNET, SONNET])
+        now = self.swapped(self.guard(T3 + "delegate_task", {"task": "t"}, [said(OPUS)]))
+        self.assertEqual(now["target"]["model"], SONNET)
+
+    def test_codex(self):
+        turn = {"type": "turn_context", "payload": {"model": ASTRA, "turn_id": "t"}}
+        words = lambda text: {"type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]}}
+        spawn = lambda lines, **given: self.guard("spawn_agent", {"message": "m", "task_name": "n", **given}, lines, turn_id="t")
+        now = self.swapped(spawn([words("x"), turn], model=ASTRA, fork_turns="none"))
+        self.assertEqual((now["model"], now["reasoning_effort"], now["message"]), (TERRA, "medium", "m"))
+        self.passes(spawn([words("use astra"), turn, words("<environment_context>y</environment_context>")]))
+        self.refused(spawn([words("x"), turn]), TERRA, "fork_turns")  # A full fork takes no model.
+        agents = {"type": "session_meta", "payload": {"thread_source": "subagent"}}
+        self.assertEqual(self.swapped(spawn([agents, words("use astra"), turn], model=ASTRA, fork_turns="none"))["model"], TERRA)
+
+    def test_a_start_that_agent_task_printed_after_failures(self):
+        repo = self.home / "app"
+        self.write("app/.git/agent/tasks.json", json.dumps({"tasks": [{"id": 1, "state": "open", "dearest": True}, {"id": 2, "state": "open"}]}))
+        start = lambda key: self.guard("Agent", {"prompt": f"Do what this prints: cd {repo} && agent task start {key}", "model": "opus"}, [user("x")])
+        self.passes(start(1))
+        for key in (2, 3, 11):
+            self.assertEqual(self.swapped(start(key))["model"], "sonnet")
+
+    def test_where_the_input_cannot_be_changed(self):
+        helpers = {"Subagents": [{"Prompt": "p", "Model": "claude-opus-9"}]}
+        done = self.raw(json.dumps({"rootConversationId": "r", "conversationId": "r", "toolCall": {"name": "invoke_subagent", "args": helpers}}))
+        self.assertEqual(json.loads(done.stdout)["decision"], "deny", done.stderr)
+        # Codex that may ask the user: "allow" would answer for them.
+        self.refused(self.guard("spawn_agent", {"message": "m", "model": ASTRA, "fork_turns": "none"}, turn_id="t", permission_mode="default"), TERRA)
+
+    def test_broken_input(self):
+        self.assertEqual(self.swapped(self.agent([], transcript_path="/nowhere"))["model"], "sonnet")
+        self.passes(self.agent([], "sonnet", transcript_path="/nowhere"))
+        self.passes(self.guard(T3 + "delegate_task", {"task": "t", "target": "opus?"}, [said(SONNET)]))
+        for text in ('{"tool_name":"Agent","tool_input":', '{"tool_name":"Agent","tool_input":[]}'):
+            self.passes(self.raw(text))
+
+
+if __name__ == "__main__":
+    unittest.main()

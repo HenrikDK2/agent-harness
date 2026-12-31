@@ -13,6 +13,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 mod left_out;
+mod models;
 mod project;
 mod shell;
 mod tools;
@@ -95,6 +96,7 @@ fn needed(input: &[u8]) -> bool {
         || WORDS.iter().any(|each| word(each))
         || ["/agent-harness/", "agent task", "\"Edit\"", "\"Write\"", "\"NotebookEdit\"", "\"apply_patch\"", "\"write_file\"", "\"edit_file\""].iter().any(|each| holds(each))
         || HELPERS.iter().any(|each| holds(each))
+        || models::TOOLS.iter().any(|each| holds(each))
         // The build tools: in a project without `agent task` too.
         || ["cargo", "cmake", "meson", "ninja", "make", "zig build", "swift ", "dotnet ", "go ", "pytest", "py.test", "npm ", "pnpm ", "yarn "].iter().any(|each| holds(each))
         || roomed(input)
@@ -275,6 +277,9 @@ fn judge(raw: &[u8]) -> Option<i32> {
             return Some(deny(app, &why));
         }
     }
+    if let Some(verdict) = models::judge(&given, app) {
+        return Some(swap(&given, app, verdict));
+    }
     let Some(command) = command else {
         return (bash && !projects.is_empty()).then(|| fault(app, "TypeError"));
     };
@@ -327,6 +332,24 @@ fn judge(raw: &[u8]) -> Option<i32> {
         }
     }
     Some(wrap(&given, what, app, &projects, command, asks, ruled).unwrap_or_else(|| fault(app, "UnicodeError")))
+}
+
+/// The call with another model, or why it does not start.
+fn swap(given: &Value, app: &str, verdict: models::Verdict) -> i32 {
+    let new = match verdict {
+        models::Verdict::Deny(why) => return deny(app, why.as_bytes()),
+        models::Verdict::Swap(new) => new,
+    };
+    if app == "codex" && models::codex_may_ask(given) {
+        let model = new.get("model").or_else(|| new.get("target").and_then(|target| target.get("model"))).or_else(|| new.get("modelSelection").and_then(|chosen| chosen.get("model")));
+        let model = String::from_utf8_lossy(model.and_then(Value::str).unwrap_or(b"the middle one"));
+        return deny(app, format!("Not started: use model {model}, effort medium.").as_bytes());
+    }
+    // As for commands: where Claude asks the user, it keeps asking. Its own helpers need no leave.
+    let asks = app == "claude" && given.get("tool_name").and_then(Value::str).is_some_and(|name| name.starts_with(b"mcp__")) && given.get("permission_mode").and_then(Value::str) != Some(b"bypassPermissions");
+    let output = Value::object([("hookEventName", Value::text("PreToolUse")), ("permissionDecision", Value::text(if asks { "ask" } else { "allow" })), ("updatedInput", new)]);
+    say(1, &json::dump(&Value::object([("hookSpecificOutput", output)]), false));
+    0
 }
 
 /// Input in a form nobody here reads. In a project it is refused.

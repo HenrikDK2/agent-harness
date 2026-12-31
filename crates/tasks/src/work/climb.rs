@@ -4,8 +4,10 @@
 use serde_json::{json, Value};
 use std::fs;
 
-use super::repo::{model, notes, Fields};
+use super::repo::{dearest, model, notes, Fields};
+use super::workflows::kind;
 use super::{usage, Caller};
+use agent_base::models::{latest, sizes};
 
 /// From this step on the model has to be a stronger one.
 pub(crate) const STRONGER: usize = 3;
@@ -98,6 +100,35 @@ pub(crate) fn step(task: &Value) -> Step {
 /// Whether the last failure is one that climbs no step.
 pub(crate) fn stands_still(task: &Value) -> bool {
     task.list("tries").iter().rev().find(|each| !each.str("failed").is_empty()).is_some_and(|each| !real(each))
+}
+
+/// The line that names the model and effort of a task's next worker, where `line` says no "same model". `right` is the
+/// provider that is next, "" for the caller's own. A task that has earned a strongest model is marked for the guard.
+pub(crate) fn start_with(caller: &Caller, task: &mut Value, right: &str, titled: bool) -> String {
+    let step = if task.is("finished") { Step::default() } else { step(task) };
+    let earned = step.level >= STRONGER || step.level > 0 && dearest(&step.model);
+    if earned || task.get("dearest").is_some() {
+        task["dearest"] = earned.into();
+    }
+    let mine = if !caller.var("CODEX_THREAD_ID").is_empty() { "Codex" } else { Some(usage::provider(caller.var("AGENT_MODEL"))).filter(|name| !name.is_empty()).unwrap_or("Claude") };
+    let provider = match right {
+        "" if usage::off(caller, mine) => usage::instead(caller, &[]).split(" or ").next().unwrap_or(mine).to_string(),
+        "" => mine.to_string(),
+        right => right.to_string(),
+    };
+    let (middle, small, strongest) = sizes(&provider);
+    let (family, effort) = match step.level {
+        0 if kind(task) == "small" => (small, "low"),
+        0 => (middle, "medium"),
+        level if level >= STRONGER && !step.nearer => (if strongest == "opus" && step.model.contains("opus") { "fable" } else { strongest }, "xhigh"),
+        _ => return String::new(),
+    };
+    if family.is_empty() {
+        return String::new();
+    }
+    // Claude's own start tool takes the family's name, the others a model's whole one.
+    let whole = (titled || provider != "Claude").then(|| latest(&caller.home(), &usage::codex_home(caller), family, "")).flatten();
+    format!("\n       model {}, effort {effort}", whole.as_deref().unwrap_or(family))
 }
 
 /// What the manager is to start, where a failure asks for more than their choice.

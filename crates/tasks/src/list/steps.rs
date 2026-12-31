@@ -145,7 +145,7 @@ pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result
             if titled && task.str("name").is_empty() {
                 unnamed.push(format!("{id} \"...\""));
             }
-            lines.push(start_line(repo.caller, task, &folder, titled));
+            lines.push(start_line(repo.caller, task, &folder, titled, &right));
         }
         let but = if climbs { " (a failed task: as its line says)" } else { "" };
         let gone = usage::switched_off(repo.caller);
@@ -167,16 +167,16 @@ pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result
             lines.push_str(&format!("\n     Name them in 2-5 words, as its title: agent task name {}", unnamed.join(" ")));
         }
         if stronger {
-            lines.push_str("\n     Stronger: the next one up that your start tool offers, of the same provider, else of another. None at all? Not the same again: split the task or change the way; only if neither can be done, ask the user.");
+            lines.push_str("\n     No stronger one? Not the same again: split the task or change the way; only if neither can be done, ask the user.");
         }
         let give = if titled { "Where the call takes a title or description, give the one shown. " } else { "" };
         let slim = titled && matches!(right.as_str(), "" | "Claude") && !gone.contains(&"Claude") && slim::on(repo.caller);
         let give = if slim { format!("A Claude model: delegate_task on {}. {give}", slim::NAME) } else { give.to_string() };
         steps.push(if printed::had(repo.caller, book, "start") {
             let on = if on.is_empty() { String::new() } else { format!("\n     {}", on.trim_end()) };
-            format!("Start a new worker for each task, its whole message the line under it. Pass on results, never their words. {give}Model and effort by how hard the task is.{on}\n{lines}{waiting}{lead}")
+            format!("Start a new worker for each task, its whole message the line under it. Pass on results, never their words. {give}{on}\n{lines}{waiting}{lead}")
         } else {
-            format!("Start a new worker for each task. Its whole message: `Do what this prints: ...` Workers and judges only run commands: pass on results, never their words.\n     {on}{give}Choose model and effort by how hard this one task is, never by its kind. Deleting, moving, running, a simple edit: the cheapest, low effort. Normal code: one step up. Failed? Fix the cause; obey its line. Opus and Astra are refused until a middle model failed for real.\n{lines}{waiting}{lead}\n     (No agents? Run it yourself, and let another judge.)")
+            format!("Start a new worker for each task. Its whole message: `Do what this prints: ...` Workers and judges only run commands: pass on results, never their words.\n     {on}{give}Failed? Fix the cause; obey its line.\n{lines}{waiting}{lead}\n     (No agents? Run it yourself, and let another judge.)")
         });
     }
     let twice = book.list("events").iter().filter(|each| each.str("kind") == "main fails" && each.num("at") > now() - DAY).count();
@@ -336,7 +336,7 @@ pub(crate) fn either(task: &Value) -> String {
     format!("     Repair it: agent task tell {about} \"THEIR WORDS\"\n     Drop it:   agent task drop {id} \"THEIR WORDS\"")
 }
 
-fn start_line(caller: &Caller, task: &mut Value, folder: &str, titled: bool) -> String {
+fn start_line(caller: &Caller, task: &mut Value, folder: &str, titled: bool, right: &str) -> String {
     let tries = if task.is("finished") { 0 } else { failures(task).len() };
     let nearer = !task.is("finished") && climb::step(task).nearer;
     let hard = tries >= 2 && !nearer;
@@ -354,8 +354,9 @@ fn start_line(caller: &Caller, task: &mut Value, folder: &str, titled: bool) -> 
     }
     let id = task.text("id");
     let named = if titled { format!("\n       title of this call: \"{}\"", titles::title(task)) } else { String::new() };
+    let with = climb::start_with(caller, task, right, titled);
     format!(
-        "{}     Task {id} ({}){}{}{}: {}\n       Do what this prints: cd {folder} && agent task start {id}{}{named}",
+        "{}     Task {id} ({}){}{}{}: {}\n       Do what this prints: cd {folder} && agent task start {id}{}{named}{with}",
         head,
         kind(task),
         if task.str("fault") == "new project" {
