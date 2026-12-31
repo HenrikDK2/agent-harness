@@ -216,12 +216,12 @@ class Each(unittest.TestCase):
     def test_long_sessions_and_deep_helpers(self):
         self.install()
         claude = json.loads((self.home / ".claude/settings.json").read_text())
-        self.assertEqual((claude["autoCompactWindow"], claude["env"]["CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH"]), (183000, "2"))
+        self.assertEqual((claude["autoCompactWindow"], claude["env"]["CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH"]), (333000, "2"))
         codex = (self.home / ".codex/config.toml").read_text()
-        self.assertIn("model_auto_compact_token_limit = 150000\n", codex)
+        self.assertIn("model_auto_compact_token_limit = 300000\n", codex)
         self.assertIn("max_depth = 2\n", codex)
-        # What the harness wrote or set before is replaced, a value of the user's own stays.
-        for held, claude_after, codex_after in ((300000, 183000, 150000), (400000, 183000, 150000), (250000, 250000, 250000)):
+        # Only the 150,000 that one version set by itself is replaced, a value of the user's own stays.
+        for held, claude_after, codex_after in ((183000, 333000, 183000), (150000, 150000, 300000), (300000, 300000, 300000), (400000, 400000, 400000)):
             self.write(".codex/config.toml", f"model_auto_compact_token_limit = {held}\n[profiles.big]\nmodel_auto_compact_token_limit = 400000\n")
             self.write(".claude/settings.json", json.dumps({"autoCompactWindow": held}))
             self.install()
