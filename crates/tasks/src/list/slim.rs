@@ -1,5 +1,6 @@
 //! A second Claude entry in T3 Code's settings, for workers only, which leaves out the tools and lists they never use.
-//! It is added once, beside the user's own, and from then on it is the user's: never changed, and never added again.
+//! It is added once, beside the user's own, and from then on it is the user's: never added again, and changed only once,
+//! where it still holds the words of an earlier version that kept workers from sending scouts.
 //! The settings can hold secrets, so nothing of them is printed or noted.
 
 use serde_json::{json, Map, Value};
@@ -13,6 +14,8 @@ use super::Caller;
 pub(crate) const NAME: &str = "claudeWorker";
 const USUAL: &str = "claudeAgent";
 const ARGS: &str = "--disallowedTools=AskUserQuestion,ScheduleWakeup,ReportFindings,ListAgents,Skill --disable-slash-commands";
+const NO_SCOUTS: &str = "--disallowedTools=Agent,AskUserQuestion,";
+const SCOUTS: &str = "--disallowedTools=AskUserQuestion,";
 const LESS: [&str; 2] = ["CLAUDE_CODE_DISABLE_AUTO_MEMORY", "CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS"];
 /// What an entry of the known form can have.
 const FORM: [&str; 7] = ["driver", "displayName", "accentColor", "environment", "enabled", "usageAccess", "config"];
@@ -108,7 +111,8 @@ fn try_add(caller: &Caller) -> Option<()> {
         return None;
     }
     let added = caller.home().join(".local/state/agent-harness/t3-worker");
-    if added.exists() {
+    let freed = added.with_file_name("t3-worker-scouts");
+    if added.exists() && freed.exists() {
         return None;
     }
     let file = settings(caller);
@@ -119,9 +123,16 @@ fn try_add(caller: &Caller) -> Option<()> {
     let mut said: Value = serde_json::from_slice(&read).ok()?;
     let all = said.get_mut("providerInstances")?.as_object_mut()?;
     fs::create_dir_all(added.parent()?).ok()?;
-    if all.contains_key(NAME) {
+    if let Some(entry) = all.get_mut(NAME) {
         // It is there already: removed later, it stays away.
-        return File::create(&added).ok().map(drop);
+        File::create(&added).ok()?;
+        let old = entry["config"]["launchArgs"].as_str().filter(|args| args.contains(NO_SCOUTS));
+        let Some(new) = old.map(|args| args.replace(NO_SCOUTS, SCOUTS)) else { return File::create(&freed).ok().map(drop) };
+        entry["config"]["launchArgs"] = new.into();
+        return write(&file, &read, &said, &freed);
+    }
+    if added.exists() {
+        return None;
     }
     let usual = all.get(USUAL)?;
     let own = ["config", "environment"].iter().any(|key| usual.get(*key).is_some());
@@ -130,19 +141,24 @@ fn try_add(caller: &Caller) -> Option<()> {
     }
     let new = entry(usual)?;
     all.insert(NAME.into(), new);
-    let mut text = serde_json::to_vec_pretty(&said).ok()?;
+    write(&file, &read, &said, &added)
+}
+
+/// The settings as they are now, and a note that it was done, so that it never is again.
+fn write(file: &Path, read: &[u8], said: &Value, note: &Path) -> Option<()> {
+    let mut text = serde_json::to_vec_pretty(said).ok()?;
     if read.ends_with(b"\n") {
         text.push(b'\n');
     }
     // Noted before it is there, so it is never added twice; and only by one of two leads at once.
     let mut noted = false;
-    let done = swap(&file, &read, &text, || {
-        File::options().write(true).create_new(true).open(&added)?;
+    let done = swap(file, read, &text, || {
+        File::options().write(true).create_new(true).open(note)?;
         noted = true;
         Ok(())
     });
     if noted && !matches!(done, Ok(true)) {
-        let _ = fs::remove_file(&added);
+        let _ = fs::remove_file(note);
     }
     Some(())
 }
