@@ -15,7 +15,7 @@ SKILLS = sorted(each.name for each in (ROOT / "skills").iterdir())
 SKILL_FOLDERS = (".agents/skills", ".claude/skills", ".gemini/config/skills")
 # What cloud-setup.sh wrote before the program did.
 SETTINGS = {"skillListingMaxDescChars": 120, "disableClaudeAiConnectors": True, "enableArtifact": False, "enableWorkflows": False,
-            "attribution": {"commit": "", "pr": ""}, "autoCompactWindow": 400000, "env": {"CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH": "2"}}
+            "attribution": {"commit": "", "pr": ""}, "autoCompactWindow": 183000, "env": {"CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH": "2"}}
 NO_SCREEN = '[ -z "$CLAUDE_ENV_FILE" ] || echo "unset DISPLAY WAYLAND_DISPLAY" >> "$CLAUDE_ENV_FILE"'
 
 
@@ -25,7 +25,7 @@ def hook(command):
 
 CLAUDE_HOOKS = {"PreToolUse": [{"hooks": [hook("agent harness guard")]}], "SessionStart": [{"hooks": [hook(NO_SCREEN), hook("agent harness guard")]}]}
 GEMINI_HOOKS = {"agent-harness": {"PreToolUse": [{"matcher": ".*", "hooks": [hook("agent harness guard")]}], "PreInvocation": [hook("agent harness guard")]}}
-CODEX_SETTINGS = {"model_auto_compact_token_limit": 400000, "agents": {"max_depth": 2}, "tools": {"web_search": {"context_size": "low"}}}
+CODEX_SETTINGS = {"model_auto_compact_token_limit": 150000, "agents": {"max_depth": 2}, "tools": {"web_search": {"context_size": "low"}}}
 # What the harness writes beside what a test names, the scout among it.
 BESIDE = {".codex/hooks.json", ".codex/config.toml", ".codex/agents/scout.toml", ".claude/agents/scout.md", ".gemini/config/plugins/agent-harness/plugin.json", ".gemini/config/plugins/agent-harness/agents/scout.md"}
 

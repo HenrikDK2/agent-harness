@@ -92,12 +92,72 @@ pub fn path(kind: &str) -> Option<&'static str> {
     kinds().iter().find(|(name, flow)| name == kind && !flow.path.is_empty()).map(|(_, flow)| flow.path.as_str())
 }
 
+/// What is judged by its look, whatever its kind, goes from large to small in this order.
+pub const ORDER: &str = "broken things (wrong collision, a false measurement, damage) > large shape > material and light > small detail > motion > speed and memory";
+
+/// Work without stages whose proof shows pictures, unless it is about speed or its result is words.
+pub fn pictured(task: &Value) -> bool {
+    let how = flow(task);
+    how.stages.is_empty() && how.name != "speed" && how.result != "words" && ["before", "after", "shown"].iter().any(|key| task[*key].is("pictures"))
+}
+
+pub fn by_look(task: &Value) -> bool {
+    !flow(task).stages.is_empty() || pictured(task)
+}
+
+/// A brief without what it says for other stages than the one the task is at. A line that begins with a stage's name, and
+/// all below it up to the next part or stage, is for that stage alone.
+pub fn of_stage(task: &Value) -> String {
+    let (stages, now) = (&flow(task).stages, task.int("stage") as usize);
+    let brief = task.str("brief");
+    if stages.is_empty() {
+        return brief.into();
+    }
+    let kept: Vec<&str> = split(brief, stages).into_iter().filter(|(_, stage, _)| stage.is_none_or(|stage| stage == now)).map(|(line, ..)| line).collect();
+    kept.join("\n")
+}
+
+/// Each line of a brief, the stage it is for (None: all), and the part it is in.
+fn split<'a>(brief: &'a str, stages: &[(String, String)]) -> Vec<(&'a str, Option<usize>, &'a str)> {
+    let (mut stage, mut part) = (None, "");
+    let split = |line: &'a str| {
+        let begun = line.trim_start_matches(|c: char| !c.is_alphanumeric());
+        let name = begun.split_once(':').map_or("", |(name, _)| name.trim_end_matches(|c: char| !c.is_alphanumeric()));
+        if let Some((known, _)) = PARTS.iter().chain(&[("Path", "")]).find(|(known, _)| *known == name) {
+            (stage, part) = (None, *known);
+        } else if let Some(at) = stages.iter().position(|(known, _)| known.eq_ignore_ascii_case(name)) {
+            stage = Some(at);
+        }
+        (line, stage, part)
+    };
+    brief.lines().map(split).collect()
+}
+
+/// What a brief asks for under Parts or Good that belongs to a later stage than its first, though no stage is named there.
+pub fn later_thing(brief: &str, kind: &str) -> Option<String> {
+    let (_, how) = kinds().iter().find(|(name, _)| name == kind)?;
+    let words = match kind {
+        "art" => r"(?i)\b(motion|moving|animat\w+|textur\w+|materials?|lighting|shading|colou?rs|weathering|pressure|physics|sounds?|chang\w+ (?:clothes|outfits?))\b",
+        "screen" => r"(?i)\b(hover\w*|click\w*|keyboard|loading|animat\w+|transitions?|typography|fonts?|shadows?|dark mode)\b",
+        _ => return None,
+    };
+    let words = Regex::new(words).expect("a fixed pattern");
+    let asked = split(brief, &how.stages).into_iter().filter(|(_, stage, part)| stage.is_none() && matches!(*part, "Parts" | "Good"));
+    let mut found = asked.filter_map(|(line, ..)| words.find(line).map(|found| found.as_str().to_string()));
+    found.next()
+}
+
 /// What a lead is told about writing briefs for tasks of these kinds.
 pub fn deeper(of: &[String]) -> String {
     let mut parts: Vec<String> = PARTS.iter().map(|(name, what)| format!("  {name}: {what}")).collect();
     let also = kinds().iter().filter(|(name, flow)| !flow.path.is_empty() && of.contains(name));
     parts.extend(also.map(|(name, flow)| format!("  Path (only for {name}): {}", flow.path)));
-    format!("A worker knows only what it is given. So look into the project, think, and write a brief with these parts, each on a line that begins with its name. Call a guess a guess. The user's words count above yours.\n{}", parts.join("\n"))
+    let staged = kinds().iter().filter(|(name, flow)| !flow.stages.is_empty() && of.contains(name));
+    parts.extend(staged.map(|(name, flow)| {
+        let stages: Vec<&str> = flow.stages.iter().map(|(stage, _)| stage.as_str()).collect();
+        format!("  For {name}, what only a later stage needs goes on lines of its own that begin with the stage ({}): it is given when that begins.", stages.join(", "))
+    }));
+    format!("A worker knows only what it is given. Look into the project and write a brief of about 1,200 characters, nothing the rules say, with these parts, each on a line that begins with its name. Call a guess a guess. The user's words count above yours.\n{}", parts.join("\n"))
 }
 
 /// Whether the words after `Path:` follow the work from its cause to what people get, or say with numbers why one place is

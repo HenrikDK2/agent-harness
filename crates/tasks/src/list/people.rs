@@ -125,28 +125,60 @@ pub enum Words {
     Silent,
     /// Not the first time: said again on purpose.
     Again,
-    /// The first time.
-    Refused,
+    /// The first time, with what to say.
+    Refused(&'static str),
 }
 
 pub const ASK: &str = "People look at it? --as screen. Only the inside of one? The same again.";
+pub const ASK_LOOK: &str = "It has to LOOK a certain way? --as art. Not about its look? The same again.";
+
+/// Whether these words ask that something looks real: like life or a photo.
+pub fn real_in(words: &str) -> bool {
+    Regex::new(
+        r"(?ix)\blook(?:s|ing)?\s+(?:(?:as|so|more|very|really|much|close|closer|to|like|a|an|just|exactly)\s+){0,6}(?:real\b|realistic|life-?like|photo)
+        |\b(?:close|closer)\s+(?:as\s+possible\s+)?to\s+(?:real\s+life|reality)\b
+        |\b(?:photo-?\s?real\w*|life-?like|(?:realistic|real)[- ]looking|more\s+realistic)\b",
+    )
+    .is_ok_and(|real| real.is_match(words))
+}
+
+/// Whether these words ask that something looks a certain way: real, like a picture, beautiful.
+pub fn looks_in(words: &str) -> bool {
+    real_in(words)
+        || Regex::new(
+            r"(?ix)\blook(?:s|ing)?\s+(?:(?:as|so|more|very|really|much|just|exactly|like|in|on|the|this|that|my|our|a|an)\s+){0,6}(?:beautiful|gorgeous|stunning|pretty|nicer?|picture|photo|image|reference|screenshot|mock-?up|drawing)\b",
+        )
+        .is_ok_and(|looks| looks.is_match(words))
+}
 
 /// Refused once: that it was said is kept in the list, so the same command a second time passes.
 pub fn ask(repo: &Repo, work: &str, texts: &[&str]) -> Result<Words> {
     let how = crate::workflows::kinds().iter().find(|(name, _)| name == work).map(|(_, flow)| flow);
-    if !how.is_some_and(|how| how.stages.is_empty() && how.result != "words") || work == "refactor" || !texts.iter().any(|text| seen_in(text)) {
+    if !how.is_some_and(|how| how.stages.is_empty() && how.result != "words") || work == "refactor" {
         return Ok(Words::Silent);
     }
-    let key = sha1(format!("{work}\n{}", texts.join("\n")).as_bytes());
+    let said = if texts.iter().any(|text| seen_in(text)) {
+        ASK
+    } else if work != "speed" && texts.iter().any(|text| looks_in(text)) {
+        ASK_LOOK
+    } else {
+        return Ok(Words::Silent);
+    };
+    Ok(if once(repo, &format!("{work}\n{}", texts.join("\n")))? { Words::Refused(said) } else { Words::Again })
+}
+
+/// Whether these words are refused now: the first time only.
+pub fn once(repo: &Repo, words: &str) -> Result<bool> {
+    let key = sha1(words.as_bytes());
     repo.change(|book| {
         if book.strs("asked_people").contains(&key.as_str()) {
-            return Ok(Words::Again);
+            return Ok(false);
         }
         let asked = book.list_mut("asked_people");
         asked.push(key.as_str().into());
         if asked.len() > 50 {
             asked.remove(0);
         }
-        Ok(Words::Refused)
+        Ok(true)
     })
 }

@@ -312,7 +312,11 @@ class Kinds(TaskCase):
         self.task("add", "Make a ship", "--as", "art", "--photo", photo)
         self.assertIn("needs 1 first", self.task("start", "2", who="w2", code=1))  # One stone comes before everything else.
         self.assertIn("how REAL it has to look", self.task("start", "1", who="w1"))
-        self.draw_on(1, "a grey stone\n")
+        self.draw_on(1, "a grey form\n")  # First its form alone, which is held against no photo yet.
+        self.assertNotIn("which of the two is not real", self.task("judge", who="j"))
+        self.verdict(1, "yes")
+        self.assertEqual((self.one().get("stage", 0), self.one()["formed"]), (0, True))
+        self.draw(1, "a grey stone\n")
         self.assertIn("which of the two is not real", self.task("judge", who="j"))
         self.verdict(1, "no", "wish: it looks like clay")
         self.assertIn("needs 1 first", self.task("start", "2", who="w2", code=1))

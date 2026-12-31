@@ -190,20 +190,23 @@ fn too_dear(repo: &Repo, book: &Value, task: &Value) -> bool {
     weight < 2
 }
 
-/// The strongest model failed too, or work was sent back or refused by the user for the fourth time: the task stops, until
-/// the user has said something or a missing part is there.
+/// The judge said no too often, or the strongest model gave up too: the task stops, until the user has said something or
+/// a missing part is there.
 pub fn locked(book: &Value, task: &Value) -> Result<bool> {
-    let step = climb::step(task);
-    let others = failures(task).len().saturating_sub(step.failed);
-    let circles = climb::stands_still(task) && others % 4 == 0;
-    if !(step.end || circles) || task.is("finished") {
+    if task.is("finished") {
         return Ok(false);
     }
     let mut latest = task.num("helped");
     for need in task.list("needs") {
         latest = latest.max(find(book, need)?.num("closed"));
     }
-    Ok(latest <= last_try(task).num("at"))
+    if climb::refused_out(task, latest) {
+        return Ok(true);
+    }
+    let step = climb::step(task);
+    let others = failures(task).len().saturating_sub(step.failed);
+    let circles = climb::stands_still(task) && others % 4 == 0;
+    Ok((step.end || circles) && latest <= last_try(task).num("at"))
 }
 
 /// A worker on the very model that was to be left is sent back at once: once for each step, as there may be none stronger.

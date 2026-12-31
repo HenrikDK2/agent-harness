@@ -24,7 +24,7 @@ const SKILLS: [(&str, &str); 4] = [
 ];
 /// Claude's settings, where the user has said nothing about it.
 const SETTINGS: &str = r#"{"skillListingMaxDescChars": 120, "disableClaudeAiConnectors": true, "enableArtifact": false, "enableWorkflows": false,
-"attribution": {"commit": "", "pr": ""}, "autoCompactWindow": 400000, "env": {"CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH": "2"}}"#;
+"attribution": {"commit": "", "pr": ""}, "autoCompactWindow": 183000, "env": {"CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH": "2"}}"#;
 
 /// Nothing: the reason is said.
 type Done = Option<()>;
@@ -229,10 +229,19 @@ fn ours(command: &[u8]) -> bool {
         || text.match_indices("agent harness ").any(|(at, found)| !text[..at].chars().next_back().is_some_and(part) && text[at + found.len()..].chars().next().is_some_and(part))
 }
 
+/// Sizes that the harness wrote or set before: replaced. Any other is the user's.
+const OLD_LIMITS: [&str; 2] = ["300000", "400000"];
+
+/// Claude compacts about 33,000 tokens below its window, so 183000 above means this too.
+const CODEX_LIMIT: &str = "model_auto_compact_token_limit = 150000";
+
 fn claude(line: &str) -> Done {
     let file = Provider::Claude.hook_file(&folder_of(Provider::Claude));
     let mut settings = read(&file)?;
     let was = settings.clone();
+    if OLD_LIMITS.iter().any(|old| settings.get("autoCompactWindow").is_some_and(|held| held.same(&json::parse(old.as_bytes()).expect("a number")))) {
+        settings.set("autoCompactWindow", json::parse(b"183000").expect("a number"));
+    }
     add(&mut settings, &json::parse(SETTINGS.as_bytes()).expect("written above"));
     // Every tool: a paused worker ends at any.
     // At the start of a session the guard speaks only after the conversation was shortened.
@@ -438,7 +447,13 @@ fn set_up_codex(file: &Path) -> Done {
     let old = if file.exists() { told(file, fs::read_to_string(file))? } else { String::new() };
     let mut new = old.clone();
     if !old.contains("model_auto_compact_token_limit") {
-        new.insert_str(0, "model_auto_compact_token_limit = 400000\n");
+        new.insert_str(0, &format!("{CODEX_LIMIT}\n"));
+    }
+    // Only above the first table: one in a table of the user's is theirs.
+    for line in old.split_inclusive('\n').take_while(|line| !line.trim_start().starts_with('[')) {
+        if OLD_LIMITS.iter().any(|size| line.trim_end() == format!("model_auto_compact_token_limit = {size}")) {
+            new = new.replacen(line.trim_end(), CODEX_LIMIT, 1);
+        }
     }
     // A table that is written by dotted names elsewhere cannot be opened again.
     if !old.contains("max_depth") && !old.lines().any(|line| line.trim_start().starts_with("agents.") || line.trim_start().starts_with("agents =")) {

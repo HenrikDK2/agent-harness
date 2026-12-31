@@ -57,7 +57,18 @@ FEATURES = {
     "kept off main by git, in T3 Code or not": ALL_THREE("Main.test_no_agent_moves_main_by_itself"),
     "a scout only looks, and not for ever": {**ALL_THREE("Each.test_a_scout_only_looks"), "Google": "no: agy's hook does not say which type of helper calls"},
     "a slim worker entry in T3 Code": {**ALL_THREE("Slim.test_each_that_can_gets_one"), "Google": "no: T3 Code's entry for agy takes no arguments and no variables"},
-    "compaction and helper depth set": {**ALL_THREE("Each.test_long_sessions_and_deep_helpers"), "Google": "no: agy 1.6.7 documents no key for either"},
+    "compaction and helper depth set": {**ALL_THREE("Each.test_long_sessions_and_deep_helpers"), "Google": "no: agy 1.6.7 documents no setting for when it compacts, nor a helper depth"},
+    "what is judged by its look goes from large to small, speed after it": ALL_THREE_AT("test_task_look.Look.test_a_feature_seen_in_pictures_goes_from_large_to_small"),
+    "a fault named twice in a row needs another method": ALL_THREE_AT("test_task_look.Look.test_a_fault_that_came_back_needs_another_method"),
+    "what was tried is read again after a compaction": ALL_THREE_AT("test_task_look.Look.test_after_a_compaction_the_fault_and_what_was_tried"),
+    "a real piece passes by its form, then its look": ALL_THREE_AT("test_task_look.Look.test_a_real_piece_passes_in_two_parts"),
+    "a brief gives only the stage that is on": ALL_THREE_AT("test_task_look.Look.test_a_brief_gives_only_the_stage_that_is_on"),
+    "free places go to begun work first, the lead hears of a waiting wish": ALL_THREE_AT("test_task_finish_order.Finish.test_free_places_are_filled_begun_work_first_and_the_lead_hears_of_the_new_wish_once"),
+    "now goes first": ALL_THREE_AT("test_task_finish_order.Finish.test_now_goes_first"),
+    "the third no of the judge leads to three ways": ALL_THREE_AT("test_task_finish_order.Finish.test_the_third_no_of_the_judge_leads_to_three_ways_and_a_passed_stage_starts_anew"),
+    "a brief that repeats a rule is refused once": ALL_THREE_AT("test_task_finish_order.Finish.test_a_brief_that_repeats_a_rule_is_refused_once"),
+    "a new screen is asked about before it is built": ALL_THREE_AT("test_task_finish_order.Finish.test_a_new_screen_nobody_said_the_use_of_is_asked_about_once"),
+    "one command shows what came in": ALL_THREE_AT("test_task_finish_order.Finish.test_one_call_shows_both_workers_that_finished"),
     "commits carry no attribution line": {"Claude": "test_hooks.Hooks.test_what_the_user_has_survives", "Codex": "no: Codex 0.180.0 has no key for it", "Google": "no: agy 1.6.7 documents no key for it"},
     "talk of its workers is counted": {"Claude": "test_task_problems.Problems.test_a_proof_already_says_it_and_working_is_no_talk",
                                        "Codex": "test_task_problems.Problems.test_the_text_of_a_codex_worker_counts_and_no_file_counts_nothing",
@@ -205,16 +216,19 @@ class Each(unittest.TestCase):
     def test_long_sessions_and_deep_helpers(self):
         self.install()
         claude = json.loads((self.home / ".claude/settings.json").read_text())
-        self.assertEqual((claude["autoCompactWindow"], claude["env"]["CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH"]), (400000, "2"))
+        self.assertEqual((claude["autoCompactWindow"], claude["env"]["CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH"]), (183000, "2"))
         codex = (self.home / ".codex/config.toml").read_text()
-        self.assertIn("model_auto_compact_token_limit = 400000\n", codex)
+        self.assertIn("model_auto_compact_token_limit = 150000\n", codex)
         self.assertIn("max_depth = 2\n", codex)
-        # A value of the user's own stays.
-        self.write(".codex/config.toml", "model_auto_compact_token_limit = 300000\n")
-        self.install()
-        codex = (self.home / ".codex/config.toml").read_text()
-        self.assertIn("model_auto_compact_token_limit = 300000\n", codex)
-        self.assertNotIn("400000", codex)
+        # What the harness wrote or set before is replaced, a value of the user's own stays.
+        for held, claude_after, codex_after in ((300000, 183000, 150000), (400000, 183000, 150000), (250000, 250000, 250000)):
+            self.write(".codex/config.toml", f"model_auto_compact_token_limit = {held}\n[profiles.big]\nmodel_auto_compact_token_limit = 400000\n")
+            self.write(".claude/settings.json", json.dumps({"autoCompactWindow": held}))
+            self.install()
+            self.assertEqual(json.loads((self.home / ".claude/settings.json").read_text())["autoCompactWindow"], claude_after)
+            codex = (self.home / ".codex/config.toml").read_text()
+            self.assertIn(f"model_auto_compact_token_limit = {codex_after}\n", codex)
+            self.assertIn("[profiles.big]\nmodel_auto_compact_token_limit = 400000\n", codex)
 
 
 class Paused(TaskCase):

@@ -470,17 +470,21 @@ class Outline(TaskCase):
             "makes another view worse is taken back",
             "Show the same point in both and `agent task ask`",
             "form and cost only, in one colour",
-            "flat shades may tell hair, face and clothes apart",
-            "large silhouette parts such as hair match too",
             "compare: PICTURE | BESIDE | OVERLAY",
         ):
             self.assertTrue(part in start, f"the worker is not told: {part}")
         self.assertNotIn("the clearest or first named wins", start)
         self.task("stuck", "1", "Never mind, a test", who="w1")
+        self.book(lambda book: book["tasks"][0].update(state="open", stage=1))
+        start = self.task("start", "1", "--why", "a test", who="w3")
+        for part in ("flat shades may tell hair, face and clothes apart", "large silhouette parts such as hair match too"):
+            self.assertIn(part, start)
+        self.task("stuck", "1", "Never mind, a test", who="w3")
+        self.book(lambda book: book["tasks"][0].update(stage=0))
         self.book(lambda book: book["tasks"][0].update(state="open"))
         self.draw(1, "tool\n", "w2")
         said = self.task("judge", who="j")
-        for part in ("Assume nothing", "silhouette and each shape", "in one view is a no, the largest first", "is no yes", "first tried on one typical piece"):
+        for part in ("Assume nothing", "silhouette and each shape", "in one view is a no, the largest first", "is no yes"):
             self.assertIn(part, said)
 
     def test_8_a_moved_outline_goes_back(self):
