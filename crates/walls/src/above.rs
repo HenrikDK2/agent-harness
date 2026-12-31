@@ -4,6 +4,7 @@ use crate::lookup::Out;
 use std::fs::File;
 use std::io;
 use std::os::unix::net::UnixStream;
+use std::path::Path;
 use std::sync::OnceLock;
 
 pub struct Above {
@@ -14,6 +15,8 @@ pub struct Above {
     pub long: fn() -> f64,
     pub crashed: fn(&str, &[String]) -> io::Result<()>,
     pub forget: fn(&str) -> io::Result<()>,
+    /// A worker writes a new screen file (.git, their copy, its name there): what to tell them, once.
+    pub screen: fn(&Path, i64, &str) -> Option<String>,
 }
 
 static ABOVE: OnceLock<Above> = OnceLock::new();
@@ -41,6 +44,10 @@ pub(crate) mod daemon {
     pub fn read_request(stream: &UnixStream) -> Option<(Vec<Vec<u8>>, Vec<File>)> {
         (above().read_request)(stream)
     }
+}
+
+pub(crate) fn screen(gitdir: &Path, slot: i64, name: &str) -> Option<String> {
+    (above().screen)(gitdir, slot, name)
 }
 
 pub(crate) mod task {

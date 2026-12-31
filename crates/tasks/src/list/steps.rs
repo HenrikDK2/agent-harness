@@ -36,6 +36,7 @@ pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result
     let (unknown, bare, stuck, starting, more) = what_can_begin(repo, book)?;
     let judged_before = printed::has(repo.caller, book, "judging");
     let mut judge_sent = false;
+    let drawn_now: Vec<i64>;
     {
         let all = tasks(book);
         let by = |state: &str| all.iter().filter(|task| task.str("state") == state).collect::<Vec<_>>();
@@ -69,6 +70,15 @@ pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result
             };
             judge_sent = true;
             steps.push(format!("{how}\n     Do what this prints: cd {folder} && agent task judge{named}"));
+        }
+        drawn_now = all.iter().filter(|task| task.is("first_look") && !task.is("first_shown")).map(Fields::id).collect();
+        if !drawn_now.is_empty() {
+            let mut lines = Vec::new();
+            for &id in &drawn_now {
+                let task = find(book, id)?;
+                lines.push(format!("     First picture of the new screen, {}: ![]({})", first_words(task, 60), task.str("first_look")));
+            }
+            steps.push(format!("Paste to the user now, and go on:\n{}", lines.join("\n")));
         }
         let fresh: Vec<&Value> = by("accepted").into_iter().filter(|task| !task.is("told")).collect();
         let found: Vec<String> = fresh.iter().filter(|task| flow(task).result == "words").take(5).map(|task| told_line(task, &short(&task.text("message"), 2000), &[])).collect();
@@ -221,6 +231,9 @@ pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result
         for id in theirs {
             find_mut(book, id)?["put"] = now().into();
         }
+    }
+    for id in drawn_now {
+        find_mut(book, id)?["first_shown"] = true.into();
     }
     Ok(steps)
 }

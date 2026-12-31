@@ -38,6 +38,8 @@ pub mod doubles;
 mod unify;
 #[path = "list/repair.rs"]
 pub(crate) mod repair;
+#[path = "list/people.rs"]
+pub mod people;
 #[path = "list/screen.rs"]
 pub(crate) mod screen;
 #[path = "list/slim.rs"]

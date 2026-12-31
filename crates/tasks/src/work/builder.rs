@@ -82,11 +82,18 @@ pub fn hand_in(repo: &Repo, task: &mut Value, path: &Path, message: &str, left: 
             };
             return stop(format!("{why}\nThen `done` again. Another proof: agent task proof {} \"COMMAND\"", task.text("called")));
         }
+        // The user sees the first picture of a new screen at once, while the judge and the work go on.
+        let outline = crate::outline::at(task) == Some(task.int("stage") as usize) && workflows::kind(task) == "screen";
+        let first = shown.strs("pictures").first().map(|picture| picture.to_string());
+        let new = outline && !task.is("first_look") && (task.is("new_screen") || !crate::people::added(repo, path)?.is_empty());
         let rules: BTreeSet<String> = checks::checking_files(repo, &files)?.into_iter().collect();
         more = json!({"see": format!("git diff {}...{branch}", repo.main), "after": shown, "message": message, "empty": false,
                       "saw": landing::blobs(caller, path, &seen)?, "check_changed": rules,
                       // Where it was handed in from, to see later whether the worker went on there.
                       "copy": [task.text("slot"), tip, super::claim::last_try(task)["at"]]});
+        if let Some(first) = first.filter(|_| new) {
+            more["first_look"] = first.into();
+        }
     }
     // What waited for a repair keeps the place it had.
     let place = task.get("place").and_then(Value::as_f64).unwrap_or_else(repo::now);
