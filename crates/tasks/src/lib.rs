@@ -28,6 +28,8 @@ pub(crate) mod open;
 pub(crate) mod proof;
 #[path = "list/printed.rs"]
 pub(crate) mod printed;
+#[path = "list/kept.rs"]
+pub(crate) mod kept;
 #[path = "list/read.rs"]
 pub(crate) mod read;
 #[path = "list/refactor.rs"]
@@ -38,6 +40,8 @@ pub mod doubles;
 mod unify;
 #[path = "list/repair.rs"]
 pub(crate) mod repair;
+#[path = "list/people.rs"]
+pub mod people;
 #[path = "list/screen.rs"]
 pub(crate) mod screen;
 #[path = "list/slim.rs"]
@@ -81,8 +85,6 @@ pub mod repo;
 pub mod results;
 #[path = "list/setup.rs"]
 pub mod setup;
-#[path = "list/rounds.rs"]
-pub mod rounds;
 #[path = "list/spent.rs"]
 pub mod spent;
 #[path = "list/usage.rs"]

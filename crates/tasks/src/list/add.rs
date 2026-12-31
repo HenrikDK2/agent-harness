@@ -42,6 +42,11 @@ pub fn add(repo: &Repo, args: &Args) -> Result<()> {
     if work == "refactor" {
         return crate::refactor::begin(repo, args);
     }
+    let mut inside = false;
+    if !args.apart {
+        let texts: Vec<&str> = wishes.iter().map(String::as_str).chain([detail.as_str()]).collect();
+        inside = seen_again(repo, work, &texts, "Nothing added.")?;
+    }
     let before = args.before.as_deref().filter(|key| !key.is_empty());
     let mut said = Vec::new();
     repo.change(|book| {
@@ -97,6 +102,7 @@ pub fn add(repo: &Repo, args: &Args) -> Result<()> {
             task["reference"] = reference.into();
             task["brief"] = detail.as_str().into();
             task["apart"] = args.apart.into();
+            task["inside"] = inside.into();
             task["shows"] = crate::outline::shows(repo, &[words, &detail]).into();
             if crate::outline::refused(book, &task).is_some() {
                 // The list is not saved, so the number in it was never given.
@@ -110,6 +116,8 @@ pub fn add(repo: &Repo, args: &Args) -> Result<()> {
             }
             if let Some(plan) = planning {
                 task["planned_by"] = plan.into();
+            } else if args.top {
+                task["top"] = true.into(); // The user's wish that should not wait behind the started ones.
             }
             if let (true, Some(previous)) = (args.steps, added.last()) {
                 task["behind"] = json!([previous]);
@@ -202,6 +210,13 @@ pub(crate) fn planned(repo: &Repo, book: &Value, task: &Value) -> bool {
 /// What the manager adds to the user's words, for the worker and the judge. The words themselves stay as they are.
 pub fn deepen(repo: &Repo, args: &Args) -> Result<()> {
     let words = in_depth(repo, args.text())?;
+    let mut inside = false;
+    let book = repo.read()?;
+    let task = find(&book, &args.id)?;
+    if !task.is("apart") && !task.is("inside") && !finished(task) {
+        let texts: Vec<&str> = task.strs("words").into_iter().chain([words.as_str()]).collect();
+        inside = seen_again(repo, &kind(task), &texts, "Nothing saved.")?;
+    }
     let (id, running) = repo.change(|book| {
         let task = find(book, &args.id)?;
         if repo.worker_slot().is_some() && !planned(repo, book, task) {
@@ -213,6 +228,9 @@ pub fn deepen(repo: &Repo, args: &Args) -> Result<()> {
         not_to_match(book, &words)?;
         let mut changed = find(book, &args.id)?.clone();
         changed["brief"] = words.as_str().into();
+        if inside {
+            changed["inside"] = true.into();
+        }
         let said: Vec<&str> = changed.strs("words").into_iter().chain([words.as_str()]).collect();
         changed["shows"] = crate::outline::shows(repo, &said).into();
         if let Some(why) = crate::outline::refused(book, &changed) {
@@ -316,6 +334,19 @@ pub fn choose(repo: &Repo, args: &Args) -> Result<()> {
     if args.title.is_some() && args.ids.len() > 1 {
         return stop("--name belongs to one task: agent task name ID \"NAME\" ID \"NAME\"");
     }
+    let mut inside = false;
+    if !args.apart {
+        let book = repo.read()?;
+        let mut texts: Vec<&str> = Vec::new();
+        for key in &args.ids {
+            let task = find(&book, key)?;
+            if !task.is("inside") && kind(task) != work && matches!(task.str("state"), "open" | "asking" | "held") {
+                texts.extend(task.strs("words"));
+                texts.push(task.str("brief"));
+            }
+        }
+        inside = seen_again(repo, work, &texts, "Nothing chosen.")?;
+    }
     let mut said = Vec::new();
     repo.change(|book| {
         let chosen = args.ids.iter().map(|key| Ok(find(book, key)?.id())).collect::<Result<Vec<_>>>()?;
@@ -330,10 +361,10 @@ pub fn choose(repo: &Repo, args: &Args) -> Result<()> {
                 return stop(format!("Task {id} is {}. Its kind can change only before someone works on it.", task.str("state")));
             }
             if task.get("kind").and_then(Value::as_str) != Some(work) {
-                task["anew"] = false.into();
-                task["kind"] = work.into();
-                task["stage"] = 0.into();
-                task["passed"] = false.into();
+                rekind(&mut task, work);
+            }
+            if inside {
+                task["inside"] = true.into();
             }
             if let Some(stage) = begin {
                 task["stage"] = stages.iter().position(|name| *name == stage).unwrap_or(0).into();
@@ -373,6 +404,23 @@ pub fn choose(repo: &Repo, args: &Args) -> Result<()> {
     }
     caller.say(format!("Task {}: {work}. Now run: agent task", args.ids.join(", ")));
     Ok(())
+}
+
+/// A task goes on as this kind, from its first stage.
+pub(crate) fn rekind(task: &mut Value, work: &str) {
+    task["anew"] = false.into();
+    task["kind"] = work.into();
+    task["stage"] = 0.into();
+    task["passed"] = false.into();
+}
+
+/// Words that name something people see are refused once for a kind that nobody would look at first. Whether the
+/// same was said a second time, so on purpose.
+fn seen_again(repo: &Repo, work: &str, texts: &[&str], nothing: &str) -> Result<bool> {
+    match crate::people::ask(repo, work, texts)? {
+        crate::people::Words::Refused => stop(format!("{nothing} {}", crate::people::ASK)),
+        said => Ok(said == crate::people::Words::Again),
+    }
 }
 
 /// The same words, apart from little ones. A single other word can be another wish: level 2, level 3.

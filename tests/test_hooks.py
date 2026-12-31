@@ -179,7 +179,6 @@ class Hooks(unittest.TestCase):
         self.assertEqual({key: config[key] for key in ("model", *CODEX_SETTINGS)}, {"model": "x", **CODEX_SETTINGS})
         self.assertEqual(json.loads(now[".codex/hooks.json"])["hooks"]["PreToolUse"], [mine, {"hooks": [hook("agent harness guard")]}])
         self.assertEqual(json.loads(now[".gemini/config/hooks.json"]), {"mine": {"PreToolUse": []}, **GEMINI_HOOKS})
-        self.assertEqual(json.loads(now[".codex/hooks.json"])["hooks"]["SessionStart"], [{"matcher": "compact", "hooks": [hook("agent harness guard")]}])
         self.assertEqual((now[".gemini/GEMINI.md"], now["dotfiles/gemini.md"]), (f"-> {self.home}/dotfiles/gemini.md", "linked\n"))
         self.assertEqual(now[".claude/skills/handoff/SKILL.md"], "my own")
         self.assertEqual(now[".agents/skills/grill-me"], f"-> {self.home}/elsewhere/grill-me")
@@ -208,6 +207,15 @@ class Hooks(unittest.TestCase):
         self.assertEqual((now["model"], now["hooks"]["Stop"]), ("x", [mine]))
         self.assertEqual(set(now["hooks"]), {"Stop", "PreToolUse", "SessionStart"})
         self.assertEqual((len(now["hooks"]["PreToolUse"]), len(now["hooks"]["SessionStart"])), (1, 1))
+
+    def test_an_update_leaves_codexs_hook_file_as_it_is(self):
+        """Codex asks the user to trust what is new in that file, and an update asks the user for nothing."""
+        file = self.home / ".codex/hooks.json"
+        file.parent.mkdir()
+        before = json.dumps({"hooks": {"PreToolUse": [{"hooks": [hook("agent harness guard")]}]}})
+        file.write_text(before)
+        self.install()
+        self.assertEqual(file.read_text(), before)
 
     def test_agents_have_no_way_to_the_screen(self):
         file, asked = self.home / ".codex/config.toml", self.home / "env"

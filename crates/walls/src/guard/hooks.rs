@@ -195,7 +195,6 @@ fn guard_the_others(found: bool, line: &str) -> Done {
             println!("Codex runs it only after you opened Codex once and trusted it with /hooks.");
         }
     }
-    after_shortening(found, line)?;
     {
         let file = Provider::Google.hook_file(&folder_of(Provider::Google));
         let mut settings = read(&file)?;
@@ -219,24 +218,6 @@ fn guard_the_others(found: bool, line: &str) -> Done {
             println!("Hooks are in {}", file.display());
         }
     }
-    Some(())
-}
-
-/// Codex starts the session anew after it shortened the conversation: there the guard says who the agent is (`again.rs`).
-fn after_shortening(found: bool, line: &str) -> Done {
-    let file = Provider::Codex.hook_file(&folder_of(Provider::Codex));
-    let mut settings = read(&file)?;
-    let mut hooks = settings.get("hooks").cloned().unwrap_or(Value::Obj(Vec::new()));
-    let Value::Arr(mut groups) = hooks.get("SessionStart").cloned().unwrap_or(Value::Arr(Vec::new())) else { return strange(&file) };
-    let reaches = |group: &&Value| matches!(group.get("matcher").and_then(Value::str), None | Some(b"" | b"*" | b".*" | b"compact"));
-    if groups.iter().filter(reaches).filter_map(inside).flatten().filter_map(command).any(|held| rank(held, found, line) > 0) {
-        return Some(());
-    }
-    groups.push(Value::object([("matcher", Value::text("compact")), ("hooks", Value::Arr(vec![hook(line)]))]));
-    hooks.set("SessionStart", Value::Arr(groups));
-    settings.set("hooks", hooks);
-    write(&file, &settings)?;
-    println!("Codex runs it only after you opened Codex once and trusted it with /hooks.");
     Some(())
 }
 

@@ -267,7 +267,7 @@ fn measure(state: &mut Value, app: Provider, file: &Path, budget: &mut u64) -> O
     Some(())
 }
 
-pub(super) fn folders_of(caller: &Caller, app: Provider) -> Vec<PathBuf> {
+fn folders_of(caller: &Caller, app: Provider) -> Vec<PathBuf> {
     app.session_folders(&caller.home(), caller.var_os(app.folder_names().1).map(Into::into))
 }
 

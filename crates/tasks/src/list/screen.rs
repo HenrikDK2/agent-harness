@@ -5,6 +5,7 @@ use std::hash::{Hash, Hasher};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::fs;
+use std::path::Path;
 
 const TELL_EVERY: f64 = 20.0 * 60.0;
 const WAKE: f64 = TELL_EVERY;
@@ -19,7 +20,8 @@ use super::setup::protect;
 use super::usage;
 use super::workflows::{flow, kind_names};
 use super::{Args, Result};
-use super::steps::{drawn, next_steps, overloaded};
+use super::steps::{drawn, next_steps, overloaded, unfinished};
+use super::kept;
 use super::repair::improve;
 use super::read::{finished, tasks, same};
 use super::brief::brief;
@@ -36,6 +38,7 @@ const HELP: &str = concat!(
     "Read all you need for that, but never edit, build or test.\n\n",
     "Did the user write? First save it in their words, then run `agent task` again:\n",
     "  new:  agent task add \"...\" \"...\" --as KIND     (one per result. KIND: agent task as)\n",
+    "  must not wait: add it alone, with --top\n",
     "  about a task, an answer, \"still wrong\":  agent task tell ID \"...\"\n",
     "  no longer wanted:  agent task drop ID \"...\"\n",
     "  stop everything:  agent task pause \"...\"\n",
@@ -64,6 +67,13 @@ fn standing_name(always: &[String]) -> String {
     format!("always {:x}", sum.finish())
 }
 
+/// Where the manager's own files go, as a worker's brief says it.
+fn kept_rule(repo: &Repo) -> String {
+    let folder = kept::folder(repo);
+    let short = folder.strip_prefix(repo.caller.home()).map(|rest| Path::new("~").join(rest));
+    format!("  Keep files in {}/ID/, not beside the project.", short.as_deref().unwrap_or(&folder).display())
+}
+
 /// `agent task help`: all the lead was told once.
 pub fn help(repo: &Repo, _args: &Args) -> Result<()> {
     let caller = repo.caller;
@@ -77,6 +87,7 @@ pub fn help(repo: &Repo, _args: &Args) -> Result<()> {
     caller.say(HELP);
     // Not on the first screen: the start texts grow no longer.
     caller.say("  The user says an app does not work or is not to be used: agent usage off NAME");
+    caller.say(kept_rule(repo));
     caller.say(format!("\nDo all steps now, then {CLOSING}"));
     if let Some(list) = wishes {
         caller.say(format!("\n{list}"));
@@ -136,6 +147,7 @@ pub fn manage(repo: &Repo, args: &Args) -> Result<()> {
             improve(repo, book)?;
         }
         crate::wrap::tidy_later(repo, book)?;
+        kept::later(repo, book)?;
         settle = titles::put_away(caller, book);
         slim::add(caller);
         let held: Vec<i64> = tasks(book).iter().filter(|task| task.str("state") == "held").map(|task| task.id()).collect();
@@ -159,6 +171,7 @@ pub fn manage(repo: &Repo, args: &Args) -> Result<()> {
         let mut steps = next_steps(repo, book, &known)?;
         steps.extend(crate::refactor::steps(repo, book)?);
         steps.extend(stay_awake(repo, book));
+        steps.extend(kept::step(book));
         let again = printed::had(caller, book, "lead");
         let always = match standing_wishes(book) {
             Some((name, list)) if !printed::had(caller, book, &name) => list,
@@ -181,6 +194,7 @@ pub fn manage(repo: &Repo, args: &Args) -> Result<()> {
             always,
             again,
             paused: book.text("paused"),
+            unfinished: unfinished(book)?,
         }))
     })?;
     if let Some(job) = settle {
@@ -195,8 +209,11 @@ pub fn manage(repo: &Repo, args: &Args) -> Result<()> {
     for line in said {
         caller.say(line);
     }
-    let Some(Screen { mut steps, running, states, put, any, goal, always, again, paused }) = screen else { return Ok(()) };
+    let Some(Screen { mut steps, running, states, put, any, goal, always, again, paused, unfinished }) = screen else { return Ok(()) };
     caller.say(if again { HELP_AGAIN } else { HELP });
+    if !again {
+        caller.say(kept_rule(repo));
+    }
     start_daily(repo)?;
     let cut_off = start_builder(repo)?;
     if !cut_off.is_empty() {
@@ -232,6 +249,9 @@ pub fn manage(repo: &Repo, args: &Args) -> Result<()> {
         caller.say(format!("\n{line}"));
     }
     caller.say(format!("\nNow: {}", if !counts.is_empty() { &counts } else if any { "nothing open" } else { "no tasks yet" }));
+    if let Some(line) = unfinished {
+        caller.say(line);
+    }
     if !goal.is_empty() {
         caller.say(format!("GOAL: {goal}"));
     }
@@ -286,6 +306,7 @@ struct Screen {
     always: String,
     again: bool,
     paused: String,
+    unfinished: Option<String>,
 }
 
 pub(crate) fn first_words(task: &Value, limit: usize) -> String {

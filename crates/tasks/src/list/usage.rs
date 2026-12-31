@@ -343,10 +343,6 @@ pub fn main(caller: &Caller, words: &[String]) -> i32 {
             caller.say(spent::largest(caller, 3, true).join("\n"));
             0
         }
-        ["rounds"] => {
-            caller.say(crate::rounds::report(caller).join("\n"));
-            0
-        }
         ["starts"] => {
             caller.say(spent::starts().to_string());
             0

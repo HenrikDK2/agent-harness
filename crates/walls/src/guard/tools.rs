@@ -135,6 +135,43 @@ fn settings_of_a_checkout(file: &Path) -> bool {
     file.file_name() == Some(OsStr::new(".agent.toml")) && checkout_of(&folder, &real(&caches().join("agent-harness"))) == Some(folder)
 }
 
+/// The first write of a screen file that is not in a worker's copy yet turns their task into a screen: what to tell
+/// them. Only the name is looked at, until it is one that draws a screen.
+pub(super) fn new_screen(given: &Value, projects: &[(PathBuf, PathBuf)]) -> Option<String> {
+    let what = given.get("tool_input")?;
+    let file = |name: &str| what.get(name).and_then(Value::str);
+    let written: Vec<&[u8]> = match given.get("tool_name")?.str()? {
+        b"Edit" | b"Write" => vec![file("file_path")?],
+        b"apply_patch" => file("command")?.split(|&c| c == b'\n').filter_map(|line| line.strip_prefix(b"*** Add File: ")).collect(),
+        _ => return None,
+    };
+    let folder = child(Path::new("."), given.get("cwd").and_then(Value::str).unwrap_or(b"."));
+    for each in written {
+        if !std::str::from_utf8(each).is_ok_and(|each| agent_base::ui::screen(each.rsplit('/').next().unwrap_or(""))) {
+            continue;
+        }
+        let there = child(&folder, each);
+        if there.exists() {
+            continue;
+        }
+        // Its folders may not be there yet: resolved from the last one that is.
+        let Some(held) = there.ancestors().find(|each| each.is_dir()) else { continue };
+        let there = real(held).join(there.strip_prefix(held).ok()?);
+        for (gitdir, slots) in projects {
+            let Ok(inside) = there.strip_prefix(slots) else { continue };
+            let mut parts = inside.components();
+            let Some(slot) = parts.next().and_then(|part| part.as_os_str().to_str()?.parse::<i64>().ok()) else { continue };
+            let Some(name) = parts.as_path().to_str() else { continue };
+            if agent_base::ui::screen(name) && !ignored(&slots.join(slot.to_string()), name.as_bytes()) {
+                if let Some(told) = crate::above::screen(gitdir, slot, name) {
+                    return Some(told);
+                }
+            }
+        }
+    }
+    None
+}
+
 /// Why this edit is refused. The outer nothing: it cannot be decided, and no other file of the same patch is looked at.
 fn refuse_edit(file: &Path, given: &Value) -> Option<Option<Vec<u8>>> {
     // As in a room: these say which sessions are held, and whether there are walls at all.

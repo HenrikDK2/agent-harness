@@ -14,7 +14,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 mod again;
-pub mod batch;
+mod beside;
 mod codex_web;
 mod left_out;
 mod models;
@@ -23,10 +23,11 @@ mod scout;
 mod shell;
 mod tools;
 
+pub use beside::{folder as kept_folder, MARK as KEPT_MARK};
 pub use project::real;
 use project::{caches, parent, paused, project_of, sha1};
 use shell::raw_reader;
-use tools::{note_read, refuse};
+use tools::{new_screen, note_read, refuse};
 
 const PAUSED: &str = "Paused. End your turn.";
 
@@ -75,11 +76,10 @@ pub fn run() -> i32 {
     if let Some(told) = again::started(&input).or_else(|| invocation(&input)) {
         return told;
     }
-    codex_web::count(&input);
     if let Some(told) = scout::held(&input).or_else(|| scout::sent(&input)) {
         return told;
     }
-    batch::watch(&input);
+    again::before_a_call(&input);
     let code = if needed(&input) {
         input.push(b'\n');
         decide(&input)
@@ -87,7 +87,7 @@ pub fn run() -> i32 {
         0
     };
     if code == 0 {
-        batch::say();
+        again::say();
     }
     code
 }
@@ -184,20 +184,9 @@ fn invocation(input: &[u8]) -> Option<i32> {
     let mut answer = Value::Obj(Vec::new());
     if held {
         answer.set("terminationBehavior", Value::text("terminate"));
-    } else {
-        // Antigravity has no word beside the answer to a tool call: what there is to say goes in here.
-        let text = |key: &str| said.get(key).and_then(Value::str).map(|text| String::from_utf8_lossy(text).into_owned());
-        let own = text("conversationId").unwrap_or_default();
-        let top = text("rootConversationId").filter(|top| !top.is_empty()).unwrap_or_else(|| own.clone());
-        let helper = if own == top { "" } else { &own };
-        let told: Vec<Value> = [again::checkpoint(&said, &folder), batch::owed(&top, helper).map(String::from)]
-            .into_iter()
-            .flatten()
-            .map(|word| Value::object([("systemMessage", Value::object([("systemMessage", Value::text(word))]))]))
-            .collect();
-        if !told.is_empty() {
-            answer.set("injectSteps", Value::Arr(told));
-        }
+    } else if let Some(told) = again::checkpoint(&said, &folder) {
+        let step = Value::object([("systemMessage", Value::object([("systemMessage", Value::text(told))]))]);
+        answer.set("injectSteps", Value::Arr(vec![step]));
     }
     say(1, &json::dump(&answer, false));
     Some(0)
@@ -221,11 +210,8 @@ fn project_folder(given: Option<&Value>) -> Option<PathBuf> {
 const PROJECT_FOLDER: &str = "CLAUDE_PROJECT_DIR";
 
 fn say(stream: i32, text: &[u8]) {
-    // One answer to a call: what answered has said all there is.
-    if stream == 1 {
-        batch::word();
-    }
-    let line = [text, b"\n"].concat();
+    let with = if stream == 1 { again::with(text) } else { None };
+    let line = [with.as_deref().unwrap_or(text), b"\n"].concat();
     let _ = match stream {
         1 => std::io::stdout().write_all(&line).and_then(|()| std::io::stdout().flush()),
         _ => std::io::stderr().write_all(&line),
@@ -429,6 +415,14 @@ fn judge(raw: &[u8]) -> Option<i32> {
             return Some(deny(app, &why));
         }
     }
+    if let Some(why) = beside::refuse(&given, &projects, &cwd) {
+        return Some(deny(app, &why));
+    }
+    if !projects.is_empty() {
+        if let Some(told) = new_screen(&given, &projects) {
+            return Some(say_screen(app, &told));
+        }
+    }
     if let Some(verdict) = models::judge(&given, app) {
         return Some(swap(&given, app, verdict));
     }
@@ -488,6 +482,19 @@ fn judge(raw: &[u8]) -> Option<i32> {
         }
     }
     Some(wrap(&given, what, app, &projects, command, asks, ruled).unwrap_or_else(|| fault(app, "UnicodeError")))
+}
+
+/// Claude takes a word along with a call that goes on. The others get it as a refusal, which each of them reads, and
+/// write the file again.
+fn say_screen(app: Provider, told: &str) -> i32 {
+    match app {
+        Provider::Claude => {
+            let output = Value::object([("hookEventName", Value::text("PreToolUse")), ("additionalContext", Value::text(told))]);
+            say(1, &json::dump(&Value::object([("hookSpecificOutput", output)]), false));
+            0
+        }
+        Provider::Codex | Provider::Google => deny(app, format!("{told}\nThis write was not made: make it again.").as_bytes()),
+    }
 }
 
 /// The call with another model, or why it does not start.
@@ -667,9 +674,6 @@ fn wrap(given: &Value, what: &Value, app: Provider, projects: &[(PathBuf, PathBu
             output.set("permissionDecisionReason", Value::text(why));
         }
         output.set("updatedInput", updated);
-        if let Some(word) = batch::word() {
-            output.set("additionalContext", Value::text(word));
-        }
         Value::object([("hookSpecificOutput", output)])
     };
     say(1, &json::dump(&answer, false));

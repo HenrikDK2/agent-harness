@@ -24,6 +24,7 @@ fn main() {
         crashed: |run, lines| task::problems::crashed(&task::Caller::own()?, run, lines),
         forget: |key| task::problems::forget(&task::Caller::own()?, key),
         again: task::again::again,
+        screen: task::people::written,
     });
     sys::standard_files();
     sys::default_sigpipe();

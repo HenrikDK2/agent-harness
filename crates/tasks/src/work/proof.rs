@@ -105,6 +105,10 @@ pub fn proof(repo: &Repo, args: &Args) -> Result<()> {
         }
         Ok((task.clone(), running, first, cut))
     })?;
+    let (task, turned) = match running.then(|| crate::people::noticed(repo, &task, &repo.slot(task.text("slot")))).transpose()?.flatten() {
+        Some(told) => (find(&repo.read()?, &args.id)?.clone(), Some(told)),
+        None => (task, None),
+    };
     // Never where people work, as a proof may write files. A worker's runs in its copy with the live edits on top, as it will be on main.
     let mut late = first && task.is("landed");
     let mut live = Vec::new();
@@ -169,6 +173,9 @@ pub fn proof(repo: &Repo, args: &Args) -> Result<()> {
         caller.say(format!("Live files had already changed, by you or someone else: {}. The judge is told.", shown.strs("live").join(", ")));
     } else if first && code == 0 && !shown.is("pictures") {
         caller.say("It already succeeds, so it proves little. Prefer a command that fails until the task is done.");
+    }
+    if let Some(told) = turned {
+        caller.say(told);
     }
     // Here there is still time to stop.
     if running {

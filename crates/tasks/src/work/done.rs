@@ -168,6 +168,9 @@ fn take(repo: &Repo, args: &Args, kept: &mut bool) -> Result<()> {
     }
     crate::refactor::done(repo, &mut task, &path)?;
     if !resumed {
+        if let Some(told) = crate::people::noticed(repo, &task, &path)? {
+            return stop(told);
+        }
         crate::doubles::refuse(repo, &mut task, &path, !args.text().is_empty()).inspect_err(|_| *kept = false)?;
     }
     // The judge could not run it.
