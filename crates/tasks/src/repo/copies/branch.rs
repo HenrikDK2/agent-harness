@@ -139,6 +139,8 @@ pub fn settle(repo: &Repo, task: &Value, clean: bool, same: bool) -> Result<()> 
         let free = unused(caller, &format!("{branch}-try"), &path)?;
         git(caller, &["branch", "-m", &branch, &free], &path)?;
         exists = false;
+    } else if !exists {
+        exists = crate::wrap::resume_from(repo, task, &branch)?;
     }
     if !exists {
         repo.change(|book| {

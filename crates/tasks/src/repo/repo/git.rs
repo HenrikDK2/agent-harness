@@ -24,7 +24,9 @@ pub const ONLY: [(&str, &str); 6] = [
 /// What git printed, whatever its exit code. `given` is its input.
 pub fn git_with(caller: &Caller, args: &[&str], cwd: &Path, env: &[(&str, &str)], given: Option<&[u8]>) -> Result<Output> {
     // The project's hooks are for people. They run when main moves, not for the bookkeeping in the copies.
-    let hooks: &[&str] = if args.first() == Some(&"rev-parse") || args.contains(&"--ff-only") { &[] } else { &["-c", "core.hooksPath=/dev/null"] };
+    // `push --verify`: the one push that asks for them.
+    let asked = args.first() == Some(&"rev-parse") || args.contains(&"--ff-only") || args.contains(&"push") && args.contains(&"--verify");
+    let hooks: &[&str] = if asked { &[] } else { &["-c", "core.hooksPath=/dev/null"] };
     for attempt in 1.. {
         let mut command = caller.command("git");
         command.args(PLAIN).args(hooks).args(args.iter().map(|arg| os(arg))).current_dir(cwd);
