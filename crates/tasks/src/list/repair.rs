@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 const SLOW_CHECK: f64 = 10.0 * 60.0;
 
 use super::checks::{firsts, MAIN_PROBLEMS, TIMED_OUT};
-use super::repo::{fault_task, git, git_fine, new_task, now, Fields, Repo, CONFIG, DAY, PAGE};
+use super::repo::{fault_task, fault_words, git, git_fine, new_task, now, Fields, Repo, CONFIG, DAY, PAGE};
 use super::Result;
 use super::read::{finished, tasks};
 use super::claim::last;
@@ -124,10 +124,22 @@ fn faults(repo: &Repo, book: &Value) -> Result<Vec<(&'static str, String)>> {
 /// Turn the worst fault into a task. One at a time, so improving never crowds out the work itself.
 /// A main that fails its own check does not wait its turn, as all work meets that until it is repaired.
 pub(crate) fn improve(repo: &Repo, book: &mut Value) -> Result<()> {
+    let found = faults(repo, book)?;
+    // A repair that nobody works on is told as main fails now. It kept the first fault of days before, which only the
+    // user could decide, while hundreds of others that a worker could repair were never its task.
+    if let Some((_, text)) = found.iter().find(|(name, _)| *name == "main fails").filter(|_| firsts(&repo.known(book)["problems"]).next().is_some()) {
+        let words = fault_words(text);
+        let open = book.list_mut("tasks").iter_mut().find(|task| task.str("fault") == "main fails" && task.str("state") == "open");
+        if let Some(first) = open.and_then(|task| task.list_mut("words").first_mut()) {
+            if *first != words {
+                *first = words.into();
+            }
+        }
+    }
     let flows: Vec<&Value> = tasks(book).iter().filter(|task| task.get("fault").is_some_and(|fault| !fault.is_null() && fault != "daily")).collect();
     let unfinished: Vec<&str> = flows.iter().filter(|task| !finished(task)).map(|task| task.str("fault")).collect();
     let mut worst = None;
-    for (name, text) in faults(repo, book)? {
+    for (name, text) in found {
         if unfinished.contains(&name) || !unfinished.is_empty() && name != "main fails" {
             continue;
         }

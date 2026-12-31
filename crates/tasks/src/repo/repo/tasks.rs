@@ -174,6 +174,11 @@ pub fn repairing(book: &Value, task: &Value) -> bool {
         })
 }
 
+/// The first words of a task that repairs a fault in the way of working.
+pub fn fault_words(text: &str) -> String {
+    format!("Fix the way of working: {text}\nChange the cause, not the symptom. Never loosen a check to get past it. Is `agent` itself at fault? Then ask the user.")
+}
+
 /// Whether main waits for this task to pass its own check again, itself or what that repair needs first.
 pub fn mends_main(book: &Value, task: &Value) -> bool {
     task.str("fault") == "main fails"
@@ -208,8 +213,7 @@ pub fn fault_task<'a>(book: &'a mut Value, name: &str, text: &str) -> &'a mut Va
         return task;
     }
     let Some(at) = book.list("tasks").iter().rposition(|task| task.str("fault") == name) else {
-        let words = format!("Fix the way of working: {text}\nChange the cause, not the symptom. Never loosen a check to get past it. Is `agent` itself at fault? Then ask the user.");
-        return new_task(book, &words, "", true, json!({"fault": name}));
+        return new_task(book, &fault_words(text), "", true, json!({"fault": name}));
     };
     let task = &mut book["tasks"][at];
     if !matches!(task.str("state"), "accepted" | "dropped") {
@@ -217,6 +221,9 @@ pub fn fault_task<'a>(book: &'a mut Value, name: &str, text: &str) -> &'a mut Va
     }
     let words = task.list_mut("words");
     words.truncate(1);
+    if name == "main fails" {
+        words[0] = fault_words(text).into(); // What it failed with last time is not what it fails with now.
+    }
     words.push(format!("It came back: {text}").into());
     // Back within a day: that repair did not work, and counts as a failed try. The daily check always comes back.
     let mut tries: Vec<Value> = Vec::new();

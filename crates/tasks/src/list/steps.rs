@@ -180,7 +180,13 @@ pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result
         };
         let unlimited = unlimited(repo.caller);
         let all = if unlimited { " and all of them now" } else { "" };
-        let waiting = if more > 0 { format!("\n     {more} more wait for a free place.") } else { String::new() };
+        let waiting = if more == 0 {
+            String::new()
+        } else if starting.iter().any(|&id| find(book, id).is_ok_and(|task| mends_main(book, task))) {
+            format!("\n     {more} more come once the repair of {} has its worker.", repo.main)
+        } else {
+            format!("\n     {more} more wait for a free place.")
+        };
         let lead = if unlimited || repo.config().workers > 6 {
             "\n     Start them yourself. A large system without small tasks? Then let a lead split it: an agent whose message says to add the tasks with `agent task add` and end. None stays to pass messages on, as that can cost more than the work, and two agents never start workers from the same list."
         } else {
@@ -336,9 +342,11 @@ fn what_can_begin(repo: &Repo, book: &Value) -> Result<(Vec<i64>, Vec<i64>, Vec<
         free = free.min(8); // What they need shows only after a while. So some at a time, until the memory is full.
     }
     let waiting = order.len();
-    // A busy computer starts nothing new, but the repair of main: every check is paid for until it lands.
-    if overloaded(repo.caller, running.len()).is_some() {
-        order.retain(|&(_, id)| find(book, id).is_ok_and(|task| mends_main(book, task)));
+    // While the repair of main has no worker, nothing else new starts: every check is paid for until it lands. And a
+    // busy computer starts nothing new, but that repair.
+    let mends = |id: i64| find(book, id).is_ok_and(|task| mends_main(book, task));
+    if order.iter().any(|&(_, id)| mends(id)) || overloaded(repo.caller, running.len()).is_some() {
+        order.retain(|&(_, id)| mends(id));
     }
     let more = waiting - order.len().min(free);
     starting.extend(order.into_iter().take(free).map(|(_, id)| id));

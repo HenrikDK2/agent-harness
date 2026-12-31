@@ -319,9 +319,11 @@ pub fn build(repo: &Repo, args: &Args) -> Result<()> {
                     group.retain(|key| keys.contains(key));
                 }
                 smaller.retain(|group| !group.is_empty());
-                // Work on the check itself goes before the rest: it may be what makes checking them quick, and they are checked by it later anyway.
-                let mut rules = None;
-                for &key in keys.iter().filter(|key| !alone.contains(*key)) {
+                // The repair of a failing main goes before all, as every check of the others pays for that. Then work on the
+                // check itself: it may be what makes checking them quick, and they are checked by it later anyway.
+                let book = repo.read()?;
+                let mut rules = keys.iter().copied().find(|key| !alone.contains(key) && repo::find(&book, *key).is_ok_and(|task| repo::mends_main(&book, task)));
+                for &key in keys.iter().filter(|key| rules.is_none() && !alone.contains(*key)) {
                     if on_the_check(repo, key)? {
                         rules = Some(key);
                         break;
