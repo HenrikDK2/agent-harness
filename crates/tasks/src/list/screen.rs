@@ -23,12 +23,13 @@ use super::{Args, Result};
 use super::steps::{drawn, next_steps, overloaded, unfinished};
 use super::kept;
 use super::repair::improve;
-use super::read::{finished, tasks, same};
+use super::read::{finished, joined, tasks, same};
 use super::brief::brief;
 use super::wishes::labelled;
 use super::printed;
 use super::titles;
 use super::slim;
+use super::control::left;
 
 // ---------------------------------------------------------------- the manager's screen
 
@@ -37,11 +38,11 @@ const HELP: &str = concat!(
     "Told to start or judge a task? Run only that. Otherwise YOU ARE THE MANAGER: turn the user's words into what agents can work with, and doubt every result. ",
     "Read all you need for that, but never edit, build or test.\n\n",
     "Did the user write? First save it in their words, then run `agent task` again:\n",
-    "  new:  agent task add \"...\" \"...\" --as KIND     (one per result. KIND: agent task as)\n",
+    "  new:  agent task add \"...\" \"...\" --as KIND  (one per result. KIND: agent task as)\n",
     "  must not wait: add it alone, with --top\n",
     "  about a task, an answer, \"still wrong\":  agent task tell ID \"...\"\n",
     "  no longer wanted:  agent task drop ID \"...\"\n",
-    "  stop everything:  agent task pause \"...\"\n",
+    "  stop, pause (ends running work):  agent task pause \"...\"   finish what runs, no new tasks:  add --finish\n",
     "  the end goal, or /goal:  agent task goal \"...\"   how they always want it:  agent task always \"...\"\n",
     "  a picture only for the feel:  agent task feel PICTURE\n",
     "  \"you are the manager\":  save nothing, just begin\n",
@@ -205,6 +206,7 @@ pub fn manage(repo: &Repo, args: &Args) -> Result<()> {
             always,
             again,
             paused: book.text("paused"),
+            finishing: book.is("finish").then(|| (book["finish"].text("words"), left(book))),
             unfinished: unfinished(book)?,
         }))
     })?;
@@ -220,7 +222,7 @@ pub fn manage(repo: &Repo, args: &Args) -> Result<()> {
     for line in said {
         caller.say(line);
     }
-    let Some(Screen { mut steps, running, states, put, any, goal, always, again, paused, unfinished }) = screen else { return Ok(()) };
+    let Some(Screen { mut steps, running, states, put, any, goal, always, again, paused, finishing, unfinished }) = screen else { return Ok(()) };
     caller.say(if again { HELP_AGAIN } else { HELP });
     if !again {
         caller.say(kept_rule(repo));
@@ -278,6 +280,12 @@ pub fn manage(repo: &Repo, args: &Args) -> Result<()> {
         } else {
             format!("PAUSED: {paused}\nStart no workers. Finish the steps below, then stop. They want to go on? agent task resume")
         });
+    } else if let Some((words, left)) = finishing {
+        let left = match left.len() {
+            0 => "none left".to_string(),
+            count => format!("{count} left: {}", joined(&left)),
+        };
+        caller.say(format!("ONLY FINISHING: {words} ({left}). Nothing else starts until the user says: agent task resume"));
     }
     if !put.is_empty() {
         caller.say(format!("The user was asked this already, so do not repeat it. All else goes on without the answer. When it comes: agent task tell ID \"ANSWER\"\n{}", put.join("\n")));
@@ -320,6 +328,8 @@ struct Screen {
     always: String,
     again: bool,
     paused: String,
+    /// The user's words for `pause --finish`, and the tasks still left of it.
+    finishing: Option<(String, Vec<i64>)>,
     unfinished: Option<String>,
 }
 
@@ -392,7 +402,7 @@ fn stay_awake(repo: &Repo, book: &Value) -> Option<String> {
     let mine = who.split(':').next().unwrap_or(""); // The app wakes a thread.
     let empty = json!({});
     let has = if book.is("awake") { &book["awake"] } else { &empty };
-    let idle = tasks(book).iter().all(finished) && !book.is("goal");
+    let idle = tasks(book).iter().all(finished) && !book.is("goal") || book.is("finish") && left(book).is_empty();
     if idle && has.is("id") {
         return Some(format!("All is done, so stop what wakes you: call the tool `delete_scheduled_task` with {}, then: agent task awake off", has.text("id")));
     }
