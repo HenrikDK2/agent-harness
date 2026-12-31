@@ -10,7 +10,8 @@ use super::landing::unnamed;
 use super::real::{matched, shown as pictures_of};
 use super::repo::{beside, failures, follow, git, git_file, git_in, names, quote, short, Fields, Repo, PAGE};
 use super::repo::{path as named, text};
-use super::workflows::{flow, research};
+use super::judge::{later, place};
+use super::workflows::{flow, names as names_of, research};
 use super::wishes::{for_task, unsorted};
 use super::{Caller, Error, Result};
 use super::claim::{last_try, last};
@@ -135,12 +136,12 @@ pub fn brief(repo: &Repo, book: &Value, task: &Value) -> Result<String> {
     }
     // What the judge said last is listed below, to be fixed.
     let listed = judged(task).map(|issues| format!("the judge said: {}", issues.join("; ")));
-    let failed: Vec<&str> = failed.into_iter().filter(|why| Some(*why) != listed.as_deref()).collect();
+    let failed: Vec<String> = failed.into_iter().filter(|why| Some(*why) != listed.as_deref()).map(|why| of_now(task, why)).filter(|why| !why.is_empty()).collect();
     if !failed.is_empty() {
         lines.push(String::new());
         lines.push("Earlier tries failed. Do not repeat them:".into());
         lines.extend(last(&failed, 3).iter().map(|why| format!("  {}", short(why, 400))));
-        let better = task.list("tries").iter().rev().find(|each| !each.str("failed").is_empty()).map_or("", |each| each.str("closer"));
+        let better = task.list("tries").iter().rev().find(|each| !each.str("failed").is_empty()).filter(|each| !of_now(task, each.str("failed")).is_empty()).map_or("", |each| each.str("closer"));
         if !better.is_empty() {
             lines.push(format!("The judge found the last one nearer. Keep this: {}", short(better, 400)));
         }
@@ -263,6 +264,25 @@ pub fn brief(repo: &Repo, book: &Value, task: &Value) -> Result<String> {
     }
     lines.extend(end);
     Ok(lines.join("\n"))
+}
+
+/// Why a try failed, without what the judge said of stages after the one it is at now.
+fn of_now(task: &Value, why: &str) -> String {
+    const SAID: &str = "the judge said: ";
+    let (stages, stage) = (names_of(task), task.int("stage") as usize);
+    let Some(said) = why.strip_prefix(SAID).filter(|_| !stages.is_empty()) else { return why.into() };
+    let mut past = false;
+    let mut kept = Vec::new();
+    for issue in said.split("; ") {
+        // One that holds a `; ` itself goes on with the piece after it.
+        if place(&stages, issue).is_some() || issue.starts_with("wish:") {
+            past = later(&stages, stage, issue);
+        }
+        if !past {
+            kept.push(issue);
+        }
+    }
+    if kept.is_empty() { String::new() } else { format!("{SAID}{}", kept.join("; ")) }
 }
 
 /// The list of the judge's last no.

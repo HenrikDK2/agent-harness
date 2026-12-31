@@ -95,7 +95,7 @@ fn may_start(repo: &Repo, book: &Value, task: &Value, failed: &[String], args: &
     let waits = waits_for(book, task)?;
     if !waits.is_empty() {
         let research = research_first(book, task)?.is_some_and(|id| waits.contains(&id));
-        let why = if research { Some("the research on how this project is built".to_string()) } else { crate::real::lift(book, task, &waits)? };
+        let why = if research { Some("the research on how this project is built".to_string()) } else { crate::real::lift(&crate::outline::Outlines::of(book), task, &waits)? };
         let outline = || (!crate::outline::waiting(book, task).is_empty()).then(|| "its outline is not approved yet (every outline of its pictures needs its yes), and this starts by itself once it is".to_string());
         let why = why.or_else(outline).map_or(String::new(), |why| format!(": {why}"));
         return stop(format!("Task {key} needs {} first{why}.", waits.iter().map(i64::to_string).collect::<Vec<_>>().join(", ")));

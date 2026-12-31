@@ -9,6 +9,7 @@ use super::{stop, Args, Result};
 use super::read::{finished, tasks};
 use super::claim::last;
 use super::add::waiting_for;
+use super::outline::Outlines;
 
 pub fn told(repo: &Repo, args: &Args) -> Result<()> {
     repo.change(|book| {
@@ -36,7 +37,7 @@ pub fn show(repo: &Repo, args: &Args) -> Result<()> {
     let caller = repo.caller;
     let book = repo.glance()?;
     if args.id.is_empty() {
-        let mut said = String::new();
+        let (mut said, outlines) = (String::new(), Outlines::of(&book));
         for task in tasks(&book).iter().filter(|task| !finished(task)) {
             let failed = failures(task).len();
             let failed = if failed == 0 { " ".into() } else { failed.to_string() };
@@ -45,7 +46,7 @@ pub fn show(repo: &Repo, args: &Args) -> Result<()> {
                 task.text("id"),
                 task.str("state"),
                 short(Some(task.str("name")).filter(|name| !name.is_empty()).unwrap_or_else(|| task.strs("words").first().copied().unwrap_or("")), 70),
-                waiting_for(&book, task)?
+                waiting_for(&outlines, task)?
             );
         }
         let done: Vec<String> = tasks(&book).iter().filter(|task| task.str("state") == "accepted").map(|task| task.text("id")).collect();
@@ -55,7 +56,7 @@ pub fn show(repo: &Repo, args: &Args) -> Result<()> {
         return Ok(());
     }
     let task = find(&book, &args.id)?;
-    let waits = if finished(task) { String::new() } else { waiting_for(&book, task)? };
+    let waits = if finished(task) { String::new() } else { waiting_for(&Outlines::of(&book), task)? };
     let starts = if waits.is_empty() { String::new() } else { format!("\n  Starts{waits}") };
     // A judge that was just shown this gets only what its screen did not have.
     let who = me(caller, &book);

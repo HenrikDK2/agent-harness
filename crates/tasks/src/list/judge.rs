@@ -354,6 +354,10 @@ fn answer(repo: &Repo, book: &mut Value, id: i64, args: &Args) -> Result<Option<
         let earlier: Vec<String> = task.list("issues").last().and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(String::from).collect();
         issues = issues.iter().map(|issue| in_full(issue, &earlier)).collect();
     }
+    // What names no stage is of this one, and says so when it is read at another.
+    for issue in issues.iter_mut().filter(|issue| !stages.is_empty() && place(&stages, issue).is_none()) {
+        *issue = format!("broke: {}: {}", stages[task.int("stage") as usize], issue.split_once(':').map_or("", |(_, rest)| rest.trim()));
+    }
     let issues: Vec<String> = wished.into_iter().chain(issues).collect();
     let weakest = if worst.is_empty() { String::new() } else { format!(". The weakest: {}", worst.trim()) };
     task["checked"] = format!("{checked}{weakest}").into();
@@ -462,15 +466,22 @@ fn named(issue: &str) -> String {
     }
 }
 
+/// The stage that an issue names. `broke: outline:` is damage to an approved stage: it goes back there.
+pub(crate) fn place(stages: &[&str], issue: &str) -> Option<usize> {
+    let name = named(issue);
+    let inner = if name == "broke" { issue.split_once(':').map(|(_, rest)| named(rest.trim_start())) } else { None };
+    let name = inner.unwrap_or(name);
+    stages.iter().position(|stage| stage.eq_ignore_ascii_case(&name))
+}
+
+/// Whether an issue belongs to a stage after this one, and so to nobody who works or judges there: it is found again.
+pub(crate) fn later(stages: &[&str], stage: usize, issue: &str) -> bool {
+    place(stages, issue).is_some_and(|at| at > stage) || named(issue) == "wish" && stage + 1 < stages.len()
+}
+
 /// The number of the stage these issues belong to. Later ones wait, so nobody works on details while the whole is wrong.
 fn first_wrong(stages: &[&str], issues: &[String]) -> Result<Option<usize>> {
-    // `broke: outline:` is damage to an approved stage: it goes back there.
-    let stage_of = |issue: &String| {
-        let name = named(issue);
-        let inner = issue.split_once(':').map(|(_, rest)| named(rest.trim_start())).unwrap_or_default();
-        if name == "broke" && stages.contains(&inner.as_str()) { inner } else { name }
-    };
-    let names: Vec<String> = issues.iter().map(stage_of).collect();
+    let names: Vec<String> = issues.iter().map(|issue| place(stages, issue).map_or_else(|| named(issue), |at| stages[at].into())).collect();
     if let Some((_, odd)) = names.iter().zip(issues).find(|(name, _)| *name != "broke" && !stages.contains(&name.as_str())) {
         let listed: Vec<String> = stages.iter().map(|name| format!("`{name}:`")).collect();
         return stop(format!("Begin each issue with its stage, {} or `broke:`. Not so: {}", listed.join(", "), short(odd, 100)));
