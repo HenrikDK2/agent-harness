@@ -70,6 +70,24 @@ fn still_shows(repo: &Repo, task: &Value, cwd: &Path) -> Result<impl Fn(&Path) -
     })
 }
 
+/// Whether this file is another worker's: in a copy or scratch folder that is not this one's, or a kept picture of
+/// another task. A proof that searched all of them once took a picture that somebody else made meanwhile for its own.
+fn of_another(repo: &Repo, task: &Value, cwd: &Path) -> impl Fn(&Path) -> bool {
+    let whole = |path: PathBuf| path.canonicalize().unwrap_or(path);
+    let mut own = vec![cwd.to_path_buf()];
+    own.extend(cwd.file_name().map(|name| repo.scratch(name.to_string_lossy())));
+    if task.is("slot") {
+        own.extend([repo.slot(task.text("slot")), repo.scratch(task.text("slot"))]);
+    }
+    let own: Vec<PathBuf> = own.into_iter().map(whole).collect();
+    let (all, kept, mine) = (whole(repo.slots.clone()), whole(repo.home.join("pictures")), format!("{}-", task.id()));
+    move |file| {
+        let Ok(file) = file.canonicalize() else { return false };
+        file.starts_with(&all) && !own.iter().any(|each| file.starts_with(each))
+            || file.parent() == Some(&kept) && !file.file_name().is_some_and(|name| name.to_string_lossy().starts_with(&mine))
+    }
+}
+
 /// The pictures in the folders that a text names, two levels down at most. A whole project, build or home folder, and
 /// one that holds any of these, is never searched.
 fn in_named_folders(repo: &Repo, text: &str, cwd: &Path) -> Vec<PathBuf> {
@@ -228,8 +246,9 @@ pub fn take_proof(repo: &Repo, task: &Value, cwd: &Path, label: &str, again: boo
     let fresh = |file: &Path| made_now(file) || work.contains(file);
     let (lines, rest): (Vec<&str>, Vec<&str>) = text.lines().partition(|line| line.trim_start().starts_with("compare:"));
     let said = format!("{} {command}", rest.join("\n"));
+    let others = of_another(repo, task, cwd);
     let printed = once(PICTURE.find_iter(&said).map(|found| found.as_str().to_string()));
-    let printed: Vec<PathBuf> = printed.iter().map(|name| cwd.join(name.strip_prefix("file://").unwrap_or(name))).filter(|file| file.is_file()).collect();
+    let printed: Vec<PathBuf> = printed.iter().map(|name| cwd.join(name.strip_prefix("file://").unwrap_or(name))).filter(|file| file.is_file() && !others(file)).collect();
     let (mut printed, old): (Vec<PathBuf>, Vec<PathBuf>) = printed.into_iter().partition(|file| fresh(file));
     let mut left_out = String::new();
     if !old.is_empty() {
@@ -248,7 +267,7 @@ pub fn take_proof(repo: &Repo, task: &Value, cwd: &Path, label: &str, again: boo
     }
     // A printed one is not taken a second time for lying in a named folder. Of a folder only what this run made counts.
     let seen: HashSet<PathBuf> = printed.iter().filter_map(|file| file.canonicalize().ok()).collect();
-    let inside = in_named_folders(repo, &said, cwd).into_iter().filter(|file| !seen.contains(file) && made_now(file));
+    let inside = in_named_folders(repo, &said, cwd).into_iter().filter(|file| !seen.contains(file) && made_now(file) && !others(file));
     let mut pictures = keep_files(repo, printed.into_iter().chain(inside), &name, &|_| true)?;
     forget_rest(repo, &name, pictures.len());
     let (views, unproven) = match crate::outline::at(task) {

@@ -2050,6 +2050,19 @@ class TroubleTests(TaskCase):
         kept = [Path(each).read_text() for each in self.one()["before"]["pictures"]]
         self.assertEqual(kept, ["new\n"], said)
 
+    def test_a_picture_somebody_else_made_meanwhile_is_not_this_proofs(self):
+        self.task("add", "Change a")
+        slot = self.begin()
+        mine, theirs, copy = slot.parent / "scratch-1", slot.parent / "scratch-2", slot.parent / "2"
+        kept = self.repo / ".git/agent/pictures"
+        for folder in (mine, theirs, copy, kept):
+            folder.mkdir(parents=True, exist_ok=True)
+        made = f"echo own > {mine}/own.png; echo here > here.png; echo a > {theirs}/a.png; echo b > {copy}/b.png; echo c > {kept}/7-after-1.png"
+        # A search prints some of them, and names the folder that the others are in.
+        self.write("search", f"{made}; echo {mine}/own.png here.png {copy}/b.png {kept}/7-after-1.png; echo looked in {theirs}", self.repo.parent)
+        said = self.task("proof", "1", f"sh {self.repo.parent}/search", cwd=slot, who="w1")
+        self.assertEqual(sorted(Path(each).read_text() for each in self.one()["before"]["pictures"]), ["here\n", "own\n"], said)
+
     def test_a_picture_that_a_proof_uses_again_counts_while_the_code_is_older(self):
         self.write(".gitignore", "out/\n")
         self.write("ref.png", "reference")
