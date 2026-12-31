@@ -144,7 +144,7 @@ const RESEARCH: &str = "\
 /// What every user wants and none should have to say. A fault or a tidying changes nothing that costs, so it needs only the first.
 pub fn always(name: &str) -> Vec<&'static str> {
     let one = "One system for one job. Something like it is there? Extend it, or replace it and remove the old one; never a second beside it. One may start others.";
-    let seen = "Pay only for what people can notice. Where nobody could tell the difference (5 %, unless the project says otherwise) at the size, distance and speed they meet it, do it coarser, more rarely or not at all: far, tiny, hidden, off screen, finer than shown. Back in full before it shows or matters. Judge that at the worst spot and in motion, never by an average. Never save so on stored data, safety, or results that others build on.";
+    let seen = "Pay only for what people can notice, in every system, also physics. Where nobody could tell the difference (5 %) at the size, distance and speed they meet it, do it coarser, more rarely or not at all: far, tiny, hidden, off screen, finer than shown. Back in full before it shows or matters. Judge that at the worst spot and in motion, never by an average: nothing pops or flickers. Never save so on stored data, safety, what someone's actions lead to, or results that others build on.";
     match name {
         "small" | "answer" | "text" => vec![],
         "fix" | "rework" => vec![one],
