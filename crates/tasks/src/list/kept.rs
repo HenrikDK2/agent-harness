@@ -165,6 +165,10 @@ fn head(path: &Path) -> std::io::Result<Vec<u8>> {
 
 /// Of these files those whose content is neither in a file of the project nor anywhere in main's history.
 fn only_here(repo: &Repo, files: &[(PathBuf, u64)]) -> Result<HashSet<PathBuf>> {
+    // A folder that an open task still names is met on every look, and the project is not walked through for it.
+    if files.is_empty() {
+        return Ok(HashSet::new());
+    }
     let mut left: Vec<&(PathBuf, u64)> = files.iter().collect();
     if let Some(checkout) = repo.checkout() {
         let sizes: HashSet<u64> = left.iter().map(|file| file.1).collect();
