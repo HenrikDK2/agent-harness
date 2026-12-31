@@ -8,6 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::builder::hand_in;
+use super::checks::{keep_pictures, quick, IMAGE};
 use super::copies::{ignored, own_branch, release, tidy};
 use super::landing::{blobs, commit_copy, finish, heard, land, landed, live_edits, live_files, unnamed};
 use super::repo::{dirty, event, find, find_mut, git, git_in, names, now, quote, short, unopened, words_from, Fields, Repo};
@@ -181,7 +182,12 @@ fn take(repo: &Repo, args: &Args, kept: &mut bool) -> Result<()> {
     let queue = repo.config().queue;
     // It would stop the others in the same build.
     if (queue && !look_first(&task) || staged && look_first(&task)) && task.is("proof") && !task.is("proven") {
-        return stop(format!("The proof has not succeeded in your copy yet. Run it, then `done` again: agent task proof {}", args.id));
+        // Run here, so that the worker need not. What it says is printed, and only a success goes on.
+        super::proof::proof(repo, &Args { id: args.id.clone(), ..Args::default() })?;
+        task = find(&repo.read()?, &args.id)?.clone();
+        if !task.is("proven") {
+            return stop(format!("The proof has not succeeded in your copy, as it says above. Repair it, then `done` again. Run it alone: agent task proof {}", args.id));
+        }
     }
     let shown = if task.is("shown") { task["shown"].clone() } else { json!({"pictures": [], "at": 0}) };
     let reference: Vec<String> = last(&task.strs("reference"), 6).iter().map(|each| each.to_string()).collect();
@@ -228,10 +234,15 @@ fn take(repo: &Repo, args: &Args, kept: &mut bool) -> Result<()> {
         Some(folder) if !live.is_empty() => blobs(caller, folder, &live)?,
         _ => Map::new(),
     };
+    // The scratch folder goes with the copy, and with it what the report names there.
+    let report = if resumed { None } else { Some(report_pictures(repo, &task, &path, &message)?) };
     // In case it has to wait.
     repo.change(|book| {
         let own = find_mut(book, key)?;
         own["said"] = message.as_str().into();
+        if let Some(report) = report {
+            own["report"] = report.into();
+        }
         own["files"] = live.clone().into();
         own["blobs"] = kept.into();
         own["waited"] = now().into();
@@ -245,6 +256,12 @@ fn take(repo: &Repo, args: &Args, kept: &mut bool) -> Result<()> {
     not_ignored(repo, &task, &path)?;
     commit_copy(repo, &mut task, &path, &message)?;
     talked(repo, &task);
+    let start = git(caller, &["merge-base", &repo.main, "HEAD"], &path)?;
+    let wrong = quick(repo, &task, &names(caller, &["diff", "--name-only", &start, "HEAD"], &path)?, &path)?;
+    if !wrong.is_empty() {
+        let shown: Vec<String> = wrong.iter().take(10).map(|line| format!("  {}", short(line, 200))).collect();
+        return stop(format!("`quick` fails:\n{}\nFix it, then run the same `done` again.", shown.join("\n")));
+    }
     let changed: Vec<String> = names(caller, &["diff", "--name-only", &format!("{}...HEAD", repo.main)], &path)?.into_iter().filter(|name| repo.people_see(name)).collect();
     let seen = blobs(caller, &path, &changed)?;
     // Changed after the judges said yes.
@@ -285,6 +302,21 @@ fn take(repo: &Repo, args: &Args, kept: &mut bool) -> Result<()> {
     finish(repo, &task, &path, &message, &result, Some(&left), "")?;
     caller.say("Stop.");
     Ok(())
+}
+
+/// [the name in the report, where it is kept] of each picture there that lies in the task's scratch folder.
+fn report_pictures(repo: &Repo, task: &Value, path: &Path, message: &str) -> Result<Vec<Value>> {
+    let scratch = repo.scratch(task.text("slot"));
+    let (Ok(scratch), Ok(picture)) = (scratch.canonicalize(), Regex::new(IMAGE)) else { return Ok(Vec::new()) };
+    let mut kept: Vec<Value> = Vec::new();
+    for name in picture.find_iter(message).map(|found| found.as_str()) {
+        let there = path.join(name.strip_prefix("file://").unwrap_or(name)).canonicalize();
+        if kept.len() < 6 && kept.iter().all(|each| each[0] != name) && there.is_ok_and(|there| there.starts_with(&scratch)) {
+            let label = format!("{}-report{}", task.id(), kept.len() + 1);
+            kept.extend(keep_pictures(repo, name, path, &label, &|_| true)?.into_iter().map(|copy| json!([name, copy])));
+        }
+    }
+    Ok(kept)
 }
 
 /// Python's `Path.suffix`.

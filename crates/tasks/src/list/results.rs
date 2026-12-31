@@ -36,7 +36,11 @@ pub fn page(repo: &Repo, book: &Value) -> Result<()> {
             state = task.str("state"),
         ));
     }
-    let page = format!("{HEAD}{}", parts.join("\n"));
+    let summary = match book.str("summary") {
+        "" => String::new(),
+        said => format!("<section><h2>Latest summary</h2><p style=\"white-space:pre-wrap\">{}</p></section>\n", escape(said)),
+    };
+    let page = format!("{HEAD}{summary}{}", parts.join("\n"));
     fs::write(repo.home.join("results.html"), os(&page).as_encoded_bytes())?;
     Ok(())
 }

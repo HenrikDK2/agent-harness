@@ -16,6 +16,17 @@ from task_case import AGENT, TaskCase
 
 
 class Manager(TaskCase):
+    def test_a_task_that_had_a_worker_is_not_put_back_by_the_order(self):
+        for words in ("Mend the saw", "Mend the axe"):
+            self.task("add", words, "--as", "small")
+        self.task("after", "1", "2")
+        said = self.task(who="lead")
+        self.assertLess(said.index("start 2"), said.index("start 1"))
+        self.book(lambda book: book["tasks"][0].update(tries=[{"who": "old", "at": 1.0, "failed": "the judge said: no"}]))
+        said = self.task(who="lead")
+        self.assertLess(said.index("start 1"), said.index("start 2"))
+        self.assertIn("had a worker", self.task("after", "1", "2"))
+
     def test_the_app_wakes_the_lead_as_long_as_there_is_work(self):
         self.assertNotIn("schedule_task", self.task(who="lead"))
         self.task("add", "One", who="lead")
@@ -39,16 +50,15 @@ class Manager(TaskCase):
         self.task("tell", "1", "yes")
         self.assertIn("The user answered: yes", self.task("show", "1"))
 
-    def test_the_summary_shows_work_on_its_way_until_it_is_told(self):
+    def test_the_summary_shows_work_on_its_way_once_and_keeps_it_on_the_page(self):
         self.task("add", "Draw a door")
         picture = self.repo / ".git/agent/pictures/1-now-1.png"
         self.write(str(picture), "a door")
         self.begin()
         self.book(lambda book: book["tasks"][0].update(added=book["tasks"][0]["added"] - 21 * 60))
         self.assertIn(f"![]({picture})", self.task())
-        self.assertIn(f"![]({picture})", self.task())  # Until it is told.
-        self.task("told")  # Also when nothing is ready yet.
-        self.assertNotIn("every 20 minutes", self.task())
+        self.assertNotIn("every 20 minutes", self.task())  # Shown is told.
+        self.assertIn("Latest summary", (self.repo / ".git/agent/results.html").read_text())
 
     def test_no_summary_before_its_time_or_without_news(self):
         self.task("add", "Draw a door")
@@ -299,7 +309,7 @@ class Manager(TaskCase):
         speed, answer = self.task("start", "1", who="w1"), self.task("start", "2", who="w2")
         for said in (speed, answer):
             self.assertNotIn("from ONE run, repair", said)  # Speed work says it itself, and an answer repairs nothing.
-            self.assertIn("Wait in the same call, up to 10 minutes", said)
+            self.assertIn("Wait in the call (10 min)", said)
         self.assertIn('agent task done 2 "THE RESULT"', answer)
         slot = self.env_cache() / "1"
         self.write("a.txt", "new\n", slot)
@@ -410,7 +420,7 @@ class Manager(TaskCase):
         self.in_a_session()
         self.task("add", "Fix the door", who="lead")
         self.task("always", "Use oak", who="lead")
-        whole = ("Did the user write?", "Use oak", "never by its kind")
+        whole = ("Did the user write?", "Use oak", "Workers and judges only run commands")
         for _ in range(2):  # No session file: whole each time.
             said = self.task(who="lead")
             for part in whole:

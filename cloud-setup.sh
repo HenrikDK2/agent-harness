@@ -41,8 +41,9 @@ if [ -z "$at" ] || [ "$at" -ef "$bin/agent" ]; then
   fi
   at=$(each program) || at=
 fi
-# This machine is thrown away, so its screen is not the user's: where it cannot wall agents off, the screen alone is no
-# reason to warn. The note silences that one warning. It switches no walls off and loosens nothing in the guard.
+# This machine is thrown away and is not the user's computer. The note says so, and does two things: where the machine
+# cannot wall agents off, its screen alone is no reason to warn, and no cap holds workers back (neither `workers` nor the
+# machine's memory and load). It switches no walls off and loosens nothing in the guard.
 mkdir -p "$HOME/.local/state/agent-harness"
 : >"$HOME/.local/state/agent-harness/throwaway"
 if [ "$at" -ef "$bin/agent" ]; then

@@ -108,6 +108,16 @@ fn general(number: f64) -> String {
     }
 }
 
+/// Collects the dead among the children, but not `but`. What lost its parent comes to this process, its "subreaper".
+fn reap(but: i32) {
+    for thread in fs::read_dir("/proc/self/task").into_iter().flatten().flatten() {
+        let children = fs::read_to_string(thread.path().join("children")).unwrap_or_default();
+        for pid in children.split_ascii_whitespace().filter_map(|word| word.parse::<i32>().ok()).filter(|&pid| pid != but) {
+            unsafe { libc::waitpid(pid, std::ptr::null_mut(), libc::WNOHANG) };
+        }
+    }
+}
+
 /// Exit code, output and seconds. It runs as `program room only GITDIR COMMAND`.
 /// A command that hangs is stopped with everything it started.
 /// `watch` looks at what runs below the command each second, and what it returns stops it too.
@@ -131,6 +141,7 @@ pub fn run(caller: &Caller, command: &str, cwd: &Path, minutes: f64, log: &Path,
     }
     words.extend([builder::program(caller).into_os_string(), "room".into(), "only".into(), gitdir.into(), command.into()]);
     unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1) };
+    reap(0);
     let before: HashSet<i32> = processes().into_iter().filter(|each| each.1 == own).map(|each| each.0).collect();
     let mut start = caller.command(&words[0]);
     start.args(&words[1..]).current_dir(cwd).stdin(Stdio::null()).stdout(out.try_clone()?).stderr(out.try_clone()?);
@@ -149,7 +160,8 @@ pub fn run(caller: &Caller, command: &str, cwd: &Path, minutes: f64, log: &Path,
         let ended = pidfd(pid).ok_or_else(io::Error::last_os_error)?;
         let mut looked = began;
         loop {
-            let step = (minutes * 60.0 + waited - began.elapsed().as_secs_f64()).clamp(0.0, if watch.is_some() { 1.0 } else { 60.0 });
+            reap(pid);
+            let step = (minutes * 60.0 + waited - began.elapsed().as_secs_f64()).clamp(0.0, if watch.is_some() { 1.0 } else { 5.0 });
             let ready = poll(&[ended.as_raw_fd(), signal_fd()], (step * 1000.0).ceil() as i32);
             stopped()?;
             if ready[0] {

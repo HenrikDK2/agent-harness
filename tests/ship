@@ -178,6 +178,7 @@ def swap(link, files, source):
     new.symlink_to(link)
     os.replace(new, LIVE)
     link_skills()
+    link_rules()
     out(str(LIVE / "bin/agent"), "harness", "hooks")
     end_daemon()
 
@@ -221,6 +222,17 @@ def link_skills():
         for skill in (LIVE / "skills").iterdir():
             if not (folder / skill.name).exists():
                 (folder / skill.name).symlink_to(LIVE / "skills" / skill.name)
+
+
+def link_rules():
+    """The rules that every app reads. A link that a rebuild made shows the version of that day, so it becomes the live one's."""
+    for name in (".claude/CLAUDE.md", ".codex/AGENTS.md", ".gemini/GEMINI.md", ".agents/AGENTS.md"):
+        link = Path.home() / name
+        if link.is_symlink() and "home-manager-files" in os.readlink(link):
+            new = link.with_name(link.name + ".agent-new")
+            new.unlink(missing_ok=True)
+            new.symlink_to(LIVE / "AGENTS.md")
+            os.replace(new, link)
 
 
 def builds_program(config):

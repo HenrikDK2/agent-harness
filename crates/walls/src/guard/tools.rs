@@ -75,6 +75,9 @@ pub(super) fn refuse(given: &Value) -> Option<Vec<u8>> {
     }
 }
 
+/// The types of helper that only look something up.
+pub(super) const LOOK: [&[u8]; 4] = [b"Explore", b"Plan", b"claude-code-guide", b"web-fetch"];
+
 /// Why the app does not start this helper of its own: in a main checkout with `.agent.toml`, also one without a list of
 /// tasks yet, as in a fresh clone, a helper is sent to `agent task`. One that only looks something up is not, and a call
 /// in a form that is not known here passes.
@@ -111,7 +114,6 @@ fn refuse_helper(tool: &[u8], what: &Value, folder: &Path) -> Option<Vec<u8>> {
             _ => false,
         },
         _ => {
-            const LOOK: [&[u8]; 4] = [b"Explore", b"Plan", b"claude-code-guide", b"web-fetch"];
             !sent(&text(what, "prompt")?) && !text(what, "subagent_type").is_some_and(|kind| LOOK.contains(&kind.as_slice()))
         }
     };

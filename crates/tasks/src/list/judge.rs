@@ -1,6 +1,7 @@
 //! The command of a judge.
 
 use crate::outline::Outlines;
+use crate::Caller;
 use super::printed;
 use super::titles;
 use std::collections::HashSet;
@@ -11,9 +12,9 @@ use super::checks::keep_pictures;
 use super::give_back::{tool_described, tool_first, tool_missing};
 use super::copies::tail;
 use super::real::shown as pictures_of;
-use super::repo::{beside, dearest, event, find, find_mut, first_in_line, follow, git_fine, me, model, now, quote, short, unopened, Fields, Repo, PAGE};
+use super::repo::{beside, dearest, event, find, find_mut, first_in_line, follow, git_fine, me, model, notes, now, opened, quote, short, unopened, Fields, Repo, PAGE};
 use super::results::page;
-use super::workflows::{flow, judge_research, kind, Flow};
+use super::workflows::{flow, judge_research, kind, names, Flow};
 use super::wishes::for_judge;
 use super::{stop, usage, Args, Result};
 
@@ -36,7 +37,7 @@ pub fn judge(repo: &Repo, args: &Args) -> Result<()> {
         if dearest(&used) && !who.is_empty() && book.get("manager").is_some_and(|manager| manager.as_str() != Some(&who)) {
             return stop(format!(
                 "You are {used}, and judging needs no more than a middle model. Look at nothing. Report exactly this and stop: send the same to a new judge on a middle model ({}).",
-                usage::models(caller, &["Sonnet", "Terra", "Sol", "Neon"]).join(", ")
+                usage::models(caller, &["Sonnet", "Sol", "Neon"]).join(", ")
             ));
         }
         let outlines = Outlines::of(&book);
@@ -88,8 +89,7 @@ pub fn judge(repo: &Repo, args: &Args) -> Result<()> {
     if had.contains("judge") {
         caller.say("Next to judge, by the same rules as your first list.\n");
     } else {
-            caller.say("You are the judge. Trust pictures, output and the running result, never the report. Judge only what is listed.");
-            caller.say("Write nothing but your commands: what has to be said goes into the list of your `judge` command, and your last message is one short line at most.\n");
+        caller.say("You are the judge: trust pictures, output and the running result, never the report, and judge only what is listed. Only commands: what must be said goes into `judge`, and your last message is one short line at most.\n");
     }
     if let Some(wishes) = for_judge(&book, &waiting) {
         caller.say(wishes);
@@ -156,18 +156,22 @@ pub fn judge(repo: &Repo, args: &Args) -> Result<()> {
              A brief that is wrong, repeats another task or misses a rule: agent task brief ID - <<'EOF' (the whole new brief). No is for what needs the planner: something asked for is missing, or the work is cut wrong.\n",
         );
     }
+    // The program sees what was opened, where the app keeps a session file and the result is no picture.
+    let asked = notes(caller).is_empty() || waiting.iter().any(by_hand);
+    let checked = if asked { " --checked \"everything you looked at\"" } else { "" };
     if had.contains("judge") {
-        caller.say("  agent task judge ID yes|no ... --checked \"everything you looked at\"");
+        caller.say(format!("  agent task judge ID yes|no ...{checked}"));
     } else {
-        caller.say("What took long was run and written down by the computer, not by the worker. Read that, and try only single things yourself. Never run the whole check, all tests or a whole measurement again.\n");
-        caller.say(
-            "You are the last one who looks before the user does. Be their critic, and open the proof. Then, once per task:\n\
-             \x20 agent task judge ID yes --checked \"everything you looked at\"\n\
-             \x20 agent task judge ID no \"issue\" \"issue\" \"issue\" --checked \"everything you looked at\"\n\
+        caller.say("Long runs were made by the computer: read them, try only single things, never a whole check, test run or measurement again.\n");
+        caller.say(format!(
+            "You are the last one who looks before the user does. Be their critic: open the change{}, and the proof. Then, once per task:\n\
+             \x20 agent task judge ID yes{checked}\n\
+             \x20 agent task judge ID no \"issue\" \"issue\" \"issue\"{checked}\n\
              No tool here can make it well and cheaply? One issue: \"TOOL MISSING: what it must be able to do, what was tried, what it cost\". Brute force counts, good look or not.\n\
              Not an issue: taste, extra wishes, and problems that were there before.\n\
-             Missing only on paper (a label, number or sentence) while the result can be judged without it? No reason for a no: say yes and name it with --worst \"WHAT\".",
-        );
+             Missing only on paper while the result can be judged without it? Say yes and name it: --worst \"WHAT\".",
+            if asked { "" } else { " (the program records that)" }
+        ));
     }
     if waiting.iter().any(seen) && !had.contains("judge picture") {
         caller.say(
@@ -238,6 +242,38 @@ fn verdict(repo: &Repo, args: &Args) -> Result<()> {
     Ok(())
 }
 
+/// Whether only the judge can say what was looked at: pictures, and views compared one by one.
+fn by_hand(task: &Value) -> bool {
+    task["after"].is("pictures") || !super::real::matched(task).is_empty() && crate::outline::at(task) == Some(task.int("stage") as usize)
+}
+
+/// The command that shows the whole change, or None where the result is only words.
+fn whole(task: &Value) -> Option<String> {
+    let landed = task.strs("landed");
+    match () {
+        _ if task.is("see") => Some(task.text("see")),
+        _ if !landed.is_empty() => Some(format!("git show {}", landed[landed.len().saturating_sub(10)..].join(" "))),
+        _ => None,
+    }
+}
+
+/// What the judge looked at, as far as the program can tell. Refused where it was not the change and nothing else is said.
+fn looked_at(caller: &Caller, task: &Value, since: f64, yes: bool, said: &str) -> Result<String> {
+    let Some(command) = whole(task) else {
+        return Ok(if said.is_empty() { "the result as printed".into() } else { said.into() });
+    };
+    let mut needles: Vec<String> = task.strs("landed").iter().map(|hash| hash.chars().take(7).collect()).collect();
+    if task.is("see") {
+        needles.push(format!("agent-work/{}", task.id()));
+    }
+    match opened(caller, &needles, since) {
+        Some(true) if said.is_empty() => Ok("opened the change".into()),
+        Some(false) if yes || said.is_empty() => stop(format!("You did not open the change since it was handed in. Do that, and only then answer: {command}")),
+        None if said.is_empty() => stop("The program cannot see what you opened, so say what you looked at: the same command with --checked \"everything you looked at\""),
+        _ => Ok(said.into()),
+    }
+}
+
 /// Whether it has pictures of a finished thing. Before its last stage it may be plain, but the piece that shows what the tool can do is finished where it has to look real.
 fn seen(task: &Value) -> bool {
     let pictures = task["after"].is("pictures");
@@ -263,10 +299,15 @@ fn answer(repo: &Repo, book: &mut Value, id: i64, args: &Args) -> Result<Option<
     let verdict = args.verdict.as_deref().unwrap_or("");
     let checked = args.checked.as_deref().unwrap_or("").trim();
     let worst = args.worst.as_deref().unwrap_or("");
-    if !matches!(verdict, "yes" | "no") || checked.is_empty() {
+    let outline = !super::real::matched(&task).is_empty() && crate::outline::at(&task) == Some(task.int("stage") as usize);
+    let by_hand = by_hand(&task);
+    if !matches!(verdict, "yes" | "no") || by_hand && checked.is_empty() {
         return stop("Answer yes or no, and say what you looked at: agent task judge ID no \"issue\" \"issue\" --checked \"...\"");
     }
     let yes = verdict == "yes";
+    let since = task.list("tries").last().map_or(0.0, |each| each.num("at"));
+    // Where there are no pictures, the program sees for itself what was opened.
+    let checked = &if by_hand { checked.to_string() } else { looked_at(caller, &task, since, yes, checked)? };
     let closer = args.closer.as_deref().unwrap_or("").trim();
     if !closer.is_empty() && (yes || !refused_before(&task)) {
         return stop("`--closer` goes with a no only, on work a judge said no to before: it says what is better than then. Answer without it.");
@@ -274,13 +315,13 @@ fn answer(repo: &Repo, book: &mut Value, id: i64, args: &Args) -> Result<Option<
     let reference = task.strs("reference");
     let mut pictures = owned(&reference[reference.len().saturating_sub(6)..]);
     pictures.extend(owned(&task["after"].strs("pictures")));
+    pictures.extend(task.list("report").iter().filter_map(|each| each[1].as_str()).map(String::from));
     if seen(&task) {
         pictures.extend(beside(book, &task));
     }
     if !closer.is_empty() {
         pictures.extend(owned(&task.strs("last_pictures")));
     }
-    let since = task.list("tries").last().map_or(0.0, |each| each.num("at"));
     let unseen = unopened(caller, &pictures, since).unwrap_or_default();
     if !unseen.is_empty() {
         return stop(format!("You did not look at these. Open each one, put them beside each other, and only then answer:\n  {}", unseen.join("\n  ")));
@@ -315,7 +356,6 @@ fn answer(repo: &Repo, book: &mut Value, id: i64, args: &Args) -> Result<Option<
     }
     let tries = task.list("tries").len();
     // One pair of eyes lets too much through.
-    let outline = !super::real::matched(&task).is_empty() && crate::outline::at(&task) == Some(task.int("stage") as usize);
     if yes && outline {
         let marks = regex::Regex::new(r"(?:^|[;\n])\s*(\d+)\s*:").expect("a fixed pattern");
         let found: Vec<_> = marks.captures_iter(checked).filter_map(|each| Some((each.get(0)?, each.get(1)?.as_str().parse::<usize>().ok()?))).collect();
@@ -329,7 +369,7 @@ fn answer(repo: &Repo, book: &mut Value, id: i64, args: &Args) -> Result<Option<
     if yes && (looks || outline) && task.list("agreed").first().and_then(Value::as_u64).unwrap_or(0) != tries as u64 {
         task["agreed"] = json!([tries, me(caller, book)]);
         task["looked"] = Value::Null;
-        task["checked"] = checked.into();
+        task["checked"] = checked.as_str().into();
         *find_mut(book, id)? = task;
         event(book, "agreed", json!({"task": id}));
         page(repo, book)?;
@@ -353,6 +393,10 @@ fn answer(repo: &Repo, book: &mut Value, id: i64, args: &Args) -> Result<Option<
         only_known(&task, &issues)?;
         let earlier: Vec<String> = task.list("issues").last().and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(String::from).collect();
         issues = issues.iter().map(|issue| in_full(issue, &earlier)).collect();
+    }
+    // What names no stage is of this one, and says so when it is read at another.
+    for issue in issues.iter_mut().filter(|issue| !stages.is_empty() && place(&stages, issue).is_none()) {
+        *issue = format!("broke: {}: {}", stages[task.int("stage") as usize], issue.split_once(':').map_or("", |(_, rest)| rest.trim()));
     }
     let issues: Vec<String> = wished.into_iter().chain(issues).collect();
     let weakest = if worst.is_empty() { String::new() } else { format!(". The weakest: {}", worst.trim()) };
@@ -462,15 +506,29 @@ fn named(issue: &str) -> String {
     }
 }
 
+/// The stage that an issue names. `broke: outline:` is damage to an approved stage: it goes back there.
+pub(crate) fn place(stages: &[&str], issue: &str) -> Option<usize> {
+    let name = named(issue);
+    let inner = if name == "broke" { issue.split_once(':').map(|(_, rest)| named(rest.trim_start())) } else { None };
+    let name = inner.unwrap_or(name);
+    stages.iter().position(|stage| stage.eq_ignore_ascii_case(&name))
+}
+
+/// Whether an issue belongs to a stage after this one, and so to nobody who works or judges there: it is found again.
+pub(crate) fn later(stages: &[&str], stage: usize, issue: &str) -> bool {
+    place(stages, issue).is_some_and(|at| at > stage) || named(issue) == "wish" && stage + 1 < stages.len()
+}
+
+/// What is still to be fixed at the stage it is at now: of the judge's last no, or of the one before the user's last words.
+pub(crate) fn to_fix(task: &Value) -> Vec<&str> {
+    let last = task.list("issues").last().or_else(|| task.get("still")).and_then(Value::as_array);
+    let (stages, stage) = (names(task), task.int("stage") as usize);
+    last.into_iter().flatten().filter_map(Value::as_str).filter(|issue| !later(&stages, stage, issue)).collect()
+}
+
 /// The number of the stage these issues belong to. Later ones wait, so nobody works on details while the whole is wrong.
 fn first_wrong(stages: &[&str], issues: &[String]) -> Result<Option<usize>> {
-    // `broke: outline:` is damage to an approved stage: it goes back there.
-    let stage_of = |issue: &String| {
-        let name = named(issue);
-        let inner = issue.split_once(':').map(|(_, rest)| named(rest.trim_start())).unwrap_or_default();
-        if name == "broke" && stages.contains(&inner.as_str()) { inner } else { name }
-    };
-    let names: Vec<String> = issues.iter().map(stage_of).collect();
+    let names: Vec<String> = issues.iter().map(|issue| place(stages, issue).map_or_else(|| named(issue), |at| stages[at].into())).collect();
     if let Some((_, odd)) = names.iter().zip(issues).find(|(name, _)| *name != "broke" && !stages.contains(&name.as_str())) {
         let listed: Vec<String> = stages.iter().map(|name| format!("`{name}:`")).collect();
         return stop(format!("Begin each issue with its stage, {} or `broke:`. Not so: {}", listed.join(", "), short(odd, 100)));
@@ -550,7 +608,14 @@ pub fn evidence(task: &Value) -> String {
         lines.push("  Its parts, or what it waited for. What the user said there counts here too:".into());
         lines.extend(task.strs("built_on").iter().map(|part| format!("    {part}")));
     }
-    lines.push(format!("  Claimed: {}", short(task.str("message"), if how.result == "words" { 4000 } else { 1000 })));
+    // What it names in the scratch folder is gone by now, so it is named where it is kept.
+    let mut claimed = task.str("message").to_string();
+    let mut report: Vec<(&str, &str)> = task.list("report").iter().filter_map(|each| Some((each[0].as_str()?, each[1].as_str()?))).collect();
+    report.sort_by_key(|each| std::cmp::Reverse(each.0.len()));
+    for (name, kept) in report {
+        claimed = claimed.replace(name, kept);
+    }
+    lines.push(format!("  Claimed: {}", short(&claimed, if how.result == "words" { 4000 } else { 1000 })));
     let matched = super::real::matched(task);
     if !matched.is_empty() {
         lines.push(format!("  Reference, to match, small details too: {}", matched.join(" ")));
@@ -628,12 +693,13 @@ pub fn evidence(task: &Value) -> String {
             "  Beside the last try: clearly nearer to what is wanted? Then add to a no: --closer \"WHAT is better\". Fewer words, new paperwork, another camera or a fault swapped for another as large is not.{beside}"
         ));
     }
-    if let Some(latest) = task.list("issues").last() {
+    let issues = to_fix(task);
+    if !issues.is_empty() && task.is("issues") {
         lines.push(if how.stages.is_empty() { "  Issues last time. Check that each is gone:" } else { "  Issues last time:" }.into());
-        lines.extend(latest.as_array().into_iter().flatten().filter_map(Value::as_str).enumerate().map(|(n, issue)| format!("    {}. {issue}", n + 1)));
-    } else if task.is("still") {
+        lines.extend(issues.iter().enumerate().map(|(n, issue)| format!("    {}. {issue}", n + 1)));
+    } else if !issues.is_empty() {
         lines.push("  Issues before the user's last words. Check these too:".into());
-        lines.extend(task.strs("still").iter().map(|issue| format!("    - {issue}")));
+        lines.extend(issues.iter().map(|issue| format!("    - {issue}")));
     }
     lines.retain(|line| !line.is_empty());
     lines.join("\n")

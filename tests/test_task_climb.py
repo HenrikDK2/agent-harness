@@ -1,5 +1,6 @@
 """A task that keeps failing climbs: effort high, then xhigh, then stronger models, until nothing stronger is there."""
 
+import json
 import time
 
 from task_case import BRIEF, TaskCase
@@ -41,6 +42,41 @@ class ClimbTests(TaskCase):
         self.book(lambda book: book["tasks"][key - 1].update(state="open", slot=None, tries=[{"who": "w0", "at": time.time() - 3600, "why": "", **each} for each in tries]))
         return self.task(who="lead")
 
+    def test_each_start_line_names_the_model(self):
+        self.task("add", "Move b", "--as", "small", "--new")
+        said = self.task(who="lead")
+        self.assertRegex(said, r"agent task start 1(?:\n       title[^\n]*)?\n       model sonnet, effort medium")
+        self.assertRegex(said, r"agent task start 2(?:\n       title[^\n]*)?\n       model haiku, effort low")
+        for choice in ("Choose model", "Model and effort by", "refused until"):
+            self.assertNotIn(choice, said)
+        failed = {"model": MIDDLE, "effort": "xhigh", "failed": "could not do it"}
+        self.assertNotIn("model sonnet", self.tries({**failed, "effort": "medium"}).split("agent task start 1")[1].split("Task 2")[0])
+        self.assertNotIn("dearest", {key for key, value in self.one().items() if value})
+        self.assertRegex(self.tries(failed), r"agent task start 1[^\n]*(?:\n       title[^\n]*)?\n       model opus, effort xhigh")
+        self.assertIs(self.one()["dearest"], True)
+
+    def test_codex_works_on_sol_and_terra_lies_between_luna_and_sol(self):
+        slugs = ("gpt-9.3-astra", "gpt-9.1-sol", "gpt-9.2-sol", "gpt-9.1-terra", "gpt-9-luna")
+        self.write(".codex/models_cache.json", json.dumps({"models": [{"slug": slug} for slug in slugs]}), self.repo.parent)
+        self.env["AGENT_MODEL"] = "gpt-9.3-astra"
+        self.task("add", "Move b", "--as", "small", "--new")
+        said = self.task(who="lead")
+        self.assertRegex(said, r"agent task start 1(?:\n       title[^\n]*)?\n       model gpt-9.2-sol, effort medium")
+        self.assertRegex(said, r"agent task start 2(?:\n       title[^\n]*)?\n       model gpt-9-luna, effort low")
+        # Terra can be chosen from the start, for a task between the two. What is new is Sol's.
+        self.assertIn("model gpt-9.2-sol, effort medium (easier than that: gpt-9.1-terra, medium)", said)
+        self.assertIn("model gpt-9-luna, effort low (harder than that: gpt-9.1-terra, medium)", said)
+        self.book(lambda book: book["tasks"][0].update(kind="feature"))
+        self.assertIn("model gpt-9.2-sol, effort medium\n", self.task(who="lead") + "\n")
+        self.assertNotIn("easier than that", self.task(who="lead"))
+        self.start("w1", "gpt-9.1-terra", "medium", key=2)  # Nobody refuses it.
+        no = lambda model, effort: {"model": model, "effort": effort, "failed": "the judge said: no"}
+        next_is = lambda key, model, *tries: self.assertIn(f"start a NEW worker, model {model}, effort medium.", self.tries(*tries, key=key))
+        next_is(1, "gpt-9.2-sol", no("gpt-9.1-terra", "xhigh"))
+        next_is(2, "gpt-9.1-terra", no("gpt-9-luna", "low"))
+        next_is(2, "gpt-9.2-sol", no("gpt-9-luna", "low"), no("gpt-9.1-terra", "medium"))
+        next_is(2, "sonnet", *[no("claude-haiku-9", "xhigh")] * 3)  # Never at once the strongest.
+
     def test_each_step_up_to_the_end(self):
         self.assertNotIn("NEW worker", self.task(who="lead"))
         said = self.refused("w1", MIDDLE, "medium")
@@ -51,7 +87,7 @@ class ClimbTests(TaskCase):
         self.assertIn(f"Task 1 failed 2 times on {MIDDLE}: start a NEW worker, same model, effort xhigh or its highest. Work out why first: agent task show 1", said)
         said = self.refused("w3", MIDDLE, "xhigh", "1: it still does")
         self.assertIn(f"Task 1 failed 3 times: start a NEW worker on a stronger model than {MIDDLE}, effort xhigh or its highest. Work out why first", said)
-        self.assertIn("Stronger: the next one up", said)
+        self.assertIn("No stronger one?", said)
         # On the model that was to be left: sent back once, and only once, as there may be none stronger.
         said = self.start("w4", MIDDLE, "xhigh", code=1)
         self.assertEqual(said.strip(), f"agent task: You are {MIDDLE}, and task 1 failed on it. Do not work on it. Report exactly this and stop: start task 1 again on a stronger model than {MIDDLE}, effort xhigh.")
@@ -87,7 +123,7 @@ class ClimbTests(TaskCase):
     def test_a_stronger_one_that_came_nearer_goes_on(self):
         said = self.tries({"model": MIDDLE, "effort": "xhigh", "failed": "the judge said: no"}, {"model": NEXT, "effort": "xhigh", "failed": "the judge said: no", "closer": "half of it"})
         self.assertIn(f"so no step up: same model ({NEXT}), effort xhigh or its highest.", said)
-        self.assertNotIn("Stronger:", said)
+        self.assertNotIn("No stronger one?", said)
         self.start("w1", NEXT, "xhigh")  # Not sent off.
 
     def test_only_a_judge_who_said_no_before_can_say_nearer(self):

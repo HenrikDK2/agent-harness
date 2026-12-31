@@ -168,7 +168,7 @@ pub fn judged(task: &Value) -> Option<&Value> {
 fn verify(repo: &Repo, task: &Value, path: &Path, files: &[String], base: &str) -> Result<Value> {
     let caller = repo.caller;
     let before: BTreeSet<String> = dirty(caller, path, &[])?.into_iter().collect();
-    let broken = match if files.is_empty() { Ok(None) } else { check(repo, task, files, path, base) } {
+    let broken = match if files.is_empty() { Ok(None) } else { check(repo, task, files, path, base, &mut Vec::new()) } {
         Err(Error::Later(why)) => {
             // The next `done` would take what the check rewrote for the worker's.
             set_apart(repo, task, path, &rewritten(caller, path, &before)?)?;

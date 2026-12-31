@@ -70,6 +70,23 @@ class Slim(TaskCase):
         self.settings()
         self.untouched()
 
+    def test_the_one_of_an_earlier_version_lets_scouts_through_once(self):
+        old = "--chrome --disallowedTools=Agent,AskUserQuestion,Skill --disable-slash-commands"
+        entry = {**USUAL, "displayName": "Mine", "config": {"launchArgs": old, "homePath": "~/w"}}
+        self.settings(claudeWorker=entry)
+        self.write(".local/state/agent-harness/t3-worker", "", self.home)
+        before = json.loads(self.file.read_text())
+        self.lead()
+        before["providerInstances"]["claudeWorker"]["config"]["launchArgs"] = "--chrome --disallowedTools=AskUserQuestion,Skill --disable-slash-commands"
+        self.assertEqual(json.loads(self.file.read_text()), before)  # And nothing else.
+        self.settings(claudeWorker=entry)  # The user wants it so.
+        self.untouched()
+
+    def test_one_that_was_removed_stays_away_after_an_update(self):
+        self.settings()
+        self.write(".local/state/agent-harness/t3-worker", "", self.home)
+        self.untouched()
+
     def test_own_program_and_account_are_taken_over(self):
         own = {**USUAL, "config": {"binaryPath": "/opt/claude", "homePath": "~/work", "launchArgs": "--chrome"},
                "environment": [{"name": "CLAUDE_CONFIG_DIR", "value": "/c", "sensitive": False}]}
