@@ -128,7 +128,7 @@ pub fn names(task: &Value) -> Vec<&'static str> {
 
 /// Whether nobody went deeper into it yet.
 pub fn thin(task: &Value) -> bool {
-    !(task.is("brief") || task.is("scope") || task.is("fault") || task.is("tries") || flow(task).look == "none")
+    !(task.is("brief") || task.str("kind") == "refactor" || task.is("fault") || task.is("tries") || flow(task).look == "none")
 }
 
 /// How what falls short is made better, for all kinds of work. `KEY` is the worker's, `PAGE` the project's.

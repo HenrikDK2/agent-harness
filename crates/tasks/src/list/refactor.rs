@@ -20,10 +20,10 @@ const WAVE: usize = 5;
 /// Slower by less than this is noise.
 const NOISE: (f64, f64) = (1.1, 0.05);
 
-struct Source {
-    name: String,
-    blob: String,
-    lines: u64,
+pub(crate) struct Source {
+    pub(crate) name: String,
+    pub(crate) blob: String,
+    pub(crate) lines: u64,
 }
 
 fn running(book: &Value) -> Option<&Value> {
@@ -41,7 +41,7 @@ fn not_source() -> Result<Regex> {
 }
 
 /// What the project's attributes call made by a program.
-fn made(caller: &Caller, folder: &Path, files: &[&str]) -> Result<HashSet<String>> {
+pub(crate) fn made(caller: &Caller, folder: &Path, files: &[&str]) -> Result<HashSet<String>> {
     let given: String = files.iter().map(|each| format!("{each}\0")).collect();
     let said = git_with(caller, &["check-attr", "-z", "--stdin", "linguist-generated", "linguist-vendored"], folder, &[], Some(given.as_bytes()))?;
     let said = String::from_utf8_lossy(&said.stdout).into_owned();
@@ -56,7 +56,7 @@ fn made(caller: &Caller, folder: &Path, files: &[&str]) -> Result<HashSet<String
 }
 
 /// The source files on main. Counted once for each commit of main: every screen asks.
-fn sources(repo: &Repo) -> Result<Vec<Source>> {
+pub(crate) fn sources(repo: &Repo) -> Result<Vec<Source>> {
     let head = git(repo.caller, &["rev-parse", &repo.main], &repo.home)?;
     let cache = repo.home.join("refactor-files.json");
     let kept = fs::read(&cache).ok().and_then(|text| serde_json::from_slice::<(String, Vec<(String, String, u64)>)>(&text).ok());
@@ -233,44 +233,51 @@ fn blocks(content: &str) -> Vec<(u64, usize)> {
         .collect()
 }
 
-/// The blocks of each file, in the order asked. Kept by the file's content, so only a changed file is read again.
-fn kept_blocks(repo: &Repo, files: &[Source]) -> Result<Vec<Vec<(u64, usize)>>> {
-    let cache = repo.home.join("refactor-blocks");
+/// What `make` says of each file, in the order asked. Kept under `store` by the file's content, so only a changed
+/// file is read again.
+pub(crate) fn kept_by_blob(repo: &Repo, store: &str, files: &[Source], make: impl Fn(&str, &str) -> Vec<u8>) -> Result<Vec<Vec<u8>>> {
+    let cache = repo.home.join(store);
     let text = fs::read(&cache).unwrap_or_default();
-    // For each file: its blob, how many blocks, and for each the hash and the line.
+    // For each file: its blob, how many bytes, and them.
     let mut kept: HashMap<&[u8], &[u8]> = HashMap::new();
     let mut rest = text.as_slice();
     while rest.len() >= 44 {
-        let count = u32::from_le_bytes(rest[40..44].try_into().unwrap_or_default()) as usize;
-        let Some(blocks) = rest.get(44..44 + count * 12) else { break };
-        kept.insert(&rest[..40], blocks);
-        rest = &rest[44 + count * 12..];
+        let size = u32::from_le_bytes(rest[40..44].try_into().unwrap_or_default()) as usize;
+        let Some(payload) = rest.get(44..44 + size) else { break };
+        kept.insert(&rest[..40], payload);
+        rest = &rest[44 + size..];
     }
     let new: Vec<Source> = files.iter().filter(|each| !kept.contains_key(each.blob.as_bytes())).map(|each| Source { name: each.name.clone(), blob: each.blob.clone(), lines: each.lines }).collect();
-    let read: HashMap<&str, Vec<(u64, usize)>> = new.iter().zip(contents(repo, &new)?).map(|(file, content)| (file.blob.as_str(), blocks(&content))).collect();
-    let found: Vec<Vec<(u64, usize)>> = files
+    let read: HashMap<&str, Vec<u8>> = new.iter().zip(contents(repo, &new)?).map(|(file, content)| (file.blob.as_str(), make(&file.name, &content))).collect();
+    let found: Vec<Vec<u8>> = files
         .iter()
         .map(|file| match kept.get(file.blob.as_bytes()) {
-            Some(blocks) => blocks.chunks_exact(12).map(|each| (u64::from_le_bytes(each[..8].try_into().unwrap_or_default()), u32::from_le_bytes(each[8..].try_into().unwrap_or_default()) as usize)).collect(),
+            Some(payload) => payload.to_vec(),
             None => read.get(file.blob.as_str()).cloned().unwrap_or_default(),
         })
         .collect();
     if !new.is_empty() {
         let mut out = Vec::new();
-        for (file, blocks) in files.iter().zip(&found).filter(|(file, _)| file.blob.len() == 40) {
+        for (file, payload) in files.iter().zip(&found).filter(|(file, _)| file.blob.len() == 40) {
             out.extend_from_slice(file.blob.as_bytes());
-            out.extend_from_slice(&(blocks.len() as u32).to_le_bytes());
-            for (hash, line) in blocks {
-                out.extend_from_slice(&hash.to_le_bytes());
-                out.extend_from_slice(&(*line as u32).to_le_bytes());
-            }
+            out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+            out.extend_from_slice(payload);
         }
         // Whole or not at all: others read it meanwhile.
-        let next = repo.home.join(format!("refactor-blocks-{}", repo.caller.pid));
+        let next = repo.home.join(format!("{store}-{}", repo.caller.pid));
         fs::write(&next, out)?;
         fs::rename(&next, &cache)?;
     }
     Ok(found)
+}
+
+/// The blocks of each file, in the order asked.
+fn kept_blocks(repo: &Repo, files: &[Source]) -> Result<Vec<Vec<(u64, usize)>>> {
+    let kept = kept_by_blob(repo, "refactor-blocks", files, |_, content| {
+        blocks(content).into_iter().flat_map(|(hash, line)| hash.to_le_bytes().into_iter().chain((line as u32).to_le_bytes())).collect()
+    })?;
+    let block = |each: &[u8]| (u64::from_le_bytes(each[..8].try_into().unwrap_or_default()), u32::from_le_bytes(each[8..].try_into().unwrap_or_default()) as usize);
+    Ok(kept.iter().map(|payload| payload.chunks_exact(12).map(block).collect()).collect())
 }
 
 /// The blocks of these files that are there more than once, here or `elsewhere`: how many, and two places of each.
@@ -354,6 +361,9 @@ pub fn begin(repo: &Repo, args: &Args) -> Result<()> {
     let book = repo.read()?;
     let files = sources(repo)?;
     if let Some(refactor) = running(&book) {
+        if args.scope.len() > 1 {
+            return crate::unify::add(repo, args);
+        }
         return stop(format!("A refactor already runs here ({}). Run: agent task", progress(refactor, &book, &files)));
     }
     let mut folders = Vec::new();
@@ -372,8 +382,12 @@ pub fn begin(repo: &Repo, args: &Args) -> Result<()> {
     refactor["limit"] = limit.into();
     refactor["first"] = numbers(repo, &files, limit)?;
     let said = said_numbers(&refactor["first"], limit);
+    if let Some((file, _)) = crate::unify::groups(repo, |name| files.iter().any(|each| each.name == name))? {
+        refactor["doubles"] = file.into();
+    }
     repo.change(|book| {
         book["refactor"] = refactor.clone();
+        new_task(book, crate::unify::DOCS, "", false, json!({"kind": "refactor", "scope": [], "docs": true, "wave": 0}));
         Ok(())
     })?;
     repo.caller.say(format!("A refactor begins. The program measured: {said}.\nIt makes the tasks itself. Run: agent task"));
@@ -422,7 +436,9 @@ fn chunks(repo: &Repo, files: Vec<Source>, open: &HashSet<String>) -> Result<Vec
 
 /// The next wave, once the last one is done, or the end. The list is not held while this measures.
 pub fn advance(repo: &Repo) -> Result<()> {
-    let due = |book: &Value| running(book).is_some_and(|refactor| !refactor["speed"].is_null()) && !book.list("tasks").iter().any(|task| task.is("scope") && !finished(task) || task.is("slow") && !finished(task));
+    // A task that waits for an answer holds only its own files.
+    let busy = |task: &Value| (task.is("scope") || task.is("slow") || task.is("docs")) && !finished(task) && task.str("state") != "asking";
+    let due = |book: &Value| running(book).is_some_and(|refactor| !refactor["speed"].is_null()) && !book.list("tasks").iter().any(busy);
     if repo.worker_slot().is_some() || !due(&repo.read()?) {
         return Ok(());
     }
@@ -436,9 +452,16 @@ pub fn advance(repo: &Repo) -> Result<()> {
     let files = inside(&refactor, sources(repo)?);
     let limit = refactor.int("limit") as u64;
     let marks = marks(&book);
-    let open: HashSet<String> = files.iter().filter(|each| each.lines > limit || !marks.contains(&(each.name.as_str(), each.blob.as_str()))).map(|each| each.name.clone()).collect();
+    let held = crate::unify::held(&book);
+    let mut open: HashSet<String> = files.iter().filter(|each| each.lines > limit || !marks.contains(&(each.name.as_str(), each.blob.as_str()))).map(|each| each.name.clone()).collect();
+    let waits = open.iter().any(|name| held.contains(name));
+    open.retain(|name| !held.contains(name));
     let wave = refactor.int("wave") + 1;
     if open.is_empty() {
+        // Nothing left but what hangs on an answer.
+        if waits || book.list("tasks").iter().any(|task| task.str("kind") == "refactor" && !finished(task)) {
+            return Ok(());
+        }
         let now = numbers(repo, &files, limit)?;
         let command = refactor.str("speed");
         let (mut seconds, mut worse) = (0.0, false);
@@ -517,10 +540,11 @@ pub fn steps(repo: &Repo, book: &mut Value) -> Result<Vec<String>> {
             book["refactor"]["told"] = true.into();
         }
     } else if refactor["speed"].is_null() {
-        steps.push(format!(
-            "Refactor, one question first. Which command measures how fast this program is (it must succeed)? Then: agent task speed \"COMMAND\", or: agent task speed none\n  A file may have up to {} lines. The user wants another limit? Add: --limit N",
-            refactor.int("limit")
-        ));
+        let push = if thrown_away(repo) && refactor.str("push").is_empty() { unpushed(repo)? } else { Vec::new() };
+        steps.push(crate::unify::round(&refactor, &push));
+        return Ok(steps);
+    } else {
+        steps.extend(crate::unify::gathered(book));
     }
     if thrown_away(repo) {
         let unpushed = unpushed(repo)?;
@@ -547,7 +571,11 @@ pub fn speed_is(repo: &Repo, args: &Args) -> Result<()> {
         Some(_) => return stop("--limit takes a number of lines, 50 or more."),
         None => None,
     };
-    let seconds = if command == "none" { 0.0 } else { speed(repo, &command, &repo.checkout().unwrap_or_else(|| repo.here.clone()))? };
+    let mut seconds = if command == "none" { 0.0 } else { speed(repo, &command, &repo.checkout().unwrap_or_else(|| repo.here.clone()))? };
+    // Said again after waves landed: the start is the commit the refactor began at.
+    if let Some(refactor) = running(&book).filter(|refactor| command != "none" && refactor.int("wave") > 0) {
+        seconds = base_speed(repo, refactor.str("base"), &command).unwrap_or(seconds);
+    }
     repo.change(|book| {
         let refactor = &mut book["refactor"];
         refactor["speed"] = command.as_str().into();
@@ -649,7 +677,13 @@ fn unread(notes: &str, name: &str, lines: u64) -> Option<String> {
 /// `done` of such a task: refused while lines are unread or something got worse. The worker writes nothing.
 pub fn done(repo: &Repo, task: &mut Value, path: &Path) -> Result<()> {
     let caller = repo.caller;
-    let base = git(caller, &["merge-base", &repo.main, "HEAD"], path)?;
+    // Every `done` of every project comes through here: without the plan file there is nothing to hold it to, and
+    // no start to compare with (no such branch, a shallow clone) does not fail it.
+    let saved = git_fine(caller, &["cat-file", "-e", &format!("{}:{DATA}", repo.main)], path)?.status.success();
+    if !saved && task.str("kind") != "refactor" {
+        return Ok(());
+    }
+    let Some(base) = crate::doubles::base_of(repo, path) else { return Ok(()) };
     let long = too_long(caller, path, &repo.main, &base)?;
     if !long.is_empty() {
         return stop(format!("Not done yet:\n  {}", long.join("\n  ")));
@@ -681,7 +715,7 @@ pub fn done(repo: &Repo, task: &mut Value, path: &Path) -> Result<()> {
     let (markers, swallowed) = debt()?;
     let mut files: Vec<&String> = scope.iter().chain(changed.iter().filter(|name| !scope.contains(name))).collect();
     files.sort();
-    let mut wrong = Vec::new();
+    let mut wrong = crate::unify::still_there(task, path);
     let (mut before, mut after) = (0, 0);
     for name in &files {
         let Some(content) = now(name) else { continue };
@@ -773,10 +807,15 @@ pub fn brief(book: &Value, task: &Value, key: &str) -> Vec<String> {
     if !scope.is_empty() {
         lines.push(format!("\nYOUR FILES. A scout (`Explore`, `explorer`) reads every line of them in your copy and reports each fault as FILE:LINE; read yourself only what you change.\n  {}", scope.join("\n  ")));
     }
-    lines.push(format!(
-        "Fix: files over {} lines (split by what each part owns), doubles, dead code and old ways, panics and silent errors, TODOs. A hot path gets an allocation-count test. An error that reaches the log says what failed and with what.\nCommit each step that works. Then: agent task done {key} \"done\"",
-        refactor.int("limit")
-    ));
+    if task.is("merge") {
+        lines.push(format!("{}\nWhat the two share is written once. `done` checks that the old one is gone.", task.text("brief")).trim_start().to_string());
+    } else if !task.is("docs") {
+        lines.push(format!(
+            "Fix: files over {} lines (split by what each part owns), doubles, dead code and old ways, panics and silent errors, TODOs. A hot path gets an allocation-count test. An error that reaches the log says what failed and with what.",
+            refactor.int("limit")
+        ));
+    }
+    lines.push(format!("Commit each step that works. Then: agent task done {key} \"done\""));
     lines
 }
 
@@ -789,7 +828,7 @@ fn scrub(words: &str) -> String {
 
 fn kept(task: &Value) -> Value {
     let mut kept = Map::new();
-    for key in ["id", "words", "state", "kind", "scope", "wave", "audited", "began"] {
+    for key in ["id", "words", "state", "kind", "scope", "wave", "audited", "began", "merge", "docs", "question", "only", "listed"] {
         if let Some(value) = task.get(key) {
             kept.insert(key.into(), value.clone());
         }
@@ -826,7 +865,8 @@ fn plan(refactor: &Value, tasks: &[&Value], line: &str) -> String {
             _ => " ",
         };
         let branch = if matches!(task.str("state"), "accepted" | "dropped" | "open") { String::new() } else { format!(" (in progress, branch agent-work/{})", task.id()) };
-        said.push_str(&format!("- [{mark}] {}: {}{branch}\n", task.id(), task.strs("words").first().copied().unwrap_or("")));
+        let no = if task.is("merge") && task.str("state") == "dropped" { " (the user said no)" } else { "" };
+        said.push_str(&format!("- [{mark}] {}: {}{no}{branch}\n", task.id(), task.strs("words").first().copied().unwrap_or("")));
     }
     said
 }
@@ -839,7 +879,7 @@ pub fn save(repo: &Repo, all: bool) -> Result<Option<String>> {
     let mut tasks: Vec<&Value> = book.list("tasks").iter().filter(|task| task.is("scope") || task.str("kind") == "refactor").collect();
     tasks.sort_by_key(|task| task.id());
     let done = tasks.iter().filter(|task| finished(task)).count();
-    let stamp = sha1(json!([done, refactor["wave"], refactor["closed"], refactor["skipped"], refactor["speed"], refactor["limit"], refactor["push"]]).to_string().as_bytes());
+    let stamp = sha1(json!([done, tasks.len(), refactor["wave"], refactor["closed"], refactor["skipped"], refactor["speed"], refactor["limit"], refactor["push"]]).to_string().as_bytes());
     // Long over: a screen does not read all files for it.
     if !all && refactor.is("told") && refactor.str("stamp") == stamp {
         return Ok(None);
@@ -850,6 +890,7 @@ pub fn save(repo: &Repo, all: bool) -> Result<Option<String>> {
         if let Some(data) = data.as_object_mut() {
             data.remove("stamp");
             data.remove("push");
+            data.remove("doubles");
         }
         let data = json!({"refactor": data, "tasks": tasks.iter().map(|task| kept(task)).collect::<Vec<_>>()});
         commit(repo, &[(PLAN, plan(refactor, &tasks, &line)), (DATA, format!("{data:#}\n"))])?;
@@ -898,7 +939,8 @@ pub fn restore(repo: &Repo) -> Result<bool> {
     repo.change(|book| {
         book["refactor"] = saved["refactor"].clone();
         for mut task in tasks {
-            if !finished(&task) {
+            // A question not answered stays one.
+            if !finished(&task) && !(task.is("merge") && task.str("state") == "asking") {
                 task["state"] = "open".into();
             }
             let id = task.id();

@@ -167,6 +167,9 @@ fn take(repo: &Repo, args: &Args, kept: &mut bool) -> Result<()> {
         }
     }
     crate::refactor::done(repo, &mut task, &path)?;
+    if !resumed {
+        crate::doubles::refuse(repo, &mut task, &path, !args.text().is_empty()).inspect_err(|_| *kept = false)?;
+    }
     // The judge could not run it.
     let scratch = Regex::new(&format!(r"\bscratch-{}\b", task.text("slot"))).map_err(|why| Error::Fault(why.to_string()))?;
     if flow(&task).result == "words" && scratch.is_match(task.str("proof")) {

@@ -19,12 +19,19 @@ class Refactor(TaskCase):
     def start(self, *more, limit="4000"):
         said = self.task("add", "refactor it all, says me@home.example", "--as", "refactor", *more, who="lead")
         self.assertIn("The program measured", said)
-        self.assertIn("one question first", self.task(who="lead"))
+        self.assertIn("ask the user everything", self.task(who="lead"))
         self.task("speed", "none", "--limit", limit, who="lead")
+        return self.docs()
+
+    def docs(self):
+        """The documents and rules first: no wave before that task is done."""
+        self.task(who="lead")
+        self.assertEqual(self.tasks(), [])
+        self.through(next(task for task in self.book()["tasks"] if task.get("docs")), edit=lambda slot: None)
         return self.task(who="lead")
 
     def tasks(self, state="open"):
-        return [task for task in self.book()["tasks"] if task.get("scope") is not None and task["state"] == state]
+        return [task for task in self.book()["tasks"] if task.get("scope") and task["state"] == state]
 
     def read(self, slot, task, who):
         for name in task["scope"]:
@@ -87,7 +94,7 @@ class Refactor(TaskCase):
             (shutil.copytree if source.is_dir() else shutil.copy)(source, other / name)
         said = self.task(who="lead")
         self.assertIn("taken from its plan file", said)
-        self.assertEqual([task["state"] for task in self.book()["tasks"]].count("accepted"), 1)
+        self.assertEqual([task["state"] for task in self.book()["tasks"]].count("accepted"), 2)
         self.assertEqual(self.one(second["id"])["scope"], second["scope"])
         self.assertIn(f"agent-work/{second['id']}", self.git("branch", "--list", "agent-work/*"))
 
@@ -125,7 +132,7 @@ class Refactor(TaskCase):
         self.git("commit", "-qm", "speed")
         self.task("add", "refactor it", "--as", "refactor", who="lead")
         self.task("speed", "sh speed.sh", "--limit", "4000", who="lead")
-        self.task(who="lead")
+        self.docs()
         self.assertIn("user's computer", self.task("push", "yes", who="lead", code=1))
         task = self.tasks()[0]
         slot = self.begin(task["id"], "w1")
