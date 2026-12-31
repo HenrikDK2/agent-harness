@@ -30,12 +30,12 @@ class Away(TaskCase):
     def add(self, words="Fix the word in a.txt"):
         self.task("add", words)
 
-    def hook(self, tool="Agent", given=None, call="c1", cloud=True, lines=()):
+    def hook(self, tool="Agent", given=None, call="c1", cloud=True, lines=(), more={}):
         notes = self.base / "notes.jsonl"
         notes.write_text("".join(json.dumps(line, separators=(",", ":")) + "\n" for line in lines))
         given = given or {"description": "d", "prompt": f"Do what this prints: cd {self.repo} && {AGENT} task start 1"}
         asked = {"session_id": "s", "cwd": str(self.repo), "tool_name": tool, "tool_input": given, "tool_use_id": call,
-                 "permission_mode": "bypassPermissions", "transcript_path": str(notes)}
+                 "permission_mode": "bypassPermissions", "transcript_path": str(notes), **more}
         env = {**self.env, **({"CLAUDE_CODE_REMOTE": "true"} if cloud else {})}
         done = subprocess.run([AGENT, "harness", "guard"], input=json.dumps(asked), env=env, cwd=self.repo, capture_output=True, text=True, timeout=30)
         self.assertNotIn("panic", done.stderr)
@@ -387,6 +387,29 @@ class Away(TaskCase):
         for command in ("agent task wait 1", "agent task wait && echo done"):
             _, answer, _ = self.hook("Bash", {"command": command})
             self.assertNotIn("run_in_background", answer.get("updatedInput", {}), command)
+
+    def test_a_hand_in_in_the_background_runs_as_long_as_it_may(self):
+        self.add()
+        shape = f"cd {self.repo} && R=some/folder && agent task done 1.5 \"$(<FILE)\" $R/a.rs $R/b.rs --others > LOG 2>&1; echo done $?"
+        calls = (shape, "agent task proof 1", f"'{AGENT}' task done 1 words; echo $?", '"$HOME/.local/bin/agent" task proof 1 "make shot" 2>&1',
+                 "PATH=/x:$PATH nice -n 19 agent task done 1", 'export A=1\nif true; then agent task done 1; fi')
+        for command in calls:
+            for more in ({}, {"timeout": 60000}):
+                given = {"command": command, "run_in_background": True, **more}
+                for who in ({}, {"agent_id": "a1"}):
+                    code, answer, err = self.hook("Bash", given, cloud=False, more=who)
+                    new = answer.get("updatedInput", {})
+                    self.assertEqual((code, new.get("run_in_background"), new.get("timeout")), (0, True, 7200000), f"{command}: {answer} {err}")
+        unchanged = [(command, {}) for command in calls[:2]]  # In the foreground.
+        unchanged += [("agent task done 1", {"run_in_background": False, "timeout": 1000})]
+        unchanged += [("agent task done 1", {"run_in_background": True, "timeout": 9000000})]
+        unchanged += [(command, {"run_in_background": True}) for command in (
+            "echo 'agent task done 1'", 'git commit -m "x; agent task proof 1"', "echo agent task done 1", "agent task show 1",
+            "agent task wait 1", "make build", "cat <<'EOF' > n\nagent task done 1\nEOF")]
+        for command, more in unchanged:
+            _, answer, err = self.hook("Bash", {"command": command, **more}, more={"agent_id": "a1"})
+            new = answer.get("updatedInput", {})
+            self.assertEqual((new.get("run_in_background"), new.get("timeout")), (more.get("run_in_background"), more.get("timeout")), f"{command}: {answer} {err}")
 
     def test_init_takes_main_from_origin(self):
         _, clone = self.machine()

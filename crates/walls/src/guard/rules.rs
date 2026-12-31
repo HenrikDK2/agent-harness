@@ -211,7 +211,7 @@ pub fn note_codex_asks(asks: bool, unread: bool, cache: &Path) {
 // ---------------------------------------------------------------- Claude and Antigravity
 
 /// What Claude strips before it matches a rule.
-fn without_wrappers(words: &[Word]) -> &[Word] {
+pub(super) fn without_wrappers(words: &[Word]) -> &[Word] {
     let mut words = bare(words);
     while let Some((name, mut rest)) = words.split_first() {
         match name.0.as_str() {

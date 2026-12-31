@@ -1,9 +1,10 @@
 //! In a Claude cloud session each worker gets a cloud machine of its own: the lead's call of the harness's own start
 //! line is rewritten, once `agent __away` has put the task on origin. And the lead's `agent task wait` is made to run in
-//! the background, as long as the app lets it.
+//! the background, as long as the app lets it, which also a `done` or `proof` gets that already runs there.
 
 use super::home;
 use super::models::Verdict;
+use super::rules;
 use crate::json::Value;
 use agent_base::provider::Provider;
 use std::io::Read;
@@ -19,7 +20,7 @@ const SHORT: Duration = Duration::from_millis(1500);
 /// A second start of a task that no call confirmed within this long means that the app does not know `remote`.
 const JUST: f64 = 600.0;
 /// The longest the app lets a background command run.
-const WAIT: &str = "7200000";
+const WAIT: u64 = 7_200_000;
 /// What the app answers a start of a cloud session with.
 const STARTED: &[u8] = b"Started a cloud session";
 
@@ -57,12 +58,32 @@ fn only_waits(command: &str) -> bool {
     pattern(&format!(r"^\s*{before}'?(?:[^\s;&|']*/)?agent'?\s+task\s+wait\s*$")).is_match(command)
 }
 
-/// What the lead's own wait gets on top of its command, in Claude, which ends a background command after 30 minutes.
+/// Whether one of the commands in this one calls `agent task done` or `agent task proof`. Words in quotes are no call.
+fn hands_in(command: &str) -> bool {
+    let Ok((commands, _)) = rules::commands(command, 0) else { return false };
+    commands.iter().any(|words| {
+        let mut said = rules::without_wrappers(words).iter().map(|word| word.1.as_deref().unwrap_or(&word.0));
+        let program = said.next().unwrap_or_default().trim_matches(['\'', '"']);
+        program.rsplit('/').next() == Some("agent") && said.next() == Some("task") && matches!(said.next(), Some("done" | "proof"))
+    })
+}
+
+/// What a command gets on top, in Claude, which ends a background command after 30 minutes: the lead's own wait runs
+/// there as long as it may, and so does a `done` or `proof` that is there already, as it can stand in line for a build.
 pub(super) fn waits_long(given: &Value, app: Provider, command: &[u8], new: &mut Value) {
-    if app == Provider::Claude && given.get("agent_id").is_none() && std::str::from_utf8(command).is_ok_and(only_waits) {
+    let Some(command) = std::str::from_utf8(command).ok().filter(|_| app == Provider::Claude) else { return };
+    if given.get("agent_id").is_none() && only_waits(command) {
         new.set("run_in_background", Value::Bool(true));
-        new.set("timeout", Value::Int(WAIT.into()));
+    } else {
+        let long = match new.get("timeout") {
+            Some(Value::Int(raw)) => raw.parse::<u64>().is_ok_and(|set| set >= WAIT),
+            _ => false,
+        };
+        if long || !new.get("run_in_background").is_some_and(Value::truthy) || !hands_in(command) {
+            return;
+        }
     }
+    new.set("timeout", Value::Int(WAIT.to_string()));
 }
 
 /// `agent __away WORDS` in this folder, ended with all it started when it takes too long. Its line.
