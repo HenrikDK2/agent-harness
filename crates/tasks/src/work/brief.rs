@@ -10,7 +10,7 @@ use super::landing::unnamed;
 use super::real::{matched, shown as pictures_of};
 use super::repo::{beside, failures, follow, git, git_file, git_in, names, quote, short, Fields, Repo, PAGE};
 use super::repo::{path as named, text};
-use super::judge::{later, place};
+use super::judge::{later, place, to_fix};
 use super::workflows::{flow, names as names_of, research};
 use super::wishes::{for_task, unsorted};
 use super::{Caller, Error, Result};
@@ -153,8 +153,8 @@ pub fn brief(repo: &Repo, book: &Value, task: &Value) -> Result<String> {
         lines.push("The work was handed in, but it could not land. Your copy has all of it. Solve this:".into());
         lines.push(format!("  {}", why.replace('\n', "\n  ")));
     }
-    let issues: Vec<&str> = judged(task).unwrap_or_else(|| task.strs("still"));
-    if task.is("issues") || task.is("still") {
+    let issues = to_fix(task);
+    if !issues.is_empty() {
         lines.push(if staged { "The judge named what is most wrong now. Fix these, the first one first, and nothing smaller:" } else { "The judge listed these. Fix every one:" }.into());
         lines.extend(issues.iter().enumerate().map(|(number, issue)| format!("  {}. {issue}", number + 1)));
     }
@@ -222,7 +222,7 @@ pub fn brief(repo: &Repo, book: &Value, task: &Value) -> Result<String> {
     lines.push(format!("   {tested} with quick builds (optimized: releases only). No measurement that keeps others from building."));
     if task.is("proof") {
         lines.push(format!("2. See the problem first: agent task proof {key}      ({})", short(task.str("proof"), 120)));
-        if task.is("issues") || task.is("still") {
+        if !issues.is_empty() {
             lines.push(format!("   Does it not show what the judge listed? Then give one that does: agent task proof {key} \"COMMAND\""));
         }
     } else {

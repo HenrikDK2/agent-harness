@@ -13,7 +13,7 @@ use super::copies::tail;
 use super::real::shown as pictures_of;
 use super::repo::{beside, dearest, event, find, find_mut, first_in_line, follow, git_fine, me, model, now, quote, short, unopened, Fields, Repo, PAGE};
 use super::results::page;
-use super::workflows::{flow, judge_research, kind, Flow};
+use super::workflows::{flow, judge_research, kind, names, Flow};
 use super::wishes::for_judge;
 use super::{stop, usage, Args, Result};
 
@@ -479,6 +479,13 @@ pub(crate) fn later(stages: &[&str], stage: usize, issue: &str) -> bool {
     place(stages, issue).is_some_and(|at| at > stage) || named(issue) == "wish" && stage + 1 < stages.len()
 }
 
+/// What is still to be fixed at the stage it is at now: of the judge's last no, or of the one before the user's last words.
+pub(crate) fn to_fix(task: &Value) -> Vec<&str> {
+    let last = task.list("issues").last().or_else(|| task.get("still")).and_then(Value::as_array);
+    let (stages, stage) = (names(task), task.int("stage") as usize);
+    last.into_iter().flatten().filter_map(Value::as_str).filter(|issue| !later(&stages, stage, issue)).collect()
+}
+
 /// The number of the stage these issues belong to. Later ones wait, so nobody works on details while the whole is wrong.
 fn first_wrong(stages: &[&str], issues: &[String]) -> Result<Option<usize>> {
     let names: Vec<String> = issues.iter().map(|issue| place(stages, issue).map_or_else(|| named(issue), |at| stages[at].into())).collect();
@@ -638,12 +645,13 @@ pub fn evidence(task: &Value) -> String {
             "  Beside the last try: clearly nearer to what is wanted? Then add to a no: --closer \"WHAT is better\". Fewer words, new paperwork, another camera or a fault swapped for another as large is not.{beside}"
         ));
     }
-    if let Some(latest) = task.list("issues").last() {
+    let issues = to_fix(task);
+    if !issues.is_empty() && task.is("issues") {
         lines.push(if how.stages.is_empty() { "  Issues last time. Check that each is gone:" } else { "  Issues last time:" }.into());
-        lines.extend(latest.as_array().into_iter().flatten().filter_map(Value::as_str).enumerate().map(|(n, issue)| format!("    {}. {issue}", n + 1)));
-    } else if task.is("still") {
+        lines.extend(issues.iter().enumerate().map(|(n, issue)| format!("    {}. {issue}", n + 1)));
+    } else if !issues.is_empty() {
         lines.push("  Issues before the user's last words. Check these too:".into());
-        lines.extend(task.strs("still").iter().map(|issue| format!("    - {issue}")));
+        lines.extend(issues.iter().map(|issue| format!("    - {issue}")));
     }
     lines.retain(|line| !line.is_empty());
     lines.join("\n")

@@ -154,13 +154,13 @@ fn guessed(book: &Value) -> Value {
         if !makes && !passed && !(task.str("state") == "accepted" && task.is("checked")) {
             continue;
         }
-        let own = pictures(task);
-        let unkept = own.iter().all(|picture| entry(&kept, picture, task.id()).is_none());
-        for picture in own.into_iter().filter(|picture| entry(&kept, picture, task.id()).is_none()) {
-            // An accepted one whose tries tell nothing followed, where another has the yes.
-            if makes && (unkept || task.is("anew")) {
+        let own: Vec<String> = matched(task).into_iter().filter_map(sum).collect();
+        let said: Vec<Option<bool>> = own.iter().map(|picture| entry(&kept, picture, task.id())).collect();
+        for (picture, _) in own.into_iter().zip(&said).filter(|(_, said)| said.is_none()) {
+            // An accepted one whose tries tell nothing of an outline followed, where anything is kept of anybody's.
+            if makes && (task.is("anew") || said.iter().all(Option::is_none)) {
                 told.push((picture, task.id(), false));
-            } else if !makes && unkept && (passed || !said_yes(&kept, &picture)) {
+            } else if !makes && !said.contains(&Some(false)) && (passed || !kept.is(&picture)) {
                 told.push((picture, task.id(), true));
             }
         }
@@ -394,8 +394,8 @@ pub fn judged(book: &mut Value, task: &Value, before: usize) {
     let passed = task.int("stage") as usize > outline || task.str("state") == "accepted";
     // Said of the outline: passed or refused at that stage, or sent back to it from a later one.
     if passed && before <= outline || !passed && before >= outline {
-        for picture in pictures(task) {
-            record(book, task.id(), &picture, passed);
+        for picture in matched(task).into_iter().filter_map(sum) {
+            record(book, task.id(), &picture, passed); // Of one that cannot be read, nobody saw anything.
         }
     }
 }

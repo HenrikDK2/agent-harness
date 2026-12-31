@@ -6,9 +6,8 @@ use super::checks::keep_pictures;
 use super::real::{given, not_to_match, wants_real, WANT_PHOTO};
 use super::repo::{event, find, find_mut, first_in_line, new_task, now, repairing, research_first, short, waits_among, with_before, words_from, Fields, Repo};
 use super::setup::{init, protect};
-use super::judge::later;
 use super::outline::Outlines;
-use super::workflows::{deeper, flow, kind, kinds, lacking, menu, names, thin};
+use super::workflows::{deeper, flow, kind, kinds, lacking, menu, thin};
 use super::{stop, Args, Result};
 use super::steps::either;
 use super::read::{finished, joined, tasks, same, holds};
@@ -417,7 +416,6 @@ pub fn tell(repo: &Repo, args: &Args) -> Result<()> {
         let still = task.list("issues").last().cloned().unwrap_or_else(|| task.get("still").cloned().unwrap_or(json!([])));
         task["helped"] = helped;
         let stage = crate::outline::sent_back(book, &task);
-        let still: Vec<Value> = still.as_array().into_iter().flatten().filter(|issue| !later(&names(&task), stage, issue.as_str().unwrap_or(""))).cloned().collect();
         if stage != task.int("stage") as usize {
             task["named"] = "".into(); // Said to the worker of the stage it was at.
         }
@@ -425,7 +423,7 @@ pub fn tell(repo: &Repo, args: &Args) -> Result<()> {
         task["passed"] = false.into();
         task["see"] = "".into();
         task["issues"] = json!([]);
-        task["still"] = still.into();
+        task["still"] = still;
         if was != "running" {
             let done = if matches!(was.as_str(), "asking" | "held" | "open") { task.get("finished").cloned().unwrap_or(json!("")) } else { json!("") };
             task["state"] = "open".into();
