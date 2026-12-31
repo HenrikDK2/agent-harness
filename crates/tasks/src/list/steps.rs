@@ -97,6 +97,9 @@ pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result
                 held.iter().map(|task| format!("     {}: {}", task.text("id"), task.text("reason"))).collect::<Vec<_>>().join("\n")
             ));
         }
+        if let Some((one, two)) = crate::outline::twice(book) {
+            steps.push(format!("Tasks {one} and {two} shape the same pictures. One thing twice? Then drop one: agent task drop ID \"WHY\""));
+        }
         if !unknown.is_empty() {
             let mut lines = Vec::new();
             for &id in unknown.iter().take(20) {

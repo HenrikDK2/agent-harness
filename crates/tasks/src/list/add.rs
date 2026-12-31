@@ -327,7 +327,7 @@ pub fn choose(repo: &Repo, args: &Args) -> Result<()> {
             if past && !crate::real::matched(&task).is_empty() {
                 let mut early = task.clone();
                 early["stage"] = 0.into();
-                if !crate::outline::approved(book, &early) {
+                if !crate::outline::may_be_put_past(book, &early) {
                     let first = &flow(&task).outline;
                     return stop(format!("Nothing chosen. No judge passed this outline yet, so nothing begins after it: agent task as {work} {id} --from {first}"));
                 }

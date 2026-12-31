@@ -1,5 +1,6 @@
 """With a picture to be matched, the outline comes first: no way round it, every view proven, two judges."""
 
+import hashlib
 from pathlib import Path
 import sys
 import unittest
@@ -95,6 +96,7 @@ class Outline(TaskCase):
     def test_1_detail_work_waits_for_the_outline_and_then_starts_by_itself(self):
         self.add()
         self.add("Cloth texture of the knight")
+        self.task("as", "art", "2", "--from", "surface")  # A detail, so it waits. New at the start, it would shape too.
         self.task("add", "Draw the knight of front.png faster", "--as", "speed")
         self.task("add", "A page for prices", "--as", "fix")
         for key in ("2", "3"):
@@ -144,14 +146,67 @@ class Outline(TaskCase):
         self.begin(3, "w5")
         self.assertEqual(self.stage(3), 1)
 
+    def figure(self):
+        """A real list: two outlines of one figure, and three details put past their outline before there was a gate."""
+        self.write(".agent.toml", (self.repo / ".agent.toml").read_text().replace("workers = 2", "workers = 9"))
+        self.git("commit", "-qam", "nine workers")
+        views = ("front", "side", "back", "left", "top")
+        for name in views[3:]:
+            (self.repo / f"{name}.png").write_bytes(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR" + name.encode() + b"IEND\xaeB`\x82")
+        for words in ("Clothed body", "Head and hair", "Hair of the figure", "Eyes of the figure", "Skin of the figure"):
+            self.add(words, "art", *views)
+        self.book(lambda book: [task.update(stage=stage) for task, stage in zip(book["tasks"][2:], (2, 3, 3))])
+
+    def outline_of(self, key, who):
+        """From the outline stage, which it is at, to a yes of two judges."""
+        self.draw(key, f"outline {who}\n", who)
+        self.judge(key, "yes", views=5, who=f"{who}a")
+        self.judge(key, "yes", views=5, who=f"{who}b")
+
+    def waits(self, first):
+        for key in ("3", "4", "5"):
+            said = self.task("start", key, who=f"d{key}", code=1)
+            self.assertIn(f"needs {first} first", said)
+            self.assertIn("every outline of its pictures", said)
+
+    def test_1_details_wait_for_every_outline_of_their_pictures(self):
+        self.figure()
+        self.assertIn("Tasks 1 and 2 shape the same pictures", self.task(who="lead"))
+        self.to_outline(2, views=5)
+        self.waits("1, 2")
+        body = self.begin(1, "body")  # Runs while the other outline does.
+        self.outline_of(2, "head")
+        self.waits("1")
+        self.hand_in(1, body, "body")
+        self.judge(1, "yes", views=5, who="t1")
+        self.outline_of(1, "b2")
+        slots = {key: self.begin(key, f"e{key}") for key in (3, 4, 5)}
+        self.draw(1, "part\n", "b3")
+        self.judge(1, "no", "outline: the back is rounder now", views=5, who="c")
+        self.assertIn("waits for the outline of task 1", self.hand_in(3, slots[3], "e3"))
+
+    def hand_in(self, key, slot, who):
+        """Of a worker who is at it already."""
+        self.write("a.txt", f"{who}\n", slot)
+        self.task("proof", str(key), f"python3 {self.proof} good {' '.join(self.one(key)['reference'])}", cwd=slot, who=who)
+        return self.task("done", str(key), "Draw it", cwd=slot, who=who)
+
+    def test_1_a_record_of_the_first_release_is_read(self):
+        self.figure()
+        self.draw(1, "tool\n", "b1")
+        sums = [hashlib.sha1(Path(each).read_bytes()).hexdigest() for each in self.one(2)["reference"]]
+        for approved, first in ((False, "1, 2"), (True, "1")):
+            self.book(lambda book: book.update(outlines={each: [2, approved] for each in sums}))
+            self.book(lambda book: book["tasks"][1].update(stage=2 if approved else 1))
+            self.waits(first)
+
     def test_1_art_on_an_approved_picture_begins_after_the_outline_side_by_side(self):
         self.write(".agent.toml", (self.repo / ".agent.toml").read_text().replace("workers = 2", "workers = 6"))
         self.git("commit", "-qam", "six workers")
         self.add()
+        self.approve()
         for part in ("Skin", "Eyes", "Hair"):
             self.add(f"{part} of the knight")
-        self.assertIn("needs 1 first", self.task("start", "2", who="w2", code=1))  # It waited before the approval.
-        self.approve()
         for key in (2, 3, 4):
             self.assertIn("NOW: PART", self.task("start", str(key), who=f"w{key}"))
             self.assertEqual(self.stage(key), 2)

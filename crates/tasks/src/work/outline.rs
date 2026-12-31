@@ -88,35 +88,89 @@ fn leads_to(book: &Value, from: &Value, to: i64) -> bool {
     false
 }
 
-/// What was last said of a picture's outline: passed by judges, or open again with this task, as one of them sent it
-/// back or a task began it anew. An approval counts for what was approved, and no longer.
-fn last(book: &Value, picture: &str) -> Option<(i64, bool)> {
-    let (by, approved) = (book["outlines"][picture][0].as_i64()?, book["outlines"][picture][1].as_bool()?);
-    // Nothing is left to approve where that task is gone.
-    let there = |task: &Value| task.str("state") != "dropped" && !task.is("apart") && at(task).is_some();
-    (approved || find(book, &Value::from(by)).is_ok_and(there)).then_some((by, approved))
-}
-
-fn record(book: &mut Value, id: i64, pictures: HashSet<String>, approved: bool) {
-    for picture in pictures {
-        book["outlines"][picture] = json!([id, approved]);
+/// What judges, or a task that began it anew, last said of this picture's outline for this task: passed or open. Kept
+/// per picture and task, as two tasks may each make an outline of one picture.
+fn entry(book: &Value, picture: &str, id: i64) -> Option<bool> {
+    let kept = &book["outlines"][picture];
+    match kept.as_array() {
+        // As the first release kept it: one task for each picture.
+        Some(old) => (old.first()?.as_i64()? == id).then(|| old.get(1)?.as_bool()).flatten(),
+        None => kept[id.to_string()].as_bool(),
     }
 }
 
-/// A worker starts. On pictures whose outline is approved, a task that no judge saw yet begins after that stage, so
-/// that the parts of one thing are made side by side. What is not approved is open with it.
+fn record(book: &mut Value, id: i64, picture: &str, approved: bool) {
+    if let Some(old) = book["outlines"][picture].as_array().cloned() {
+        book["outlines"][picture] = json!({});
+        if let Some(by) = old.first().and_then(Value::as_i64) {
+            book["outlines"][picture][by.to_string()] = old.get(1).cloned().unwrap_or_default();
+        }
+    }
+    book["outlines"][picture][id.to_string()] = approved.into();
+}
+
+fn shows_picture(task: &Value, picture: &str) -> bool {
+    matched(task).into_iter().any(|each| sum(each).as_deref() == Some(picture))
+}
+
+/// Whether a judge said yes to an outline of this picture. Of a task from before anything was kept: a yes that took it
+/// past that stage, or one that a judge accepted. Where the manager only put a task with `--from`, nobody said yes.
+fn yes(book: &Value, picture: &str) -> bool {
+    let kept = &book["outlines"][picture];
+    let recorded = match kept.as_array() {
+        Some(old) => old.get(1).and_then(Value::as_bool) == Some(true),
+        None => kept.as_object().is_some_and(|each| each.values().any(|said| said.as_bool() == Some(true))),
+    };
+    recorded
+        || book.list("tasks").iter().any(|task| {
+            let Some(outline) = at(task).filter(|_| task.str("state") != "dropped" && !task.is("apart")) else { return false };
+            let after = flow(task).stages.get(outline + 1).map(|(name, _)| format!("All before {name} "));
+            let judged = task.str("state") == "accepted" && task.is("checked")
+                || after.is_some_and(|after| task.list("tries").iter().any(|each| each.str("ended").starts_with(&after)));
+            judged && entry(book, picture, task.id()).is_none() && shows_picture(task, picture)
+        })
+}
+
+/// Whether a task that began nothing yet comes to a picture that has its yes: it follows, and shapes no outline of it.
+fn follows(book: &Value, task: &Value, started: bool) -> bool {
+    let pictures: Vec<String> = matched(task).into_iter().filter_map(sum).collect();
+    !started && !task.is("anew") && pictures.iter().all(|each| entry(book, each, task.id()).is_none()) && pictures.iter().any(|each| yes(book, each))
+}
+
+/// Whether it makes an outline: it has pictures to match, and is not past that stage.
+fn shapes(book: &Value, task: &Value, started: bool) -> bool {
+    !apart(task) && at(task).is_some_and(|outline| task.int("stage") as usize <= outline) && !matched(task).is_empty() && !follows(book, task, started)
+}
+
+/// The open outlines of this picture that have no yes. All of them have to get it.
+fn open(book: &Value, picture: &str) -> Vec<i64> {
+    let unfinished = |task: &&Value| !matches!(task.str("state"), "accepted" | "dropped") && shows_picture(task, picture);
+    let tasks = book.list("tasks").iter().filter(unfinished);
+    tasks.filter(|task| entry(book, picture, task.id()) != Some(true) && shapes(book, task, task.is("tries"))).map(Fields::id).collect()
+}
+
+/// Whether this picture's outline is approved, as far as other tasks than this one go.
+fn approved_picture(book: &Value, picture: &str, id: i64) -> bool {
+    yes(book, picture) && open(book, picture).iter().all(|&each| each == id)
+}
+
+/// A worker starts. On pictures whose outline is approved, a task that follows begins after that stage, so that the
+/// parts of one thing are made side by side. Else it shapes what is not approved.
 pub fn begun(book: &mut Value, task: &mut Value) {
     let Some(outline) = at(task).filter(|_| !apart(task)) else { return };
-    if task.int("stage") as usize > outline || task.is("anew") {
+    if task.int("stage") as usize > outline {
         return;
     }
-    let mut open = named(book, task);
-    open.retain(|picture| !passed(book, task, picture));
-    let judged = |each: &Value| each.str("failed").starts_with("the judge said") || each.str("ended").starts_with("All before ");
-    if open.is_empty() && !matched(task).is_empty() && !task.list("tries").iter().any(judged) {
+    let follower = follows(book, task, task.list("tries").len() > 1);
+    let mut pictures = named(book, task);
+    if follower {
+        pictures.retain(|picture| !approved_picture(book, picture, task.id()));
+    }
+    if follower && pictures.is_empty() && !matched(task).is_empty() {
         task["stage"] = (outline + 1).into();
-    } else {
-        record(book, task.id(), open, false);
+    }
+    for picture in pictures {
+        record(book, task.id(), &picture, false);
     }
 }
 
@@ -124,12 +178,13 @@ pub fn begun(book: &mut Value, task: &mut Value) {
 /// holds up, or nothing where no approval was.
 pub fn reopen(book: &mut Value, task: &Value) -> Option<Vec<i64>> {
     at(task).filter(|&outline| !apart(task) && task.int("stage") as usize <= outline)?;
-    let mut approved = named(book, task);
-    approved.retain(|picture| passed(book, task, picture));
-    if approved.is_empty() {
+    let pictures = named(book, task);
+    if !pictures.iter().any(|picture| yes(book, picture)) {
         return None;
     }
-    record(book, task.id(), approved, false);
+    for picture in pictures {
+        record(book, task.id(), &picture, false);
+    }
     let others = book.list("tasks").iter().filter(|other| !matches!(other.str("state"), "accepted" | "dropped"));
     Some(others.filter(|other| waiting(book, other).contains(&task.id())).map(Fields::id).collect())
 }
@@ -139,13 +194,22 @@ pub fn judged(book: &mut Value, task: &Value, before: usize) {
     let Some(outline) = at(task).filter(|_| !apart(task)) else { return };
     let passed = task.int("stage") as usize > outline || task.str("state") == "accepted";
     // Said of the outline: passed or refused at that stage, or sent back to it from a later one.
-    if passed && before <= outline || !passed && before >= outline {
-        let mut pictures = named(book, task);
-        if !passed && before == outline {
-            // A picture that other work had approved is not opened by the no to this one.
-            pictures.retain(|picture| !self::passed(book, task, picture));
+    if !(passed && before <= outline || !passed && before >= outline) {
+        return;
+    }
+    let pictures = named(book, task);
+    if passed {
+        // Outlines that were open before this first yes stay their own to approve, also those nobody started.
+        let others: Vec<(String, i64)> =
+            pictures.iter().flat_map(|picture| open(book, picture).into_iter().map(move |id| (picture.clone(), id))).collect();
+        for (picture, id) in others {
+            if id != task.id() && entry(book, &picture, id).is_none() {
+                record(book, id, &picture, false);
+            }
         }
-        record(book, task.id(), pictures, passed);
+    }
+    for picture in pictures {
+        record(book, task.id(), &picture, passed);
     }
 }
 
@@ -154,58 +218,42 @@ pub fn held(book: &Value, task: &Value) -> bool {
     !waiting(book, task).is_empty()
 }
 
-/// Whose outline it waits for: the one that a picture of it is open with. Where nothing was said yet, of the tasks that
-/// shape the picture, the first in the list.
+/// Whose outlines it waits for: every open one of a picture it names. Who makes an outline waits for no other: two
+/// may make body and head of one figure side by side.
 pub fn waiting(book: &Value, task: &Value) -> Vec<i64> {
     let mut waits = Vec::new();
-    if apart(task) {
+    if apart(task) || shapes(book, task, task.is("tries")) {
         return waits;
     }
-    let mut mine = named(book, task);
-    mine.retain(|picture| match last(book, picture) {
-        Some((by, approved)) => {
-            if !approved && by != task.id() && !leads_to(book, &Value::from(by), task.id()) && !waits.contains(&by) {
-                waits.push(by);
+    for picture in named(book, task) {
+        for id in open(book, &picture) {
+            if id != task.id() && !waits.contains(&id) && !leads_to(book, &Value::from(id), task.id()) {
+                waits.push(id);
             }
-            false
-        }
-        None => !passed(book, task, picture),
-    });
-    if mine.is_empty() || at(task).is_some_and(|outline| task.int("stage") as usize > outline) {
-        return waits;
-    }
-    for other in book.list("tasks") {
-        if other.id() == task.id() {
-            if at(task).is_some() {
-                break;
-            }
-            continue;
-        }
-        let open = !matches!(other.str("state"), "accepted" | "dropped") && !other.is("apart");
-        let unapproved = at(other).is_some_and(|outline| other.int("stage") as usize <= outline);
-        let theirs = named(book, other);
-        if open && unapproved && !theirs.is_disjoint(&mine) && !leads_to(book, other, task.id()) {
-            waits.push(other.id());
-            mine.retain(|each| !theirs.contains(each));
         }
     }
+    waits.sort_unstable();
     waits
 }
 
-/// Whether judges passed the outline of this picture, for any task.
-fn passed(book: &Value, task: &Value, picture: &str) -> bool {
-    if let Some((_, approved)) = last(book, picture) {
-        return approved;
-    }
-    book.list("tasks").iter().chain([task]).any(|other| {
-        at(other).is_some_and(|outline| other.str("state") == "accepted" || other.str("state") != "dropped" && other.int("stage") as usize > outline)
-            && named(book, other).contains(picture)
-    })
+/// Whether every picture it has to match has its approval, or an outline that it can wait for.
+pub fn may_be_put_past(book: &Value, task: &Value) -> bool {
+    named(book, task).iter().all(|picture| yes(book, picture) || open(book, picture).iter().any(|&each| each != task.id()))
 }
 
-/// Whether judges passed the outline of every picture it has to match.
-pub fn approved(book: &Value, task: &Value) -> bool {
-    named(book, task).iter().all(|picture| passed(book, task, picture))
+/// Two tasks that make an outline of the same picture: for the manager to see, as they may make one thing twice.
+pub fn twice(book: &Value) -> Option<(i64, i64)> {
+    let mut seen: HashMap<String, i64> = HashMap::new();
+    let unfinished = book.list("tasks").iter().filter(|task| !matches!(task.str("state"), "accepted" | "dropped"));
+    for task in unfinished.filter(|task| shapes(book, task, task.is("tries"))) {
+        for picture in matched(task).into_iter().filter_map(sum) {
+            if let Some(&first) = seen.get(&picture) {
+                return Some((first, task.id()));
+            }
+            seen.insert(picture, task.id());
+        }
+    }
+    None
 }
 
 /// Whether it is a whole picture by its first and last bytes. No library here decodes one.
