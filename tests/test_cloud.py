@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -94,7 +95,7 @@ class Cloud(unittest.TestCase):
         self.assertEqual(self.claude(app, description="x"), "")
         self.assertEqual(self.claude(app, prompt=["x y"]), "")
         # Codex's newer form hands the hook what only its server can read.
-        self.assertEqual(self.codex(app, task_name="door", message="gAAAAABnZ3Vlc3MtdGhpcy1pcy1ub3QtdGV4dA=="), "")
+        self.assertEqual(self.codex(app, task_name="door", message="gAAAAA" + "BnZ3Vlc3Mt" * 10 + "=="), "")
         self.assertEqual(self.codex(app, items=[{"type": "image"}]), "")
         self.assertEqual(self.antigravity(app, Subagents='[{"Prompt": "a b"}]'), "")
         self.assertEqual(self.antigravity(app, {"Task": "a b"}), "")
@@ -149,6 +150,89 @@ class Cloud(unittest.TestCase):
             named = [each for each in (self.home / file).read_text().splitlines() if AGENT in each]
             self.assertEqual(len(named), 1, file)
             self.assertIn(RULES.strip(), (self.home / file).read_text(), file)
+
+    def test_a_helper_is_sent_only_by_the_words_of_their_own(self):
+        app = self.project()
+        for prompt in ("Review subagent tasks.", "Fix the agent tasks list.", "Read my-agent task.", "Refactor.", "修复门。请检查。"):
+            self.refused(*self.every_app(app, prompt))
+        for prompt in ("`agent task`", "Run agent task.", "先运行agent task。"):
+            self.assertEqual(self.every_app(app, prompt), [""] * 5, prompt)
+        # What Codex's server seals is a Fernet token, and nothing else passes unread.
+        self.assertEqual(self.codex(app, message="gAAAAA" + "Bn3_-x" * 20 + "=="), "")
+        for message in ("gAAAAABshort", "Refactor" * 30):
+            self.refused(self.codex(app, message=message))
+
+    def hooks(self, program, *words, path=None):
+        path = os.pathsep.join(each for each in os.environ["PATH"].split(os.pathsep) if not (Path(each) / "agent").exists()) if path is None else path
+        return self.run_in(self.home, str(program), "harness", "hooks", *words, PATH=path)
+
+    def installed(self, folder):
+        program = self.home / folder / "agent"
+        program.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(AGENT, program)
+        return program
+
+    def commands(self, file):
+        said = json.loads((self.home / file).read_text())
+        events = said["agent-harness"] if "agent-harness" in said else said["hooks"]
+        return [hook["command"] for group in events["PreToolUse"] for hook in group["hooks"]]
+
+    def test_a_path_with_blanks_is_written_as_a_shell_reads_it(self):
+        (self.home / ".codex").mkdir()
+        program = self.installed("o'brien and co/bin")
+        self.hooks(program, "here")
+        for file in (".claude/settings.json", ".codex/hooks.json", ".gemini/config/hooks.json"):
+            line, = self.commands(file)
+            done = subprocess.run(["sh", "-c", line], input="{}", env=self.env, capture_output=True, text=True, timeout=60)
+            self.assertEqual(done.returncode, 0, f"{line}: {done.stderr}")
+        word = re.findall(r"write `(.+)` for", (self.home / ".claude/CLAUDE.md").read_text())[0]
+        self.assertIn("usage", self.run_in(self.home, "sh", "-c", f"{word} help"))
+        was = (self.home / ".claude/settings.json").read_text()
+        self.hooks(program, "here")
+        self.assertEqual((self.home / ".claude/settings.json").read_text(), was)
+
+    def test_codex_has_one_hook_of_ours_that_works(self):
+        (self.home / ".codex").mkdir()
+        file = self.home / ".codex/hooks.json"
+        old, new = self.installed("old"), self.installed("new")
+        hook = lambda command: {"type": "command", "command": command, "timeout": 10}
+        theirs = ["mine", "wrap /x/agent harness guard", "/x/agent harness guard --mine", "cd /x; /x/agent harness guard"]
+        gone = "/gone/agent harness guard"
+        def start(*ours):
+            file.write_text(json.dumps({"hooks": {"PreToolUse": [{"matcher": "m", "hooks": [*map(hook, ours), hook(theirs[0])]}, *({"hooks": [hook(each)]} for each in theirs[1:])]}}))
+        # Moved: the dead line, or the one of the old program, gives way in its place.
+        for held in (gone, f"{old} harness guard"):
+            start(held)
+            self.hooks(new, "here")
+            self.assertEqual(self.commands(".codex/hooks.json"), [f"{new} harness guard", *theirs], held)
+        # Several: the one that works stays.
+        start(gone, "agent harness guard", f"{new} harness guard")
+        self.hooks(new, "here")
+        self.assertEqual(self.commands(".codex/hooks.json"), [f"{new} harness guard", *theirs])
+        # On PATH the bare line works, stays as it is and is the only one.
+        on_path = os.pathsep.join([str(new.parent), os.environ["PATH"]])
+        start(gone, "agent harness guard")
+        self.hooks(new, path=on_path)
+        self.assertEqual(self.commands(".codex/hooks.json"), ["agent harness guard", *theirs])
+        start(gone)
+        self.hooks(new, path=on_path)
+        self.assertEqual(self.commands(".codex/hooks.json"), ["agent harness guard", *theirs])
+        # A relative entry is no PATH: it holds in one folder only.
+        start("agent harness guard")
+        self.run_in(new.parent, str(new), "harness", "hooks", "here", PATH=".")
+        self.assertEqual(self.commands(".codex/hooks.json"), [f"{new} harness guard", *theirs])
+        self.assertEqual(json.loads(file.read_text())["hooks"]["PreToolUse"][0]["matcher"], "m")
+
+    def test_claude_keeps_what_the_user_put_beside_our_hook(self):
+        file = self.home / ".claude/settings.json"
+        file.parent.mkdir()
+        hook = lambda command: {"type": "command", "command": command, "timeout": 10}
+        group = {"matcher": "Bash", "hooks": [hook("mine"), hook("agent harness guard"), hook("'/a b/agent' harness guard"), hook("also mine")]}
+        file.write_text(json.dumps({"hooks": {"PreToolUse": [group]}}))
+        for _ in range(2):
+            self.hooks(AGENT)
+        groups = json.loads(file.read_text())["hooks"]["PreToolUse"]
+        self.assertEqual(groups, [{"matcher": "Bash", "hooks": [hook("mine"), hook("also mine")]}, {"hooks": [hook("agent harness guard")]}])
 
 
 if __name__ == "__main__":

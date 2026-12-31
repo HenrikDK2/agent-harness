@@ -16,28 +16,39 @@ curl -fsSL -o "$new/$name.sha256" "$from/$name.sha256"
 chmod 755 "$new/$name"
 mv -f "$new/$name" "$bin/agent"
 # Every shell and every hook must find it: by a link on PATH, else the hooks and rules name the whole path.
-found() { [ "$(command -v agent)" -ef "$bin/agent" ]; }
-link() { [ -d "$1" ] && [ -w "$1" ] && { [ -L "$1/agent" ] || [ ! -e "$1/agent" ]; } && ln -sf "$bin/agent" "$1/agent"; }
-if ! link /usr/local/bin; then
+# Calls `$1 FOLDER` for each folder of PATH until one says yes. A relative or empty entry holds in one folder only.
+each() (
   set -f
-  old=$IFS IFS=:
-  linked=
+  IFS=:
   for folder in $PATH; do
-    case $folder in "$bin" | [!/]*) continue ;; esac
-    if link "$folder"; then linked=1 && break; fi
+    case $folder in /*) "$1" "$folder" && exit ;; esac
   done
-  IFS=$old
-  set +f
-  [ -n "$linked" ] || [ -e /usr/local/bin/agent ] || sudo -n ln -s "$bin/agent" /usr/local/bin/agent 2>/dev/null || :
+  exit 1
+)
+program() { [ -f "$1/agent" ] && [ -x "$1/agent" ] && echo "$1/agent"; }
+# A link of ours there, or one made where nothing is: what another put there stays.
+link() {
+  [ "$(readlink "$1/agent")" = "$bin/agent" ] ||
+    { [ -d "$1" ] && [ -w "$1" ] && [ ! -e "$1/agent" ] && [ ! -L "$1/agent" ] && ln -s "$bin/agent" "$1/agent"; }
+}
+elsewhere() { [ "$1" != "$bin" ] && link "$1"; }
+at=$(each program) || at=
+# Another program of this name that comes first stays first: no link of ours hides it.
+if [ -z "$at" ] || [ "$at" -ef "$bin/agent" ]; then
+  # Also where it is found already: a shell of the agent may lack the folder in the home, never this one.
+  if ! link /usr/local/bin && [ -z "$at" ] && ! each elsewhere; then
+    [ -e /usr/local/bin/agent ] || [ -L /usr/local/bin/agent ] || sudo -n ln -s "$bin/agent" /usr/local/bin/agent 2>/dev/null || :
+  fi
+  at=$(each program) || at=
 fi
 # This machine is thrown away, so its screen is not the user's: where it cannot wall agents off, the screen alone is no
 # reason to warn. The note silences that one warning. It switches no walls off and loosens nothing in the guard.
 mkdir -p "$HOME/.local/state/agent-harness"
 : >"$HOME/.local/state/agent-harness/throwaway"
-if found; then
+if [ "$at" -ef "$bin/agent" ]; then
   "$bin/agent" harness hooks >/dev/null
-  echo "agent-harness ready: \`agent\` is on PATH ($(command -v agent))"
+  echo "agent-harness ready: \`agent\` is on PATH ($at)"
 else
   "$bin/agent" harness hooks here >/dev/null
-  echo "agent-harness ready: \`agent\` is NOT on PATH, so the hooks and rules name $bin/agent"
+  echo "agent-harness ready: \`agent\` is NOT on PATH${at:+ ($at is another program)}, so the hooks and rules name $bin/agent"
 fi

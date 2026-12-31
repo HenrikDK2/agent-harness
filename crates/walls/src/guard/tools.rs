@@ -63,16 +63,18 @@ fn refuse_helper(tool: &[u8], what: &Value, folder: &Path) -> Option<Vec<u8>> {
         return None;
     }
     let text = |from: &Value, name: &str| from.get(name).and_then(Value::str).map(<[u8]>::to_vec);
-    let sent = |prompt: &[u8]| memchr::memmem::find(prompt, b"agent task").is_some();
+    // As words of their own: "subagent tasks" sends nobody there.
+    let part = |c: Option<&u8>| c.is_some_and(|&c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-');
+    let sent = |prompt: &[u8]| memchr::memmem::find_iter(prompt, b"agent task").any(|at| !part(prompt[..at].last()) && !part(prompt.get(at + 10)));
     let kept_back = match tool {
         b"spawn_agent" => {
             let prompt = text(what, "message").or_else(|| match what.get("items") {
                 Some(Value::Arr(items)) => Some(items.iter().filter_map(|item| text(item, "text")).collect::<Vec<_>>().join(&b' ')),
                 _ => None,
             })?;
-            // Codex can hand over a message that only its server reads: one word, which no task is.
-            let readable = prompt.trim_ascii().iter().any(u8::is_ascii_whitespace);
-            readable && !sent(&prompt) && text(what, "agent_type").as_deref() != Some(b"explorer")
+            // Codex's server can seal the message, which only it reads then: a Fernet token, its version and time first.
+            let sealed = prompt.len() >= 100 && prompt.starts_with(b"gAAAAA") && prompt.iter().all(|&c| c.is_ascii_alphanumeric() || b"-_=".contains(&c));
+            !prompt.is_empty() && !sealed && !sent(&prompt) && text(what, "agent_type").as_deref() != Some(b"explorer")
         }
         b"invoke_subagent" => match what.get("Subagents") {
             Some(Value::Arr(helpers)) => helpers.iter().any(|each| text(each, "Prompt").is_some_and(|prompt| !sent(&prompt)) && text(each, "TypeName").as_deref() != Some(b"research")),
