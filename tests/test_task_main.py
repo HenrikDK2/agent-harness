@@ -173,6 +173,23 @@ class BrokenOffTests(TaskCase):
         self.assertIn("a.txt:1:bug", self.hand(2, 1, a="bug\n"))
         self.assertEqual(self.ran.read_text(), "a.txt\n")
 
+    def test_a_repair_that_left_the_check_alone_does_not_run_main_again(self):
+        self.measured()
+        self.hand(1, 1, a="bug\n")
+        self.book(lambda book: book["tasks"][1].update(fault="main fails"))
+        self.assertIn("a.txt:1:bug", self.hand(2, 1, a="bug\n"))  # Its own fault is still its own.
+        self.assertEqual(self.ran.read_text(), "a.txt\n")
+
+    def test_a_repair_of_the_check_runs_main_by_its_new_check(self):
+        self.measured()
+        self.hand(1, 1, a="bug\n")
+        self.book(lambda book: book["tasks"][1].update(fault="main fails"))
+        slot = self.begin(2, "w2")
+        self.write("a.txt", "bug\n", slot)
+        self.write("check.sh", (slot / "check.sh").read_text() + "# looks again\n", slot)
+        self.task("done", "2", "x", cwd=slot, who="w2", code=1)
+        self.assertEqual(self.ran.read_text(), "a.txt\na.txt check.sh\n")
+
     def test_main_is_run_only_for_what_it_has_not_told(self):
         self.measured()
         self.hand(1, 1, a="bug\n")
