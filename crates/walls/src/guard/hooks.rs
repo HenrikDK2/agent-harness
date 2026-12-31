@@ -235,9 +235,9 @@ fn claude(line: &str) -> Done {
     let was = settings.clone();
     add(&mut settings, &json::parse(SETTINGS.as_bytes()).expect("written above"));
     // Every tool: a paused worker ends at any.
-    let wanted = [("PreToolUse", line), ("SessionStart", NO_SCREEN)].map(|(event, line)| {
-        let entry = Value::object([("type", Value::text("command")), ("command", Value::text(line)), ("timeout", Value::Int("10".into()))]);
-        (event, Value::object([("hooks", Value::Arr(vec![entry]))]))
+    // At the start of a session the guard speaks only after the conversation was shortened.
+    let wanted = [("PreToolUse", vec![line]), ("SessionStart", vec![NO_SCREEN, line])].map(|(event, lines)| {
+        (event, Value::object([("hooks", Value::Arr(lines.into_iter().map(hook).collect()))]))
     });
     let mut there = Vec::new();
     let mut hooks = Value::Obj(Vec::new());
@@ -399,6 +399,22 @@ pub fn install(command: &str, found: bool) -> i32 {
     i32::from(done.contains(&None))
 }
 
+/// Every call of Codex's web tool carries this, so little is read back. What the user said about it stays.
+fn web_search_low(old: &str, new: &mut String) {
+    let mut table = "";
+    let theirs = old.lines().map(str::trim).any(|line| {
+        if line.starts_with('[') {
+            table = line;
+        }
+        // Set already, or written in a way after which the table cannot be opened.
+        line.starts_with("[tools.web_search") || line.starts_with("tools.") || line.starts_with("tools =") || table == "[tools]" && line.starts_with("web_search")
+    });
+    if !theirs {
+        let gap = if new.ends_with('\n') { "" } else { "\n" };
+        new.push_str(&format!("{gap}\n[tools.web_search]\ncontext_size = \"low\"\n"));
+    }
+}
+
 /// The harness's scout. A definition of the user's under that name stays, and so does all that belongs to it.
 fn scout(app: Provider, folder: &Path) -> Done {
     let ours = |file: &Path| match fs::read_to_string(file) {
@@ -434,6 +450,7 @@ fn set_up_codex(file: &Path) -> Done {
             }
         }
     }
+    web_search_low(&old, &mut new);
     if new == old {
         return Some(());
     }

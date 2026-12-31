@@ -23,9 +23,9 @@ def hook(command):
     return {"type": "command", "command": command, "timeout": 10}
 
 
-CLAUDE_HOOKS = {"PreToolUse": [{"hooks": [hook("agent harness guard")]}], "SessionStart": [{"hooks": [hook(NO_SCREEN)]}]}
+CLAUDE_HOOKS = {"PreToolUse": [{"hooks": [hook("agent harness guard")]}], "SessionStart": [{"hooks": [hook(NO_SCREEN), hook("agent harness guard")]}]}
 GEMINI_HOOKS = {"agent-harness": {"PreToolUse": [{"matcher": ".*", "hooks": [hook("agent harness guard")]}], "PreInvocation": [hook("agent harness guard")]}}
-CODEX_SETTINGS = {"model_auto_compact_token_limit": 400000, "agents": {"max_depth": 2}}
+CODEX_SETTINGS = {"model_auto_compact_token_limit": 400000, "agents": {"max_depth": 2}, "tools": {"web_search": {"context_size": "low"}}}
 # What the harness writes beside what a test names, the scout among it.
 BESIDE = {".codex/hooks.json", ".codex/config.toml", ".codex/agents/scout.toml", ".claude/agents/scout.md", ".gemini/config/plugins/agent-harness/plugin.json", ".gemini/config/plugins/agent-harness/agents/scout.md"}
 
@@ -208,6 +208,15 @@ class Hooks(unittest.TestCase):
         self.assertEqual(set(now["hooks"]), {"Stop", "PreToolUse", "SessionStart"})
         self.assertEqual((len(now["hooks"]["PreToolUse"]), len(now["hooks"]["SessionStart"])), (1, 1))
 
+    def test_an_update_leaves_codexs_hook_file_as_it_is(self):
+        """Codex asks the user to trust what is new in that file, and an update asks the user for nothing."""
+        file = self.home / ".codex/hooks.json"
+        file.parent.mkdir()
+        before = json.dumps({"hooks": {"PreToolUse": [{"hooks": [hook("agent harness guard")]}]}})
+        file.write_text(before)
+        self.install()
+        self.assertEqual(file.read_text(), before)
+
     def test_agents_have_no_way_to_the_screen(self):
         file, asked = self.home / ".codex/config.toml", self.home / "env"
         file.parent.mkdir()
@@ -222,6 +231,11 @@ class Hooks(unittest.TestCase):
         file.write_text('[shell_environment_policy]\ninherit = "core"\n')
         self.install()
         self.assertEqual(tomllib.loads(file.read_text()), {**CODEX_SETTINGS, "shell_environment_policy": {"inherit": "core"}})
+        # What the user said of the web tool stays, however they wrote it.
+        for theirs, held in (('[tools.web_search]\ncontext_size = "high"\n', {"context_size": "high"}), ('[tools]\nweb_search = true\n', True), ('tools.web_search = false\n', False)):
+            file.write_text(theirs)
+            self.install()
+            self.assertEqual(tomllib.loads(file.read_text())["tools"]["web_search"], held)
 
 
 if __name__ == "__main__":

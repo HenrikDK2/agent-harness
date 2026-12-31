@@ -13,7 +13,9 @@ use std::io::{Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
+mod again;
 mod beside;
+mod codex_web;
 mod left_out;
 mod models;
 mod project;
@@ -71,17 +73,23 @@ fn join(folder: &Path, name: &str) -> PathBuf {
 /// `agent harness guard` as the app calls it. It decides in its own process: asking the daemon costs more than it saves.
 pub fn run() -> i32 {
     let mut input = stdin();
-    if let Some(told) = invocation(&input) {
+    if let Some(told) = again::started(&input).or_else(|| invocation(&input)) {
         return told;
     }
     if let Some(told) = scout::held(&input).or_else(|| scout::sent(&input)) {
         return told;
     }
-    if !needed(&input) {
-        return 0;
+    again::before_a_call(&input);
+    let code = if needed(&input) {
+        input.push(b'\n');
+        decide(&input)
+    } else {
+        0
+    };
+    if code == 0 {
+        again::say();
     }
-    input.push(b'\n');
-    decide(&input)
+    code
 }
 
 /// The input without the line ends at its end and without NULs, as a shell takes it.
@@ -173,7 +181,14 @@ fn invocation(input: &[u8]) -> Option<i32> {
     let given = Value::object([("session_id", said.get("rootConversationId").cloned().unwrap_or(own.clone())), ("agent_id", own), ("tool_name", Value::text(""))]);
     let projects = any_paused().then(|| found_projects(given.get("session_id"), &folder, b"")).flatten().unwrap_or_default();
     let held = projects.iter().any(|(gitdir, slots)| paused(gitdir, slots, &given, &folder) == Some(true));
-    say(1, if held { br#"{"terminationBehavior": "terminate"}"# } else { b"{}" });
+    let mut answer = Value::Obj(Vec::new());
+    if held {
+        answer.set("terminationBehavior", Value::text("terminate"));
+    } else if let Some(told) = again::checkpoint(&said, &folder) {
+        let step = Value::object([("systemMessage", Value::object([("systemMessage", Value::text(told))]))]);
+        answer.set("injectSteps", Value::Arr(vec![step]));
+    }
+    say(1, &json::dump(&answer, false));
     Some(0)
 }
 
@@ -195,7 +210,8 @@ fn project_folder(given: Option<&Value>) -> Option<PathBuf> {
 const PROJECT_FOLDER: &str = "CLAUDE_PROJECT_DIR";
 
 fn say(stream: i32, text: &[u8]) {
-    let line = [text, b"\n"].concat();
+    let with = if stream == 1 { again::with(text) } else { None };
+    let line = [with.as_deref().unwrap_or(text), b"\n"].concat();
     let _ = match stream {
         1 => std::io::stdout().write_all(&line).and_then(|()| std::io::stdout().flush()),
         _ => std::io::stderr().write_all(&line),
@@ -239,7 +255,7 @@ fn lines_read(what: &Value, input: &mut Value) {
 
 fn translate(said: Value) -> Option<Call> {
     let app = speaker(&said);
-    let Some(call) = said.get("toolCall").filter(|call| call.truthy()) else { return Some(Call { given: said, app }) };
+    let Some(call) = said.get("toolCall").filter(|call| call.truthy()) else { return Some(Call { given: codex_web::named(said), app }) };
     // Antigravity says the same in other words.
     let Value::Obj(_) = call else { return None };
     let none = Value::Obj(Vec::new());
