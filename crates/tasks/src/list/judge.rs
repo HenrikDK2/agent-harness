@@ -631,6 +631,7 @@ pub fn evidence(task: &Value) -> String {
         }
     }
     lines.extend(pictures_of(task).iter().map(|line| format!("  {line}")));
+    lines.extend(crate::layout::evidence(task));
     if task.is("apart") && crate::outline::at(task).is_none() {
         lines.push("  Set apart: a matched thing looks as before. A change of its form or look is a no.".into());
     }

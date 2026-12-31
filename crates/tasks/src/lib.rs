@@ -18,6 +18,8 @@ pub(crate) mod claim;
 pub(crate) mod control;
 #[path = "work/done.rs"]
 pub(crate) mod done;
+#[path = "work/layout.rs"]
+pub(crate) mod layout;
 #[path = "work/give_back.rs"]
 pub(crate) mod give_back;
 #[path = "list/open.rs"]
