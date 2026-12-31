@@ -23,6 +23,8 @@ In T3 Code, the first `agent task` adds a second Claude entry to T3's settings, 
 2. Once, run `agent task init` in the project and commit `.agent.toml`: a cloud clone has only what is committed.
 3. Tell the agent: "Run `agent task` and do what it prints. I want ..."
 
+On such a machine nothing caps the workers: not `workers`, its memory or its load.
+
 Where the app runs hooks, a helper that is not sent to `agent task` is refused. Where it runs none, only the words of the rules hold the agent to it.
 
 ## To stop using it in a project

@@ -247,7 +247,7 @@ pub fn manage(repo: &Repo, args: &Args) -> Result<()> {
         caller.say(format!("The user was asked this already, so do not repeat it. All else goes on without the answer. When it comes: agent task tell ID \"ANSWER\"\n{}", put.join("\n")));
     }
     if !running.is_empty() {
-        if overloaded(running.len()) {
+        if overloaded(repo.caller, running.len()) {
             caller.say("The computer's memory is full, so no new workers now. Those that run finish sooner.");
         }
         caller.say(format!(

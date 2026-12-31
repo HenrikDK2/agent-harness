@@ -162,6 +162,43 @@ class TaskTests(TaskCase):
 
     # ---- several at once
 
+    def crowd(self, note):
+        """Twelve tasks in a project for five workers, three of them running, then little memory."""
+        if note:
+            self.write(".local/state/agent-harness/throwaway", "", self.repo.parent)  # As cloud-setup.sh leaves it.
+        self.write(".agent.toml", (self.repo / ".agent.toml").read_text().replace("workers = 2", "workers = 5"))
+        self.git("commit", "-qam", "five")
+        for number in range(12):
+            self.task("add", f"Wish number {number}")
+        offered = lambda said: len(set(re.findall(r"agent task start (\d+)", said)))
+        first = self.task(who="lead")
+        for number in (1, 2, 3):
+            self.begin(number, f"w{number}")
+        (self.repo.parent / "meminfo").write_text("MemTotal: 1000 kB\nMemAvailable: 10 kB\n")
+        little = ["unshare", "-rm", "sh", "-c", 'mount --bind "$0" /proc/meminfo && exec "$@"', str(self.repo.parent / "meminfo")]
+        return offered, first, self.call([*little, AGENT, "task"], None, "lead", 0)
+
+    def test_a_thrown_away_computer_holds_no_worker_back(self):
+        offered, first, full = self.crowd(note=True)
+        for said, left in ((first, 12), (full, 9)):
+            self.assertEqual(offered(said), left, said)
+            self.assertIn("all of them now", said)
+            self.assertNotIn("free place", said)
+            self.assertNotIn("memory is full", said)
+        for number in range(4, 13):
+            self.begin(number, f"w{number}")
+
+    def test_any_other_computer_holds_workers_back_as_before(self):
+        offered, first, full = self.crowd(note=False)
+        self.assertEqual(offered(first), 5, first)
+        self.assertIn("7 more wait for a free place", first)
+        self.assertNotIn("all of them now", first)
+        self.assertEqual(offered(full), 0, full)
+        self.assertIn("memory is full", full)
+        self.begin(4, "w4")
+        self.begin(5, "w5")
+        self.assertIn("All 5 places are in use", self.task("start", "6", who="w6", code=1))
+
     def test_two_workers_and_a_conflict(self):
         self.task("add", "Change a one way")
         self.task("add", "Rewrite everything differently")
