@@ -27,7 +27,7 @@ mod words;
 pub use door::{ASKER, GONE, door, serve_task};
 pub use left::end_left;
 pub use processes::all_below;
-pub use runner::main;
+pub use runner::{forget, main};
 pub use walls::{NOTES, walls, walls_file, walls_missed};
 pub use watch::Watched;
 pub use who::{walled, below_this, made_a_room, registered, room_of};

@@ -174,6 +174,22 @@ pub(super) fn paused(gitdir: &Path, slots: &Path, given: &Value, cwd: &Path) -> 
     Some(stopped || bytes(&real(cwd)).starts_with(&[bytes(slots), b"/"].concat()))
 }
 
+/// Whether what this command writes to the user's settings goes with its room: a helper's, one that stands in a copy,
+/// and that of a thread that somebody started (T3 delegated it, or it took work of the list) and that does not lead.
+/// Anyone else is the lead or the user's own chat, whose writes arrive.
+pub(crate) fn settings_go(gitdir: &Path, slots: &Path, agent: &str, cwd: &Path) -> bool {
+    if !agent.is_empty() || bytes(&real(cwd)).starts_with(&[bytes(&real(slots)), b"/"].concat()) {
+        return true;
+    }
+    let thread = thread();
+    let Ok(thread) = std::str::from_utf8(&thread) else { return false };
+    let book = book(&join(gitdir, "agent/tasks.json"));
+    let of = |name| book.as_ref().and_then(|book| book.get(name));
+    let leads = of("manager").and_then(Value::str) == Some(thread.as_bytes());
+    let started = thread.starts_with(agent_base::DELEGATED) || of("threads").and_then(|threads| threads.get(thread)).is_some();
+    !thread.is_empty() && !leads && started
+}
+
 /// The main checkout around this path when its work goes through `agent task`, else nothing. The copies of workers are no main checkout.
 pub(super) fn checkout_of(folder: &Path, copies: &Path) -> Option<PathBuf> {
     if folder != copies && folder.starts_with(copies) {
