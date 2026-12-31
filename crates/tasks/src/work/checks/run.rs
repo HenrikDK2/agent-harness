@@ -202,6 +202,7 @@ pub fn run(caller: &Caller, command: &str, cwd: &Path, minutes: f64, log: &Path,
         kill_adopted(&before); // Also what made a group of its own.
     }
     let _ = fs::remove_file(&note);
+    agent_walls::room::forget(pid);
     let status = status?.into_raw();
     let code = match watched? {
         Some((code, line)) => {

@@ -174,6 +174,17 @@ pub(super) fn paused(gitdir: &Path, slots: &Path, given: &Value, cwd: &Path) -> 
     Some(stopped || bytes(&real(cwd)).starts_with(&[bytes(slots), b"/"].concat()))
 }
 
+/// Whether this is the lead's own command, which may change the user's settings: no helper, not in a copy, and the
+/// list's manager is this thread. Where there is no list or no manager yet, it is taken for the lead.
+pub(crate) fn lead(gitdir: &Path, slots: &Path, agent: &str, cwd: &Path) -> bool {
+    if !agent.is_empty() || bytes(&real(cwd)).starts_with(&[bytes(&real(slots)), b"/"].concat()) {
+        return false;
+    }
+    let book = book(&join(gitdir, "agent/tasks.json"));
+    let manager = book.as_ref().and_then(|book| book.get("manager")).and_then(Value::str).filter(|manager| !manager.is_empty());
+    manager.is_none_or(|manager| manager == thread())
+}
+
 /// The main checkout around this path when its work goes through `agent task`, else nothing. The copies of workers are no main checkout.
 pub(super) fn checkout_of(folder: &Path, copies: &Path) -> Option<PathBuf> {
     if folder != copies && folder.starts_with(copies) {

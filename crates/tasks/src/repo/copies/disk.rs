@@ -293,6 +293,10 @@ fn delete(path: &Path, keep: &dyn Fn(&Path) -> bool) -> u64 {
     }
     let own = about.blocks() * 512;
     if about.is_dir() {
+        // What a killed room's overlay left, which not even its owner can list.
+        if about.mode() & 0o700 != 0o700 && path.starts_with(tmp::folder()) {
+            let _ = fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o700));
+        }
         let inside: u64 = entries(path).map(|(_, each, _)| delete(&each, keep)).sum();
         inside + if fs::remove_dir(path).is_ok() { own } else { 0 }
     } else if fs::remove_file(path).is_ok() && about.nlink() == 1 {

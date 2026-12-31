@@ -6,10 +6,10 @@ use std::ffi::{CString, OsString};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{FileTypeExt, MetadataExt};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use super::mounts::{bind, hold, landlock, mount, own_user, pin, sure};
-use super::places::{checkout_of, own_caches, set, setting, slots, text};
+use super::mounts::{attach, bind, hold, landlock, mount, overlay, own_user, pin, sure, tree};
+use super::places::{checkout_of, own_caches, real, set, setting, slots, text};
 use super::pointers::pointers;
 use super::settings::switches;
 
@@ -150,9 +150,58 @@ pub(super) struct Screen {
     bus: String,
 }
 
+/// The user's settings and state (`~/.config`, `~/.local/state`, and where XDG names others) as the room of a worker,
+/// judge, helper, proof or check has them: as they are, and what it writes there stays in `upper` and goes with it.
+/// `~/.local/share` stays open, as kept evidence and installed tools are there: a known limit. So is a folder that is a
+/// link, that holds one of `needed`, or on which no overlay can be mounted: no command is refused for this.
+fn own_settings(upper: &Path, needed: &[PathBuf]) {
+    let home = PathBuf::from(set("HOME").unwrap_or_else(|| "/".into()));
+    let [config, state] = [".config", ".local/state"].map(|name| home.join(name));
+    let named = |name| set(name).map(PathBuf::from).filter(|folder| folder.is_absolute());
+    let configs: Vec<PathBuf> = [Some(config), named("XDG_CONFIG_HOME")].into_iter().flatten().collect();
+    // The harness's own are written outside while the room lives: they stay the real ones, and are shut after this.
+    let own: Vec<PathBuf> = configs.iter().map(|folder| folder.join("agent-harness")).chain([state.join("agent-harness")]).collect();
+    let needed: Vec<PathBuf> = needed.iter().map(|path| real(path)).collect();
+    let mut folders: Vec<PathBuf> = configs.into_iter().chain([Some(state), named("XDG_STATE_HOME")].into_iter().flatten()).collect();
+    folders.sort();
+    let mut done: Vec<PathBuf> = Vec::new();
+    for (number, folder) in folders.iter().enumerate() {
+        let Ok(about) = fs::symlink_metadata(folder) else { continue };
+        let whole = real(folder);
+        if !about.is_dir() || done.iter().any(|each| whole.starts_with(each)) || needed.iter().any(|path| path.starts_with(&whole)) {
+            continue;
+        }
+        let [up, work] = ["up", "work"].map(|name| upper.join(format!("{name}{number}")));
+        // The top of the overlay has the rights of `up`.
+        if fs::create_dir_all(&up).and_then(|()| fs::create_dir_all(&work)).and_then(|()| fs::set_permissions(&up, about.permissions())).is_err() {
+            continue;
+        }
+        // Taken before the overlay is over them.
+        let live: Vec<_> = own.iter().filter(|path| path.is_dir() && real(path).starts_with(&whole)).filter_map(|path| Some((path, tree(path, libc::AT_RECURSIVE).ok()?))).collect();
+        if overlay(folder, &up, &work).is_ok() {
+            for (path, tree) in &live {
+                let _ = attach(tree, path);
+            }
+            done.push(whole);
+        }
+    }
+}
+
+/// Removes what a room wrote to the settings. Overlay leaves a folder that not even its owner can list. No link is followed.
+pub(super) fn remove_own(path: &Path) {
+    let Ok(about) = fs::symlink_metadata(path) else { return };
+    if !about.is_dir() {
+        let _ = fs::remove_file(path);
+        return;
+    }
+    let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o700));
+    fs::read_dir(path).into_iter().flatten().flatten().for_each(|each| remove_own(&each.path()));
+    let _ = fs::remove_dir(path);
+}
+
 /// The first half of the room: mounts of its own, in which main is read-only and the screen is not there.
 /// All or nothing: it fails when any part cannot be had.
-pub(super) fn cover(gitdir: &Path, agent: &str, screen: &Screen) -> Result<(), String> {
+pub(super) fn cover(gitdir: &Path, agent: &str, screen: &Screen, own: Option<&Path>) -> Result<(), String> {
     let checkout = checkout_of(gitdir);
     let file = main_ref(gitdir, checkout)?;
     let caches = own_caches();
@@ -169,6 +218,11 @@ pub(super) fn cover(gitdir: &Path, agent: &str, screen: &Screen) -> Result<(), S
     let git = pointers(gitdir, &slots(gitdir, &caches), agent, &here)?;
     own_user(libc::CLONE_NEWNS)?;
     mount(None, Path::new("/"), libc::MS_REC | libc::MS_PRIVATE, None)?;
+    // Before all other mounts, which it would hide.
+    if let Some(upper) = own {
+        let needed = [Some(gitdir.to_path_buf()), checkout.map(Path::to_path_buf), Some(slots(gitdir, &caches))];
+        own_settings(upper, &needed.into_iter().flatten().collect::<Vec<_>>());
+    }
     match checkout {
         Some(top) => {
             bind(top, true)?;
