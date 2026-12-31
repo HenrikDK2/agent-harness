@@ -665,6 +665,10 @@ pub fn evidence(task: &Value) -> String {
     if task.is("mixed") {
         lines.push("  It may hold commits from before the task began. Did the user ask for those?".into());
     }
+    let both: Vec<&str> = task.get("kept_both").and_then(Value::as_object).into_iter().flatten().map(|(name, _)| name.as_str()).collect();
+    if !both.is_empty() {
+        lines.push(format!("  These also hold others' edits from before the task, in the same lines. Those are no issue: {}", short(&both.join(", "), 300)));
+    }
     if task.is("changed_proof") {
         let old = task.strs("changed_proof");
         lines.push(format!("  The proof was changed during the work. It was: {}", old[old.len().saturating_sub(3)..].join("; ")));
