@@ -254,6 +254,33 @@ pub fn model(caller: &Caller) -> String {
     String::new()
 }
 
+/// Whether one of this agent's tool calls since then names one of these. None when nobody can know: it keeps no session
+/// file, or one whose calls are not in a known form. What a call printed does not count, only what it asked for.
+pub fn opened(caller: &Caller, needles: &[String], since: f64) -> Option<bool> {
+    let stamp = regex::bytes::Regex::new("(?-u)\"timestamp\": ?\"(\\d+)-(\\d+)-(\\d+)T(\\d+):(\\d+):(\\d+)").ok()?;
+    let has = |line: &[u8], word: &str| memchr::memmem::find(line, word.as_bytes()).is_some();
+    let mut known = false;
+    for file in notes(caller) {
+        let data = fs::read(file).ok()?;
+        for line in data.split(|&byte| byte == b'\n') {
+            let call = ["\"tool_use\"", "\"function_call\"", "\"custom_tool_call\"", "\"local_shell_call\""].iter().any(|mark| has(line, mark));
+            if !call || has(line, "\"tool_result\"") {
+                continue;
+            }
+            let Some(when) = stamp.captures(line) else { continue };
+            let part = |at: usize| std::str::from_utf8(&when[at]).ok().and_then(|part| part.parse::<i64>().ok()).unwrap_or(0);
+            let at = days(part(1), part(2), part(3)) * 86400 + part(4) * 3600 + part(5) * 60 + part(6);
+            if (at + 1) as f64 >= since {
+                known = true;
+                if needles.iter().any(|needle| has(line, needle)) {
+                    return Some(true);
+                }
+            }
+        }
+    }
+    known.then_some(false)
+}
+
 /// Those of these pictures that this agent did not open since then. None when nobody can know.
 pub fn unopened(caller: &Caller, pictures: &[String], since: f64) -> Option<Vec<String>> {
     let pattern = |picture: &String| {

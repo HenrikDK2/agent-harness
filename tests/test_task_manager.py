@@ -50,16 +50,15 @@ class Manager(TaskCase):
         self.task("tell", "1", "yes")
         self.assertIn("The user answered: yes", self.task("show", "1"))
 
-    def test_the_summary_shows_work_on_its_way_until_it_is_told(self):
+    def test_the_summary_shows_work_on_its_way_once_and_keeps_it_on_the_page(self):
         self.task("add", "Draw a door")
         picture = self.repo / ".git/agent/pictures/1-now-1.png"
         self.write(str(picture), "a door")
         self.begin()
         self.book(lambda book: book["tasks"][0].update(added=book["tasks"][0]["added"] - 21 * 60))
         self.assertIn(f"![]({picture})", self.task())
-        self.assertIn(f"![]({picture})", self.task())  # Until it is told.
-        self.task("told")  # Also when nothing is ready yet.
-        self.assertNotIn("every 20 minutes", self.task())
+        self.assertNotIn("every 20 minutes", self.task())  # Shown is told.
+        self.assertIn("Latest summary", (self.repo / ".git/agent/results.html").read_text())
 
     def test_no_summary_before_its_time_or_without_news(self):
         self.task("add", "Draw a door")
@@ -310,7 +309,7 @@ class Manager(TaskCase):
         speed, answer = self.task("start", "1", who="w1"), self.task("start", "2", who="w2")
         for said in (speed, answer):
             self.assertNotIn("from ONE run, repair", said)  # Speed work says it itself, and an answer repairs nothing.
-            self.assertIn("Wait in the same call, up to 10 minutes", said)
+            self.assertIn("Wait in the call (10 min)", said)
         self.assertIn('agent task done 2 "THE RESULT"', answer)
         slot = self.env_cache() / "1"
         self.write("a.txt", "new\n", slot)

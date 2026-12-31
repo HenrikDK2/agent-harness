@@ -496,10 +496,10 @@ class QueueTests(TaskCase):
         self.task("add", "Change file a")
         slot = self.begin()
         self.task("proof", "1", "grep good a.txt", cwd=slot, who="w1")
-        self.write("a.txt", "good\n", slot)
+        self.write("a.txt", "bad\n", slot)
         self.assertIn("has not succeeded", self.task("done", "1", "x", cwd=slot, who="w1", code=1))
-        self.task("proof", "1", cwd=slot, who="w1")
-        self.task("done", "1", "x", cwd=slot, who="w1")
+        self.write("a.txt", "good\n", slot)
+        self.task("done", "1", "x", cwd=slot, who="w1")  # It runs the proof itself.
         self.built()
         self.assertEqual(self.states(), {1: "judging"})
 

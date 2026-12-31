@@ -167,7 +167,7 @@ class Titles(TaskCase):
     def test_the_lead_names_them_all_at_once(self):
         self.task("add", "However, the sketch I have should match it", "The second wish, which is long enough to be cut", "--as", "small", brief=False)
         said = self.task(who="lead")
-        self.assertIn('Name them in 2-5 words, as its title: agent task name 1 "..." 2 "..."', said)
+        self.assertNotIn("Name them", said)  # The program takes the title from the wish; `name` still corrects it.
         self.assertIn('"[Small] The sketch I have should match it"', said)
         self.task("name", "1", "The roof", "2", "The door", who="lead")
         said = self.task(who="lead")

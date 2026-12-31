@@ -9,19 +9,15 @@ The user does nothing: no questions, no approval. Assume nothing about the proje
 
 ## 1. Write the message
 
-After this you know nothing of this conversation: the message must be all you need. Leave out what you can see for yourself, and every empty part:
+After this you know nothing of this conversation: the message must be all you need. Leave out what you can see for yourself, and every empty part. The project has a list, such as `agent task`? Say to run that first: it keeps tasks, wishes, goal and workers, so write only what it does not know.
 
 - **You are**: the manager, or the one who builds it.
-- **Goal**: what the user wants in the end, in their words. Also the goal of a running `/goal`.
-- **How they want it**: every standing wish and correction. What made them angry, and what to do instead.
-- **Now**: what works, what is half done and where (folder, branch, file), which agents still work, on what, with their thread IDs, and that their results come to this thread by themselves.
-- **Next**: what is left, in order, with full paths of pictures and files.
+- **Goal** and **how they want it**: in their words, also of a running `/goal`; every standing wish and correction, what made them angry and what to do instead.
+- **Now** and **Next**: what works, what is half done and where (folder, branch, file), what is left, in order, with full paths; agents still working, on what, their thread IDs, and that results come to this thread by themselves.
 - **Tried**: what failed, and why.
 - **Limits**: what must not be touched, and what needs their yes.
 
-Check that all of it is true now. No passwords or keys. The project has a list, such as `agent task`? Say to run that first, and add only what it does not know.
-
-Save nothing in the project. Pictures without a path go to `~/.local/state/agent-harness/handoffs` (make it if missing). Was a `/goal` running? Put the message in a file there, and send only: `/goal GOAL. Read FILE first, it holds everything you need.`
+Check that all of it is true now. No passwords or keys. Save nothing in the project. Pictures without a path go to `~/.local/state/agent-harness/handoffs` (make it if missing). Was a `/goal` running? Put the message in a file there, and send only: `/goal GOAL. Read FILE first, it holds everything you need.`
 
 ## 2. Start fresh
 

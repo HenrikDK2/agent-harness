@@ -172,6 +172,12 @@ pub fn judge_research(task: &Value) -> Option<String> {
     Some(format!("  {begins} No sources (here or in a doc it names), only old ones without a reason, a choice that its own findings speak against, or today's way polished with no other kind tried or refuted with a reason? Then it is a no. Open the one or two links that the choice rests on."))
 }
 
+/// Only what the kinds are called; `menu` also says what each is for.
+pub fn kind_names() -> String {
+    let each: Vec<String> = kinds().iter().map(|(name, _)| name.to_string()).collect();
+    each.join(", ")
+}
+
 pub fn menu() -> String {
     let each: Vec<String> = kinds().iter().map(|(name, flow)| format!("  {name:8} {}", flow.purpose)).collect();
     each.join("\n")
