@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 
 AGENT = str(Path(__file__).resolve().parent.parent / "bin/agent")
-OPUS, SONNET, ASTRA, TERRA = "claude-opus-9-1", "claude-sonnet-9-2", "gpt-9-astra", "gpt-9.1-terra"
+OPUS, SONNET, ASTRA, SOL = "claude-opus-9-1", "claude-sonnet-9-2", "gpt-9-astra", "gpt-9.1-sol"
 T3 = "mcp__t3-code__"
 
 
@@ -34,7 +34,7 @@ class Models(unittest.TestCase):
         self.home = Path(tmp.name)
         self.env = {**os.environ, "HOME": str(self.home), "XDG_CACHE_HOME": str(self.home / "cache"), "CODEX_HOME": str(self.home / ".codex")}
         self.env.pop("CLAUDE_PROJECT_DIR", None)
-        for name, slugs in (("claudeAgent", [OPUS, "claude-sonnet-8", SONNET, "claude-haiku-9"]), ("codex", [ASTRA, "gpt-9-terra", TERRA, "gpt-9-luna"])):
+        for name, slugs in (("claudeAgent", [OPUS, "claude-sonnet-8", SONNET, "claude-haiku-9"]), ("codex", [ASTRA, "gpt-9-sol", SOL, "gpt-9-luna"])):
             self.write(f".t3/caches/{name}.json", json.dumps({"models": [{"slug": slug} for slug in slugs]}, indent=2))
 
     def write(self, name, text):
@@ -99,7 +99,7 @@ class Models(unittest.TestCase):
                 self.assertEqual(self.swapped(self.agent(lines))["model"], "sonnet")
 
     def test_middle_models_are_never_touched(self):
-        for model in ("sonnet", "haiku", SONNET, TERRA):
+        for model in ("sonnet", "haiku", SONNET, SOL):
             self.passes(self.agent([user("x"), said(OPUS)], model))
         self.passes(self.guard("Bash", {"command": "ls"}, [said(OPUS)]))
         self.passes(self.guard(T3 + "t3_thread_configure", {"threadId": "t"}, [said(OPUS)]))
@@ -146,7 +146,7 @@ class Models(unittest.TestCase):
         now = self.swapped(self.guard(T3 + "delegate_task", task("review", "claudeAgent", OPUS), [user("x")]))
         self.assertEqual(now["target"], {"providerInstanceId": "claudeAgent", "model": SONNET, "options": {"effort": "medium"}})
         now = self.swapped(self.guard(T3 + "delegate_task", task("implementation", "codex", ASTRA), [user("x")]))
-        self.assertEqual(now["target"], {"providerInstanceId": "codex", "model": TERRA, "options": {"reasoningEffort": "medium"}})
+        self.assertEqual(now["target"], {"providerInstanceId": "codex", "model": SOL, "options": {"reasoningEffort": "medium"}})
 
     def test_each_t3_tool(self):
         chosen = {"instanceId": "claudeAgent", "model": OPUS}
@@ -164,11 +164,11 @@ class Models(unittest.TestCase):
         words = lambda text: {"type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]}}
         spawn = lambda lines, **given: self.guard("spawn_agent", {"message": "m", "task_name": "n", **given}, lines, turn_id="t")
         now = self.swapped(spawn([words("x"), turn], model=ASTRA, fork_turns="none"))
-        self.assertEqual((now["model"], now["reasoning_effort"], now["message"]), (TERRA, "medium", "m"))
+        self.assertEqual((now["model"], now["reasoning_effort"], now["message"]), (SOL, "medium", "m"))
         self.passes(spawn([words("use astra"), turn, words("<environment_context>y</environment_context>")]))
-        self.refused(spawn([words("x"), turn]), TERRA, "fork_turns")  # A full fork takes no model.
+        self.refused(spawn([words("x"), turn]), SOL, "fork_turns")  # A full fork takes no model.
         agents = {"type": "session_meta", "payload": {"thread_source": "subagent"}}
-        self.assertEqual(self.swapped(spawn([agents, words("use astra"), turn], model=ASTRA, fork_turns="none"))["model"], TERRA)
+        self.assertEqual(self.swapped(spawn([agents, words("use astra"), turn], model=ASTRA, fork_turns="none"))["model"], SOL)
 
     def test_a_start_that_agent_task_printed_after_failures(self):
         repo = self.home / "app"
@@ -183,7 +183,7 @@ class Models(unittest.TestCase):
         done = self.raw(json.dumps({"rootConversationId": "r", "conversationId": "r", "toolCall": {"name": "invoke_subagent", "args": helpers}}))
         self.assertEqual(json.loads(done.stdout)["decision"], "deny", done.stderr)
         # Codex that may ask the user: "allow" would answer for them.
-        self.refused(self.guard("spawn_agent", {"message": "m", "model": ASTRA, "fork_turns": "none"}, turn_id="t", permission_mode="default"), TERRA)
+        self.refused(self.guard("spawn_agent", {"message": "m", "model": ASTRA, "fork_turns": "none"}, turn_id="t", permission_mode="default"), SOL)
 
     def test_broken_input(self):
         self.assertEqual(self.swapped(self.agent([], transcript_path="/nowhere"))["model"], "sonnet")

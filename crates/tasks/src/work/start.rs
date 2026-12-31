@@ -112,7 +112,7 @@ fn may_start(repo: &Repo, book: &Value, task: &Value, failed: &[String], args: &
     if too_dear(repo, book, task) {
         return stop(format!(
             "You are {}, and no middle model tried task {key} for real yet. Do not work on it. Report exactly this and stop: \
-             start task {key} again with a middle model (Sonnet, Terra, Sol, Neon), or a small one (Haiku, Luna, Helium) if it is simple.",
+             start task {key} again with a middle model (Sonnet, Sol, Neon), or a small one (Haiku, Luna, Terra, Helium) if it is simple.",
             model(repo.caller)
         ));
     }

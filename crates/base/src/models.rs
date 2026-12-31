@@ -13,10 +13,17 @@ pub fn dearest(model: &str) -> bool {
 /// The middle and the small model of "Claude", "Codex" or "Google", and the strongest where one can be asked for.
 pub fn sizes(provider: &str) -> (&'static str, &'static str, &'static str) {
     match provider {
-        "Codex" => ("terra", "luna", "astra"),
+        "Codex" => ("sol", "luna", "astra"),
         "Google" => ("neon", "helium", ""),
         _ => ("sonnet", "haiku", "opus"),
     }
+}
+
+/// What follows a model below the middle one that failed, before any more effort. Terra lies between Luna and Sol, so a
+/// `small` task that was too hard for Luna goes there.
+pub fn above(model: &str, small: bool) -> Option<&'static str> {
+    let steps = [("haiku", "sonnet"), ("luna", if small { "terra" } else { "sol" }), ("terra", "sol"), ("helium", "neon")];
+    steps.into_iter().find(|(below, _)| model.contains(below)).map(|(_, next)| next)
 }
 
 /// The highest version of this family that T3 Code or Codex lists here: in the list of `instance` first, then in any.

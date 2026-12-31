@@ -50,7 +50,7 @@ pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result
             let other = usage::best(repo.caller, known, &makers);
             // Not who made it, though the numbers name none: made by all that are left, a new agent will do.
             let other = if other.is_empty() && !gone.is_empty() { usage::instead(repo.caller, &makers) } else { other };
-            let middle = usage::models(repo.caller, &["Sonnet", "Terra", "Neon"]).into_iter().take(2).collect::<Vec<_>>().join(" or ");
+            let middle = usage::models(repo.caller, &["Sonnet", "Sol", "Neon"]).into_iter().take(2).collect::<Vec<_>>().join(" or ");
             let many = judging.len() > 5; // A judge gets five at a time.
             let second: Vec<&Value> = judging.iter().copied().filter(|task| task.list("agreed").first().is_some_and(|first| same(first, tries(task)))).collect();
             if !second.is_empty() {

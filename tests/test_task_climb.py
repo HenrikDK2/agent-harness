@@ -1,5 +1,6 @@
 """A task that keeps failing climbs: effort high, then xhigh, then stronger models, until nothing stronger is there."""
 
+import json
 import time
 
 from task_case import BRIEF, TaskCase
@@ -53,6 +54,28 @@ class ClimbTests(TaskCase):
         self.assertNotIn("dearest", {key for key, value in self.one().items() if value})
         self.assertRegex(self.tries(failed), r"agent task start 1[^\n]*(?:\n       title[^\n]*)?\n       model opus, effort xhigh")
         self.assertIs(self.one()["dearest"], True)
+
+    def test_codex_works_on_sol_and_terra_lies_between_luna_and_sol(self):
+        slugs = ("gpt-9.3-astra", "gpt-9.1-sol", "gpt-9.2-sol", "gpt-9.1-terra", "gpt-9-luna")
+        self.write(".codex/models_cache.json", json.dumps({"models": [{"slug": slug} for slug in slugs]}), self.repo.parent)
+        self.env["AGENT_MODEL"] = "gpt-9.3-astra"
+        self.task("add", "Move b", "--as", "small", "--new")
+        said = self.task(who="lead")
+        self.assertRegex(said, r"agent task start 1(?:\n       title[^\n]*)?\n       model gpt-9.2-sol, effort medium")
+        self.assertRegex(said, r"agent task start 2(?:\n       title[^\n]*)?\n       model gpt-9-luna, effort low")
+        # Terra can be chosen from the start, for a task between the two. What is new is Sol's.
+        self.assertIn("model gpt-9.2-sol, effort medium (easier than that: gpt-9.1-terra, medium)", said)
+        self.assertIn("model gpt-9-luna, effort low (harder than that: gpt-9.1-terra, medium)", said)
+        self.book(lambda book: book["tasks"][0].update(kind="feature"))
+        self.assertIn("model gpt-9.2-sol, effort medium\n", self.task(who="lead") + "\n")
+        self.assertNotIn("easier than that", self.task(who="lead"))
+        self.start("w1", "gpt-9.1-terra", "medium", key=2)  # Nobody refuses it.
+        no = lambda model, effort: {"model": model, "effort": effort, "failed": "the judge said: no"}
+        next_is = lambda key, model, *tries: self.assertIn(f"start a NEW worker, model {model}, effort medium.", self.tries(*tries, key=key))
+        next_is(1, "gpt-9.2-sol", no("gpt-9.1-terra", "xhigh"))
+        next_is(2, "gpt-9.1-terra", no("gpt-9-luna", "low"))
+        next_is(2, "gpt-9.2-sol", no("gpt-9-luna", "low"), no("gpt-9.1-terra", "medium"))
+        next_is(2, "sonnet", *[no("claude-haiku-9", "xhigh")] * 3)  # Never at once the strongest.
 
     def test_each_step_up_to_the_end(self):
         self.assertNotIn("NEW worker", self.task(who="lead"))

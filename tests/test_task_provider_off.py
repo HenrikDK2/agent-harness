@@ -114,7 +114,7 @@ class Off(TaskCase):
             self.usage("off", "Google", who="lead")
             screen = self.task(who="lead")
             self.assertIn(f"on {other}, new after 20 tasks", screen)
-            self.assertIn("such as Sonnet or Terra", screen)
+            self.assertIn("such as Sonnet or Sol", screen)
             self.on("Google")
             self.assertEqual(self.task("judge", who="j", code=1).strip(), f"agent task: Google is switched off by the user. Look at nothing. Report exactly this and stop: send the same to a new judge on {other}.")
         # Made by all that are left: a new one.
