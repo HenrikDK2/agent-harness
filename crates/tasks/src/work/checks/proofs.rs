@@ -41,6 +41,35 @@ fn keep_files(repo: &Repo, sources: impl Iterator<Item = PathBuf>, label: &str, 
     Ok(kept)
 }
 
+/// Those of an earlier run that had more pictures than this one would pass for its own.
+fn forget_rest(repo: &Repo, label: &str, kept: usize) {
+    for file in fs::read_dir(repo.home.join("pictures")).into_iter().flatten().flatten() {
+        let name = file.file_name().to_string_lossy().into_owned();
+        let number = name.strip_prefix(label).and_then(|rest| rest.strip_prefix('-')?.split('.').next()?.parse::<usize>().ok());
+        if number.is_some_and(|number| number > kept) {
+            let _ = fs::remove_file(file.path());
+        }
+    }
+}
+
+/// Whether a picture that a run printed and did not make still shows how it is: the run made it once, here, and no file of
+/// the project changed since. Nothing for a reference: one that git knows, or from elsewhere.
+fn still_shows(repo: &Repo, task: &Value, cwd: &Path) -> Result<impl Fn(&Path) -> Option<bool>> {
+    let caller = repo.caller;
+    let tracked: HashSet<PathBuf> = repo::names(caller, &["ls-files"], cwd)?.iter().map(|name| cwd.join(name)).collect();
+    let changed = repo::names(caller, &["diff", "--name-only", &repo.main], cwd)?;
+    let written = |file: &Path| file.symlink_metadata().and_then(|found| found.modified()).ok();
+    // Of one that is gone, its folder tells when.
+    let at = |file: PathBuf| written(&file).or_else(|| file.ancestors().skip(1).find_map(written));
+    let newest = tracked.iter().cloned().chain(changed.iter().map(|name| cwd.join(name))).filter_map(at).max();
+    let places = [Some(cwd.to_path_buf()), task.is("slot").then(|| repo.scratch(task.text("slot")))];
+    let places: Vec<PathBuf> = places.into_iter().flatten().filter_map(|each| each.canonicalize().ok()).collect();
+    Ok(move |file: &Path| {
+        let inside = file.canonicalize().is_ok_and(|file| places.iter().any(|place| file.starts_with(place)));
+        (inside && !tracked.contains(file)).then(|| written(file) > newest)
+    })
+}
+
 /// The pictures in the folders that a text names, two levels down at most. A whole project, build or home folder, and
 /// one that holds any of these, is never searched.
 fn in_named_folders(repo: &Repo, text: &str, cwd: &Path) -> Vec<PathBuf> {
@@ -200,17 +229,34 @@ pub fn take_proof(repo: &Repo, task: &Value, cwd: &Path, label: &str, again: boo
     let (lines, rest): (Vec<&str>, Vec<&str>) = text.lines().partition(|line| line.trim_start().starts_with("compare:"));
     let said = format!("{} {command}", rest.join("\n"));
     let printed = once(PICTURE.find_iter(&said).map(|found| found.as_str().to_string()));
-    let printed: Vec<PathBuf> = printed.iter().map(|name| cwd.join(name.strip_prefix("file://").unwrap_or(name))).filter(|file| fresh(file)).collect();
+    let printed: Vec<PathBuf> = printed.iter().map(|name| cwd.join(name.strip_prefix("file://").unwrap_or(name))).filter(|file| file.is_file()).collect();
+    let (mut printed, old): (Vec<PathBuf>, Vec<PathBuf>) = printed.into_iter().partition(|file| fresh(file));
+    let mut left_out = String::new();
+    if !old.is_empty() {
+        let shows = still_shows(repo, task, cwd)?;
+        let mut stale = Vec::new();
+        for file in old {
+            match shows(&file) {
+                Some(true) => printed.push(file),
+                Some(false) => stale.push(file.display().to_string()),
+                None => {}
+            }
+        }
+        if !stale.is_empty() {
+            left_out = format!("\nNot kept, as the code is newer. Make them anew: {}", stale.join(" "));
+        }
+    }
     // A printed one is not taken a second time for lying in a named folder. Of a folder only what this run made counts.
     let seen: HashSet<PathBuf> = printed.iter().filter_map(|file| file.canonicalize().ok()).collect();
     let inside = in_named_folders(repo, &said, cwd).into_iter().filter(|file| !seen.contains(file) && made_now(file));
     let mut pictures = keep_files(repo, printed.into_iter().chain(inside), &name, &|_| true)?;
+    forget_rest(repo, &name, pictures.len());
     let (views, unproven) = match crate::outline::at(task) {
         Some(_) => crate::outline::compared(repo, task, cwd, &lines.join("\n"), began, &name)?,
         None => (Vec::new(), String::new()),
     };
     pictures.extend(views.iter().cloned());
-    let shown = json!({"code": code, "text": copies::tail(&text, 12), "pictures": pictures, "views": views, "unproven": unproven});
+    let shown = json!({"code": code, "text": copies::tail(&text, 12) + &left_out, "pictures": pictures, "views": views, "unproven": unproven});
     if cwd == repo.slot("build") {
         // The next proof there may not lean on this one. A build cache may stay.
         for name in copies::ignored(caller, cwd)?.iter().filter(|name| !unseen.contains(*name)) {

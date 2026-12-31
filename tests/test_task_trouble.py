@@ -2016,6 +2016,29 @@ class TroubleTests(TaskCase):
         kept = [Path(each).read_text() for each in self.one()["before"]["pictures"]]
         self.assertEqual(kept, ["new\n"], said)
 
+    def test_a_picture_that_a_proof_uses_again_counts_while_the_code_is_older(self):
+        self.write(".gitignore", "out/\n")
+        self.write("ref.png", "reference")
+        self.git("add", ".")
+        self.git("commit", "-qm", "ignore")
+        self.task("add", "Change a")
+        slot = self.begin()
+        proof = "mkdir -p out; test -s out/one.png || echo one > out/one.png; echo two > out/two.png; echo out/one.png out/two.png ref.png"
+        kept = lambda: [Path(each).read_text() for each in self.one()["before"]["pictures"]]
+        folder = self.repo / ".git/agent/pictures"
+        for _ in range(2):  # Made, then used again.
+            self.task("proof", "1", proof, cwd=slot, who="w1")
+            self.assertEqual(sorted(kept()), ["one\n", "two\n"])
+            for file in slot.rglob("*"):  # The code is older than the first picture, and that one older than the next run.
+                at = time.time() - (5 if file.name == "one.png" else 9)
+                os.utime(file, (at, at))
+        os.utime(slot / "a.txt")
+        said = self.task("proof", "1", proof.replace("ref.png", "ref.png out/none.png"), cwd=slot, who="w1")
+        self.assertEqual(kept(), ["two\n"])
+        self.assertIn("Not kept, as the code is newer. Make them anew: ", said)
+        self.assertIn("out/one.png\n", said)
+        self.assertEqual([each.name for each in folder.glob("1-before-*")], ["1-before-1.png"])  # Nothing left of the run before.
+
     def test_the_judge_is_given_the_pictures_the_report_names_in_the_scratch_folder(self):
         self.task("add", "Change a", "--as", "fix")
         slot = self.begin()
