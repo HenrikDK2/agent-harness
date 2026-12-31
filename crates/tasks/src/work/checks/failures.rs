@@ -210,7 +210,7 @@ pub fn problems(text: &str, cwd: &Path) -> Value {
 
 /// Whether a line names one of these files of the work at `cwd`: in full, or by the end of its path, as a tool prints it
 /// from a folder further in. The end of another file's longer path is not enough: every package has its own `lib.rs`.
-pub(super) fn names_any(line: &str, files: &[String], cwd: &Path) -> bool {
+pub fn names_any(line: &str, files: &[String], cwd: &Path) -> bool {
     let line = line.replace(&*cwd.to_string_lossy(), "");
     let found = line.split(|c: char| !(c.is_alphanumeric() || "/._-+@".contains(c))).any(|word| {
         let word = word.trim_start_matches("./").trim_start_matches('/').trim_end_matches('.');
