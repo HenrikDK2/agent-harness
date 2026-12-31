@@ -358,6 +358,9 @@ fn yes(words: &str, name: &str) -> bool {
     for line in words.lines() {
         // A full stop ends a sentence only before a space: "opus-5.1" is one word.
         for sentence in line.split(['!', '?', ';']).flat_map(|part| part.split(". ")) {
+            // "No, use opus" answers what was said before.
+            let sentence = sentence.trim_start();
+            let sentence = sentence.strip_prefix("no,").unwrap_or(sentence);
             for (at, _) in sentence.match_indices(name) {
                 if sentence[..at].ends_with(char::is_alphanumeric) || sentence[at + name.len()..].starts_with(char::is_alphanumeric) {
                     continue;

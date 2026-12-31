@@ -136,7 +136,7 @@ class Models(unittest.TestCase):
                       "no opus please", "This is not a job for claude-opus-9.1", "Use opus. Or rather, do not use opus!"):
             with self.subTest(words=words):
                 self.assertEqual(self.swapped(self.agent([user(words)]))["model"], "sonnet")
-        for words in ("Not this one. Use opus for the walls", "No!\nuse opus", "use opus, not sonnet", "Use opus for the notes"):
+        for words in ("Not this one. Use opus for the walls", "No!\nuse opus", "No, use opus", "use opus, not sonnet", "Use opus for the notes"):
             with self.subTest(words=words):
                 self.passes(self.agent([user(words)]))
 
