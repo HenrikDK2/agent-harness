@@ -3,8 +3,8 @@
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
-use super::checks::{last_proof, rewritten, same_again, take_proof, tell_made, long, TIMED_OUT};
-use super::copies::{prepare, set_apart, tidy, with_live_files};
+use super::checks::{last_proof, not_moved, rewritten, same_again, take_proof, tell_made, long, TIMED_OUT};
+use super::copies::{prepare, tidy, with_live_files};
 use super::landing::unnamed;
 use super::problems::talked;
 use super::real::not_to_match;
@@ -53,9 +53,9 @@ fn once(repo: &Repo, args: &Args) -> Result<bool> {
     Ok(false)
 }
 
-/// A try gets one long run, however the command is written.
+/// A try gets one long run, however the command is written. The one that `done` makes for the end is not counted.
 fn had_its_one(task: &Value) -> bool {
-    last_try(task).is("full") && flow(task).stages.is_empty()
+    last_try(task).is("full") && !last_try(task).is("handing_in") && flow(task).stages.is_empty()
 }
 
 fn work_through(repo: &Repo, task: &Value, args: &Args) -> String {
@@ -100,6 +100,9 @@ pub fn proof(repo: &Repo, args: &Args) -> Result<()> {
         }
         let first = task["before"].is_null() && matches!(task.str("state"), "running" | "open");
         let cut = if running && had_its_one(task) { long() } else { 0.0 };
+        if last_try(task).is("handing_in") {
+            set_last_try(task, "handing_in", false.into()); // For this one run.
+        }
         Ok((task.clone(), running, first, cut))
     })?;
     // Never where people work, as a proof may write files. A worker's runs in its copy with the live edits on top, as it will be on main.
@@ -130,8 +133,7 @@ pub fn proof(repo: &Repo, args: &Args) -> Result<()> {
             if running {
                 let wrote = rewritten(caller, &folder, &before)?;
                 if !wrote.is_empty() {
-                    let apart = set_apart(repo, &task, &folder, &wrote)?;
-                    caller.say(format!("The proof rewrote {}. Your files are as before, the new versions are in {}", wrote[..wrote.len().min(20)].join(", "), text(&apart)));
+                    caller.say(not_moved(repo, &task, &folder, &wrote)?);
                 }
             }
             Ok(shown)

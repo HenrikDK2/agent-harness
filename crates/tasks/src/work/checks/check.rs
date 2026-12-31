@@ -229,7 +229,7 @@ pub fn check(repo: &Repo, task: &Value, files: &[String], cwd: &Path, base: &str
     let how_long = if usual > 90.0 { format!(", usually {:.0} min", usual / 60.0) } else { String::new() };
     caller.warn(format!("agent task: running the project's check{how_long}"));
     let run_ours = || -> Result<(i32, String)> {
-        let (code, text, took) = remember_made(repo, task, cwd, &before, || check_command(repo, task, &config, files, cwd, &log))?;
+        let (code, text, took) = remember_made(repo, task, cwd, &before, false, || check_command(repo, task, &config, files, cwd, &log))?;
         repo.change(|book| {
             if code == 0 && book.list("events").iter().any(|each| each.str("kind") == "check" && each.str("state") == state && each.is("code")) {
                 repo::event(book, "flaky", json!({}));
@@ -538,7 +538,7 @@ pub fn quick(repo: &Repo, task: &Value, files: &[String], cwd: &Path) -> Result<
         Ok((code != 0 && code != TIMED_OUT && !CANNOT_RUN.contains(&code)).then_some((code, text)))
     };
     let before: BTreeSet<String> = repo::dirty(caller, cwd, &[])?.into_iter().collect();
-    let found = remember_made(repo, task, cwd, &before, || short(files, cwd, &format!("quick-{}.log", task.id())))?;
+    let found = remember_made(repo, task, cwd, &before, false, || short(files, cwd, &format!("quick-{}.log", task.id())))?;
     let wrote = rewritten(caller, cwd, &before)?;
     if !wrote.is_empty() {
         copies::set_apart(repo, task, cwd, &wrote)?;
@@ -658,17 +658,19 @@ fn joined(old: &Value, key: &str, new: &BTreeSet<String>) -> Value {
 }
 
 /// New files that a check or proof writes are left out of the work.
-pub(super) fn remember_made<T>(repo: &Repo, task: &Value, cwd: &Path, before: &BTreeSet<String>, what: impl FnOnce() -> Result<T>) -> Result<T> {
+/// `beside`: the worker may go on meanwhile, as with a proof of its own.
+pub(super) fn remember_made<T>(repo: &Repo, task: &Value, cwd: &Path, before: &BTreeSet<String>, beside: bool, what: impl FnOnce() -> Result<T>) -> Result<T> {
     let caller = repo.caller;
     let unseen: HashSet<String> = copies::ignored(caller, cwd)?.into_iter().collect();
     let inside = copies::inside_submodules(caller, cwd)?;
     let done = what();
     // Also when it is stopped from outside, or the next `done` would take these files for the worker's.
-    cleaning(|| leave_out(repo, task, cwd, before, &unseen, &inside, done.is_err()))?;
+    cleaning(|| leave_out(repo, task, cwd, before, &unseen, &inside, done.is_err(), beside))?;
     done
 }
 
-fn leave_out(repo: &Repo, task: &Value, cwd: &Path, before: &BTreeSet<String>, unseen: &HashSet<String>, inside: &BTreeSet<(String, String)>, stopped: bool) -> Result<()> {
+#[allow(clippy::too_many_arguments)]
+fn leave_out(repo: &Repo, task: &Value, cwd: &Path, before: &BTreeSet<String>, unseen: &HashSet<String>, inside: &BTreeSet<(String, String)>, stopped: bool, beside: bool) -> Result<()> {
     let caller = repo.caller;
     let new: BTreeSet<(String, String)> = copies::inside_submodules(caller, cwd)?.difference(inside).cloned().collect();
     if !new.is_empty() {
@@ -692,7 +694,9 @@ fn leave_out(repo: &Repo, task: &Value, cwd: &Path, before: &BTreeSet<String>, u
             Ok(())
         })?;
     }
-    if !wrote.is_empty() && stopped {
+    if !wrote.is_empty() && stopped && beside {
+        caller.warn(not_moved(repo, task, cwd, &wrote)?);
+    } else if !wrote.is_empty() && stopped {
         let folder = copies::set_apart(repo, task, cwd, &wrote)?;
         caller.warn(format!(
             "These changed while it ran, and were put back: {}. The new versions are in {}",
@@ -701,6 +705,26 @@ fn leave_out(repo: &Repo, task: &Value, cwd: &Path, before: &BTreeSet<String>, u
         ));
     }
     Ok(())
+}
+
+/// The worker goes on while a proof runs, so nobody can tell which of the two changed these. They stay, and `done` asks
+/// about those that nobody touched since. What to say of them.
+pub fn not_moved(repo: &Repo, task: &Value, cwd: &Path, wrote: &[String]) -> Result<String> {
+    let now = crate::landing::blobs(repo.caller, cwd, wrote)?;
+    repo.change(|book| {
+        let own = repo::find_mut(book, task.id())?;
+        let mut beside = own.get("beside").and_then(Value::as_object).cloned().unwrap_or_default();
+        beside.extend(now);
+        own["beside"] = beside.into();
+        Ok(())
+    })?;
+    Ok(beside(cwd, wrote))
+}
+
+/// The words for it, with what undoes it.
+pub fn beside(cwd: &Path, names: &[String]) -> String {
+    let all: Vec<String> = names.iter().map(|name| repo::quote(name)).collect();
+    format!("Changed while a proof ran, by you or by the proof: {0}. They stay as they are. Not yours? {1} checkout HEAD -- {0}", all.join(" "), repo::git_in(cwd))
 }
 
 /// Say once which new files will be left out.

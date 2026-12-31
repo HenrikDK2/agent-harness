@@ -238,6 +238,27 @@ class Kinds(TaskCase):
         proof("sleep 1.2")
         self.assertIn("Stopped: this try had its one long run", proof("sleep 30", code=124))  # `call` also allows no Traceback.
 
+    def test_what_was_repaired_after_its_one_long_run_can_be_handed_in(self):
+        if b"AGENT_TEST_LONG" not in Path(AGENT).read_bytes():
+            self.skipTest("the released program cannot be given a shorter long run; the build of tests/build can")
+        self.write(".agent.toml", 'check = "true"\nqueue = true\n')
+        self.git("commit", "-qam", "settings")
+        self.env["AGENT_TEST_LONG"] = "1"
+        runs = self.repo.parent / "runs"
+        self.task("add", "Change a", "--proof", f"echo x >> {runs}; sleep 1.5; grep -q good a.txt")
+        slot = self.begin()
+        ran = lambda: len(runs.read_text().split())
+        self.assertIn("exit 1", self.task("proof", "1", cwd=slot, who="w1", code=None))
+        self.write("a.txt", "bad\n", slot)
+        self.assertIn("this try had its one", self.task("proof", "1", cwd=slot, who="w1", code=1))
+        self.assertEqual(ran(), 1)
+        self.task("done", "1", "x", cwd=slot, who="w1", code=1)  # `done` may, and says that it still fails.
+        self.assertEqual(ran(), 2)
+        self.write("a.txt", "worse\n", slot)
+        self.assertIn("this try had its one", self.task("proof", "1", cwd=slot, who="w1", code=1))
+        self.write("a.txt", "good\n", slot)
+        self.assertIn("is handed in", self.task("done", "1", "x", cwd=slot, who="w1"))
+
     def test_what_must_look_real_is_held_against_photos_and_never_against_the_mood(self):
         """The user: "I explicitly said not to follow it, it's purely the feel", and "why go further when he can't do a single rock"."""
         self.write("art/town.png", "a painted town")
