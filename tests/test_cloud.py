@@ -153,9 +153,9 @@ class Cloud(unittest.TestCase):
 
     def test_a_helper_is_sent_only_by_the_words_of_their_own(self):
         app = self.project()
-        for prompt in ("Review subagent tasks.", "Fix the agent tasks list.", "Read my-agent task.", "Refactor.", "修复门。请检查。"):
+        for prompt in ("Review subagent tasks.", "Fix the agent tasks list.", "Read my-agent task.", "Refactor.", "修复门。请检查。", "The subagent' task.", "'/a b/agent' tasks"):
             self.refused(*self.every_app(app, prompt))
-        for prompt in ("`agent task`", "Run agent task.", "先运行agent task。"):
+        for prompt in ("`agent task`", "Run agent task.", "先运行agent task。", "'/home/Pat Smith/.local/bin/agent' task judge", '"/a b/agent" task'):
             self.assertEqual(self.every_app(app, prompt), [""] * 5, prompt)
         # A long single word of base64 is what Codex's server seals, in whatever form: it cannot be read, so it passes.
         self.assertEqual(self.codex(app, message="gAAAAA" + "Bn3_-x" * 20 + "=="), "")
@@ -192,37 +192,59 @@ class Cloud(unittest.TestCase):
         self.hooks(program, "here")
         self.assertEqual((self.home / ".claude/settings.json").read_text(), was)
 
-    def test_codex_has_one_hook_of_ours_that_works(self):
+    def test_codex_gets_a_guard_that_works_and_loses_no_hook(self):
         (self.home / ".codex").mkdir()
         file = self.home / ".codex/hooks.json"
         old, new = self.installed("old"), self.installed("new")
         hook = lambda command: {"type": "command", "command": command, "timeout": 10}
         theirs = ["mine", "wrap /x/agent harness guard", "/x/agent harness guard --mine", "cd /x; /x/agent harness guard"]
-        gone = "/gone/agent harness guard"
-        def start(*ours):
-            file.write_text(json.dumps({"hooks": {"PreToolUse": [{"matcher": "m", "hooks": [*map(hook, ours), hook(theirs[0])]}, *({"hooks": [hook(each)]} for each in theirs[1:])]}}))
-        # Moved: the dead line, or the one of the old program, gives way in its place.
-        for held in (gone, f"{old} harness guard"):
-            start(held)
-            self.hooks(new, "here")
-            self.assertEqual(self.commands(".codex/hooks.json"), [f"{new} harness guard", *theirs], held)
-        # Several: the one that works stays.
-        start(gone, "agent harness guard", f"{new} harness guard")
-        self.hooks(new, "here")
-        self.assertEqual(self.commands(".codex/hooks.json"), [f"{new} harness guard", *theirs])
-        # On PATH the bare line works, stays as it is and is the only one.
+        gone, bare, right = "/gone/agent harness guard", "agent harness guard", f"{new} harness guard"
+
+        def after(*groups, words=("here",), path=None):
+            """Each group: its matcher or None, and its lines. What the list is after one run, in the same form."""
+            file.write_text(json.dumps({"hooks": {"PreToolUse": [{**({} if matcher is None else {"matcher": matcher}), "hooks": [*map(hook, lines)]} for matcher, *lines in groups]}}))
+            was = file.read_text()
+            self.hooks(new, *words, path=path)
+            now = [(group.get("matcher"), *(each["command"] for each in group["hooks"])) for group in json.loads(file.read_text())["hooks"]["PreToolUse"]]
+            if now == list(groups):
+                self.assertEqual(file.read_text(), was)
+            return now
+
+        # One that works: nothing changes, whatever else of ours there is.
+        for held in ([(None, gone, *theirs), (None, right), (None, bare)], [(".*", right)], [("Bash", gone), ("", right)]):
+            self.assertEqual(after(*held), held)
+        # None works: the right line takes the place of the first of ours, and all else stays where it is.
+        self.assertEqual(after((None, *theirs), (None, gone, f"{old} harness guard"), (None, bare)), [(None, *theirs), (None, right, f"{old} harness guard"), (None, bare)])
+        self.assertEqual(after((None, *theirs)), [(None, *theirs), (None, right)])
+        # One for some tools only is not enough, and is left as it is.
+        for held in (right, gone):
+            self.assertEqual(after(("Bash", held)), [("Bash", held), (None, right)])
+        # On PATH the bare line works.
         on_path = os.pathsep.join([str(new.parent), os.environ["PATH"]])
-        start(gone, "agent harness guard")
-        self.hooks(new, path=on_path)
-        self.assertEqual(self.commands(".codex/hooks.json"), ["agent harness guard", *theirs])
-        start(gone)
-        self.hooks(new, path=on_path)
-        self.assertEqual(self.commands(".codex/hooks.json"), ["agent harness guard", *theirs])
+        self.assertEqual(after((None, gone), (None, bare), words=(), path=on_path), [(None, gone), (None, bare)])
+        self.assertEqual(after((None, gone), words=(), path=on_path), [(None, bare)])
         # A relative entry is no PATH: it holds in one folder only.
-        start("agent harness guard")
+        file.write_text(json.dumps({"hooks": {"PreToolUse": [{"hooks": [hook(bare)]}]}}))
         self.run_in(new.parent, str(new), "harness", "hooks", "here", PATH=".")
-        self.assertEqual(self.commands(".codex/hooks.json"), [f"{new} harness guard", *theirs])
-        self.assertEqual(json.loads(file.read_text())["hooks"]["PreToolUse"][0]["matcher"], "m")
+        self.assertEqual(self.commands(".codex/hooks.json"), [right])
+
+    def test_one_setup_of_an_empty_home_guards_all_three_apps(self):
+        del self.env["CODEX_HOME"]
+        program = self.installed("bin")
+        self.hooks(program, "here")
+        for file in (".claude/settings.json", ".codex/hooks.json", ".gemini/config/hooks.json"):
+            self.assertEqual(self.commands(file), [f"{program} harness guard"], file)
+
+    def test_claudes_file_is_left_alone_where_all_is_there(self):
+        file = self.home / ".claude/settings.json"
+        file.parent.mkdir()
+        self.hooks(AGENT)
+        said = json.loads(file.read_text())
+        said["hooks"]["PreToolUse"].append({"hooks": [{"type": "command", "command": "mine"}]})
+        file.write_text(json.dumps(said))  # As somebody else writes it, not as we do.
+        was = file.read_text()
+        self.hooks(AGENT)
+        self.assertEqual(file.read_text(), was)
 
     def test_claude_keeps_what_the_user_put_beside_our_hook(self):
         file = self.home / ".claude/settings.json"

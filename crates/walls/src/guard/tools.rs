@@ -65,7 +65,14 @@ fn refuse_helper(tool: &[u8], what: &Value, folder: &Path) -> Option<Vec<u8>> {
     let text = |from: &Value, name: &str| from.get(name).and_then(Value::str).map(<[u8]>::to_vec);
     // As words of their own: "subagent tasks" sends nobody there.
     let part = |c: Option<&u8>| c.is_some_and(|&c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-');
-    let sent = |prompt: &[u8]| memchr::memmem::find_iter(prompt, b"agent task").any(|at| !part(prompt[..at].last()) && !part(prompt.get(at + 10)));
+    // Where the whole path needs quotes, one closes between the two words.
+    let sent = |prompt: &[u8]| {
+        memchr::memmem::find_iter(prompt, b"agent").any(|at| {
+            let rest = &prompt[at + 5..];
+            let rest = rest.strip_prefix(b"'").or_else(|| rest.strip_prefix(b"\"")).unwrap_or(rest);
+            !part(prompt[..at].last()) && rest.strip_prefix(b" task").is_some_and(|after| !part(after.first()))
+        })
+    };
     let kept_back = match tool {
         b"spawn_agent" => {
             let prompt = text(what, "message").or_else(|| match what.get("items") {
