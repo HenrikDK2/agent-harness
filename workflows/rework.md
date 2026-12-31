@@ -1,5 +1,5 @@
 # rework
-For: one small, named place: change how it is made and not what it does (tidy, split, replace, a newer version). "Refactor" with no one small place named is `refactor`
+For: one small, named place: change how it is made, not what it does (tidy, split, replace, newer version). Larger is `refactor`
 Look: first
 Work:
 - Is what it does now covered by tests? If not, add those first, on the old code.

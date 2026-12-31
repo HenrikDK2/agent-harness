@@ -91,6 +91,7 @@ pub fn manage(repo: &Repo, args: &Args) -> Result<()> {
     let mut said = Vec::new();
     let mut lead = String::new();
     let mut settle = None;
+    crate::refactor::advance(repo)?;
     let screen = repo.change(|book| {
         let who = me(caller, book);
         let slot = repo.worker_slot();
@@ -155,7 +156,6 @@ pub fn manage(repo: &Repo, args: &Args) -> Result<()> {
             .filter(|task| task.str("state") == "asking" && task.is("only") && now() - task.num("put") < DAY)
             .map(|task| format!("  {}: {}", task.text("id"), short(&task.text("question"), 200)))
             .collect();
-        crate::refactor::advance(repo, book)?;
         let mut steps = next_steps(repo, book, &known)?;
         steps.extend(crate::refactor::steps(repo, book)?);
         steps.extend(stay_awake(repo, book));

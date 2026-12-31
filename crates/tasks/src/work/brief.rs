@@ -121,6 +121,8 @@ pub fn brief(repo: &Repo, book: &Value, task: &Value) -> Result<String> {
         format!("No other agents, commit to {}, `git stash` (the user's){judge}. Lost? `agent task` in your copy.", repo.main),
         WAITING.into(),
     ];
+    // A refactor's files have their own line about the scout.
+    let end: Vec<String> = end.into_iter().filter(|line| !(task.is("scope") && line == SCOUT)).collect();
     if task.is("finished") {
         let words = task.strs("words");
         let from = if task.get("done_for").is_some() { task.int("done_for") as usize } else { words.len() };

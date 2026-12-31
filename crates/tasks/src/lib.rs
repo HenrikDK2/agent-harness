@@ -29,7 +29,7 @@ pub(crate) mod printed;
 #[path = "list/read.rs"]
 pub(crate) mod read;
 #[path = "list/refactor.rs"]
-pub(crate) mod refactor;
+pub mod refactor;
 #[path = "list/repair.rs"]
 pub(crate) mod repair;
 #[path = "list/screen.rs"]

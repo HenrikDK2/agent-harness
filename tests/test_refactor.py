@@ -39,7 +39,7 @@ class Refactor(TaskCase):
         self.read(slot, task, who)
         if edit is None:
             name = task["scope"][0]
-            edit = lambda slot: self.write(name, (slot / name).read_text() + "done = True\n", slot)
+            edit = lambda slot: self.write(name, (slot / name).read_text() + f"done_{key} = True\n", slot)
         edit(slot)
         said = self.task("done", str(key), "done", cwd=slot, who=who)
         if self.one(key)["state"] == "judging":
@@ -120,7 +120,7 @@ class Refactor(TaskCase):
         self.assertIn("panics or swallowed errors", said)
 
     def test_slower_is_refused_and_the_users_computer_pushes_nothing(self):
-        self.write("speed.sh", "test ! -e slow || sleep 1\n")
+        self.write("speed.sh", "test ! -e slow || sleep $(cat slow)\n")
         self.git("add", ".")
         self.git("commit", "-qm", "speed")
         self.task("add", "refactor it", "--as", "refactor", who="lead")
@@ -130,17 +130,70 @@ class Refactor(TaskCase):
         task = self.tasks()[0]
         slot = self.begin(task["id"], "w1")
         self.read(slot, task, "w1")
-        self.write("slow", "", slot)
+        self.write("slow", "1", slot)
         self.assertIn("slower:", self.task("done", str(task["id"]), "done", cwd=slot, who="w1", code=1))
+        # The whole computer is busy now: main is as slow, so the work is not.
+        self.write("slow", "2")  # More than the copy takes, so a loaded test machine does not decide.
+        self.task("done", str(task["id"]), "done", cwd=slot, who="w1")
 
-    def test_the_guard_notes_the_apps_own_read(self):
+    def hook(self, slot, tool, given, **more):
+        """The guard on a call of a helper in the worker's copy."""
+        call = {"hook_event_name": "PreToolUse", "tool_name": tool, "cwd": str(slot), "tool_input": given, "session_id": "s", "agent_id": "scout", **more}
+        return self.call([AGENT, "harness", "guard"], slot, "w1", 0, stdin=json.dumps(call))
+
+    def test_what_a_scout_reads_counts(self):
+        self.start()
+        first, second = self.tasks()[:2]
+        slot = self.begin(first["id"], "w1")
+        name = first["scope"][0]
+        self.assertIn("A scout (`Explore`, `explorer`) reads every line", self.task(cwd=slot, who="w1"))
+        self.assertIn("Send a scout", self.task("done", str(first["id"]), "done", cwd=slot, who="w1", code=1))
+        for name in first["scope"]:
+            self.hook(slot, "Read", {"file_path": str(slot / name)})
+        self.task("done", str(first["id"]), "done", cwd=slot, who="w1")
+        slot = self.begin(second["id"], "w2")
+        for name in second["scope"]:
+            self.assertNotIn("deny", self.hook(slot, "Bash", {"command": f"agent read {name} 1 200"}))
+        self.read(slot, second, "w2")
+        self.task("done", str(second["id"]), "done", cwd=slot, who="w2")
+
+    def test_a_read_that_shows_nothing_counts_nothing(self):
         self.start()
         task = self.tasks()[0]
         slot = self.begin(task["id"], "w1")
+        self.task("pause", "stop", who="lead")
         for name in task["scope"]:
-            call = {"hook_event_name": "PreToolUse", "tool_name": "Read", "cwd": str(slot), "tool_input": {"file_path": str(slot / name)}}
-            self.call([AGENT, "harness", "guard"], slot, "w1", 0, stdin=json.dumps(call))
-        self.task("done", str(task["id"]), "done", cwd=slot, who="w1")
+            self.hook(slot, "Read", {"file_path": str(slot / name)})
+        self.task("resume", who="lead")
+        slot = self.begin(task["id"], "w1")
+        for name in task["scope"]:
+            self.write(name, "".join(f"value_{n} = '{'x' * 80}'\n" for n in range(2000)), slot)
+            self.hook(slot, "Read", {"file_path": str(slot / name), "offset": 1, "limit": 2000})
+        said = self.task("done", str(task["id"]), "done", cwd=slot, who="w1", code=1)
+        for name in task["scope"]:
+            self.assertIn(f"{name} 1-", said)
+
+    def test_the_size_limit_holds_after_and_repeats_are_named(self):
+        self.start(limit="2500")
+        task = self.tasks()[0]
+        slot = self.begin(task["id"], "w1")
+        self.read(slot, task, "w1")
+        name = task["scope"][0]
+        block = "".join(f"a_rather_long_name_{n} = some_function({n})\n" for n in range(8))
+        self.write(name, (slot / name).read_text() + block, slot)
+        self.write(task["scope"][1], (slot / task["scope"][1]).read_text() + block, slot)
+        said = self.task("done", str(task["id"]), "done", cwd=slot, who="w1", code=1)
+        self.assertIn("repeated blocks", said)
+        self.assertIn(f"{name}:", said)
+        self.assertIn(f"and {task['scope'][1]}:", said) if name < task["scope"][1] else self.assertIn(f"{task['scope'][1]}:", said)
+
+        # Also a task that is no part of the refactor.
+        self.task("add", "make one longer", who="lead")
+        key = self.book()["tasks"][-1]["id"]
+        slot = self.begin(key, "w2")
+        self.write("one/one.py", (slot / "one/one.py").read_text() + "more = 1\n" * 600, slot)
+        self.assertIn("one/one.py: 2600 lines, more than 2500", self.call([AGENT, "harness", "check", "."], slot, "w2", 1))
+        self.assertIn("one/one.py: 2600 lines", self.task("done", str(key), "done", cwd=slot, who="w2", code=1))
 
     def test_a_file_changed_outside_is_open_again_and_skipping_needs_a_reason(self):
         self.start()

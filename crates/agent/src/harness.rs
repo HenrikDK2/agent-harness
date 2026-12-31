@@ -205,6 +205,8 @@ fn check(target: &[u8]) -> i32 {
         }
     }
 
+    found.issues.extend(agent_tasks::refactor::too_long_in(Path::new(target)));
+
     if found.issues.is_empty() {
         println!("harness check: ok");
         return 0;

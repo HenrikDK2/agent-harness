@@ -265,7 +265,6 @@ fn judge(raw: &[u8]) -> Option<i32> {
     let Some(said @ Value::Obj(_)) = json::parse(readable.as_bytes()) else { return unreadable(&readable) };
     note_blind(&said);
     let Call { given, app } = translate(said)?;
-    note_read(&given);
     let empty = Value::Obj(Vec::new());
     let cwd = match given.get("cwd").filter(|value| value.truthy()) {
         Some(value) => path(value.str()?),
@@ -312,6 +311,8 @@ fn judge(raw: &[u8]) -> Option<i32> {
         return Some(swap(&given, app, verdict));
     }
     let Some(command) = command else {
+        // Only here, so a read that is refused does not count.
+        note_read(&given);
         return (bash && !projects.is_empty()).then(|| fault(app, "TypeError"));
     };
     let text = String::from_utf8_lossy(command);

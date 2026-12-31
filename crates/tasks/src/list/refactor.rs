@@ -1,12 +1,14 @@
 //! A refactor of a whole project. Whatever a program can do, no agent does: it plans the waves from the files, notes what
 //! was read, measures, keeps the plan file and, on a machine that is thrown away, says what to push.
 
-use crate::repo::{find_mut, git, git_fine, git_with, new_task, sha1, short, text, Fields, Repo};
-use crate::{stop, Args, Result};
+use crate::repo::{find_mut, git, git_fine, git_with, names, new_task, sha1, short, text, Fields, Repo};
+use crate::{stop, Args, Caller, Result};
 use regex::Regex;
 use serde_json::{json, Map, Value};
+use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
+use std::hash::{Hash, Hasher};
 use std::path::Path;
 
 const PLAN: &str = "REFACTOR.md";
@@ -32,11 +34,43 @@ fn finished(task: &Value) -> bool {
     matches!(task.str("state"), "accepted" | "dropped")
 }
 
-/// The source files on main, without what nobody writes by hand.
+/// What nobody writes by hand, by its name.
+fn not_source() -> Result<Regex> {
+    Regex::new(r"(?i)(^|/)(REFACTOR\.(md|json)|ARCHITECTURE\.md|LICENSE[^/]*|COPYING|\.agent\.toml|\.git(ignore|attributes|modules)|package-lock\.json|pnpm-lock\.yaml|go\.sum)$|\.(md|lock|svg)$")
+        .map_err(|why| crate::Error::Fault(why.to_string()))
+}
+
+/// What the project's attributes call made by a program.
+fn made(caller: &Caller, folder: &Path, files: &[&str]) -> Result<HashSet<String>> {
+    let given: String = files.iter().map(|each| format!("{each}\0")).collect();
+    let said = git_with(caller, &["check-attr", "-z", "--stdin", "linguist-generated", "linguist-vendored"], folder, &[], Some(given.as_bytes()))?;
+    let said = String::from_utf8_lossy(&said.stdout).into_owned();
+    let mut parts = said.split('\0');
+    let mut made = HashSet::new();
+    while let (Some(name), Some(_), Some(value)) = (parts.next(), parts.next(), parts.next()) {
+        if value == "set" || value == "true" {
+            made.insert(name.to_string());
+        }
+    }
+    Ok(made)
+}
+
+/// The source files on main. Counted once for each commit of main: every screen asks.
 fn sources(repo: &Repo) -> Result<Vec<Source>> {
+    let head = git(repo.caller, &["rev-parse", &repo.main], &repo.home)?;
+    let cache = repo.home.join("refactor-files.json");
+    let kept = fs::read(&cache).ok().and_then(|text| serde_json::from_slice::<(String, Vec<(String, String, u64)>)>(&text).ok());
+    if let Some((_, files)) = kept.filter(|(at, _)| *at == head) {
+        return Ok(files.into_iter().map(|(name, blob, lines)| Source { name, blob, lines }).collect());
+    }
+    let found = count(repo)?;
+    fs::write(&cache, json!([head, found.iter().map(|each| json!([each.name, each.blob, each.lines])).collect::<Vec<_>>()]).to_string())?;
+    Ok(found)
+}
+
+fn count(repo: &Repo) -> Result<Vec<Source>> {
     let caller = repo.caller;
-    let skip = Regex::new(r"(?i)(^|/)(REFACTOR\.(md|json)|ARCHITECTURE\.md|LICENSE[^/]*|COPYING|\.agent\.toml|\.git(ignore|attributes|modules)|package-lock\.json|pnpm-lock\.yaml|go\.sum)$|\.(md|lock|svg)$")
-        .map_err(|why| crate::Error::Fault(why.to_string()))?;
+    let skip = not_source()?;
     let mut lines = HashMap::new();
     for entry in git(caller, &["diff", "--numstat", "-z", "--no-renames", EMPTY_TREE, &repo.main], &repo.home)?.split('\0') {
         let mut parts = entry.splitn(3, '\t');
@@ -56,16 +90,8 @@ fn sources(repo: &Repo) -> Result<Vec<Source>> {
             found.push(Source { name: name.into(), blob: blob.into(), lines });
         }
     }
-    let given: String = found.iter().map(|each| format!("{}\0", each.name)).collect();
-    let said = git_with(caller, &["check-attr", "-z", "--stdin", "linguist-generated", "linguist-vendored"], &repo.checkout().unwrap_or_else(|| repo.here.clone()), &[], Some(given.as_bytes()))?;
-    let said = String::from_utf8_lossy(&said.stdout).into_owned();
-    let mut parts = said.split('\0');
-    let mut made = HashSet::new();
-    while let (Some(name), Some(_), Some(value)) = (parts.next(), parts.next(), parts.next()) {
-        if value == "set" || value == "true" {
-            made.insert(name.to_string());
-        }
-    }
+    let all: Vec<&str> = found.iter().map(|each| each.name.as_str()).collect();
+    let made = made(caller, &repo.checkout().unwrap_or_else(|| repo.here.clone()), &all)?;
     found.retain(|each| !made.contains(&each.name));
     Ok(found)
 }
@@ -76,9 +102,59 @@ fn under(name: &str, path: &str) -> bool {
 
 /// Those the refactor is about.
 fn inside(refactor: &Value, mut found: Vec<Source>) -> Vec<Source> {
-    let folders = refactor.strs("folders");
-    found.retain(|each| (folders.is_empty() || folders.iter().any(|folder| under(&each.name, folder))) && !refactor.list("skipped").iter().any(|skipped| under(&each.name, skipped[0].as_str().unwrap_or(""))));
+    found.retain(|each| belongs(refactor, &each.name));
     found
+}
+
+fn belongs(refactor: &Value, name: &str) -> bool {
+    let folders = refactor.strs("folders");
+    (folders.is_empty() || folders.iter().any(|folder| under(name, folder))) && !refactor.list("skipped").iter().any(|skipped| under(name, skipped[0].as_str().unwrap_or("")))
+}
+
+/// The size limit holds after the end: files that are over it now and were not at `base`, or grew further over it.
+fn too_long(caller: &Caller, folder: &Path, main: &str, base: &str) -> Result<Vec<String>> {
+    let saved = git_fine(caller, &["cat-file", "blob", &format!("{main}:{DATA}")], folder)?;
+    let Ok(saved) = serde_json::from_slice::<Value>(&saved.stdout) else { return Ok(Vec::new()) };
+    let refactor = &saved["refactor"];
+    let limit = refactor.int("limit") as usize;
+    if limit == 0 {
+        return Ok(Vec::new());
+    }
+    let mut files = names(caller, &["diff", "--name-only", base], folder)?;
+    files.extend(names(caller, &["ls-files", "--others", "--exclude-standard"], folder)?);
+    let skip = not_source()?;
+    let mut found = Vec::new();
+    for name in files {
+        if skip.is_match(&name) || !belongs(refactor, &name) {
+            continue;
+        }
+        let Ok(content) = fs::read_to_string(folder.join(&name)) else { continue };
+        let lines = content.lines().count();
+        if lines <= limit {
+            continue;
+        }
+        let was = git_fine(caller, &["cat-file", "blob", &format!("{base}:{name}")], folder)?;
+        let was = if was.status.success() { String::from_utf8_lossy(&was.stdout).lines().count() } else { 0 };
+        if lines > was.max(limit) {
+            found.push((name, lines));
+        }
+    }
+    let all: Vec<&str> = found.iter().map(|each| each.0.as_str()).collect();
+    let made = made(caller, folder, &all)?;
+    Ok(found.iter().filter(|each| !made.contains(&each.0)).map(|(name, lines)| format!("{name}: {lines} lines, more than {limit}. Split it by what each part owns")).collect())
+}
+
+/// For `agent harness check`: what the work in this folder made too long.
+pub fn too_long_in(folder: &Path) -> Vec<String> {
+    let found = || -> Result<Vec<String>> {
+        let mut caller = Caller::own()?;
+        caller.folder = folder.to_path_buf();
+        let repo = Repo::look(&caller)?;
+        let root = git(&caller, &["rev-parse", "--show-toplevel"], folder)?;
+        let base = git(&caller, &["merge-base", &repo.main, "HEAD"], folder)?;
+        too_long(&caller, Path::new(&root), &repo.main, &base)
+    };
+    found().unwrap_or_default()
 }
 
 /// What the accepted tasks went through: each file as it was then.
@@ -136,6 +212,87 @@ fn debt() -> Result<(Regex, Regex)> {
     ))
 }
 
+/// Each block of six lines, empty ones not counted, and the line it starts on. Short ones say nothing.
+fn blocks(content: &str) -> Vec<(u64, usize)> {
+    // Each line is hashed once, and a block is its six numbers.
+    let lines: Vec<(usize, usize, u64)> = content
+        .lines()
+        .enumerate()
+        .map(|(at, line)| (at + 1, line.trim()))
+        .filter(|(_, line)| !line.is_empty())
+        .map(|(at, line)| {
+            let mut hash = DefaultHasher::new();
+            line.hash(&mut hash);
+            (at, line.len(), hash.finish())
+        })
+        .collect();
+    lines
+        .windows(6)
+        .filter(|block| block.iter().map(|line| line.1).sum::<usize>() >= 80)
+        .map(|block| (block.iter().fold(0u64, |all, line| all.rotate_left(11).wrapping_mul(0x100_0000_01b3) ^ line.2), block[0].0))
+        .collect()
+}
+
+/// The blocks of each file, in the order asked. Kept by the file's content, so only a changed file is read again.
+fn kept_blocks(repo: &Repo, files: &[Source]) -> Result<Vec<Vec<(u64, usize)>>> {
+    let cache = repo.home.join("refactor-blocks");
+    let text = fs::read(&cache).unwrap_or_default();
+    // For each file: its blob, how many blocks, and for each the hash and the line.
+    let mut kept: HashMap<&[u8], &[u8]> = HashMap::new();
+    let mut rest = text.as_slice();
+    while rest.len() >= 44 {
+        let count = u32::from_le_bytes(rest[40..44].try_into().unwrap_or_default()) as usize;
+        let Some(blocks) = rest.get(44..44 + count * 12) else { break };
+        kept.insert(&rest[..40], blocks);
+        rest = &rest[44 + count * 12..];
+    }
+    let new: Vec<Source> = files.iter().filter(|each| !kept.contains_key(each.blob.as_bytes())).map(|each| Source { name: each.name.clone(), blob: each.blob.clone(), lines: each.lines }).collect();
+    let read: HashMap<&str, Vec<(u64, usize)>> = new.iter().zip(contents(repo, &new)?).map(|(file, content)| (file.blob.as_str(), blocks(&content))).collect();
+    let found: Vec<Vec<(u64, usize)>> = files
+        .iter()
+        .map(|file| match kept.get(file.blob.as_bytes()) {
+            Some(blocks) => blocks.chunks_exact(12).map(|each| (u64::from_le_bytes(each[..8].try_into().unwrap_or_default()), u32::from_le_bytes(each[8..].try_into().unwrap_or_default()) as usize)).collect(),
+            None => read.get(file.blob.as_str()).cloned().unwrap_or_default(),
+        })
+        .collect();
+    if !new.is_empty() {
+        let mut out = Vec::new();
+        for (file, blocks) in files.iter().zip(&found).filter(|(file, _)| file.blob.len() == 40) {
+            out.extend_from_slice(file.blob.as_bytes());
+            out.extend_from_slice(&(blocks.len() as u32).to_le_bytes());
+            for (hash, line) in blocks {
+                out.extend_from_slice(&hash.to_le_bytes());
+                out.extend_from_slice(&(*line as u32).to_le_bytes());
+            }
+        }
+        // Whole or not at all: others read it meanwhile.
+        let next = repo.home.join(format!("refactor-blocks-{}", repo.caller.pid));
+        fs::write(&next, out)?;
+        fs::rename(&next, &cache)?;
+    }
+    Ok(found)
+}
+
+/// The blocks of these files that are there more than once, here or `elsewhere`: how many, and two places of each.
+fn twice(elsewhere: &HashMap<u64, (&str, usize)>, files: &[(String, String)]) -> (usize, Vec<(u64, String, String)>) {
+    let mut at: HashMap<u64, Vec<(&str, usize)>> = HashMap::new();
+    for (name, content) in files {
+        for (hash, line) in blocks(content) {
+            at.entry(hash).or_default().push((name, line));
+        }
+    }
+    let mut count = 0;
+    let mut found = Vec::new();
+    for (hash, places) in at {
+        if let Some(second) = elsewhere.get(&hash).or_else(|| places.get(1)) {
+            count += places.len();
+            found.push((places[0], hash, *second));
+        }
+    }
+    found.sort();
+    (count, found.into_iter().map(|((name, line), hash, (other, at))| (hash, format!("{name}:{line}"), format!("{other}:{at}"))).collect())
+}
+
 fn numbers(repo: &Repo, files: &[Source], limit: u64) -> Result<Value> {
     let (markers, swallowed) = debt()?;
     let (mut left, mut caught, mut copies) = (0, 0, 0);
@@ -143,12 +300,7 @@ fn numbers(repo: &Repo, files: &[Source], limit: u64) -> Result<Value> {
     for content in contents(repo, files)? {
         left += markers.find_iter(&content).count();
         caught += swallowed.find_iter(&content).count();
-        let lines: Vec<&str> = content.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
-        for block in lines.windows(6) {
-            if block.iter().map(|line| line.len()).sum::<usize>() >= 80 && !seen.insert(sha1(block.join("\n").as_bytes())) {
-                copies += 1;
-            }
-        }
+        copies += blocks(&content).into_iter().filter(|block| !seen.insert(block.0)).count();
     }
     Ok(json!({"files": files.len(), "lines": files.iter().map(|each| each.lines).sum::<u64>(), "over": files.iter().filter(|each| each.lines > limit).count(),
         "markers": left, "swallowed": caught, "copies": copies}))
@@ -166,9 +318,11 @@ fn said_numbers(numbers: &Value, limit: u64) -> String {
 fn speed(repo: &Repo, command: &str, cwd: &Path) -> Result<f64> {
     let logs = repo.home.join("logs");
     fs::create_dir_all(&logs)?;
+    // Several workers measure at once.
+    let log = logs.join(format!("refactor-speed-{}", repo.caller.pid));
     let mut best = f64::MAX;
     for _ in 0..2 {
-        let (code, output, seconds) = crate::checks::run(repo.caller, command, cwd, repo.config().timeout_minutes as f64, &logs.join("refactor-speed"), "refactor", None)?;
+        let (code, output, seconds) = crate::checks::run(repo.caller, command, cwd, repo.config().timeout_minutes as f64, &log, format!("refactor-{}", repo.caller.pid), None)?;
         if code != 0 {
             return stop(format!("The speed command fails: {command}\n{}", short(&output, 600)));
         }
@@ -179,6 +333,17 @@ fn speed(repo: &Repo, command: &str, cwd: &Path) -> Result<f64> {
 
 fn slower(now: f64, then: f64) -> bool {
     now > then * NOISE.0 + NOISE.1
+}
+
+/// The speed of the commit the refactor began at, measured now, in a copy of its own. Fails where the command needs
+/// what only the checkout has.
+fn base_speed(repo: &Repo, base: &str, command: &str) -> Result<f64> {
+    let copy = repo.slots.join("refactor-base");
+    let at = copy.to_string_lossy().into_owned();
+    git(repo.caller, &["worktree", "add", "-q", "--detach", &at, base], &repo.home)?;
+    let seconds = speed(repo, command, &copy);
+    git_fine(repo.caller, &["worktree", "remove", "--force", &at], &repo.home)?;
+    seconds
 }
 
 /// `add ... --as refactor`: no task yet, the program makes them.
@@ -255,50 +420,63 @@ fn chunks(repo: &Repo, files: Vec<Source>, open: &HashSet<String>) -> Result<Vec
     Ok(found)
 }
 
-/// The next wave, once the last one is done, or the end.
-pub fn advance(repo: &Repo, book: &mut Value) -> Result<()> {
-    let Some(refactor) = running(book).cloned() else { return Ok(()) };
-    let waits = book.list("tasks").iter().any(|task| task.is("scope") && !finished(task));
-    if refactor["speed"].is_null() || waits {
+/// The next wave, once the last one is done, or the end. The list is not held while this measures.
+pub fn advance(repo: &Repo) -> Result<()> {
+    let due = |book: &Value| running(book).is_some_and(|refactor| !refactor["speed"].is_null()) && !book.list("tasks").iter().any(|task| task.is("scope") && !finished(task) || task.is("slow") && !finished(task));
+    if repo.worker_slot().is_some() || !due(&repo.read()?) {
         return Ok(());
     }
+    // One screen plans at a time, and the next one finds it done.
+    let Ok(_held) = repo.lock("refactor", "planned by another", None) else { return Ok(()) };
+    let book = repo.read()?;
+    if !due(&book) {
+        return Ok(());
+    }
+    let Some(refactor) = running(&book).cloned() else { return Ok(()) };
     let files = inside(&refactor, sources(repo)?);
     let limit = refactor.int("limit") as u64;
-    let marks = marks(book);
+    let marks = marks(&book);
     let open: HashSet<String> = files.iter().filter(|each| each.lines > limit || !marks.contains(&(each.name.as_str(), each.blob.as_str()))).map(|each| each.name.clone()).collect();
     let wave = refactor.int("wave") + 1;
     if open.is_empty() {
         let now = numbers(repo, &files, limit)?;
         let command = refactor.str("speed");
-        let mut seconds = 0.0;
+        let (mut seconds, mut worse) = (0.0, false);
         if command != "none" {
             seconds = speed(repo, command, &repo.checkout().unwrap_or_else(|| repo.here.clone()))?;
+            let first = refactor.num("first_seconds");
+            // The computer may be busier than at the start: then the start is measured again, now.
+            worse = slower(seconds, first) && slower(seconds, base_speed(repo, refactor.str("base"), command).map_or(first, |then| then.max(first)));
         }
-        book["refactor"]["now"] = now;
-        book["refactor"]["seconds"] = seconds.into();
-        if command != "none" && slower(seconds, refactor.num("first_seconds")) && !refactor.is("slow_task") {
-            book["refactor"]["slow_task"] = true.into();
-            new_task(book, "Refactor: the program got slower than at the start. Find why and fix it", "", false, json!({"kind": "refactor", "scope": [], "wave": wave}));
-            book["refactor"]["wave"] = wave.into();
-            book["refactor"]["waves"] = wave.into();
-        } else {
-            book["refactor"]["closed"] = true.into();
-        }
-        return Ok(());
+        return repo.change(|book| {
+            book["refactor"]["now"] = now;
+            book["refactor"]["seconds"] = seconds.into();
+            if worse && !book["refactor"].is("slow_task") {
+                book["refactor"]["slow_task"] = true.into();
+                new_task(book, "Refactor: the program got slower than at the start. Find why and fix it", "", false, json!({"kind": "refactor", "scope": [], "slow": true, "wave": wave}));
+                book["refactor"]["wave"] = wave.into();
+                book["refactor"]["waves"] = wave.into();
+            } else {
+                book["refactor"]["closed"] = true.into();
+            }
+            Ok(())
+        });
     }
     let chunks = chunks(repo, files, &open)?;
-    for chunk in chunks.iter().take(WAVE) {
-        let lines: u64 = chunk.iter().map(|each| each.lines).sum();
-        let first = &chunk[0].name;
-        let place = first.rsplit_once('/').map_or(first.as_str(), |(folder, _)| folder);
-        let many = if chunk.len() == 1 { "file" } else { "files" };
-        let words = format!("Refactor, wave {wave}: {place} ({} {many}, {} lines)", chunk.len(), thousands(lines));
-        let scope: Vec<&str> = chunk.iter().map(|each| each.name.as_str()).collect();
-        new_task(book, &words, "", false, json!({"kind": "refactor", "scope": scope, "wave": wave}));
-    }
-    book["refactor"]["wave"] = wave.into();
-    book["refactor"]["waves"] = (wave - 1 + chunks.len().div_ceil(WAVE) as i64).into();
-    Ok(())
+    repo.change(|book| {
+        for chunk in chunks.iter().take(WAVE) {
+            let lines: u64 = chunk.iter().map(|each| each.lines).sum();
+            let first = &chunk[0].name;
+            let place = first.rsplit_once('/').map_or(first.as_str(), |(folder, _)| folder);
+            let many = if chunk.len() == 1 { "file" } else { "files" };
+            let words = format!("Refactor, wave {wave}: {place} ({} {many}, {} lines)", chunk.len(), thousands(lines));
+            let scope: Vec<&str> = chunk.iter().map(|each| each.name.as_str()).collect();
+            new_task(book, &words, "", false, json!({"kind": "refactor", "scope": scope, "wave": wave}));
+        }
+        book["refactor"]["wave"] = wave.into();
+        book["refactor"]["waves"] = (wave - 1 + chunks.len().div_ceil(WAVE) as i64).into();
+        Ok(())
+    })
 }
 
 fn thrown_away(repo: &Repo) -> bool {
@@ -470,17 +648,21 @@ fn unread(notes: &str, name: &str, lines: u64) -> Option<String> {
 
 /// `done` of such a task: refused while lines are unread or something got worse. The worker writes nothing.
 pub fn done(repo: &Repo, task: &mut Value, path: &Path) -> Result<()> {
-    if !task.is("scope") {
+    let caller = repo.caller;
+    let base = git(caller, &["merge-base", &repo.main, "HEAD"], path)?;
+    let long = too_long(caller, path, &repo.main, &base)?;
+    if !long.is_empty() {
+        return stop(format!("Not done yet:\n  {}", long.join("\n  ")));
+    }
+    if task.str("kind") != "refactor" {
         return Ok(());
     }
-    let caller = repo.caller;
     let book = repo.read()?;
     let Some(refactor) = book.get("refactor").filter(|it| it.is_object()) else { return Ok(()) };
     let limit = refactor.int("limit") as u64;
-    let base = git(caller, &["merge-base", &repo.main, "HEAD"], path)?;
     let old: HashMap<String, Source> = sources(repo)?.into_iter().map(|each| (each.name.clone(), each)).collect();
-    let mut changed: Vec<String> = crate::repo::names(caller, &["diff", "--name-only", &base], path)?;
-    changed.extend(crate::repo::names(caller, &["ls-files", "--others", "--exclude-standard"], path)?);
+    let mut changed: Vec<String> = names(caller, &["diff", "--name-only", &base], path)?;
+    changed.extend(names(caller, &["ls-files", "--others", "--exclude-standard"], path)?);
     changed.retain(|name| name != PLAN && name != DATA);
     let scope: Vec<String> = task.strs("scope").iter().map(|name| name.to_string()).collect();
     let now = |name: &str| fs::read_to_string(path.join(name)).ok();
@@ -493,7 +675,7 @@ pub fn done(repo: &Repo, task: &mut Value, path: &Path) -> Result<()> {
     if !task.is("audited") {
         let unread: Vec<String> = scope.iter().filter_map(|name| missing(name)).collect();
         if !unread.is_empty() {
-            return stop(format!("Not done: you have not read these lines. Read them (agent read FILE FROM TO), fix what you find, then `done` again:\n{}", unread.iter().take(20).cloned().collect::<Vec<_>>().join("\n")));
+            return stop(format!("Not done: nobody read these lines. Send a scout for them in your copy, fix what it reports, then `done` again:\n{}", unread.iter().take(20).cloned().collect::<Vec<_>>().join("\n")));
         }
     }
     let (markers, swallowed) = debt()?;
@@ -521,11 +703,40 @@ pub fn done(repo: &Repo, task: &mut Value, path: &Path) -> Result<()> {
     if after > before {
         wrong.push(format!("  panics or swallowed errors: {before} before, {after} now. Pass the errors on"));
     }
+    if !changed.is_empty() {
+        let skip = not_source()?;
+        let (mine, rest): (Vec<&Source>, Vec<&Source>) = old.values().partition(|each| files.iter().any(|name| **name == each.name));
+        let mine: Vec<Source> = mine.into_iter().map(|each| Source { name: each.name.clone(), blob: each.blob.clone(), lines: each.lines }).collect();
+        let mut rest: Vec<Source> = rest.into_iter().map(|each| Source { name: each.name.clone(), blob: each.blob.clone(), lines: each.lines }).collect();
+        rest.sort_by(|one, other| one.name.cmp(&other.name));
+        let was: Vec<(String, String)> = mine.iter().map(|each| each.name.clone()).zip(contents(repo, &mine)?).collect();
+        let is: Vec<(String, String)> = files.iter().filter(|name| !skip.is_match(name)).filter_map(|name| Some((name.to_string(), now(name)?))).collect();
+        let wanted: HashSet<u64> = was.iter().chain(&is).flat_map(|each| blocks(&each.1)).map(|block| block.0).collect();
+        let mut elsewhere: HashMap<u64, (&str, usize)> = HashMap::new();
+        for (file, blocks) in rest.iter().zip(kept_blocks(repo, &rest)?) {
+            for (hash, line) in blocks.into_iter().filter(|block| wanted.contains(&block.0)) {
+                elsewhere.entry(hash).or_insert((&file.name, line));
+            }
+        }
+        let ((before, there), (after, found)) = (twice(&elsewhere, &was), twice(&elsewhere, &is));
+        if after > before {
+            wrong.push(format!("  repeated blocks: {before} before, {after} now. Share what is double:"));
+            let there: HashSet<u64> = there.iter().map(|each| each.0).collect();
+            let mut pairs = HashSet::new();
+            let new = found.iter().filter(|each| !there.contains(&each.0)).filter(|(_, one, other)| pairs.insert((one.rsplit_once(':').map(|it| it.0), other.rsplit_once(':').map(|it| it.0))));
+            wrong.extend(new.take(5).map(|(_, one, other)| format!("    {one} and {other}")));
+        }
+    }
     let command = refactor.str("speed");
     if wrong.is_empty() && !matches!(command, "" | "none") && !changed.is_empty() {
         let seconds = speed(repo, command, path)?;
-        if slower(seconds, refactor.num("first_seconds")) {
-            wrong.push(format!("  slower: {:.2}s at the start, {seconds:.2}s now ({command})", refactor.num("first_seconds")));
+        let first = refactor.num("first_seconds");
+        if slower(seconds, first) {
+            // Others may build right now, which the first run did not share the computer with: main, measured now, says.
+            let main = repo.checkout().and_then(|folder| speed(repo, command, &folder).ok()).map_or(first, |main| main.max(first));
+            if slower(seconds, main) {
+                wrong.push(format!("  slower: main takes {main:.2}s now, yours {seconds:.2}s ({command})"));
+            }
         }
     }
     if !wrong.is_empty() {
@@ -560,17 +771,13 @@ pub fn brief(book: &Value, task: &Value, key: &str) -> Vec<String> {
     let mut lines = Vec::new();
     let scope = task.strs("scope");
     if !scope.is_empty() {
-        lines.push(format!("\nYOUR FILES. Read every line of each (agent read FILE, or your read tool). The program notes it; you write nothing down.\n  {}", scope.join("\n  ")));
+        lines.push(format!("\nYOUR FILES. A scout (`Explore`, `explorer`) reads every line of them in your copy and reports each fault as FILE:LINE; read yourself only what you change.\n  {}", scope.join("\n  ")));
     }
     lines.push(format!(
-        "Fix what is wrong there: split a file over {} lines by what each part owns, share what is double, remove dead code and old ways, pass errors on instead of panics or silence, leave no TODO. It behaves the same and is no slower. On a path run very often, add a test that counts allocations.\nCommit each step that works. Then: agent task done {key} \"done\"",
+        "Fix: files over {} lines (split by what each part owns), doubles, dead code and old ways, panics and silent errors, TODOs. A hot path gets an allocation-count test. An error that reaches the log says what failed and with what.\nCommit each step that works. Then: agent task done {key} \"done\"",
         refactor.int("limit")
     ));
     lines
-}
-
-pub fn evidence(task: &Value) -> Option<String> {
-    task.is("scope").then(|| "REFACTOR: read only the diff. The program checked the rest. Say yes or no.".into())
 }
 
 fn scrub(words: &str) -> String {
