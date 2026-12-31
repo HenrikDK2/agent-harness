@@ -3,10 +3,11 @@
 //! `agent task` printed the start after failures. The session's file is read only when one of the strongest is asked for.
 
 use super::home;
+use super::tools::LOOK;
 use crate::json::{self, Value};
 use agent_base::models::{dearest, latest, sizes, DEAREST};
 use memchr::memmem;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub(super) const TOOLS: [&str; 4] = ["delegate_task", "t3_thread_launch", "create_threads", "t3_thread_configure"];
 
@@ -98,7 +99,7 @@ impl Call<'_> {
             let Some(said) = json::parse(line) else { continue };
             let turn = if self.app == "codex" { codex_turn(&said) } else { claude_turn(&said) };
             if let Some(words) = turn {
-                return words.is_some_and(|words| word(&unpasted(&words.to_lowercase()), family));
+                return words.is_some_and(|words| yes(&unpasted(&words.to_lowercase()), family));
             }
         }
         false
@@ -129,20 +130,29 @@ impl Call<'_> {
         self.printed(message) || self.named(model)
     }
 
-    /// The middle model to take instead, as T3 Code and Codex name it.
-    fn middle(&self, model: &str, instance: &str) -> Option<String> {
+    /// The model to take instead, the middle or the small one, as T3 Code and Codex name it.
+    fn size(&self, model: &str, instance: &str, small: bool) -> Option<String> {
         let provider = Some(provider(model)).filter(|name| !name.is_empty()).unwrap_or_else(|| self.mine());
         let codex = std::env::var_os("CODEX_HOME").filter(|folder| !folder.is_empty()).map_or_else(|| home().join(".codex"), PathBuf::from);
-        latest(&home(), &codex, sizes(provider).0, instance)
+        let family = if small { sizes(provider).1 } else { sizes(provider).0 };
+        latest(&home(), &codex, family, instance)
     }
 
     fn instead(&self, model: &str) -> String {
         let provider = Some(provider(model)).filter(|name| !name.is_empty()).unwrap_or_else(|| self.mine());
-        self.middle(model, "").unwrap_or_else(|| sizes(provider).0.into())
+        self.size(model, "", false).unwrap_or_else(|| sizes(provider).0.into())
     }
 
     fn deny(&self, model: &str, more: &str) -> Option<Verdict> {
         Some(Verdict::Deny(format!("Not started: use model {}, effort medium{more}.", self.instead(model))))
+    }
+
+    /// Whether the definition of this type of Claude's names a model: the project's definition goes before the user's.
+    fn own_model(&self, kind: &str) -> bool {
+        let cwd = text(self.given, "cwd").map(PathBuf::from).unwrap_or_default();
+        let home = home();
+        let places = cwd.ancestors().chain([home.as_path()]).map(|folder| folder.join(".claude/agents"));
+        !kind.is_empty() && places.into_iter().find_map(|folder| defined(&folder, kind, 3)).unwrap_or(false)
     }
 
     /// A helper of the app's own, of Claude or Codex.
@@ -156,19 +166,28 @@ impl Call<'_> {
         if !dearest(&model) || self.may(&model, message) {
             return None;
         }
+        let kind = text(what, if tool == "spawn_agent" { "agent_type" } else { "subagent_type" }).unwrap_or_default();
+        // A type that names its own model runs on that. A plugin's is not looked for.
+        if !fork && asked.is_none() && tool != "spawn_agent" && (kind.contains(':') || self.own_model(kind)) {
+            return None;
+        }
+        // Looking something up stays cheap.
+        let look = asked.is_none() && if tool == "spawn_agent" { kind == "explorer" } else { LOOK.contains(&kind.as_bytes()) };
+        let effort = Value::text(if look { "low" } else { "medium" });
         let mut new = what.clone();
         if tool == "spawn_agent" {
-            match self.middle(&model, "codex") {
+            match self.size(&model, "codex", look) {
                 Some(middle) if !fork => new.set("model", Value::text(middle)),
+                None if look && !fork => return Some(Verdict::Deny(format!("Not started: use model {}, effort low.", sizes("Codex").1))),
                 _ => return self.deny(&model, ", fork_turns \"none\""),
             }
-            new.set("reasoning_effort", Value::text("medium"));
+            new.set("reasoning_effort", effort);
         } else {
             if fork {
                 return self.deny("sonnet", ", in a new helper, not a fork");
             }
-            new.set("model", Value::text("sonnet"));
-            new.set("effort", Value::text("medium"));
+            new.set("model", Value::text(if look { "haiku" } else { "sonnet" }));
+            new.set("effort", effort);
         }
         Some(Verdict::Swap(new))
     }
@@ -187,7 +206,7 @@ impl Call<'_> {
         if !dearest(&model) || review && !theirs.is_empty() && theirs != self.mine() || self.may(&model, message) {
             return None;
         }
-        let Some(middle) = self.middle(&model, text(chosen, instance).unwrap_or_default()) else { return Some(Err(model)) };
+        let Some(middle) = self.size(&model, text(chosen, instance).unwrap_or_default(), false) else { return Some(Err(model)) };
         let effort = match provider(&middle) {
             "Codex" => "reasoningEffort",
             "Google" => "thought_level",
@@ -318,8 +337,41 @@ fn unpasted(words: &str) -> String {
     own
 }
 
-fn word(words: &str, name: &str) -> bool {
-    words.match_indices(name).any(|(at, _)| !words[..at].ends_with(char::is_alphanumeric) && !words[at + name.len()..].starts_with(char::is_alphanumeric))
+/// The definition of this type under this folder: whether it names a model of its own, nothing where it is not there.
+fn defined(folder: &Path, kind: &str, deeper: u8) -> Option<bool> {
+    std::fs::read_dir(folder).ok()?.flatten().find_map(|each| {
+        let file = each.path();
+        if file.is_dir() {
+            return defined(&file, kind, deeper.checked_sub(1)?);
+        }
+        let text = std::fs::read_to_string(&file).ok()?;
+        let head = text.strip_prefix("---")?.split("\n---").next()?;
+        let field = |name: &str| head.lines().find_map(|line| Some(line.strip_prefix(name)?.strip_prefix(':')?.trim().trim_matches(['\'', '"'])));
+        (field("name")? == kind).then(|| field("model").is_some_and(|model| !model.is_empty() && model != "inherit"))
+    })
+}
+
+/// Whether these words name the model, and at no place after a no in the same sentence.
+fn yes(words: &str, name: &str) -> bool {
+    let words = words.replace('’', "'");
+    let mut named = false;
+    for line in words.lines() {
+        // A full stop ends a sentence only before a space: "opus-5.1" is one word.
+        for sentence in line.split(['!', '?', ';']).flat_map(|part| part.split(". ")) {
+            for (at, _) in sentence.match_indices(name) {
+                if sentence[..at].ends_with(char::is_alphanumeric) || sentence[at + name.len()..].starts_with(char::is_alphanumeric) {
+                    continue;
+                }
+                let before = &sentence[..at];
+                let mut all = before.split(|c: char| !c.is_alphanumeric() && c != '\'');
+                if before.contains("stop using") || all.any(|word| matches!(word, "not" | "never" | "no" | "dont") || word.ends_with("n't")) {
+                    return false;
+                }
+                named = true;
+            }
+        }
+    }
+    named
 }
 
 /// What is to happen with this call instead, or nothing.

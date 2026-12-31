@@ -34,7 +34,7 @@ class Models(unittest.TestCase):
         self.home = Path(tmp.name)
         self.env = {**os.environ, "HOME": str(self.home), "XDG_CACHE_HOME": str(self.home / "cache"), "CODEX_HOME": str(self.home / ".codex")}
         self.env.pop("CLAUDE_PROJECT_DIR", None)
-        for name, slugs in (("claudeAgent", [OPUS, "claude-sonnet-8", SONNET, "claude-haiku-9"]), ("codex", [ASTRA, "gpt-9-terra", TERRA])):
+        for name, slugs in (("claudeAgent", [OPUS, "claude-sonnet-8", SONNET, "claude-haiku-9"]), ("codex", [ASTRA, "gpt-9-terra", TERRA, "gpt-9-luna"])):
             self.write(f".t3/caches/{name}.json", json.dumps({"models": [{"slug": slug} for slug in slugs]}, indent=2))
 
     def write(self, name, text):
@@ -113,6 +113,32 @@ class Models(unittest.TestCase):
         call = {"type": "assistant", "message": {"model": SONNET, "content": [{"type": "tool_use", "input": {"model": "opus"}}]}}
         self.passes(self.agent([user("x"), call], None))
         self.refused(self.guard("Agent", {"prompt": "p", "subagent_type": "fork"}, [said(OPUS)]), "sonnet")
+
+    def test_a_helper_is_never_made_more_expensive(self):
+        start = lambda kind, **given: self.guard("Agent", {"prompt": "p", "subagent_type": kind, **given}, [said(OPUS)])
+        for kind in ("Explore", "Plan", "claude-code-guide", "web-fetch"):
+            now = self.swapped(start(kind))
+            self.assertEqual((now["model"], now["effort"]), ("haiku", "low"), kind)
+        now = self.swapped(self.guard("spawn_agent", {"message": "m", "agent_type": "explorer", "fork_turns": "none"},
+                                      [{"type": "turn_context", "payload": {"model": ASTRA}}], turn_id="t"))
+        self.assertEqual(now["reasoning_effort"], "low")
+        # One whose own definition names a model keeps it, wherever the definition lies and whatever its file is called.
+        self.write(".claude/agents/a.md", "---\nname: tidy\nmodel: haiku\n---\nTidy.\n")
+        self.write("app/.claude/agents/more/b.md", "---\nname: Explore\nmodel: sonnet\n---\nLook.\n")
+        self.write("app/.claude/agents/c.md", "---\nname: heir\nmodel: inherit\n---\nx\n")
+        self.passes(start("tidy"))
+        self.passes(self.guard("Agent", {"prompt": "p", "subagent_type": "Explore"}, [said(OPUS)], cwd=str(self.home / "app")))
+        self.assertEqual(self.swapped(self.guard("Agent", {"prompt": "p", "subagent_type": "heir"}, [said(OPUS)], cwd=str(self.home / "app")))["model"], "sonnet")
+        self.passes(start("someplugin:helper"))  # A plugin's definition is not looked for, so it may name one.
+
+    def test_a_no_before_the_name_is_no_yes(self):
+        for words in ("I want you to stop using opus for everything.", "Don't use Opus.", "don’t use opus", "Never take opus for this",
+                      "no opus please", "This is not a job for claude-opus-9.1", "Use opus. Or rather, do not use opus!"):
+            with self.subTest(words=words):
+                self.assertEqual(self.swapped(self.agent([user(words)]))["model"], "sonnet")
+        for words in ("Not this one. Use opus for the walls", "No!\nuse opus", "use opus, not sonnet", "Use opus for the notes"):
+            with self.subTest(words=words):
+                self.passes(self.agent([user(words)]))
 
     def test_a_review_of_another_providers_work(self):
         task = lambda role, instance, model: {"task": "Look", "role": role, "target": {"providerInstanceId": instance, "model": model}}
