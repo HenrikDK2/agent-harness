@@ -1,5 +1,5 @@
 # One crate for one job, and each uses only those below it:
-#   layout and base < lookup < client < walls < tasks < agent (the program: command line and daemon)
+#   layout and base < lookup < client < walls < tasks < agent (the program: command line and daemon); web stands alone, compare on base and web
 # A change builds its own crate and what stands on it.
 [workspace]
 members = ["crates/*"]
@@ -13,6 +13,8 @@ agent-client = { path = "crates/client" }
 agent-walls = { path = "crates/walls" }
 agent-tasks = { path = "crates/tasks" }
 agent-layout = { path = "crates/layout" }
+agent-compare = { path = "crates/compare" }
+agent-web = { path = "crates/web" }
 libc = "0.2"
 ignore = "0.4"
 memchr = "2"
@@ -22,9 +24,14 @@ regex-syntax = "0.8"
 serde = "1"
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 sha1_smol = "1"
-# Pictures of screens are read and marked: `agent layout`.
+# Pictures are read and marked: `agent layout` and `agent compare`.
 png = "0.18"
-# Only to fetch the photo of a task: TLS compiled in, so that no program has to be installed.
+zune-jpeg = "0.5.19"
+image-webp = "0.2.5"
+# Only `agent compare`: the head it looks for is packed, and the network that finds it multiplies matrices.
+miniz_oxide = "0.8"
+matrixmultiply = "0.3.11"
+# Only to fetch things from the web: TLS compiled in, so that no program has to be installed.
 ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 ring = "0.17"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
@@ -47,6 +54,24 @@ opt-level = 3
 opt-level = 3
 # Every pixel of a screen is looked at.
 [profile.release.package.agent-layout]
+opt-level = 3
+[profile.release.package.agent-compare]
+opt-level = 3
+[profile.release.package.png]
+opt-level = 3
+[profile.release.package.zune-jpeg]
+opt-level = 3
+[profile.release.package.matrixmultiply]
+opt-level = 3
+[profile.release.package.zune-core]
+opt-level = 3
+[profile.release.package.image-webp]
+opt-level = 3
+[profile.release.package.fdeflate]
+opt-level = 3
+[profile.release.package.miniz_oxide]
+opt-level = 3
+[profile.release.package.flate2]
 opt-level = 3
 
 # The list is parsed at every task command.
@@ -71,3 +96,5 @@ panic = "abort"
 opt-level = 2
 [profile.quick.package.agent-layout]
 opt-level = 2
+[profile.quick.package.agent-compare]
+opt-level = 3

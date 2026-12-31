@@ -1,0 +1,22 @@
+[package]
+name = "agent-compare"
+version = "1.0.0"
+edition = "2021"
+publish = false
+
+# `agent compare`: our picture against the one it has to match. It runs in the caller's process, fetches the face detector once, and sends no
+# picture anywhere.
+[dependencies]
+agent-base.workspace = true
+agent-web.workspace = true
+matrixmultiply.workspace = true
+miniz_oxide.workspace = true
+libc.workspace = true
+png.workspace = true
+zune-jpeg.workspace = true
+image-webp.workspace = true
+sha1_smol.workspace = true
+
+[features]
+# Only the build that the tests run: where the face detector is fetched from, and how long a view may take.
+for-tests = []

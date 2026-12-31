@@ -79,6 +79,8 @@ pub fn command(args: &[Vec<u8>]) -> i32 {
         b"__disk" => task::Caller::own().map_or(0, |caller| task::copies::disk::run(&caller)),
         b"__watch" => task::Caller::own().map_or(0, |caller| if task::stuck::look(&caller) { 3 } else { 0 }),
         b"harness" => harness::run(args),
+        // Pictures are the caller's own, and take memory a daemon should not keep.
+        b"compare" => agent_compare::run(&args[1..]),
         b"layout" => agent_layout::command(&args[1..].iter().map(|arg| String::from_utf8_lossy(arg).into_owned()).collect::<Vec<_>>()),
         b"-h" | b"--help" | b"help" => {
             usage(false);

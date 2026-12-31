@@ -1,0 +1,11 @@
+[package]
+name = "agent-web"
+version = "1.0.0"
+edition = "2021"
+publish = false
+
+# Getting things from the web: the photo of a task, and what `agent compare` measures with.
+[dependencies]
+ring.workspace = true
+rustls.workspace = true
+ureq.workspace = true

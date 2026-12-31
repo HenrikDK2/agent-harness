@@ -7,6 +7,7 @@ publish = false
 [dependencies]
 agent-base.workspace = true
 agent-client.workspace = true
+agent-compare.workspace = true
 agent-layout.workspace = true
 agent-lookup.workspace = true
 agent-walls.workspace = true
@@ -15,4 +16,4 @@ libc.workspace = true
 regex.workspace = true
 
 [features]
-for-tests = ["agent-tasks/for-tests", "agent-base/for-tests"]
+for-tests = ["agent-tasks/for-tests", "agent-base/for-tests", "agent-compare/for-tests"]

@@ -20,6 +20,7 @@ pub const USAGE: &str = "usage: agent CMD ...
   harness guard
   harness check [DIR]
   harness doctor
+  compare THEIRS OURS  see where our picture differs from the one to match (compare --help)
   layout PICTURE...    alignment and spacing faults of a screen, measured and marked";
 
 /// The variables of the caller that a lookup depends on.
