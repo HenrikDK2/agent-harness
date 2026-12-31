@@ -81,6 +81,10 @@ pub fn landed(task: &mut Value) -> bool {
     let (keep, question) = (task["keep"].take(), task["trade"].take());
     let fixed = crate::faults::numbers(task.list("split"));
     go_on(task, "A part landed. Now what is left.".into());
+    // What landed is proven, so the judge's noes before it no longer count towards stopping the task.
+    if let Some(last) = task.list_mut("tries").last_mut() {
+        last["landed"] = true.into();
+    }
     if !fixed.is_empty() {
         task.list_mut("fixed").extend(fixed);
         task["split"] = Value::Null;
@@ -121,7 +125,12 @@ pub fn ask(task: &mut Value, question: &str) {
 pub fn start(task: &Value) -> Vec<String> {
     if task.is("fixed") {
         let fixed: Vec<String> = task.list("fixed").iter().map(Value::to_string).collect();
-        return vec![format!("Faults {} of this task are on main. Left is only what the judge listed below; commit each under its number.", fixed.join(", "))];
+        let mut lines = vec![format!("Faults {} of this task are on main. Left is only what the judge listed below; commit each under its number.", fixed.join(", "))];
+        if task.is("stayed") {
+            let each = |at: usize| task["stayed"][at].as_array().into_iter().flatten().map(|each| each.as_str().map_or_else(|| each.to_string(), String::from)).collect::<Vec<_>>();
+            lines.push(format!("What was made for faults {} so far: git cherry-pick {}", each(0).join(", "), each(1).join(" ")));
+        }
+        return lines;
     }
     if !task.is("gains") {
         return Vec::new();

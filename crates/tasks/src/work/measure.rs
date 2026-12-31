@@ -225,15 +225,20 @@ fn one(repo: &Repo, task: &Value) -> Result<()> {
     });
     // Whatever went wrong, it may not stay queued for ever.
     let measured = match measured {
+        // Told to end: the next run measures it.
+        Err(ended @ (Error::Stopped(_) | Error::Exit(_))) => return Err(ended),
         Err(Error::Stop(why)) => Err(why),
-        other => other?,
+        Err(Error::Fault(why)) => Err(format!("The program could not measure it: {why}")),
+        Err(Error::Later(later)) => Err(format!("The program could not measure it: {}", later.fault)),
+        Ok(measured) => measured,
     };
     if let Ok(Some(measured)) = &measured {
         // Kept beyond the copies, one line each time, and cleaned up with the other logs.
         let file = repo.home.join("logs").join(format!("{id}-measure.log"));
         let mut lines = fs::read_to_string(&file).unwrap_or_default();
         lines.push_str(&format!("{measured}\n"));
-        fs::write(file, lines)?;
+        // The log is for looking back: without it the work goes on.
+        let _ = fs::write(file, lines);
     }
     repo.change(|book| {
         let own = find(book, id)?;

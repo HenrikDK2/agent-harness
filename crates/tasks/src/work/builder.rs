@@ -97,7 +97,7 @@ pub fn hand_in(repo: &Repo, task: &mut Value, path: &Path, message: &str, left: 
                       "saw": landing::blobs(caller, path, &seen)?, "check_changed": rules,
                       // Where it was handed in from, to see later whether the worker went on there.
                       "copy": [task.text("slot"), tip, super::claim::last_try(task)["at"]], "measure": null, "measure_due": measure,
-                      "split": null, "keep": null, "trade": null});
+                      "split": null, "keep": null, "trade": null, "stayed": null});
         if let Some(first) = first.filter(|_| new) {
             more["first_look"] = first.into();
         }
@@ -782,7 +782,7 @@ fn by_itself(repo: &Repo, key: i64, verdict: Option<Verdict>) -> Result<()> {
             repo::git(caller, &["checkout", "-q", "--detach"], &path)?;
             repo::git(caller, &["branch", "-f", &format!("agent-work/{key}"), task.str("tip")], &repo.home)?;
         }
-        copies::put_back(repo, book, &task, "open", None, json!({"finished": "", "sent": 0, "sent_back": why, "split": null, "keep": null, "trade": null}))?;
+        copies::put_back(repo, book, &task, "open", None, json!({"finished": "", "sent": 0, "sent_back": why, "split": null, "keep": null, "trade": null, "stayed": null}))?;
         if split {
             repo::find_mut(book, key)?["passed"] = false.into();
         }

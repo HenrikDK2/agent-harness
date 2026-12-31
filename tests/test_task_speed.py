@@ -105,6 +105,25 @@ class Speed(TaskCase):
         self.assertIn("The measuring run fails on main: exit 1", self.one()["sent_back"])
         self.assertIn("The measuring run fails on main", self.task("start", "1", who="w2"))
 
+    def waits_for_numbers_again(self):
+        self.book(lambda book: book["tasks"][0].update(state="queued", measure_due=True))
+        self.task("measure")
+        self.assertEqual(("open", False), (self.one()["state"], self.one()["measure_due"]))
+        return self.one()["sent_back"]
+
+    def test_a_gone_branch_goes_back_to_a_worker(self):
+        self.hand_in(self.work())
+        self.git("update-ref", "-d", "refs/heads/agent-work/1")
+        self.assertIn("git rev-parse failed", self.waits_for_numbers_again())
+
+    def test_what_the_computer_refuses_goes_back_too(self):
+        self.hand_in(self.work())
+        # The folder the runs write to cannot be made: that must end somewhere, not be tried for ever.
+        logs = self.repo / ".git" / "agent" / "logs"
+        shutil.rmtree(logs)
+        logs.write_text("")
+        self.assertIn("could not measure it", self.waits_for_numbers_again())
+
     def test_no_agent_waits_for_the_numbers(self):
         gate, go = self.repo.parent / "gate", self.repo.parent / "go"
         slot = self.work(script=f'while [ -e {gate} ] && [ ! -e {go} ]; do sleep 0.05; done\n{MEASURE}')

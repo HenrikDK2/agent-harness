@@ -66,6 +66,45 @@ class Faults(TaskCase):
         self.assertEqual("accepted", self.settled()["state"])
         self.assertEqual(["good", "good", "good"], self.main())
 
+    def test_a_landed_part_starts_the_count_of_noes_anew(self):
+        self.add()
+        slot = self.begin(1, "w1")
+        for number in (1, 2, 3):
+            self.commit(slot, f"fault {number}: it is bad", shows(f"f{number}"), **{f"f{number}": "good"})
+        self.hand_in(slot)
+        # Two noes before this one: one more, with nothing landed since, would stop the task.
+        noes = [{"at": 1, "who": "w0", "failed": "the judge said: not yet"} for _ in range(2)]
+        self.book(lambda book: book["tasks"][0]["tries"].__setitem__(slice(0, 0), noes))
+        self.verdict(1, "no", "3: still bad at the edge")
+        self.assertEqual([1, 2], self.settled()["fixed"])
+        slot = self.begin(1, "w2", "--why", "only the third is left")
+        self.commit(slot, "fault 3: at the edge", shows("f3"), f3="good")
+        self.hand_in(slot, "w2")
+        self.verdict(1, "no", "3: normal use: the other edge $ grep -qx better f3", who="k")
+        self.task("start", "1", "--why", "the other edge", who="w3")
+
+    def test_the_next_worker_can_take_over_what_stayed(self):
+        self.add()
+        slot = self.begin(1, "w1")
+        self.commit(slot, "fault 1+2: one cause", shows("f1"), f1="good", f2="good")
+        self.commit(slot, "fault 3: the first line", "grep -qx good lines", lines="good\nbad")
+        # Stands on the commit before: it passes, but cannot land without it.
+        self.commit(slot, "fault 4: the line, further", "grep -qx better lines", lines="better\nbad")
+        made = self.git("log", "--reverse", "--format=%H", "-2", cwd=slot).split()
+        self.hand_in(slot)
+        self.verdict(1, "no", "3: not right")
+        self.assertEqual([1, 2], self.settled()["fixed"])
+        said = self.task("start", "1", who="w2")
+        line = next(line for line in said.splitlines() if "git cherry-pick" in line)
+        self.assertIn("What was made for faults 3, 4 so far", line)
+        picks = line.split("git cherry-pick ")[1].split()
+        self.assertEqual([commit[:12] for commit in made], picks)
+        slot = self.env_cache() / str(self.one()["slot"])
+        self.git("cherry-pick", *picks, cwd=slot)
+        self.assertEqual("better\nbad\n", (slot / "lines").read_text())
+        self.hand_in(slot, "w2")
+        self.assertIn("A judge passed 4 already", self.task("judge", who="k"))
+
     def test_faults_that_cannot_be_separated_land_together(self):
         self.add()
         slot = self.begin(1, "w1")

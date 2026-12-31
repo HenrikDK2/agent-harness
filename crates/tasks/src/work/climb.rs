@@ -64,10 +64,10 @@ fn judged(each: &Value) -> bool {
 }
 
 /// Whether the judge has said no too often since `since`, when the user last spoke or a part it waited for was done. A
-/// stage that passed, and work that was accepted and came back, start the count anew.
+/// stage that passed, a part that landed, and work that was accepted and came back, start the count anew.
 pub(crate) fn refused_out(task: &Value, since: f64) -> bool {
     let tries = task.list("tries").iter().rev();
-    let now = tries.take_while(|each| !each.str("ended").starts_with("All before ") && !each.is("back"));
+    let now = tries.take_while(|each| !each.str("ended").starts_with("All before ") && !each.is("landed") && !each.is("back"));
     now.filter(|each| judged(each) && each.num("at") > since).count() >= NOES
 }
 

@@ -293,15 +293,32 @@ pub fn pick(repo: &Repo, task: &mut Value, path: &Path) -> Result<bool> {
         return Ok(false);
     }
     let branch = format!("agent-work/{}", task.id());
+    stayed(repo, task, &picked, &branch, path)?;
     let whole = unused(caller, &format!("{branch}-try"), path)?;
     git(caller, &["branch", "-m", &branch, &whole], path)?;
     git(caller, &["branch", &branch, &head], path)?;
     task["split"] = picked.into();
     repo.change(|book| {
-        find_mut(book, task.id())?["split"] = task["split"].clone();
+        let own = find_mut(book, task.id())?;
+        for field in ["split", "stayed", "held_back"] {
+            own[field] = task[field].clone();
+        }
         Ok(())
     })?;
     Ok(true)
+}
+
+/// What was made for the faults that do not land, for the next worker to take over, in the order it was made. `held_back`:
+/// those the judge passed, which did not hold without one of the others.
+fn stayed(repo: &Repo, task: &mut Value, picked: &[Value], branch: &str, path: &Path) -> Result<()> {
+    let left: Vec<Value> = task.list("faults").iter().filter(|group| !picked.contains(group)).cloned().collect();
+    let made = git(repo.caller, &["rev-list", "--reverse", "--topo-order", &format!("{}..{branch}", repo.main)], path)?;
+    let of_left = |commit: &str| left.iter().any(|group| group["commits"].as_array().is_some_and(|commits| commits.iter().any(|each| each == commit)));
+    let commits: Vec<&str> = made.lines().filter(|commit| of_left(commit)).map(|commit| &commit[..commit.len().min(12)]).collect();
+    let held_back = numbers(&task.list("split").iter().filter(|group| !picked.contains(group)).cloned().collect::<Vec<_>>());
+    task["stayed"] = if commits.is_empty() { Value::Null } else { json!([numbers(&left), commits]) };
+    task["held_back"] = held_back.into();
+    Ok(())
 }
 
 /// The numbers of the faults in these groups.
@@ -312,7 +329,9 @@ pub fn numbers(groups: &[Value]) -> Vec<Value> {
 /// For the judge: what lands alone.
 pub fn evidence(task: &Value) -> Option<String> {
     let groups: Vec<String> = task.list("faults").iter().map(|group| numbers(std::slice::from_ref(group)).iter().map(Value::to_string).collect::<Vec<_>>().join("+")).collect();
-    (!groups.is_empty()).then(|| format!("  A list of faults, committed as: {}. Each lands by itself unless you name an issue of its number.", groups.join(", ")))
+    let held: Vec<String> = task.list("held_back").iter().filter(|number| !task.list("fixed").contains(number)).map(Value::to_string).collect();
+    let before = if held.is_empty() { String::new() } else { format!("\n  A judge passed {} already; it only waited for a fault it stands on. Look at what changed since.", held.join(", ")) };
+    (!groups.is_empty()).then(|| format!("  A list of faults, committed as: {}. Each lands by itself unless you name an issue of its number.{before}", groups.join(", ")))
 }
 
 #[cfg(test)]
