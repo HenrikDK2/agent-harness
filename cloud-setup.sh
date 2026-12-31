@@ -15,9 +15,29 @@ curl -fsSL -o "$new/$name.sha256" "$from/$name.sha256"
 (cd "$new" && sha256sum -c "$name.sha256" >/dev/null) || { echo "agent-harness: $name is not what was released, so nothing was installed" >&2; exit 1; }
 chmod 755 "$new/$name"
 mv -f "$new/$name" "$bin/agent"
-if [ -d /usr/local/bin ] && [ -w /usr/local/bin ]; then
-  ln -sf "$bin/agent" /usr/local/bin/agent
+# Every shell and every hook must find it: by a link on PATH, else the hooks and rules name the whole path.
+found() { [ "$(command -v agent)" -ef "$bin/agent" ]; }
+link() { [ -d "$1" ] && [ -w "$1" ] && { [ -L "$1/agent" ] || [ ! -e "$1/agent" ]; } && ln -sf "$bin/agent" "$1/agent"; }
+if ! link /usr/local/bin; then
+  set -f
+  old=$IFS IFS=:
+  linked=
+  for folder in $PATH; do
+    case $folder in "$bin" | [!/]*) continue ;; esac
+    if link "$folder"; then linked=1 && break; fi
+  done
+  IFS=$old
+  set +f
+  [ -n "$linked" ] || [ -e /usr/local/bin/agent ] || sudo -n ln -s "$bin/agent" /usr/local/bin/agent 2>/dev/null || :
 fi
-"$bin/agent" harness hooks >/dev/null
-
-echo "agent-harness ready: $(command -v agent || echo "$bin/agent")"
+# This machine is thrown away, so its screen is not the user's: where it cannot wall agents off, the screen alone is no
+# reason to warn. The note silences that one warning. It switches no walls off and loosens nothing in the guard.
+mkdir -p "$HOME/.local/state/agent-harness"
+: >"$HOME/.local/state/agent-harness/throwaway"
+if found; then
+  "$bin/agent" harness hooks >/dev/null
+  echo "agent-harness ready: \`agent\` is on PATH ($(command -v agent))"
+else
+  "$bin/agent" harness hooks here >/dev/null
+  echo "agent-harness ready: \`agent\` is NOT on PATH, so the hooks and rules name $bin/agent"
+fi

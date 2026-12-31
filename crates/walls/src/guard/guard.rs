@@ -24,6 +24,9 @@ use tools::refuse;
 
 const PAUSED: &str = "Paused. End your turn.";
 
+/// The tools with which an app starts a helper of its own, as they stand in the input.
+const HELPERS: [&str; 4] = ["\"Agent\"", "\"Task\"", "\"spawn_agent\"", "\"invoke_subagent\""];
+
 /// The words that make the guard look. Most tool calls have none of them.
 const WORDS: [&str; 18] = ["grep", "egrep", "fgrep", "rg", "ag", "ack", "cat", "head", "tail", "nl", "bat", "batcat", "sed", "gsed", "python", "python3", "git", "rm"];
 
@@ -91,6 +94,7 @@ fn needed(input: &[u8]) -> bool {
     any_paused()
         || WORDS.iter().any(|each| word(each))
         || ["/agent-harness/", "agent task", "\"Edit\"", "\"Write\"", "\"NotebookEdit\"", "\"apply_patch\"", "\"write_file\"", "\"edit_file\""].iter().any(|each| holds(each))
+        || HELPERS.iter().any(|each| holds(each))
         // The build tools: in a project without `agent task` too.
         || ["cargo", "cmake", "meson", "ninja", "make", "zig build", "swift ", "dotnet ", "go ", "pytest", "py.test", "npm ", "pnpm ", "yarn "].iter().any(|each| holds(each))
         || roomed(input)
@@ -179,9 +183,13 @@ fn translate(said: Value) -> Option<Call> {
     let cwd = [what.get("Cwd"), said.get("cwd")].into_iter().flatten().find(|value| value.truthy()).cloned().unwrap_or(Value::text(""));
     let top = said.get("rootConversationId").cloned().unwrap_or(Value::Null);
     let own = said.get("conversationId").cloned().unwrap_or(Value::Null);
+    let mut input = Value::object([("command", field(what, "CommandLine")), ("file_path", field(what, "Path"))]);
+    if let Some(helpers) = what.get("Subagents") {
+        input.set("Subagents", helpers.clone());
+    }
     let mut given = Value::object([
         ("tool_name", name),
-        ("tool_input", Value::object([("command", field(what, "CommandLine")), ("file_path", field(what, "Path"))])),
+        ("tool_input", input),
         ("cwd", cwd),
         ("session_id", top.clone()),
     ]);
@@ -262,7 +270,7 @@ fn judge(raw: &[u8]) -> Option<i32> {
             return Some(deny(app, PAUSED.as_bytes()));
         }
     }
-    if touches(raw) {
+    if touches(raw) || HELPERS.iter().any(|each| memchr::memmem::find(raw, each.as_bytes()).is_some()) {
         if let Some(why) = refuse(&given) {
             return Some(deny(app, &why));
         }

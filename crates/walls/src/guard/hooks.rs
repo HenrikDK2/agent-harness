@@ -75,8 +75,8 @@ fn keep_off_the_screen(file: &Path) -> Done {
     Some(())
 }
 
-fn hook() -> Value {
-    Value::object([("type", Value::text("command")), ("command", Value::text(GUARD)), ("timeout", Value::Int("10".into()))])
+fn hook(line: &str) -> Value {
+    Value::object([("type", Value::text("command")), ("command", Value::text(line)), ("timeout", Value::Int("10".into()))])
 }
 
 /// The hooks of one group, where it is a group.
@@ -106,8 +106,9 @@ pub fn link_t3(home: &Path, settings: &Path) -> std::io::Result<bool> {
     }
 }
 
-/// Codex and Antigravity ask the same guard. Codex asks the user to trust a hook once, by its text and place: so the text never changes and it is never moved.
-fn guard_the_others(codex: &Path) -> Done {
+/// Codex and Antigravity ask the same guard. Codex asks the user to trust a hook once, by its text and place: so the text
+/// never changes where `agent` is on PATH, and it is never moved. Where it is not, `line` names the whole path.
+fn guard_the_others(codex: &Path, line: &str) -> Done {
     if codex.is_dir() {
         let file = codex.join("hooks.json");
         let mut settings = read(&file)?;
@@ -117,10 +118,27 @@ fn guard_the_others(codex: &Path) -> Done {
         let mut there = false;
         for group in &groups {
             let Some(held) = inside(group) else { return strange(&file) };
-            there |= held.iter().any(|each| each.get("command").and_then(Value::str) == Some(GUARD.as_bytes()));
+            there |= held.iter().filter_map(|each| each.get("command").and_then(Value::str)).any(|held| {
+                // One with the whole path works also where the bare line would, and two would both act.
+                held == line.as_bytes() || line == GUARD && held.ends_with(format!("/{GUARD}").as_bytes())
+            });
         }
         if !there {
-            groups.push(Value::object([("hooks", Value::Arr(vec![hook()]))]));
+            // The bare line finds nothing here, so the whole path takes its place.
+            let mut replaced = false;
+            for group in &mut groups {
+                let Some(Value::Arr(mut held)) = group.get("hooks").cloned() else { continue };
+                for each in &mut held {
+                    if line != GUARD && each.get("command").and_then(Value::str) == Some(GUARD.as_bytes()) {
+                        each.set("command", Value::text(line));
+                        replaced = true;
+                    }
+                }
+                group.set("hooks", Value::Arr(held));
+            }
+            if !replaced {
+                groups.push(Value::object([("hooks", Value::Arr(vec![hook(line)]))]));
+            }
             hooks.set("PreToolUse", Value::Arr(groups));
             settings.set("hooks", hooks);
             write(&file, &settings)?;
@@ -131,7 +149,7 @@ fn guard_the_others(codex: &Path) -> Done {
     if google.is_dir() {
         let file = google.join("hooks.json");
         let mut settings = read(&file)?;
-        let group = Value::object([("matcher", Value::text(".*")), ("hooks", Value::Arr(vec![hook()]))]);
+        let group = Value::object([("matcher", Value::text(".*")), ("hooks", Value::Arr(vec![hook(line)]))]);
         let ours = Value::object([("PreToolUse", Value::Arr(vec![group]))]);
         if !settings.get("agent-harness").is_some_and(|held| held.same(&ours)) {
             settings.set("agent-harness", ours);
@@ -270,7 +288,7 @@ fn skills(harness: &Path) -> Done {
 
 /// The rules in the file that an app reads for all projects, between two marks, beside what the user wrote there.
 /// A link is someone else's to write.
-fn rules(file: &Path) -> Done {
+fn rules(file: &Path, named: Option<&str>) -> Done {
     const BEGIN: &str = "<!-- agent-harness:begin -->";
     const END: &str = "<!-- agent-harness:end -->";
     let old = match fs::symlink_metadata(file) {
@@ -279,7 +297,8 @@ fn rules(file: &Path) -> Done {
         Err(why) if why.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(why) => return told(file, Err(why)),
     };
-    let block = format!("{BEGIN}\n{}\n{END}\n", RULES.trim());
+    let whole = named.map_or_else(String::new, |program| format!("\n- `agent` is not on PATH here: write `{program}` for it."));
+    let block = format!("{BEGIN}\n{}{whole}\n{END}\n", RULES.trim());
     let new = match old.split_once(BEGIN).and_then(|(head, tail)| Some((head, tail.split_once(END)?.1))) {
         Some((head, rest)) => {
             let gap = if head.trim().is_empty() { "" } else { "\n\n" };
@@ -294,17 +313,20 @@ fn rules(file: &Path) -> Done {
     put(file, &new)
 }
 
-/// Set up the apps. What others put there stays, and what an older version put there goes.
-pub fn install(command: &str) -> i32 {
+/// Set up the apps. What others put there stays, and what an older version put there goes. `whole`: `command` is the path
+/// of a program that is not on PATH, so all apps and their rules name it.
+pub fn install(command: &str, whole: bool) -> i32 {
+    let line = if whole { format!("{command} harness guard") } else { GUARD.into() };
+    let named = whole.then_some(command);
     let codex = std::env::var_os("CODEX_HOME").filter(|at| !at.is_empty()).map_or_else(|| guard::home().join(".codex"), PathBuf::from);
     // In this order: an app gets its hooks where its folder is, and the skills make those of Claude and Gemini.
     let done = [
         skills(&folder()),
-        keep_off_the_screen(&codex.join("config.toml")).and_then(|()| guard_the_others(&codex)),
+        keep_off_the_screen(&codex.join("config.toml")).and_then(|()| guard_the_others(&codex, &line)),
         claude(command),
-        rules(&guard::home().join(".claude/CLAUDE.md")),
-        rules(&guard::home().join(".gemini/GEMINI.md")),
-        rules(&codex.join("AGENTS.md")),
+        rules(&guard::home().join(".claude/CLAUDE.md"), named),
+        rules(&guard::home().join(".gemini/GEMINI.md"), named),
+        rules(&codex.join("AGENTS.md"), named),
     ];
     i32::from(done.contains(&None))
 }

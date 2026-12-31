@@ -48,7 +48,8 @@ pub fn run(args: &[Vec<u8>]) -> i32 {
         b"doctor" => doctor(),
         b"hooks" => {
             let here = rest.iter().any(|word| word == b"here");
-            hooks::install(&if here { program().display().to_string() } else { "agent".into() })
+            let found = on_path("agent").and_then(|found| std::fs::canonicalize(found).ok()) == std::fs::canonicalize(program()).ok();
+            hooks::install(&if here { program().display().to_string() } else { "agent".into() }, here && !found)
         }
         other => {
             eprintln!("agent harness: unknown command: {}", String::from_utf8_lossy(other));

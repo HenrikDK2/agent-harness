@@ -67,9 +67,11 @@ unwarned() {
     case $said in *wall*) echo "$said"; return 1 ;; esac
 }
 is 0 "" unwarned
-# It is one where there is a screen to protect, or where the walls were there before.
-is 0 "cannot wall agents off" env DISPLAY=:0 agent harness doctor
-mkdir -p /tmp/had/.local/state/agent-harness && : >/tmp/had/.local/state/agent-harness/walls-worked
+# It is one where there is a screen to protect, or where the walls were there before. cloud-setup.sh noted that this
+# machine is thrown away, so here a screen alone is not one.
+is 0 "problems:     none" env DISPLAY=:0 agent harness doctor
+is 0 "cannot wall agents off" env DISPLAY=:0 HOME=/tmp/own XDG_CONFIG_HOME=/home/u/.config agent harness doctor
+mkdir -p /tmp/had/.local/state/agent-harness && : >/tmp/had/.local/state/agent-harness/walls-worked && : >/tmp/had/.local/state/agent-harness/throwaway
 is 0 "cannot wall agents off" env HOME=/tmp/had XDG_CONFIG_HOME=/home/u/.config agent harness doctor
 exit $failed
 '''

@@ -436,21 +436,56 @@ class AgentCliTests(unittest.TestCase):
         (released / name).write_text(program)
         (released / f"{name}.sha256").write_text(f"{hashlib.sha256(program.encode()).hexdigest()}  {name}\n")
         setup = (ROOT / "cloud-setup.sh").read_text().replace("/usr/local/bin", str(system))
-        env = dict(os.environ, HOME=str(self.dir), HARNESS_RELEASE=released.as_uri())
+        # A PATH where nobody can write and no `agent` is, and a `sudo` that asks for a password unless the test says else.
+        locked = self.dir / "locked"
+        locked.mkdir()
+        (locked / "sudo").write_text('#!/bin/sh\n[ -n "$SUDO" ] || exit 1\nshift\nchmod u+w "$SYSTEM"\n"$@"\nchmod u-w "$SYSTEM"\n')
+        (locked / "sudo").chmod(0o755)
+        locked.chmod(0o555)
+        base = [str(locked), *(each for each in os.environ["PATH"].split(os.pathsep) if os.path.isdir(each) and not os.access(each, os.W_OK) and not os.path.exists(f"{each}/agent"))]
+        env = dict(os.environ, HOME=str(self.dir), HARNESS_RELEASE=released.as_uri(), SYSTEM=str(system), SUDO="")
+        installed, called = self.dir / ".local/bin/agent", self.dir / "called"
 
-        def install():
-            return subprocess.run(["sh"], input=setup, cwd=self.dir, capture_output=True, text=True, env=env)
+        def install(*before, **more):
+            called.unlink(missing_ok=True)
+            return subprocess.run(["sh"], input=setup, cwd=self.dir, capture_output=True, text=True, env={**env, "PATH": os.pathsep.join([*map(str, before), *base]), **more})
 
-        res = install()
-        self.assertEqual(res.returncode, 0, res.stderr)
-        installed = self.dir / ".local/bin/agent"
+        def reached(res, link, on_path=True):
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertEqual(len(res.stdout.splitlines()), 1, res.stdout)
+            self.assertIn("`agent` is on PATH" if on_path else "`agent` is NOT on PATH", res.stdout)
+            self.assertEqual(called.read_text(), "harness hooks\n" if on_path else "harness hooks here\n")
+            if link:
+                self.assertEqual(os.readlink(link), str(installed))
+                link.unlink()
+
+        reached(install(system), system / "agent")
         self.assertEqual(installed.read_text(), program)
         self.assertTrue(os.access(installed, os.X_OK))
-        self.assertEqual(os.readlink(system / "agent"), str(installed))
-        self.assertEqual((self.dir / "called").read_text(), "harness hooks\n")
+        self.assertTrue((self.dir / ".local/state/agent-harness/throwaway").is_file())
+        system.chmod(0o555)
+        # Nowhere to write and `sudo` wants a password: the whole path, and it is said.
+        res = install(system)
+        reached(res, None, on_path=False)
+        self.assertIn(str(installed), res.stdout)
+        # The first folder on PATH that can be written, else `sudo` where it asks nothing.
+        mine = self.dir / "mine"
+        mine.mkdir()
+        reached(install(system, mine), mine / "agent")
+        system.chmod(0o755)
+        (system / "agent").unlink(missing_ok=True)
+        system.chmod(0o555)
+        res = install(system, SUDO="1")
+        system.chmod(0o755)
+        reached(res, system / "agent")
+        # Another program of this name is left as it is.
+        (mine / "agent").write_text("#!/bin/sh\n")
+        (mine / "agent").chmod(0o755)
+        reached(install(mine, system), None, on_path=False)
+        self.assertEqual((mine / "agent").read_text(), "#!/bin/sh\n")
 
         (released / name).write_text(program + "# changed on the way\n")
-        res = install()
+        res = install(system)
         self.assertNotEqual(res.returncode, 0)
         self.assertIn("nothing was installed", res.stderr)
         self.assertEqual(installed.read_text(), program)

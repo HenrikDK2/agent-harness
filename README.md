@@ -17,6 +17,14 @@ Then tell any agent:
 
 In T3 Code, the first `agent task` adds a second Claude entry to T3's settings, "Claude worker", which gives workers fewer tools and so starts them with fewer tokens. It is added once: switch it off or delete it there, and it stays that way.
 
+## In a cloud session
+
+1. Set the machine up with `curl -fsSL https://raw.githubusercontent.com/HenrikDK2/agent-harness/main/cloud-setup.sh | sh`
+2. Once, run `agent task init` in the project and commit `.agent.toml`: a cloud clone has only what is committed.
+3. Tell the agent: "Run `agent task` and do what it prints. I want ..."
+
+Where the app runs hooks, a helper that is not sent to `agent task` is refused. Where it runs none, only the words of the rules hold the agent to it.
+
 ## To stop using it in a project
 
 First close the agents working on it and run `agent task pause "stopping"`. Then, in the project's folder:
