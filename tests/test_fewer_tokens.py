@@ -1,4 +1,4 @@
-"""Fewer tokens in every session: lookups that come one by one."""
+"""Fewer tokens in every session: lookups that come one by one, and what is told after a conversation was shortened."""
 import json
 import os
 import subprocess
@@ -9,6 +9,7 @@ from task_case import AGENT, TaskCase
 from test_providers import PROVIDERS, Each
 
 WORD = "Lookups that do not need each other go together"
+SHORTENED = "The conversation was shortened."
 
 
 def said(out):
@@ -64,12 +65,50 @@ class Lookups(unittest.TestCase):
                 self.assertEqual([self.heard(app, command) for command in ("agent files src", "agent find a", "agent outline a.rs", "agent read a.rs:1-9")], [False] * 4)
 
 
-class Project(TaskCase):
+class Shortened(TaskCase):
     def guard(self, given, who=None):
         env = {**{name: value for name, value in self.env.items() if name != "CLAUDE_PROJECT_DIR"}, **({"T3CODE_THREAD_ID": who} if who else {})}
         done = subprocess.run([AGENT, "harness", "guard"], input=json.dumps(given), env=env, cwd=self.repo, capture_output=True, text=True, timeout=30)
         self.assertEqual(done.returncode, 0, done.stderr)
         return done.stdout
+
+    def anew(self, who, source="compact", cwd=None):
+        hook = {"hook_event_name": "SessionStart", "source": source, "session_id": "s", "cwd": str(cwd or self.repo)}
+        return said(self.guard(hook, who)).get("hookSpecificOutput", {}).get("additionalContext", "")
+
+    def copy(self, key):
+        return next((self.repo.parent / "cache/agent-harness").glob(f"app-*/{self.book()['tasks'][key - 1]['slot']}"))
+
+    def work(self):
+        self.task(who="lead")  # The list on the screen says who leads.
+        self.task("add", "make a.txt say two " + "and much more of it " * 200, who="lead")
+        self.task("start", "1", who="hand")
+
+    def test_claude_and_codex_hear_who_they_are(self):
+        self.work()
+        for who, cwd in (("hand", self.repo), (None, self.copy(1))):
+            text = self.anew(who, cwd=cwd)
+            self.assertIn("You are the worker of task 1.", text)
+            for part in (SHORTENED, str(self.copy(1)), "make a.txt say two", "agent task proof 1", "agent task done 1", "agent task"):
+                self.assertIn(part, text)
+            self.assertLess(len(text), 1500)
+        self.assertEqual(self.anew("lead"), f"{SHORTENED} You lead this project's tasks: `agent task` shows their state.")
+        self.assertEqual(self.anew("someone"), "")
+        for source in ("startup", "resume", "clear"):
+            self.assertEqual(self.anew("hand", source=source), "")
+
+    def test_google_hears_it_after_its_checkpoint(self):
+        self.work()
+        transcript = self.repo.parent / "transcript.jsonl"
+        transcript.write_text('{"step_index":1,"type":"PLANNER_RESPONSE","content":"a \\"type\\":\\"CHECKPOINT\\" said"}\n')
+        hook = {"invocationNum": 3, "conversationId": "c", "cwd": str(self.repo), "transcriptPath": str(transcript)}
+        self.assertEqual(said(self.guard(hook, "hand")), {})
+        for step in (7, 90):
+            with transcript.open("a") as file:
+                file.write(f'{{"step_index":{step},"source":"SYSTEM","type":"CHECKPOINT","status":"DONE","content":"Resuming"}}\n')
+            [told] = said(self.guard(hook, "hand"))["injectSteps"]
+            self.assertIn("You are the worker of task 1.", told["systemMessage"]["systemMessage"])
+            self.assertEqual(said(self.guard(hook, "hand")), {})
 
     def test_in_a_project_the_word_goes_with_the_wrapped_command(self):
         for note in (self.repo.parent / "cache/agent-harness-walls").glob("[0-9]*"):

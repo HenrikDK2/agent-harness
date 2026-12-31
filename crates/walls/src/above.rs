@@ -14,6 +14,7 @@ pub struct Above {
     pub long: fn() -> f64,
     pub crashed: fn(&str, &[String]) -> io::Result<()>,
     pub forget: fn(&str) -> io::Result<()>,
+    pub again: fn(&std::path::Path) -> Option<String>,
 }
 
 static ABOVE: OnceLock<Above> = OnceLock::new();
@@ -46,6 +47,11 @@ pub(crate) mod daemon {
 pub(crate) mod task {
     pub fn run(args: &[Vec<u8>], asker: i32) -> i32 {
         (super::above().task)(args, asker)
+    }
+
+    /// What an agent in this folder is told after its conversation was shortened.
+    pub fn again(folder: &std::path::Path) -> Option<String> {
+        (super::above().again)(folder)
     }
 
     /// The one whose place this process has taken. It is looked up where it is used.

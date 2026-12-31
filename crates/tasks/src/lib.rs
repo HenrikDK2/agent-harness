@@ -8,6 +8,8 @@ pub use agent_walls::{room, waste};
 pub mod command;
 #[path = "list/add.rs"]
 pub(crate) mod add;
+#[path = "work/again.rs"]
+pub mod again;
 #[path = "work/brief.rs"]
 pub(crate) mod brief;
 #[path = "work/climb.rs"]

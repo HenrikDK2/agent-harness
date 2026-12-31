@@ -202,7 +202,8 @@ class Cloud(unittest.TestCase):
 
         def after(*groups, words=("here",), path=None):
             """Each group: its matcher or None, and its lines. What the list is after one run, in the same form."""
-            file.write_text(json.dumps({"hooks": {"PreToolUse": [{**({} if matcher is None else {"matcher": matcher}), "hooks": [*map(hook, lines)]} for matcher, *lines in groups]}}))
+            start = [{"matcher": "compact", "hooks": [hook(right if words else bare)]}]  # There already, so only the other list is in question.
+            file.write_text(json.dumps({"hooks": {"PreToolUse": [{**({} if matcher is None else {"matcher": matcher}), "hooks": [*map(hook, lines)]} for matcher, *lines in groups], "SessionStart": start}}))
             was = file.read_text()
             self.hooks(new, *words, path=path)
             now = [(group.get("matcher"), *(each["command"] for each in group["hooks"])) for group in json.loads(file.read_text())["hooks"]["PreToolUse"]]

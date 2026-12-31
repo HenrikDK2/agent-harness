@@ -23,7 +23,7 @@ def hook(command):
     return {"type": "command", "command": command, "timeout": 10}
 
 
-CLAUDE_HOOKS = {"PreToolUse": [{"hooks": [hook("agent harness guard")]}], "SessionStart": [{"hooks": [hook(NO_SCREEN)]}]}
+CLAUDE_HOOKS = {"PreToolUse": [{"hooks": [hook("agent harness guard")]}], "SessionStart": [{"hooks": [hook(NO_SCREEN), hook("agent harness guard")]}]}
 GEMINI_HOOKS = {"agent-harness": {"PreToolUse": [{"matcher": ".*", "hooks": [hook("agent harness guard")]}], "PreInvocation": [hook("agent harness guard")]}}
 CODEX_SETTINGS = {"model_auto_compact_token_limit": 400000, "agents": {"max_depth": 2}}
 # What the harness writes beside what a test names, the scout among it.
@@ -179,6 +179,7 @@ class Hooks(unittest.TestCase):
         self.assertEqual({key: config[key] for key in ("model", *CODEX_SETTINGS)}, {"model": "x", **CODEX_SETTINGS})
         self.assertEqual(json.loads(now[".codex/hooks.json"])["hooks"]["PreToolUse"], [mine, {"hooks": [hook("agent harness guard")]}])
         self.assertEqual(json.loads(now[".gemini/config/hooks.json"]), {"mine": {"PreToolUse": []}, **GEMINI_HOOKS})
+        self.assertEqual(json.loads(now[".codex/hooks.json"])["hooks"]["SessionStart"], [{"matcher": "compact", "hooks": [hook("agent harness guard")]}])
         self.assertEqual((now[".gemini/GEMINI.md"], now["dotfiles/gemini.md"]), (f"-> {self.home}/dotfiles/gemini.md", "linked\n"))
         self.assertEqual(now[".claude/skills/handoff/SKILL.md"], "my own")
         self.assertEqual(now[".agents/skills/grill-me"], f"-> {self.home}/elsewhere/grill-me")

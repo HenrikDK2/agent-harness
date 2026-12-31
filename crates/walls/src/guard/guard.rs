@@ -13,6 +13,7 @@ use std::io::{Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
+mod again;
 pub mod batch;
 mod left_out;
 mod models;
@@ -70,7 +71,7 @@ fn join(folder: &Path, name: &str) -> PathBuf {
 /// `agent harness guard` as the app calls it. It decides in its own process: asking the daemon costs more than it saves.
 pub fn run() -> i32 {
     let mut input = stdin();
-    if let Some(told) = invocation(&input) {
+    if let Some(told) = again::started(&input).or_else(|| invocation(&input)) {
         return told;
     }
     if let Some(told) = scout::held(&input).or_else(|| scout::sent(&input)) {
@@ -187,7 +188,7 @@ fn invocation(input: &[u8]) -> Option<i32> {
         let own = text("conversationId").unwrap_or_default();
         let top = text("rootConversationId").filter(|top| !top.is_empty()).unwrap_or_else(|| own.clone());
         let helper = if own == top { "" } else { &own };
-        let told: Vec<Value> = [batch::owed(&top, helper).map(String::from)]
+        let told: Vec<Value> = [again::checkpoint(&said, &folder), batch::owed(&top, helper).map(String::from)]
             .into_iter()
             .flatten()
             .map(|word| Value::object([("systemMessage", Value::object([("systemMessage", Value::text(word))]))]))
