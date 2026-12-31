@@ -42,6 +42,7 @@ pub fn add(repo: &Repo, args: &Args) -> Result<()> {
     if work == "refactor" {
         return crate::refactor::begin(repo, args);
     }
+    staged_brief(repo, work, &detail, "Nothing added.")?;
     let mut inside = false;
     if !args.apart {
         let texts: Vec<&str> = wishes.iter().map(String::as_str).chain([detail.as_str()]).collect();
@@ -204,6 +205,20 @@ fn in_depth(repo: &Repo, kind: &str, words: &str) -> Result<String> {
     Ok(words)
 }
 
+/// A brief that asks for what belongs to a later stage without naming it is refused once: the first worker would get it all.
+fn staged_brief(repo: &Repo, kind: &str, brief: &str, nothing: &str) -> Result<()> {
+    let Some(found) = crate::workflows::later_thing(brief, kind) else { return Ok(()) };
+    if !crate::people::once(repo, &format!("stages {kind}\n{brief}"))? {
+        return Ok(());
+    }
+    let stages: Vec<&str> = kinds().iter().find(|(name, _)| name == kind).map_or(Vec::new(), |(_, flow)| flow.stages.iter().map(|(name, _)| name.as_str()).collect());
+    stop(format!(
+        "{nothing} \"{found}\" is for a later stage: put such things on lines of their own that begin with the stage ({}), as `{}: ...`. All of it for now? The same again.",
+        stages.join(", "),
+        stages.last().unwrap_or(&"")
+    ))
+}
+
 /// Its plan's worker may still set right a task it added: else the plan goes back to repair what one command repairs.
 pub(crate) fn planned(repo: &Repo, book: &Value, task: &Value) -> bool {
     let slot = repo.worker_slot();
@@ -217,6 +232,9 @@ pub fn deepen(repo: &Repo, args: &Args) -> Result<()> {
     let book = repo.read()?;
     let task = find(&book, &args.id)?;
     let words = in_depth(repo, &kind(task), args.text())?;
+    if task.int("stage") == 0 && !finished(task) {
+        staged_brief(repo, &kind(task), &words, "Nothing saved.")?;
+    }
     if !task.is("apart") && !task.is("inside") && !finished(task) {
         let texts: Vec<&str> = task.strs("words").into_iter().chain([words.as_str()]).collect();
         inside = seen_again(repo, &kind(task), &texts, "Nothing saved.")?;
@@ -416,13 +434,15 @@ pub(crate) fn rekind(task: &mut Value, work: &str) {
     task["kind"] = work.into();
     task["stage"] = 0.into();
     task["passed"] = false.into();
+    task["formed"] = false.into();
+    task["carried"] = json!([]);
 }
 
 /// Words that name something people see are refused once for a kind that nobody would look at first. Whether the
 /// same was said a second time, so on purpose.
 fn seen_again(repo: &Repo, work: &str, texts: &[&str], nothing: &str) -> Result<bool> {
     match crate::people::ask(repo, work, texts)? {
-        crate::people::Words::Refused => stop(format!("{nothing} {}", crate::people::ASK)),
+        crate::people::Words::Refused(how) => stop(format!("{nothing} {how}")),
         said => Ok(said == crate::people::Words::Again),
     }
 }

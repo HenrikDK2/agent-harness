@@ -34,7 +34,7 @@ class ClimbTests(TaskCase):
         self.start(who, model, effort)
         slot = self.env_cache() / str(self.one()["slot"])
         self.write("a.txt", f"by {who}\n", slot)
-        self.task("done", "1", "Change a", cwd=slot, who=who)
+        self.task("done", "1", "Change a\nNew 1: a wholly other way", cwd=slot, who=who)
         self.verdict(1, "no", issue, *(("--closer", closer) if closer else ()))
         return self.task(who="lead")
 
@@ -100,7 +100,7 @@ class ClimbTests(TaskCase):
 
     def test_a_no_that_came_nearer_climbs_no_step(self):
         self.refused("w1", MIDDLE, "medium")
-        said = self.refused("w2", MIDDLE, "high", "1: still too even", closer="the edge reaches the frame now")
+        said = self.refused("w2", MIDDLE, "high", "broke: still too even", closer="the edge reaches the frame now")
         self.assertIn(f"Task 1 came nearer, the judge says, so no step up: same model ({MIDDLE}), effort high.\n", said)
         self.assertNotIn("Work out why", said)
         self.assertNotIn("--why", said)

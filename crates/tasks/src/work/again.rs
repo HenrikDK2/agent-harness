@@ -3,9 +3,9 @@
 use std::path::Path;
 
 use super::claim::last_try;
-use super::judge::to_fix;
+use super::judge::{came_back, to_fix};
 use super::repo::{failures, me, quote, short, text, Fields, Repo};
-use super::workflows::flow;
+use super::workflows::{flow, of_stage};
 use super::Caller;
 
 const MOST: usize = 1490;
@@ -31,11 +31,11 @@ pub fn again(folder: &Path) -> Option<String> {
     let mut middle = vec!["The user said:".to_string()];
     middle.extend(task.strs("words").iter().map(|words| format!("  {}", short(words, 500))));
     if task.is("brief") {
-        middle.push(format!("The manager found out: {}", short(task.str("brief"), 400)));
+        middle.push(format!("The manager found out: {}", short(&of_stage(task), 400)));
     }
     let how = flow(task);
     let stage = how.stages.get(task.int("stage") as usize).map(|(name, _)| format!("Stage now: {name}. Leave later stages alone."));
-    let mut wrong: Vec<String> = to_fix(task).iter().take(4).map(|issue| format!("  {}", short(issue, 150))).collect();
+    let mut wrong: Vec<String> = to_fix(task).iter().take(3).enumerate().map(|(at, issue)| format!("  {}. {}", at + 1, short(issue, 140))).collect();
     if wrong.is_empty() {
         wrong.extend(failures(task).last().map(|why| format!("  {}", short(why, 250))));
     }
@@ -45,15 +45,32 @@ pub fn again(folder: &Path) -> Option<String> {
     let mut tail = Vec::new();
     tail.extend(stage);
     if !wrong.is_empty() {
-        tail.push("Still wrong:".into());
+        tail.push("Still wrong, the worst first:".into());
         tail.extend(wrong);
     }
+    let back = came_back(task);
+    if !back.is_empty() {
+        let new: Vec<String> = back.iter().map(|number| format!("\"New {number}: ...\"")).collect();
+        tail.push(format!("Came twice: a wholly different method, or `stuck`. `done` wants {}.", new.join(", ")));
+    }
+    let at = tail.len();
     tail.push(if task.is("proof") {
         format!("Proof: agent task proof {key}   ({})", short(task.str("proof"), 150))
     } else {
         format!("Proof: agent task proof {key} \"COMMAND\"")
     });
     tail.push(format!("Hand in: agent task done {key} \"WHAT CHANGED\". The whole brief again: `agent task` in your copy."));
+    // The newest of what was tried, as far as there is room: how to hand in is never cut off.
+    let mut tried: Vec<String> = task.list("tries").iter().map(|each| each.str("way")).filter(|way| !way.is_empty()).map(|way| format!("  {way}")).collect();
+    tried.drain(..tried.len().saturating_sub(3));
+    let long = |lines: &[String]| lines.iter().map(|line| line.chars().count() + 1).sum::<usize>();
+    while !tried.is_empty() && head.chars().count() + long(&tail) + long(&tried) + 30 > MOST - 60 {
+        tried.remove(0);
+    }
+    if !tried.is_empty() {
+        tried.insert(0, "Tried, and not enough:".into());
+        tail.splice(at..at, tried);
+    }
     let tail = tail.join("\n");
     let middle = middle.join("\n");
     // What the user said gives way, never how to prove it and hand it in.

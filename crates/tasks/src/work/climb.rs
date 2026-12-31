@@ -1,5 +1,5 @@
 //! What a task's next worker runs on: each real failure is a step up, to effort high, then xhigh, then stronger models.
-//! A judge's no that says the work came nearer is none, unless it is the fourth in a row.
+//! A judge's no that says the work came nearer is none, unless it is the fourth in a row or its worst fault came back.
 
 use serde_json::{json, Value};
 use std::fs;
@@ -66,7 +66,7 @@ pub(crate) fn step(task: &Value) -> Step {
     for (at, each) in climbed.iter().chain(task.list("tries").iter().filter(|each| real(each))).enumerate() {
         let model = each.str("model");
         step.failed += usize::from(at >= climbed.len());
-        row = if each.is("closer") { row + 1 } else { 0 };
+        row = if each.is("closer") && !each.is("again") { row + 1 } else { 0 };
         step.nearer = row % NEARER != 0;
         if step.nearer {
             (step.end, asked) = (false, false);
