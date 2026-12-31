@@ -14,7 +14,7 @@ use super::copies::tail;
 use super::real::shown as pictures_of;
 use super::repo::{beside, dearest, event, find, find_mut, first_in_line, follow, git_fine, me, model, notes, now, opened, quote, short, unopened, Fields, Repo, PAGE};
 use super::results::page;
-use super::workflows::{flow, judge_research, kind, names, Flow};
+use super::workflows::{always, flow, judge_research, kind, names, Flow};
 use super::wishes::for_judge;
 use super::{stop, usage, Args, Result};
 
@@ -138,6 +138,9 @@ pub fn judge(repo: &Repo, args: &Args) -> Result<()> {
             ));
         }
         caller.say("");
+    }
+    if !had.contains("judge") && waiting.iter().any(|task| !always(&kind(task)).is_empty()) {
+        caller.say("Is there a second system now for a job that one did already, or is much paid for what nobody could notice? Then it is a no. A difference that nobody could notice (2 %) is no issue.\n");
     }
     let staged = |task: &Value| !flow(task).stages.is_empty();
     if waiting.iter().any(|task| task.is("issues") && !staged(task)) {

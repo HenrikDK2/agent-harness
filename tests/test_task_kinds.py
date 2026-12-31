@@ -75,7 +75,9 @@ class Kinds(TaskCase):
     def test_the_judge_holds_the_work_against_the_brief_too(self):
         self.task("add", "Make it good")
         self.finish()
-        self.assertIn("Good: in a.txt", self.task("judge", who="j"))
+        said = self.task("judge", who="j")
+        self.assertIn("Good: in a.txt", said)
+        self.assertIn("a second system", said)
 
     def test_only_simple_tasks_need_no_brief(self):
         self.task("add", "Delete a.txt", "--as", "small", brief=False)
@@ -99,6 +101,11 @@ class Kinds(TaskCase):
         self.assertIn("thinnest version", command)
         self.assertNotIn("NOW:", command)
         self.assertIn("NOW: LAYOUT", page)
+        self.task("add", "A crash", "--as", "fix")
+        self.task("drop", "1", "Not wanted", who="lead")
+        fix = self.task("start", "3", who="w3")
+        for words, counts in (("One system for one job", (1, 1, 1)), ("Pay only for what people can notice", (1, 1, 0))):
+            self.assertEqual(tuple(each.count(words) for each in (command, page, fix)), counts)
 
     def test_art_without_a_picture_waits_until_the_lead_says_how_it_looks(self):
         said = self.task("add", "A knight", "--as", "art")

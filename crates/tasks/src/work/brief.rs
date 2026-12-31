@@ -11,7 +11,7 @@ use super::real::{matched, shown as pictures_of};
 use super::repo::{beside, failures, follow, git, git_file, git_in, names, quote, short, Fields, Repo, PAGE};
 use super::repo::{path as named, text};
 use super::judge::{later, place, to_fix};
-use super::workflows::{flow, names as names_of, research};
+use super::workflows::{always, flow, names as names_of, research};
 use super::wishes::{for_task, unsorted};
 use super::{Caller, Error, Result};
 use super::claim::{last_try, last};
@@ -65,7 +65,7 @@ pub fn brief(repo: &Repo, book: &Value, task: &Value) -> Result<String> {
     if !how.work.is_empty() {
         lines.push(String::new());
         lines.push(format!("How to do {} work:", how.name));
-        lines.extend(how.work.iter().map(|each| format!("  - {each}")));
+        lines.extend(how.work.iter().map(String::as_str).chain(always(&how.name)).map(|each| format!("  - {each}")));
     }
     if let Some(text) = research(task, &key).filter(|_| !task.is("finished")) {
         lines.push(String::new());
