@@ -76,6 +76,7 @@ dependencies = [
  "libc",
  "memchr",
  "regex",
+ "ring",
  "rustls",
  "serde",
  "serde_json",

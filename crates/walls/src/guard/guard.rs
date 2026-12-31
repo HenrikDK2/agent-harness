@@ -412,6 +412,9 @@ fn judge(raw: &[u8]) -> Option<i32> {
             });
         }
     }
+    if let Some(why) = away::refuses(&given, app, !projects.is_empty()) {
+        return Some(deny(app, why.as_bytes()));
+    }
     if touches(raw) || starts_a_helper(raw) {
         if let Some(why) = refuse(&given) {
             return Some(deny(app, &why));

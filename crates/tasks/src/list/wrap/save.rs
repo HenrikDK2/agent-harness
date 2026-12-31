@@ -186,9 +186,13 @@ pub fn named_in(repo: &Repo, value: &Value, found: &mut BTreeSet<PathBuf>) {
 pub fn listed(book: &Value) -> Value {
     let mut book = book.clone();
     if let Some(book) = book.as_object_mut() {
-        for key in ["wrapup", "manager", "sessions", "events", "paused", "stopped", "finish", "keeps_list", "list_made"] {
+        for key in ["wrapup", "manager", "sessions", "events", "paused", "stopped", "finish", "keeps_list", "list_made", "away_from"] {
             book.shift_remove(key);
         }
+    }
+    // What is away holds the key to what lies on origin.
+    for task in book.get_mut("tasks").and_then(Value::as_array_mut).into_iter().flatten().filter_map(Value::as_object_mut) {
+        task.shift_remove("away");
     }
     // The list cannot name its own commit, and one that did would differ each time.
     if let Some(tips) = book["tips"].as_object_mut() {

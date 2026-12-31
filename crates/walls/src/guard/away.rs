@@ -36,12 +36,18 @@ fn plain(word: &str) -> String {
     word.trim_matches(['\'', '"']).replace("'\"'\"'", "'")
 }
 
-/// The harness's own start line, and nothing else: (folder, task, `--why ...` or "").
-fn start_line(prompt: &str) -> Option<(Option<String>, String, String)> {
-    let line = pattern(r#"^\s*Do what this prints: (?:cd ('[^\n]*?'|"[^"\n]*"|[^\s'"]+) && )?'?(?:[^\s']*/)?agent'? task start (\d+)(?: --why ("[^"\n]*"|'[^'\n]*'))?\s*$"#);
+/// The harness's own start line, and nothing else: (folder, `agent` as written there, task, `--why ...` or "").
+fn start_line(prompt: &str) -> Option<(Option<String>, String, String, String)> {
+    let line = pattern(r#"^\s*Do what this prints: (?:cd ('[^\n]*?'|"[^"\n]*"|[^\s'"]+) && )?('(?:[^'\n]*/)?agent'|(?:[^\s']*/)?agent) task start (\d+)(?: --why ("[^"\n]*"|'[^'\n]*'))?\s*$"#);
     let found = line.captures(prompt)?;
-    let why = found.get(3).map_or("", |why| why.as_str());
-    Some((found.get(1).map(|folder| plain(folder.as_str())), found[2].to_string(), why.to_string()))
+    let why = found.get(4).map_or("", |why| why.as_str());
+    Some((found.get(1).map(|folder| plain(folder.as_str())), found[2].to_string(), found[3].to_string(), why.to_string()))
+}
+
+/// A judge, a scout or another that only looks: not a worker.
+fn no_worker(input: &Value, app: Provider) -> bool {
+    text(input, app.kind_field()).is_some_and(|kind| app.look_kinds().contains(&kind))
+        || text(input, "prompt").is_some_and(|prompt| pattern(r#"^\s*Do what this prints: [^\n]*agent'? task judge\b"#).is_match(prompt))
 }
 
 /// Whether this command is only the lead's `agent task wait`.
@@ -98,18 +104,39 @@ fn came_of(given: &Value, call: &str) -> Option<Result<String, ()>> {
     Some(Ok(url.find(&String::from_utf8_lossy(line)).map_or_else(String::new, |found| found.as_str().to_string())))
 }
 
+/// Whether this is the lead of a Claude cloud session starting a helper.
+fn lead_starts(given: &Value, app: Provider) -> bool {
+    app == Provider::Claude
+        && std::env::var_os("CLAUDE_CODE_REMOTE").is_some_and(|said| said == "true")
+        && matches!(text(given, "tool_name"), Some("Agent" | "Task"))
+        && given.get("agent_id").is_none()
+        && crate::room::throwaway()
+}
+
+/// A lead that writes its own start for another machine leaves that machine without the task. `listed`: the session is
+/// in a project with a list of tasks.
+pub(super) fn refuses(given: &Value, app: Provider, listed: bool) -> Option<&'static str> {
+    let input = given.get("tool_input").filter(|_| listed && lead_starts(given, app))?;
+    let prompt = text(input, "prompt").unwrap_or_default();
+    if start_line(prompt).is_some() || no_worker(input, app) {
+        return None;
+    }
+    let names = || pattern(r#"agent['"]?\s+task\s+start\s+\d"#).is_match(prompt) && !note_of(given).exists();
+    (text(input, "isolation") == Some("remote") || names())
+        .then_some("Not started: send a worker only the line `agent task` gave for it, without isolation; its own machine comes by itself.")
+}
+
 /// The call as it is to run, and a line for the lead. `verdict`: what the models already made of it.
 pub(super) fn judge(given: &Value, app: Provider, cwd: &Path, verdict: Option<Verdict>) -> (Option<Verdict>, Option<String>) {
     let ordinary = |verdict| (verdict, None);
-    let cloud = app == Provider::Claude && std::env::var_os("CLAUDE_CODE_REMOTE").is_some_and(|said| said == "true");
-    if !cloud || matches!(verdict, Some(Verdict::Deny(_))) || !matches!(text(given, "tool_name"), Some("Agent" | "Task")) || given.get("agent_id").is_some() || !crate::room::throwaway() {
+    if matches!(verdict, Some(Verdict::Deny(_))) || !lead_starts(given, app) {
         return ordinary(verdict);
     }
     let input = match &verdict {
         Some(Verdict::Swap(new)) => Some(new),
         _ => given.get("tool_input"),
     };
-    let Some((input, (folder, id, why))) = input.and_then(|input| Some((input, start_line(text(input, "prompt")?)?))) else { return ordinary(verdict) };
+    let Some((input, (folder, program, id, why))) = input.and_then(|input| Some((input, start_line(text(input, "prompt")?)?))) else { return ordinary(verdict) };
     let folder = folder.map_or_else(|| cwd.to_path_buf(), |folder| cwd.join(folder));
     let note = note_of(given);
     if note.exists() {
@@ -132,12 +159,13 @@ pub(super) fn judge(given: &Value, app: Provider, cwd: &Path, verdict: Option<Ve
             let why = if why.is_empty() { String::new() } else { format!(" --why {why}") };
             let mut new = input.clone();
             new.set("isolation", Value::text("remote"));
-            new.set("prompt", Value::text(format!("Do what this prints: agent task start {id}{why} --from {rest}")));
+            new.set("prompt", Value::text(format!("Do what this prints: {program} task start {id}{why} --from {rest}")));
             (Some(Verdict::Swap(new)), None)
         }
         "already" => {
             let mut parts = rest.split(' ');
             let (first, at) = (parts.next().unwrap_or("-"), parts.next().and_then(|at| at.parse::<f64>().ok()).unwrap_or(0.0));
+            let asked = parts.next() == Some("1");
             let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |since| since.as_secs_f64());
             match came_of(given, first) {
                 Some(Ok(url)) => {
@@ -147,13 +175,22 @@ pub(super) fn judge(given: &Value, app: Provider, cwd: &Path, verdict: Option<Ve
                     let url = if url.is_empty() { String::new() } else { format!(" ({url})") };
                     (Some(Verdict::Deny(format!("Not started: a cloud session already works on task {id}{url}. End your turn."))), None)
                 }
-                found if found.is_some() || now - at < JUST => {
+                Some(Err(())) => {
                     let _ = note.parent().map(std::fs::create_dir_all);
                     let _ = std::fs::write(&note, "");
                     ask(&folder, &["back", &id], SHORT);
                     (verdict, here("this app started no cloud session for it, so from now on workers run here"))
                 }
-                _ => (Some(Verdict::Deny(format!("Not started: task {id} is on another machine already. Is that one gone? agent task stuck {id} \"WHY\" --ended"))), None),
+                // The session's file may lag, or two calls were sent at once: put off once before a second worker starts.
+                None if asked => {
+                    ask(&folder, &["back", &id], SHORT);
+                    (verdict, here("no cloud session was seen for it"))
+                }
+                None if now - at < JUST => {
+                    ask(&folder, &["asked", &id], SHORT);
+                    (Some(Verdict::Deny(format!("Not started: task {id} is being started. No cloud session came of it? Send the line once more."))), None)
+                }
+                None => (Some(Verdict::Deny(format!("Not started: task {id} is on another machine already. Is that one gone? agent task stuck {id} \"WHY\" --ended"))), None),
             }
         }
         "no" => (verdict, here(rest)),

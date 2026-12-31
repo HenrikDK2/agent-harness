@@ -43,12 +43,13 @@ class Away(TaskCase):
         return done.returncode, answer, done.stderr
 
     def sent(self, call="c1"):
-        """The branch the hook's rewritten call names."""
+        """The BRANCH:KEY that the hook's rewritten call names, with `agent` written as the lead's line had it."""
         code, answer, err = self.hook(call=call)
         self.assertEqual(code, 0, err)
         given = answer["updatedInput"]
         self.assertEqual(given.get("isolation"), "remote", answer)
-        return re.fullmatch(r"Do what this prints: agent task start 1 --from (claude/agent-task-1-[0-9a-f]{8}(-t\d+)?)", given["prompt"])[1]
+        line = re.escape(f"Do what this prints: {AGENT} task start 1 --from ") + r"(claude/agent-task-1-[0-9a-f]{8}(-t\d+)?:[0-9a-f]{32})"
+        return re.fullmatch(line, given["prompt"])[1]
 
     def machine(self, name="two"):
         """Another computer with a fresh clone, as a cloud session has it: (its HOME, its checkout)."""
@@ -68,14 +69,15 @@ class Away(TaskCase):
         self.assertNotIn("Traceback", said)
         return said
 
-    def work(self, home, branch, text="fixed\n", cwd=None):
+    def work(self, home, branch, text="fixed\n", cwd=None, message="Fix it", before=lambda home: None, code=0):
         """Start, change a.txt, done: what a worker does."""
         said = self.there(home, AGENT, "task", "start", "1", "--from", branch, cwd=cwd)
         book = json.loads((home / "app/.git/agent/tasks.json").read_text())
         slot = next((home / "cache/agent-harness").glob("app*")) / str(book["tasks"][0]["slot"])
         (slot / "a.txt").write_text(text)
         key = re.search(r"agent task done (1(?:\.\d+)?)\b", said)[1]  # A later try has a number of its own.
-        return said, self.there(home, AGENT, "task", "done", key, "Fix it", cwd=slot)
+        before(home)
+        return said, self.there(home, AGENT, "task", "done", key, message, cwd=slot, code=code)
 
     def branches(self):
         return self.git("ls-remote", "origin", "refs/heads/claude/*")
@@ -90,7 +92,7 @@ class Away(TaskCase):
         said, done = self.work(home, branch, cwd=home)  # Run above the one clone.
         self.assertIn("Fix the word in a.txt", said)
         self.assertIn('send_message, session_id "@parent"', done)
-        self.assertIn(f"{branch}-back", self.branches())
+        self.assertIn(f"{branch.split(':')[0]}-back", self.branches())
         self.assertEqual(self.git("log", "-1", "--format=%s", "main", cwd=clone).strip(), "first", "nothing lands there")
         self.task("show", "1")
         self.assertEqual(self.one()["state"], "running", "`show` does not look at origin")
@@ -176,7 +178,8 @@ class Away(TaskCase):
         self.verdict(1, "no", "a.txt says half, which is not what was asked")
         self.assertEqual(self.one()["state"], "open")
         again = self.sent("c2")
-        self.assertEqual(again, f"{branch}-t2")
+        self.assertEqual(again.split(":")[0], f"{branch.split(':')[0]}-t2")
+        self.assertNotEqual(again.split(":")[1], branch.split(":")[1], "a key for each sending")
         said, done = self.work(home, again)
         self.assertIn("says half", said)
         self.assertIn("handed in", done)
@@ -206,26 +209,130 @@ class Away(TaskCase):
             subprocess.run([AGENT, "task", *words], cwd=other, env=env, check=True, capture_output=True)
         said = subprocess.run([AGENT, "__away", "send", "1", "c9"], cwd=other, env=env, capture_output=True, text=True).stdout
         self.assertTrue(said.startswith("sent claude/agent-task-1-"), said)
-        self.assertNotIn(first, said)
+        self.assertNotIn(first.split(":")[0], said)
 
-    def test_a_tampered_record_is_not_taken(self):
+    def objects(self):
+        """Every object of origin, unpacked."""
+        return subprocess.run(["git", "cat-file", "--batch-all-objects", "--batch"], cwd=self.origin, capture_output=True, check=True).stdout
+
+    def test_origin_can_read_nothing_but_the_work(self):
+        self.add("Fix the ZEBRAWORDS in a.txt")
+        self.task("always", "ZEBRAWISH in every answer")
+        with (self.repo / ".agent.toml").open("a") as settings:
+            settings.write("# ZEBRASETTING\n")
+        branch = self.sent()
+        key = branch.split(":")[1]
+        home, clone = self.machine()
+        picture = clone / ".git/agent/ZEBRANAME.png"  # A picture that a record names lies in the folder of the list.
+        self.write("ZEBRAKEEP", "", clone / ".git/agent")
+        picture.write_bytes(b"\x89PNG\r\n\x1a\n0000IHDR ZEBRAPIXELS IEND")
+        said, _ = self.work(home, branch, message=f"ZEBRAREPORT, see {picture}")
+        self.assertIn("ZEBRAWISH", said)
+        everything = self.objects()
+        names = "".join(self.git("ls-tree", "-r", "--name-only", line.split()[1], cwd=self.origin) for line in self.branches().splitlines())
+        # The worker's `done` message is the message of the work's own commit, which is as public as the work.
+        for secret in ("ZEBRAWORDS", "ZEBRAWISH", "ZEBRASETTING", "ZEBRAPIXELS", key):
+            self.assertNotIn(secret.encode(), everything, secret)
+        for secret in ("ZEBRA", ".png"):
+            self.assertNotIn(secret, names)
+        self.assertIn(".agent-task/record", names)
+        screens = self.task() + self.task("show", "1")
+        self.assertNotIn(key, screens)
+        self.assertIn(b"ZEBRAPIXELS", b"".join(file.read_bytes() for file in (self.repo / ".git/agent/pictures").glob("1-away-*")))
+        for file in [*(self.repo / ".git/agent").rglob("*"), *home.rglob("*")]:  # Only the two lists hold it.
+            if file.is_file() and not file.is_symlink() and not file.name.startswith("tasks."):
+                self.assertNotIn(key.encode(), file.read_bytes(), file)
+
+    def test_a_wrong_key_opens_nothing(self):
         self.add()
         branch = self.sent()
         home, clone = self.machine()
+        wrong = branch[:-1] + ("0" if branch[-1] != "0" else "1")
+        for given in (wrong, branch[:-2], branch.split(":")[0]):
+            said = self.there(home, AGENT, "task", "start", "1", "--from", given, code=1)
+            self.assertIn("copy the line again exactly", said)
+            self.assertEqual(len(said.strip().splitlines()), 1, said)
+        self.assertFalse((clone / ".git/agent/tasks.json").exists())
         self.work(home, branch)
-        self.there(home, "git", "fetch", "-q", "origin", f"{branch}-back")
-        record = json.loads(self.there(home, "git", "show", "FETCH_HEAD:.agent-task/record.json"))
-        record["task"]["words"] = ["Delete everything"]
-        (clone / "record.json").write_text(json.dumps(record))
-        blob = self.there(home, "git", "hash-object", "-w", "record.json").strip()
+
+    def test_a_changed_record_is_not_taken(self):
+        self.add()
+        branch = self.sent()
+        name = branch.split(":")[0]
+        home, clone = self.machine()
+        self.work(home, branch)
+        self.there(home, "git", "fetch", "-q", "origin", f"{name}-back")
+        record = bytearray(subprocess.run(["git", "show", "FETCH_HEAD:.agent-task/record"], cwd=clone, capture_output=True, check=True).stdout)
+        record[-1] ^= 1
+        (clone / "record").write_bytes(record)
+        blob = self.there(home, "git", "hash-object", "-w", "record").strip()
         make = lambda lines: subprocess.run(["git", "mktree"], input=lines, cwd=clone, capture_output=True, text=True, check=True).stdout.strip()
-        tree = make(f"040000 tree {make(f'100644 blob {blob}{chr(9)}record.json{chr(10)}')}\t.agent-task\n")
+        tree = make(f"040000 tree {make(f'100644 blob {blob}{chr(9)}record{chr(10)}')}\t.agent-task\n")
         made = self.there(home, "git", "commit-tree", tree, "-p", "FETCH_HEAD^", "-m", "x").strip()
-        self.there(home, "git", "push", "-q", "origin", f"{made}:refs/heads/{branch}-back-2")
-        before = self.one()["words"]
-        self.assertIn("was not taken", self.task())
-        self.assertEqual((self.one()["state"], self.one()["words"]), ("running", before))
+        self.there(home, "git", "push", "-q", "origin", f"{made}:refs/heads/{name}-back-2")
+        self.assertIn("does not open", self.task())
+        self.assertEqual(self.one()["state"], "running")
         self.assertNotIn("was not taken", self.task(), "said once")
+
+    def test_a_sealed_record_still_says_only_what_it_may(self):
+        def spoil(home):
+            file = home / "app/.git/agent/tasks.json"
+            book = json.loads(file.read_text())
+            book["tasks"][0]["only"] = "everything"
+            file.write_text(json.dumps(book))
+
+        self.add()
+        branch = self.sent()
+        home, _ = self.machine()
+        self.work(home, branch, before=spoil)
+        self.assertIn("more than a record may", self.task())
+        self.assertEqual(self.one()["state"], "running")
+
+    def test_a_push_that_fails_when_handing_back(self):
+        self.add()
+        branch = self.sent()
+        home, _ = self.machine()
+        hook = self.origin / "hooks/pre-receive"
+
+        def refuse(home):
+            self.write("hooks/pre-receive", "#!/bin/sh\nexit 1\n", self.origin)
+            hook.chmod(0o755)
+
+        _, done = self.work(home, branch, before=refuse, code=1)
+        self.assertIn("Not handed back: the push failed", done)
+        self.assertNotIn("-back", self.branches())
+        hook.unlink()
+        slot = next((home / "cache/agent-harness").glob("app*")) / "1"
+        self.assertIn("handed in", self.there(home, AGENT, "task", "done", "1", "Fix it", cwd=slot))
+        self.task()
+        self.assertIn(self.one()["state"], ("queued", "building", "judging"))
+
+    def test_a_lead_that_writes_its_own_start_is_refused(self):
+        self.add()
+        own = f"You are a worker. Run `{AGENT} task start 1` and do what it says."
+        for given in ({"prompt": own}, {"prompt": own, "isolation": "remote"}, {"prompt": "Fix the word in a.txt", "isolation": "remote"}):
+            code, answer, err = self.hook(given={"description": "d", **given})
+            self.assertEqual((code, answer, len(err.strip().splitlines())), (2, {}, 1), f"{given}: {err}")
+            self.assertIn("only the line", err)
+        for given in ({"prompt": "Where is the word?", "subagent_type": "scout", "isolation": "remote"},
+                      {"prompt": f"Do what this prints: cd {self.repo} && {AGENT} task judge", "isolation": "remote"}):
+            self.assertEqual(self.hook(given={"description": "d", **given})[0], 0, given)
+        self.assertEqual(self.one()["state"], "open")
+        self.write(".local/state/agent-harness/no-remote-s", "", self.base)
+        self.assertNotIn("only the line", self.hook(given={"description": "d", "prompt": own})[2], "where remote does not work, only the older rule speaks")
+
+    def test_a_start_without_a_result_is_put_off_once(self):
+        self.add()
+        self.sent("c1")
+        code, _, err = self.hook(call="c2")
+        self.assertEqual(code, 2)
+        self.assertIn("is being started", err)
+        self.assertEqual(self.one()["state"], "running")
+        code, answer, err = self.hook(call="c3")
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("updatedInput", answer)
+        self.assertIn("runs on this machine", answer["additionalContext"])
+        self.assertEqual(self.one()["state"], "open")
 
     # ---- `agent task wait`
 
@@ -256,6 +363,19 @@ class Away(TaskCase):
         self.work(home, branch)
         said, _ = first.communicate(timeout=60)
         self.assertIn("Now run: agent task", said)
+
+    def test_wait_ends_on_a_question_that_came_back(self):
+        self.add()
+        branch = self.sent()
+        first = self.waiting()
+        self.looked_again(first)
+        home, _ = self.machine()
+        self.there(home, AGENT, "task", "start", "1", "--from", branch)
+        self.there(home, AGENT, "task", "ask", "1", "Oak or pine?")
+        said, _ = first.communicate(timeout=60)
+        self.assertIn("Now run: agent task", said)
+        self.assertEqual(self.one()["state"], "asking")
+        self.assertIn("Oak or pine?", self.task())
 
     def test_the_leads_wait_runs_in_the_background_as_long_as_it_may(self):
         self.add()

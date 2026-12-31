@@ -1,7 +1,12 @@
 //! A task whose worker is on another machine. It goes there as a branch of origin that holds the task's own entry on
 //! top of main, and comes back as a branch that holds a record on top of the work. What comes back is foreign data.
 //! Nothing is ever forced: a name that is taken gets a number behind it.
+//!
+//! Origin may be public, so all but the work itself is sealed (AES-128-GCM) with a key of its own for each sending,
+//! which travels in the worker's prompt and is kept in the two lists, never in anything pushed or written to a log.
 
+use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_128_GCM, NONCE_LEN};
+use ring::rand::{SecureRandom, SystemRandom};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
 use std::fs;
@@ -64,6 +69,47 @@ fn push(repo: &Repo, what: &str, to: &str, seconds: u64) -> std::result::Result<
         Some((false, _, why)) => Err(short(why.trim(), 160)),
         None => Err("origin did not answer in time".into()),
     }
+}
+
+fn random<const N: usize>() -> Result<[u8; N]> {
+    let mut bytes = [0; N];
+    match SystemRandom::new().fill(&mut bytes) {
+        Ok(()) => Ok(bytes),
+        Err(_) => stop("this machine gives no random numbers"),
+    }
+}
+
+fn sealer(key: &str) -> Option<LessSafeKey> {
+    if key.len() != 32 || !key.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let bytes: Vec<u8> = (0..16).filter_map(|at| u8::from_str_radix(&key[2 * at..2 * at + 2], 16).ok()).collect();
+    UnboundKey::new(&AES_128_GCM, &bytes).ok().map(LessSafeKey::new)
+}
+
+/// What a sealed file belongs to: the branch that holds it and what it is there.
+fn belongs(branch: &str, role: &str) -> Aad<Vec<u8>> {
+    Aad::from(format!("{branch}\n{role}").into_bytes())
+}
+
+/// The nonce, then the sealed data.
+fn seal(key: &str, branch: &str, role: &str, data: &[u8]) -> Result<Vec<u8>> {
+    let nonce = random::<NONCE_LEN>()?;
+    let mut sealed = data.to_vec();
+    let done = sealer(key).and_then(|key| key.seal_in_place_append_tag(Nonce::assume_unique_for_key(nonce), belongs(branch, role), &mut sealed).ok());
+    match done {
+        Some(()) => Ok([&nonce[..], &sealed].concat()),
+        None => stop("it cannot be sealed"),
+    }
+}
+
+/// None: not this key, not this place, or changed since.
+fn unseal(key: &str, branch: &str, role: &str, data: &[u8]) -> Option<Vec<u8>> {
+    let (nonce, sealed) = data.split_at_checked(NONCE_LEN)?;
+    let mut sealed = sealed.to_vec();
+    let length = sealer(key)?.open_in_place(Nonce::try_assume_unique_for_key(nonce).ok()?, belongs(branch, role), &mut sealed).ok()?.len();
+    sealed.truncate(length);
+    Some(sealed)
 }
 
 fn blob(repo: &Repo, data: &[u8]) -> Result<String> {
@@ -197,8 +243,8 @@ fn entry(task: &Value) -> Value {
 
 pub enum Sent {
     Branch(String),
-    /// It is away already: the call that sent it, when, and where it is looked at.
-    Already(String, f64, String),
+    /// It is away already: the call that sent it, when, and whether a second start was put off once.
+    Already(String, f64, bool),
 }
 
 /// Put the task on origin and note it as away, or say why it stays here.
@@ -210,7 +256,7 @@ pub fn send(repo: &Repo, args: &Args, call: &str) -> Result<Sent> {
     }
     if is_away(&task) {
         let away = &task["away"];
-        return Ok(Sent::Already(away.str("call").into(), away.num("at"), away.str("url").into()));
+        return Ok(Sent::Already(away.str("call").into(), away.num("at"), away.is("asked")));
     }
     let id = task.id();
     if task.str("state") != "open" {
@@ -243,15 +289,17 @@ pub fn send(repo: &Repo, args: &Args, call: &str) -> Result<Sent> {
     }
     let kept: Vec<Value> = book.strs("always").into_iter().map(Value::from).collect();
     let holds = json!({"id": id, "main": repo.main, "task": entry(&task), "always": kept, "always_for": book["always_for"], "goal": book["goal"], "config": settings(repo)});
-    let tree = tree_of(repo, &[], &[(format!("{FOLDER}/task.json"), ("100644".into(), blob(repo, &serde_json::to_vec(&holds)?)?))])?;
-    let parents: Vec<&str> = std::iter::once(tip.as_str()).chain(work.as_deref()).collect();
-    let made = commit(repo, &tree, &parents, &format!("Task {id} for another machine"))?;
     let used = task.list("away_branches").iter().filter(|name| name.as_str().is_some_and(|name| !name.contains("-back"))).count();
     let code = list_code(repo)?;
     let mut name = format!("claude/agent-task-{id}-{code}");
     if used > 0 {
         name = format!("{name}-t{}", used + 1);
     }
+    let key: String = random::<16>()?.iter().map(|byte| format!("{byte:02x}")).collect();
+    let sealed = seal(&key, &name, "task", &serde_json::to_vec(&holds)?)?;
+    let tree = tree_of(repo, &[], &[(format!("{FOLDER}/task"), ("100644".into(), blob(repo, &sealed)?))])?;
+    let parents: Vec<&str> = std::iter::once(tip.as_str()).chain(work.as_deref()).collect();
+    let made = commit(repo, &tree, &parents, &format!("Task {id} for another machine"))?;
     if let Err(why) = push(repo, &made, &name, SEND) {
         return stop(format!("the push to origin failed: {why}"));
     }
@@ -278,11 +326,11 @@ pub fn send(repo: &Repo, args: &Args, call: &str) -> Result<Sent> {
         }
         own.list_mut("tries").push(json!({"who": format!("away:{name}"), "at": now(), "why": why, "model": "", "effort": ""}));
         own.list_mut("away_branches").push(name.clone().into());
-        own["away"] = json!({"branch": name, "at": now(), "base": tip, "call": call, "url": ""});
+        own["away"] = json!({"branch": name, "key": key, "at": now(), "base": tip, "call": call, "url": ""});
         event(book, "away", json!({"task": id}));
         Ok(())
     })?;
-    Ok(Sent::Branch(name))
+    Ok(Sent::Branch(format!("{name}:{key}")))
 }
 
 /// No worker came of that start: the task is open again, as it was.
@@ -300,7 +348,7 @@ pub fn back(repo: &Repo, id: &str) -> Result<()> {
     })
 }
 
-/// `agent __away`: what the hook of a start asks. One line: `sent BRANCH`, `already CALL AT URL`, `no WHY`, `ok`.
+/// `agent __away`: what the hook of a start asks. One line: `sent BRANCH:KEY`, `already CALL AT ASKED`, `no WHY`, `ok`.
 pub fn hook(repo: &Repo, words: &[String]) -> Result<String> {
     let word = |at: usize| words.get(at).map_or("", String::as_str);
     let id = word(1);
@@ -309,14 +357,16 @@ pub fn hook(repo: &Repo, words: &[String]) -> Result<String> {
             let args = Args { id: id.into(), why: Some(word(3).to_string()).filter(|why| !why.is_empty()), ..Args::default() };
             Ok(match send(repo, &args, word(2))? {
                 Sent::Branch(name) => format!("sent {name}"),
-                Sent::Already(call, at, url) => format!("already {} {at} {url}", if call.is_empty() { "-" } else { &call }),
+                Sent::Already(call, at, asked) => format!("already {} {at} {}", if call.is_empty() { "-" } else { &call }, i32::from(asked)),
             })
         }
         "back" => back(repo, id).map(|()| "ok".into()),
-        "url" => repo.change(|book| {
+        "url" | "asked" => repo.change(|book| {
             let task = find_mut(book, id)?;
-            if is_away(task) {
+            if is_away(task) && word(0) == "url" {
                 task["away"]["url"] = word(2).into();
+            } else if is_away(task) {
+                task["away"]["asked"] = true.into();
             }
             Ok("ok".into())
         }),
@@ -350,10 +400,15 @@ fn fits(name: &str, id: &str) -> bool {
     code.len() == 8 && code.bytes().all(|c| c.is_ascii_hexdigit()) && !number.is_empty() && number.bytes().all(|c| c.is_ascii_digit())
 }
 
-/// `start ID --from BRANCH`, before the start itself: the list, main and the settings as the lead's machine has them.
-pub fn set_up(repo: &Repo, id: &str, branch: &str) -> Result<()> {
+/// `start ID --from BRANCH:KEY`, before the start itself: the list, main and the settings as the lead's machine has them.
+pub fn set_up(repo: &Repo, id: &str, from: &str) -> Result<()> {
+    const COPY: &str = "The key does not open this task: copy the line again exactly.";
+    let (branch, key) = from.split_once(':').unwrap_or((from, ""));
     if !fits(branch, id) {
-        return stop(format!("{branch} is no branch of task {id}. Report that and stop."));
+        return stop(format!("{branch} is no branch of task {id}: copy the line again exactly."));
+    }
+    if sealer(key).is_none() {
+        return stop(COPY);
     }
     let old = if repo.file.exists() { Some(repo.read()?) } else { None };
     if let Some(book) = &old {
@@ -372,8 +427,10 @@ pub fn set_up(repo: &Repo, id: &str, branch: &str) -> Result<()> {
     let made = git(repo.caller, &["rev-parse", "FETCH_HEAD"], &cwd)?;
     let parents = git(repo.caller, &["rev-list", "--parents", "-n", "1", &made], &cwd)?;
     let parents: Vec<&str> = parents.split_whitespace().skip(1).collect();
-    let held = shown(repo, &format!("{made}:{FOLDER}/task.json"))?.and_then(|text| serde_json::from_slice::<Value>(&text).ok());
-    let (Some(held), Some(&tip)) = (held, parents.first()) else { return stop(format!("{branch} holds no task. Report that and stop.")) };
+    let none = || format!("{branch} holds no task. Report that and stop.");
+    let (Some(sealed), Some(&tip)) = (shown(repo, &format!("{made}:{FOLDER}/task"))?, parents.first()) else { return stop(none()) };
+    let Some(open) = unseal(key, branch, "task", &sealed) else { return stop(COPY) };
+    let Ok(held) = serde_json::from_slice::<Value>(&open) else { return stop(none()) };
     let main = held.str("main").to_string();
     if held.text("id") != id || git_with(repo.caller, &["check-ref-format", "--branch", &main], &cwd, &[], None)?.status.code() != Some(0) {
         return stop(format!("{branch} holds no task {id}. Report that and stop."));
@@ -398,7 +455,7 @@ pub fn set_up(repo: &Repo, id: &str, branch: &str) -> Result<()> {
     let (always, marks, goal) = (held.get("always").cloned(), held.get("always_for").cloned(), held.get("goal").cloned());
     repo.change(|book| {
         let mut new = json!({"next": number + 1, "paused": "", "tasks": [task], "events": [], "manager": LEAD});
-        new["away_from"] = json!({"branch": branch, "base": tip, "task": number});
+        new["away_from"] = json!({"branch": branch, "key": key, "base": tip, "task": number});
         for (key, value) in [("always", always), ("always_for", marks), ("goal", goal)] {
             if let Some(value) = value.filter(|value| !value.is_null()) {
                 new[key] = value;
@@ -489,25 +546,28 @@ pub fn hand_back(repo: &Repo) -> Result<()> {
         // What `stuck` said: for a missing tool the try does not keep it.
         fields.insert("failed".into(), from.str("words").into());
     }
-    let mut record = json!({"id": id, "base": from.str("base"), "state": task.str("state"), "task": fields, "model": last.str("model"), "effort": last.str("effort")});
-    let mut pictures = Vec::new();
-    packed(repo, &mut record, &mut pictures);
-    let mut kept = vec![(format!("{FOLDER}/record.json"), ("100644".to_string(), blob(repo, &serde_json::to_vec(&record)?)?))];
-    for (name, file) in pictures {
-        if fs::metadata(&file).is_ok_and(|file| file.len() <= LARGEST) {
-            kept.push((format!("{FOLDER}/pictures/{name}"), ("100644".into(), blob(repo, &fs::read(file)?)?)));
-        }
-    }
-    let tree = tree_of(repo, &[], &kept)?;
     let work = match head(repo, &format!("refs/heads/agent-work/{id}"))? {
         Some(work) => work,
         None => from.str("base").to_string(),
     };
-    let made = commit(repo, &tree, &[&work], &format!("Task {id} handed back"))?;
-    let branch = format!("{}-back", from.str("branch"));
+    let mut record = json!({"id": id, "base": from.str("base"), "work": work, "state": task.str("state"), "task": fields, "model": last.str("model"), "effort": last.str("effort")});
+    let mut pictures = Vec::new();
+    packed(repo, &mut record, &mut pictures);
+    pictures.retain(|(_, file)| fs::metadata(file).is_ok_and(|file| file.len() <= LARGEST));
+    record["pictures"] = pictures.iter().map(|each| Value::from(each.0.as_str())).collect::<Vec<_>>().into();
+    let record = serde_json::to_vec(&record)?;
+    let (key, branch) = (from.str("key"), format!("{}-back", from.str("branch")));
     let mut failed = String::new();
     for number in 1..6 {
         let name = if number == 1 { branch.clone() } else { format!("{branch}-{number}") };
+        // Sealed for the name it goes by, and the tree's names say nothing.
+        let mut kept = vec![(format!("{FOLDER}/record"), ("100644".to_string(), blob(repo, &seal(key, &name, "record", &record)?)?))];
+        for (at, (_, file)) in pictures.iter().enumerate() {
+            let sealed = seal(key, &name, &format!("picture {}", at + 1), &fs::read(file)?)?;
+            kept.push((format!("{FOLDER}/{}", at + 1), ("100644".into(), blob(repo, &sealed)?)));
+        }
+        let tree = tree_of(repo, &[], &kept)?;
+        let made = commit(repo, &tree, &[&work], &format!("Task {id} handed back"))?;
         match push(repo, &made, &name, 120) {
             Ok(()) => {
                 failed.clear();
@@ -557,7 +617,7 @@ pub fn take_back(repo: &Repo) -> Result<()> {
         if !fetched.is_some_and(|fetched| fetched.0) {
             continue;
         }
-        if let Err(why) = apply(repo, task, sum) {
+        if let Err(why) = apply(repo, task, name, sum) {
             repo.change(|book| {
                 let own = find_mut(book, id)?;
                 if is_away(own) {
@@ -664,20 +724,19 @@ fn checked(record: &Value, pictures: &[(String, String)]) -> std::result::Result
 }
 
 /// The pictures of a record, written here: their name in it and where each lies now.
-fn pictures(repo: &Repo, made: &str, id: i64) -> Result<Vec<(String, String)>> {
-    let listed = git(repo.caller, &["ls-tree", "-z", "--full-tree", made, &format!("{FOLDER}/pictures/")], &base(repo))?;
+fn pictures(repo: &Repo, made: &str, record: &Value, key: &str, branch: &str) -> Result<Vec<(String, String)>> {
     let folder = repo.home.join("pictures");
     let mut found = Vec::new();
-    for (about, path) in listed.split('\0').filter_map(|line| line.split_once('\t')).take(50) {
-        let name = path.rsplit('/').next().unwrap_or("");
+    for (at, name) in record.strs("pictures").into_iter().enumerate().take(50) {
         let end = Path::new(name).extension().map_or_else(String::new, |end| end.to_string_lossy().to_ascii_lowercase());
         let plain = !name.starts_with('.') && name.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c));
         if !plain || !["png", "jpg", "jpeg", "gif", "webp", "svg", "mp4", "webm", "mov"].contains(&end.as_str()) {
             continue;
         }
-        let Some(data) = shown(repo, about.rsplit(' ').next().unwrap_or(""))?.filter(|data| data.len() as u64 <= LARGEST) else { continue };
+        let sealed = shown(repo, &format!("{made}:{FOLDER}/{}", at + 1))?.filter(|data| data.len() as u64 <= LARGEST + 100);
+        let Some(data) = sealed.and_then(|data| unseal(key, branch, &format!("picture {}", at + 1), &data)) else { continue };
         fs::create_dir_all(&folder)?;
-        let file = folder.join(format!("{id}-away-{}-{name}", &made[..8]));
+        let file = folder.join(format!("{}-away-{}-{name}", record.int("id"), &made[..8]));
         fs::write(&file, data)?;
         found.push((name.to_string(), path_text(&file)));
     }
@@ -685,7 +744,7 @@ fn pictures(repo: &Repo, made: &str, id: i64) -> Result<Vec<(String, String)>> {
 }
 
 /// Take in what the other machine handed back, as if the worker had done it here.
-fn apply(repo: &Repo, task: &Value, made: &str) -> std::result::Result<(), String> {
+fn apply(repo: &Repo, task: &Value, back: &str, made: &str) -> std::result::Result<(), String> {
     let text = |error: crate::Error| match error {
         crate::Error::Stop(why) => why,
         _ => "it cannot be read".into(),
@@ -693,9 +752,10 @@ fn apply(repo: &Repo, task: &Value, made: &str) -> std::result::Result<(), Strin
     let id = task.id();
     let cwd = base(repo);
     let from = &task["away"];
-    let record = shown(repo, &format!("{made}:{FOLDER}/record.json")).map_err(text)?.and_then(|data| serde_json::from_slice::<Value>(&data).ok());
-    let record = record.ok_or("it holds no record")?;
-    let known = ["id", "base", "state", "task", "model", "effort"];
+    let sealed = shown(repo, &format!("{made}:{FOLDER}/record")).map_err(text)?.ok_or("it holds no record")?;
+    let open = unseal(from.str("key"), back, "record", &sealed).ok_or("its record does not open with the key of this sending")?;
+    let record = serde_json::from_slice::<Value>(&open).map_err(|_| "it holds no record")?;
+    let known = ["id", "base", "work", "state", "task", "model", "effort", "pictures"];
     if record.as_object().is_none_or(|record| record.keys().any(|key| !known.contains(&key.as_str()))) || record.text("id") != id.to_string() || record.str("base") != from.str("base") {
         return Err("it is not the record of this task".into());
     }
@@ -704,10 +764,10 @@ fn apply(repo: &Repo, task: &Value, made: &str) -> std::result::Result<(), Strin
         return Err(format!("it names the state {}", short(state, 40)));
     }
     let tip = git(repo.caller, &["rev-parse", "--verify", &format!("{made}^1")], &cwd).map_err(text)?;
-    if !super::ancestor(repo, from.str("base"), &tip).map_err(text)? {
+    if tip != record.str("work") || !super::ancestor(repo, from.str("base"), &tip).map_err(text)? {
         return Err("its work does not go on from what was sent".into());
     }
-    let pictures = pictures(repo, made, id).map_err(text)?;
+    let pictures = pictures(repo, made, &record, from.str("key"), back).map_err(text)?;
     let fields = checked(&record["task"], &pictures).map_err(|()| "it says more than a record may, or in a wrong form")?;
     let main = git(repo.caller, &["rev-parse", &repo.main], &cwd).map_err(text)?;
     let changed = git(repo.caller, &["diff", "--name-only", &format!("{main}...{tip}")], &cwd).map_err(text)?;
