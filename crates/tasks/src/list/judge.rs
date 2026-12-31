@@ -149,7 +149,7 @@ pub fn judge(repo: &Repo, args: &Args) -> Result<()> {
         caller.say("");
     }
     if !had.contains("judge") && waiting.iter().any(|task| !always(&kind(task)).is_empty()) {
-        caller.say("Is there a second system now for a job that one did already, or is much paid for what nobody could notice? Then it is a no. A difference that nobody could notice (2 %) is no issue.\n");
+        caller.say("Is there a second system now for a job that one did already, or is much paid for what nobody could notice? Then it is a no. A difference that nobody could notice (5 %) is no issue.\n");
     }
     let staged = |task: &Value| !flow(task).stages.is_empty();
     if waiting.iter().any(|task| task.is("issues") && !staged(task)) {

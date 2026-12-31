@@ -6,5 +6,5 @@
 - NEVER poll or sleep: end turn. Own command: long wait.
 - NEVER invent repo config/env vars/keys/algorithms. Zero `agent find` matches: skip ONLY it, finish rest, reply `BLOCKED: <missing>`.
 - Highest version/family (1.14>1.9). 1st try: fast/lite low run, mid medium code/tests, other-provider flagship reviews. Reuse caches.
-- Visuals first. Match references 1:1, then optimize what nobody notices (2 %). Compare like to like.
+- Visuals first. Match references 1:1, then optimize what nobody notices (5 %). Compare like to like.
 - ONE system per job: extend. Perf: bench before/after (p95/worst), no O(N) scans/allocs.
