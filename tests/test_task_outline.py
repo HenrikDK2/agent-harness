@@ -138,8 +138,46 @@ class Outline(TaskCase):
         self.task("add", "Draw the knight of front.png faster", "--as", "speed")
         self.approve()
         self.add("The knight anew")
-        self.begin(3, "w5")
+        said = self.task("as", "art", "3", "--from", "outline")
+        self.assertIn("opens the approved outline again: tasks 1, 2 wait until it is approved", said)
         self.assertIn("needs 3 first", self.task("start", "2", who="s2", code=1))
+        self.begin(3, "w5")
+        self.assertEqual(self.stage(3), 1)
+
+    def test_1_art_on_an_approved_picture_begins_after_the_outline_side_by_side(self):
+        self.write(".agent.toml", (self.repo / ".agent.toml").read_text().replace("workers = 2", "workers = 6"))
+        self.git("commit", "-qam", "six workers")
+        self.add()
+        for part in ("Skin", "Eyes", "Hair"):
+            self.add(f"{part} of the knight")
+        self.assertIn("needs 1 first", self.task("start", "2", who="w2", code=1))  # It waited before the approval.
+        self.approve()
+        for key in (2, 3, 4):
+            self.assertIn("NOW: PART", self.task("start", str(key), who=f"w{key}"))
+            self.assertEqual(self.stage(key), 2)
+        self.add("Boots of the knight")
+        self.add("Belt of the knight")
+        self.assertIn("NOW: PART", self.task("start", "5", who="w5"))
+        slot = self.env_cache() / str(self.one(2)["slot"])
+        self.write("a.txt", "skin\n", slot)
+        self.task("proof", "2", f"python3 {self.proof} missing {self.one(2)['reference'][0]}", cwd=slot, who="w2")
+        self.assertIn("View 1 is missing", self.task("done", "2", "Skin", cwd=slot, who="w2", code=1))
+        self.task("proof", "2", f"python3 {self.proof} good {self.one(2)['reference'][0]}", cwd=slot, who="w2")
+        self.task("done", "2", "Skin", cwd=slot, who="w2")
+        self.judge(2, "no", "broke: outline: the back is rounder now", who="c")
+        self.assertEqual(self.stage(2), 1)
+        self.assertIn("needs 2 first", self.task("start", "6", who="w6", code=1))
+        slot = self.env_cache() / str(self.one(3)["slot"])
+        self.write("b.txt", "eyes\n", slot)
+        self.task("proof", "3", f"python3 {self.proof} good {self.one(3)['reference'][0]}", cwd=slot, who="w3")
+        self.assertIn("waits for the outline of task 2", self.task("done", "3", "Eyes", cwd=slot, who="w3"))
+
+    def test_1_of_two_pictures_the_one_not_approved_is_waited_for(self):
+        self.add()
+        self.add("The knight from the side", "art", "side")
+        self.approve()
+        self.add("Cloth of the knight", "art", "front", "side")
+        self.assertIn("needs 2 first", self.task("start", "3", who="w3", code=1))
 
     def test_2_handing_in_no_change_passes_no_stage_without_its_views(self):
         self.add()

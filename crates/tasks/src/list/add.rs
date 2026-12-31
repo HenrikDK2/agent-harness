@@ -319,6 +319,7 @@ pub fn choose(repo: &Repo, args: &Args) -> Result<()> {
             reference.extend(given(repo, book, &mut task, args, "")?.into_iter().map(Value::from));
             task["reference"] = reference.into();
             task["apart"] = args.apart.into();
+            task["anew"] = begin.is_some().into();
             if let Some(why) = crate::outline::refused(book, &task) {
                 return stop(format!("Nothing chosen. {why}"));
             }
@@ -339,6 +340,16 @@ pub fn choose(repo: &Repo, args: &Args) -> Result<()> {
                 ask_for_picture(book, &mut task, &mut said)?;
             }
             *find_mut(book, id)? = task;
+            if begin.is_some() {
+                let task = find(book, id)?.clone();
+                if let Some(held) = crate::outline::reopen(book, &task) {
+                    let held: Vec<String> = held.iter().map(i64::to_string).collect();
+                    said.push(match held.is_empty() {
+                        true => format!("Task {id} opens the approved outline again. No other task waits for it now."),
+                        false => format!("Task {id} opens the approved outline again: tasks {} wait until it is approved.", held.join(", ")),
+                    });
+                }
+            }
         }
         Ok(())
     })?;

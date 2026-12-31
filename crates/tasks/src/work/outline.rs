@@ -103,21 +103,48 @@ fn record(book: &mut Value, id: i64, pictures: HashSet<String>, approved: bool) 
     }
 }
 
-/// A worker starts: at or before the outline, that is open again.
-pub fn begun(book: &mut Value, task: &Value) {
-    if !apart(task) && at(task).is_some_and(|outline| task.int("stage") as usize <= outline) {
-        let pictures = named(book, task);
-        record(book, task.id(), pictures, false);
+/// A worker starts. On pictures whose outline is approved, a task that no judge saw yet begins after that stage, so
+/// that the parts of one thing are made side by side. What is not approved is open with it.
+pub fn begun(book: &mut Value, task: &mut Value) {
+    let Some(outline) = at(task).filter(|_| !apart(task)) else { return };
+    if task.int("stage") as usize > outline || task.is("anew") {
+        return;
     }
+    let mut open = named(book, task);
+    open.retain(|picture| !passed(book, task, picture));
+    let judged = |each: &Value| each.str("failed").starts_with("the judge said") || each.str("ended").starts_with("All before ");
+    if open.is_empty() && !matched(task).is_empty() && !task.list("tries").iter().any(judged) {
+        task["stage"] = (outline + 1).into();
+    } else {
+        record(book, task.id(), open, false);
+    }
+}
+
+/// The manager has a task begin at or before the outline on purpose: where that was approved, it is open again. Who it
+/// holds up, or nothing where no approval was.
+pub fn reopen(book: &mut Value, task: &Value) -> Option<Vec<i64>> {
+    at(task).filter(|&outline| !apart(task) && task.int("stage") as usize <= outline)?;
+    let mut approved = named(book, task);
+    approved.retain(|picture| passed(book, task, picture));
+    if approved.is_empty() {
+        return None;
+    }
+    record(book, task.id(), approved, false);
+    let others = book.list("tasks").iter().filter(|other| !matches!(other.str("state"), "accepted" | "dropped"));
+    Some(others.filter(|other| waiting(book, other).contains(&task.id())).map(Fields::id).collect())
 }
 
 /// A judge has answered about a task that was at stage `before`.
 pub fn judged(book: &mut Value, task: &Value, before: usize) {
     let Some(outline) = at(task).filter(|_| !apart(task)) else { return };
     let passed = task.int("stage") as usize > outline || task.str("state") == "accepted";
-    // A no of a later stage says nothing about the outline.
-    if !passed || before <= outline {
-        let pictures = named(book, task);
+    // Said of the outline: passed or refused at that stage, or sent back to it from a later one.
+    if passed && before <= outline || !passed && before >= outline {
+        let mut pictures = named(book, task);
+        if !passed && before == outline {
+            // A picture that other work had approved is not opened by the no to this one.
+            pictures.retain(|picture| !self::passed(book, task, picture));
+        }
         record(book, task.id(), pictures, passed);
     }
 }
