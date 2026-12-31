@@ -1,7 +1,9 @@
-//! A second Claude entry in T3 Code's settings, for workers only, which leaves out the tools and lists they never use.
-//! It is added once, beside the user's own, and from then on it is the user's: never changed, and never added again.
-//! The settings can hold secrets, so nothing of them is printed or noted.
+//! A second entry in T3 Code's settings for Claude and one for Codex, for workers only, which leaves out the tools and
+//! lists they never use. Each is added once, beside the user's own, and from then on it is the user's: never added again,
+//! and Claude's changed only once, where it still holds the words of an earlier version that kept workers from sending
+//! scouts. Google's entry has nothing that could say less. The settings can hold secrets, so nothing of them is printed or noted.
 
+use agent_base::provider::{Provider, ALL, Role};
 use serde_json::{json, Map, Value};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
@@ -10,10 +12,28 @@ use std::path::{Path, PathBuf};
 
 use super::Caller;
 
-pub(crate) const NAME: &str = "claudeWorker";
-const USUAL: &str = "claudeAgent";
-const ARGS: &str = "--disallowedTools=Agent,AskUserQuestion,ScheduleWakeup,ReportFindings,ListAgents,Skill --disable-slash-commands";
+const NO_SCOUTS: &str = "--disallowedTools=Agent,AskUserQuestion,";
+const SCOUTS: &str = "--disallowedTools=AskUserQuestion,";
 const LESS: [&str; 2] = ["CLAUDE_CODE_DISABLE_AUTO_MEMORY", "CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS"];
+
+/// What the workers' entry of one app says less with.
+struct Less {
+    /// From the worker's profile. For Codex `hooks` (the guard), `multi_agent` (scouts) and `view_image` stay on.
+    args: String,
+    /// Variables set to 1.
+    env: &'static [&'static str],
+    /// The start of an option of the user's own that would be lost to ours.
+    lost: &'static str,
+}
+
+fn less(app: Provider) -> Option<Less> {
+    let drops = app.profile(Role::Worker).drops;
+    match app {
+        Provider::Claude => Some(Less { args: format!("--disallowedTools={} --disable-slash-commands", drops.join(",")), env: &LESS, lost: "--disallowed" }),
+        Provider::Codex => Some(Less { args: drops.iter().map(|feature| format!("--disable {feature}")).collect::<Vec<_>>().join(" "), env: &[], lost: "--enable" }),
+        Provider::Google => None,
+    }
+}
 /// What an entry of the known form can have.
 const FORM: [&str; 7] = ["driver", "displayName", "accentColor", "environment", "enabled", "usageAccess", "config"];
 
@@ -21,20 +41,22 @@ fn settings(caller: &Caller) -> PathBuf {
     caller.home().join(".t3/userdata/settings.json")
 }
 
-fn usable(entry: &Value) -> bool {
-    entry["driver"] == USUAL && entry.get("enabled").is_none_or(|on| on == &Value::Bool(true))
+fn usable(entry: &Value, app: Provider) -> bool {
+    entry["driver"] == app.instance() && entry.get("enabled").is_none_or(|on| on == &Value::Bool(true))
 }
 
-/// Whether Claude's workers can be started on it.
-pub(crate) fn on(caller: &Caller) -> bool {
-    let read = || serde_json::from_slice::<Value>(&fs::read(settings(caller)).ok()?).ok();
-    read().is_some_and(|said| usable(&said["providerInstances"][NAME]))
+/// The entry on which this app's workers can be started, where there is one.
+pub(crate) fn on(caller: &Caller, app: Provider) -> Option<&'static str> {
+    let name = app.worker_instance()?;
+    let said = serde_json::from_slice::<Value>(&fs::read(settings(caller)).ok()?).ok()?;
+    usable(&said["providerInstances"][name], app).then_some(name)
 }
 
 /// The new entry, with all of the usual one that decides which program runs and who is signed in. None where that
 /// cannot be taken over as it is.
-fn entry(usual: &Value) -> Option<Value> {
-    if !usable(usual) || usual.as_object()?.keys().any(|key| !FORM.contains(&key.as_str())) {
+fn entry(usual: &Value, app: Provider) -> Option<Value> {
+    let less = less(app)?;
+    if !usable(usual, app) || usual.as_object()?.keys().any(|key| !FORM.contains(&key.as_str())) {
         return None;
     }
     let mut environment = match usual.get("environment") {
@@ -48,7 +70,7 @@ fn entry(usual: &Value) -> Option<Value> {
             return None;
         }
     }
-    for name in LESS {
+    for &name in less.env {
         if !environment.iter().any(|each| each["name"] == name) {
             environment.push(json!({"name": name, "value": "1", "sensitive": false}));
         }
@@ -65,12 +87,12 @@ fn entry(usual: &Value) -> Option<Value> {
         None => "",
     };
     // A second list of refused tools would take the place of theirs, and after `--` nothing is an option.
-    if own.split_whitespace().any(|word| word == "--" || word.starts_with("--disallowed")) {
+    if own.split_whitespace().any(|word| word == "--" || word.starts_with(less.lost)) {
         return None;
     }
-    let args = if own.is_empty() { ARGS.to_string() } else { format!("{own} {ARGS}") };
+    let args = if own.is_empty() { less.args } else { format!("{own} {}", less.args) };
     config.insert("launchArgs".into(), args.into());
-    Some(json!({"driver": USUAL, "displayName": "Claude worker", "enabled": true, "usageAccess": "allowed", "environment": environment, "config": config}))
+    Some(json!({"driver": app.instance(), "displayName": format!("{} worker", app.name()), "enabled": true, "usageAccess": "allowed", "environment": environment, "config": config}))
 }
 
 /// Puts `new` in the place of the file, with its rights, unless it is no longer what was read.
@@ -100,15 +122,23 @@ fn swap(file: &Path, read: &[u8], new: &[u8], before: impl FnOnce() -> io::Resul
 
 /// For a lead in T3. What goes wrong is tried again the next time, and nothing is said.
 pub(crate) fn add(caller: &Caller) {
-    let _ = try_add(caller);
+    for app in ALL {
+        let _ = try_add(caller, app);
+    }
 }
 
-fn try_add(caller: &Caller) -> Option<()> {
+fn try_add(caller: &Caller, app: Provider) -> Option<()> {
+    let name = app.worker_instance()?;
     if caller.var("T3CODE_THREAD_ID").is_empty() || !caller.var("AGENT_ID").is_empty() || caller.var_os("AGENT_ROOM").is_some() {
         return None;
     }
-    let added = caller.home().join(".local/state/agent-harness/t3-worker");
-    if added.exists() {
+    // Only Claude's entry was ever added in an earlier form, which kept workers from sending scouts.
+    let state = caller.home().join(".local/state/agent-harness");
+    let (added, freed) = match app {
+        Provider::Claude => (state.join("t3-worker"), Some(state.join("t3-worker-scouts"))),
+        Provider::Codex | Provider::Google => (state.join(format!("t3-{name}")), None),
+    };
+    if added.exists() && freed.as_ref().is_none_or(|freed| freed.exists()) {
         return None;
     }
     let file = settings(caller);
@@ -119,30 +149,43 @@ fn try_add(caller: &Caller) -> Option<()> {
     let mut said: Value = serde_json::from_slice(&read).ok()?;
     let all = said.get_mut("providerInstances")?.as_object_mut()?;
     fs::create_dir_all(added.parent()?).ok()?;
-    if all.contains_key(NAME) {
+    if let Some(entry) = all.get_mut(name) {
         // It is there already: removed later, it stays away.
-        return File::create(&added).ok().map(drop);
+        File::create(&added).ok()?;
+        let freed = freed?;
+        let old = entry["config"]["launchArgs"].as_str().filter(|args| args.contains(NO_SCOUTS));
+        let Some(new) = old.map(|args| args.replace(NO_SCOUTS, SCOUTS)) else { return File::create(&freed).ok().map(drop) };
+        entry["config"]["launchArgs"] = new.into();
+        return write(&file, &read, &said, &freed);
     }
-    let usual = all.get(USUAL)?;
-    let own = ["config", "environment"].iter().any(|key| usual.get(*key).is_some());
-    if !own && !crate::usage::signed_in(caller, "Claude") {
+    if added.exists() {
         return None;
     }
-    let new = entry(usual)?;
-    all.insert(NAME.into(), new);
-    let mut text = serde_json::to_vec_pretty(&said).ok()?;
+    let usual = all.get(app.instance())?;
+    let own = ["config", "environment"].iter().any(|key| usual.get(*key).is_some());
+    if !own && !crate::usage::signed_in(caller, app.name()) {
+        return None;
+    }
+    let new = entry(usual, app)?;
+    all.insert(name.into(), new);
+    write(&file, &read, &said, &added)
+}
+
+/// The settings as they are now, and a note that it was done, so that it never is again.
+fn write(file: &Path, read: &[u8], said: &Value, note: &Path) -> Option<()> {
+    let mut text = serde_json::to_vec_pretty(said).ok()?;
     if read.ends_with(b"\n") {
         text.push(b'\n');
     }
     // Noted before it is there, so it is never added twice; and only by one of two leads at once.
     let mut noted = false;
-    let done = swap(&file, &read, &text, || {
-        File::options().write(true).create_new(true).open(&added)?;
+    let done = swap(file, read, &text, || {
+        File::options().write(true).create_new(true).open(note)?;
         noted = true;
         Ok(())
     });
     if noted && !matches!(done, Ok(true)) {
-        let _ = fs::remove_file(&added);
+        let _ = fs::remove_file(note);
     }
     Some(())
 }

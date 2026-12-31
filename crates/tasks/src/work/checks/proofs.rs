@@ -1,6 +1,6 @@
 //! Proofs and their pictures.
 
-use regex::Regex;
+use regex::{Captures, Regex};
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashSet};
 use std::ffi::OsString;
@@ -21,10 +21,14 @@ pattern!(PICTURE, IMAGE);
 
 /// Copies of the pictures a text names, so they stay as they were.
 pub fn keep_pictures(repo: &Repo, text: &str, cwd: &Path, label: &str, fresh: &dyn Fn(&Path) -> bool) -> Result<Vec<String>> {
+    let named = once(PICTURE.find_iter(text).map(|found| found.as_str().to_string()));
+    keep_files(repo, named.iter().map(|name| cwd.join(name.strip_prefix("file://").unwrap_or(name))), label, fresh)
+}
+
+fn keep_files(repo: &Repo, sources: impl Iterator<Item = PathBuf>, label: &str, fresh: &dyn Fn(&Path) -> bool) -> Result<Vec<String>> {
     let folder = repo.home.join("pictures");
     let mut kept = Vec::new();
-    for name in once(PICTURE.find_iter(text).map(|found| found.as_str().to_string())) {
-        let source = cwd.join(name.strip_prefix("file://").unwrap_or(&name));
+    for source in sources {
         let Ok(found) = source.metadata() else { continue };
         if found.is_file() && fresh(&source) && kept.len() < 6 && found.len() < 30_000_000 {
             fs::create_dir_all(&folder)?;
@@ -35,6 +39,87 @@ pub fn keep_pictures(repo: &Repo, text: &str, cwd: &Path, label: &str, fresh: &d
         }
     }
     Ok(kept)
+}
+
+/// Those of an earlier run that had more pictures than this one would pass for its own.
+fn forget_rest(repo: &Repo, label: &str, kept: usize) {
+    for file in fs::read_dir(repo.home.join("pictures")).into_iter().flatten().flatten() {
+        let name = file.file_name().to_string_lossy().into_owned();
+        let number = name.strip_prefix(label).and_then(|rest| rest.strip_prefix('-')?.split('.').next()?.parse::<usize>().ok());
+        if number.is_some_and(|number| number > kept) {
+            let _ = fs::remove_file(file.path());
+        }
+    }
+}
+
+/// Whether a picture that a run printed and did not make still shows how it is: the run made it once, here, and no file of
+/// the project changed since. Nothing for a reference: one that git knows, or from elsewhere.
+fn still_shows(repo: &Repo, task: &Value, cwd: &Path) -> Result<impl Fn(&Path) -> Option<bool>> {
+    let caller = repo.caller;
+    let tracked: HashSet<PathBuf> = repo::names(caller, &["ls-files"], cwd)?.iter().map(|name| cwd.join(name)).collect();
+    let changed = repo::names(caller, &["diff", "--name-only", &repo.main], cwd)?;
+    let written = |file: &Path| file.symlink_metadata().and_then(|found| found.modified()).ok();
+    // Of one that is gone, its folder tells when.
+    let at = |file: PathBuf| written(&file).or_else(|| file.ancestors().skip(1).find_map(written));
+    let newest = tracked.iter().cloned().chain(changed.iter().map(|name| cwd.join(name))).filter_map(at).max();
+    let places = [Some(cwd.to_path_buf()), task.is("slot").then(|| repo.scratch(task.text("slot")))];
+    let places: Vec<PathBuf> = places.into_iter().flatten().filter_map(|each| each.canonicalize().ok()).collect();
+    Ok(move |file: &Path| {
+        let inside = file.canonicalize().is_ok_and(|file| places.iter().any(|place| file.starts_with(place)));
+        (inside && !tracked.contains(file)).then(|| written(file) > newest)
+    })
+}
+
+/// Whether this file is another worker's: in a copy or scratch folder that is not this one's, or a kept picture of
+/// another task. A proof that searched all of them once took a picture that somebody else made meanwhile for its own.
+fn of_another(repo: &Repo, task: &Value, cwd: &Path) -> impl Fn(&Path) -> bool {
+    let whole = |path: PathBuf| path.canonicalize().unwrap_or(path);
+    let mut own = vec![cwd.to_path_buf()];
+    own.extend(cwd.file_name().map(|name| repo.scratch(name.to_string_lossy())));
+    if task.is("slot") {
+        own.extend([repo.slot(task.text("slot")), repo.scratch(task.text("slot"))]);
+    }
+    let own: Vec<PathBuf> = own.into_iter().map(whole).collect();
+    let (all, kept, mine) = (whole(repo.slots.clone()), whole(repo.home.join("pictures")), format!("{}-", task.id()));
+    move |file| {
+        let Ok(file) = file.canonicalize() else { return false };
+        file.starts_with(&all) && !own.iter().any(|each| file.starts_with(each))
+            || file.parent() == Some(&kept) && !file.file_name().is_some_and(|name| name.to_string_lossy().starts_with(&mine))
+    }
+}
+
+/// The pictures in the folders that a text names, two levels down at most. A whole project, build or home folder, and
+/// one that holds any of these, is never searched.
+fn in_named_folders(repo: &Repo, text: &str, cwd: &Path) -> Vec<PathBuf> {
+    let mut whole = vec![cwd.to_path_buf(), repo.slots.clone(), repo.slot("build"), repo.slot("base"), repo.caller.home(), PathBuf::from("/tmp")];
+    whole.extend(repo.checkout());
+    let whole: Vec<PathBuf> = whole.iter().map(|each| each.canonicalize().unwrap_or_else(|_| each.clone())).collect();
+    let words = text.split(|c: char| c.is_whitespace() || "'\"`=()<>[]{},;:|&".contains(c)).map(|word| word.trim_end_matches('.'));
+    let folders = once(words.filter(|word| !word.is_empty()).filter_map(|word| cwd.join(word).canonicalize().ok().filter(|path| path.is_dir())).map(|path| path.to_string_lossy().into_owned()));
+    let mut found = Vec::new();
+    for folder in folders.iter().map(Path::new) {
+        let built = folder.file_name().is_some_and(|name| ["target", "build", "node_modules", ".git"].iter().any(|each| name == *each));
+        if built || folder.join(".git").exists() || folder.join("CACHEDIR.TAG").exists() || whole.iter().any(|each| each.starts_with(folder)) {
+            continue;
+        }
+        let mut open = vec![(folder.to_path_buf(), 1)];
+        let mut left = 2000;
+        while let Some((next, level)) = open.pop() {
+            for entry in fs::read_dir(next).into_iter().flatten().flatten().take(left) {
+                left -= 1;
+                let path = entry.path();
+                if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                    if level < 2 {
+                        open.push((path, level + 1));
+                    }
+                } else if PICTURE.is_match(&entry.file_name().to_string_lossy()) {
+                    found.push(path);
+                }
+            }
+        }
+    }
+    found.sort();
+    found
 }
 
 /// What this proof would be about: the command, and the content of all that the task changed. Nothing when that cannot be told.
@@ -95,6 +180,20 @@ pub fn same_again(repo: &Repo, task: &Value, cwd: &Path) -> Result<Value> {
     Ok(json!({}))
 }
 
+/// The saved command as it is for this copy: one written in another names that copy and its scratch folder, which are
+/// not this one's, and closed here.
+fn in_this_copy(repo: &Repo, task: &Value, cwd: &Path) -> Result<String> {
+    let proof = task.str("proof");
+    let (Some(name), true) = (cwd.file_name(), cwd.parent() == Some(&repo.slots)) else { return Ok(proof.into()) };
+    let other = format!(r"{}/(scratch-)?(?:\d+|base|build)([^\w.-]|$)", regex::escape(&repo.slots.to_string_lossy()));
+    let other = Regex::new(&other).map_err(|why| Error::Fault(why.to_string()))?;
+    let scratch = repo.scratch(name.to_string_lossy());
+    if other.captures_iter(proof).any(|found| found.get(1).is_some()) {
+        fs::create_dir_all(&scratch)?;
+    }
+    Ok(other.replace_all(proof, |found: &Captures| format!("{}{}", if found.get(1).is_some() { &scratch } else { cwd }.display(), &found[2])).into_owned())
+}
+
 /// Run the proof: {code, text, pictures}. Files it creates are remembered, so `done` leaves them out of the work.
 /// `cut`: seconds after which it is stopped, 0 for none. Opens the list, so not inside `change`.
 pub fn take_proof(repo: &Repo, task: &Value, cwd: &Path, label: &str, again: bool, cut: f64) -> Result<Value> {
@@ -117,6 +216,7 @@ pub fn take_proof(repo: &Repo, task: &Value, cwd: &Path, label: &str, again: boo
     let before: BTreeSet<String> = repo::dirty(caller, cwd, &[])?.into_iter().collect();
     let own = task.is("slot") && cwd == repo.slot(task.text("slot"));
     let began = repo::now();
+    let command = in_this_copy(repo, task, cwd)?;
     let unseen: HashSet<String> = copies::ignored(caller, cwd)?.into_iter().collect();
     let mut stopped = false;
     let mut proof = || {
@@ -129,9 +229,9 @@ pub fn take_proof(repo: &Repo, task: &Value, cwd: &Path, label: &str, again: boo
             stopped |= why.is_some();
             why
         };
-        run(caller, task.str("proof"), cwd, minutes, &log, id, Some(&mut watch))
+        run(caller, &command, cwd, minutes, &log, id, Some(&mut watch))
     };
-    let (code, text, seconds) = if own { remember_made(repo, task, cwd, &before, proof)? } else { proof()? };
+    let (code, text, seconds) = if own { remember_made(repo, task, cwd, &before, label != "after", proof)? } else { proof()? };
     // A reference, or a picture of an earlier run, does not show how it is now. A picture that is itself the work does.
     let mut work = before;
     work.extend(repo::names(caller, &["diff", "--name-only", &repo.main], cwd)?);
@@ -139,18 +239,43 @@ pub fn take_proof(repo: &Repo, task: &Value, cwd: &Path, label: &str, again: boo
         work.remove(made);
     }
     let work: HashSet<PathBuf> = work.iter().map(|name| cwd.join(name)).collect();
-    let fresh = |file: &Path| {
+    let made_now = |file: &Path| {
         let written = file.metadata().and_then(|found| found.modified()).ok().and_then(|at| at.duration_since(UNIX_EPOCH).ok());
-        written.is_some_and(|at| at.as_secs_f64() > began - 0.05) || work.contains(file)
+        written.is_some_and(|at| at.as_secs_f64() > began - 0.05)
     };
+    let fresh = |file: &Path| made_now(file) || work.contains(file);
     let (lines, rest): (Vec<&str>, Vec<&str>) = text.lines().partition(|line| line.trim_start().starts_with("compare:"));
-    let mut pictures = keep_pictures(repo, &format!("{} {}", rest.join("\n"), task.str("proof")), cwd, &name, &fresh)?;
+    let said = format!("{} {command}", rest.join("\n"));
+    let others = of_another(repo, task, cwd);
+    let printed = once(PICTURE.find_iter(&said).map(|found| found.as_str().to_string()));
+    let printed: Vec<PathBuf> = printed.iter().map(|name| cwd.join(name.strip_prefix("file://").unwrap_or(name))).filter(|file| file.is_file() && !others(file)).collect();
+    let (mut printed, old): (Vec<PathBuf>, Vec<PathBuf>) = printed.into_iter().partition(|file| fresh(file));
+    let mut left_out = String::new();
+    if !old.is_empty() {
+        let shows = still_shows(repo, task, cwd)?;
+        let mut stale = Vec::new();
+        for file in old {
+            match shows(&file) {
+                Some(true) => printed.push(file),
+                Some(false) => stale.push(file.display().to_string()),
+                None => {}
+            }
+        }
+        if !stale.is_empty() {
+            left_out = format!("\nNot kept, as the code is newer. Make them anew: {}", stale.join(" "));
+        }
+    }
+    // A printed one is not taken a second time for lying in a named folder. Of a folder only what this run made counts.
+    let seen: HashSet<PathBuf> = printed.iter().filter_map(|file| file.canonicalize().ok()).collect();
+    let inside = in_named_folders(repo, &said, cwd).into_iter().filter(|file| !seen.contains(file) && made_now(file) && !others(file));
+    let mut pictures = keep_files(repo, printed.into_iter().chain(inside), &name, &|_| true)?;
+    forget_rest(repo, &name, pictures.len());
     let (views, unproven) = match crate::outline::at(task) {
         Some(_) => crate::outline::compared(repo, task, cwd, &lines.join("\n"), began, &name)?,
         None => (Vec::new(), String::new()),
     };
     pictures.extend(views.iter().cloned());
-    let shown = json!({"code": code, "text": copies::tail(&text, 12), "pictures": pictures, "views": views, "unproven": unproven});
+    let shown = json!({"code": code, "text": copies::tail(&text, 12) + &left_out, "pictures": pictures, "views": views, "unproven": unproven});
     if cwd == repo.slot("build") {
         // The next proof there may not lean on this one. A build cache may stay.
         for name in copies::ignored(caller, cwd)?.iter().filter(|name| !unseen.contains(*name)) {

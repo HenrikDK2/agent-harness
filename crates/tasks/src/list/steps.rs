@@ -9,7 +9,7 @@ use std::time::UNIX_EPOCH;
 const JUST_ASKED: f64 = 10.0 * 60.0;
 
 use super::copies::last_sign;
-use super::repo::{failures, find, find_mut, now, quote, repairing, short, waits_among, Fields, Repo, DAY, ONLY};
+use super::repo::{ago, failures, find, find_mut, now, quote, repairing, short, unlimited, waits_among, Fields, Repo, DAY, ONLY};
 use super::usage;
 use super::workflows::{deeper, flow, kind, menu, thin};
 use super::{Caller, Result};
@@ -21,6 +21,7 @@ use super::climb;
 use super::printed;
 use super::titles;
 use super::slim;
+use agent_base::provider::Provider;
 
 /// What the manager does now. `known` is what each provider has left.
 pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result<Vec<String>> {
@@ -33,6 +34,9 @@ pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result
     steps.extend(crate::wrap::step(book));
     let news = summary(repo, book)?;
     let (unknown, bare, stuck, starting, more) = what_can_begin(repo, book)?;
+    let judged_before = printed::has(repo.caller, book, "judging");
+    let mut judge_sent = false;
+    let drawn_now: Vec<i64>;
     {
         let all = tasks(book);
         let by = |state: &str| all.iter().filter(|task| task.str("state") == state).collect::<Vec<_>>();
@@ -50,19 +54,31 @@ pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result
             let other = usage::best(repo.caller, known, &makers);
             // Not who made it, though the numbers name none: made by all that are left, a new agent will do.
             let other = if other.is_empty() && !gone.is_empty() { usage::instead(repo.caller, &makers) } else { other };
-            let middle = usage::models(repo.caller, &["Sonnet", "Terra", "Neon"]).into_iter().take(2).collect::<Vec<_>>().join(" or ");
+            let middle = usage::middles(repo.caller).into_iter().take(2).collect::<Vec<_>>().join(" or ");
             let many = judging.len() > 5; // A judge gets five at a time.
             let second: Vec<&Value> = judging.iter().copied().filter(|task| task.list("agreed").first().is_some_and(|first| same(first, tries(task)))).collect();
             if !second.is_empty() {
                 steps.push(format!("One judge said yes to {}, but a picture needs two. The second is a NEW agent that has not judged it. Do not say that the first one agreed.", ids(&second)));
             }
             let named = if titles::listed(repo.caller) { format!("\n     title of a new one: \"{}\"", titles::judge_title(judging[0])) } else { String::new() };
-            steps.push(format!(
-                "{} waiting for the judge. Send this to {} a new one (a middle model such as {middle}, medium effort, {}, new after 20 tasks):\n     Do what this prints: cd {folder} && agent task judge{named}",
-                judging.len(),
-                if many { "two judges, the one you have and" } else { "the judge you have, or to" },
-                if other.is_empty() && gone.is_empty() { "another provider than the workers".into() } else if other.is_empty() { format!("a NEW agent that did not work on it, on {}", usage::instead(repo.caller, &[])) } else if other == "Claude" && titles::listed(repo.caller) && slim::on(repo.caller) { format!("on Claude: delegate_task on {}", slim::NAME) } else { format!("on {other}") }
-            ));
+            let who = if other.is_empty() && gone.is_empty() { "another provider than the workers".into() } else if other.is_empty() { format!("a NEW agent that did not work on it, on {}", usage::instead(repo.caller, &[])) } else if let Some(entry) = Provider::named(&other).filter(|_| titles::listed(repo.caller)).and_then(|app| slim::on(repo.caller, app)) { format!("on {other}: delegate_task on {entry}") } else { format!("on {other}") };
+            let (count, two) = (judging.len(), if many { "two judges, the one you have and" } else { "the judge you have, or to" });
+            let how = if judged_before {
+                format!("{count} for the judge. {} a new one (middle model, {who}):", if many { "Two judges, yours and" } else { "Yours, or" })
+            } else {
+                format!("{count} waiting for the judge. Send this to {two} a new one (a middle model such as {middle}, medium effort, {who}, new after 20 tasks):")
+            };
+            judge_sent = true;
+            steps.push(format!("{how}\n     Do what this prints: cd {folder} && agent task judge{named}"));
+        }
+        drawn_now = all.iter().filter(|task| task.is("first_look") && !task.is("first_shown")).map(Fields::id).collect();
+        if !drawn_now.is_empty() {
+            let mut lines = Vec::new();
+            for &id in &drawn_now {
+                let task = find(book, id)?;
+                lines.push(format!("     First picture of the new screen, {}: ![]({})", first_words(task, 60), task.str("first_look")));
+            }
+            steps.push(format!("Paste to the user now, and go on:\n{}", lines.join("\n")));
         }
         let fresh: Vec<&Value> = by("accepted").into_iter().filter(|task| !task.is("told")).collect();
         let found: Vec<String> = fresh.iter().filter(|task| flow(task).result == "words").take(5).map(|task| told_line(task, &short(&task.text("message"), 2000), &[])).collect();
@@ -70,13 +86,6 @@ pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result
             steps.push(format!(
                 "Accepted by the judge, results in words. They say what to make next? Add those not on the list yet, each with its kind. Did the user ask this themselves? Then give them the answer in a line or two. After that: agent task told ID...\n{}",
                 found.join("\n")
-            ));
-        }
-        if let Some((lines, ready)) = news {
-            steps.push(format!(
-                "The user wants to see every 20 minutes how it goes. Your reply at the end of this turn is that summary, made from this. At most 10 short lines in plain words, for someone who does not program: what each thing is now, and what is still wrong with it. Open each picture first, and say so when it does not look good yet. Show the pictures as they stand here. No task numbers, and nothing about how. Then: agent task told {}\n{}",
-                ready.iter().map(i64::to_string).collect::<Vec<_>>().join(" "),
-                lines.join("\n")
             ));
         }
         let mut refused = Vec::new();
@@ -88,7 +97,7 @@ pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result
         {
             steps.push("A judge was refused, as it had the same ID as the worker. Was it a separate agent that did none of the work? Then all of you share one ID. Say so once, and send it again: agent task init --shared\n     Otherwise let another agent judge.".into());
         }
-        let asking = by("asking");
+        let asking: Vec<_> = by("asking").into_iter().filter(|task| !crate::unify::ours(book, task)).collect();
         let yours: Vec<String> = asking.iter().filter(|task| !task.is("only")).map(|task| format!("     {}: {}", task.text("id"), task.text("question"))).collect();
         if !yours.is_empty() {
             let only = ONLY.iter().map(|(name, why)| format!("{name} ({why})")).collect::<Vec<_>>().join(", ");
@@ -131,21 +140,34 @@ pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result
             ));
         }
     }
+    if judge_sent {
+        printed::had(repo.caller, book, "judging");
+    }
+    // Shown is told: the program wrote it down, so nobody types it in or says that they did.
+    if let Some((lines, ready)) = news {
+        let summary = lines.join("\n");
+        for &id in &ready {
+            find_mut(book, id)?["told"] = true.into();
+        }
+        book["reported"] = now().into();
+        book["summary"] = summary.as_str().into();
+        super::results::page(repo, book)?;
+        steps.push(format!(
+            "The user wants to see every 20 minutes how it goes. End this turn with this as your reply, in plain words for someone who does not program, at most 10 short lines: what each thing is now and what is still wrong with it, nothing about how. Open each picture first, and say so when it does not look good yet. It is on the results page too: {}\n{summary}",
+            repo.home.join("results.html").display()
+        ));
+    }
     if !starting.is_empty() {
         let right = usage::best(repo.caller, known, &[]);
         let mut lines = Vec::new();
         let titled = titles::listed(repo.caller);
-        let mut unnamed = Vec::new();
         let (mut climbs, mut stronger) = (false, false);
         for &id in &starting {
             let task = find_mut(book, id)?;
             let step = if task.is("finished") { climb::Step::default() } else { climb::step(task) };
             climbs |= step.level > 0;
             stronger |= step.level >= climb::STRONGER && !step.nearer;
-            if titled && task.str("name").is_empty() {
-                unnamed.push(format!("{id} \"...\""));
-            }
-            lines.push(start_line(repo.caller, task, &folder, titled));
+            lines.push(start_line(repo.caller, task, &folder, titled, &right));
         }
         let but = if climbs { " (a failed task: as its line says)" } else { "" };
         let gone = usage::switched_off(repo.caller);
@@ -156,27 +178,30 @@ pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result
         } else {
             String::new()
         };
+        let unlimited = unlimited(repo.caller);
+        let all = if unlimited { " and all of them now" } else { "" };
         let waiting = if more > 0 { format!("\n     {more} more wait for a free place.") } else { String::new() };
-        let lead = if repo.config().workers > 6 {
-            "\n     Start them yourself. A large system without small tasks? Then let a lead split it: an agent that adds the tasks and ends. None stays to pass messages on, as that can cost more than the work, and two agents never start workers from the same list."
+        let lead = if unlimited || repo.config().workers > 6 {
+            "\n     Start them yourself. A large system without small tasks? Then let a lead split it: an agent whose message says to add the tasks with `agent task add` and end. None stays to pass messages on, as that can cost more than the work, and two agents never start workers from the same list."
         } else {
             ""
         };
         let mut lines = lines.join("\n");
-        if !unnamed.is_empty() {
-            lines.push_str(&format!("\n     Name them in 2-5 words, as its title: agent task name {}", unnamed.join(" ")));
-        }
         if stronger {
-            lines.push_str("\n     Stronger: the next one up that your start tool offers, of the same provider, else of another. None at all? Not the same again: split the task or change the way; only if neither can be done, ask the user.");
+            lines.push_str("\n     No stronger one? Not the same again: split the task or change the way; only if neither can be done, ask the user.");
         }
         let give = if titled { "Where the call takes a title or description, give the one shown. " } else { "" };
-        let slim = titled && matches!(right.as_str(), "" | "Claude") && !gone.contains(&"Claude") && slim::on(repo.caller);
-        let give = if slim { format!("A Claude model: delegate_task on {}. {give}", slim::NAME) } else { give.to_string() };
+        let app = Provider::named(&right).unwrap_or_else(|| climb::mine(repo.caller));
+        let slim = slim::on(repo.caller, app).filter(|_| titled && !gone.contains(&app.name()));
+        let give = match slim {
+            Some(entry) => format!("A {} model: delegate_task on {entry}. {give}", app.name()),
+            None => give.to_string(),
+        };
         steps.push(if printed::had(repo.caller, book, "start") {
             let on = if on.is_empty() { String::new() } else { format!("\n     {}", on.trim_end()) };
-            format!("Start a new worker for each task, its whole message the line under it. Pass on results, never their words. {give}Model and effort by how hard the task is.{on}\n{lines}{waiting}{lead}")
+            format!("A new worker per task{all}, its whole message the line under it. {give}{on}\n{lines}{waiting}{lead}")
         } else {
-            format!("Start a new worker for each task. Its whole message: `Do what this prints: ...` Workers and judges only run commands: pass on results, never their words.\n     {on}{give}Choose model and effort by how hard this one task is, never by its kind. Deleting, moving, running, a simple edit: the cheapest, low effort. Normal code: one step up. Failed? Fix the cause; obey its line. Opus and Astra are refused until a middle model failed for real.\n{lines}{waiting}{lead}\n     (No agents? Run it yourself, and let another judge.)")
+            format!("Start a new worker for each task{all}. Its whole message: `Do what this prints: ...` Workers and judges only run commands: pass on results, never their words.\n     {on}{give}Failed? Fix the cause; obey its line.\n{lines}{waiting}{lead}\n     (No agents? Run it yourself, and let another judge.)")
         });
     }
     let twice = book.list("events").iter().filter(|each| each.str("kind") == "main fails" && each.num("at") > now() - DAY).count();
@@ -193,7 +218,7 @@ pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result
     }
     let mut theirs = Vec::new();
     let mut lines = Vec::new();
-    for task in all.iter().filter(|task| task.str("state") == "asking" && task.is("only") && now() - task.num("put") >= DAY) {
+    for task in all.iter().filter(|task| task.str("state") == "asking" && task.is("only") && now() - task.num("put") >= DAY && !crate::unify::ours(book, task)) {
         theirs.push(task.id());
         let about = if task.is("about") { format!("\n{}", either(task)) } else { String::new() };
         lines.push(format!("     {}: {}{about}", task.text("id"), task.text("question")));
@@ -206,6 +231,9 @@ pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result
         for id in theirs {
             find_mut(book, id)?["put"] = now().into();
         }
+    }
+    for id in drawn_now {
+        find_mut(book, id)?["first_shown"] = true.into();
     }
     Ok(steps)
 }
@@ -267,38 +295,88 @@ fn what_can_begin(repo: &Repo, book: &Value) -> Result<(Vec<i64>, Vec<i64>, Vec<
         }
     }
     // A repair of the way of working is first until a worker has it: all other work meets its fault until then.
-    // Of the others, one that was asked for and that nobody started waits behind the rest, or it would block them.
-    // Just after asking it only keeps its place in the list, so what is put above it is offered first.
+    // Then a new wish put on top with `--top`, which should not wait. Then what a worker had already, or half done
+    // work piles up: first what the user spoke of since, then what was
+    // left longest. Of each kind, one that was asked for and that nobody started waits behind the rest, or it would
+    // block them. Just after asking it only keeps its place in the list, so what is put above it is offered first.
     // One that only is to come after others goes behind the rest, and takes a place that none of them wants.
     let mut order = Vec::new();
     for task in ready {
-        let mut key = (false, false, false, 0.0);
+        let mut key = (false, false, false, false, false, false, 0.0);
         if !repairing(book, task) {
+            let started = task.is("tries");
             let mut later = false;
-            for other in task.list("order") {
-                if !finished(find(book, other.as_i64().unwrap_or_default())?) {
-                    later = true;
-                    break;
+            // Not one that had a worker: sent back by a judge, it waited behind all that was added since.
+            if !started {
+                for other in task.list("order") {
+                    if !finished(find(book, other.as_i64().unwrap_or_default())?) {
+                        later = true;
+                        break;
+                    }
                 }
             }
             let stale = task.is("sent") && now() - task.num("sent") >= JUST_ASKED;
-            key = (true, stale, later, if stale { task.num("sent") } else { 0.0 });
+            let unspoken = started && task.num("helped") <= task.list("tries").last().map_or(0.0, |last| last.num("at"));
+            let since = if stale { task.num("sent") } else if started { touched(task) } else { 0.0 };
+            key = if task.is("top") && !started && !later {
+                (true, false, false, false, false, false, 0.0)
+            } else {
+                (true, true, !started, stale, later, unspoken, since)
+            };
         }
         order.push((key, task.id()));
     }
-    order.sort_by(|(a, _), (b, _)| (a.0, a.1, a.2).cmp(&(b.0, b.1, b.2)).then(a.3.total_cmp(&b.3)));
+    order.sort_by(|(a, _), (b, _)| (a.0, a.1, a.2, a.3, a.4, a.5).cmp(&(b.0, b.1, b.2, b.3, b.4, b.5)).then(a.6.total_cmp(&b.6)));
     let first = |id: i64| find(book, id).is_ok_and(|task| repairing(book, task));
     let mut free = 0;
-    if !book.is("paused") && !overloaded(running.len()) {
+    if !book.is("paused") && !overloaded(repo.caller, running.len()) {
         free = repo.free_places(book);
     }
-    if running.len() >= 3 {
+    if running.len() >= 3 && !unlimited(repo.caller) {
         free = free.min(8); // What they need shows only after a while. So some at a time, until the memory is full.
     }
     let more = order.len().saturating_sub(free);
     starting.extend(order.into_iter().take(free).map(|(_, id)| id));
     starting.sort_by_key(|&id| !first(id));
     Ok((unknown, bare, stuck, starting, more))
+}
+
+/// When a worker last had this, or its work landed.
+fn touched(task: &Value) -> f64 {
+    task.list("tries").last().map_or(0.0, |last| last.num("at")).max(task.num("seen"))
+}
+
+/// How much is started and not finished, the one left longest, and those that will not go on by themselves, which
+/// else get old unseen. Nothing where all that was started is finished.
+pub(crate) fn unfinished(book: &Value) -> Result<Option<String>> {
+    let (mut count, mut oldest, mut stopped) = (0, None::<(f64, i64)>, Vec::new());
+    for task in tasks(book).iter().filter(|task| task.is("tries") && !matches!(task.str("state"), "accepted" | "dropped")) {
+        count += 1;
+        let at = touched(task);
+        if task.str("state") != "running" && oldest.is_none_or(|(least, _)| at < least) {
+            oldest = Some((at, task.id()));
+        }
+        let why = match task.str("state") {
+            "asking" => "asks",
+            "held" => "held",
+            "open" if locked(book, task)? => "locked",
+            _ => continue,
+        };
+        stopped.push(format!("{} {why}", task.id()));
+    }
+    if count == 0 {
+        return Ok(None);
+    }
+    let mut line = format!("Unfinished: {count} started");
+    if let Some((at, id)) = oldest {
+        line += &format!(", oldest task {id} ({})", ago(at));
+    }
+    if !stopped.is_empty() {
+        let more = if stopped.len() > 6 { format!(" and {} more", stopped.len() - 6) } else { String::new() };
+        stopped.truncate(6);
+        line += &format!(". Cannot go on alone: {}{more}", stopped.join(", "));
+    }
+    Ok(Some(line))
 }
 
 /// Something that only the lead can do now: a worker or a judge to start, or a worker's question to decide.
@@ -313,10 +391,30 @@ pub(crate) fn owed(repo: &Repo, book: &Value) -> Result<bool> {
     Ok(waits || [unknown, bare, stuck, starting].iter().any(|some| !some.is_empty()))
 }
 
+/// Whether all programs stood still for memory for more than 3 % of the last minute, which the free memory does not say
+/// while swapping: it was 29 % free with 5 % standing still when the computer lagged.
+fn starved() -> bool {
+    let file = "/proc/pressure/memory";
+    // Only the build that the tests run has this.
+    #[cfg(feature = "for-tests")]
+    let file = std::env::var("AGENT_TEST_PRESSURE").unwrap_or_else(|_| file.into());
+    let said = fs::read_to_string(file).unwrap_or_default();
+    let full = said.lines().find_map(|line| line.strip_prefix("full ")?.split(' ').find_map(|each| each.strip_prefix("avg60=")));
+    full.and_then(|each| each.parse::<f64>().ok()).is_some_and(|each| each > 3.0)
+}
+
 /// Little memory left makes everything crawl. A busy processor does not: workers mostly think, and builds have a line of their own.
-pub(crate) fn overloaded(running: usize) -> bool {
-    if running < 3 {
+pub(crate) fn overloaded(caller: &Caller, running: usize) -> bool {
+    if running < 3 || unlimited(caller) {
         return false;
+    }
+    // The tests say what the memory does, and nothing of this computer counts then.
+    #[cfg(feature = "for-tests")]
+    if std::env::var_os("AGENT_TEST_PRESSURE").is_some() {
+        return starved();
+    }
+    if starved() {
+        return true;
     }
     let memory = fs::read_to_string("/proc/meminfo").unwrap_or_default();
     let of = |name: &str| memory.lines().find_map(|line| line.strip_prefix(name)?.strip_prefix(':')?.split_whitespace().next()?.parse::<f64>().ok());
@@ -336,7 +434,7 @@ pub(crate) fn either(task: &Value) -> String {
     format!("     Repair it: agent task tell {about} \"THEIR WORDS\"\n     Drop it:   agent task drop {id} \"THEIR WORDS\"")
 }
 
-fn start_line(caller: &Caller, task: &mut Value, folder: &str, titled: bool) -> String {
+fn start_line(caller: &Caller, task: &mut Value, folder: &str, titled: bool, right: &str) -> String {
     let tries = if task.is("finished") { 0 } else { failures(task).len() };
     let nearer = !task.is("finished") && climb::step(task).nearer;
     let hard = tries >= 2 && !nearer;
@@ -354,8 +452,9 @@ fn start_line(caller: &Caller, task: &mut Value, folder: &str, titled: bool) -> 
     }
     let id = task.text("id");
     let named = if titled { format!("\n       title of this call: \"{}\"", titles::title(task)) } else { String::new() };
+    let with = climb::start_with(caller, task, right, titled);
     format!(
-        "{}     Task {id} ({}){}{}{}: {}\n       Do what this prints: cd {folder} && agent task start {id}{}{named}",
+        "{}     Task {id} ({}){}{}{}: {}\n       Do what this prints: cd {folder} && agent task start {id}{}{named}{with}",
         head,
         kind(task),
         if task.str("fault") == "new project" {

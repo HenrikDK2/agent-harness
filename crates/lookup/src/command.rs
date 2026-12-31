@@ -20,7 +20,8 @@ pub const USAGE: &str = "usage: agent CMD ...
   usage                what each provider has left, and which one to use now
   harness guard
   harness check [DIR]
-  harness doctor";
+  harness doctor
+  layout PICTURE...    alignment and spacing faults of a screen, measured and marked";
 
 /// The variables of the caller that a lookup depends on.
 pub const ENV: [&str; 6] = ["HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "LC_ALL", "LC_COLLATE", "LANG"];

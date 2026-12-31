@@ -44,21 +44,6 @@ pub(super) fn move_main(repo: &Repo, task: &Value, path: &Path, message: &str, b
     let same = wait_for_people(repo, task, message, &live_names, files, true)?;
     let mut ready = live_names.clone();
     ready.extend(same.into_iter().filter(|name| !live.contains_key(name)));
-    let mut before = Map::new();
-    for (name, old) in task.get("live").and_then(Value::as_object).into_iter().flatten() {
-        if !mixed.contains(name) || old[1].as_str().unwrap_or("").is_empty() {
-            continue;
-        }
-        let since = format!("--since=@{}", first_start(task) as i64 + 1);
-        let not: Option<String> = task.list("landed").last().and_then(Value::as_str).map(|commit| format!("^{commit}"));
-        let mut log = vec!["log", "-1", "--format=%h", &since, base];
-        log.extend(not.as_deref());
-        log.extend(["--", name]);
-        if git(caller, &log, path)?.is_empty() {
-            // Or people saved it since.
-            before.insert(name.clone(), old.clone());
-        }
-    }
     let mut early = Vec::new();
     for (name, entry) in live {
         if *entry == json!(saved(caller, path, name)?) {
@@ -69,11 +54,7 @@ pub(super) fn move_main(repo: &Repo, task: &Value, path: &Path, message: &str, b
     if !early.is_empty() {
         message += &format!(" ({}: already committed by the user or another task)", early.join(", "));
     }
-    let mut parent = base.to_string();
-    if !before.is_empty() {
-        let written = tree(caller, path, base, &before)?;
-        parent = git(caller, &["commit-tree", &written, "-p", base, "-m", &format!("Unsaved edits from before task {}", task.id())], path)?;
-    }
+    let parent = with_earlier(repo, task, path, base, as_before(task, mixed))?;
     let written = tree(caller, path, "HEAD", live)?;
     let commit = git(caller, &["commit-tree", &written, "-p", &parent, "-m", &format!("{message}\n\nTask: {}", task.id())], path)?;
     let moved = forward(repo, path, &commit, base, &ready)?;
@@ -99,6 +80,29 @@ pub(super) fn move_main(repo: &Repo, task: &Value, path: &Path, message: &str, b
         }
     }
     Ok(true)
+}
+
+/// Others' unsaved edits in the same lines as the task's, as a commit of their own on `base`: `base` itself if there are none.
+pub fn with_earlier(repo: &Repo, task: &Value, path: &Path, base: &str, mut before: Map<String, Value>) -> Result<String> {
+    let caller = repo.caller;
+    before.extend(task.get("kept_both").and_then(Value::as_object).cloned().unwrap_or_default());
+    let since = format!("--since=@{}", first_start(task) as i64 + 1);
+    let not: Option<String> = task.list("landed").last().and_then(Value::as_str).map(|commit| format!("^{commit}"));
+    let mut own = Map::new();
+    for (name, old) in before {
+        let mut log = vec!["log", "-1", "--format=%h", &since, base];
+        log.extend(not.as_deref());
+        log.extend(["--", &name]);
+        if git(caller, &log, path)?.is_empty() {
+            // Or people saved it since.
+            own.insert(name, old);
+        }
+    }
+    if own.is_empty() {
+        return Ok(base.to_string());
+    }
+    let written = tree(caller, path, base, &own)?;
+    git(caller, &["commit-tree", &written, "-p", base, "-m", &format!("Unsaved edits from before task {}", task.id())], path)
 }
 
 /// Move main to this commit. `ready` are the files that already are in the main checkout as this makes them.
@@ -136,7 +140,7 @@ pub fn forward(repo: &Repo, path: &Path, commit: &str, base: &str, ready: &[Stri
     Ok(moved)
 }
 
-pub(super) fn tree(caller: &Caller, path: &Path, start: &str, changes: &Map<String, Value>) -> Result<String> {
+pub(crate) fn tree(caller: &Caller, path: &Path, start: &str, changes: &Map<String, Value>) -> Result<String> {
     let file = text(&git_file(caller, path, "agent-index")?);
     let index = [("GIT_INDEX_FILE", file.as_str())];
     git_given(caller, &["read-tree", start], path, &index, None)?;
@@ -241,7 +245,7 @@ pub fn finish(repo: &Repo, was: &Value, path: &Path, message: &str, shown: &Valu
             task["still"] = json!([]);
         }
         if let Some(fields) = task.as_object_mut() {
-            for name in ["live", "handed", "ignored", "skipped", "stashes"] {
+            for name in ["live", "handed", "kept_both", "beside", "ignored", "skipped", "stashes"] {
                 fields.shift_remove(name);
             }
         }

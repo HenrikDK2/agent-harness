@@ -21,7 +21,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI32, Ordering};
 
 use crate::repo::Repo;
-use crate::{add, builder, control, done, give_back, judge, open, problems, proof, real, repo, screen, setup, show, start, usage, wishes, wrap};
+use crate::refactor;
+use crate::{add, builder, control, done, give_back, judge, kept, open, problems, proof, real, repo, screen, setup, show, start, usage, wishes, wrap};
 
 pub const USAGE: &str = r#"agent task                                 what to do now. Always start here
 agent task add "WISH" ["WISH"...] --as KIND [--brief "MORE"] [--photo URL | --like PICTURE] [--proof "CMD"] [--before ID] [--steps] [--top] [--new] [--apart] [--name "SHORT"]   in the user's words; --like: only a picture that the user wants matched
@@ -29,9 +30,9 @@ agent task as KIND ID... [--photo URL | --like PICTURE] [--flat] [--from STAGE] 
 agent task name ID "2-5 WORDS" [ID "..."]   what each is about, as its thread is called
 agent task brief ID "GOAL, PARTS, NOW, GOOD, KEEP"   what the worker needs to do it in depth. The user's words stay as they are
 agent task start ID [--why "NEW APPROACH"] get a task and your own copy of the code
-agent task proof ID ["CMD"]                show how it is now. Run it after every change
-agent task done ID "WHAT CHANGED" [FILE...] [--others]   check it and put it on main
-agent task judge [ID yes|no "ISSUE"... --checked "WHAT YOU LOOKED AT" --worst "WEAKEST THING IN THE PICTURE" --closer "WHAT IS BETTER"]
+agent task proof ID ["CMD"]                show how it is now, before you change and as you go
+agent task done ID "WHAT CHANGED" [FILE...] [--others]   check it and put it on main; runs the proof once more
+agent task judge [ID yes|no "ISSUE"... --worst "WEAKEST THING IN THE PICTURE" --closer "WHAT IS BETTER" --checked "WHAT YOU LOOKED AT"]   --checked: pictures, or a change it cannot see you open
 agent task told [ID...]                    you told the user about it
 agent task reported                        you told the user of the harness's problems
 agent task stuck ID "WHY" [--ended]        give up this try. Your work is kept. --ended: its worker is gone
@@ -47,6 +48,9 @@ agent task feel PICTURE|FOLDER...          the user wants only its mood, so nobo
 agent task wait                            ends when the builder has something for the manager. Run it in the background
 agent task show [ID]                       the list, or everything about one task
 agent task help                              the lead's full text and the ALWAYS list again
+agent task speed "COMMAND"|none [--limit N]  refactor: how speed is measured, and the lines a file may have
+agent task skip PATH "REASON"                refactor: leave a file or folder out
+agent task push [yes|no]                     refactor on a throwaway machine: the user's answer, or push now
 agent task init [--shared] [--main BRANCH] set up this repository. --shared: all agents here have the same ID. --main: where work goes
 agent task wrap-up ["USER'S WORDS"] [--mine|--theirs "THEIR WORDS"]   only when the user asks: save all to origin, clean up, prove it (skill wrap-up)
 agent task wrap-up save [PATH|BRANCH|COMMIT...] [--from "WHERE"] | clean [--yes "THEIR WORDS" [NAME...] [--group G]] | proof
@@ -289,6 +293,7 @@ pub struct Args {
     pub worst: Option<String>,
     pub closer: Option<String>,
     pub ended: bool,
+    pub kept: bool,
     pub only: String,
     /// `after ID OTHER...`
     pub after: Vec<String>,
@@ -306,6 +311,10 @@ pub struct Args {
     pub yes: Option<String>,
     /// `wrap-up clean`: whole groups of the list, apart from single names.
     pub group: Vec<String>,
+    /// `add --files`: the folders of a refactor.
+    pub scope: Vec<String>,
+    /// `speed --limit`
+    pub limit: Option<String>,
     /// `open WORDS -- COMMAND...`
     pub run: Vec<String>,
 }
@@ -346,6 +355,7 @@ impl Args {
             "--worst" => self.worst = Some(value),
             "--closer" => self.closer = Some(value),
             "--ended" => self.ended = true,
+            "--kept" => self.kept = true,
             "--only" => self.only = value,
             "others" => self.after.push(value),
             "--needs" => self.needs = Some(value),
@@ -360,6 +370,8 @@ impl Args {
             "--group" => self.group.push(value),
             "--for" => self.whom = Some(value),
             "run" => self.run.push(value),
+            "--files" => self.scope.push(value),
+            "--limit" => self.limit = Some(value),
             _ => {}
         }
     }
@@ -372,7 +384,7 @@ type Action = fn(&Repo, &Args) -> Result<()>;
 struct Command(&'static str, Action, &'static [&'static str], &'static [&'static str]);
 
 const COMMANDS: &[Command] = &[
-    Command("add", add::add, &["words+"], &["--as", "--like+", "--photo+", "--flat!", "--brief", "--proof", "--before", "--steps!", "--top!", "--new!", "--name", "--apart!"]),
+    Command("add", add::add, &["words+"], &["--as", "--like+", "--photo+", "--flat!", "--brief", "--proof", "--before", "--steps!", "--top!", "--new!", "--name", "--apart!", "--files+"]),
     Command("as", add::choose, &["kind?", "ids*"], &["--like+", "--photo+", "--flat!", "--from", "--name", "--apart!"]),
     Command("name", add::name, &["words+"], &[]),
     Command("brief", add::deepen, &["id", "words"], &[]),
@@ -385,7 +397,8 @@ const COMMANDS: &[Command] = &[
     Command("ask", give_back::ask, &["id", "words"], &["--only"]),
     Command("tell", add::tell, &["id", "words"], &[]),
     Command("after", add::after, &["id", "others*"], &["--needs"]),
-    Command("drop", control::drop, &["id", "words"], &[]),
+    Command("drop", control::drop, &["id", "words"], &["--kept!"]),
+    Command("sweep", kept::sweep, &[], &[]),
     Command("open", open::open_for_user, &["words", "run*"], &[]),
     Command("pause", control::pause, &["words"], &[]),
     Command("resume", control::resume, &[], &[]),
@@ -400,6 +413,9 @@ const COMMANDS: &[Command] = &[
     Command("show", show::show, &["id?"], &[]),
     Command("help", screen::help, &[], &[]),
     Command("init", setup::init, &[], &["--shared!", "--main"]),
+    Command("speed", refactor::speed_is, &["words"], &["--limit"]),
+    Command("skip", refactor::skip, &["id", "words"], &[]),
+    Command("push", refactor::push, &["words?"], &[]),
     Command("wrap-up", wrap::wrapup, &["words*"], &["--from", "--mine", "--theirs", "--yes", "--group"]),
 ];
 
@@ -567,7 +583,7 @@ pub fn main(caller: &Caller, words: &[Vec<u8>]) -> i32 {
             return stop("Nothing is set up here: this project does not use agent task, and only a run in its own folder, not in a worktree, sets it up. Is it meant to? Ask the user. Report this and stop.");
         }
         // A clone without a list takes the one saved on origin.
-        if args.name != "show" && wrap::pick_up(&repo, &args)? {
+        if args.name != "show" && (wrap::pick_up(&repo, &args)? || refactor::restore(&repo)?) {
             repo = Repo::open(caller)?;
         }
         if repo.known.get() {

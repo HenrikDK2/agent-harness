@@ -4,9 +4,10 @@ use serde_json::{json, Value};
 
 use super::checks::keep_pictures;
 use super::real::{given, not_to_match, wants_real, WANT_PHOTO};
-use super::repo::{event, find, find_mut, first_in_line, new_task, now, repairing, research_first, short, waits_for, with_before, words_from, Fields, Repo};
+use super::repo::{event, find, find_mut, first_in_line, new_task, now, repairing, research_first, short, waits_among, with_before, words_from, Fields, Repo};
 use super::setup::{init, protect};
-use super::workflows::{deeper, flow, kind, kinds, lacking, menu, thin};
+use super::outline::Outlines;
+use super::workflows::{flow, kind, kinds, lacking, menu, thin};
 use super::{stop, Args, Result};
 use super::steps::either;
 use super::read::{finished, joined, tasks, same, holds};
@@ -38,6 +39,14 @@ pub fn add(repo: &Repo, args: &Args) -> Result<()> {
         init(repo, args)?;
     }
     protect(repo)?;
+    if work == "refactor" {
+        return crate::refactor::begin(repo, args);
+    }
+    let mut inside = false;
+    if !args.apart {
+        let texts: Vec<&str> = wishes.iter().map(String::as_str).chain([detail.as_str()]).collect();
+        inside = seen_again(repo, work, &texts, "Nothing added.")?;
+    }
     let before = args.before.as_deref().filter(|key| !key.is_empty());
     let mut said = Vec::new();
     repo.change(|book| {
@@ -93,6 +102,7 @@ pub fn add(repo: &Repo, args: &Args) -> Result<()> {
             task["reference"] = reference.into();
             task["brief"] = detail.as_str().into();
             task["apart"] = args.apart.into();
+            task["inside"] = inside.into();
             task["shows"] = crate::outline::shows(repo, &[words, &detail]).into();
             if crate::outline::refused(book, &task).is_some() {
                 // The list is not saved, so the number in it was never given.
@@ -106,6 +116,8 @@ pub fn add(repo: &Repo, args: &Args) -> Result<()> {
             }
             if let Some(plan) = planning {
                 task["planned_by"] = plan.into();
+            } else if args.top {
+                task["top"] = true.into(); // The user's wish that should not wait behind the started ones.
             }
             if let (true, Some(previous)) = (args.steps, added.last()) {
                 task["behind"] = json!([previous]);
@@ -133,6 +145,9 @@ pub fn add(repo: &Repo, args: &Args) -> Result<()> {
                     "Task {id} waits for the outline of {}. Is it an outline of its own (another part of the same thing)? agent task as {work} {id} --from outline",
                     waits.join(", ")
                 ));
+                if waits.len() > 1 {
+                    said.push(format!("Of one of them alone, as a detail of one part? agent task after {id} ID --needs \"its outline\""));
+                }
             }
         }
         for line in said.drain(..) {
@@ -144,7 +159,7 @@ pub fn add(repo: &Repo, args: &Args) -> Result<()> {
     .map(|(added, task, part)| {
         caller.say(format!("Added task {}. Now run: agent task", joined(&added)));
         if thin(&task) {
-            caller.say(format!("It does not start before it has a brief. {}\n  agent task brief ID - <<'EOF'", deeper()));
+            caller.say("No start without a brief from a look at the project, lines Goal: Parts: Now: Good: Keep: (a refusal says what each needs; call a guess a guess): agent task brief ID - <<'EOF'");
         }
         if !part && wishes.len() == 1 && flow(&task).look != "none" && flow(&task).result != "words" {
             caller.say(
@@ -195,6 +210,13 @@ pub(crate) fn planned(repo: &Repo, book: &Value, task: &Value) -> bool {
 /// What the manager adds to the user's words, for the worker and the judge. The words themselves stay as they are.
 pub fn deepen(repo: &Repo, args: &Args) -> Result<()> {
     let words = in_depth(repo, args.text())?;
+    let mut inside = false;
+    let book = repo.read()?;
+    let task = find(&book, &args.id)?;
+    if !task.is("apart") && !task.is("inside") && !finished(task) {
+        let texts: Vec<&str> = task.strs("words").into_iter().chain([words.as_str()]).collect();
+        inside = seen_again(repo, &kind(task), &texts, "Nothing saved.")?;
+    }
     let (id, running) = repo.change(|book| {
         let task = find(book, &args.id)?;
         if repo.worker_slot().is_some() && !planned(repo, book, task) {
@@ -206,6 +228,9 @@ pub fn deepen(repo: &Repo, args: &Args) -> Result<()> {
         not_to_match(book, &words)?;
         let mut changed = find(book, &args.id)?.clone();
         changed["brief"] = words.as_str().into();
+        if inside {
+            changed["inside"] = true.into();
+        }
         let said: Vec<&str> = changed.strs("words").into_iter().chain([words.as_str()]).collect();
         changed["shows"] = crate::outline::shows(repo, &said).into();
         if let Some(why) = crate::outline::refused(book, &changed) {
@@ -300,11 +325,27 @@ pub fn choose(repo: &Repo, args: &Args) -> Result<()> {
         let all = stages.join(", ");
         return stop(format!("--from takes a stage of {work}: {}.", if all.is_empty() { "it has none" } else { &all }));
     }
+    if work == "refactor" {
+        return stop("A refactor is not one task: the program makes them. agent task add \"WHAT THE USER SAID\" --as refactor");
+    }
     if args.ids.is_empty() {
         return stop("Which task? agent task as KIND ID...");
     }
     if args.title.is_some() && args.ids.len() > 1 {
         return stop("--name belongs to one task: agent task name ID \"NAME\" ID \"NAME\"");
+    }
+    let mut inside = false;
+    if !args.apart {
+        let book = repo.read()?;
+        let mut texts: Vec<&str> = Vec::new();
+        for key in &args.ids {
+            let task = find(&book, key)?;
+            if !task.is("inside") && kind(task) != work && matches!(task.str("state"), "open" | "asking" | "held") {
+                texts.extend(task.strs("words"));
+                texts.push(task.str("brief"));
+            }
+        }
+        inside = seen_again(repo, work, &texts, "Nothing chosen.")?;
     }
     let mut said = Vec::new();
     repo.change(|book| {
@@ -314,15 +355,16 @@ pub fn choose(repo: &Repo, args: &Args) -> Result<()> {
             find_mut(book, &args.ids[0])?["name"] = name.into();
         }
         for id in chosen {
-            let mut task = find(book, id)?.clone();
+            let had = find(book, id)?.clone();
+            let mut task = had.clone();
             if !matches!(task.str("state"), "open" | "asking" | "held") {
                 return stop(format!("Task {id} is {}. Its kind can change only before someone works on it.", task.str("state")));
             }
             if task.get("kind").and_then(Value::as_str) != Some(work) {
-                task["anew"] = false.into();
-                task["kind"] = work.into();
-                task["stage"] = 0.into();
-                task["passed"] = false.into();
+                rekind(&mut task, work);
+            }
+            if inside {
+                task["inside"] = true.into();
             }
             if let Some(stage) = begin {
                 task["stage"] = stages.iter().position(|name| *name == stage).unwrap_or(0).into();
@@ -331,21 +373,13 @@ pub fn choose(repo: &Repo, args: &Args) -> Result<()> {
             reference.extend(given(repo, book, &mut task, args, "")?.into_iter().map(Value::from));
             task["reference"] = reference.into();
             task["apart"] = args.apart.into();
-            if begin.is_some() {
-                task["anew"] = true.into();
-            }
             if let Some(why) = crate::outline::refused(book, &task) {
                 return stop(format!("Nothing chosen. {why}"));
             }
-            let past = begin.is_some() && crate::outline::at(&task).is_some_and(|outline| task.int("stage") as usize > outline);
-            if past && !crate::real::matched(&task).is_empty() {
-                let mut early = task.clone();
-                early["stage"] = 0.into();
-                if !crate::outline::approved(book, &early) {
-                    let first = &flow(&task).outline;
-                    return stop(format!("Nothing chosen. No judge passed this outline yet, so nothing begins after it: agent task as {work} {id} --from {first}"));
-                }
-            }
+            let Some(again) = crate::outline::chosen(book, &had, &mut task, begin.is_some()) else {
+                let first = &flow(&task).outline;
+                return stop(format!("Nothing chosen. No judge passed this outline yet, so nothing begins after it: agent task as {work} {id} --from {first}"));
+            };
             if task.str("state") == "asking" && task.is("asked_picture") && (task.is("reference") || flow(&task).needs != "picture") {
                 task["state"] = "open".into();
                 task["question"] = "".into();
@@ -354,15 +388,13 @@ pub fn choose(repo: &Repo, args: &Args) -> Result<()> {
                 ask_for_picture(book, &mut task, &mut said)?;
             }
             *find_mut(book, id)? = task;
-            if begin.is_some() {
-                let task = find(book, id)?.clone();
-                if let Some(held) = crate::outline::reopen(book, &task) {
-                    let held: Vec<String> = held.iter().map(i64::to_string).collect();
-                    said.push(match held.is_empty() {
-                        true => format!("Task {id} opens the approved outline again. No other task waits for it now."),
-                        false => format!("Task {id} opens the approved outline again: tasks {} wait until it is approved.", held.join(", ")),
-                    });
-                }
+            if again {
+                let outlines = Outlines::of(book);
+                let held: Vec<String> = book.list("tasks").iter().filter(|other| outlines.waiting(other).contains(&id)).map(|other| other.text("id")).collect();
+                said.push(match held.is_empty() {
+                    true => format!("Task {id} opens the approved outline again. No other task waits for it now."),
+                    false => format!("Task {id} opens the approved outline again: tasks {} wait until it is approved.", held.join(", ")),
+                });
             }
         }
         Ok(())
@@ -372,6 +404,23 @@ pub fn choose(repo: &Repo, args: &Args) -> Result<()> {
     }
     caller.say(format!("Task {}: {work}. Now run: agent task", args.ids.join(", ")));
     Ok(())
+}
+
+/// A task goes on as this kind, from its first stage.
+pub(crate) fn rekind(task: &mut Value, work: &str) {
+    task["anew"] = false.into();
+    task["kind"] = work.into();
+    task["stage"] = 0.into();
+    task["passed"] = false.into();
+}
+
+/// Words that name something people see are refused once for a kind that nobody would look at first. Whether the
+/// same was said a second time, so on purpose.
+fn seen_again(repo: &Repo, work: &str, texts: &[&str], nothing: &str) -> Result<bool> {
+    match crate::people::ask(repo, work, texts)? {
+        crate::people::Words::Refused => stop(format!("{nothing} {}", crate::people::ASK)),
+        said => Ok(said == crate::people::Words::Again),
+    }
 }
 
 /// The same words, apart from little ones. A single other word can be another wish: level 2, level 3.
@@ -420,7 +469,11 @@ pub fn tell(repo: &Repo, args: &Args) -> Result<()> {
         let helped = if own || manager { task.get("helped").cloned().unwrap_or(json!(0)) } else { json!(now()) }; // Else it could go on for ever.
         let still = task.list("issues").last().cloned().unwrap_or_else(|| task.get("still").cloned().unwrap_or(json!([])));
         task["helped"] = helped;
-        task["stage"] = 0.into();
+        let stage = crate::outline::sent_back(book, &task);
+        if stage != task.int("stage") as usize {
+            task["named"] = "".into(); // Said to the worker of the stage it was at.
+        }
+        task["stage"] = stage.into();
         task["passed"] = false.into();
         task["see"] = "".into();
         task["issues"] = json!([]);
@@ -465,8 +518,8 @@ pub fn tell(repo: &Repo, args: &Args) -> Result<()> {
 }
 
 /// What the list says of a task that waits, with the manager's reason where one was given.
-pub(crate) fn waiting_for(book: &Value, task: &Value) -> Result<String> {
-    let waits = waits_for(book, task)?;
+pub(crate) fn waiting_for(outlines: &Outlines, task: &Value) -> Result<String> {
+    let (book, waits) = (outlines.book, waits_among(outlines, task)?);
     if waits.is_empty() {
         return Ok(String::new());
     }
@@ -477,7 +530,7 @@ pub(crate) fn waiting_for(book: &Value, task: &Value) -> Result<String> {
     }
     let mut why = if why.is_empty() { String::new() } else { format!(" (it needs: {})", short(why, 200)) };
     if why.is_empty() {
-        why = crate::real::lift(book, task, &waits)?.map_or(why, |lift| format!(" ({lift})"));
+        why = crate::real::lift(outlines, task, &waits)?.map_or(why, |lift| format!(" ({lift})"));
     }
     // The research that added it is named once, as research.
     let research = research_first(book, task)?;
@@ -492,7 +545,7 @@ pub fn after(repo: &Repo, args: &Args) -> Result<()> {
     if why == Some("") {
         return stop("Refused: each worker has its own copy, and the builder joins them. Give what it uses of the other, or the user's words.");
     }
-    let (id, others, waits, running, holds) = repo.change(|book| {
+    let (id, others, waits, running, had, holds) = repo.change(|book| {
         let id = find(book, &args.id)?.id();
         if repo.worker_slot().is_some() && !planned(repo, book, find(book, id)?) {
             return stop("Only the manager orders the tasks.");
@@ -523,10 +576,12 @@ pub fn after(repo: &Repo, args: &Args) -> Result<()> {
             task["uses"] = why.into();
         }
         let task = find(book, id)?;
-        Ok((id, others, waiting_for(book, task)?, task.str("state") == "running", holds))
+        Ok((id, others, waiting_for(&Outlines::of(book), task)?, task.str("state") == "running", task.is("tries"), holds))
     })?;
     let mut said = format!("Task {id} {}", if waits.is_empty() { "waits for no other task.".into() } else { format!("starts{waits}.") });
-    if !others.is_empty() && !holds {
+    if !others.is_empty() && !holds && had {
+        said = format!("Task {id} had a worker, so it keeps its place. To hold it back: --needs \"WHAT\"");
+    } else if !others.is_empty() && !holds {
         said = format!(
             "Task {id} is offered after {}, and beside them as soon as a place is free: each worker has its own copy. Does it use something of theirs? Then it waits only with --needs \"WHAT\"",
             joined(&others)

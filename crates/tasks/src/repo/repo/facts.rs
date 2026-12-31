@@ -8,6 +8,7 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 use crate::{stop, Caller, Result};
+use agent_base::provider::{Provider, ALL};
 use super::*;
 
 // ---------------------------------------------------------------- names
@@ -70,11 +71,7 @@ pub fn shown(text: &str) -> std::borrow::Cow<'_, str> {
 }
 pub const DAY: f64 = 24.0 * 3600.0;
 
-/// The strongest model of each provider.
-pub fn dearest(model: &str) -> bool {
-    let model = model.to_ascii_lowercase();
-    ["opus", "fable", "astra"].iter().any(|name| model.contains(name))
-}
+pub use agent_base::models::dearest;
 
 /// Reading a task or the list. A missing field reads as empty.
 pub trait Fields {
@@ -217,22 +214,18 @@ pub fn me(caller: &Caller, book: &Value) -> String {
 pub fn notes(caller: &Caller) -> Vec<PathBuf> {
     let agent = caller.var("AGENT_ID"); // A subagent has a file of its own, and only that one says what it did.
     let mut found = Vec::new();
-    for (variable, claude) in [("CLAUDE_CODE_SESSION_ID", true), ("CODEX_THREAD_ID", false)] {
-        let key = caller.var(variable);
+    for (app, key) in sessions(caller) {
         if key.chars().count() < 8 || !key.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '-') {
             continue;
         }
-        let places = match (claude, agent) {
-            (false, _) => vec![format!(".codex/sessions/*/*/*/*{key}.jsonl")],
-            (true, "") => vec![format!(".claude/projects/*/{key}.jsonl"), format!(".claude/projects/*/{key}/subagents/*.jsonl")],
-            (true, _) => vec![format!(".claude/projects/*/{key}/subagents/agent-{agent}.jsonl")],
+        // Also a folder that was made for this one agent: its session is written there.
+        let (usual, variable) = app.folder_names();
+        let folder = match caller.var_os(variable).filter(|folder| !folder.is_empty()) {
+            Some(folder) => caller.folder.join(folder),
+            None => caller.home().join(usual),
         };
-        let moved = caller.var_os("CODEX_HOME").filter(|folder| !claude && !folder.is_empty());
-        for place in places {
-            found.extend(match moved {
-                Some(folder) => matching(&caller.folder.join(folder), place.trim_start_matches(".codex/")),
-                None => matching(&caller.home(), &place),
-            });
+        for place in app.transcripts(key, agent) {
+            found.extend(matching(&folder, &place));
         }
     }
     let mut dated = Vec::new();
@@ -242,6 +235,11 @@ pub fn notes(caller: &Caller) -> Vec<PathBuf> {
     }
     dated.sort_by(|one, other| other.0.cmp(&one.0));
     dated.into_iter().map(|(_, file)| file).collect()
+}
+
+/// The apps whose session this command says it is in: two where one's agent runs inside another's.
+pub fn sessions(caller: &Caller) -> Vec<(Provider, &str)> {
+    ALL.into_iter().map(|app| (app, caller.var(app.session_var()))).filter(|(_, key)| !key.is_empty()).collect()
 }
 
 pub fn model(caller: &Caller) -> String {
@@ -256,6 +254,33 @@ pub fn model(caller: &Caller) -> String {
         }
     }
     String::new()
+}
+
+/// Whether one of this agent's tool calls since then names one of these. None when nobody can know: it keeps no session
+/// file, or one whose calls are not in a known form. What a call printed does not count, only what it asked for.
+pub fn opened(caller: &Caller, needles: &[String], since: f64) -> Option<bool> {
+    let stamp = regex::bytes::Regex::new("(?-u)\"timestamp\": ?\"(\\d+)-(\\d+)-(\\d+)T(\\d+):(\\d+):(\\d+)").ok()?;
+    let has = |line: &[u8], word: &str| memchr::memmem::find(line, word.as_bytes()).is_some();
+    let mut known = false;
+    for file in notes(caller) {
+        let data = fs::read(file).ok()?;
+        for line in data.split(|&byte| byte == b'\n') {
+            let call = ["\"tool_use\"", "\"function_call\"", "\"custom_tool_call\"", "\"local_shell_call\""].iter().any(|mark| has(line, mark));
+            if !call || has(line, "\"tool_result\"") {
+                continue;
+            }
+            let Some(when) = stamp.captures(line) else { continue };
+            let part = |at: usize| std::str::from_utf8(&when[at]).ok().and_then(|part| part.parse::<i64>().ok()).unwrap_or(0);
+            let at = days(part(1), part(2), part(3)) * 86400 + part(4) * 3600 + part(5) * 60 + part(6);
+            if (at + 1) as f64 >= since {
+                known = true;
+                if needles.iter().any(|needle| has(line, needle)) {
+                    return Some(true);
+                }
+            }
+        }
+    }
+    known.then_some(false)
 }
 
 /// Those of these pictures that this agent did not open since then. None when nobody can know.

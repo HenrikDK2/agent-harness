@@ -19,6 +19,12 @@ use super::add::planned;
 pub fn drop(repo: &Repo, args: &Args) -> Result<()> {
     let caller = repo.caller;
     let words = words_from(caller, args.text())?;
+    if args.kept {
+        if repo.worker_slot().is_some() {
+            return stop("Only the manager passes on that the user wants files gone.");
+        }
+        return crate::kept::delete(repo, &args.id);
+    }
     let (alone, parts) = repo.change(|book| {
         let key = find(book, &args.id)?.id();
         let worker = repo.worker_slot().is_some();

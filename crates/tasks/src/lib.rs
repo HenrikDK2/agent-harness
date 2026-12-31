@@ -8,6 +8,8 @@ pub use agent_walls::{room, waste};
 pub mod command;
 #[path = "list/add.rs"]
 pub(crate) mod add;
+#[path = "work/again.rs"]
+pub mod again;
 #[path = "work/brief.rs"]
 pub(crate) mod brief;
 #[path = "work/climb.rs"]
@@ -18,6 +20,8 @@ pub(crate) mod claim;
 pub(crate) mod control;
 #[path = "work/done.rs"]
 pub(crate) mod done;
+#[path = "work/layout.rs"]
+pub(crate) mod layout;
 #[path = "work/give_back.rs"]
 pub(crate) mod give_back;
 #[path = "list/open.rs"]
@@ -26,10 +30,20 @@ pub(crate) mod open;
 pub(crate) mod proof;
 #[path = "list/printed.rs"]
 pub(crate) mod printed;
+#[path = "list/kept.rs"]
+pub(crate) mod kept;
 #[path = "list/read.rs"]
 pub(crate) mod read;
+#[path = "list/refactor.rs"]
+pub mod refactor;
+#[path = "list/doubles.rs"]
+pub mod doubles;
+#[path = "list/unify.rs"]
+mod unify;
 #[path = "list/repair.rs"]
 pub(crate) mod repair;
+#[path = "list/people.rs"]
+pub mod people;
 #[path = "list/screen.rs"]
 pub(crate) mod screen;
 #[path = "list/slim.rs"]

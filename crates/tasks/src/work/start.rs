@@ -7,6 +7,7 @@ use std::io::Read;
 use std::os::fd::AsRawFd;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
+use agent_base::provider::Provider;
 use agent_walls::hooks;
 
 use super::titles;
@@ -95,7 +96,7 @@ fn may_start(repo: &Repo, book: &Value, task: &Value, failed: &[String], args: &
     let waits = waits_for(book, task)?;
     if !waits.is_empty() {
         let research = research_first(book, task)?.is_some_and(|id| waits.contains(&id));
-        let why = if research { Some("the research on how this project is built".to_string()) } else { crate::real::lift(book, task, &waits)? };
+        let why = if research { Some("the research on how this project is built".to_string()) } else { crate::real::lift(&crate::outline::Outlines::of(book), task, &waits)? };
         let outline = || (!crate::outline::waiting(book, task).is_empty()).then(|| "its outline is not approved yet (every outline of its pictures needs its yes), and this starts by itself once it is".to_string());
         let why = why.or_else(outline).map_or(String::new(), |why| format!(": {why}"));
         return stop(format!("Task {key} needs {} first{why}.", waits.iter().map(i64::to_string).collect::<Vec<_>>().join(", ")));
@@ -112,7 +113,7 @@ fn may_start(repo: &Repo, book: &Value, task: &Value, failed: &[String], args: &
     if too_dear(repo, book, task) {
         return stop(format!(
             "You are {}, and no middle model tried task {key} for real yet. Do not work on it. Report exactly this and stop: \
-             start task {key} again with a middle model (Sonnet, Terra, Sol, Neon), or a small one (Haiku, Luna, Helium) if it is simple.",
+             start task {key} again with a middle model (Sonnet, Sol, Neon), or a small one (Haiku, Luna, Terra, Helium) if it is simple.",
             model(repo.caller)
         ));
     }
@@ -222,9 +223,9 @@ fn send_off(repo: &Repo, args: &Args) -> Result<()> {
 /// What helps an Antigravity agent of T3 Code, which has a settings folder of its own: the hooks are put into it here,
 /// as T3 can make a new one at any time. None for any other agent.
 fn in_t3_antigravity(caller: &Caller) -> Option<String> {
-    let settings = PathBuf::from(caller.var_os("GEMINI_HOME")?);
+    let settings = PathBuf::from(caller.var_os(Provider::Google.folder_names().1)?);
     // An agent of another app that such an agent started has the variable too.
-    let other = ["CODEX_THREAD_ID", "CLAUDE_CODE_SESSION_ID"].iter().any(|name| !caller.var(name).is_empty());
+    let other = [Provider::Codex, Provider::Claude].iter().any(|app| !caller.var(app.session_var()).is_empty());
     if other || settings.parent() != Some(&hooks::t3_antigravity(&caller.home())) {
         return None;
     }
@@ -307,7 +308,7 @@ pub fn start(repo: &Repo, args: &Args) -> Result<()> {
 fn go_on(repo: &Repo, args: &Args) -> Result<()> {
     send_off(repo, args)?;
     let caller = repo.caller;
-    let known = usage::left(caller);
+    let known = usage::known(caller); // The manager's `agent task` asks. Here the worker waits for its instructions.
     let over = repo.change(|book| {
         let task = find(book, &args.id)?.clone();
         let over = task.str("state") == "running" && now() - last_sign(repo, &task)? > SILENT && landed_unseen(repo, book, task.id())?;
@@ -323,7 +324,7 @@ fn go_on(repo: &Repo, args: &Args) -> Result<()> {
         let who = me(caller, book);
         if !who.is_empty() && !manages(book, &who) && caller.var("AGENT_DOOR").is_empty() {
             // Its commands run open.
-            let fix = if caller.var("CODEX_THREAD_ID").is_empty() { "The user runs `agent harness hooks` and starts the app again." } else { "The user opens Codex once and trusts its hook with /hooks." };
+            let fix = if caller.var(Provider::Codex.session_var()).is_empty() { "The user runs `agent harness hooks` and starts the app again." } else { "The user opens Codex once and trusts its hook with /hooks." };
             let fix = in_t3_antigravity(caller).unwrap_or_else(|| fix.into());
             return stop(format!("Not started: the harness's hook did not put this command into the closed room, so nothing would keep you out of main. {fix}"));
         }

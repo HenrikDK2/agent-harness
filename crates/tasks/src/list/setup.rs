@@ -1,5 +1,6 @@
 //! Setting up a repository: its settings, and the hook that keeps agents from changing main directly.
 
+use agent_base::provider::ALL;
 use serde_json::Value;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -26,9 +27,14 @@ const PACKAGES: [(&str, &str); 3] = [
     ("pnpm-lock.yaml", "pnpm install --frozen-lockfile && pnpm test"),
     ("yarn.lock", "yarn install --frozen-lockfile && yarn test"),
 ];
+/// The hook for this branch. It stops an agent of any provider.
+fn hook_for(main: &str) -> String {
+    let agents = ALL.map(|app| format!("${{{}:-}}", app.agent_var())).concat();
+    HOOK.replace("AGENTS", &agents).replace("MAIN", main)
+}
 const HOOK: &str = r#"#!/bin/sh
 # agent task: agents change MAIN only through `agent task done`. People are never stopped.
-[ "$1" = prepared ] && [ -z "${AGENT_TASK:-}" ] && [ -n "${T3CODE_THREAD_ID:-}${CLAUDECODE:-}" ] || exit 0
+[ "$1" = prepared ] && [ -z "${AGENT_TASK:-}" ] && [ -n "${T3CODE_THREAD_ID:-}AGENTS" ] || exit 0
 while read -r old new ref; do
     [ "$ref" = "refs/heads/MAIN" ] || continue
     case $new in *[!0]*) ;; *) continue ;; esac
@@ -126,6 +132,7 @@ pub fn init(repo: &Repo, args: &Args) -> Result<()> {
                 r#"# How agents work here. They start with: agent task
 # Must pass before work reaches {main}. Any command. {{files}} becomes the changed files, deleted ones too.
 check = {check}
+# quick = "COMMAND {{files}}": optional, under 60 s, run at `done`. A new problem in a changed file is told at once.
 # A larger check of everything. It runs once a day in the background, without an agent. What it finds becomes a task.
 daily = ""
 # Workers at the same time.
@@ -221,7 +228,7 @@ fn ours(hook: &Path) -> Result<bool> {
 /// Put the hook on first use, and replace an older one.
 pub fn protect(repo: &Repo) -> Result<()> {
     let (root, hook) = (repo.checkout().unwrap_or_else(|| repo.here.clone()), hook_file(repo));
-    if !repo.known.get() || hook.exists() && String::from_utf8_lossy(&fs::read(&hook)?) == HOOK.replace("MAIN", &repo.main) {
+    if !repo.known.get() || hook.exists() && String::from_utf8_lossy(&fs::read(&hook)?) == hook_for(&repo.main) {
         return Ok(());
     }
     if (!hook.exists() || ours(&hook)?) && git_looks_there(repo, &root, &hook)? {
@@ -238,7 +245,7 @@ fn install_hook(repo: &Repo, root: &Path) -> Result<()> {
         repo.caller.say(format!("{} already exists, so nothing stops agents from changing {main} directly.", hook.display()));
     } else {
         fs::create_dir_all(hook.parent().unwrap_or(&repo.home))?;
-        fs::write(&hook, HOOK.replace("MAIN", main))?;
+        fs::write(&hook, hook_for(main))?;
         fs::set_permissions(&hook, fs::Permissions::from_mode(0o755))?;
         repo.caller.say(format!("Agents in T3 Code and Claude Code can now change {main} only with `agent task done`. Others are only told so."));
     }

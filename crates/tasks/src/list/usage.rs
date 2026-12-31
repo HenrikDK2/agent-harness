@@ -1,6 +1,7 @@
 //! What each provider has left, and so which one works next.
 
 use serde_json::{json, Map, Value};
+use agent_base::provider::{Provider, ALL};
 use agent_base::sys;
 use std::fs::{self, File};
 use std::io::{BufRead, Write};
@@ -9,6 +10,7 @@ use std::process::{Child, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
 
+use super::spent;
 use super::climb;
 use super::repo::{ascii, me, now, Fields, Repo};
 use super::{report, stop, Caller, Result};
@@ -45,13 +47,13 @@ fn write(caller: &Caller, known: &Map<String, Value>) -> std::io::Result<()> {
 /// for each provider that is used on this computer or switched off.
 pub fn left(caller: &Caller) -> Value {
     let mut known = read(caller);
-    let wanted: Vec<_> = ASKED.iter().filter(|(name, _, _)| !known.get(*name).is_some_and(|each| each.is("off")) && signed_in(caller, name) && now() - known.get(*name).map_or(0.0, |each| each.num("asked")) > FRESH).collect();
+    let wanted: Vec<_> = ALL.into_iter().map(|app| (app.name(), asker(app))).filter(|(name, _)| !known.get(*name).is_some_and(|each| each.is("off")) && signed_in(caller, name) && now() - known.get(*name).map_or(0.0, |each| each.num("asked")) > FRESH).collect();
     if !wanted.is_empty() {
         let answers: Vec<(String, Value)> = std::thread::scope(|scope| {
             let asked: Vec<_> = wanted
                 .iter()
-                .map(|(name, ask, _)| {
-                    let old = known.get(*name).cloned().unwrap_or_else(|| json!({}));
+                .map(|&(name, ask)| {
+                    let old = known.get(name).cloned().unwrap_or_else(|| json!({}));
                     scope.spawn(move || {
                         let mut new = old;
                         new["asked"] = now().into(); // One that does not answer is not asked again at once.
@@ -88,21 +90,33 @@ pub fn left(caller: &Caller) -> Value {
             let _ = write(caller, &known);
         }
     }
+    recent(known)
+}
+
+/// The same from what is already known, without asking: a provider can take half a minute to answer, which is longer
+/// than an app waits for a command.
+pub fn known(caller: &Caller) -> Value {
+    recent(read(caller))
+}
+
+fn recent(mut known: Map<String, Value>) -> Value {
     known.retain(|_, each| each.is("off") || now() - each.num("at") < OLD);
     Value::Object(known)
 }
 
 pub fn codex_home(caller: &Caller) -> std::path::PathBuf {
-    match caller.var_os("CODEX_HOME").filter(|folder| !folder.is_empty()) {
-        Some(folder) => caller.folder.join(folder),
-        None => caller.home().join(".codex"),
-    }
+    folder(caller, Provider::Codex)
+}
+
+/// The user's folder of this app, as the caller is told it.
+fn folder(caller: &Caller, app: Provider) -> std::path::PathBuf {
+    let moved = caller.var_os(app.folder_names().1).filter(|folder| !folder.is_empty()).map(|folder| caller.folder.join(folder).into_os_string());
+    app.folder(&caller.home(), moved)
 }
 
 /// Whether the app of this provider was ever used here.
 pub fn signed_in(caller: &Caller, name: &str) -> bool {
-    let moved = name == "Codex" && caller.var_os("CODEX_HOME").is_some_and(|folder| !folder.is_empty());
-    ASKED.iter().any(|(each, _, sign)| *each == name && if moved { codex_home(caller).join("auth.json") } else { caller.home().join(sign) }.exists())
+    Provider::named(name).is_some_and(|app| app.sign_in(&caller.home(), &folder(caller, app)).exists())
 }
 
 /// Whether the app of this provider asks the harness before its agents run a command, and can then run it. Without that, none of its workers can start.
@@ -112,16 +126,14 @@ pub fn guarded(caller: &Caller, name: &str) -> bool {
 
 /// Why not: "hook", as the app does not run the guard, or "asks", as the guard runs and has to refuse. Empty when all is well.
 pub fn unguarded(caller: &Caller, name: &str) -> &'static str {
-    let codex = codex_home(caller);
-    let file = match name {
-        "Claude" => caller.home().join(".claude/settings.json"),
-        "Codex" => codex.join("hooks.json"),
-        _ => caller.home().join(".gemini/config/hooks.json"),
-    };
+    let Some(app) = Provider::named(name) else { return "hook" };
+    let file = app.hook_file(&folder(caller, app));
     let Ok(said) = fs::read_to_string(&file) else { return "hook" };
-    if name != "Codex" {
-        return if said.contains("harness guard") { "" } else { "hook" };
+    match app {
+        Provider::Claude | Provider::Google => return if said.contains("harness guard") { "" } else { "hook" },
+        Provider::Codex => {}
     }
+    let codex = codex_home(caller);
     // Codex skips a hook until the user has trusted it, and notes that in its settings.
     let (Ok(settings), Ok(hooks)) = (fs::read_to_string(codex.join("config.toml")), serde_json::from_str::<Value>(&said)) else { return "hook" };
     let runs = hooks["hooks"].list("PreToolUse").iter().enumerate().any(|(group, each)| {
@@ -186,15 +198,9 @@ pub fn near(known: &Value, mine: &str, right: &str) -> bool {
     soon(right, at).is_none() && !out(mine) && score(mine, at) >= 0.9 * score(right, at)
 }
 
-/// "Claude", "Codex", "Google" or empty.
+/// The name of the provider whose model this is, or empty.
 pub fn provider(model: &str) -> &'static str {
-    let begins = |name: &&str| model.starts_with(name);
-    match () {
-        _ if begins(&"claude") => "Claude",
-        _ if ["gpt", "codex"].iter().any(begins) => "Codex",
-        _ if begins(&"gemini") => "Google",
-        _ => "",
-    }
+    Provider::of_model(model).map_or("", Provider::name)
 }
 
 pub fn told(known: &Value) -> String {
@@ -228,7 +234,9 @@ fn since(seconds: f64) -> String {
 
 // ---------------------------------------------------------------- switched off by the user
 
-const NAMES: [&str; 3] = ["Claude", "Codex", "Google"];
+fn names() -> [&'static str; 3] {
+    ALL.map(Provider::name)
+}
 
 /// Whether the user has switched this provider off, for every project on this computer.
 pub fn off(caller: &Caller, name: &str) -> bool {
@@ -244,7 +252,7 @@ pub fn switched(caller: &Caller) -> Option<&'static str> {
 /// Those that are off.
 pub fn switched_off(caller: &Caller) -> Vec<&'static str> {
     let known = read(caller);
-    NAMES.into_iter().filter(|name| known.get(*name).is_some_and(|each| each.is("off"))).collect()
+    names().into_iter().filter(|name| known.get(*name).is_some_and(|each| each.is("off"))).collect()
 }
 
 /// What to use: the one that is next, or where the numbers name none, those that are left.
@@ -254,7 +262,7 @@ pub fn instead(caller: &Caller, but: &[&str]) -> String {
         return next;
     }
     let gone = switched_off(caller);
-    let left: Vec<&str> = NAMES.into_iter().filter(|name| !gone.contains(name) && !but.contains(name)).collect();
+    let left: Vec<&str> = names().into_iter().filter(|name| !gone.contains(name) && !but.contains(name)).collect();
     let used: Vec<&str> = left.iter().copied().filter(|name| signed_in(caller, name)).collect();
     if used.is_empty() { left } else { used }.join(" or ")
 }
@@ -262,17 +270,18 @@ pub fn instead(caller: &Caller, but: &[&str]) -> String {
 /// The models of these that can be asked for, as they are named to a manager.
 pub fn models(caller: &Caller, listed: &[&str]) -> Vec<String> {
     let gone = switched_off(caller);
-    let maker = |model: &str| match model {
-        "Sonnet" | "Haiku" => "Claude",
-        "Terra" | "Sol" | "Luna" => "Codex",
-        _ => "Google",
-    };
-    listed.iter().filter(|model| !gone.contains(&maker(model))).map(|model| model.to_string()).collect()
+    listed.iter().filter(|model| !gone.contains(&provider(model))).map(|model| model.to_string()).collect()
+}
+
+/// The middle model of each provider that is on, as a text names it.
+pub fn middles(caller: &Caller) -> Vec<String> {
+    let named = |model: String| model[..1].to_uppercase() + &model[1..];
+    models(caller, &ALL.map(|app| app.sizes().0)).into_iter().map(named).collect()
 }
 
 fn switch(caller: &Caller, off: bool, given: &str) -> Result<()> {
-    let Some(name) = NAMES.into_iter().find(|name| name.eq_ignore_ascii_case(given)) else {
-        return stop(format!("There is no {given}. The providers: {}.", NAMES.join(", ")));
+    let Some(name) = Provider::named(given).map(Provider::name) else {
+        return stop(format!("There is no {given}. The providers: {}.", names().join(", ")));
     };
     // A worker or a judge: their commands reach this file only through the door of their room, so they are asked here.
     if let Ok(repo) = Repo::look(caller) {
@@ -284,8 +293,8 @@ fn switch(caller: &Caller, off: bool, given: &str) -> Result<()> {
     }
     let held = held(caller);
     let mut known = read(caller);
-    let others = NAMES.iter().filter(|&&each| each != name && known.get(each).is_some_and(|each| each.is("off"))).count();
-    if off && others == NAMES.len() - 1 {
+    let others = names().iter().filter(|&&each| each != name && known.get(each).is_some_and(|each| each.is("off"))).count();
+    if off && others == ALL.len() - 1 {
         return stop(format!("{name} stays on: the other two are off, and somebody has to work."));
     }
     let each = known.entry(name.to_string()).or_insert_with(|| json!({}));
@@ -318,6 +327,24 @@ pub fn main(caller: &Caller, words: &[String]) -> i32 {
             let or = |text: String, other: &str| if text.is_empty() { other.into() } else { text };
             let next = if switched_off(caller).is_empty() { or(best(caller, &known, &[]), "any") } else { instead(caller, &[]) };
             caller.say(format!("Use {next}. Left of the week: {}", or(told(&known), "unknown")));
+            if spent::concerns(caller) {
+                let lines = spent::largest(caller, 3, false);
+                if !lines.is_empty() {
+                    caller.say(format!("Largest waste:\n{}", lines.join("\n")));
+                }
+            }
+            0
+        }
+        ["waste"] => {
+            caller.say(spent::largest(caller, 20, false).join("\n"));
+            0
+        }
+        ["waste", "release"] => {
+            caller.say(spent::largest(caller, 3, true).join("\n"));
+            0
+        }
+        ["starts"] => {
+            caller.say(spent::starts().to_string());
             0
         }
         [how @ ("off" | "on"), name] => report(caller, switch(caller, how == "off", name)),
@@ -334,7 +361,14 @@ type Ask = fn(&Caller) -> Option<Left>;
 /// How long one may take to answer.
 const PATIENCE: Duration = Duration::from_secs(25);
 
-const ASKED: [(&str, Ask, &str); 3] = [("Claude", claude, ".claude.json"), ("Codex", codex, ".codex/auth.json"), ("Google", google, ".gemini/antigravity-cli")];
+/// How each is asked for what is left of it.
+fn asker(app: Provider) -> Ask {
+    match app {
+        Provider::Claude => claude,
+        Provider::Codex => codex,
+        Provider::Google => google,
+    }
+}
 
 /// Without the marks of the agent that runs this, or the program believes to be a part of it.
 fn start(caller: &Caller, command: &[&str]) -> Option<Child> {
@@ -342,7 +376,8 @@ fn start(caller: &Caller, command: &[&str]) -> Option<Child> {
     run.args(&command[1..]).current_dir(caller.home()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
     for (name, _) in &caller.env {
         let text = name.to_string_lossy();
-        if ["CLAUDE", "CODEX_THREAD", "T3CODE", "AGY_", "ANTIGRAVITY"].iter().any(|mark| text.starts_with(mark)) && !text.ends_with("_HOME") && text != "CLAUDE_CONFIG_DIR" {
+        let marked = ALL.iter().flat_map(|app| app.marks()).chain(&["T3CODE"]).any(|mark| text.starts_with(mark));
+        if marked && !text.ends_with("_HOME") && text != Provider::Claude.folder_names().1 {
             run.env_remove(name);
         }
     }
@@ -380,7 +415,7 @@ fn all(output: &mut dyn BufRead) -> Option<String> {
 }
 
 fn claude(caller: &Caller) -> Option<Left> {
-    let said = hear(start(caller, &["claude", "-p", "/usage", "--no-session-persistence", "--settings", r#"{"disableAllHooks":true}"#])?, "", all)?;
+    let said = hear(start(caller, &[Provider::Claude.app(), "-p", "/usage", "--no-session-persistence", "--settings", r#"{"disableAllHooks":true}"#])?, "", all)?;
     let line = |name: &str| {
         let found = regex::Regex::new(&format!(r"(?im)^\W*current {name}[^:\n]*: *([\d.]+)% used(.*)$")).ok()?;
         let found = found.captures(&said)?;
@@ -426,7 +461,7 @@ fn codex(caller: &Caller) -> Option<Left> {
         json!({"id": 2, "method": "account/rateLimits/read"}),
     ];
     let given: String = lines.iter().map(|line| format!("{line}\n")).collect();
-    let limits = hear(start(caller, &["codex", "app-server"])?, &given, |output| {
+    let limits = hear(start(caller, &[Provider::Codex.app(), "app-server"])?, &given, |output| {
         for line in output.lines() {
             let mut answer: Value = serde_json::from_str(&line.ok()?).ok()?;
             if answer["id"] == 2 {
@@ -442,7 +477,7 @@ fn codex(caller: &Caller) -> Option<Left> {
 }
 
 fn google(caller: &Caller) -> Option<Left> {
-    let said: Value = serde_json::from_str(&hear(start(caller, &["agy", "--mode", "plan", "--output-format", "json", "-p", "/usage"])?, "", all)?).ok()?;
+    let said: Value = serde_json::from_str(&hear(start(caller, &[Provider::Google.app(), "--mode", "plan", "--output-format", "json", "-p", "/usage"])?, "", all)?).ok()?;
     let own = said["command"]["data"].list("groups").iter().find(|group| group.str("name").to_lowercase().contains("gemini"))?;
     let bucket = |window: &str| own.list("buckets").iter().rfind(|each| !each.is("disabled") && each.str("window") == window);
     let left = |window: &str| bucket(window).map(|each| 100.0 * each.num("remaining_fraction"));

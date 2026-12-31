@@ -1,5 +1,5 @@
 # One crate for one job, and each uses only those below it:
-#   base < lookup < client < walls < tasks < agent (the program: command line and daemon); compare stands alone
+#   layout and base < lookup < client < walls < tasks < agent (the program: command line and daemon); compare stands alone
 # A change builds its own crate and what stands on it.
 [workspace]
 members = ["crates/*"]
@@ -13,6 +13,7 @@ agent-client = { path = "crates/client" }
 agent-walls = { path = "crates/walls" }
 agent-tasks = { path = "crates/tasks" }
 agent-compare = { path = "crates/compare" }
+agent-layout = { path = "crates/layout" }
 libc = "0.2"
 ignore = "0.4"
 memchr = "2"
@@ -25,7 +26,7 @@ sha1_smol = "1"
 # Only to fetch the photo of a task: TLS compiled in, so that no program has to be installed.
 ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
-# Only to read the pictures of `agent compare`, and to write its own.
+# Pictures are read and marked: `agent layout`, `agent compare`.
 png = "0.18.1"
 zune-jpeg = "0.5.19"
 image-webp = "0.2.5"
@@ -45,6 +46,9 @@ opt-level = 3
 [profile.release.package.regex-automata]
 opt-level = 3
 [profile.release.package.memchr]
+opt-level = 3
+# Every pixel of a screen is looked at.
+[profile.release.package.agent-layout]
 opt-level = 3
 
 # Pictures are millions of pixels: unoptimized they take seconds.
@@ -87,3 +91,5 @@ panic = "abort"
 opt-level = 2
 [profile.quick.package.agent-compare]
 opt-level = 3
+[profile.quick.package.agent-layout]
+opt-level = 2

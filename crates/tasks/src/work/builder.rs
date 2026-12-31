@@ -1,7 +1,7 @@
 //! The build queue: workers hand in their work and stop. One builder in the background checks all that waits in one go.
 
 use serde_json::{json, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, Read};
@@ -39,8 +39,8 @@ pub fn hand_in(repo: &Repo, task: &mut Value, path: &Path, message: &str, left: 
     let id = task.id();
     let base = repo::git(caller, &["rev-parse", &repo.main], path)?;
     landing::bring_in_main(repo, task, path, &base)?;
-    if !live.is_empty() && !landing::take_live(repo, task, path, message, live)? {
-        return Ok(false);
+    if !live.is_empty() {
+        landing::take_live(repo, task, path, message, live)?;
     }
     let files = landing::changed_files(repo, path, &base)?;
     // From the outline on, "it matches as it is" has to be seen too, with its comparisons.
@@ -82,13 +82,22 @@ pub fn hand_in(repo: &Repo, task: &mut Value, path: &Path, message: &str, left: 
             };
             return stop(format!("{why}\nThen `done` again. Another proof: agent task proof {} \"COMMAND\"", task.text("called")));
         }
+        // The user sees the first picture of a new screen at once, while the judge and the work go on.
+        let outline = crate::outline::at(task) == Some(task.int("stage") as usize) && workflows::kind(task) == "screen";
+        let first = shown.strs("pictures").first().map(|picture| picture.to_string());
+        let new = outline && !task.is("first_look") && (task.is("new_screen") || !crate::people::added(repo, path)?.is_empty());
         let rules: BTreeSet<String> = checks::checking_files(repo, &files)?.into_iter().collect();
         more = json!({"see": format!("git diff {}...{branch}", repo.main), "after": shown, "message": message, "empty": false,
                       "saw": landing::blobs(caller, path, &seen)?, "check_changed": rules,
                       // Where it was handed in from, to see later whether the worker went on there.
                       "copy": [task.text("slot"), tip, super::claim::last_try(task)["at"]]});
+        if let Some(first) = first.filter(|_| new) {
+            more["first_look"] = first.into();
+        }
     }
-    let mut fields = json!({"finished": message, "left": &left[..left.len().min(20)], "queued": repo::now(), "sent_back": ""});
+    // What waited for a repair keeps the place it had.
+    let place = task.get("place").and_then(Value::as_f64).unwrap_or_else(repo::now);
+    let mut fields = json!({"finished": message, "left": &left[..left.len().min(20)], "queued": place, "sent_back": "", "place": null});
     if let (Some(fields), Some(more)) = (fields.as_object_mut(), more.as_object()) {
         fields.extend(more.clone());
     }
@@ -299,6 +308,8 @@ pub fn build(repo: &Repo, args: &Args) -> Result<()> {
             // The parts of a batch that did not work as a whole.
             let mut smaller: Vec<Vec<i64>> = Vec::new();
             let mut alone = BTreeSet::new();
+            // What a batch already told about one task: it goes back without a check of its own.
+            let mut verdicts = BTreeMap::new();
             while !updated() {
                 let keys = keys(repo)?;
                 if keys.is_empty() {
@@ -318,11 +329,11 @@ pub fn build(repo: &Repo, args: &Args) -> Result<()> {
                 }
                 if let Some(key) = rules {
                     alone.insert(key);
-                    together(repo, &[key])?;
+                    together(repo, &[key], &mut verdicts)?;
                 } else {
                     // All that waits is one batch. A check takes nearly as long for one as for ten.
                     let group = smaller.pop().unwrap_or(keys);
-                    smaller.extend(together(repo, &group)?.into_iter().rev());
+                    smaller.extend(together(repo, &group, &mut verdicts)?.into_iter().rev());
                 }
                 stopped()?;
             }
@@ -429,8 +440,16 @@ pub fn wait(repo: &Repo, args: &Args) -> Result<()> {
     Ok(())
 }
 
+/// A new problem of a batch in a file that only one of its tasks changed.
+struct Verdict {
+    tip: String,
+    base: String,
+    files: Vec<String>,
+    why: String,
+}
+
 /// Check these as one and put each on main as its own commit. Returns the smaller groups to try next, when that did not work.
-fn together(repo: &Repo, keys: &[i64]) -> Result<Vec<Vec<i64>>> {
+fn together(repo: &Repo, keys: &[i64], verdicts: &mut BTreeMap<i64, Verdict>) -> Result<Vec<Vec<i64>>> {
     let caller = repo.caller;
     repo.set_config(repo.settings()?); // What landed since may have changed them.
     let book = repo.read()?; // The user may have dropped one, or said more about it.
@@ -443,7 +462,7 @@ fn together(repo: &Repo, keys: &[i64]) -> Result<Vec<Vec<i64>>> {
     let keys = queued;
     if keys.len() < 2 {
         for key in keys {
-            by_itself(repo, key)?;
+            by_itself(repo, key, verdicts.remove(&key))?;
         }
         return Ok(Vec::new());
     }
@@ -458,7 +477,8 @@ fn together(repo: &Repo, keys: &[i64]) -> Result<Vec<Vec<i64>>> {
     }
     let ids: Vec<i64> = joined.iter().map(|each| each.task.id()).collect();
     let files: Vec<String> = joined.iter().flat_map(|each| each.files.iter().cloned()).collect::<BTreeSet<_>>().into_iter().collect();
-    let broken = match checks::check(repo, &joined[0].task, &files, &path, &base) {
+    let mut places = Vec::new();
+    let broken = match checks::check(repo, &joined[0].task, &files, &path, &base, &mut places) {
         Err(Error::Later(why)) => {
             for each in &joined {
                 match checks::wait_for_repair(repo, &each.task, &why.fault, &why.text) {
@@ -473,8 +493,34 @@ fn together(repo: &Repo, keys: &[i64]) -> Result<Vec<Vec<i64>>> {
     if broken.is_some() || !checks::rewritten(caller, &path, &BTreeSet::new())?.is_empty() {
         // Whose is it? Those whose files it names, or else one of the halves.
         let broken = broken.unwrap_or_default();
-        let mut named: Vec<i64> = joined.iter().filter(|each| each.files.iter().any(|name| broken.contains(name.as_str()))).map(|each| each.task.id()).collect();
-        if named.is_empty() || named.len() >= ids.len() {
+        let mut told = Vec::new();
+        for (at, each) in joined.iter().enumerate() {
+            let others: Vec<String> = joined.iter().enumerate().filter(|(other, _)| *other != at).flat_map(|(_, other)| other.files.clone()).collect();
+            let own: Vec<String> = each.files.iter().filter(|name| !others.contains(name)).cloned().collect();
+            let lines: Vec<String> = places
+                .iter()
+                .filter(|line| checks::names_any(line, &own, &path) && !checks::names_any(line, &others, &path))
+                .take(20)
+                .map(|line| format!("  {}", line.chars().take(220).collect::<String>()))
+                .collect();
+            if lines.is_empty() {
+                continue;
+            }
+            let key = each.task.id();
+            let log = repo.home.join("logs").join(format!("check-{key}.log"));
+            let batch = repo.home.join("logs").join(format!("check-{}.log", ids[0]));
+            if batch != log {
+                fs::copy(batch, &log)?;
+            }
+            let why = format!("The change breaks something that works on {}:\n{}\nEverything: {}\nFix it, then run the same `done` again.", repo.main, lines.join("\n"), log.display());
+            verdicts.insert(key, Verdict { tip: each.task.str("tip").to_string(), base: base.clone(), files: own, why });
+            told.push(key);
+        }
+        let mut named: Vec<i64> = joined.iter().filter(|each| told.contains(&each.task.id()) || each.files.iter().any(|name| broken.contains(name.as_str()))).map(|each| each.task.id()).collect();
+        if named.len() >= ids.len() {
+            named = told;
+        }
+        if named.is_empty() {
             named = ids[ids.len() / 2..].to_vec();
         }
         let rest = ids.iter().copied().filter(|key| !named.contains(key)).collect();
@@ -601,6 +647,7 @@ fn advance(repo: &Repo, path: &Path, joined: &[Joined], base: &str) -> Result<bo
     for each in joined {
         let tree = format!("{}^{{tree}}", each.commit);
         let message = format!("{}\n\nTask: {}", each.task.str("finished"), each.task.id());
+        new = landing::with_earlier(repo, &each.task, path, &new, Default::default())?;
         new = repo::git(caller, &["commit-tree", &tree, "-p", &new, "-m", &message], path)?;
     }
     let handed: BTreeSet<&String> = joined.iter().filter_map(|each| each.task["handed"].as_object()).flat_map(|handed| handed.keys()).collect();
@@ -619,7 +666,7 @@ fn clean(repo: &Repo, path: &Path) -> Result<()> {
 }
 
 /// As when a worker lands its own work. What a worker would have to solve goes back to one.
-fn by_itself(repo: &Repo, key: i64) -> Result<()> {
+fn by_itself(repo: &Repo, key: i64, verdict: Option<Verdict>) -> Result<()> {
     let caller = repo.caller;
     let path = repo.slot("build");
     copies::prepare(repo, &path, &repo.main, false)?;
@@ -640,6 +687,13 @@ fn by_itself(repo: &Repo, key: i64) -> Result<()> {
         copies::settle(repo, &task, false, false)?;
         repo::git(caller, &["checkout", "-q", "--detach"], &path)?; // The branch may get a new worker meanwhile.
         let message = task.str("finished").to_string();
+        // Handed in anew since, or people changed those files: then it is checked as usual.
+        if let Some(told) = verdict.filter(|told| told.tip == task.str("tip")) {
+            let since = repo::names(caller, &["diff", "--name-only", &told.base, &repo.main], &repo.home)?;
+            if !since.iter().any(|name| told.files.contains(name)) {
+                return stop(told.why);
+            }
+        }
         let shown = landing::land(repo, &mut task, &path, &message, &[])?;
         landing::finish(repo, &task, &path, &message, &shown, None, "")
     })();

@@ -8,6 +8,7 @@ publish = false
 agent-base.workspace = true
 agent-client.workspace = true
 agent-compare.workspace = true
+agent-layout.workspace = true
 agent-lookup.workspace = true
 agent-walls.workspace = true
 agent-tasks.workspace = true

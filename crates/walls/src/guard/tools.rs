@@ -7,9 +7,45 @@ use super::shell::refuse_command;
 use super::{bytes, join, real};
 use crate::json::Value;
 use crate::room::NOTES;
+use agent_base::provider::Provider;
 use std::ffi::OsStr;
 use std::fs;
+use std::io::{BufRead, BufReader};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+
+/// The app's own read tool is noted like `agent read`.
+pub(super) fn note_read(given: &Value) {
+    if given.get("tool_name").and_then(Value::str) != Some(b"Read") {
+        return;
+    }
+    let Some(what) = given.get("tool_input") else { return };
+    let Some(file) = what.get("file_path").and_then(Value::str) else { return };
+    let count = |name: &str| match what.get(name) {
+        Some(Value::Int(raw)) => raw.parse::<u64>().ok(),
+        _ => None,
+    };
+    let cwd = given.get("cwd").and_then(Value::str).unwrap_or(b".");
+    let file = child(&child(Path::new("."), cwd), file);
+    let from = count("offset").unwrap_or(1).max(1);
+    let to = from.saturating_add(count("limit").unwrap_or(2000).clamp(1, 2000) - 1);
+    if !file.as_os_str().as_bytes().windows(15).any(|part| part == b"/agent-harness/") {
+        return;
+    }
+    // A range longer than the app gives, about 25,000 tokens, is refused by it: nobody saw those lines.
+    let Ok(open) = fs::File::open(&file) else { return };
+    let mut bytes = 0;
+    for (at, line) in (1..).zip(BufReader::new(open).split(b'\n')).take_while(|(at, _)| *at <= to) {
+        let Ok(line) = line else { return };
+        if at >= from {
+            bytes += line.len().min(2000) + 1;
+        }
+        if bytes > 90_000 {
+            return;
+        }
+    }
+    crate::lookup::notes::read(&file, from, to);
+}
 
 /// Why this tool call is refused, or nothing.
 pub(super) fn refuse(given: &Value) -> Option<Vec<u8>> {
@@ -48,14 +84,92 @@ pub(super) fn refuse(given: &Value) -> Option<Vec<u8>> {
         }
         b"Edit" | b"Write" => refuse_edit(&child(&folder, file("file_path")?), given)?,
         b"NotebookEdit" => refuse_edit(&child(&folder, file("notebook_path")?), given)?,
-        _ => None,
+        tool => refuse_helper(Provider::of_helper_tool(std::str::from_utf8(tool).ok()?)?, what, &folder),
     }
+}
+
+/// Why the app does not start this helper of its own: in a main checkout with `.agent.toml`, also one without a list of
+/// tasks yet, as in a fresh clone, a helper is sent to `agent task`. One that only looks something up is not, and a call
+/// in a form that is not known here passes.
+fn refuse_helper(app: Provider, what: &Value, folder: &Path) -> Option<Vec<u8>> {
+    let folder = real(folder);
+    let root = folder.ancestors().find(|each| join(each, ".git").exists())?;
+    if folder.starts_with(real(&caches().join("agent-harness"))) || !join(root, ".git").is_dir() || !join(root, ".agent.toml").is_file() {
+        return None;
+    }
+    let text = |from: &Value, name: &str| from.get(name).and_then(Value::str).map(<[u8]>::to_vec);
+    // As words of their own: "subagent tasks" sends nobody there.
+    let part = |c: Option<&u8>| c.is_some_and(|&c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-');
+    // Where the whole path needs quotes, one closes between the two words.
+    let sent = |prompt: &[u8]| {
+        memchr::memmem::find_iter(prompt, b"agent").any(|at| {
+            let rest = &prompt[at + 5..];
+            let rest = rest.strip_prefix(b"'").or_else(|| rest.strip_prefix(b"\"")).unwrap_or(rest);
+            !part(prompt[..at].last()) && rest.strip_prefix(b" task").is_some_and(|after| !part(after.first()))
+        })
+    };
+    let looks = |kind: Option<Vec<u8>>| kind.is_some_and(|kind| app.look_kinds().iter().any(|each| each.as_bytes() == kind));
+    let kept_back = match app {
+        Provider::Codex => {
+            let prompt = text(what, "message").or_else(|| match what.get("items") {
+                Some(Value::Arr(items)) => Some(items.iter().filter_map(|item| text(item, "text")).collect::<Vec<_>>().join(&b' ')),
+                _ => None,
+            })?;
+            // Codex's server can seal the message, which only it reads then: one long word of base64, in whatever form it
+            // takes. A sealed text taken for a task would stop every worker of a Codex lead, which costs far more.
+            let sealed = prompt.len() >= 100 && prompt.iter().all(|&c| c.is_ascii_alphanumeric() || b"+/-_=.".contains(&c));
+            !prompt.is_empty() && !sealed && !sent(&prompt) && !looks(text(what, app.kind_field()))
+        }
+        Provider::Google => match what.get("Subagents") {
+            Some(Value::Arr(helpers)) => helpers.iter().any(|each| text(each, "Prompt").is_some_and(|prompt| !sent(&prompt)) && !looks(text(each, app.kind_field()))),
+            _ => false,
+        },
+        Provider::Claude => !sent(&text(what, "prompt")?) && !looks(text(what, app.kind_field())),
+    };
+    kept_back.then(|| b"Not started: this project's work goes through `agent task`. Run it first and do what it prints: it says how to start the workers.".to_vec())
 }
 
 /// Whether this is the `.agent.toml` of a checkout whose work goes through `agent task`.
 fn settings_of_a_checkout(file: &Path) -> bool {
     let folder = real(&parent(file));
     file.file_name() == Some(OsStr::new(".agent.toml")) && checkout_of(&folder, &real(&caches().join("agent-harness"))) == Some(folder)
+}
+
+/// The first write of a screen file that is not in a worker's copy yet turns their task into a screen: what to tell
+/// them. Only the name is looked at, until it is one that draws a screen.
+pub(super) fn new_screen(given: &Value, projects: &[(PathBuf, PathBuf)]) -> Option<String> {
+    let what = given.get("tool_input")?;
+    let file = |name: &str| what.get(name).and_then(Value::str);
+    let written: Vec<&[u8]> = match given.get("tool_name")?.str()? {
+        b"Edit" | b"Write" => vec![file("file_path")?],
+        b"apply_patch" => file("command")?.split(|&c| c == b'\n').filter_map(|line| line.strip_prefix(b"*** Add File: ")).collect(),
+        _ => return None,
+    };
+    let folder = child(Path::new("."), given.get("cwd").and_then(Value::str).unwrap_or(b"."));
+    for each in written {
+        if !std::str::from_utf8(each).is_ok_and(|each| agent_base::ui::screen(each.rsplit('/').next().unwrap_or(""))) {
+            continue;
+        }
+        let there = child(&folder, each);
+        if there.exists() {
+            continue;
+        }
+        // Its folders may not be there yet: resolved from the last one that is.
+        let Some(held) = there.ancestors().find(|each| each.is_dir()) else { continue };
+        let there = real(held).join(there.strip_prefix(held).ok()?);
+        for (gitdir, slots) in projects {
+            let Ok(inside) = there.strip_prefix(slots) else { continue };
+            let mut parts = inside.components();
+            let Some(slot) = parts.next().and_then(|part| part.as_os_str().to_str()?.parse::<i64>().ok()) else { continue };
+            let Some(name) = parts.as_path().to_str() else { continue };
+            if agent_base::ui::screen(name) && !ignored(&slots.join(slot.to_string()), name.as_bytes()) {
+                if let Some(told) = crate::above::screen(gitdir, slot, name) {
+                    return Some(told);
+                }
+            }
+        }
+    }
+    None
 }
 
 /// Why this edit is refused. The outer nothing: it cannot be decided, and no other file of the same patch is looked at.

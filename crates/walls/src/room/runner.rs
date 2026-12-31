@@ -12,6 +12,7 @@ use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
+use super::left;
 use super::mounts::failed;
 use super::places::{own_caches, path_of, slots, words_of};
 use super::processes::{kill_below, stat};
@@ -68,7 +69,7 @@ fn shell() -> (OsString, OsString) {
 }
 
 /// The process between `run` and the shell. It dies with `run`, and all below it with itself.
-fn keep(asked: &Asked, outside: i32, walls: bool, covered: bool, screen: &Screen, door: &OsStr) -> ! {
+fn keep(asked: &Asked, outside: i32, walls: bool, covered: bool, screen: &Screen, door: &OsStr, slots: &Path, mut leaves: io::PipeWriter) -> ! {
     unsafe {
         let mut action: libc::sigaction = std::mem::zeroed();
         action.sa_sigaction = stop as *const () as usize;
@@ -135,6 +136,8 @@ fn keep(asked: &Asked, outside: i32, walls: bool, covered: bool, screen: &Screen
             if let Ok(size) = ended_in.read(&mut folder) {
                 unsafe { libc::write(4, folder.as_ptr().cast(), size) };
             }
+            let end = folder.iter().position(|&c| c == b'\n').unwrap_or(0);
+            left::say(&mut leaves, slots, Path::new(OsStr::from_bytes(&folder[..end])));
             unsafe { libc::_exit(exit_code(status)) };
         }
     }
@@ -206,19 +209,36 @@ fn run(args: &[Vec<u8>]) -> i32 {
         }
     }
     let door = room.door.as_ref().map_or_else(|| OsString::from("daemon"), |(_, path)| path.into());
+    let Ok((mut leaves, says)) = io::pipe() else {
+        or_refuse(Err(failed("pipe")));
+        return 126;
+    };
     room.keeper = unsafe { libc::fork() };
     if room.keeper == 0 {
+        drop(leaves);
         // Nothing that reaches outside stays open for the commands to take.
         room.logs = None;
         room.daemon = None;
         room.door = None;
         drop(signals);
-        keep(&asked, pid, walls, inside, &screen, &door);
+        keep(&asked, pid, walls, inside, &screen, &door, &slots, says);
     }
     if room.keeper < 0 {
         or_refuse(Err(failed("fork")));
     }
-    room.wait(&signals, gitdir)
+    drop(says);
+    if !room.inside {
+        room.watched.top = room.keeper;
+    }
+    let code = room.wait(&signals, gitdir);
+    // The keeper has ended, so what it said is all there. Nothing else holds the other end.
+    if let Some(logs) = &room.logs {
+        let mut said = String::new();
+        unsafe { libc::fcntl(leaves.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) };
+        let _ = leaves.read_to_string(&mut said);
+        left::keep(logs.as_raw_fd(), &said);
+    }
+    code
 }
 
 /// A proof or a check: in the same room, without a door.

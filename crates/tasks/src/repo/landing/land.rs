@@ -121,7 +121,7 @@ fn attempt(repo: &Repo, task: &mut Value, path: &Path, message: &str, live: &[St
             // An earlier `done` was cut off after landing.
             return Ok(Some(task.get("after").cloned().unwrap_or(Value::Null)));
         }
-        if !task.is("proof") && !task.is("by_people") && flow(task).result != "words" {
+        if !task.is("proof") && !task.is("by_people") && flow(task).result != "words" && !task.is("unchanged") {
             return stop(format!(
                 "Nothing changed in {}. Did you edit somewhere else? Make the change there, and undo the other one if it was surely yours.\nAlready fine without changes? Show it: agent task proof {} \"COMMAND\", then `done` again.",
                 text(&path),
@@ -168,7 +168,7 @@ pub fn judged(task: &Value) -> Option<&Value> {
 fn verify(repo: &Repo, task: &Value, path: &Path, files: &[String], base: &str) -> Result<Value> {
     let caller = repo.caller;
     let before: BTreeSet<String> = dirty(caller, path, &[])?.into_iter().collect();
-    let broken = match if files.is_empty() { Ok(None) } else { check(repo, task, files, path, base) } {
+    let broken = match if files.is_empty() { Ok(None) } else { check(repo, task, files, path, base, &mut Vec::new()) } {
         Err(Error::Later(why)) => {
             // The next `done` would take what the check rewrote for the worker's.
             set_apart(repo, task, path, &rewritten(caller, path, &before)?)?;

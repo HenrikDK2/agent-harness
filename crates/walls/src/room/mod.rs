@@ -11,6 +11,7 @@
 //! is a daemon again. Where no daemon can be, `run` stays outside and does the daemon's part for its one command.
 
 mod door;
+mod left;
 mod mounts;
 mod places;
 mod pointers;
@@ -24,6 +25,7 @@ mod who;
 mod words;
 
 pub use door::{ASKER, GONE, door, serve_task};
+pub use left::end_left;
 pub use processes::all_below;
 pub use runner::main;
 pub use walls::{NOTES, walls, walls_file, walls_missed};

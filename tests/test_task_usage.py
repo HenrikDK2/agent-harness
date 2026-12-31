@@ -64,6 +64,13 @@ class Usage(TaskCase):
         if str(tools) not in self.env["PATH"]:
             self.env["PATH"] = f"{tools}:{self.env['PATH']}"
 
+    def test_start_does_not_wait_for_a_provider_that_is_slow_to_answer(self):
+        self.write(".claude.json", "{}", self.home)
+        self.app("claude", "touch asked; exec sleep 12")  # A slow computer: longer than an app waits for a command.
+        self.task("add", "Change a")
+        self.assertIn("TASK 1", self.task("start", "1", who="w1"))
+        self.assertFalse((self.home / "asked").exists())
+
     def asked(self):
         file = self.home / ".local/state/agent-harness/usage.json"
         file.unlink(missing_ok=True)

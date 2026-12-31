@@ -48,7 +48,8 @@ pub fn run(args: &[Vec<u8>]) -> i32 {
         b"doctor" => doctor(),
         b"hooks" => {
             let here = rest.iter().any(|word| word == b"here");
-            hooks::install(&if here { program().display().to_string() } else { "agent".into() })
+            let found = on_path("agent").and_then(|found| std::fs::canonicalize(found).ok()) == std::fs::canonicalize(program()).ok();
+            hooks::install(&if here { program().display().to_string() } else { "agent".into() }, found)
         }
         other => {
             eprintln!("agent harness: unknown command: {}", String::from_utf8_lossy(other));
@@ -71,7 +72,8 @@ fn may_run(file: &Path) -> bool {
 
 fn on_path(name: &str) -> Option<PathBuf> {
     let folders = std::env::var_os("PATH").unwrap_or_else(|| "/bin:/usr/bin".into());
-    std::env::split_paths(&folders).map(|folder| folder.join(name)).find(|file| may_run(file) && !file.is_dir())
+    // A relative or empty entry holds in one folder only.
+    std::env::split_paths(&folders).filter(|folder| folder.is_absolute()).map(|folder| folder.join(name)).find(|file| may_run(file) && !file.is_dir())
 }
 
 fn doctor() -> i32 {
@@ -202,6 +204,8 @@ fn check(target: &[u8]) -> i32 {
             }
         }
     }
+
+    found.issues.extend(agent_tasks::refactor::too_long_in(Path::new(target)));
 
     if found.issues.is_empty() {
         println!("harness check: ok");

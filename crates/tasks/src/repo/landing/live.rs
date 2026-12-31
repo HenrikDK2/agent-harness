@@ -257,17 +257,12 @@ pub fn unnamed(repo: &Repo, task: &Value, live: &[String]) -> Result<Vec<String>
         .collect())
 }
 
-/// Put the live files in the task's branch too, for the builder. They stay as they are in the main checkout. False if others' unsaved edits are in the same lines.
-pub fn take_live(repo: &Repo, task: &Value, path: &Path, message: &str, live: &[String]) -> Result<bool> {
+/// Put the live files in the task's branch too, for the builder. They stay as they are in the main checkout. Where others'
+/// unsaved edits are in the same lines, how the file was before is noted, for a commit of its own.
+pub fn take_live(repo: &Repo, task: &Value, path: &Path, message: &str, live: &[String]) -> Result<()> {
     let caller = repo.caller;
     look_again(repo, task, !live.is_empty())?;
-    let taken = with_live_files(repo, path, live, || {
-        if !leave_out_earlier(repo, task, path, live)?.is_empty() {
-            return Ok(None);
-        }
-        blobs(caller, path, live).map(Some)
-    })?;
-    let Some(taken) = taken else { return Ok(false) };
+    let (mixed, taken) = with_live_files(repo, path, live, || Ok((leave_out_earlier(repo, task, path, live)?, blobs(caller, path, live)?)))?;
     let written = tree(caller, path, "HEAD", &taken)?;
     let commit = git(caller, &["commit-tree", &written, "-p", "HEAD", "-m", message], path)?;
     git(caller, &["reset", "-q", "--hard", &commit], path)?;
@@ -277,7 +272,16 @@ pub fn take_live(repo: &Repo, task: &Value, path: &Path, message: &str, live: &[
         let there = repo.checkout().map_or(Ok(Map::new()), |checkout| blobs(caller, &checkout, live))?;
         handed.extend(there);
         own["handed"] = handed.into();
+        let mut first = as_before(task, &mixed);
+        first.extend(own.get("kept_both").and_then(Value::as_object).cloned().unwrap_or_default());
+        own["kept_both"] = first.into();
         Ok(())
-    })?;
-    Ok(true)
+    })
+}
+
+/// How these live files were when the task began, but those that were not there.
+pub(super) fn as_before(task: &Value, names: &[String]) -> Map<String, Value> {
+    let live = task.get("live").and_then(Value::as_object);
+    let there = live.into_iter().flatten().filter(|(name, old)| names.contains(name) && !old[1].as_str().unwrap_or("").is_empty());
+    there.map(|(name, old)| (name.clone(), old.clone())).collect()
 }

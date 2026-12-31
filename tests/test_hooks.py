@@ -23,8 +23,11 @@ def hook(command):
     return {"type": "command", "command": command, "timeout": 10}
 
 
-CLAUDE_HOOKS = {"PreToolUse": [{"hooks": [hook("agent harness guard")]}], "SessionStart": [{"hooks": [hook(NO_SCREEN)]}]}
-GEMINI_HOOKS = {"agent-harness": {"PreToolUse": [{"matcher": ".*", "hooks": [hook("agent harness guard")]}]}}
+CLAUDE_HOOKS = {"PreToolUse": [{"hooks": [hook("agent harness guard")]}], "SessionStart": [{"hooks": [hook(NO_SCREEN), hook("agent harness guard")]}]}
+GEMINI_HOOKS = {"agent-harness": {"PreToolUse": [{"matcher": ".*", "hooks": [hook("agent harness guard")]}], "PreInvocation": [hook("agent harness guard")]}}
+CODEX_SETTINGS = {"model_auto_compact_token_limit": 400000, "agents": {"max_depth": 2}, "tools": {"web_search": {"context_size": "low"}}}
+# What the harness writes beside what a test names, the scout among it.
+BESIDE = {".codex/hooks.json", ".codex/config.toml", ".codex/agents/scout.toml", ".claude/agents/scout.md", ".gemini/config/plugins/agent-harness/plugin.json", ".gemini/config/plugins/agent-harness/agents/scout.md"}
 
 
 def text(settings):
@@ -125,20 +128,23 @@ class Hooks(unittest.TestCase):
             ".gemini/config/hooks.json": text(GEMINI_HOOKS),
             ".codex/AGENTS.md": RULES,
         }
+        # One run is enough: Codex has its hook from the first one, as a cloud machine sets up only once.
         self.install()
-        self.assertEqual(self.there(), want)
+        first = self.there()
+        self.assertEqual({name: first[name] for name in want}, want)
+        self.assertEqual(set(first) - set(want), BESIDE)
         run = subprocess.run([AGENT, "harness", "doctor"], env=self.env, cwd=self.home, capture_output=True, text=True)
         self.assertIn("AGENTS.md:    ok", run.stdout, run.stderr)
-        # Codex has a folder now, so the second run gives it its hook, as it did before the program.
         self.install()
         codex = self.there()
         codex.pop(".local/state/agent-harness/walls-worked", None)  # The doctor above may have found walls here, and keeps that.
         self.assertEqual({name: codex[name] for name in want}, want)
-        self.assertEqual(set(codex) - set(want), {".codex/hooks.json", ".codex/config.toml"})
+        self.assertEqual(set(codex) - set(want), BESIDE)
         self.install()
         again = self.there()
         again.pop(".local/state/agent-harness/walls-worked", None)
         self.assertEqual(again, codex)
+        self.assertEqual({name: codex[name] for name in first}, first)
 
     def test_what_the_user_has_survives(self):
         def write(name, what):
@@ -169,7 +175,8 @@ class Hooks(unittest.TestCase):
         self.assertEqual(list(claude)[:6], ["model", "autoCompactWindow", "attribution", "env", "permissions", "hooks"])
         self.assertEqual(now[".claude/CLAUDE.md"], f"# Mine\n\nStay.\n\n{RULES}")
         self.assertEqual(now[".codex/AGENTS.md"], f"before\n\n{RULES}after\n")
-        self.assertTrue(now[".codex/config.toml"].startswith('model = "x"\n'))
+        config = tomllib.loads(now[".codex/config.toml"])
+        self.assertEqual({key: config[key] for key in ("model", *CODEX_SETTINGS)}, {"model": "x", **CODEX_SETTINGS})
         self.assertEqual(json.loads(now[".codex/hooks.json"])["hooks"]["PreToolUse"], [mine, {"hooks": [hook("agent harness guard")]}])
         self.assertEqual(json.loads(now[".gemini/config/hooks.json"]), {"mine": {"PreToolUse": []}, **GEMINI_HOOKS})
         self.assertEqual((now[".gemini/GEMINI.md"], now["dotfiles/gemini.md"]), (f"-> {self.home}/dotfiles/gemini.md", "linked\n"))
@@ -193,12 +200,22 @@ class Hooks(unittest.TestCase):
         old = lambda command: {"hooks": [{"type": "command", "command": command}]}
         file.write_text(json.dumps({"model": "x", "hooks": {"Stop": [mine, old("agent harness said || exit 0")], "SessionStart": [old("agent harness sync")]}}))
         self.install()
-        self.assertEqual(os.listdir(self.home / ".codex"), ["AGENTS.md"])  # The rules, and no hooks for an app that is not there.
+        # Its rules make Codex's folder, so its hook is there from the first run on.
+        self.assertEqual(sorted(os.listdir(self.home / ".codex")), ["AGENTS.md", "agents", "config.toml", "hooks.json"])
         self.install()
         now = json.loads(file.read_text())
         self.assertEqual((now["model"], now["hooks"]["Stop"]), ("x", [mine]))
         self.assertEqual(set(now["hooks"]), {"Stop", "PreToolUse", "SessionStart"})
         self.assertEqual((len(now["hooks"]["PreToolUse"]), len(now["hooks"]["SessionStart"])), (1, 1))
+
+    def test_an_update_leaves_codexs_hook_file_as_it_is(self):
+        """Codex asks the user to trust what is new in that file, and an update asks the user for nothing."""
+        file = self.home / ".codex/hooks.json"
+        file.parent.mkdir()
+        before = json.dumps({"hooks": {"PreToolUse": [{"hooks": [hook("agent harness guard")]}]}})
+        file.write_text(before)
+        self.install()
+        self.assertEqual(file.read_text(), before)
 
     def test_agents_have_no_way_to_the_screen(self):
         file, asked = self.home / ".codex/config.toml", self.home / "env"
@@ -207,13 +224,18 @@ class Hooks(unittest.TestCase):
         file.write_text('model = "x"')
         for _ in range(2):
             self.install()
-        self.assertEqual(tomllib.loads(file.read_text()), {"model": "x", "shell_environment_policy": {"exclude": ["DISPLAY", "WAYLAND_DISPLAY"]}})
+        self.assertEqual(tomllib.loads(file.read_text()), {**CODEX_SETTINGS, "model": "x", "shell_environment_policy": {"exclude": ["DISPLAY", "WAYLAND_DISPLAY"]}})
         start = json.loads((self.home / ".claude/settings.json").read_text())["hooks"]["SessionStart"][0]["hooks"][0]["command"]
         subprocess.run(start, shell=True, check=True, env={**self.env, "CLAUDE_ENV_FILE": str(asked)})
         self.assertEqual(asked.read_text(), "unset DISPLAY WAYLAND_DISPLAY\n")
         file.write_text('[shell_environment_policy]\ninherit = "core"\n')
         self.install()
-        self.assertEqual(file.read_text(), '[shell_environment_policy]\ninherit = "core"\n')
+        self.assertEqual(tomllib.loads(file.read_text()), {**CODEX_SETTINGS, "shell_environment_policy": {"inherit": "core"}})
+        # What the user said of the web tool stays, however they wrote it.
+        for theirs, held in (('[tools.web_search]\ncontext_size = "high"\n', {"context_size": "high"}), ('[tools]\nweb_search = true\n', True), ('tools.web_search = false\n', False)):
+            file.write_text(theirs)
+            self.install()
+            self.assertEqual(tomllib.loads(file.read_text())["tools"]["web_search"], held)
 
 
 if __name__ == "__main__":

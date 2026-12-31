@@ -8,6 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::builder::hand_in;
+use super::checks::{keep_pictures, quick, IMAGE};
 use super::copies::{ignored, own_branch, release, tidy};
 use super::landing::{blobs, commit_copy, finish, heard, land, landed, live_edits, live_files, unnamed};
 use super::repo::{dirty, event, find, find_mut, git, git_in, names, now, quote, short, unopened, words_from, Fields, Repo};
@@ -16,7 +17,7 @@ use super::repo::{path as named, text};
 use super::problems::talked;
 use super::workflows::{flow, kind};
 use super::{outlive, stop, Args, Error, Result};
-use super::claim::{last_try, last, mine, keep, in_use, not_yours};
+use super::claim::{last_try, set_last_try, last, mine, keep, in_use, not_yours};
 use super::brief::{look_first, wakes};
 use super::add::same_wish;
 
@@ -165,6 +166,13 @@ fn take(repo: &Repo, args: &Args, kept: &mut bool) -> Result<()> {
             return stop(format!("These tasks are only written down, not added. Run their lines, then `done` again:\n{}", missing.join("\n")));
         }
     }
+    crate::refactor::done(repo, &mut task, &path)?;
+    if !resumed {
+        if let Some(told) = crate::people::noticed(repo, &task, &path)? {
+            return stop(told);
+        }
+        crate::doubles::refuse(repo, &mut task, &path, !args.text().is_empty()).inspect_err(|_| *kept = false)?;
+    }
     // The judge could not run it.
     let scratch = Regex::new(&format!(r"\bscratch-{}\b", task.text("slot"))).map_err(|why| Error::Fault(why.to_string()))?;
     if flow(&task).result == "words" && scratch.is_match(task.str("proof")) {
@@ -180,7 +188,24 @@ fn take(repo: &Repo, args: &Args, kept: &mut bool) -> Result<()> {
     let queue = repo.config().queue;
     // It would stop the others in the same build.
     if (queue && !look_first(&task) || staged && look_first(&task)) && task.is("proof") && !task.is("proven") {
-        return stop(format!("The proof has not succeeded in your copy yet. Run it, then `done` again: agent task proof {}", args.id));
+        // Run here, so that the worker need not. What it says is printed, and only a success goes on.
+        let for_the_end = |on: bool| {
+            repo.change(|book| {
+                set_last_try(find_mut(book, key)?, "handing_in", on.into());
+                Ok(())
+            })
+        };
+        for_the_end(true)?;
+        let ran = super::proof::proof(repo, &Args { id: args.id.clone(), ..Args::default() });
+        for_the_end(false)?;
+        ran?;
+        task = find(&repo.read()?, &args.id)?.clone();
+        if !task.is("proven") {
+            return stop(format!("The proof has not succeeded in your copy, as it says above. Repair it, then `done` again. Run it alone: agent task proof {}", args.id));
+        }
+    }
+    if !resumed {
+        crate::layout::refuse(repo, &mut task).inspect_err(|_| *kept = false)?;
     }
     let shown = if task.is("shown") { task["shown"].clone() } else { json!({"pictures": [], "at": 0}) };
     let reference: Vec<String> = last(&task.strs("reference"), 6).iter().map(|each| each.to_string()).collect();
@@ -197,6 +222,7 @@ fn take(repo: &Repo, args: &Args, kept: &mut bool) -> Result<()> {
     let _finish = repo.lock(&format!("finish-{name}"), "", None)?;
     tidy(caller, &path)?;
     lost_stashes(repo, &task)?;
+    whose(repo, &task, &path)?;
     let live = live_files(repo, &mut task, &files, resumed)?;
     if resumed {
         let edits = live_edits(repo)?;
@@ -227,10 +253,15 @@ fn take(repo: &Repo, args: &Args, kept: &mut bool) -> Result<()> {
         Some(folder) if !live.is_empty() => blobs(caller, folder, &live)?,
         _ => Map::new(),
     };
+    // The scratch folder goes with the copy, and with it what the report names there.
+    let report = if resumed { None } else { Some(report_pictures(repo, &task, &path, &message)?) };
     // In case it has to wait.
     repo.change(|book| {
         let own = find_mut(book, key)?;
         own["said"] = message.as_str().into();
+        if let Some(report) = report {
+            own["report"] = report.into();
+        }
         own["files"] = live.clone().into();
         own["blobs"] = kept.into();
         own["waited"] = now().into();
@@ -244,6 +275,12 @@ fn take(repo: &Repo, args: &Args, kept: &mut bool) -> Result<()> {
     not_ignored(repo, &task, &path)?;
     commit_copy(repo, &mut task, &path, &message)?;
     talked(repo, &task);
+    let start = git(caller, &["merge-base", &repo.main, "HEAD"], &path)?;
+    let wrong = quick(repo, &task, &names(caller, &["diff", "--name-only", &start, "HEAD"], &path)?, &path)?;
+    if !wrong.is_empty() {
+        let shown: Vec<String> = wrong.iter().take(10).map(|line| format!("  {}", short(line, 200))).collect();
+        return stop(format!("`quick` fails:\n{}\nFix it, then run the same `done` again.", shown.join("\n")));
+    }
     let changed: Vec<String> = names(caller, &["diff", "--name-only", &format!("{}...HEAD", repo.main)], &path)?.into_iter().filter(|name| repo.people_see(name)).collect();
     let seen = blobs(caller, &path, &changed)?;
     // Changed after the judges said yes.
@@ -255,7 +292,8 @@ fn take(repo: &Repo, args: &Args, kept: &mut bool) -> Result<()> {
         task["passed"] = false.into();
     }
     // No kind is a way around the judge for what people see.
-    let look = look_first(&task) || !task.is("passed") && (!seen.is_empty() || live.iter().any(|name| repo.people_see(name)));
+    // A refactor task that changed nothing leaves a judge nothing to read.
+    let look = !task.is("unchanged") && (look_first(&task) || !task.is("passed") && (!seen.is_empty() || live.iter().any(|name| repo.people_see(name))));
     if look && hand_in(repo, &mut task, &path, &message, &left, &live, true)? {
         let waits = crate::outline::waiting(&repo.read()?, &task);
         if !waits.is_empty() {
@@ -272,7 +310,7 @@ fn take(repo: &Repo, args: &Args, kept: &mut bool) -> Result<()> {
         });
         return Ok(());
     }
-    if queue && hand_in(repo, &mut task, &path, &message, &left, &live, false)? {
+    if queue && !task.is("unchanged") && hand_in(repo, &mut task, &path, &message, &left, &live, false)? {
         caller.say(format!(
             "Task {key} is handed in. A builder checks it together with other work and puts it on {}. Stop, and do not wait for it.",
             repo.main
@@ -283,6 +321,21 @@ fn take(repo: &Repo, args: &Args, kept: &mut bool) -> Result<()> {
     finish(repo, &task, &path, &message, &result, Some(&left), "")?;
     caller.say("Stop.");
     Ok(())
+}
+
+/// [the name in the report, where it is kept] of each picture there that lies in the task's scratch folder.
+fn report_pictures(repo: &Repo, task: &Value, path: &Path, message: &str) -> Result<Vec<Value>> {
+    let scratch = repo.scratch(task.text("slot"));
+    let (Ok(scratch), Ok(picture)) = (scratch.canonicalize(), Regex::new(IMAGE)) else { return Ok(Vec::new()) };
+    let mut kept: Vec<Value> = Vec::new();
+    for name in picture.find_iter(message).map(|found| found.as_str()) {
+        let there = path.join(name.strip_prefix("file://").unwrap_or(name)).canonicalize();
+        if kept.len() < 6 && kept.iter().all(|each| each[0] != name) && there.is_ok_and(|there| there.starts_with(&scratch)) {
+            let label = format!("{}-report{}", task.id(), kept.len() + 1);
+            kept.extend(keep_pictures(repo, name, path, &label, &|_| true)?.into_iter().map(|copy| json!([name, copy])));
+        }
+    }
+    Ok(kept)
 }
 
 /// Python's `Path.suffix`.
@@ -343,6 +396,23 @@ fn not_ignored(repo: &Repo, task: &Value, path: &Path) -> Result<()> {
         Ok(())
     })?;
     stop(format!("Git ignores these new files, so they will not land: {}\nPart of the work? {} add -f FILE. Either way, run the same `done` again.", short(&new.join(", "), 600), git_in(path)))
+}
+
+/// What changed while a proof ran and is still as it was then: asked about once, so that neither the worker's edits are
+/// lost nor what the proof wrote lands unseen.
+fn whose(repo: &Repo, task: &Value, path: &Path) -> Result<()> {
+    let Some(noted) = task.get("beside").and_then(Value::as_object).filter(|noted| !noted.is_empty()) else { return Ok(()) };
+    let names: Vec<String> = noted.keys().cloned().collect();
+    let here = blobs(repo.caller, path, &names)?;
+    let same: Vec<String> = names.into_iter().filter(|name| here.get(name) == noted.get(name)).collect();
+    repo.change(|book| {
+        find_mut(book, task.id())?["beside"] = json!({});
+        Ok(())
+    })?;
+    match same.is_empty() {
+        true => Ok(()),
+        false => stop(format!("{}\nThen, or if all are yours, run the same `done` again.", super::checks::beside(path, &same))),
+    }
 }
 
 /// All copies share the user's stash, so `git stash pop` in one of them takes it.

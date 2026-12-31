@@ -19,33 +19,98 @@ pattern!(RAN, r"\b(\d+ (passed|failed|tests?)|FAIL|FAILED|PASS)\b");
 pattern!(SPLIT, r"[\s;&|]+");
 pattern!(SCRIPTED, r"\b(make|just|npm|pnpm|yarn|bun)\b");
 pattern!(WARNING, "(?i)warning");
+// A tool that was killed, or ended with a number that no program gives for a problem it found. A crash of the code under test
+// (abort, segfault) is not among them.
+pattern!(DIED, r"signal: (?:9|15)\b|\bexit(?:ed with)? (?:status|code):? (?:137|143|19[3-9]|2[0-4]\d|25[0-5])\b");
+// What is printed beside such a death: it says only what could not be done.
+pattern!(WITH_IT, r"^(?:error: )?could not compile `[^`]*`(?: \([^)]*\))?$|^\s*Caused by:|^error: command `.*` exited with code \d+$");
 // A line is about a place in the code when it begins with the file, as compilers and linters write, or gives a line in it.
 pattern!(PLACE, r#"(?i)^\s*(?:(?:error|warning)(?:\[\w+\])?:\s*)?(?:[\w.+@-]*/)*[\w.+@-]+\.\w+(?:[:\s(]|$)|\.\w+(?::|\(|"?,? line )\d"#);
 
 /// Nobody can tell that this is the work's fault: it is neither passed nor blamed, and the lead decides.
 pub const DOUBT: &str = "May not be yours: ";
 
+/// Whether what was seen on main at `at` still counts for these files: none of them, and nothing of the check, changed since.
+fn still_holds(repo: &Repo, at: &str, files: &[String], base: &str) -> Result<bool> {
+    let caller = repo.caller;
+    if at == base {
+        return Ok(true);
+    }
+    if !copies::within(caller, at, base, &repo.home)? {
+        return Ok(false);
+    }
+    let since = repo::names(caller, &["diff", "--name-only", at, base], &repo.home)?;
+    Ok(!since.iter().any(|name| files.contains(name)) && !rules_changed(repo, at, base, &since)?)
+}
+
 /// The problems main is known to have. One seen before other work landed still counts if none of that touched these files
 /// or the check: was it repaired since, then this change has the repair too.
 fn known_problems(repo: &Repo, book: &Value, files: &[String], base: &str) -> Result<Value> {
-    let caller = repo.caller;
-    let mut fits: BTreeMap<String, bool> = BTreeMap::from([(base.to_string(), true)]);
+    let mut fits: BTreeMap<String, bool> = BTreeMap::new();
     let mut known = Map::new();
     for (key, entry) in repo.known(book)["problems"].as_object().into_iter().flatten() {
         let at = entry[3].as_str().unwrap_or("");
         if !fits.contains_key(at) {
-            let mut fit = false;
-            if copies::within(caller, at, base, &repo.home)? {
-                let since = repo::names(caller, &["diff", "--name-only", at, base], &repo.home)?;
-                fit = !since.iter().any(|name| files.contains(name)) && !rules_changed(repo, at, base, &since)?;
-            }
-            fits.insert(at.to_string(), fit);
+            fits.insert(at.to_string(), still_holds(repo, at, files, base)?);
         }
         if fits[at] {
             known.insert(key.clone(), json!([entry[0], entry[1], entry[2]]));
         }
     }
     Ok(Value::Object(known))
+}
+
+/// Main's earlier runs that still count, as one.
+#[derive(Default)]
+struct Measured {
+    theirs: Value,
+    covered: HashSet<String>,
+    code: i32,
+    /// One of them saw main as it is now.
+    exact: bool,
+}
+
+fn measured(repo: &Repo, files: &[String], base: &str) -> Result<Option<Measured>> {
+    let book = repo.read()?;
+    let mut all = Measured { theirs: known_problems(repo, &book, files, base)?, ..Default::default() };
+    let mut any = false;
+    for run in repo.known(&book)["ran"].as_array().into_iter().flatten() {
+        let at = run[0].as_str().unwrap_or("");
+        if !still_holds(repo, at, files, base)? {
+            continue;
+        }
+        any = true;
+        all.exact |= at == base;
+        all.code = match run[1].as_i64().unwrap_or(0) as i32 {
+            0 => all.code,
+            code => code,
+        };
+        all.covered.extend(strings(&run[2]));
+        merge(&mut all.theirs, &run[3]);
+    }
+    Ok(any.then_some(all))
+}
+
+/// The problems of both, each as often as the one that saw it more.
+fn merge(all: &mut Value, more: &Value) {
+    if !all.is_object() {
+        *all = json!({});
+    }
+    let Some(all) = all.as_object_mut() else { return };
+    for (key, entry) in more.as_object().into_iter().flatten() {
+        let old = all.get(key).cloned().unwrap_or_else(|| json!([0, {}, []]));
+        let counts = entry[1].as_object().cloned().unwrap_or_default();
+        let lines = once(strings(&old[2]).into_iter().chain(strings(&entry[2])));
+        all.insert(key.clone(), json!([entry[0].as_i64().max(old[0].as_i64()), most(&old[1], &counts), lines]));
+    }
+}
+
+/// Remembers a whole run of main, so that the same is not run again.
+fn note_run(known: &mut Value, base: &str, code: i32, files: &[String], theirs: &Value) {
+    let mut runs = known["ran"].as_array().cloned().unwrap_or_default();
+    runs.push(json!([base, code, files, theirs]));
+    runs.drain(..runs.len().saturating_sub(6));
+    known["ran"] = runs.into();
 }
 
 fn folder_of(name: &str) -> &str {
@@ -143,8 +208,9 @@ fn check_command(repo: &Repo, task: &Value, config: &Config, files: &[String], c
     Ok((code, text, took))
 }
 
-/// None when the change adds no problem that main does not already have, else what it broke. May end with `Later`.
-pub fn check(repo: &Repo, task: &Value, files: &[String], cwd: &Path, base: &str) -> Result<Option<String>> {
+/// None when the change adds no problem that main does not already have, else what it broke, and in `places` the new lines
+/// that say where. May end with `Later`.
+pub fn check(repo: &Repo, task: &Value, files: &[String], cwd: &Path, base: &str, places: &mut Vec<String>) -> Result<Option<String>> {
     let caller = repo.caller;
     let mut config = repo.config().clone();
     let repair = repo::repairing(&repo.read()?, task);
@@ -163,7 +229,7 @@ pub fn check(repo: &Repo, task: &Value, files: &[String], cwd: &Path, base: &str
     let how_long = if usual > 90.0 { format!(", usually {:.0} min", usual / 60.0) } else { String::new() };
     caller.warn(format!("agent task: running the project's check{how_long}"));
     let run_ours = || -> Result<(i32, String)> {
-        let (code, text, took) = remember_made(repo, task, cwd, &before, || check_command(repo, task, &config, files, cwd, &log))?;
+        let (code, text, took) = remember_made(repo, task, cwd, &before, false, || check_command(repo, task, &config, files, cwd, &log))?;
         repo.change(|book| {
             if code == 0 && book.list("events").iter().any(|each| each.str("kind") == "check" && each.str("state") == state && each.is("code")) {
                 repo::event(book, "flaky", json!({}));
@@ -209,7 +275,7 @@ pub fn check(repo: &Repo, task: &Value, files: &[String], cwd: &Path, base: &str
     copies::prepare(repo, &clean, base, false)?;
     caller.warn("agent task: the check failed. Checking whether main fails the same way");
 
-    let on_main = |again: &[String]| -> Result<(i32, String)> {
+    let on_main = |files: &[String], again: &[String]| -> Result<(i32, String)> {
         for name in again {
             // Or `make` would not build them again there, and say nothing of their old warnings.
             touch(&clean.join(name), false);
@@ -229,11 +295,11 @@ pub fn check(repo: &Repo, task: &Value, files: &[String], cwd: &Path, base: &str
     };
 
     let of_main = || -> Result<(i32, String, Value)> {
-        let (mut code_main, mut text_main) = on_main(files)?;
+        let (mut code_main, mut text_main) = on_main(files, files)?;
         let blamed = if code_main != 0 && code_main != TIMED_OUT { added(&ours, &problems(&text_main, &clean)) } else { Vec::new() };
         if !blamed.is_empty() && blamed.iter().all(|line| WARNING.is_match(line) && !files.iter().any(|name| line.contains(base_name(name)))) {
             // Only warnings elsewhere: maybe this copy built what was built there before.
-            (code_main, text_main) = on_main(&repo::names(caller, &["ls-files"], &clean)?)?;
+            (code_main, text_main) = on_main(files, &repo::names(caller, &["ls-files"], &clean)?)?;
         }
         let theirs = problems(&text_main, &clean);
         Ok((code_main, text_main, theirs))
@@ -251,17 +317,76 @@ pub fn check(repo: &Repo, task: &Value, files: &[String], cwd: &Path, base: &str
         let own = || trouble().any(|(shared, line)| !shared && elsewhere(line));
         code_main != 0 && code_main != TIMED_OUT && blamed.iter().any(|line| elsewhere(line)) && (none_shared() || own() && blamed.iter().any(|line| untouched(line)))
     };
-    let began = repo::now();
-    let (mut code_main, mut text_main, mut theirs) = of_main()?;
-    if astray(code_main, &theirs) {
-        (code_main, text_main, theirs) = of_main()?;
+    // What main's earlier runs already tell is not run again, and only the files they did not see are.
+    let same_check = !repair && config.check == repo.config().check;
+    let earlier = if same_check && named && !crashed && code != TIMED_OUT && !CANNOT_RUN.contains(&code) { measured(repo, files, base)? } else { None };
+    let mut told = None;
+    if let Some(before) = earlier {
+        let whole = !config.check.contains("{files}");
+        let new: Vec<String> = added(&ours, &before.theirs).into_iter().filter(|line| !PASSED_ON.is_match(line)).collect();
+        let unseen = |name: &&String| !whole && kept.contains(name) && !before.covered.contains(*name);
+        // Each says where in a file of the work: only main's look at that file can speak for main.
+        let placed = new.iter().all(|line| PLACE.is_match(line) && names_any(line, files, cwd));
+        let asked: Vec<String> = match placed {
+            true => files.iter().filter(unseen).filter(|name| new.iter().any(|line| names_any(line, std::slice::from_ref(*name), cwd))).cloned().collect(),
+            false => files.iter().filter(unseen).cloned().collect(),
+        };
+        // A line that names no changed file may come from anything on main: only main as it is now can speak for it.
+        let enough = placed || before.exact && asked.is_empty();
+        if enough && !astray(before.code, &before.theirs) {
+            told = Some((before, asked));
+        }
     }
+    let began = repo::now();
+    let mut ran: Option<(Vec<String>, Value)> = None;
+    let mut reused = None;
+    if let Some((before, asked)) = told {
+        let (mut code_main, mut text_main, mut theirs) = (before.code, String::new(), before.theirs);
+        if !asked.is_empty() {
+            let (code, text) = on_main(&asked, &asked)?;
+            let own = problems(&text, &clean);
+            merge(&mut theirs, &own);
+            code_main = if code != 0 { code } else { code_main };
+            text_main = text;
+            if code != TIMED_OUT && !CANNOT_RUN.contains(&code) {
+                ran = Some((asked, own));
+            }
+        }
+        if !astray(code_main, &theirs) && code_main != TIMED_OUT && !CANNOT_RUN.contains(&code_main) {
+            reused = Some((code_main, text_main, theirs));
+        }
+    }
+    let narrow = reused.is_some();
+    let (code_main, text_main, theirs) = match reused {
+        Some(found) => found,
+        None => {
+            let (mut code_main, mut text_main, mut theirs) = of_main()?;
+            if astray(code_main, &theirs) {
+                (code_main, text_main, theirs) = of_main()?;
+            }
+            ran = Some((files.to_vec(), theirs.clone()));
+            (code_main, text_main, theirs)
+        }
+    };
     drop(held);
-    repo.change(|book| {
-        repo::event(book, "main checked", json!({"task": task.id(), "seconds": repo::now() - began}));
-        Ok(())
-    })?;
+    let measured_now = ran.is_some();
+    if measured_now || !narrow {
+        repo.change(|book| {
+            repo::event(book, "main checked", json!({"task": task.id(), "seconds": repo::now() - began}));
+            Ok(())
+        })?;
+    }
     let broke = astray(code_main, &theirs);
+    // Only what was run now is news about main: older findings keep their own age.
+    let found = ran.as_ref().map(|(_, own)| own.clone());
+    if let Some((asked, own)) = ran.filter(|_| same_check && !broke && code_main != TIMED_OUT && !CANNOT_RUN.contains(&code_main)) {
+        repo.change(|book| {
+            let mut known = repo.known(book);
+            // Its own exit code: a run of a part that passed stays passed.
+            note_run(&mut known, base, if own.as_object().is_some_and(|own| own.is_empty()) { 0 } else { code_main }, &asked, &own);
+            repo.note_known(&known)
+        })?;
+    }
     let mut new = added(&ours, &theirs);
     if broke && !repair {
         new.retain(|line| names_any(line, files, cwd));
@@ -291,12 +416,12 @@ pub fn check(repo: &Repo, task: &Value, files: &[String], cwd: &Path, base: &str
         needs_repair(repo, task, "main fails", text)?;
     } else if code_main != 0 && !broke {
         // A repair's new check may only need what main does not have yet. That is no fault of main.
-        if config.check == repo.config().check {
-            let first = firsts(&theirs).next().map_or_else(|| copies::tail(&text_main, 1), String::from);
+        if let Some(theirs) = found.as_ref().filter(|_| config.check == repo.config().check) {
+            let first = firsts(theirs).next().map_or_else(|| copies::tail(&text_main, 1), String::from);
             let listed = repo.change(|book| {
                 repo::event(book, "main fails", json!({"text": repo::short(&first, 200)}));
                 let mut known = repo.known(book);
-                note_main(&mut known, code_main, &theirs, base);
+                note_main(&mut known, code_main, theirs, base);
                 repo.note_known(&known)?;
                 Ok(known["problems"].as_object().into_iter().flatten().flat_map(|(_, entry)| strings(&entry[2])).collect::<Vec<_>>())
             })?;
@@ -322,18 +447,21 @@ pub fn check(repo: &Repo, task: &Value, files: &[String], cwd: &Path, base: &str
     }
     // This run may have broken off too. What names files the work did not change, and none that it did, is its own only
     // when a second run says it again. A real problem does, so none is hidden: the work passes only when a whole run does.
-    if new.iter().any(|line| untouched(line)) && !crashed && code != TIMED_OUT && !CANNOT_RUN.contains(&code) {
+    let died = |line: &str| DIED.is_match(line);
+    // What one run alone may say: of a file the work did not change, or of a tool that died.
+    let passing = |line: &str| untouched(line) || died(line) || WITH_IT.is_match(line);
+    if new.iter().any(|line| untouched(line) || died(line)) && !crashed && code != TIMED_OUT && !CANNOT_RUN.contains(&code) {
         let (again, said) = run_ours()?;
         let second = problems(&said, cwd);
         let both = added(&shared(&ours, &second), &theirs);
         // It ended as main does, got through all that main has too, and has nothing of its own.
         let as_main = again == code_main
-            && new.iter().all(|line| untouched(line))
+            && new.iter().all(|line| passing(line))
             && names_one(&second)
             && added(&second, &theirs).is_empty()
             && added(&shared(&ours, &theirs), &second).is_empty();
         let all = new.len();
-        new.retain(|line| !untouched(line) || both.contains(line));
+        new.retain(|line| !passing(line) || both.contains(line));
         if again != 0 && new.len() < all {
             repo.change(|book| {
                 repo::event(book, "flaky", json!({}));
@@ -347,6 +475,14 @@ pub fn check(repo: &Repo, task: &Value, files: &[String], cwd: &Path, base: &str
         if new.is_empty() {
             needs_repair(repo, task, "flaky check", "The check gives another result each time it runs on the same work, so what this work broke cannot be told.".into())?;
         }
+    }
+    // A tool that died says nothing about the work, unless a problem beside it does.
+    let only_died = new.iter().any(|line| died(line)) && new.iter().all(|line| died(line) || PASSED_ON.is_match(line) || WITH_IT.is_match(line));
+    if only_died {
+        let line = new.iter().find(|line| died(line)).map_or("", String::as_str);
+        let end: String = line.chars().skip(line.chars().count().saturating_sub(160)).collect();
+        let text = format!("A tool of the check died twice, so this work was not checked. This machine or {} needs repair: {}\n{end}", repo.main, repo::short(line, 120));
+        needs_repair(repo, task, "main fails", text)?;
     }
     let wrote = rewritten(caller, cwd, &before)?;
     let put_back = match wrote.is_empty() {
@@ -368,11 +504,61 @@ pub fn check(repo: &Repo, task: &Value, files: &[String], cwd: &Path, base: &str
     let everything = format!("\nEverything: {}{put_back}{}", repo.home.join("logs").join(&log).display(), tell_made(repo, task)?);
     // A file that nobody changed, named in passing, as by the command of a tool that died, says nothing about whose fault it is.
     let mut own = new.iter().filter(|line| !PASSED_ON.is_match(line)).peekable();
-    if own.peek().is_some() && own.all(|line| untouched(line) && !PLACE.is_match(line)) {
+    if only_died || own.peek().is_some() && own.all(|line| untouched(line) && !PLACE.is_match(line)) {
         let shown: Vec<String> = new.iter().take(3).map(|line| repo::short(line, 160)).collect();
         return Ok(Some(format!("{DOUBT}{}{everything}", shown.join("\n  "))));
     }
+    places.extend(new.iter().filter(|line| PLACE.is_match(line) && !PASSED_ON.is_match(line)).cloned());
     Ok(Some(format!("{shown}{everything}")))
+}
+
+/// The project's `quick` command at the hand-in, in the worker's own copy: cheap faults are told while the worker still
+/// knows the work, not after a wait in the queue. Only a new problem in a changed file counts, and only one that the
+/// common start with main does not have there. What takes over a minute, or cannot run, lets the work through.
+pub fn quick(repo: &Repo, task: &Value, files: &[String], cwd: &Path) -> Result<Vec<String>> {
+    let caller = repo.caller;
+    let config = Config { check: repo.config().quick.clone(), ..repo.config().clone() };
+    if config.check.is_empty() || files.is_empty() {
+        return Ok(Vec::new());
+    }
+    let minutes = 1.0;
+    // Only in the build for tests: less than a minute.
+    #[cfg(feature = "for-tests")]
+    let minutes = caller.var("AGENT_TEST_MINUTES").parse().unwrap_or(minutes);
+    let short = |files: &[String], folder: &Path, log: &str| -> Result<Option<(i32, String)>> {
+        let words = files.iter().map(|name| repo::quote(name)).collect::<Vec<_>>().join(" ");
+        let log = repo.home.join("logs").join(log);
+        let (code, text, _) = run(caller, &config.check.replace("{files}", &words), folder, minutes, &log, task.id(), None)?;
+        if code == TIMED_OUT {
+            repo.change(|book| {
+                repo::event(book, "quick too slow", json!({"task": task.id()}));
+                Ok(())
+            })?;
+        }
+        Ok((code != 0 && code != TIMED_OUT && !CANNOT_RUN.contains(&code)).then_some((code, text)))
+    };
+    let before: BTreeSet<String> = repo::dirty(caller, cwd, &[])?.into_iter().collect();
+    let found = remember_made(repo, task, cwd, &before, false, || short(files, cwd, &format!("quick-{}.log", task.id())))?;
+    let wrote = rewritten(caller, cwd, &before)?;
+    if !wrote.is_empty() {
+        copies::set_apart(repo, task, cwd, &wrote)?;
+    }
+    let Some((_, text)) = found else { return Ok(Vec::new()) };
+    let in_a_file = |line: &String| !PASSED_ON.is_match(line) && !DIED.is_match(line) && names_any(line, files, cwd);
+    let ours = problems(&text, cwd);
+    if !added(&ours, &json!({})).iter().any(in_a_file) {
+        return Ok(Vec::new());
+    }
+    let _held = repo.lock("quick", "", Some(task))?;
+    let clean = repo.slot("quick");
+    let start = repo::git(caller, &["merge-base", &repo.main, "HEAD"], cwd)?;
+    copies::prepare(repo, &clean, &start, false)?;
+    let there: Vec<String> = files.iter().filter(|name| clean.join(name).symlink_metadata().is_ok()).cloned().collect();
+    let theirs = match there.is_empty() {
+        true => json!({}),
+        false => short(&there, &clean, "quick-main.log")?.map_or_else(|| json!({}), |(_, text)| problems(&text, &clean)),
+    };
+    Ok(added(&ours, &theirs).into_iter().filter(in_a_file).collect())
 }
 
 /// Where the list's folder holds all that main was last seen to fail with.
@@ -472,17 +658,19 @@ fn joined(old: &Value, key: &str, new: &BTreeSet<String>) -> Value {
 }
 
 /// New files that a check or proof writes are left out of the work.
-pub(super) fn remember_made<T>(repo: &Repo, task: &Value, cwd: &Path, before: &BTreeSet<String>, what: impl FnOnce() -> Result<T>) -> Result<T> {
+/// `beside`: the worker may go on meanwhile, as with a proof of its own.
+pub(super) fn remember_made<T>(repo: &Repo, task: &Value, cwd: &Path, before: &BTreeSet<String>, beside: bool, what: impl FnOnce() -> Result<T>) -> Result<T> {
     let caller = repo.caller;
     let unseen: HashSet<String> = copies::ignored(caller, cwd)?.into_iter().collect();
     let inside = copies::inside_submodules(caller, cwd)?;
     let done = what();
     // Also when it is stopped from outside, or the next `done` would take these files for the worker's.
-    cleaning(|| leave_out(repo, task, cwd, before, &unseen, &inside, done.is_err()))?;
+    cleaning(|| leave_out(repo, task, cwd, before, &unseen, &inside, done.is_err(), beside))?;
     done
 }
 
-fn leave_out(repo: &Repo, task: &Value, cwd: &Path, before: &BTreeSet<String>, unseen: &HashSet<String>, inside: &BTreeSet<(String, String)>, stopped: bool) -> Result<()> {
+#[allow(clippy::too_many_arguments)]
+fn leave_out(repo: &Repo, task: &Value, cwd: &Path, before: &BTreeSet<String>, unseen: &HashSet<String>, inside: &BTreeSet<(String, String)>, stopped: bool, beside: bool) -> Result<()> {
     let caller = repo.caller;
     let new: BTreeSet<(String, String)> = copies::inside_submodules(caller, cwd)?.difference(inside).cloned().collect();
     if !new.is_empty() {
@@ -506,7 +694,9 @@ fn leave_out(repo: &Repo, task: &Value, cwd: &Path, before: &BTreeSet<String>, u
             Ok(())
         })?;
     }
-    if !wrote.is_empty() && stopped {
+    if !wrote.is_empty() && stopped && beside {
+        caller.warn(not_moved(repo, task, cwd, &wrote)?);
+    } else if !wrote.is_empty() && stopped {
         let folder = copies::set_apart(repo, task, cwd, &wrote)?;
         caller.warn(format!(
             "These changed while it ran, and were put back: {}. The new versions are in {}",
@@ -515,6 +705,26 @@ fn leave_out(repo: &Repo, task: &Value, cwd: &Path, before: &BTreeSet<String>, u
         ));
     }
     Ok(())
+}
+
+/// The worker goes on while a proof runs, so nobody can tell which of the two changed these. They stay, and `done` asks
+/// about those that nobody touched since. What to say of them.
+pub fn not_moved(repo: &Repo, task: &Value, cwd: &Path, wrote: &[String]) -> Result<String> {
+    let now = crate::landing::blobs(repo.caller, cwd, wrote)?;
+    repo.change(|book| {
+        let own = repo::find_mut(book, task.id())?;
+        let mut beside = own.get("beside").and_then(Value::as_object).cloned().unwrap_or_default();
+        beside.extend(now);
+        own["beside"] = beside.into();
+        Ok(())
+    })?;
+    Ok(beside(cwd, wrote))
+}
+
+/// The words for it, with what undoes it.
+pub fn beside(cwd: &Path, names: &[String]) -> String {
+    let all: Vec<String> = names.iter().map(|name| repo::quote(name)).collect();
+    format!("Changed while a proof ran, by you or by the proof: {0}. They stay as they are. Not yours? {1} checkout HEAD -- {0}", all.join(" "), repo::git_in(cwd))
 }
 
 /// Say once which new files will be left out.
@@ -596,8 +806,9 @@ pub fn wait_for_repair(repo: &Repo, task: &Value, fault: &str, text: &str) -> Re
     }
     let repair = repo.change(|book| Ok(repo::fault_task(book, fault, text).id()))?;
     repo.change(|book| {
-        let said = repo::find(book, task.id())?.str("said").to_string();
-        copies::put_back(repo, book, task, "open", Some(repair), json!({"finished": said}))
+        let own = repo::find(book, task.id())?;
+        let (said, place) = (own.str("said").to_string(), own.get("queued").cloned().unwrap_or(Value::Null));
+        copies::put_back(repo, book, task, "open", Some(repair), json!({"finished": said, "place": place}))
     })?;
     stop(format!("{text}\nTask {repair} repairs that first. Your work is kept and lands after it. Report and stop."))
 }

@@ -6,6 +6,7 @@
 
 use crate::guard::{home, is_space, is_word};
 use crate::json::{self, Value};
+use agent_base::provider::Provider;
 use memchr::{memchr, memmem, memrchr};
 use std::ffi::OsStr;
 use std::fs::{self, File};
@@ -18,12 +19,13 @@ use std::time::{Duration, Instant};
 
 mod script;
 
-pub use script::{bare, commands, Word};
+pub use script::{bare, commands, commands_and_outputs, Word};
 
 /// What kind of fault it is, named in the refusal.
 pub type Fault = &'static str;
 
-/// Codex's `dangerous_command_match`.
+/// Codex's `dangerous_command_match`. Judged for Codex alone, on purpose: it is Codex's own rule, which the room hides
+/// from it (925cc35), and no rule of the harness's. Claude and Google have the user's rules instead.
 fn forced_rm(argv: &[&str], depth: usize) -> Result<bool, Fault> {
     if depth > 8 {
         return Ok(true);
@@ -119,15 +121,15 @@ pub fn codex(script: &str, project: &Path) -> Result<Option<String>, Fault> {
                 .into(),
         ));
     }
-    let own = std::env::var_os("CODEX_HOME").filter(|value| !value.is_empty()).map_or_else(|| home().join(".codex"), PathBuf::from);
-    let files: Vec<PathBuf> = [own, project.join(".codex")].iter().flat_map(|folder| rule_files(folder)).collect();
+    let own = Provider::Codex.own_folder(&home());
+    let files: Vec<PathBuf> = [own, project.join(Provider::Codex.folder_names().0)].iter().flat_map(|folder| rule_files(folder)).collect();
     let (found, plain) = commands(script, 0)?;
     // Codex holds its rules only against the single commands of such a script.
     if files.is_empty() || !plain {
         return Ok(None);
     }
     for each in found {
-        let mut asked = Command::new("codex");
+        let mut asked = Command::new(Provider::Codex.app());
         asked.args(["execpolicy", "check"]);
         for file in &files {
             asked.arg("--rules").arg(file);
@@ -276,12 +278,17 @@ fn antigravity_matches(rule: &str, words: &[&str]) -> Result<bool, Fault> {
 }
 
 /// The user's own rule that stops this command in Claude or Antigravity (`agy`): ("deny" or "ask", the rule), or nothing.
-pub fn users(app: &str, script: &str, project: &Path) -> Result<Option<(&'static str, String)>, Fault> {
-    let files = if app == "agy" {
-        vec![home().join(".gemini/antigravity-cli/settings.json")]
-    } else {
-        let own = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|value| !value.is_empty()).map_or_else(|| home().join(".claude"), PathBuf::from);
-        vec![own.join("settings.json"), project.join(".claude/settings.json"), project.join(".claude/settings.local.json"), "/etc/claude-code/managed-settings.json".into()]
+pub fn users(app: Provider, script: &str, project: &Path) -> Result<Option<(&'static str, String)>, Fault> {
+    let own = app.own_folder(&home());
+    let files = match app {
+        // Its grants for one project stand in `~/.gemini/config/projects/`, under keys that nothing here shows.
+        Provider::Google => vec![own.join("antigravity-cli/settings.json")],
+        Provider::Claude => {
+            let shared = project.join(app.folder_names().0);
+            vec![own.join("settings.json"), shared.join("settings.json"), shared.join("settings.local.json"), "/etc/claude-code/managed-settings.json".into()]
+        }
+        // Its rules are files of another kind: `codex` asks it about them.
+        Provider::Codex => Vec::new(),
     };
     let mut lists = [("deny", Vec::new()), ("ask", Vec::new())];
     for file in files {
@@ -308,14 +315,14 @@ pub fn users(app: &str, script: &str, project: &Path) -> Result<Option<(&'static
     for (kind, list) in &lists {
         for words in &found {
             let mut unwrapped = without_wrappers(words);
-            if app == "agy" && unwrapped.first().is_some_and(|word| word.0 == "env") {
+            if app == Provider::Google && unwrapped.first().is_some_and(|word| word.0 == "env") {
                 unwrapped = bare(&unwrapped[1..]);
             }
             let said: Vec<Vec<&str>> = [words.as_slice(), unwrapped].iter().map(|each| each.iter().map(|word| word.1.as_deref().unwrap_or(&word.0)).collect()).collect();
             let written = [joined(words), joined(bare(words)), joined(unwrapped)];
             for rule in list {
                 let rule = String::from_utf8_lossy(rule.str().ok_or("TypeError")?);
-                let matches = if app == "agy" {
+                let matches = if app == Provider::Google {
                     antigravity_matches(&rule, &said[0])? || antigravity_matches(&rule, &said[1])?
                 } else {
                     written.iter().any(|text| claude_matches(&rule, text))

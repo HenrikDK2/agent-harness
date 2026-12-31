@@ -32,7 +32,9 @@ class Words(Stage):
         self.assertEqual(len(self.one()["tries"]), 2)
         slot = self.slot()
         self.assertIn("Say it in words", self.done("1.2", cwd=slot, code=1))  # Not the first try's.
-        said = self.done("1.2", "Draw the second knight", cwd=slot, code=1)  # No proof yet in this try.
+        (slot / "a.txt").unlink()
+        said = self.done("1.2", "Draw the second knight", cwd=slot, code=1)  # `done` runs the proof, which shows nothing.
+        self.assertIn("no path of a picture", said)
         self.assertIn(KEPT.format("1.2"), said)
         self.assertIn("Another worker", self.done("1.1", cwd=slot, code=1))
         self.work("better\n", "1.2")

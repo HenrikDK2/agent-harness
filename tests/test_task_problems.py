@@ -165,6 +165,20 @@ class Problems(TaskCase):
         self.env.update(AGENT_ROOM="door", AGENT_ROOM_PATHS="/nowhere:/nowhere")  # Inside a room, another cannot be tried, and there is no need.
         self.assertNotIn("agent task reported", self.task(who="lead"))
 
+    def test_a_throwaway_computer_is_not_warned_of_its_screen(self):
+        self.state.unlink()
+        boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+        self.write(f"cache/agent-harness-walls/{os.stat('/proc/self/ns/user').st_ino}", f"{boot} no\n", self.home)
+        self.env.update(DISPLAY=":0")
+        note, worked = (self.home / f".local/state/agent-harness/{name}" for name in ("throwaway", "walls-worked"))
+        self.write(str(note.relative_to(self.home)), "", self.home)  # As cloud-setup.sh leaves it.
+        self.assertNotIn("No walls", self.task(who="lead"))
+        note.unlink()
+        self.assertIn("No walls", self.task(who="lead"))
+        self.write(str(note.relative_to(self.home)), "", self.home)
+        self.write(str(worked.relative_to(self.home)), "", self.home)  # Walls that were there and are gone.
+        self.assertIn("No walls", self.task(who="lead"))
+
     def test_a_codex_that_asks_is_told_apart_and_once(self):
         self.codex(trusted=True)
         note = self.home / "cache/agent-harness/codex-asks"
@@ -285,6 +299,18 @@ class Problems(TaskCase):
                    {"type": "response_item", "payload": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "x" * 4000}]}},
                    {"type": "event_msg", "payload": {"type": "token_count", "info": total}})
         self.assertIn("about 1000 tokens of text beside your commands", self.task("stuck", "2", "No way", cwd=slot, who="w2"))
+
+    def test_the_text_of_a_google_worker_counts(self):
+        self.task("add", "Change a")
+        slot = self.begin(1, "w1")
+        # As T3 Code runs agy: a settings folder for this one agent, and the time under `created_at`.
+        folder = self.home / ".t3/userdata/providers/antigravity/abc"
+        self.env.update(CLAUDE_CODE_SESSION_ID="", CODEX_THREAD_ID="", ANTIGRAVITY_CONVERSATION_ID="conversation-1", GEMINI_HOME=str(folder))
+        said = {"type": "PLANNER_RESPONSE", "created_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"), "content": "x" * 4000}
+        file = folder / "antigravity-acp/brain/conversation-1/.system_generated/logs/transcript.jsonl"
+        file.parent.mkdir(parents=True)
+        file.write_text(json.dumps(said) + "\n")
+        self.assertIn("about 1000 tokens of text beside your commands", self.task("stuck", "1", "No way", cwd=slot, who="w1"))
 
     def test_doctor_shows_the_same_list(self):
         self.codex(trusted=False)

@@ -79,7 +79,10 @@ class QueueTests(TaskCase):
         self.task()
         self.built()
         self.assertEqual(self.states(), {1: "judging", 2: "open", 3: "judging"})
-        self.assertEqual(self.runs.read_text().splitlines(), ["a.txt b.txt c.txt", "a.txt c.txt", "b.txt"])
+        # What the batch told is not asked again: b.txt goes back without a check of its own.
+        self.assertEqual(self.runs.read_text().splitlines(), ["a.txt b.txt c.txt", "a.txt c.txt"])
+        self.assertIn("b.txt:1:bug", self.one(2)["sent_back"])
+        self.assertTrue((self.repo / ".git/agent/logs/check-2.log").is_file())
         slot = self.begin(2, "again")
         said = self.task(cwd=slot, who="again")
         self.assertIn("it could not land", said)
@@ -94,6 +97,49 @@ class QueueTests(TaskCase):
         self.task("done", "2.3", "Right", cwd=slot, who="third")
         self.built()
         self.assertEqual(self.states()[2], "judging")
+
+    def test_a_file_that_is_named_without_a_place_is_checked_by_itself(self):
+        self.write("check.sh", f'echo "$*" >> {self.runs}\n[ "$(cat b.txt)" != two ] || {{ echo "error: something is off with b.txt"; exit 1; }}\n')
+        self.git("commit", "-qam", "check")
+        self.hand_in(a="x\n", b="two\n", c="x\n")
+        self.task()
+        self.built()
+        self.assertEqual(self.states(), {1: "judging", 2: "open", 3: "judging"})
+        self.assertIn("b.txt", self.runs.read_text().splitlines())
+
+    def quick(self, command="sh quick.sh {files}"):
+        self.write("quick.sh", 'grep -Hn bug -- "$@" | sed "s/^/error: /" | { ! grep . ; }\n')
+        self.write("c.txt", "bug\n")
+        self.write(".agent.toml", (self.repo / ".agent.toml").read_text() + f'quick = "{command}"\n')
+        self.git("add", ".")
+        self.git("commit", "-qm", "quick")
+        self.task("add", "Change a file")
+        return self.begin()
+
+    def test_a_new_problem_that_quick_finds_is_told_at_done(self):
+        slot = self.quick()
+        self.write("a.txt", "bug\n", slot)
+        said = self.task("done", "1", "x", cwd=slot, who="w1", code=1)
+        self.assertIn("a.txt:1:bug", said)
+        self.assertNotIn(self.one()["state"], ("queued", "building", "judging"))
+        self.assertFalse(self.runs.exists())
+        self.write("a.txt", "x\n", slot)
+        self.assertIn("is handed in", self.task("done", "1", "x", cwd=slot, who="w1"))
+        self.built()
+
+    def test_what_main_has_in_that_file_passes_quick(self):
+        slot = self.quick()
+        self.write("c.txt", "bug\nmore\n", slot)
+        self.assertIn("is handed in", self.task("done", "1", "x", cwd=slot, who="w1"))
+        self.built()
+
+    def test_a_slow_quick_lets_the_work_through(self):
+        slot = self.quick("sleep 30; false")
+        self.write("a.txt", "x\n", slot)
+        self.env["AGENT_TEST_MINUTES"] = str(1 / 60)
+        self.assertIn("is handed in", self.task("done", "1", "x", cwd=slot, who="w1"))
+        self.assertIn("quick too slow", [each["kind"] for each in self.book()["events"]])
+        self.built()
 
     def test_a_break_that_names_no_file_is_found_by_halves(self):
         self.write("check.sh", f'echo "$*" >> {self.runs}\n[ "$(cat c.txt)" != two ] || {{ echo "error: something is off"; exit 1; }}\n')
@@ -224,6 +270,29 @@ class QueueTests(TaskCase):
         self.assertEqual(self.git("diff", "--cached", "--name-only"), "")
         self.write("content/level.txt", "new\n")
         self.assertEqual(self.git("show", "main:content/level.txt") + self.git("show", "main:b.txt"), "new\nx\n")
+        self.assertEqual(self.git("status", "--porcelain"), "")
+
+    def test_the_same_lines_as_an_earlier_edit_go_to_the_builder_too(self):
+        """Never checked in the worker's own call, and the earlier edits are a commit of their own, as without a builder."""
+        for name in ("song", "gone"):
+            self.write(f"content/{name}.txt", "la\n")
+        self.git("add", ".")
+        self.git("commit", "-qm", "content")
+        for name in ("song", "gone"):
+            self.write(f"content/{name}.txt", "the user's la\n")
+        self.task("add", "Louder")
+        slot = self.begin(1, "w1")
+        self.write("content/song.txt", "the user's LA\n")
+        (self.repo / "content/gone.txt").unlink()
+        self.go.unlink()
+        self.assertIn("is handed in", self.task("done", "1", "Louder", "content/song.txt", "content/gone.txt", cwd=slot, who="w1"))
+        self.go.touch()
+        self.built()
+        self.assertEqual(self.one()["state"], "judging", self.one().get("sent_back"))
+        self.assertIn("Unsaved edits from before task 1", self.git("log", "-1", "--format=%s", "HEAD~1"))
+        self.assertNotIn("kept_both", self.one())  # Nothing of it is left for a later round.
+        self.assertEqual(self.git("show", "HEAD~1:content/gone.txt"), "the user's la\n")
+        self.assertEqual(self.git("show", "main:content/song.txt"), "the user's LA\n")
         self.assertEqual(self.git("status", "--porcelain"), "")
 
     def test_content_of_several_lands_in_one_build(self):
@@ -496,10 +565,10 @@ class QueueTests(TaskCase):
         self.task("add", "Change file a")
         slot = self.begin()
         self.task("proof", "1", "grep good a.txt", cwd=slot, who="w1")
-        self.write("a.txt", "good\n", slot)
+        self.write("a.txt", "bad\n", slot)
         self.assertIn("has not succeeded", self.task("done", "1", "x", cwd=slot, who="w1", code=1))
-        self.task("proof", "1", cwd=slot, who="w1")
-        self.task("done", "1", "x", cwd=slot, who="w1")
+        self.write("a.txt", "good\n", slot)
+        self.task("done", "1", "x", cwd=slot, who="w1")  # It runs the proof itself.
         self.built()
         self.assertEqual(self.states(), {1: "judging"})
 

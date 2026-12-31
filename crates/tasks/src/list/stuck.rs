@@ -11,6 +11,7 @@ use std::time::{Duration, UNIX_EPOCH};
 use serde_json::{json, Value};
 
 use super::repo::{self, now, Fields, Repo};
+use agent_base::provider::Provider;
 use super::{problems, titles, Caller};
 
 /// Healthy leads were silent for up to 12 minutes in an open turn with nothing running: one quiet for longer hangs.
@@ -91,17 +92,17 @@ fn app(pid: i32) -> Option<(i32, i64)> {
 /// At each `agent task` of the lead. It is alive, so it is not stuck.
 pub(crate) fn note(repo: &Repo) {
     let caller = repo.caller;
-    let sessions: Vec<(&str, &str)> = [("claude", "CLAUDE_CODE_SESSION_ID"), ("codex", "CODEX_THREAD_ID")]
-        .into_iter()
-        .map(|(app, variable)| (app, caller.var(variable)))
-        .filter(|(_, key)| !key.is_empty())
-        .collect();
+    let sessions = repo::sessions(caller);
     // One app's agent inside another's: nobody knows whose file says what the lead does.
     let (kind, session) = match sessions[..] {
-        [(kind, key)] => {
-            let end = format!("{key}.jsonl");
-            let file = repo::notes(caller).into_iter().find(|file| file.file_name().is_some_and(|name| name.to_string_lossy().ends_with(&end)));
-            (kind, file.map_or_else(String::new, |file| repo::text(&file)))
+        [(app, key)] => {
+            // Google's app names the folder after the session, the others the file.
+            let own = |file: &Path| match app {
+                Provider::Claude | Provider::Codex => file.file_name().is_some_and(|name| name.to_string_lossy().ends_with(&format!("{key}.jsonl"))),
+                Provider::Google => file.components().any(|part| part.as_os_str() == key),
+            };
+            let file = repo::notes(caller).into_iter().find(|file| own(file));
+            (app.app(), file.map_or_else(String::new, |file| repo::text(&file)))
         }
         _ => ("", String::new()),
     };
@@ -235,18 +236,39 @@ fn codex(turn: &mut Turn, polls: &mut Vec<(String, String)>, said: &Value) {
     turn.seen = true;
 }
 
+/// Google's app writes one step a line: what the user said, what the model answered with the tools it calls, and the rest.
+fn google(turn: &mut Turn, said: &Value) {
+    match said.str("type") {
+        "USER_INPUT" => {
+            turn.open = true;
+            turn.stopped = false;
+            turn.calls.clear();
+        }
+        "PLANNER_RESPONSE" => {
+            turn.open = said["tool_calls"].as_array().is_some_and(|calls| !calls.is_empty());
+            turn.calls = if turn.open { vec![String::new()] } else { Vec::new() };
+        }
+        // What a tool or the app says ends the wait for the calls.
+        "GENERIC" | "SYSTEM_MESSAGE" | "ERROR_MESSAGE" => turn.calls.clear(),
+        _ => return,
+    }
+    turn.seen = true;
+}
+
 fn turn(kind: &str, file: &Path) -> Turn {
     let mut turn = Turn::default();
     let mut polls = Vec::new();
+    let Some(app) = Provider::of_app(kind) else { return turn };
     for line in tail(file).unwrap_or_default().lines() {
         let Ok(said) = serde_json::from_str::<Value>(line) else { continue };
-        match kind {
-            "claude" => claude(&mut turn, line, &said),
-            _ => codex(&mut turn, &mut polls, &said),
+        match app {
+            Provider::Claude => claude(&mut turn, line, &said),
+            Provider::Codex => codex(&mut turn, &mut polls, &said),
+            Provider::Google => google(&mut turn, &said),
         }
     }
     // Codex is not woken by what runs on after its turn.
-    if kind == "codex" && !turn.open {
+    if app == Provider::Codex && !turn.open {
         turn.beside.clear();
     }
     turn

@@ -5,6 +5,7 @@ use std::hash::{Hash, Hasher};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::fs;
+use std::path::Path;
 
 const TELL_EVERY: f64 = 20.0 * 60.0;
 const WAKE: f64 = TELL_EVERY;
@@ -17,9 +18,10 @@ use super::stuck;
 use super::repo::{ago, find, find_mut, first_in_line, me, now, short, Fields, Repo, CONFIG, DAY};
 use super::setup::protect;
 use super::usage;
-use super::workflows::{flow, menu};
+use super::workflows::{flow, kind_names};
 use super::{Args, Result};
-use super::steps::{drawn, next_steps, told_line, overloaded};
+use super::steps::{drawn, next_steps, overloaded, unfinished};
+use super::kept;
 use super::repair::improve;
 use super::read::{finished, tasks, same};
 use super::brief::brief;
@@ -36,6 +38,7 @@ const HELP: &str = concat!(
     "Read all you need for that, but never edit, build or test.\n\n",
     "Did the user write? First save it in their words, then run `agent task` again:\n",
     "  new:  agent task add \"...\" \"...\" --as KIND     (one per result. KIND: agent task as)\n",
+    "  must not wait: add it alone, with --top\n",
     "  about a task, an answer, \"still wrong\":  agent task tell ID \"...\"\n",
     "  no longer wanted:  agent task drop ID \"...\"\n",
     "  stop everything:  agent task pause \"...\"\n",
@@ -45,12 +48,9 @@ const HELP: &str = concat!(
     "  \"open the editor\":  agent task open \"THEIR WORDS\" -- COMMAND\n",
     "  Words with $, quotes or backticks: agent task tell ID - <<'EOF'   or: agent task add - --as KIND <<'EOF'"
 );
-const HELP_AGAIN: &str = concat!(
-    "YOU ARE THE MANAGER (told to start or judge a task? Run only that). Never edit, build or test, and doubt every result.\n",
-    "The user wrote something? First save it in their words: agent task add, tell, drop, pause, goal, always, feel or open, as your first screen showed. All of it again: agent task help"
-);
+const HELP_AGAIN: &str = "YOU ARE THE MANAGER (told to start or judge a task? Run only that): never edit, build or test, doubt every result, save the user's words first. All of it again: agent task help";
+/// Printed once to each lead, as the whole text is.
 const CLOSING: &str = "end your turn. Never poll or wait. Write no text between tool calls. Nothing to tell the user, and they wrote nothing? Then reply only `Working`. Run `agent task` again when a worker, the judge or the user writes.";
-const CLOSING_AGAIN: &str = "end your turn: no polling, waiting or text between commands. Nothing for the user? Reply only `Working`. Next `agent task` when a worker, the judge or the user writes.";
 
 /// The standing wishes as the manager sees them, all of them, each with its mark.
 fn standing_wishes(book: &Value) -> Option<(String, String)> {
@@ -67,6 +67,13 @@ fn standing_name(always: &[String]) -> String {
     format!("always {:x}", sum.finish())
 }
 
+/// Where the manager's own files go, as a worker's brief says it.
+fn kept_rule(repo: &Repo) -> String {
+    let folder = kept::folder(repo);
+    let short = folder.strip_prefix(repo.caller.home()).map(|rest| Path::new("~").join(rest));
+    format!("  Keep files in {}/ID/, not beside the project.", short.as_deref().unwrap_or(&folder).display())
+}
+
 /// `agent task help`: all the lead was told once.
 pub fn help(repo: &Repo, _args: &Args) -> Result<()> {
     let caller = repo.caller;
@@ -80,6 +87,7 @@ pub fn help(repo: &Repo, _args: &Args) -> Result<()> {
     caller.say(HELP);
     // Not on the first screen: the start texts grow no longer.
     caller.say("  The user says an app does not work or is not to be used: agent usage off NAME");
+    caller.say(kept_rule(repo));
     caller.say(format!("\nDo all steps now, then {CLOSING}"));
     if let Some(list) = wishes {
         caller.say(format!("\n{list}"));
@@ -94,6 +102,7 @@ pub fn manage(repo: &Repo, args: &Args) -> Result<()> {
     let mut said = Vec::new();
     let mut lead = String::new();
     let mut settle = None;
+    crate::refactor::advance(repo)?;
     let screen = repo.change(|book| {
         let who = me(caller, book);
         let slot = repo.worker_slot();
@@ -133,11 +142,12 @@ pub fn manage(repo: &Repo, args: &Args) -> Result<()> {
         lead = who.split(':').next().unwrap_or("").to_string();
         book["manager"] = who.into();
         // The hooks know it by these.
-        book["sessions"] = json!(["CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID"].iter().map(|name| caller.var(name)).filter(|key| !key.is_empty()).collect::<Vec<_>>());
+        book["sessions"] = json!(crate::repo::sessions(caller).into_iter().map(|(_, key)| key).collect::<Vec<_>>());
         if repo.known.get() {
             improve(repo, book)?;
         }
         crate::wrap::tidy_later(repo, book)?;
+        kept::later(repo, book)?;
         settle = titles::put_away(caller, book);
         slim::add(caller);
         let held: Vec<i64> = tasks(book).iter().filter(|task| task.str("state") == "held").map(|task| task.id()).collect();
@@ -159,7 +169,9 @@ pub fn manage(repo: &Repo, args: &Args) -> Result<()> {
             .map(|task| format!("  {}: {}", task.text("id"), short(&task.text("question"), 200)))
             .collect();
         let mut steps = next_steps(repo, book, &known)?;
+        steps.extend(crate::refactor::steps(repo, book)?);
         steps.extend(stay_awake(repo, book));
+        steps.extend(kept::step(book));
         let again = printed::had(caller, book, "lead");
         let always = match standing_wishes(book) {
             Some((name, list)) if !printed::had(caller, book, &name) => list,
@@ -182,6 +194,7 @@ pub fn manage(repo: &Repo, args: &Args) -> Result<()> {
             always,
             again,
             paused: book.text("paused"),
+            unfinished: unfinished(book)?,
         }))
     })?;
     if let Some(job) = settle {
@@ -196,8 +209,11 @@ pub fn manage(repo: &Repo, args: &Args) -> Result<()> {
     for line in said {
         caller.say(line);
     }
-    let Some(Screen { mut steps, running, states, put, any, goal, always, again, paused }) = screen else { return Ok(()) };
+    let Some(Screen { mut steps, running, states, put, any, goal, always, again, paused, unfinished }) = screen else { return Ok(()) };
     caller.say(if again { HELP_AGAIN } else { HELP });
+    if !again {
+        caller.say(kept_rule(repo));
+    }
     start_daily(repo)?;
     let cut_off = start_builder(repo)?;
     if !cut_off.is_empty() {
@@ -223,10 +239,19 @@ pub fn manage(repo: &Repo, args: &Args) -> Result<()> {
         .map(|state| format!("{} {state}", states.iter().filter(|each| each == state).count()))
         .collect();
     if states.iter().all(|state| state == "accepted" || state == "dropped") {
-        caller.say(format!("\nHow each kind of work is done differs, so you choose the KIND:\n{}", menu()));
+        caller.say(format!(
+            "\nKINDS: {} (what each is for: agent task as). Simple? `small`. Too large or vague? `plan`. Nobody knows if it can work? `answer`.",
+            kind_names()
+        ));
     }
     let counts = counts.join(", ");
+    if let Some(line) = crate::refactor::save(repo, false)? {
+        caller.say(format!("\n{line}"));
+    }
     caller.say(format!("\nNow: {}", if !counts.is_empty() { &counts } else if any { "nothing open" } else { "no tasks yet" }));
+    if let Some(line) = unfinished {
+        caller.say(line);
+    }
     if !goal.is_empty() {
         caller.say(format!("GOAL: {goal}"));
     }
@@ -247,7 +272,7 @@ pub fn manage(repo: &Repo, args: &Args) -> Result<()> {
         caller.say(format!("The user was asked this already, so do not repeat it. All else goes on without the answer. When it comes: agent task tell ID \"ANSWER\"\n{}", put.join("\n")));
     }
     if !running.is_empty() {
-        if overloaded(running.len()) {
+        if overloaded(repo.caller, running.len()) {
             caller.say("The computer's memory is full, so no new workers now. Those that run finish sooner.");
         }
         caller.say(format!(
@@ -258,13 +283,14 @@ pub fn manage(repo: &Repo, args: &Args) -> Result<()> {
     for (number, step) in steps.iter().enumerate() {
         caller.say(format!("\n{}. {step}", number + 1));
     }
-    let so = match (steps.is_empty(), again) {
-        (true, false) => "Nothing for you to do. So",
-        (false, false) => "Do all steps now, then",
-        (true, true) => "Nothing for you to do. Then",
-        (false, true) => "Then",
-    };
-    caller.say(format!("\n{so} {}", if again { CLOSING_AGAIN } else { CLOSING }));
+    if !again {
+        let so = if steps.is_empty() { "Nothing for you to do. So" } else { "Do all steps now, then" };
+        caller.say(format!("\n{so} {CLOSING}"));
+    } else if steps.is_empty() {
+        caller.say("\nNothing for you to do: end your turn.");
+    } else {
+        caller.say("\nThen end your turn.");
+    }
     Ok(())
 }
 
@@ -280,10 +306,28 @@ struct Screen {
     always: String,
     again: bool,
     paused: String,
+    unfinished: Option<String>,
 }
 
 pub(crate) fn first_words(task: &Value, limit: usize) -> String {
     short(task.strs("words").first().copied().unwrap_or(""), limit)
+}
+
+/// A line of the summary, as the manager can pass it on: no task number.
+fn passed_on(task: &Value, now_so: &str, pictures: &[String]) -> String {
+    let words = task.strs("words");
+    let mut line = format!("- {}", first_words(task, 80));
+    // What was asked and decided on the way is no news to them.
+    if let Some(later) = words.iter().skip(1).rev().find(|each| !each.starts_with("Asked: ")) {
+        line += &format!(" (and later: {})", short(later, 80));
+    }
+    if !now_so.is_empty() {
+        line += &format!(": {now_so}");
+    }
+    for each in pictures {
+        line += &format!(" ![]({each})");
+    }
+    line
 }
 
 /// What changed since the user last heard of it, also work on its way: (lines, accepted tasks). Nothing when it is too early or nothing changed.
@@ -305,13 +349,13 @@ pub(crate) fn summary(repo: &Repo, book: &Value) -> Result<Option<(Vec<String>, 
     let proven = |task: &Value| task.get("after").map_or(Vec::new(), |after| after.strs("pictures").iter().map(|each| each.to_string()).collect());
     let mut add = |title: &str, some: &[&Value], says: &dyn Fn(&Value) -> String, pictures: &dyn Fn(&Value) -> Vec<String>| {
         if !some.is_empty() {
-            lines.push(format!("   {title}:"));
+            lines.push(format!("{title}:"));
         }
         for task in some.iter().take(10) {
             let mut mine = pictures(task);
             mine.truncate(if shown < 8 { 2 } else { 0 });
             shown += mine.len();
-            lines.push(told_line(task, &says(task), &mine));
+            lines.push(passed_on(task, &says(task), &mine));
         }
     };
     let message = |task: &Value| short(&task.text("message"), 200);

@@ -23,6 +23,8 @@ fn main() {
         long: task::checks::long,
         crashed: |run, lines| task::problems::crashed(&task::Caller::own()?, run, lines),
         forget: |key| task::problems::forget(&task::Caller::own()?, key),
+        again: task::again::again,
+        screen: task::people::written,
     });
     sys::standard_files();
     sys::default_sigpipe();
@@ -77,6 +79,7 @@ pub fn command(args: &[Vec<u8>]) -> i32 {
         b"__leads" => 0,
         b"__watch" => task::Caller::own().map_or(0, |caller| if task::stuck::look(&caller) { 3 } else { 0 }),
         b"harness" => harness::run(args),
+        b"layout" => agent_layout::command(&args[1..].iter().map(|arg| String::from_utf8_lossy(arg).into_owned()).collect::<Vec<_>>()),
         b"-h" | b"--help" | b"help" => {
             usage(false);
             0

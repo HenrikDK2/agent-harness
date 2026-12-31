@@ -40,7 +40,7 @@ class Kinds(TaskCase):
 
     def test_every_workflow_is_complete(self):
         kinds, looks = self.kinds()
-        self.assertEqual({"small", "plan", "fix", "feature", "screen", "art", "speed", "rework", "text", "answer"}, set(kinds))
+        self.assertEqual({"small", "plan", "fix", "feature", "screen", "art", "speed", "rework", "refactor", "text", "answer"}, set(kinds))
         for name, flow in kinds.items():
             self.assertEqual(flow["name"], name)
             self.assertIn(flow["look"], looks)
@@ -57,8 +57,10 @@ class Kinds(TaskCase):
 
     def test_a_short_wish_starts_only_when_the_lead_went_deeper(self):
         wish, deeper = "Improve build time, and test time", BRIEF + ". Most of it is linking"
-        self.assertIn("everything it covers", self.task("add", wish, "--as", "speed", brief=False))
+        self.assertIn("Goal: Parts: Now: Good: Keep:", self.task("add", wish, "--as", "speed", brief=False))
         self.assertIn("Go deeper into these", said := self.task())
+        self.assertIn("everything it covers", said)
+        self.assertIn("everything it covers", self.task("brief", "1", "Goal: x", code=1))  # The refusal explains them.
         self.assertNotIn("agent task start 1", said)
         self.assertIn("no brief", self.task("start", "1", who="w1", code=1))
         for lazy in ("Make it fast. " * 40, BRIEF.replace("Keep:", "And:"), BRIEF.replace("Now: in a.txt", "Now: in nowhere.txt"), "Goal: x\nParts: x\nNow: a.txt\nGood: x\nKeep: x"):
@@ -73,7 +75,9 @@ class Kinds(TaskCase):
     def test_the_judge_holds_the_work_against_the_brief_too(self):
         self.task("add", "Make it good")
         self.finish()
-        self.assertIn("Good: in a.txt", self.task("judge", who="j"))
+        said = self.task("judge", who="j")
+        self.assertIn("Good: in a.txt", said)
+        self.assertIn("a second system", said)
 
     def test_only_simple_tasks_need_no_brief(self):
         self.task("add", "Delete a.txt", "--as", "small", brief=False)
@@ -97,6 +101,11 @@ class Kinds(TaskCase):
         self.assertIn("thinnest version", command)
         self.assertNotIn("NOW:", command)
         self.assertIn("NOW: LAYOUT", page)
+        self.task("add", "A crash", "--as", "fix")
+        self.task("drop", "1", "Not wanted", who="lead")
+        fix = self.task("start", "3", who="w3")
+        for words, counts in (("One system for one job", (1, 1, 1)), ("Pay only for what people can notice", (1, 1, 0))):
+            self.assertEqual(tuple(each.count(words) for each in (command, page, fix)), counts)
 
     def test_art_without_a_picture_waits_until_the_lead_says_how_it_looks(self):
         said = self.task("add", "A knight", "--as", "art")
@@ -228,6 +237,27 @@ class Kinds(TaskCase):
         proof = lambda command, code=0: self.task("proof", "1", command, cwd=slot, who="w1", code=code)
         proof("sleep 1.2")
         self.assertIn("Stopped: this try had its one long run", proof("sleep 30", code=124))  # `call` also allows no Traceback.
+
+    def test_what_was_repaired_after_its_one_long_run_can_be_handed_in(self):
+        if b"AGENT_TEST_LONG" not in Path(AGENT).read_bytes():
+            self.skipTest("the released program cannot be given a shorter long run; the build of tests/build can")
+        self.write(".agent.toml", 'check = "true"\nqueue = true\n')
+        self.git("commit", "-qam", "settings")
+        self.env["AGENT_TEST_LONG"] = "1"
+        runs = self.repo.parent / "runs"
+        self.task("add", "Change a", "--proof", f"echo x >> {runs}; sleep 1.5; grep -q good a.txt")
+        slot = self.begin()
+        ran = lambda: len(runs.read_text().split())
+        self.assertIn("exit 1", self.task("proof", "1", cwd=slot, who="w1", code=None))
+        self.write("a.txt", "bad\n", slot)
+        self.assertIn("this try had its one", self.task("proof", "1", cwd=slot, who="w1", code=1))
+        self.assertEqual(ran(), 1)
+        self.task("done", "1", "x", cwd=slot, who="w1", code=1)  # `done` may, and says that it still fails.
+        self.assertEqual(ran(), 2)
+        self.write("a.txt", "worse\n", slot)
+        self.assertIn("this try had its one", self.task("proof", "1", cwd=slot, who="w1", code=1))
+        self.write("a.txt", "good\n", slot)
+        self.assertIn("is handed in", self.task("done", "1", "x", cwd=slot, who="w1"))
 
     def test_what_must_look_real_is_held_against_photos_and_never_against_the_mood(self):
         """The user: "I explicitly said not to follow it, it's purely the feel", and "why go further when he can't do a single rock"."""
@@ -446,19 +476,20 @@ class Kinds(TaskCase):
         self.task("add", "Rename a word", "--as", "small")
         self.task("add", "It crashes on start", "--as", "fix", "--brief", BRIEF)
         first = self.task("start", "1", who="w1")
-        self.assertIn("To make better something of the project that falls short", first)  # Only the worker knows from the words.
-        self.assertIn('agent task ask 1 "FINDING"', first)
+        self.assertIn("Research online first how the best do it today", first)  # Only the worker knows from the words.
+        self.assertNotIn('agent task ask 1 "FINDING"', first)
         self.task("drop", "1", "enough")  # There are only so many places.
         for key, who in ((2, "w2"), (3, "w3")):
             self.assertNotIn("research", self.task("start", str(key), who=who))
             self.task("drop", str(key), "enough")
-        twice = [{"who": "a", "at": 0, "why": "", "failed": "no"}] * 2
-        self.task("add", "Another word", "--as", "small")
-        self.task("add", "It still crashes", "--as", "fix", "--brief", BRIEF)
+        twice = [{"who": "a", "at": 0, "why": "", "failed": "the judge said: it looks no better"}] * 2
+        self.task("add", "Draw the sum", "--as", "feature", "--brief", BRIEF)
+        self.task("add", "Show the sum", "--as", "feature", "--brief", BRIEF)
         self.book(lambda book: [each.update(tries=twice) for each in book["tasks"][-2:]])
         for key, who in ((4, "w4"), (5, "w5")):
             said = self.task("start", str(key), "--why", "look it up", who=who)
             self.assertIn("falls short here, so research it first", said)
+            self.assertIn(f'agent task ask {key}.3 "FINDING"', said)
         self.draw_on(5, "word\n", "w5")
         self.assertIn("It was to be researched first, as what the project has falls short.", self.task("judge", who="j"))
 
@@ -513,18 +544,16 @@ class Kinds(TaskCase):
         self.task("add", "Say one", "Say two", "Say three", "Say four", "--as", "small")
         self.finish(1, "w1", "1\n")
         self.assertIn("every 20 minutes", self.task())
-        self.task("told", "1")
         self.finish(2, "w2", "2\n")
         self.task("start", "4", who="w4")
         self.assertNotIn("every 20 minutes", self.task())  # Just told, and others still work.
         self.finish(3, "w3", "3\n")
         self.book(lambda book: book.update(reported=book["reported"] - 21 * 60))
-        self.assertIn("agent task told", said := self.task())
-        self.assertTrue("2: Say two" in said and "3: Say three" in said)
-        self.book(lambda book: book.update(reported=book["reported"] + 21 * 60))
-        self.task("stuck", "4", "gone", "--ended")
-        self.task("drop", "4", "no longer")
-        self.assertIn("2: Say two", self.task())  # Nobody works any more, so nothing would bring it later.
+        said = self.task()
+        self.assertTrue("- Say two" in said and "- Say three" in said, said)
+        self.assertNotIn("- Say one", said)  # Told when it was shown.
+        self.finish(4, "w4", "4\n", file="b.txt")
+        self.assertIn("- Say four", self.task())  # Nobody works any more, so nothing would bring it later.
 
     def test_a_small_edit_of_the_check_is_judged(self):
         self.task("add", "Check less", "--as", "small")
@@ -540,7 +569,7 @@ class Kinds(TaskCase):
         self.assertIn("THE END", self.task())
 
     def test_a_plan_is_added_and_ordered_by_its_own_worker(self):
-        self.assertIn("  plan ", self.task())
+        self.assertRegex(self.task(), r"KINDS: [a-z, ]*\bplan\b")
         self.task("add", "An old page", "--as", "screen")
         self.task("add", "A shop on the web", "--as", "plan")
         slot = self.begin(2)

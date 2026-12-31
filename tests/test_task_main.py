@@ -116,9 +116,86 @@ class BrokenOffTests(TaskCase):
         self.assertEqual((self.one()["state"], self.one()["tries"][-1].get("failed", "")), ("asking", ""))
         self.assertIn("1: May not be yours", self.task())  # The lead decides.
 
+    # As Anima's compiler wrapper died: one long line, and cargo's own end beside it.
+    DEATH = ("echo \"error: game failed: error: could not compile \\`api\\` (lib) /  / Caused by: /   process didn't exit successfully: \\`bin/cargo-lock rustc --crate-name api $PWD/%s\\` (exit status: 254)\"; "
+             "echo \"error: command \\`cargo test --no-run\\` exited with code 101\"")
+
+    def waits_for_the_repair(self):
+        said = self.done(code=1)
+        self.assertNotIn("breaks something", said)
+        self.assertIn("A tool of the check died twice", said)
+        task = self.one()
+        self.assertEqual((task["state"], task["tries"][-1].get("failed", ""), task["finished"]), ("open", "", "x"))
+        self.assertEqual(self.fault()["fault"], "main fails")
+
     def test_a_tool_that_died_on_an_untouched_file_is_not_blamed_on_the_work(self):
-        self.checked(on_work="echo \"error: could not build one (bin/cc $PWD/b.txt) (exit status: 254)\"")
-        self.asked()
+        self.checked(on_work=self.DEATH % "b.txt")
+        self.waits_for_the_repair()
+
+    def test_a_tool_that_died_on_the_changed_file_names_no_problem_in_it(self):
+        self.checked(on_work=self.DEATH % "a.txt")
+        self.waits_for_the_repair()
+
+    def test_a_tool_that_died_once_is_checked_again(self):
+        self.checked(on_work=f"test -f once || {{ : > once; {self.DEATH % 'a.txt'}; }}")
+        self.done()
+        self.assertEqual(self.one()["state"], "judging")
+
+    def test_a_real_fault_beside_a_dead_tool_goes_back(self):
+        self.checked(on_work=f"echo 'error: a.txt:1: too long'; {self.DEATH % 'b.txt'}")
+        said = self.done(code=1)
+        self.assertIn("breaks something", said)
+        self.assertIn("a.txt:1: too long", said)
+
+    def test_a_crash_of_the_code_under_test_goes_back(self):
+        self.checked(on_work="echo 'error: test of a.txt failed (signal: 11, SIGSEGV)'")
+        self.assertIn("breaks something", self.done(code=1))
+
+    def measured(self):
+        """main fails as it always does, and each of its runs notes the files it was given."""
+        self.ran = self.repo.parent / "ran"
+        self.write("check.sh", f'case $PWD in */base) echo "$*" >> {self.ran} ;; esac\necho "FAIL test_old"\n[ $# = 0 ] || grep -Hn bug -- "$@" | sed "s/^/error: /"\nexit 1\n')
+        self.write("c.txt", "bug\n")
+        self.write(".agent.toml", 'check = "sh check.sh {files}"\n')
+        self.git("add", ".")
+        self.git("commit", "-qm", "a check")
+        self.task("add", "Change one", "Change another")
+
+    def hand(self, key, code, **files):
+        slot = self.begin(key, f"w{key}")
+        for name, text in files.items():
+            self.write(f"{name}.txt", text, slot)
+        return self.task("done", str(key), "x", cwd=slot, who=f"w{key}", code=code)
+
+    def test_main_is_not_run_again_for_what_it_told(self):
+        self.measured()
+        self.assertIn("a.txt:1:bug", self.hand(1, 1, a="bug\n"))
+        self.assertIn("a.txt:1:bug", self.hand(2, 1, a="bug\n"))
+        self.assertEqual(self.ran.read_text(), "a.txt\n")
+
+    def test_main_is_run_only_for_what_it_has_not_told(self):
+        self.measured()
+        self.hand(1, 1, a="bug\n")
+        # c.txt had its problem before, b.txt has a new one: main is asked about these two, never about a.txt again.
+        said = self.hand(2, 1, a="x\n", b="bug\n", c="bug\nmore\n")
+        self.assertIn("b.txt:1:bug", said)
+        self.assertNotIn("c.txt:1:bug", said.split("Everything:")[0])
+        self.assertEqual(self.ran.read_text().splitlines(), ["a.txt", "b.txt c.txt"])
+
+    def test_what_main_has_is_found_by_a_run_of_the_new_files_alone(self):
+        self.measured()
+        self.hand(1, 1, a="bug\n")
+        self.hand(2, 0, a="x\n", c="bug\nmore\n")
+        self.assertEqual(self.one(2)["state"], "judging")
+        self.assertEqual(self.ran.read_text().splitlines(), ["a.txt", "c.txt"])
+
+    def test_a_problem_without_a_file_needs_main_as_it_is(self):
+        self.measured()
+        self.write("check.sh", (self.repo / "check.sh").read_text().replace("exit 1", '! grep -q bug a.txt || echo "FAIL test_new"\nexit 1'))
+        self.git("commit", "-qam", "check")
+        self.hand(1, 1, a="bug\n")
+        self.assertIn("FAIL test_new", self.hand(2, 1, a="bug\n", b="x\n"))
+        self.assertEqual(self.ran.read_text().splitlines(), ["a.txt", "a.txt b.txt"])
 
     def test_a_repair_is_not_blamed_when_main_dies_the_same_way(self):
         died = "echo \"error: could not build one (cc -C mark=$(echo $PWD | md5sum | head -c 16) $PWD/b.txt) (exit status: 254)\""  # Each copy gives another mark.

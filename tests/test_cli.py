@@ -54,8 +54,13 @@ class AgentCliTests(unittest.TestCase):
     def test_empty_lines_carry_no_number(self):
         a = self.dir / "gaps.txt"
         a.write_text("one\n\n  \nfour\n")
-        self.assertEqual(run_agent("read", str(a)).stdout, "1: one\n\n3:   \n4: four\n")
-        self.assertTrue(run_agent("read", f"{a}:1-4", f"{a}:2-3").stdout.endswith("1: one\n\n3:   \n4: four\n\n3:   \n"))
+        self.assertEqual(run_agent("read", str(a)).stdout, "1: one\n\n  \nfour\n")
+        self.assertTrue(run_agent("read", f"{a}:1-4", f"{a}:2-3").stdout.endswith("1: one\n\n  \nfour\n\n3:   \n"))
+
+    def test_read_numbers_the_first_line_and_each_fifth(self):
+        a = self.dir / "long.txt"
+        a.write_text("".join("\n" if n == 10 else f"x{n}\n" for n in range(1, 17)))
+        self.assertEqual(run_agent("read", f"{a}", "3-16").stdout, "3: x3\nx4\n5: x5\nx6\nx7\nx8\nx9\n\n11: x11\nx12\nx13\nx14\n15: x15\nx16\n")
 
     def test_read_bounded_and_multi_target(self):
         a = self.dir / "a.txt"
@@ -361,6 +366,7 @@ class AgentCliTests(unittest.TestCase):
             ship.subprocess = type("Faked", (), {"run": staticmethod(run)})
             ship.build = lambda copy, folder, env: steps.append("build") or list(files)
             ship.KEPT = self.dir / "kept"  # Never the real one: a release that tests this holds it.
+            ship.STATE = self.dir / "state"
             ship.release = lambda sha, files: steps.append("release")
             ship.activate = lambda sha, folder, program: steps.append("swap") or dead
             return ship.main(self.dir), steps
@@ -396,6 +402,17 @@ class AgentCliTests(unittest.TestCase):
         self.assertIn("agent task init", said)
         self.assertEqual([each for each in steps if each in ("release", main) or "flake" in each], [])
 
+    def test_ship_refuses_a_role_that_starts_with_more(self):
+        loader = importlib.machinery.SourceFileLoader("ship", str(ROOT / "tests/ship"))
+        ship = importlib.util.module_from_spec(importlib.util.spec_from_loader("ship", loader))
+        sys.dont_write_bytecode = True
+        loader.exec_module(ship)
+        was = {"bytes": 1000, "tools": ["Read"], "drops": ["Skill"], "why": None}
+        for change, refused in (({}, False), ({"bytes": 1050}, False), ({"bytes": 1051}, True), ({"tools": ["Read", "Write"]}, True),
+                                ({"drops": []}, True), ({"tools": [], "drops": ["Skill", "Agent"]}, False), ({"bytes": 2000, "why": "a new rule"}, False)):
+            self.assertEqual(ship.grown({"claude scout": was}, {"claude scout": {**was, **change}}), ["claude scout"] * refused, change)
+        self.assertEqual(ship.grown({}, {"claude scout": was}), [])  # A role that is new has nothing to grow from.
+
     def test_ship_tries_the_live_program_and_takes_a_dead_one_back(self):
         loader = importlib.machinery.SourceFileLoader("ship", str(ROOT / "tests/ship"))
         ship = importlib.util.module_from_spec(importlib.util.spec_from_loader("ship", loader))
@@ -428,29 +445,101 @@ class AgentCliTests(unittest.TestCase):
 
     def test_cloud_setup_script(self):
         """The download against a local folder that stands for the release. The program that it puts there only says how it was called."""
-        released, system = self.dir / "released", self.dir / "system-bin"
+        released = self.dir / "released"
         released.mkdir()
-        system.mkdir()
         name = f"agent-{os.uname().machine}-linux"
         program = '#!/bin/sh\necho "$@" >> "$HOME/called"\n'
         (released / name).write_text(program)
         (released / f"{name}.sha256").write_text(f"{hashlib.sha256(program.encode()).hexdigest()}  {name}\n")
+        # A PATH where nobody can write and no `agent` is, and a `sudo` that asks for a password unless the test says else.
+        locked = self.dir / "locked"
+        locked.mkdir()
+        (locked / "sudo").write_text('#!/bin/sh\n[ -n "$SUDO" ] || exit 1\nshift\nchmod u+w "$SYSTEM"\n"$@"\nchmod u-w "$SYSTEM"\n')
+        (locked / "sudo").chmod(0o755)
+        locked.chmod(0o555)
+        base = [str(locked), *(each for each in os.environ["PATH"].split(os.pathsep) if os.path.isabs(each) and os.path.isdir(each) and not os.access(each, os.W_OK) and not os.path.exists(f"{each}/agent"))]
+        shells = [found for found in map(shutil.which, ("sh", "dash", "bash")) if found]
+        for number, shell in enumerate(shells):
+            with self.subTest(shell=shell):
+                self.set_up_by(shell, self.dir / f"machine{number}", released, program, base)
+
+    def set_up_by(self, shell, home, released, program, base):
+        system, mine, other, folder = (home / each for each in ("system-bin", "mine", "other", "folder"))
+        for each in (system, mine, other, folder):
+            each.mkdir(parents=True)
         setup = (ROOT / "cloud-setup.sh").read_text().replace("/usr/local/bin", str(system))
-        env = dict(os.environ, HOME=str(self.dir), HARNESS_RELEASE=released.as_uri())
+        installed, called = home / ".local/bin/agent", home / "called"
+        env = dict(os.environ, HOME=str(home), HARNESS_RELEASE=released.as_uri(), SYSTEM=str(system), SUDO="")
 
-        def install():
-            return subprocess.run(["sh"], input=setup, cwd=self.dir, capture_output=True, text=True, env=env)
+        def install(*before, on_path=True, **more):
+            """Twice: the second run says and does the same."""
+            said = []
+            for _ in range(2):
+                called.unlink(missing_ok=True)
+                res = subprocess.run([shell], input=setup, cwd=home, capture_output=True, text=True, env={**env, "PATH": os.pathsep.join([*map(str, before), *base]), **more})
+                self.assertEqual(res.returncode, 0, res.stderr)
+                self.assertEqual(len(res.stdout.splitlines()), 1, res.stdout)
+                self.assertIn("`agent` is on PATH" if on_path else "`agent` is NOT on PATH", res.stdout)
+                self.assertEqual(called.read_text(), "harness hooks\n" if on_path else "harness hooks here\n")
+                links = {str(each): os.readlink(each) for each in home.rglob("*") if each.is_symlink()}
+                said.append((res.stdout, links))
+            self.assertEqual(said[0], said[1])
+            return said[0]
 
-        res = install()
-        self.assertEqual(res.returncode, 0, res.stderr)
-        installed = self.dir / ".local/bin/agent"
+        def other_program(at):
+            at.write_text("#!/bin/sh\n")
+            at.chmod(0o755)
+
+        def reached(link, said):
+            self.assertEqual(said[1].pop(str(link), None), str(installed), said)
+            link.unlink()
+
+        reached(system / "agent", install(system))
         self.assertEqual(installed.read_text(), program)
         self.assertTrue(os.access(installed, os.X_OK))
-        self.assertEqual(os.readlink(system / "agent"), str(installed))
-        self.assertEqual((self.dir / "called").read_text(), "harness hooks\n")
-
-        (released / name).write_text(program + "# changed on the way\n")
-        res = install()
+        self.assertTrue((home / ".local/state/agent-harness/throwaway").is_file())
+        system.chmod(0o555)
+        # Nowhere to write and `sudo` wants a password: the whole path, and it is said.
+        said = install(system, on_path=False)
+        self.assertIn(str(installed), said[0])
+        # A relative or empty entry counts from one folder only.
+        os.symlink(installed, home / "agent")
+        install(system, "", ".", on_path=False)
+        (home / "agent").unlink()
+        # The first folder on PATH that can be written, else `sudo` where it asks nothing.
+        reached(mine / "agent", install(system, mine))
+        system.chmod(0o755)
+        (system / "agent").unlink(missing_ok=True)
+        system.chmod(0o555)
+        said = install(system, SUDO="1")
+        system.chmod(0o755)
+        reached(system / "agent", said)
+        # Found in the home: the system's folder gets the link too, as not every shell has the one in the home. Another
+        # program's link further back stays, and one in the system's folder stays as well.
+        other_program(home / "theirs")
+        for where, more in ((mine, {str(system / "agent"): str(installed)}), (system, {})):
+            os.symlink(home / "theirs", where / "agent")
+            said = install(installed.parent, mine, system)
+            self.assertEqual(said[1], {str(where / "agent"): str(home / "theirs"), **more})
+            (where / "agent").unlink()
+            (system / "agent").unlink(missing_ok=True)
+        # A link to a folder is not ours, and nothing is made in that folder.
+        for where in (mine, system):
+            os.symlink(folder, where / "agent")
+            said = install(mine, system)
+            self.assertEqual(said[1].pop(str(where / "agent")), str(folder))
+            self.assertEqual(list(folder.iterdir()), [])
+            (where / "agent").unlink()
+            (system / "agent").unlink(missing_ok=True)
+            (mine / "agent").unlink(missing_ok=True)
+        # Another program comes first: it stays, no link hides it, and the whole path is used.
+        other_program(other / "agent")
+        said = install(other, system, mine, on_path=False)
+        self.assertEqual(said[1], {})
+        self.assertIn(str(other / "agent"), said[0])
+        (released / f"agent-{os.uname().machine}-linux").write_text(program + "# changed on the way\n")
+        res = subprocess.run([shell], input=setup, cwd=home, capture_output=True, text=True, env={**env, "PATH": os.pathsep.join(base)})
+        (released / f"agent-{os.uname().machine}-linux").write_text(program)
         self.assertNotEqual(res.returncode, 0)
         self.assertIn("nothing was installed", res.stderr)
         self.assertEqual(installed.read_text(), program)

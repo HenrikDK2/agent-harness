@@ -5,6 +5,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use super::mounts::lexical;
 use super::places::{checkout_of, set, text};
+use agent_base::provider::{Provider, ALL};
 
 /// What git's settings in this file name: another file of settings, or a folder of hooks.
 fn named_in(file: &Path) -> Vec<(bool, PathBuf)> {
@@ -49,12 +50,19 @@ fn make_sure(file: &Path) {
 pub(super) fn switches(gitdir: &Path) -> Vec<PathBuf> {
     let home = PathBuf::from(set("HOME").unwrap_or_else(|| "/".into()));
     let config = set("XDG_CONFIG_HOME").map_or_else(|| home.join(".config"), PathBuf::from);
-    let folders = |usual: &str, variable: &str| [Some(home.join(usual)), set(variable).map(PathBuf::from)].into_iter().flatten().collect::<Vec<_>>();
-    let mut apps: Vec<PathBuf> = folders(".claude", "CLAUDE_CONFIG_DIR").iter().map(|folder| folder.join("settings.json")).collect();
-    for folder in folders(".codex", "CODEX_HOME") {
-        apps.extend(["hooks.json", "config.toml"].map(|name| folder.join(name)));
+    let mut apps: Vec<PathBuf> = Vec::new();
+    for app in ALL {
+        let (usual, variable) = app.folder_names();
+        for folder in [Some(home.join(usual)), set(variable).map(PathBuf::from)].into_iter().flatten() {
+            apps.extend(app.settings_files().iter().map(|name| folder.join(name)));
+            // Codex takes rules for commands from each file in there.
+            if app == Provider::Codex && folder.is_dir() {
+                let rules = folder.join("rules");
+                let _ = fs::create_dir_all(&rules);
+                apps.push(rules);
+            }
+        }
     }
-    apps.push(home.join(".gemini/config/hooks.json"));
     // Problems of the harness: nobody inside hides or makes up one.
     let state = home.join(".local/state/agent-harness");
     for folder in [&config.join("git"), &state] {
