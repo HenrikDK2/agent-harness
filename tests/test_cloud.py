@@ -157,9 +157,10 @@ class Cloud(unittest.TestCase):
             self.refused(*self.every_app(app, prompt))
         for prompt in ("`agent task`", "Run agent task.", "先运行agent task。"):
             self.assertEqual(self.every_app(app, prompt), [""] * 5, prompt)
-        # What Codex's server seals is a Fernet token, and nothing else passes unread.
+        # A long single word of base64 is what Codex's server seals, in whatever form: it cannot be read, so it passes.
         self.assertEqual(self.codex(app, message="gAAAAA" + "Bn3_-x" * 20 + "=="), "")
-        for message in ("gAAAAABshort", "Refactor" * 30):
+        self.assertEqual(self.codex(app, message="eyJhbGciOiJkaXIifQ." + "Qm9+/3_-x" * 12 + ".dGFn"), "")
+        for message in ("gAAAAABshort", "Refactor " * 30, "修复门。" * 40):
             self.refused(self.codex(app, message=message))
 
     def hooks(self, program, *words, path=None):

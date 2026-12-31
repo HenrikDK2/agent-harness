@@ -72,8 +72,9 @@ fn refuse_helper(tool: &[u8], what: &Value, folder: &Path) -> Option<Vec<u8>> {
                 Some(Value::Arr(items)) => Some(items.iter().filter_map(|item| text(item, "text")).collect::<Vec<_>>().join(&b' ')),
                 _ => None,
             })?;
-            // Codex's server can seal the message, which only it reads then: a Fernet token, its version and time first.
-            let sealed = prompt.len() >= 100 && prompt.starts_with(b"gAAAAA") && prompt.iter().all(|&c| c.is_ascii_alphanumeric() || b"-_=".contains(&c));
+            // Codex's server can seal the message, which only it reads then: one long word of base64, in whatever form it
+            // takes. A sealed text taken for a task would stop every worker of a Codex lead, which costs far more.
+            let sealed = prompt.len() >= 100 && prompt.iter().all(|&c| c.is_ascii_alphanumeric() || b"+/-_=.".contains(&c));
             !prompt.is_empty() && !sealed && !sent(&prompt) && text(what, "agent_type").as_deref() != Some(b"explorer")
         }
         b"invoke_subagent" => match what.get("Subagents") {
