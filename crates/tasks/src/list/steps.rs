@@ -35,7 +35,10 @@ pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result
     steps.extend(crate::wrap::step(book));
     steps.extend(crate::copies::disk::said(repo));
     let news = summary(repo, book)?;
-    let (unknown, bare, stuck, starting, more) = what_can_begin(repo, book)?;
+    let (unknown, bare, stuck, starting, left_over) = what_can_begin(repo, book)?;
+    let more = left_over.len();
+    steps.extend(came_in(book, news.is_some()));
+    steps.extend(waits_behind(book, &left_over, &starting));
     let judged_before = printed::has(repo.caller, book, "judging");
     let mut judge_sent = false;
     let drawn_now: Vec<i64>;
@@ -138,7 +141,7 @@ pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result
             let times = failures(task).len();
             let how = if times == 0 { "follows tools that fell short".to_string() } else { format!("failed {times} times") };
             steps.push(format!(
-                "Task {id} {how}, so another try will not help: {}\n     Read why: agent task show {id}\n     Then add what is missing as smaller tasks: agent task add \"PART\" --as KIND --before {id}\n     Or change the way, within the user's words: agent task brief {id}\n     Only if neither can be done, ask the user.",
+                "Task {id} {how}, so another try will not help: {}\n     Read why: agent task show {id}. Then one of three:\n     Cut it smaller, what passed stays: agent task add \"PART\" --as KIND --before {id}\n     Ask the user ONE question: agent task ask {id} \"QUESTION\" --only wish\n     Not worth it now? Tell them, then: agent task drop {id} \"WHY\"   (the work is kept)",
                 first_words(task, 110)
             ));
         }
@@ -279,9 +282,9 @@ pub(crate) fn drawn(repo: &Repo, names: &[String], task: &Value, since: f64) -> 
         .collect()
 }
 
-/// Open tasks without a kind, without a brief, failed too often, those to start now, and how many wait for a free place.
+/// Open tasks without a kind, without a brief, failed too often, those to start now, and those that got no place.
 #[allow(clippy::type_complexity)]
-fn what_can_begin(repo: &Repo, book: &Value) -> Result<(Vec<i64>, Vec<i64>, Vec<i64>, Vec<i64>, usize)> {
+fn what_can_begin(repo: &Repo, book: &Value) -> Result<(Vec<i64>, Vec<i64>, Vec<i64>, Vec<i64>, Vec<i64>)> {
     let (mut unknown, mut bare, mut stuck, mut ready) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let outlines = crate::outline::Outlines::of(book);
     for task in tasks(book).iter().filter(|task| task.str("state") == "open") {
@@ -358,10 +361,60 @@ fn what_can_begin(repo: &Repo, book: &Value) -> Result<(Vec<i64>, Vec<i64>, Vec<
     if order.iter().any(|&(_, id)| mends(id)) || overloaded(repo.caller, running.len()).is_some() {
         order.retain(|&(_, id)| mends(id));
     }
-    let more = waiting - order.len().min(free);
-    starting.extend(order.into_iter().take(free).map(|(_, id)| id));
+    // Held back for the repair or a busy computer, or behind all that got a place.
+    let held = waiting - order.len();
+    let mut left_over: Vec<i64> = order.split_off(order.len().min(free)).into_iter().map(|(_, id)| id).collect();
+    left_over.extend(vec![0; held]);
+    starting.extend(order.into_iter().map(|(_, id)| id));
     starting.sort_by_key(|&id| !first(id));
-    Ok((unknown, bare, stuck, starting, more))
+    Ok((unknown, bare, stuck, starting, left_over))
+}
+
+/// What workers and judges brought since the lead last looked, all together, so that no other command has to be asked.
+/// `told`: the summary for the user lists it already.
+fn came_in(book: &mut Value, told: bool) -> Option<String> {
+    // A project from before would tell of all it ever did.
+    let first_look = book.get("led_since").is_none();
+    book["led_since"] = true.into();
+    let mut lines = Vec::new();
+    for task in book.list_mut("tasks").iter_mut().filter(|task| task.is("tries")) {
+        let last = task.list("tries").last().map_or("", |each| each.str("failed"));
+        let what = match task.str("state") {
+            "accepted" => "accepted".to_string(),
+            "open" if last.starts_with("the judge said: ") => format!("sent back: {}", short(last["the judge said: ".len()..].split("; ").next().unwrap_or(""), 70)),
+            "open" if !last.is_empty() => format!("not done: {}", short(last, 70)),
+            _ => continue,
+        };
+        let seen = format!("{what}.{}", task.list("tries").len());
+        if task.str("led") != seen {
+            lines.push(format!("     {} {what}: {}", task.text("id"), first_words(task, 40)));
+            task["led"] = seen.into();
+        }
+    }
+    let more = lines.len().saturating_sub(4);
+    lines.truncate(4);
+    if more > 0 {
+        lines.push(format!("     and {more} more: agent task show"));
+    }
+    (!told && !first_look && !lines.is_empty()).then(|| format!("Came in (one line to the user, if it matters):\n{}", lines.join("\n")))
+}
+
+/// A new wish that got no place while begun work has one: the user hears it once, and may want it now.
+fn waits_behind(book: &mut Value, left_over: &[i64], starting: &[i64]) -> Option<String> {
+    let has_place = |task: &&Value| task.is("tries") && (task.str("state") == "running" || starting.contains(&task.id()));
+    if !tasks(book).iter().any(|task| has_place(&task)) {
+        return None;
+    }
+    let mut waiting = Vec::new();
+    for task in book.list_mut("tasks").iter_mut() {
+        let wish = !task.is("tries") && !task.is("waits_said") && task.get("planned_by").is_none() && task.get("asked_by").is_none() && !task.is("fault");
+        if wish && left_over.contains(&task.id()) {
+            task["waits_said"] = true.into();
+            waiting.push(task.text("id"));
+        }
+    }
+    let first = waiting.first()?;
+    Some(format!("Tell the user in one line: task {} waits until begun work has its workers. They say now? agent task tell {first} \"now\"", waiting.join(", ")))
 }
 
 /// When a worker last had this, or its work landed.

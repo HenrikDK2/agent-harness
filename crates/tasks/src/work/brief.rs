@@ -22,6 +22,8 @@ const QUIET: &str = "Commands only, no status notes or closing thoughts; forced 
 pub(crate) const LOOK_ORDER: &str = "Judged by its look, so work from large to small:";
 /// What is judged by its look is not measured while the look is wrong.
 pub(crate) const SPEED_LAST: &str = "Measure speed and memory only once the look passed; before, one quick check that nothing is wildly slower. Under 5 % against main never counts.";
+/// What a brief need not repeat.
+pub(crate) const TOLD_ALL: [&str; 5] = [WAITING, QUIET, SCOUT, SPEED_LAST, LOOK_ORDER];
 /// Looking around is most of a worker's calls, and a small model does it for a twentieth of the price. T3 Code tells every
 /// worker to use no helpers unless its task says so.
 const SCOUT: &str = "Find out (code, online) or read several files: by one `scout`, all questions at once.";

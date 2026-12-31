@@ -157,7 +157,7 @@ pub fn deeper(of: &[String]) -> String {
         let stages: Vec<&str> = flow.stages.iter().map(|(stage, _)| stage.as_str()).collect();
         format!("  For {name}, what only a later stage needs goes on lines of its own that begin with the stage ({}): it is given when that begins.", stages.join(", "))
     }));
-    format!("A worker knows only what it is given. So look into the project, think, and write a brief with these parts, each on a line that begins with its name. Call a guess a guess. The user's words count above yours.\n{}", parts.join("\n"))
+    format!("A worker knows only what it is given. Look into the project and write a brief of about 1,200 characters, nothing the rules say, with these parts, each on a line that begins with its name. Call a guess a guess. The user's words count above yours.\n{}", parts.join("\n"))
 }
 
 /// Whether the words after `Path:` follow the work from its cause to what people get, or say with numbers why one place is

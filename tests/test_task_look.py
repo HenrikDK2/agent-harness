@@ -96,7 +96,9 @@ class Look(TaskCase):
         said = self.task(who="lead")
         self.assertNotIn("came nearer", said)
         self.assertIn("failed 3 times", said)
-        # Gone, so nobody is held up.
+        # The third no, so no fourth try until the user says more. Gone, so nobody is held up.
+        self.assertIn("so another try will not help", said)
+        self.task("tell", "1", "Keep the hills as large as they are", who="lead")
         self.round(who="w4", done="Other\nNew 1: photogrammetry of a real face")
         self.task("judge", who="j")
         self.task("judge", "1", "no", "the sky is cut off", "--closer", "the faces", *CHECKED, who="j")

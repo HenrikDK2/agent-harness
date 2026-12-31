@@ -75,7 +75,7 @@ class ClimbTests(TaskCase):
         next_is(1, "gpt-9.2-sol", no("gpt-9.1-terra", "xhigh"))
         next_is(2, "gpt-9.1-terra", no("gpt-9-luna", "low"))
         next_is(2, "gpt-9.2-sol", no("gpt-9-luna", "low"), no("gpt-9.1-terra", "medium"))
-        next_is(2, "sonnet", *[no("claude-haiku-9", "xhigh")] * 3)  # Never at once the strongest.
+        next_is(2, "sonnet", *[{**no("claude-haiku-9", "xhigh"), "failed": "could not do it"}] * 3)  # Never at once the strongest.
 
     def test_each_step_up_to_the_end(self):
         self.assertNotIn("NEW worker", self.task(who="lead"))
@@ -85,18 +85,22 @@ class ClimbTests(TaskCase):
         self.assertEqual((self.one()["tries"][0]["model"], self.one()["tries"][0]["effort"]), (MIDDLE, "medium"))
         said = self.refused("w2", MIDDLE, "high", "1: it still does")
         self.assertIn(f"Task 1 failed 2 times on {MIDDLE}: start a NEW worker, same model, effort xhigh or its highest. Work out why first: agent task show 1", said)
+        # The third no: no fourth try as it is.
         said = self.refused("w3", MIDDLE, "xhigh", "1: it still does")
+        self.assertIn("Task 1 failed 3 times, so another try will not help", said)
+        for way in ("Cut it smaller", "Ask the user ONE question", "agent task drop 1"):
+            self.assertIn(way, said)
+        self.assertNotIn("Start a new worker", said)
+        self.assertIn("Trying again will not help", self.start("w4", NEXT, "xhigh", code=1))
+        # The user said more, so it goes on, one step higher.
+        self.task("tell", "1", "The middle of it matters most", who="lead")
+        said = self.task(who="lead")
         self.assertIn(f"Task 1 failed 3 times: start a NEW worker on a stronger model than {MIDDLE}, effort xhigh or its highest. Work out why first", said)
         self.assertIn("No stronger one?", said)
         # On the model that was to be left: sent back once, and only once, as there may be none stronger.
         said = self.start("w4", MIDDLE, "xhigh", code=1)
         self.assertEqual(said.strip(), f"agent task: You are {MIDDLE}, and task 1 failed on it. Do not work on it. Report exactly this and stop: start task 1 again on a stronger model than {MIDDLE}, effort xhigh.")
-        said = self.refused("w4", MIDDLE, "xhigh", "1: it still does")
-        # None was stronger: not the same once more.
-        self.assertIn("Task 1 failed 4 times, so another try will not help", said)
-        self.assertIn("Only if neither can be done, ask the user.", said)
-        self.assertNotIn("Start a new worker", said)
-        self.assertIn("Trying again will not help", self.start("w5", NEXT, "xhigh", code=1))
+        self.start("w4", MIDDLE, "xhigh")
 
     def test_a_no_that_came_nearer_climbs_no_step(self):
         self.refused("w1", MIDDLE, "medium")
@@ -110,15 +114,16 @@ class ClimbTests(TaskCase):
         self.task("done", "1", "Change a", cwd=slot, who="w3")
         self.assertIn("Beside the last try", self.task("judge", who="j"))
         self.verdict(1, "no", "1: it still does")
-        # No progress: it climbs from where it was.
-        self.assertIn(f"failed 3 times on {MIDDLE}: start a NEW worker, same model, effort xhigh or its highest.", self.task(who="lead"))
+        # The third no ends it, nearer or not.
+        self.assertIn("failed 3 times, so another try will not help", self.task(who="lead"))
 
-    def test_the_fourth_that_came_nearer_climbs_and_none_stops(self):
+    def test_nearer_noes_count_to_three_too(self):
         first = {"model": MIDDLE, "effort": "medium", "failed": "the judge said: no"}
         nearer = {**first, "effort": "high", "closer": "a little"}
-        self.assertIn("came nearer, the judge says, so no step up", self.tries(first, *[nearer] * 3))
-        self.assertIn("failed 5 times on claude-sonnet-9: start a NEW worker, same model, effort xhigh", self.tries(first, *[nearer] * 4))
-        self.assertNotIn("another try will not help", self.tries(first, *[nearer] * 40))
+        self.assertIn("came nearer, the judge says, so no step up", self.tries(first, nearer))
+        self.assertIn("another try will not help", self.tries(first, nearer, nearer))
+        # A stage that passed, or work that landed and came back, starts the count anew.
+        self.assertNotIn("another try will not help", self.tries(first, first, {"ended": "All before strike is right. Now strike."}, first))
 
     def test_a_stronger_one_that_came_nearer_goes_on(self):
         said = self.tries({"model": MIDDLE, "effort": "xhigh", "failed": "the judge said: no"}, {"model": NEXT, "effort": "xhigh", "failed": "the judge said: no", "closer": "half of it"})
@@ -152,18 +157,18 @@ class ClimbTests(TaskCase):
         said = self.refused("w1")
         self.assertIn("Task 1 failed 1 time: start a NEW worker, same model, effort high.", said)
         self.assertEqual((self.one()["tries"][0]["model"], self.one()["tries"][0]["effort"]), ("", ""))
-        # A list of before has no such fields, and its failures count.
-        said = self.tries({"failed": "the judge said: no"}, {"failed": "the judge said: no"})
+        # A list of before has no such fields, and its failures count. Workers that gave up, not noes of the judge.
+        said = self.tries({"failed": "could not do it"}, {"failed": "could not do it"})
         self.assertIn("failed 2 times: start a NEW worker, same model, effort xhigh or its highest.", said)
-        said = self.tries(*[{"failed": "the judge said: no"}] * 3)
+        said = self.tries(*[{"failed": "could not do it"}] * 3)
         self.assertIn("start a NEW worker on a stronger model than the one before, effort xhigh or its highest.", said)
         self.start("w2", MIDDLE)  # Nobody knows that it is the one, so it is not held up.
-        said = self.tries(*[{"failed": "the judge said: no"}] * 4)
+        said = self.tries(*[{"failed": "could not do it"}] * 4)
         self.assertIn("another try will not help", said)
         # Where each was another model, only the eighth is the end.
-        said = self.tries(*[{"model": f"claude-{each}-9", "failed": "the judge said: no"} for each in range(7)])
+        said = self.tries(*[{"model": f"claude-{each}-9", "failed": "could not do it"} for each in range(7)])
         self.assertIn("start a NEW worker on a stronger model than claude-6-9", said)
-        said = self.tries(*[{"model": f"claude-{each}-9", "failed": "the judge said: no"} for each in range(8)])
+        said = self.tries(*[{"model": f"claude-{each}-9", "failed": "could not do it"} for each in range(8)])
         self.assertIn("another try will not help", said)
 
     def test_what_is_no_failure(self):
