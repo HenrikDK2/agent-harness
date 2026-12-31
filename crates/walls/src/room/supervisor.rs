@@ -120,7 +120,7 @@ impl Room {
         let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
         let Some((args, files)) = daemon::read_request(&stream) else { return };
         let asker = sys::peer(&stream).map_or(0, |(pid, _)| pid);
-        if !all_below(self.keeper).contains(&asker) || args.first().is_none_or(|word| word != b"task") {
+        if !all_below(self.keeper).contains(&asker) || args.first().is_none_or(|word| word != b"task" && (word != b"usage" || args.len() < 2)) {
             daemon::yourself(&stream);
             return;
         }

@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 use std::fs;
 
 use super::repo::{model, notes, Fields};
-use super::Caller;
+use super::{usage, Caller};
 
 /// From this step on the model has to be a stronger one.
 pub(crate) const STRONGER: usize = 3;
@@ -101,7 +101,7 @@ pub(crate) fn stands_still(task: &Value) -> bool {
 }
 
 /// What the manager is to start, where a failure asks for more than their choice.
-pub(crate) fn line(task: &Value) -> Option<String> {
+pub(crate) fn line(caller: &Caller, task: &Value) -> Option<String> {
     let step = step(task);
     if step.level == 0 {
         return None;
@@ -112,13 +112,15 @@ pub(crate) fn line(task: &Value) -> Option<String> {
         times => format!("failed {times} times"),
     };
     let known = !step.model.is_empty();
+    let gone = known && usage::off(caller, usage::provider(&step.model));
+    let same = if gone { format!("a model of the same size on {}", usage::instead(caller, &[])) } else { "same model".into() };
     let what = if step.nearer {
-        let on = if known { format!(" ({})", step.model) } else { String::new() };
+        let on = if known && !gone { format!(" ({})", step.model) } else { String::new() };
         let or = if step.level > 1 { " or its highest" } else { "" };
-        format!("came nearer, the judge says, so no step up: same model{on}, effort {}{or}", told(step.level))
+        format!("came nearer, the judge says, so no step up: {same}{on}, effort {}{or}", told(step.level))
     } else if step.level < STRONGER {
         let on = if known { format!(" on {}", step.model) } else { String::new() };
-        format!("{why}{on}: start a NEW worker, same model, effort {}{}", told(step.level), if step.level > 1 { " or its highest" } else { "" })
+        format!("{why}{on}: start a NEW worker, {same}, effort {}{}", told(step.level), if step.level > 1 { " or its highest" } else { "" })
     } else {
         let than = if known { step.model.as_str() } else { "the one before" };
         format!("{why}: start a NEW worker on a stronger model than {than}, effort xhigh or its highest")

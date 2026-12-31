@@ -33,6 +33,7 @@ The task list stays in `.git/agent/`, unfinished work on the `agent-work/` branc
 ```sh
 agent harness doctor   # is everything set up and working?
 agent usage            # how much each AI provider has left, and which one works next
+agent usage off Google # an app does not work, or is not to be used: leave it out until `on`
 ```
 
 ## Where things are

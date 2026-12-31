@@ -528,7 +528,7 @@ pub fn run(args: &[Vec<u8>], asker: i32) -> i32 {
     };
     caller.pid = asker;
     if args[0] == b"usage" {
-        usage::main(&caller)
+        usage::main(&caller, &args[1..].iter().map(|word| repo::decode(word)).collect::<Vec<_>>())
     } else {
         main(&caller, &args[1..])
     }

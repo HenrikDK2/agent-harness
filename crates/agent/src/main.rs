@@ -62,6 +62,8 @@ pub fn command(args: &[Vec<u8>]) -> i32 {
         b"read" => lookup(args),
         b"outline" => lookup(args),
         b"task" => room::door(args).unwrap_or_else(|| task_here(args)),
+        // Switching a provider writes where a room cannot: through its door.
+        b"usage" if args.len() > 1 => room::door(args).unwrap_or_else(|| task_here(args)),
         b"usage" => task_here(args),
         b"room" => room::main(&args[1..]),
         b"__alone" => task::outlive::alone(&args[1..]),

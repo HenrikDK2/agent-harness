@@ -1,14 +1,17 @@
 //! What each provider has left, and so which one works next.
 
 use serde_json::{json, Map, Value};
-use std::fs;
+use agent_base::sys;
+use std::fs::{self, File};
 use std::io::{BufRead, Write};
+use std::path::PathBuf;
 use std::process::{Child, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
 
-use super::repo::{ascii, now, Fields};
-use super::Caller;
+use super::climb;
+use super::repo::{ascii, me, now, Fields, Repo};
+use super::{report, stop, Caller, Result};
 
 /// Seconds. An older answer is asked for again, and a much older one no longer counts.
 pub const FRESH: f64 = 5.0 * 60.0;
@@ -16,11 +19,33 @@ pub const OLD: f64 = 2.0 * 3600.0;
 /// Percent of the five hours.
 pub const RESTS: i64 = 10;
 
-/// {name: {asked, at, week, hours (null: no such limit), ends (of the week, null: not told)}} for each provider that is used on this computer.
+fn file(caller: &Caller) -> PathBuf {
+    caller.home().join(".local/state/agent-harness/usage.json")
+}
+
+fn read(caller: &Caller) -> Map<String, Value> {
+    fs::read(file(caller)).ok().and_then(|said| serde_json::from_slice(&said).ok()).unwrap_or_default()
+}
+
+/// Every change reads the file again under this, so that asking and switching never undo each other.
+fn held(caller: &Caller) -> Option<File> {
+    let folder = file(caller).parent()?.to_path_buf();
+    fs::create_dir_all(&folder).ok()?;
+    sys::lock_file(&folder.join("usage.lock"), true)
+}
+
+/// Put there whole.
+fn write(caller: &Caller, known: &Map<String, Value>) -> std::io::Result<()> {
+    let new = file(caller).with_extension(std::process::id().to_string());
+    fs::write(&new, spaced(&Value::Object(known.clone())))?;
+    fs::rename(&new, file(caller))
+}
+
+/// {name: {asked, at, week, hours (null: no such limit), ends (of the week, null: not told), off (since when, by the user)}}
+/// for each provider that is used on this computer or switched off.
 pub fn left(caller: &Caller) -> Value {
-    let file = caller.home().join(".local/state/agent-harness/usage.json");
-    let mut known: Map<String, Value> = fs::read(&file).ok().and_then(|said| serde_json::from_slice(&said).ok()).unwrap_or_default();
-    let wanted: Vec<_> = ASKED.iter().filter(|(name, _, _)| signed_in(caller, name) && now() - known.get(*name).map_or(0.0, |each| each.num("asked")) > FRESH).collect();
+    let mut known = read(caller);
+    let wanted: Vec<_> = ASKED.iter().filter(|(name, _, _)| !known.get(*name).is_some_and(|each| each.is("off")) && signed_in(caller, name) && now() - known.get(*name).map_or(0.0, |each| each.num("asked")) > FRESH).collect();
     if !wanted.is_empty() {
         let answers: Vec<(String, Value)> = std::thread::scope(|scope| {
             let asked: Vec<_> = wanted
@@ -47,15 +72,23 @@ pub fn left(caller: &Caller) -> Value {
                 .collect();
             asked.into_iter().filter_map(|answer| answer.join().ok()).collect()
         });
-        known.extend(answers);
-        if let Some(folder) = file.parent().filter(|folder| fs::create_dir_all(folder).is_ok()) {
-            let new = folder.join(format!("usage.{}", std::process::id()));
-            if fs::write(&new, spaced(&Value::Object(known.clone()))).is_ok() {
-                let _ = fs::rename(&new, &file);
+        let _held = held(caller);
+        let there = read(caller); // Switched meanwhile, perhaps.
+        known = there.clone();
+        for (name, mut new) in answers {
+            match there.get(&name).and_then(|each| each.get("off")) {
+                Some(off) => new["off"] = off.clone(),
+                None => {
+                    new.as_object_mut().map(|new| new.shift_remove("off"));
+                }
             }
+            known.insert(name, new);
+        }
+        if _held.is_some() {
+            let _ = write(caller, &known);
         }
     }
-    known.retain(|_, each| now() - each.num("at") < OLD);
+    known.retain(|_, each| each.is("off") || now() - each.num("at") < OLD);
     Value::Object(known)
 }
 
@@ -125,7 +158,7 @@ fn score(each: &Value, at: f64) -> f64 {
 
 /// Run out: it gets no new work, so that the workers already on it can finish.
 fn out(each: &Value) -> bool {
-    each.int("week") < 2 || each.get("hours").and_then(Value::as_i64) == Some(0)
+    each.is("off") || each.int("week") < 2 || each.get("hours").and_then(Value::as_i64) == Some(0)
 }
 
 fn rests(each: &Value) -> bool {
@@ -167,6 +200,9 @@ pub fn provider(model: &str) -> &'static str {
 pub fn told(known: &Value) -> String {
     let at = now();
     let one = |(name, each): (&String, &Value)| {
+        if each.is("off") {
+            return format!("{name} off, by the user, {} ago", since(at - each.num("off")));
+        }
         let mut said = format!("{name} {}%", each.int("week"));
         if rests(each) {
             said += &format!(", {}% of its 5 hours", each.int("hours"));
@@ -182,12 +218,111 @@ pub fn told(known: &Value) -> String {
     order(known, at).into_iter().map(one).collect::<Vec<_>>().join("; ")
 }
 
-/// `agent usage`.
-pub fn main(caller: &Caller) -> i32 {
-    let known = left(caller);
-    let or = |text: String, other: &str| if text.is_empty() { other.into() } else { text };
-    caller.say(format!("Use {}. Left of the week: {}", or(best(caller, &known, &[]), "any"), or(told(&known), "unknown")));
-    0
+fn since(seconds: f64) -> String {
+    match seconds.max(0.0) as i64 {
+        it if it < 3600 => format!("{}m", it / 60),
+        it if it < 2 * 86400 => format!("{}h", it / 3600),
+        it => format!("{}d", it / 86400),
+    }
+}
+
+// ---------------------------------------------------------------- switched off by the user
+
+const NAMES: [&str; 3] = ["Claude", "Codex", "Google"];
+
+/// Whether the user has switched this provider off, for every project on this computer.
+pub fn off(caller: &Caller, name: &str) -> bool {
+    read(caller).get(name).is_some_and(|each| each.is("off"))
+}
+
+/// The provider this agent runs on, where the user has switched it off.
+pub fn switched(caller: &Caller) -> Option<&'static str> {
+    let mine = provider(&climb::ran_on(caller).0);
+    off(caller, mine).then_some(mine)
+}
+
+/// Those that are off.
+pub fn switched_off(caller: &Caller) -> Vec<&'static str> {
+    let known = read(caller);
+    NAMES.into_iter().filter(|name| known.get(*name).is_some_and(|each| each.is("off"))).collect()
+}
+
+/// What to use: the one that is next, or where the numbers name none, those that are left.
+pub fn instead(caller: &Caller, but: &[&str]) -> String {
+    let next = best(caller, &Value::Object(read(caller)), but);
+    if !next.is_empty() {
+        return next;
+    }
+    let gone = switched_off(caller);
+    let left: Vec<&str> = NAMES.into_iter().filter(|name| !gone.contains(name) && !but.contains(name)).collect();
+    let used: Vec<&str> = left.iter().copied().filter(|name| signed_in(caller, name)).collect();
+    if used.is_empty() { left } else { used }.join(" or ")
+}
+
+/// The models of these that can be asked for, as they are named to a manager.
+pub fn models(caller: &Caller, listed: &[&str]) -> Vec<String> {
+    let gone = switched_off(caller);
+    let maker = |model: &str| match model {
+        "Sonnet" | "Haiku" => "Claude",
+        "Terra" | "Sol" | "Luna" => "Codex",
+        _ => "Google",
+    };
+    listed.iter().filter(|model| !gone.contains(&maker(model))).map(|model| model.to_string()).collect()
+}
+
+fn switch(caller: &Caller, off: bool, given: &str) -> Result<()> {
+    let Some(name) = NAMES.into_iter().find(|name| name.eq_ignore_ascii_case(given)) else {
+        return stop(format!("There is no {given}. The providers: {}.", NAMES.join(", ")));
+    };
+    // A worker or a judge: their commands reach this file only through the door of their room, so they are asked here.
+    if let Ok(repo) = Repo::look(caller) {
+        let book = repo.read()?;
+        let who = me(caller, &book);
+        if repo.worker_slot().is_some() || !who.is_empty() && book.get("manager").is_some_and(|manager| manager.as_str() != Some(&who)) {
+            return stop("Only the manager or the user switches a provider off or on. Report that it is wanted, and go on.");
+        }
+    }
+    let held = held(caller);
+    let mut known = read(caller);
+    let others = NAMES.iter().filter(|&&each| each != name && known.get(each).is_some_and(|each| each.is("off"))).count();
+    if off && others == NAMES.len() - 1 {
+        return stop(format!("{name} stays on: the other two are off, and somebody has to work."));
+    }
+    let each = known.entry(name.to_string()).or_insert_with(|| json!({}));
+    if let Some(each) = each.as_object_mut() {
+        if !off {
+            each.shift_remove("off");
+        } else if !each.contains_key("off") {
+            each.insert("off".into(), now().into());
+        }
+        // It is asked again at once, and an old failure to answer is no news.
+        each.shift_remove("asked");
+        each.shift_remove("failing");
+    }
+    if held.is_none() || write(caller, &known).is_err() {
+        return stop("Not switched: the harness's own folder cannot be written from here. The user runs this command in a terminal.");
+    }
+    caller.say(match off {
+        true => format!("{name} is off for every project on this computer until `agent usage on {name}`. Its agents at work hand in and stop."),
+        false => format!("{name} is on again."),
+    });
+    Ok(())
+}
+
+/// `agent usage`, `agent usage off NAME` and `agent usage on NAME`.
+pub fn main(caller: &Caller, words: &[String]) -> i32 {
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    match words[..] {
+        [] => {
+            let known = left(caller);
+            let or = |text: String, other: &str| if text.is_empty() { other.into() } else { text };
+            let next = if switched_off(caller).is_empty() { or(best(caller, &known, &[]), "any") } else { instead(caller, &[]) };
+            caller.say(format!("Use {next}. Left of the week: {}", or(told(&known), "unknown")));
+            0
+        }
+        [how @ ("off" | "on"), name] => report(caller, switch(caller, how == "off", name)),
+        _ => report(caller, stop("agent usage [off NAME | on NAME]")),
+    }
 }
 
 // ---------------------------------------------------------------- asking them

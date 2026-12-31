@@ -250,7 +250,7 @@ pub fn problems(caller: &Caller) -> Vec<Problem> {
     let known: Value = fs::read(folder(caller).join("usage.json")).ok().and_then(|said| serde_json::from_slice(&said).ok()).unwrap_or_default();
     for (name, each) in known.as_object().into_iter().flatten() {
         let failing = each.get("failing").and_then(Value::as_f64).is_some_and(|since| now() - since > DAY);
-        if let Some((_, app)) = APPS.iter().find(|(each, _)| each == name).filter(|_| failing && each.get("at").is_some() && usage::signed_in(caller, name)) {
+        if let Some((_, app)) = APPS.iter().find(|(each, _)| each == name).filter(|_| failing && !each.is("off") && each.get("at").is_some() && usage::signed_in(caller, name)) {
             let wrong = format!("For a day the harness has not been able to read how much of your {name} limit is left, so it may send work to the wrong one.");
             add(&format!("usage-{}", name.to_lowercase()), &format!("What is left of {app} cannot be read"), &wrong, format!("If you are signed in to {app}, pass this on to whoever looks after the harness."));
         }

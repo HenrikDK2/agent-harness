@@ -141,6 +141,9 @@ fn may_start(repo: &Repo, book: &Value, task: &Value, failed: &[String], args: &
 /// Managers start their own kind, whatever they are told. Who had the task before may go on, as another would read everything again.
 fn right_provider(repo: &Repo, book: &Value, task: &Value, known: &Value) -> Result<()> {
     let caller = repo.caller;
+    if let Some(mine) = usage::switched(caller) {
+        return stop(format!("{mine} is switched off by the user. Do not work on it. Report exactly this and stop: start task {} again on {}.", task.id(), usage::instead(caller, &[])));
+    }
     let mine = usage::provider(&model(caller));
     let right = usage::best(caller, known, &[]);
     let rests = known.get(mine).is_some_and(|it| !it["hours"].is_null() && it.num("hours") < usage::RESTS as f64);

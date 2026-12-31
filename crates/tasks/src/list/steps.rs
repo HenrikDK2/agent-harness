@@ -12,7 +12,7 @@ use super::copies::last_sign;
 use super::repo::{failures, find, find_mut, now, quote, repairing, short, waits_among, Fields, Repo, DAY, ONLY};
 use super::usage;
 use super::workflows::{deeper, flow, kind, menu, thin};
-use super::Result;
+use super::{Caller, Result};
 use super::start::{awaited, locked};
 use super::screen::{summary, first_words};
 use super::read::{finished, tasks, same};
@@ -45,7 +45,12 @@ pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result
             steps.push(format!("The judge is looking at {}. Only if that judge is gone, start a new one:\n     Do what this prints: cd {folder} && agent task judge", ids(&judging)));
         } else if !judging.is_empty() {
             let makers: HashSet<&str> = judging.iter().map(|task| usage::provider(task.list("tries").last().map_or("", |last| last.str("model")))).collect();
-            let other = usage::best(repo.caller, known, &makers.into_iter().collect::<Vec<_>>());
+            let makers: Vec<&str> = makers.into_iter().collect();
+            let gone = usage::switched_off(repo.caller);
+            let other = usage::best(repo.caller, known, &makers);
+            // Not who made it, though the numbers name none: made by all that are left, a new agent will do.
+            let other = if other.is_empty() && !gone.is_empty() { usage::instead(repo.caller, &makers) } else { other };
+            let middle = usage::models(repo.caller, &["Sonnet", "Terra", "Neon"]).into_iter().take(2).collect::<Vec<_>>().join(" or ");
             let many = judging.len() > 5; // A judge gets five at a time.
             let second: Vec<&Value> = judging.iter().copied().filter(|task| task.list("agreed").first().is_some_and(|first| same(first, tries(task)))).collect();
             if !second.is_empty() {
@@ -53,10 +58,10 @@ pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result
             }
             let named = if titles::listed(repo.caller) { format!("\n     title of a new one: \"{}\"", titles::judge_title(judging[0])) } else { String::new() };
             steps.push(format!(
-                "{} waiting for the judge. Send this to {} a new one (a middle model such as Sonnet or Terra, medium effort, {}, new after 20 tasks):\n     Do what this prints: cd {folder} && agent task judge{named}",
+                "{} waiting for the judge. Send this to {} a new one (a middle model such as {middle}, medium effort, {}, new after 20 tasks):\n     Do what this prints: cd {folder} && agent task judge{named}",
                 judging.len(),
                 if many { "two judges, the one you have and" } else { "the judge you have, or to" },
-                if other.is_empty() { "another provider than the workers".into() } else if other == "Claude" && titles::listed(repo.caller) && slim::on(repo.caller) { format!("on Claude: delegate_task on {}", slim::NAME) } else { format!("on {other}") }
+                if other.is_empty() && gone.is_empty() { "another provider than the workers".into() } else if other.is_empty() { format!("a NEW agent that did not work on it, on {}", usage::instead(repo.caller, &[])) } else if other == "Claude" && titles::listed(repo.caller) && slim::on(repo.caller) { format!("on Claude: delegate_task on {}", slim::NAME) } else { format!("on {other}") }
             ));
         }
         let fresh: Vec<&Value> = by("accepted").into_iter().filter(|task| !task.is("told")).collect();
@@ -140,10 +145,17 @@ pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result
             if titled && task.str("name").is_empty() {
                 unnamed.push(format!("{id} \"...\""));
             }
-            lines.push(start_line(task, &folder, titled));
+            lines.push(start_line(repo.caller, task, &folder, titled));
         }
         let but = if climbs { " (a failed task: as its line says)" } else { "" };
-        let on = if right.is_empty() { String::new() } else { format!("On {right}, others are refused{but}. Left of the week: {}. ", usage::told(known)) };
+        let gone = usage::switched_off(repo.caller);
+        let on = if !right.is_empty() {
+            format!("On {right}, others are refused{but}. Left of the week: {}. ", usage::told(known))
+        } else if !gone.is_empty() {
+            format!("{} off by the user: use {}. ", gone.join(" and "), usage::instead(repo.caller, &[]))
+        } else {
+            String::new()
+        };
         let waiting = if more > 0 { format!("\n     {more} more wait for a free place.") } else { String::new() };
         let lead = if repo.config().workers > 6 {
             "\n     Start them yourself. A large system without small tasks? Then let a lead split it: an agent that adds the tasks and ends. None stays to pass messages on, as that can cost more than the work, and two agents never start workers from the same list."
@@ -158,7 +170,7 @@ pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result
             lines.push_str("\n     Stronger: the next one up that your start tool offers, of the same provider, else of another. None at all? Not the same again: split the task or change the way; only if neither can be done, ask the user.");
         }
         let give = if titled { "Where the call takes a title or description, give the one shown. " } else { "" };
-        let slim = titled && matches!(right.as_str(), "" | "Claude") && slim::on(repo.caller);
+        let slim = titled && matches!(right.as_str(), "" | "Claude") && !gone.contains(&"Claude") && slim::on(repo.caller);
         let give = if slim { format!("A Claude model: delegate_task on {}. {give}", slim::NAME) } else { give.to_string() };
         steps.push(if printed::had(repo.caller, book, "start") {
             let on = if on.is_empty() { String::new() } else { format!("\n     {}", on.trim_end()) };
@@ -324,11 +336,11 @@ pub(crate) fn either(task: &Value) -> String {
     format!("     Repair it: agent task tell {about} \"THEIR WORDS\"\n     Drop it:   agent task drop {id} \"THEIR WORDS\"")
 }
 
-fn start_line(task: &mut Value, folder: &str, titled: bool) -> String {
+fn start_line(caller: &Caller, task: &mut Value, folder: &str, titled: bool) -> String {
     let tries = if task.is("finished") { 0 } else { failures(task).len() };
     let nearer = !task.is("finished") && climb::step(task).nearer;
     let hard = tries >= 2 && !nearer;
-    let climbs = if task.is("finished") { None } else { climb::line(task) };
+    let climbs = if task.is("finished") { None } else { climb::line(caller, task) };
     let knows = task.is("issues") && (climbs.is_none() || nearer) && !task.is("sent_back");
     let head = match &climbs {
         Some(line) if hard => format!("     {line} Work out why first: agent task show {}\n", task.text("id")),

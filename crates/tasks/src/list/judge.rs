@@ -15,7 +15,7 @@ use super::repo::{beside, dearest, event, find, find_mut, first_in_line, follow,
 use super::results::page;
 use super::workflows::{flow, judge_research, kind, Flow};
 use super::wishes::for_judge;
-use super::{stop, Args, Result};
+use super::{stop, usage, Args, Result};
 
 pub fn judge(repo: &Repo, args: &Args) -> Result<()> {
     if !args.id.is_empty() {
@@ -25,9 +25,18 @@ pub fn judge(repo: &Repo, args: &Args) -> Result<()> {
     let (book, waiting, had, job) = repo.change(|book| {
         let who = me(caller, book);
         let used = model(caller);
+        if let Some(mine) = usage::switched(caller) {
+            // Not who made it, where one of those that are left did not.
+            let judging = book.list("tasks").iter().filter(|task| task.str("state") == "judging");
+            let makers: Vec<&str> = judging.map(|task| usage::provider(task.list("tries").last().map_or("", |last| last.str("model")))).collect();
+            let other = usage::instead(caller, &makers);
+            let other = if other.is_empty() { usage::instead(caller, &[]) } else { other };
+            return stop(format!("{mine} is switched off by the user. Look at nothing. Report exactly this and stop: send the same to a new judge on {other}."));
+        }
         if dearest(&used) && !who.is_empty() && book.get("manager").is_some_and(|manager| manager.as_str() != Some(&who)) {
             return stop(format!(
-                "You are {used}, and judging needs no more than a middle model. Look at nothing. Report exactly this and stop: send the same to a new judge on a middle model (Sonnet, Terra, Sol, Neon)."
+                "You are {used}, and judging needs no more than a middle model. Look at nothing. Report exactly this and stop: send the same to a new judge on a middle model ({}).",
+                usage::models(caller, &["Sonnet", "Terra", "Sol", "Neon"]).join(", ")
             ));
         }
         let outlines = Outlines::of(&book);

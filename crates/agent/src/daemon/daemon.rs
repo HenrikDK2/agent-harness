@@ -706,7 +706,7 @@ impl Daemon {
     /// What concerns closed rooms: one asks to be watched, or `agent task` comes out of one. False for anything else.
     fn door(&mut self, at: usize, request: &Request, caller: &Caller, files: &[File]) -> bool {
         let watch = request.args.first().is_some_and(|word| word == b"room") && request.args.get(1).is_some_and(|word| word == b"watch");
-        if !watch && request.args.first().is_none_or(|word| word != b"task") {
+        if !watch && request.args.first().is_none_or(|word| word != b"task" && (word != b"usage" || request.args.len() < 2)) {
             return false;
         }
         let pid = caller.pid;

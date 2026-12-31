@@ -78,6 +78,8 @@ pub fn help(repo: &Repo, _args: &Args) -> Result<()> {
         }))
     })?;
     caller.say(HELP);
+    // Not on the first screen: the start texts grow no longer.
+    caller.say("  The user says an app does not work or is not to be used: agent usage off NAME");
     caller.say(format!("\nDo all steps now, then {CLOSING}"));
     if let Some(list) = wishes {
         caller.say(format!("\n{list}"));
@@ -115,7 +117,12 @@ pub fn manage(repo: &Repo, args: &Args) -> Result<()> {
         }
         if own.is_some() || slot.is_some() {
             match &own {
-                Some((id, _)) => said.push(brief(repo, book, find(book, id)?)?),
+                Some((id, _)) => {
+                    said.push(brief(repo, book, find(book, id)?)?);
+                    if let Some(mine) = usage::switched(caller) {
+                        said.push(format!("\n{mine} is switched off by the user. Hand in what you have, then stop. The next one runs on {}.", usage::instead(caller, &[])));
+                    }
+                }
                 None => said.push("Your task is finished or was given back. Stop.".into()),
             }
             if own.is_some() && slot.is_none() {
