@@ -73,6 +73,7 @@ class Characters(TaskCase):
         said = re.sub(r"\b[0-9a-f]{7,40}\b", "c0ffee0", said)
         said = re.sub(r"\b\d+(\.\d+)? ?(ms|s|min|h)\b", "1 s", said)
         said = re.sub(r"\b\d+(\.\d+)? (KB|MB)\b", "1 KB", said)
+        said = re.sub(r"\b(\d+) queued\b", r"\1 building", said)  # On a busy computer the builder starts a moment later.
         return re.sub(r"\b\d\d:\d\d(:\d\d)?\b", "12:00", said)
 
     def note(self, role, step, read, written):

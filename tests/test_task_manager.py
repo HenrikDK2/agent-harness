@@ -450,6 +450,23 @@ class Manager(TaskCase):
         for part in whole:
             self.assertIn(part, said)
 
+    def test_a_helper_never_takes_the_place_of_the_lead(self):
+        self.task("add", "Fix the door", who="lead")
+        self.task(who="lead")
+        helper = "thread:delegated-task:one"
+        for who, agent in (("lead", "sub"), (helper, "")):
+            self.env["AGENT_ID"] = agent
+            said = self.task(who=who)
+            self.assertIn("You are a helper", said)
+            self.assertNotIn("Fix the door", said)
+            self.assertEqual(self.book()["manager"], "lead")
+        self.env["AGENT_ID"] = ""
+        self.assertIn("THE MANAGER", self.task(who="lead"))
+        self.assertIn("Fix the door", self.task("show", "1", who=helper))
+        self.assertIn("THE MANAGER", self.task(who="another"))  # A new thread of the user's may take over.
+        self.book(lambda book: book.pop("manager"))
+        self.assertIn("THE MANAGER", self.task(who=helper))  # Nobody leads yet: it was started for that.
+
     def test_a_fresh_context_in_the_same_thread_is_still_the_manager(self):
         self.task("add", "Fix the door")
         self.in_a_session()

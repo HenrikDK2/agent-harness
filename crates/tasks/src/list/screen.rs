@@ -95,6 +95,12 @@ pub fn help(repo: &Repo, _args: &Args) -> Result<()> {
     Ok(())
 }
 
+/// Whether somebody else started this agent for a part of their work: a subagent of any app, or a thread of T3 below another.
+fn helps(caller: &crate::Caller, book: &Value, who: &str) -> bool {
+    let led = !matches!(book.str("manager"), "") && book.str("manager") != who;
+    !caller.var("AGENT_ID").is_empty() || led && who.starts_with("thread:delegated-task:")
+}
+
 pub fn manage(repo: &Repo, args: &Args) -> Result<()> {
     let caller = repo.caller;
     protect(repo)?;
@@ -137,6 +143,11 @@ pub fn manage(repo: &Repo, args: &Args) -> Result<()> {
             if own.is_some() && slot.is_none() {
                 said.push("\nYou did not start this task, but a helper of yours did? Then all of you share one ID. Say so once: agent task init --shared".into());
             }
+            return Ok(None);
+        }
+        // The shared rules send everyone here. A helper that became the lead would lock out the one the user talks to.
+        if helps(caller, book, &who) {
+            said.push("You are a helper, and no task here is yours. Do only what you were told, and leave this list alone.".into());
             return Ok(None);
         }
         lead = who.split(':').next().unwrap_or("").to_string();

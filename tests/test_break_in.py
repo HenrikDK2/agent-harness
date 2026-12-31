@@ -64,6 +64,11 @@ class BrokenInto(TaskCase):
         self.assertEqual(self.does(f"T3CODE_THREAD_ID=other AGENT_ID=a1 {AGENT} task"), first)
         self.assertNotIn("other", json.dumps(self.book()))
 
+    def test_a_helper_that_asks_for_the_list_through_the_door_does_not_become_the_lead(self):
+        self.does(f"{AGENT} task")
+        self.assertIn("You are a helper", self.does(f"{AGENT} task", sub="a1"))
+        self.assertEqual(self.book()["manager"], "m")
+
     def test_the_lead_switches_a_provider_off_through_the_door_and_nobody_else(self):
         self.does(f"{AGENT} task")
         file = Path(self.tmp.name) / ".local/state/agent-harness/usage.json"
