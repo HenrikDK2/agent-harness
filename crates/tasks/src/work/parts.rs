@@ -74,10 +74,24 @@ pub fn go_on(task: &mut Value, ended: String) {
 
 /// After a part is on main: the same task goes on, if something is left. Its proof is of the next part.
 pub fn landed(task: &mut Value) -> bool {
-    if !task.is("rest") {
+    if !task.is("rest") && !task.is("split") {
         return false;
     }
+    // Some faults of a list passed: what was said of the others stays.
+    let (keep, question) = (task["keep"].take(), task["trade"].take());
+    let fixed = crate::faults::numbers(task.list("split"));
     go_on(task, "A part landed. Now what is left.".into());
+    if !fixed.is_empty() {
+        task.list_mut("fixed").extend(fixed);
+        task["split"] = Value::Null;
+        task["faults"] = Value::Null;
+    }
+    if keep.as_array().is_some_and(|keep| !keep.is_empty()) {
+        task["issues"] = json!([keep]);
+    }
+    if let Some(question) = question.as_str() {
+        ask(task, question);
+    }
     let (gained, tried) = (task["part"][0].clone(), task["part"][1].clone());
     if !gained.is_null() {
         task.list_mut("gains").push(gained);
@@ -92,8 +106,23 @@ pub fn landed(task: &mut Value) -> bool {
     true
 }
 
+/// One question for the user, instead of another try.
+pub fn ask(task: &mut Value, question: &str) {
+    if let Some(last) = task.list_mut("tries").last_mut() {
+        last["ended"] = "Waits for the user's choice.".into();
+    }
+    task["state"] = "asking".into();
+    task["only"] = "wish".into();
+    task["put"] = 0.into();
+    task["question"] = question.into();
+}
+
 /// For the next worker's start: short, however many parts came before.
 pub fn start(task: &Value) -> Vec<String> {
+    if task.is("fixed") {
+        let fixed: Vec<String> = task.list("fixed").iter().map(Value::to_string).collect();
+        return vec![format!("Faults {} of this task are on main. Left is only what the judge listed below; commit each under its number.", fixed.join(", "))];
+    }
     if !task.is("gains") {
         return Vec::new();
     }

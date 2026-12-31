@@ -207,6 +207,7 @@ fn looked(task: &Value) -> bool {
 
 fn verdict(repo: &Repo, args: &Args) -> Result<()> {
     let caller = repo.caller;
+    crate::faults::look(repo, args)?; // Runs commands, so not with the list held.
     let (id, refused, said, reworded, left) = repo.change(|book| {
         let task = find(book, &args.id)?;
         let id = task.id();
@@ -370,6 +371,11 @@ fn answer(repo: &Repo, book: &mut Value, id: i64, args: &Args) -> Result<Option<
         let waits: Vec<String> = waits.iter().map(i64::to_string).collect();
         return stop(format!("Task {id} waits for the outline of task {} to be approved. Judge it after that; say nothing of it now.", waits.join(", ")));
     }
+    let trades: Vec<String> = issues.iter().filter(|issue| stages.is_empty() && crate::faults::is_trade(issue)).cloned().collect();
+    if trades.len() > 1 {
+        return stop("One question at a time: the largest trade first.");
+    }
+    let question = trades.first().map(|trade| crate::faults::trade(trade)).transpose()?;
     let tries = task.list("tries").len();
     // One pair of eyes lets too much through.
     if yes && outline {
@@ -406,9 +412,11 @@ fn answer(repo: &Repo, book: &mut Value, id: i64, args: &Args) -> Result<Option<
             further = stages[stage + 1];
         }
     } else if task.is("issues") && !issues.is_empty() {
-        only_known(&task, &issues)?;
+        let rest: Vec<String> = issues.iter().filter(|issue| !trades.contains(issue)).cloned().collect();
+        only_known(&task, &rest)?;
         let earlier: Vec<String> = task.list("issues").last().and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(String::from).collect();
-        issues = issues.iter().map(|issue| in_full(issue, &earlier)).collect();
+        let listed = crate::faults::listed(&task);
+        issues = issues.iter().map(|issue| if trades.contains(issue) { issue.clone() } else { in_full(issue, &earlier, listed) }).collect();
     }
     // What names no stage is of this one, and says so when it is read at another.
     for issue in issues.iter_mut().filter(|issue| !stages.is_empty() && place(&stages, issue).is_none()) {
@@ -448,13 +456,19 @@ fn answer(repo: &Repo, book: &mut Value, id: i64, args: &Args) -> Result<Option<
             task["closed"] = now().into();
         }
     } else {
-        if missing.is_empty() {
+        // In a list of faults, what has no issue lands now.
+        let passed = if missing.is_empty() && stages.is_empty() && task.is("see") { crate::faults::passed(&task, &issues) } else { Vec::new() };
+        let issues: Vec<String> = issues.into_iter().filter(|issue| !trades.contains(issue)).collect();
+        // Nothing but the question, or faults that pass, is no failed try.
+        let undecided = !passed.is_empty() || question.is_some();
+        if issues.is_empty() && missing.is_empty() {
+        } else if missing.is_empty() {
             let failed = format!("the judge said: {}", issues.join("; "));
             // A stage that passed is progress too.
             let passed = !stages.is_empty() && task.int("stage") as usize == stage && refused_before(&task) && passed_last(&task);
             let closer = if closer.is_empty() && passed { "the stage before it passed" } else { closer };
-            task.list_mut("issues").push(issues.into());
-            if let Some(last) = task.list_mut("tries").last_mut() {
+            task.list_mut("issues").push(issues.clone().into());
+            if let Some(last) = task.list_mut("tries").last_mut().filter(|_| !undecided) {
                 last["failed"] = failed.into();
                 if !closer.is_empty() {
                     last["closer"] = closer.into();
@@ -462,12 +476,20 @@ fn answer(repo: &Repo, book: &mut Value, id: i64, args: &Args) -> Result<Option<
             }
             keep_last(repo, &mut task)?;
         } else if !issues.is_empty() {
-            task.list_mut("issues").push(issues.into());
+            task.list_mut("issues").push(issues.clone().into());
         }
+        if !passed.is_empty() {
+            crate::faults::split(&mut task, passed, &issues);
+            task["trade"] = question.into();
+        } else {
             task["state"] = "open".into();
             task["see"] = "".into();
             task["finished"] = "".into();
-        first = true;
+            first = question.is_none();
+            if let Some(question) = question {
+                crate::parts::ask(&mut task, &question);
+            }
+        }
     }
     *find_mut(book, id)? = task.clone();
     crate::outline::judged(book, &task, stage);
@@ -564,17 +586,20 @@ fn digits(issue: &str) -> &str {
 
 /// On a second look, only earlier issues and new damage count. So the list cannot grow round after round.
 fn only_known(task: &Value, issues: &[String]) -> Result<()> {
-    let count = task.list("issues").last().and_then(Value::as_array).map_or(0, Vec::len);
-    let late: Vec<&String> = issues
-        .iter()
-        .filter(|issue| !issue.get(..6).is_some_and(|start| start.eq_ignore_ascii_case("broke:")) && !digits(issue).parse::<usize>().is_ok_and(|number| (1..=count).contains(&number)))
-        .collect();
+    let earlier: Vec<&str> = task.list("issues").last().and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect();
+    let (count, listed) = (earlier.len(), crate::faults::listed(task));
+    let known = |issue: &str| match listed {
+        true => crate::faults::number(issue).is_some_and(|number| earlier.iter().any(|was| crate::faults::number(was) == Some(number))),
+        false => digits(issue).parse::<usize>().is_ok_and(|number| (1..=count).contains(&number)),
+    };
+    let late: Vec<&String> = issues.iter().filter(|issue| !issue.get(..6).is_some_and(|start| start.eq_ignore_ascii_case("broke:")) && !known(issue)).collect();
     if late.is_empty() {
         return Ok(());
     }
     let adds: Vec<String> = late.iter().map(|issue| format!("  agent task add {} --as fix", quote(issue))).collect();
+    let numbers = if listed { "of its fault".to_string() } else { format!("(1 to {count})") };
     stop(format!(
-        "This is a second look. An earlier issue that is still there? Begin it with its number (1 to {count}). Did the new change \
+        "This is a second look. An earlier issue that is still there? Begin it with its number {numbers}. Did the new change \
          cause it? Begin it with `broke:`. Then answer about this task again.\n\
          Only what is neither was there before. That is a task of its own. Add it, skip what that prints, and then still answer about this one:\n{}",
         adds.join("\n")
@@ -582,12 +607,21 @@ fn only_known(task: &Value, issues: &[String]) -> Result<()> {
 }
 
 /// `2 is still there` says nothing to the next worker, so add what 2 was.
-fn in_full(issue: &str, earlier: &[String]) -> String {
+/// The number of a fault stays, as its commits carry it. The command that shows an issue stays at the end.
+fn in_full(issue: &str, earlier: &[String], listed: bool) -> String {
     let number = digits(issue);
-    let was = number.parse::<usize>().ok().and_then(|number| number.checked_sub(1)).and_then(|at| earlier.get(at));
+    let was = match listed {
+        true => earlier.iter().find(|was| crate::faults::number(was) == crate::faults::number(issue)),
+        false => number.parse::<usize>().ok().and_then(|number| number.checked_sub(1)).and_then(|at| earlier.get(at)),
+    };
     let Some(was) = was else { return issue.to_string() };
     let rest = issue[number.len()..].trim_start_matches(|c: char| c.is_whitespace() || ".:)-".contains(c));
-    format!("{} (was: {was})", if rest.is_empty() { "still wrong" } else { rest })
+    let split = |text: &str| crate::faults::command(text).map_or((text.to_string(), None), |command| (text.rsplit_once(" $ ").map_or("", |(said, _)| said).to_string(), Some(command.to_string())));
+    let ((rest, now), (was, then)) = (split(rest), split(was));
+    let was = if listed { was.split_once(':').map_or(was.as_str(), |(_, said)| said.trim()) } else { &was };
+    let shown = now.or(then).map_or_else(String::new, |command| format!(" $ {command}"));
+    let start = if listed { format!("{number}: ") } else { String::new() };
+    format!("{start}{} (was: {was}){shown}", if rest.is_empty() { "still wrong" } else { &rest })
 }
 
 /// What a judge gets to see of a task.
@@ -629,6 +663,7 @@ pub fn evidence(task: &Value) -> String {
     }
     lines.push(format!("  Claimed: {}", short(&claimed, if how.result == "words" { 8000 } else { 1000 })));
     lines.extend(crate::doubles::evidence(task));
+    lines.extend(crate::faults::evidence(task));
     let matched = super::real::matched(task);
     if !matched.is_empty() {
         lines.push(format!("  Reference, to match, small details too: {}", matched.join(" ")));
@@ -719,7 +754,8 @@ pub fn evidence(task: &Value) -> String {
     let issues = to_fix(task);
     if !issues.is_empty() && task.is("issues") {
         lines.push(if how.stages.is_empty() { "  Issues last time. Check that each is gone:" } else { "  Issues last time:" }.into());
-        lines.extend(issues.iter().enumerate().map(|(n, issue)| format!("    {}. {issue}", n + 1)));
+        let listed = crate::faults::listed(task);
+        lines.extend(issues.iter().enumerate().map(|(n, issue)| if listed { format!("    {issue}") } else { format!("    {}. {issue}", n + 1) }));
     } else if !issues.is_empty() {
         lines.push("  Issues before the user's last words. Check these too:".into());
         lines.extend(issues.iter().map(|issue| format!("    - {issue}")));

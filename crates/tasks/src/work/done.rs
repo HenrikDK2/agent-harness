@@ -308,6 +308,10 @@ fn take(repo: &Repo, args: &Args, kept: &mut bool) -> Result<()> {
     }
     own_branch(repo, &task, &path, true)?;
     not_ignored(repo, &task, &path)?;
+    // Live files get a commit of their own later, which no fault could claim.
+    if live.is_empty() {
+        crate::faults::handed(repo, &mut task, &path)?;
+    }
     commit_copy(repo, &mut task, &path, &message)?;
     talked(repo, &task);
     let start = git(caller, &["merge-base", &repo.main, "HEAD"], &path)?;

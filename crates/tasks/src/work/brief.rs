@@ -171,7 +171,8 @@ pub fn brief(repo: &Repo, book: &Value, task: &Value) -> Result<String> {
     let issues = to_fix(task);
     if !issues.is_empty() {
         lines.push(if staged { "The judge named what is most wrong now. Fix these, the first one first, and nothing smaller:" } else { "The judge listed these. Fix every one:" }.into());
-        lines.extend(issues.iter().enumerate().map(|(number, issue)| format!("  {}. {issue}", number + 1)));
+        let listed = crate::faults::listed(task); // By its fault's number, which its commit repeats.
+        lines.extend(issues.iter().enumerate().map(|(number, issue)| if listed { format!("  {issue}") } else { format!("  {}. {issue}", number + 1) }));
     }
     let copy = path.join(".git").exists();
     let merging = copy && git_file(caller, &path, "MERGE_HEAD")?.exists();

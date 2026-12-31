@@ -54,6 +54,8 @@ pub(crate) mod show;
 pub(crate) mod measure;
 #[path = "work/parts.rs"]
 pub(crate) mod parts;
+#[path = "work/faults.rs"]
+pub(crate) mod faults;
 #[path = "work/start.rs"]
 pub(crate) mod start;
 #[path = "list/steps.rs"]

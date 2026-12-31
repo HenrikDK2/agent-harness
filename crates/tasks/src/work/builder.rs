@@ -96,7 +96,8 @@ pub fn hand_in(repo: &Repo, task: &mut Value, path: &Path, message: &str, left: 
         more = json!({"see": format!("git diff {}...{branch}", repo.main), "after": shown, "message": message, "empty": false,
                       "saw": landing::blobs(caller, path, &seen)?, "check_changed": rules,
                       // Where it was handed in from, to see later whether the worker went on there.
-                      "copy": [task.text("slot"), tip, super::claim::last_try(task)["at"]], "measure": null, "measure_due": measure});
+                      "copy": [task.text("slot"), tip, super::claim::last_try(task)["at"]], "measure": null, "measure_due": measure,
+                      "split": null, "keep": null, "trade": null});
         if let Some(first) = first.filter(|_| new) {
             more["first_look"] = first.into();
         }
@@ -671,7 +672,7 @@ fn join(repo: &Repo, path: &Path, keys: &[i64], base: &str) -> Result<(Vec<Joine
             true => repo::names(caller, &["diff", "--name-only", begun, &tip], path)?,
             false => Vec::new(),
         };
-        let mut alone = repair || files.is_empty() || !checks::checking_files(repo, &files)?.is_empty() || !copies::submodules(caller, path)?.is_empty();
+        let mut alone = repair || task.is("split") || files.is_empty() || !checks::checking_files(repo, &files)?.is_empty() || !copies::submodules(caller, path)?.is_empty();
         if !alone {
             let handed = &task["handed"];
             let others: Vec<String> = files.iter().filter(|name| handed.get(name.as_str()).is_none()).cloned().collect();
@@ -726,6 +727,8 @@ fn clean(repo: &Repo, path: &Path) -> Result<()> {
     Ok(())
 }
 
+const NONE: &str = "No fault that passed holds alone on main, with its proof failing there before and succeeding after.";
+
 /// As when a worker lands its own work. What a worker would have to solve goes back to one.
 fn by_itself(repo: &Repo, key: i64, verdict: Option<Verdict>) -> Result<()> {
     let caller = repo.caller;
@@ -745,6 +748,9 @@ fn by_itself(repo: &Repo, key: i64, verdict: Option<Verdict>) -> Result<()> {
     })?;
     let Some(mut task) = task else { return Ok(()) };
     let landed = (|| {
+        if task.is("split") && !crate::faults::pick(repo, &mut task, &path)? {
+            return stop(NONE);
+        }
         copies::settle(repo, &task, false, false)?;
         repo::git(caller, &["checkout", "-q", "--detach"], &path)?; // The branch may get a new worker meanwhile.
         let message = task.str("finished").to_string();
@@ -770,8 +776,26 @@ fn by_itself(repo: &Repo, key: i64, verdict: Option<Verdict>) -> Result<()> {
         if repo::moved_on(book, &task)? {
             return Ok(()); // It waits for people or a repair, or the user said more.
         }
-        copies::put_back(repo, book, &task, "open", None, json!({"finished": "", "sent": 0, "sent_back": why}))?;
+        let split = task.is("split");
+        if split {
+            // The next worker gets all the work again, with what the judge said of it.
+            repo::git(caller, &["checkout", "-q", "--detach"], &path)?;
+            repo::git(caller, &["branch", "-f", &format!("agent-work/{key}"), task.str("tip")], &repo.home)?;
+        }
+        copies::put_back(repo, book, &task, "open", None, json!({"finished": "", "sent": 0, "sent_back": why, "split": null, "keep": null, "trade": null}))?;
+        if split {
+            repo::find_mut(book, key)?["passed"] = false.into();
+        }
         let own = repo::find_mut(book, key)?;
+        if why == NONE {
+            own["sent_back"] = "".into();
+            let said = own.list("issues").last().and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join("; ");
+            if let Some(last) = own.list_mut("tries").last_mut() {
+                last["failed"] = format!("the judge said: {said}. {NONE}").into();
+            }
+            repo::first_in_line(book, key);
+            return Ok(());
+        }
         let sent_back = own.str("sent_back").replace(&*path.to_string_lossy(), "the copy");
         let tries = own.list_mut("tries");
         let count = tries.len();
