@@ -154,7 +154,7 @@ pub fn proof(repo: &Repo, args: &Args) -> Result<()> {
         }
         let own = find_mut(book, &args.id)?;
         own["proven"] = (code == 0).into();
-        own["shown"] = json!({"pictures": shown["pictures"], "at": now()});
+        own["shown"] = json!({"pictures": shown["pictures"], "views": shown["views"], "at": now()});
         if first {
             own["before"] = shown.clone();
         }
@@ -166,6 +166,10 @@ pub fn proof(repo: &Repo, args: &Args) -> Result<()> {
         let mut open = shown.strs("pictures");
         open.extend(task.strs("reference"));
         caller.say(format!("Open: {}", open.join(" ")));
+    }
+    // Not of how it was before the work.
+    if let Some(said) = crate::layout::beneath(repo, &task, &shown).filter(|_| running && (!first || late)) {
+        caller.say(said);
     }
     if late {
         caller.say("You had already changed something, so this does not show how it was. The judge is told.");

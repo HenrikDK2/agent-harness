@@ -204,6 +204,9 @@ fn take(repo: &Repo, args: &Args, kept: &mut bool) -> Result<()> {
             return stop(format!("The proof has not succeeded in your copy, as it says above. Repair it, then `done` again. Run it alone: agent task proof {}", args.id));
         }
     }
+    if !resumed {
+        crate::layout::refuse(repo, &mut task).inspect_err(|_| *kept = false)?;
+    }
     let shown = if task.is("shown") { task["shown"].clone() } else { json!({"pictures": [], "at": 0}) };
     let reference: Vec<String> = last(&task.strs("reference"), 6).iter().map(|each| each.to_string()).collect();
     let ours: Vec<String> = shown.strs("pictures").iter().map(|each| each.to_string()).collect();

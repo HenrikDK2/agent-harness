@@ -7,6 +7,7 @@ publish = false
 [dependencies]
 agent-base.workspace = true
 agent-client.workspace = true
+agent-layout.workspace = true
 agent-lookup.workspace = true
 agent-walls.workspace = true
 agent-tasks.workspace = true

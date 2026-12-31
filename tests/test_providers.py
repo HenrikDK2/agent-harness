@@ -58,6 +58,7 @@ FEATURES = {
     "doubles are named at the start": ALL_THREE_AT("test_doubles.Doubles.test_the_brief_names_what_is_there"),
     "doubles are asked about at done": ALL_THREE_AT("test_doubles.Doubles.test_a_second_one_is_refused_once_and_the_judge_sees_why"),
     "a new screen file turns the task into a screen": ALL_THREE_AT("test_layout_first.Layout.test_the_guard_for_each"),
+    "a screen's alignment and spacing are measured at proof and done": ALL_THREE_AT("test_layout.Screens.test_a_screen_is_measured_refused_once_and_the_judge_sees_what_stayed"),
     "lines read are noted for a refactor": ALL_THREE_AT("test_refactor.Refactor.test_what_a_scout_reads_counts"),
     "the user's refusals of commands hold in the room": {"Claude": "test_guard_room.Guarded.test_the_users_claude_and_antigravity_rules_still_hold", "Codex": "test_guard_room.Guarded.test_the_users_codex_rules_still_hold",
                                                          "Google": "test_guard_room.Guarded.test_the_users_claude_and_antigravity_rules_still_hold"},
