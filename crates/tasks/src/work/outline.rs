@@ -340,10 +340,10 @@ impl<'a> Outlines<'a> {
         makers
     }
 
-    /// Whether the order puts `other` before this task for its outline alone, which is approved: then nothing more of
-    /// it is waited for.
+    /// Whether the order puts `other` before this task for its outline alone, as its words say, and that is approved:
+    /// then nothing more of it is waited for.
     pub fn released(&self, task: &Value, other: &Value) -> bool {
-        if apart(task) || at(task).is_none() {
+        if apart(task) || at(task).is_none() || !task.str("uses").to_lowercase().contains("outline") {
             return false;
         }
         let shared: Vec<String> = matched(task).into_iter().filter_map(sum).filter(|picture| shows_picture(other, picture)).collect();

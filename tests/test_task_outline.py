@@ -279,6 +279,25 @@ class Outline(TaskCase):
             self.judge(key, "yes", who=f"b{key}")
         self.assertIn("needs 2, 3 first", self.task("start", "1", who="whole", code=1))
 
+    def steps(self):
+        """Two in a row on one picture, the first with its outline approved."""
+        self.task("add", "The head", "Skin on the face", "--steps", "--as", "art", "--like", "front.png")
+        self.to_outline()
+        self.draw(1, "outline\n", "h")
+        self.judge(1, "yes", who="a")
+        self.judge(1, "yes", who="b")
+
+    def test_12_the_next_step_waits_until_the_one_before_is_finished(self):
+        self.steps()
+        self.assertIn("needs 1 first", self.task("start", "2", who="skin", code=1))
+
+    def test_12_only_words_that_name_the_outline_release_at_its_yes(self):
+        self.steps()
+        self.task("after", "2", "1", "--needs", "its accepted mesh")
+        self.assertIn("needs 1 first", self.task("start", "2", who="skin", code=1))
+        self.task("after", "2", "1", "--needs", "its Outline")
+        self.begin(2, "skin")
+
     def test_11_a_view_added_after_the_yes_opens_the_outline_again(self):
         self.add()
         self.approve()
