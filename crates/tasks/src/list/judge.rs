@@ -1,6 +1,6 @@
 //! The command of a judge.
 
-use crate::outline::held;
+use crate::outline::Outlines;
 use super::printed;
 use super::titles;
 use std::collections::HashSet;
@@ -30,7 +30,8 @@ pub fn judge(repo: &Repo, args: &Args) -> Result<()> {
                 "You are {used}, and judging needs no more than a middle model. Look at nothing. Report exactly this and stop: send the same to a new judge on a middle model (Sonnet, Terra, Sol, Neon)."
             ));
         }
-        let waiting: Vec<&Value> = book.list("tasks").iter().filter(|task| task.str("state") == "judging" && !agreed(&who, task) && !held(&book, task)).collect();
+        let outlines = Outlines::of(&book);
+        let waiting: Vec<&Value> = book.list("tasks").iter().filter(|task| task.str("state") == "judging" && !agreed(&who, task) && !outlines.held(task)).collect();
         // Another judge has the others, unless that one is gone.
         let fresh: Vec<&Value> = waiting.iter().copied().filter(|task| !looked(task)).collect();
         let ids: Vec<i64> = if fresh.is_empty() { waiting } else { fresh }.iter().take(5).map(|task| task.id()).collect();

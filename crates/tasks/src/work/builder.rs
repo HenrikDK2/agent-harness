@@ -23,7 +23,8 @@ fn waiting(repo: &Repo) -> Result<Vec<Value>> {
     if book.is("paused") {
         return Ok(Vec::new());
     }
-    let mut tasks: Vec<Value> = book.list("tasks").iter().filter(|task| task.str("state") == "building" || task.str("state") == "queued" && !crate::outline::held(&book, task)).cloned().collect();
+    let outlines = crate::outline::Outlines::of(&book);
+    let mut tasks: Vec<Value> = book.list("tasks").iter().filter(|task| task.str("state") == "building" || task.str("state") == "queued" && !outlines.held(task)).cloned().collect();
     tasks.sort_by(|one, other| one.num("queued").total_cmp(&other.num("queued")));
     Ok(tasks)
 }

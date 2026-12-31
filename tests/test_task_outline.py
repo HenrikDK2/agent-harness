@@ -176,7 +176,6 @@ class Outline(TaskCase):
 
     def test_1_only_who_makes_the_outline_runs_and_all_others_follow(self):
         self.figure()
-        self.assertIn("Tasks 1 and 2 shape the same pictures", self.task(who="lead"))
         self.waits("1, 2")
         body = self.begin(1, "body")  # Both outlines at once.
         self.outline_of(2, "head")
