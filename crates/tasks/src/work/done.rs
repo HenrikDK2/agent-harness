@@ -387,7 +387,6 @@ fn not_ignored(repo: &Repo, task: &Value, path: &Path) -> Result<()> {
     stop(format!("Git ignores these new files, so they will not land: {}\nPart of the work? {} add -f FILE. Either way, run the same `done` again.", short(&new.join(", "), 600), git_in(path)))
 }
 
-/// All copies share the user's stash, so `git stash pop` in one of them takes it.
 /// What changed while a proof ran and is still as it was then: asked about once, so that neither the worker's edits are
 /// lost nor what the proof wrote lands unseen.
 fn whose(repo: &Repo, task: &Value, path: &Path) -> Result<()> {
@@ -405,6 +404,7 @@ fn whose(repo: &Repo, task: &Value, path: &Path) -> Result<()> {
     }
 }
 
+/// All copies share the user's stash, so `git stash pop` in one of them takes it.
 fn lost_stashes(repo: &Repo, task: &Value) -> Result<()> {
     let listed = git(repo.caller, &["stash", "list", "--format=%H"], &repo.here)?;
     let left: Vec<&str> = listed.split_whitespace().collect();
