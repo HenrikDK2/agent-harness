@@ -95,6 +95,7 @@ fn needed(input: &[u8]) -> bool {
         || WORDS.iter().any(|each| word(each))
         || ["/agent-harness/", "agent task", "\"Edit\"", "\"Write\"", "\"NotebookEdit\"", "\"apply_patch\"", "\"write_file\"", "\"edit_file\""].iter().any(|each| holds(each))
         || HELPERS.iter().any(|each| holds(each))
+        || holds("systemd-run")
         // The build tools: in a project without `agent task` too.
         || ["cargo", "cmake", "meson", "ninja", "make", "zig build", "swift ", "dotnet ", "go ", "pytest", "py.test", "npm ", "pnpm ", "yarn "].iter().any(|each| holds(each))
         || roomed(input)
@@ -225,6 +226,31 @@ pub fn all() -> i32 {
     decide(&input)
 }
 
+/// Whether a command starts a unit of the user's systemd without saying which slice it goes to.
+fn leaves_the_slice(command: &str) -> bool {
+    if !command.contains("systemd-run") {
+        return false;
+    }
+    let Ok((found, _)) = rules::commands(command, 0) else { return false };
+    found.iter().any(|words| {
+        let words: Vec<&str> = words.iter().map(|word| word.1.as_deref().unwrap_or(&word.0)).collect();
+        let Some(at) = words.iter().position(|word| word.rsplit('/').next() == Some("systemd-run")) else { return false };
+        // Its own options end at the first word of the command it starts; that one's do not count.
+        let mut options = Vec::new();
+        let mut rest = words[at + 1..].iter();
+        while let Some(&word) = rest.next() {
+            if word == "--" || !word.starts_with('-') {
+                break;
+            }
+            options.push(word);
+            if ["-p", "--property", "-u", "--unit", "-E", "--setenv", "--description", "--slice", "-M", "--machine", "--uid", "--gid", "--nice", "--working-directory"].contains(&word) {
+                rest.next();
+            }
+        }
+        options.contains(&"--user") && !options.iter().any(|word| *word == "--slice" || *word == "--slice-inherit" || word.starts_with("--slice="))
+    })
+}
+
 /// Nothing: it cannot be decided, so the call goes through.
 fn judge(raw: &[u8]) -> Option<i32> {
     // Bytes that are no UTF-8 still say which project it is, and in a project they are refused.
@@ -284,6 +310,9 @@ fn judge(raw: &[u8]) -> Option<i32> {
     }
     if broken {
         return None;
+    }
+    if leaves_the_slice(&text) {
+        return Some(deny(app, b"Not run: `systemd-run --user` would leave the limits that agents run under and weigh as much as the user's own programs. Add --slice-inherit: systemd-run --user --slice-inherit ..."));
     }
     if projects.is_empty() {
         return waste::unmanaged(&text, &cwd).map(|why| deny(app, why.as_bytes()));
