@@ -49,6 +49,15 @@ class Finish(TaskCase):
         self.assertIn("Trying again will not help", self.task("start", "1", "--why", "again", who="w1", code=1))
         self.task("start", "2", "--why", "again", who="w2")
 
+    def test_many_stopped_tasks_are_named_in_one_block(self):
+        self.add(7)
+        self.change(**{f"t{number}": {"tries": [NO, NO, NO]} for number in range(1, 8)})
+        said = self.task(who="lead")
+        self.assertEqual(said.count("another try will not help"), 5)
+        self.assertIn("and 2 more after that", said)
+        self.assertEqual(said.count("Cut it smaller"), 1)
+        self.assertIn("agent task drop ID", said)
+
     def test_a_brief_that_repeats_a_rule_is_refused_once(self):
         self.write("AGENTS.md", f"# Rules\n- {RULE}\n")
         self.add(1)

@@ -136,13 +136,22 @@ pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result
             let over = if bare.len() > 10 { format!("\n     and {} more after that", bare.len() - 10) } else { String::new() };
             steps.push(format!("Go deeper into these. They start only then. {}\n     agent task brief ID - <<'EOF'\n{}{over}", deeper(&of), lines.join("\n")));
         }
-        for &id in &stuck {
-            let task = find(book, id)?;
-            let times = failures(task).len();
-            let how = if times == 0 { "follows tools that fell short".to_string() } else { format!("failed {times} times") };
+        if !stuck.is_empty() {
+            // The ways are the same for all, so they are said once.
+            let mut lines = Vec::new();
+            for &id in stuck.iter().take(SHOWN_STUCK) {
+                let task = find(book, id)?;
+                let times = failures(task).len();
+                let how = if times == 0 { "follows tools that fell short".to_string() } else { format!("failed {times} times") };
+                lines.push(format!("Task {id} {how}, so another try will not help: {}", first_words(task, 110)));
+            }
+            if stuck.len() > SHOWN_STUCK {
+                lines.push(format!("and {} more after that", stuck.len() - SHOWN_STUCK));
+            }
+            let id = if let [one] = stuck[..] { one.to_string() } else { "ID".into() };
             steps.push(format!(
-                "Task {id} {how}, so another try will not help: {}\n     Read why: agent task show {id}. Then one of three:\n     Cut it smaller, what passed stays: agent task add \"PART\" --as KIND --before {id}\n     Ask the user ONE question: agent task ask {id} \"QUESTION\" --only wish\n     Not worth it now? Tell them, then: agent task drop {id} \"WHY\"   (the work is kept)",
-                first_words(task, 110)
+                "{}\n     Read why: agent task show {id}. Then one of three:\n     Cut it smaller, what passed stays: agent task add \"PART\" --as KIND --before {id}\n     Ask the user ONE question: agent task ask {id} \"QUESTION\" --only wish\n     Not worth it now? The user decides that. On their yes: agent task drop {id} \"WHY\"   (the work is kept)",
+                lines.join("\n     ")
             ));
         }
     }
@@ -281,6 +290,9 @@ pub(crate) fn drawn(repo: &Repo, names: &[String], task: &Value, since: f64) -> 
         .map(|file| file.to_string_lossy().into_owned())
         .collect()
 }
+
+/// So many stopped tasks are named at once.
+const SHOWN_STUCK: usize = 5;
 
 /// Open tasks without a kind, without a brief, failed too often, those to start now, and those that got no place.
 #[allow(clippy::type_complexity)]
