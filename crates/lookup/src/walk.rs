@@ -28,6 +28,17 @@ pub struct Node {
     pub parent: u32,
 }
 
+/// A walk that finds more is given up: it is the whole disk, not a project, and each entry takes memory.
+#[cfg(not(feature = "for-tests"))]
+const MOST: usize = 1_000_000;
+#[cfg(feature = "for-tests")]
+const MOST: usize = 20_000;
+
+/// What is said of a folder with more than that below it.
+pub fn too_many(path: &[u8]) -> Vec<u8> {
+    [b"agent: not searched, more than ", MOST.to_string().as_bytes(), b" files and folders are below ", path, b": name a smaller folder\n"].concat()
+}
+
 /// A folder and all below it: the children of a node stand together, sorted by their bytes.
 #[derive(Default)]
 pub struct Tree {
@@ -35,6 +46,8 @@ pub struct Tree {
     names: Vec<u8>,
     /// Folders that could not be read, as paths from the root.
     pub failed: Vec<(Vec<u8>, String)>,
+    /// It holds too many, and not all of them.
+    pub over: bool,
 }
 
 impl Tree {
@@ -313,6 +326,9 @@ pub fn shows(hidden: bool, flags: u8) -> bool {
 
 #[allow(clippy::too_many_arguments)]
 fn folder(view: &View, top: &[u8], rules: &mut Rules, how: &Walk, tree: &mut Tree, at: usize, was: Option<usize>, path: &mut Vec<u8>, watch: &mut Option<Watch>) {
+    if tree.over {
+        return;
+    }
     let first = tree.nodes.len();
     let levels = rules.levels.len();
     let known = how.before.zip(was);
@@ -336,6 +352,7 @@ fn folder(view: &View, top: &[u8], rules: &mut Rules, how: &Walk, tree: &mut Tre
             }
         }
     }
+    tree.over = tree.nodes.len() > MOST;
     let count = tree.nodes.len() - first;
     tree.nodes[at].first = first as u32;
     tree.nodes[at].count = count as u32;

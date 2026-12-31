@@ -173,6 +173,30 @@ class AgentCliTests(unittest.TestCase):
         self.assertEqual([line[2:] for line in said.splitlines() if line.startswith("@ ")],
                          ["B.txt", "a/b.txt", "a-b/c.txt", "a.txt", "z.txt"])
 
+    def test_find_never_takes_the_memory_with_huge_files_or_the_whole_disk(self):
+        (self.dir / "small.txt").write_text("needle\n")
+        for name, megabytes in ("huge.txt", 17), ("giant.txt", 4000):
+            with open(self.dir / name, "wb") as file:  # Takes no room on the disk.
+                file.write(b"needle\n")
+                file.truncate(megabytes << 20)
+        run = run_agent("find", "needle", str(self.dir))
+        self.assertEqual((run.returncode, run.stderr), (0, ""))
+        self.assertIn("1:needle", run.stdout)
+        self.assertRegex(run.stdout, r"\.\.\. \[over 16 MB, not searched: \S+(huge|giant)\.txt, \+1 more; to search one, name the file itself\]")
+        self.assertIn("binary files also match", run_agent("find", "needle", str(self.dir / "huge.txt")).stdout)  # It was read.
+        self.assertRegex(run_agent("find", "needle", str(self.dir / "giant.txt")).stdout, r"over 128 MB, not searched: \S+giant\.txt; read it with awk")
+
+        many = self.dir / "many"
+        many.mkdir()
+        for number in range(20_001):
+            (many / str(number)).touch()
+        for project in False, True:
+            if project:
+                subprocess.run(["git", "init", "-q", str(many)], check=True)
+            for run in run_agent("find", "needle", str(many)), run_agent("files", str(many)):
+                self.assertNotEqual(run.returncode, 0)
+                self.assertIn(f"files and folders are below {many}: name a smaller folder", run.stderr)
+
     def test_find_shortens_a_binary_file_name_between_letters(self):
         (self.dir / ("\u00fc" * 40 + ".bin")).write_bytes(b"needle\0\n")
         said = subprocess.run([AGENT, "find", "needle"], cwd=self.dir, capture_output=True, check=True).stdout

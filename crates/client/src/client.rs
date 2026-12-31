@@ -119,7 +119,14 @@ fn unit(program: &Path, folder: &Path) -> bool {
     // A name for each start: what a daemon leaves running (checks, windows for the user) keeps its unit, and the next
     // one must still get one of its own.
     let started = std::time::SystemTime::UNIX_EPOCH.elapsed().map_or(0, |time| time.as_nanos());
+    // What an app's agents may take together holds for this too, where the app gave them a slice with limits.
+    let groups = std::fs::read_to_string("/proc/self/cgroup").unwrap_or_default();
+    let slice = groups.trim().split('/').find(|name| name.ends_with("-agents.slice")).map(|name| format!("--slice={name}"));
     Command::new("systemd-run")
+        // Whatever it does, it never takes the computer's memory. Ended for that, the next lookup starts it anew,
+        // and a command in it that is ended does not end the rest.
+        .args(["--property=MemoryMax=2G", "--property=MemorySwapMax=0", "--property=OOMPolicy=continue"])
+        .args(slice)
         .args(["--user", "--quiet", "--collect", "--property=Type=notify", "--property=KillMode=process", &format!("--unit=agent-harness-{name:016x}-{started:x}"), "--"])
         .arg(program)
         .arg("__daemon")
