@@ -543,6 +543,24 @@ class BrokenInto(TaskCase):
         self.assertEqual(self.one()["state"], "judging", self.one().get("sent_back"))  # The builder's check could write.
         self.assertIn("exit 0", self.does(f"{AGENT} task proof 1", who="j"))
 
+    def test_the_check_of_done_itself_is_not_taken_for_the_workers(self):
+        """Without a builder `done` runs the whole check. No watch of the worker's room may end that, with a daemon or without."""
+        copy = self.working()
+        self.write("tests/run.sh", "sleep 4\n")
+        self.git("commit", "-qam", "a short check")
+        for number, alone in ((1, False), (2, True)):
+            with self.subTest(alone=alone):
+                if alone:
+                    self.no_daemon()
+                    self.task("add", "Fix it more")
+                    self.does(f"{AGENT} task start 2", who="w")
+                    copy = copy.parent / str(self.book()["tasks"][1]["slot"])
+                self.does(f"cd {copy}; echo fixed {number} > a.txt", who="w")
+                code, said = self.app(f"cd {copy}; {AGENT} task done {number} 'Fix it'", who="w")
+                self.assertNotIn("is the whole check", said)
+                self.assertEqual(code, 0, said)
+                self.assertEqual(self.git("show", "main:a.txt"), f"fixed {number}\n")
+
     def test_the_processes_that_hold_the_room_take_the_command_with_them(self):
         copy = self.working()
         survived = Path(self.tmp.name) / "survived"
@@ -567,6 +585,13 @@ class BrokenInto(TaskCase):
             if b"__daemon" in words and any(word.startswith(self.tmp.name.encode()) for word in words):
                 found.append(int(each.name))
         return found
+
+    def no_daemon(self):
+        folder = Path(self.env["XDG_CACHE_HOME"]) / "agent-harness"
+        (folder / "daemon.sock").unlink(missing_ok=True)  # A daemon that the setup left ends with this.
+        self.until(lambda: not self.daemons())
+        (folder / "daemon.lock").unlink(missing_ok=True)
+        (folder / "daemon.lock").mkdir(parents=True)  # No daemon can take it.
 
     def killed_under(self, then, meanwhile=None):
         """A worker's command whose daemon is killed while it runs: what `then` gives after that."""
@@ -605,11 +630,7 @@ class BrokenInto(TaskCase):
         self.assertIn("Fix it", said)
 
     def test_where_no_daemon_can_be_the_room_still_holds(self):
-        folder = Path(self.env["XDG_CACHE_HOME"]) / "agent-harness"
-        (folder / "daemon.sock").unlink(missing_ok=True)  # A daemon that the setup left ends with this.
-        self.until(lambda: not self.daemons())
-        (folder / "daemon.lock").unlink(missing_ok=True)
-        (folder / "daemon.lock").mkdir(parents=True)  # No daemon can take it.
+        self.no_daemon()
         copy = self.working()
         self.refused(f"echo two > {self.repo}/a.txt")
         self.assertEqual(self.app(f"cd {copy}; exit 7", who="w")[0], 7)

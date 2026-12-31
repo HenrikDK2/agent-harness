@@ -75,7 +75,9 @@ class Kinds(TaskCase):
     def test_the_judge_holds_the_work_against_the_brief_too(self):
         self.task("add", "Make it good")
         self.finish()
-        self.assertIn("Good: in a.txt", self.task("judge", who="j"))
+        said = self.task("judge", who="j")
+        self.assertIn("Good: in a.txt", said)
+        self.assertIn("a second system", said)
 
     def test_only_simple_tasks_need_no_brief(self):
         self.task("add", "Delete a.txt", "--as", "small", brief=False)
@@ -99,6 +101,11 @@ class Kinds(TaskCase):
         self.assertIn("thinnest version", command)
         self.assertNotIn("NOW:", command)
         self.assertIn("NOW: LAYOUT", page)
+        self.task("add", "A crash", "--as", "fix")
+        self.task("drop", "1", "Not wanted", who="lead")
+        fix = self.task("start", "3", who="w3")
+        for words, counts in (("One system for one job", (1, 1, 1)), ("Pay only for what people can notice", (1, 1, 0))):
+            self.assertEqual(tuple(each.count(words) for each in (command, page, fix)), counts)
 
     def test_art_without_a_picture_waits_until_the_lead_says_how_it_looks(self):
         said = self.task("add", "A knight", "--as", "art")
@@ -230,6 +237,27 @@ class Kinds(TaskCase):
         proof = lambda command, code=0: self.task("proof", "1", command, cwd=slot, who="w1", code=code)
         proof("sleep 1.2")
         self.assertIn("Stopped: this try had its one long run", proof("sleep 30", code=124))  # `call` also allows no Traceback.
+
+    def test_what_was_repaired_after_its_one_long_run_can_be_handed_in(self):
+        if b"AGENT_TEST_LONG" not in Path(AGENT).read_bytes():
+            self.skipTest("the released program cannot be given a shorter long run; the build of tests/build can")
+        self.write(".agent.toml", 'check = "true"\nqueue = true\n')
+        self.git("commit", "-qam", "settings")
+        self.env["AGENT_TEST_LONG"] = "1"
+        runs = self.repo.parent / "runs"
+        self.task("add", "Change a", "--proof", f"echo x >> {runs}; sleep 1.5; grep -q good a.txt")
+        slot = self.begin()
+        ran = lambda: len(runs.read_text().split())
+        self.assertIn("exit 1", self.task("proof", "1", cwd=slot, who="w1", code=None))
+        self.write("a.txt", "bad\n", slot)
+        self.assertIn("this try had its one", self.task("proof", "1", cwd=slot, who="w1", code=1))
+        self.assertEqual(ran(), 1)
+        self.task("done", "1", "x", cwd=slot, who="w1", code=1)  # `done` may, and says that it still fails.
+        self.assertEqual(ran(), 2)
+        self.write("a.txt", "worse\n", slot)
+        self.assertIn("this try had its one", self.task("proof", "1", cwd=slot, who="w1", code=1))
+        self.write("a.txt", "good\n", slot)
+        self.assertIn("is handed in", self.task("done", "1", "x", cwd=slot, who="w1"))
 
     def test_what_must_look_real_is_held_against_photos_and_never_against_the_mood(self):
         """The user: "I explicitly said not to follow it, it's purely the feel", and "why go further when he can't do a single rock"."""

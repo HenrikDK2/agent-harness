@@ -32,7 +32,7 @@ pub fn groups(repo: &Repo, inside: impl Fn(&str) -> bool) -> Result<Option<(Stri
     }
     let path = repo.home.join("refactor-doubles.txt");
     fs::create_dir_all(&repo.home)?;
-    fs::write(&path, groups.concat())?;
+    fs::write(&path, format!("CANDIDATES for one job done twice, found by names alone: most are not. Open the code before you say anything of one.\n\n{}", groups.concat()))?;
     Ok(Some((path.to_string_lossy().into_owned(), groups.len())))
 }
 
@@ -44,10 +44,10 @@ pub fn round(refactor: &Value, push: &[String]) -> String {
     let mut said = String::from("Refactor: before the first wave, ask the user everything you are unsure of, in ONE message.\n");
     if !file.is_empty() {
         said += &format!(
-            "  1. Send ONE scout over {file}: for each group, is it one job or not, what differs, which is better.\n  2. For each group that is one job: agent task add \"WHAT THE TWO ARE\" --as refactor --files KEPT_FILE OLD_FILE:NAME...\n"
+            "  1. {file} lists CANDIDATES, found by names alone, most of them wrong. Send ONE scout: it opens the code of each and says whether it is one job, what differs, which is better. Ask the user about no pair that nobody opened.\n  2. For each pair that the code shows to be one job: agent task add \"WHAT THE TWO ARE\" --as refactor --files KEPT_FILE OLD_FILE:NAME...\n"
         );
     }
-    said += &format!("  3. Ask, each question short, for someone who does not read code, with your recommendation: each such group (make it one? which stays?), folders to leave out, what may change, how speed is measured, the lines a file may have ({limit})");
+    said += &format!("  3. Ask, each question short, for someone who does not read code, with your recommendation: each pair the code showed to be one job (make it one? which stays?), folders to leave out, what may change, how speed is measured, the lines a file may have ({limit})");
     if !push.is_empty() {
         said += &format!(", may you push {} to origin after each wave", push.join(", "));
     }

@@ -1,6 +1,8 @@
 """One job done twice: what is there already is named at the start, a second one is refused once at `done`, and a
 refactor asks the user before it makes two into one."""
 
+import os
+import shutil
 import subprocess
 import unittest
 
@@ -53,6 +55,20 @@ class Doubles(TaskCase):
         self.task("done", str(key), "a lake on the sea's surface", cwd=slot, who="w1")
         self.assertNotIn("Two of one kept", self.task("judge", who="j"))
 
+    def test_a_failing_merge_base_does_not_fail_done(self):
+        self.write("REFACTOR.json", '{"refactor": {"limit": 1000, "closed": true}, "tasks": []}\n')
+        self.git("add", ".")
+        self.git("commit", "-qm", "a plan")
+        key, slot, _ = self.worker("a lake")
+        self.write("lake/lake.py", "lake = 1\n", slot)
+        # A git that fails the first `merge-base`, as a shallow clone does: the one of the size limit.
+        tools, failed = self.repo.parent / "tools", self.repo.parent / "failed"
+        self.write("git", f'#!/bin/sh\ncase " $* " in *" merge-base "*) test -e {failed} || {{ : > {failed}; exit 128; }};; esac\nexec {shutil.which("git")} "$@"\n', tools)
+        (tools / "git").chmod(0o755)
+        self.env["PATH"] = f"{tools}:{self.env.get('PATH', os.environ['PATH'])}"
+        self.task("done", str(key), "a lake", cwd=slot, who="w1")
+        self.assertTrue(failed.exists())
+
 
 class Questions(TaskCase):
     def setUp(self):
@@ -91,6 +107,8 @@ class Questions(TaskCase):
         self.assertIn("in ONE message", said)
         listed = (self.repo / ".git/agent/refactor-doubles.txt").read_text()
         self.assertIn("WaterSurface lake/water.py:1", listed)
+        self.assertIn("CANDIDATES", listed)
+        self.assertIn("about no pair that nobody opened", said)
 
         register = ("add", "two water surfaces", "--as", "refactor", "--files", "sea/water.py", "--files", "lake/water.py:WaterSurface")
         self.lead(*register)
