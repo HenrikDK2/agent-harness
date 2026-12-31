@@ -39,6 +39,9 @@ pub fn add(repo: &Repo, args: &Args) -> Result<()> {
         init(repo, args)?;
     }
     protect(repo)?;
+    if work == "refactor" {
+        return crate::refactor::begin(repo, args);
+    }
     let before = args.before.as_deref().filter(|key| !key.is_empty());
     let mut said = Vec::new();
     repo.change(|book| {
@@ -303,6 +306,9 @@ pub fn choose(repo: &Repo, args: &Args) -> Result<()> {
     if begin.is_some_and(|stage| !stages.contains(&stage)) {
         let all = stages.join(", ");
         return stop(format!("--from takes a stage of {work}: {}.", if all.is_empty() { "it has none" } else { &all }));
+    }
+    if work == "refactor" {
+        return stop("A refactor is not one task: the program makes them. agent task add \"WHAT THE USER SAID\" --as refactor");
     }
     if args.ids.is_empty() {
         return stop("Which task? agent task as KIND ID...");

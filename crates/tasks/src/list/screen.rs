@@ -91,6 +91,7 @@ pub fn manage(repo: &Repo, args: &Args) -> Result<()> {
     let mut said = Vec::new();
     let mut lead = String::new();
     let mut settle = None;
+    crate::refactor::advance(repo)?;
     let screen = repo.change(|book| {
         let who = me(caller, book);
         let slot = repo.worker_slot();
@@ -156,6 +157,7 @@ pub fn manage(repo: &Repo, args: &Args) -> Result<()> {
             .map(|task| format!("  {}: {}", task.text("id"), short(&task.text("question"), 200)))
             .collect();
         let mut steps = next_steps(repo, book, &known)?;
+        steps.extend(crate::refactor::steps(repo, book)?);
         steps.extend(stay_awake(repo, book));
         let again = printed::had(caller, book, "lead");
         let always = match standing_wishes(book) {
@@ -226,6 +228,9 @@ pub fn manage(repo: &Repo, args: &Args) -> Result<()> {
         ));
     }
     let counts = counts.join(", ");
+    if let Some(line) = crate::refactor::save(repo, false)? {
+        caller.say(format!("\n{line}"));
+    }
     caller.say(format!("\nNow: {}", if !counts.is_empty() { &counts } else if any { "nothing open" } else { "no tasks yet" }));
     if !goal.is_empty() {
         caller.say(format!("GOAL: {goal}"));

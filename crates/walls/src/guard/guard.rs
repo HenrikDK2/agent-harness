@@ -23,7 +23,7 @@ mod tools;
 pub use project::real;
 use project::{caches, parent, paused, project_of, sha1};
 use shell::raw_reader;
-use tools::refuse;
+use tools::{note_read, refuse};
 
 const PAUSED: &str = "Paused. End your turn.";
 
@@ -380,6 +380,8 @@ fn judge(raw: &[u8]) -> Option<i32> {
         return Some(swap(&given, app, verdict));
     }
     let Some(command) = command else {
+        // Only here, so a read that is refused does not count.
+        note_read(&given);
         return (bash && !projects.is_empty()).then(|| fault(app, "TypeError"));
     };
     let text = String::from_utf8_lossy(command);

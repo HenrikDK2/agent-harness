@@ -3,6 +3,7 @@
 import fcntl
 import json
 import os
+import re
 import select
 import shutil
 import signal
@@ -1439,13 +1440,45 @@ class TroubleTests(TaskCase):
         self.config('check = "echo CHECK > b.txt"\n')
         self.task("add", "Change a", "--proof", "echo PROOF > check.sh; grep good a.txt")
         slot = self.begin()
-        self.assertIn("The proof rewrote check.sh", self.task("proof", "1", cwd=slot, who="w1"))
+        said = self.task("proof", "1", cwd=slot, who="w1")
+        self.assertIn("Changed while a proof ran, by you or by the proof: check.sh", said)
         self.write("a.txt", "bad\n", slot)
+        # It never lands unseen: asked about once, with the command that undoes it.
+        asked = self.task("done", "1", "x", cwd=slot, who="w1", code=1)
+        undo = re.search(r"Not yours\? (git .*)", asked)[1]
+        self.call(["sh", "-c", undo], slot, "w1", 0)
         self.assertIn("The proof fails", self.task("done", "1", "x", cwd=slot, who="w1", code=1))
         self.write("a.txt", "good\n", slot)
         self.assertIn("changed while the check ran", self.task("done", "1", "x", cwd=slot, who="w1", code=1))
         self.task("done", "1", "x", cwd=slot, who="w1")
         self.assertEqual(self.git("show", "--format=", "--name-only").split(), ["a.txt"])
+
+    def test_edits_beside_a_proof_stay_where_they_are(self):
+        """A worker goes on while a long proof runs. Whether it ends or is stopped, no edit is taken away."""
+        go = self.repo.parent / "go"
+        self.task("add", "Change a")
+        slot = self.begin()
+        for number, stopped in ((1, False), (2, True)):
+            for old in (go, Path(f"{go}.on")):
+                old.unlink(missing_ok=True)
+            run = self.background("proof", "1", f"touch {go}.on; until [ -e {go} ]; do sleep 0.1; done; echo fine {number}", cwd=slot, who="w1")
+            self.until(Path(f"{go}.on").exists)
+            name = ("a.txt", "b.txt")[stopped]
+            self.write(name, f"edit {number}\n", slot)
+            if stopped:
+                for note in (self.repo / ".git/agent/logs").glob("proof-1.run"):
+                    os.kill(int(note.read_text().split()[0]), signal.SIGTERM)
+            else:
+                go.touch()
+            said = run.communicate()[0]
+            self.assertIn(f"Changed while a proof ran, by you or by the proof: {name}", said)
+            self.assertEqual((slot / name).read_text(), f"edit {number}\n")
+        go.touch()
+        self.write("b.txt", "edit 3\n", slot)  # Touched since, so nobody asks about it.
+        said = self.task("done", "1", "x", cwd=slot, who="w1", code=1)
+        self.assertIn("by the proof: a.txt. They", said)
+        self.task("done", "1", "x", cwd=slot, who="w1")
+        self.assertEqual(self.git("show", "main:a.txt", "main:b.txt"), "edit 1\nedit 3\n")
 
     def test_waiting_live_work_that_others_changed(self):
         self.task("add", "Both")
@@ -1925,8 +1958,9 @@ class TroubleTests(TaskCase):
         self.write("go", "", slot.parent)
         self.until((logs / "proof-1.code").exists)
         self.assertIn("you have not read", self.task("done", "1", "x", cwd=slot, who="w1", code=1))
-        self.assertIn("rewrote a.txt", self.task("proof", "1", cwd=slot, who="w1"))
-        self.write("a.txt", "x\n", slot)
+        self.assertIn("ran, by you or by the proof: a.txt", self.task("proof", "1", cwd=slot, who="w1"))
+        self.assertEqual((slot / "a.txt").read_text(), "x\n")
+        self.task("done", "1", "x", cwd=slot, who="w1", code=1)  # Whose it is, is asked once.
         self.task("done", "1", "x", cwd=slot, who="w1")
         self.assertEqual(self.git("show", "--format=", "--name-only"), "a.txt\n")
 

@@ -619,6 +619,7 @@ pub fn evidence(task: &Value) -> String {
         claimed = claimed.replace(name, kept);
     }
     lines.push(format!("  Claimed: {}", short(&claimed, if how.result == "words" { 4000 } else { 1000 })));
+    lines.extend(crate::doubles::evidence(task));
     let matched = super::real::matched(task);
     if !matched.is_empty() {
         lines.push(format!("  Reference, to match, small details too: {}", matched.join(" ")));
@@ -636,7 +637,7 @@ pub fn evidence(task: &Value) -> String {
     if task.is("photos") {
         lines.push("  First: is that really a photo of such a thing? A drawing or a render is a `tool:` issue. Then ours beside it for ONE second: would a stranger know which of the two is not real? Then it is a no, and say what gave it away.".into());
     }
-    lines.extend(judge_research(task));
+    lines.extend(judge_research(task).filter(|_| !task.is("scope")));
     if task.is("proof") {
         lines.push(format!("  Proof: {}", task.str("proof")));
     }
@@ -664,6 +665,10 @@ pub fn evidence(task: &Value) -> String {
     }
     if task.is("mixed") {
         lines.push("  It may hold commits from before the task began. Did the user ask for those?".into());
+    }
+    let both: Vec<&str> = task.get("kept_both").and_then(Value::as_object).into_iter().flatten().map(|(name, _)| name.as_str()).collect();
+    if !both.is_empty() {
+        lines.push(format!("  These also hold others' edits from before the task, in the same lines. Those are no issue: {}", short(&both.join(", "), 300)));
     }
     if task.is("changed_proof") {
         let old = task.strs("changed_proof");

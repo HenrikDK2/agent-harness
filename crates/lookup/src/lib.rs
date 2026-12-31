@@ -8,6 +8,7 @@ pub mod find;
 pub mod format;
 pub mod gitindex;
 pub mod index;
+pub mod notes;
 pub mod outline;
 pub mod read;
 pub mod search;

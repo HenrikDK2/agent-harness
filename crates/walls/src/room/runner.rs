@@ -227,6 +227,9 @@ fn run(args: &[Vec<u8>]) -> i32 {
         or_refuse(Err(failed("fork")));
     }
     drop(says);
+    if !room.inside {
+        room.watched.top = room.keeper;
+    }
     let code = room.wait(&signals, gitdir);
     // The keeper has ended, so what it said is all there. Nothing else holds the other end.
     if let Some(logs) = &room.logs {

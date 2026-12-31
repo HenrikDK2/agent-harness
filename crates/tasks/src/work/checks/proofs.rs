@@ -213,7 +213,7 @@ pub fn take_proof(repo: &Repo, task: &Value, cwd: &Path, label: &str, again: boo
         };
         run(caller, &command, cwd, minutes, &log, id, Some(&mut watch))
     };
-    let (code, text, seconds) = if own { remember_made(repo, task, cwd, &before, proof)? } else { proof()? };
+    let (code, text, seconds) = if own { remember_made(repo, task, cwd, &before, label != "after", proof)? } else { proof()? };
     // A reference, or a picture of an earlier run, does not show how it is now. A picture that is itself the work does.
     let mut work = before;
     work.extend(repo::names(caller, &["diff", "--name-only", &repo.main], cwd)?);

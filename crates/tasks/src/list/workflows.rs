@@ -12,7 +12,7 @@ macro_rules! files {
 }
 
 /// Sorted by name. A new kind is a new file and its name here.
-const FILES: &[(&str, &str)] = files!("answer" "art" "feature" "fix" "plan" "rework" "screen" "small" "speed" "text");
+const FILES: &[(&str, &str)] = files!("answer" "art" "feature" "fix" "plan" "refactor" "rework" "screen" "small" "speed" "text");
 
 /// A computer checks that each is there, as a lead in a hurry writes one line and calls it a brief.
 const PARTS: [(&str, &str); 5] = [
@@ -128,7 +128,7 @@ pub fn names(task: &Value) -> Vec<&'static str> {
 
 /// Whether nobody went deeper into it yet.
 pub fn thin(task: &Value) -> bool {
-    !(task.is("brief") || task.is("fault") || task.is("tries") || flow(task).look == "none")
+    !(task.is("brief") || task.str("kind") == "refactor" || task.is("fault") || task.is("tries") || flow(task).look == "none")
 }
 
 /// How what falls short is made better, for all kinds of work. `KEY` is the worker's, `PAGE` the project's.

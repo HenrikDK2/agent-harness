@@ -87,7 +87,7 @@ pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result
         {
             steps.push("A judge was refused, as it had the same ID as the worker. Was it a separate agent that did none of the work? Then all of you share one ID. Say so once, and send it again: agent task init --shared\n     Otherwise let another agent judge.".into());
         }
-        let asking = by("asking");
+        let asking: Vec<_> = by("asking").into_iter().filter(|task| !crate::unify::ours(book, task)).collect();
         let yours: Vec<String> = asking.iter().filter(|task| !task.is("only")).map(|task| format!("     {}: {}", task.text("id"), task.text("question"))).collect();
         if !yours.is_empty() {
             let only = ONLY.iter().map(|(name, why)| format!("{name} ({why})")).collect::<Vec<_>>().join(", ");
@@ -208,7 +208,7 @@ pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result
     }
     let mut theirs = Vec::new();
     let mut lines = Vec::new();
-    for task in all.iter().filter(|task| task.str("state") == "asking" && task.is("only") && now() - task.num("put") >= DAY) {
+    for task in all.iter().filter(|task| task.str("state") == "asking" && task.is("only") && now() - task.num("put") >= DAY && !crate::unify::ours(book, task)) {
         theirs.push(task.id());
         let about = if task.is("about") { format!("\n{}", either(task)) } else { String::new() };
         lines.push(format!("     {}: {}{about}", task.text("id"), task.text("question")));

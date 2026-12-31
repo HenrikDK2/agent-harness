@@ -130,6 +130,59 @@ struct Scan<'a> {
     js_fn_margin: Vec<u8>,
     /// A function inside a method that has not closed yet: its line number and its line.
     pending: Option<(usize, Vec<u8>)>,
+    /// Set for `definitions`: what is defined is collected here and nothing is printed.
+    found: Option<Vec<Definition>>,
+    /// In a `trait`, or an `impl` of one: what is named there belongs to an API, not to this file.
+    contract: bool,
+}
+
+/// A type or a function that a file defines.
+pub struct Definition {
+    pub line: usize,
+    pub name: String,
+    pub is_type: bool,
+}
+
+/// The types and functions of this content, as the outline of a file with this path finds them. Methods of a `trait`,
+/// or of an `impl` of one, are left out, and so is a type that only passes another of the same name on.
+pub fn definitions(path: &[u8], content: &[u8]) -> Vec<Definition> {
+    let mode = mode_of(path);
+    if mode == Mode::Md {
+        return Vec::new();
+    }
+    let mut out = Out { parts: Vec::new() };
+    let mut scan = Scan::new(&mut out, false, mode);
+    scan.found = Some(Vec::new());
+    for (at, line) in content.split(|&c| c == b'\n').enumerate() {
+        // In collect mode nothing fills up.
+        let _ = scan.line(at + 1, line);
+    }
+    let _ = scan.emit_pending();
+    scan.found.unwrap_or_default()
+}
+
+/// The name a line of an outline defines, and whether it is a type.
+fn defined(line: &[u8]) -> Option<(&[u8], bool)> {
+    let found = re!(
+        r#"^\s*(?:export\s+)?(?:default\s+)?(?:pub(?:\([^)]*\))?\s+)?(?:(?:async|const|unsafe|abstract|declare)\s+|extern\s+(?:"[^"]*"\s+)?)*(fn|func|function\*?|def|struct|enum|trait|type|class|interface)\s+(?:\([^)]*\)\s*)?([A-Za-z_$][A-Za-z0-9_$]*)"#
+    )
+    .captures(line);
+    if let Some(found) = found {
+        let (word, name) = (found.get(1)?.as_bytes(), found.get(2)?.as_bytes());
+        let is_type = matches!(word, b"struct" | b"enum" | b"trait" | b"type" | b"class" | b"interface");
+        // `type X = other::X;` only passes it on.
+        let passed = word == b"type" && line.split(|&c| c == b'=').nth(1).is_some_and(|right| {
+            let right = trim_end(right);
+            let right = right.strip_suffix(b";").unwrap_or(right);
+            right.strip_suffix(name).is_some_and(|rest| rest.ends_with(b"::") || rest.ends_with(b"."))
+        });
+        return (!passed).then_some((name, is_type));
+    }
+    // An arrow function with a name, and a shell function.
+    let found = re!(r"^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*(?::[^=]+)?=\s*(?:async\s+)?(?:function\b|\([^)]*\)\s*(?::[^=]+)?=>|[A-Za-z_$][A-Za-z0-9_$]*\s*=>)")
+        .captures(line)
+        .or_else(|| re!(r"^([A-Za-z_][A-Za-z0-9_]*)\s*\(\)\s*\{").captures(line))?;
+    Some((found.get(1)?.as_bytes(), false))
 }
 
 fn trailer() -> String {
@@ -197,6 +250,8 @@ impl<'a> Scan<'a> {
             js_in_fn: false,
             js_fn_margin: Vec::new(),
             pending: None,
+            found: None,
+            contract: false,
         }
     }
 
@@ -239,7 +294,19 @@ impl<'a> Scan<'a> {
         Ok(())
     }
 
+    fn define(&mut self, number: usize, name: &[u8], is_type: bool) {
+        if let Some(found) = &mut self.found {
+            found.push(Definition { line: number, name: String::from_utf8_lossy(name).into_owned(), is_type });
+        }
+    }
+
     fn emit(&mut self, number: usize, line: &[u8]) -> Put {
+        if self.found.is_some() {
+            if let Some((name, is_type)) = defined(line) {
+                self.define(number, name, is_type);
+            }
+            return Ok(());
+        }
         self.put(&text(&[number.to_string().as_bytes(), b": ", line]))
     }
 
@@ -324,6 +391,7 @@ impl<'a> Scan<'a> {
             }
             self.inside = re!(r"^(@[^ ]+ )*(export\s+)?(default\s+)?(abstract\s+)?class\s").is_match(line)
                 || (self.mode == Mode::Rs && re!(r"^(pub(\([^)]*\))?\s+)?(unsafe\s+)?(impl|trait)[\s<]").is_match(line));
+            self.contract = self.inside && re!(r"^(pub(\([^)]*\))?\s+)?(unsafe\s+)?(trait[\s<]|impl\b.*\sfor\s)").is_match(line);
             self.margin = None;
             self.js_obj = false;
             self.js_obj_margin.clear();
@@ -388,6 +456,12 @@ impl<'a> Scan<'a> {
             }
         }
         let Some(name) = name_of(rest) else { return };
+        if self.found.is_some() {
+            if !self.contract {
+                self.define(number, name, false);
+            }
+            return;
+        }
         self.members.extend_from_slice(if self.members.is_empty() { b"    " } else { b", " });
         self.members.extend_from_slice(number.to_string().as_bytes());
         self.members.push(b' ');

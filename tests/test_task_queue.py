@@ -272,6 +272,29 @@ class QueueTests(TaskCase):
         self.assertEqual(self.git("show", "main:content/level.txt") + self.git("show", "main:b.txt"), "new\nx\n")
         self.assertEqual(self.git("status", "--porcelain"), "")
 
+    def test_the_same_lines_as_an_earlier_edit_go_to_the_builder_too(self):
+        """Never checked in the worker's own call, and the earlier edits are a commit of their own, as without a builder."""
+        for name in ("song", "gone"):
+            self.write(f"content/{name}.txt", "la\n")
+        self.git("add", ".")
+        self.git("commit", "-qm", "content")
+        for name in ("song", "gone"):
+            self.write(f"content/{name}.txt", "the user's la\n")
+        self.task("add", "Louder")
+        slot = self.begin(1, "w1")
+        self.write("content/song.txt", "the user's LA\n")
+        (self.repo / "content/gone.txt").unlink()
+        self.go.unlink()
+        self.assertIn("is handed in", self.task("done", "1", "Louder", "content/song.txt", "content/gone.txt", cwd=slot, who="w1"))
+        self.go.touch()
+        self.built()
+        self.assertEqual(self.one()["state"], "judging", self.one().get("sent_back"))
+        self.assertIn("Unsaved edits from before task 1", self.git("log", "-1", "--format=%s", "HEAD~1"))
+        self.assertNotIn("kept_both", self.one())  # Nothing of it is left for a later round.
+        self.assertEqual(self.git("show", "HEAD~1:content/gone.txt"), "the user's la\n")
+        self.assertEqual(self.git("show", "main:content/song.txt"), "the user's LA\n")
+        self.assertEqual(self.git("status", "--porcelain"), "")
+
     def test_content_of_several_lands_in_one_build(self):
         self.write("content/old.txt", "old\n")
         self.git("add", ".")

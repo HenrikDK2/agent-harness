@@ -39,8 +39,8 @@ pub fn hand_in(repo: &Repo, task: &mut Value, path: &Path, message: &str, left: 
     let id = task.id();
     let base = repo::git(caller, &["rev-parse", &repo.main], path)?;
     landing::bring_in_main(repo, task, path, &base)?;
-    if !live.is_empty() && !landing::take_live(repo, task, path, message, live)? {
-        return Ok(false);
+    if !live.is_empty() {
+        landing::take_live(repo, task, path, message, live)?;
     }
     let files = landing::changed_files(repo, path, &base)?;
     // From the outline on, "it matches as it is" has to be seen too, with its comparisons.
@@ -640,6 +640,7 @@ fn advance(repo: &Repo, path: &Path, joined: &[Joined], base: &str) -> Result<bo
     for each in joined {
         let tree = format!("{}^{{tree}}", each.commit);
         let message = format!("{}\n\nTask: {}", each.task.str("finished"), each.task.id());
+        new = landing::with_earlier(repo, &each.task, path, &new, Default::default())?;
         new = repo::git(caller, &["commit-tree", &tree, "-p", &new, "-m", &message], path)?;
     }
     let handed: BTreeSet<&String> = joined.iter().filter_map(|each| each.task["handed"].as_object()).flat_map(|handed| handed.keys()).collect();

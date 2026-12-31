@@ -20,6 +20,8 @@ pub(super) const LOOK: Duration = Duration::from_secs(1);
 pub struct Watched {
     /// The process that made the room.
     pub pid: i32,
+    /// Whose processes are the worker's. Where the room serves `agent task` itself, that one is not below it.
+    pub(super) top: i32,
     pub(super) slots: PathBuf,
     pub(super) checkout: PathBuf,
     pub(super) gitdir: PathBuf,
@@ -34,7 +36,7 @@ impl Watched {
     pub fn new(pid: i32, gitdir: &Path, slots: PathBuf) -> Watched {
         let checkout = gitdir.parent().unwrap_or(gitdir).to_path_buf();
         let agent = words_of(format!("/proc/{pid}/cmdline")).get(4).is_some_and(|agent| !agent.is_empty());
-        Watched { pid, slots, checkout, gitdir: gitdir.to_path_buf(), agent, seen: HashSet::new(), at: Instant::now() + FIRST_LOOK }
+        Watched { pid, top: pid, slots, checkout, gitdir: gitdir.to_path_buf(), agent, seen: HashSet::new(), at: Instant::now() + FIRST_LOOK }
     }
 
     /// The project's whole check or daily command, when a process of the room in a worker's copy runs it: the builder
@@ -42,7 +44,7 @@ impl Watched {
     pub(super) fn whole_check(&mut self) -> Option<String> {
         let settings = text(self.checkout.join(".agent.toml"));
         let mut wasted = None;
-        for pid in all_below(self.pid) {
+        for pid in all_below(self.top) {
             let Ok(at) = fs::read_link(format!("/proc/{pid}/cwd")) else { continue };
             let number = at.strip_prefix(&self.slots).ok().and_then(|rest| rest.components().next()).map(|first| first.as_os_str().to_string_lossy().into_owned());
             let number = number.filter(|number| !number.is_empty() && number.bytes().all(|c| c.is_ascii_digit()));
