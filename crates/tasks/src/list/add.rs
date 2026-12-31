@@ -7,7 +7,7 @@ use super::real::{given, not_to_match, wants_real, WANT_PHOTO};
 use super::repo::{event, find, find_mut, first_in_line, new_task, now, repairing, research_first, short, waits_among, with_before, words_from, Fields, Repo};
 use super::setup::{init, protect};
 use super::outline::Outlines;
-use super::workflows::{flow,kind, kinds, lacking, menu, thin};
+use super::workflows::{flow, kind, kinds, lacking, menu, thin};
 use super::{stop, Args, Result};
 use super::steps::either;
 use super::read::{finished, joined, tasks, same, holds};

@@ -321,7 +321,7 @@ fn answer(repo: &Repo, book: &mut Value, id: i64, args: &Args) -> Result<Option<
     if !closer.is_empty() {
         pictures.extend(owned(&task.strs("last_pictures")));
     }
-    let unseen =unopened(caller, &pictures, since).unwrap_or_default();
+    let unseen = unopened(caller, &pictures, since).unwrap_or_default();
     if !unseen.is_empty() {
         return stop(format!("You did not look at these. Open each one, put them beside each other, and only then answer:\n  {}", unseen.join("\n  ")));
     }

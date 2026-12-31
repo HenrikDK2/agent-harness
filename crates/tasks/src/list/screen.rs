@@ -262,7 +262,9 @@ pub fn manage(repo: &Repo, args: &Args) -> Result<()> {
         let so = if steps.is_empty() { "Nothing for you to do. So" } else { "Do all steps now, then" };
         caller.say(format!("\n{so} {CLOSING}"));
     } else if steps.is_empty() {
-        caller.say("\nNothing for you to do.");
+        caller.say("\nNothing for you to do: end your turn.");
+    } else {
+        caller.say("\nThen end your turn.");
     }
     Ok(())
 }
