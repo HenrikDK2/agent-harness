@@ -28,7 +28,7 @@ class TaskCase(unittest.TestCase):
         base = Path(self.tmp.name)
         self.repo = base / "app"
         self.repo.mkdir()
-        self.env = {key: value for key, value in os.environ.items() if key not in ("XDG_DATA_HOME", "T3CODE_THREAD_ID", "CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "CODEX_HOME")}
+        self.env = {key: value for key, value in os.environ.items() if key not in ("XDG_DATA_HOME", "XDG_CONFIG_HOME", "T3CODE_THREAD_ID", "CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "CODEX_HOME")}
         self.env.update(HOME=str(base), XDG_CACHE_HOME=str(base / "cache"), GIT_CONFIG_NOSYSTEM="1",
                         GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t",
                         AGENT_DOOR="1", XDG_RUNTIME_DIR="")  # As if each command came through the closed room, which test_break_in.py tries for real.

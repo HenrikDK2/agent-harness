@@ -162,7 +162,8 @@ pub fn program(caller: &Caller) -> PathBuf {
 pub fn apart(repo: &Repo, first: bool, code: Option<&Path>, words: &[OsString], folder: &Path, out: File) -> Result<i32> {
     let caller = repo.caller;
     let mut all: Vec<OsString> = of_its_own(caller, first).into_iter().map(OsString::from).collect();
-    all.extend([program(caller).into_os_string(), "__alone".into()]);
+    let newer = newer().filter(|_| words.first().is_some_and(|word| word == "build"));
+    all.extend([newer.unwrap_or_else(|| program(caller)).into_os_string(), "__alone".into()]);
     if let Some(code) = code {
         all.extend(["--code".into(), code.into()]);
     }
@@ -274,11 +275,21 @@ pub fn daily(repo: &Repo, _args: &Args) -> Result<()> {
     })
 }
 
-/// Whether a newer `agent` was installed since this process began.
+fn identity(file: &Path) -> Option<(u64, u64)> {
+    fs::metadata(file).ok().map(|found| (found.dev(), found.ino()))
+}
+
+/// The installed `agent`, where that is another program than this one.
+fn newer() -> Option<PathBuf> {
+    let installed = agent_walls::hooks::folder().join("bin/agent");
+    identity(&installed).filter(|&new| Some(new) != identity(Path::new("/proc/self/exe"))).map(|_| installed)
+}
+
+/// Whether the builder should make place for a newer `agent`. The path it was called by does not say that alone: one
+/// that was started by the file itself, not by the link to it, ran a release of the morning all day.
 fn updated() -> bool {
-    let identity = |file: &Path| fs::metadata(file).ok().map(|found| (found.dev(), found.ino()));
     let called = std::env::args_os().next().map(PathBuf::from).filter(|path| path.is_absolute());
-    called.and_then(|path| identity(&path)).is_some_and(|new| Some(new) != identity(Path::new("/proc/self/exe")))
+    newer().is_some() || called.and_then(|path| identity(&path)).is_some_and(|new| Some(new) != identity(Path::new("/proc/self/exe")))
 }
 
 /// `agent task build`.
