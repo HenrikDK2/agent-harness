@@ -1,5 +1,5 @@
 # One crate for one job, and each uses only those below it:
-#   layout and base < lookup < client < walls < tasks < agent (the program: command line and daemon); compare stands on base
+#   layout and base < lookup < client < walls < tasks < agent (the program: command line and daemon); web stands alone, compare on base and web
 # A change builds its own crate and what stands on it.
 [workspace]
 members = ["crates/*"]
@@ -14,6 +14,7 @@ agent-walls = { path = "crates/walls" }
 agent-tasks = { path = "crates/tasks" }
 agent-layout = { path = "crates/layout" }
 agent-compare = { path = "crates/compare" }
+agent-web = { path = "crates/web" }
 libc = "0.2"
 ignore = "0.4"
 memchr = "2"
@@ -27,7 +28,10 @@ sha1_smol = "1"
 png = "0.18"
 zune-jpeg = "0.5.19"
 image-webp = "0.2.5"
-# Only to fetch the photo of a task: TLS compiled in, so that no program has to be installed.
+# Only `agent compare`: the head it looks for is packed, and the network that finds it multiplies matrices.
+miniz_oxide = "0.8"
+matrixmultiply = "0.3.11"
+# Only to fetch things from the web: TLS compiled in, so that no program has to be installed.
 ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 ring = "0.17"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
@@ -56,6 +60,8 @@ opt-level = 3
 [profile.release.package.png]
 opt-level = 3
 [profile.release.package.zune-jpeg]
+opt-level = 3
+[profile.release.package.matrixmultiply]
 opt-level = 3
 [profile.release.package.zune-core]
 opt-level = 3

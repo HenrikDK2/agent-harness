@@ -17,6 +17,8 @@ pub struct Things {
     /// In pixels of the square: where in ours, where in theirs.
     pub at: Vec<Spot>,
     pub to: Vec<Spot>,
+    /// So many of them, the first, lie evenly over the picture.
+    pub even: usize,
     /// The chance that it is wrong by more than 0.5 % of the thing; and that it is so along `way`.
     pub risk: Vec<f32>,
     pub across: Vec<f32>,
@@ -130,7 +132,7 @@ fn measured(ours: &Picture, theirs: &Picture, ground: &[bool], more: &[Spot], st
         let rule = Rule::read(text);
         signs.iter().zip(&bare).map(|(s, &bare)| if bare { 1.0 } else { rule.risk(s) }).collect()
     });
-    Some(Things { at, to, risk, across, way, bare, size, signs })
+    Some(Things { at, to, even: g * g, risk, across, way, bare, size, signs })
 }
 
 /// The least it is sure of, in any direction, of a matrix.

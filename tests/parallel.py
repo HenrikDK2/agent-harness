@@ -16,7 +16,7 @@ import unittest
 import alone
 
 ROOT = Path(__file__).resolve().parent.parent
-LIMIT = 100
+LIMIT = 100  # Seconds a test may take. A class whose tests need more says so with a LIMIT of its own.
 MEMORY = "/dev/shm"  # Each test makes repositories of its own, and a busy disk makes that slow.
 RUN = "agent-tests-"  # What one run's folder is called: all that its tests write lies in it.
 
@@ -60,7 +60,7 @@ def run_folder(where):
 
 def names(suite):
     for each in suite:
-        yield from names(each) if isinstance(each, unittest.TestSuite) else [each.id()]
+        yield from names(each) if isinstance(each, unittest.TestSuite) else [(each.id(), getattr(each, "LIMIT", LIMIT))]
 
 
 def twice(folder):
@@ -74,7 +74,7 @@ def twice(folder):
                     yield f"{file.name}: {each.name}.{name}"
 
 
-def run(name, folder, held, limit=LIMIT):
+def run(name, folder, held, limit):
     try:
         done = subprocess.run([sys.executable, "-B", "-m", "unittest", name], cwd=ROOT / "tests", capture_output=True, text=True, timeout=limit,
                               env={**os.environ, "TMPDIR": f"{folder}/"}, pass_fds=(held,))  # The test holds the folder too, should this run be killed.
@@ -88,15 +88,17 @@ def main(words):
     if doubled := list(twice(ROOT / "tests")):
         print(f"FAIL defined twice in one class, so only the later one runs: {', '.join(doubled)}")
         return 1
-    found = [name for name in names(unittest.defaultTestLoader.discover(str(ROOT / "tests"))) if not words or any(word in name for word in words)]
+    found = [(name, limit) for name, limit in names(unittest.defaultTestLoader.discover(str(ROOT / "tests"))) if not words or any(word in name for word in words)]
     with run_folder(MEMORY if os.access(MEMORY, os.W_OK) else tempfile.gettempdir()) as (folder, held):
         with ThreadPoolExecutor(os.cpu_count() or 4) as pool:
-            results = list(pool.map(lambda name: run(name, folder, held), found))
+            results = list(pool.map(lambda test: run(test[0], folder, held, test[1]), found))
         # A busy computer makes some tests run out of time. A real fault also fails alone.
-        again = [run(name, folder, held, 3 * LIMIT) for name, code, _ in results if code]
+        again = [run(name, folder, held, max(3 * LIMIT, limit)) for (name, limit), (_, code, _) in zip(found, results) if code]
     failed = [(name, said) for name, code, said in again if code]
     if passed := [name for name, code, _ in again if not code]:
         print(f"passed only when run alone: {', '.join(passed)}")
+    if skipped := [name for name, code, said in results if not code and "skipped=" in said]:
+        print(f"skipped, for this computer lacks what they need: {', '.join(skipped)}")
     for name, said in failed:
         print(f"FAIL {name}\n{said[-1800:]}\n")
     print(f"{len(found) - len(failed)} of {len(found)} tests passed")

@@ -1,7 +1,7 @@
 //! What the eye is shown. All layout and colour is here, and only here; nothing else knows how a sheet looks.
 
 use crate::draw::width;
-use crate::pairs::{Point, Spot, Thing};
+use crate::pairs::{distance, Of, Point, Spot, Thing};
 use crate::picture::Picture;
 
 /// A model shrinks a larger picture before looking at it.
@@ -20,7 +20,7 @@ const LINE_COLOUR: [u8; 3] = [255, 230, 0];
 const SCALE: usize = 2;
 const LINE: usize = 26;
 /// What stands above the pictures takes this many lines at most.
-const WORDS: usize = 5;
+const WORDS: usize = 6;
 
 /// (width, height) of a `w` by `h` picture that fits in the box, not enlarged more than `most` times.
 fn fit(w: usize, h: usize, wide: usize, tall: usize, most: f32) -> (usize, usize) {
@@ -103,6 +103,12 @@ fn drawn(thing: &Thing) -> Vec<&Point> {
     let cell = thing.size * 0.06;
     let mut order: Vec<&Point> = thing.points.iter().collect();
     order.sort_by(|a, b| a.across.is_some().cmp(&b.across.is_some()).then(a.risk.total_cmp(&b.risk)));
+    if thing.of == Of::Face {
+        // Along a line, evenly.
+        let mut out: Vec<&Point> = Vec::new();
+        order.into_iter().for_each(|p| if out.iter().all(|q| distance(p.ours, q.ours) >= thing.size * 0.03) { out.push(p) });
+        return out;
+    }
     let mut taken = std::collections::HashSet::new();
     order.retain(|p| taken.insert(p.ours.map(|v| (v / cell).floor() as i32)));
     order
@@ -110,9 +116,10 @@ fn drawn(thing: &Thing) -> Vec<&Point> {
 
 /// Theirs large, with where each point is there and in ours; beside it both as they are, untouched. Above it in words what
 /// was measured and what that says. Where nothing was, both stand side by side.
-pub fn thing(theirs: &Picture, ours: &Picture, thing: &Thing, words: &[String]) -> Picture {
+pub fn view(theirs: &Picture, ours: &Picture, things: &[Thing], words: &[String]) -> Picture {
     let widest = WIDE / width("0", SCALE) - 2;
-    let first = if thing.measured { GOOD } else { BAD };
+    let measured = things.iter().any(Thing::measured);
+    let first = if measured { GOOD } else { BAD };
     let mut lines: Vec<(String, [u8; 3])> = words.iter().enumerate().flat_map(|(n, text)| wrapped(text, widest).into_iter().map(move |line| (line, if n == 0 { first } else { WHITE }))).collect();
     if lines.len() > WORDS {
         // All of it is in what the command says.
@@ -122,8 +129,10 @@ pub fn thing(theirs: &Picture, ours: &Picture, thing: &Thing, words: &[String]) 
     }
     let top = lines.len() * LINE + 8;
     let tall = TALL - top;
-    let (small, count) = if thing.measured { (2, 1) } else { (1, 2) };
-    let (window, w, h) = Window::around(thing.area, theirs, if thing.measured { WIDE * 2 / 3 } else { WIDE / count - 3 }, tall);
+    let (small, count) = if measured { (2, 1) } else { (1, 2) };
+    // All that was looked at.
+    let area = things.iter().map(|t| t.area).reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]).unwrap_or([0.0, 0.0, 1.0, theirs.h as f32 / theirs.w as f32]);
+    let (window, w, h) = Window::around(area, theirs, if measured { WIDE * 2 / 3 } else { WIDE / count - 3 }, tall);
     let (sw, sh) = (w / small, h / small);
     // A narrow picture still has its words above it.
     let long = lines.iter().map(|l| width(&l.0, SCALE)).max().unwrap_or(0) + 16;
@@ -132,15 +141,17 @@ pub fn thing(theirs: &Picture, ours: &Picture, thing: &Thing, words: &[String]) 
         sheet.text(8, n * LINE + 8, line, SCALE, *colour);
     }
     let mut large = window.cut(theirs, w, h);
-    if thing.measured {
+    if measured {
         let wide = theirs.w as f32;
-        // As large as they were on the sheet that was agreed on: 1200 pixels high.
-        let size = h.max(w) as f32 / 1200.0;
-        let ways: Vec<(Spot, Spot)> = drawn(thing).into_iter().map(|p| { let off = p.sure(); (window.on(p.ours, wide), window.on([p.ours[0] - off[0], p.ours[1] - off[1]], wide)) }).collect();
-        for &(from, to) in &ways {
+        // As large as they were on the sheet that was agreed on: 1200 pixels high. Smaller on what is small on this one.
+        let ways: Vec<(Spot, Spot, f32)> = things.iter().flat_map(|thing| {
+            let size = (h.max(w) as f32).min(thing.size / wide * window.by * 1.6) / 1200.0;
+            drawn(thing).into_iter().map(move |p| { let off = p.sure(); (window.on(p.ours, wide), window.on([p.ours[0] - off[0], p.ours[1] - off[1]], wide), size) })
+        }).collect();
+        for &(from, to, size) in &ways {
             large.stroke(from, to, 7.0 * size, [0; 3]);
         }
-        for (from, to) in ways {
+        for (from, to, size) in ways {
             large.stroke(from, to, 3.4 * size, LINE_COLOUR);
             large.disc(from, 7.5 * size, [0; 3]);
             large.disc(from, 5.5 * size, OURS_DOT);

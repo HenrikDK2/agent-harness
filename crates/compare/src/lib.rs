@@ -6,9 +6,13 @@
 mod answers;
 mod areas;
 pub mod changes;
+mod detector;
 mod draw;
 pub mod field;
+pub mod heads;
 pub mod matcher;
+mod mesh;
+mod net;
 pub mod pairs;
 pub mod picture;
 pub mod pixels;
@@ -16,7 +20,9 @@ mod sheets;
 pub mod signs;
 pub mod things;
 
-use pairs::Thing;
+use detector::Detector;
+use matcher::{Found, Note};
+use pairs::{Of, Thing};
 use picture::Picture;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -28,11 +34,28 @@ agent compare THEIRS OURS [THEIRS OURS]...   the same for several views
 agent compare THEIRS --variants OURS...      one sheet: theirs, then each of ours, large, nearest first
   PNG, JPEG or WebP, of any thing; ours in the shape (aspect ratio) of theirs. Open the sheets it names: green is a
   point in theirs, red the same point in ours. A bare place is not sure, it is NOT the same. On a straight edge only the
-  move across it is measured. A few seconds a view, never more than 30; it needs nothing else and no picture leaves
-  this computer.";
+  move across it is measured. It sees by itself whether there is a face, and measures the lines of that with a detector
+  (Google's GLR and GNM, Apache License 2.0) that it fetches once, 87 MB from huggingface.co. A few seconds a view,
+  never more than 30. No picture leaves this computer.";
 
-/// After so long a view that is not measured stays so: with the sheet that makes 30 seconds at most.
-const LIMIT: Duration = Duration::from_secs(25);
+/// After so long a view is told to stop, and so much later what it has not measured stays so.
+const LIMIT: Duration = Duration::from_secs(23);
+const GRACE: Duration = Duration::from_secs(2);
+// The rest is for the sheet.
+const _: () = assert!(LIMIT.as_secs() + GRACE.as_secs() <= 25);
+/// So much of that a view waits for the face detector while that is fetched.
+const PATIENCE: Duration = Duration::from_secs(8);
+
+/// The tests give a loaded computer more time than that, or less to see what comes of it.
+#[cfg(feature = "for-tests")]
+fn limit() -> Duration {
+    std::env::var("AGENT_TEST_COMPARE_SECONDS").ok().and_then(|said| said.parse().ok()).map_or(LIMIT, Duration::from_secs_f32)
+}
+
+#[cfg(not(feature = "for-tests"))]
+fn limit() -> Duration {
+    LIMIT
+}
 
 /// One of ours with its theirs.
 struct View {
@@ -42,7 +65,7 @@ struct View {
     /// The file name of ours.
     name: String,
     /// What it shows, once that was looked at.
-    thing: Option<Thing>,
+    found: Found,
 }
 
 pub fn run(args: &[Vec<u8>]) -> i32 {
@@ -115,14 +138,17 @@ fn view(theirs: Picture, ours: Picture, their_name: &Path, our_name: &Path) -> R
     if count > 0 && off * 2 < count * 3 {
         return Err(format!("{file} is almost a copy of {}: that is not a render", name(their_name)));
     }
-    Ok(View { theirs, ours, name: file, thing: None })
+    Ok(View { theirs, ours, name: file, found: Found::default() })
+}
+
+fn caches() -> Option<PathBuf> {
+    let set = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+    set("XDG_CACHE_HOME").or_else(|| set("HOME").map(|home| home.join(".cache")))
 }
 
 /// Where all that is kept goes: in the caches, or in the temporary folder where those are shut.
 fn homes() -> impl Iterator<Item = PathBuf> {
-    let set = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
-    let caches = set("XDG_CACHE_HOME").or_else(|| set("HOME").map(|home| home.join(".cache")));
-    caches.map(|c| c.join("agent-harness/compare")).into_iter().chain([std::env::temp_dir().join("agent-compare")])
+    caches().map(|c| c.join("agent-harness/compare")).into_iter().chain([std::env::temp_dir().join("agent-compare")])
 }
 
 /// Where the sheets of these pictures go: one folder for each theirs and place of work, overwritten at each call.
@@ -153,19 +179,21 @@ fn write(folder: &Path, file: &str, sheet: &Picture) -> Result<(), String> {
 }
 
 /// How each view stood against the last call of these pictures. Then this call is kept.
-fn since(folder: &Path, scores: &[Option<f32>], only: bool) -> Option<String> {
+fn since(folder: &Path, views: &[View]) -> Option<String> {
     let file = folder.join("last");
     let before = std::fs::read_to_string(&file).unwrap_or_default();
-    let before: Vec<Option<f32>> = before.split_whitespace().map(|v| v.parse().ok()).collect();
-    let now: Vec<String> = scores.iter().map(|s| s.map_or("-".into(), |s| format!("{s:.3}"))).collect();
+    // What was measured, and how far that is off: only the same parts can be told apart by it.
+    let read = |text: &str| Some((text.split_once(':')?.0.to_string(), text.split_once(':')?.1.parse::<f32>().ok()?));
+    let before: Vec<Option<(String, f32)>> = before.split_whitespace().map(read).collect();
+    let now: Vec<String> = views.iter().map(|v| v.off().map_or("-".into(), |off| format!("{}:{off:.3}", v.parts()))).collect();
     let _ = std::fs::write(&file, now.join(" "));
-    if before.len() != scores.len() {
+    if before.len() != views.len() {
         return None;
     }
-    let told: Vec<String> = before.iter().zip(scores).enumerate().filter_map(|(n, (old, new))| {
-        let (old, new) = ((*old)?, (*new)?);
-        let word = if new < old * 0.88 - 0.1 { "BETTER" } else if new > old * 1.12 + 0.1 { "WORSE" } else { "same" };
-        Some(if only { word.to_string() } else { format!("view {} {word}", n + 1) })
+    let told: Vec<String> = before.into_iter().zip(&now).enumerate().filter_map(|(n, (old, new))| {
+        let ((had, old), (has, new)) = (old?, read(new)?);
+        let word = if had != has { return None } else if new < old * 0.88 - 0.1 { "BETTER" } else if new > old * 1.12 + 0.1 { "WORSE" } else { "same" };
+        Some(if views.len() == 1 { word.to_string() } else { format!("view {} {word}", n + 1) })
     }).collect();
     (!told.is_empty()).then(|| format!("Since the last call: {}", told.join(", ")))
 }
@@ -173,21 +201,30 @@ fn since(folder: &Path, scores: &[Option<f32>], only: bool) -> Option<String> {
 impl View {
     /// How far ours is from theirs, in percent of what was measured.
     fn off(&self) -> Option<f32> {
-        self.thing.as_ref().and_then(Thing::off)
+        let all: Vec<(f32, f32)> = self.found.things.iter().filter_map(|t| Some((t.off()?, t.points.len() as f32))).collect();
+        let count: f32 = all.iter().map(|v| v.1).sum();
+        (count > 0.0).then(|| all.iter().map(|v| v.0 * v.1).sum::<f32>() / count)
+    }
+
+    /// What of it was measured, in letters.
+    fn parts(&self) -> String {
+        self.found.things.iter().filter(|t| t.measured()).map(|t| match t.of { Of::All => 'a', Of::Face => 'f', Of::Rest => 'r' }).collect()
     }
 }
 
-/// What `work` makes, or `None` where that takes longer than `limit`. It is told to stop then, and does so soon.
-fn within<T: Send + 'static>(limit: Duration, work: impl FnOnce(&AtomicBool) -> Option<T> + Send + 'static) -> (Option<T>, std::thread::JoinHandle<()>) {
+/// What `work` makes, or `None` where that takes longer than `limit`. It is told to stop then, and may still say what it has.
+fn within<T: Send + 'static>(limit: Duration, work: impl FnOnce(&AtomicBool) -> T + Send + 'static) -> (Option<T>, std::thread::JoinHandle<()>) {
     let stop = Arc::new(AtomicBool::new(false));
     let told = stop.clone();
     let (say, hear) = mpsc::channel();
     let thread = std::thread::spawn(move || {
         let _ = say.send(work(&told));
     });
-    let made = hear.recv_timeout(limit).ok().flatten();
-    stop.store(true, Ordering::Relaxed);
-    (made, thread)
+    let made = hear.recv_timeout(limit).or_else(|_| {
+        stop.store(true, Ordering::Relaxed);
+        hear.recv_timeout(GRACE)
+    });
+    (made.ok(), thread)
 }
 
 /// One view after the other, and one comparison at a time on the whole computer, behind all other work. What was measured
@@ -198,33 +235,44 @@ fn measured(mut views: Vec<View>, keys: &[[&[u8]; 2]], mut began: Instant) -> Re
     let answers = answers::Answers::open(homes())?;
     let mut alone = None;
     let mut before: Option<std::thread::JoinHandle<()>> = None;
+    let mut detector: Option<Detector> = None;
     for (view, key) in views.iter_mut().zip(keys) {
         let size = (view.theirs.w as f32, view.theirs.h as f32);
-        view.thing = answers.of(key, size);
-        if view.thing.is_none() && alone.is_none() {
+        let mut finder = |began: Instant| {
+            detector.get_or_insert_with(|| Detector::begin(caches().map(|c| c.join("agent-harness/compare-models")))).ready(PATIENCE.saturating_sub(began.elapsed()))
+        };
+        // What was measured without the face detector counts as long as there still is none.
+        let mut kept = |began: Instant| answers.of(key, true, size).or_else(|| {
+            let found = answers.of(key, false, size)?;
+            finder(began).err().map(|why| Found { note: Some(Note::Unknown(why)), ..found })
+        });
+        let mut known = kept(began);
+        if known.is_none() && alone.is_none() {
             let (turn, waited) = answers.turn()?;
             alone = Some(turn);
             if waited {
                 began = Instant::now();
-                view.thing = answers.of(key, size);
+                known = kept(began);
             }
         }
-        if view.thing.is_some() {
+        if let Some(found) = known {
+            view.found = found;
             continue;
         }
         if let Some(thread) = before.take() {
             let _ = thread.join();
             began = Instant::now();
         }
+        let finder = finder(began);
         let (theirs, ours) = (view.theirs.clone(), view.ours.clone());
-        let (thing, thread) = within(LIMIT.saturating_sub(began.elapsed()), move |stop| matcher::measure(&theirs, &ours, stop));
+        let (found, thread) = within(limit().saturating_sub(began.elapsed()), move |stop| matcher::measure(&theirs, &ours, finder.as_deref().map_err(String::clone), stop));
         before = Some(thread);
-        if let Some(thing) = &thing {
-            answers.keep(key, thing);
-        } else {
-            eprintln!("agent compare: {} was not measured within {} seconds, the computer is too busy: call it again later", view.name, LIMIT.as_secs());
+        let (found, whole) = found.unwrap_or((None, false));
+        match &found {
+            Some(found) if whole => answers.keep(key, !matches!(found.note, Some(Note::Unknown(_))), found),
+            _ => eprintln!("agent compare: {}{} was not measured within {:.0} seconds, the computer is too busy: call it again later", if found.is_some() { "all but the face of " } else { "" }, view.name, limit().as_secs_f32()),
         }
-        view.thing = Some(thing.unwrap_or_else(|| Thing::new(size.0.max(size.1), [0.0, 0.0, 1.0, size.1 / size.0], 0.0, Vec::new(), size)));
+        view.found = found.unwrap_or_else(|| Found { things: vec![Thing { size: size.0.max(size.1), area: [0.0, 0.0, 1.0, size.1 / size.0], late: true, ..Thing::default() }], note: None });
     }
     Ok(views)
 }
@@ -234,8 +282,9 @@ fn variants(files: &[&PathBuf], bytes: &[Vec<u8>], mut pictures: Vec<Picture>, b
     let made = together(pictures.into_iter().zip(&files[1..]).collect(), |(ours, file)| view(theirs.clone(), ours, files[0], file));
     let keys: Vec<[&[u8]; 2]> = bytes[1..].iter().map(|ours| [&bytes[0][..], ours]).collect();
     let mut views = measured(made.into_iter().collect::<Result<_, _>>()?, &keys, began)?;
-    // Ranked only where every one can be measured.
-    let ranked = views.iter().all(|v| v.off().is_some());
+    // Ranked only where the same was measured of every one.
+    let ranked = views.iter().all(|v| v.off().is_some() && v.parts() == views[0].parts());
+    let unknown = unknown(&views);
     if ranked {
         views.sort_by(|a, b| a.off().partial_cmp(&b.off()).unwrap_or(std::cmp::Ordering::Equal));
     }
@@ -245,8 +294,8 @@ fn variants(files: &[&PathBuf], bytes: &[Vec<u8>], mut pictures: Vec<Picture>, b
     }).collect();
     let folder = folder(&[&bytes[0], b"variants"])?;
     write(&folder, "variants.png", &sheets::variants(&theirs, &named))?;
-    let how = if ranked { "nearest first by their points: a hint, your eye decides" } else { "in the order given, NOT ranked: not every one could be measured" };
-    Ok(vec![format!("{}", folder.join("variants.png").display()), format!("theirs first, then ours {how}")])
+    let how = if ranked { "nearest first by their points: a hint, your eye decides" } else { "in the order given, NOT ranked: not the same could be measured of every one" };
+    Ok([format!("{}", folder.join("variants.png").display()), format!("theirs first, then ours {how}")].into_iter().chain(unknown).collect())
 }
 
 fn compare(words: &[PathBuf]) -> Result<Vec<String>, String> {
@@ -289,27 +338,29 @@ fn compare(words: &[PathBuf]) -> Result<Vec<String>, String> {
     let mut lines = Vec::new();
     let mut jobs = Vec::new();
     for (n, view) in views.iter().enumerate() {
-        let Some(thing) = &view.thing else { continue };
         let file = format!("{}.png", n + 1);
         let of = if only { String::new() } else { format!("view {}, ", n + 1) };
-        lines.push(format!("{of}{}", [vec![measure_words(thing)], off_words(thing)].concat().join(". ")));
+        lines.push(format!("{of}{}", words_of(&view.found).join(". ")));
         files.push(file.clone());
-        jobs.push((file, view, thing));
+        jobs.push((file, view));
     }
-    together(jobs, |(file, view, thing)| {
-        let mut words = vec![measure_words(thing)];
-        if thing.measured {
-            words.push("Green = where it is in theirs, red = the same point in ours; on a straight edge only across it. Bare places = not sure, not \"the same\".".into());
+    together(jobs, |(file, view)| {
+        let what: Vec<String> = view.found.things.iter().map(measure_words).chain(notes(&view.found)).chain(unknown(std::slice::from_ref(view))).collect();
+        let mut words = vec![what.join(". ")];
+        words.push(if view.off().is_some() {
+            "Green = in theirs, red = the same point in ours; on a straight edge only across it. Bare = not sure, NOT \"the same\".".into()
         } else {
-            words.push("Left: theirs. Right: ours. This says nothing about whether they are the same.".into());
-        }
-        words.extend(off_words(thing));
-        write(&folder, &file, &sheets::thing(&view.theirs, &view.ours, thing, &words))
+            "Left: theirs. Right: ours. This says nothing about whether they are the same.".into()
+        });
+        words.extend(view.found.things.iter().flat_map(off_words));
+        write(&folder, &file, &sheets::view(&view.theirs, &view.ours, &view.found.things, &words))
     }).into_iter().collect::<Result<(), String>>()?;
-    let mut head = format!("{}/{}: look at each. In % of the thing's longer side; bare places = not sure, not the same; nothing here says that they match", folder.display(), files.join(", "));
-    if let Some(since) = since(&folder, &views.iter().map(View::off).collect::<Vec<_>>(), only) {
+    let of = if views.iter().any(|v| v.parts().contains('f')) { "thing's longer side, on a face of the head's height" } else { "thing's longer side" };
+    let mut head = format!("{}/{}: look at each. In % of the {of}; bare places = not sure, not the same; nothing here says that they match", folder.display(), files.join(", "));
+    if let Some(since) = since(&folder, &views) {
         head = format!("{head}. {since}");
     }
+    lines.extend(unknown(&views));
     lines.insert(0, head);
     if lines.len() > LINES {
         let rest = lines.split_off(LINES - 1);
@@ -321,21 +372,48 @@ fn compare(words: &[PathBuf]) -> Result<Vec<String>, String> {
 /// The most lines the command says.
 const LINES: usize = 8;
 
+/// That it was not looked for a face, and why.
+fn unknown(views: &[View]) -> Option<String> {
+    views.iter().find_map(|v| if let Some(Note::Unknown(why)) = &v.found.note { Some(format!("WHETHER THERE IS A FACE WAS NOT LOOKED AT, a face in it is NOT measured: {why}")) } else { None })
+}
+
+/// All that is said of a view: what was measured and what was not, and how that is off.
+fn words_of(found: &Found) -> Vec<String> {
+    found.things.iter().flat_map(|thing| [vec![measure_words(thing)], off_words(thing)].concat()).chain(notes(found)).collect()
+}
+
+fn notes(found: &Found) -> Option<String> {
+    match found.note {
+        Some(Note::TheirsOnly) => Some("Theirs shows a face and ours none in that place: THE FACE IS NOT MEASURED".into()),
+        Some(Note::Small) => Some("There is a face, but under 230 pixels high it is too small for the face detector: it was measured like any thing".into()),
+        _ => found.things.iter().all(|t| t.of == Of::Face).then(|| "Outside the face nothing was looked at".into()),
+    }
+}
+
 /// How much of it was measured.
 fn measure_words(thing: &Thing) -> String {
-    let covered = thing.covered * 100.0;
-    if thing.measured { format!("measured, {covered:.0} % of it covered") } else { format!("NOT MEASURED, too little is sure ({covered:.0} % of it covered)") }
+    let names = |bits: u8| heads::AREAS.iter().enumerate().filter(|(n, _)| bits >> n & 1 == 1).map(|(_, area)| area.0).collect::<Vec<_>>().join(", ");
+    let of = match thing.of { Of::All => "", Of::Face => "the face ", Of::Rest => "hair, clothes and outline " };
+    if !thing.measured() {
+        return format!("{of}NOT MEASURED, {}", if thing.late { "the time ran out" } else { "too little is sure" });
+    }
+    if thing.of == Of::Face {
+        let not = names(thing.shown & !thing.borne);
+        return format!("the face measured along these lines only: {}{}", names(thing.borne), if not.is_empty() { String::new() } else { format!("; NOT measured: {not}") });
+    }
+    let [sure, edge] = thing.sure.map(|share| share * 100.0);
+    format!("{of}measured at {sure:.0} % of the places on it and at {edge:.0} % more only across an edge; the other {:.0} % are NOT measured", 100.0 - sure.round() - edge.round())
 }
 
 /// How ours is off, the largest first.
 fn off_words(thing: &Thing) -> Vec<String> {
     const MOST: usize = 7;
-    if !thing.measured {
+    if !thing.measured() {
         return Vec::new();
     }
     let mut said = Vec::new();
     if let Some(whole) = &thing.whole {
-        said.push(format!("OURS IS, all of it, {} (its shape, or the camera)", whole.words(thing.size, 0.0)));
+        said.push(format!("OURS IS, all of {}, {} (its shape, or the camera)", match thing.of { Of::All => "it", Of::Face => "the face", Of::Rest => "that" }, whole.words(thing.size, 0.0)));
     }
     let places: Vec<String> = thing.places.iter().take(MOST).map(|p| format!("{} {}", p.at, p.what)).collect();
     let more = thing.places.len().saturating_sub(MOST);

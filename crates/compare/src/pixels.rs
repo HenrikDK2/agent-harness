@@ -22,6 +22,21 @@ pub fn each<T: Send>(count: usize, make: impl Fn(usize) -> T + Sync) -> Vec<T> {
     })
 }
 
+/// As `each`, for pieces of work that take unlike long: whoever is done takes the next.
+pub fn dealt<T: Send>(count: usize, make: impl Fn(usize) -> T + Sync) -> Vec<T> {
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let work = || {
+        ONE_OF_MANY.set(true);
+        std::iter::from_fn(|| Some(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)).filter(|&i| i < count).map(|i| (i, make(i)))).collect::<Vec<_>>()
+    };
+    let mut all: Vec<(usize, T)> = std::thread::scope(|scope| {
+        let threads: Vec<_> = (0..THREADS.min(count)).map(|_| scope.spawn(work)).collect();
+        threads.into_iter().flat_map(|t| t.join().unwrap_or_else(|why| std::panic::resume_unwind(why))).collect()
+    });
+    all.sort_unstable_by_key(|v| v.0);
+    all.into_iter().map(|v| v.1).collect()
+}
+
 /// A field of `h` rows, each `w` long and nothing at first, that `make` fills in place. `with`: what a thread works with.
 pub fn rows<T: Send + Clone + Default, W>(w: usize, h: usize, with: impl Fn() -> W + Sync, make: impl Fn(usize, &mut [T], &mut W) + Sync) -> Vec<T> {
     let mut all = vec![T::default(); w * h];

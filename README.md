@@ -63,3 +63,5 @@ If a test fails, nothing changes. If the new version does not work once it is li
 ## License
 
 [PolyForm Noncommercial 1.0.0](LICENSE), Copyright (c) 2026 HenrikDK2.
+
+To measure faces, `agent compare` fetches two files by Google once, 87 MB, into `~/.cache/agent-harness/compare-models`: the network [GLR v4](https://huggingface.co/google/glr-v4) and the head [GNM v4](https://huggingface.co/google/gnm-v4). Both are under the [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0); `crates/compare/models/head.txt` names places on that head. They run on this computer, and no picture leaves it.
