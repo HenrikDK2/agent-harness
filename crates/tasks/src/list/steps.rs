@@ -308,6 +308,7 @@ fn what_can_begin(repo: &Repo, book: &Value) -> Result<(Vec<i64>, Vec<i64>, Vec<
         }
     }
     // A repair of the way of working is first until a worker has it: all other work meets its fault until then.
+    // Then what `tell` just called first in line, the newest first: else all that once had a worker would come before it.
     // Then a new wish put on top with `--top`, which should not wait. Then what a worker had already, or half done
     // work piles up: first what the user spoke of since, then what was
     // left longest. Of each kind, one that was asked for and that nobody started waits behind the rest, or it would
@@ -331,7 +332,9 @@ fn what_can_begin(repo: &Repo, book: &Value) -> Result<(Vec<i64>, Vec<i64>, Vec<
             let stale = task.is("sent") && now() - task.num("sent") >= JUST_ASKED;
             let unspoken = started && task.num("helped") <= task.list("tries").last().map_or(0.0, |last| last.num("at"));
             let since = if stale { task.num("sent") } else if started { touched(task) } else { 0.0 };
-            key = if task.is("top") && !started && !later {
+            key = if task.is("first") && !later && !stale {
+                (true, false, false, false, false, false, -task.num("first"))
+            } else if task.is("top") && !started && !later {
                 (true, false, false, false, false, false, 0.0)
             } else {
                 (true, true, !started, stale, later, unspoken, since)

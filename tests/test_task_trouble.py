@@ -265,6 +265,24 @@ class TroubleTests(TaskCase):
         self.assertIn("agent task start 6", said)
         self.assertNotIn("agent task start 1", said)
 
+    def test_what_was_told_last_is_offered_first_also_before_what_had_a_worker(self):
+        self.task("add", "Paint the door", "Mend the roof", "Sweep a floor", "Wash all windows")
+        for number in (1, 2):
+            self.give_up(number, f"w{number}", "no")
+        said = self.task()
+        self.assertIn("agent task start 1", said)
+        self.assertNotIn("agent task start 3", said)
+        for number in (3, 4):
+            self.assertIn("first in line", self.task("tell", str(number), "This one now"))
+        said = self.task()
+        self.assertLess(said.index("agent task start 4"), said.index("agent task start 3"))
+        self.assertNotIn("agent task start 1", said)
+        self.begin(4, "w4")
+        self.assertNotIn("agent task start 1", self.task(), "the other told one keeps its place")
+        self.give_up(4, "w4", "no")
+        said = self.task()
+        self.assertIn("agent task start 3", said)
+
     def test_code_and_live_content_land_together(self):
         self.write("content/l.txt", "old\n")
         self.git("add", ".")

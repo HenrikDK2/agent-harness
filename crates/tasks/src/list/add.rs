@@ -490,6 +490,7 @@ pub fn tell(repo: &Repo, args: &Args) -> Result<()> {
             task["question"] = "".into();
             task["finished"] = done;
             task["sent"] = 0.into();
+            task["first"] = now().into();
         }
         let looked = flow(&task).look != "none";
         *find_mut(book, id)? = task;

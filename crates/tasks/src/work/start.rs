@@ -44,6 +44,7 @@ fn begin(repo: &Repo, book: &mut Value, task: &mut Value, args: &Args) -> Result
     task["state"] = "running".into();
     task["seen"] = now().into();
     task["sent"] = 0.into();
+    task["first"] = 0.into();
     task["proven"] = proven.into();
     task["read"] = task.list("words").len().into();
     task["shaky"] = shaky.into();
