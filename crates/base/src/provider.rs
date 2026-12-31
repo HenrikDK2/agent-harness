@@ -54,6 +54,15 @@ impl Provider {
         }
     }
 
+    /// A variable that each command of its agents has, in T3 Code or not.
+    pub fn agent_var(self) -> &'static str {
+        match self {
+            // Set too where no session is named.
+            Claude => "CLAUDECODE",
+            Codex | Google => self.session_var(),
+        }
+    }
+
     /// The variable in which its commands find how hard they think, where there is one.
     pub fn effort_var(self) -> Option<&'static str> {
         match self {

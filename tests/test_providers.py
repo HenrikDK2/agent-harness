@@ -36,6 +36,7 @@ FEATURES = {
     "a scout of the harness's own, the user's kept": ALL_THREE("Each.test_a_scout_of_the_users_stays"),
     "the strongest model is not taken for a helper": ALL_THREE("Each.test_no_helper_on_the_strongest"),
     "paused workers stop": ALL_THREE("Paused.test_each_is_stopped"),
+    "kept off main by git, in T3 Code or not": ALL_THREE("Main.test_no_agent_moves_main_by_itself"),
     "a scout only looks, and not for ever": {**ALL_THREE("Each.test_a_scout_only_looks"), "Google": "no: agy's hook does not say which type of helper calls"},
     "a slim worker entry in T3 Code": {**ALL_THREE("Slim.test_each_that_can_gets_one"), "Google": "no: T3 Code's entry for agy takes no arguments and no variables"},
     "compaction and helper depth set": {**ALL_THREE("Each.test_long_sessions_and_deep_helpers"), "Google": "no: agy 1.6.7 documents no key for either"},
@@ -198,6 +199,19 @@ class Paused(TaskCase):
                     hook = {"session_id": "w1", "cwd": str(slot), "tool_name": "Read", "tool_input": {"file_path": "a.txt"}, **({"turn_id": "t"} if app == "Codex" else {})}
                 said = self.call([AGENT, "harness", "guard"], slot, "w1", None, json.dumps(hook))
                 self.assertIn({"Claude": '"continue": false', "Codex": "Paused. End your turn.", "Google": '"terminationBehavior": "terminate"'}[app], said)
+
+
+class Main(TaskCase):
+    def test_no_agent_moves_main_by_itself(self):
+        marks = {"Claude": "CLAUDECODE", "Codex": "CODEX_THREAD_ID", "Google": "ANTIGRAVITY_CONVERSATION_ID"}
+        self.git("switch", "-qc", "side")
+        self.git("commit", "-q", "--allow-empty", "-m", "next")
+        for app in PROVIDERS:
+            with self.subTest(app=app):
+                for name in marks.values():
+                    self.env.pop(name, None)
+                self.env[marks[app]] = "1"
+                self.assertIn("Not allowed: agents change main", self.call(["git", "update-ref", "refs/heads/main", "side"], None, None, None))
 
 
 class Slim(TaskCase):
