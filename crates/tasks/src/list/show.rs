@@ -44,7 +44,7 @@ pub fn show(repo: &Repo, args: &Args) -> Result<()> {
                 "{:>4} {:8} {failed} {}{}\n",
                 task.text("id"),
                 task.str("state"),
-                short(task.strs("words").first().copied().unwrap_or(""), 70),
+                short(Some(task.str("name")).filter(|name| !name.is_empty()).unwrap_or_else(|| task.strs("words").first().copied().unwrap_or("")), 70),
                 waiting_for(&book, task)?
             );
         }

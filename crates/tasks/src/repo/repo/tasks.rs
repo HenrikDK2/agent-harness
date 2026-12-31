@@ -80,7 +80,7 @@ pub fn unjudged_plan(book: &Value, task: &Value) -> Result<Option<i64>> {
 }
 
 /// The unfinished tasks that must come before this one: its parts, those the manager put before it, and the plan that added it.
-/// A repair of the way of working waits for its parts alone, as all other work meets its fault until it is done.
+/// A repair of the way of working waits for its parts and for what the manager put it behind, as all other work meets its fault until it is done.
 pub fn waits_for(book: &Value, task: &Value) -> Result<Vec<i64>> {
     unfinished(book, task, crate::real::proves(book, task)?)
 }
@@ -90,12 +90,31 @@ pub fn waits_for_real(book: &Value, task: &Value) -> Result<Vec<i64>> {
     unfinished(book, task, Vec::new())
 }
 
+/// These tasks and all that must be done before them.
+pub fn with_before(book: &Value, mut all: Vec<i64>) -> Result<Vec<i64>> {
+    let mut at = 0;
+    while at < all.len() {
+        for more in waits_for_real(book, find(book, all[at])?)? {
+            if !all.contains(&more) {
+                all.push(more);
+            }
+        }
+        at += 1;
+    }
+    Ok(all)
+}
+
 fn unfinished(book: &Value, task: &Value, proving: Vec<i64>) -> Result<Vec<i64>> {
     let fault = task.is("fault");
     let mut before: Vec<i64> = Vec::new();
     if !fault {
         before.extend(unjudged_plan(book, task)?);
+    }
+    // What the manager put a repair behind holds it too; what an older list left there does not.
+    if !fault || task.is("ordered") {
         before.extend(task.list("behind").iter().filter_map(Value::as_i64));
+    }
+    if !fault {
         before.extend(proving);
         before.extend(research_first(book, task)?);
         before.extend(crate::outline::waiting(book, task));

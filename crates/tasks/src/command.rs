@@ -24,8 +24,9 @@ use crate::repo::Repo;
 use crate::{add, builder, control, done, give_back, judge, open, problems, proof, real, repo, screen, setup, show, start, usage, wishes};
 
 pub const USAGE: &str = r#"agent task                                 what to do now. Always start here
-agent task add "WISH" ["WISH"...] --as KIND [--brief "MORE"] [--photo URL | --like PICTURE] [--proof "CMD"] [--before ID] [--steps] [--top] [--new] [--apart]   in the user's words; --like: only a picture that the user wants matched
+agent task add "WISH" ["WISH"...] --as KIND [--brief "MORE"] [--photo URL | --like PICTURE] [--proof "CMD"] [--before ID] [--steps] [--top] [--new] [--apart] [--name "SHORT"]   in the user's words; --like: only a picture that the user wants matched
 agent task as KIND ID... [--photo URL | --like PICTURE] [--flat] [--from STAGE] [--apart]  how it is worked on and judged. Without a kind: the list of them
+agent task name ID "2-5 WORDS" [ID "..."]   what each is about, as its thread is called
 agent task brief ID "GOAL, PARTS, NOW, GOOD, KEEP"   what the worker needs to do it in depth. The user's words stay as they are
 agent task start ID [--why "NEW APPROACH"] get a task and your own copy of the code
 agent task proof ID ["CMD"]                show how it is now. Run it after every change
@@ -270,6 +271,8 @@ pub struct Args {
     pub steps: bool,
     pub top: bool,
     pub new: bool,
+    /// `--name`
+    pub title: Option<String>,
     /// `--from`
     pub begin: Option<String>,
     pub why: Option<String>,
@@ -322,6 +325,7 @@ impl Args {
             "--steps" => self.steps = true,
             "--top" => self.top = true,
             "--new" => self.new = true,
+            "--name" => self.title = Some(value),
             "--from" => self.begin = Some(value),
             "--why" => self.why = Some(value),
             "command" => self.command = Some(value),
@@ -356,8 +360,9 @@ type Action = fn(&Repo, &Args) -> Result<()>;
 struct Command(&'static str, Action, &'static [&'static str], &'static [&'static str]);
 
 const COMMANDS: &[Command] = &[
-    Command("add", add::add, &["words+"], &["--as", "--like+", "--photo+", "--flat!", "--brief", "--proof", "--before", "--steps!", "--top!", "--new!", "--apart!"]),
-    Command("as", add::choose, &["kind?", "ids*"], &["--like+", "--photo+", "--flat!", "--from", "--apart!"]),
+    Command("add", add::add, &["words+"], &["--as", "--like+", "--photo+", "--flat!", "--brief", "--proof", "--before", "--steps!", "--top!", "--new!", "--name", "--apart!"]),
+    Command("as", add::choose, &["kind?", "ids*"], &["--like+", "--photo+", "--flat!", "--from", "--name", "--apart!"]),
+    Command("name", add::name, &["words+"], &[]),
     Command("brief", add::deepen, &["id", "words"], &[]),
     Command("start", start::start, &["id"], &["--why"]),
     Command("proof", proof::proof, &["id", "command?"], &["--here!"]),
@@ -379,7 +384,7 @@ const COMMANDS: &[Command] = &[
     Command("feel", real::feel, &["pictures+"], &[]),
     Command("build", builder::build, &[], &[]),
     Command("daily", builder::daily, &[], &[]),
-    Command("wait", builder::wait, &[], &[]),
+    Command("wait", builder::wait, &["id?"], &[]),
     Command("show", show::show, &["id?"], &[]),
     Command("help", screen::help, &[], &[]),
     Command("init", setup::init, &[], &["--shared!", "--main"]),
@@ -544,6 +549,10 @@ pub fn main(caller: &Caller, words: &[Vec<u8>]) -> i32 {
         let (args, action) = parse(&words)?;
         // The list is all that `show` needs, so it starts no git before it.
         let repo = if args.name == "show" { Repo::look(caller)? } else { Repo::open(caller)? };
+        // A trial in a worktree once set up the user's own checkout.
+        if args.name != "show" && !repo.known.get() && repo.in_added_worktree() {
+            return stop("Nothing is set up here: this project does not use agent task, and only a run in its own folder, not in a worktree, sets it up. Is it meant to? Ask the user. Report this and stop.");
+        }
         if repo.known.get() {
             problems::watch(caller);
         }

@@ -19,6 +19,11 @@ pattern!(RAN, r"\b(\d+ (passed|failed|tests?)|FAIL|FAILED|PASS)\b");
 pattern!(SPLIT, r"[\s;&|]+");
 pattern!(SCRIPTED, r"\b(make|just|npm|pnpm|yarn|bun)\b");
 pattern!(WARNING, "(?i)warning");
+// A line is about a place in the code when it begins with the file, as compilers and linters write, or gives a line in it.
+pattern!(PLACE, r#"(?i)^\s*(?:(?:error|warning)(?:\[\w+\])?:\s*)?(?:[\w.+@-]*/)*[\w.+@-]+\.\w+(?:[:\s(]|$)|\.\w+(?::|\(|"?,? line )\d"#);
+
+/// Nobody can tell that this is the work's fault: it is neither passed nor blamed, and the lead decides.
+pub const DOUBT: &str = "May not be yours: ";
 
 /// The problems main is known to have. One seen before other work landed still counts if none of that touched these files
 /// or the check: was it repaired since, then this change has the repair too.
@@ -360,7 +365,14 @@ pub fn check(repo: &Repo, task: &Value, files: &[String], cwd: &Path, base: &str
     if shown.is_empty() {
         shown = copies::tail(&text, 12);
     }
-    Ok(Some(format!("{shown}\nEverything: {}{put_back}{}", repo.home.join("logs").join(&log).display(), tell_made(repo, task)?)))
+    let everything = format!("\nEverything: {}{put_back}{}", repo.home.join("logs").join(&log).display(), tell_made(repo, task)?);
+    // A file that nobody changed, named in passing, as by the command of a tool that died, says nothing about whose fault it is.
+    let mut own = new.iter().filter(|line| !PASSED_ON.is_match(line)).peekable();
+    if own.peek().is_some() && own.all(|line| untouched(line) && !PLACE.is_match(line)) {
+        let shown: Vec<String> = new.iter().take(3).map(|line| repo::short(line, 160)).collect();
+        return Ok(Some(format!("{DOUBT}{}{everything}", shown.join("\n  "))));
+    }
+    Ok(Some(format!("{shown}{everything}")))
 }
 
 /// Where the list's folder holds all that main was last seen to fail with.
@@ -543,6 +555,18 @@ pub fn usual_seconds(repo: &Repo) -> Result<f64> {
     Ok(times.get(times.len() / 2).copied().unwrap_or(0.0))
 }
 
+fn ask_lead(repo: &Repo, task: &Value, text: &str) -> Result<()> {
+    let question = format!(
+        "{DOUBT}{text}\nDid the work cause this? Then tell it so: agent task tell {} \"DECISION\". If not, remove the cause first, then tell it to go on.",
+        task.id()
+    );
+    repo.change(|book| {
+        let said = repo::find(book, task.id())?.str("said").to_string();
+        copies::put_back(repo, book, task, "asking", None, json!({"about": null, "only": "", "put": 0, "finished": said, "question": question}))
+    })?;
+    stop(format!("{question}\nThe lead is asked. Your work is kept. Report and stop."))
+}
+
 /// This task is finished but cannot be checked. It waits for the repair, and nobody is blamed.
 fn needs_repair(repo: &Repo, task: &Value, fault: &str, text: String) -> Result<()> {
     if repo::repairing(&repo.read()?, task) {
@@ -553,6 +577,12 @@ fn needs_repair(repo: &Repo, task: &Value, fault: &str, text: String) -> Result<
 
 /// Always an `Err`: the task waits for the repair.
 pub fn wait_for_repair(repo: &Repo, task: &Value, fault: &str, text: &str) -> Result<()> {
+    let book = repo.read()?;
+    let repairs = book.list("tasks").iter().filter(|each| each.str("fault") == fault && !matches!(each.str("state"), "accepted" | "dropped")).map(|each| each.id()).collect();
+    // What a repair was put behind cannot wait for it, or each would wait for the other.
+    if fault == DOUBT || repo::with_before(&book, repairs)?.contains(&task.id()) {
+        return ask_lead(repo, task, text);
+    }
     let dropped = repo.change(|book| {
         let repair = book.list("tasks").iter().rev().find(|each| each.str("fault") == fault).filter(|each| each.str("state") == "dropped").map(|each| each.id());
         let Some(repair) = repair else { return Ok(false) };

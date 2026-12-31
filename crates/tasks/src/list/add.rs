@@ -4,12 +4,13 @@ use serde_json::{json, Value};
 
 use super::checks::keep_pictures;
 use super::real::{given, not_to_match, wants_real, WANT_PHOTO};
-use super::repo::{event, find, find_mut, first_in_line, new_task, now, research_first, short, waits_for, waits_for_real, words_from, Fields, Repo};
+use super::repo::{event, find, find_mut, first_in_line, new_task, now, repairing, research_first, short, waits_for, with_before, words_from, Fields, Repo};
 use super::setup::{init, protect};
 use super::workflows::{deeper, flow, kind, kinds, lacking, menu, thin};
 use super::{stop, Args, Result};
 use super::steps::either;
 use super::read::{finished, joined, tasks, same, holds};
+use super::titles;
 
 const MOST_BRIEF: usize = 5000;
 
@@ -20,8 +21,8 @@ pub fn add(repo: &Repo, args: &Args) -> Result<()> {
     if wishes.len() > 1 && wishes.iter().any(|words| !words.contains(' ')) {
         return stop("Put quotes around each wish: agent task add \"FIRST WISH\" \"SECOND WISH\"");
     }
-    if wishes.len() > 1 && (!proof.is_empty() || args.top) {
-        return stop("--proof and --top belong to one wish. Add that one by itself.");
+    if wishes.len() > 1 && (!proof.is_empty() || args.top || args.title.is_some()) {
+        return stop("--proof, --top and --name belong to one wish. Add that one by itself.");
     }
     let work = args.kind.as_deref().unwrap_or("");
     known_kind(work, "Say what kind of work it is, with --as KIND:")?;
@@ -54,6 +55,10 @@ pub fn add(repo: &Repo, args: &Args) -> Result<()> {
                 }
             }
         }
+        let name = match &args.title {
+            Some(name) => Some(named(book, name, None)?),
+            None => None,
+        };
         let parent = match before {
             Some(key) => Some(find(book, key)?.id()),
             None => None,
@@ -95,6 +100,9 @@ pub fn add(repo: &Repo, args: &Args) -> Result<()> {
                 return stop(format!(
                     "Nothing added: it names a picture to be matched, and `{kind}` has no outline stage. The same `agent task add` with --as art (a screen: --as screen). Only a tool, motion or another thing? The same with --apart"
                 ));
+            }
+            if let Some(name) = &name {
+                task["name"] = name.as_str().into();
             }
             if let Some(plan) = planning {
                 task["planned_by"] = plan.into();
@@ -225,6 +233,45 @@ fn ask_for_picture(book: &Value, task: &mut Value, said: &mut Vec<String>) -> Re
     Ok(())
 }
 
+/// A name as the lead gives it. No two open tasks have the same, or nobody could tell them apart.
+fn named(book: &Value, name: &str, id: Option<i64>) -> Result<String> {
+    let name = titles::plain(name);
+    let length = name.chars().count();
+    if length == 0 || length > titles::MOST_NAME {
+        return stop(format!("Nothing saved. A name has 1 to {} characters, not {length}: say what it is about in 2 to 5 words.", titles::MOST_NAME));
+    }
+    let taken = tasks(book).iter().find(|task| !finished(task) && Some(task.id()) != id && task.str("name").to_lowercase() == name.to_lowercase());
+    if let Some(other) = taken {
+        return stop(format!("Nothing saved. Task {} is called \"{name}\" too: say in the name what differs.", other.id()));
+    }
+    Ok(name)
+}
+
+/// What each task is about, for many at once. A thread at work on one is renamed.
+pub fn name(repo: &Repo, args: &Args) -> Result<()> {
+    if repo.worker_slot().is_some() {
+        return stop("Only the manager names tasks.");
+    }
+    if args.words.len() % 2 != 0 {
+        return stop("Each ID with its name: agent task name ID \"NAME\" ID \"NAME\"");
+    }
+    let jobs = repo.change(|book| {
+        let mut ids = Vec::new();
+        for pair in args.words.chunks(2) {
+            let id = find(book, &pair[0])?.id();
+            let name = named(book, &pair[1], Some(id))?;
+            find_mut(book, &pair[0])?["name"] = name.into();
+            ids.push(id);
+        }
+        Ok(titles::renamed(book, &ids))
+    })?;
+    if titles::listed(repo.caller) {
+        jobs.into_iter().for_each(titles::apart);
+    }
+    repo.caller.say("Named. Now run: agent task");
+    Ok(())
+}
+
 /// The manager decides how a task is worked on. Nothing starts without that.
 pub fn choose(repo: &Repo, args: &Args) -> Result<()> {
     let caller = repo.caller;
@@ -245,9 +292,16 @@ pub fn choose(repo: &Repo, args: &Args) -> Result<()> {
     if args.ids.is_empty() {
         return stop("Which task? agent task as KIND ID...");
     }
+    if args.title.is_some() && args.ids.len() > 1 {
+        return stop("--name belongs to one task: agent task name ID \"NAME\" ID \"NAME\"");
+    }
     let mut said = Vec::new();
     repo.change(|book| {
         let chosen = args.ids.iter().map(|key| Ok(find(book, key)?.id())).collect::<Result<Vec<_>>>()?;
+        if let Some(name) = &args.title {
+            let name = named(book, name, chosen.first().copied())?;
+            find_mut(book, &args.ids[0])?["name"] = name.into();
+        }
         for id in chosen {
             let mut task = find(book, id)?.clone();
             if !matches!(task.str("state"), "open" | "asking" | "held") {
@@ -413,29 +467,17 @@ pub fn after(repo: &Repo, args: &Args) -> Result<()> {
     if why == Some("") {
         return stop("Refused: each worker has its own copy, and the builder joins them. Give what it uses of the other, or the user's words.");
     }
-    let (id, others, waits, running) = repo.change(|book| {
+    let (id, others, waits, running, holds) = repo.change(|book| {
         let id = find(book, &args.id)?.id();
         if repo.worker_slot().is_some() && !planned(repo, book, find(book, id)?) {
             return stop("Only the manager orders the tasks.");
         }
         let others = args.after.iter().map(|each| Ok(find(book, each)?.id())).collect::<Result<Vec<_>>>()?;
-        if find(book, id)?.is("fault") && !others.is_empty() {
-            return stop(format!("Not done: task {id} repairs the way of working, so it comes before all other work and waits behind none."));
+        if with_before(book, others.clone())?.contains(&id) {
+            return stop(format!("Then task {id} would wait for itself."));
         }
-        let mut seen = others.clone();
-        let mut at = 0;
-        while at < seen.len() {
-            let each = seen[at];
-            at += 1;
-            if each == id {
-                return stop(format!("Then task {each} would wait for itself."));
-            }
-            for more in waits_for_real(book, find(book, each)?)? {
-                if !seen.contains(&more) {
-                    seen.push(more);
-                }
-            }
-        }
+        // A repair is offered first in any order, so only a wait holds it back.
+        let holds = why.is_some() || repairing(book, find(book, id)?) && !others.is_empty();
         // `behind` blocks, as it did in lists from before there was a reason. `order` does not.
         let task = find_mut(book, id)?;
         // The manager's order is all the order it has: `proves` adds none of its own.
@@ -447,17 +489,19 @@ pub fn after(repo: &Repo, args: &Args) -> Result<()> {
                 fields.shift_remove(key);
             }
         }
-        if let Some(why) = why {
+        if holds {
             task["behind"] = json!(others);
-            task["uses"] = why.into();
         } else if !others.is_empty() {
             task["order"] = json!(others);
         }
+        if let Some(why) = why {
+            task["uses"] = why.into();
+        }
         let task = find(book, id)?;
-        Ok((id, others, waiting_for(book, task)?, task.str("state") == "running"))
+        Ok((id, others, waiting_for(book, task)?, task.str("state") == "running", holds))
     })?;
     let mut said = format!("Task {id} {}", if waits.is_empty() { "waits for no other task.".into() } else { format!("starts{waits}.") });
-    if !others.is_empty() && why.is_none() {
+    if !others.is_empty() && !holds {
         said = format!(
             "Task {id} is offered after {}, and beside them as soon as a place is free: each worker has its own copy. Does it use something of theirs? Then it waits only with --needs \"WHAT\"",
             joined(&others)

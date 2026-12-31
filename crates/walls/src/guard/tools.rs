@@ -8,7 +8,7 @@ use super::{bytes, join, real};
 use crate::json::Value;
 use std::ffi::OsStr;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Why this tool call is refused, or nothing.
 pub(super) fn refuse(given: &Value) -> Option<Vec<u8>> {
@@ -25,11 +25,23 @@ pub(super) fn refuse(given: &Value) -> Option<Vec<u8>> {
             // Codex edits with this, outside any room.
             let patch = file("command")?;
             const HEADS: [&[u8]; 4] = [b"*** Add File: ", b"*** Update File: ", b"*** Delete File: ", b"*** Move to: "];
+            let mut last = PathBuf::new();
             for line in patch.split(|&c| c == b'\n') {
-                let Some(name) = HEADS.iter().find_map(|head| line.strip_prefix(*head)).filter(|name| !name.is_empty()) else { continue };
-                if let Some(why) = refuse_edit(&child(&folder, name), given)? {
+                let Some((head, name)) = HEADS.iter().find_map(|head| Some((*head, line.strip_prefix(*head)?))).filter(|(_, name)| !name.is_empty()) else { continue };
+                let file = child(&folder, name);
+                // Without its settings the project's walls are gone, so only the user takes them away.
+                let gone = match head {
+                    b"*** Delete File: " => Some(&file),
+                    b"*** Move to: " => Some(&last),
+                    _ => None,
+                };
+                if gone.is_some_and(|gone| settings_of_a_checkout(gone)) {
+                    return Some(b".agent.toml is the user's: it is not deleted or moved.".to_vec());
+                }
+                if let Some(why) = refuse_edit(&file, given)? {
                     return Some(why);
                 }
+                last = file;
             }
             None
         }
@@ -37,6 +49,12 @@ pub(super) fn refuse(given: &Value) -> Option<Vec<u8>> {
         b"NotebookEdit" => refuse_edit(&child(&folder, file("notebook_path")?), given)?,
         _ => None,
     }
+}
+
+/// Whether this is the `.agent.toml` of a checkout whose work goes through `agent task`.
+fn settings_of_a_checkout(file: &Path) -> bool {
+    let folder = real(&parent(file));
+    file.file_name() == Some(OsStr::new(".agent.toml")) && checkout_of(&folder, &real(&caches().join("agent-harness"))) == Some(folder)
 }
 
 /// Why this edit is refused. The outer nothing: it cannot be decided, and no other file of the same patch is looked at.

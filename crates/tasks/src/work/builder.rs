@@ -10,9 +10,11 @@ use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::Ordering;
 
 use super::checks::{self, TIMED_OUT};
 use super::repo::{self, Fields, Repo, CONFIG, DAY};
+use super::start::after_verdict;
 use super::{copies, landing, results, signal_fd, stop, stopped, workflows, Args, Caller, Error, Result};
 
 /// The tasks in the queue, those that came first in front. None while the user wants all to stand still.
@@ -81,7 +83,9 @@ pub fn hand_in(repo: &Repo, task: &mut Value, path: &Path, message: &str, left: 
         }
         let rules: BTreeSet<String> = checks::checking_files(repo, &files)?.into_iter().collect();
         more = json!({"see": format!("git diff {}...{branch}", repo.main), "after": shown, "message": message, "empty": false,
-                      "saw": landing::blobs(caller, path, &seen)?, "check_changed": rules});
+                      "saw": landing::blobs(caller, path, &seen)?, "check_changed": rules,
+                      // Where it was handed in from, to see later whether the worker went on there.
+                      "copy": [task.text("slot"), tip, super::claim::last_try(task)["at"]]});
     }
     let mut fields = json!({"finished": message, "left": &left[..left.len().min(20)], "queued": repo::now(), "sent_back": ""});
     if let (Some(fields), Some(more)) = (fields.as_object_mut(), more.as_object()) {
@@ -378,21 +382,29 @@ fn holder(file: &Path) -> Option<i32> {
     })
 }
 
+/// Readable once the list was replaced. Set up before the first look, so that nothing is missed.
+pub(super) fn list_watch(repo: &Repo) -> Result<File> {
+    let watch = unsafe { libc::inotify_init1(libc::IN_CLOEXEC | libc::IN_NONBLOCK) };
+    if watch < 0 {
+        return Err(io::Error::last_os_error().into());
+    }
+    let events = unsafe { File::from_raw_fd(watch) };
+    crate::sys::check(unsafe { libc::inotify_add_watch(watch, crate::sys::path(&repo.home).as_ptr(), libc::IN_MOVED_TO) })?;
+    Ok(events)
+}
+
 /// `agent task wait`. For a manager with nobody at work: ends when the builder has something for it, or when another
-/// one is manager.
-pub fn wait(repo: &Repo, _args: &Args) -> Result<()> {
+/// one is manager. With an id, for the worker that handed in a stage.
+pub fn wait(repo: &Repo, args: &Args) -> Result<()> {
+    if !args.id.is_empty() {
+        return after_verdict(repo, args);
+    }
     let others = || -> Result<(Value, Vec<(i64, String)>)> {
         let book = repo.read()?;
         let rest = book.list("tasks").iter().filter(|task| !matches!(task.str("state"), "queued" | "building"));
         Ok((book["manager"].clone(), rest.map(|task| (task.id(), task.str("state").to_string())).collect()))
     };
-    // Told when the list is replaced. Watched before the first look, so that nothing is missed.
-    let watch = unsafe { libc::inotify_init1(libc::IN_CLOEXEC | libc::IN_NONBLOCK) };
-    if watch < 0 {
-        return Err(io::Error::last_os_error().into());
-    }
-    let mut events = unsafe { File::from_raw_fd(watch) };
-    crate::sys::check(unsafe { libc::inotify_add_watch(watch, crate::sys::path(&repo.home).as_ptr(), libc::IN_MOVED_TO) })?;
+    let mut events = list_watch(repo)?;
     let (manager, before) = others()?;
     let lock = repo.home.join("builder.lock");
     let mut now = others()?;
@@ -400,10 +412,14 @@ pub fn wait(repo: &Repo, _args: &Args) -> Result<()> {
         start_builder(repo)?;
         // Its end wakes this too. One that was just started may not hold the lock yet.
         let builder = holder(&lock).and_then(checks::pidfd);
-        let mut waits = vec![events.as_raw_fd(), signal_fd()];
+        let asker = agent_walls::room::ASKER.load(Ordering::Relaxed);
+        let mut waits = vec![asker, events.as_raw_fd(), signal_fd()];
         waits.extend(builder.as_ref().map(|builder| builder.as_raw_fd()));
-        checks::poll(&waits, if builder.is_some() { 60_000 } else { 2_000 });
+        let ready = checks::poll(&waits, if builder.is_some() { 60_000 } else { 2_000 });
         stopped()?;
+        if ready[0] {
+            return Ok(()); // Nobody is there to be told: behind a daemon, only this process can know.
+        }
         let mut part = [0; 4096];
         while matches!(events.read(&mut part), Ok(1..)) {}
         now = others()?;

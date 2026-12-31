@@ -4,6 +4,8 @@ import json
 import os
 from pathlib import Path
 import re
+import select
+import signal
 import subprocess
 import tempfile
 import time
@@ -84,6 +86,16 @@ class TaskCase(unittest.TestCase):
             file.write_text(json.dumps(book))
         return book
 
+    def kill(self, pid, number):
+        """Sends the signal and returns once the process is gone, not yet reaped or else. Its folder in /proc can go between
+        two looks, so it is not looked at."""
+        pidfd = os.pidfd_open(pid)
+        try:
+            signal.pidfd_send_signal(pidfd, number)
+            self.assertTrue(select.select([pidfd], [], [], 60)[0], "took too long")
+        finally:
+            os.close(pidfd)
+
     def until(self, true):
         end = time.time() + 60
         while not true():
@@ -105,6 +117,14 @@ class TaskCase(unittest.TestCase):
     def begin(self, key=1, who="w1", *more):
         self.task("start", str(key), *more, who=who)
         return self.env_cache() / str(self.one(key)["slot"])
+
+    def views(self, key=1):
+        """What a proof adds for each picture to be matched, asked for from the outline on. No single quotes, so it fits in them."""
+        command = ""
+        for number, picture in enumerate(self.one(key).get("reference", []), 1):
+            command += "".join(f'; (printf "\\211PNG\\r\\n\\032\\n0000IHDR{number}{name}"; cat a.txt; printf IEND) > {name}{number}.png' for name in ("beside", "over"))
+            command += f'; echo "compare: {picture} | beside{number}.png | over{number}.png"'
+        return command
 
     def env_cache(self):
         return next(each for each in (Path(self.env["XDG_CACHE_HOME"]) / "agent-harness").iterdir() if each.is_dir())

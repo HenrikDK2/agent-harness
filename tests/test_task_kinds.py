@@ -24,10 +24,7 @@ class Kinds(TaskCase):
     def draw_on(self, key, text, who="w1"):
         slot = self.env_cache() / str(self.one(key)["slot"])
         self.write("a.txt", text, slot)
-        proof = "cp a.txt shot.png; echo shot.png"
-        for number, picture in enumerate(self.one(key).get("reference", []), 1):  # From the outline on, each view is compared.
-            proof += "".join(f"; (printf '\\211PNG\\r\\n\\032\\n0000IHDR{number}{name}'; cat a.txt; printf IEND) > {name}{number}.png" for name in ("beside", "over"))
-            proof += f"; echo 'compare: {picture} | beside{number}.png | over{number}.png'"
+        proof = "cp a.txt shot.png; echo shot.png" + self.views(key)
         self.task("proof", str(key), proof, cwd=slot, who=who)
         return self.task("done", str(key), "Draw it", cwd=slot, who=who)
 
