@@ -32,6 +32,7 @@ pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result
         steps.push(paused.clone());
     }
     steps.extend(crate::wrap::step(book));
+    steps.extend(crate::copies::disk::said(repo));
     let news = summary(repo, book)?;
     let (unknown, bare, stuck, starting, more) = what_can_begin(repo, book)?;
     let judged_before = printed::has(repo.caller, book, "judging");

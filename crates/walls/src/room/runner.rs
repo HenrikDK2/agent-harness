@@ -2,6 +2,7 @@
 
 use crate::client::{self};
 use crate::sys;
+use agent_base::tmp;
 use std::ffi::{CString, OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -68,6 +69,18 @@ fn shell() -> (OsString, OsString) {
     ("bash".into(), "bash".into())
 }
 
+/// A worker's temporary files go into a folder of its copy, which is emptied with its task. All else of this project,
+/// such as a lead's or a judge's, goes into one whose old entries are removed.
+fn own_temporary(slots: &Path) {
+    let here = std::env::current_dir().unwrap_or_default();
+    let name = here.strip_prefix(slots).ok().and_then(|below| below.components().next()).map(|first| first.as_os_str().to_string_lossy().into_owned());
+    let copy = name.map(|name| name.strip_prefix("scratch-").map(String::from).unwrap_or(name)).filter(|name| !name.is_empty() && name.bytes().all(|c| c.is_ascii_digit()));
+    let folder = tmp::of(slots, copy.as_deref().unwrap_or("other"));
+    if tmp::make(&folder) {
+        std::env::set_var("TMPDIR", folder);
+    }
+}
+
 /// The process between `run` and the shell. It dies with `run`, and all below it with itself.
 fn keep(asked: &Asked, outside: i32, walls: bool, covered: bool, screen: &Screen, door: &OsStr, slots: &Path, mut leaves: io::PipeWriter) -> ! {
     unsafe {
@@ -98,6 +111,7 @@ fn keep(asked: &Asked, outside: i32, walls: bool, covered: bool, screen: &Screen
     paths.push(own_caches().join("agent-harness"));
     std::env::set_var("AGENT_ROOM", door);
     std::env::set_var("AGENT_ROOM_PATHS", paths);
+    own_temporary(slots);
     // The names that the app's shell has (file 3), then the command, then the folder where it ended. That goes through a
     // pipe of this process, so that nothing the command leaves running holds the app's end of it (file 4).
     let script = "[ -n \"$BASH_VERSION\" ] && shopt -s expand_aliases; . /dev/fd/3 2>/dev/null; exec 3<&-; eval \"set --; $1\" 4>&-\n\

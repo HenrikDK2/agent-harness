@@ -170,6 +170,10 @@ pub fn apart(repo: &Repo, first: bool, code: Option<&Path>, words: &[OsString], 
     all.extend_from_slice(words);
     let mut command = caller.command(&all[0]);
     command.args(&all[1..]).current_dir(folder).stdin(Stdio::null()).stdout(out.try_clone()?).stderr(out);
+    // It goes on after the task, whose temporary folder is then emptied.
+    if Path::new(caller.var("TMPDIR")).starts_with(agent_base::tmp::folder()) {
+        command.env_remove("TMPDIR");
+    }
     if first {
         command.env("AGENT_BUILDER", "1"); // So that the project's own line for builds can let this one go first.
     }

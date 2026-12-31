@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use crate::repo::{decode, git, git_file, git_fine, names, now, path as named, text, Fields, Repo};
 use crate::{Caller, Error, Result};
 use super::*;
+use super::disk;
 
 /// What a killed command left in a copy: git's lock, and live files that belong to the main checkout.
 pub fn tidy(caller: &Caller, path: &Path) -> Result<()> {
@@ -75,8 +76,9 @@ pub fn prepare(repo: &Repo, path: &Path, revision: &str, keep: bool) -> Result<(
             let force: &[&str] = if keep { &[] } else { &["--force"] };
             git(caller, &[&["checkout", "-q"], force, &["--detach", revision]].concat(), path)?;
             fresh_submodules(repo, path, false)?;
-            let limit = repo.config().cache_gb as f64 * 1e9;
-            trim(caller, path, limit)
+            // The limit is kept apart, so that a copy is handed out without a walk over it.
+            disk::look(caller);
+            Ok(())
         })();
         match cleaned {
             Err(Error::Stop(_)) => set_aside(caller, path)?,
@@ -91,48 +93,6 @@ pub fn prepare(repo: &Repo, path: &Path, revision: &str, keep: bool) -> Result<(
     git(caller, &["worktree", "prune"], &repo.home)?;
     git(caller, &["worktree", "add", "-q", "--force", "--detach", &text(path), revision], &repo.home)?;
     fresh_submodules(repo, path, false)
-}
-
-/// Old builds and test output, the largest first, until the rest fits. Else every copy grows until the disk is full.
-fn trim(caller: &Caller, path: &Path, limit: f64) -> Result<()> {
-    let mut sizes: Vec<(u64, String)> = ignored(caller, path)?
-        .into_iter()
-        .filter(|name| !path.join(named(name)).join(".git").exists())
-        .map(|name| (size(&path.join(named(name.trim_end_matches('/')))), name))
-        .collect();
-    sizes.sort_by(|a, b| b.cmp(a));
-    let mut total: u64 = sizes.iter().map(|(each, _)| each).sum();
-    for (each, name) in sizes {
-        if total as f64 <= limit {
-            return Ok(());
-        }
-        remove(&path.join(named(name.trim_end_matches('/'))));
-        total -= each;
-    }
-    Ok(())
-}
-
-/// What it takes on the disk.
-fn size(file: &Path) -> u64 {
-    fn inside(folder: &Path) -> u64 {
-        let Ok(entries) = fs::read_dir(folder) else { return 0 };
-        entries
-            .flatten()
-            .map(|entry| {
-                let each = entry.path();
-                match fs::symlink_metadata(&each) {
-                    Ok(about) if about.is_dir() => inside(&each),
-                    // A link to a folder counts as a folder, and is not entered.
-                    Ok(about) if !(about.is_symlink() && each.is_dir()) => about.blocks() * 512,
-                    _ => 0,
-                }
-            })
-            .sum()
-    }
-    match fs::symlink_metadata(file) {
-        Ok(about) if !about.is_symlink() => about.blocks() * 512 + if about.is_dir() { inside(file) } else { 0 },
-        _ => 0,
-    }
 }
 
 /// A folder with all inside, or one file or link. What cannot be removed stays.
