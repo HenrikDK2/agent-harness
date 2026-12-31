@@ -12,6 +12,7 @@ use std::io::{Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
+mod beside;
 mod left_out;
 mod models;
 mod project;
@@ -19,6 +20,7 @@ mod scout;
 mod shell;
 mod tools;
 
+pub use beside::{folder as kept_folder, MARK as KEPT_MARK};
 pub use project::real;
 use project::{caches, parent, paused, project_of, sha1};
 use shell::raw_reader;
@@ -306,6 +308,9 @@ fn judge(raw: &[u8]) -> Option<i32> {
         if let Some(why) = refuse(&given) {
             return Some(deny(app, &why));
         }
+    }
+    if let Some(why) = beside::refuse(&given, &projects, &cwd) {
+        return Some(deny(app, &why));
     }
     if let Some(verdict) = models::judge(&given, app) {
         return Some(swap(&given, app, verdict));

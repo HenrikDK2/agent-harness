@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 mod script;
 
-pub use script::{bare, commands, Word};
+pub use script::{bare, commands, commands_and_outputs, Word};
 
 /// What kind of fault it is, named in the refusal.
 pub type Fault = &'static str;
