@@ -1,5 +1,6 @@
 //! What a task's next worker runs on: each real failure is a step up, to effort high, then xhigh, then stronger models.
-//! A judge's no that says the work came nearer is none, unless it is the fourth in a row.
+//! A judge's no that says the work came nearer is none, unless its worst fault came back. And when a task gets no further
+//! try: at the judge's third no since something passed, or where workers gave up and nothing stronger is left.
 
 use serde_json::{json, Value};
 use std::fs;
@@ -14,8 +15,8 @@ use agent_base::provider::Provider;
 pub(crate) const STRONGER: usize = 3;
 /// However the models are chosen, this many failures are the end.
 const MOST: usize = 8;
-/// This many times in a row "nearer" climbs one step all the same.
-const NEARER: usize = 4;
+/// After this many noes of the judge, nearer or not, with nothing passed since, a task gets no further try as it is.
+const NOES: usize = 3;
 
 /// The effort that is asked for at this step.
 fn told(level: usize) -> &'static str {
@@ -58,16 +59,27 @@ pub(crate) struct Step {
     pub nearer: bool,
 }
 
+fn judged(each: &Value) -> bool {
+    each.str("failed").starts_with("the judge said")
+}
+
+/// Whether the judge has said no too often since `since`, when the user last spoke or a part it waited for was done. A
+/// stage that passed, and work that was accepted and came back, start the count anew.
+pub(crate) fn refused_out(task: &Value, since: f64) -> bool {
+    let tries = task.list("tries").iter().rev();
+    let now = tries.take_while(|each| !each.str("ended").starts_with("All before ") && !each.is("back"));
+    now.filter(|each| judged(each) && each.num("at") > since).count() >= NOES
+}
+
 /// `climbed` holds what a tool task takes over from the tool made before it.
 pub(crate) fn step(task: &Value) -> Step {
     let mut step = Step::default();
     let climbed = task.list("climbed");
-    let (mut row, mut climbs, mut asked) = (0, 0, false);
+    let (mut climbs, mut asked) = (0, false);
     for (at, each) in climbed.iter().chain(task.list("tries").iter().filter(|each| real(each))).enumerate() {
         let model = each.str("model");
         step.failed += usize::from(at >= climbed.len());
-        row = if each.is("closer") { row + 1 } else { 0 };
-        step.nearer = row % NEARER != 0;
+        step.nearer = each.is("closer") && !each.is("again");
         if step.nearer {
             (step.end, asked) = (false, false);
             if !model.is_empty() {
@@ -78,8 +90,8 @@ pub(crate) fn step(task: &Value) -> Step {
         climbs += 1;
         // Where the model is not known, nobody can tell that none is stronger: every fourth failure stops the task.
         let blind = model.is_empty() && climbs % 4 == 0;
-        // Getting nearer never stops a task.
-        step.end = row == 0 && (climbs >= MOST || blind || asked && !model.is_empty() && model == step.model);
+        // The judge's noes end it by their own count.
+        step.end = !judged(each) && (climbs >= MOST || blind || asked && !model.is_empty() && model == step.model);
         // Unknown: what the manager was told.
         let effort = match each.str("effort") {
             "" => told(step.level),

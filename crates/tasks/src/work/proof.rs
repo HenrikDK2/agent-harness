@@ -167,6 +167,10 @@ pub fn proof(repo: &Repo, args: &Args) -> Result<()> {
         let mut open = shown.strs("pictures");
         open.extend(task.strs("reference"));
         caller.say(format!("Open: {}", open.join(" ")));
+        let now = find(&repo.read()?, &args.id)?.clone();
+        if running && first && crate::workflows::pictured(&now) {
+            caller.say(format!("{} {}.\n{}", super::brief::LOOK_ORDER, crate::workflows::ORDER, super::brief::SPEED_LAST));
+        }
     }
     // Not of how it was before the work.
     if let Some(said) = crate::layout::beneath(repo, &task, &shown).filter(|_| running && (!first || late)) {

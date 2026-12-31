@@ -154,6 +154,18 @@ fn take(repo: &Repo, args: &Args, kept: &mut bool) -> Result<()> {
     if message.is_empty() {
         return stop("Say what changed.");
     }
+    let news = super::judge::news(&message);
+    let silent: Vec<String> = super::judge::came_back(task)
+        .into_iter()
+        .filter(|number| !news.iter().any(|line| line.split_once(':').is_some_and(|(head, what)| head.trim_start_matches(|c: char| !c.is_ascii_digit()).trim() == number.to_string() && what.split_whitespace().count() >= 3)))
+        .map(|number| format!("\"New {number}: what is different now\""))
+        .collect();
+    if !resumed && !silent.is_empty() {
+        return stop(format!(
+            "Named twice in a row, so say in `done` for each, on a line of its own: {}. Only other settings of the same way? Take a wholly different one, or `stuck` \"TOOL MISSING: ...\".",
+            silent.join(", ")
+        ));
+    }
     if task.str("state") == "judging" && !args.text().is_empty() {
         return reword(repo, args, &message);
     }

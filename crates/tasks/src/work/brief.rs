@@ -10,7 +10,8 @@ use super::landing::unnamed;
 use super::real::{matched, shown as pictures_of};
 use super::repo::{beside, failures, follow, git, git_file, git_in, names, quote, short, Fields, Repo, PAGE};
 use super::repo::{path as named, text};
-use super::judge::{later, place, to_fix};
+use super::judge::{came_back, carried, later, part_now, place, to_fix};
+use super::workflows::{by_look, of_stage, pictured, ORDER};
 use super::workflows::{always, flow, moves, names as names_of, research};
 use super::wishes::{for_task, unsorted};
 use super::{Caller, Error, Result};
@@ -18,6 +19,11 @@ use super::claim::{last_try, last};
 
 const WAITING: &str = "Long command? Wait in the call (10 min); background it only if longer or you have other work.";
 const QUIET: &str = "Commands only, no status notes or closing thoughts; forced to speak, `Working.` Blockers go into `stuck` or `ask`, the report (untested and unsure too) into `done`; then one short line at most.";
+pub(crate) const LOOK_ORDER: &str = "Judged by its look, so work from large to small:";
+/// What is judged by its look is not measured while the look is wrong.
+pub(crate) const SPEED_LAST: &str = "Measure speed and memory only once the look passed; before, one quick check that nothing is wildly slower. Under 5 % against main never counts.";
+/// What a brief need not repeat.
+pub(crate) const TOLD_ALL: [&str; 5] = [WAITING, QUIET, SCOUT, SPEED_LAST, LOOK_ORDER];
 /// Looking around is most of a worker's calls, and a small model does it for a twentieth of the price. T3 Code tells every
 /// worker to use no helpers unless its task says so.
 const SCOUT: &str = "Find out (code, online) or read several files: by one `scout`, all questions at once.";
@@ -34,7 +40,7 @@ pub fn brief(repo: &Repo, book: &Value, task: &Value) -> Result<String> {
     lines.extend(task.strs("words").iter().map(|words| format!("  {}", words.replace('\n', "\n  "))));
     if task.is("brief") {
         lines.push("What the manager found out. It says how far this goes; the user's words count above it. Not so somewhere? Do what is right, and say it in `done`:".into());
-        lines.push(format!("  {}", task.str("brief").replace('\n', "\n  ")));
+        lines.push(format!("  {}", of_stage(task).replace('\n', "\n  ")));
     }
     lines.extend(wishes(book, task));
     if path.join(PAGE).is_file() {
@@ -93,13 +99,22 @@ pub fn brief(repo: &Repo, book: &Value, task: &Value) -> Result<String> {
     }
     if staged {
         let stage = &how.stages.get(task.int("stage") as usize).ok_or_else(|| Error::Fault(format!("Task {id} is at a stage that its kind does not have")))?.0;
-        lines.push("It is made in stages, from large to small:".into());
-        lines.extend(how.stages.iter().map(|(name, what)| format!("  {name}: {what}")));
+        let names: Vec<&str> = how.stages.iter().map(|(name, _)| name.as_str()).collect();
+        lines.push(format!("It is made in stages, from large to small: {}.", names.join(", ")));
         lines.push(format!(
             "  NOW: {}. Leave later stages alone: they would be made on something that still changes. Hand in as soon as this stage is right; \
              the judge says what comes next, and sends back more than this stage.",
             stage.to_uppercase()
         ));
+        lines.push(format!("  {}", how.stages[task.int("stage") as usize].1));
+        lines.extend(part_now(task).map(|part| format!("  {part}")));
+        lines.extend(carried(task).iter().map(|each| format!("  Named before for this stage, repair it: {each}")));
+        // The numbers of the ways that were tried, so that none is timed again.
+        if stage == "tool" && tries > 1 && task.is("message") {
+            let kept = task.list("report").iter().filter_map(|each| Some((each[0].as_str()?, each[1].as_str()?)));
+            let last = kept.fold(task.str("message").to_string(), |said, (name, kept)| said.replace(name, kept));
+            lines.push(format!("The last report: {}", short(&last, 900)));
+        }
         if task.is("named") {
             lines.push(format!("The judge passed the last stage and named: {}", task.str("named")));
         }
@@ -173,6 +188,21 @@ pub fn brief(repo: &Repo, book: &Value, task: &Value) -> Result<String> {
         lines.push(if staged { "The judge named what is most wrong now. Fix these, the first one first, and nothing smaller:" } else { "The judge listed these. Fix every one:" }.into());
         let listed = crate::faults::listed(task); // By its fault's number, which its commit repeats.
         lines.extend(issues.iter().enumerate().map(|(number, issue)| if listed { format!("  {issue}") } else { format!("  {}. {issue}", number + 1) }));
+    }
+    let back = came_back(task);
+    if !back.is_empty() {
+        let new: Vec<String> = back.iter().map(|number| format!("\"New {number}: ...\"")).collect();
+        lines.push(format!(
+            "Named twice in a row: {}. Not with other settings of the same way: a wholly different method, or `stuck` \"TOOL MISSING: ...\". `done` wants a line each on what is different: {}.",
+            back.iter().map(usize::to_string).collect::<Vec<_>>().join(", "),
+            new.join(", ")
+        ));
+    }
+    if pictured(task) {
+        lines.push(format!("{LOOK_ORDER} {ORDER}."));
+    }
+    if by_look(task) {
+        lines.push(SPEED_LAST.into());
     }
     let copy = path.join(".git").exists();
     let merging = copy && git_file(caller, &path, "MERGE_HEAD")?.exists();

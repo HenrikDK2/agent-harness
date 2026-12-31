@@ -42,6 +42,8 @@ pub fn add(repo: &Repo, args: &Args) -> Result<()> {
     if work == "refactor" {
         return crate::refactor::begin(repo, args);
     }
+    short_brief(repo, &repo.read()?, work, &detail, "Nothing added.")?;
+    staged_brief(repo, work, &detail, "Nothing added.")?;
     let mut inside = false;
     if !args.apart {
         let texts: Vec<&str> = wishes.iter().map(String::as_str).chain([detail.as_str()]).collect();
@@ -204,6 +206,74 @@ fn in_depth(repo: &Repo, kind: &str, words: &str) -> Result<String> {
     Ok(words)
 }
 
+/// About what a brief needs for the user's words, what is special here, and how one sees that it is right.
+const PLAIN_BRIEF: usize = 1200;
+/// What every worker is told anyway, besides the project's rules.
+const TOLD: [&str; 2] = ["Test only what you changed, quick builds; nothing that keeps others from building.", "A document asks for the Editor, a window or a live connection? Leave that out."];
+
+/// The words of a sentence that carry it, without the plural.
+fn carrying(sentence: &str) -> std::collections::HashSet<String> {
+    let words = sentence.split(|c: char| !c.is_alphanumeric()).filter(|word| word.chars().count() >= 4);
+    words.map(|word| word.to_lowercase().trim_end_matches('s').to_string()).collect()
+}
+
+fn sentences(text: &str) -> impl Iterator<Item = &str> {
+    text.lines().flat_map(|line| line.split_inclusive(". ")).map(str::trim).filter(|each| !each.is_empty())
+}
+
+/// The sentences of a brief that only say again what a rule says: two of three of their words stand in one rule sentence.
+fn said_already<'a>(brief: &'a str, rules: &str) -> Vec<&'a str> {
+    let rules: Vec<_> = sentences(rules).map(carrying).collect();
+    let repeats = |sentence: &str| {
+        // The name of the brief's part is no word of the sentence.
+        let said = sentence.split_once(": ").filter(|(name, _)| !name.contains(' ')).map_or(sentence, |(_, said)| said);
+        let words = carrying(said);
+        words.len() >= 4 && rules.iter().any(|rule| words.intersection(rule).count() * 3 >= words.len() * 2)
+    };
+    sentences(brief).filter(|each| repeats(each)).collect()
+}
+
+/// A brief that repeats what the worker is told anyway, or is long, is refused once.
+fn short_brief(repo: &Repo, book: &Value, kind: &str, brief: &str, nothing: &str) -> Result<()> {
+    if brief.is_empty() {
+        return Ok(());
+    }
+    let root = repo.checkout().unwrap_or_else(|| repo.here.clone());
+    let mut rules: Vec<String> = ["AGENTS.md", "CLAUDE.md", crate::repo::PAGE].iter().filter_map(|name| std::fs::read_to_string(root.join(name)).ok()).collect();
+    rules.extend(book.strs("always").into_iter().map(String::from));
+    rules.extend(crate::brief::TOLD_ALL.iter().chain(&TOLD).map(|text| text.to_string()));
+    rules.extend(crate::workflows::always(kind).into_iter().map(String::from));
+    let again = said_already(brief, &rules.join("\n"));
+    let length = brief.chars().count();
+    if again.is_empty() && length <= PLAIN_BRIEF || !crate::people::once(repo, &format!("short\n{brief}"))? {
+        return Ok(());
+    }
+    if again.is_empty() {
+        return stop(format!("{nothing} The brief has {length} characters, about {PLAIN_BRIEF} do: the user's words, what is special here, how one sees it is right. All needed? The same again."));
+    }
+    let shorter = again.iter().fold(brief.to_string(), |text, each| text.replacen(each, "", 1));
+    let shorter: Vec<&str> = shorter.lines().map(str::trim_end).filter(|line| !line.is_empty()).collect();
+    let shorter = shorter.join("\n");
+    let named: Vec<String> = again.iter().take(3).map(|each| format!("  - {}", crate::repo::short(each, 90))).collect();
+    let more = if again.len() > 3 { format!("\n  and {} more", again.len() - 3) } else { String::new() };
+    let form = if shorter.chars().count() <= 900 { format!("\nWithout them:\n{shorter}") } else { String::new() };
+    stop(format!("{nothing} The worker gets the rules anyway, so leave out:\n{}{more}{form}\nMeant as more than the rule? The same again.", named.join("\n")))
+}
+
+/// A brief that asks for what belongs to a later stage without naming it is refused once: the first worker would get it all.
+fn staged_brief(repo: &Repo, kind: &str, brief: &str, nothing: &str) -> Result<()> {
+    let Some(found) = crate::workflows::later_thing(brief, kind) else { return Ok(()) };
+    if !crate::people::once(repo, &format!("stages {kind}\n{brief}"))? {
+        return Ok(());
+    }
+    let stages: Vec<&str> = kinds().iter().find(|(name, _)| name == kind).map_or(Vec::new(), |(_, flow)| flow.stages.iter().map(|(name, _)| name.as_str()).collect());
+    stop(format!(
+        "{nothing} \"{found}\" is for a later stage: put such things on lines of their own that begin with the stage ({}), as `{}: ...`. All of it for now? The same again.",
+        stages.join(", "),
+        stages.last().unwrap_or(&"")
+    ))
+}
+
 /// Its plan's worker may still set right a task it added: else the plan goes back to repair what one command repairs.
 pub(crate) fn planned(repo: &Repo, book: &Value, task: &Value) -> bool {
     let slot = repo.worker_slot();
@@ -217,6 +287,12 @@ pub fn deepen(repo: &Repo, args: &Args) -> Result<()> {
     let book = repo.read()?;
     let task = find(&book, &args.id)?;
     let words = in_depth(repo, &kind(task), args.text())?;
+    if !finished(task) {
+        short_brief(repo, &book, &kind(task), &words, "Nothing saved.")?;
+    }
+    if task.int("stage") == 0 && !finished(task) {
+        staged_brief(repo, &kind(task), &words, "Nothing saved.")?;
+    }
     if !task.is("apart") && !task.is("inside") && !finished(task) {
         let texts: Vec<&str> = task.strs("words").into_iter().chain([words.as_str()]).collect();
         inside = seen_again(repo, &kind(task), &texts, "Nothing saved.")?;
@@ -251,19 +327,26 @@ pub fn deepen(repo: &Repo, args: &Args) -> Result<()> {
 
 /// Without a picture nobody can tell whether it is right. The wish is kept, and the user says what it should look like, once.
 fn ask_for_picture(book: &Value, task: &mut Value, said: &mut Vec<String>) -> Result<()> {
-    if flow(task).needs != "picture" || task.is("reference") || task.is("asked_picture") {
+    if task.is("reference") || task.is("asked_picture") {
+        return Ok(());
+    }
+    if flow(task).needs != "picture" {
+        ask_for_use(task, said);
         return Ok(());
     }
     let real = wants_real(book, task);
     task["state"] = "asking".into();
     task["asked_picture"] = true.into();
     task["only"] = "".into();
-    task["question"] = if real {
+    let mut question = if real {
         format!("What should it look like? {WANT_PHOTO}")
     } else {
-        "What should it look like? Is there a picture that the user wants matched? agent task as KIND ID --like PATH. None? Work it out from all that the user wrote and what stands beside it, and say it in detail.".into()
+        "What should it look like? Is there a picture that the user wants matched? agent task as KIND ID --like PATH. None? Work it out from all that the user wrote and what stands beside it, and say it in detail.".to_string()
+    };
+    if !says_use(task) {
+        question.push_str(" Who uses it, and for what? Their words do not say: show them ONE sketch or ask them.");
     }
-    .into();
+    task["question"] = question.into();
     said.push(format!(
         "Task {id} has no picture to match, so it waits for you. Find one that fits: agent task as {} {id} {}",
         kind(task),
@@ -271,6 +354,25 @@ fn ask_for_picture(book: &Value, task: &mut Value, said: &mut Vec<String>) -> Re
         id = task.text("id")
     ));
     Ok(())
+}
+
+/// Whether the user's words already say who uses it, or for what.
+fn says_use(task: &Value) -> bool {
+    let said = regex::Regex::new(r"(?i)\b(?:users?|players?|visitors?|customers?|for (?:me|us|my|our|people|the team)|so (?:that )?(?:I|we|they|people|you) (?:can|see)|I (?:use|need|want to)|we (?:use|need|want to))\b").expect("a fixed pattern");
+    task.strs("words").iter().any(|words| said.is_match(words))
+}
+
+/// A new screen with nothing to match is a matter of taste: before anyone builds it, one sketch or one question.
+fn ask_for_use(task: &mut Value, said: &mut Vec<String>) {
+    let new = kind(task) == "screen" && !task.is("tries") && task.strs("words").iter().any(|words| crate::people::seen_in(words));
+    if !new || says_use(task) {
+        return;
+    }
+    task["state"] = "asking".into();
+    task["asked_picture"] = true.into();
+    task["only"] = "".into();
+    task["question"] = "Who uses it, and for what? Their words do not say. Show them ONE sketch or ask them that (--only wish), then pass on the answer.".into();
+    said.push(format!("Task {} waits for you: who uses it, and for what? One sketch or one question to the user, then: agent task tell {0} \"ANSWER\"", task.id()));
 }
 
 /// A name as the lead gives it. No two open tasks have the same, or nobody could tell them apart.
@@ -384,7 +486,7 @@ pub fn choose(repo: &Repo, args: &Args) -> Result<()> {
                 let first = &flow(&task).outline;
                 return stop(format!("Nothing chosen. No judge passed this outline yet, so nothing begins after it: agent task as {work} {id} --from {first}"));
             };
-            if task.str("state") == "asking" && task.is("asked_picture") && (task.is("reference") || flow(&task).needs != "picture") {
+            if task.str("state") == "asking" && task.is("asked_picture") && (task.is("reference") || !matches!(work, "art" | "screen")) {
                 task["state"] = "open".into();
                 task["question"] = "".into();
                 task["asked_picture"] = false.into();
@@ -416,6 +518,8 @@ pub(crate) fn rekind(task: &mut Value, work: &str) {
     task["kind"] = work.into();
     task["stage"] = 0.into();
     task["passed"] = false.into();
+    task["formed"] = false.into();
+    task["carried"] = json!([]);
 }
 
 /// Words that name something people see are refused once for a kind that nobody would look at first. Whether the

@@ -32,6 +32,8 @@ class Faults(TaskCase):
         slot = self.begin(1, "w1")
         for number in (1, 2, 3):
             self.commit(slot, f"fault {number}: it is bad", shows(f"f{number}"), **{f"f{number}": "good"})
+        # The task's own proof covers all three, and is not asked of the two that land.
+        self.task("proof", "1", " && ".join(shows(f"f{number}") for number in (1, 2, 3)), cwd=slot, who="w1")
         self.hand_in(slot)
 
     def settled(self):
