@@ -198,17 +198,18 @@ pub fn locked(book: &Value, task: &Value) -> Result<bool> {
     if task.is("finished") {
         return Ok(false);
     }
-    let mut latest = task.num("helped");
+    let mut latest = task.num("helped").max(task.num("another_method")).max(climb::progress(task));
     for need in task.list("needs") {
-        latest = latest.max(find(book, need)?.num("closed"));
+        let need = find(book, need)?;
+        if need.str("state") == "accepted" {
+            latest = latest.max(need.get("first_closed").and_then(Value::as_f64).unwrap_or_else(|| need.num("closed")));
+        }
     }
-    if climb::refused_out(task, latest) {
+    if task.num("enough_stopped") > latest || climb::refused_out(task, latest) {
         return Ok(true);
     }
-    let step = climb::step(task);
-    let others = failures(task).len().saturating_sub(step.failed);
-    let circles = climb::stands_still(task) && others % 4 == 0;
-    Ok((step.end || circles) && latest <= last_try(task).num("at"))
+    let step = climb::step_since(task, task.num("another_method"));
+    Ok(climb::circles(task, latest) || step.end && (latest == 0.0 || latest < last_try(task).num("at")))
 }
 
 /// A worker on the very model that was to be left is sent back at once, where its maker has a stronger one: once for each
@@ -218,7 +219,7 @@ fn send_off(repo: &Repo, args: &Args) -> Result<()> {
     let why = repo.change(|book| {
         let task = find(book, &args.id)?;
         let (key, step, who) = (task.id(), climb::step(task), me(caller, book));
-        let ready = task.str("state") == "open" && !task.is("finished") && !book.is("paused") && !not_begun(book, task) && waits_for(book, task)?.is_empty();
+        let ready = task.str("state") == "open" && !task.is("finished") && !book.is("paused") && !not_begun(book, task) && waits_for(book, task)?.is_empty() && !locked(book, task)?;
         let worker = !who.is_empty() && !manages(book, &who);
         let asked = step.level >= climb::STRONGER && !step.nearer && !climb::top(&step.model) && task["sent_off"].as_u64() != Some(step.level as u64);
         if !(ready && worker && asked && !step.model.is_empty() && climb::ran_on(caller).0 == step.model && climb::certain(caller)) {

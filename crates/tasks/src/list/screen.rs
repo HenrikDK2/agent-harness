@@ -185,11 +185,11 @@ pub fn manage(repo: &Repo, args: &Args) -> Result<()> {
             .filter(|task| task.str("state") == "asking" && task.is("only") && now() - task.num("put") < DAY)
             .map(|task| format!("  {}: {}{}", task.text("id"), short(&task.text("question"), 200), crate::steps::choices(task)))
             .collect();
-        let mut steps = next_steps(repo, book, &known)?;
+        let (mut steps, locked) = next_steps(repo, book, &known)?;
         steps.extend(crate::refactor::steps(repo, book)?);
         steps.extend(stay_awake(repo, book));
         steps.extend(kept::step(book));
-        let again = printed::had(caller, book, "lead");
+        let again = locked || printed::had(caller, book, "lead");
         let always = match standing_wishes(book) {
             Some((name, list)) if !printed::had(caller, book, &name) => list,
             Some(_) => "ALWAYS: your standing wishes from the first screen still count (agent task help shows them).".into(),

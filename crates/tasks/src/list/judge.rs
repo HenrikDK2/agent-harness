@@ -124,7 +124,7 @@ pub fn judge(repo: &Repo, args: &Args) -> Result<()> {
                 repo.main
             ));
         }
-        if seen(task) {
+        if !task.is("enough_left") && seen(task) {
             let others = beside(&book, task);
             if !others.is_empty() {
                 caller.say(format!(
@@ -136,7 +136,7 @@ pub fn judge(repo: &Repo, args: &Args) -> Result<()> {
         caller.say("");
     }
     let mut kinds: Vec<(String, &Flow, bool)> = Vec::new();
-    for task in &waiting {
+    for task in waiting.iter().filter(|task| !task.is("enough_left")) {
         let name = kind(task);
         let few = to_match(task);
         if !kinds.iter().any(|(known, _, each)| *known == name && *each == few) {
@@ -173,7 +173,7 @@ pub fn judge(repo: &Repo, args: &Args) -> Result<()> {
     if waiting.iter().any(|task| task.is("issues") && !staged(task) && to_match(task)) {
         caller.say("Is there a list of issues from last time, and are there no stages? Begin each issue you still see with its number there, and new damage with `broke:`.\n");
     }
-    if !had.contains("judge again") && waiting.iter().any(|task| task.is("issues") && !to_match(task) && !only_proof(task)) {
+    if !had.contains("judge again") && waiting.iter().any(|task| task.is("issues") && !task.is("enough_left") && !to_match(task) && !only_proof(task)) {
         caller.say("Issues listed from last time? Then only those still there (each with its number first) and new damage that people meet in normal use (`broke: ...`) are a no. All else you see: --left \"WHAT, WHERE; ...\" with your yes or no. It is kept and holds nothing back.\n");
     }
     for task in waiting.iter().filter(|task| task.is("fresh") && !to_match(task)) {
@@ -186,7 +186,7 @@ pub fn judge(repo: &Repo, args: &Args) -> Result<()> {
         caller.say("Speed, memory and timing come after the look: while a fault of the look is open, name no issue about them or a missing measurement. Under 5 % against main is never an issue, also where main misses a target.\n");
     }
     for few in [true, false] {
-        let looked_first: Vec<String> = waiting.iter().filter(|task| pictured(task) && to_match(task) == few).map(|task| task.id().to_string()).collect();
+        let looked_first: Vec<String> = waiting.iter().filter(|task| !task.is("enough_left") && pictured(task) && to_match(task) == few).map(|task| task.id().to_string()).collect();
         if looked_first.is_empty() || had.contains(&format!("judge pictured {few}")) {
             continue;
         }
@@ -200,7 +200,7 @@ pub fn judge(repo: &Repo, args: &Args) -> Result<()> {
             looked_first.join(", ")
         ));
     }
-    let plain: Vec<String> = waiting.iter().filter(|task| !staged(task) && !pictured(task)).map(|task| task.id().to_string()).collect();
+    let plain: Vec<String> = waiting.iter().filter(|task| !task.is("enough_left") && !staged(task) && !pictured(task)).map(|task| task.id().to_string()).collect();
     if !plain.is_empty() && !had.contains("judge plain") {
         caller.say(format!(
             "Task {}, without stages: hold it against every word they said, then look for what the change could have broken. Find EVERY issue now, as one you leave out cannot be raised later.\n",
@@ -230,7 +230,7 @@ pub fn judge(repo: &Repo, args: &Args) -> Result<()> {
             if asked { "" } else { " (the program records that)" }
         ));
     }
-    if waiting.iter().any(seen) && !had.contains("judge picture") {
+    if waiting.iter().any(|task| !task.is("enough_left") && seen(task)) && !had.contains("judge picture") {
         caller.say(
             "But in a finished PICTURE everything counts, whoever made it and however long it has been there, as the user sees all of it. Does anything in it go against what the user always wants, or look cheaper than the reference? \
              Then it is a no: \"wish: WHAT, WHERE\". The right change in a bad picture is a no. \"Better than before\" is a no. When in doubt it is a no.\n\
@@ -379,7 +379,7 @@ fn answer(repo: &Repo, book: &mut Value, id: i64, args: &Args) -> Result<Option<
     pictures.extend(owned(&task["after"].strs("pictures")));
     pictures.extend(task.list("report").iter().filter_map(|each| each[1].as_str()).map(String::from));
     // What stands beside it is needed to say that it fits there. A no stands without it.
-    if yes && seen(&task) {
+    if yes && !task.is("enough_left") && seen(&task) {
         pictures.extend(beside(book, &task));
     }
     if !closer.is_empty() {
@@ -392,6 +392,9 @@ fn answer(repo: &Repo, book: &mut Value, id: i64, args: &Args) -> Result<Option<
     let issues: Vec<String> = args.issues.iter().map(|issue| issue.trim()).filter(|issue| !issue.is_empty()).map(String::from).collect();
     if (verdict == "no") == issues.is_empty() {
         return stop("`no` needs every issue, each in its own quotes. `yes` takes none: with an open issue it is a no.");
+    }
+    if task.is("enough_left") {
+        return crate::parts::judge_enough(repo, book, task, checked, &issues);
     }
     // What no tool here can do is not for the next worker to repair: its tool is made first.
     let (missing, mut issues): (Vec<String>, Vec<String>) = issues.into_iter().partition(|issue| tool_missing(issue));
@@ -516,6 +519,9 @@ fn answer(repo: &Repo, book: &mut Value, id: i64, args: &Args) -> Result<Option<
     if !further.is_empty() {
         let ended = if form_passed { "All before its material and light is right: the form passed.".into() } else { format!("All before {further} is right. Now {further}.") };
         crate::parts::go_on(&mut task, ended);
+        if let Some(last) = task.list_mut("tries").last_mut() {
+            last["passed_stage"] = (2 * stage + if form_passed { 1 } else { 2 }).into();
+        }
         first = true;
     } else if yes {
         task["issues"] = json!([]);
@@ -531,7 +537,7 @@ fn answer(repo: &Repo, book: &mut Value, id: i64, args: &Args) -> Result<Option<
         } else {
             task["state"] = "accepted".into();
             task["told"] = false.into();
-            task["closed"] = now().into();
+            super::repo::closed(&mut task);
         }
     } else {
         // In a list of faults, what has no issue lands now.
@@ -548,9 +554,15 @@ fn answer(repo: &Repo, book: &mut Value, id: i64, args: &Args) -> Result<Option<
             // The worst was there last time too: other settings did not do it, so nearer or not, it is a failure.
             let again = issues.iter().find(|issue| !is_wish(issue)).is_some_and(|issue| returned(issue));
             let way = way(&task);
+            let branch = if task.is("see") {
+                super::repo::git(caller, &["rev-parse", &format!("refs/heads/agent-work/{id}")], &repo.home)?
+            } else {
+                String::new()
+            };
             task.list_mut("issues").push(issues.clone().into());
             if let Some(last) = task.list_mut("tries").last_mut().filter(|_| !undecided) {
                 last["failed"] = failed.into();
+                last["handed_branch"] = branch.into();
                 last["proof_only"] = proof_only.into();
                 last["again"] = again.into();
                 last["way"] = way.into();

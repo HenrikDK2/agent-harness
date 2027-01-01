@@ -795,6 +795,9 @@ fn by_itself(repo: &Repo, key: i64, verdict: Option<Verdict>) -> Result<()> {
             repo::find_mut(book, key)?["passed"] = false.into();
         }
         let own = repo::find_mut(book, key)?;
+        if own.is("enough_left") {
+            crate::parts::refuse_enough(own);
+        }
         if why == NONE {
             own["sent_back"] = "".into();
             let said = own.list("issues").last().and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join("; ");

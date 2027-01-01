@@ -238,7 +238,6 @@ pub fn finish(repo: &Repo, was: &Value, path: &Path, message: &str, shown: &Valu
         task["check_changed"] = changes_checks.into_iter().collect::<Vec<_>>().into();
         if seen && !dropped {
             task["told"] = false.into();
-            task["closed"] = now().into();
             task["issues"] = json!([]);
             task["still"] = json!([]);
         }
@@ -254,6 +253,9 @@ pub fn finish(repo: &Repo, was: &Value, path: &Path, message: &str, shown: &Valu
         let goes_on = seen && !dropped && crate::parts::landed(&mut task);
         if goes_on {
             task["closed"] = Value::Null;
+        } else if seen && !dropped {
+            crate::repo::closed(&mut task);
+            crate::parts::file_enough(book, &mut task);
         }
         *find_mut(book, key)? = task;
         if goes_on {

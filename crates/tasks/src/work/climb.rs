@@ -63,20 +63,43 @@ fn judged(each: &Value) -> bool {
     each.str("failed").starts_with("the judge said")
 }
 
-/// Whether the judge has said no too often since `since`, when the user last spoke or a part it waited for was done. A
-/// stage that passed, a part that landed, and work that was accepted and came back, start the count anew.
+/// A part on main or the first passage of a stage is progress. Passing the same stage again earns no new tries.
+pub(crate) fn progress(task: &Value) -> f64 {
+    let stages = &crate::workflows::flow(task).stages;
+    let mut furthest = 0;
+    let mut since = 0.0;
+    for each in task.list("tries") {
+        let stage = each.str("ended").strip_prefix("All before ").map_or(0, |ended| {
+            if ended == "its material and light is right: the form passed." {
+                stages.iter().position(|(name, _)| name == "tool").map_or(1, |at| 2 * at + 1)
+            } else {
+                let name = ended.split_once(" is right.").map_or("", |(name, _)| name);
+                stages.iter().position(|(known, _)| known == name).map_or(1, |at| 2 * at)
+            }
+        });
+        let stage = each.get("passed_stage").and_then(Value::as_u64).map_or(stage, |stage| stage as usize);
+        if stage > furthest || each.is("landed") {
+            since = each.num("at");
+        }
+        furthest = furthest.max(stage);
+    }
+    since
+}
+
 pub(crate) fn refused_out(task: &Value, since: f64) -> bool {
-    let tries = task.list("tries").iter().rev();
-    let now = tries.take_while(|each| !each.str("ended").starts_with("All before ") && !each.is("landed") && !each.is("back"));
-    now.filter(|each| judged(each) && each.num("at") > since).count() >= NOES
+    task.list("tries").iter().rev().filter(|each| judged(each) && each.num("at") > since).take(NOES).count() >= NOES
 }
 
 /// `climbed` holds what a tool task takes over from the tool made before it.
 pub(crate) fn step(task: &Value) -> Step {
+    step_since(task, 0.0)
+}
+
+pub(crate) fn step_since(task: &Value, since: f64) -> Step {
     let mut step = Step::default();
-    let climbed = task.list("climbed");
+    let climbed = if since == 0.0 { task.list("climbed") } else { &[] };
     let (mut climbs, mut asked) = (0, false);
-    for (at, each) in climbed.iter().chain(task.list("tries").iter().filter(|each| real(each))).enumerate() {
+    for (at, each) in climbed.iter().chain(task.list("tries").iter().filter(|each| real(each) && (since == 0.0 || each.num("at") > since))).enumerate() {
         let model = each.str("model");
         step.failed += usize::from(at >= climbed.len());
         step.nearer = each.is("closer") && !each.is("again");
@@ -88,8 +111,8 @@ pub(crate) fn step(task: &Value) -> Step {
             continue;
         }
         climbs += 1;
-        // Where the model is not known, nobody can tell that none is stronger: every fourth failure stops the task.
-        let blind = model.is_empty() && climbs % 4 == 0;
+        // Where the model is not known, stop at the fourth failure.
+        let blind = model.is_empty() && climbs >= 4;
         // The judge's noes end it by their own count.
         step.end = !judged(each) && (climbs >= MOST || blind || asked && !model.is_empty() && model == step.model);
         // Unknown: what the manager was told.
@@ -123,9 +146,10 @@ pub(crate) fn stronger_due(task: &Value, step: &Step) -> bool {
     !step.nearer && (above(&step.model, kind(task) == "small").is_some() || step.level >= STRONGER && !top(&step.model))
 }
 
-/// Whether the last failure is one that climbs no step.
-pub(crate) fn stands_still(task: &Value) -> bool {
-    task.list("tries").iter().rev().find(|each| !each.str("failed").is_empty()).is_some_and(|each| !real(each))
+/// Failures that climb no step still run out of tries.
+pub(crate) fn circles(task: &Value, since: f64) -> bool {
+    let mut failed = task.list("tries").iter().rev().filter(|each| each.num("at") > since && each.is("failed"));
+    failed.next().is_some_and(|each| !real(each)) && failed.filter(|each| !real(each)).nth(2).is_some()
 }
 
 /// The provider of the agent that runs this. Claude Code hands its own variables on to what it starts, so the others' go first.
