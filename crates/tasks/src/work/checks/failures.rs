@@ -415,7 +415,8 @@ pub(super) struct Answers {
     pub passed: Vec<String>,
 }
 
-pub(super) fn answers(asked: &[String], said: &str, cwd: &Path) -> Option<Answers> {
+/// None when one got no answer, unless `some` are enough.
+pub(super) fn answers(asked: &[String], said: &str, cwd: &Path, some: bool) -> Option<Answers> {
     let mut waiting = BTreeMap::new();
     for line in asked {
         *waiting.entry(same_words(line, "")).or_insert(0) += 1;
@@ -434,7 +435,7 @@ pub(super) fn answers(asked: &[String], said: &str, cwd: &Path) -> Option<Answer
             to.push(line.to_string());
         }
     }
-    waiting.values().all(|left| *left == 0).then_some(Answers { failed, passed })
+    (some || waiting.values().all(|left| *left == 0)).then_some(Answers { failed, passed })
 }
 
 pub(super) fn strings(list: &Value) -> Vec<String> {

@@ -289,3 +289,19 @@ class Groups(TaskCase):
         self.left(Claude=19)
         self.env["AGENT_MODEL"] = "claude-sonnet-9"
         self.begin(key)
+
+    def test_a_big_job_that_failed_a_slow_check_goes_to_the_strongest(self):
+        self.add(self.files[0], kind="fix")
+        self.add(self.files[5], kind="small")
+        event = lambda task: {"at": time.time(), "kind": "check", "seconds": 1900, "code": 1, "state": "x", "task": task}
+        def failed(book):
+            book.setdefault("events", []).extend([event(1), event(2)])
+            book["tasks"][0]["brief"] = "Goal: it works."
+        self.book(failed)
+        said = self.task(who="lead")
+        self.assertRegex(said, r"agent task start 1[^\n]*(\n       title[^\n]*)?\n       model (claude-)?opus[^,]*, effort high")
+        self.assertNotRegex(said, r"agent task start 2[^\n]*(\n       title[^\n]*)?\n       model (claude-)?opus")
+        self.write(".claude/projects/app/w1-0000000000.jsonl", '{"message":{"model":"claude-opus-9"}}\n', self.repo.parent)
+        self.env["CLAUDE_CODE_SESSION_ID"] = "w1-0000000000"
+        self.task("start", "1", who="w1")
+        self.assertEqual(self.one(1)["state"], "running")

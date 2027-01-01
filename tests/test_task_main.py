@@ -635,6 +635,38 @@ esac
         self.hand(1, a="new\n")
         self.assertEqual(self.runs(), ["work", "ask-main", "main"])
 
+    def slow(self):
+        """As if the check usually took ten minutes."""
+        self.book(lambda book: book.setdefault("events", []).extend({"at": 1, "kind": "check", "seconds": 600, "code": 0, "state": "x", "task": 9} for _ in range(9)))
+
+    def test_a_slow_check_never_runs_main_as_a_whole(self):
+        for answer, runs, said in (
+            ("exit 0", ["work", "ask-work", "ask-main"], "FAIL test_one"),  # Nobody knows: the work's own.
+            ("printf '%s\n' \"$1\"", ["work", "ask-work", "ask-main"], "FAIL test_two"),  # Main has the first one.
+        ):
+            with self.subTest(answer=answer):
+                self.setUp()
+                self.replays("echo 'FAIL test_one'; echo 'FAIL test_two'; exit 1", answer)
+                self.slow()
+                out = self.hand(1, 1, a="new\n")
+                self.assertEqual(self.runs(), runs)
+                self.assertIn(said, out)
+
+    def test_a_slow_check_that_failed_from_the_load_passes_when_asked_again(self):
+        self.replays("echo 'FAIL test_one'; echo 'FAIL test_two'; exit 1", "printf 'ok: %s\n' \"$@\"")
+        self.slow()
+        self.hand(1, a="new\n")
+        self.assertEqual(self.runs(), ["work", "ask-work"])
+
+    def test_of_a_slow_check_only_what_fails_again_goes_back(self):
+        self.replays("echo 'FAIL test_one'; echo 'FAIL test_two'; exit 1",
+                     "case $PWD in */base) printf 'ok: %s\n' \"$@\" ;; *) printf 'ok: %s\n%s\n' 'FAIL test_one' 'FAIL test_two' ;; esac")
+        self.slow()
+        out = self.hand(1, 1, a="new\n")
+        self.assertIn("FAIL test_two", out)
+        self.assertNotIn("FAIL test_one", out)
+        self.assertEqual(self.runs(), ["work", "ask-work", "ask-main"])
+
     def test_a_replay_that_passes_in_work_still_needs_a_whole_run(self):
         seen = self.repo.parent / "seen"
         self.replays(f"""case $PWD in */base) exit 0 ;; esac

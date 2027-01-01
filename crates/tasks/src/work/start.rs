@@ -167,7 +167,7 @@ fn right_provider(repo: &Repo, book: &Value, task: &Value, known: &Value, contin
     let used = if continuing { climb::ran_on(caller).0 } else { model(caller) };
     let mine = usage::provider(&used);
     let right = usage::best(caller, known, &[]);
-    let right = if task.is("group") && !right.is_empty() {
+    let right = if climb::big(book, task) && !right.is_empty() {
         usage::for_group(caller, known, &right).0.name().to_string()
     } else {
         right
@@ -196,7 +196,7 @@ fn manages(book: &Value, who: &str) -> bool {
 /// Someone who works alone, or whose app gives no names, is not held up.
 fn too_dear(repo: &Repo, book: &Value, task: &Value) -> bool {
     let who = me(repo.caller, book);
-    if task.is("group") && task.is("dearest") || !dearest(&model(repo.caller)) || who.is_empty() || manages(book, &who) || climb::step(task).level >= climb::STRONGER {
+    if climb::big(book, task) && task.is("dearest") || !dearest(&model(repo.caller)) || who.is_empty() || manages(book, &who) || climb::step(task).level >= climb::STRONGER {
         return false;
     }
     let weight: i32 = task

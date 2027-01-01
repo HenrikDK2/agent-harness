@@ -9,7 +9,7 @@ use std::time::UNIX_EPOCH;
 const JUST_ASKED: f64 = 10.0 * 60.0;
 
 use super::copies::last_sign;
-use super::repo::{ago, failures, find, find_mut, mends_main, now, quote, repairing, short, unlimited, waits_among, Fields, Repo, DAY, ONLY};
+use super::repo::{ago, dearest, failures, find, find_mut, mends_main, now, quote, repairing, short, unlimited, waits_among, Fields, Repo, DAY, ONLY};
 use super::usage;
 use super::workflows::{deeper, flow, kind, menu, thin};
 use super::{Caller, Result};
@@ -198,17 +198,12 @@ pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result
         let titled = titles::listed(repo.caller);
         let (mut climbs, mut stronger, mut grouped) = (false, false, false);
         for &id in &starting {
+            let big = climb::big(book, find(book, id)?);
             let task = find_mut(book, id)?;
-            if task.is("group") {
-                let (app, strongest) = usage::for_group(repo.caller, known, &right);
-                let model = climb::group_start(repo.caller, task, app, strongest);
-                lines.push(start_line(repo.caller, task, &folder, titled, app.name(), Some(model)));
-                grouped = true;
-                new_workers = true;
-                continue;
-            }
+            // One of the strongest that had it goes on itself.
+            let goes_on = !task.is("group") && task.list("tries").last().is_some_and(|last| dearest(last.str("model")));
             let step = if task.is("finished") { climb::Step::default() } else { climb::step(task) };
-            if let Some(thread) = return_to(repo.caller, task, &step, known, &right) {
+            if let Some(thread) = return_to(repo.caller, task, &step, known, &right).filter(|_| !big || goes_on) {
                 if now() - task.num("sent") >= JUST_ASKED {
                     lines.push(format!("     t3_thread_send (thread ID {thread}, mode auto): \"agent task start {id}\""));
                     task["sent"] = now().into();
@@ -217,6 +212,13 @@ pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result
                 continue;
             }
             new_workers = true;
+            if big {
+                let (app, strongest) = usage::for_group(repo.caller, known, &right);
+                let model = climb::group_start(repo.caller, task, app, strongest);
+                lines.push(start_line(repo.caller, task, &folder, titled, app.name(), Some(model)));
+                grouped = true;
+                continue;
+            }
             climbs |= step.level > 0;
             stronger |= step.level >= climb::STRONGER && !step.nearer && !climb::top(&step.model);
             lines.push(start_line(repo.caller, task, &folder, titled, usage::after(known, usage::provider(&step.model), &right), None));
@@ -224,7 +226,7 @@ pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result
         let but = if climbs { " (a failed task: as its line says)" } else { "" };
         let gone = usage::switched_off(repo.caller);
         let on = if !right.is_empty() {
-            let except = if grouped { ", except as named for groups" } else { "" };
+            let except = if grouped { ", except as named for big jobs" } else { "" };
             format!("On {right}, others are refused{but}{except}. Left of the week: {}. ", usage::told(known))
         } else if !gone.is_empty() {
             format!("{} off by the user: use {}. ", gone.join(" and "), usage::instead(repo.caller, &[]))
@@ -644,7 +646,7 @@ fn start_line(caller: &Caller, task: &mut Value, folder: &str, titled: bool, rig
     let tries = if task.is("finished") { 0 } else { failures(task).len() };
     let nearer = !task.is("finished") && climb::step(task).nearer;
     let hard = tries >= 2 && !nearer;
-    let climbs = if task.is("finished") || task.is("group") { None } else { climb::line(caller, task, right) };
+    let climbs = if task.is("finished") || model.is_some() { None } else { climb::line(caller, task, right) };
     let head = match &climbs {
         Some(line) if hard => format!("     {line} Work out why first: agent task show {}\n", task.text("id")),
         Some(line) => format!("     {line}\n"),

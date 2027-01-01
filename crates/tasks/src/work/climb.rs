@@ -162,6 +162,13 @@ pub(crate) fn mine(caller: &Caller) -> Provider {
     own.or_else(|| Provider::of_model(caller.var("AGENT_MODEL"))).unwrap_or(Provider::Claude)
 }
 
+/// A job whose next try goes to a strongest model at once: a group, or one that failed a check so slow that each try counts.
+pub(crate) fn big(book: &Value, task: &Value) -> bool {
+    task.is("group")
+        || kind(task) != "small"
+            && book.list("events").iter().any(|each| each.str("kind") == "check" && each["task"] == task["id"] && each.is("code") && each.num("seconds") > super::checks::SLOW)
+}
+
 /// The line that names the model and effort of a task's next worker, where `line` says no "same model". `right` is the
 /// provider that is next, "" for the caller's own. A task that has earned a strongest model is marked for the guard.
 pub(crate) fn group_start(caller: &Caller, task: &mut Value, app: Provider, strongest: bool) -> String {

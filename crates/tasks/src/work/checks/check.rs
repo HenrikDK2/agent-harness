@@ -289,6 +289,11 @@ fn check_command(repo: &Repo, task: &Value, config: &Config, files: &[String], c
     Ok((code, text, took))
 }
 
+/// A check that usually takes longer, in seconds, is not run a second time as a whole.
+pub const SLOW: f64 = 180.0;
+/// So many problems are asked about by themselves.
+const ASKED: usize = 40;
+
 pub fn check_status(code: i32, text: &str, found: &Findings) -> i32 {
     if (1..=128).contains(&code) && code != TIMED_OUT && !CANNOT_RUN.contains(&code) && !found.style.is_empty()
         && found.problems.as_object().is_some_and(Map::is_empty) && !cannot_start(text)
@@ -299,12 +304,20 @@ pub fn check_status(code: i32, text: &str, found: &Findings) -> i32 {
     }
 }
 
+/// The problems to ask about: those that name no changed file come first, as only they may be somebody else's.
+fn doubtful(mut new: Vec<String>, files: &[String], cwd: &Path) -> Vec<String> {
+    new.retain(|line| !PASSED_ON.is_match(line) && !DIED.is_match(line) && !WITH_IT.is_match(line));
+    new.sort_by_key(|line| names_any(line, files, cwd));
+    new.truncate(ASKED);
+    new
+}
+
 fn again_words(config: &Config, new: &[String], cwd: &Path) -> Option<Vec<String>> {
     if !config.again.contains("{problems}") || new.iter().any(|line| DIED.is_match(line) || WITH_IT.is_match(line)) {
         return None;
     }
     let new: Vec<_> = new.iter().filter(|line| !PASSED_ON.is_match(line)).collect();
-    if new.is_empty() || new.len() > 40 {
+    if new.is_empty() || new.len() > ASKED {
         return None;
     }
     let cwd = cwd.to_string_lossy();
@@ -312,7 +325,7 @@ fn again_words(config: &Config, new: &[String], cwd: &Path) -> Option<Vec<String
     (words.iter().map(|line| repo::quote(line).len() + 1).sum::<usize>() <= 90_000).then_some(words)
 }
 
-fn ask_again(repo: &Repo, task: &Value, config: &Config, words: &[String], cwd: &Path, on_main: bool) -> Result<Option<Answers>> {
+fn ask_again(repo: &Repo, task: &Value, config: &Config, words: &[String], cwd: &Path, on_main: bool, some: bool) -> Result<Option<Answers>> {
     let args = words.iter().map(|line| repo::quote(line)).collect::<Vec<_>>().join(" ");
     let command = config.again.replace("{problems}", &args);
     let log = if on_main { "check-main.log".into() } else { format!("check-again-{}.log", task.id()) };
@@ -329,7 +342,7 @@ fn ask_again(repo: &Repo, task: &Value, config: &Config, words: &[String], cwd: 
     {
         return Ok(None);
     }
-    Ok(answers(words, &said, cwd))
+    Ok(answers(words, &said, cwd, some))
 }
 
 /// None when the change adds no problem that main does not already have, else what it broke, and in `places` the new lines
@@ -366,7 +379,7 @@ pub fn check(repo: &Repo, task: &Value, files: &[String], cwd: &Path, base: &str
     let (code, text) = run_ours()?;
     let read = |text: &str, path: &Path| findings(text, path, config.style.as_ref());
     let found = if code != 0 || config.style.is_some() { read(&text, cwd) } else { Findings::default() };
-    let ours = if code == 0 { json!({}) } else { found.problems };
+    let mut ours = if code == 0 { json!({}) } else { found.problems };
     let nothing_new = format!("{} already fails its own check. This adds no new problem, but the check did not show that it works.", repo.main);
     let differs = |other: Option<i64>| match other {
         Some(other) if other != code as i64 => format!(" It ended with exit {code} here and {other} on {}: did it stop early?", repo.main),
@@ -377,10 +390,10 @@ pub fn check(repo: &Repo, task: &Value, files: &[String], cwd: &Path, base: &str
     let crashed = code < 0 || (128 < code && code < 160); // Stopped by a signal, so the rest of the check did not run.
 
     let mut warnings = Warnings::new(repo, base, files);
-    let all_known = |warnings: &mut Warnings| -> Result<bool> {
+    let all_known = |ours: &Value, warnings: &mut Warnings| -> Result<bool> {
         let book = repo.read()?;
         let known = known_problems(repo, &book, warnings)?;
-        if !named || crashed || code == TIMED_OUT || CANNOT_RUN.contains(&code) || !added(&ours, &known).is_empty() {
+        if !named || crashed || code == TIMED_OUT || CANNOT_RUN.contains(&code) || !added(ours, &known).is_empty() {
             return Ok(false);
         }
         remark(repo, task, &format!("{nothing_new}{}", differs(repo.known(&book)["code"].as_i64())), false)?;
@@ -388,6 +401,7 @@ pub fn check(repo: &Repo, task: &Value, files: &[String], cwd: &Path, base: &str
     };
 
     // For `main_is_checked`. A run that may have broken off, or whose input was not what is committed, says nothing later.
+    let first = ours.clone();
     let remember = || -> Result<()> {
         if code != 0 && (!named || crashed || code == TIMED_OUT || CANNOT_RUN.contains(&code) || cannot_start(&text) || lines(&text).any(|line| DIED.is_match(line))) {
             return Ok(());
@@ -398,7 +412,7 @@ pub fn check(repo: &Repo, task: &Value, files: &[String], cwd: &Path, base: &str
         let tree = repo::git(caller, &["rev-parse", "HEAD^{tree}"], cwd)?;
         repo.change(|book| {
             let mut known = repo.known(book);
-            known["checked"] = json!({"tree": tree, "check": config.check, "code": code, "files": files, "found": ours});
+            known["checked"] = json!({"tree": tree, "check": config.check, "code": code, "files": files, "found": first});
             if let Some(style) = &config.style {
                 known["checked"]["style"] = json!(found.style);
                 known["checked"]["style_rule"] = style.as_str().into();
@@ -412,13 +426,40 @@ pub fn check(repo: &Repo, task: &Value, files: &[String], cwd: &Path, base: &str
         return Ok(None);
     }
 
-    if all_known(&mut warnings)? {
+    if all_known(&ours, &mut warnings)? {
         remember()?;
         return Ok(None);
     }
+    // A slow check is never run on main as a whole to find out whose a problem is: 32 minutes of one became 72. What may
+    // be the computer's is asked once more here, the rest of main, and what nobody answers is the work's own.
+    let same_check = config.check == repo.config().check && (!repair || checking_files(repo, files)?.is_empty());
+    let can_ask = named && !crashed && code != TIMED_OUT && !CANNOT_RUN.contains(&code);
+    let ask_only = can_ask && usual > SLOW && config.again.contains("{problems}");
+    if ask_only {
+        let known = known_problems(repo, &repo.read()?, &mut warnings)?;
+        if let Some(words) = again_words(&config, &doubtful(added(&ours, &known), files, cwd), cwd) {
+            let answer = remember_made(repo, task, cwd, &before, false, || ask_again(repo, task, &config, &words, cwd, false, true))?;
+            let passed: HashSet<String> = answer.into_iter().flat_map(|answer| answer.passed).collect();
+            if !passed.is_empty() {
+                let folder = cwd.to_string_lossy();
+                if let Some(left) = ours.as_object() {
+                    let passed = |entry: &Value| strings(&entry[2]).iter().all(|line| passed.contains(line.replace(&*folder, "").trim()));
+                    ours = left.iter().filter(|(_, entry)| !passed(entry)).map(|(key, entry)| (key.clone(), entry.clone())).collect::<Map<_, _>>().into();
+                }
+                repo.change(|book| {
+                    repo::event(book, "flaky", json!({}));
+                    Ok(())
+                })?;
+                if added(&ours, &known).iter().all(|line| PASSED_ON.is_match(line)) {
+                    remark(repo, task, "What failed in the check passed when it was asked again by itself, on the same work.", false)?;
+                    return Ok(None);
+                }
+            }
+        }
+    }
     // Is it ours, or was main already like this?
     let held = repo.lock("base", "", Some(task))?;
-    if all_known(&mut warnings)? {
+    if all_known(&ours, &mut warnings)? {
         remember()?;
         return Ok(None); // Another worker found out meanwhile.
     }
@@ -478,8 +519,6 @@ pub fn check(repo: &Repo, task: &Value, files: &[String], cwd: &Path, base: &str
     // What main's earlier runs already tell is not run again, and only the files they did not see are.
     // A repair may have to change the check itself, and then main's earlier runs say nothing of it. One that did not is
     // held against them like any work: they count only where neither its files nor the check changed since.
-    let same_check = config.check == repo.config().check && (!repair || checking_files(repo, files)?.is_empty());
-    let can_ask = named && !crashed && code != TIMED_OUT && !CANNOT_RUN.contains(&code);
     let earlier = if same_check && can_ask { measured(repo, &mut warnings)? } else { None };
     let mut answered = None;
     if can_ask && config.again.contains("{problems}") {
@@ -492,19 +531,20 @@ pub fn check(repo: &Repo, task: &Value, files: &[String], cwd: &Path, base: &str
             strings(&entry[2]).iter().any(|line| !PASSED_ON.is_match(line))
                 && (!old.is_null() || entry[0].as_u64().unwrap_or(0) > entry[2].as_array().map_or(0, Vec::len) as u64)
         });
-        if !counted {
-            if let Some(words) = again_words(&config, &added(&ours, &theirs), cwd) {
-                let answer = ask_again(repo, task, &config, &words, &clean, true)?;
+        if ask_only || !counted {
+            let new = added(&ours, &theirs);
+            if let Some(words) = again_words(&config, &if ask_only { doubtful(new, files, cwd) } else { new }, cwd) {
+                let answer = ask_again(repo, task, &config, &words, &clean, true, ask_only)?;
                 if let Some(Answers { failed, passed }) = answer {
                     let replies = failed.iter().chain(&passed).map(String::as_str).collect::<Vec<_>>().join("\n");
                     let mut both = theirs.clone();
                     merge(&mut both, &read(&replies, &clean).problems);
-                    if added(&ours, &both).iter().all(|line| PASSED_ON.is_match(line)) {
+                    if ask_only || added(&ours, &both).iter().all(|line| PASSED_ON.is_match(line)) {
                         let failed = read(&failed.join("\n"), &clean).problems;
                         if let Some(first) = firsts(&failed).next().filter(|_| same_check) {
                             main_fails(repo, base, None, &failed, first)?;
                         }
-                        if all_known(&mut warnings)? {
+                        if all_known(&ours, &mut warnings)? {
                             remember()?;
                             return Ok(None);
                         }
@@ -515,11 +555,14 @@ pub fn check(repo: &Repo, task: &Value, files: &[String], cwd: &Path, base: &str
                         }
                     }
                 }
-                if answered.is_none() {
+                if answered.is_none() && !ask_only {
                     copies::prepare(repo, &clean, base, false)?;
                 }
             }
         }
+    }
+    if ask_only && answered.is_none() {
+        answered = Some((earlier.as_ref().map_or(0, |before| before.code), String::new(), known_problems(repo, &repo.read()?, &mut warnings)?));
     }
     let targeted = answered.is_some();
     let mut told = None;
@@ -658,10 +701,10 @@ pub fn check(repo: &Repo, task: &Value, files: &[String], cwd: &Path, base: &str
     // What one run alone may say: of a file the work did not change, or of a tool that died.
     let passing = |line: &str| untouched(line) || died(line) || WITH_IT.is_match(line);
     let needs_second = new.iter().any(|line| untouched(line) || died(line)) && !crashed && code != TIMED_OUT && !CANNOT_RUN.contains(&code);
-    let mut checked_again = false;
-    if targeted && needs_second {
+    let mut checked_again = ask_only;
+    if targeted && needs_second && !ask_only {
         if let Some(words) = again_words(&config, &new, cwd) {
-            let answer = remember_made(repo, task, cwd, &before, false, || ask_again(repo, task, &config, &words, cwd, false))?;
+            let answer = remember_made(repo, task, cwd, &before, false, || ask_again(repo, task, &config, &words, cwd, false, false))?;
             checked_again = answer.is_some_and(|answer| answer.passed.is_empty());
         }
     }
