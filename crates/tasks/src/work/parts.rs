@@ -121,8 +121,11 @@ fn breakage(issue: &str) -> bool {
 pub fn enough_reason(book: &Value, task: &Value) -> Option<&'static str> {
     if task.is("enough_stopped") {
         Some("this way already ended in breakage")
-    } else if last_no(task).iter().filter_map(Value::as_str).any(breakage) {
+    } else if last_no(task).iter().filter_map(Value::as_str).any(|issue| breakage(issue) && crate::judge::place(&crate::workflows::names(task), issue).is_none()) {
+        // `broke: layout: ...` is a stage that suffered: whether it stops anybody, the next look says.
         Some("the last no found breakage")
+    } else if crate::workflows::to_match(task) {
+        Some("it does not match its reference yet")
     } else if crate::outline::at(task).is_some_and(|outline| task.int("stage") as usize <= outline) {
         Some("its outline still needs approval")
     } else if !crate::outline::waiting(book, task).is_empty() || crate::outline::refused(book, task).is_some() {
@@ -254,10 +257,10 @@ pub fn file_enough(book: &mut Value, task: &mut Value) {
     }
     let id = task.id();
     let words = format!("Finish what is left from task {id}: {}", crate::titles::said(task));
-    let issues = task.strs("enough_left").into_iter().map(|issue| format!("- {issue}")).collect::<Vec<_>>().join("\n");
     let files = task.strs("enough_files").join(", ");
-    let brief = format!("Open issues from task {id}:\n{issues}\nFiles from its hand-in: {files}");
-    let mut more = json!({"kind": task["kind"], "remainder_of": id, "behind": [id], "brief": brief});
+    let brief = format!("Only the issues still open from task {id}, no others. Files from its hand-in: {files}");
+    // As the judge's last no, they are all that a look at it may hold against it, beside new damage.
+    let mut more = json!({"kind": task["kind"], "remainder_of": id, "behind": [id], "brief": brief, "issues": [task["enough_left"]]});
     for field in ["stage", "formed", "reference", "photos", "sent_pictures", "shows", "apart", "inside"] {
         if let Some(value) = task.get(field) {
             more[field] = value.clone();

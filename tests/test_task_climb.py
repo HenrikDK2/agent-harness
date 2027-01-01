@@ -176,8 +176,16 @@ class ClimbTests(TaskCase):
         self.assertEqual(self.one()["follow_up"], 2)
         self.assertEqual(len(self.book()["tasks"]), 2)
         self.assertIn("a.txt", follow["brief"])
+        self.assertEqual(follow["issues"], [issues])
+        # What was open is all of it: a first look names nothing else.
+        said = self.start("w4", key=2)
         for issue in issues:
-            self.assertIn(issue, follow["brief"])
+            self.assertIn(issue, said)
+        slot = self.env_cache() / str(self.one(2)["slot"])
+        self.write("a.txt", "by w4\n", slot)
+        self.task("done", "2", "Change a\nNew 1: a wholly other way", cwd=slot, who="w4")
+        self.assertIn("This is a second look", self.verdict(2, "no", "the end is too long", code=1))
+        self.verdict(2, "no", "1: it still does")
 
     def test_a_breakage_no_locks_it_again_and_closes_enough(self):
         self.lock_with_three_noes()
@@ -193,7 +201,9 @@ class ClimbTests(TaskCase):
         self.assertIn("last no found breakage", self.task("tell", "1", "Use what works", "--enough", code=1))
         self.book(lambda book: (book["tasks"][0]["issues"][-1].pop(), book["tasks"][0].update(kind="screen")))
         self.assertIn("outline still needs approval", self.task("tell", "1", "Use what works", "--enough", code=1))
-        self.book(lambda book: book["tasks"][0].update(kind="fix"))
+        self.book(lambda book: book["tasks"][0].update(kind="fix", reference=["x.png"]))
+        self.assertIn("does not match its reference", self.task("tell", "1", "Use what works", "--enough", code=1))
+        self.book(lambda book: book["tasks"][0].update(reference=[]))
         self.git("branch", "-D", "agent-work/1")
         self.assertIn("no hand-in", self.task("tell", "1", "Use what works", "--enough", code=1))
 
