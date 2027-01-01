@@ -136,6 +136,18 @@ class ClimbTests(TaskCase):
         self.assertIn("another try will not help", self.refused("w3", MIDDLE, "xhigh", "1: it still does"))
         self.assertIn("another try will not help", self.lead_says("Once more, with care") + self.task(who="lead"))
 
+    def test_a_codex_lead_is_told_apart_from_the_user_too(self):
+        self.refused("w1", MIDDLE, "medium")
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(time.time() + 2))
+        turns = ("Delegated task finished. Read the result: make the middle bold", "[T3 Code: the agent in T3 thread x sent this message, not the user.] make the end bold too", "Write the middle one bold, will you")
+        lines = [{"timestamp": stamp, "type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": words}]}} for words in turns]
+        self.write(".codex/sessions/2026/01/01/rollout-lead-session.jsonl", "".join(json.dumps(line, separators=(",", ":")) + "\n" for line in lines), self.repo.parent)
+        self.env.update(CODEX_THREAD_ID="lead-session", CLAUDE_CODE_SESSION_ID="")
+        for words, theirs in (("read the result: make the middle bold", False), ("make the end bold too", False), ("'Write the middle one bold, will you'. In a.txt.", True)):
+            said = self.task("tell", "1", words, who="lead")
+            self.assertEqual("counts as yours" not in said, theirs, words)
+        self.assertGreater(self.one()["helped"], 0)
+
     def test_what_the_user_says_opens_it_and_the_old_issues_stay(self):
         for number, effort in enumerate(("medium", "high", "xhigh")):
             self.refused(f"w{number + 1}", MIDDLE, effort, "1: it still does" if number else "a.txt says the wrong thing")
