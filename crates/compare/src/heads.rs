@@ -2,14 +2,17 @@
 //!
 //! Skin is too smooth for the way that does for things. Here a network finds the same 729 landmarks on both heads, and
 //! what it gets wrong it mostly gets wrong on both alike. A head that can take many shapes is fitted to those on ours; its
-//! lines are then looked for in the pictures themselves, near where the landmarks have moved. A part counts only where
-//! its lines, slid all over their picture, fit best right there.
+//! lines are then looked for in the pictures themselves, near where the landmarks have moved. A part counts only where its
+//! lines, slid all over their picture, fit best right there. But the jaw of a front view: the fitted line lies too far off
+//! its edge for that, so `edges` finds the edge first, and judges each point by itself.
 
 use crate::mesh::{Mesh, BONES};
 use crate::net::{Net, Room};
 use crate::picture::Picture;
 use crate::pixels::{self, blurred, each, median, straight_at, Spot};
 use std::sync::atomic::{AtomicBool, Ordering};
+
+mod edges;
 
 /// Chains on the mesh, its landmarks, and the rule for a point of a line.
 const HEAD: &str = include_str!("../models/head.txt");
@@ -31,6 +34,19 @@ pub const AREAS: [(&str, &[&str]); 6] = [
     ("jaw", &["jaw_and_chin_outline"]),
     ("profile", &["profile_outline"]),
 ];
+
+/// A point of a line is shown where the chance that it is wrong is no larger; the second is for the jaw of a front view.
+const RISK: f32 = 0.05;
+const JAW_RISK: f32 = 0.08;
+/// A head turned by no more degrees is seen from the front: only there was the finding of the jaw by its own edge shown
+/// to be no worse than sliding it as one.
+const FRONT: f32 = 15.0;
+/// Sure points of the jaw count only where so many lie in a row: fewer alone were two to three times as often wrong.
+/// Less of the jaw than this share of what ours shows, and it is not measured; less than `WHOLE`, and it is said to be
+/// measured in part only.
+const LEAST: f32 = 0.1;
+const FEWEST: usize = 8;
+const WHOLE: f32 = 0.8;
 
 // In percent of the height of the head: along a line, across it, half the width compared, how far is searched.
 const ALONG: f32 = 0.4;
@@ -65,6 +81,8 @@ pub struct Heads {
     /// Which of `AREAS` ours shows, and which of them their picture bears out: a bit for each.
     pub shown: u8,
     pub borne: u8,
+    /// Those of `borne` of which much is not measured.
+    pub partly: u8,
     /// All of the head in ours, with a margin, and its face alone: left, top, right, bottom.
     pub around: [f32; 4],
     pub face: [f32; 4],
@@ -82,11 +100,12 @@ struct Known {
     weight: Vec<f32>,
     mean: Vec<f32>,
     spread: Vec<f32>,
+    edges: edges::Rules,
 }
 
 impl Known {
     fn read() -> Known {
-        let mut known = Known { marks: Vec::new(), lines: Vec::new(), weight: Vec::new(), mean: Vec::new(), spread: Vec::new() };
+        let mut known = Known { marks: Vec::new(), lines: Vec::new(), weight: Vec::new(), mean: Vec::new(), spread: Vec::new(), edges: edges::Rules::default() };
         for line in HEAD.lines().filter(|line| !line.starts_with('#')) {
             let mut words = line.split(' ');
             let what = words.next().unwrap_or("");
@@ -97,7 +116,11 @@ impl Known {
                 "line" => known.lines.push(Line { name, chain: all.chunks_exact(3).map(|c| (c[0] as usize, c[1] as usize, c[2])).collect() }),
                 "rule_w" => known.weight = all,
                 "rule_mu" => known.mean = all,
-                _ => known.spread = all,
+                "rule_sd" => known.spread = all,
+                "edge" => known.edges.edge = all,
+                "edge_same" => known.edges.same = all,
+                "jaw_rule" => known.edges.jaw = all,
+                _ => {}
             }
         }
         known
@@ -857,6 +880,42 @@ fn times(a: &[[f32; 3]], b: &[[f32; 3]], bell: &[f32]) -> f32 {
     a.iter().zip(b).zip(bell).map(|((a, b), g)| (a[0] * b[0] + a[1] * b[1] + a[2] * b[2]) * g).sum()
 }
 
+/// Where this holds at so many places in a row.
+fn long_runs(holds: &[bool], least: usize) -> Vec<bool> {
+    let mut out = vec![false; holds.len()];
+    let mut from = 0;
+    for i in 0..=holds.len() {
+        if i == holds.len() || !holds[i] {
+            if i - from >= least {
+                out[from..i].fill(true);
+            }
+            from = i + 1;
+        }
+    }
+    out
+}
+
+/// For each of `long` points in turn one of `count` places, worth the most together, where a step from one place to another
+/// costs `jump` times its square and is at most `most`.
+fn best_path(long: usize, count: usize, worth: impl Fn(usize, usize) -> f32, jump: f32, most: usize) -> Vec<usize> {
+    let mut best: Vec<f32> = (0..count).map(|k| worth(0, k)).collect();
+    let mut from = vec![vec![0usize; count]; long];
+    for i in 1..long {
+        best = (0..count).map(|k| {
+            let (j, value) = (k.saturating_sub(most)..(k + most + 1).min(count)).map(|j| (j, best[j] - jump * (j as f32 - k as f32).powi(2)))
+                .fold((k, f32::MIN), |a, b| if b.1 > a.1 { b } else { a });
+            from[i][k] = j;
+            value + worth(i, k)
+        }).collect();
+    }
+    let mut at = vec![0; long];
+    at[long - 1] = (0..count).max_by(|a, b| best[*a].total_cmp(&best[*b])).unwrap_or(0);
+    for i in (1..long).rev() {
+        at[i - 1] = from[i][at[i]];
+    }
+    at
+}
+
 struct Matched {
     way: Spot,
     /// Along `way`, in pixels.
@@ -904,22 +963,7 @@ fn matched(ours: &Seen, theirs: &Seen, line: &[Spot], moved: &[Spot], high: f32,
     let least = 0.05 * (2 * AMONG + 1) as f32;
     let sums: Vec<(f32, Vec<[f32; 2]>)> = (0..line.len()).map(|i| (near(i).map(|j| raw[j].0).sum(), (0..count).map(|k| std::array::from_fn(|c| near(i).map(|j| raw[j].1[k][c]).sum())).collect())).collect();
     let fits: Vec<Vec<f32>> = sums.iter().map(|(aa, rest)| rest.iter().map(|[ab, bb]| ab / ((aa + least) * (bb + least)).sqrt()).collect()).collect();
-    let worth = |i: usize, k: usize| fits[i][k] - FAR * place(k as f32).powi(2);
-    let mut best: Vec<f32> = (0..count).map(|k| worth(0, k)).collect();
-    let mut from = vec![vec![0usize; count]; line.len()];
-    for i in 1..line.len() {
-        best = (0..count).map(|k| {
-            let (j, value) = (k.saturating_sub(MOST)..(k + MOST + 1).min(count)).map(|j| (j, best[j] - JUMP * (j as f32 - k as f32).powi(2)))
-                .fold((k, f32::MIN), |a, b| if b.1 > a.1 { b } else { a });
-            from[i][k] = j;
-            value + worth(i, k)
-        }).collect();
-    }
-    let mut at = vec![0; line.len()];
-    at[line.len() - 1] = (0..count).max_by(|a, b| best[*a].total_cmp(&best[*b])).unwrap_or(0);
-    for i in (1..line.len()).rev() {
-        at[i - 1] = from[i][at[i]];
-    }
+    let at = best_path(line.len(), count, |i, k| fits[i][k] - FAR * place(k as f32).powi(2), JUMP, MOST);
     let shifts: Vec<[f32; 1]> = at.iter().zip(&fits).map(|(&k, fit)| {
         let (l, m, r) = (fit[k.saturating_sub(1)], fit[k], fit[(k + 1).min(count - 1)]);
         let bend = l - 2.0 * m + r;
@@ -1075,11 +1119,17 @@ fn lines(known: &Known, mesh: &Mesh, shape: &Shape, ours: &Picture, theirs: &Pic
     let views = [Seen::of(ours, shape.high), Seen::of(theirs, shape.high)];
     let visible = |v: usize, outline: bool| shape.seen[v] && (outline || shape.facing[v] > 0.05);
     let mut slid: Vec<Vec<Slid>> = AREAS.iter().map(|_| Vec::new()).collect();
-    let mut found = Vec::new();
+    // Every point that was looked for, and whether it is sure by itself.
+    let mut found: Vec<(Found, bool)> = Vec::new();
+    // The middle of the face, which the jaw goes around.
+    let seen_marks: Vec<Spot> = known.marks.iter().enumerate().filter(|(i, _)| faces[*i]).map(|(_, &v)| shape.at[v]).collect();
+    let middle = seen_marks.iter().fold([0.0; 2], |sum, p| plus(sum, *p, 1.0 / seen_marks.len().max(1) as f32));
+    let front = shape.turned.abs() <= FRONT;
     for line in drawn(mesh, &known.lines, shape, ours.w, ours.h) {
         let Some(part) = AREAS.iter().position(|area| area.1.contains(&line.name)) else { continue };
+        let jaw = front && line.name == "jaw_and_chin_outline";
         let at_steps = |step: f32| resampled(&line.at, step * shape.high / 100.0);
-        if let Some((at, next)) = at_steps(1.5 * ALONG) {
+        if let Some((at, next)) = at_steps(1.5 * ALONG).filter(|_| !jaw) {
             let moved = next.iter().map(|&i| carried.to(line.home[i], |k| carried.moved[k], |_| 0.2)).collect();
             let keep = next.iter().map(|&i| visible(line.vertex[i], line.outline)).collect();
             slid[part].push((at, moved, line.outline, keep));
@@ -1089,27 +1139,54 @@ fn lines(known: &Known, mesh: &Mesh, shape: &Shape, ours: &Picture, theirs: &Pic
         }
         let Some((at, next)) = at_steps(ALONG) else { continue };
         let moved = softened(&next.iter().map(|&i| carried.to(line.home[i], |k| carried.moved[k], |k| apart[k])).collect::<Vec<_>>(), 3.0);
-        for (i, m) in matched(&views[0], &views[1], &at, &moved, shape.high, line.outline).into_iter().enumerate() {
-            let v = line.vertex[next[i]];
-            if !visible(v, line.outline) {
-                continue;
+        let shows: Vec<bool> = next.iter().map(|&i| visible(line.vertex[i], line.outline)).collect();
+        let steady = || next.iter().map(|&i| carried.to(line.home[i], |k| [apart[k]], |k| apart[k])[0]).collect::<Vec<f32>>();
+        if jaw {
+            let out = edges::outward(&at, middle);
+            let steady = steady();
+            let edges = edges::outline(&known.edges, &views, &at, &moved, &steady, &out, shape.high);
+            let sure = long_runs(&edges.iter().zip(&shows).map(|(edge, &shows)| shows && edge.risk < JAW_RISK).collect::<Vec<_>>(), FEWEST);
+            for (i, edge) in edges.into_iter().enumerate().filter(|(i, _)| shows[*i]) {
+                found.push((Found { at: edge.ours, to: edge.theirs, across: out[i], risk: edge.risk, part }, sure[i]));
             }
-            let log = |v: f32| v.max(0.01).ln();
-            let steady = carried.to(line.home[next[i]], |k| [apart[k]], |k| apart[k])[0];
-            let side = shape.turned.abs();
-            let flag = |is: bool| is as u8 as f32;
-            let risk = known.risk([m.fit, m.margin, log(m.strong[0]), log(m.strong[1]), log(m.rough), log(m.shift.abs() * percent), log(steady), flag(line.outline), flag(side > 60.0), flag(side > 15.0 && side <= 60.0)]);
-            found.push(Found { at: at[i], to: plus(plus(at[i], moved[i], 1.0), m.way, m.shift), across: m.way, risk, part });
+        } else {
+            let steady = steady();
+            for (i, m) in matched(&views[0], &views[1], &at, &moved, shape.high, line.outline).into_iter().enumerate().filter(|(i, _)| shows[*i]) {
+                let log = |v: f32| v.max(0.01).ln();
+                let side = shape.turned.abs();
+                let flag = |is: bool| is as u8 as f32;
+                let risk = known.risk([m.fit, m.margin, log(m.strong[0]), log(m.strong[1]), log(m.rough), log(m.shift.abs() * percent), log(steady[i]), flag(line.outline), flag(side > 60.0), flag(side > 15.0 && side <= 60.0)]);
+                found.push((Found { at: at[i], to: plus(plus(at[i], moved[i], 1.0), m.way, m.shift), across: m.way, risk, part }, risk < RISK));
+            }
         }
     }
     let borne: Vec<Option<bool>> = slid.iter().map(|lines| borne_out(&views[0], &views[1], lines, shape.high)).collect();
+    let part_of = |name: &str| AREAS.iter().position(|area| area.0 == name).unwrap_or(0);
+    let jaw = part_of("jaw");
+    let all = |part: usize| found.iter().filter(|f| f.0.part == part).count();
+    let visible_points: Vec<usize> = (0..AREAS.len()).map(all).collect();
+    // The jaw of a front view is judged point by point, every other line as its part is.
+    found.retain(|(f, sure)| *sure && (front && f.part == jaw || borne[f.part] == Some(true)));
+    let mut points: Vec<Found> = found.into_iter().map(|f| f.0).collect();
+    let on = |points: &[Found], part: usize| points.iter().filter(|f| f.part == part).count();
+    let mut partly = 0;
+    if front {
+        let count = on(&points, jaw);
+        if (count as f32) < LEAST * visible_points[jaw] as f32 {
+            points.retain(|f| f.part != jaw);
+        }
+        if (on(&points, jaw) as f32) < WHOLE * visible_points[jaw] as f32 {
+            partly |= 1 << jaw;
+        }
+    }
     let bits = |is: &dyn Fn(usize) -> bool| (0..AREAS.len()).filter(|&a| is(a)).fold(0, |all, a| all | 1 << a);
-    let shown = bits(&|a| !slid[a].is_empty() && (borne[a].is_some() || found.iter().any(|f| f.part == a)));
+    let shown = bits(&|a| if a == jaw && front { visible_points[a] > 0 } else { !slid[a].is_empty() && (borne[a].is_some() || visible_points[a] > 0) });
     let holds = |of: &dyn Fn(usize) -> bool, margin: f32| {
         let b = (0..mesh.places.len()).filter(|&v| of(v)).fold([f32::MAX, f32::MAX, f32::MIN, f32::MIN], |b, v| { let p = shape.at[v]; [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])] });
         [b[0] - margin, b[1] - margin, b[2] + margin, b[3] + margin]
     };
     let around = holds(&|v| mesh.parts[v] & HIDDEN == 0 && mesh.places[v][1] > 0.16, 0.06 * shape.high);
     let face = holds(&|v| mesh.parts[v] & (FACE | CHIN | NOSE) != 0, 0.02 * shape.high);
-    Heads { high: shape.high, points: found, shown, borne: bits(&|a| borne[a] == Some(true)), around, face }
+    let measured = bits(&|a| points.iter().any(|f| f.part == a));
+    Heads { high: shape.high, points, shown, borne: measured, partly: partly & measured, around, face }
 }

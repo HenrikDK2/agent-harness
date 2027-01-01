@@ -392,7 +392,7 @@ fn notes(found: &Found) -> Option<String> {
 
 /// How much of it was measured.
 fn measure_words(thing: &Thing) -> String {
-    let names = |bits: u8| heads::AREAS.iter().enumerate().filter(|(n, _)| bits >> n & 1 == 1).map(|(_, area)| area.0).collect::<Vec<_>>().join(", ");
+    let names = |bits: u8| heads::AREAS.iter().enumerate().filter(|(n, _)| bits >> n & 1 == 1).map(|(n, area)| if thing.partly >> n & 1 == 1 { format!("{} (only in part)", area.0) } else { area.0.to_string() }).collect::<Vec<_>>().join(", ");
     let of = match thing.of { Of::All => "", Of::Face => "the face ", Of::Rest => "hair, clothes and outline " };
     if !thing.measured() {
         return format!("{of}NOT MEASURED, {}", if thing.late { "the time ran out" } else { "too little is sure" });

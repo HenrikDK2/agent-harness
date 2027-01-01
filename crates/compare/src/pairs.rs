@@ -67,6 +67,8 @@ pub struct Thing {
     /// The parts of a face that ours shows and those that were measured, a bit for each of `heads::AREAS`.
     pub shown: u8,
     pub borne: u8,
+    /// Those of `borne` of which much is not.
+    pub partly: u8,
     /// The time ran out before it was measured.
     pub late: bool,
     /// None where too little is sure to say anything.
