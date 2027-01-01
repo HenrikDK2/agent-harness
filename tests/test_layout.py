@@ -92,7 +92,8 @@ class Screens(TaskCase):
         self.task("add", "A page of prices", "--as", kind)
         slot = self.begin()
         self.write("a.txt", "drawn\n", slot)
-        proof = f"{sys.executable} -B {DRAW} shot.png {' '.join(drawn)}; echo shot.png"
+        # Nothing to draw before the work, or the picture after would be the one before.
+        proof = f"! grep -q drawn a.txt || {sys.executable} -B {DRAW} shot.png {' '.join(drawn)}; echo shot.png"
         return slot, self.task("proof", "1", proof, cwd=slot, who="w1")
 
     def test_a_screen_is_measured_refused_once_and_the_judge_sees_what_stayed(self):

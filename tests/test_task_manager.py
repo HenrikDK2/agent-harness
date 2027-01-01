@@ -348,7 +348,7 @@ class Manager(TaskCase):
         self.task("add", "Make it look so", "--like", str(self.repo.parent / "wish.png"), "--apart")
         as_agent("w1")
         slot = self.begin()
-        self.task("proof", "1", "echo made > ours.png; echo ours.png", cwd=slot, who="w1")
+        self.task("proof", "1", "cat a.txt > ours.png; echo ours.png", cwd=slot, who="w1")
         self.write("a.txt", "new\n", slot)
         self.task("proof", "1", cwd=slot, who="w1")
         said = self.task("done", "1", "Changed", cwd=slot, who="w1", code=1)

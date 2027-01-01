@@ -69,6 +69,36 @@ fn work_through(repo: &Repo, task: &Value, args: &Args) -> String {
     )
 }
 
+/// A `before` taken after the work had begun proves nothing. So the program runs the proof on the version before the work,
+/// in the clean copy for that: once a try for each command, not where a run takes long, and not where a part of the work is on main.
+pub fn true_before(repo: &Repo, task: &mut Value, start: &str) -> Result<()> {
+    if !task.is("proof") || !task["before"].is("late") || task.is("landed") || last_proof(repo, task).num("seconds") >= long() {
+        return Ok(());
+    }
+    if !crate::people::once(repo, &format!("before {} {} {}", task.id(), last_try(task)["at"], task.str("proof")))? {
+        return Ok(());
+    }
+    let folder = repo.slots.join("base");
+    let mut shown = {
+        let _held = repo.lock("base", "", None)?;
+        prepare(repo, &folder, start, false)?;
+        take_proof(repo, task, &folder, "true-before", true, long())?
+    };
+    // A proof that needs what the work added fails there, and then the late pictures say more than its error.
+    if shown.int("code") == i64::from(TIMED_OUT) || shown.is("code") && !shown.is("pictures") && task["before"].is("pictures") {
+        return Ok(());
+    }
+    shown["late"] = false.into();
+    shown["live"] = json!([]);
+    repo.change(|book| {
+        find_mut(book, &task.id().to_string())?["before"] = shown.clone();
+        Ok(())
+    })?;
+    repo.caller.say(format!("Your `before` was taken after the work had begun, so the program ran the proof on the version before it. BEFORE  exit {}\n{}", shown.int("code"), shown.str("text")));
+    task["before"] = shown;
+    Ok(())
+}
+
 pub fn proof(repo: &Repo, args: &Args) -> Result<()> {
     let caller = repo.caller;
     if !args.here && (once(repo, args)? || outlive::attend(repo, args)?) {
@@ -177,7 +207,7 @@ pub fn proof(repo: &Repo, args: &Args) -> Result<()> {
         caller.say(said);
     }
     if late {
-        caller.say("You had already changed something, so this does not show how it was. The judge is told.");
+        caller.say("You had already changed something, so this does not show how it was. `done` tries to redo it.");
     } else if shown.is("live") {
         caller.say(format!("Live files had already changed, by you or someone else: {}. The judge is told.", shown.strs("live").join(", ")));
     } else if first && code == 0 && !shown.is("pictures") {

@@ -1873,7 +1873,7 @@ class TroubleTests(TaskCase):
         self.write(".gitignore", "lib/\nshot.png\n*.key\n")
         self.git("add", ".")
         self.git("commit", "-qm", "ignore")
-        self.task("add", "Change a", "--proof", "echo > shot.png")
+        self.task("add", "Change a", "--proof", "cat a.txt > shot.png")
         slot = self.begin()
         self.task("proof", "1", cwd=slot, who="w1")
         self.write("src/lib/util", "x\n", slot)

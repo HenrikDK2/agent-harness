@@ -170,8 +170,11 @@ pub fn judge(repo: &Repo, args: &Args) -> Result<()> {
     if waiting.iter().any(|task| task.is("issues") && !staged(task) && to_match(task)) {
         caller.say("Is there a list of issues from last time, and are there no stages? Begin each issue you still see with its number there, and new damage with `broke:`.\n");
     }
-    if !had.contains("judge again") && waiting.iter().any(|task| task.is("issues") && !to_match(task)) {
+    if !had.contains("judge again") && waiting.iter().any(|task| task.is("issues") && !to_match(task) && !only_proof(task)) {
         caller.say("Issues listed from last time? Then only those still there (each with its number first) and new damage that people meet in normal use (`broke: ...`) are a no. All else you see: --left \"WHAT, WHERE; ...\" with your yes or no. It is kept and holds nothing back.\n");
+    }
+    if !had.contains("judge") && waiting.iter().any(|task| task.is("proof")) {
+        caller.say("Only the proof wrong? Begin each issue `proof:`.\n");
     }
     if !had.contains("judge look") && waiting.iter().any(by_look) {
         caller.say("Speed, memory and timing come after the look: while a fault of the look is open, name no issue about them or a missing measurement. Under 5 % against main is never an issue, also where main misses a target.\n");
@@ -452,8 +455,9 @@ fn answer(repo: &Repo, book: &mut Value, id: i64, args: &Args) -> Result<Option<
     if free && pictured(&task) && issues.len() > 3 {
         return stop("Name three at most, the worst first, all of the first step that is not right. Answer again.");
     }
+    let proof_only = !yes && wished.is_empty() && !issues.is_empty() && issues.iter().all(|issue| of_proof(issue));
     if !stages.is_empty() {
-        let wrong = if issues.is_empty() { None } else { first_wrong(&stages, &issues, free)? };
+        let wrong = if issues.is_empty() || proof_only { None } else { first_wrong(&stages, &issues, free)? };
         if let Some(wrong) = wrong {
             if wrong > stage {
                 return stop(format!("This is only the {} yet. Is that right? Then answer yes, and `{}` gets its turn. Is it not? Then name what is wrong with it.", stages[stage.min(stages.len() - 1)], stages[wrong]));
@@ -469,8 +473,9 @@ fn answer(repo: &Repo, book: &mut Value, id: i64, args: &Args) -> Result<Option<
             further = stages[stage + 1];
         }
     }
-    if task.is("issues") && !free {
-        let rest: Vec<String> = wished.iter().chain(&issues).filter(|issue| !trades.contains(issue)).cloned().collect();
+    // Who saw a wrong proof has not seen the work yet: the look after it is a first one.
+    if task.is("issues") && !free && !only_proof(&task) {
+        let rest: Vec<String> = wished.iter().chain(&issues).filter(|issue| !trades.contains(issue) && !of_proof(issue)).cloned().collect();
         only_known(&task, &stages, &rest)?;
     }
     let strict = !stages.is_empty() || pictured(&task);
@@ -479,7 +484,7 @@ fn answer(repo: &Repo, book: &mut Value, id: i64, args: &Args) -> Result<Option<
         *issue = in_full(&stages, issue, &earlier, strict, listed);
     }
     // What names no stage is of this one, and says so when it is read at another.
-    for issue in issues.iter_mut().filter(|issue| !stages.is_empty() && place(&stages, issue).is_none()) {
+    for issue in issues.iter_mut().filter(|issue| !proof_only && !stages.is_empty() && place(&stages, issue).is_none()) {
         *issue = format!("broke: {}: {}", stages[task.int("stage") as usize], issue.split_once(':').map_or("", |(_, rest)| rest.trim()));
     }
     let issues: Vec<String> = wished.into_iter().chain(issues).collect();
@@ -535,6 +540,7 @@ fn answer(repo: &Repo, book: &mut Value, id: i64, args: &Args) -> Result<Option<
             task.list_mut("issues").push(issues.clone().into());
             if let Some(last) = task.list_mut("tries").last_mut().filter(|_| !undecided) {
                 last["failed"] = failed.into();
+                last["proof_only"] = proof_only.into();
                 last["again"] = again.into();
                 last["way"] = way.into();
                 if !closer.is_empty() {
@@ -682,6 +688,17 @@ fn keep_finds(book: &mut Value, task: &Value, args: &Args) {
 /// The digits an issue begins with.
 fn digits(issue: &str) -> &str {
     &issue[..issue.len() - issue.trim_start_matches(|c: char| c.is_ascii_digit()).len()]
+}
+
+/// An issue with what shows the work, not with the work.
+fn of_proof(issue: &str) -> bool {
+    named(issue.trim_start_matches(|c: char| c.is_ascii_digit() || ". ".contains(c))) == "proof"
+}
+
+/// Whether the last no was to the proof alone.
+pub fn only_proof(task: &Value) -> bool {
+    let issues = to_fix(task);
+    !issues.is_empty() && issues.into_iter().all(of_proof)
 }
 
 /// On a second look, only earlier issues and new damage count. So the list cannot grow round after round. Each stage has

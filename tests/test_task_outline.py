@@ -394,6 +394,7 @@ class Outline(TaskCase):
         slot = self.env_cache() / str(self.one(3)["slot"])
         self.write("b.txt", "eyes\n", slot)
         self.task("proof", "3", f"python3 {self.proof} good {self.one(3)['reference'][0]}", cwd=slot, who="w3")
+        self.assertIn("byte for byte", self.task("done", "3", "Eyes", cwd=slot, who="w3", code=1))  # This model has no eyes.
         self.assertIn("waits for the outline of task 2", self.task("done", "3", "Eyes", cwd=slot, who="w3"))
 
     def test_1_of_two_pictures_the_one_not_approved_is_waited_for(self):
