@@ -170,8 +170,9 @@ pub(crate) fn start_with(caller: &Caller, task: &mut Value, right: &str, titled:
     format!("\n       model {}, effort {effort}{}", whole.as_deref().unwrap_or(family), or.unwrap_or_default())
 }
 
-/// What the manager is to start, where a failure asks for more than their choice.
-pub(crate) fn line(caller: &Caller, task: &Value) -> Option<String> {
+/// What the manager is to start, where a failure asks for more than their choice. `right`: as for `start_with`. Is that
+/// another provider than the one that failed, the next worker is as strong as one there would be.
+pub(crate) fn line(caller: &Caller, task: &Value, right: &str) -> Option<String> {
     let step = step(task);
     if step.level == 0 {
         return None;
@@ -182,6 +183,19 @@ pub(crate) fn line(caller: &Caller, task: &Value) -> Option<String> {
         times => format!("failed {times} times"),
     };
     let known = !step.model.is_empty();
+    let failed_on = usage::provider(&step.model);
+    let moves = Provider::named(right).filter(|app| !failed_on.is_empty() && app.name() != failed_on);
+    // From there on `start_with` names the model.
+    if let Some(app) = moves.filter(|_| step.nearer || step.level < STRONGER) {
+        let (family, effort) = match above(&step.model, kind(task) == "small") {
+            _ if dearest(&step.model) => (app.strongest().first().copied().unwrap_or(app.sizes().2), told(step.level)),
+            Some(_) if !step.nearer => (app.sizes().0, "medium"),
+            _ => (app.sizes().0, told(step.level)),
+        };
+        let whole = latest(&caller.home(), &usage::codex_home(caller), family, "");
+        let nearer = if step.nearer { ", but came nearer" } else { "" };
+        return Some(format!("Task {} {why} on {}{nearer}: {right} is next, so start a NEW worker there, model {}, effort {effort}.", task.text("id"), step.model, whole.as_deref().unwrap_or(family)));
+    }
     let gone = known && usage::off(caller, usage::provider(&step.model));
     let same = if gone { format!("a model of the same size on {}", usage::instead(caller, &[])) } else { "same model".into() };
     let what = if step.nearer {

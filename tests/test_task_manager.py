@@ -245,6 +245,47 @@ class Manager(TaskCase):
         self.env["CLAUDE_CODE_SESSION_ID"] = "j-000-0000"
         self.assertIn("middle model", self.task("judge", who="j", code=1))
 
+    def test_a_failed_task_goes_to_who_has_more_left(self):
+        def left(**each):
+            state = {name: {"asked": time.time(), "at": time.time(), "week": week, "hours": hours} for name, (week, hours) in each.items()}
+            self.write(".local/state/agent-harness/usage.json", json.dumps(state), self.repo.parent)
+
+        def start(who, name, code=0):
+            session = f"{who}-0000-0000"
+            self.write(f".claude/projects/app/{session}.jsonl", f'{{"message":{{"model":"{name}"}}}}\n', self.repo.parent)
+            self.env["CLAUDE_CODE_SESSION_ID"] = session
+            return self.task("start", "1", "--why", "another way", who=who, code=code)
+
+        def tried(*tries):
+            old = [{"who": "w0", "at": time.time() - 3600, "why": "", "failed": "the judge said: no", **each} for each in tries]
+            self.book(lambda book: book["tasks"][0].update(state="open", slot=None, tries=old))
+            return self.task(who="lead")
+        for name in ("CODEX_THREAD_ID", "CODEX_HOME"):
+            self.env.pop(name, None)
+        hooks = {"hooks": {"PreToolUse": [{"hooks": [{"command": "agent harness guard"}]}]}}
+        for file in (".claude/settings.json", ".codex/hooks.json"):
+            self.write(file, json.dumps(hooks), self.repo.parent)
+        self.write(".codex/config.toml", f'[hooks.state."{self.repo.parent}/.codex/hooks.json:pre_tool_use:0:0"]\ntrusted_hash = "x"\n', self.repo.parent)
+        slugs = ("gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna")
+        self.write(".codex/models_cache.json", json.dumps({"models": [{"slug": slug} for slug in slugs]}), self.repo.parent)
+        self.task("add", "Change a", "--as", "fix")
+        left(Claude=(46, None), Codex=(92, None))
+        sonnet, opus = {"model": "claude-sonnet-5-6"}, {"model": "claude-opus-5-6"}
+        # As strong there as here, and the step up counts on.
+        self.assertIn("failed 1 time on claude-sonnet-5-6: Codex is next, so start a NEW worker there, model gpt-6.2-sol, effort high.", tried({**sonnet, "effort": "medium"}))
+        self.assertIn("model gpt-6.2-sol, effort xhigh.", tried({**sonnet, "effort": "medium"}, {**sonnet, "effort": "high"}))
+        self.assertIn("but came nearer: Codex is next, so start a NEW worker there, model gpt-6.3-astra, effort high.", tried({**sonnet, "effort": "medium"}, {**opus, "effort": "high", "closer": "the colour"}))
+        self.assertIn("model gpt-6.2-sol, effort medium.", tried({"model": "claude-haiku-5-5", "effort": "low"}))
+        tried({**sonnet, "effort": "medium"})
+        self.assertIn("again on Codex", start("w1", "claude-sonnet-5-6", code=1))
+        start("w0", "claude-sonnet-5-6")  # The very worker who made it still knows the work.
+        tried({**sonnet, "effort": "medium"})
+        start("w2", "gpt-6.2-sol")
+        # About as much left: it stays where it is, and nobody is sent back.
+        left(Claude=(88, None), Codex=(92, None))
+        self.assertIn("failed 1 time on claude-sonnet-5-6: start a NEW worker, same model, effort high.", tried({**sonnet, "effort": "medium"}))
+        start("w3", "claude-sonnet-5-6")
+
     def test_everyone_sees_what_the_user_always_wants(self):
         self.task("always", "No windows on my screen", who="lead")
         self.task("add", "Change a")

@@ -132,7 +132,7 @@ class Off(TaskCase):
         self.assertIn("on gemini-9-flash: start a NEW worker, same model", self.task(who="lead"))
         self.usage("off", "Google", who="lead")
         said = self.task(who="lead")
-        self.assertIn("on gemini-9-flash: start a NEW worker, a model of the same size on Claude", said)
+        self.assertIn("on gemini-9-flash: Claude is next, so start a NEW worker there, model sonnet, effort high.", said)
 
     def test_no_warning_that_it_does_not_answer(self):
         (self.home / ".gemini/antigravity-cli").mkdir(parents=True)

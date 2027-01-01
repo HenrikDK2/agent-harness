@@ -198,7 +198,7 @@ pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result
             let step = if task.is("finished") { climb::Step::default() } else { climb::step(task) };
             climbs |= step.level > 0;
             stronger |= step.level >= climb::STRONGER && !step.nearer && !climb::top(&step.model);
-            lines.push(start_line(repo.caller, task, &folder, titled, &right));
+            lines.push(start_line(repo.caller, task, &folder, titled, usage::after(known, usage::provider(&step.model), &right)));
         }
         let but = if climbs { " (a failed task: as its line says)" } else { "" };
         let gone = usage::switched_off(repo.caller);
@@ -579,7 +579,7 @@ fn start_line(caller: &Caller, task: &mut Value, folder: &str, titled: bool, rig
     let tries = if task.is("finished") { 0 } else { failures(task).len() };
     let nearer = !task.is("finished") && climb::step(task).nearer;
     let hard = tries >= 2 && !nearer;
-    let climbs = if task.is("finished") { None } else { climb::line(caller, task) };
+    let climbs = if task.is("finished") { None } else { climb::line(caller, task, right) };
     let knows = task.is("issues") && (climbs.is_none() || nearer) && !task.is("sent_back");
     let head = match &climbs {
         Some(line) if hard => format!("     {line} Work out why first: agent task show {}\n", task.text("id")),

@@ -198,6 +198,12 @@ pub fn near(known: &Value, mine: &str, right: &str) -> bool {
     soon(right, at).is_none() && !out(mine) && score(mine, at) >= 0.9 * score(right, at)
 }
 
+/// The provider for the next try of a task whose last one failed on `mine`: the one that is next, as each try is a new
+/// worker that reads all again. Where both have about as much left, it stays, or it would go back and forth.
+pub fn after<'a>(known: &Value, mine: &'a str, right: &'a str) -> &'a str {
+    if !mine.is_empty() && near(known, mine, right) && !known.get(mine).is_some_and(rests) { mine } else { right }
+}
+
 /// The name of the provider whose model this is, or empty.
 pub fn provider(model: &str) -> &'static str {
     Provider::of_model(model).map_or("", Provider::name)

@@ -144,7 +144,8 @@ pub(crate) fn may_start(repo: &Repo, book: &Value, task: &Value, failed: &[Strin
     Ok(())
 }
 
-/// Managers start their own kind, whatever they are told. Who had the task before may go on, as another would read everything again.
+/// Managers start their own kind, whatever they are told. Only the very worker who had the task before may go on: another
+/// one reads everything again on any provider, also after a failure.
 fn right_provider(repo: &Repo, book: &Value, task: &Value, known: &Value) -> Result<()> {
     let caller = repo.caller;
     if let Some(mine) = usage::switched(caller) {
@@ -155,11 +156,6 @@ fn right_provider(repo: &Repo, book: &Value, task: &Value, known: &Value) -> Res
     let rests = known.get(mine).is_some_and(|it| !it["hours"].is_null() && it.num("hours") < usage::RESTS as f64);
     let who = me(caller, book);
     if mine.is_empty() || mine == right || right.is_empty() || who.is_empty() || manages(book, &who) {
-        return Ok(());
-    }
-    // A failed task goes on with the model that failed, or with a stronger one, whoever has more left.
-    let step = climb::step(task);
-    if !rests && step.level > 0 && (step.level >= climb::STRONGER || mine == usage::provider(&step.model)) {
         return Ok(());
     }
     let had = task.list("tries").iter().any(|each| each.str("who") == who);
