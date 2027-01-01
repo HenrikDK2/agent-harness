@@ -91,6 +91,23 @@ class Own(TaskCase):
         self.write("content/old.md", "other\n")
         self.assertIn("lands with task 1", self.task("done", "2", "x", "content/old.md", cwd=slot, who="w2", code=1))
 
+    def test_a_file_given_on_has_one_owner_and_the_rest_stays(self):
+        self.lost()
+        self.task("add", "Other", "--proof", "true")
+        self.task("own", "1", self.listed("content/old.md", "content/new.md"))
+        listed = self.listed("content/old.md")
+        self.assertIn("--with 1", self.task("own", "2", listed, code=1))
+        self.assertEqual(len(self.one()["claimed"]), 2)
+        self.assertIn("1 from task 1, which keeps 1", self.task("own", "2", listed, "--with", "1"))
+        self.assertEqual((list(self.one()["claimed"]), list(self.one(2)["claimed"])), (["content/new.md"], ["content/old.md"]))
+        self.assertEqual((self.repo / "content/old.md").read_text(), "story\n")
+        self.begin(2, "w2")
+        self.task("done", "2", "x", who="w2")  # It names nothing, and is not refused.
+        self.assertEqual(self.git("show", "main:content/old.md"), "story\n")
+        self.begin(1, "w3")
+        self.task("done", "1", "y", who="w3")
+        self.assertEqual(self.git("show", "main:content/new.md"), "story\n")
+
     def test_a_bad_list_gives_nothing(self):
         self.lost()
         for line, why in (("", "empty"), ("abc content/old.md", "Not an object"), (f"{'a' * 40} ../x", "Paths begin"), (f"{self.git('hash-object', 'a.txt').strip()} a.txt", "no unsaved edit")):

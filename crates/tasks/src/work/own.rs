@@ -69,7 +69,7 @@ pub fn own(repo: &Repo, args: &Args) -> Result<()> {
     if !wrong.is_empty() {
         return stop(format!("Nothing was given. Look at each, then write the list anew:\n  {}", wrong.iter().take(40).cloned().collect::<Vec<_>>().join("\n  ")));
     }
-    let (id, whose, running) = repo.change(|book| {
+    let (id, whose, running, moved) = repo.change(|book| {
         let task = find(book, &args.id)?;
         let id = task.id();
         if !["open", "running"].contains(&task.str("state")) || crate::wrap::away::is_away(task) {
@@ -93,6 +93,17 @@ pub fn own(repo: &Repo, args: &Args) -> Result<()> {
         }
         let running: Vec<String> = others.iter().filter(|each| names.iter().any(|name| beside(each, name, &there[name]))).map(|each| each.id().to_string()).collect();
         let whose: Vec<i64> = held.iter().map(|(other, ..)| *other).collect();
+        // A file has one owner. What else the others were given stays theirs.
+        let mut moved = Vec::new();
+        for &other in &whose {
+            let before = find_mut(book, other)?;
+            let Some(claimed) = before.get_mut("claimed").and_then(Value::as_object_mut) else { continue };
+            let had = claimed.len();
+            claimed.retain(|name, _| !names.contains(name));
+            if claimed.len() < had {
+                moved.push(format!("{} from task {other}, which keeps {}", had - claimed.len(), claimed.len()));
+            }
+        }
         let task = find_mut(book, id)?;
         if task.get("live").is_none() {
             task["live"] = edits.clone().into();
@@ -114,7 +125,7 @@ pub fn own(repo: &Repo, args: &Args) -> Result<()> {
         with.extend(whose.iter().map(|other| json!(other)).filter(|other| !task.list("claimed_with").contains(other)));
         task["claimed_with"] = with.into();
         event(book, "own", json!({"task": id, "files": names.len(), "with": whose}));
-        Ok((id, whose, running))
+        Ok((id, whose, running, moved))
     })?;
     let with: Vec<String> = whose.iter().map(i64::to_string).collect();
     let with = if with.is_empty() { String::new() } else { format!(", with what tasks {} may have left in them", with.join(", ")) };
@@ -122,6 +133,9 @@ pub fn own(repo: &Repo, args: &Args) -> Result<()> {
         "Task {id} owns these {} live files as they stand{with}. Its next `done` takes them all by itself: agent task done {id} \"WHAT CHANGED\"\nOne that changes before its worker starts is refused, and then you list it again.",
         names.len()
     ));
+    if !moved.is_empty() {
+        repo.caller.say(format!("Taken over: {}.", moved.join("; ")));
+    }
     if !running.is_empty() {
         repo.caller.say(format!("Some changed while tasks {} ran, which did not hand them in. By one of them? Then tell its worker.", running.join(", ")));
     }
