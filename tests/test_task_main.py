@@ -3,7 +3,7 @@
 import json
 import time
 
-from task_case import TaskCase
+from task_case import AGENT, TaskCase
 
 # `test_old` fails on main and on every change. The first %s is what only the clean copy of main does, the second only work.
 CHECK = 'case $PWD in */base) %s ;; esac\necho "FAIL test_old"\ncase $PWD in */base) ;; *) %s ;; esac\nexit 1\n'
@@ -301,6 +301,47 @@ class LandedTests(TaskCase):
     def known(self):
         return json.loads((self.repo / ".git/agent/known.json").read_text())
 
+    def test_daily_run_covers_old_faults_for_three_landings(self):
+        self.measured()
+        self.write("check.sh", f'case $PWD in */base) echo "$*" >> {self.ran} ;; esac\n' + """
+for file; do
+    case "$file" in
+        *.txt) awk 'length > 8 { print "error: " FILENAME ":" FNR ": too long" }' "$file";;
+    esac
+done
+echo "FAIL test_old"
+exit 1
+""")
+        self.write("c.txt", "old long line\n")
+        command = "sh check.sh " + " ".join(self.git("ls-files").splitlines())
+        self.write(".agent.toml", f'check = "sh check.sh {{files}}"\ndaily = "{command}"\n')
+        self.git("commit", "-qam", "same check each day")
+        self.call([AGENT, "__alone", "daily"], None, None, 0)
+        self.assertIn("daily", self.book())
+        self.hand(1, a="new\n")
+        self.hand(2, c="old long line\nmore\n")
+        self.hand(3, b="new\n")
+        self.assertEqual([self.one(key)["state"] for key in (1, 2, 3)], ["judging"] * 3)
+        self.assertEqual(self.runs(), ["c.txt"])
+
+    def test_a_landing_records_which_files_main_checked(self):
+        self.measured()
+        self.write("check.sh", (self.repo / "check.sh").read_text().replace(
+            "exit 1", '[ "$(cat a.txt)" != new-fault ] || echo "FAIL test_new"\nexit 1'))
+        self.git("commit", "-qam", "check for a new failure")
+        self.hand(1, a="first\n")
+        self.assertIn("FAIL test_new", self.hand(2, 1, a="new-fault\n"))
+        self.assertEqual(self.runs(), ["a.txt"])
+
+    def test_a_test_repaired_by_ordinary_work_is_new_when_it_comes_back(self):
+        self.measured()
+        self.write("check.sh", (self.repo / "check.sh").read_text().replace(
+            'echo "FAIL test_old"', '[ "$(cat a.txt)" = fixed ] && [ "$(cat b.txt)" != regress ] && exit 0\necho "FAIL test_old"'))
+        self.git("commit", "-qam", "check what a does")
+        self.hand(1, b="new\n")
+        self.hand(2, a="fixed\n")
+        self.assertIn("FAIL test_old", self.hand(3, 1, b="regress\n"))
+
     def test_landings_on_a_red_main_run_it_once(self):
         self.measured()
         for key in (1, 2, 3):
@@ -315,7 +356,7 @@ class LandedTests(TaskCase):
         self.assertIn("breaks something", said)
         self.assertIn("c.txt:2:bug", said)
         self.hand(3, c="bug\ny\n")
-        self.assertEqual(self.runs(), ["c.txt", "c.txt"])
+        self.assertEqual(self.runs(), ["c.txt"])
 
     def test_what_a_repair_repaired_is_not_old_when_it_comes_back(self):
         self.write("b.txt", "bug\n")

@@ -266,6 +266,7 @@ pub fn daily(repo: &Repo, _args: &Args) -> Result<()> {
     let command = &config.daily;
     let log = repo.home.join("logs").join("check-daily.log");
     copies::prepare(repo, &path, &repo.main, false)?;
+    let base = repo::git(repo.caller, &["rev-parse", "HEAD"], &path)?;
     let mut seen = None;
     let minutes = config.timeout_minutes as f64;
     // Only in the build for tests: less than a minute, to try what a run that waits for a lock is given.
@@ -283,6 +284,7 @@ pub fn daily(repo: &Repo, _args: &Args) -> Result<()> {
     let found = checks::firsts(&problems).take(20).collect::<Vec<_>>().join("\n");
     repo.change(|book| {
         book["daily"] = repo::now().into();
+        checks::note_daily(repo, book, &base, &path, &config, code, &text, &problems)?;
         if code != 0 {
             let how = match code {
                 TIMED_OUT => format!("does not finish within {} minutes", config.timeout_minutes),

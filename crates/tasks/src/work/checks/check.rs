@@ -30,30 +30,45 @@ pattern!(PLACE, r#"(?i)^\s*(?:(?:error|warning)(?:\[\w+\])?:\s*)?(?:[\w.+@-]*/)*
 /// Nobody can tell that this is the work's fault: it is neither passed nor blamed, and the lead decides.
 pub const DOUBT: &str = "May not be yours: ";
 
-/// Whether what was seen on main at `at` still counts for these files: none of them, and nothing of the check, changed since.
-fn still_holds(repo: &Repo, at: &str, files: &[String], base: &str) -> Result<bool> {
-    let caller = repo.caller;
-    if at == base {
-        return Ok(true);
-    }
-    if !copies::within(caller, at, base, &repo.home)? {
-        return Ok(false);
-    }
-    let since = repo::names(caller, &["diff", "--name-only", at, base], &repo.home)?;
-    Ok(!since.iter().any(|name| files.contains(name)) && !rules_changed(repo, at, base, &since)?)
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Baseline {
+    Exact,
+    Older,
+    Changed,
 }
 
-/// The problems main is known to have. One seen before other work landed still counts if none of that touched these files
-/// or the check: was it repaired since, then this change has the repair too.
+/// Whether these files and the check are still the same.
+fn still_holds(repo: &Repo, at: &str, files: &[String], base: &str) -> Result<Baseline> {
+    let caller = repo.caller;
+    if at == base {
+        return Ok(Baseline::Exact);
+    }
+    if !copies::within(caller, at, base, &repo.home)? {
+        return Ok(Baseline::Changed);
+    }
+    let since = repo::names(caller, &["diff", "--name-only", at, base], &repo.home)?;
+    if since.iter().any(|name| files.contains(name)) || rules_changed(repo, at, base, &since)? {
+        return Ok(Baseline::Changed);
+    }
+    // Settings such as the number of workers do not change the check.
+    Ok(if since.iter().all(|name| name == CONFIG) { Baseline::Exact } else { Baseline::Older })
+}
+
+// Only a problem placed in these unchanged files can outlive the tree that showed it.
+fn placed_in(entry: &Value, files: &[String], cwd: &Path) -> bool {
+    entry[2][0].as_str().is_some_and(|line| PLACE.is_match(line) && !RAN.is_match(line) && names_any(line, files, cwd))
+}
+
 fn known_problems(repo: &Repo, book: &Value, files: &[String], base: &str) -> Result<Value> {
-    let mut fits: BTreeMap<String, bool> = BTreeMap::new();
+    let mut fits = BTreeMap::new();
     let mut known = Map::new();
+    let cwd = repo.slot("base");
     for (key, entry) in repo.known(book)["problems"].as_object().into_iter().flatten() {
         let at = entry[3].as_str().unwrap_or("");
         if !fits.contains_key(at) {
             fits.insert(at.to_string(), still_holds(repo, at, files, base)?);
         }
-        if fits[at] {
+        if fits[at] == Baseline::Exact || fits[at] == Baseline::Older && placed_in(entry, files, &cwd) {
             known.insert(key.clone(), json!([entry[0], entry[1], entry[2]]));
         }
     }
@@ -66,27 +81,39 @@ struct Measured {
     theirs: Value,
     covered: HashSet<String>,
     code: i32,
-    /// One of them saw main as it is now.
+    /// One saw this tree with the same check arguments.
     exact: bool,
 }
 
 fn measured(repo: &Repo, files: &[String], base: &str) -> Result<Option<Measured>> {
     let book = repo.read()?;
+    let whole = !repo.config().check.contains("{files}");
+    let cwd = repo.slot("base");
     let mut all = Measured { theirs: known_problems(repo, &book, files, base)?, ..Default::default() };
     let mut any = false;
     for run in repo.known(&book)["ran"].as_array().into_iter().flatten() {
         let at = run[0].as_str().unwrap_or("");
-        if !still_holds(repo, at, files, base)? {
+        if at != base && run[4].as_bool() == Some(true) {
+            continue;
+        }
+        let age = still_holds(repo, at, files, base)?;
+        if age == Baseline::Changed {
             continue;
         }
         any = true;
-        all.exact |= at == base;
+        let asked = strings(&run[2]);
+        all.exact |= age == Baseline::Exact && (whole || asked == files);
         all.code = match run[1].as_i64().unwrap_or(0) as i32 {
             0 => all.code,
             code => code,
         };
-        all.covered.extend(strings(&run[2]));
-        merge(&mut all.theirs, &run[3]);
+        all.covered.extend(asked);
+        if age == Baseline::Exact {
+            merge(&mut all.theirs, &run[3]);
+        } else if let Some(found) = run[3].as_object() {
+            let placed: Map<String, Value> = found.iter().filter(|(_, entry)| placed_in(entry, files, &cwd)).map(|(key, entry)| (key.clone(), entry.clone())).collect();
+            merge(&mut all.theirs, &placed.into());
+        }
     }
     Ok(any.then_some(all))
 }
@@ -106,9 +133,9 @@ fn merge(all: &mut Value, more: &Value) {
 }
 
 /// Remembers a whole run of main, so that the same is not run again.
-fn note_run(known: &mut Value, base: &str, code: i32, files: &[String], theirs: &Value) {
+fn note_run(known: &mut Value, base: &str, code: i32, files: &[String], theirs: &Value, exact_only: bool) {
     let mut runs = known["ran"].as_array().cloned().unwrap_or_default();
-    runs.push(json!([base, code, files, theirs]));
+    runs.push(json!([base, code, files, theirs, exact_only]));
     runs.drain(..runs.len().saturating_sub(6));
     known["ran"] = runs.into();
 }
@@ -240,10 +267,7 @@ pub fn check(repo: &Repo, task: &Value, files: &[String], cwd: &Path, base: &str
         Ok((code, text))
     };
     let (code, text) = run_ours()?;
-    if code == 0 {
-        return Ok(None);
-    }
-    let ours = problems(&text, cwd);
+    let ours = if code == 0 { json!({}) } else { problems(&text, cwd) };
     let nothing_new = format!("{} already fails its own check. This adds no new problem, but the check did not show that it works.", repo.main);
     let differs = |other: Option<i64>| match other {
         Some(other) if other != code as i64 => format!(" It ended with exit {code} here and {other} on {}: did it stop early?", repo.main),
@@ -265,7 +289,7 @@ pub fn check(repo: &Repo, task: &Value, files: &[String], cwd: &Path, base: &str
 
     // For `main_is_checked`. A run that may have broken off, or whose input was not what is committed, says nothing later.
     let remember = || -> Result<()> {
-        if !named || crashed || code == TIMED_OUT || CANNOT_RUN.contains(&code) || cannot_start(&text) || lines(&text).any(|line| DIED.is_match(line)) {
+        if code != 0 && (!named || crashed || code == TIMED_OUT || CANNOT_RUN.contains(&code) || cannot_start(&text) || lines(&text).any(|line| DIED.is_match(line))) {
             return Ok(());
         }
         if !before.is_empty() || !rewritten(caller, cwd, &before)?.is_empty() {
@@ -274,10 +298,15 @@ pub fn check(repo: &Repo, task: &Value, files: &[String], cwd: &Path, base: &str
         let tree = repo::git(caller, &["rev-parse", "HEAD^{tree}"], cwd)?;
         repo.change(|book| {
             let mut known = repo.known(book);
-            known["checked"] = json!({"tree": tree, "check": config.check, "code": code, "found": ours});
+            known["checked"] = json!({"tree": tree, "check": config.check, "code": code, "files": files, "found": ours});
             repo.note_known(&known)
         })
     };
+
+    if code == 0 {
+        remember()?;
+        return Ok(None);
+    }
 
     if all_known()? {
         remember()?;
@@ -346,13 +375,13 @@ pub fn check(repo: &Repo, task: &Value, files: &[String], cwd: &Path, base: &str
         let new: Vec<String> = added(&ours, &before.theirs).into_iter().filter(|line| !PASSED_ON.is_match(line)).collect();
         let unseen = |name: &&String| !whole && kept.contains(name) && !before.covered.contains(*name);
         // Each says where in a file of the work: only main's look at that file can speak for main.
-        let placed = new.iter().all(|line| PLACE.is_match(line) && names_any(line, files, cwd));
+        let placed = new.iter().all(|line| PLACE.is_match(line) && !RAN.is_match(line) && names_any(line, files, cwd));
         let asked: Vec<String> = match placed {
             true => files.iter().filter(unseen).filter(|name| new.iter().any(|line| names_any(line, std::slice::from_ref(*name), cwd))).cloned().collect(),
             false => files.iter().filter(unseen).cloned().collect(),
         };
         // A line that names no changed file may come from anything on main: only main as it is now can speak for it.
-        let enough = placed || before.exact && asked.is_empty();
+        let enough = placed || before.exact && (whole || files.iter().all(|name| kept.contains(name)));
         if enough && !astray(before.code, &before.theirs) {
             told = Some((before, asked));
         }
@@ -388,7 +417,6 @@ pub fn check(repo: &Repo, task: &Value, files: &[String], cwd: &Path, base: &str
             (code_main, text_main, theirs)
         }
     };
-    drop(held);
     let measured_now = ran.is_some();
     if measured_now || !narrow {
         repo.change(|book| {
@@ -403,10 +431,11 @@ pub fn check(repo: &Repo, task: &Value, files: &[String], cwd: &Path, base: &str
         repo.change(|book| {
             let mut known = repo.known(book);
             // Its own exit code: a run of a part that passed stays passed.
-            note_run(&mut known, base, if own.as_object().is_some_and(|own| own.is_empty()) { 0 } else { code_main }, &asked, &own);
+            note_run(&mut known, base, if own.as_object().is_some_and(|own| own.is_empty()) { 0 } else { code_main }, &asked, &own, false);
             repo.note_known(&known)
         })?;
     }
+    drop(held);
     let mut new = added(&ours, &theirs);
     if broke && !repair {
         new.retain(|line| names_any(line, files, cwd));
@@ -536,11 +565,11 @@ pub fn check(repo: &Repo, task: &Value, files: &[String], cwd: &Path, base: &str
 /// The project's `quick` command at the hand-in, in the worker's own copy: cheap faults are told while the worker still
 /// knows the work, not after a wait in the queue. Only a new problem in a changed file counts, and only one that the
 /// common start with main does not have there. What takes over a minute, or cannot run, lets the work through.
-pub fn quick(repo: &Repo, task: &Value, files: &[String], cwd: &Path) -> Result<Vec<String>> {
+pub fn quick(repo: &Repo, task: &Value, files: &[String], cwd: &Path) -> Result<(Vec<String>, Vec<String>)> {
     let caller = repo.caller;
     let config = Config { check: repo.config().quick.clone(), ..repo.config().clone() };
     if config.check.is_empty() || files.is_empty() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), Vec::new()));
     }
     let minutes = 1.0;
     // Only in the build for tests: less than a minute.
@@ -556,19 +585,47 @@ pub fn quick(repo: &Repo, task: &Value, files: &[String], cwd: &Path) -> Result<
                 Ok(())
             })?;
         }
-        Ok((code != 0 && code != TIMED_OUT && !CANNOT_RUN.contains(&code)).then_some((code, text)))
+        Ok((code >= 0 && !(129..160).contains(&code) && code != TIMED_OUT && !CANNOT_RUN.contains(&code)).then_some((code, text)))
     };
     let before: BTreeSet<String> = repo::dirty(caller, cwd, &[])?.into_iter().collect();
-    let found = remember_made(repo, task, cwd, &before, false, || short(files, cwd, &format!("quick-{}.log", task.id())))?;
-    let wrote = rewritten(caller, cwd, &before)?;
-    if !wrote.is_empty() {
-        copies::set_apart(repo, task, cwd, &wrote)?;
+    let mut fixed = Vec::new();
+    let mut changed = Vec::new();
+    let found = remember_made(repo, task, cwd, &before, false, || {
+        let found = short(files, cwd, &format!("quick-{}.log", task.id()))?;
+        changed = repo::dirty(caller, cwd, &[])?.into_iter().filter(|name| !before.contains(name)).collect();
+        if found.is_some() {
+            let own: HashSet<&String> = files.iter().collect();
+            fixed = changed.iter().filter(|name| {
+                own.contains(*name)
+                    && match fs::symlink_metadata(cwd.join(repo::path(name))) {
+                        Ok(info) => !info.is_dir(),
+                        Err(why) => why.kind() == std::io::ErrorKind::NotFound,
+                    }
+            }).cloned().collect();
+            if !fixed.is_empty() {
+                let mut add = vec!["add", "--sparse", "--"];
+                add.extend(fixed.iter().map(String::as_str));
+                repo::git(caller, &add, cwd)?;
+            }
+        }
+        Ok(found)
+    })?;
+    let wrote: HashSet<String> = rewritten(caller, cwd, &before)?.into_iter().collect();
+    fixed.retain(|name| wrote.contains(name));
+    changed.retain(|name| !fixed.contains(name));
+    if !changed.is_empty() {
+        copies::set_apart(repo, task, cwd, &changed)?;
+        let mut reset = vec!["reset", "-q", "HEAD", "--"];
+        reset.extend(changed.iter().filter(|name| wrote.contains(*name)).map(String::as_str));
+        if reset.len() > 4 {
+            repo::git(caller, &reset, cwd)?;
+        }
     }
-    let Some((_, text)) = found else { return Ok(Vec::new()) };
+    let Some((_, text)) = found.filter(|(code, _)| *code != 0) else { return Ok((Vec::new(), fixed)) };
     let in_a_file = |line: &String| !PASSED_ON.is_match(line) && !DIED.is_match(line) && names_any(line, files, cwd);
     let ours = problems(&text, cwd);
     if !added(&ours, &json!({})).iter().any(in_a_file) {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), fixed));
     }
     let _held = repo.lock("quick", "", Some(task))?;
     let clean = repo.slot("quick");
@@ -577,9 +634,9 @@ pub fn quick(repo: &Repo, task: &Value, files: &[String], cwd: &Path) -> Result<
     let there: Vec<String> = files.iter().filter(|name| clean.join(name).symlink_metadata().is_ok()).cloned().collect();
     let theirs = match there.is_empty() {
         true => json!({}),
-        false => short(&there, &clean, "quick-main.log")?.map_or_else(|| json!({}), |(_, text)| problems(&text, &clean)),
+        false => short(&there, &clean, "quick-main.log")?.filter(|(code, _)| *code != 0).map_or_else(|| json!({}), |(_, text)| problems(&text, &clean)),
     };
-    Ok(added(&ours, &theirs).into_iter().filter(in_a_file).collect())
+    Ok((added(&ours, &theirs).into_iter().filter(in_a_file).collect(), fixed))
 }
 
 /// Where the list's folder holds all that main was last seen to fail with.
@@ -617,6 +674,29 @@ fn list_main(repo: &Repo, known: &Value) -> Result<()> {
     Ok(())
 }
 
+/// A daily run speaks for the landing check only when it runs the same command.
+pub fn note_daily(repo: &Repo, book: &Value, base: &str, cwd: &Path, config: &Config, code: i32, text: &str, found: &Value) -> Result<()> {
+    if config.check.is_empty() || code < 0 || code > 128 || code == TIMED_OUT || CANNOT_RUN.contains(&code)
+        || cannot_start(text) || lines(text).any(|line| DIED.is_match(line))
+        || code != 0 && !firsts(found).any(|line| !PASSED_ON.is_match(line))
+    {
+        return Ok(());
+    }
+    let files = if config.check.contains("{files}") { repo::names(repo.caller, &["ls-files"], cwd)? } else { Vec::new() };
+    let words = files.iter().map(|name| repo::quote(name)).collect::<Vec<_>>().join(" ");
+    if words.len() >= 90_000 || config.check.replace("{files}", &words) != config.daily
+        || repo::git(repo.caller, &["rev-parse", &repo.main], cwd)? != base
+        || repo::git(repo.caller, &["rev-parse", "HEAD"], cwd)? != base
+        || !rewritten(repo.caller, cwd, &BTreeSet::new())?.is_empty()
+    {
+        return Ok(());
+    }
+    let mut known = repo.known(book);
+    let found = if code == 0 { &json!({}) } else { found };
+    note_run(&mut known, base, code, &files, found, true);
+    repo.note_known(&known)
+}
+
 /// Work landed, with the list locked. Where main is now file for file what a passing run checked, what that run found is
 /// what main has, and no run of main has to say it again. It found nothing that main was not known to have before.
 pub fn main_is_checked(repo: &Repo, book: &Value, repair: bool) -> Result<()> {
@@ -634,8 +714,16 @@ pub fn main_is_checked(repo: &Repo, book: &Value, repair: bool) -> Result<()> {
         known = json!({}); // What it repaired must not pass as an old problem when it comes back.
     }
     if let Some(checked) = checked {
-        note_main(&mut known, checked["code"].as_i64().unwrap_or(0) as i32, &checked["found"], &main);
-        list_main(repo, &known)?;
+        let code = checked["code"].as_i64().unwrap_or(0) as i32;
+        if checked["files"].is_array() {
+            note_run(&mut known, &main, code, &strings(&checked["files"]), &checked["found"], true);
+        }
+        if code != 0 {
+            note_main(&mut known, code, &checked["found"], &main);
+        }
+        if code != 0 || repair {
+            list_main(repo, &known)?;
+        }
     }
     repo.note_known(&known)
 }

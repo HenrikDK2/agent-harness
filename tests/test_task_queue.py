@@ -152,8 +152,8 @@ done
         self.assertEqual(self.states(), {1: "judging", 2: "open", 3: "judging"})
         self.assertIn("b.txt", self.runs.read_text().splitlines())
 
-    def quick(self, command="sh quick.sh {files}"):
-        self.write("quick.sh", 'grep -Hn bug -- "$@" | sed "s/^/error: /" | { ! grep . ; }\n')
+    def quick(self, command="sh quick.sh {files}", script='grep -Hn bug -- "$@" | sed "s/^/error: /" | { ! grep . ; }\n'):
+        self.write("quick.sh", script)
         self.write("c.txt", "bug\n")
         self.write(".agent.toml", (self.repo / ".agent.toml").read_text() + f'quick = "{command}"\n')
         self.git("add", ".")
@@ -177,6 +177,20 @@ done
         self.write("c.txt", "bug\nmore\n", slot)
         self.assertIn("is handed in", self.task("done", "1", "x", cwd=slot, who="w1"))
         self.built()
+
+    def test_quick_fixes_only_the_files_of_the_hand_in(self):
+        slot = self.quick(script='printf "fixed\\n" > "$1"\nprintf "left out\\n" > b.txt\nprintf "new\\n" > new.txt\n')
+        self.book(lambda book: book["tasks"][0].update(passed=True, saw={}))
+        self.write("a.txt", "needs formatting\n", slot)
+        said = self.task("done", "1", "x", cwd=slot, who="w1")
+        self.assertIn("`quick` fixed a.txt", said)
+        self.assertIn("is handed in", said)
+        self.built()
+        self.assertEqual(self.one()["state"], "accepted")
+        self.assertEqual(self.git("show", "main:a.txt"), "fixed\n")
+        self.assertEqual(self.git("show", "main:b.txt"), "one\n")
+        self.assertEqual((self.repo / ".git/agent/left-out/1/b.txt").read_text(), "left out\n")
+        self.assertEqual((self.repo / ".git/agent/left-out/1/new.txt").read_text(), "new\n")
 
     def test_a_slow_quick_lets_the_work_through(self):
         slot = self.quick("sleep 30; false")

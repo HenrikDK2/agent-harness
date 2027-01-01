@@ -137,7 +137,7 @@ pub fn init(repo: &Repo, args: &Args) -> Result<()> {
                 r#"# How agents work here. They start with: agent task
 # Must pass before work reaches {main}. Any command. {{files}} becomes the changed files, deleted ones too.
 check = {check}
-# quick = "COMMAND {{files}}": optional, under 60 s, run at `done`. A new problem in a changed file is told at once.
+# quick = "COMMAND {{files}}": optional, under 60 s at `done`. Keeps fixes to changed files and reports new faults there.
 # A larger check of everything. It runs once a day in the background, without an agent. What it finds becomes a task.
 daily = ""
 # Workers at the same time.
