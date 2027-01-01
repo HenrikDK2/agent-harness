@@ -102,6 +102,9 @@ pub fn judge(repo: &Repo, args: &Args) -> Result<()> {
     }
     for task in &waiting {
         caller.say(evidence(task));
+        if task.is("group") {
+            caller.say(crate::group::hand_in::brief(&book, task, true)?.join("\n"));
+        }
         if let Some(wish) = crate::parts::for_judge(task) {
             caller.say(format!("  {wish}"));
         }
@@ -302,7 +305,18 @@ fn answer(repo: &Repo, book: &mut Value, id: i64, args: &Args) -> Result<(Option
     let earlier = to_fix(&task);
     let (mut issues, mut finds) = (Vec::new(), Vec::new());
     for issue in submitted {
-        if let Some(issue) = blocking(book, &task, &stages, &earlier, issue) {
+        let blocked = if task.is("group") {
+            let (member, body) = group_issue(book, &task, issue)
+                .ok_or_else(|| crate::Error::Stop(format!("Name an included member in each issue: \"MEMBER: broke: WHAT\". {issue}")))?;
+            let previous: Vec<_> = earlier.iter().filter_map(|old| {
+                let (old_member, old_body) = group_issue(book, &task, old)?;
+                (old_member.id() == member.id()).then_some(old_body)
+            }).collect();
+            blocking(book, member, &names(member), &previous, body).map(|issue| format!("{}: {issue}", member.id()))
+        } else {
+            blocking(book, &task, &stages, &earlier, issue)
+        };
+        if let Some(issue) = blocked {
             issues.push(issue);
         } else {
             finds.push(issue.to_string());
@@ -327,6 +341,13 @@ fn answer(repo: &Repo, book: &mut Value, id: i64, args: &Args) -> Result<(Option
     let reference = task.strs("reference");
     let mut pictures = owned(&reference[reference.len().saturating_sub(6)..]);
     pictures.extend(owned(&task["after"].strs("pictures")));
+    if task.is("group") {
+        for id in crate::group::included(&task) {
+            let member = find(book, id)?;
+            let images = member.strs("reference");
+            pictures.extend(owned(&images[images.len().saturating_sub(6)..]));
+        }
+    }
     pictures.extend(task.list("report").iter().filter_map(|each| each[1].as_str()).map(String::from));
     // What stands beside it is needed to say that it fits there. A no stands without it.
     if yes && !task.is("enough_left") && seen(&task) {
@@ -690,7 +711,17 @@ fn quotes_user(book: &Value, task: &Value, issue: &str) -> bool {
     })
 }
 
+fn group_issue<'a, 'b>(book: &'a Value, task: &Value, issue: &'b str) -> Option<(&'a Value, &'b str)> {
+    let (id, body) = issue.split_once(':')?;
+    let id: i64 = id.trim().parse().ok()?;
+    let member = find(book, id).ok().filter(|_| crate::group::included(task).any(|each| each == id))?;
+    Some((member, body.trim_start()))
+}
+
 pub(crate) fn blocks(book: &Value, task: &Value, stages: &[&str], mut issue: &str) -> bool {
+    if task.is("group") {
+        return group_issue(book, task, issue).is_some_and(|(member, body)| blocks(book, member, &names(member), body));
+    }
     if crate::faults::listed(task) && crate::faults::number(issue).is_some_and(|number| {
         task.list("faults").iter().any(|group| group.list("numbers").contains(&json!(number)))
     }) {

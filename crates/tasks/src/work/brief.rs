@@ -48,7 +48,7 @@ pub fn brief(repo: &Repo, book: &Value, task: &Value) -> Result<String> {
     }
     lines.extend(wishes(book, task));
     if task.is("group") {
-        lines.extend(crate::group::hand_in::brief(book, task)?);
+        lines.extend(crate::group::hand_in::brief(book, task, false)?);
     }
     if task.is("group_left_reason") {
         lines.push(format!("Left open by the group: {}", task.str("group_left_reason")));

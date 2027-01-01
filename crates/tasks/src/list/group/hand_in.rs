@@ -45,32 +45,47 @@ pub(crate) fn merge(repo: &Repo, task: &Value) -> Result<Value> {
     Ok(report)
 }
 
-pub(crate) fn brief(book: &Value, task: &Value) -> Result<Vec<String>> {
-    let ids = members(task);
+pub(crate) fn brief(book: &Value, task: &Value, review: bool) -> Result<Vec<String>> {
+    let ids = if review { super::included(task).collect() } else { members(task) };
     if ids.is_empty() {
         return Ok(Vec::new());
     }
     let mut lines = vec!["Group members (in order). Full details: agent task show ID".into()];
     for id in ids {
         let member = find(book, id)?;
-        let facts = &task["group_merge"][id.to_string()];
-        let status = match facts.str("status") {
-            "conflicts" => format!("conflicts at {} in {}", facts.str("tip"), facts.strs("files").join(", ")),
-            "merged" => format!("merged {}", facts.str("tip")),
-            _ => "no branch".into(),
+        let status = if review {
+            String::new()
+        } else {
+            let facts = &task["group_merge"][id.to_string()];
+            match facts.str("status") {
+                "conflicts" => format!(" (conflicts at {} in {})", facts.str("tip"), facts.strs("files").join(", ")),
+                "merged" => format!(" (merged {})", facts.str("tip")),
+                _ => " (no branch)".into(),
+            }
         };
         let words = member.strs("words");
         let name = if member.is("name") { member.str("name") } else { words.first().copied().unwrap_or("") };
         let name = short(name, 70);
         let words = if words.len() > 2 { vec![words[0], words[words.len() - 1]] } else { words };
-        lines.push(format!("  {id} {name} ({status})\n    User: {}\n    Brief: {}",
+        lines.push(format!("  {id} {name}{status}\n    User: {}\n    Brief: {}",
             short(&words.join(" / "), 320), short(member.str("brief"), 320)));
+        if review {
+            let references = member.strs("reference");
+            if !references.is_empty() {
+                lines.push(format!("    Reference pictures: {}", references[references.len().saturating_sub(6)..].join(" ")));
+            }
+            continue;
+        }
         let refusal = member.str("sent_back");
         let refusal = if refusal.is_empty() { failures(member).last().copied().unwrap_or("") } else { refusal };
         if !refusal.is_empty() {
             lines.push(format!("    Last refusal: {}", short(refusal, 200)));
         }
         lines.extend(crate::brief::wishes(book, member));
+    }
+    if review {
+        lines.push(format!("Judge these members together. For a no, name the affected member in each issue: agent task judge {} no \"MEMBER: broke: WHAT\".", task.id()));
+        return Ok(lines);
     }
     lines.push(format!("Hand in once with agent task done {} \"WHAT CHANGED\". For unfinished members add --left ID \"WHY\" for each.", task.id()));
     Ok(lines)
@@ -164,20 +179,17 @@ pub(crate) fn landed(book: &mut Value, group: &Value, commits: &[String]) -> Res
 }
 
 pub(crate) fn proofs(repo: &Repo, task: &Value, path: &Path, before: &BTreeSet<String>) -> Result<Value> {
+    if task.is("passed") && task["after"].is("group_proofs") {
+        return Ok(task["after"].clone());
+    }
     let book = repo.read()?;
     let mut failed = Vec::new();
-    let mut result = Value::Null;
-    let group_proof = crate::landing::judged(task);
-    for one in std::iter::once(task).chain(members(task).iter().filter_map(|id| find(&book, id).ok()).filter(|one| {
-        one["grouped"].as_i64() == Some(task.id()) && task["group_left"].get(one.id().to_string()).is_none()
-    })) {
-        if !one.is("proof") {
-            continue;
-        }
-        let shown = match group_proof.filter(|_| one.id() == task.id()) {
-            Some(shown) => shown.clone(),
-            None => crate::checks::take_proof(repo, one, path, "after", true, 0.0)?,
-        };
+    let mut pictures = BTreeSet::new();
+    let mut reports = Vec::new();
+    let included = super::included(task).filter_map(|id| find(&book, id).ok())
+        .filter(|member| member["grouped"].as_i64() == Some(task.id()));
+    for one in std::iter::once(task).chain(included).filter(|one| one.is("proof")) {
+        let shown = crate::checks::take_proof(repo, one, path, "after", true, 0.0)?;
         let wrote = crate::checks::rewritten(repo.caller, path, before)?;
         if !wrote.is_empty() {
             crate::copies::set_apart(repo, task, path, &wrote)?;
@@ -185,9 +197,14 @@ pub(crate) fn proofs(repo: &Repo, task: &Value, path: &Path, before: &BTreeSet<S
         if shown.int("code") != 0 {
             failed.push(format!("  Task {} (exit {}): {}\n{}", one.id(), shown.int("code"), one.str("proof"), shown.str("text")));
         }
-        if one.id() == task.id() {
-            result = shown;
+        pictures.extend(shown.strs("pictures").into_iter().map(str::to_string));
+        if shown.is("text") {
+            reports.push(format!("Task {}: {}", one.id(), shown.str("text")));
         }
     }
-    if failed.is_empty() { Ok(result) } else { stop(format!("Proofs failed:\n{}", failed.join("\n"))) }
+    if failed.is_empty() {
+        Ok(json!({"code": 0, "pictures": pictures, "text": reports.join("\n"), "group_proofs": true}))
+    } else {
+        stop(format!("Proofs failed:\n{}", failed.join("\n")))
+    }
 }

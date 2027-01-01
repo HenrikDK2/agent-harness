@@ -169,6 +169,95 @@ class Groups(TaskCase):
         self.assertEqual(group["group"], [1, 2, 3, 4, 5])
         self.assertTrue(all(self.one(i)["state"] == "grouped" for i in range(1, 6)))
 
+    def test_names_use_members_disambiguate_and_stay_when_one_joins(self):
+        self.add(*self.files[:8])
+        names = ["Weather fog near", "Water light near", "Live fire near", "Distant lights",
+                 "Weather fog far", "Water light far", "Live fire far", "Garden lamps"]
+        for key, name in enumerate(names, 1):
+            self.task("name", str(key), name, who="lead")
+        first = self.group(1, 2, 3, 4)
+        second = self.group(5, 6, 7, 8)
+        self.assertEqual(self.one(first)["name"], "Weather fog, Water light, Live fire")
+        self.assertEqual(self.one(second)["name"], "Weather fog, Water light, Live fire, Garden lamps")
+        self.add(self.files[8])
+        self.task(who="lead")
+        self.assertIn(11, self.one(second)["group"])
+        self.assertEqual(self.one(second)["name"], "Weather fog, Water light, Live fire, Garden lamps")
+        self.task("add", f"Clean {self.files[4]}", f"Improve {self.files[9]}", "--as", "small", brief=False, who="lead")
+        third = self.group(12, 13)
+        self.assertEqual(self.one(third)["name"], "Clean, Improve")
+
+    def reviewed_group(self):
+        self.task("add", f"Repair the gate in {self.files[0]}", f"Restore the latch in {self.files[1]}",
+                  "--as", "fix", who="lead")
+        self.task("name", "1", "Repair the gate", "2", "Restore the latch", who="lead")
+        return self.group(1, 2)
+
+    def hand_in_group(self, key, who="w1", *flags):
+        slot = self.begin(key, who)
+        for file in self.files[:2]:
+            self.write(file, f"fixed by {who}\n", slot)
+        return self.task("done", str(key), "Finish the parts", *flags, cwd=slot, who=who)
+
+    def test_reviewed_group_waits_and_yes_lands_all(self):
+        key = self.reviewed_group()
+        self.book(lambda book: [task.update(proof="echo yes >> \"$HOME/proofs\"") for task in book["tasks"][:2]])
+        self.hand_in_group(key)
+        self.assertEqual(self.one(key)["state"], "judging")
+        self.assertEqual(self.git("show", f"main:{self.files[0]}").strip(), "first")
+        shown = self.task("judge", who="j")
+        self.assertIn("1 Repair the gate", shown)
+        self.assertIn("2 Restore the latch", shown)
+        self.assertIn(f"Repair the gate in {self.files[0]}", shown)
+        self.assertIn(f"Restore the latch in {self.files[1]}", shown)
+        self.assertIn("Brief: Goal:", shown)
+        self.assertNotIn("(no branch)", shown)
+        self.task("judge", str(key), "yes", "--checked", "the group's change and both user requests", who="j")
+        self.until(lambda: self.one(2)["state"] == "accepted")
+        self.assertEqual(self.one(1)["landed"], self.one(2)["landed"])
+        self.assertEqual((self.repo.parent / "proofs").read_text().splitlines(), ["yes", "yes"])
+
+    def test_member_proof_pictures_go_to_the_group_judges(self):
+        key = self.reviewed_group()
+        self.book(lambda book: [task.update(proof=f"echo picture-{task['id']} > shot.png; echo shot.png") for task in book["tasks"][:2]])
+        self.hand_in_group(key)
+        shown = self.task("judge", who="j")
+        self.assertIn("1-after-1.png", shown)
+        self.assertIn("2-after-1.png", shown)
+        self.verdict(key, "yes", checked="the change and both member proof pictures")
+        self.until(lambda: self.one(key)["state"] == "accepted")
+
+    def test_review_no_names_members_and_two_noes_dissolve(self):
+        key = self.reviewed_group()
+        self.hand_in_group(key)
+        self.task("judge", who="j")
+        said = self.task("judge", str(key), "no", "broke: the latch gets stuck", "--checked", "both changes", who="j", code=1)
+        self.assertIn("Name an included member", said)
+        issue = "2: broke: the latch gets stuck"
+        self.task("judge", str(key), "no", issue, "--checked", "both changes", who="j")
+        self.assertEqual(self.one(key)["state"], "open")
+        self.assertEqual(self.one(key)["issues"][-1], [issue])
+        self.hand_in_group(key, "w2")
+        self.task("judge", who="j")
+        self.task("judge", str(key), "no", issue, "--checked", "both changes", who="j")
+        self.assertEqual(self.one(key)["state"], "dropped")
+        self.assertEqual([self.one(i)["state"] for i in (1, 2)], ["open", "open"])
+
+    def test_review_is_skipped_when_judges_are_off(self):
+        key = self.reviewed_group()
+        self.task("judges", "off", "Land what passes the check", who="lead")
+        self.hand_in_group(key)
+        self.until(lambda: self.one(key)["state"] == "accepted")
+        self.assertEqual([self.one(i)["state"] for i in (1, 2)], ["accepted", "accepted"])
+
+    def test_left_members_do_not_require_review(self):
+        self.add(self.files[0])
+        self.task("add", f"Restore the latch in {self.files[1]}", "--as", "fix", who="lead")
+        key = self.group(1, 2)
+        self.hand_in_group(key, "w1", "--left", "2", "The latch is unfinished")
+        self.until(lambda: self.one(key)["state"] == "accepted")
+        self.assertEqual(self.one(2)["state"], "open")
+
     def test_models_guard_and_weekly_fallback(self):
         home = self.repo.parent
         self.write(".claude/settings.json", '{"hooks": "agent harness guard"}', home)

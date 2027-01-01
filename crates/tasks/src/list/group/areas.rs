@@ -60,19 +60,6 @@ fn features(files: &Files) -> Weights {
     weights
 }
 
-pub(super) fn shared(ids: &[i64], paths: &BTreeMap<i64, Files>) -> Option<String> {
-    let mut counts = BTreeMap::new();
-    for id in ids {
-        let folders: BTreeSet<_> = paths.get(id).into_iter().flat_map(|files| &files.paths).flat_map(|name| {
-            name.match_indices('/').map(move |(at, _)| &name[..at])
-        }).collect();
-        for folder in folders {
-            *counts.entry(folder).or_insert(0) += 1;
-        }
-    }
-    counts.into_iter().filter(|(_, count)| *count >= 2).max_by_key(|(name, count)| (*count, name.len())).map(|(name, _)| name.to_string())
-}
-
 pub(super) struct Similarity(BTreeMap<(i64, i64), f64>);
 
 impl Similarity {

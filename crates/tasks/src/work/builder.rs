@@ -60,9 +60,12 @@ pub fn hand_in(repo: &Repo, task: &mut Value, path: &Path, message: &str, left: 
     if look {
         // The judge first. It is built only once that one says yes.
         let seen: Vec<String> = files.iter().filter(|name| repo.people_see(name)).cloned().collect();
-        let shown = match task.is("proof") && (!measure || !seen.is_empty()) {
-            true => checks::take_proof(repo, task, path, "after", false, 0.0)?,
-            false => json!({"code": 0, "text": "", "pictures": []}),
+        let shown = if task.is("group") {
+            crate::group::hand_in::proofs(repo, task, path, &BTreeSet::new())?
+        } else if task.is("proof") && (!measure || !seen.is_empty()) {
+            checks::take_proof(repo, task, path, "after", false, 0.0)?
+        } else {
+            json!({"code": 0, "text": "", "pictures": []})
         };
         let wrote = checks::rewritten(caller, path, &BTreeSet::new())?;
         if !wrote.is_empty() {

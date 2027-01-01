@@ -1,6 +1,7 @@
 //! A group takes one place in the task list and leaves its members' branches alone.
 
 mod areas;
+mod title;
 pub(crate) mod hand_in;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -13,7 +14,7 @@ use crate::repo::{event, failures, find, find_mut, new_task, now, repairing, wai
 use crate::workflows::{flow, kind, thin};
 use crate::{stop, Args, Result};
 
-use areas::{Files, Similarity};
+use areas::Similarity;
 
 pub(crate) const MIN: usize = 5;
 const MAX: usize = 10;
@@ -56,6 +57,17 @@ pub(crate) fn order(book: &Value, ids: &[i64]) -> Result<Vec<i64>> {
     Ok(ordered)
 }
 
+pub(crate) fn included(task: &Value) -> impl Iterator<Item = i64> + '_ {
+    task.list("group").iter().filter_map(Value::as_i64)
+        .filter(|id| task["group_left"].get(id.to_string()).is_none())
+}
+
+pub(crate) fn mark_look(book: &Value, task: &mut Value) -> Result<()> {
+    let look = included(task).try_fold(false, |look, id| Ok::<_, crate::Error>(look || flow(find(book, id)?).look != "none"))?;
+    task["group_look"] = look.into();
+    Ok(())
+}
+
 pub(crate) fn blocked(book: &Value, task: &Value) -> Result<bool> {
     if !is_group(task) {
         return Ok(false);
@@ -64,32 +76,24 @@ pub(crate) fn blocked(book: &Value, task: &Value) -> Result<bool> {
     Ok(order(book, &ids)?.len() != ids.len())
 }
 
-fn title(book: &Value, ids: &[i64], paths: &BTreeMap<i64, Files>) -> String {
-    let name = areas::shared(ids, paths).map(|name| {
-        let folder = name.rsplitn(3, '/').nth(2).map_or(name.as_str(), |rest| &name[rest.len() + 1..]);
-        format!("Work in {folder}")
-    })
-        .unwrap_or_else(|| ids.iter().filter_map(|id| find(book, id).ok()).map(|task| {
-            if task.is("name") { task.str("name") } else { task.strs("words").first().copied().unwrap_or("") }
-        }).flat_map(|words| words.split_whitespace().take(2)).take(5).collect::<Vec<_>>().join(" "));
-    let name = name.split_whitespace().take(5).collect::<Vec<_>>().join(" ");
-    if name.split_whitespace().count() >= 2 { name } else { format!("Grouped tasks {}", ids[0]) }
-}
-
 fn attach(book: &mut Value, group: i64, ids: &[i64]) -> Result<()> {
     for &id in ids {
         let member = find_mut(book, id)?;
         member["state"] = "grouped".into();
         member["grouped"] = group.into();
     }
-    let task = find_mut(book, group)?;
+    let mut task = find(book, group)?.clone();
     task["group"] = json!(ids);
-    task["sent"] = 0.into();
+    mark_look(book, &mut task)?;
+    let own = find_mut(book, group)?;
+    *own = task;
+    own["sent"] = 0.into();
     Ok(())
 }
 
-fn make(book: &mut Value, ids: &[i64], name: &str) -> Result<i64> {
-    let group = new_task(book, name, "", false, json!({
+fn make(book: &mut Value, ids: &[i64], name: Option<&str>) -> Result<i64> {
+    let name = name.map(str::to_string).unwrap_or_else(|| title::of(book, ids));
+    let group = new_task(book, &name, "", false, json!({
         "kind": "group", "name": name, "brief": "Complete the grouped tasks. Use their briefs and proof commands.",
         "dearest": true, "group": ids
     })).id();
@@ -150,8 +154,7 @@ pub(crate) fn automatic(repo: &Repo, book: &mut Value) -> Result<()> {
                 attach(book, group, &ordered)?;
             }
         } else if ordered.len() >= 2 {
-            let name = title(book, &ordered, &paths);
-            make(book, &ordered, &name)?;
+            make(book, &ordered, None)?;
         }
     }
     Ok(())
@@ -241,22 +244,19 @@ pub(crate) fn command(repo: &Repo, args: &Args) -> Result<()> {
         if ordered.len() != ids.len() {
             return stop("Every unfinished task that these tasks need must be in the group.");
         }
-        let name = match &args.title {
-            Some(name) => crate::add::named(book, name, existing)?,
-            None => title(book, &ordered, &BTreeMap::new()),
-        };
+        let name = args.title.as_deref().map(|name| crate::add::named(book, name, existing)).transpose()?;
         if let Some(group) = existing {
             let removed: Vec<_> = members(find(book, group)?).into_iter().filter(|id| !ordered.contains(id)).collect();
             attach(book, group, &ordered)?;
             for id in removed {
                 remove(book, id)?;
             }
-            if args.title.is_some() {
+            if let Some(name) = name {
                 find_mut(book, group)?["name"] = name.into();
             }
             Ok(group)
         } else {
-            make(book, &ordered, &name)
+            make(book, &ordered, name.as_deref())
         }
     })?;
     repo.caller.say(format!("Grouped as task {group}."));
@@ -270,9 +270,12 @@ pub(crate) fn remove(book: &mut Value, id: i64) -> Result<()> {
     if member.str("state") == "grouped" {
         member["state"] = "open".into();
     }
-    let task = find_mut(book, group)?;
+    let mut task = find(book, group)?.clone();
     task.list_mut("group").retain(|member| member.as_i64() != Some(id));
-    if task.str("state") == "open" && task.list("group").len() < 2 && task.list("tries").is_empty() {
+    mark_look(book, &mut task)?;
+    let too_small = task.str("state") == "open" && task.list("group").len() < 2 && task.list("tries").is_empty();
+    *find_mut(book, group)? = task;
+    if too_small {
         dissolve(book, group, "Fewer than two members remain")?;
     }
     Ok(())
@@ -335,7 +338,7 @@ pub(crate) fn queue(book: &mut Value) -> Result<bool> {
     if ordered.len() < MIN {
         return Ok(false);
     }
-    make(book, &ordered, "Repair the joint check")?;
+    make(book, &ordered, None)?;
     book["joint_check_failed"] = false.into();
     Ok(true)
 }

@@ -193,6 +193,7 @@ fn take(repo: &Repo, args: &Args, kept: &mut bool) -> Result<()> {
             task["draft"] = json!({"at": last_try(&task)["at"], "words": message});
             if task.is("group") {
                 task["group_left"] = group_left.clone();
+                crate::group::mark_look(book, &mut task)?;
             }
             keep(book, &task)?;
         }
@@ -419,6 +420,7 @@ fn take(repo: &Repo, args: &Args, kept: &mut bool) -> Result<()> {
     // No kind is a way around the judge for what people see.
     // A refactor task that changed nothing leaves a judge nothing to read.
     let look = !task.is("unchanged") && (look_first(&task) || !task.is("passed") && (!seen.is_empty() || live.iter().any(|name| repo.people_see(name))));
+    let look = look && !(task.is("group") && crate::unjudged::off(&repo.read()?));
     if !task.is("unchanged") && !task.is("passed") {
         super::proof::true_before(repo, &mut task, &start)?;
     }

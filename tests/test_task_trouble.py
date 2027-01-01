@@ -2091,6 +2091,8 @@ class TroubleTests(TaskCase):
         self.git("commit", "-qm", "ignore")
         self.task("add", "Change a")
         slot = self.begin()
+        old = time.time() - 9
+        os.utime(slot / "ref.png", (old, old))  # The reference predates this proof, even just after checkout.
         proof = "mkdir -p out; test -s out/one.png || echo one > out/one.png; echo two > out/two.png; echo out/one.png out/two.png ref.png"
         kept = lambda: [Path(each).read_text() for each in self.one()["before"]["pictures"]]
         folder = self.repo / ".git/agent/pictures"

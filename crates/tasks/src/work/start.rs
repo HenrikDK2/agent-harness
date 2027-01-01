@@ -468,6 +468,7 @@ fn go_on(repo: &Repo, args: &Args, waited: Option<usize>) -> Result<()> {
                     return stop(format!("Group {key} has members waiting on other tasks. See: agent task show {key}"));
                 }
                 task["group"] = json!(ordered);
+                crate::group::mark_look(book, &mut task)?;
             }
             let before = begun_before(repo, book, &task)?;
             if !before.is_empty() {
