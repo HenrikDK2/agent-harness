@@ -110,14 +110,12 @@ class Waiting(Stage):
         self.assertEqual((self.one()["state"], self.one()["tries"][-1]["who"], self.one().get("restarted")), ("running", "w1", None))
         self.assertEqual((self.env_cache() / str(self.one()["slot"]) / "a.txt").read_text(), "better\n")
 
-    def test_the_waiter_keeps_the_task_and_frees_its_place(self):
+    def test_the_waiter_keeps_the_task_and_its_place(self):
         self.task("add", "Fix b", "--as", "small")
         self.hand_in("pieces\n")
         run = self.waiting()
-        said = self.task(who="lead")
-        self.assertIn("agent task start 2", said)
-        self.assertNotIn("agent task start 1", said)
-        self.task("start", "2", who="w3")
+        self.assertNotIn("agent task start", self.task(who="lead"))
+        self.assertIn("All 1 places", self.task("start", "2", who="w3", code=1))
         self.verdict(1, "yes")
         self.assertIn("NOW: OUTLINE", self.said(run))
         self.assertEqual(self.one()["tries"][-1]["who"], "w1")
@@ -247,7 +245,7 @@ class Walled(Rooms):
         for answer, issues, wanted in (("yes", (), "NOW: OUTLINE"), ("no", ("outline: it is too flat",), "it is too flat")):
             self.hand_in(f"{answer}-pieces")
             run = self.waiting()
-            self.assertIn("agent task start 2", self.task(who="lead"))
+            self.assertIn("All 1 places", self.task("start", "2", who="w3", code=1))
             self.verdict(1, answer, *issues)
             said = run.communicate(timeout=60)[0]
             self.assertEqual(run.returncode, 0, said)

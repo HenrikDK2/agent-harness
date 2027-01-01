@@ -454,7 +454,7 @@ fn go_on(repo: &Repo, args: &Args, waited: Option<usize>) -> Result<()> {
             right_provider(repo, book, &task, &known, continuing)?;
             let used: HashSet<i64> = book.list("tasks").iter().filter_map(|each| each["slot"].as_i64()).collect();
             // The first copy that nobody keeps. A dropped task may still run its check in one.
-            // A worker still in its turn resumes even if another task took the place freed at hand-in.
+            // A worker still in its turn resumes even if another task took its place while the builder had the work.
             let free = (waited.is_some() || repo.free_places(book) > 0).then(|| (1..1000).find(|number| !used.contains(number) && repo.is_free(&format!("done-{number}")))).flatten();
             let Some(free) = free else {
                 return stop(format!("All {} places are in use. Wait until one finishes: end your turn.", repo.config().workers));
