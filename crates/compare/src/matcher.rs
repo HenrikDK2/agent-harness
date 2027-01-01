@@ -13,8 +13,6 @@ const SIDE: usize = 900;
 /// it lies on.
 const RISK: f32 = 0.03;
 const ACROSS: f32 = 0.05;
-/// The same for a point on a line of a face.
-const FACE_RISK: f32 = 0.05;
 /// The squares of which a share has to have a shown point, in parts of the thing.
 const CELL: f32 = 0.06;
 /// Less of a thing than this covered, and nothing is said about it.
@@ -163,10 +161,8 @@ pub fn kept(things: &Things, within: impl Fn(Spot) -> bool) -> Kept {
 
 fn of_head(head: &Heads, on: Window, theirs: &Picture) -> Thing {
     let wide = theirs.w as f32;
-    let points: Vec<Point> = head.points.iter().filter(|p| p.risk < FACE_RISK && head.borne >> p.part & 1 == 1).map(|p| Point { ours: on.out(p.at, wide), theirs: on.out(p.to, wide), risk: p.risk, across: Some(p.across), part: Some(p.part as u8) }).collect();
-    let has = |part: usize| points.iter().any(|p| p.part == Some(part as u8));
-    let borne = (0..heads::AREAS.len()).filter(|&part| has(part)).fold(0, |all, part| all | 1 << part);
-    Thing { of: Of::Face, size: on.long(head.high, wide), area: on.parts(head.around), shown: head.shown, borne, points, ..Thing::default() }
+    let points: Vec<Point> = head.points.iter().map(|p| Point { ours: on.out(p.at, wide), theirs: on.out(p.to, wide), risk: p.risk, across: Some(p.across), part: Some(p.part as u8) }).collect();
+    Thing { of: Of::Face, size: on.long(head.high, wide), area: on.parts(head.around), shown: head.shown, borne: head.borne, partly: head.partly, points, ..Thing::default() }
 }
 
 /// All of the picture, or, where ours has a flat ground and the thing is small on it, the part around the thing.

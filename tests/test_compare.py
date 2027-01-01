@@ -24,6 +24,8 @@ AGENT = str(ROOT / "bin/agent")
 W, H = 600, 800
 # Drawn by the program that made the trial heads: a head by chance, whose eyes sit 3.3 % of its height lower in ours.
 FACE = [str(ROOT / f"tests/pictures/face_{whose}.webp") for whose in ("theirs", "ours")]
+# Another head by chance, seen from the front on a plain ground: a part of its jaw is sure, its nose is not.
+JAW = [str(ROOT / f"tests/pictures/jaw_{whose}.webp") for whose in ("theirs", "ours")]
 MEASURED = r"measured at \d+ % of the places on it and at \d+ % more only across an edge; the other \d+ % are NOT measured"
 NOT_LOOKED = "WHETHER THERE IS A FACE WAS NOT LOOKED AT, a face in it is NOT measured: the face detector "
 
@@ -413,6 +415,10 @@ class Faces(Case):
         self.assertNotIn(NOT_LOOKED, text)
         self.assertEqual([p.name for p in self.sheets(text).glob("*.png")], ["1.png"])
         self.assertEqual(self.told(*FACE).splitlines()[1:], text.splitlines()[1:])
+
+    def test_a_jaw_found_only_in_part_is_said_to_be_and_an_unsure_nose_is_not_measured(self):
+        line = self.told(*JAW).splitlines()[1]
+        self.assertRegex(line, r"^the face measured along these lines only: left eye, right eye, mouth, jaw \(only in part\); NOT measured: nose\. ")
 
     def test_a_thing_without_a_face_is_measured_as_without_the_detector(self):
         for thing in THINGS:
