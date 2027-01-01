@@ -113,6 +113,7 @@ class Outline(TaskCase):
         self.begin(4, "w8")
         self.approve()
         self.assertEqual(self.stage(), 2)
+        self.book(lambda book: book["tasks"][1].update(first=1.0))  # Or it waits behind the begun one.
         self.begin(2, "w9")
 
     def faster(self, key, who):
@@ -485,7 +486,7 @@ class Outline(TaskCase):
         self.book(lambda book: book["tasks"][0].update(state="open"))
         self.draw(1, "tool\n", "w2")
         said = self.task("judge", who="j")
-        for part in ("Assume nothing", "silhouette and each shape", "in one view is a no, the largest first", "is no yes"):
+        for part in ("Assume nothing", "silhouette and each shape", "in one view is a no, the largest first", "is no yes", "at most three mismatches, largest first"):
             self.assertIn(part, said)
 
     def test_8_a_moved_outline_goes_back(self):
@@ -602,6 +603,7 @@ class Outline(TaskCase):
         self.add("Eyes of the knight")
         self.add("Belt of the knight", "art", "side")
         self.refuses(4, "needs 2 first")
+        self.book(lambda book: next(task for task in book["tasks"] if task["id"] == 3).update(first=1.0))  # Or it waits behind the begun ones.
         self.begin(3, "eyes")  # The front has the yes of its maker still.
         self.assertEqual(self.stage(3), 2)
 

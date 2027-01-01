@@ -4,7 +4,7 @@ use serde_json::{json, Value};
 
 use super::checks::keep_pictures;
 use super::real::{given, not_to_match, wants_real, WANT_PHOTO};
-use super::repo::{event, find, find_mut, first_in_line, new_task, now, repairing, research_first, short, waits_among, with_before, words_from, Fields, Repo, DAY};
+use super::repo::{event, find, find_mut, first_in_line, new_task, now, repairing, research_first, short, waits_among, with_before, words_from, Fields, Repo};
 use super::setup::{init, protect};
 use super::outline::Outlines;
 use super::workflows::{fault_brief, flow, good_lines, kind, kinds, lacking, menu, needs_good, path, thin, GOOD_EXAMPLE};
@@ -51,6 +51,7 @@ pub fn add(repo: &Repo, args: &Args) -> Result<()> {
     }
     let before = args.before.as_deref().filter(|key| !key.is_empty());
     let mut said = Vec::new();
+    let typed = super::repo::typed(caller, 0.0);
     repo.change(|book| {
         not_to_match(book, &[detail.as_str(), proof].join(" "))?;
         for words in &wishes {
@@ -91,6 +92,10 @@ pub fn add(repo: &Repo, args: &Args) -> Result<()> {
         for words in &wishes {
             let mut task = new_task(book, words, proof, args.top, json!({"kind": work})).clone();
             let id = task.id();
+            if let Some(typed) = &typed {
+                let found = quoted_words(words, typed.iter().filter(|each| quotes(words, each)));
+                task["user_words"] = json!({"0": found});
+            }
             let mut reference = given(repo, book, &mut task, args, words)?.into_iter().map(Value::from).collect::<Vec<_>>();
             if reference.is_empty() {
                 if let Some(parent) = parent {
@@ -121,7 +126,7 @@ pub fn add(repo: &Repo, args: &Args) -> Result<()> {
                 task["planned_by"] = plan.into();
             } else if args.top {
                 // Only the user's own wish does not wait behind the begun ones.
-                let theirs = super::repo::typed(caller, now() - DAY).is_none_or(|typed| typed.iter().any(|each| quotes(words, each)));
+                let theirs = typed.as_ref().is_none_or(|typed| typed.iter().any(|each| quotes(words, each)));
                 task["top"] = theirs.into();
                 if !theirs {
                     said.push("It waits behind begun work: --top is for a wish in the words that the user typed.".into());
@@ -633,16 +638,34 @@ fn quotes(words: &str, typed: &str) -> bool {
     }
 }
 
+/// Keep only runs from the task that also occur in what was typed.
+fn quoted_words<'a>(words: &str, typed: impl Iterator<Item = &'a String>) -> Vec<String> {
+    static WORDS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r#"[^\s'"‘’“”`]+"#).expect("a fixed pattern"));
+    let parts: Vec<_> = WORDS.find_iter(words).collect();
+    let mut found = Vec::new();
+    for typed in typed {
+        let mut covered = 0;
+        for (at, first) in parts.iter().enumerate() {
+            if let Some(last) = parts[at..].iter().take_while(|last| typed.contains(&words[first.start()..last.end()])).last().filter(|last| last.end() > covered) {
+                covered = last.end();
+                found.push(words[first.start()..covered].to_string());
+            }
+        }
+    }
+    found
+}
+
 /// Whether the user said this, and not the manager alone: it quotes what they typed since the work began and they last
 /// spoke. An answer to a question for them may be in other words, but they have to have typed something. Where nobody can
 /// know, it is theirs.
-fn from_user(caller: &Caller, task: &Value, words: &str) -> bool {
+fn from_user(caller: &Caller, task: &Value, words: &str) -> (bool, Option<Vec<String>>) {
     let asked = task.str("state") == "asking";
     if asked && !task.is("only") || words.trim_start_matches(|c| !word(c)).to_lowercase().starts_with("the manager, not the user") {
-        return false; // What the manager decided is no permission from the user.
+        return (false, None); // What the manager decided is no permission from the user.
     }
     let since = task.num("helped").max(task.list("tries").first().map_or(0.0, |first| first.num("at")));
-    super::repo::typed(caller, since).is_none_or(|typed| typed.iter().any(|each| asked || quotes(words, each)))
+    let typed = super::repo::typed(caller, since).map(|typed| typed.into_iter().filter(|each| asked || quotes(words, each)).collect::<Vec<_>>());
+    (typed.as_ref().is_none_or(|found| !found.is_empty()), typed)
 }
 
 pub fn tell(repo: &Repo, args: &Args) -> Result<()> {
@@ -651,7 +674,7 @@ pub fn tell(repo: &Repo, args: &Args) -> Result<()> {
         return stop(format!("Only the manager passes on the user's words. You can use: agent task ask {} \"...\"", args.id));
     }
     let words = words_from(caller, args.text())?;
-    let theirs = from_user(caller, find(&repo.read()?, &args.id)?, &words);
+    let (theirs, typed) = from_user(caller, find(&repo.read()?, &args.id)?, &words);
     let (id, was, looked) = repo.change(|book| {
         let mut task = find(book, &args.id)?.clone();
         let (id, was) = (task.id(), task.str("state").to_string());
@@ -669,6 +692,12 @@ pub fn tell(repo: &Repo, args: &Args) -> Result<()> {
             (false, true) => words.clone(),
             (false, false) => format!("{MANAGER}: {}", words.trim_start_matches(MANAGER).trim_start_matches([':', ',', ' '])),
         };
+        let at = task.list("words").len();
+        if theirs {
+            if let Some(typed) = &typed {
+                task["user_words"][at.to_string()] = json!(quoted_words(&words, typed.iter()));
+            }
+        }
         task.list_mut("words").push(said.into());
         // What the user sends with a complaint mostly shows what is wrong, so it is not what this has to look like.
         let label = format!("{id}-sent{}", task.list("words").len());
@@ -698,7 +727,7 @@ pub fn tell(repo: &Repo, args: &Args) -> Result<()> {
             }
         }
         task["enough"] = args.enough.into();
-        // Handed in already: it goes its way, and who judges it reads that only breakage is a no.
+        // Handed in already: it goes its way, and the new target counts.
         let handed = args.enough && matches!(was.as_str(), "judging" | "queued" | "building");
         // The last hand-in is on main, and nobody works on more.
         let nothing_left = args.enough && was != "running" && task.list("tries").last().is_some_and(|last| last.is("landed"));
@@ -765,7 +794,7 @@ pub fn tell(repo: &Repo, args: &Args) -> Result<()> {
     let away = find(&repo.read()?, id).ok().filter(|task| crate::wrap::away::is_away(task)).map(crate::wrap::away::place);
     let away = away.map(|place| format!(". Its worker is on another machine and does not see this by itself: say the same words in {place}."));
     let next = if was == "handed" {
-        ". It is handed in already and goes its way: only breakage holds it back now."
+        ". It is handed in already and goes its way: the target as reached counts now."
     } else if was == "ended" {
         ". All of it is online, so it is done. Tell the user plainly that the wish was not reached."
     } else if let Some(away) = &away {

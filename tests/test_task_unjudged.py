@@ -67,12 +67,12 @@ class NoJudges(TaskCase):
         self.queue()
         self.add(1)
         self.hand(1)
-        for _ in range(2 if issue.startswith("broke:") else 1):  # Without a command that shows it, damage is said twice.
-            self.verdict(1, "no", issue, code=None)
+        self.verdict(1, "no", issue)
         self.assertEqual(self.one()["state"], "open")
 
     def test_what_only_a_judge_sent_back_is_taken_as_it_was(self):
-        self.refused("the button is too small")
+        self.refused('said: "wish 1" was missed')
+        self.book(lambda book: book["tasks"][0]["issues"][-1].__setitem__(0, "the button is too small"))
         self.assertIn("taken as they were handed in: 1", self.off())
         self.landed()
         self.assertIn("the button is too small", self.task("judges", who="lead"))
@@ -91,12 +91,20 @@ class NoJudges(TaskCase):
         self.assertEqual((task["state"], task["stage"], task["see"]), ("open", 1, ""))
         self.assertIn("is handed in. Now ", task["tries"][-1]["ended"] if task["tries"] else "is handed in. Now ")
 
-    def test_judges_come_back(self):
-        self.add(1)
+    def test_judges_come_back_and_file_the_notes_once(self):
+        self.add(2)
         self.off()
-        self.task("judges", "on", who="lead")
-        self.hand(1)
-        self.assertEqual(self.one()["state"], "judging")
+        self.hand(1, said="Did it\nLeft: proof: no timings; the corner is dark; the corner is dark; broke: the lamp falls")
+        self.landed()
+        self.assertIn("1: the corner is dark", self.task("judges", who="lead"))
+        for _ in range(2):
+            self.task("judges", "on", who="lead")
+        self.assertFalse(self.one().get("noted"))
+        self.assertNotIn("corner", self.task("judges", who="lead"))
+        self.assertEqual(self.one(3)["finds"], ["broke: the lamp falls (seen at task 1)", "the corner is dark (seen at task 1)", "proof: no timings (seen at task 1)"])
+        self.assertEqual([task["id"] for task in self.book()["tasks"]], [1, 2, 3])
+        self.hand(2, file="b.txt")
+        self.assertEqual(self.one(2)["state"], "judging")
 
     def test_a_worker_cannot_and_the_words_are_needed(self):
         self.add(1)

@@ -108,27 +108,6 @@ fn starts(issue: &str, word: &str) -> bool {
     issue.get(..word.len()).is_some_and(|start| start.eq_ignore_ascii_case(word))
 }
 
-/// Without the number before it.
-fn words(issue: &str) -> &str {
-    issue.trim_start_matches(|c: char| c.is_ascii_digit() || c == '+').trim_start_matches([':', '.', ')', ' '])
-}
-
-pub fn is_trade(issue: &str) -> bool {
-    starts(words(issue), "trade:")
-}
-
-/// The question for the user that `trade: A, PRICE | B, PRICE | recommend: ...` comes to.
-pub fn trade(issue: &str) -> Result<String> {
-    let parts: Vec<&str> = words(issue)["trade:".len()..].split('|').map(str::trim).collect();
-    let priced = |choice: &str| choice.split_whitespace().count() >= 2 && choice.chars().any(|c| c.is_ascii_digit());
-    match parts[..] {
-        [one, two, advice] if priced(one) && priced(two) && starts(advice, "recommend:") => {
-            Ok(format!("One gets worse when the other gets better. Which? (1) {one}  (2) {two}  Advice: {}", advice["recommend:".len()..].trim()))
-        }
-        _ => stop("One question, two choices, each with its price in numbers or pictures, and what you would take: \"trade: A, PRICE | B, PRICE | recommend: A, WHY\""),
-    }
-}
-
 /// The groups of faults that the judge named no issue of. None when the change broke something, as that is nobody's.
 pub fn passed(task: &Value, issues: &[String]) -> Vec<Value> {
     if issues.iter().any(|issue| starts(issue, "broke:")) {
@@ -174,15 +153,12 @@ pub fn look(repo: &Repo, args: &Args) -> Result<()> {
     let found = git_fine(repo.caller, &["rev-parse", "-q", "--verify", &branch], &repo.home)?;
     let main = git(repo.caller, &["rev-parse", &repo.main], &repo.home)?;
     let tip = if task.is("see") && found.status.success() { String::from_utf8_lossy(&found.stdout).trim().to_string() } else { main.clone() };
-    let earlier: Vec<&str> = task.list("issues").last().and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect();
-    for issue in args.issues.iter().map(|issue| issue.trim()).filter(|issue| !is_trade(issue)) {
-        if starts(issue, "broke:") {
-            damage(repo, id, issue, &main, &tip)?;
-            continue;
-        }
+    let earlier = crate::judge::to_fix(task);
+    for issue in args.issues.iter().map(|issue| issue.trim()) {
+        let Some(blocker) = crate::judge::blocking(&book, task, &[], &earlier, issue) else { continue };
         let Some(number) = number(issue) else {
-            if listed(task) {
-                return stop(format!("Task {id} is a list of faults, each landing by itself. Begin each issue with its fault's number, or `broke:`. Not so: {}", short(issue, 100)));
+            if starts(&blocker, "broke:") {
+                damage(repo, id, &blocker, &main, &tip)?;
             }
             continue;
         };
@@ -208,35 +184,30 @@ pub fn look(repo: &Repo, args: &Args) -> Result<()> {
         return stop(format!(
             "The case of issue {number} works now (`{case}` succeeds), so it is closed. A rarer case is a task of its own: add it, and answer about this one without it.\n  agent task add {} --as fix\n\
              Does the user meet it in the normal use this task is about? Then say so and show it failing: \"{number}: normal use: WHAT $ COMMAND\"",
-            quote(words(issue))
+            quote(issue.split_once(':').map_or(issue, |(_, body)| body.trim()))
         ));
     }
     Ok(())
 }
 
-/// `broke:` is for what worked before this change.
+/// Check a supplied command against main and the hand-in.
 fn damage(repo: &Repo, id: i64, issue: &str, main: &str, tip: &str) -> Result<()> {
     if let Some(command) = command(issue) {
         let before = passes(repo, "base", main, command)?;
-        if before == Some(false) {
+        let normal = issue.split_once(':').is_some_and(|(_, rest)| starts(rest.trim_start(), "normal use:"));
+        if before == Some(false) && !normal {
             return stop(format!(
                 "`{command}` fails on {} too, so this change broke nothing there. That is a task of its own: agent task add {} --as fix. Answer about this one without it.",
                 repo.main,
                 quote(issue.split_once(':').map_or(issue, |(_, rest)| rest.trim()))
             ));
         }
-        if before == Some(true) {
+        if before == Some(true) || normal {
             match passes(repo, "judge", tip, command)? {
                 Some(true) => return stop(format!("`{command}` succeeds on this work, so it shows no damage. Answer about task {id} again.")),
                 _ => return Ok(()),
             }
         }
-    }
-    if crate::people::once(repo, &format!("broke {id}\n{issue}"))? {
-        return stop(
-            "`broke:` is only for what worked before: \"broke: WHAT worked, HOW it fails now $ COMMAND\" (it succeeds on main, fails on the work). \
-             Missing papers or reports are no damage. No command can show it? The same again.",
-        );
     }
     Ok(())
 }
@@ -346,9 +317,4 @@ mod tests {
         assert_eq!(shape, [(vec![1], 2), (vec![2, 3], 2)]);
     }
 
-    #[test]
-    fn a_trade_needs_two_priced_choices_and_advice() {
-        assert!(trade("2: trade: less light, 3 ms | faster, 1 ms | recommend: faster").is_ok());
-        assert!(trade("trade: less light | faster | recommend: faster").is_err());
-    }
 }

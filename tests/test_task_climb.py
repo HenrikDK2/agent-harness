@@ -30,7 +30,7 @@ class ClimbTests(TaskCase):
         self.env = before
         return said
 
-    def refused(self, who, model="", effort="", issue="a.txt says the wrong thing", closer=""):
+    def refused(self, who, model="", effort="", issue='said: "Change a" was missed in a.txt', closer=""):
         """One try that the judge refuses."""
         self.start(who, model, effort)
         slot = self.env_cache() / str(self.one()["slot"])
@@ -129,9 +129,9 @@ class ClimbTests(TaskCase):
         self.start("w2", MIDDLE, "high")
         self.write("a.txt", "by w2\n", self.env_cache() / str(self.one()["slot"]))
         self.task("done", "1", "Change a", cwd=self.env_cache() / str(self.one()["slot"]), who="w2")
-        self.assertIn("Alone they are no reason for a no", self.task("judge", who="judge"))
-        self.assertIn("This is a second look", self.verdict(1, "no", "said: the middle is not bold", code=1))
-        self.verdict(1, "no", "1: it still does")
+        self.assertIn("Manager notes are marked above", self.task("judge", who="judge"))
+        self.verdict(1, "no", 'said: "make the middle bold now please" was missed', "1: it still does")
+        self.assertEqual(len(self.one()["issues"][-1]), 1)
         self.lead_says("Try it with the other tool")
         self.assertIn("another try will not help", self.refused("w3", MIDDLE, "xhigh", "1: it still does"))
         self.assertIn("another try will not help", self.lead_says("Once more, with care") + self.task(who="lead"))
@@ -150,7 +150,7 @@ class ClimbTests(TaskCase):
 
     def test_what_the_user_says_opens_it_and_the_old_issues_stay(self):
         for number, effort in enumerate(("medium", "high", "xhigh")):
-            self.refused(f"w{number + 1}", MIDDLE, effort, "1: it still does" if number else "a.txt says the wrong thing")
+            self.refused(f"w{number + 1}", MIDDLE, effort, "1: it still does" if number else 'said: "Change a" was missed in a.txt')
         said = self.lead_says("User: 'Make the middle one bold, will you'. Look at a.txt first.", "Make the middle one bold, will you")
         self.assertNotIn("counts as yours", said)
         self.assertNotIn("another try will not help", self.task(who="lead"))
@@ -158,14 +158,13 @@ class ClimbTests(TaskCase):
         slot = self.env_cache() / str(self.one()["slot"])
         self.write("a.txt", "by w4\n", slot)
         self.task("done", "1", "Change a\nNew 1: a wholly other way", cwd=slot, who="w4")
-        self.assertIn("the user said more since its last look", self.task("judge", who="judge"))
-        self.assertIn("This is a second look", self.verdict(1, "no", "the end is too long", code=1))
-        self.verdict(1, "no", "said: the middle is not bold")
+        self.verdict(1, "no", 'said: "Look at a.txt first." was missed', "the end is too long", 'said: "Make the middle one bold, will you" was missed')
+        self.assertEqual(len(self.one()["issues"][-1]), 1)
         self.assertFalse(self.one()["fresh"])
 
     def lock_with_three_noes(self):
         for number in range(3):
-            issue = "1: it still does" if number else "a.txt says the wrong thing"
+            issue = "1: it still does" if number else 'said: "Change a" was missed in a.txt'
             self.refused(f"w{number + 1}", issue=issue)
 
     def test_enough_puts_the_hand_in_online_and_files_one_follow_up(self):
@@ -174,11 +173,10 @@ class ClimbTests(TaskCase):
         ways = ("--enough", "Cut it smaller", "Try another method", "Ask the user ONE question")
         self.assertEqual(sorted(said.index(way) for way in ways), [said.index(way) for way in ways])
         self.assertLess(len(said), 1850)
-        self.assertIn("only breakage", self.task("tell", "1", "Use the part that works", "--enough", who="lead"))
+        self.task("tell", "1", "Use the part that works", "--enough", who="lead")
         self.assertEqual(self.one()["state"], "judging")
-        self.assertIn("Only breakage", self.task("judge", who="j"))
+        self.assertIn("Only stop for failure in normal use", self.task("judge", who="j"))
         issues = self.one()["issues"][-1]
-        self.assertIn("Only breakage", self.verdict(1, "no", "1: the rest still needs work", code=1))
         self.verdict(1, "yes")
         self.until(lambda: self.one()["state"] not in ("queued", "building"))
         self.assertEqual(self.one()["state"], "accepted", self.one().get("sent_back"))
@@ -196,8 +194,7 @@ class ClimbTests(TaskCase):
         slot = self.env_cache() / str(self.one(2)["slot"])
         self.write("a.txt", "by w4\n", slot)
         self.task("done", "2", "Change a\nNew 1: a wholly other way", cwd=slot, who="w4")
-        self.assertIn("This is a second look", self.verdict(2, "no", "the end is too long", code=1))
-        self.verdict(2, "no", "1: it still does")
+        self.verdict(2, "no", "the end is too long", "1: it still does")
 
     def test_a_breakage_no_locks_it_again_and_closes_enough(self):
         self.lock_with_three_noes()
@@ -301,8 +298,8 @@ class ClimbTests(TaskCase):
         said = self.task("done", "1", "Change a", cwd=slot, who="w1")
         self.assertIn("agent task wait 1", said)
         self.until(lambda: self.one()["state"] == "judging")
-        self.verdict(1, "no", "a.txt says the wrong thing")
-        self.assertIn("a.txt says the wrong thing", self.task("wait", "1", who="w1"))
+        self.verdict(1, "no", 'said: "Change a" was missed in a.txt')
+        self.assertIn('said: "Change a" was missed in a.txt', self.task("wait", "1", who="w1"))
 
     def test_the_manager_messages_the_recent_worker_after_a_no(self):
         self.refused("w1", MIDDLE, "medium")
@@ -338,7 +335,7 @@ class ClimbTests(TaskCase):
         self.assertIn("Google is next", said)
         self.assertNotIn("t3_thread_send", said)
         self.env["AGENT_MODEL"] = MIDDLE
-        self.assertIn("a.txt says the wrong thing", self.task("wait", "1", who="thread:w1"))
+        self.assertIn('said: "Change a" was missed in a.txt', self.task("wait", "1", who="thread:w1"))
 
     def test_the_manager_messages_the_worker_when_the_builder_sends_work_back(self):
         self.start("thread:w1", MIDDLE, "medium")
@@ -398,7 +395,7 @@ class ClimbTests(TaskCase):
         self.task("done", "1", "Change a", cwd=slot, who="w1")
         said = self.task("judge", who="j")
         self.assertNotIn("--closer", said)
-        for answer in (("no", "a.txt says the wrong thing"), ("yes",)):
+        for answer in (("no", 'said: "Change a" was missed in a.txt'), ("yes",)):
             said = self.task("judge", "1", *answer, "--closer", "much", "--checked", "a.txt", who="j", code=1)
             self.assertIn("`--closer` goes with a no only, on work a judge said no to before", said)
 

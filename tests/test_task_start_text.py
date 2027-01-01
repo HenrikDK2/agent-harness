@@ -30,13 +30,13 @@ class StartText(TaskCase):
             self.assertEqual("One run gets every fault" in said, key > 2, said)
             self.task("drop", str(key), "enough")
 
-    def test_the_judge_is_told_of_research_as_the_worker_was(self):
+    def test_the_judge_does_not_require_a_research_report(self):
         self.task("add", "Add a harbour", "--as", "feature")
         self.start(1)
         self.hand_in(1, "a.txt")
         judged = self.task("judge", who="j")
-        self.assertIn("Was it to better something that fell short? Then no dated source for the choice is a no.", judged)
-        self.assertNotIn("It was to be researched first", judged)
+        self.assertIn("Only stop for failure in normal use", judged)
+        self.assertNotIn("dated source", judged)
 
     def test_an_answer_builds_nothing(self):
         self.task("add", "Where is the fence painted", "--as", "answer")

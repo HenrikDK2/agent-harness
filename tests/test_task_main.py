@@ -308,7 +308,7 @@ class BrokenOffTests(TaskCase):
         self.write("a.txt", "fixed\n", slot)
         self.task("done", "3", "Repaired one", cwd=slot, who="w3")
         self.until(lambda: self.one(3)["state"] == "judging")
-        self.assertIn("a part counts", self.task("judge", who="j1"))
+        self.assertIn("It repairs part of a failing", self.task("judge", who="j1"))
 
     def test_a_repair_in_part_is_no_failure(self):
         failing = lambda: self.book(lambda book: book["events"].append({"at": time.time(), "kind": "main fails", "text": "a.txt is wrong"}))

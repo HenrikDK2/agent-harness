@@ -125,7 +125,7 @@ pub fn for_judge(book: &Value, tasks: &[Value]) -> Option<String> {
         }
     }
     whose.sort_by_key(|(ids, _)| std::cmp::Reverse(ids.len()));
-    let mut lines = vec![format!("The user always wants this. Work that goes against it is a no{}:", unsorted(book))];
+    let mut lines = vec![format!("The user always wants this{}:", unsorted(book))];
     for (ids, wishes) in &whose {
         if ids.len() < tasks.len() {
             lines.push(format!("Only for task {}, as that is looked at:", ids.join(", ")));

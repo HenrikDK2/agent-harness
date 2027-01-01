@@ -42,7 +42,7 @@ class TaskTests(TaskCase):
         self.assertNotIn("Co-Authored", message)
         self.assertIn("agent task judge", self.task())
         said = self.task("judge", who="j")
-        for part in ("Make a say fixed", "Before: exit 1", "After: exit 0", "Find EVERY issue"):
+        for part in ("Make a say fixed", "Before: exit 1", "After: exit 0", "Only stop for failure in normal use"):
             self.assertIn(part, said)
         self.task("judge", "1", "yes", *CHECKED, who="j")
         said = self.task()
@@ -60,19 +60,13 @@ class TaskTests(TaskCase):
         self.assertIn("See it first", self.task("judge", "1", "yes", *CHECKED, who="j", code=1))
         self.task("judge", who="j")
         self.assertIn("say what you looked at", self.task("judge", "1", "yes", who="j", code=1))
-        self.assertIn("every issue", self.task("judge", "1", "no", *CHECKED, who="j", code=1))
-        self.assertIn("with an open issue it is a no", self.task("judge", "1", "yes", "but this", *CHECKED, who="j", code=1))
-        self.task("judge", "1", "no", "too short", "wrong word", *CHECKED, who="j")
+        self.assertIn("at least one issue", self.task("judge", "1", "no", *CHECKED, who="j", code=1))
+        self.assertIn("`yes` takes none", self.task("judge", "1", "yes", "but this", *CHECKED, who="j", code=1))
+        self.task("judge", "1", "no", "broke: it crashes", "wrong word", *CHECKED, who="j")
         said = self.task("start", "1", who="w2")
-        self.assertIn("1. too short", said)
-        self.assertIn("2. wrong word", said)
-        slot = self.env_cache() / "1"
-        self.write("a.txt", "longer\n", slot)
-        self.task("done", "1", "Again", cwd=slot, who="w2")
-        said = self.verdict(1, "no", "also ugly", code=1)
-        self.assertIn("second look", said)
-        self.assertIn("--left 'also ugly'", said)
-        self.task("judge", "1", "no", "2: still wrong", "broke: b is gone", *CHECKED, who="j")
+        self.assertIn("1. broke: it crashes", said)
+        self.assertNotIn("wrong word", said)
+        self.assertIn("wrong word", self.one(2)["finds"][0])
 
     def test_repeated_failure_needs_a_reason_then_parts(self):
         self.task("add", "Hard thing")
@@ -125,7 +119,7 @@ class TaskTests(TaskCase):
         self.assertIn("already changed something", self.task("proof", "1", "echo fine", cwd=slot, who="w1"))
         self.task("done", "1", "x", cwd=slot, who="w1")
         self.assertFalse(self.one()["before"]["late"])  # The program took a true one.
-        self.assertIn("Reject it if checking became weaker", self.task("judge", who="j"))
+        self.assertIn("Check whether it can now lose work or let breakage through", self.task("judge", who="j"))
         self.write(".agent.toml", 'chekc = "true"\n')
         self.git("commit", "-qam", "typo")
         said = self.task()

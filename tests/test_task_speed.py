@@ -43,7 +43,7 @@ class Speed(TaskCase):
         self.assertEqual(("judging", "better", 100, 50), (self.one()["state"], self.row()["verdict"], self.row()["before"], self.row()["after"]))
         self.assertEqual(["tests/m.sh"], self.one()["measure"]["given"])  # Main has no such file.
         said = self.task("judge", who="j")
-        for wanted in ("load | 100 ms | 50 ms | ±0 ms | better", "too few to tell a slow tail", "also with large entries left"):
+        for wanted in ("load | 100 ms | 50 ms | ±0 ms | better", "too few to tell a slow tail", "Missed target (50 ms, wished 5 ms)"):
             self.assertIn(wanted, said)
         self.land()
         self.assertEqual("50\n", (self.repo / "ms").read_text())
@@ -88,6 +88,12 @@ class Speed(TaskCase):
         self.until(lambda: self.one()["state"] == "open")
         self.assertEqual("draw, 10 ms", self.one()["rest"])
 
+    def test_a_measurement_complaint_does_not_start_another_part(self):
+        self.hand_in(self.work(), "Cut it\nLeft: nothing\nWish: reached")
+        self.verdict(1, "no", "proof: no profile of the cold start")
+        self.until(lambda: self.one()["state"] == "accepted")
+        self.assertEqual(self.one(2)["finds"], ["proof: no profile of the cold start (seen at task 1)"])
+
     def test_the_words_must_say_what_is_left(self):
         slot = self.work()
         self.assertIn("Left: nothing", self.hand_in(slot, "Cut it", code=1))
@@ -108,7 +114,7 @@ class Speed(TaskCase):
         self.hand_in(self.work("130\n"))
         self.assertEqual("worse", self.row()["verdict"])
         self.assertIn("| worse", self.task("judge", who="j"))
-        self.verdict(1, "no", "load is 30 % slower")
+        self.verdict(1, "no", "broke: load is 30 % slower")
         self.assertEqual("open", self.one()["state"])
 
     def test_a_failing_run_on_main_is_no_number(self):
@@ -128,7 +134,7 @@ class Speed(TaskCase):
         self.task("proof", "1", "cat ms", cwd=slot, who=who, code=None)
         self.task("done", "1", f"Cut it\nLeft: parse, 20 ms\nWish: not reached: {now}, under 1 s", cwd=slot, who=who)
         said = self.task("judge", who=f"j{number}")
-        self.verdict(1, answer, *([f"broke: load {number} gives another result"] if answer == "no" else []), who=f"j{number}")
+        self.verdict(1, answer, *(['said: "Make loading take 5 ms" was missed'] if answer == "no" else []), who=f"j{number}")
         return said
 
     def test_without_measure_lines_the_wish_is_still_said(self):
@@ -139,7 +145,7 @@ class Speed(TaskCase):
 
     def test_two_slow_noes_ask_the_user_and_enough_puts_it_online(self):
         said = self.tried(1, "1.33 s")
-        self.assertIn("Missed target (1.33 s, wished under 1 s) is no issue", said)
+        self.assertIn("Missed target (1.33 s, wished under 1 s)", said)
         self.tried(2, "1300 ms")
         self.assertEqual("open", self.one()["state"])  # One slow hand-in asks nothing.
         self.tried(3, "1.28 s")
@@ -153,7 +159,7 @@ class Speed(TaskCase):
         slot = self.env_cache() / str(self.one()["slot"])
         self.task("proof", "1", "cat ms", cwd=slot, who="w4", code=None)
         self.task("done", "1", "Repaired\nLeft: parse, 20 ms\nWish: not reached: 1.28 s, 1 s", cwd=slot, who="w4")
-        self.assertIn("Only breakage is a no", self.task("judge", who="j4"))
+        self.assertIn("The user takes the number reached", self.task("judge", who="j4"))
         self.verdict(1, "yes", who="j4")
         self.until(lambda: self.one()["state"] == "accepted")  # It does not go on with what is left.
         self.assertIn("WISH NOT REACHED", self.task(who="lead"))

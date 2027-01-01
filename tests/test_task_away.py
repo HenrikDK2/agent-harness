@@ -175,7 +175,7 @@ class Away(TaskCase):
         self.work(home, branch, "half\n")
         self.task()
         self.assertEqual(self.one()["state"], "judging")
-        self.verdict(1, "no", "a.txt says half, which is not what was asked")
+        self.verdict(1, "no", 'said: "Fix the word in a.txt" was missed: a.txt says half')
         self.assertEqual(self.one()["state"], "open")
         again = self.sent("c2")
         self.assertEqual(again.split(":")[0], f"{branch.split(':')[0]}-t2")

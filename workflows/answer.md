@@ -10,5 +10,4 @@ Work:
 - Each next step or find, a likely bug too: a line `Next: KIND: what, and how one sees it is right`. What is still unknown comes first.
 - Time and memory are a `speed` task, unless speed is the question.
 Judge:
-- No only when the question is not answered, or a fact the decision rests on is wrong, unsupported or only believed. Never over what is left unknown, or time and memory nobody asked for.
-- Correct a small mistake with your yes: --fix "WRONG WORDS | RIGHT WORDS | SOURCE". One that changes the advice is a no.
+- Read the answer against the question. Small corrections can go with yes: --fix "WRONG WORDS | RIGHT WORDS | SOURCE".

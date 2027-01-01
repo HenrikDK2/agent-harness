@@ -26,7 +26,7 @@ class Own(TaskCase):
         self.assertIn("You hand in NOTHING", said)
         self.assertIn("content/new.md", said)
         self.task("done", "1", "x", "--others", who="w1")
-        self.verdict(1, "no", "Attach them")
+        self.verdict(1, "no", 'said: "Story" was missed: attach the files')
 
     def test_a_later_try_can_hand_in_what_an_earlier_one_left(self):
         self.refused_try()

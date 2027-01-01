@@ -167,7 +167,7 @@ class Waiting(Stage):
         self.book(lambda book: book["tasks"][0].update(stage=3))
         self.assertIn("agent task wait 1", self.hand_in("done\n"))
         run = self.waiting()
-        self.verdict(1, "no", "proof: the result is unreadable")
+        self.verdict(1, "no", "broke: outline: the result is unreadable")
         self.assertIn("the result is unreadable", self.said(run))
         self.assertEqual((self.one()["state"], self.one()["tries"][-1]["who"]), ("running", "w1"))
 

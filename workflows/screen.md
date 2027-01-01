@@ -12,6 +12,4 @@ Stage layout: what is on it, in which order and how large, at every size, with a
 Stage use: everything on it works, with keyboard and pointer, and says what happened. Also empty, loading, failed, and with too much content
 Stage finish: type, colour, spacing, contrast and motion, equal to the rest of the project
 Judge:
-- At layout: would a user of the best tools of this kind call it one at a look? "A reader of our files" is a no.
-- Open it and use it, at the narrowest and the widest size. A picture alone does not show that a button works.
-- Do header, content, side columns and footer begin and end on the same lines, and have equal things equal gaps? If not, and the reference does not do so either, it is a no.
+- Use it at the narrowest and widest sizes. Compare a reference at matching sizes.

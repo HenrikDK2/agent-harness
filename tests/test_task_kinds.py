@@ -104,14 +104,14 @@ class Kinds(TaskCase):
         said = self.task("done", "1", "Culling first, then shadows." + self.LOCAL, cwd=slot, who="w1", code=1)
         self.assertIn("from what causes the work", said)
         self.task("done", "1", "Build only what is near." + self.WHOLE, cwd=slot, who="w1")
-        self.assertIn("is a system of the project missing", self.task("judge", who="j"))
+        self.assertIn("Follow a path through the existing program", self.task("judge", who="j"))
 
     def test_the_judge_holds_the_work_against_the_brief_too(self):
         self.task("add", "Make it good")
         self.finish()
         said = self.task("judge", who="j")
         self.assertIn("1. The requested result appears in a.txt", said)
-        self.assertIn("a second system", said)
+        self.assertIn("Only stop for failure in normal use", said)
 
     def test_only_simple_tasks_need_no_brief(self):
         self.task("add", "Delete a.txt", "--as", "small", brief=False)
@@ -172,7 +172,6 @@ class Kinds(TaskCase):
         self.assertIn("Not built and not on main yet", shown)
         self.assertIn("Your eye judges, not numbers", shown)
         self.assertNotIn("score", shown)  # Sorting by score is the worker's; the judge only looks.
-        self.assertIn("its stage", self.verdict(1, "no", "the thumb is thin", code=1))
         self.assertIn("only the `outline:`", self.verdict(1, "no", "surface: too shiny", "outline: the head is too big", code=1))
         self.assertIn("three largest", self.verdict(1, "no", *(f"outline: {part}" for part in ("head", "hip", "arms", "legs")), code=1))
         self.verdict(1, "no", "outline: the head is a fifth too wide")
@@ -216,12 +215,11 @@ class Kinds(TaskCase):
         self.task("proof", "1", "cp models/door shot.png; echo shot.png", cwd=slot, who="w1")
         self.task("done", "1", "x", cwd=slot, who="w1")
         self.assertEqual((self.one()["state"], lands()), ("judging", ""))
-        self.assertIn("in a finished PICTURE everything counts", self.task("judge", who="j"))
-        self.assertIn("weakest thing", self.task("judge", "1", "yes", *CHECKED, who="j", code=1))
+        self.assertIn("Only stop for failure in normal use", self.task("judge", who="j"))
         self.assertIn("first yes", self.task("judge", "1", "yes", *CHECKED, *worst, who="j"))
         self.assertIn("said yes already", self.task("judge", "1", "yes", *CHECKED, *worst, who="j", code=1))
         self.assertIn("a picture needs two", self.task())
-        self.verdict(1, "no", "wish: the wall behind it is flat", who="j2")  # The wall was there before.
+        self.verdict(1, "no", 'wish: "Move the door" was missed', who="j2")
         self.assertEqual((self.one()["state"], lands()), ("open", ""))
         slot = self.begin()
         self.write("models/door", "a better door\n", slot)
@@ -319,7 +317,7 @@ class Kinds(TaskCase):
         self.assertEqual((self.one().get("stage", 0), self.one()["formed"]), (0, True))
         self.draw(1, "a grey stone\n")
         self.assertIn("which of the two is not real", self.task("judge", who="j"))
-        self.verdict(1, "no", "wish: it looks like clay", checked=checked)
+        self.verdict(1, "no", "tool: the piece looks like clay", checked=checked)
         self.assertIn("needs 1 first", self.task("start", "2", who="w2", code=1))
         self.draw(1, "a real stone\n")
         self.task("judge", who="j")
@@ -531,7 +529,7 @@ class Kinds(TaskCase):
             self.assertIn("falls short here, so research it first", said)
             self.assertIn(f'agent task ask {key}.3 "FINDING"', said)
         self.draw_on(5, "word\n", "w5")
-        self.assertIn("It was to be researched first, as what the project has falls short.", self.task("judge", who="j"))
+        self.assertNotIn("It was to be researched first, as what the project has falls short.", self.task("judge", who="j"))
 
     def test_a_tool_task_is_researched_and_may_end_without_a_tool(self):
         self.task("add", "A cave like ref.png", "--as", "art", "--like", "ref.png")
@@ -624,7 +622,7 @@ class Kinds(TaskCase):
         self.task("brief", "4", BRIEF, cwd=slot, who="w1")
         self.assertIn("Only the manager", self.task("after", "1", "3", cwd=slot, who="w1", code=1))  # Not one of its own.
         self.task("done", "2", report, cwd=slot, who="w1")
-        self.assertIn("what one command repairs, repair yourself", self.task("judge", who="j"))
+        self.assertIn("Fix a wait", self.task("judge", who="j"))
         self.task("after", "4", "3", "1", "--needs", "their page", who="j")
         self.verdict(2, "yes")
         self.assertIn("Add those not on the list yet", self.task())
@@ -641,7 +639,7 @@ class Kinds(TaskCase):
         self.assertIn("needs 1 first", self.task("start", "2", who="w2", code=1))
         self.task("done", "1", "Two tasks", cwd=slot, who="w1")
         self.assertIn("after 1 (plan 1 added it and is not accepted yet)", self.task("show"))
-        self.verdict(1, "no", "The second repeats the first")
+        self.verdict(1, "no", "broke: the plan cannot be followed as its second step repeats the first")
         self.assertIn("needs 1 first", self.task("start", "2", who="w2", code=1))
         slot = self.begin(1, "w3")
         brief = self.task(cwd=slot, who="w3")

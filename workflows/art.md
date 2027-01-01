@@ -23,9 +23,8 @@ Stage outline: before the first shape, list from knowledge how such a thing is b
 Stage part: the form of each part inside that outline, largest to smallest, first the one people look at first (often a face)
 Stage surface: material, colour, light and small detail, first tried on one typical piece until it matches (real: passes for a photo), then seen where it will be used, at every size and distance people get, moving if it moves
 Judge:
-- No picture to match? Hold it against the user's words and the best of its kind in the project.
 - Picture to be matched? Assume nothing, look for differences in silhouette and each shape. One visible mismatch of this stage in one view is a no, the largest first; "close" is no yes. Your eye judges, not numbers: `agent compare` finds faults, never proves a match.
-- What differs from a picture to be matched, small things too, goes back at its stage. Disagreeing pictures excuse nothing the user has not decided. From any other, differing is no fault.
+- What differs from a picture to be matched, small things too, goes back at its stage. Disagreeing pictures excuse nothing the user has not decided.
 - At `outline`, and at `tool` before material and light, form alone counts.
 - At `tool`: can it make this with few controls, at a fair cost, two real ways tried on a typical piece? `tool:` only what it cannot remove, saying what in it prevents that (hand assembly, a form it cannot make, too costly, the whole made already). What more shaping removes, or is missing only on paper (time, count, label), is a yes with --worst "STAGE: WHAT". Numbers taken over count if said from where.
 - Later cost counts too: far more than said at `tool`, for what one sees, is an issue of that stage.

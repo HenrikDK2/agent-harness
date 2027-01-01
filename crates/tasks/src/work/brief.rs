@@ -188,9 +188,6 @@ pub fn brief(repo: &Repo, book: &Value, task: &Value) -> Result<String> {
         lines.push(format!("  {}", why.replace('\n', "\n  ")));
     }
     let issues = to_fix(task);
-    if crate::judge::only_proof(task) {
-        lines.push("The work itself is right. Repair only the proof, change no product file.".into());
-    }
     if !issues.is_empty() {
         lines.push(if staged { "The judge named what is most wrong now. Fix these, the first one first, and nothing smaller:" } else { "The judge listed these. Fix every one:" }.into());
         if task.is("enough") {
@@ -288,9 +285,6 @@ pub fn brief(repo: &Repo, book: &Value, task: &Value) -> Result<String> {
     let again = if staged { "" } else { "; `done` runs it again" };
     if task.is("proof") {
         lines.push(format!("2. See the problem first: agent task proof {key}      ({}){again}", short(task.str("proof"), 120)));
-        if !issues.is_empty() {
-            lines.push(format!("   Does it not show what the judge listed? Then give one that does: agent task proof {key} \"COMMAND\""));
-        }
     } else {
         // How work in stages is done says itself that the proof prints them.
         let pictures = if !staged && !config.seen.is_empty() { ", and prints the paths of the pictures it makes:" } else { ":" };
@@ -314,8 +308,6 @@ pub fn brief(repo: &Repo, book: &Value, task: &Value) -> Result<String> {
     // Where nobody looks, nothing is sent back.
     if crate::unjudged::off(book) {
         lines.push("   NO JUDGE looks, as the user wants it: one plain version that works, then `done`. No rounds of polish. Faults you know of go in your words, on a line `Left: ...`.".into());
-    } else if !staged && how.look != "none" {
-        lines.push("   Before `done`, check every sentence above: one missing or not shown sends it all back.".into());
     }
     let goes = if look_first(task) && !crate::unjudged::off(book) {
         "hands it in; the judge looks before any build".to_string()

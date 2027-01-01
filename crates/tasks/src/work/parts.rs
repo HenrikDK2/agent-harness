@@ -105,13 +105,13 @@ pub fn handed(task: &mut Value) {
 /// What the judge is told of the wish of this task.
 pub fn for_judge(task: &Value) -> Option<String> {
     if task.is("enough_left") {
-        return Some("One look at what can go online. Only breakage (lost work, crash, wrong result) is a no: `broke: ...`. On yes the last issues become one task.".into());
+        return Some("One look at what can go online. On yes, take what is left separately.".into());
     }
     if task.is("enough") {
-        return Some("The user takes the number reached. Only breakage is a no (lost work, crash, wrong result); the target and its measurements are not.".into());
+        return Some("The user takes the number reached.".into());
     }
     let missed = missed(&said(task.str("message"), "Wish:"))?;
-    Some(format!("Missed target ({}, wished {}) is no issue: right and better than main is a yes, it lands and the rest goes on.", missed.now, missed.wished))
+    Some(format!("Missed target ({}, wished {}) was reported.", missed.now, missed.wished))
 }
 
 /// The issues at the last no, including any that belong to a different stage.
@@ -209,9 +209,6 @@ pub fn judge_enough(repo: &Repo, book: &mut Value, mut task: Value, checked: &st
     if let Some(why) = enough_reason(book, &task) {
         return stop(format!("Task {id} cannot go online because {why}."));
     }
-    if issues.iter().any(|issue| !breakage(issue) || !issue.split_once(':').is_some_and(|(_, why)| why.chars().any(char::is_alphanumeric))) {
-        return stop("Only breakage is a no here. Begin each issue with `broke:` and say what stopped working.");
-    }
     let yes = issues.is_empty();
     task["checked"] = checked.into();
     task["judged"] = task.list("landed").len().into();
@@ -261,11 +258,17 @@ pub fn file_enough(book: &mut Value, task: &mut Value) {
         return;
     }
     let id = task.id();
+    let stages = crate::workflows::names(task);
+    let (left, finds): (Vec<_>, Vec<_>) = task.strs("enough_left").into_iter().partition(|issue| crate::judge::blocks(book, task, &stages, issue));
+    crate::judge::keep_finds(book, id, finds.into_iter().map(String::from).collect());
+    if left.is_empty() {
+        clear_enough(task);
+        return;
+    }
     let words = format!("Finish what is left from task {id}: {}", crate::titles::said(task));
     let files = task.strs("enough_files").join(", ");
     let brief = format!("Only the issues still open from task {id}, no others. Files from its hand-in: {files}");
-    // As the judge's last no, they are all that a look at it may hold against it, beside new damage.
-    let mut more = json!({"kind": task["kind"], "remainder_of": id, "behind": [id], "brief": brief, "issues": [task["enough_left"]]});
+    let mut more = json!({"kind": task["kind"], "remainder_of": id, "behind": [id], "brief": brief, "issues": [left]});
     for field in ["stage", "formed", "reference", "photos", "sent_pictures", "shows", "apart", "inside"] {
         if let Some(value) = task.get(field) {
             more[field] = value.clone();
@@ -306,7 +309,7 @@ pub fn slowed(task: &mut Value, worn: bool) -> bool {
     true
 }
 
-/// A yes to speed work: notes this part, and says what is left for the same task. `more`: what the judge saw missing.
+/// A yes to speed work notes the part and what the worker says is left.
 pub fn judged(task: &mut Value, more: &str) {
     if crate::workflows::kind(task) != "speed" {
         return;

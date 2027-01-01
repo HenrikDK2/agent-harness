@@ -5,5 +5,4 @@ Work:
 - What the program does stays the same. Nothing gets slower.
 - Never read REFACTOR.json or REFACTOR.md: the program keeps them.
 Judge:
-- No, if something behaves differently, it is slower, it is only a clean-up, or the old way is still there.
-- Read only the diff.
+- Read the diff: behaviour, speed, and whether the old way is gone.
