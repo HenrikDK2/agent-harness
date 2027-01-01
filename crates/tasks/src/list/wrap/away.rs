@@ -266,7 +266,7 @@ pub fn send(repo: &Repo, args: &Args, call: &str) -> Result<Sent> {
     if crate::wrap::held(&book, &task) {
         return stop("the project is wrapping up");
     }
-    crate::start::may_start(repo, &book, &task, &failed, args)?;
+    crate::start::may_start(repo, &book, &task, &failed, args, false)?;
     if git_with(repo.caller, &["remote", "get-url", "origin"], &base(repo), &[], None)?.status.code() != Some(0) {
         return stop("there is no origin");
     }

@@ -8,7 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::builder::hand_in;
-use super::checks::{keep_pictures, quick, IMAGE};
+use super::checks::{checking_files, keep_pictures, quick, IMAGE};
 use super::checks::check;
 use super::copies::{ignored, own_branch, put_back, release, tidy};
 use super::landing::{blobs, bring_in_main, changed_files, commit_copy, finish, heard, land, landed, live_edits, live_files, unnamed};
@@ -381,23 +381,14 @@ fn take(repo: &Repo, args: &Args, kept: &mut bool) -> Result<()> {
         return away_done(repo, &mut task, &path, &message, &left, &live, look);
     }
     if look && hand_in(repo, &mut task, &path, &message, &left, &live, true)? {
-        let waits = crate::outline::waiting(&repo.read()?, &task);
-        if !waits.is_empty() {
-            let waits: Vec<String> = waits.iter().map(i64::to_string).collect();
-            caller.say(format!("Task {key} is handed in and saved. It waits for the outline of task {} to be approved, and then goes on by itself. Stop.", waits.join(", ")));
-            return Ok(());
-        }
-        let book = repo.read()?;
-        caller.say(match wakes(caller, &book, &task) {
-            _ if find(&book, key)?.is("measure_due") => format!("Task {key} is handed in. The program measures it now, then the judge looks. Stop: do not wait and do not measure yourself. What fails comes back as a task to start."),
-            Some(manager) => format!(
-                "Task {key} is handed in. Do not end your turn. Send the manager this one message now, with t3_thread_send (thread ID {manager}, mode auto): \"Task {key} is handed in: agent task\"\nThen run this, allow it 10 minutes, and do what it says: agent task wait {key}"
-            ),
-            None => format!("Task {key} is handed in, and the judge looks at it next. Stop, but stay available: you may get the next stage, as you know the work."),
-        });
+        wait_for_judge(repo, key, true)?;
         return Ok(());
     }
     if queue && !task.is("unchanged") && hand_in(repo, &mut task, &path, &message, &left, &live, false)? {
+        let files: Vec<String> = own.into_iter().chain(live).collect();
+        if !task.is("passed") && (flow(&task).look != "none" || !checking_files(repo, &files)?.is_empty()) && wait_for_judge(repo, key, false)? {
+            return Ok(());
+        }
         caller.say(format!(
             "Task {key} is handed in. A builder checks it together with other work and puts it on {}. Stop, and do not wait for it.",
             repo.main
@@ -406,8 +397,31 @@ fn take(repo: &Repo, args: &Args, kept: &mut bool) -> Result<()> {
     }
     let result = land(repo, &mut task, &path, &message, &live)?;
     finish(repo, &task, &path, &message, &result, Some(&left), "")?;
-    caller.say("Stop.");
+    if find(&repo.read()?, key)?.str("state") != "judging" || !wait_for_judge(repo, key, false)? {
+        caller.say("Stop.");
+    }
     Ok(())
+}
+
+fn wait_for_judge(repo: &Repo, key: i64, judge_first: bool) -> Result<bool> {
+    let book = repo.read()?;
+    let task = find(&book, key)?;
+    let waits = crate::outline::waiting(&book, task);
+    if !waits.is_empty() {
+        let waits: Vec<String> = waits.iter().map(i64::to_string).collect();
+        repo.caller.say(format!("Task {key} is handed in and saved. It waits for the outline of task {} to be approved, and then goes on by itself. Stop.", waits.join(", ")));
+    } else if task.is("measure_due") {
+        repo.caller.say(format!("Task {key} is handed in. The program measures it now, then the judge looks. Stop: do not wait and do not measure yourself. What fails comes back as a task to start."));
+    } else if let Some(manager) = wakes(repo.caller, &book) {
+        repo.caller.say(format!(
+            "Task {key} is handed in. Do not end your turn. Send with t3_thread_send (thread ID {manager}, mode auto): \"Task {key} is handed in: agent task\"\nThen run this and do what it says (allow 10 minutes): agent task wait {key}"
+        ));
+    } else if judge_first {
+        repo.caller.say(format!("Task {key} is handed in, and the judge looks at it next. Stop, but stay available: you may get the next stage, as you know the work."));
+    } else {
+        return Ok(false);
+    }
+    Ok(true)
 }
 
 /// [the name in the report, where it is kept] of each picture there that lies in the task's scratch folder.

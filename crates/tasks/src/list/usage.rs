@@ -173,7 +173,7 @@ fn out(each: &Value) -> bool {
     each.is("off") || each.int("week") < 2 || each.get("hours").and_then(Value::as_i64) == Some(0)
 }
 
-fn rests(each: &Value) -> bool {
+pub(crate) fn rests(each: &Value) -> bool {
     each.get("hours").and_then(Value::as_i64).is_some_and(|hours| hours < RESTS)
 }
 

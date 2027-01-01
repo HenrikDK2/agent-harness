@@ -118,6 +118,11 @@ pub(crate) fn top(model: &str) -> bool {
     dearest(model) && Provider::of_model(model).is_some_and(|app| app.strongest().iter().all(|each| model.contains(each)))
 }
 
+/// Whether the next try needs a different model. Effort alone can wait for a new worker.
+pub(crate) fn stronger_due(task: &Value, step: &Step) -> bool {
+    !step.nearer && (above(&step.model, kind(task) == "small").is_some() || step.level >= STRONGER && !top(&step.model))
+}
+
 /// Whether the last failure is one that climbs no step.
 pub(crate) fn stands_still(task: &Value) -> bool {
     task.list("tries").iter().rev().find(|each| !each.str("failed").is_empty()).is_some_and(|each| !real(each))

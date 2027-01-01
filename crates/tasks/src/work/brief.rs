@@ -131,7 +131,7 @@ pub fn brief(repo: &Repo, book: &Value, task: &Value) -> Result<String> {
         Some(checkout) if !direct.is_empty() => vec![format!("   Except {}: edit those in {}", direct.join(", "), text(checkout))],
         _ => Vec::new(),
     };
-    let judge = if how.look == "none" || wakes(caller, book, task).is_some() { "" } else { " or wait for the judge" };
+    let judge = if how.look == "none" || wakes(caller, book).is_some() { "" } else { " or wait for the judge" };
     let end = [
         String::new(),
         format!("Stuck: agent task stuck {key} \"WHY\". Someone else must decide: agent task ask {key} \"QUESTION\"."),
@@ -373,11 +373,9 @@ pub(crate) fn said_of_gone(task: &Value) -> Option<&str> {
     task.list("tries").iter().rev().map(|each| each.str("manager")).find(|words| !words.is_empty())
 }
 
-/// For a stage that is not the last: the manager whom this worker can tell of it, as one T3 thread tells another. It
-/// then waits for the verdict in the same turn, and goes on. Anywhere else nobody would send the judge meanwhile.
-pub(crate) fn wakes<'a>(caller: &Caller, book: &'a Value, task: &Value) -> Option<&'a str> {
+/// The manager whom a worker can tell about a hand-in while waiting for the verdict.
+pub(crate) fn wakes<'a>(caller: &Caller, book: &'a Value) -> Option<&'a str> {
     let (manager, mine) = (book.str("manager"), caller.var("T3CODE_THREAD_ID"));
-    let staged = look_first(task) && (task.int("stage") as usize + 1) < flow(task).stages.len();
     let another = !manager.is_empty() && !manager.starts_with(':') && manager != mine && !manager.starts_with(&format!("{mine}:"));
-    (staged && !book.is("shared") && !mine.is_empty() && another).then_some(manager)
+    (!book.is("shared") && !mine.is_empty() && another).then_some(manager)
 }

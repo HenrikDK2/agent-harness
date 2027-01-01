@@ -7,6 +7,7 @@ use std::io::Read;
 use std::os::fd::AsRawFd;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
 use agent_base::provider::Provider;
 use agent_walls::hooks;
 
@@ -15,7 +16,7 @@ use super::copies::{ignored, last_sign, settle};
 use super::landing::{bring_in_main, live_edits};
 use super::repo::{ago, dearest, event, failures, find, find_mut, research_first, git, me, model, now, quote, short, waits_for, Fields, Repo};
 use super::repo::text;
-use super::workflows::{flow, kind, thin};
+use super::workflows::{kind, thin};
 use super::{checks, climb, signal_fd, stop, stopped, usage, Args, Caller, Error, Result};
 use super::done::landed_unseen;
 use super::claim::{last_try, keep, last, set_last_try, in_use, SILENT};
@@ -47,6 +48,7 @@ fn begin(repo: &Repo, book: &mut Value, task: &mut Value, args: &Args) -> Result
     task["first"] = 0.into();
     task["proven"] = proven.into();
     task["read"] = task.list("words").len().into();
+    task["verdict_waits"] = 0.into();
     task["shaky"] = shaky.into();
     let who = me(repo.caller, book);
     let (used, effort) = climb::ran_on(repo.caller);
@@ -87,7 +89,7 @@ fn begin(repo: &Repo, book: &mut Value, task: &mut Value, args: &Args) -> Result
     Ok(())
 }
 
-pub(crate) fn may_start(repo: &Repo, book: &Value, task: &Value, failed: &[String], args: &Args) -> Result<()> {
+pub(crate) fn may_start(repo: &Repo, book: &Value, task: &Value, failed: &[String], args: &Args, continuing: bool) -> Result<()> {
     let key = task.id();
     if book.is("paused") {
         return stop(format!("Paused: {}. Report that and stop.", book.text("paused")));
@@ -135,7 +137,7 @@ pub(crate) fn may_start(repo: &Repo, book: &Value, task: &Value, failed: &[Strin
              smaller tasks: agent task add \"PART\" --as KIND --before {key}\nOnly the manager can say what is wanted? agent task ask {key} \"...\""
         ));
     }
-    if times < 2 || climb::step(task).nearer {
+    if continuing || times < 2 || climb::step(task).nearer {
         return Ok(());
     }
     if !args.why.as_deref().unwrap_or("").chars().any(|c| c.is_alphanumeric() || c == '_') {
@@ -146,15 +148,19 @@ pub(crate) fn may_start(repo: &Repo, book: &Value, task: &Value, failed: &[Strin
 
 /// Managers start their own kind, whatever they are told. Only the very worker who had the task before may go on: another
 /// one reads everything again on any provider, also after a failure.
-fn right_provider(repo: &Repo, book: &Value, task: &Value, known: &Value) -> Result<()> {
+fn right_provider(repo: &Repo, book: &Value, task: &Value, known: &Value, continuing: bool) -> Result<()> {
     let caller = repo.caller;
     if let Some(mine) = usage::switched(caller) {
         return stop(format!("{mine} is switched off by the user. Do not work on it. Report exactly this and stop: start task {} again on {}.", task.id(), usage::instead(caller, &[])));
     }
-    let mine = usage::provider(&model(caller));
+    let used = if continuing { climb::ran_on(caller).0 } else { model(caller) };
+    let mine = usage::provider(&used);
     let right = usage::best(caller, known, &[]);
-    let rests = known.get(mine).is_some_and(|it| !it["hours"].is_null() && it.num("hours") < usage::RESTS as f64);
+    let rests = known.get(mine).is_some_and(usage::rests);
     let who = me(caller, book);
+    if continuing && rests {
+        return stop(format!("{mine} is resting. Report that and stop."));
+    }
     if mine.is_empty() || mine == right || right.is_empty() || who.is_empty() || manages(book, &who) {
         return Ok(());
     }
@@ -250,13 +256,33 @@ fn verdict_lock(id: i64) -> String {
 
 /// Whether the worker of this task waits for the judge and then goes on, so it is not for another one.
 pub(crate) fn awaited(repo: &Repo, task: &Value) -> bool {
-    matches!(task.str("state"), "judging" | "open") && !task.list("tries").is_empty() && !flow(task).stages.is_empty() && !repo.is_free(&verdict_lock(task.id()))
+    let Some(last) = task.list("tries").last() else { return false };
+    if !matches!(task.str("state"), "judging" | "open") {
+        return false;
+    }
+    // Keep ownership while the worker issues the next wait command.
+    let retrying = !last.is("verdict_interrupted") && task.int("verdict_waits") < VERDICT_WAITS as i64 && now() - last.num("verdict_at") < 30.0;
+    retrying || !repo.is_free(&verdict_lock(task.id()))
+}
+
+fn before_verdict(task: &Value) -> bool {
+    task.str("state") == "judging" || matches!(task.str("state"), "queued" | "building") && !task.is("passed")
 }
 
 /// How long one command of an app may take, less a little.
-const VERDICT: f64 = 9.0 * 60.0;
+const VERDICT: Duration = Duration::from_secs(9 * 60);
+const VERDICT_WAITS: u64 = 4;
+const WARM: f64 = 55.0 * 60.0;
 
-/// `agent task wait ID`, for the worker that handed in a stage: ends with the verdict, and goes on with the task.
+/// The last try that handed work in and can still use its context.
+pub(crate) fn returning_try(task: &Value) -> Option<&Value> {
+    let last = task.list("tries").last()?;
+    let handed = task.num("waited").max(last.num("verdict_at")).max(last.num("at"));
+    let sent_back = last.str("failed").starts_with("the judge said") || last.is("sent_back") || last.str("ended").starts_with("All before ");
+    (task.str("state") == "open" && sent_back && !last.is("verdict_interrupted") && now() - handed < WARM).then_some(last)
+}
+
+/// `agent task wait ID` ends with the verdict, or asks the worker to wait again.
 pub fn after_verdict(repo: &Repo, args: &Args) -> Result<()> {
     let book = repo.read()?;
     let task = find(&book, &args.id)?;
@@ -265,53 +291,95 @@ pub fn after_verdict(repo: &Repo, args: &Args) -> Result<()> {
         return stop(format!("Task {key} is not yours. Report that and stop."));
     }
     let _held = repo.lock(&verdict_lock(key), "Another command already waits for this verdict.", None)?;
-    let end = now() + VERDICT;
+    let tried = task.list("tries").len();
+    #[cfg(feature = "for-tests")]
+    let duration = repo.caller.var("AGENT_TEST_MINUTES").parse::<f64>().ok().map_or(VERDICT, |minutes| Duration::from_secs_f64(minutes * 60.0));
+    #[cfg(not(feature = "for-tests"))]
+    let duration = VERDICT;
+    let end = Instant::now() + duration;
     let mut changed = list_watch(repo)?;
     // Through the door this runs outside the room, and it has to end when the worker's command does.
     let asker = agent_walls::room::ASKER.load(Ordering::Relaxed);
     let gone = || checks::poll(&[asker], 0)[0];
+    let interrupted = || -> Result<bool> {
+        let signal = stopped();
+        if signal.is_err() || gone() {
+            repo.change(|book| {
+                let task = find_mut(book, key)?;
+                if task.list("tries").len() == tried {
+                    set_last_try(task, "verdict_interrupted", true.into());
+                }
+                Ok(())
+            })?;
+            signal?;
+            return Ok(true);
+        }
+        Ok(false)
+    };
     let task = loop {
+        if interrupted()? {
+            return Ok(());
+        }
         let book = repo.read()?;
         let task = find(&book, &args.id)?;
         if book.is("paused") {
             return stop(format!("Paused: {}. Report that and stop.", book.text("paused")));
         }
-        if task.str("state") != "judging" {
+        if task.list("tries").len() != tried || !before_verdict(task) {
             break task.clone();
         }
-        if now() > end {
-            return stop("No verdict after 9 minutes. Report that and stop: the manager starts the task again.");
+        if task["verdict_waits"].as_u64().unwrap_or_default() >= VERDICT_WAITS {
+            return stop("No verdict after four waits. End your turn.");
         }
-        checks::poll(&[changed.as_raw_fd(), signal_fd(), asker], ((end - now()) * 1000.0) as i32 + 1);
-        stopped()?;
-        if gone() {
-            return Ok(());
+        let left = end.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            let waits = repo.change(|book| {
+                let task = find_mut(book, key)?;
+                if task.list("tries").len() != tried || !before_verdict(task) {
+                    return Ok(None);
+                }
+                let waits = task["verdict_waits"].as_u64().unwrap_or_default() + 1;
+                task["verdict_waits"] = waits.into();
+                set_last_try(task, "verdict_at", now().into());
+                Ok(Some(waits))
+            })?;
+            match waits {
+                None => continue,
+                Some(waits) if waits < VERDICT_WAITS => return stop(format!("No verdict yet ({waits}/{VERDICT_WAITS}). Run again now: agent task wait {key}")),
+                Some(_) => return stop("No verdict after four waits. End your turn."),
+            }
         }
+        checks::poll(&[changed.as_raw_fd(), signal_fd(), asker], left.as_millis() as i32 + 1);
         while matches!(changed.read(&mut [0; 4096]), Ok(1..)) {}
     };
-    match task.str("state") {
-        // Twice wrong starts over, with another worker.
-        "open" if failures(&task).len() < 2 => {
-            // Nothing goes on for a worker who left as the verdict came: the task stays open for the next one.
-            stopped()?;
-            if gone() {
+    if interrupted()? {
+        return Ok(());
+    }
+    if task.list("tries").len() == tried {
+        match task.str("state") {
+            "open" => return go_on(repo, &Args { id: args.id.clone(), ..Args::default() }, Some(tried)),
+            "accepted" | "queued" | "building" => {
+                let queued = if task.str("state") == "accepted" { "" } else { " and queued for the builder" };
+                repo.caller.say(format!("Task {key} is accepted{queued}. End your turn."));
                 return Ok(());
             }
-            go_on(repo, &Args { id: args.id.clone(), ..Args::default() })
+            _ => {}
         }
-        state => stop(format!("Task {key} is {state}, not yours to go on with: agent task show {key} says why. Report that and stop.")),
     }
+    stop(format!("Task {key} is {}. Report that and stop. Details: agent task show {key}", task.str("state")))
 }
 
 pub fn start(repo: &Repo, args: &Args) -> Result<()> {
     if find(&repo.read()?, &args.id).is_ok_and(|task| awaited(repo, task)) {
         return stop(format!("The worker of task {} waits for the judge and goes on by itself. Start it for nobody: end your turn.", args.id));
     }
-    go_on(repo, args)
+    go_on(repo, args, None)
 }
 
-fn go_on(repo: &Repo, args: &Args) -> Result<()> {
-    send_off(repo, args)?;
+fn go_on(repo: &Repo, args: &Args, waited: Option<usize>) -> Result<()> {
+    if waited.is_none() {
+        send_off(repo, args)?;
+    }
     let caller = repo.caller;
     let known = usage::known(caller); // The manager's `agent task` asks. Here the worker waits for its instructions.
     let over = repo.change(|book| {
@@ -327,6 +395,13 @@ fn go_on(repo: &Repo, args: &Args) -> Result<()> {
         let (key, tries) = (task.id(), task.list("tries").len());
         let failed: Vec<String> = failures(&task).into_iter().map(String::from).collect();
         let who = me(caller, book);
+        if waited.is_none() && awaited(repo, &task) {
+            return stop(format!("The worker of task {key} waits for the judge and goes on by itself. End your turn."));
+        }
+        if waited.is_some_and(|tried| tried != tries || task.str("state") != "open" || last_try(&task).str("who") != who) {
+            return stop(format!("Task {key} moved on. End your turn."));
+        }
+        let continuing = waited.is_some() || who.starts_with("thread:") && returning_try(&task).is_some_and(|last| last.str("who") == who);
         if !who.is_empty() && !manages(book, &who) && caller.var("AGENT_DOOR").is_empty() {
             // Its commands run open.
             let fix = if caller.var(Provider::Codex.session_var()).is_empty() { "The user runs `agent harness hooks` and starts the app again." } else { "The user opens Codex once and trusts its hook with /hooks." };
@@ -368,19 +443,26 @@ fn go_on(repo: &Repo, args: &Args) -> Result<()> {
             if crate::wrap::held(book, &task) {
                 return stop(format!("Not begun: the project is wrapping up, and only known faults are worked on now. Is task {key} one? agent task as fix {key}. To stop wrapping up: agent task resume"));
             }
-            may_start(repo, book, &task, &failed, args)?;
-            right_provider(repo, book, &task, &known)?;
+            may_start(repo, book, &task, &failed, args, continuing)?;
+            if continuing && !task.is("finished") {
+                let step = climb::step(&task);
+                let last = last_try(&task);
+                if climb::stronger_due(&task, &step) && (step.model.is_empty() || step.model == last.str("model")) {
+                    return stop(format!("Task {key} needs a stronger model. Report that and stop. Details: agent task show {key}"));
+                }
+            }
+            right_provider(repo, book, &task, &known, continuing)?;
             let used: HashSet<i64> = book.list("tasks").iter().filter_map(|each| each["slot"].as_i64()).collect();
             // The first copy that nobody keeps. A dropped task may still run its check in one.
-            let free = (repo.free_places(book) > 0).then(|| (1..1000).find(|number| !used.contains(number) && repo.is_free(&format!("done-{number}")))).flatten();
+            // A worker still in its turn resumes even if another task took the place freed at hand-in.
+            let free = (waited.is_some() || repo.free_places(book) > 0).then(|| (1..1000).find(|number| !used.contains(number) && repo.is_free(&format!("done-{number}")))).flatten();
             let Some(free) = free else {
                 return stop(format!("All {} places are in use. Wait until one finishes: end your turn.", repo.config().workers));
             };
             task["slot"] = free.into();
             begin(repo, book, &mut task, args)?;
         }
-        // Twice wrong: start over.
-        let clean = failed.len() >= 2 && failed.len() as i64 > task.int("restarted") && !task.is("finished");
+        let clean = !continuing && failed.len() >= 2 && failed.len() as i64 > task.int("restarted") && !task.is("finished");
         let mut edits = live_edits(repo)?;
         if task.get("live").is_none() {
             // What an earlier try left unsaved and did not hand in may still be this task's.

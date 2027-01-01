@@ -1,4 +1,4 @@
-"""Work in stages does not stand still while the judge looks: the worker waits for the verdict in its turn and goes on."""
+"""A worker waits for the verdict in its turn and goes on when there is more to do."""
 
 import fcntl
 import json
@@ -96,7 +96,7 @@ class Waiting(Stage):
         self.assertIn("named: Nothing that anyone would mind here", said)
         self.assertEqual((self.one()["state"], self.one()["tries"][-1]["who"], (self.repo / "a.txt").read_text()), ("running", "w1", "one\n"))
 
-    def test_a_no_brings_its_issues_and_a_second_one_ends_the_worker(self):
+    def test_a_second_no_brings_its_issues_to_the_same_worker(self):
         self.hand_in("pieces\n")
         self.verdict(1, "no", "tool: the trial piece is rough")
         said = self.task("wait", "1", who="w1")  # The verdict was there first.
@@ -104,20 +104,46 @@ class Waiting(Stage):
         self.assertIn("the trial piece is rough", said)
         self.hand_in("better\n")
         self.verdict(1, "no", "tool: still rough")
-        self.assertIn("Report that and stop", self.task("wait", "1", who="w1", code=1))
-        self.assertIn("agent task start 1", self.task(who="lead"))
+        said = self.task("wait", "1", who="w1")
+        self.assertIn("still rough", said)
+        self.assertNotIn("--why", said)
+        self.assertEqual((self.one()["state"], self.one()["tries"][-1]["who"], self.one().get("restarted")), ("running", "w1", None))
+        self.assertEqual((self.env_cache() / str(self.one()["slot"]) / "a.txt").read_text(), "better\n")
 
-    def test_while_the_worker_waits_the_task_and_its_place_are_nobody_elses(self):
+    def test_the_waiter_keeps_the_task_and_frees_its_place(self):
         self.task("add", "Fix b", "--as", "small")
         self.hand_in("pieces\n")
         run = self.waiting()
-        self.assertNotIn("agent task start", self.task(who="lead"))
-        self.assertIn("All 1 places", self.task("start", "2", who="w3", code=1))
-        run.kill()  # The worker is gone: all is as before.
-        run.wait()
+        said = self.task(who="lead")
+        self.assertIn("agent task start 2", said)
+        self.assertNotIn("agent task start 1", said)
+        self.task("start", "2", who="w3")
         self.verdict(1, "yes")
-        self.assertIn("agent task start 1", self.task(who="lead"))
-        self.task("start", "1", who="w2")
+        self.assertIn("NOW: OUTLINE", self.said(run))
+        self.assertEqual(self.one()["tries"][-1]["who"], "w1")
+
+    def test_four_waits_then_stop(self):
+        self.hand_in("pieces\n")
+        self.env["AGENT_TEST_MINUTES"] = "0.001"
+        for count in range(1, 4):
+            said = self.task("wait", "1", who="w1", code=1)
+            self.assertIn(f"({count}/4). Run again now: agent task wait 1", said)
+            self.assertEqual(self.one()["verdict_waits"], count)
+        said = self.task("wait", "1", who="w1", code=1)
+        self.assertIn("No verdict after four waits. End your turn.", said)
+        self.assertEqual(self.one()["verdict_waits"], 4)
+        self.verdict(1, "no", "tool: rough")
+        self.task("wait", "1", who="w1")
+        self.assertEqual(self.one()["verdict_waits"], 0)
+
+    def test_a_verdict_between_wait_commands_stays_with_its_worker(self):
+        self.hand_in("pieces\n")
+        self.env["AGENT_TEST_MINUTES"] = "0.001"
+        self.assertIn("Run again now", self.task("wait", "1", who="w1", code=1))
+        self.verdict(1, "no", "tool: rough")
+        self.assertNotIn("agent task start 1", self.task(who="lead"))
+        self.assertIn(HELD, self.task("start", "1", who="w2", code=1))
+        self.assertIn("rough", self.task("wait", "1", who="w1"))
 
     def test_the_worker_tells_the_manager_who_then_sees_the_judges_step(self):
         said = self.hand_in("pieces\n")
@@ -130,11 +156,22 @@ class Waiting(Stage):
         self.assertIn("judge looks at it next. Stop", said)
         self.assertNotIn("agent task wait", said)
 
-    def test_the_last_stage_ends_as_before(self):
+    def test_the_last_stage_waits_and_tells_the_worker_of_acceptance(self):
         self.book(lambda book: book["tasks"][0].update(stage=3))
         said = self.hand_in("done\n")
-        self.assertIn("judge looks at it next. Stop", said)
-        self.assertNotIn("agent task wait", said)
+        self.assertIn("agent task wait 1", said)
+        run = self.waiting()
+        self.verdict(1, "yes")
+        self.assertIn("Task 1 is accepted", self.said(run))
+        self.assertEqual(len(self.one()["tries"]), 1)
+
+    def test_the_last_stage_waits_and_gives_the_no_to_the_worker(self):
+        self.book(lambda book: book["tasks"][0].update(stage=3))
+        self.assertIn("agent task wait 1", self.hand_in("done\n"))
+        run = self.waiting()
+        self.verdict(1, "no", "proof: the result is unreadable")
+        self.assertIn("the result is unreadable", self.said(run))
+        self.assertEqual((self.one()["state"], self.one()["tries"][-1]["who"]), ("running", "w1"))
 
 
 class Rooms(Stage):
@@ -205,12 +242,12 @@ class Walled(Rooms):
         self.until(lambda: seen.append(self.holder()) or len(seen) >= 15 and seen[-1] and len(set(seen[-15:])) == 1)
         return seen[-1]
 
-    def test_a_yes_and_a_no_come_through_the_door_to_the_same_worker_who_keeps_the_place(self):
+    def test_a_yes_and_a_no_come_through_the_door_to_the_same_worker(self):
         self.task("add", "Fix b", "--as", "small")
         for answer, issues, wanted in (("yes", (), "NOW: OUTLINE"), ("no", ("outline: it is too flat",), "it is too flat")):
             self.hand_in(f"{answer}-pieces")
             run = self.waiting()
-            self.assertIn("All 1 places", self.task("start", "2", who="w3", code=1))
+            self.assertIn("agent task start 2", self.task(who="lead"))
             self.verdict(1, answer, *issues)
             said = run.communicate(timeout=60)[0]
             self.assertEqual(run.returncode, 0, said)
