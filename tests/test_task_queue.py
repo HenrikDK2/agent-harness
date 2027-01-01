@@ -173,17 +173,18 @@ done
         self.built()
 
     def test_quick_finds_names_with_spaces_and_blames_no_other_file(self):
+        said_by = self.repo.parent / "found.log"
         self.write("spaces.txt", "fine\n")
         self.write("other notes with spaces.txt", "fine\n")
-        slot = self.quick(script='printf "%s\\n" "$FOUND" | { ! grep . ; }\n')
+        slot = self.quick(script=f"[ ! -e 'notes with spaces.txt' ] || ! grep . '{said_by}'\n")  # Main has nothing of it.
         for name in ("notes with spaces.txt", "spaces.txt", "my folder/deep.txt"):
             self.write(name, "changed\n", slot)
         for line in ("error: ./notes with spaces.txt:1:1: error: `teh` should be `the`", "error: my folder/deep.txt:3: wrong", f"error: {slot}/notes with spaces.txt: wrong", "error: ./spaces.txt:1: wrong"):
-            self.env["FOUND"] = line
+            said_by.write_text(line + "\n")
             said = self.task("done", "1", "Change a", cwd=slot, who="w1", code=1)
             self.assertIn("`quick` fails", said, line)
         # Of files this work did not touch: nothing holds it back.
-        self.env["FOUND"] = "error: ./other notes with spaces.txt:1:1: error: `teh` should be `the`\nerror: ./folder/deep.txt:3: wrong"
+        said_by.write_text("error: ./other notes with spaces.txt:1:1: error: `teh` should be `the`\nerror: ./folder/deep.txt:3: wrong\n")
         self.assertNotIn("`quick` fails", self.task("done", "1", "Change a", cwd=slot, who="w1"))
 
     def test_what_main_has_in_that_file_passes_quick(self):

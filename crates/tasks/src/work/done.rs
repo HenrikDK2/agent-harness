@@ -8,9 +8,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::builder::hand_in;
-use super::checks::{checking_files, keep_pictures, quick, IMAGE};
+use super::checks::{check_good, checking_files, keep_pictures, quick, IMAGE};
 use super::checks::check;
-use super::copies::{ignored, own_branch, put_back, release, tidy};
+use super::copies::{ignored, own_branch, put_back, release, tidy, with_live_files};
 use super::landing::{blobs, bring_in_main, changed_files, commit_copy, finish, heard, land, landed, live_edits, live_files, unnamed};
 use super::repo::{dirty, event, find, find_mut, git, git_in, names, now, quote, short, unopened, words_from, Fields, Repo};
 use super::results::page;
@@ -245,8 +245,9 @@ fn take(repo: &Repo, args: &Args, kept: &mut bool) -> Result<()> {
         return stop(format!("The judge has to see it. Give a command that makes pictures of it and prints their paths: agent task proof {} \"COMMAND\"", args.id));
     }
     let queue = repo.config().queue;
-    // It would stop the others in the same build.
-    if (queue && !look_first(&task) || staged && look_first(&task)) && task.is("proof") && !task.is("proven") {
+    let good_commands = |task: &Value| crate::workflows::good_now(task).any(|(_, line)| crate::faults::command(line).is_some());
+    // A failed proof would stop the build or the Good checks.
+    if (queue && !look_first(&task) || staged && look_first(&task) || !task.is("passed") && good_commands(&task)) && task.is("proof") && !task.is("proven") {
         // Run here, so that the worker need not. What it says is printed, and only a success goes on.
         let for_the_end = |on: bool| {
             repo.change(|book| {
@@ -279,6 +280,11 @@ fn take(repo: &Repo, args: &Args, kept: &mut bool) -> Result<()> {
     }
     let _done = repo.lock(&format!("done-{name}"), &in_use(key), None)?;
     let _finish = repo.lock(&format!("finish-{name}"), "", None)?;
+    let latest = repo.read()?;
+    let latest = find(&latest, key)?;
+    if (task.is("numbered_good") || latest.is("numbered_good")) && task.str("brief") != latest.str("brief") {
+        return stop("The brief changed during hand-in. Read the updated brief, then hand in again.");
+    }
     tidy(caller, &path)?;
     lost_stashes(repo, &task)?;
     whose(repo, &task, &path)?;
@@ -392,6 +398,11 @@ fn take(repo: &Repo, args: &Args, kept: &mut bool) -> Result<()> {
     if !wrong.is_empty() {
         let shown: Vec<String> = wrong.iter().take(10).map(|line| format!("  {}", short(line, 200))).collect();
         return stop(format!("`quick` fails:\n{}\nFix it, then run the same `done` again.", shown.join("\n")));
+    }
+    if !task.is("passed") && good_commands(&task) {
+        let base = git(caller, &["rev-parse", &repo.main], &path)?;
+        bring_in_main(repo, &mut task, &path, &base)?;
+        with_live_files(repo, &path, &live, || check_good(repo, &task, &path))?;
     }
     // No kind is a way around the judge for what people see.
     // A refactor task that changed nothing leaves a judge nothing to read.

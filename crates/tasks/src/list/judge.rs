@@ -68,6 +68,9 @@ pub fn judge(repo: &Repo, args: &Args) -> Result<()> {
             names.push("judge look".into());
         }
         names.extend(taken.iter().filter(|task| pictured(task)).map(|task| format!("judge pictured {}", to_match(task))));
+        if taken.iter().any(|task| by_look(task) && crate::workflows::numbered_good(task)) {
+            names.push("judge pictured Good".into());
+        }
         if taken.iter().any(|task| task.is("issues") && !to_match(task)) {
             names.push("judge again".into());
         }
@@ -153,9 +156,10 @@ pub fn judge(repo: &Repo, args: &Args) -> Result<()> {
         }
         if !how.stages.is_empty() {
             let listed: Vec<String> = how.stages.iter().map(|(name, _)| format!("\"{name}: ...\"")).collect();
-            let many = match few {
-                true => "Name the three largest issues of that one stage at most",
-                false => "Name EVERY issue of that one stage now, as one you leave out cannot hold it back later",
+            let many = match (few, waiting.iter().any(|task| kind(task) == name && crate::workflows::numbered_good(task))) {
+                (true, true) => "Name the three largest picture mismatches at most, plus every failed Good line",
+                (true, false) => "Name the three largest issues of that one stage at most",
+                (false, _) => "Name EVERY issue of that one stage now, as one you leave out cannot hold it back later",
             };
             caller.say(format!(
                 "  - It is made in stages, from large to small: {}. Look only at the one named above as NOW, and at whether an earlier one broke (\"broke: ...\", damage by this change, at any time). \
@@ -186,7 +190,7 @@ pub fn judge(repo: &Repo, args: &Args) -> Result<()> {
         caller.say("Speed, memory and timing come after the look: while a fault of the look is open, name no issue about them or a missing measurement. Under 5 % against main is never an issue, also where main misses a target.\n");
     }
     for few in [true, false] {
-        let looked_first: Vec<String> = waiting.iter().filter(|task| !task.is("enough_left") && pictured(task) && to_match(task) == few).map(|task| task.id().to_string()).collect();
+        let looked_first: Vec<String> = waiting.iter().filter(|task| !task.is("enough_left") && pictured(task) && to_match(task) == few && !crate::workflows::numbered_good(task)).map(|task| task.id().to_string()).collect();
         if looked_first.is_empty() || had.contains(&format!("judge pictured {few}")) {
             continue;
         }
@@ -200,12 +204,16 @@ pub fn judge(repo: &Repo, args: &Args) -> Result<()> {
             looked_first.join(", ")
         ));
     }
-    let plain: Vec<String> = waiting.iter().filter(|task| !task.is("enough_left") && !staged(task) && !pictured(task)).map(|task| task.id().to_string()).collect();
+    let plain: Vec<String> = waiting.iter().filter(|task| !task.is("enough_left") && !staged(task) && !pictured(task) && !crate::workflows::numbered_good(task)).map(|task| task.id().to_string()).collect();
     if !plain.is_empty() && !had.contains("judge plain") {
         caller.say(format!(
             "Task {}, without stages: hold it against every word they said, then look for what the change could have broken. Find EVERY issue now, as one you leave out cannot be raised later.\n",
             plain.join(", ")
         ));
+    }
+    let numbered: Vec<String> = waiting.iter().filter(|task| !task.is("enough_left") && by_look(task) && crate::workflows::numbered_good(task)).map(|task| task.id().to_string()).collect();
+    if !numbered.is_empty() && !had.contains("judge pictured Good") {
+        caller.say(format!("Task {}, judged by its look: hold it against every word they said. Order: {ORDER}. Name visual faults as `match:` or `seen:`, largest first. Speed waits for the look.\n", numbered.join(", ")));
     }
     if waiting.iter().any(|task| kind(task) == "plan") && !had.contains("judge kind plan") {
         caller.say(
@@ -445,6 +453,10 @@ fn answer(repo: &Repo, book: &mut Value, id: i64, args: &Args) -> Result<Option<
         }
     }
     let stage = task.int("stage") as usize;
+    let first_good = first_good(&task);
+    if first_good {
+        check_good_verdict(&task, &stages, &issues, checked)?;
+    }
     if yes && !stages.is_empty() {
         carry(&mut task, &stages, worst);
     }
@@ -461,7 +473,7 @@ fn answer(repo: &Repo, book: &mut Value, id: i64, args: &Args) -> Result<Option<
     let mut further = "";
     let mut form_passed = false;
     let free = to_match(&task);
-    if free && pictured(&task) && issues.len() > 3 {
+    if free && pictured(&task) && issues.iter().filter(|issue| !first_good || good_number(issue_body(&stages, issue)).is_none()).count() > 3 {
         return stop("Name three at most, the worst first, all of the first step that is not right. Answer again.");
     }
     let proof_only = !yes && wished.is_empty() && !issues.is_empty() && issues.iter().all(|issue| of_proof(issue));
@@ -470,7 +482,7 @@ fn answer(repo: &Repo, book: &mut Value, id: i64, args: &Args) -> Result<Option<
         crate::parts::handed(&mut task);
     }
     if !stages.is_empty() {
-        let wrong = if issues.is_empty() || proof_only { None } else { first_wrong(&stages, &issues, free)? };
+        let wrong = if issues.is_empty() || proof_only { None } else { first_wrong(&stages, &issues, free && !first_good)? };
         if let Some(wrong) = wrong {
             if wrong > stage {
                 return stop(format!("This is only the {} yet. Is that right? Then answer yes, and `{}` gets its turn. Is it not? Then name what is wrong with it.", stages[stage.min(stages.len() - 1)], stages[wrong]));
@@ -540,6 +552,9 @@ fn answer(repo: &Repo, book: &mut Value, id: i64, args: &Args) -> Result<Option<
             super::repo::closed(&mut task);
         }
     } else {
+        if crate::workflows::numbered_good(&task) && !task.is("good_no") {
+            task["good_no"] = now().into();
+        }
         // In a list of faults, what has no issue lands now.
         let passed = if missing.is_empty() && stages.is_empty() && task.is("see") { crate::faults::passed(&task, &issues) } else { Vec::new() };
         let issues: Vec<String> = issues.into_iter().filter(|issue| !trades.contains(issue)).collect();
@@ -637,6 +652,55 @@ fn named(issue: &str) -> String {
         Some((word, _)) if !word.is_empty() && word.chars().all(|c| c.is_alphanumeric() || c == '_') => word.to_lowercase(),
         _ => String::new(),
     }
+}
+
+fn first_good(task: &Value) -> bool {
+    if !crate::workflows::numbered_good(task) || task.is("enough_left") {
+        return false;
+    }
+    let stages = names(task);
+    !task.is("issues") || only_proof(task) || !stages.is_empty() && !to_fix(task).iter().any(|issue| place(&stages, issue) == Some(task.int("stage") as usize))
+}
+
+fn issue_body<'a>(stages: &[&str], issue: &'a str) -> &'a str {
+    issue.split_once(':').filter(|(head, _)| stages.iter().any(|stage| head.eq_ignore_ascii_case(stage))).map_or(issue, |(_, body)| body.trim_start())
+}
+
+fn good_number(issue: &str) -> Option<usize> {
+    let (number, words) = issue.split_once(':')?;
+    if words.trim().is_empty() {
+        return None;
+    }
+    number.strip_prefix("good ")?.parse().ok()
+}
+
+fn check_good_verdict(task: &Value, stages: &[&str], issues: &[String], checked: &str) -> Result<()> {
+    if !issues.is_empty() && issues.iter().all(|issue| of_proof(issue)) {
+        return Ok(());
+    }
+    let lines: Vec<_> = crate::workflows::good_now(task).collect();
+    let mut failed = HashSet::new();
+    let mut left = Vec::new();
+    for issue in issues {
+        let body = issue_body(stages, issue);
+        if let Some(number) = good_number(body) {
+            if !lines.iter().any(|(at, _)| *at == number) || !stages.is_empty() && place(stages, issue) != Some(task.int("stage") as usize) {
+                return stop(format!("Good {number} is not a line of this stage, or needs the stage in front."));
+            }
+            failed.insert(number);
+        } else if !of_proof(issue) && !matches!(named(issue).as_str(), "broke" | "said") && !matches!(named(body).as_str(), "seen" | "rule") && !(to_match(task) && named(body) == "match") {
+            left.push(issue.as_str());
+        }
+    }
+    if !left.is_empty() {
+        return stop(format!("Outside Good, name breakage (`broke:`), the user's words (`said:`), a reference mismatch (`match:`), what people notice at once (`seen:`), or a broken project or standing rule (`rule:`). Other finds go in --left {}", quote(&left.join("; "))));
+    }
+    let passed: HashSet<_> = checked.split([';', '\n']).filter_map(|line| good_number(issue_body(stages, line.trim()))).collect();
+    let missing: Vec<_> = lines.into_iter().filter(|(number, line)| crate::faults::command(line).is_none() && !failed.contains(number) && !passed.contains(number)).map(|(number, _)| number.to_string()).collect();
+    if !missing.is_empty() {
+        return stop(format!("Check every Good line. Missing {}. Say what passed in --checked \"good 1: WHAT; ...\" and name every failure in the no.", missing.join(", ")));
+    }
+    Ok(())
 }
 
 /// The stage that an issue names. `broke: outline:` is damage to an approved stage: it goes back there.
@@ -869,7 +933,18 @@ pub fn evidence(task: &Value) -> String {
     }
     if task.is("brief") {
         let later = if how.stages.is_empty() { "" } else { ", or it belongs to a later stage" };
-        lines.push(format!("  Brief (a part missing without good reason is an issue, unless the user's words say otherwise{later}):"));
+        if first_good(task) {
+            let form = names(task).get(task.int("stage") as usize).map_or(String::new(), |stage| format!("{stage}: "));
+            let matched = if to_match(task) { format!(", `{form}match:` for reference differences") } else { String::new() };
+            lines.push(format!("  Check every Good line. Commands passed. --checked `good N: WHAT` for other passes. Name every failure as `{form}good N: WHAT`. Else `broke:`, `said:`/`wish:`, `{form}seen:` (obvious in use){matched}, or `{form}rule:` (project or standing rules). Other finds: --left."));
+            if how.stages.is_empty() && !pictured(task) {
+                lines.push("  Look for what the change could have broken.".into());
+            }
+        } else if crate::workflows::numbered_good(task) {
+            lines.push("  Brief:".into());
+        } else {
+            lines.push(format!("  Brief (a part missing without good reason is an issue, unless the user's words say otherwise{later}):"));
+        }
         lines.push(format!("    {}", of_stage(task).replace('\n', "\n    ")));
     }
     if let Some((stage, what)) = how.stages.get(task.int("stage") as usize) {

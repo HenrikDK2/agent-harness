@@ -140,7 +140,7 @@ fn in_named_folders(repo: &Repo, text: &str, cwd: &Path) -> Vec<PathBuf> {
 }
 
 /// What this proof would be about: the command, and the content of all that the task changed. Nothing when that cannot be told.
-fn proof_of(repo: &Repo, task: &Value, cwd: &Path) -> Result<String> {
+fn proof_files(repo: &Repo, task: &Value, cwd: &Path, whole: bool) -> Result<String> {
     let caller = repo.caller;
     let top = caller.var_os("TMPDIR").map_or_else(|| PathBuf::from("/tmp"), PathBuf::from);
     let mut folder = top.join("agent-index-XXXXXX").into_os_string().into_encoded_bytes();
@@ -159,24 +159,44 @@ fn proof_of(repo: &Repo, task: &Value, cwd: &Path) -> Result<String> {
         let index = index.to_string_lossy();
         let env = [("GIT_INDEX_FILE", &*index)];
         let made: Vec<String> = task.strs("made").iter().map(|name| format!(":(exclude,literal){name}")).collect();
-        let base = repo::git_fine(caller, &["merge-base", &repo.main, "HEAD"], cwd)?;
-        let base = String::from_utf8_lossy(&base.stdout).trim().to_string();
         let mut add = vec!["add", "-A", "--", "."];
         add.extend(made.iter().map(String::as_str));
-        if base.is_empty() || !repo::git_with(caller, &add, cwd, &env, None)?.status.success() {
+        if !repo::git_with(caller, &add, cwd, &env, None)?.status.success() {
             return Ok(None);
         }
-        let changed = repo::git_with(caller, &["diff-index", "--cached", "--no-renames", &base], cwd, &env, None)?;
+        if whole {
+            let tree = repo::git_with(caller, &["write-tree"], cwd, &env, None)?;
+            return Ok(tree.status.success().then(|| String::from_utf8_lossy(&tree.stdout).trim().to_string()));
+        }
+        let base = repo::git_fine(caller, &["merge-base", &repo.main, "HEAD"], cwd)?;
+        let base = String::from_utf8_lossy(&base.stdout);
+        if base.trim().is_empty() {
+            return Ok(None);
+        }
+        let changed = repo::git_with(caller, &["diff-index", "--cached", "--no-renames", base.trim()], cwd, &env, None)?;
         if !changed.status.success() {
             return Err(Error::Fault(String::from_utf8_lossy(&changed.stderr).trim().to_string()));
         }
-        Ok(Some(String::from_utf8_lossy(&changed.stdout).into_owned()))
+        let changed = String::from_utf8_lossy(&changed.stdout);
+        let mut about = vec![task.str("proof").to_string()];
+        about.extend(lines(changed.trim_end()).map(|line| line.split(' ').skip(1).step_by(2).collect::<Vec<_>>().join(" ")));
+        Ok(Some(repo::sha1(about.join("\n").as_bytes())))
     })();
     let _ = fs::remove_dir_all(&folder);
-    let Some(changed) = changed? else { return Ok(String::new()) };
-    let mut about = vec![task.str("proof").to_string()];
-    about.extend(lines(changed.trim_end()).map(|line| line.split(' ').skip(1).step_by(2).collect::<Vec<_>>().join(" ")));
-    Ok(repo::sha1(about.join("\n").as_bytes()))
+    Ok(changed?.unwrap_or_default())
+}
+
+fn proof_key(tree: &str, command: &str) -> String {
+    if tree.is_empty() { String::new() } else { repo::sha1(format!("{tree}\n{command}").as_bytes()) }
+}
+
+pub fn good_is_proof(task: &Value) -> bool {
+    crate::workflows::good_now(task).any(|(_, line)| crate::faults::command(line) == Some(task.str("proof")))
+}
+
+fn proof_of(repo: &Repo, task: &Value, cwd: &Path, good: bool) -> Result<String> {
+    let files = proof_files(repo, task, cwd, good)?;
+    Ok(if good { proof_key(&files, task.str("proof")) } else { files })
 }
 
 /// The last run, {} if none.
@@ -188,8 +208,9 @@ pub fn last_proof(repo: &Repo, task: &Value) -> Value {
 /// The result of the last run, when the same run would only cost time: it went well or takes long, and nothing changed since.
 pub fn same_again(repo: &Repo, task: &Value, cwd: &Path) -> Result<Value> {
     let last = last_proof(repo, task);
+    let good = good_is_proof(task);
     if last.get("about").is_some() && (last["shown"]["code"].as_i64() == Some(0) || last.num("seconds") >= long()) {
-        let about = proof_of(repo, task, cwd)?;
+        let about = proof_of(repo, task, cwd, good)?;
         if !about.is_empty() && last.str("about") == about {
             return Ok(last);
         }
@@ -208,6 +229,84 @@ pub fn in_this_copy(repo: &Repo, proof: &str, cwd: &Path) -> Result<String> {
         fs::create_dir_all(&scratch)?;
     }
     Ok(other.replace_all(proof, |found: &Captures| format!("{}{}", if found.get(1).is_some() { &scratch } else { cwd }.display(), &found[2])).into_owned())
+}
+
+fn run_proof(repo: &Repo, task: &Value, cwd: &Path, command: &str, name: &str, cut: f64, stopped: &mut bool) -> Result<(i32, String, f64)> {
+    let timeout = repo.config().timeout_minutes as f64;
+    let minutes = if cut > 0.0 { timeout.min(cut / 60.0) } else { timeout };
+    let log = repo.home.join("logs").join(format!("{name}.log"));
+    let mut watch = |pid| {
+        let why = wasting(repo, cwd, pid, !task.is("fault"));
+        *stopped |= why.is_some();
+        why
+    };
+    run(repo.caller, command, cwd, minutes, &log, task.id(), Some(&mut watch))
+}
+
+fn good_cache(repo: &Repo, id: i64) -> PathBuf {
+    repo.home.join("logs").join(format!("{id}-good.json"))
+}
+
+fn good_passes(path: &Path) -> BTreeSet<String> {
+    fs::read(path).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+}
+
+fn save_good(path: &Path, passes: &BTreeSet<String>) -> Result<()> {
+    let new = path.with_extension("tmp");
+    fs::write(&new, serde_json::to_vec(passes)?)?;
+    fs::rename(new, path)?;
+    Ok(())
+}
+
+/// Run exit-code checks in the worker copy before it is handed in.
+pub fn check_good(repo: &Repo, task: &Value, cwd: &Path) -> Result<()> {
+    let commands: Vec<_> = crate::workflows::good_now(task).filter_map(|(number, line)| Some((number, line, crate::faults::command(line)?))).collect();
+    if commands.is_empty() {
+        return Ok(());
+    }
+    let id = task.id();
+    let tree = proof_files(repo, task, cwd, true)?;
+    let last = last_proof(repo, task);
+    let cache = good_cache(repo, id);
+    let mut passes = good_passes(&cache);
+    let mut added = false;
+    let mut failed = Vec::new();
+    let mut seen: std::collections::HashMap<&str, Value> = std::collections::HashMap::new();
+    for (number, line, command) in commands {
+        let about = proof_key(&tree, command);
+        let shown = if let Some(shown) = seen.get(command) {
+            shown.clone()
+        } else if !about.is_empty() && (passes.contains(&about) || last.str("about") == about && last["shown"]["code"].as_i64() == Some(0)) {
+            json!({"code": 0})
+        } else if command == task.str("proof") {
+            take_proof(repo, task, cwd, &format!("good-{number}"), true, 0.0)?
+        } else {
+            let before = repo::dirty(repo.caller, cwd, &[])?.into_iter().collect();
+            let command = in_this_copy(repo, command, cwd)?;
+            let mut stopped = false;
+            let label = format!("{id}-good-{number}");
+            let (code, text, _) = remember_made(repo, task, cwd, &before, false, || run_proof(repo, task, cwd, &command, &label, 0.0, &mut stopped))?;
+            let wrote = rewritten(repo.caller, cwd, &before)?;
+            if !wrote.is_empty() {
+                copies::set_apart(repo, task, cwd, &wrote)?;
+            }
+            json!({"code": code, "text": copies::tail(&text, 12)})
+        };
+        if shown.int("code") != 0 {
+            failed.push(format!("  good {number}: {line} (exit {})\n{}", shown.int("code"), shown.str("text")));
+        } else if !about.is_empty() {
+            added |= passes.insert(about);
+        }
+        seen.insert(command, shown);
+    }
+    if added {
+        save_good(&cache, &passes)?;
+    }
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        crate::stop(format!("Good checks failed:\n{}\nFix them and hand in again.", failed.join("\n")))
+    }
 }
 
 /// Run the proof: {code, text, pictures}. Files it creates are remembered, so `done` leaves them out of the work.
@@ -231,22 +330,13 @@ pub fn take_proof(repo: &Repo, task: &Value, cwd: &Path, label: &str, again: boo
     }
     let before: BTreeSet<String> = repo::dirty(caller, cwd, &[])?.into_iter().collect();
     let own = task.is("slot") && cwd == repo.slot(task.text("slot"));
+    let good = own && good_is_proof(task);
+    let start = if good { proof_of(repo, task, cwd, true)? } else { String::new() };
     let began = repo::now();
     let command = in_this_copy(repo, task.str("proof"), cwd)?;
     let unseen: HashSet<String> = copies::ignored(caller, cwd)?.into_iter().collect();
     let mut stopped = false;
-    let mut proof = || {
-        let timeout = repo.config().timeout_minutes as f64;
-        let minutes = if cut > 0.0 { timeout.min(cut / 60.0) } else { timeout };
-        let log = repo.home.join("logs").join(format!("{name}.log"));
-        // A repair of the check may have to run it all.
-        let mut watch = |pid| {
-            let why = wasting(repo, cwd, pid, !task.is("fault"));
-            stopped |= why.is_some();
-            why
-        };
-        run(caller, &command, cwd, minutes, &log, id, Some(&mut watch))
-    };
+    let mut proof = || run_proof(repo, task, cwd, &command, &name, cut, &mut stopped);
     let (code, text, seconds) = if own { remember_made(repo, task, cwd, &before, label != "after", proof)? } else { proof()? };
     // A reference, or a picture of an earlier run, does not show how it is now. A picture that is itself the work does.
     let mut work = before;
@@ -311,7 +401,17 @@ pub fn take_proof(repo: &Repo, task: &Value, cwd: &Path, label: &str, again: boo
         // A run that was cut off tells nothing about the whole.
         let mut now = task.clone();
         now["made"] = repo::find(&repo.read()?, id)?.get("made").cloned().unwrap_or_else(|| json!([]));
-        let about = proof_of(repo, &now, cwd)?;
+        let mut about = proof_of(repo, &now, cwd, good)?;
+        if good && (stopped || about != start) {
+            about.clear();
+        }
+        if good && !about.is_empty() && code == 0 {
+            let cache = good_cache(repo, id);
+            let mut passes = good_passes(&cache);
+            if passes.insert(about.clone()) {
+                save_good(&cache, &passes)?;
+            }
+        }
         let file = repo.home.join("logs").join(format!("{id}-last.json"));
         fs::write(file, serde_json::to_vec(&json!({"about": about, "seconds": seconds, "shown": shown}))?)?;
     }

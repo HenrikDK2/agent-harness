@@ -124,6 +124,66 @@ pub fn of_stage(task: &Value) -> String {
     kept.join("\n")
 }
 
+pub const GOOD_EXAMPLE: &str = "Good: use 2 to 8 numbered lines, one concrete check each, e.g. `1. At 390, 768 and 1440 px nothing overlaps`. End with ` $ COMMAND` for an exit-code check.";
+
+pub fn needs_good(kind: &str) -> bool {
+    !matches!(kind, "answer" | "plan" | "text" | "refactor" | "speed")
+}
+
+/// Read Good with the same stage boundaries as the brief shown to the worker.
+pub fn good_lines<'a>(brief: &'a str, kind: &str) -> Option<Vec<(Option<usize>, &'a str)>> {
+    let stages = kinds().iter().find(|(name, _)| name == kind).map_or(&[][..], |(_, flow)| flow.stages.as_slice());
+    let mut found = Vec::new();
+    let mut heading = false;
+    for (line, stage, part) in split(brief, stages).into_iter().filter(|(_, _, part)| *part == "Good") {
+        let line = line.trim();
+        let line = match line.split_once(':') {
+            Some((name, rest)) if name.trim_start_matches(|c: char| !c.is_alphanumeric()).trim_end() == "Good" => {
+                if heading {
+                    return None;
+                }
+                heading = true;
+                rest.trim()
+            }
+            Some((name, rest)) if stage.is_some_and(|at| stages[at].0.eq_ignore_ascii_case(name)) => rest.trim(),
+            _ => line,
+        };
+        if line.is_empty() || line.starts_with("Method:") {
+            continue;
+        }
+        let (number, words) = line.split_once(". ")?;
+        let condition = words.split(" $ ").next().unwrap_or_default();
+        if number != (found.len() + 1).to_string() || condition.split_whitespace().nth(1).is_none() || !condition.chars().any(char::is_alphabetic) || words.ends_with(" $") {
+            return None;
+        }
+        found.push((stage, words));
+    }
+    (2..=8).contains(&found.len()).then_some(found)
+}
+
+pub fn numbered_good(task: &Value) -> bool {
+    task.is("numbered_good") && needs_good(&kind(task)) && !task.is("fault") && !task.is("finds") && !crate::faults::listed(task)
+}
+
+/// A fix brief can name the same fault numbers the worker will use in commits.
+pub fn fault_brief(brief: &str, kind: &str) -> bool {
+    if kind != "fix" {
+        return false;
+    }
+    let mut faults = split(brief, &[]).into_iter().filter(|(_, _, part)| *part == "Parts").filter_map(|(line, _, _)| {
+        let (number, words) = line.trim_start().strip_prefix("fault ")?.split_once(':')?;
+        number.parse::<usize>().ok().filter(|&number| number != 0 && !words.trim().is_empty())
+    });
+    faults.next().is_some_and(|first| faults.any(|number| number != first))
+}
+
+pub fn good_now(task: &Value) -> impl Iterator<Item = (usize, &str)> {
+    let all = numbered_good(task).then(|| good_lines(task.str("brief"), &kind(task))).flatten();
+    all.into_iter().flatten().enumerate().filter_map(|(at, (stage, line))| {
+        stage.is_none_or(|stage| stage == task.int("stage") as usize).then_some((at + 1, line))
+    })
+}
+
 /// Each line of a brief, the stage it is for (None: all), and the part it is in.
 fn split<'a>(brief: &'a str, stages: &[(String, String)]) -> Vec<(&'a str, Option<usize>, &'a str)> {
     let (mut stage, mut part) = (None, "");
@@ -157,6 +217,9 @@ pub fn later_thing(brief: &str, kind: &str) -> Option<String> {
 /// What a lead is told about writing briefs for tasks of these kinds.
 pub fn deeper(of: &[String]) -> String {
     let mut parts: Vec<String> = PARTS.iter().map(|(name, what)| format!("  {name}: {what}")).collect();
+    if of.iter().any(|name| needs_good(name)) {
+        parts[3] = format!("  {GOOD_EXAMPLE}");
+    }
     let also = kinds().iter().filter(|(name, flow)| !flow.path.is_empty() && of.contains(name));
     parts.extend(also.map(|(name, flow)| format!("  Path (only for {name}): {}", flow.path)));
     let staged = kinds().iter().filter(|(name, flow)| !flow.stages.is_empty() && of.contains(name));
@@ -164,7 +227,7 @@ pub fn deeper(of: &[String]) -> String {
         let stages: Vec<&str> = flow.stages.iter().map(|(stage, _)| stage.as_str()).collect();
         format!("  For {name}, what only a later stage needs goes on lines of its own that begin with the stage ({}): it is given when that begins.", stages.join(", "))
     }));
-    format!("A worker knows only what it is given. Look into the project and write a brief of about 1,200 characters, nothing the rules say, with these parts, each on a line that begins with its name. Call a guess a guess. The user's words count above yours.\n{}", parts.join("\n"))
+    format!("Look into the project. Write about 1,200 characters, skip rules the worker has, and begin each part with its name. Mark guesses. The user's words come first.\n{}", parts.join("\n"))
 }
 
 /// Whether the words after `Path:` follow the work from its cause to what people get, or say with numbers why one place is
@@ -196,7 +259,7 @@ pub fn untraced(words: &str, kind: &str, there: &dyn Fn(&str) -> bool) -> Option
 }
 
 /// The parts of a brief that are missing, too short, or not looked up. `there` says whether a name is a file of the project.
-pub fn lacking(words: &str, kind: &str, there: &dyn Fn(&str) -> bool) -> Vec<String> {
+pub fn lacking(words: &str, kind: &str, numbered: bool, there: &dyn Fn(&str) -> bool) -> Vec<String> {
     let heading = Regex::new(r"(?m)^\W*(Goal|Parts|Now|Good|Keep|Path)\W*:").expect("a fixed pattern");
     let marks: Vec<_> = heading.captures_iter(words).filter_map(|found| Some((found.get(0)?, found.get(1)?.as_str()))).collect();
     // Of a part named twice, the last one counts.
@@ -205,7 +268,7 @@ pub fn lacking(words: &str, kind: &str, there: &dyn Fn(&str) -> bool) -> Vec<Str
         let end = marks.get(at + 1).map_or(words.len(), |(next, _)| next.start());
         Some(words[marks[at].0.end()..end].trim())
     };
-    let mut short: Vec<String> = PARTS.iter().filter(|(name, _)| part(name).map_or(0, |said| said.chars().count()) < PART).map(|(name, what)| format!("{name}: {what}")).collect();
+    let mut short: Vec<String> = PARTS.iter().filter(|(name, _)| !(numbered && *name == "Good") && part(name).map_or(0, |said| said.chars().count()) < PART).map(|(name, what)| format!("{name}: {what}")).collect();
     if let Some(what) = path(kind).filter(|_| !part("Path").is_some_and(|said| said.chars().count() >= PART && traced(said, there))) {
         short.push(format!("Path: {what}"));
     }

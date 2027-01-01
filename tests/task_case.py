@@ -14,7 +14,9 @@ import unittest
 ROOT = Path(__file__).resolve().parent.parent
 AGENT = str(ROOT / "bin/agent")
 CHECKED = ("--checked", "the output and the change; 1: the whole outline meets")
-BRIEF = "\n".join(f"{name}: in a.txt, and here is enough about that for someone who knows nothing yet" for name in ("Goal", "Parts", "Now", "Good", "Keep"))
+GOOD = "1. The requested result appears in a.txt.\n2. The existing result in b.txt still reads one."
+BRIEF = "\n".join(f"{name}: in a.txt, and here is enough about that for someone who knows nothing yet" for name in ("Goal", "Parts", "Now"))
+BRIEF += f"\nGood:\n{GOOD}\nKeep: all files outside the work keep their existing behavior."
 BRIEF += "\nPath: only a.txt, because reading it takes 9 of the 10 seconds"
 
 
@@ -60,8 +62,12 @@ class TaskCase(unittest.TestCase):
             args += ("--as", "fix")
         said = self.call([AGENT, "task", *args], cwd, who, code, stdin)
         if args[:1] == ("add",) and brief and (added := re.search(r"Added task ([\d, ]+)", said)):
-            for key in added[1].split(", "):
+            keys = added[1].split(", ")
+            for key in keys:
                 self.call([AGENT, "task", "brief", key, BRIEF], cwd, who, 0)
+            # Keep unrelated verdict tests on the original workflow. Tests of a
+            # new Good list supply their own brief through the command line.
+            self.book(lambda book: [task.pop("numbered_good", None) for task in book["tasks"] if str(task["id"]) in keys])
         if plain and "Added task" in said:
             self.book(lambda book: [task.update(kind="plain") for task in book["tasks"] if task["words"] == [args[1]] or f" {task['id']}" in said and task.get("kind") == "fix"])
         return said
@@ -136,9 +142,9 @@ class TaskCase(unittest.TestCase):
         self.write(file, text, slot)
         self.task("done", str(key), "Fix it", cwd=slot, who=who)
 
-    def verdict(self, key, answer, *issues, code=0, who="j"):
+    def verdict(self, key, answer, *issues, code=0, who="j", checked=CHECKED[1]):
         self.task("judge", who=who)
-        said = self.task("judge", str(key), answer, *issues, *CHECKED, *(("--worst", "Nothing that anyone would mind here") if answer == "yes" else ()), who=who, code=code)
+        said = self.task("judge", str(key), answer, *issues, "--checked", checked, *(("--worst", "Nothing that anyone would mind here") if answer == "yes" else ()), who=who, code=code)
         if "Yours is the first yes" in said:  # A picture needs two.
-            said += self.verdict(key, answer, who=f"{who}-too")
+            said += self.verdict(key, answer, who=f"{who}-too", checked=checked)
         return said

@@ -66,6 +66,7 @@ FEATURES = {
     "free places go to begun work first, the lead hears of a waiting wish": ALL_THREE_AT("test_task_finish_order.Finish.test_free_places_are_filled_begun_work_first_and_the_lead_hears_of_the_new_wish_once"),
     "now goes first": ALL_THREE_AT("test_task_finish_order.Finish.test_now_goes_first"),
     "the third no of the judge leads to ways out": ALL_THREE_AT("test_task_finish_order.Finish.test_the_third_no_shows_the_ways_out_and_a_first_stage_pass_starts_anew"),
+    "a brief has a finish line, and the judge holds work against it": ALL_THREE_AT("test_task_good.Good.test_lead_cannot_grow_good_after_a_no_without_user_words_or_a_new_method"),
     "only what the user typed counts as theirs": {"Claude": "test_task_climb.ClimbTests.test_what_the_lead_says_is_not_the_users_word",
                                                   "Codex": "test_task_climb.ClimbTests.test_a_codex_lead_is_told_apart_from_the_user_too",
                                                   "Google": "no: agy's session file cuts the middle out of each message, so whose words they are is lost there, and all count as the user's"},

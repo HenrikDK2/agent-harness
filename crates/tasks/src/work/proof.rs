@@ -105,7 +105,7 @@ pub fn proof(repo: &Repo, args: &Args) -> Result<()> {
         return Ok(());
     }
     let command = args.command.as_deref().unwrap_or("");
-    let (task, running, first, cut) = repo.change(|book| {
+    let (task, running, first, cut, hand_in) = repo.change(|book| {
         let running = find(book, &args.id)?.str("state") == "running";
         if running {
             mine(repo, book, &args.id)?;
@@ -130,10 +130,11 @@ pub fn proof(repo: &Repo, args: &Args) -> Result<()> {
         }
         let first = task["before"].is_null() && matches!(task.str("state"), "running" | "open");
         let cut = if running && had_its_one(task) { long() } else { 0.0 };
-        if last_try(task).is("handing_in") {
+        let hand_in = last_try(task).is("handing_in");
+        if hand_in {
             set_last_try(task, "handing_in", false.into()); // For this one run.
         }
-        Ok((task.clone(), running, first, cut))
+        Ok((task.clone(), running, first, cut, hand_in))
     })?;
     let (task, turned) = match running.then(|| crate::people::noticed(repo, &task, &repo.slot(task.text("slot")))).transpose()?.flatten() {
         Some(told) => (find(&repo.read()?, &args.id)?.clone(), Some(told)),
@@ -161,7 +162,8 @@ pub fn proof(repo: &Repo, args: &Args) -> Result<()> {
         }
         with_live_files(repo, &folder, &live, || {
             let before: BTreeSet<String> = dirty(caller, &folder, &[])?.into_iter().collect();
-            let mut shown = take_proof(repo, &task, &folder, if first { "before" } else { "now" }, true, cut)?;
+            let again = !hand_in || !super::checks::good_is_proof(&task);
+            let mut shown = take_proof(repo, &task, &folder, if first { "before" } else { "now" }, again, cut)?;
             shown["late"] = late.into();
             shown["live"] = if first { live[..live.len().min(10)].to_vec().into() } else { json!([]) };
             if running {

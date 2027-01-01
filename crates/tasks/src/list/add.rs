@@ -7,7 +7,7 @@ use super::real::{given, not_to_match, wants_real, WANT_PHOTO};
 use super::repo::{event, find, find_mut, first_in_line, new_task, now, repairing, research_first, short, waits_among, with_before, words_from, Fields, Repo};
 use super::setup::{init, protect};
 use super::outline::Outlines;
-use super::workflows::{flow, kind, kinds, lacking, menu, path, thin};
+use super::workflows::{fault_brief, flow, good_lines, kind, kinds, lacking, menu, needs_good, path, thin, GOOD_EXAMPLE};
 use super::{stop, Args, Caller, Result};
 use super::steps::either;
 use super::read::{finished, joined, tasks, same, holds};
@@ -31,9 +31,9 @@ pub fn add(repo: &Repo, args: &Args) -> Result<()> {
     if wishes.len() > 1 && written.is_some() {
         return stop("Each task needs a brief of its own. Add them without --brief, and then: agent task brief ID");
     }
-    let detail = match written {
-        Some(words) => in_depth(repo, work, words)?,
-        None => String::new(),
+    let (detail, numbered) = match written {
+        Some(words) => in_depth(repo, work, words, true)?,
+        None => (String::new(), false),
     };
     if !repo.known.get() {
         init(repo, args)?;
@@ -103,6 +103,7 @@ pub fn add(repo: &Repo, args: &Args) -> Result<()> {
             }
             task["reference"] = reference.into();
             task["brief"] = detail.as_str().into();
+            task["numbered_good"] = numbered.into();
             task["apart"] = args.apart.into();
             task["inside"] = inside.into();
             task["shows"] = crate::outline::shows(repo, &[words, &detail]).into();
@@ -189,21 +190,48 @@ fn word(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
-fn in_depth(repo: &Repo, kind: &str, words: &str) -> Result<String> {
+fn in_depth(repo: &Repo, kind: &str, words: &str, new: bool) -> Result<(String, bool)> {
     let words = words_from(repo.caller, words)?;
     let length = words.chars().count();
     if length > MOST_BRIEF {
         return stop(format!("Nothing saved. This brief has {length} characters, and nobody follows more than {MOST_BRIEF}. Split the task, or say less."));
     }
     let root = repo.checkout().unwrap_or_else(|| repo.here.clone());
-    let gaps = lacking(&words, kind, &|name| name.chars().count() > 1 && name.chars().any(word) && root.join(name).exists());
+    let numbered = new && needs_good(kind) && !fault_brief(&words, kind);
+    if numbered && good_lines(&words, kind).is_none() {
+        return stop(GOOD_EXAMPLE);
+    }
+    let gaps = lacking(&words, kind, numbered, &|name| name.chars().count() > 1 && name.chars().any(word) && root.join(name).exists());
     if !gaps.is_empty() {
         return stop(format!(
             "Nothing saved. Missing, or too short to help anyone, each on a line that begins with its name:\n  {}\nSo simple that there is no more to say? Then it is `small`: agent task as small ID",
             gaps.join("\n  ")
         ));
     }
-    Ok(words)
+    Ok((words, numbered))
+}
+
+fn change_good(task: &mut Value, words: &str, numbered: bool) -> Result<()> {
+    let kind = kind(task);
+    let old = good_lines(task.str("brief"), &kind).unwrap_or_default();
+    let new = numbered.then(|| good_lines(words, &kind)).flatten().unwrap_or_default();
+    if old == new {
+        return Ok(());
+    }
+    if matches!(task.str("state"), "judging" | "queued" | "building") {
+        return stop("Change Good before hand-in. New words from the user? Pass them on with `tell` first.");
+    }
+    let no = task.num("good_no");
+    if task.is("numbered_good") && needs_good(&kind) && !numbered {
+        return stop(GOOD_EXAMPLE);
+    }
+    if new.len() > old.len() && no > 0.0 {
+        if task.num("helped").max(task.num("another_method")) <= no.max(task.num("good_revised")) {
+            return stop("After a no, Good gets no more lines, unless the user wishes more (`tell`, in their words) or the task begins another method.");
+        }
+        task["good_revised"] = now().into();
+    }
+    Ok(())
 }
 
 /// About what a brief needs for the user's words, what is special here, and how one sees that it is right.
@@ -286,7 +314,8 @@ pub fn deepen(repo: &Repo, args: &Args) -> Result<()> {
     let mut inside = false;
     let book = repo.read()?;
     let task = find(&book, &args.id)?;
-    let words = in_depth(repo, &kind(task), args.text())?;
+    let new = (task.is("numbered_good") || !task.is("brief")) && !task.is("fault") && !task.is("finds") && !crate::faults::listed(task);
+    let (words, numbered) = in_depth(repo, &kind(task), args.text(), new)?;
     if !finished(task) {
         short_brief(repo, &book, &kind(task), &words, "Nothing saved.")?;
     }
@@ -297,6 +326,11 @@ pub fn deepen(repo: &Repo, args: &Args) -> Result<()> {
         let texts: Vec<&str> = task.strs("words").into_iter().chain([words.as_str()]).collect();
         inside = seen_again(repo, &kind(task), &texts, "Nothing saved.")?;
     }
+    let _finish = if (task.is("numbered_good") || numbered) && task.is("slot") {
+        Some(repo.lock(&format!("finish-{}", task.text("slot")), "The worker is handing in. Write the brief when that finishes.", None)?)
+    } else {
+        None
+    };
     let (id, running) = repo.change(|book| {
         let task = find(book, &args.id)?;
         if repo.worker_slot().is_some() && !planned(repo, book, task) {
@@ -328,7 +362,11 @@ pub fn deepen(repo: &Repo, args: &Args) -> Result<()> {
                 changed["choose"] = false.into();
             }
         }
+        if changed.is("numbered_good") || numbered {
+            change_good(&mut changed, &words, numbered)?;
+        }
         changed["brief"] = words.as_str().into();
+        changed["numbered_good"] = numbered.into();
         if inside {
             changed["inside"] = true.into();
         }

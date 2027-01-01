@@ -21,10 +21,13 @@ NUMBERS = ROOT / "tests/chars.json"
 BRIEF = """Goal: the file says fixed, which is what the people who open it are looking for there
 Parts: only that one file and its one line; the other files of the project stay as they are
 Now: the file says one, and a look at it shows that nothing was tried before; see a.txt and b.txt
-Good: it says fixed, that word and no other, and nothing else in the project has changed
+Good:
+1. It says fixed, that word and no other
+2. The other files are unchanged
 Keep: the check still passes and the other files stay as they are, byte for byte"""
 NAMES = ("", "first", "second", "third", "fourth")
 CHECKED = "I ran the proof and read the change of a.txt"
+GOOD_CHECKED = "good 1: the requested word; good 2: the other files match"
 WISHES = ("Make a say fixed", "Make b say fixed", "Make c say fixed")
 PNG = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDRfrontIEND\xaeB`\x82"
 
@@ -128,7 +131,7 @@ class Characters(TaskCase):
         if found := re.search(r"git (?:diff main\.\.\.agent-work/\d+|show [0-9a-f ]+)", said):
             self.note("judge", "open the diff", "", self.plain(found[0]))
             self.did(who, "Bash", command=found[0])
-        more = ("--checked", CHECKED) if "--checked" in said else ()
+        more = ("--checked", GOOD_CHECKED) if "Check every Good line" in said else ("--checked", CHECKED) if "--checked" in said else ()
         return self.run_step("judge", "verdict", "judge", str(key), answer, *issues, *more, who=who)
 
     def screen(self, step):
@@ -189,7 +192,7 @@ class Characters(TaskCase):
         key = self.begin_lead()
         self.work(key, "w1", "a.txt", "fixed, or so\n")
         self.screen("screen: to judge")
-        self.judge(key, "j1", "no", "a.txt says more than the one word that was asked for")
+        self.judge(key, "j1", "no", "good 1: a.txt says more than the one word asked for")
         self.screen("screen: sent back")
         self.work(key, "w2", "a.txt")
         self.pass_and_land(key, "j2")
@@ -258,7 +261,7 @@ class Characters(TaskCase):
                 self.rules("judge")
                 said = self.run_step("judge", "brief", "judge", who=judge)
                 self.look("judge", judge, sorted(set(re.findall(r"/[^\s|]+\.png", said))))
-                self.run_step("judge", "verdict", "judge", str(key), "yes", "--checked", f"1: {SAID}", "--worst", "Nothing that anyone would mind here", who=judge)
+                self.run_step("judge", "verdict", "judge", str(key), "yes", "--checked", f"1: {SAID}; {GOOD_CHECKED}", "--worst", "Nothing that anyone would mind here", who=judge)
             self.screen("screen: stage passed")
 
     def wrap(self):
