@@ -291,8 +291,12 @@ fn check_command(repo: &Repo, task: &Value, config: &Config, files: &[String], c
 
 /// A check that usually takes longer, in seconds, is not run a second time as a whole.
 pub const SLOW: f64 = 180.0;
-/// So many problems are asked about by themselves.
+/// So many problems are asked about by themselves. With more, a check that is not slow is rather run as a whole.
 const ASKED: usize = 40;
+/// After a slow check: 85 tests failed of which 82 failed on main too, and the 45 beyond the first 40 went back as the work's own.
+const ASKED_SLOW: usize = 500;
+/// The most that one command takes as arguments, in bytes.
+const WORDS: usize = 90_000;
 
 pub fn check_status(code: i32, text: &str, found: &Findings) -> i32 {
     if (1..=128).contains(&code) && code != TIMED_OUT && !CANNOT_RUN.contains(&code) && !found.style.is_empty()
@@ -308,21 +312,27 @@ pub fn check_status(code: i32, text: &str, found: &Findings) -> i32 {
 fn doubtful(mut new: Vec<String>, files: &[String], cwd: &Path) -> Vec<String> {
     new.retain(|line| !PASSED_ON.is_match(line) && !DIED.is_match(line) && !WITH_IT.is_match(line));
     new.sort_by_key(|line| names_any(line, files, cwd));
-    new.truncate(ASKED);
-    new
+    new.truncate(ASKED_SLOW);
+    let mut room = WORDS;
+    new.into_iter().take_while(|line| {
+        let size = repo::quote(line).len() + 1;
+        let fits = size <= room;
+        room = room.saturating_sub(size);
+        fits
+    }).collect()
 }
 
-fn again_words(config: &Config, new: &[String], cwd: &Path) -> Option<Vec<String>> {
+fn again_words(config: &Config, new: &[String], cwd: &Path, most: usize) -> Option<Vec<String>> {
     if !config.again.contains("{problems}") || new.iter().any(|line| DIED.is_match(line) || WITH_IT.is_match(line)) {
         return None;
     }
     let new: Vec<_> = new.iter().filter(|line| !PASSED_ON.is_match(line)).collect();
-    if new.is_empty() || new.len() > ASKED {
+    if new.is_empty() || new.len() > most {
         return None;
     }
     let cwd = cwd.to_string_lossy();
     let words: Vec<_> = new.into_iter().map(|line| line.replace(&*cwd, "")).collect();
-    (words.iter().map(|line| repo::quote(line).len() + 1).sum::<usize>() <= 90_000).then_some(words)
+    (words.iter().map(|line| repo::quote(line).len() + 1).sum::<usize>() <= WORDS).then_some(words)
 }
 
 fn ask_again(repo: &Repo, task: &Value, config: &Config, words: &[String], cwd: &Path, on_main: bool, some: bool) -> Result<Option<Answers>> {
@@ -437,7 +447,7 @@ pub fn check(repo: &Repo, task: &Value, files: &[String], cwd: &Path, base: &str
     let ask_only = can_ask && usual > SLOW && config.again.contains("{problems}");
     if ask_only {
         let known = known_problems(repo, &repo.read()?, &mut warnings)?;
-        if let Some(words) = again_words(&config, &doubtful(added(&ours, &known), files, cwd), cwd) {
+        if let Some(words) = again_words(&config, &doubtful(added(&ours, &known), files, cwd), cwd, ASKED_SLOW) {
             let answer = remember_made(repo, task, cwd, &before, false, || ask_again(repo, task, &config, &words, cwd, false, true))?;
             let passed: HashSet<String> = answer.into_iter().flat_map(|answer| answer.passed).collect();
             if !passed.is_empty() {
@@ -533,7 +543,8 @@ pub fn check(repo: &Repo, task: &Value, files: &[String], cwd: &Path, base: &str
         });
         if ask_only || !counted {
             let new = added(&ours, &theirs);
-            if let Some(words) = again_words(&config, &if ask_only { doubtful(new, files, cwd) } else { new }, cwd) {
+            let (new, most) = if ask_only { (doubtful(new, files, cwd), ASKED_SLOW) } else { (new, ASKED) };
+            if let Some(words) = again_words(&config, &new, cwd, most) {
                 let answer = ask_again(repo, task, &config, &words, &clean, true, ask_only)?;
                 if let Some(Answers { failed, passed }) = answer {
                     let replies = failed.iter().chain(&passed).map(String::as_str).collect::<Vec<_>>().join("\n");
@@ -703,7 +714,7 @@ pub fn check(repo: &Repo, task: &Value, files: &[String], cwd: &Path, base: &str
     let needs_second = new.iter().any(|line| untouched(line) || died(line)) && !crashed && code != TIMED_OUT && !CANNOT_RUN.contains(&code);
     let mut checked_again = ask_only;
     if targeted && needs_second && !ask_only {
-        if let Some(words) = again_words(&config, &new, cwd) {
+        if let Some(words) = again_words(&config, &new, cwd, ASKED) {
             let answer = remember_made(repo, task, cwd, &before, false, || ask_again(repo, task, &config, &words, cwd, false, false))?;
             checked_again = answer.is_some_and(|answer| answer.passed.is_empty());
         }

@@ -664,6 +664,14 @@ esac
                 self.assertEqual(self.runs(), runs)
                 self.assertIn(said, out)
 
+    def test_after_a_slow_check_main_is_asked_about_every_failure(self):
+        self.replays("for n in $(seq 1 85); do echo \"FAIL test_old_$n\"; done; exit 1", "printf '%s\\n' \"$@\"")
+        self.slow()
+        self.hand(1, a="new\n")
+        self.assertEqual(self.runs(), ["work", "ask-work", "ask-main"])
+        asked = next(each for each in self.book()["events"] if each["kind"] == "main asked")
+        self.assertEqual(asked["lines"], 85)
+
     def test_a_slow_check_that_failed_from_the_load_passes_when_asked_again(self):
         self.replays("echo 'FAIL test_one'; echo 'FAIL test_two'; exit 1", "printf 'ok: %s\n' \"$@\"")
         self.slow()
