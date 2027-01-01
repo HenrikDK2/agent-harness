@@ -164,6 +164,9 @@ pub fn judge(repo: &Repo, args: &Args) -> Result<()> {
     if waiting.iter().any(|task| task.is("issues") && !staged(task)) {
         caller.say("Is there a list of issues from last time, and are there no stages? Begin each issue you still see with its number there, and new damage with `broke:`.\n");
     }
+    if !had.contains("judge") && waiting.iter().any(|task| task.is("proof")) {
+        caller.say("Only the proof wrong? Begin each issue `proof:`.\n");
+    }
     if !had.contains("judge look") && waiting.iter().any(by_look) {
         caller.say("Speed, memory and timing come after the look: while a fault of the look is open, name no issue about them or a missing measurement. Under 5 % against main is never an issue, also where main misses a target.\n");
     }
@@ -434,8 +437,11 @@ fn answer(repo: &Repo, book: &mut Value, id: i64, args: &Args) -> Result<Option<
     if pictured(&task) && issues.len() > 3 {
         return stop("Name three at most, the worst first, all of the first step that is not right. Answer again.");
     }
+    // The work is right and only what shows it is not.
+    let of_proof = |issue: &String| issue.trim_start_matches(|c: char| c.is_ascii_digit() || ". ".contains(c)).to_ascii_lowercase().starts_with("proof:");
+    let proof_only = !yes && !issues.is_empty() && issues.iter().all(of_proof);
     if !stages.is_empty() {
-        let wrong = if issues.is_empty() { None } else { first_wrong(&stages, &issues)? };
+        let wrong = if issues.is_empty() || proof_only { None } else { first_wrong(&stages, &issues)? };
         if let Some(wrong) = wrong {
             if wrong > stage {
                 return stop(format!("This is only the {} yet. Is that right? Then answer yes, and `{}` gets its turn. Is it not? Then name what is wrong with it.", stages[stage.min(stages.len() - 1)], stages[wrong]));
@@ -450,7 +456,7 @@ fn answer(repo: &Repo, book: &mut Value, id: i64, args: &Args) -> Result<Option<
             task["stage"] = (stage + 1).into();
             further = stages[stage + 1];
         }
-    } else if task.is("issues") && !issues.is_empty() && !pictured(&task) {
+    } else if task.is("issues") && !issues.is_empty() && !pictured(&task) && !proof_only {
         let rest: Vec<String> = issues.iter().filter(|issue| !trades.contains(issue)).cloned().collect();
         only_known(&task, &rest)?;
     }
@@ -460,7 +466,7 @@ fn answer(repo: &Repo, book: &mut Value, id: i64, args: &Args) -> Result<Option<
         *issue = in_full(&stages, issue, &earlier, strict, listed);
     }
     // What names no stage is of this one, and says so when it is read at another.
-    for issue in issues.iter_mut().filter(|issue| !stages.is_empty() && place(&stages, issue).is_none()) {
+    for issue in issues.iter_mut().filter(|issue| !proof_only && !stages.is_empty() && place(&stages, issue).is_none()) {
         *issue = format!("broke: {}: {}", stages[task.int("stage") as usize], issue.split_once(':').map_or("", |(_, rest)| rest.trim()));
     }
     let issues: Vec<String> = wished.into_iter().chain(issues).collect();
@@ -516,6 +522,7 @@ fn answer(repo: &Repo, book: &mut Value, id: i64, args: &Args) -> Result<Option<
             task.list_mut("issues").push(issues.clone().into());
             if let Some(last) = task.list_mut("tries").last_mut().filter(|_| !undecided) {
                 last["failed"] = failed.into();
+                last["proof_only"] = proof_only.into();
                 last["again"] = again.into();
                 last["way"] = way.into();
                 if !closer.is_empty() {

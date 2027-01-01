@@ -13,6 +13,23 @@ use crate::repo::{self, Fields, Repo};
 use crate::{copies, Error, Result};
 use super::*;
 
+/// Asked once a try: pictures that are all after as they were before show nothing of the work. Not of work whose aim is that.
+pub fn same_pictures(repo: &Repo, task: &Value, shown: &Value) -> Result<Option<String>> {
+    let (before, after) = (task["before"].strs("pictures"), shown.strs("pictures"));
+    let same = |(one, other): (&&str, &&str)| matches!((fs::read(one), fs::read(other)), (Ok(one), Ok(other)) if one == other);
+    if ["speed", "refactor", "rework"].contains(&crate::workflows::kind(task).as_ref()) || before.is_empty() || before.len() != after.len() || !before.iter().zip(&after).all(same) {
+        return Ok(None);
+    }
+    if !crate::people::once(repo, &format!("same {} {}", task.id(), crate::claim::last_try(task)["at"]))? {
+        return Ok(None);
+    }
+    Ok(Some(format!(
+        "You changed files, yet each picture after is byte for byte the one before:\n  {}\nMake the proof show the change: agent task proof {} \"COMMAND\", then `done` again. Meant to look the same? Run the same `done` again.",
+        after.join("\n  "),
+        task.id()
+    )))
+}
+
 /// A picture's name in a text, whatever the case of the letters. Python's `IMAGE`.
 pub const IMAGE: &str = r#"(?i)[^\s'"()<>=\[\]]+\.(?:png|jpe?g|webp|gif|svg)\b"#;
 pattern!(PICTURE, IMAGE);

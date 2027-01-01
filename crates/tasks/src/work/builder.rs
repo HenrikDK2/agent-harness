@@ -69,6 +69,11 @@ pub fn hand_in(repo: &Repo, task: &mut Value, path: &Path, message: &str, left: 
             copies::set_apart(repo, task, path, &wrote)?;
         }
         let failed = shown.is("code");
+        if !failed && !files.is_empty() {
+            if let Some(said) = checks::same_pictures(repo, task, &shown)? {
+                return stop(said);
+            }
+        }
         if !failed && crate::outline::gated(task) && shown.is("unproven") {
             return stop(format!(
                 "Each picture to be matched needs its view, made by one run of the proof, one model for all:\n{}\nIts output has for each: {}",

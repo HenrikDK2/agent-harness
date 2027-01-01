@@ -4,7 +4,7 @@ use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
-use crate::checks::{check, checking_files, fingerprint, remark, rewritten, rules_changed, take_proof, tell_made, wait_for_repair, DOUBT};
+use crate::checks::{check, checking_files, fingerprint, remark, rewritten, rules_changed, same_pictures, take_proof, tell_made, wait_for_repair, DOUBT};
 use crate::copies::{
     marked, no_link_on_the_way, origin, put_back, set_apart, submodules,
     with_live_files,
@@ -195,7 +195,15 @@ fn verify(repo: &Repo, task: &Value, path: &Path, files: &[String], base: &str) 
     }
     let shown = match judged(task) {
         Some(shown) => shown.clone(),
-        None => take_proof(repo, task, path, "after", true, 0.0)?,
+        None => {
+            let shown = take_proof(repo, task, path, "after", true, 0.0)?;
+            if shown.int("code") == 0 && !files.is_empty() {
+                if let Some(said) = same_pictures(repo, task, &shown)? {
+                    return stop(said);
+                }
+            }
+            shown
+        }
     };
     let unsaved: Vec<String> = before.iter().cloned().collect();
     let state = fingerprint(caller, path, &unsaved)?;

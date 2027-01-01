@@ -184,6 +184,9 @@ pub fn brief(repo: &Repo, book: &Value, task: &Value) -> Result<String> {
         lines.push(format!("  {}", why.replace('\n', "\n  ")));
     }
     let issues = to_fix(task);
+    if task.list("tries").iter().rev().find(|each| !each.str("failed").is_empty()).is_some_and(|each| each.is("proof_only")) {
+        lines.push("The work itself is right. Repair only the proof, change no product file.".into());
+    }
     if !issues.is_empty() {
         lines.push(if staged { "The judge named what is most wrong now. Fix these, the first one first, and nothing smaller:" } else { "The judge listed these. Fix every one:" }.into());
         let listed = crate::faults::listed(task); // By its fault's number, which its commit repeats.

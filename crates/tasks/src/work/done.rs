@@ -374,6 +374,9 @@ fn take(repo: &Repo, args: &Args, kept: &mut bool) -> Result<()> {
     // No kind is a way around the judge for what people see.
     // A refactor task that changed nothing leaves a judge nothing to read.
     let look = !task.is("unchanged") && (look_first(&task) || !task.is("passed") && (!seen.is_empty() || live.iter().any(|name| repo.people_see(name))));
+    if !task.is("unchanged") && !task.is("passed") {
+        super::proof::true_before(repo, &mut task, &start)?;
+    }
     if crate::wrap::away::here(&repo.read()?).is_some() {
         return away_done(repo, &mut task, &path, &message, &left, &live, look);
     }

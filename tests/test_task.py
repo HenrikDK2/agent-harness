@@ -124,7 +124,7 @@ class TaskTests(TaskCase):
         self.write("b.txt", "ok\n", slot)
         self.assertIn("already changed something", self.task("proof", "1", "echo fine", cwd=slot, who="w1"))
         self.task("done", "1", "x", cwd=slot, who="w1")
-        self.assertIn("proves nothing", self.task("judge", who="j"))
+        self.assertFalse(self.one()["before"]["late"])  # The program took a true one.
         self.assertIn("Reject it if checking became weaker", self.task("judge", who="j"))
         self.write(".agent.toml", 'chekc = "true"\n')
         self.git("commit", "-qam", "typo")
