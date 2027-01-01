@@ -196,9 +196,17 @@ pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result
         let mut new_workers = false;
         let mut returning = false;
         let titled = titles::listed(repo.caller);
-        let (mut climbs, mut stronger) = (false, false);
+        let (mut climbs, mut stronger, mut grouped) = (false, false, false);
         for &id in &starting {
             let task = find_mut(book, id)?;
+            if task.is("group") {
+                let (app, strongest) = usage::for_group(repo.caller, known, &right);
+                let model = climb::group_start(repo.caller, task, app, strongest);
+                lines.push(start_line(repo.caller, task, &folder, titled, app.name(), Some(model)));
+                grouped = true;
+                new_workers = true;
+                continue;
+            }
             let step = if task.is("finished") { climb::Step::default() } else { climb::step(task) };
             if let Some(thread) = return_to(repo.caller, task, &step, known, &right) {
                 if now() - task.num("sent") >= JUST_ASKED {
@@ -211,12 +219,13 @@ pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result
             new_workers = true;
             climbs |= step.level > 0;
             stronger |= step.level >= climb::STRONGER && !step.nearer && !climb::top(&step.model);
-            lines.push(start_line(repo.caller, task, &folder, titled, usage::after(known, usage::provider(&step.model), &right)));
+            lines.push(start_line(repo.caller, task, &folder, titled, usage::after(known, usage::provider(&step.model), &right), None));
         }
         let but = if climbs { " (a failed task: as its line says)" } else { "" };
         let gone = usage::switched_off(repo.caller);
         let on = if !right.is_empty() {
-            format!("On {right}, others are refused{but}. Left of the week: {}. ", usage::told(known))
+            let except = if grouped { ", except as named for groups" } else { "" };
+            format!("On {right}, others are refused{but}{except}. Left of the week: {}. ", usage::told(known))
         } else if !gone.is_empty() {
             format!("{} off by the user: use {}. ", gone.join(" and "), usage::instead(repo.caller, &[]))
         } else {
@@ -335,7 +344,11 @@ const SHOWN_STUCK: usize = 5;
 
 /// Whether a worker had it, or begun work cannot end without it.
 fn begun(book: &Value, task: &Value) -> bool {
-    task.is("tries") || tasks(book).iter().any(|each| !finished(each) && holds(each, "needs", task.id()) && begun(book, each))
+    started(book, task) || tasks(book).iter().any(|each| !finished(each) && holds(each, "needs", task.id()) && begun(book, each))
+}
+
+pub(crate) fn started(book: &Value, task: &Value) -> bool {
+    task.is("tries") || (task.is("group") && task.list("group").iter().any(|id| find(book, id).is_ok_and(|member| member.is("tries"))))
 }
 
 /// The begun tasks that a worker for this new one would take the place of. Only the user's own word puts a new one before
@@ -355,7 +368,7 @@ fn ready<'a>(repo: &Repo, book: &'a Value) -> Result<(Vec<i64>, Vec<i64>, Vec<i6
     let (mut unknown, mut bare, mut stuck, mut ready) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let outlines = crate::outline::Outlines::of(book);
     for task in tasks(book).iter().filter(|task| task.str("state") == "open") {
-        if !waits_among(&outlines, task)?.is_empty() || crate::wrap::held(book, task) || not_begun(book, task) {
+        if !waits_among(&outlines, task)?.is_empty() || crate::group::blocked(book, task)? || crate::wrap::held(book, task) || not_begun(book, task) {
             continue;
         }
         if locked(book, task)? {
@@ -396,7 +409,7 @@ fn what_can_begin(repo: &Repo, book: &Value) -> Result<(Vec<i64>, Vec<i64>, Vec<
     for task in ready {
         let mut key = (false, false, false, false, false, false, 0.0);
         if !repairing(book, task) {
-            let started = task.is("tries");
+            let started = started(book, task);
             let mut later = false;
             // Not one that had a worker: sent back by a judge, it waited behind all that was added since.
             if !started {
@@ -409,7 +422,7 @@ fn what_can_begin(repo: &Repo, book: &Value) -> Result<(Vec<i64>, Vec<i64>, Vec<
             }
             let stale = task.is("sent") && now() - task.num("sent") >= JUST_ASKED;
             let unspoken = started && task.num("helped") <= task.list("tries").last().map_or(0.0, |last| last.num("at"));
-            let since = if stale { task.num("sent") } else if started { touched(task) } else { 0.0 };
+            let since = if stale { task.num("sent") } else if started { touched(book, task) } else { 0.0 };
             key = if task.is("first") && !later && !stale {
                 (true, false, false, false, false, false, -task.num("first"))
             } else if task.is("top") && !started && !later {
@@ -493,17 +506,22 @@ fn waits_behind(book: &mut Value, left_over: &[i64], starting: &[i64]) -> Option
 }
 
 /// When a worker last had this, or its work landed.
-fn touched(task: &Value) -> f64 {
-    task.list("tries").last().map_or(0.0, |last| last.num("at")).max(task.num("seen"))
+fn touched(book: &Value, task: &Value) -> f64 {
+    let own = task.list("tries").last().map_or(0.0, |last| last.num("at")).max(task.num("seen"));
+    if own > 0.0 || !task.is("group") {
+        return own;
+    }
+    crate::group::members(task).into_iter().filter_map(|id| find(book, id).ok())
+        .map(|each| touched(book, each)).filter(|&at| at > 0.0).min_by(f64::total_cmp).unwrap_or_default()
 }
 
 /// How much is started and not finished, the one left longest, and those that will not go on by themselves, which
 /// else get old unseen. Nothing where all that was started is finished.
 pub(crate) fn unfinished(book: &Value) -> Result<Option<String>> {
     let (mut count, mut oldest, mut stopped) = (0, None::<(f64, i64)>, Vec::new());
-    for task in tasks(book).iter().filter(|task| task.is("tries") && !matches!(task.str("state"), "accepted" | "dropped")) {
+    for task in tasks(book).iter().filter(|task| started(book, task) && !task.is("grouped") && !matches!(task.str("state"), "accepted" | "dropped")) {
         count += 1;
-        let at = touched(task);
+        let at = touched(book, task);
         if task.str("state") != "running" && oldest.is_none_or(|(least, _)| at < least) {
             oldest = Some((at, task.id()));
         }
@@ -622,11 +640,11 @@ pub(crate) fn either(task: &Value) -> String {
     format!("     Repair it: agent task tell {about} \"THEIR WORDS\"\n     Drop it:   agent task drop {id} \"THEIR WORDS\"")
 }
 
-fn start_line(caller: &Caller, task: &mut Value, folder: &str, titled: bool, right: &str) -> String {
+fn start_line(caller: &Caller, task: &mut Value, folder: &str, titled: bool, right: &str, model: Option<String>) -> String {
     let tries = if task.is("finished") { 0 } else { failures(task).len() };
     let nearer = !task.is("finished") && climb::step(task).nearer;
     let hard = tries >= 2 && !nearer;
-    let climbs = if task.is("finished") { None } else { climb::line(caller, task, right) };
+    let climbs = if task.is("finished") || task.is("group") { None } else { climb::line(caller, task, right) };
     let head = match &climbs {
         Some(line) if hard => format!("     {line} Work out why first: agent task show {}\n", task.text("id")),
         Some(line) => format!("     {line}\n"),
@@ -639,7 +657,7 @@ fn start_line(caller: &Caller, task: &mut Value, folder: &str, titled: bool, rig
     }
     let id = task.text("id");
     let named = if titled { format!("\n       title of this call: \"{}\"", titles::title(task)) } else { String::new() };
-    let with = climb::start_with(caller, task, right, titled);
+    let with = model.unwrap_or_else(|| climb::start_with(caller, task, right, titled));
     format!(
         "{}     Task {id} ({}){}{}: {}\n       Do what this prints: cd {folder} && agent task start {id}{}{named}{with}",
         head,

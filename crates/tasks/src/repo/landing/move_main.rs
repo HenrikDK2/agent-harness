@@ -27,6 +27,9 @@ pub(super) fn move_main(repo: &Repo, task: &Value, path: &Path, message: &str, b
     }
     repo.change(|book| {
         let current = find(book, task.id())?;
+        if task.is("group") && (current["group"] != task["group"] || current["group_left"] != task["group_left"]) {
+            return stop(format!("Group {} changed during the check. Read the updated group, then hand in again.", task.id()));
+        }
         if !["running", "building"].contains(&current.str("state")) || current.list("tries").len() != task.list("tries").len() {
             return stop(format!("Task {} is {} now, so nothing was put on {}. Report that and stop.", task.id(), current.str("state"), repo.main));
         }
@@ -257,7 +260,11 @@ pub fn finish(repo: &Repo, was: &Value, path: &Path, message: &str, shown: &Valu
             crate::repo::closed(&mut task);
             crate::parts::file_enough(book, &mut task);
         }
+        if !dropped && task.is("group") {
+            crate::group::hand_in::landed(book, &task, &commits)?;
+        }
         *find_mut(book, key)? = task;
+        crate::group::remove(book, key)?;
         if goes_on {
             crate::repo::first_in_line(book, key);
         }

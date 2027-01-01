@@ -445,7 +445,7 @@ fn ask_for_use(task: &mut Value, said: &mut Vec<String>) {
 }
 
 /// A name as the lead gives it. No two open tasks have the same, or nobody could tell them apart.
-fn named(book: &Value, name: &str, id: Option<i64>) -> Result<String> {
+pub(crate) fn named(book: &Value, name: &str, id: Option<i64>) -> Result<String> {
     let name = titles::plain(name);
     let length = name.chars().count();
     if length == 0 || length > titles::MOST_NAME {
@@ -702,7 +702,13 @@ pub fn tell(repo: &Repo, args: &Args) -> Result<()> {
         // What the user sends with a complaint mostly shows what is wrong, so it is not what this has to look like.
         let label = format!("{id}-sent{}", task.list("words").len());
         let kept = keep_pictures(repo, &words, &caller.folder, &label, &|_| true)?;
-        task.list_mut("sent_pictures").extend(kept.into_iter().map(Value::from));
+        task.list_mut("sent_pictures").extend(kept.iter().cloned().map(Value::from));
+        if let Some(group) = task["grouped"].as_i64().filter(|_| !args.enough) {
+            let update = format!("Task {id}: {}", task.strs("words").last().copied().unwrap_or(""));
+            let running = crate::group::member_update(book, group, &update, &kept)?;
+            *find_mut(book, id)? = task;
+            return Ok((if running { group } else { id }, if running { "running" } else { "grouped" }.into(), false));
+        }
         let choose = task["choose"].take() == true;
         if args.enough {
             if matches!(was.as_str(), "accepted" | "dropped") {
@@ -713,6 +719,7 @@ pub fn tell(repo: &Repo, args: &Args) -> Result<()> {
             if task.is("enough_stopped") || !slowdown_answer && crate::start::locked(book, &task)? {
                 crate::parts::take_enough(repo, book, &mut task)?;
                 *find_mut(book, id)? = task;
+                crate::group::remove(book, id)?;
                 return Ok((id, "handed".into(), false));
             }
             let wish = crate::parts::unreached(&task);
@@ -739,6 +746,9 @@ pub fn tell(repo: &Repo, args: &Args) -> Result<()> {
                 super::repo::closed(&mut task);
             }
             *find_mut(book, id)? = task;
+            if nothing_left {
+                crate::group::remove(book, id)?;
+            }
             return Ok((id, if handed { "handed".into() } else { "ended".into() }, false));
         }
         if matches!(was.as_str(), "accepted" | "judging") {
@@ -775,6 +785,9 @@ pub fn tell(repo: &Repo, args: &Args) -> Result<()> {
         }
         let looked = flow(&task).look != "none";
         *find_mut(book, id)? = task;
+        if args.enough {
+            crate::group::remove(book, id)?;
+        }
         if was != "running" {
             first_in_line(book, id);
         }
@@ -801,6 +814,8 @@ pub fn tell(repo: &Repo, args: &Args) -> Result<()> {
         away.as_str()
     } else if was == "running" {
         ". Its worker is running: send them the same words now, and that all earlier ones still count."
+    } else if was == "grouped" {
+        ". Its group has the update. Now run: agent task"
     } else {
         " and is first in line. Now run: agent task"
     };

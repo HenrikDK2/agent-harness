@@ -33,6 +33,13 @@ pub fn landed_unseen(repo: &Repo, book: &mut Value, id: i64) -> Result<bool> {
     let commits = landed(repo, &task, None)?;
     let message = task.get("said").cloned().unwrap_or_else(|| "".into());
     task["state"] = "judging".into();
+    if task.is("group") {
+        crate::group::hand_in::landed(book, &task, &commits)?;
+        if flow(&task).look == "none" && !task.is("see") {
+            task["state"] = "accepted".into();
+            crate::repo::closed(&mut task);
+        }
+    }
     task["landed"] = commits.into();
     task["message"] = message;
     task["after"] = Value::Null;
@@ -174,6 +181,7 @@ fn take(repo: &Repo, args: &Args, kept: &mut bool) -> Result<()> {
             silent.join(", ")
         ));
     }
+    let group_left = crate::group::hand_in::left(task, &args.group_left, draft || resumed)?;
     if task.str("state") == "judging" && !args.text().is_empty() {
         short_first(repo, task, &message)?;
         return reword(repo, args, &message);
@@ -183,6 +191,9 @@ fn take(repo: &Repo, args: &Args, kept: &mut bool) -> Result<()> {
         if !resumed {
             // Else they are kept already.
             task["draft"] = json!({"at": last_try(&task)["at"], "words": message});
+            if task.is("group") {
+                task["group_left"] = group_left.clone();
+            }
             keep(book, &task)?;
         }
         Ok(task)
@@ -247,7 +258,7 @@ fn take(repo: &Repo, args: &Args, kept: &mut bool) -> Result<()> {
     let queue = repo.config().queue;
     let good_commands = |task: &Value| crate::workflows::good_now(task).any(|(_, line)| crate::faults::command(line).is_some());
     // A failed proof would stop the build or the Good checks.
-    if (queue && !look_first(&task) || staged && look_first(&task) || !task.is("passed") && good_commands(&task)) && task.is("proof") && !task.is("proven") {
+    if (!task.is("group") && queue && !look_first(&task) || staged && look_first(&task) || !task.is("passed") && good_commands(&task)) && task.is("proof") && !task.is("proven") {
         // Run here, so that the worker need not. What it says is printed, and only a success goes on.
         let for_the_end = |on: bool| {
             repo.change(|book| {
@@ -362,6 +373,7 @@ fn take(repo: &Repo, args: &Args, kept: &mut bool) -> Result<()> {
             listed.join("\n  ")
         ));
     }
+    crate::group::hand_in::verify(repo, &task, &path, &own, &live)?;
     let (wrong, fixed) = quick(repo, &task, &own, &path)?;
     if !fixed.is_empty() {
         let mut commit = vec!["commit", "-q", "--only", "--no-verify", "-m", "Apply quick fixes", "--"];
@@ -422,8 +434,9 @@ fn take(repo: &Repo, args: &Args, kept: &mut bool) -> Result<()> {
         if !task.is("passed") && (flow(&task).look != "none" || !checking_files(repo, &files)?.is_empty()) && wait_for_judge(repo, key, false)? {
             return Ok(());
         }
+        let together = if task.is("group") { "the group" } else { "it together with other work" };
         caller.say(format!(
-            "Task {key} is handed in. A builder checks it together with other work and puts it on {}. Stop, and do not wait for it.",
+            "Task {key} is handed in. A builder checks {together} and puts it on {}. Stop, and do not wait for it.",
             repo.main
         ));
         return Ok(());

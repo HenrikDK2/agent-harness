@@ -206,11 +206,16 @@ fn give_back(repo: &Repo, args: &Args, state: &str) -> Result<()> {
             set_last_try(&mut task, "failed", failed.into());
             keep(book, &task)?;
             event(book, "stuck", json!({"task": id}));
+            crate::group::failed(book, id)?;
         }
-        Ok((ran, saved, task))
+        Ok((ran, saved, find(book, id)?.clone()))
     })?;
     if ran && !unsaved.is_empty() {
         caller.say(still_unsaved(repo, &unsaved));
+    }
+    if crate::group::is_group(&task) && task.str("state") == "dropped" {
+        caller.say("The group failed twice and dissolved. Its members and their branches are available again. Stop.");
+        return Ok(());
     }
     if !ran {
         caller.say("Saved. Were you told to start this task? Then stop. The manager runs: agent task");

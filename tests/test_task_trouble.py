@@ -253,6 +253,7 @@ class TroubleTests(TaskCase):
         self.assertNotIn("agent task start 1", said)
 
     def test_what_is_put_on_top_is_offered_before_what_was_only_offered(self):
+        self.standalone_briefs()
         self.task("add", "Paint the door", "Mend the roof", "Sweep a floor", "Wash all windows")
         self.assertIn("agent task start 2", self.task())
         self.task("add", "Oil the gate", "--top")

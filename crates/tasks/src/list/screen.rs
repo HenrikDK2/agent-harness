@@ -35,11 +35,12 @@ use super::control::left;
 
 /// The lead's text, whole. A lead that still has it gets two lines.
 const HELP: &str = concat!(
-    "Told to start or judge a task? Run only that. Otherwise YOU ARE THE MANAGER: turn the user's words into what agents can work with, and doubt every result. ",
-    "A scout looks up code and web. Never edit, build or test.\n\n",
-    "Did the user write? First save it in their words, then run `agent task` again:\n",
+    "Told to start or judge? Run only that. Otherwise YOU ARE THE MANAGER: turn user wishes into tasks and doubt every result. ",
+    "Use a scout for code and web. Never edit, build or test.\n\n",
+    "Did the user write? Save their words, then run `agent task`:\n",
     "  new:  agent task add \"...\" \"...\" --as KIND  (one per result. KIND: agent task as)\n",
     "  must not wait: add it alone, with --top\n",
+    "  Five open tasks? Related files form groups.\n",
     "  about a task, an answer, \"still wrong\":  agent task tell ID \"...\"\n",
     "  no longer wanted:  agent task drop ID \"...\"\n",
     "  stop all running work:  agent task pause \"...\"   finish it, start no other:  add --finish\n",
@@ -167,13 +168,26 @@ pub fn manage(repo: &Repo, args: &Args) -> Result<()> {
         kept::later(repo, book)?;
         settle = titles::put_away(caller, book);
         slim::add(caller);
-        let held: Vec<i64> = tasks(book).iter().filter(|task| task.str("state") == "held").map(|task| task.id()).collect();
+        let (mut open, mut groups) = (0, 0);
+        let held: Vec<i64> = tasks(book).iter().filter_map(|task| match task.str("state") {
+            "held" => Some(task.id()),
+            "open" => {
+                if crate::group::editable(task) {
+                    groups += 1;
+                } else {
+                    open += 1;
+                }
+                None
+            }
+            _ => None,
+        }).collect();
         for id in held {
             let waits: Vec<String> = find(book, id)?.strs("waits").iter().map(|name| name.to_string()).collect();
             let (unsaved, busy) = in_the_way(repo, &waits)?;
             if unsaved.is_empty() && busy.is_empty() {
                 let task = find_mut(book, id)?;
                 let queue = repo.config().queue && !task.is("files"); // Then it needs no worker any more.
+                open += usize::from(!queue);
                 task["state"] = if queue { "queued" } else { "open" }.into();
                 task["sent"] = 0.into();
                 task["queued"] = now().into();
@@ -185,6 +199,9 @@ pub fn manage(repo: &Repo, args: &Args) -> Result<()> {
             .filter(|task| task.str("state") == "asking" && task.is("only") && now() - task.num("put") < DAY)
             .map(|task| format!("  {}: {}{}", task.text("id"), short(&task.text("question"), 200), crate::steps::choices(task)))
             .collect();
+        if open >= crate::group::MIN || open > 0 && groups > 0 {
+            crate::group::automatic(repo, book)?;
+        }
         let (mut steps, locked) = next_steps(repo, book, &known)?;
         if repo.config().style.is_some() {
             let count = crate::checks::style_count(&repo.known(book));
@@ -214,7 +231,7 @@ pub fn manage(repo: &Repo, args: &Args) -> Result<()> {
         }
         said.extend(crate::wrap::away::late(book));
         let away = !crate::wrap::away::gone(book).is_empty();
-        let states: Vec<String> = tasks(book).iter().filter(|task| !task.is("told")).map(|task| task.str("state").to_string()).collect();
+        let states: Vec<String> = tasks(book).iter().filter(|task| !task.is("told") && !task.is("grouped")).map(|task| task.str("state").to_string()).collect();
         Ok(Some(Screen {
             away,
             steps,

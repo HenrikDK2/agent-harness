@@ -95,6 +95,9 @@ pub(crate) fn may_start(repo: &Repo, book: &Value, task: &Value, failed: &[Strin
     if book.is("paused") {
         return stop(format!("Paused: {}. Report that and stop.", book.text("paused")));
     }
+    if task.is("grouped") {
+        return stop(format!("Task {key} is in group {}. Start the group.", task.int("grouped")));
+    }
     if task.str("state") != "open" {
         return stop(format!("Task {key} is {}. Report that and stop.", task.str("state")));
     }
@@ -164,6 +167,11 @@ fn right_provider(repo: &Repo, book: &Value, task: &Value, known: &Value, contin
     let used = if continuing { climb::ran_on(caller).0 } else { model(caller) };
     let mine = usage::provider(&used);
     let right = usage::best(caller, known, &[]);
+    let right = if task.is("group") && !right.is_empty() {
+        usage::for_group(caller, known, &right).0.name().to_string()
+    } else {
+        right
+    };
     let rests = known.get(mine).is_some_and(usage::rests);
     let who = me(caller, book);
     if continuing && rests {
@@ -188,7 +196,7 @@ fn manages(book: &Value, who: &str) -> bool {
 /// Someone who works alone, or whose app gives no names, is not held up.
 fn too_dear(repo: &Repo, book: &Value, task: &Value) -> bool {
     let who = me(repo.caller, book);
-    if !dearest(&model(repo.caller)) || who.is_empty() || manages(book, &who) || climb::step(task).level >= climb::STRONGER {
+    if task.is("group") && task.is("dearest") || !dearest(&model(repo.caller)) || who.is_empty() || manages(book, &who) || climb::step(task).level >= climb::STRONGER {
         return false;
     }
     let weight: i32 = task
@@ -453,12 +461,20 @@ fn go_on(repo: &Repo, args: &Args, waited: Option<usize>) -> Result<()> {
                 return stop(format!("Not begun: the project is wrapping up, and only known faults are worked on now. Is task {key} one? agent task as fix {key}. To stop wrapping up: agent task resume"));
             }
             may_start(repo, book, &task, &failed, args, continuing)?;
+            if task.is("group") {
+                let ids = crate::group::members(&task);
+                let ordered = crate::group::order(book, &ids)?;
+                if ordered.len() != ids.len() {
+                    return stop(format!("Group {key} has members waiting on other tasks. See: agent task show {key}"));
+                }
+                task["group"] = json!(ordered);
+            }
             let before = begun_before(repo, book, &task)?;
             if !before.is_empty() {
                 let before = before.iter().map(i64::to_string).collect::<Vec<_>>().join(", ");
                 return stop(format!("Task {key} is new, and begun work waits for its place: {before}. Report that and stop.\nThe manager starts those first. The user wants {key} now? agent task tell {key} \"THEIR WORDS\""));
             }
-            if continuing && !task.is("finished") {
+            if continuing && !task.is("finished") && !task.is("group") {
                 let step = climb::step(&task);
                 let last = last_try(&task);
                 if climb::stronger_due(&task, &step) && (step.model.is_empty() || step.model == last.str("model")) {
@@ -476,7 +492,7 @@ fn go_on(repo: &Repo, args: &Args, waited: Option<usize>) -> Result<()> {
             task["slot"] = free.into();
             begin(repo, book, &mut task, args)?;
         }
-        let clean = !continuing && failed.len() >= 2 && failed.len() as i64 > task.int("restarted") && !task.is("finished");
+        let clean = !task.is("group") && !continuing && failed.len() >= 2 && failed.len() as i64 > task.int("restarted") && !task.is("finished");
         let mut edits = live_edits(repo)?;
         if task.get("live").is_none() {
             // What an earlier try left unsaved and did not hand in may still be this task's.
@@ -505,6 +521,9 @@ fn go_on(repo: &Repo, args: &Args, waited: Option<usize>) -> Result<()> {
         {
             let _done = repo.lock(&format!("done-{}", task.text("slot")), &in_use(key), None)?;
             settle(repo, &task, clean, same)?;
+            if task.is("group") && (!same || task.get("group_merge").is_none()) {
+                task["group_merge"] = crate::group::hand_in::merge(repo, &task)?;
+            }
             // Main may be why, and then the conflict must be here to be solved.
             if task.is("sent_back") && !same {
                 let base = git(caller, &["rev-parse", &repo.main], &repo.here)?;
@@ -522,6 +541,9 @@ fn go_on(repo: &Repo, args: &Args, waited: Option<usize>) -> Result<()> {
         let before = ignored(caller, &repo.slot(task.text("slot")))?;
         repo.change(|book| {
             let own = find_mut(book, key)?;
+            if task.is("group") {
+                own["group_merge"] = task["group_merge"].clone();
+            }
             own["ignored"] = match own.get("ignored") {
                 Some(known) if same => known.clone(),
                 _ => before.into(),

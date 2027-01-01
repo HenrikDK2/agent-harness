@@ -31,7 +31,7 @@ agent task name ID "2-5 WORDS" [ID "..."]   what each is about, as its thread is
 agent task brief ID "GOAL, PARTS, NOW, GOOD, KEEP"   (speed: also PATH) what the worker needs to do it in depth. The user's words stay as they are
 agent task start ID [--why "NEW APPROACH"] get a task and your own copy of the code
 agent task proof ID ["CMD"]                show how it is now, before you change and as you go
-agent task done ID "WHAT CHANGED" [FILE...] [--others]   check it and put it on main; runs the proof once more
+agent task done ID "WHAT CHANGED" [FILE...] [--others] [--left ID "WHY"]   check it and put it on main; runs the proof once more
 agent task judge [ID yes|no "ISSUE"... --worst "WEAKEST THING IN THE PICTURE" --closer "WHAT IS BETTER" --checked "WHAT YOU LOOKED AT"]   --checked: pictures, or a change it cannot see you open. An answer, with yes: --fix "WRONG | RIGHT | SOURCE"
 agent task judges [off "USER'S WORDS" | on]  off: what is handed in and passes the check counts, unseen. Alone: the faults known of it
 agent task told [ID...] [--add all|1,2]    you told the user about it. --add: these finds of an answer become tasks
@@ -51,6 +51,7 @@ agent task goal ["USER'S WORDS" | --reached] what the user wants in the end. Wor
 agent task always ["USER'S WORDS" | NUMBER] [--for all-work|looked-at-work|manager-only] [--drop N]   how the user always wants it done
 agent task feel PICTURE|FOLDER...          the user wants only its mood, so nobody gets it as something to match
 agent task wait                            ends when the builder has something for the manager. Run it in the background
+agent task group ID ID... [--name "WORDS"]   group tasks; group off ID dissolves it
 agent task show [ID]                       the list, or everything about one task
 agent task help                              the lead's full text and the ALWAYS list again
 agent task speed "COMMAND"|none [--limit N]  refactor: how speed is measured, and the lines a file may have
@@ -292,6 +293,7 @@ pub struct Args {
     pub files: Vec<String>,
     /// `done --others`
     pub others: bool,
+    pub group_left: Vec<(String, String)>,
     /// `tell --enough`: the user takes what is there.
     pub enough: bool,
     pub verdict: Option<String>,
@@ -416,7 +418,8 @@ const COMMANDS: &[Command] = &[
     Command("brief", add::deepen, &["id", "words"], &[]),
     Command("start", start::start, &["id"], &["--why", "--from"]),
     Command("proof", proof::proof, &["id", "command?"], &["--here!"]),
-    Command("done", done::done, &["id", "words?", "files*"], &["--others!"]),
+    Command("done", done::done, &["id", "words?", "files*"], &["--others!", "--left"]),
+    Command("group", crate::group::command, &["ids+"], &["--name"]),
     Command("judge", judge::judge, &["id?", "verdict?", "issues*"], &["--checked", "--worst", "--closer", "--left", "--fix"]),
     Command("judges", unjudged::judges, &["verdict?", "words?"], &[]),
     Command("told", show::told, &["ids*"], &["--add"]),
@@ -504,6 +507,20 @@ fn parse(words: &[String]) -> Result<(Args, Action)> {
                 return Err(wrong(words, format!("argument {name}: ignored explicit argument '{value}'")));
             }
             args.set(name, String::new());
+            continue;
+        }
+        if args.name == "done" && name == "--left" {
+            let id = value.take().or_else(|| {
+                let id = words.get(at).filter(|word| !is_option(word))?.clone();
+                at += 1;
+                Some(id)
+            });
+            let why = words.get(at).filter(|word| !is_option(word));
+            let (Some(id), Some(why)) = (id, why) else {
+                return Err(wrong(words, "argument --left: expected ID and reason".into()));
+            };
+            args.group_left.push((id, why.clone()));
+            at += 1;
             continue;
         }
         let many = option.ends_with('+');

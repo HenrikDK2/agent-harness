@@ -503,6 +503,9 @@ fn answer(repo: &Repo, book: &mut Value, id: i64, args: &Args) -> Result<(Option
         }
     }
     *find_mut(book, id)? = task.clone();
+    if !yes && task.is("group") {
+        crate::group::failed(book, id)?;
+    }
     keep_finds(book, id, finds);
     crate::outline::judged(book, &task, stage);
     if first {
