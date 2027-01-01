@@ -29,7 +29,9 @@ class Groups(TaskCase):
     def branch(self, key, file, content):
         self.git("switch", "-q", "-c", f"agent-work/{key}", "main")
         self.write(file, content)
+        self.env["GIT_COMMITTER_DATE"] = f"@{int(time.time()) - 3600} +0000"  # Members were worked on before the group.
         self.git("commit", "-qam", f"work on {key}")
+        del self.env["GIT_COMMITTER_DATE"]
         self.git("switch", "-q", "main")
 
     def test_threshold_areas_and_exclusions(self):

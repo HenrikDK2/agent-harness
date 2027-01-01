@@ -200,6 +200,12 @@ pub fn own_branch(repo: &Repo, task: &Value, path: &Path, strict: bool) -> Resul
     if exists && !strict {
         log.push(&not_branch);
     }
+    // A group brings its members' work, which is older than the group.
+    let members: Vec<String> = task["group_merge"].as_object().into_iter().flatten().filter(|(_, each)| each.is("tip")).map(|(_, each)| format!("^{}", each.str("tip"))).collect();
+    if !members.is_empty() {
+        log.insert(1, "--ignore-missing");
+        log.extend(members.iter().map(String::as_str));
+    }
     let made: Vec<i64> = git(caller, &log, path)?.split_whitespace().filter_map(|when| when.parse().ok()).collect();
     // `began`: when another machine did, whose unfinished work came along.
     let began = if task.is("began") { task.num("began") } else { task.list("tries").first().map_or(0.0, |first| first.num("at")) } as i64;
