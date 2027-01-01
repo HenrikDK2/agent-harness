@@ -189,6 +189,12 @@ class Each(unittest.TestCase):
                 self.assertEqual(said[:6], [""] * 6 if app != "Google" else said[:1] * 6)
                 self.assertIn(SEND[app], said[6])
 
+    def test_codex_s_scout_names_the_small_model_itself(self):
+        """A hook that is not asked left it on its parent's."""
+        self.write(".codex/models_cache.json", json.dumps({"models": [{"slug": slug} for slug in ("gpt-9-sol", "gpt-8-luna", "gpt-9-luna")]}))
+        self.install()
+        self.assertIn('\nmodel = "gpt-9-luna"\nmodel_reasoning_effort = "low"\n', (self.home / ".codex/agents/scout.toml").read_text().split("[features]")[0])
+
     def test_a_scout_of_the_users_stays(self):
         for app, (usual, _, _) in FOLDERS.items():
             with self.subTest(app=app):

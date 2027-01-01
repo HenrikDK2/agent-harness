@@ -35,9 +35,10 @@ const PAUSED: &str = "Paused. End your turn.";
 
 /// Whether one of the tools with which an app starts a helper of its own stands in the input.
 fn starts_a_helper(input: &[u8]) -> bool {
+    let closes = |at: usize| input.get(at) == Some(&b'"');
     ALL.iter().flat_map(|each| each.helper_tools()).any(|tool| {
-        memchr::memmem::find_iter(input, tool.as_bytes()).any(|at| at > 0 && input[at - 1] == b'"' && input.get(at + tool.len()) == Some(&b'"'))
-    })
+        memchr::memmem::find_iter(input, tool.as_bytes()).any(|at| at > 0 && input[at - 1] == b'"' && closes(at + tool.len()))
+    }) || memchr::memmem::find_iter(input, codex_web::SPAWN).any(|at| closes(at + codex_web::SPAWN.len()))
 }
 
 /// The words that make the guard look. Most tool calls have none of them.

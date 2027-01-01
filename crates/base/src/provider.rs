@@ -451,7 +451,7 @@ impl Provider {
     }
 
     /// The files of the scout, the one that defines it first: it has the tools to look, and no others where the app lets
-    /// a definition say so. Which model it takes stays the guard's choice.
+    /// a definition say so. Codex's names the small model too: where its hook is not asked, the scout would run on its parent's.
     pub fn scout_files(self, folder: &Path) -> Vec<(PathBuf, String)> {
         let file = self.scout_file(folder);
         match self {
@@ -460,7 +460,8 @@ impl Provider {
             // A role file is a layer of the configuration. Codex has no key that names the tools, only features.
             Codex => {
                 let off: String = self.profile(Role::Scout).drops.iter().map(|feature| format!("{feature} = false\n")).collect();
-                vec![(file, format!("# {WRITTEN}.\nname = \"{SCOUT}\"\ndescription = \"{ABOUT}\"\ndeveloper_instructions = \"{BRIEF}\"\n\n[features]\n{off}"))]
+                let model = crate::models::latest(folder, folder, self.sizes().1, "").map_or_else(String::new, |model| format!("model = \"{model}\"\nmodel_reasoning_effort = \"low\"\n"));
+                vec![(file, format!("# {WRITTEN}.\nname = \"{SCOUT}\"\ndescription = \"{ABOUT}\"\n{model}developer_instructions = \"{BRIEF}\"\n\n[features]\n{off}"))]
             }
             // agy reads an agent only as part of a plugin.
             Google => {

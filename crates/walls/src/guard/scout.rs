@@ -22,7 +22,7 @@ pub(super) const LATER: Duration = Duration::from_secs(30 * 60);
 const DAY: Duration = Duration::from_secs(24 * 3600);
 
 const LOOKS: [&str; 9] = ["\"Read\"", "\"Grep\"", "\"Glob\"", "\"WebFetch\"", "\"WebSearch\"", "\"view_file\"", "\"read_file\"", "\"search_web\"", "\"read_url_content\""];
-const ENDS: [&str; 12] = ["\"Edit\"", "\"Write\"", "\"NotebookEdit\"", "\"apply_patch\"", "\"write_file\"", "\"edit_file\"", "\"Agent\"", "\"Task\"", "\"spawn_agent\"", "\"invoke_subagent\"", "delegate_task", "agent task"];
+const ENDS: [&str; 12] = ["\"Edit\"", "\"Write\"", "\"NotebookEdit\"", "\"apply_patch\"", "\"write_file\"", "\"edit_file\"", "\"Agent\"", "\"Task\"", "spawn_agent\"", "\"invoke_subagent\"", "delegate_task", "agent task"];
 
 static QUOTED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?s)'[^']*'|"(?:\\.|[^"\\])*""#).unwrap());
 static LOOK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(?:\S*/)?agent (?:files|find|outline|read)\b|^git (?:-C \S+ )?(?:log|show|diff|blame|grep)\b").unwrap());

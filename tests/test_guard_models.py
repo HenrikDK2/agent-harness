@@ -165,6 +165,13 @@ class Models(unittest.TestCase):
                 self.assertEqual(self.swapped(spawn(parent, **given))["model"], "gpt-9-luna", (parent, given))
             self.refused(spawn(parent, task_name="explore", fork_turns="all"), "gpt-9-luna", "fork_turns")
         self.passes(spawn(SOL, task_name="finder_screen"))
+        # Codex 0.180 puts the group before the name. Six scouts ran on their parents' models for that.
+        turn = [{"type": "turn_context", "payload": {"model": SOL}}]
+        for name in ("collaborationspawn_agent", "collaboration.spawn_agent", "collaboration__spawn_agent"):
+            given = {"agent_type": "scout", "task_name": "scout", "message": sealed}
+            self.refused(self.guard(name, given, turn, turn_id="t"), "gpt-9-luna", "fork_turns")
+            self.assertEqual(self.swapped(self.guard(name, {**given, "fork_turns": "none"}, turn, turn_id="t"))["model"], "gpt-9-luna")
+        self.passes(self.guard("mcp__other__spawn_agent", given, turn, turn_id="t"))
         # Google.
         start = lambda model, **given: json.loads(self.raw(json.dumps({"rootConversationId": "r", "conversationId": "r", "modelName": model, "toolCall": {
             "name": "invoke_subagent", "args": {"Subagents": [{"Prompt": "p", **given}]}}})).stdout or "{}").get("overwrite", {"Subagents": [None]})["Subagents"][0]
