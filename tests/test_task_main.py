@@ -206,13 +206,60 @@ class BrokenOffTests(TaskCase):
         self.assertEqual(self.one(2)["state"], "judging")
         self.assertEqual(self.ran.read_text().splitlines(), ["a.txt", "c.txt"])
 
-    def test_a_problem_without_a_file_needs_main_as_it_is(self):
+    def test_a_new_failed_test_only_asks_main_about_unseen_files(self):
         self.measured()
         self.write("check.sh", (self.repo / "check.sh").read_text().replace("exit 1", '! grep -q bug a.txt || echo "FAIL test_new"\nexit 1'))
         self.git("commit", "-qam", "check")
         self.hand(1, 1, a="bug\n")
         self.assertIn("FAIL test_new", self.hand(2, 1, a="bug\n", b="x\n"))
-        self.assertEqual(self.ran.read_text().splitlines(), ["a.txt", "a.txt b.txt"])
+        self.assertEqual(self.ran.read_text().splitlines(), ["a.txt", "b.txt"])
+
+    def test_a_recorded_main_that_stopped_short_is_not_run_again(self):
+        self.measured()
+        self.write("check.sh", (self.repo / "check.sh").read_text().replace(
+            'echo "FAIL test_old"', 'if grep -q swap a.txt; then echo "FAIL test_new"; else echo "FAIL test_old"; fi'))
+        self.git("commit", "-qam", "different test failures")
+        self.hand(1, 1, a="bug\n")
+        said = self.hand(2, 1, a="swap\n")
+        self.assertIn("its recorded run stopped short", said)
+        self.assertNotIn("breaks something", said)
+        self.assertEqual(self.ran.read_text().splitlines(), ["a.txt"])
+
+    def test_runs_of_the_same_main_add_up_even_for_failed_tests(self):
+        self.measured()
+        self.write("check.sh", (self.repo / "check.sh").read_text().replace(
+            "exit 1", 'for file; do [ "$file" != c.txt ] || echo "FAIL test_c_old"; done\nexit 1'))
+        self.git("commit", "-qam", "a test selected by c")
+        base = self.git("rev-parse", "main").strip()
+        self.hand(1, 1, a="bug\n", b="first\n")
+        self.hand(2, 0, a="second\n", b="second\n", c="bug\nmore\n")
+        self.assertEqual(self.ran.read_text().splitlines(), ["a.txt b.txt", "c.txt"])
+        self.assertEqual(self.one(2)["state"], "judging")
+        known = json.loads((self.repo / ".git/agent/known.json").read_text())
+        self.assertEqual([run[2] for run in known["ran"] if run[0] == base], [["a.txt", "b.txt", "c.txt"]])
+
+    def test_new_file_asks_about_its_previously_unseen_folder(self):
+        self.measured()
+        self.write("src/old.fixture", "old\n")
+        self.write("check.sh", (self.repo / "check.sh").read_text().replace(
+            "exit 1", 'for file; do case "$file" in src/*) echo "FAIL test_src_old"; break;; esac; done\nexit 1'))
+        self.git("add", ".")
+        self.git("commit", "-qm", "a test selected by src")
+        self.hand(1, 1, a="bug\n")
+        self.hand(2, 0, a="second\n", **{"src/new": "new\n"})
+        self.assertEqual(self.ran.read_text().splitlines(), ["a.txt", "src/old.fixture"])
+        self.assertEqual(self.one(2)["state"], "judging")
+
+    def test_new_file_counts_as_covered_in_a_seen_folder(self):
+        self.measured()
+        self.write("src/old.txt", "old\n")
+        self.write("check.sh", (self.repo / "check.sh").read_text().replace(
+            "exit 1", '[ "$(cat a.txt)" != new-fault ] || echo "FAIL test_new"\nexit 1'))
+        self.git("add", ".")
+        self.git("commit", "-qm", "a check with a new test")
+        self.hand(1, 1, a="first\n", **{"src/old": "bug\n"})
+        self.assertIn("FAIL test_new", self.hand(2, 1, a="new-fault\n", **{"src/new": "new\n"}))
+        self.assertEqual(self.ran.read_text().splitlines(), ["a.txt src/old.txt"])
 
     def test_a_repair_is_not_blamed_when_main_dies_the_same_way(self):
         died = "echo \"error: could not build one (cc -C mark=$(echo $PWD | md5sum | head -c 16) $PWD/b.txt) (exit status: 254)\""  # Each copy gives another mark.
@@ -333,14 +380,16 @@ exit 1
         self.assertIn("FAIL test_new", self.hand(2, 1, a="new-fault\n"))
         self.assertEqual(self.runs(), ["a.txt"])
 
-    def test_a_test_repaired_by_ordinary_work_is_new_when_it_comes_back(self):
+    def test_three_landings_only_ask_about_unseen_files(self):
         self.measured()
-        self.write("check.sh", (self.repo / "check.sh").read_text().replace(
-            'echo "FAIL test_old"', '[ "$(cat a.txt)" = fixed ] && [ "$(cat b.txt)" != regress ] && exit 0\necho "FAIL test_old"'))
-        self.git("commit", "-qam", "check what a does")
-        self.hand(1, b="new\n")
-        self.hand(2, a="fixed\n")
-        self.assertIn("FAIL test_old", self.hand(3, 1, b="regress\n"))
+        self.write("d.txt", "bug\n")
+        self.git("add", "d.txt")
+        self.git("commit", "-qm", "old fault in d")
+        self.hand(1, a="first\n", b="first\n")
+        self.hand(2, b="second\n", c="bug\nsecond\n")
+        self.hand(3, c="bug\nthird\n", d="bug\nthird\n")
+        self.assertEqual(self.runs(), ["a.txt b.txt", "c.txt", "d.txt"])
+        self.assertEqual([self.one(key)["state"] for key in (1, 2, 3)], ["judging"] * 3)
 
     def test_landings_on_a_red_main_run_it_once(self):
         self.measured()
