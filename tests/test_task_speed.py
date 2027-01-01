@@ -33,7 +33,7 @@ class Speed(TaskCase):
 
     def land(self, judge="j"):
         self.verdict(1, "yes", who=judge)
-        self.until(lambda: self.one()["state"] in ("open", "accepted"))
+        self.until(lambda: self.one()["state"] in ("open", "accepted", "asking"))
 
     def row(self):
         return self.one()["measure"]["rows"][0]
@@ -63,8 +63,23 @@ class Speed(TaskCase):
                 self.assertEqual("open", self.one()["state"])
                 self.task("start", "1", who="w3")
                 slot = self.env_cache() / str(self.one()["slot"])
-        self.assertEqual("accepted", self.one()["state"])
+        # With the wish open it does not end silently: the user says whether that is enough.
+        self.assertEqual("asking", self.one()["state"])
+        self.assertIn("50 ms is online. Go on, or is that enough?", self.one()["question"])
+        self.task("tell", "1", "enough", "--enough", who="lead")
         self.assertIn("WISH NOT REACHED, say so plainly (not reached: 50 ms, 5 ms)", self.task(who="lead"))
+
+    def test_with_no_wish_two_small_parts_end_it_silently(self):
+        words = LEFT.replace("not reached: 50 ms, 5 ms", "none")
+        self.hand_in(self.work(), words)
+        self.land()
+        for number, value in ((2, "49\n"), (3, "48\n")):
+            slot = self.begin(1, f"w{number}")
+            self.task("proof", "1", "sh tests/m.sh", cwd=slot, who=f"w{number}", code=None)
+            self.write("ms", value, slot)
+            self.hand_in(slot, words, who=f"w{number}")
+            self.land(f"j{number}")
+        self.assertEqual("accepted", self.one()["state"])
 
     def test_nothing_left_ends_it_and_the_judge_can_name_more(self):
         self.hand_in(self.work(), "Cut it\nLeft: nothing\nWish: reached")
@@ -104,6 +119,81 @@ class Speed(TaskCase):
         self.assertEqual(("open", None), (self.one()["state"], self.one().get("measure")))
         self.assertIn("The measuring run fails on main: exit 1", self.one()["sent_back"])
         self.assertIn("The measuring run fails on main", self.task("start", "1", who="w2"))
+
+    def tried(self, number, now, answer="no", key="speed"):
+        """One hand-in that reached `now` of a wished 1 s, and its verdict."""
+        who = f"w{number}"
+        slot = self.begin(1, who, *(("--why", "another way") if number > 2 else ()))
+        self.write("ms", f"{number}\n", slot)
+        self.task("proof", "1", "cat ms", cwd=slot, who=who, code=None)
+        self.task("done", "1", f"Cut it\nLeft: parse, 20 ms\nWish: not reached: {now}, under 1 s", cwd=slot, who=who)
+        said = self.task("judge", who=f"j{number}")
+        self.verdict(1, answer, *([f"broke: load {number} gives another result"] if answer == "no" else []), who=f"j{number}")
+        return said
+
+    def test_without_measure_lines_the_wish_is_still_said(self):
+        slot = self.begin()
+        self.write("ms", "90\n", slot)
+        self.task("proof", "1", "cat ms", cwd=slot, who="w1", code=None)
+        self.assertIn("Wish: not reached: NOW, WISHED", self.task("done", "1", "Cut it", cwd=slot, who="w1", code=1))
+
+    def test_two_slow_noes_ask_the_user_and_enough_puts_it_online(self):
+        said = self.tried(1, "1.33 s")
+        self.assertIn("Missed target (1.33 s, wished under 1 s) is no issue", said)
+        self.tried(2, "1300 ms")
+        self.assertEqual("open", self.one()["state"])  # One slow hand-in asks nothing.
+        self.tried(3, "1.28 s")
+        self.assertEqual("asking", self.one()["state"])
+        self.assertIn("you wished under 1 s. The last tries reached 1.33 s, 1300 ms, 1.28 s. Go on, or put online what is there?", self.one()["question"])
+        said = self.task(who="lead")
+        self.assertIn('agent task tell 1 "THEIR WORDS" --enough', said)
+        self.assertIn("first in line", self.task("tell", "1", "just get it online", "--enough", who="lead"))
+        self.assertEqual(("open", True), (self.one()["state"], self.one()["enough"]))
+        self.assertIn("make nothing faster", self.task("start", "1", "--why", "only what breaks", who="w4"))
+        slot = self.env_cache() / str(self.one()["slot"])
+        self.task("proof", "1", "cat ms", cwd=slot, who="w4", code=None)
+        self.task("done", "1", "Repaired\nLeft: parse, 20 ms\nWish: not reached: 1.28 s, 1 s", cwd=slot, who="w4")
+        self.assertIn("Only breakage is a no", self.task("judge", who="j4"))
+        self.verdict(1, "yes", who="j4")
+        self.until(lambda: self.one()["state"] == "accepted")  # It does not go on with what is left.
+        self.assertIn("WISH NOT REACHED", self.task(who="lead"))
+
+    def test_gaining_well_asks_nothing_and_to_go_on_counts_anew(self):
+        for number, now in enumerate(("3 s", "2.5 s", "2 s"), 1):
+            self.tried(number, now)
+        self.assertNotEqual("asking", self.one()["state"])  # Three noes, and each gained well.
+        self.assertIsNone(self.one().get("question") or None)
+
+    def test_a_slow_part_lands_first_and_then_asks(self):
+        self.tried(1, "1.33 s", "yes")
+        self.until(lambda: self.one()["state"] == "open")
+        self.tried(2, "1.30 s", "yes")
+        self.until(lambda: self.one()["state"] == "open")
+        self.tried(3, "1.28 s", "yes")
+        self.until(lambda: self.one()["state"] == "asking")
+        self.assertEqual("3\n", (self.repo / "ms").read_text())
+        self.assertIn("1.28 s is online. Go on, or is that enough?", self.one()["question"])
+        self.task("tell", "1", "go on", who="lead")
+        self.tried(4, "1.27 s")
+        self.assertEqual("open", self.one()["state"])  # Counted anew.
+        self.tried(5, "1.27 s")
+        self.assertEqual("asking", self.one()["state"])
+
+    def test_enough_before_any_hand_in_named_the_wish(self):
+        self.task("tell", "1", "just get it online", "--enough", who="lead")
+        self.assertEqual(("open", True), (self.one()["state"], self.one()["enough"]))
+        self.assertIn("make nothing faster", self.task("start", "1", who="w1"))
+
+    def test_enough_with_all_online_ends_it(self):
+        self.task("add", "Change a")
+        self.assertIn("--enough` is for speed work", self.task("tell", "2", "stop", "--enough", who="lead", code=1))
+        for number, now in enumerate(("1.33 s", "1.30 s", "1.28 s"), 1):
+            self.tried(number, now, "yes")
+            self.until(lambda: self.one()["state"] in ("open", "asking"))
+        self.assertIn("it is done", self.task("tell", "1", "that is enough", "--enough", who="lead"))
+        self.assertEqual("accepted", self.one()["state"])
+        self.assertIn("WISH NOT REACHED", self.task(who="lead"))
+        self.assertIn("is accepted", self.task("tell", "1", "enough", "--enough", who="lead", code=1))
 
     def waits_for_numbers_again(self):
         self.book(lambda book: book["tasks"][0].update(state="queued", measure_due=True))

@@ -120,7 +120,7 @@ class Outline(TaskCase):
         slot = self.env_cache() / str(self.one(key)["slot"])
         self.write("b.txt", "faster\n", slot)
         self.task("proof", str(key), "cp b.txt quick.png; echo quick.png", cwd=slot, who=who)
-        return self.task("done", str(key), "Faster", cwd=slot, who=who)
+        return self.task("done", str(key), "Faster\nWish: none", cwd=slot, who=who)
 
     def test_1_an_outline_sent_back_holds_the_details_again(self):
         self.add()

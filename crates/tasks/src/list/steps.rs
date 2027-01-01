@@ -257,7 +257,7 @@ pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result
     let mut lines = Vec::new();
     for task in all.iter().filter(|task| task.str("state") == "asking" && task.is("only") && now() - task.num("put") >= DAY && !crate::unify::ours(book, task)) {
         theirs.push(task.id());
-        let about = if task.is("about") { format!("\n{}", either(task)) } else { String::new() };
+        let about = if task.is("about") { format!("\n{}", either(task)) } else { choices(task) };
         lines.push(format!("     {}: {}{about}", task.text("id"), task.text("question")));
     }
     if !theirs.is_empty() {
@@ -481,6 +481,15 @@ pub(crate) fn unfinished(book: &Value) -> Result<Option<String>> {
         line += &format!(". Cannot go on alone: {}{more}", stopped.join(", "));
     }
     Ok(Some(line))
+}
+
+/// How the user's answer to a task that slowed down is passed on.
+pub(crate) fn choices(task: &Value) -> String {
+    let id = task.text("id");
+    if !task.is("choose") {
+        return String::new();
+    }
+    format!("\n       Go on: agent task tell {id} \"THEIR WORDS\"   Online as it is, or enough: agent task tell {id} \"THEIR WORDS\" --enough")
 }
 
 /// Something that only the lead can do now: a worker or a judge to start, or a worker's question to decide.

@@ -567,6 +567,36 @@ pub fn tell(repo: &Repo, args: &Args) -> Result<()> {
         let label = format!("{id}-sent{}", task.list("words").len());
         let kept = keep_pictures(repo, &words, &caller.folder, &label, &|_| true)?;
         task.list_mut("sent_pictures").extend(kept.into_iter().map(Value::from));
+        let choose = task["choose"].take() == true;
+        if args.enough {
+            if matches!(was.as_str(), "accepted" | "dropped") {
+                return stop(format!("`--enough` puts online what is there, and task {id} is {was}. Say it without the flag."));
+            }
+            let wish = crate::parts::unreached(&task);
+            if wish.is_none() && kind(&task) != "speed" {
+                return stop(format!("`--enough` is for speed work, or a hand-in that said `Wish: not reached: NOW, WISHED`. Task {id} is neither. Say it without the flag."));
+            }
+            task["unreached"] = wish.unwrap_or_default().into();
+            task["rest"] = "".into();
+        } else if choose {
+            if let Some(last) = task.list_mut("tries").last_mut() {
+                last["anew"] = true.into();
+            }
+        }
+        task["enough"] = args.enough.into();
+        // Handed in already: it goes its way, and who judges it reads that only breakage is a no.
+        let handed = args.enough && matches!(was.as_str(), "judging" | "queued" | "building");
+        // The last hand-in is on main, and nobody works on more.
+        let nothing_left = args.enough && was != "running" && task.list("tries").last().is_some_and(|last| last.is("landed"));
+        if handed || nothing_left {
+            if nothing_left {
+                for (key, value) in [("state", json!("accepted")), ("told", json!(false)), ("closed", json!(now())), ("question", json!("")), ("only", json!(""))] {
+                    task[key] = value;
+                }
+            }
+            *find_mut(book, id)? = task;
+            return Ok((id, if handed { "handed".into() } else { "ended".into() }, false));
+        }
         if matches!(was.as_str(), "accepted" | "judging") {
             if let Some(last) = task.list_mut("tries").last_mut() {
                 last["failed"] = format!("the user said: {words}").into();
@@ -617,7 +647,11 @@ pub fn tell(repo: &Repo, args: &Args) -> Result<()> {
     })?;
     let away = find(&repo.read()?, id).ok().filter(|task| crate::wrap::away::is_away(task)).map(crate::wrap::away::place);
     let away = away.map(|place| format!(". Its worker is on another machine and does not see this by itself: say the same words in {place}."));
-    let next = if let Some(away) = &away {
+    let next = if was == "handed" {
+        ". It is handed in already and goes its way: only breakage holds it back now."
+    } else if was == "ended" {
+        ". All of it is online, so it is done. Tell the user plainly that the wish was not reached."
+    } else if let Some(away) = &away {
         away.as_str()
     } else if was == "running" {
         ". Its worker is running: send them the same words now, and that all earlier ones still count."

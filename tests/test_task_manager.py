@@ -314,7 +314,7 @@ class Manager(TaskCase):
         slot = self.env_cache() / "1"
         self.write("a.txt", "new\n", slot)
         self.task("proof", "1", "cat a.txt", cwd=slot, who="w1")
-        self.task("done", "1", "Faster", cwd=slot, who="w1")
+        self.task("done", "1", "Faster\nWish: none", cwd=slot, who="w1")
         self.task("done", "2", "Because.\nDetails:\nread it", cwd=self.env_cache() / "2", who="w2")
         judged = self.task("judge", who="j")
         self.assertNotIn("NO FILE WAS CHANGED", judged)  # An answer is meant to change none.

@@ -115,6 +115,9 @@ pub fn judge(repo: &Repo, args: &Args) -> Result<()> {
             shown = shown.replace(&text, "  What is said above on research counts for this task too.");
         }
         caller.say(shown);
+        if let Some(wish) = crate::parts::for_judge(task) {
+            caller.say(format!("  {wish}"));
+        }
         if task.str("fault") == "main fails" {
             caller.say(format!(
                 "  It repairs a failing {}, and a part counts: yes when what it changes is right and breaks or weakens nothing. That {0} still fails, or did so before this change, is no issue: what is left comes back by itself.",
@@ -456,6 +459,10 @@ fn answer(repo: &Repo, book: &mut Value, id: i64, args: &Args) -> Result<Option<
         return stop("Name three at most, the worst first, all of the first step that is not right. Answer again.");
     }
     let proof_only = !yes && wished.is_empty() && !issues.is_empty() && issues.iter().all(|issue| of_proof(issue));
+    // Of a wrong proof the numbers say nothing.
+    if !proof_only {
+        crate::parts::handed(&mut task);
+    }
     if !stages.is_empty() {
         let wrong = if issues.is_empty() || proof_only { None } else { first_wrong(&stages, &issues, free)? };
         if let Some(wrong) = wrong {
@@ -561,6 +568,8 @@ fn answer(repo: &Repo, book: &mut Value, id: i64, args: &Args) -> Result<Option<
             first = question.is_none();
             if let Some(question) = question {
                 crate::parts::ask(&mut task, &question);
+            } else if missing.is_empty() {
+                first = !crate::parts::slowed(&mut task, false);
             }
         }
     }

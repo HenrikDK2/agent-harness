@@ -257,7 +257,7 @@ class Kinds(TaskCase):
         self.book(lambda book: book["tasks"][0]["tries"][-1].update(full=True))  # As a run that long says itself.
         self.write("a.txt", "faster still\n", slot)
         self.assertIn("Work through ALL that it listed", proof(code=1))
-        self.task("done", "1", "x", cwd=slot, who="w1")  # Once for the end. Neither the judge nor the builder needs another.
+        self.task("done", "1", "x\nWish: none", cwd=slot, who="w1")  # Once for the end. Neither the judge nor the builder needs another.
         self.verdict(1, "yes")
         self.until(lambda: self.one()["state"] == "accepted")
         self.assertEqual((self.main_has(), ran()), ("faster still\n", 3))
