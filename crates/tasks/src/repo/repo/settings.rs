@@ -1,5 +1,6 @@
 //! The project's settings.
 
+use regex::Regex;
 use serde_json::{Map, Value};
 use std::fs::{self};
 use std::path::Path;
@@ -26,10 +27,15 @@ pub fn parse_config(text: &str) -> Result<Map<String, Value>> {
         };
         match value.filter(|value| defaults.takes(name, value)) {
             Some(value) => {
+                if let Some(style) = value.as_str().filter(|_| name == "style") {
+                    if let Err(why) = Regex::new(style) {
+                        return stop(format!("{CONFIG} line {}: invalid style regex: {why}", number + 1));
+                    }
+                }
                 found.insert(name.to_string(), value);
             }
             None => {
-                let known = "check, quick, again, daily, workers, timeout_minutes, direct, seen, queue, cache_gb, main";
+                let known = "check, quick, again, daily, style, workers, timeout_minutes, direct, seen, queue, cache_gb, main";
                 return stop(format!("{CONFIG} line {} is wrong: {line}\nIt knows: {known}", number + 1));
             }
         }
@@ -52,6 +58,7 @@ pub struct Config {
     pub quick: String,
     pub again: String,
     pub daily: String,
+    pub style: Option<Regex>,
     pub workers: i64,
     pub timeout_minutes: i64,
     pub direct: Vec<String>,
@@ -63,7 +70,7 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Config {
-        Config { check: String::new(), quick: String::new(), again: String::new(), daily: String::new(), workers: 4, timeout_minutes: 30, direct: Vec::new(), seen: Vec::new(), queue: false, cache_gb: -1, main: String::new() }
+        Config { check: String::new(), quick: String::new(), again: String::new(), daily: String::new(), style: None, workers: 4, timeout_minutes: 30, direct: Vec::new(), seen: Vec::new(), queue: false, cache_gb: -1, main: String::new() }
     }
 }
 
@@ -71,7 +78,7 @@ impl Config {
     /// Whether the value is of the type this name has.
     fn takes(&self, name: &str, value: &Value) -> bool {
         match name {
-            "check" | "quick" | "again" | "daily" | "main" => value.is_string(),
+            "check" | "quick" | "again" | "daily" | "style" | "main" => value.is_string(),
             "workers" | "timeout_minutes" | "cache_gb" => value.is_i64(),
             "direct" | "seen" => value.is_array(),
             "queue" => value.is_boolean(),
@@ -92,6 +99,7 @@ impl Config {
         quick: string("quick", self.quick),
         again: string("again", self.again),
         daily: string("daily", self.daily),
+        style: found.get("style").and_then(Value::as_str).map(|style| Regex::new(style).expect("a parsed style regex")).or(self.style),
         workers: number("workers", self.workers),
         timeout_minutes: number("timeout_minutes", self.timeout_minutes),
         direct: words("direct", self.direct),

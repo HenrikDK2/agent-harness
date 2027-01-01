@@ -140,6 +140,8 @@ check = {check}
 # quick = "COMMAND {{files}}": optional, under 60 s at `done`. Keeps fixes to changed files and reports new faults there.
 # again = "COMMAND {{problems}}": optional. Checks only these lines, one argument each.
 # For each line print it again if it still fails, or print "ok: LINE" if it passes.
+# Matching problem lines are style faults and do not stop work. Set this only when your check goes on after style faults and still runs the tests.
+# style = "REGEX"
 # A larger check of everything. It runs once a day in the background, without an agent. What it finds becomes a task.
 daily = ""
 # Workers at the same time.

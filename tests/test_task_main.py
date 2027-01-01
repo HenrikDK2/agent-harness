@@ -323,6 +323,128 @@ class BrokenOffTests(TaskCase):
         self.assertEqual((task["state"], task["tries"][-1]["closer"]), ("open", "a part of it was repaired"))
         self.assertNotIn("effort high", said)
 
+class StyleTests(TaskCase):
+    def checked(self, *, style=True, real="", quick="", daily="", again=""):
+        self.ran = self.repo.parent / "ran"
+        self.write("check.sh", f'case $PWD in */base) echo full >> {self.ran} ;; esac\n' + """
+for file in a.txt b.txt; do
+    awk '/style/ { print FILENAME ":" FNR ": style: too long" }' "$file"
+done
+""" + real + "\nexit 1\n")
+        self.write("again.sh", f"echo again >> {self.ran}\n" + 'for line; do printf "ok: %s\\n" "$line"; done\n')
+        self.write(".agent.toml", 'check = "sh check.sh"\n' + ('style = "style:"\n' if style else "")
+                   + f'quick = "{quick}"\ndaily = "{daily}"\nagain = "{again}"\n')
+        self.git("add", ".")
+        self.git("commit", "-qm", "a check with style findings")
+        self.task("add", "Change a")
+
+    def hand(self, content, code=0):
+        slot = self.begin()
+        self.write("a.txt", content, slot)
+        return self.task("done", "1", "x", cwd=slot, who="w1", code=code)
+
+    def known(self):
+        return json.loads((self.repo / ".git/agent/known.json").read_text())
+
+    def test_style_alone_lands_without_asking_main(self):
+        self.checked(again="sh again.sh {problems}")
+        self.hand("style\nstyle two\n")
+        self.assertEqual(self.one()["state"], "judging")
+        self.assertFalse(self.ran.exists())
+        self.assertEqual(len(self.book()["tasks"]), 1)
+        self.assertEqual(self.known()["style"], {"a.txt:1: style: too long": 1, "a.txt:2: style: too long": 1})
+        self.assertIn("Style faults on main: 2.", self.task())
+
+    def test_quick_commits_its_fix_and_lets_remaining_style_through(self):
+        self.write("quick.sh", """case "$PWD" in */quick) exit 99 ;; esac
+printf 'fixed\nstyle remains\n' > a.txt
+echo 'a.txt:2: style: too long'
+exit 1
+""")
+        self.checked(quick="sh quick.sh {files}")
+        self.hand("fix me\nstyle remains\n")
+        self.assertEqual((self.repo / "a.txt").read_text(), "fixed\nstyle remains\n")
+        self.assertFalse(self.ran.exists())
+        self.assertFalse((self.repo / ".git/agent/logs/quick-main.log").exists())
+
+    def test_only_the_new_real_failure_is_named(self):
+        self.checked(real="if awk '/bug/ { found = 1 } END { exit !found }' a.txt; then echo 'error: a.txt:2: broken'; fi",
+                     again="sh again.sh {problems}")
+        self.write("b.txt", "style on main\n")
+        self.git("commit", "-qam", "style on main")
+        said = self.hand("style here\nbug\n", code=1)
+        self.assertIn("error: a.txt:2: broken", said)
+        self.assertNotIn("style: too long", said)
+        self.assertEqual(self.ran.read_text().splitlines(), ["again"])
+
+    def test_real_failure_on_main_is_still_a_repair(self):
+        self.checked(real="echo 'FAIL test_old'")
+        self.write("b.txt", "style on main\n")
+        self.git("commit", "-qam", "style on main")
+        self.hand("style here\n")
+        said = self.task()
+        self.assertIn("main fails its own check", said)
+        self.assertEqual([task["fault"] for task in self.book()["tasks"] if "fault" in task], ["main fails"])
+        listed = (self.repo / ".git/agent/logs/main-problems.txt").read_text()
+        self.assertTrue(listed.startswith("FAIL test_old\nStyle faults: 2\n"), listed)
+
+    def test_without_style_rule_the_same_output_refuses_landing(self):
+        self.checked(style=False)
+        self.write("b.txt", "style on main\n")
+        self.git("commit", "-qam", "style on main")
+        said = self.hand("style here\n", code=1)
+        self.assertIn("a.txt:1: style: too long", said)
+        self.assertIn("full", self.ran.read_text())
+
+    def test_style_rule_does_not_hide_a_dead_tool(self):
+        self.checked(real="if awk '/style/ { found = 1 } END { exit !found }' a.txt; then echo 'error: a.txt:1: style: exit code 137'; fi")
+        said = self.hand("style here\n", code=1)
+        self.assertIn("exit code 137", said)
+        self.assertNotEqual(self.one()["state"], "judging")
+
+    def test_invalid_style_regex_names_the_setting(self):
+        self.write(".agent.toml", 'check = "true"\nstyle = "["\n')
+        self.git("commit", "-qam", "an invalid style rule")
+        said = self.task("add", "Work with an invalid setting", code=None)
+        self.assertIn(".agent.toml line 2: invalid style regex", said)
+
+    def test_legacy_repair_that_only_names_style_holds_nothing_back(self):
+        self.checked()
+        self.task("add", "Repair main")
+        line = "a.txt:1: style: too long"
+        self.book(lambda book: (book["tasks"][0].update(needs=[2]),
+                                book["tasks"][1].update(fault="main fails", words=[f"Repair main. First: {line}"]),
+                                book["events"].append({"at": time.time(), "kind": "main fails", "text": line})))
+        # A book saved before the option existed has all findings under problems.
+        self.write(".git/agent/known.json", json.dumps({"code": 1, "problems": {"old": [1, {}, [line], self.git("rev-parse", "HEAD").strip()]}}))
+        self.hand("style here\n")
+        self.assertEqual(self.one()["state"], "judging")
+        self.assertEqual(self.one(2)["state"], "dropped")
+        self.assertFalse(self.ran.exists())
+        self.assertFalse(any(event["kind"] == "main fails" for event in self.book()["events"]))
+
+    def test_daily_makes_one_cleanup_after_other_work_when_there_is_a_handful(self):
+        self.checked(daily="sh check.sh")
+        self.write("a.txt", "style\n")
+        self.write("b.txt", "style\n" * 3)
+        self.git("commit", "-qam", "a few style findings")
+        self.call([AGENT, "__alone", "daily"], None, None, 0)
+        self.assertEqual(len(self.book()["tasks"]), 1)
+        self.write("b.txt", "style\n" * 4)
+        self.git("commit", "-qam", "more style findings")
+        for _ in range(2):
+            self.book(lambda book: book.update(daily=0))
+            self.call([AGENT, "__alone", "daily"], None, None, 0)
+        self.task("add", "Work added later")
+        tasks = self.book()["tasks"]
+        self.assertEqual([task["id"] for task in tasks], [1, 3, 2])
+        self.assertEqual(tasks[-1]["kind"], "fix")
+        self.assertEqual(tasks[-1]["behind"], [1, 3])
+        words = tasks[-1]["brief"]
+        self.assertLess(words.index("b.txt (4)"), words.index("a.txt (1)"))
+        self.assertIn("Split by meaning, change no behaviour, and raise no limit.", words)
+
+
 class LandedTests(TaskCase):
     """What the run of landed work found is what main has now."""
 

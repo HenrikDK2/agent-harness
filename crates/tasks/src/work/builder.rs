@@ -280,8 +280,9 @@ pub fn daily(repo: &Repo, _args: &Args) -> Result<()> {
     if let Some(why) = seen {
         checks::repair_optimized(repo, &why)?;
     }
-    let problems = checks::problems(&text, &path);
-    let found = checks::firsts(&problems).take(20).collect::<Vec<_>>().join("\n");
+    let problems = checks::findings(&text, &path, config.style.as_ref());
+    let code = checks::check_status(code, &text, &problems);
+    let found = checks::firsts(&problems.problems).take(20).collect::<Vec<_>>().join("\n");
     repo.change(|book| {
         book["daily"] = repo::now().into();
         checks::note_daily(repo, book, &base, &path, &config, code, &text, &problems)?;
@@ -290,7 +291,7 @@ pub fn daily(repo: &Repo, _args: &Args) -> Result<()> {
                 TIMED_OUT => format!("does not finish within {} minutes", config.timeout_minutes),
                 _ => "fails".into(),
             };
-            let said = if found.is_empty() { copies::tail(&text, 12) } else { found };
+            let said = if found.is_empty() { copies::tail(&checks::without_style(&text, config.style.as_ref()), 12) } else { found };
             let text = format!("`{command}` {how} on {}. It says:\n{}\nAll of it: {}", repo.main, repo::short(&said, 2000), log.display());
             repo::fault_task(book, "daily", &text);
         }

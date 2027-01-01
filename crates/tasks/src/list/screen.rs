@@ -186,6 +186,12 @@ pub fn manage(repo: &Repo, args: &Args) -> Result<()> {
             .map(|task| format!("  {}: {}{}", task.text("id"), short(&task.text("question"), 200), crate::steps::choices(task)))
             .collect();
         let (mut steps, locked) = next_steps(repo, book, &known)?;
+        if repo.config().style.is_some() {
+            let count = crate::checks::style_count(&repo.known(book));
+            if count > 0 {
+                steps.push(format!("Style faults on {}: {count}.", repo.main));
+            }
+        }
         steps.extend(crate::refactor::steps(repo, book)?);
         steps.extend(stay_awake(repo, book));
         steps.extend(kept::step(book));

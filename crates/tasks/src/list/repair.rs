@@ -136,7 +136,7 @@ pub(crate) fn improve(repo: &Repo, book: &mut Value) -> Result<()> {
             }
         }
     }
-    let flows: Vec<&Value> = tasks(book).iter().filter(|task| task.get("fault").is_some_and(|fault| !fault.is_null() && fault != "daily")).collect();
+    let flows: Vec<&Value> = tasks(book).iter().filter(|task| !task.is("style_only") && task.get("fault").is_some_and(|fault| !fault.is_null() && fault != "daily")).collect();
     let unfinished: Vec<&str> = flows.iter().filter(|task| !finished(task)).map(|task| task.str("fault")).collect();
     let mut worst = None;
     for (name, text) in found {
