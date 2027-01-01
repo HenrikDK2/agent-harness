@@ -2715,7 +2715,7 @@ class TroubleTests(TaskCase):
         self.finish()
         self.verdict(1, "no", "no button")
         self.finish(1, "w2", "two\n")
-        self.assertIn("answer about this task again", self.verdict(1, "no", "ugly", code=1))
+        self.assertIn("Begin it with its number (1 to 1)", self.verdict(1, "no", "ugly", code=1))
         self.verdict(1, "no", "1 it loses the file")
         slot = self.begin(1, "w3", "--why", "other")
         self.write("a.txt", "three\n", slot)
@@ -2857,7 +2857,7 @@ class TroubleTests(TaskCase):
         self.finish()
         self.verdict(1, "no", "no capital")
         self.finish(1, "w2", "two\n")
-        self.assertIn("Begin each issue you still see with its number", self.task("judge", who="j"))
+        self.assertIn("(each with its number first)", self.task("judge", who="j"))
         said = self.task("judge", "1", "no", "still no capital", *CHECKED, who="j", code=1)
         self.assertLess(said.index("Begin it with its number"), said.index("agent task add"))
 
