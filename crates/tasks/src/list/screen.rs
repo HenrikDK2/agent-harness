@@ -220,6 +220,7 @@ pub fn manage(repo: &Repo, args: &Args) -> Result<()> {
             always,
             again,
             paused: book.text("paused"),
+            unjudged: book.text("unjudged"),
             finishing: book.is("finish").then(|| (book["finish"].text("words"), left(book))),
             unfinished: unfinished(book)?,
         }))
@@ -236,7 +237,7 @@ pub fn manage(repo: &Repo, args: &Args) -> Result<()> {
     for line in said {
         caller.say(line);
     }
-    let Some(Screen { away, mut steps, running, states, put, any, goal, always, again, paused, finishing, unfinished }) = screen else { return Ok(()) };
+    let Some(Screen { away, mut steps, running, states, put, any, goal, always, again, paused, unjudged, finishing, unfinished }) = screen else { return Ok(()) };
     caller.say(if again { HELP_AGAIN } else { HELP });
     if !again {
         caller.say(kept_rule(repo));
@@ -303,6 +304,9 @@ pub fn manage(repo: &Repo, args: &Args) -> Result<()> {
         };
         caller.say(format!("ONLY FINISHING: {words} ({left}). Nothing else starts until the user says: agent task resume"));
     }
+    if !unjudged.is_empty() {
+        caller.say(format!("NO JUDGES: {unjudged}. Start none. What passes the check counts."));
+    }
     if !put.is_empty() {
         caller.say(format!("The user was asked this already, so do not repeat it. All else goes on without the answer. When it comes: agent task tell ID \"ANSWER\"\n{}", put.join("\n")));
     }
@@ -346,6 +350,8 @@ struct Screen {
     always: String,
     again: bool,
     paused: String,
+    /// The user's words for `judges off`.
+    unjudged: String,
     /// The user's words for `pause --finish`, and the tasks still left of it.
     finishing: Option<(String, Vec<i64>)>,
     unfinished: Option<String>,

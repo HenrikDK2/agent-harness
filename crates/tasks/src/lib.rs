@@ -64,6 +64,8 @@ pub(crate) mod faults;
 pub(crate) mod start;
 #[path = "list/steps.rs"]
 pub(crate) mod steps;
+#[path = "list/unjudged.rs"]
+pub(crate) mod unjudged;
 #[path = "list/wishes.rs"]
 pub(crate) mod wishes;
 #[path = "list/wrap.rs"]

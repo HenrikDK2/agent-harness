@@ -196,7 +196,7 @@ fn too_dear(repo: &Repo, book: &Value, task: &Value) -> bool {
 /// The judge said no too often, or the strongest model gave up too: the task stops, until the user has said something or
 /// a missing part is there.
 pub fn locked(book: &Value, task: &Value) -> Result<bool> {
-    if task.is("finished") {
+    if task.is("finished") || crate::unjudged::off(book) {
         return Ok(false);
     }
     let mut latest = task.num("helped").max(task.num("another_method")).max(climb::progress(task));

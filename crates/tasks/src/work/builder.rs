@@ -55,7 +55,7 @@ pub fn hand_in(repo: &Repo, task: &mut Value, path: &Path, message: &str, left: 
     let mut more = json!({});
     // The program measures apart from the worker, who does not wait for it, and then the judge gets the numbers.
     // A worker on a machine of its own leaves it to the lead's machine.
-    let measure = look && crate::measure::due(task) && task.is("measures") && crate::wrap::away::here(&repo.read()?).is_none();
+    let measure = look && !crate::unjudged::off(&repo.read()?) && crate::measure::due(task) && task.is("measures") && crate::wrap::away::here(&repo.read()?).is_none();
     let state = if look && !measure { "judging" } else { "queued" };
     if look {
         // The judge first. It is built only once that one says yes.

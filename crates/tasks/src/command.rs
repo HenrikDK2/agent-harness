@@ -22,7 +22,7 @@ use std::sync::atomic::{AtomicI32, Ordering};
 
 use crate::repo::Repo;
 use crate::refactor;
-use crate::{add, builder, control, done, give_back, judge, kept, measure, open, own, problems, proof, real, repo, screen, setup, show, start, usage, wishes, wrap};
+use crate::{add, builder, control, done, give_back, judge, kept, measure, open, own, problems, proof, real, repo, screen, setup, show, start, unjudged, usage, wishes, wrap};
 
 pub const USAGE: &str = r#"agent task                                 what to do now. Always start here
 agent task add "WISH" ["WISH"...] --as KIND [--brief "MORE"] [--photo URL | --like PICTURE] [--proof "CMD"] [--before ID] [--steps] [--top] [--new] [--apart] [--name "SHORT"]   in the user's words; --like: only a picture that the user wants matched
@@ -33,6 +33,7 @@ agent task start ID [--why "NEW APPROACH"] get a task and your own copy of the c
 agent task proof ID ["CMD"]                show how it is now, before you change and as you go
 agent task done ID "WHAT CHANGED" [FILE...] [--others]   check it and put it on main; runs the proof once more
 agent task judge [ID yes|no "ISSUE"... --worst "WEAKEST THING IN THE PICTURE" --closer "WHAT IS BETTER" --checked "WHAT YOU LOOKED AT"]   --checked: pictures, or a change it cannot see you open. An answer, with yes: --fix "WRONG | RIGHT | SOURCE"
+agent task judges [off "USER'S WORDS" | on]  off: what is handed in and passes the check counts, unseen. Alone: the faults known of it
 agent task told [ID...] [--add all|1,2]    you told the user about it. --add: these finds of an answer become tasks
 agent task reported                        you told the user of the harness's problems
 agent task stuck ID "WHY" [--ended]        give up this try. Your work is kept. --ended: its worker is gone
@@ -417,6 +418,7 @@ const COMMANDS: &[Command] = &[
     Command("proof", proof::proof, &["id", "command?"], &["--here!"]),
     Command("done", done::done, &["id", "words?", "files*"], &["--others!"]),
     Command("judge", judge::judge, &["id?", "verdict?", "issues*"], &["--checked", "--worst", "--closer", "--left", "--fix"]),
+    Command("judges", unjudged::judges, &["verdict?", "words?"], &[]),
     Command("told", show::told, &["ids*"], &["--add"]),
     Command("stuck", give_back::stuck, &["id", "words"], &["--ended!"]),
     Command("ask", give_back::ask, &["id", "words"], &["--only"]),

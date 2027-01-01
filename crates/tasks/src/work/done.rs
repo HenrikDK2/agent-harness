@@ -440,7 +440,13 @@ fn wait_for_judge(repo: &Repo, key: i64, judge_first: bool) -> Result<bool> {
     let book = repo.read()?;
     let task = find(&book, key)?;
     let waits = crate::outline::waiting(&book, task);
-    if !waits.is_empty() {
+    if waits.is_empty() && crate::unjudged::off(&book) {
+        if !judge_first {
+            return Ok(false);
+        }
+        super::builder::start_builder(repo)?;
+        repo.caller.say(format!("Task {key} is handed in, and no judge looks: the user wants it so. Stop."));
+    } else if !waits.is_empty() {
         let waits: Vec<String> = waits.iter().map(i64::to_string).collect();
         repo.caller.say(format!("Task {key} is handed in and saved. It waits for the outline of task {} to be approved, and then goes on by itself. Stop.", waits.join(", ")));
     } else if task.is("measure_due") {

@@ -312,10 +312,12 @@ pub fn brief(repo: &Repo, book: &Value, task: &Value) -> Result<String> {
     let all = if staged { "Do all the user asked that belongs to this stage" } else { "Do all the user asked" };
     lines.push(format!("3. {all}, in depth, and nothing else.{how_far}"));
     // Where nobody looks, nothing is sent back.
-    if !staged && how.look != "none" {
+    if crate::unjudged::off(book) {
+        lines.push("   NO JUDGE looks, as the user wants it: one plain version that works, then `done`. No rounds of polish. Faults you know of go in your words, on a line `Left: ...`.".into());
+    } else if !staged && how.look != "none" {
         lines.push("   Before `done`, check every sentence above: one missing or not shown sends it all back.".into());
     }
-    let goes = if look_first(task) {
+    let goes = if look_first(task) && !crate::unjudged::off(book) {
         "hands it in; the judge looks before any build".to_string()
     } else if config.queue {
         format!("hands it in. A builder checks it and puts it on {}", repo.main)

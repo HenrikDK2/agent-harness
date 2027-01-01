@@ -319,6 +319,7 @@ impl<'c> Repo<'c> {
         let before = book.clone();
         crate::outline::settle(&mut book);
         let done = what(&mut book)?;
+        crate::unjudged::pass(&mut book)?;
         stopped()?;
         if book != before {
             self.save(&mut book)?;

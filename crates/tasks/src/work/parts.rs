@@ -17,6 +17,11 @@ fn said(message: &str, name: &str) -> String {
     found.join("; ")
 }
 
+/// What the worker says is still missing.
+pub(crate) fn left_over(message: &str) -> Option<String> {
+    Some(said(message, "Left:")).filter(|left| !nothing(left))
+}
+
 fn nothing(left: &str) -> bool {
     let left = left.to_lowercase();
     left.is_empty() || left.starts_with("nothing") || left.starts_with("none")
