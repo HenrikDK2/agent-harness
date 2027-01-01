@@ -820,6 +820,7 @@ fn note_main(known: &mut Value, code: Option<i32>, theirs: &Value, base: &str) {
 /// All of it, for whoever repairs main.
 fn list_main(repo: &Repo, known: &Value) -> Result<()> {
     let listed: Vec<String> = known["problems"].as_object().into_iter().flatten().flat_map(|(_, entry)| strings(&entry[2])).collect();
+    fs::create_dir_all(repo.home.join("logs"))?; // A repair can land before anything was checked.
     fs::write(repo.home.join(MAIN_PROBLEMS), listed.join("\n") + "\n")?;
     Ok(())
 }
