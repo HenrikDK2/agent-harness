@@ -417,6 +417,52 @@ exit 1
         self.assertEqual(self.runs(), ["b.txt c.txt"])
         self.assertIn("c.txt:1:bug", self.hand(3, 1, c="bug\n"))
 
+    def warning_seen(self, line="warning: c.txt:1: old"):
+        self.ran = self.repo.parent / "ran"
+        self.write("c.txt", "old\n")
+        self.write("tools/rules", "first\n")
+        self.write("tools/check.sh", f"""case $PWD in */base) echo main >> {self.ran} ;; esac
+if [ "$(cat b.txt)" = quiet ] && [ "$(cat a.txt)" != show ]; then exit 0; fi
+printf '%s\n' '{line}'
+if [ "$(cat a.txt)" = bug ]; then echo "error: a.txt:1: bug"; fi
+exit 1
+""")
+        self.write(".agent.toml", 'check = "sh tools/check.sh"\n')
+        self.git("add", ".")
+        self.git("commit", "-qm", "a check with an old problem")
+        self.task("add", "Find the old problem", "Repair the check", "Change again")
+        self.hand(1, 1, a="bug\n")
+        self.assertIn(line, [printed for entry in self.known()["problems"].values() for printed in entry[2]])
+
+    def test_a_warning_survives_a_change_beside_the_check(self):
+        self.warning_seen()
+        self.write("tools/rules", "second\n")
+        self.git("commit", "-qam", "changed the rules")
+        self.hand(2, a="show\n")
+        self.assertEqual(self.runs(), ["main"])
+
+    def test_a_warning_survives_a_repair_in_another_file(self):
+        self.warning_seen()
+        self.book(lambda book: book["tasks"][1].update(fault="main fails"))
+        self.hand(2, b="quiet\n")
+        self.assertIn("warning: c.txt", " ".join(self.known().get("problems", {})))
+        self.hand(3, a="show\n")
+        self.assertEqual(self.runs(), ["main"])
+
+    def test_a_warning_in_a_repaired_file_is_new_when_it_comes_back(self):
+        self.warning_seen()
+        self.book(lambda book: book["tasks"][1].update(fault="main fails"))
+        self.hand(2, b="quiet\n", c="repaired\n")
+        self.assertNotIn("warning: c.txt", " ".join(self.known().get("problems", {})))
+        self.assertIn("warning: c.txt", self.hand(3, 1, a="show\n"))
+
+    def test_a_repaired_test_is_new_when_it_fails_again(self):
+        self.warning_seen("FAIL test_c")
+        self.book(lambda book: book["tasks"][1].update(fault="main fails"))
+        self.hand(2, b="quiet\n")
+        self.assertNotIn("FAIL test_c", self.known().get("problems", {}))
+        self.assertIn("FAIL test_c", self.hand(3, 1, a="show\n"))
+
     def forgotten(self, first):
         """The first work passes, and what its run found is not kept: the next one asks main."""
         self.measured(first)

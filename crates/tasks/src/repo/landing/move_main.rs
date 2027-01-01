@@ -210,8 +210,8 @@ pub fn finish(repo: &Repo, was: &Value, path: &Path, message: &str, shown: &Valu
         }
         let head = if head.is_empty() { git(caller, &["rev-parse", "HEAD"], path)? } else { head.to_string() };
         release(repo, &mut task)?;
-        main_is_checked(repo, book, repairing(book, &task))?;
         let changed: Vec<String> = files.iter().cloned().collect();
+        main_is_checked(repo, book, repairing(book, &task), &changed)?;
         let changes_checks: BTreeSet<String> = checking_files(repo, &changed)?.into_iter().collect();
         let seen = task.is("passed") || flow(&task).look == "none" && !commits.is_empty() && changes_checks.is_empty();
         task["state"] = if dropped { "dropped" } else if seen { "accepted" } else { "judging" }.into();

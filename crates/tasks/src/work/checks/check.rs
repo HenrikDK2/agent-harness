@@ -37,6 +37,53 @@ enum Baseline {
     Changed,
 }
 
+/// Warnings that still name the same files, even when the check has changed.
+struct Warnings<'a> {
+    repo: &'a Repo<'a>,
+    base: &'a str,
+    work: &'a [String],
+    tracked: Option<FileNames>,
+    changed: BTreeMap<String, Option<FileNames>>,
+}
+
+impl<'a> Warnings<'a> {
+    fn new(repo: &'a Repo, base: &'a str, work: &'a [String]) -> Self {
+        Self { repo, base, work, tracked: None, changed: BTreeMap::new() }
+    }
+
+    fn keeps(&mut self, entry: &Value, at: &str) -> Result<bool> {
+        let printed = strings(&entry[2]);
+        if printed.is_empty() || entry[0].as_u64().is_none_or(|times| times > printed.len() as u64)
+            || printed.iter().any(|line| !WARNING.is_match(line) || DIED.is_match(line) || PASSED_ON.is_match(line))
+        {
+            return Ok(false);
+        }
+        let repo = self.repo;
+        if !self.changed.contains_key(at) {
+            let mut changed = None;
+            if copies::within(repo.caller, at, self.base, &repo.home)? {
+                if self.tracked.is_none() {
+                    self.tracked = Some(FileNames::new(repo::names(repo.caller, &["ls-tree", "-r", "--name-only", self.base], &repo.home)?));
+                }
+                let mut files = repo::names(repo.caller, &["diff", "--name-only", at, self.base], &repo.home)?;
+                files.extend_from_slice(self.work);
+                files.retain(|file| self.tracked.as_ref().is_some_and(|tracked| tracked.contains(file)));
+                changed = Some(FileNames::new(files));
+            }
+            self.changed.insert(at.into(), changed);
+        }
+        let (Some(tracked), Some(changed)) = (&self.tracked, &self.changed[at]) else { return Ok(false) };
+        let slots = format!("{}/", repo.slots.display());
+        Ok(printed.iter().all(|line| {
+            // The warning may have been printed in a different copy.
+            let mut parts = line.split(&slots);
+            let line = parts.next().unwrap_or("").to_string()
+                + &parts.map(|part| part.find('/').map_or(part, |at| &part[at..])).collect::<String>();
+            tracked.names(&line, tracked) && !changed.names(&line, tracked)
+        }))
+    }
+}
+
 /// Whether these files and the check are still the same.
 fn still_holds(repo: &Repo, at: &str, files: &[String], base: &str) -> Result<Baseline> {
     let caller = repo.caller;
@@ -55,15 +102,15 @@ fn still_holds(repo: &Repo, at: &str, files: &[String], base: &str) -> Result<Ba
     Ok(if settings_only { Baseline::Exact } else { Baseline::Older })
 }
 
-fn known_problems(repo: &Repo, book: &Value, files: &[String], base: &str) -> Result<Value> {
+fn known_problems(repo: &Repo, book: &Value, warnings: &mut Warnings) -> Result<Value> {
     let mut fits = BTreeMap::new();
     let mut known = Map::new();
     for (key, entry) in repo.known(book)["problems"].as_object().into_iter().flatten() {
         let at = entry[3].as_str().unwrap_or("");
         if !fits.contains_key(at) {
-            fits.insert(at.to_string(), still_holds(repo, at, files, base)?);
+            fits.insert(at.to_string(), still_holds(repo, at, warnings.work, warnings.base)?);
         }
-        if fits[at] != Baseline::Changed {
+        if fits[at] != Baseline::Changed || warnings.keeps(entry, at)? {
             known.insert(key.clone(), json!([entry[0], entry[1], entry[2]]));
         }
     }
@@ -80,13 +127,13 @@ struct Measured {
     exact: bool,
 }
 
-fn measured(repo: &Repo, files: &[String], base: &str) -> Result<Option<Measured>> {
+fn measured(repo: &Repo, warnings: &mut Warnings) -> Result<Option<Measured>> {
     let book = repo.read()?;
-    let mut all = Measured { theirs: known_problems(repo, &book, files, base)?, ..Default::default() };
+    let mut all = Measured { theirs: known_problems(repo, &book, warnings)?, ..Default::default() };
     let mut any = false;
     for run in repo.known(&book)["ran"].as_array().into_iter().flatten() {
         let at = run[0].as_str().unwrap_or("");
-        let age = still_holds(repo, at, files, base)?;
+        let age = still_holds(repo, at, warnings.work, warnings.base)?;
         if age == Baseline::Changed {
             continue;
         }
@@ -278,9 +325,10 @@ pub fn check(repo: &Repo, task: &Value, files: &[String], cwd: &Path, base: &str
     let named = names_one(&ours);
     let crashed = code < 0 || (128 < code && code < 160); // Stopped by a signal, so the rest of the check did not run.
 
-    let all_known = || -> Result<bool> {
+    let mut warnings = Warnings::new(repo, base, files);
+    let all_known = |warnings: &mut Warnings| -> Result<bool> {
         let book = repo.read()?;
-        let known = known_problems(repo, &book, files, base)?;
+        let known = known_problems(repo, &book, warnings)?;
         if !named || crashed || code == TIMED_OUT || CANNOT_RUN.contains(&code) || !added(&ours, &known).is_empty() {
             return Ok(false);
         }
@@ -309,13 +357,13 @@ pub fn check(repo: &Repo, task: &Value, files: &[String], cwd: &Path, base: &str
         return Ok(None);
     }
 
-    if all_known()? {
+    if all_known(&mut warnings)? {
         remember()?;
         return Ok(None);
     }
     // Is it ours, or was main already like this?
     let held = repo.lock("base", "", Some(task))?;
-    if all_known()? {
+    if all_known(&mut warnings)? {
         remember()?;
         return Ok(None); // Another worker found out meanwhile.
     }
@@ -374,7 +422,7 @@ pub fn check(repo: &Repo, task: &Value, files: &[String], cwd: &Path, base: &str
     // A repair may have to change the check itself, and then main's earlier runs say nothing of it. One that did not is
     // held against them like any work: they count only where neither its files nor the check changed since.
     let same_check = config.check == repo.config().check && (!repair || checking_files(repo, files)?.is_empty());
-    let earlier = if same_check && named && !crashed && code != TIMED_OUT && !CANNOT_RUN.contains(&code) { measured(repo, files, base)? } else { None };
+    let earlier = if same_check && named && !crashed && code != TIMED_OUT && !CANNOT_RUN.contains(&code) { measured(repo, &mut warnings)? } else { None };
     let mut told = None;
     if let Some(before) = earlier {
         let whole = !config.check.contains("{files}");
@@ -710,7 +758,7 @@ pub fn note_daily(repo: &Repo, book: &Value, base: &str, cwd: &Path, config: &Co
 
 /// Work landed, with the list locked. Where main is now file for file what a passing run checked, what that run found is
 /// what main has, and no run of main has to say it again. It found nothing that main was not known to have before.
-pub fn main_is_checked(repo: &Repo, book: &Value, repair: bool) -> Result<()> {
+pub fn main_is_checked(repo: &Repo, book: &Value, repair: bool, files: &[String]) -> Result<()> {
     let mut known = repo.known(book);
     let main = repo::git(repo.caller, &["rev-parse", &repo.main], &repo.home)?;
     let tree = repo::git(repo.caller, &["rev-parse", &format!("{main}^{{tree}}")], &repo.home)?;
@@ -722,7 +770,14 @@ pub fn main_is_checked(repo: &Repo, book: &Value, repair: bool) -> Result<()> {
         return Ok(());
     }
     if repair {
-        known = json!({}); // What it repaired must not pass as an old problem when it comes back.
+        let mut warnings = Warnings::new(repo, &main, files);
+        let mut kept = Map::new();
+        for (key, entry) in known["problems"].as_object().into_iter().flatten() {
+            if warnings.keeps(entry, entry[3].as_str().unwrap_or(""))? {
+                kept.insert(key.clone(), entry.clone());
+            }
+        }
+        known = if kept.is_empty() { json!({}) } else { json!({"problems": kept}) };
     }
     if let Some(checked) = checked {
         let code = checked["code"].as_i64().unwrap_or(0) as i32;
@@ -732,9 +787,12 @@ pub fn main_is_checked(repo: &Repo, book: &Value, repair: bool) -> Result<()> {
         if code != 0 {
             note_main(&mut known, code, &checked["found"], &main);
         }
-        if code != 0 || repair {
+        if code != 0 && !repair {
             list_main(repo, &known)?;
         }
+    }
+    if repair {
+        list_main(repo, &known)?;
     }
     repo.note_known(&known)
 }
