@@ -212,11 +212,43 @@ pub fn problems(text: &str, cwd: &Path) -> Value {
 /// from a folder further in. The end of another file's longer path is not enough: every package has its own `lib.rs`.
 pub fn names_any(line: &str, files: &[String], cwd: &Path) -> bool {
     let line = line.replace(&*cwd.to_string_lossy(), "");
-    let found = line.split(|c: char| !(c.is_alphanumeric() || "/._-+@".contains(c))).any(|word| {
+    let found = line.split(|c: char| !in_name(c)).any(|word| {
         let word = word.trim_start_matches("./").trim_start_matches('/').trim_end_matches('.');
-        !word.is_empty() && files.iter().any(|file| file.strip_suffix(word).is_some_and(|before| before.is_empty() || before.ends_with('/')))
+        let start = word.as_ptr() as usize - line.as_ptr() as usize;
+        !word.is_empty() && files.iter().any(|file| file.strip_suffix(word).is_some_and(|before| before.is_empty() || before.ends_with('/'))) && !in_longer(&line, start, start + word.len(), cwd)
     });
-    found
+    found || files.iter().any(|file| names_odd(&line, file, cwd))
+}
+
+fn in_name(c: char) -> bool {
+    c.is_alphanumeric() || "/._-+@".contains(c)
+}
+
+/// The same for a file with a space or another such sign in its name, which no split into words finds.
+fn names_odd(line: &str, file: &str, cwd: &Path) -> bool {
+    let ends = std::iter::once(0).chain(file.match_indices('/').map(|(at, _)| at + 1)).map(|at| &file[at..]);
+    ends.take_while(|end| !end.chars().all(in_name)).any(|end| {
+        line.match_indices(end).any(|(start, _)| {
+            let stop = start + end.len();
+            let before = &line[line[..start].rfind(|c| !in_name(c)).map_or(0, |at| at + line[at..].chars().next().map_or(1, char::len_utf8))..start];
+            let after = line[stop..].trim_start_matches('.').chars().next().filter(|_| !line[stop..].starts_with(". "));
+            matches!(before, "" | "/" | "./") && !after.is_some_and(in_name) && !in_longer(line, start, stop, cwd)
+        })
+    })
+}
+
+/// Whether this name is only a part of another file's, one with spaces: `spaces.txt` in `notes with spaces.txt`.
+fn in_longer(line: &str, start: usize, stop: usize, cwd: &Path) -> bool {
+    const WORDS: usize = 8;
+    let space = |c: char| c == ' ';
+    let starts: Vec<usize> = std::iter::once(start).chain(line[..start].rmatch_indices(space).map(|(at, _)| at + 1).take(WORDS)).chain(line[..start].rfind(|c| matches!(c, '"' | '\'' | '`')).map(|at| at + 1)).collect();
+    let stops: Vec<usize> = std::iter::once(stop).chain(line[stop..].match_indices(|c| matches!(c, ' ' | ':' | '"' | '\'' | '`' | ',' | ')')).map(|(at, _)| stop + at).take(WORDS)).chain([line.len()]).collect();
+    starts.iter().any(|&from| {
+        stops.iter().any(|&to| {
+            let name = line[from..to].trim_start_matches("./").trim_start_matches('/');
+            name.len() > stop - start && name.contains(space) && name.trim() == name && cwd.join(name).is_file()
+        })
+    })
 }
 
 /// The problems of one run that another of the same work has too, as often as both do.
