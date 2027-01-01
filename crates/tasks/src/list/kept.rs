@@ -1,6 +1,6 @@
 //! What a task keeps outside git, in `agent-harness/<Project>/ID` and in `left-out/ID`. When the task is closed or
 //! dropped, its folders go by themselves if every file in them is also in the project or in main's history. What is
-//! nowhere else stays, and the user is asked about it once. What someone made there by hand is only listed.
+//! nowhere else stays, and the manager decides about it once, without the user. What someone made there by hand stays.
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, Metadata};
@@ -283,26 +283,19 @@ fn size(bytes: u64) -> String {
     }
 }
 
-/// The step that asks the user, all together and only once.
+/// The step with what the manager decides, all together and only once.
 pub fn step(book: &mut Value) -> Option<String> {
     let keeping = book.get_mut("keeping")?.as_object_mut()?;
     let mut lines = Vec::new();
-    let mut tasks_too = false;
     for (path, about) in keeping.iter_mut() {
-        if about.is("asked") {
+        if about.is("asked") || about.is("hand") {
             continue;
         }
         about["asked"] = true.into();
         let (files, more) = (about.int("files"), if about.is("more") { "or more, " } else { "" });
-        let whose = if about.is("hand") {
-            "made by hand, only listed".to_string()
-        } else {
-            tasks_too = true;
-            format!("task {}", about.int("task"))
-        };
         let names = about.strs("names").join(", ");
         let names = if names.is_empty() { names } else { format!(": {names}") };
-        lines.push(format!("     {whose}: {path} ({files} files, {more}{}{names})", size(about.num("bytes") as u64)));
+        lines.push(format!("     task {}: {path} ({files} files, {more}{}{names})", about.int("task"), size(about.num("bytes") as u64)));
     }
     if lines.is_empty() {
         return None;
@@ -312,11 +305,13 @@ pub fn step(book: &mut Value) -> Option<String> {
         lines.truncate(20);
         lines.push(format!("     and {over} more"));
     }
-    let delete = if tasks_too { "\n   Only if they say to delete what a task left: agent task drop ID \"THEIR WORDS\" --kept" } else { "" };
-    Some(format!("Ask the user, this once: these files may be nowhere else, so they stay until the user decides.\n{}{delete}", lines.join("\n")))
+    Some(format!(
+        "Closed tasks left these files. Decide yourself, now, and never ask the user. Keep what the user gave or chose, and what open work or a later comparison still needs: do nothing. All else, such as logs, old proofs and timings: agent task drop ID \"WHY\" --kept\n{}",
+        lines.join("\n")
+    ))
 }
 
-/// `agent task drop ID "WORDS" --kept`: the user said that what this closed task left may go.
+/// `agent task drop ID "WHY" --kept`: the manager decided that what this closed task left may go.
 pub fn delete(repo: &Repo, key: &str) -> Result<()> {
     let project = folder(repo);
     let said = repo.change(|book| {

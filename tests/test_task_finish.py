@@ -142,23 +142,23 @@ class Kept(TaskCase):
         self.task("sweep")
         self.assertEqual(list(self.kept.glob("[0-9]*")), [])
 
-    def test_the_user_is_asked_once_about_all_of_it_and_hand_made_folders_are_only_listed(self):
+    def test_the_manager_decides_once_about_all_of_it_and_hand_made_folders_just_stay(self):
         self.closed({"one.txt": "first only"})
         self.closed({"two.txt": "second only"}, 2)
         self.write("models-backup/model.bin", "by hand", self.kept)
         self.task(who="lead")  # The screen starts the look by itself.
         self.until(lambda: "keeping" in self.book() and len(self.book()["keeping"]) == 3)
         said = self.task(who="lead")
-        self.assertIn("this once", said)
-        for part in ("task 1: ", "task 2: ", "made by hand, only listed: ", "one.txt", "--kept"):
+        for part in ("Decide yourself, now, and never ask the user", "task 1: ", "task 2: ", "one.txt", "--kept"):
             self.assertIn(part, said)
-        self.assertNotIn("this once", self.task(who="lead"))
+        self.assertNotIn("models-backup", said)
+        self.assertNotIn("Decide yourself, now", self.task(who="lead"))
         self.task("sweep")
-        self.assertNotIn("this once", self.task(who="lead"))
+        self.assertNotIn("Decide yourself, now", self.task(who="lead"))
         self.assertTrue((self.kept / "1/one.txt").exists())
         self.assertTrue((self.kept / "models-backup/model.bin").exists())
 
-    def test_the_users_yes_deletes_one_closed_tasks_files_and_nothing_else(self):
+    def test_the_managers_choice_deletes_one_closed_tasks_files_and_nothing_else(self):
         self.closed({"one.txt": "first only"})
         self.task("add", "Mend the axe", "--as", "small")
         self.write("2/two.txt", "open", self.kept)
