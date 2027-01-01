@@ -22,7 +22,7 @@ pattern!(SCRIPTED, r"\b(make|just|npm|pnpm|yarn|bun)\b");
 pattern!(WARNING, "(?i)warning");
 // A tool that was killed, or ended with a number that no program gives for a problem it found. A crash of the code under test
 // (abort, segfault) is not among them.
-pattern!(DIED, r"signal: (?:9|15)\b|\bexit(?:ed with)? (?:status|code):? (?:137|143|19[3-9]|2[0-4]\d|25[0-5])\b");
+pattern!(pub(super) DIED, r"signal: (?:9|15)\b|\bexit(?:ed with)? (?:status|code):? (?:137|143|19[3-9]|2[0-4]\d|25[0-5])\b");
 // What is printed beside such a death: it says only what could not be done.
 pattern!(WITH_IT, r"^(?:error: )?could not compile `[^`]*`(?: \([^)]*\))?$|^\s*Caused by:|^error: command `.*` exited with code \d+$");
 // A line is about a place in the code when it begins with the file, as compilers and linters write, or gives a line in it.
@@ -218,9 +218,10 @@ pub fn checking_files(repo: &Repo, files: &[String]) -> Result<Vec<String>> {
 
 /// Whether work is checked in another way since. Other settings, such as the number of workers, change no result.
 pub fn rules_changed(repo: &Repo, old: &str, new: &str, files: &[String]) -> Result<bool> {
-    let check = |at: &str| -> Result<Option<Value>> {
+    let check = |at: &str| -> Result<[Option<Value>; 2]> {
         let shown = repo::git_fine(repo.caller, &["show", &format!("{at}:{CONFIG}")], &repo.home)?;
-        Ok(repo::parse_config(&String::from_utf8_lossy(&shown.stdout))?.get("check").cloned())
+        let config = repo::parse_config(&String::from_utf8_lossy(&shown.stdout))?;
+        Ok(["check", "style"].map(|key| config.get(key).cloned()))
     };
     for name in checking_files(repo, files)? {
         if name != CONFIG || check(old)? != check(new)? {
@@ -271,6 +272,10 @@ fn check_command(repo: &Repo, task: &Value, config: &Config, files: &[String], c
             None
         };
         let (one, said, seconds) = run(repo.caller, &command.replace("{files}", &group.join(" ")), cwd, minutes, &log, task.id(), Some(&mut look))?;
+        let one = match config.style.as_ref().filter(|_| one != 0) {
+            Some(style) => check_status(one, &said, &findings(&said, cwd, Some(style))),
+            None => one,
+        };
         code = if code != 0 { code } else { one };
         text.push_str(&said);
         took += seconds;
@@ -282,6 +287,16 @@ fn check_command(repo: &Repo, task: &Value, config: &Config, files: &[String], c
         repair_optimized(repo, &why)?;
     }
     Ok((code, text, took))
+}
+
+pub fn check_status(code: i32, text: &str, found: &Findings) -> i32 {
+    if (1..=128).contains(&code) && code != TIMED_OUT && !CANNOT_RUN.contains(&code) && !found.style.is_empty()
+        && found.problems.as_object().is_some_and(Map::is_empty) && !cannot_start(text)
+    {
+        0
+    } else {
+        code
+    }
 }
 
 fn again_words(config: &Config, new: &[String], cwd: &Path) -> Option<Vec<String>> {
@@ -349,7 +364,9 @@ pub fn check(repo: &Repo, task: &Value, files: &[String], cwd: &Path, base: &str
         Ok((code, text))
     };
     let (code, text) = run_ours()?;
-    let ours = if code == 0 { json!({}) } else { problems(&text, cwd) };
+    let read = |text: &str, path: &Path| findings(text, path, config.style.as_ref());
+    let found = if code != 0 || config.style.is_some() { read(&text, cwd) } else { Findings::default() };
+    let ours = if code == 0 { json!({}) } else { found.problems };
     let nothing_new = format!("{} already fails its own check. This adds no new problem, but the check did not show that it works.", repo.main);
     let differs = |other: Option<i64>| match other {
         Some(other) if other != code as i64 => format!(" It ended with exit {code} here and {other} on {}: did it stop early?", repo.main),
@@ -382,6 +399,10 @@ pub fn check(repo: &Repo, task: &Value, files: &[String], cwd: &Path, base: &str
         repo.change(|book| {
             let mut known = repo.known(book);
             known["checked"] = json!({"tree": tree, "check": config.check, "code": code, "files": files, "found": ours});
+            if let Some(style) = &config.style {
+                known["checked"]["style"] = json!(found.style);
+                known["checked"]["style_rule"] = style.as_str().into();
+            }
             repo.note_known(&known)
         })
     };
@@ -433,12 +454,12 @@ pub fn check(repo: &Repo, task: &Value, files: &[String], cwd: &Path, base: &str
 
     let of_main = || -> Result<(i32, String, Value, Vec<String>)> {
         let (mut code_main, mut text_main, mut covered) = on_main(files, files)?;
-        let blamed = if code_main != 0 && code_main != TIMED_OUT { added(&ours, &problems(&text_main, &clean)) } else { Vec::new() };
+        let blamed = if code_main != 0 && code_main != TIMED_OUT { added(&ours, &read(&text_main, &clean).problems) } else { Vec::new() };
         if !blamed.is_empty() && blamed.iter().all(|line| WARNING.is_match(line) && !files.iter().any(|name| line.contains(base_name(name)))) {
             // Only warnings elsewhere: maybe this copy built what was built there before.
             (code_main, text_main, covered) = on_main(files, &repo::names(caller, &["ls-files"], &clean)?)?;
         }
-        let theirs = problems(&text_main, &clean);
+        let theirs = read(&text_main, &clean).problems;
         Ok((code_main, text_main, theirs, covered))
     };
     // Main's run is a measure only as far as it got. It may have broken off where this work would be blamed for a
@@ -477,9 +498,9 @@ pub fn check(repo: &Repo, task: &Value, files: &[String], cwd: &Path, base: &str
                 if let Some(Answers { failed, passed }) = answer {
                     let replies = failed.iter().chain(&passed).map(String::as_str).collect::<Vec<_>>().join("\n");
                     let mut both = theirs.clone();
-                    merge(&mut both, &problems(&replies, &clean));
+                    merge(&mut both, &read(&replies, &clean).problems);
                     if added(&ours, &both).iter().all(|line| PASSED_ON.is_match(line)) {
-                        let failed = problems(&failed.join("\n"), &clean);
+                        let failed = read(&failed.join("\n"), &clean).problems;
                         if let Some(first) = firsts(&failed).next().filter(|_| same_check) {
                             main_fails(repo, base, None, &failed, first)?;
                         }
@@ -528,7 +549,7 @@ pub fn check(repo: &Repo, task: &Value, files: &[String], cwd: &Path, base: &str
         let (mut code_main, mut text_main, mut theirs) = (before.code, String::new(), before.theirs);
         if !asked.is_empty() {
             let (code, text, covered) = on_main(&asked, &asked)?;
-            let own = problems(&text, &clean);
+            let own = read(&text, &clean).problems;
             merge(&mut theirs, &own);
             code_main = if code != 0 { code } else { code_main };
             text_main = text;
@@ -566,6 +587,12 @@ pub fn check(repo: &Repo, task: &Value, files: &[String], cwd: &Path, base: &str
             let mut known = repo.known(book);
             let main = repo::git(caller, &["rev-parse", &repo.main], &repo.home)?;
             note_run(&mut known, base, code, &covered, &own, &main);
+            if main == base && config.style.is_some() && (0..=128).contains(&code) && !cannot_start(&text_main)
+                && !lines(&text_main).any(|line| DIED.is_match(line))
+            {
+                note_style(&mut known, &json!(read(&text_main, &clean).style), config.check.contains("{files}").then_some(&covered));
+                list_main(repo, &known)?;
+            }
             repo.note_known(&known)
         })?;
     }
@@ -640,7 +667,7 @@ pub fn check(repo: &Repo, task: &Value, files: &[String], cwd: &Path, base: &str
     }
     if needs_second && !checked_again {
         let (again, said) = run_ours()?;
-        let second = problems(&said, cwd);
+        let second = read(&said, cwd).problems;
         let both = added(&shared(&ours, &second), &theirs);
         // It ended as main does, got through all that main has too, and has nothing of its own.
         let as_main = again == code_main
@@ -687,7 +714,7 @@ pub fn check(repo: &Repo, task: &Value, files: &[String], cwd: &Path, base: &str
     let telling: &[String] = if new.iter().all(|line| PASSED_ON.is_match(line)) { &[] } else { &new };
     let mut shown = telling.iter().take(20).map(|line| format!("  {}", line.chars().take(220).collect::<String>())).collect::<Vec<_>>().join("\n");
     if shown.is_empty() {
-        shown = copies::tail(&text, 12);
+        shown = copies::tail(&without_style(&text, config.style.as_ref()), 12);
     }
     let everything = format!("\nEverything: {}{put_back}{}", repo.home.join("logs").join(&log).display(), tell_made(repo, task)?);
     // A file that nobody changed, named in passing, as by the command of a tool that died, says nothing about whose fault it is.
@@ -761,7 +788,8 @@ pub fn quick(repo: &Repo, task: &Value, files: &[String], cwd: &Path) -> Result<
     }
     let Some((_, text)) = found.filter(|(code, _)| *code != 0) else { return Ok((Vec::new(), fixed)) };
     let in_a_file = |line: &String| !PASSED_ON.is_match(line) && !DIED.is_match(line) && names_any(line, files, cwd);
-    let ours = problems(&text, cwd);
+    let read = |text: &str, path: &Path| findings(text, path, config.style.as_ref()).problems;
+    let ours = read(&text, cwd);
     if !added(&ours, &json!({})).iter().any(in_a_file) {
         return Ok((Vec::new(), fixed));
     }
@@ -772,7 +800,7 @@ pub fn quick(repo: &Repo, task: &Value, files: &[String], cwd: &Path) -> Result<
     let there: Vec<String> = files.iter().filter(|name| clean.join(name).symlink_metadata().is_ok()).cloned().collect();
     let theirs = match there.is_empty() {
         true => json!({}),
-        false => short(&there, &clean, "quick-main.log")?.filter(|(code, _)| *code != 0).map_or_else(|| json!({}), |(_, text)| problems(&text, &clean)),
+        false => short(&there, &clean, "quick-main.log")?.filter(|(code, _)| *code != 0).map_or_else(|| json!({}), |(_, text)| read(&text, &clean)),
     };
     Ok((added(&ours, &theirs).into_iter().filter(in_a_file).collect(), fixed))
 }
@@ -819,33 +847,150 @@ fn note_main(known: &mut Value, code: Option<i32>, theirs: &Value, base: &str) {
 
 /// All of it, for whoever repairs main.
 fn list_main(repo: &Repo, known: &Value) -> Result<()> {
-    let listed: Vec<String> = known["problems"].as_object().into_iter().flatten().flat_map(|(_, entry)| strings(&entry[2])).collect();
+    let mut listed: Vec<String> = known["problems"].as_object().into_iter().flatten().flat_map(|(_, entry)| strings(&entry[2])).collect();
+    let style = main_style(known);
+    if !style.is_empty() {
+        listed.push(format!("Style faults: {}", style.values().sum::<u64>()));
+        listed.extend(style.into_keys().map(String::from));
+    }
     fs::create_dir_all(repo.home.join("logs"))?; // A repair can land before anything was checked.
     fs::write(repo.home.join(MAIN_PROBLEMS), listed.join("\n") + "\n")?;
     Ok(())
 }
 
+fn main_style(known: &Value) -> BTreeMap<&str, u64> {
+    let mut style = BTreeMap::new();
+    for (line, count) in [&known["style"], &known["daily_style"]].into_iter().filter_map(Value::as_object).flatten() {
+        let held = style.entry(line.as_str()).or_insert(0_u64);
+        *held = (*held).max(count.as_u64().unwrap_or(1));
+    }
+    style
+}
+
+pub fn style_count(known: &Value) -> u64 {
+    main_style(known).values().sum()
+}
+
+fn note_style(known: &mut Value, style: &Value, files: Option<&[String]>) {
+    let mut all = Map::new();
+    if let Some(files) = files {
+        if let Some(old) = known["style"].as_object() {
+            let named = FileNames::new(files.to_vec());
+            all.extend(old.iter().filter(|(line, _)| !named.names(line, &named)).map(|(line, count)| (line.clone(), count.clone())));
+        }
+    }
+    all.extend(style.as_object().into_iter().flatten().map(|(line, count)| (line.clone(), count.clone())));
+    known["style"] = all.into();
+}
+
+/// The first book read with a style rule may still call every finding a fault of main.
+pub fn use_style(repo: &Repo, book: &mut Value, mut known: Value, style: &Regex) -> Result<()> {
+    if known["style_rule"].as_str() == Some(style.as_str()) {
+        return Ok(());
+    }
+    let styled = separate(&mut known["problems"], style);
+    let only_style = !styled.is_empty() && firsts(&known["problems"]).next().is_none();
+    if let Some(runs) = known["ran"].as_array_mut() {
+        for run in runs {
+            let styled = separate(&mut run[3], style);
+            if !styled.is_empty() && firsts(&run[3]).next().is_none()
+                && run[1].as_i64().is_some_and(|code| (1..=125).contains(&code) && code != i64::from(TIMED_OUT))
+            {
+                run[1] = 0.into();
+            }
+        }
+    }
+    book.list_mut("events").retain(|event| event.str("kind") != "main fails" || !is_style(style, event.str("text")));
+    let mut retired = HashSet::new();
+    for task in book.list_mut("tasks").iter_mut().filter(|task| task.str("fault") == "main fails" && matches!(task.str("state"), "open" | "asking")) {
+        let words = task.strs("words");
+        let named = words.iter().flat_map(|words| words.lines()).filter_map(|line| line.trim().strip_prefix("First: ").or_else(|| line.split_once(". First: ").map(|(_, first)| first)));
+        let named: Vec<_> = named.collect();
+        if !named.is_empty() && named.iter().all(|line| is_style(style, line))
+            || only_style && words.iter().any(|words| words.contains("All of them:"))
+        {
+            retired.insert(task.id());
+            task["state"] = "dropped".into();
+            task["style_only"] = true.into();
+            repo::closed(task);
+        }
+    }
+    if !retired.is_empty() {
+        for task in book.list_mut("tasks") {
+            task.list_mut("needs").retain(|need| !retired.contains(&need.as_i64().unwrap_or_default()));
+        }
+    }
+    if only_style {
+        known["code"] = 0.into();
+    }
+    if !styled.is_empty() {
+        let mut all = known["style"].as_object().cloned().unwrap_or_default();
+        all.extend(styled.into_iter().map(|(line, count)| (line, count.into())));
+        known["style"] = all.into();
+        list_main(repo, &known)?;
+    }
+    known["style_rule"] = style.as_str().into();
+    repo.note_known(&known)
+}
+
 /// A daily run speaks for the landing check only when it runs the same command.
-pub fn note_daily(repo: &Repo, book: &Value, base: &str, cwd: &Path, config: &Config, code: i32, text: &str, found: &Value) -> Result<()> {
-    if config.check.is_empty() || code < 0 || code > 128 || code == TIMED_OUT || CANNOT_RUN.contains(&code)
+pub fn note_daily(repo: &Repo, book: &mut Value, base: &str, cwd: &Path, config: &Config, code: i32, text: &str, found: &Findings) -> Result<()> {
+    let mut known = repo.known(book);
+    if !(0..=128).contains(&code) || code == TIMED_OUT || CANNOT_RUN.contains(&code)
         || cannot_start(text) || lines(text).any(|line| DIED.is_match(line))
-        || code != 0 && !firsts(found).any(|line| !PASSED_ON.is_match(line))
     {
+        return Ok(());
+    }
+    let names_problem = code == 0 || firsts(&found.problems).any(|line| !PASSED_ON.is_match(line));
+    if config.style.is_none() && (config.check.is_empty() || !names_problem) {
         return Ok(());
     }
     let files = if config.check.contains("{files}") { repo::names(repo.caller, &["ls-files"], cwd)? } else { Vec::new() };
     let words = files.iter().map(|name| repo::quote(name)).collect::<Vec<_>>().join(" ");
-    if words.len() >= 90_000 || config.check.replace("{files}", &words) != config.daily
-        || repo::git(repo.caller, &["rev-parse", &repo.main], cwd)? != base
-        || repo::git(repo.caller, &["rev-parse", "HEAD"], cwd)? != base
-        || !rewritten(repo.caller, cwd, &BTreeSet::new())?.is_empty()
+    let same = words.len() < 90_000 && config.check.replace("{files}", &words) == config.daily;
+    if (!same && config.style.is_none()) || repo::git(repo.caller, &["rev-parse", &repo.main], cwd)? != base {
+        return Ok(());
+    }
+    let checked = same && names_problem && repo::git(repo.caller, &["rev-parse", "HEAD"], cwd)? == base
+        && rewritten(repo.caller, cwd, &BTreeSet::new())?.is_empty();
+    if checked {
+        let found = if code == 0 { &json!({}) } else { &found.problems };
+        note_run(&mut known, base, code, &files, found, base);
+        if code != 0 && config.style.is_some() {
+            note_main(&mut known, Some(code), found, base);
+        }
+    }
+    if config.style.is_some() && (names_problem || !found.style.is_empty()) {
+        known[if checked { "style" } else { "daily_style" }] = json!(found.style);
+        if checked {
+            known["daily_style"] = Value::Null;
+        }
+        list_main(repo, &known)?;
+        clean_up_style(repo, book, cwd, main_style(&known))?;
+    }
+    repo.note_known(&known)
+}
+
+fn clean_up_style(repo: &Repo, book: &mut Value, cwd: &Path, style: BTreeMap<&str, u64>) -> Result<()> {
+    const HANDFUL: u64 = 5;
+    if style.values().sum::<u64>() < HANDFUL
+        || book.list("tasks").iter().any(|task| task.is("style_cleanup") && !matches!(task.str("state"), "accepted" | "dropped"))
     {
         return Ok(());
     }
-    let mut known = repo.known(book);
-    let found = if code == 0 { &json!({}) } else { found };
-    note_run(&mut known, base, code, &files, found, base);
-    repo.note_known(&known)
+    let files = repo::names(repo.caller, &["ls-files"], cwd)?;
+    let files = style_files(&style, &files);
+    let words = format!("Clean up the style faults on {}.", repo.main);
+    let mut brief = format!(
+        "Goal: {words} Split by meaning, change no behaviour, and raise no limit.\nGood: Run the daily check again to show which faults are gone and that the tests still pass.\nAll findings: {}",
+        repo.home.join(MAIN_PROBLEMS).display()
+    );
+    if !files.is_empty() {
+        brief += &format!("\nFiles with the most faults first:\n{}", files.join("\n"));
+    }
+    let behind: Vec<_> = book.list("tasks").iter().filter(|task| !matches!(task.str("state"), "accepted" | "dropped")).map(Fields::id).collect();
+    repo::new_task(book, &words, "", false, json!({"kind": "fix", "style_cleanup": true, "brief": brief, "behind": behind}));
+    Ok(())
 }
 
 /// Work landed, with the list locked. Where main is now file for file what a passing run checked, what that run found is
@@ -855,8 +1000,13 @@ pub fn main_is_checked(repo: &Repo, book: &Value, repair: bool, files: &[String]
     let main = repo::git(repo.caller, &["rev-parse", &repo.main], &repo.home)?;
     let tree = repo::git(repo.caller, &["rev-parse", &format!("{main}^{{tree}}")], &repo.home)?;
     let mut checked = None;
-    if known["checked"]["tree"].as_str() == Some(&tree) && known["checked"]["check"].as_str() == Some(&repo.settings()?.check) {
-        checked = known.as_object_mut().and_then(|known| known.shift_remove("checked"));
+    if known["checked"]["tree"].as_str() == Some(&tree) {
+        let config = repo.settings()?;
+        if known["checked"]["check"].as_str() == Some(&config.check)
+            && known["checked"]["style_rule"].as_str() == config.style.as_ref().map(Regex::as_str)
+        {
+            checked = known.as_object_mut().and_then(|known| known.shift_remove("checked"));
+        }
     }
     if !repair && checked.is_none() {
         return Ok(());
@@ -869,7 +1019,11 @@ pub fn main_is_checked(repo: &Repo, book: &Value, repair: bool, files: &[String]
                 kept.insert(key.clone(), entry.clone());
             }
         }
+        let style = ["style", "daily_style", "style_rule"].map(|key| (key, known[key].clone()));
         known = if kept.is_empty() { json!({}) } else { json!({"problems": kept}) };
+        for (key, value) in style.into_iter().filter(|(_, value)| !value.is_null()) {
+            known[key] = value;
+        }
     }
     if let Some(checked) = checked {
         let code = checked["code"].as_i64().unwrap_or(0) as i32;
@@ -879,7 +1033,12 @@ pub fn main_is_checked(repo: &Repo, book: &Value, repair: bool, files: &[String]
         if code != 0 {
             note_main(&mut known, Some(code), &checked["found"], &main);
         }
-        if code != 0 && !repair {
+        if checked["style"].is_object() {
+            let covered = strings(&checked["files"]);
+            let partial = checked["check"].as_str().is_some_and(|check| check.contains("{files}"));
+            note_style(&mut known, &checked["style"], partial.then_some(&covered));
+        }
+        if (code != 0 || checked["style"].is_object()) && !repair {
             list_main(repo, &known)?;
         }
     }
@@ -1100,7 +1259,7 @@ pub fn wait_for_repair(repo: &Repo, task: &Value, fault: &str, text: &str) -> Re
         return ask_lead(repo, task, text);
     }
     let dropped = repo.change(|book| {
-        let repair = book.list("tasks").iter().rev().find(|each| each.str("fault") == fault).filter(|each| each.str("state") == "dropped").map(|each| each.id());
+        let repair = book.list("tasks").iter().rev().find(|each| each.str("fault") == fault && !each.is("style_only")).filter(|each| each.str("state") == "dropped").map(|each| each.id());
         let Some(repair) = repair else { return Ok(false) };
         let said = repo::find(book, task.id())?.str("said").to_string();
         let question = format!("{text} You dropped the repair, task {repair}. This work cannot land without it. Repair it after all, or drop this one too?");

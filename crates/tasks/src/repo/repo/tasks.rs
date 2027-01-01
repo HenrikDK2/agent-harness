@@ -43,14 +43,18 @@ pub fn new_task<'a>(book: &'a mut Value, words: &str, proof: &str, top: bool, mo
     merge(&mut task, more);
     book["next"] = (book.int("next") + 1).into();
     let tasks = book.list_mut("tasks");
-    let at = if top { 0 } else { tasks.len() };
+    let cleanup = !task.is("style_cleanup") && tasks.last().is_some_and(|each| each.is("style_cleanup") && each.str("state") == "open");
+    if let Some(last) = tasks.last_mut().filter(|_| cleanup) {
+        last.list_mut("behind").push(task.id().into());
+    }
+    let at = if top { 0 } else { tasks.len() - usize::from(cleanup) };
     tasks.insert(at, task);
     &mut tasks[at]
 }
 
 pub fn first_in_line(book: &mut Value, id: i64) {
     let tasks = book.list_mut("tasks");
-    if let Some(at) = tasks.iter().position(|task| task.id() == id) {
+    if let Some(at) = tasks.iter().position(|task| task.id() == id && !task.is("style_cleanup")) {
         tasks[..=at].rotate_right(1);
     }
 }
@@ -188,7 +192,7 @@ pub fn fault_words(text: &str) -> String {
 
 /// Whether main waits for this task to pass its own check again, itself or what that repair needs first.
 pub fn mends_main(book: &Value, task: &Value) -> bool {
-    task.str("fault") == "main fails"
+    task.str("fault") == "main fails" && !task.is("style_only")
         || book.list("tasks").iter().any(|each| {
             each.list("needs").iter().any(|need| need.as_i64() == Some(task.id())) && !matches!(each.str("state"), "accepted" | "dropped") && mends_main(book, each)
         })
@@ -219,7 +223,7 @@ pub fn fault_task<'a>(book: &'a mut Value, name: &str, text: &str) -> &'a mut Va
         }
         return task;
     }
-    let Some(at) = book.list("tasks").iter().rposition(|task| task.str("fault") == name) else {
+    let Some(at) = book.list("tasks").iter().rposition(|task| task.str("fault") == name && !task.is("style_only")) else {
         return new_task(book, &fault_words(text), "", true, json!({"fault": name}));
     };
     let task = &mut book["tasks"][at];

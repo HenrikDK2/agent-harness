@@ -50,6 +50,11 @@ impl<'c> Repo<'c> {
     repo.set_checkout(repo.main_folder()?);
     let config = repo.settings()?;
     repo.set_config(config);
+    if let Some(style) = &repo.config().style {
+        if repo.known(&Value::Null)["style_rule"].as_str() != Some(style.as_str()) {
+            repo.change(|book| crate::checks::use_style(&repo, book, repo.known(book), style))?;
+        }
+    }
     Ok(repo)
     }
 

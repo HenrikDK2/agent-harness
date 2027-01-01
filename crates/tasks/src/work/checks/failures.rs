@@ -5,6 +5,7 @@ use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 use std::sync::LazyLock;
+use super::check::DIED;
 
 /// A kind of problem, as counted.
 macro_rules! bad {
@@ -173,13 +174,45 @@ pub(super) fn most(one: &Value, other: &Map<String, Value>) -> Map<String, Value
 }
 
 /// {line: [times seen, {kind: highest number}, the lines as printed]}
+#[cfg(test)]
 pub fn problems(text: &str, cwd: &Path) -> Value {
+    findings(text, cwd, None).problems
+}
+
+#[derive(Default)]
+pub struct Findings {
+    pub problems: Value,
+    pub style: BTreeMap<String, u64>,
+}
+
+pub fn is_style(style: &Regex, line: &str) -> bool {
+    style_line(style, &ANSI.replace_all(line, ""))
+}
+
+fn style_line(style: &Regex, line: &str) -> bool {
+    !line.trim().is_empty() && !DIED.is_match(line) && !PASSED_ON.is_match(line) && style.is_match(line.trim())
+}
+
+pub fn without_style(text: &str, style: Option<&Regex>) -> String {
+    match style {
+        Some(style) => lines(text).filter(|line| !is_style(style, line)).collect::<Vec<_>>().join("\n"),
+        None => text.to_string(),
+    }
+}
+
+pub fn findings(text: &str, cwd: &Path, style: Option<&Regex>) -> Findings {
     let cwd = cwd.to_string_lossy();
+    let mut styled = BTreeMap::new();
     let mut found = Map::new();
     for line in lines(&ANSI.replace_all(text, "")) {
+        if style.is_some_and(|style| style_line(style, line)) {
+            let line = line.trim().replace(&*cwd, "");
+            *styled.entry(line.trim_start_matches('/').to_string()).or_default() += 1;
+            continue;
+        }
         let fine = || FINE.is_match(line) || PASSED.is_match(line) && !line.contains("FAIL");
         let failed = || !matches(&FAILED, line, |found| found.name("word").is_some_and(|word| follows(line, word.start(), "due to test "))).is_empty();
-        if !PROBLEM.is_match(line) || !(failed() || !fine()) {
+        if !(PROBLEM.is_match(line) && (failed() || !fine()) || style.is_some() && (DIED.is_match(line) || PASSED_ON.is_match(line))) {
             continue;
         }
         let same = same_words(line, &cwd);
@@ -205,7 +238,40 @@ pub fn problems(text: &str, cwd: &Path) -> Value {
         let numbers = counts(&line).into_iter().map(|(kind, number)| (kind, number.into())).collect();
         entry[1] = most(&entry[1], &numbers).into();
     }
-    Value::Object(found)
+    Findings { problems: Value::Object(found), style: styled }
+}
+
+/// Older runs kept both kinds in the same list.
+pub fn separate(found: &mut Value, style: &Regex) -> BTreeMap<String, u64> {
+    let mut styled = BTreeMap::new();
+    if let Some(found) = found.as_object_mut() {
+        found.retain(|_, entry| {
+            let Some(printed) = entry[2].as_array() else { return true };
+            let (mut style_lines, real): (Vec<_>, Vec<_>) = printed.iter().filter_map(Value::as_str).partition(|line| is_style(style, line));
+            if style_lines.is_empty() {
+                return true;
+            }
+            let keep = !real.is_empty();
+            let times = if keep { style_lines.len() as u64 } else { entry[0].as_u64().unwrap_or(1) };
+            let count = times.saturating_sub(style_lines.len() as u64 - 1).max(1);
+            let first = style_lines.remove(0);
+            styled.insert(first.to_string(), count);
+            styled.extend(style_lines.into_iter().map(|line| (line.to_string(), 1)));
+            if keep {
+                let mut tallies = Value::Null;
+                for line in &real {
+                    let numbers = counts(line).into_iter().map(|(kind, number)| (kind, number.into())).collect();
+                    tallies = most(&tallies, &numbers).into();
+                }
+                let real = json!(real);
+                entry[0] = entry[0].as_u64().unwrap_or(0).saturating_sub(times).into();
+                entry[1] = tallies;
+                entry[2] = real;
+            }
+            keep
+        });
+    }
+    styled
 }
 
 /// Whether a line names one of these files of the work at `cwd`: in full, or by the end of its path, as a tool prints it
@@ -225,6 +291,32 @@ fn names_in(line: &str, mut found: impl FnMut(&str, usize, usize) -> bool) -> bo
         let start = word.as_ptr() as usize - line.as_ptr() as usize;
         !word.is_empty() && found(word, start, start + word.len())
     })
+}
+
+pub(super) fn style_files(style: &BTreeMap<&str, u64>, files: &[String]) -> Vec<String> {
+    let mut names = BTreeMap::new();
+    for file in files {
+        for end in suffixes(file) {
+            names.entry(end).and_modify(|held| *held = None).or_insert(Some(file.as_str()));
+        }
+    }
+    let tracked: HashSet<&str> = files.iter().map(String::as_str).collect();
+    let mut counts = BTreeMap::new();
+    for (line, count) in style {
+        let mut named = HashSet::new();
+        names_in(line, |word, _, _| {
+            if let Some(file) = tracked.get(word).copied().or_else(|| names.get(word).copied().flatten()) {
+                named.insert(file);
+            }
+            false
+        });
+        for file in named {
+            *counts.entry(file).or_insert(0_u64) += count;
+        }
+    }
+    let mut files: Vec<_> = counts.into_iter().collect();
+    files.sort_by_key(|(file, count)| (std::cmp::Reverse(*count), *file));
+    files.into_iter().map(|(file, count)| format!("- {file} ({count})")).collect()
 }
 
 fn in_name(c: char) -> bool {
