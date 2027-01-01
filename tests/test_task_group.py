@@ -49,6 +49,23 @@ class Groups(TaskCase):
         self.assertNotRegex(self.task("show"), r"(?m)^\s*1\s+")
         self.assertIn("Start the group", self.task("start", "1", who="worker", code=1))
 
+    def test_returned_work_is_grouped_and_goes_first_but_a_big_job_stays_alone(self):
+        self.add(*self.files)
+        def returned(book):
+            for task in book["tasks"]:
+                task["brief"] = "Goal: it works."
+                if task["id"] < 6:
+                    task.update(first=time.time(), tries=[{"at": time.time() - 60, "who": "w9", "failed": "it broke"}])
+            book["tasks"][5]["kind"] = "rework"
+            book.setdefault("events", []).append({"at": time.time(), "kind": "check", "seconds": 1900, "code": 1, "state": "x", "task": 6})
+        self.book(returned)
+        said = self.task(who="lead")
+        came, new = self.groups()
+        self.assertEqual(came["group"], [1, 2, 3, 4, 5])
+        self.assertEqual(new["group"], [7, 8, 9, 10])
+        self.assertEqual(self.one(6)["state"], "open")
+        self.assertLess(said.index(f"agent task start {came['id']}"), said.index("agent task start 6"))
+
     def test_pause_limits_grouping_and_keeps_dependency_order(self):
         self.add(*self.files[:5], *self.files[5:7])
         self.task("after", "1", "2", "--needs", "the result in the other file", who="lead")

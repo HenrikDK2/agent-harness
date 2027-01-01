@@ -28,7 +28,7 @@ pub(crate) fn members(task: &Value) -> Vec<i64> {
 }
 
 fn eligible(book: &Value, task: &Value, state: &str) -> bool {
-    task.str("state") == state && !task.is("grouped") && !task.is("group") && !task.is("top") && !task.is("first")
+    task.str("state") == state && !task.is("grouped") && !task.is("group") && !task.is("top")
         && !task.is("style_cleanup") && !task.is("fault") && !task.is("question") && !task.is("about")
         && !crate::wrap::away::is_away(task)
         && !crate::control::not_begun(book, task)
@@ -84,6 +84,8 @@ fn attach(book: &mut Value, group: i64, ids: &[i64]) -> Result<()> {
     }
     let mut task = find(book, group)?.clone();
     task["group"] = json!(ids);
+    // Work that came back goes first, so a group with some of it does too.
+    task["first"] = ids.iter().filter_map(|&id| find(book, id).ok()).map(|member| member.num("first")).fold(0.0, f64::max).into();
     mark_look(book, &mut task)?;
     let own = find_mut(book, group)?;
     *own = task;
@@ -116,7 +118,7 @@ pub(crate) fn automatic(repo: &Repo, book: &mut Value) -> Result<()> {
         .map(|task| Batch { group: Some(task.id()), ids: members(task) }).collect();
     let mut candidates = Vec::new();
     let at = now();
-    for task in list.iter().filter(|task| task.num("group_after") <= at && eligible(book, task, "open")) {
+    for task in list.iter().filter(|task| task.num("group_after") <= at && !crate::climb::big(book, task) && eligible(book, task, "open")) {
         if open(repo, book, task)? {
             candidates.push(task.id());
         }
