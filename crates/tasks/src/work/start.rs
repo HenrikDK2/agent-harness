@@ -23,6 +23,7 @@ use super::claim::{last_try, keep, last, set_last_try, in_use, SILENT};
 use super::brief::brief;
 use super::builder::list_watch;
 use super::control::not_begun;
+use super::steps::begun_before;
 use super::give_back::tool_for;
 
 /// Words of a part without the line that each later answer begins.
@@ -446,6 +447,11 @@ fn go_on(repo: &Repo, args: &Args, waited: Option<usize>) -> Result<()> {
                 return stop(format!("Not begun: the project is wrapping up, and only known faults are worked on now. Is task {key} one? agent task as fix {key}. To stop wrapping up: agent task resume"));
             }
             may_start(repo, book, &task, &failed, args, continuing)?;
+            let before = begun_before(repo, book, &task)?;
+            if !before.is_empty() {
+                let before = before.iter().map(i64::to_string).collect::<Vec<_>>().join(", ");
+                return stop(format!("Task {key} is new, and begun work waits for its place: {before}. Report that and stop.\nThe manager starts those first. The user wants {key} now? agent task tell {key} \"THEIR WORDS\""));
+            }
             if continuing && !task.is("finished") {
                 let step = climb::step(&task);
                 let last = last_try(&task);

@@ -15,7 +15,7 @@ use super::workflows::{deeper, flow, kind, menu, thin};
 use super::{Caller, Result};
 use super::start::{awaited, locked, returning_try};
 use super::screen::{summary, first_words};
-use super::read::{finished, tasks, same};
+use super::read::{finished, holds, tasks, same};
 use super::claim::SILENT;
 use super::climb;
 use super::printed;
@@ -333,9 +333,25 @@ pub(crate) fn drawn(repo: &Repo, names: &[String], task: &Value, since: f64) -> 
 /// So many stopped tasks are named at once.
 const SHOWN_STUCK: usize = 5;
 
-/// Open tasks without a kind, without a brief, failed too often, those to start now, and those that got no place.
+/// Whether a worker had it, or begun work cannot end without it.
+fn begun(book: &Value, task: &Value) -> bool {
+    task.is("tries") || tasks(book).iter().any(|each| !finished(each) && holds(each, "needs", task.id()) && begun(book, each))
+}
+
+/// The begun tasks that a worker for this new one would take the place of. Only the user's own word puts a new one before
+/// them, and only work that nobody took when it was offered lets others pass.
+pub(crate) fn begun_before(repo: &Repo, book: &Value, task: &Value) -> Result<Vec<i64>> {
+    if begun(book, task) || task.is("first") || task.is("top") || repairing(book, task) {
+        return Ok(Vec::new());
+    }
+    let offered = |task: &&&Value| !(task.is("sent") && now() - task.num("sent") >= JUST_ASKED);
+    let waiting: Vec<i64> = ready(repo, book)?.3.iter().filter(offered).filter(|each| begun(book, each)).map(|each| each.id()).collect();
+    Ok(if waiting.len() < repo.free_places(book) { Vec::new() } else { waiting })
+}
+
+/// Open tasks without a kind, without a brief, failed too often, and those that a worker can begin.
 #[allow(clippy::type_complexity)]
-fn what_can_begin(repo: &Repo, book: &Value) -> Result<(Vec<i64>, Vec<i64>, Vec<i64>, Vec<i64>, Vec<i64>)> {
+fn ready<'a>(repo: &Repo, book: &'a Value) -> Result<(Vec<i64>, Vec<i64>, Vec<i64>, Vec<&'a Value>)> {
     let (mut unknown, mut bare, mut stuck, mut ready) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let outlines = crate::outline::Outlines::of(book);
     for task in tasks(book).iter().filter(|task| task.str("state") == "open") {
@@ -354,6 +370,13 @@ fn what_can_begin(repo: &Repo, book: &Value) -> Result<(Vec<i64>, Vec<i64>, Vec<
             ready.push(task);
         }
     }
+    Ok((unknown, bare, stuck, ready))
+}
+
+/// The same, with those to start now and those that got no place.
+#[allow(clippy::type_complexity)]
+fn what_can_begin(repo: &Repo, book: &Value) -> Result<(Vec<i64>, Vec<i64>, Vec<i64>, Vec<i64>, Vec<i64>)> {
+    let (unknown, bare, stuck, ready) = ready(repo, book)?;
     let running: Vec<&Value> = tasks(book).iter().filter(|task| task.str("state") == "running").collect();
     let mut starting = Vec::new();
     if !book.is("paused") {
@@ -364,9 +387,8 @@ fn what_can_begin(repo: &Repo, book: &Value) -> Result<(Vec<i64>, Vec<i64>, Vec<
         }
     }
     // A repair of the way of working is first until a worker has it: all other work meets its fault until then.
-    // Then what `tell` just called first in line, the newest first: else all that once had a worker would come before it.
-    // Then a new wish put on top with `--top`, which should not wait. Then what a worker had already, or half done
-    // work piles up: first what the user spoke of since, then what was
+    // Then what the user's own words just called first in line, the newest first, and a new wish of theirs put on top with
+    // `--top`. Then what a worker had already or such work needs, or half done work piles up: first what the user spoke of since, then what was
     // left longest. Of each kind, one that was asked for and that nobody started waits behind the rest, or it would
     // block them. Just after asking it only keeps its place in the list, so what is put above it is offered first.
     // One that only is to come after others goes behind the rest, and takes a place that none of them wants.
@@ -393,7 +415,7 @@ fn what_can_begin(repo: &Repo, book: &Value) -> Result<(Vec<i64>, Vec<i64>, Vec<
             } else if task.is("top") && !started && !later {
                 (true, false, false, false, false, false, 0.0)
             } else {
-                (true, true, !started, stale, later, unspoken, since)
+                (true, true, !begun(book, task), stale, later, unspoken, since)
             };
         }
         order.push((key, task.id()));

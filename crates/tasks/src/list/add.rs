@@ -4,7 +4,7 @@ use serde_json::{json, Value};
 
 use super::checks::keep_pictures;
 use super::real::{given, not_to_match, wants_real, WANT_PHOTO};
-use super::repo::{event, find, find_mut, first_in_line, new_task, now, repairing, research_first, short, waits_among, with_before, words_from, Fields, Repo};
+use super::repo::{event, find, find_mut, first_in_line, new_task, now, repairing, research_first, short, waits_among, with_before, words_from, Fields, Repo, DAY};
 use super::setup::{init, protect};
 use super::outline::Outlines;
 use super::workflows::{fault_brief, flow, good_lines, kind, kinds, lacking, menu, needs_good, path, thin, GOOD_EXAMPLE};
@@ -120,7 +120,12 @@ pub fn add(repo: &Repo, args: &Args) -> Result<()> {
             if let Some(plan) = planning {
                 task["planned_by"] = plan.into();
             } else if args.top {
-                task["top"] = true.into(); // The user's wish that should not wait behind the started ones.
+                // Only the user's own wish does not wait behind the begun ones.
+                let theirs = super::repo::typed(caller, now() - DAY).is_none_or(|typed| typed.iter().any(|each| quotes(words, each)));
+                task["top"] = theirs.into();
+                if !theirs {
+                    said.push("It waits behind begun work: --top is for a wish in the words that the user typed.".into());
+                }
             }
             if let (true, Some(previous)) = (args.steps, added.last()) {
                 task["behind"] = json!([previous]);
@@ -736,7 +741,8 @@ pub fn tell(repo: &Repo, args: &Args) -> Result<()> {
             task["question"] = "".into();
             task["finished"] = done;
             task["sent"] = 0.into();
-            task["first"] = now().into();
+            // The manager alone puts nothing new before what was begun.
+            task["first"] = if theirs || task.is("tries") { now() } else { 0.0 }.into();
         }
         let looked = flow(&task).look != "none";
         *find_mut(book, id)? = task;

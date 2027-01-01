@@ -2733,6 +2733,7 @@ class TroubleTests(TaskCase):
         self.write(".gitignore", "pkg/\n", slot)
         self.write("pkg/x.js", "x\n", slot)
         self.task("stuck", "1", "no idea", cwd=slot, who="w1")
+        self.task("tell", "2", "This one now")
         self.finish(2, "w2")
         self.assertEqual(self.git("show", "--format=", "--name-only", "main"), "a.txt\n")
 

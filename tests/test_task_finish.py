@@ -62,7 +62,7 @@ class FinishFirst(TaskCase):
         self.change(t1=worker(1.0, state="held", waits=["a.txt"], reason="not saved"), t2=worker(2.0, state="asking", question="Oak?", only="files", put=time.time()),
                     t3=worker(3.0, needs=[5]))
         self.write("a.txt", "unsaved\n")
-        self.assertEqual(self.offered(self.task(who="lead")), [4, 5])
+        self.assertEqual(self.offered(self.task(who="lead")), [5, 4], "begun work needs 5")
 
     def test_the_screen_counts_the_unfinished_and_names_what_cannot_go_on(self):
         self.add(3)
