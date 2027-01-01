@@ -35,10 +35,14 @@ fn listed(text: &str) -> Result<Vec<(String, String)>> {
     Ok(found)
 }
 
-/// Whether an unfinished task may have work in this file: handed in and not landed, or changed while it runs.
-fn holds(task: &Value, name: &str, now: &Value) -> bool {
-    let in_it = task.strs("files").contains(&name) || ["handed", "claimed"].iter().any(|key| task.get(key).and_then(|files| files.get(name)).is_some());
-    in_it || task.str("state") == "running" && task.get("live_now").and_then(|live| live.get(name)) != Some(now)
+/// Whether a task handed this file in, or was given it.
+fn holds(task: &Value, name: &str) -> bool {
+    task.strs("files").contains(&name) || ["handed", "claimed"].iter().any(|key| task.get(key).and_then(|files| files.get(name)).is_some())
+}
+
+/// Whether the file changed while this task runs. By whom, nobody noted.
+fn beside(task: &Value, name: &str, now: &Value) -> bool {
+    task.str("state") == "running" && task.get("live_now").and_then(|live| live.get(name)) != Some(now)
 }
 
 pub fn own(repo: &Repo, args: &Args) -> Result<()> {
@@ -65,27 +69,29 @@ pub fn own(repo: &Repo, args: &Args) -> Result<()> {
     if !wrong.is_empty() {
         return stop(format!("Nothing was given. Look at each, then write the list anew:\n  {}", wrong.iter().take(40).cloned().collect::<Vec<_>>().join("\n  ")));
     }
-    let (id, whose) = repo.change(|book| {
+    let (id, whose, running) = repo.change(|book| {
         let task = find(book, &args.id)?;
         let id = task.id();
         if !["open", "running"].contains(&task.str("state")) || crate::wrap::away::is_away(task) {
             return stop(format!("Task {id} is {}. Live files are given to one that is open or running here.", task.str("state")));
         }
         let with = args.with.iter().map(|each| Ok(find(book, each)?.id())).collect::<Result<Vec<_>>>()?;
-        let others = book.list("tasks").iter().filter(|each| each.id() != id && !["accepted", "dropped"].contains(&each.str("state")));
+        let others: Vec<&Value> = book.list("tasks").iter().filter(|each| each.id() != id && !["accepted", "dropped"].contains(&each.str("state"))).collect();
         let held: Vec<(i64, String, Vec<&str>)> = others
-            .map(|each| (each.id(), each.text("state"), names.iter().filter(|name| holds(each, name, &there[*name])).map(String::as_str).collect::<Vec<_>>()))
+            .iter()
+            .map(|each| (each.id(), each.text("state"), names.iter().filter(|name| holds(each, name)).map(String::as_str).collect::<Vec<_>>()))
             .filter(|(_, _, files)| !files.is_empty())
             .collect();
         let unsaid: Vec<String> = held.iter().filter(|(other, ..)| !with.contains(other)).map(|(other, state, files)| format!("{other} ({state}): {}", short(&files.join(", "), 300))).collect();
         if !unsaid.is_empty() {
             let all: Vec<String> = held.iter().map(|(other, ..)| other.to_string()).collect();
             return stop(format!(
-                "Nothing was given. These unfinished tasks may have work in the same files, and it would land with task {id}:\n  {}\nShall it? Add: --with {}",
+                "Nothing was given. These unfinished tasks handed in work in the same files, and what is left of it would land with task {id}:\n  {}\nShall it? Add: --with {}",
                 unsaid.join("\n  "),
                 all.join(" ")
             ));
         }
+        let running: Vec<String> = others.iter().filter(|each| names.iter().any(|name| beside(each, name, &there[name]))).map(|each| each.id().to_string()).collect();
         let whose: Vec<i64> = held.iter().map(|(other, ..)| *other).collect();
         let task = find_mut(book, id)?;
         if task.get("live").is_none() {
@@ -108,7 +114,7 @@ pub fn own(repo: &Repo, args: &Args) -> Result<()> {
         with.extend(whose.iter().map(|other| json!(other)).filter(|other| !task.list("claimed_with").contains(other)));
         task["claimed_with"] = with.into();
         event(book, "own", json!({"task": id, "files": names.len(), "with": whose}));
-        Ok((id, whose))
+        Ok((id, whose, running))
     })?;
     let with: Vec<String> = whose.iter().map(i64::to_string).collect();
     let with = if with.is_empty() { String::new() } else { format!(", with what tasks {} may have left in them", with.join(", ")) };
@@ -116,6 +122,9 @@ pub fn own(repo: &Repo, args: &Args) -> Result<()> {
         "Task {id} owns these {} live files as they stand{with}. Its next `done` takes them all by itself: agent task done {id} \"WHAT CHANGED\"\nOne that changes before its worker starts is refused, and then you list it again.",
         names.len()
     ));
+    if !running.is_empty() {
+        repo.caller.say(format!("Some changed while tasks {} ran, which did not hand them in. By one of them? Then tell its worker.", running.join(", ")));
+    }
     Ok(())
 }
 

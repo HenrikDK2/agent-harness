@@ -86,6 +86,8 @@ class Own(TaskCase):
         self.assertFalse(self.one().get("claimed"))
         self.assertIn("tasks 2 may have left in them", self.task("own", "1", listed, "--with", "2"))
         slot = self.begin(2, "w2")
+        self.write("content/new.md", "someone's\n")
+        self.assertIn("while tasks 2 ran", self.task("own", "1", self.listed("content/new.md")))  # No proof that it was task 2, so said and not refused.
         self.write("content/old.md", "other\n")
         self.assertIn("lands with task 1", self.task("done", "2", "x", "content/old.md", cwd=slot, who="w2", code=1))
 
