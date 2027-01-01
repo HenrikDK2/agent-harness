@@ -13,7 +13,7 @@ use super::repo::{ago, failures, find, find_mut, mends_main, now, quote, repairi
 use super::usage;
 use super::workflows::{deeper, flow, kind, menu, thin};
 use super::{Caller, Result};
-use super::start::{awaited, locked};
+use super::start::{awaited, locked, returning_try};
 use super::screen::{summary, first_words};
 use super::read::{finished, tasks, same};
 use super::claim::SILENT;
@@ -191,11 +191,22 @@ pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result
     if !starting.is_empty() {
         let right = usage::best(repo.caller, known, &[]);
         let mut lines = Vec::new();
+        let mut new_workers = false;
+        let mut returning = false;
         let titled = titles::listed(repo.caller);
         let (mut climbs, mut stronger) = (false, false);
         for &id in &starting {
             let task = find_mut(book, id)?;
             let step = if task.is("finished") { climb::Step::default() } else { climb::step(task) };
+            if let Some(thread) = return_to(repo.caller, task, &step, known, &right) {
+                if now() - task.num("sent") >= JUST_ASKED {
+                    lines.push(format!("     t3_thread_send (thread ID {thread}, mode auto): \"agent task start {id}\""));
+                    task["sent"] = now().into();
+                    returning = true;
+                }
+                continue;
+            }
+            new_workers = true;
             climbs |= step.level > 0;
             stronger |= step.level >= climb::STRONGER && !step.nearer && !climb::top(&step.model);
             lines.push(start_line(repo.caller, task, &folder, titled, usage::after(known, usage::provider(&step.model), &right)));
@@ -234,12 +245,21 @@ pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result
             Some(entry) => format!("A {} model: delegate_task on {entry}. {give}", app.name()),
             None => give.to_string(),
         };
-        steps.push(if printed::had(repo.caller, book, "start") {
-            let on = if on.is_empty() { String::new() } else { format!("\n     {}", on.trim_end()) };
-            format!("A new worker per task{all}, its whole message the line under it. {give}{on}\n{lines}{waiting}{lead}")
+        if !new_workers {
+            if !lines.is_empty() {
+                steps.push(format!("Send each worker this message once.\n{lines}{waiting}"));
+            }
+        } else if returning {
+            steps.push(format!("Send each thread its message once. Start new workers for the other lines. {on}{give}\n{lines}{waiting}{lead}"));
+            printed::had(repo.caller, book, "start");
         } else {
-            format!("Start a new worker for each task{all}. Its whole message: `Do what this prints: ...` Workers and judges only run commands: pass on results, never their words.\n     {on}{give}Failed? Fix the cause; obey its line.\n{lines}{waiting}{lead}\n     (No agents? Run it yourself, and let another judge.)")
-        });
+            steps.push(if printed::had(repo.caller, book, "start") {
+                let on = if on.is_empty() { String::new() } else { format!("\n     {}", on.trim_end()) };
+                format!("A new worker per task{all}, its whole message the line under it. {give}{on}\n{lines}{waiting}{lead}")
+            } else {
+                format!("Start a new worker for each task{all}. Its whole message: `Do what this prints: ...` Workers and judges only run commands: pass on results, never their words.\n     {on}{give}Failed? Fix the cause; obey its line.\n{lines}{waiting}{lead}\n     (No agents? Run it yourself, and let another judge.)")
+            });
+        }
     }
     let twice = book.list("events").iter().filter(|each| each.str("kind") == "main fails" && each.num("at") > now() - DAY).count();
     let waiting = tasks(book).iter().find(|each| each.str("fault") == "main fails" && matches!(each.str("state"), "open" | "asking"));
@@ -580,7 +600,6 @@ fn start_line(caller: &Caller, task: &mut Value, folder: &str, titled: bool, rig
     let nearer = !task.is("finished") && climb::step(task).nearer;
     let hard = tries >= 2 && !nearer;
     let climbs = if task.is("finished") { None } else { climb::line(caller, task, right) };
-    let knows = task.is("issues") && (climbs.is_none() || nearer) && !task.is("sent_back");
     let head = match &climbs {
         Some(line) if hard => format!("     {line} Work out why first: agent task show {}\n", task.text("id")),
         Some(line) => format!("     {line}\n"),
@@ -595,7 +614,7 @@ fn start_line(caller: &Caller, task: &mut Value, folder: &str, titled: bool, rig
     let named = if titled { format!("\n       title of this call: \"{}\"", titles::title(task)) } else { String::new() };
     let with = climb::start_with(caller, task, right, titled);
     format!(
-        "{}     Task {id} ({}){}{}{}: {}\n       Do what this prints: cd {folder} && agent task start {id}{}{named}{with}",
+        "{}     Task {id} ({}){}{}: {}\n       Do what this prints: cd {folder} && agent task start {id}{}{named}{with}",
         head,
         kind(task),
         if task.str("fault") == "new project" {
@@ -605,9 +624,39 @@ fn start_line(caller: &Caller, task: &mut Value, folder: &str, titled: bool, rig
         } else {
             ""
         },
-        if knows { ". The worker that made it is still there? Send it to that one, as it knows the work" } else { "" },
         if again { ", asked for before, so skip it if already started" } else { "" },
         if task.str("name").is_empty() { first_words(task, 80) } else { task.text("name") },
         if hard { " --why \"...\"" } else { "" }
     )
+}
+
+fn return_to<'a>(caller: &Caller, task: &'a Value, step: &climb::Step, known: &Value, right: &str) -> Option<&'a str> {
+    if !titles::listed(caller) {
+        return None;
+    }
+    let last = returning_try(task)?;
+    let who = last.str("who");
+    let thread = who.strip_prefix("thread:").filter(|thread| !thread.is_empty())?;
+    let model = last.str("model");
+    let mine = usage::provider(model);
+    if who == caller.var("T3CODE_THREAD_ID")
+        || climb::stronger_due(task, step) && (step.model.is_empty() || step.model == model)
+        || usage::off(caller, mine)
+        || known.get(mine).is_some_and(usage::rests)
+        || !right.is_empty() && !mine.is_empty() && usage::after(known, mine, right) != mine
+    {
+        return None;
+    }
+    if titles::threads(caller) {
+        let available = titles::with_server(caller, |server| match server.thread(who) {
+            Ok(thread) => Ok(!["archived", "settled"].iter().any(|key| thread[*key] == true)
+                && !matches!(thread.str("status"), "interrupted" | "failed" | "cancelled")),
+            Err(titles::Fail::Refused) => Ok(false),
+            Err(why) => Err(why),
+        });
+        if available == Some(false) {
+            return None;
+        }
+    }
+    Some(thread)
 }

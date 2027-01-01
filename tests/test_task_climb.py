@@ -21,8 +21,9 @@ class ClimbTests(TaskCase):
         """`start` by a worker whose app says this much about it."""
         before = dict(self.env)
         if model:
-            self.write(f".claude/projects/app/{who}-0000000000.jsonl", f'{{"message":{{"model":"{model}"}}}}\n', self.repo.parent)
-            self.env["CLAUDE_CODE_SESSION_ID"] = f"{who}-0000000000"
+            session = who.replace(":", "-") + "-0000000000"
+            self.write(f".claude/projects/app/{session}.jsonl", f'{{"message":{{"model":"{model}"}}}}\n', self.repo.parent)
+            self.env["CLAUDE_CODE_SESSION_ID"] = session
         if effort:
             self.env["CLAUDE_EFFORT"] = effort
         said = self.task("start", str(key), "--why", "another way", who=who, code=code)
@@ -101,6 +102,72 @@ class ClimbTests(TaskCase):
         said = self.start("w4", MIDDLE, "xhigh", code=1)
         self.assertEqual(said.strip(), f"agent task: You are {MIDDLE}, and task 1 failed on it. Do not work on it. Report exactly this and stop: start task 1 again on a stronger model than {MIDDLE}, effort xhigh.")
         self.start("w4", MIDDLE, "xhigh")
+
+    def test_the_waiting_worker_stops_when_a_stronger_model_is_due(self):
+        said = self.refused("thread:w1", MIDDLE, "xhigh")
+        self.assertIn("a stronger model", said)
+        self.assertNotIn("t3_thread_send", said)
+        said = self.task("wait", "1", who="thread:w1", code=1)
+        self.assertIn("needs a stronger model", said)
+        self.assertEqual((self.one()["state"], len(self.one()["tries"])), ("open", 1))
+
+    def test_work_the_judge_sees_after_landing_waits_too(self):
+        self.book(lambda book: book["tasks"][0].update(kind="plain"))
+        self.start("w1", MIDDLE, "medium")
+        slot = self.env_cache() / str(self.one()["slot"])
+        self.write("a.txt", "fixed\n", slot)
+        said = self.task("done", "1", "Change a", cwd=slot, who="w1")
+        self.assertIn("agent task wait 1", said)
+        self.until(lambda: self.one()["state"] == "judging")
+        self.verdict(1, "no", "a.txt says the wrong thing")
+        self.assertIn("a.txt says the wrong thing", self.task("wait", "1", who="w1"))
+
+    def test_the_manager_messages_the_recent_worker_after_a_no(self):
+        self.refused("w1", MIDDLE, "medium")
+        said = self.refused("thread:w2", MIDDLE, "medium", "1: it still does")
+        self.assertIn('t3_thread_send (thread ID w2, mode auto): "agent task start 1"', said)
+        self.assertNotIn("NEW worker", said)
+        self.assertNotIn("t3_thread_send", self.task(who="lead"))
+        said = self.task("start", "1", who="thread:w2")
+        self.assertIn("it still does", said)
+        self.assertEqual(self.one()["tries"][-1]["who"], "thread:w2")
+
+    def test_the_manager_starts_new_when_the_worker_is_cold_or_interrupted(self):
+        self.refused("thread:w1", MIDDLE, "medium")
+        for interrupted in (False, True):
+            def unavailable(book):
+                task = book["tasks"][0]
+                task.update(sent=0, waited=time.time() if interrupted else time.time() - 56 * 60)
+                task["tries"][-1].update(at=task["waited"], verdict_interrupted=interrupted)
+
+            self.book(unavailable)
+            said = self.task(who="lead")
+            self.assertNotIn("t3_thread_send", said)
+            self.assertIn("agent task start 1", said)
+
+    def test_an_active_worker_can_continue_when_the_manager_would_switch_provider(self):
+        self.refused("thread:w1", MIDDLE, "medium")
+        for path in (".claude/settings.json", ".gemini/config/hooks.json"):
+            self.write(path, '{"hooks":"agent harness guard"}', self.repo.parent)
+        now = time.time()
+        usage = {app: dict(asked=now, at=now, week=week) for app, week in (("Claude", 30), ("Google", 80))}
+        self.write(".local/state/agent-harness/usage.json", json.dumps(usage), self.repo.parent)
+        said = self.task(who="lead")
+        self.assertIn("Google is next", said)
+        self.assertNotIn("t3_thread_send", said)
+        self.env["AGENT_MODEL"] = MIDDLE
+        self.assertIn("a.txt says the wrong thing", self.task("wait", "1", who="thread:w1"))
+
+    def test_the_manager_messages_the_worker_when_the_builder_sends_work_back(self):
+        self.start("thread:w1", MIDDLE, "medium")
+
+        def sent_back(book):
+            task = book["tasks"][0]
+            task.update(state="open", slot=None, sent=0, sent_back="The check failed")
+            task["tries"][-1]["sent_back"] = True
+
+        self.book(sent_back)
+        self.assertIn('t3_thread_send (thread ID w1, mode auto): "agent task start 1"', self.task(who="lead"))
 
     def test_where_none_is_stronger_another_way_is_asked_for_and_nobody_is_sent_back(self):
         self.write(".codex/models_cache.json", json.dumps({"models": [{"slug": "gpt-9.3-astra"}, {"slug": "gpt-9.2-sol"}]}), self.repo.parent)
