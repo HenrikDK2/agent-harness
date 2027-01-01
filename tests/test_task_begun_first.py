@@ -40,6 +40,14 @@ class BegunFirst(TaskCase):
         self.begin(3, "w3")
         self.assertIn("begun work waits", self.task("start", "4", who="w4", code=1))
 
+    def test_no_task_waits_for_the_computer(self):
+        for why in ("it needs the GPU", "Keep the builder free for 2", "the shared builder is reserved", "Resume on release of the measurement slot.",
+                    "avoid competing builds", "Serialize the GPU baseline", "Starts on the builder after 2 lands"):
+            self.assertIn("shares the computer itself", self.task("after", "4", "2", "--needs", why, who="lead", code=1), why)
+        self.assertNotIn("behind", self.one(4))
+        for why in ("the mesh builder that 2 writes", "the culling that runs on the GPU.", "it draws with the GPU buffers of 2", "the time slots of the calendar"):
+            self.assertIn("starts after 2", self.task("after", "4", "2", "--needs", why, who="lead"), why)
+
     def test_what_begun_work_needs_counts_as_begun(self):
         self.task("add", "the nails for it", "--as", "fix", "--before", "1", who="lead")
         self.assertEqual(self.offered()[:1], [6])

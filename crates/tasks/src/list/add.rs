@@ -836,11 +836,30 @@ pub(crate) fn waiting_for(outlines: &Outlines, task: &Value) -> Result<String> {
     Ok(format!(" after {}{plan}{why}", joined(&waits)))
 }
 
+/// Is this a wait for a free builder, GPU or quiet time? 30 begun tasks once stood behind one for that, and 2 of 10 places worked.
+fn only_the_machine(why: &str) -> bool {
+    static MACHINE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?ix)\b(?:builder|gpu|cpu|processor|computer)\b(?:\ and\ (?:gpu|builder|timing))?\ (?:slots?|time|window|after|once|free|clear)\b
+            |\b(?:needs?|requires?|uses?|shares?|keeps?|holds?|waits?\ for|for)\ (?:the\ |a\ )?(?:same\ |free\ |reserved\ )?(?:builder|gpu|cpu|processor|computer)\b(?:\ and\ (?:the\ )?(?:gpu|builder|timing))?\s*(?:[.,;]|$)
+            |\b(?:build|builder|gpu|timing|measurement|shared|reserved)(?:\ and\ \w+)?\ (?:slots?|window|reservation|lease)\b
+            |\bshared\ builder\b|\bcompeting\ builds?\b|\bseriali[sz]e\w*\ the\ (?:gpu|builds?)\b",
+        )
+        .expect("a fixed pattern")
+    });
+    MACHINE.is_match(why)
+}
+
 /// Which is offered first. Each worker has its own copy, so a task waits only with a reason. Unlike parts, dropping one leaves the other.
 pub fn after(repo: &Repo, args: &Args) -> Result<()> {
     let why = args.needs.as_deref().map(str::trim);
     if why == Some("") {
         return stop("Refused: each worker has its own copy, and the builder joins them. Give what it uses of the other, or the user's words.");
+    }
+    if why.is_some_and(only_the_machine) {
+        return stop(
+            "Refused: the program shares the computer itself (builds and measurements take turns, landing first), so no task waits for the builder, the GPU or a quiet time. Does it use what the other one makes? Then name that, without the computer.",
+        );
     }
     let (id, others, waits, running, had, holds) = repo.change(|book| {
         let id = find(book, &args.id)?.id();
