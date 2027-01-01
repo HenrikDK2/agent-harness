@@ -29,7 +29,7 @@ pub fn parse_config(text: &str) -> Result<Map<String, Value>> {
                 found.insert(name.to_string(), value);
             }
             None => {
-                let known = "check, quick, daily, workers, timeout_minutes, direct, seen, queue, cache_gb, main";
+                let known = "check, quick, again, daily, workers, timeout_minutes, direct, seen, queue, cache_gb, main";
                 return stop(format!("{CONFIG} line {} is wrong: {line}\nIt knows: {known}", number + 1));
             }
         }
@@ -50,6 +50,7 @@ pub fn read_config(file: &Path) -> Result<Map<String, Value>> {
 pub struct Config {
     pub check: String,
     pub quick: String,
+    pub again: String,
     pub daily: String,
     pub workers: i64,
     pub timeout_minutes: i64,
@@ -62,7 +63,7 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Config {
-        Config { check: String::new(), quick: String::new(), daily: String::new(), workers: 4, timeout_minutes: 30, direct: Vec::new(), seen: Vec::new(), queue: false, cache_gb: -1, main: String::new() }
+        Config { check: String::new(), quick: String::new(), again: String::new(), daily: String::new(), workers: 4, timeout_minutes: 30, direct: Vec::new(), seen: Vec::new(), queue: false, cache_gb: -1, main: String::new() }
     }
 }
 
@@ -70,7 +71,7 @@ impl Config {
     /// Whether the value is of the type this name has.
     fn takes(&self, name: &str, value: &Value) -> bool {
         match name {
-            "check" | "quick" | "daily" | "main" => value.is_string(),
+            "check" | "quick" | "again" | "daily" | "main" => value.is_string(),
             "workers" | "timeout_minutes" | "cache_gb" => value.is_i64(),
             "direct" | "seen" => value.is_array(),
             "queue" => value.is_boolean(),
@@ -89,6 +90,7 @@ impl Config {
     Config {
         check: string("check", self.check),
         quick: string("quick", self.quick),
+        again: string("again", self.again),
         daily: string("daily", self.daily),
         workers: number("workers", self.workers),
         timeout_minutes: number("timeout_minutes", self.timeout_minutes),

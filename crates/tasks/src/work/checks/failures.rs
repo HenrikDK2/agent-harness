@@ -297,20 +297,52 @@ pub(super) fn shared(one: &Value, other: &Value) -> Value {
 }
 
 /// The problems in ours that theirs does not have, or has fewer of.
-pub(super) fn added(ours: &Value, theirs: &Value) -> Vec<String> {
-    let mut new = Vec::new();
-    for (key, entry) in ours.as_object().into_iter().flatten() {
+pub(super) fn differences<'a>(ours: &'a Value, theirs: &'a Value) -> impl Iterator<Item = (&'a Value, &'a Value)> {
+    ours.as_object().into_iter().flatten().filter_map(|(key, entry)| {
         let old = &theirs[key.as_str()];
         let more = entry[0].as_i64() > Some(old[0].as_i64().unwrap_or(0))
             || entry[1].as_object().into_iter().flatten().any(|(kind, count)| count.as_i64() > Some(old[1][kind.as_str()].as_i64().unwrap_or(0)));
-        if more {
-            let lines = strings(&entry[2]);
-            let before = strings(&old[2]);
-            let fresh: Vec<String> = lines.iter().filter(|line| !before.contains(line)).cloned().collect();
-            new.extend(if fresh.is_empty() { lines.into_iter().take(1).collect() } else { fresh });
-        }
+        more.then_some((entry, old))
+    })
+}
+
+pub(super) fn added(ours: &Value, theirs: &Value) -> Vec<String> {
+    let mut new = Vec::new();
+    for (entry, old) in differences(ours, theirs) {
+        let lines = strings(&entry[2]);
+        let before = strings(&old[2]);
+        let fresh: Vec<String> = lines.iter().filter(|line| !before.contains(line)).cloned().collect();
+        new.extend(if fresh.is_empty() { lines.into_iter().take(1).collect() } else { fresh });
     }
     new
+}
+
+/// Each asked line gets one answer. A repeated answer can only answer a repeated question.
+pub(super) struct Answers {
+    pub failed: Vec<String>,
+    pub passed: Vec<String>,
+}
+
+pub(super) fn answers(asked: &[String], said: &str, cwd: &Path) -> Option<Answers> {
+    let mut waiting = BTreeMap::new();
+    for line in asked {
+        *waiting.entry(same_words(line, "")).or_insert(0) += 1;
+    }
+    let cwd = cwd.to_string_lossy();
+    let mut failed = Vec::new();
+    let mut passed = Vec::new();
+    for line in lines(&ANSI.replace_all(said, "")) {
+        let line = line.trim();
+        let (line, to) = match line.strip_prefix("ok: ") {
+            Some(line) => (line, &mut passed),
+            None => (line, &mut failed),
+        };
+        if let Some(left) = waiting.get_mut(&same_words(line, &cwd)).filter(|left| **left > 0) {
+            *left -= 1;
+            to.push(line.to_string());
+        }
+    }
+    waiting.values().all(|left| *left == 0).then_some(Answers { failed, passed })
 }
 
 pub(super) fn strings(list: &Value) -> Vec<String> {

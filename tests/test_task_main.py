@@ -463,6 +463,88 @@ exit 1
         self.assertNotIn("FAIL test_c", self.known().get("problems", {}))
         self.assertIn("FAIL test_c", self.hand(3, 1, a="show\n"))
 
+    def replays(self, full, again, *, count=1):
+        self.ran = self.repo.parent / "ran"
+        self.write("check.sh", f"""case $PWD in
+    */base) echo main >> {self.ran} ;;
+    *) echo work >> {self.ran} ;;
+esac
+{full}
+""")
+        self.write("again.sh", f"""case $PWD in
+    */base) echo ask-main >> {self.ran} ;;
+    *) echo ask-work >> {self.ran} ;;
+esac
+{again}
+""")
+        self.write(".agent.toml", 'check = "sh check.sh"\nagain = "sh again.sh {problems}"\ntimeout_minutes = 1\n')
+        self.git("add", ".")
+        self.git("commit", "-qm", "a check with a replay")
+        self.task("add", *(f"Change number {number}" for number in range(1, count + 1)))
+
+    def test_main_answers_that_it_still_fails_without_a_whole_run(self):
+        self.replays("echo 'FAIL test_old'; exit 1", "printf '%s\n' \"$@\"")
+        self.hand(1, a="new\n")
+        self.assertEqual(self.runs(), ["work", "ask-main"])
+        events = self.book()["events"]
+        event, = [event for event in events if event["kind"] == "main asked"]
+        self.assertEqual(event["lines"], 1)
+        self.assertIn("seconds", event)
+        self.assertFalse(any(event["kind"] == "main checked" for event in events))
+
+    def test_main_passes_and_work_still_fails_without_whole_runs(self):
+        self.replays("""[ "$(cat a.txt)" != bug ] || { echo 'error: b.txt:1: bad'; exit 1; }""",
+                     """case $PWD in */base) printf 'ok: %s\n' "$@" ;; *) printf '%s\n' "$@" ;; esac""")
+        self.assertIn("breaks something", self.hand(1, 1, a="bug\n"))
+        self.assertEqual(self.runs(), ["work", "ask-main", "ask-work"])
+
+    def test_an_incomplete_answer_falls_back_to_the_whole_run(self):
+        self.replays("echo 'FAIL test_one'; echo 'FAIL test_two'; exit 1", "printf 'ok: %s\n' \"$1\"")
+        self.hand(1, a="new\n")
+        self.assertEqual(self.runs(), ["work", "ask-main", "main"])
+
+    def test_a_silent_success_falls_back_to_the_whole_run(self):
+        self.replays("echo 'FAIL test_old'; exit 1", "exit 0")
+        self.hand(1, a="new\n")
+        self.assertEqual(self.runs(), ["work", "ask-main", "main"])
+
+    def test_a_timed_out_answer_falls_back_to_the_whole_run(self):
+        self.replays("echo 'FAIL test_old'; exit 1", "printf 'ok: %s\n' \"$@\"; sleep 90")
+        self.hand(1, a="new\n")
+        self.assertEqual(self.runs(), ["work", "ask-main", "main"])
+
+    def test_a_replay_that_passes_in_work_still_needs_a_whole_run(self):
+        seen = self.repo.parent / "seen"
+        self.replays(f"""case $PWD in */base) exit 0 ;; esac
+test ! -f {seen} || exit 0
+: > {seen}
+echo 'error: b.txt:1: bad'
+exit 1""", "printf 'ok: %s\n' \"$@\"")
+        self.hand(1, a="new\n")
+        self.assertEqual(self.runs(), ["work", "ask-main", "ask-work", "work"])
+
+    def test_a_replay_cannot_explain_one_more_of_a_counted_problem(self):
+        self.replays("""echo 'error: b.txt:1: bad'
+[ "$(cat a.txt)" != extra ] || echo 'error: a.txt:1: extra'
+[ "$(cat a.txt)" != bug ] || echo 'error: b.txt:2: bad'
+exit 1""", """for line; do
+    case "$line" in *extra) printf 'ok: %s\n' "$line" ;; *) printf '%s\n' "$line" ;; esac
+done""", count=2)
+        self.assertIn("a.txt:1: extra", self.hand(1, 1, a="extra\n"))
+        self.assertIn("b.txt:2: bad", self.hand(2, 1, a="bug\n"))
+        self.assertIn("main", self.runs())
+        self.assertEqual(self.runs().count("ask-main"), 1)
+
+    def test_a_replay_gets_each_line_as_one_argument_without_its_copy(self):
+        asked = self.repo.parent / "asked"
+        self.replays(r"""printf 'error: %s/a.txt:10: a "$value" and it\047s bad\n' "$PWD"
+exit 1""", f"""printf '%s\n' "$#" "$@" > {asked}
+printf '%s\n' "$@" | sed "s@/a.txt:10:@$PWD/a.txt:20:@" """)
+        self.hand(1, a="new\n")
+        self.assertTrue(asked.is_file())
+        self.assertEqual(asked.read_text(), '1\nerror: /a.txt:10: a "$value" and it\'s bad\n')
+        self.assertEqual(self.runs(), ["work", "ask-main"])
+
     def forgotten(self, first):
         """The first work passes, and what its run found is not kept: the next one asks main."""
         self.measured(first)
