@@ -22,6 +22,8 @@ pub(crate) mod control;
 pub(crate) mod done;
 #[path = "work/layout.rs"]
 pub(crate) mod layout;
+#[path = "work/own.rs"]
+pub(crate) mod own;
 #[path = "work/give_back.rs"]
 pub(crate) mod give_back;
 #[path = "list/open.rs"]

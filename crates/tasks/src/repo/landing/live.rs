@@ -68,7 +68,7 @@ pub fn live_edits(repo: &Repo) -> Result<Map<String, Value>> {
 }
 
 /// The number this worker was given. After a second start it is 3.2, and then 3 alone is refused.
-pub(super) fn called(task: &Value) -> String {
+pub fn called(task: &Value) -> String {
     if task.is("called") {
         task.text("called")
     } else {
@@ -127,6 +127,8 @@ pub fn live_files(repo: &Repo, task: &mut Value, given: &[String], resumed: bool
         ));
     };
     let mut found: Vec<String> = Vec::new();
+    let book = if given.is_empty() { json!({}) } else { repo.read()? };
+    let claims: Vec<&Value> = book.list("tasks").iter().filter(|each| each.id() != task.id() && each.is("claimed") && !["accepted", "dropped"].contains(&each.str("state"))).collect();
     for spoken in given {
         let meant = if repo.here == checkout { caller.path(named(spoken)) } else { checkout.join(named(spoken)) };
         let name = relative(&meant, &checkout);
@@ -195,8 +197,11 @@ pub fn live_files(repo: &Repo, task: &mut Value, given: &[String], resumed: bool
         }
         if let Some(before) = task.get("live").and_then(|live| live.get(&name)) {
             if blobs(caller, &checkout, one)?.get(&name) == Some(before) {
-                return stop(format!("{name} has not changed since this task began. Those edits are someone else's."));
+                return stop(format!("{name} has not changed since this task began, so those edits are someone else's. All of them this task's? Only the manager gives them to it: agent task own"));
             }
+        }
+        if let Some(other) = claims.iter().find(|each| each["claimed"].get(&name).is_some()) {
+            return stop(format!("{name} lands with task {}: the manager gave it that file. Leave the name out.", other.id()));
         }
         found.push(name);
     }
@@ -249,7 +254,8 @@ pub(super) fn leave_out_earlier(repo: &Repo, task: &Value, path: &Path, live: &[
 pub fn unnamed(repo: &Repo, task: &Value, live: &[String]) -> Result<Vec<String>> {
     let before = task.get("live");
     let book = repo.read()?;
-    let handed: Vec<&Value> = book.list("tasks").iter().filter(|each| each.is("handed") && each.str("state") != "dropped").map(|each| &each["handed"]).collect();
+    let tasks = book.list("tasks").iter().filter(|each| each.str("state") != "dropped");
+    let handed: Vec<&Value> = tasks.flat_map(|each| ["handed", "claimed"].into_iter().filter(|key| each.is(key) && (*key == "handed" || each.id() != task.id())).map(|key| &each[key])).collect();
     Ok(live_edits(repo)?
         .into_iter()
         .filter(|(name, blob)| !live.contains(name) && before.and_then(|before| before.get(name)) != Some(blob) && !handed.iter().any(|each| each.get(name) == Some(blob)))

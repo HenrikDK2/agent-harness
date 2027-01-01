@@ -851,6 +851,10 @@ pub fn evidence(task: &Value) -> String {
     if !both.is_empty() {
         lines.push(format!("  These also hold others' edits from before the task, in the same lines. Those are no issue: {}", short(&both.join(", "), 300)));
     }
+    if task.is("claimed_with") {
+        let with: Vec<String> = task.list("claimed_with").iter().map(Value::to_string).collect();
+        lines.push(format!("  The manager let it take live files whole, with what tasks {} may have left in them. That is no issue.", with.join(", ")));
+    }
     if task.is("changed_proof") {
         let old = task.strs("changed_proof");
         lines.push(format!("  The proof was changed during the work. It was: {}", old[old.len().saturating_sub(3)..].join("; ")));

@@ -282,6 +282,9 @@ fn take(repo: &Repo, args: &Args, kept: &mut bool) -> Result<()> {
     tidy(caller, &path)?;
     lost_stashes(repo, &task)?;
     whose(repo, &task, &path)?;
+    if !resumed {
+        files.extend(super::own::given(repo, &task, &files)?);
+    }
     let live = live_files(repo, &mut task, &files, resumed)?;
     if resumed {
         let edits = live_edits(repo)?;
@@ -301,8 +304,12 @@ fn take(repo: &Repo, args: &Args, kept: &mut bool) -> Result<()> {
         }
     }
     let left = unnamed(repo, &task, &live)?;
-    if !left.is_empty() && !others {
-        let listed: Vec<String> = left.iter().take(40).map(|name| quote(name)).collect();
+    // An earlier try was asked about the others.
+    let edits = if task.is("waved") && !left.is_empty() { live_edits(repo)? } else { Map::new() };
+    let asked = |name: &String| task["waved"].get(name).is_some() && edits.get(name) == task["live_now"].get(name);
+    let fresh: Vec<&String> = left.iter().filter(|name| !asked(name)).collect();
+    if !fresh.is_empty() && !others {
+        let listed: Vec<String> = fresh.iter().take(40).map(|name| quote(name)).collect();
         return stop(format!(
             "These live files changed since you began, and you did not name them:\n  {}\nYours? Name them behind the message. All of them someone else's? Add --others.",
             listed.join("\n  ")
@@ -323,6 +330,7 @@ fn take(repo: &Repo, args: &Args, kept: &mut bool) -> Result<()> {
         }
         own["files"] = live.clone().into();
         own["blobs"] = kept.into();
+        own["waved"] = left.iter().map(|name| (name.clone(), task["live"].get(name).cloned().unwrap_or(Value::Null))).collect::<Map<_, _>>().into();
         own["waited"] = now().into();
         event(book, "handed", json!({"task": key}));
         Ok(())
@@ -339,7 +347,16 @@ fn take(repo: &Repo, args: &Args, kept: &mut bool) -> Result<()> {
     commit_copy(repo, &mut task, &path, &message)?;
     talked(repo, &task);
     let start = git(caller, &["merge-base", &repo.main, "HEAD"], &path)?;
-    let wrong = quick(repo, &task, &names(caller, &["diff", "--name-only", &start, "HEAD"], &path)?, &path)?;
+    let own = names(caller, &["diff", "--name-only", &start, "HEAD"], &path)?;
+    // Without a proof `land` refuses it anyway.
+    if own.is_empty() && live.is_empty() && !left.is_empty() && !resumed && task.is("proof") && !task.is("by_people") && !task.is("unchanged") && flow(&task).result != "words" && crate::people::once(repo, &format!("nothing {key} {}", last_try(&task)["at"]))? {
+        let listed: Vec<String> = left.iter().take(40).map(|name| quote(name)).collect();
+        return stop(format!(
+            "You hand in NOTHING: no file of your copy changed, and you named none. In your time these live files changed:\n  {}\nYours? Name them, or they do not land. Really nothing? Run the same `done` again.",
+            listed.join("\n  ")
+        ));
+    }
+    let wrong = quick(repo, &task, &own, &path)?;
     if !wrong.is_empty() {
         let shown: Vec<String> = wrong.iter().take(10).map(|line| format!("  {}", short(line, 200))).collect();
         return stop(format!("`quick` fails:\n{}\nFix it, then run the same `done` again.", shown.join("\n")));

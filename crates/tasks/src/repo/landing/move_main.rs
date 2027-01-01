@@ -244,8 +244,11 @@ pub fn finish(repo: &Repo, was: &Value, path: &Path, message: &str, shown: &Valu
             task["issues"] = json!([]);
             task["still"] = json!([]);
         }
+        if seen || dropped {
+            task["waved"] = json!({});
+        }
         if let Some(fields) = task.as_object_mut() {
-            for name in ["live", "handed", "kept_both", "beside", "ignored", "skipped", "stashes"] {
+            for name in ["live", "handed", "claimed", "kept_both", "beside", "ignored", "skipped", "stashes"] {
                 fields.shift_remove(name);
             }
         }

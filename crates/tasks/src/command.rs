@@ -22,7 +22,7 @@ use std::sync::atomic::{AtomicI32, Ordering};
 
 use crate::repo::Repo;
 use crate::refactor;
-use crate::{add, builder, control, done, give_back, judge, kept, measure, open, problems, proof, real, repo, screen, setup, show, start, usage, wishes, wrap};
+use crate::{add, builder, control, done, give_back, judge, kept, measure, open, own, problems, proof, real, repo, screen, setup, show, start, usage, wishes, wrap};
 
 pub const USAGE: &str = r#"agent task                                 what to do now. Always start here
 agent task add "WISH" ["WISH"...] --as KIND [--brief "MORE"] [--photo URL | --like PICTURE] [--proof "CMD"] [--before ID] [--steps] [--top] [--new] [--apart] [--name "SHORT"]   in the user's words; --like: only a picture that the user wants matched
@@ -39,6 +39,7 @@ agent task stuck ID "WHY" [--ended]        give up this try. Your work is kept. 
 agent task ask ID "QUESTION" [--only WHY]  the manager decides. --only: the user must: login, money, publish, delete, files
 agent task tell ID "USER'S WORDS"          an answer, a correction, or "still wrong"
 agent task after ID [OTHER...] [--needs "WHAT IT USES OF THEM, OR THE USER'S WORDS"]   offer it after those. Only with --needs does it wait for them. Without others: neither
+agent task own ID LIST [--with ID...]      its `done` takes these live files as they stand, though they changed before it began. LIST: a file, each line `git hash-object PATH`, a space, PATH
 agent task drop ID "USER'S WORDS"          the user no longer wants it
 agent task open "USER'S WORDS" -- COMMAND... open for the user what they asked for, with the screen. Only the lead
 agent task pause "USER'S WORDS"            "stop", "pause": ends ALL running work at once
@@ -308,6 +309,8 @@ pub struct Args {
     /// `after ID OTHER...`
     pub after: Vec<String>,
     pub needs: Option<String>,
+    /// `own --with`: the tasks whose work in those files lands too.
+    pub with: Vec<String>,
     pub key: String,
     pub reached: bool,
     pub drop: Option<i64>,
@@ -373,6 +376,7 @@ impl Args {
             "--only" => self.only = value,
             "others" => self.after.push(value),
             "--needs" => self.needs = Some(value),
+            "--with" => self.with.push(value),
             "key" => self.key = value,
             "--reached" => self.reached = true,
             "pictures" => self.pictures.push(value),
@@ -411,6 +415,7 @@ const COMMANDS: &[Command] = &[
     Command("ask", give_back::ask, &["id", "words"], &["--only"]),
     Command("tell", add::tell, &["id", "words"], &[]),
     Command("after", add::after, &["id", "others*"], &["--needs"]),
+    Command("own", own::own, &["id", "files"], &["--with+"]),
     Command("drop", control::drop, &["id", "words"], &["--kept!"]),
     Command("sweep", kept::sweep, &[], &[]),
     Command("open", open::open_for_user, &["words", "run*"], &[]),

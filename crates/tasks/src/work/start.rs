@@ -385,8 +385,16 @@ fn go_on(repo: &Repo, args: &Args) -> Result<()> {
         }
         // Twice wrong: start over.
         let clean = failed.len() >= 2 && failed.len() as i64 > task.int("restarted") && !task.is("finished");
-        let edits = live_edits(repo)?;
+        let mut edits = live_edits(repo)?;
         if task.get("live").is_none() {
+            // What an earlier try left unsaved and did not hand in may still be this task's.
+            for (name, old) in task.get("waved").and_then(Value::as_object).into_iter().flatten().filter(|(name, _)| edits.contains_key(*name)).collect::<Vec<_>>() {
+                if old.is_null() {
+                    edits.shift_remove(name);
+                } else {
+                    edits.insert(name.clone(), old.clone());
+                }
+            }
             task["live"] = edits.into();
         }
         if !same {

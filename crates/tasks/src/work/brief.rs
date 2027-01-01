@@ -235,6 +235,11 @@ pub fn brief(repo: &Repo, book: &Value, task: &Value) -> Result<String> {
             lines.push(format!("Changed in {folder} since this task began, by an earlier worker or by someone else: {}", short(&changed.join(", "), 300)));
         }
     }
+    if task.is("claimed") {
+        let given: Vec<String> = task["claimed"].as_object().into_iter().flatten().map(|(name, _)| name.clone()).collect();
+        lines.push(format!("The manager gave this task {} live files as they stand, and `done` takes them by itself: {}", given.len(), short(&given.join(", "), 300)));
+        lines.push("  You change one of them? Then name that one in `done`.".into());
+    }
     let saved = git(caller, &["for-each-ref", "--format=%(refname:short)", &format!("refs/heads/agent-work/{id}-*")], &repo.home)?;
     let saved: Vec<&str> = saved.split_whitespace().collect();
     if !saved.is_empty() {

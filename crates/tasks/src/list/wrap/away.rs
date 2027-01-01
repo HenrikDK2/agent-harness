@@ -232,7 +232,7 @@ fn list_code(repo: &Repo) -> Result<String> {
 fn entry(task: &Value) -> Value {
     let mut task = task.clone();
     if let Some(task) = task.as_object_mut() {
-        for key in ["away", "away_branches", "slot", "live", "live_now", "stashes", "ignored", "brought", "made", "told_made", "rewrote", "kept", "sent", "behind", "copy"] {
+        for key in ["away", "away_branches", "slot", "live", "live_now", "waved", "stashes", "ignored", "brought", "made", "told_made", "rewrote", "kept", "sent", "behind", "copy"] {
             task.shift_remove(key);
         }
         task.insert("needs".into(), json!([]));
