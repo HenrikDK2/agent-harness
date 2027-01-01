@@ -2859,7 +2859,7 @@ class TroubleTests(TaskCase):
         self.finish(1, "w2", "two\n")
         self.assertIn("(each with its number first)", self.task("judge", who="j"))
         said = self.task("judge", "1", "no", "still no capital", *CHECKED, who="j", code=1)
-        self.assertLess(said.index("Begin it with its number"), said.index("agent task add"))
+        self.assertLess(said.index("Begin it with its number"), said.index("\n  --left "))
 
     def test_nothing_is_saved_before_the_branch_is_known(self):
         self.git("rm", "-q", ".agent.toml")
