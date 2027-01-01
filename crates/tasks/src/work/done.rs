@@ -356,20 +356,42 @@ fn take(repo: &Repo, args: &Args, kept: &mut bool) -> Result<()> {
             listed.join("\n  ")
         ));
     }
-    let wrong = quick(repo, &task, &own, &path)?;
-    if !wrong.is_empty() {
-        let shown: Vec<String> = wrong.iter().take(10).map(|line| format!("  {}", short(line, 200))).collect();
-        return stop(format!("`quick` fails:\n{}\nFix it, then run the same `done` again.", shown.join("\n")));
+    let (wrong, fixed) = quick(repo, &task, &own, &path)?;
+    if !fixed.is_empty() {
+        let mut commit = vec!["commit", "-q", "--only", "--no-verify", "-m", "Apply quick fixes", "--"];
+        commit.extend(fixed.iter().map(String::as_str));
+        git(caller, &commit, &path)?;
+        caller.say(format!("`quick` fixed {}", short(&fixed.join(", "), 300)));
     }
     let changed: Vec<String> = names(caller, &["diff", "--name-only", &format!("{}...HEAD", repo.main)], &path)?.into_iter().filter(|name| repo.people_see(name)).collect();
     let seen = blobs(caller, &path, &changed)?;
     // Changed after the judges said yes.
-    if task.is("passed") && task.get("saw").is_some_and(|saw| saw.as_object() != Some(&seen)) {
+    let proof_changed = !fixed.is_empty() && task.is("proof");
+    let judge_again = task.is("passed") && (proof_changed || task.get("saw").map_or_else(
+        || fixed.iter().any(|name| repo.people_see(name)),
+        |saw| saw.as_object() != Some(&seen),
+    ));
+    if proof_changed || judge_again {
         repo.change(|book| {
-            find_mut(book, key)?["passed"] = false.into();
+            let own = find_mut(book, key)?;
+            if proof_changed {
+                own["proven"] = false.into();
+            }
+            if judge_again {
+                own["passed"] = false.into();
+            }
             Ok(())
         })?;
+    }
+    if proof_changed {
+        task["proven"] = false.into();
+    }
+    if judge_again {
         task["passed"] = false.into();
+    }
+    if !wrong.is_empty() {
+        let shown: Vec<String> = wrong.iter().take(10).map(|line| format!("  {}", short(line, 200))).collect();
+        return stop(format!("`quick` fails:\n{}\nFix it, then run the same `done` again.", shown.join("\n")));
     }
     // No kind is a way around the judge for what people see.
     // A refactor task that changed nothing leaves a judge nothing to read.
