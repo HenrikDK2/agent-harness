@@ -24,6 +24,7 @@ class TaskCase(unittest.TestCase):
     """A throwaway project whose check finds the word bug, in any kind of file."""
 
     check = "sh check.sh {files}"
+    brief_text = BRIEF
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)  # A builder may still write its log as the test ends.
@@ -53,6 +54,13 @@ class TaskCase(unittest.TestCase):
 
     # ---- helpers
 
+    def standalone_briefs(self):
+        """For tests that need separate workers, give their fixtures only a shared documentation path."""
+        self.write("README.md", "The project overview.\n")
+        self.git("add", "README.md")
+        self.git("commit", "-qm", "project overview")
+        self.brief_text = BRIEF.replace("a.txt", "README.md").replace("b.txt", "README.md")
+
     def git(self, *args, cwd=None, who=None, code=0):
         return self.call(["git", *args], cwd, who, code)
 
@@ -64,7 +72,7 @@ class TaskCase(unittest.TestCase):
         if args[:1] == ("add",) and brief and (added := re.search(r"Added task ([\d, ]+)", said)):
             keys = added[1].split(", ")
             for key in keys:
-                self.call([AGENT, "task", "brief", key, BRIEF], cwd, who, 0)
+                self.call([AGENT, "task", "brief", key, self.brief_text], cwd, who, 0)
             # Keep unrelated verdict tests on the original workflow. Tests of a
             # new Good list supply their own brief through the command line.
             self.book(lambda book: [task.pop("numbered_good", None) for task in book["tasks"] if str(task["id"]) in keys])

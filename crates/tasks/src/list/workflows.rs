@@ -287,7 +287,16 @@ pub fn kind(task: &Value) -> String {
 
 pub fn flow(task: &Value) -> &'static Flow {
     static PLAIN: OnceLock<Flow> = OnceLock::new();
+    static GROUP: OnceLock<Flow> = OnceLock::new();
+    static REVIEWED_GROUP: OnceLock<Flow> = OnceLock::new();
     let kind = kind(task);
+    if kind == "group" {
+        return if task.is("group_look") {
+            REVIEWED_GROUP.get_or_init(|| read("# group\nLook: first"))
+        } else {
+            GROUP.get_or_init(|| read("# group\nLook: none"))
+        };
+    }
     // Begun before work had kinds.
     kinds().iter().find(|(name, _)| *name == kind).map_or_else(|| PLAIN.get_or_init(|| read("# \nLook: after")), |(_, flow)| flow)
 }

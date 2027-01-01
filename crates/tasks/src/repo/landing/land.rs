@@ -189,6 +189,10 @@ fn verify(repo: &Repo, task: &Value, path: &Path, files: &[String], base: &str) 
         };
         return stop(format!("The change breaks something that works on {}:\n{broken}{hint}\nFix it, then run the same `done` again.", repo.main));
     }
+    if task.is("group") {
+        not_rewritten(repo, task, path, &before)?;
+        return crate::group::hand_in::proofs(repo, task, path, &before);
+    }
     if !task.is("proof") {
         not_rewritten(repo, task, path, &before)?;
         return Ok(Value::Null);

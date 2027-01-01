@@ -47,6 +47,12 @@ pub fn brief(repo: &Repo, book: &Value, task: &Value) -> Result<String> {
         lines.push(format!("  {}", of_stage(task).replace('\n', "\n  ")));
     }
     lines.extend(wishes(book, task));
+    if task.is("group") {
+        lines.extend(crate::group::hand_in::brief(book, task, false)?);
+    }
+    if task.is("group_left_reason") {
+        lines.push(format!("Left open by the group: {}", task.str("group_left_reason")));
+    }
     if path.join(PAGE).is_file() {
         let none = if repo.config().check.is_empty() { " There is no check yet: build its skeleton and its check first." } else { "" };
         lines.push(format!("Read {PAGE} first and keep to it. {}{none}", follow()));
@@ -351,7 +357,7 @@ fn judged(task: &Value) -> Option<Vec<&str>> {
 }
 
 /// How the user wants everything done. Whoever does the work or judges it has to see that, not only the manager.
-fn wishes(book: &Value, task: &Value) -> Vec<String> {
+pub(crate) fn wishes(book: &Value, task: &Value) -> Vec<String> {
     let wished = for_task(book, task);
     if wished.is_empty() {
         return Vec::new();

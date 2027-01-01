@@ -60,9 +60,12 @@ pub fn hand_in(repo: &Repo, task: &mut Value, path: &Path, message: &str, left: 
     if look {
         // The judge first. It is built only once that one says yes.
         let seen: Vec<String> = files.iter().filter(|name| repo.people_see(name)).cloned().collect();
-        let shown = match task.is("proof") && (!measure || !seen.is_empty()) {
-            true => checks::take_proof(repo, task, path, "after", false, 0.0)?,
-            false => json!({"code": 0, "text": "", "pictures": []}),
+        let shown = if task.is("group") {
+            crate::group::hand_in::proofs(repo, task, path, &BTreeSet::new())?
+        } else if task.is("proof") && (!measure || !seen.is_empty()) {
+            checks::take_proof(repo, task, path, "after", false, 0.0)?
+        } else {
+            json!({"code": 0, "text": "", "pictures": []})
         };
         let wrote = checks::rewritten(caller, path, &BTreeSet::new())?;
         if !wrote.is_empty() {
@@ -357,8 +360,12 @@ pub fn build(repo: &Repo, args: &Args) -> Result<()> {
                 // The repair of a failing main goes before all, as every check of the others pays for that, then any other
                 // repair. Then work on the check itself: it may be what makes checking them quick, and they are checked by it later anyway.
                 let book = repo.read()?;
+                if book.is("joint_check_failed") && repo.change(crate::group::queue)? {
+                    continue;
+                }
                 let first = |is: fn(&Value, &Value) -> bool| keys.iter().copied().find(|key| !alone.contains(key) && repo::find(&book, *key).is_ok_and(|task| is(&book, task)));
-                let mut rules = first(repo::mends_main).or_else(|| first(repo::repairing));
+                let mut rules = first(repo::mends_main).or_else(|| first(repo::repairing))
+                    .or_else(|| keys.iter().copied().find(|key| repo::find(&book, key).is_ok_and(|task| task.is("group"))));
                 for &key in keys.iter().filter(|key| rules.is_none() && !alone.contains(*key)) {
                     if on_the_check(repo, key)? {
                         rules = Some(key);
@@ -563,6 +570,12 @@ fn together(repo: &Repo, keys: &[i64], verdicts: &mut BTreeMap<i64, Verdict>) ->
     };
     if broken.is_some() || !checks::rewritten(caller, &path, &BTreeSet::new())?.is_empty() {
         // Whose is it? Those whose files it names, or else one of the halves.
+        if repo.change(|book| {
+            book["joint_check_failed"] = json!(ids);
+            crate::group::queue(book)
+        })? {
+            return Ok(Vec::new());
+        }
         let broken = broken.unwrap_or_default();
         let mut told = Vec::new();
         for (at, each) in joined.iter().enumerate() {
@@ -596,6 +609,12 @@ fn together(repo: &Repo, keys: &[i64], verdicts: &mut BTreeMap<i64, Verdict>) ->
         }
         let rest = ids.iter().copied().filter(|key| !named.contains(key)).collect();
         return Ok([vec![rest, named], singly(&apart)].concat());
+    }
+    if book.is("joint_check_failed") {
+        repo.change(|book| {
+            book["joint_check_failed"] = false.into();
+            Ok(())
+        })?;
     }
     let mut shown = Vec::new();
     for each in &joined {
@@ -811,13 +830,14 @@ fn by_itself(repo: &Repo, key: i64, verdict: Option<Verdict>) -> Result<()> {
         let sent_back = own.str("sent_back").replace(&*path.to_string_lossy(), "the copy");
         let tries = own.list_mut("tries");
         let count = tries.len();
-        if count > 1 && tries[count - 2].is("sent_back") {
+        if task.is("group") && count > 0 || count > 1 && tries[count - 2].is("sent_back") {
             tries[count - 1]["failed"] = sent_back.into(); // Twice in a row is a failed try.
         }
         if let Some(last) = tries.last_mut() {
             last["sent_back"] = true.into();
         }
         repo::event(book, "sent back", json!({"task": key}));
+        crate::group::failed(book, key)?;
         repo::first_in_line(book, key);
         Ok(())
     })

@@ -164,6 +164,16 @@ pub(crate) fn mine(caller: &Caller) -> Provider {
 
 /// The line that names the model and effort of a task's next worker, where `line` says no "same model". `right` is the
 /// provider that is next, "" for the caller's own. A task that has earned a strongest model is marked for the guard.
+pub(crate) fn group_start(caller: &Caller, task: &mut Value, app: Provider, strongest: bool) -> String {
+    task["dearest"] = true.into();
+    let (middle, _, high) = app.sizes();
+    let family = if strongest { high } else { middle };
+    let whole = latest(&caller.home(), &usage::codex_home(caller), family, "")
+        .filter(|model| !never(model));
+    let effort = if strongest { "high" } else { "medium" };
+    format!("\n       model {}, effort {effort} ({})", whole.as_deref().unwrap_or(family), app.name())
+}
+
 pub(crate) fn start_with(caller: &Caller, task: &mut Value, right: &str, titled: bool) -> String {
     let step = if task.is("finished") { Step::default() } else { step(task) };
     let earned = step.level >= STRONGER || step.level > 0 && dearest(&step.model);

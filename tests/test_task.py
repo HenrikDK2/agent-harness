@@ -157,6 +157,7 @@ class TaskTests(TaskCase):
     # ---- several at once
 
     def crowd(self, note):
+        self.standalone_briefs()
         """Twelve tasks in a project for five workers, three of them running, then little memory."""
         if note:
             self.write(".local/state/agent-harness/throwaway", "", self.repo.parent)  # As cloud-setup.sh leaves it.

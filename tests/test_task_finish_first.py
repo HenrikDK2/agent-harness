@@ -9,6 +9,7 @@ from task_case import TaskCase
 class FinishFirst(TaskCase):
     def setUp(self):
         super().setUp()
+        self.standalone_briefs()
         self.write(".agent.toml", (self.repo / ".agent.toml").read_text().replace("workers = 2", "workers = 9") + "queue = true\n")
         for name in "cdefg":
             self.write(f"{name}.txt", "one\n")

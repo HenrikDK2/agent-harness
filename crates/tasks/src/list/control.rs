@@ -32,7 +32,7 @@ pub fn drop(repo: &Repo, args: &Args) -> Result<()> {
         if worker && !planned(repo, book, find(book, key)?) {
             return stop("Only the user drops a task. Use `stuck` or `ask`.");
         }
-        let mut parts = only_for(book, key)?;
+        let mut parts = if find(book, key)?.is("group") || find(book, key)?.is("grouped") { Vec::new() } else { only_for(book, key)? };
         // A plan's worker takes back only what its plan added.
         if worker {
             parts.retain(|&part| find(book, part).is_ok_and(|part| planned(repo, book, part)));
@@ -49,7 +49,7 @@ pub fn drop(repo: &Repo, args: &Args) -> Result<()> {
         stop_running(repo, each);
     }
     let mut elsewhere = Vec::new();
-    let (id, earlier, live, left) = repo.change(|book| {
+    let (id, earlier, live, left, group) = repo.change(|book| {
         for &each in [find(book, &args.id)?.id()].iter().chain(&parts) {
             let task = find_mut(book, each)?;
             if crate::wrap::away::is_away(task) {
@@ -57,7 +57,17 @@ pub fn drop(repo: &Repo, args: &Args) -> Result<()> {
                 crate::wrap::away::forget(task);
             }
         }
-        let task = find_mut(book, &args.id)?;
+        let key = find(book, &args.id)?.id();
+        if let Some(group) = find(book, key)?["grouped"].as_i64() {
+            crate::group::member_update(book, group, &format!("Task {key} was dropped. Leave its work out of the hand-in."), &[])?;
+            crate::group::remove(book, key)?;
+        }
+        let task = find_mut(book, key)?;
+        if crate::group::is_group(task) {
+            release(repo, task)?;
+            crate::group::dissolve(book, key, &words)?;
+            return Ok((key, String::new(), Vec::new(), Vec::new(), true));
+        }
         if !task.is("landed") {
             task["landed"] = json!(landed(repo, task, None)?);
         }
@@ -80,13 +90,17 @@ pub fn drop(repo: &Repo, args: &Args) -> Result<()> {
             part["dropped"] = words.as_str().into();
         }
         let left: Vec<i64> = tasks(book).iter().filter(|each| each.get("planned_by").and_then(Value::as_i64) == Some(id) && each.str("state") == "open").map(|each| each.id()).collect();
-        Ok((id, earlier, live, left))
+        Ok((id, earlier, live, left, false))
     })?;
     start_builder(repo)?; // It stopped if it was busy with this one.
     if !live.is_empty() {
         caller.say(still_unsaved(repo, &live));
     }
-    caller.say(format!("Dropped task {id}. If a worker had it, stop that worker."));
+    if group {
+        caller.say(format!("Dissolved group {id}. If a worker had it, stop that worker."));
+    } else {
+        caller.say(format!("Dropped task {id}. If a worker had it, stop that worker."));
+    }
     for line in &elsewhere {
         caller.say(line);
     }
@@ -130,12 +144,14 @@ pub(crate) fn not_begun(book: &Value, task: &Value) -> bool {
     fn held(book: &Value, id: i64) -> bool {
         holds(&book["finish"], "tasks", id) || tasks(book).iter().any(|each| !finished(each) && holds(each, "needs", id) && held(book, each.id()))
     }
-    book.is("finish") && !held(book, task.id()) && !mends_main(book, task)
+    book.is("finish") && !held(book, task.id())
+        && !(task.is("group") && crate::group::members(task).iter().all(|&id| held(book, id)))
+        && !mends_main(book, task)
 }
 
 /// What still has to come to its end before all that `--finish` holds for is done.
 pub(crate) fn left(book: &Value) -> Vec<i64> {
-    let mut left: Vec<i64> = tasks(book).iter().filter(|task| !finished(task) && task.str("state") != "held" && !not_begun(book, task)).map(|task| task.id()).collect();
+    let mut left: Vec<i64> = tasks(book).iter().filter(|task| !finished(task) && !matches!(task.str("state"), "held" | "grouped") && !not_begun(book, task)).map(|task| task.id()).collect();
     left.sort_unstable(); // The list's order changes as tasks are put first.
     left
 }
@@ -162,13 +178,16 @@ fn finish_first(repo: &Repo, args: &Args) -> Result<()> {
         if args.these || !book.is("finish") {
             for task in tasks(book) {
                 // One that was sent back, went silent or was paused is begun too: its work is there and nobody is at it.
-                if matches!(task.str("state"), "running" | "queued" | "building" | "judging" | "asking") && !(args.these && task.str("state") == "asking") || !args.these && task.str("state") == "open" && (!task.list("tries").is_empty() || awaited(repo, task)) {
+                if matches!(task.str("state"), "running" | "queued" | "building" | "judging" | "asking") && !(args.these && task.str("state") == "asking") || !args.these && matches!(task.str("state"), "open" | "grouped") && (crate::steps::started(book, task) || awaited(repo, task)) {
                     add(task.id());
                 }
             }
         }
         let first = if book.is("finish") && !args.these { book["finish"]["words"].clone() } else { words.as_str().into() };
         book["finish"] = json!({"words": first, "tasks": held, "these": args.these || book["finish"].is("these")});
+        if args.these {
+            crate::group::respect_finish(book)?;
+        }
         book["paused"] = "".into();
         book["stopped"] = json!([]);
         event(book, "finish", json!({"words": words}));

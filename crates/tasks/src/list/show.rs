@@ -74,7 +74,7 @@ pub fn show(repo: &Repo, args: &Args) -> Result<()> {
     let book = repo.glance()?;
     if args.id.is_empty() {
         let (mut said, outlines) = (String::new(), Outlines::of(&book));
-        for task in tasks(&book).iter().filter(|task| !finished(task)) {
+        for task in tasks(&book).iter().filter(|task| !finished(task) && !task.is("grouped")) {
             let failed = failures(task).len();
             let failed = if failed == 0 { " ".into() } else { failed.to_string() };
             said += &format!(
@@ -92,6 +92,15 @@ pub fn show(repo: &Repo, args: &Args) -> Result<()> {
         return Ok(());
     }
     let task = find(&book, &args.id)?;
+    if task.is("grouped") {
+        caller.say(format!("Task {} is in group {}.", task.id(), task.int("grouped")));
+    }
+    if task.is("group") {
+        caller.say(format!("Members: {}", crate::read::joined(&crate::group::members(task))));
+    }
+    if task.is("group_left_reason") {
+        caller.say(format!("Left open: {}", task.str("group_left_reason")));
+    }
     let waits = if finished(task) { String::new() } else { waiting_for(&Outlines::of(&book), task)? };
     let starts = if waits.is_empty() { String::new() } else { format!("\n  Starts{waits}") };
     // A judge that was just shown this gets only what its screen did not have.

@@ -10,6 +10,7 @@ from task_case import TaskCase
 class BegunFirst(TaskCase):
     def setUp(self):
         super().setUp()
+        self.standalone_briefs()
         self.task("add", *(f"wish number {number} of the yard" for number in range(1, 6)), "--as", "fix", who="lead")
         self.begin(1, "w1")
         self.begin(2, "w2")

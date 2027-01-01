@@ -191,6 +191,28 @@ pub fn best(caller: &Caller, known: &Value, but: &[&str]) -> String {
     next.map(|(name, _)| name.clone()).unwrap_or_default()
 }
 
+/// The group needs enough of one week for its strongest worker.
+pub(crate) fn for_group(caller: &Caller, known: &Value, right: &str) -> (Provider, bool) {
+    let own = climb::mine(caller);
+    let primary = Provider::named(right).unwrap_or_else(|| {
+        if off(caller, own.name()) {
+            instead(caller, &[]).split(" or ").next().and_then(Provider::named).unwrap_or(own)
+        } else {
+            own
+        }
+    });
+    let low = |app: Provider| known[app.name()]["week"].as_i64().is_some_and(|week| week < 20);
+    if !low(primary) {
+        return (primary, true);
+    }
+    let next = order(known, now()).into_iter()
+        .find(|(name, each)| *name != primary.name() && !out(each) && each.int("week") >= 20 && guarded(caller, name));
+    match next.and_then(|(name, _)| Provider::named(name)) {
+        Some(app) => (app, true),
+        None => (primary, false),
+    }
+}
+
 /// Whether a worker on `mine` may go on although `right` is next: its score is within 10% and no end of a week decides.
 pub fn near(known: &Value, mine: &str, right: &str) -> bool {
     let at = now();
