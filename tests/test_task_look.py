@@ -55,18 +55,61 @@ class Look(TaskCase):
         self.round()
         said = self.task("judge", who="j")
         self.assertIn(order, said)
-        self.assertIn("Name three issues at most", said)
+        self.assertIn("Name EVERY issue of its look now", said)
         self.assertIn("name no issue about them or a missing measurement", said)
-        self.assertNotIn("Find EVERY issue", said)
-        self.assertNotIn("cannot be raised later", said)
-        many = ("rock faces are flat", "no light", "no moss", "slow")
-        self.assertIn("Name three at most", self.task("judge", "1", "no", *many, *CHECKED, who="j", code=1))
-        self.task("judge", "1", "no", *many[:2], *CHECKED, who="j")
+        self.assertNotIn("Name three", said)
+        self.task("judge", "1", "no", "rock faces are flat", "no light", "no moss", "no birds", *CHECKED, who="j")
         self.assertIn(order, self.task("start", "1", who="w2"))
         self.round(who="w2", done="Carved the faces\nNew 1: displaced mesh instead of a texture")
-        # What was left for a later step may be named now.
+        self.assertIn("Issues listed from last time?", self.task("judge", who="j"))
+        # What was not named at the first look holds nothing back any more. It is kept.
+        for late in ("grass is too even", "wish: grass is too even"):
+            said = self.judged("no", "1 still flat", late, code=1)
+            self.assertIn(f"--left '{late}'", said)
+        self.judged("no", "1 still flat", "--left", "grass is too even; the sky has a seam")
+        self.assertEqual(len(self.one()["issues"][-1]), 1)
+        self.assertEqual(self.one(2)["finds"], ["grass is too even (seen at task 1)", "the sky has a seam (seen at task 1)"])
+        self.assertEqual([task["id"] for task in self.book()["tasks"]], [1, 2])  # Behind everything else.
+        # Its speed has not been looked at yet, so that may be named once. And new damage always.
+        self.book(lambda book: book["tasks"][0]["tries"][0].pop("failed"))  # Or the third no would be the last.
+        self.round(who="w3", done="Cut them\nNew 1: a mesh with ledges")
+        self.judged("no", "speed: 40 ms a frame, 9 on main", "broke: the water is gone")
+        self.book(lambda book: book["tasks"][0]["tries"][1].pop("failed"))
+        self.round(who="w4", done="Fewer faces, water back")
+        self.assertIn("This is a second look", self.judged("no", "speed: memory doubled", code=1))
+        self.judged("yes", "--left", "a shadow is soft")
+        self.assertEqual(len(self.one(2)["finds"]), 3)  # One task for all of them.
+        self.assertIn("3. a shadow is soft", self.one(2)["brief"])
+
+    def test_what_has_to_match_a_picture_is_looked_at_until_it_does(self):
+        self.task("add", "Hills like ref.png", "--as", "feature", "--like", "ref.png", "--apart")
+        self.round()
+        said = self.task("judge", who="j")
+        self.assertIn("Name three issues at most", said)
+        self.assertNotIn("EVERY issue", said)
+        many = ("rock faces are flat", "no light", "no moss", "slow")
+        self.assertIn("Name three at most", self.task("judge", "1", "no", *many, *CHECKED, who="j", code=1))
+        self.judged("no", *many[:2])
+        self.round(who="w2", done="Carved\nNew 1: displaced mesh instead of a texture")
         self.judged("no", "1 still flat", "grass is too even")
         self.assertIn("grass is too even", self.one()["issues"][-1])
+
+    def test_each_stage_of_a_screen_has_one_first_look(self):
+        self.task("add", "A page of all songs", "--as", "screen")
+        self.round()
+        self.assertIn("Name EVERY issue of that one stage now", self.task("judge", who="j"))
+        self.judged("no", *(f"layout: {each}" for each in ("the list is cut", "no title", "two columns overlap", "the search is last")))
+        self.round(who="w2", done="Moved")
+        self.assertIn("--left 'layout: 3 px between two numbers'", self.judged("no", "layout: 3 px between two numbers", code=1))
+        self.judged("no", "layout: 2. still no title")
+        self.assertIn("still no title (was: no title)", self.one()["issues"][-1][0])
+        self.round(who="w3", done="Title\nNew 1: a line of its own")
+        self.judged("yes", "--left", "3 px between two numbers")
+        self.assertEqual(self.one()["stage"], 1)
+        self.round(who="w4", done="Works")
+        self.judged("no", "use: Enter does nothing")  # The first look at this stage.
+        self.round(who="w5", done="Enter")
+        self.judged("no", "use: no word on failure", code=1)
 
     def test_work_without_pictures_is_judged_for_every_issue(self):
         self.task("add", "Count the lines", "--as", "feature")

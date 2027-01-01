@@ -12,9 +12,9 @@ use super::checks::keep_pictures;
 use super::give_back::{tool_described, tool_first, tool_missing};
 use super::copies::tail;
 use super::real::shown as pictures_of;
-use super::repo::{beside, dearest, event, find, find_mut, first_in_line, follow, git_fine, me, model, notes, now, opened, quote, short, unopened, Fields, Repo, PAGE};
+use super::repo::{beside, dearest, event, find, find_mut, first_in_line, follow, git_fine, me, model, new_task, notes, now, opened, quote, short, unopened, Fields, Repo, PAGE};
 use super::results::page;
-use super::workflows::{by_look, of_stage, pictured, ORDER};
+use super::workflows::{by_look, of_stage, pictured, to_match, ORDER};
 use super::workflows::{always, flow, judge_research, kind, names, Flow};
 use super::wishes::for_judge;
 use super::{stop, usage, Args, Result};
@@ -67,10 +67,11 @@ pub fn judge(repo: &Repo, args: &Args) -> Result<()> {
         if taken.iter().any(by_look) {
             names.push("judge look".into());
         }
-        if taken.iter().any(pictured) {
-            names.push("judge pictured".into());
+        names.extend(taken.iter().filter(|task| pictured(task)).map(|task| format!("judge pictured {}", to_match(task))));
+        if taken.iter().any(|task| task.is("issues") && !to_match(task)) {
+            names.push("judge again".into());
         }
-        names.extend(taken.iter().map(|task| format!("judge kind {}", kind(task))));
+        names.extend(taken.iter().map(|task| format!("judge kind {} {}", kind(task), to_match(task))));
         names.extend(taken.iter().map(shown_name));
         names.sort();
         names.dedup();
@@ -131,15 +132,16 @@ pub fn judge(repo: &Repo, args: &Args) -> Result<()> {
         }
         caller.say("");
     }
-    let mut kinds: Vec<(String, &Flow)> = Vec::new();
+    let mut kinds: Vec<(String, &Flow, bool)> = Vec::new();
     for task in &waiting {
         let name = kind(task);
-        if !kinds.iter().any(|(known, _)| *known == name) {
-            kinds.push((name, flow(task)));
+        let few = to_match(task);
+        if !kinds.iter().any(|(known, _, each)| *known == name && *each == few) {
+            kinds.push((name, flow(task), few));
         }
     }
-    for (name, how) in kinds {
-        if had.contains(&format!("judge kind {name}")) {
+    for (name, how, few) in kinds {
+        if had.contains(&format!("judge kind {name} {few}")) {
             continue;
         }
         if !how.judge.is_empty() {
@@ -148,9 +150,13 @@ pub fn judge(repo: &Repo, args: &Args) -> Result<()> {
         }
         if !how.stages.is_empty() {
             let listed: Vec<String> = how.stages.iter().map(|(name, _)| format!("\"{name}: ...\"")).collect();
+            let many = match few {
+                true => "Name the three largest issues of that one stage at most",
+                false => "Name EVERY issue of that one stage now, as one you leave out cannot hold it back later",
+            };
             caller.say(format!(
                 "  - It is made in stages, from large to small: {}. Look only at the one named above as NOW, and at whether an earlier one broke (\"broke: ...\", damage by this change, at any time). \
-                 Name the three largest issues of that one stage at most, the largest first, each with where and how much; one from last time: its number after the stage, \"part: 2. ...\". \
+                 {many}, the largest first, each with where and how much; one from last time: its number after the stage, \"part: 2. ...\". \
                  Nothing of a later stage: `yes` means that this stage is right, and you are asked again after the next one. A fault for a later one goes with the yes: --worst \"STAGE: WHAT; ...\", and reaches it.",
                 listed.join(", ")
             ));
@@ -161,17 +167,27 @@ pub fn judge(repo: &Repo, args: &Args) -> Result<()> {
         caller.say("Is there a second system now for a job that one did already, or is much paid for what nobody could notice? Then it is a no. A difference that nobody could notice (5 %) is no issue.\n");
     }
     let staged = |task: &Value| !flow(task).stages.is_empty();
-    if waiting.iter().any(|task| task.is("issues") && !staged(task)) {
+    if waiting.iter().any(|task| task.is("issues") && !staged(task) && to_match(task)) {
         caller.say("Is there a list of issues from last time, and are there no stages? Begin each issue you still see with its number there, and new damage with `broke:`.\n");
+    }
+    if !had.contains("judge again") && waiting.iter().any(|task| task.is("issues") && !to_match(task)) {
+        caller.say("Issues listed from last time? Then only those still there (each with its number first) and new damage that people meet in normal use (`broke: ...`) are a no. All else you see: --left \"WHAT, WHERE; ...\" with your yes or no. It is kept and holds nothing back.\n");
     }
     if !had.contains("judge look") && waiting.iter().any(by_look) {
         caller.say("Speed, memory and timing come after the look: while a fault of the look is open, name no issue about them or a missing measurement. Under 5 % against main is never an issue, also where main misses a target.\n");
     }
-    let looked_first: Vec<String> = waiting.iter().filter(|task| pictured(task)).map(|task| task.id().to_string()).collect();
-    if !looked_first.is_empty() && !had.contains("judge pictured") {
+    for few in [true, false] {
+        let looked_first: Vec<String> = waiting.iter().filter(|task| pictured(task) && to_match(task) == few).map(|task| task.id().to_string()).collect();
+        if looked_first.is_empty() || had.contains(&format!("judge pictured {few}")) {
+            continue;
+        }
+        let (many, rest) = match few {
+            true => ("Name three issues at most, all of the first step in that order that is not right yet, the worst first", "Later steps wait, and may be named then."),
+            false => ("Name EVERY issue of its look now, as one you leave out cannot hold it back later, the worst first", "Speed waits for the look: `speed: ...`, once."),
+        };
         caller.say(format!(
-            "Task {}, judged by its look: hold it against every word they said. Order: {ORDER}. Name three issues at most, all of the first step in that order that is not right yet, the worst first \
-             (how much of the screen it fills x how often people see it x how wrong it looks). Later steps wait, and may be named then.\n",
+            "Task {}, judged by its look: hold it against every word they said. Order: {ORDER}. {many} \
+             (how much of the screen it fills x how often people see it x how wrong it looks). {rest}\n",
             looked_first.join(", ")
         ));
     }
@@ -424,6 +440,7 @@ fn answer(repo: &Repo, book: &mut Value, id: i64, args: &Args) -> Result<Option<
         task["agreed"] = json!([tries, me(caller, book)]);
         task["looked"] = Value::Null;
         task["checked"] = checked.as_str().into();
+        keep_finds(book, &task, args);
         *find_mut(book, id)? = task;
         event(book, "agreed", json!({"task": id}));
         page(repo, book)?;
@@ -431,11 +448,12 @@ fn answer(repo: &Repo, book: &mut Value, id: i64, args: &Args) -> Result<Option<
     }
     let mut further = "";
     let mut form_passed = false;
-    if pictured(&task) && issues.len() > 3 {
+    let free = to_match(&task);
+    if free && pictured(&task) && issues.len() > 3 {
         return stop("Name three at most, the worst first, all of the first step that is not right. Answer again.");
     }
     if !stages.is_empty() {
-        let wrong = if issues.is_empty() { None } else { first_wrong(&stages, &issues)? };
+        let wrong = if issues.is_empty() { None } else { first_wrong(&stages, &issues, free)? };
         if let Some(wrong) = wrong {
             if wrong > stage {
                 return stop(format!("This is only the {} yet. Is that right? Then answer yes, and `{}` gets its turn. Is it not? Then name what is wrong with it.", stages[stage.min(stages.len() - 1)], stages[wrong]));
@@ -450,9 +468,10 @@ fn answer(repo: &Repo, book: &mut Value, id: i64, args: &Args) -> Result<Option<
             task["stage"] = (stage + 1).into();
             further = stages[stage + 1];
         }
-    } else if task.is("issues") && !issues.is_empty() && !pictured(&task) {
-        let rest: Vec<String> = issues.iter().filter(|issue| !trades.contains(issue)).cloned().collect();
-        only_known(&task, &rest)?;
+    }
+    if task.is("issues") && !free {
+        let rest: Vec<String> = wished.iter().chain(&issues).filter(|issue| !trades.contains(issue)).cloned().collect();
+        only_known(&task, &stages, &rest)?;
     }
     let strict = !stages.is_empty() || pictured(&task);
     let listed = crate::faults::listed(&task);
@@ -540,6 +559,7 @@ fn answer(repo: &Repo, book: &mut Value, id: i64, args: &Args) -> Result<Option<
         }
     }
     *find_mut(book, id)? = task.clone();
+    keep_finds(book, &task, args);
     crate::outline::judged(book, &task, stage);
     if first {
         first_in_line(book, id);
@@ -609,7 +629,7 @@ pub(crate) fn to_fix(task: &Value) -> Vec<&str> {
 }
 
 /// The number of the stage these issues belong to. Later ones wait, so nobody works on details while the whole is wrong.
-fn first_wrong(stages: &[&str], issues: &[String]) -> Result<Option<usize>> {
+fn first_wrong(stages: &[&str], issues: &[String], few: bool) -> Result<Option<usize>> {
     let names: Vec<String> = issues.iter().map(|issue| place(stages, issue).map_or_else(|| named(issue), |at| stages[at].into())).collect();
     if let Some((_, odd)) = names.iter().zip(issues).find(|(name, _)| *name != "broke" && !stages.contains(&name.as_str())) {
         let listed: Vec<String> = stages.iter().map(|name| format!("`{name}:`")).collect();
@@ -621,10 +641,42 @@ fn first_wrong(stages: &[&str], issues: &[String]) -> Result<Option<usize>> {
     if found.len() > 1 {
         return stop(format!("Name only the `{}:` issues now. Later ones wait until that is right. Answer again without them.", stages[found[0]]));
     }
-    if issues.len() > 3 {
+    if few && issues.len() > 3 {
         return stop("Name the three largest only, the largest first. The next look finds what is left. Answer again.");
     }
     Ok(found.first().copied())
+}
+
+/// How many finds one task takes before the next begins.
+const FINDS: usize = 12;
+
+/// What a judge saw beside the verdict goes into one task for all of them, behind everything else, and not into one each.
+/// With a yes, speed work keeps its own: what is left of it is its next part.
+fn keep_finds(book: &mut Value, task: &Value, args: &Args) {
+    let left = args.more.as_deref().unwrap_or("").trim();
+    if left.is_empty() || kind(task) == "speed" && args.verdict.as_deref() == Some("yes") {
+        return;
+    }
+    let new: Vec<String> = left.split(';').map(str::trim).filter(|each| !each.is_empty()).map(|each| format!("{each} (seen at task {})", task.id())).collect();
+    let taken = |each: &Value| each.is("finds") && each.str("state") == "open" && !each.is("tries") && each.list("finds").len() < FINDS;
+    let at = book.list("tasks").iter().position(taken);
+    let own = match at {
+        Some(at) => &mut book["tasks"][at],
+        None => new_task(book, "Small things that judges saw beside what they judged", "", false, json!({"kind": "fix", "name": "Small finds of the judges", "finds": []})),
+    };
+    for each in new {
+        let known = own.strs("finds").contains(&each.as_str());
+        if !known {
+            own.list_mut("finds").push(each.into());
+        }
+    }
+    let listed: Vec<String> = own.strs("finds").iter().enumerate().map(|(at, each)| format!("{}. {each}", at + 1)).collect();
+    own["brief"] = format!(
+        "Goal: repair these small faults, each by itself, in one go.\nParts: {}\nNow: each was seen by a judge; main may have changed since, so look first. Gone already? Say so and go on.\n\
+         Good: each is gone where it was seen, and nothing around it changed.\nKeep: nothing beyond these. One that turns out large: leave it out and say so.",
+        listed.join("\n")
+    )
+    .into();
 }
 
 /// The digits an issue begins with.
@@ -632,26 +684,46 @@ fn digits(issue: &str) -> &str {
     &issue[..issue.len() - issue.trim_start_matches(|c: char| c.is_ascii_digit()).len()]
 }
 
-/// On a second look, only earlier issues and new damage count. So the list cannot grow round after round.
-fn only_known(task: &Value, issues: &[String]) -> Result<()> {
-    let earlier: Vec<&str> = task.list("issues").last().and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect();
+/// On a second look, only earlier issues and new damage count. So the list cannot grow round after round. Each stage has
+/// a first look of its own, and so has the speed of what is judged by its look.
+fn only_known(task: &Value, stages: &[&str], issues: &[String]) -> Result<()> {
+    let earlier = to_fix(task);
+    let stage = task.int("stage") as usize;
+    if !stages.is_empty() && !earlier.iter().any(|was| place(stages, was) == Some(stage)) {
+        return Ok(());
+    }
     let (count, listed) = (earlier.len(), crate::faults::listed(task));
+    let bare = |issue: &str| match issue.split_once(':') {
+        Some((_, rest)) if place(stages, issue).is_some() || named(issue) == "wish" => rest.trim_start().to_string(),
+        _ => issue.to_string(),
+    };
+    let speed = pictured(task) && !task.list("issues").iter().flat_map(|each| each.as_array().into_iter().flatten()).filter_map(Value::as_str).any(|was| named(was) == "speed");
     let known = |issue: &str| match listed {
         true => crate::faults::number(issue).is_some_and(|number| earlier.iter().any(|was| crate::faults::number(was) == Some(number))),
-        false => digits(issue).parse::<usize>().is_ok_and(|number| (1..=count).contains(&number)),
+        false => {
+            let bare = bare(issue);
+            let number = digits(&bare);
+            // `3 px too low` is no third issue.
+            let alone = stages.is_empty() && !pictured(task) || stands_alone(&bare[number.len()..]);
+            alone && number.parse::<usize>().is_ok_and(|number| (1..=count).contains(&number))
+        }
     };
-    let late: Vec<&String> = issues.iter().filter(|issue| !issue.get(..6).is_some_and(|start| start.eq_ignore_ascii_case("broke:")) && !known(issue)).collect();
+    let late: Vec<&str> = issues.iter().map(String::as_str).filter(|issue| named(issue) != "broke" && !(speed && named(issue) == "speed") && !known(issue)).collect();
     if late.is_empty() {
         return Ok(());
     }
-    let adds: Vec<String> = late.iter().map(|issue| format!("  agent task add {} --as fix", quote(issue))).collect();
     let numbers = if listed { "of its fault".to_string() } else { format!("(1 to {count})") };
     stop(format!(
         "This is a second look. An earlier issue that is still there? Begin it with its number {numbers}. Did the new change \
-         cause it? Begin it with `broke:`. Then answer about this task again.\n\
-         Only what is neither was there before. That is a task of its own. Add it, skip what that prints, and then still answer about this one:\n{}",
-        adds.join("\n")
+         cause damage that people meet in normal use? Begin it with `broke:`. What is neither holds nothing back. Nothing else wrong? Then it is a yes. \
+         Answer again, with this behind it:\n  --left {}",
+        quote(&late.join("; "))
     ))
+}
+
+/// Whether the number before this names an issue, and measures nothing.
+fn stands_alone(after: &str) -> bool {
+    after.is_empty() || after.starts_with(['.', ':', ')']) || after.trim_start().starts_with("still")
 }
 
 /// `2 is still there` says nothing to the next worker, so add what 2 was. `strict`: the number stands alone, as `3 mm` does not.
@@ -672,7 +744,7 @@ fn in_full(stages: &[&str], issue: &str, earlier: &[String], strict: bool, liste
         false => number.parse::<usize>().ok().and_then(|number| number.checked_sub(1)).and_then(|at| earlier.get(at)),
     };
     let after = &body[number.len()..];
-    let alone = listed || after.is_empty() || after.starts_with(['.', ':', ')']) || after.trim_start().starts_with("still");
+    let alone = listed || stands_alone(after);
     let Some(was) = was.filter(|_| alone || !strict) else { return issue.to_string() };
     let (was, then) = split(was);
     let was = match was.split_once(": ") {

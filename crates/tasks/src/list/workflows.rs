@@ -102,6 +102,12 @@ pub fn pictured(task: &Value) -> bool {
     how.stages.is_empty() && how.name != "speed" && how.result != "words" && !crate::faults::listed(task) && ["before", "after", "shown"].iter().any(|key| task[*key].is("pictures"))
 }
 
+/// Whether each round may go on to the next smaller difference: art, and what has to match a picture or a photo. All
+/// other work gets its whole list at the first look.
+pub fn to_match(task: &Value) -> bool {
+    kind(task) == "art" || task.is("photos") || !super::real::matched(task).is_empty()
+}
+
 pub fn by_look(task: &Value) -> bool {
     !flow(task).stages.is_empty() || pictured(task)
 }

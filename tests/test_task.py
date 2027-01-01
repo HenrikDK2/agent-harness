@@ -71,7 +71,7 @@ class TaskTests(TaskCase):
         self.task("done", "1", "Again", cwd=slot, who="w2")
         said = self.verdict(1, "no", "also ugly", code=1)
         self.assertIn("second look", said)
-        self.assertIn("agent task add 'also ugly'", said)
+        self.assertIn("--left 'also ugly'", said)
         self.task("judge", "1", "no", "2: still wrong", "broke: b is gone", *CHECKED, who="j")
 
     def test_repeated_failure_needs_a_reason_then_parts(self):
