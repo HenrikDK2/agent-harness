@@ -46,13 +46,6 @@ fn quoted(names: &[String]) -> String {
     names.iter().map(|name| quote(name)).collect::<Vec<_>>().join(" ")
 }
 
-fn good_in_copy(repo: &Repo, task: &Value, path: &Path, live: &[String]) -> Result<()> {
-    if super::workflows::good_now(task).any(|(_, line)| crate::faults::command(line).is_some()) {
-        with_live_files(repo, path, live, || check_good(repo, task, path))?;
-    }
-    Ok(())
-}
-
 pub fn done(repo: &Repo, args: &Args) -> Result<()> {
     // Handed in on a machine of its own, but origin did not get it yet.
     if crate::wrap::away::unsent(repo, &args.id)? {
@@ -252,8 +245,9 @@ fn take(repo: &Repo, args: &Args, kept: &mut bool) -> Result<()> {
         return stop(format!("The judge has to see it. Give a command that makes pictures of it and prints their paths: agent task proof {} \"COMMAND\"", args.id));
     }
     let queue = repo.config().queue;
-    // It would stop the others in the same build.
-    if (queue && !look_first(&task) || staged && look_first(&task)) && task.is("proof") && !task.is("proven") {
+    let good_commands = |task: &Value| crate::workflows::good_now(task).any(|(_, line)| crate::faults::command(line).is_some());
+    // A failed proof would stop the build or the Good checks.
+    if (queue && !look_first(&task) || staged && look_first(&task) || !task.is("passed") && good_commands(&task)) && task.is("proof") && !task.is("proven") {
         // Run here, so that the worker need not. What it says is printed, and only a success goes on.
         let for_the_end = |on: bool| {
             repo.change(|book| {
@@ -267,12 +261,6 @@ fn take(repo: &Repo, args: &Args, kept: &mut bool) -> Result<()> {
         ran?;
         task = find(&repo.read()?, &args.id)?.clone();
         if !task.is("proven") {
-            if crate::workflows::numbered_good(&task) {
-                let _done = repo.lock(&format!("done-{name}"), &in_use(key), None)?;
-                let mine = dirty(caller, &path, &[])?;
-                let live: Vec<_> = unnamed(repo, &task, &[])?.into_iter().filter(|name| !mine.contains(name)).collect();
-                good_in_copy(repo, &task, &path, &live)?;
-            }
             return stop(format!("The proof has not succeeded in your copy, as it says above. Repair it, then `done` again. Run it alone: agent task proof {}", args.id));
         }
     }
@@ -407,23 +395,18 @@ fn take(repo: &Repo, args: &Args, kept: &mut bool) -> Result<()> {
     if judge_again {
         task["passed"] = false.into();
     }
-    let good = if crate::workflows::good_now(&task).any(|(_, line)| crate::faults::command(line).is_some()) {
-        let base = git(caller, &["rev-parse", &repo.main], &path)?;
-        bring_in_main(repo, &mut task, &path, &base)?;
-        good_in_copy(repo, &task, &path, &live)
-    } else {
-        Ok(())
-    };
     if !wrong.is_empty() {
         let shown: Vec<String> = wrong.iter().take(10).map(|line| format!("  {}", short(line, 200))).collect();
-        let quick = format!("`quick` fails:\n{}\nFix it, then run the same `done` again.", shown.join("\n"));
-        return match good {
-            Ok(()) => stop(quick),
-            Err(Error::Stop(why)) => stop(format!("{quick}\n{why}")),
-            other => other,
-        };
+        return stop(format!("`quick` fails:\n{}\nFix it, then run the same `done` again.", shown.join("\n")));
     }
-    good?;
+    if !task.is("passed") && good_commands(&task) {
+        if proof_changed {
+            return stop(format!("`quick` changed the files since the proof. Run `agent task proof {}`, then hand in again.", args.id));
+        }
+        let base = git(caller, &["rev-parse", &repo.main], &path)?;
+        bring_in_main(repo, &mut task, &path, &base)?;
+        with_live_files(repo, &path, &live, || check_good(repo, &task, &path))?;
+    }
     // No kind is a way around the judge for what people see.
     // A refactor task that changed nothing leaves a judge nothing to read.
     let look = !task.is("unchanged") && (look_first(&task) || !task.is("passed") && (!seen.is_empty() || live.iter().any(|name| repo.people_see(name))));

@@ -209,7 +209,7 @@ pub fn last_proof(repo: &Repo, task: &Value) -> Value {
 pub fn same_again(repo: &Repo, task: &Value, cwd: &Path) -> Result<Value> {
     let last = last_proof(repo, task);
     let good = good_is_proof(task);
-    if last.get("about").is_some() && (good || last["shown"]["code"].as_i64() == Some(0) || last.num("seconds") >= long()) {
+    if last.get("about").is_some() && (last["shown"]["code"].as_i64() == Some(0) || last.num("seconds") >= long()) {
         let about = proof_of(repo, task, cwd, good)?;
         if !about.is_empty() && last.str("about") == about {
             return Ok(last);
@@ -243,13 +243,17 @@ fn run_proof(repo: &Repo, task: &Value, cwd: &Path, command: &str, name: &str, c
     run(repo.caller, command, cwd, minutes, &log, task.id(), Some(&mut watch))
 }
 
-fn good_cache(repo: &Repo, id: i64, about: &str) -> PathBuf {
-    repo.home.join("logs").join(format!("{id}-good-{about}.json"))
+fn good_cache(repo: &Repo, id: i64) -> PathBuf {
+    repo.home.join("logs").join(format!("{id}-good.json"))
 }
 
-fn save_good(path: &Path, shown: &Value) -> Result<()> {
+fn good_passes(path: &Path) -> BTreeSet<String> {
+    fs::read(path).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+}
+
+fn save_good(path: &Path, passes: &BTreeSet<String>) -> Result<()> {
     let new = path.with_extension("tmp");
-    fs::write(&new, serde_json::to_vec(shown)?)?;
+    fs::write(&new, serde_json::to_vec(passes)?)?;
     fs::rename(new, path)?;
     Ok(())
 }
@@ -263,19 +267,19 @@ pub fn check_good(repo: &Repo, task: &Value, cwd: &Path) -> Result<()> {
     let id = task.id();
     let tree = proof_files(repo, task, cwd, true)?;
     let last = last_proof(repo, task);
+    let cache = good_cache(repo, id);
+    let mut passes = good_passes(&cache);
+    let mut added = false;
     let mut failed = Vec::new();
     let mut seen: std::collections::HashMap<&str, Value> = std::collections::HashMap::new();
     for (number, line, command) in commands {
         let about = proof_key(&tree, command);
-        let cached = good_cache(repo, id, &about);
         let shown = if let Some(shown) = seen.get(command) {
             shown.clone()
-        } else if !about.is_empty() && last.str("about") == about && last["shown"]["code"].is_number() {
-            last["shown"].clone()
-        } else if let Some(shown) = (!about.is_empty()).then(|| fs::read(&cached).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())).flatten().filter(|shown| shown["code"].is_number()) {
-            shown
+        } else if !about.is_empty() && (passes.contains(&about) || last.str("about") == about && last["shown"]["code"].as_i64() == Some(0)) {
+            json!({"code": 0})
         } else if command == task.str("proof") {
-            take_proof(repo, task, cwd, &format!("good-{number}"), false, 0.0)?
+            take_proof(repo, task, cwd, &format!("good-{number}"), true, 0.0)?
         } else {
             let before = repo::dirty(repo.caller, cwd, &[])?.into_iter().collect();
             let command = in_this_copy(repo, command, cwd)?;
@@ -286,16 +290,17 @@ pub fn check_good(repo: &Repo, task: &Value, cwd: &Path) -> Result<()> {
             if !wrote.is_empty() {
                 copies::set_apart(repo, task, cwd, &wrote)?;
             }
-            let shown = json!({"code": code, "text": copies::tail(&text, 12)});
-            if !about.is_empty() && !stopped && code != TIMED_OUT {
-                save_good(&cached, &shown)?;
-            }
-            shown
+            json!({"code": code, "text": copies::tail(&text, 12)})
         };
         if shown.int("code") != 0 {
             failed.push(format!("  good {number}: {line} (exit {})\n{}", shown.int("code"), shown.str("text")));
+        } else if !about.is_empty() {
+            added |= passes.insert(about);
         }
         seen.insert(command, shown);
+    }
+    if added {
+        save_good(&cache, &passes)?;
     }
     if failed.is_empty() {
         Ok(())
@@ -400,8 +405,12 @@ pub fn take_proof(repo: &Repo, task: &Value, cwd: &Path, label: &str, again: boo
         if good && (stopped || about != start) {
             about.clear();
         }
-        if good && !about.is_empty() {
-            save_good(&good_cache(repo, id, &about), &json!({"code": code, "text": shown["text"]}))?;
+        if good && !about.is_empty() && code == 0 {
+            let cache = good_cache(repo, id);
+            let mut passes = good_passes(&cache);
+            if passes.insert(about.clone()) {
+                save_good(&cache, &passes)?;
+            }
         }
         let file = repo.home.join("logs").join(format!("{id}-last.json"));
         fs::write(file, serde_json::to_vec(&json!({"about": about, "seconds": seconds, "shown": shown}))?)?;

@@ -36,7 +36,7 @@ class Good(TaskCase):
         self.task("brief", "1", BRIEF)
         self.assertIn("Good is the finish line", self.task("start", "1", who="w1"))
 
-    def test_reports_all_failed_commands_and_reuses_both_exit_codes(self):
+    def test_reports_all_failed_commands_retries_failures_and_reuses_passes(self):
         calls = self.repo.parent / "calls"
         first = f"printf A >> '{calls}'; test \"$(tr -d '\\n' < a.txt)\" = fixed"
         second = f"printf B >> '{calls}'; test ! -e unexpected.txt"
@@ -52,13 +52,51 @@ class Good(TaskCase):
         self.assertEqual(self.one()["state"], "running")
         self.assertNotIn("failed", self.one()["tries"][-1])
         self.assertEqual(calls.read_text(), "ABC")
+        logs = self.repo / ".git/agent/logs"
+        self.assertEqual([path.name for path in logs.glob("1-good*.json")], ["1-good.json"])
+        self.assertEqual(len(json.loads((logs / "1-good.json").read_text())), 1)
         self.task("done", "1", cwd=slot, who="w1", code=1)
-        self.assertEqual(calls.read_text(), "ABC")
+        self.assertEqual(calls.read_text(), "ABCAC")
         self.write("a.txt", "fixed\n", slot)
         self.write("b.txt", "right\n", slot)
         self.task("done", "1", cwd=slot, who="w1")
-        self.assertEqual(calls.read_text(), "ABCABC")
+        self.assertEqual(calls.read_text(), "ABCACABC")
         self.verdict(1, "yes")
+
+    def test_quick_failure_stops_before_good(self):
+        config = (self.repo / ".agent.toml").read_text()
+        self.write(".agent.toml", config + 'quick = "sh check.sh {files}"\n')
+        self.git("add", ".agent.toml")
+        self.git("commit", "-qm", "Configure the quick check")
+        calls = self.repo.parent / "calls"
+        self.add(f"1. The check runs $ touch '{calls}'\n2. No other change")
+        slot = self.begin()
+        self.write("a.txt", "bug\n", slot)
+        said = self.task("done", "1", "Changed a", cwd=slot, who="w1", code=1)
+        self.assertIn("`quick` fails", said)
+        self.assertFalse(calls.exists())
+
+    def test_failed_proof_stops_before_good_on_an_unstaged_task(self):
+        calls = self.repo.parent / "calls"
+        self.add(f"1. The check runs $ touch '{calls}'\n2. No other change")
+        slot = self.begin()
+        self.write("a.txt", "fixed\n", slot)
+        self.task("proof", "1", "false", cwd=slot, who="w1")
+        said = self.task("done", "1", "Fixed a", cwd=slot, who="w1", code=1)
+        self.assertIn("proof has not succeeded", said)
+        self.assertFalse(calls.exists())
+
+    def test_a_hand_in_only_to_land_skips_good(self):
+        calls = self.repo.parent / "calls"
+        self.add(f"1. The check runs $ touch '{calls}'; false\n2. No other change")
+        slot = self.begin()
+        # A judge already approved the work, as on a retry just to land it.
+        self.book(lambda book: book["tasks"][0].update(passed=True, saw={}))
+        self.write("a.txt", "fixed\n", slot)
+        self.task("done", "1", "Fixed a", cwd=slot, who="w1")
+        self.until(lambda: self.one()["state"] == "accepted")
+        self.assertFalse(calls.exists())
+        self.assertEqual(self.git("show", "main:a.txt"), "fixed\n")
 
     def test_a_good_command_can_be_the_task_proof(self):
         calls = self.repo.parent / "calls"
@@ -72,15 +110,25 @@ class Good(TaskCase):
         self.assertEqual(calls.read_text(), "one\nfixed\n")
 
     def test_first_verdict_covers_the_list_and_later_verdict_uses_issue_numbers(self):
+        self.write("ARCHITECTURE.md", "Use the project's existing parser for all input.\n")
+        self.git("add", "ARCHITECTURE.md")
+        self.git("commit", "-qm", "Write the project rule")
         self.add()
         self.finish()
         said = self.task("judge", who="j")
         self.assertIn("Name every failure as `good N: WHAT`", said)
+        self.assertIn("Is there a second system now", said)
+        self.assertIn("Work that breaks the rules in ARCHITECTURE.md is a no", said)
+        self.assertIn("Look for what the change could have broken", said)
+        self.assertIn("`rule:`", said)
         self.assertIn("Missing 2", self.verdict(1, "no", "good 1: a has the wrong result", code=1))
-        self.assertIn("--left", self.verdict(1, "no", "could use an internal rename", code=1))
+        refused = self.verdict(1, "no", "could use an internal rename", code=1)
+        self.assertIn("--left", refused)
+        self.assertIn("`rule:`", refused)
         self.assertIn("Good 3", self.verdict(1, "no", "good 3: a made-up size", code=1))
-        self.verdict(1, "no", "good 1: a has the wrong result", "good 2: b is wrong too", "--left", "an internal rename")
-        self.assertEqual(self.one()["issues"][-1], ["good 1: a has the wrong result", "good 2: b is wrong too"])
+        issues = ["good 1: a has the wrong result", "good 2: b is wrong too", "rule: a second parser duplicates the project parser"]
+        self.verdict(1, "no", *issues, "--left", "an internal rename")
+        self.assertEqual(self.one()["issues"][-1], issues)
         self.assertIn("an internal rename", self.one(2)["finds"][0])
         self.finish(who="w2", text="second result\n")
         self.assertIn("This is a second look", self.verdict(1, "no", "good 1: a new case", code=1))
@@ -135,6 +183,11 @@ class Good(TaskCase):
             task = self.one()
             slot = self.env_cache() / str(task["slot"])
             self.write("a.txt", text + "\n", slot)
+            if who == "w1":
+                self.task("proof", "1", "false", cwd=slot, who=who)
+                said = self.task("done", "1", "Draw it", cwd=slot, who=who, code=1)
+                self.assertIn("proof has not succeeded", said)
+                self.assertFalse(calls.exists())
             shown = self.task("proof", "1", f"python3 {proof} good {' '.join(task['reference'])}", cwd=slot, who=who)
             self.assertIsNotNone(re.search(r"Open: (.+)", shown))
             self.task("done", "1", "Draw it", cwd=slot, who=who)
@@ -142,11 +195,15 @@ class Good(TaskCase):
                 self.assertEqual(calls.read_text(), "A")
                 said = self.task("judge", who="tool")
                 self.assertNotIn("The front silhouette matches", said)
+                self.assertIn("judged by its look: hold it against every word", said)
+                self.assertIn("large shape > material and light", said)
+                self.assertIn("Speed waits for the look", said)
                 self.task("judge", "1", "yes", "--checked", "The sample was shown", who="tool")
         self.assertEqual(calls.read_text(), "AB")
         said = self.task("judge", who="shape")
         self.assertNotIn("A sample is shown", said)
         self.assertIn("outline: good N:", said)
+        self.assertIn("outline: rule:", said)
         checked = ("--checked", f"1: {SAID}", "--worst", "The whole outline is clear")
         self.assertIn("Good 1", self.task("judge", "1", "no", "outline: good 1: wrong stage", *checked, who="shape", code=1))
-        self.task("judge", "1", "no", "outline: good 3: the edge is jagged", "outline: match: the helmet is visibly too wide", *checked, who="shape")
+        self.task("judge", "1", "no", "outline: good 3: the edge is jagged", "outline: match: the helmet is visibly too wide", "outline: rule: this duplicates the standing renderer", *checked, who="shape")

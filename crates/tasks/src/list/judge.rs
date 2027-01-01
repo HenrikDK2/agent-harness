@@ -68,6 +68,9 @@ pub fn judge(repo: &Repo, args: &Args) -> Result<()> {
             names.push("judge look".into());
         }
         names.extend(taken.iter().filter(|task| pictured(task)).map(|task| format!("judge pictured {}", to_match(task))));
+        if taken.iter().any(|task| by_look(task) && crate::workflows::numbered_good(task)) {
+            names.push("judge pictured Good".into());
+        }
         if taken.iter().any(|task| task.is("issues") && !to_match(task)) {
             names.push("judge again".into());
         }
@@ -167,7 +170,7 @@ pub fn judge(repo: &Repo, args: &Args) -> Result<()> {
         }
         caller.say("");
     }
-    if !had.contains("judge") && waiting.iter().any(|task| !crate::workflows::numbered_good(task) && !always(&kind(task)).is_empty()) {
+    if !had.contains("judge") && waiting.iter().any(|task| !always(&kind(task)).is_empty()) {
         caller.say("Is there a second system now for a job that one did already, or is much paid for what nobody could notice? Then it is a no. A difference that nobody could notice (5 %) is no issue.\n");
     }
     let staged = |task: &Value| !flow(task).stages.is_empty();
@@ -207,6 +210,10 @@ pub fn judge(repo: &Repo, args: &Args) -> Result<()> {
             "Task {}, without stages: hold it against every word they said, then look for what the change could have broken. Find EVERY issue now, as one you leave out cannot be raised later.\n",
             plain.join(", ")
         ));
+    }
+    let numbered: Vec<String> = waiting.iter().filter(|task| by_look(task) && crate::workflows::numbered_good(task)).map(|task| task.id().to_string()).collect();
+    if !numbered.is_empty() && !had.contains("judge pictured Good") {
+        caller.say(format!("Task {}, judged by its look: hold it against every word they said. Order: {ORDER}. Name visual faults as `match:` or `seen:`, largest first. Speed waits for the look.\n", numbered.join(", ")));
     }
     if waiting.iter().any(|task| kind(task) == "plan") && !had.contains("judge kind plan") {
         caller.say(
@@ -669,12 +676,12 @@ fn check_good_verdict(task: &Value, stages: &[&str], issues: &[String], checked:
                 return stop(format!("Good {number} is not a line of this stage, or needs the stage in front."));
             }
             failed.insert(number);
-        } else if !of_proof(issue) && !matches!(named(issue).as_str(), "broke" | "said") && named(body) != "seen" && !(to_match(task) && named(body) == "match") {
+        } else if !of_proof(issue) && !matches!(named(issue).as_str(), "broke" | "said") && !matches!(named(body).as_str(), "seen" | "rule") && !(to_match(task) && named(body) == "match") {
             left.push(issue.as_str());
         }
     }
     if !left.is_empty() {
-        return stop(format!("Outside Good, name only breakage (`broke:`), the user's words (`said:`), a reference mismatch (`match:`), or what people notice at once in normal use (`seen:`). Other finds go in --left {}", quote(&left.join("; "))));
+        return stop(format!("Outside Good, name breakage (`broke:`), the user's words (`said:`), a reference mismatch (`match:`), what people notice at once (`seen:`), or a broken project or standing rule (`rule:`). Other finds go in --left {}", quote(&left.join("; "))));
     }
     let passed: HashSet<_> = checked.split([';', '\n']).filter_map(|line| good_number(issue_body(stages, line.trim()))).collect();
     let missing: Vec<_> = lines.into_iter().filter(|(number, line)| crate::faults::command(line).is_none() && !failed.contains(number) && !passed.contains(number)).map(|(number, _)| number.to_string()).collect();
@@ -917,7 +924,10 @@ pub fn evidence(task: &Value) -> String {
         if first_good(task) {
             let form = names(task).get(task.int("stage") as usize).map_or(String::new(), |stage| format!("{stage}: "));
             let matched = if to_match(task) { format!(", `{form}match:` for reference differences") } else { String::new() };
-            lines.push(format!("  Check every Good line. Commands passed. --checked `good N: WHAT` for other passes. Name every failure as `{form}good N: WHAT`. Else `broke:`, `said:`/`wish:`, `{form}seen:` (obvious in use){matched}. Other finds: --left."));
+            lines.push(format!("  Check every Good line. Commands passed. --checked `good N: WHAT` for other passes. Name every failure as `{form}good N: WHAT`. Else `broke:`, `said:`/`wish:`, `{form}seen:` (obvious in use){matched}, or `{form}rule:` (project or standing rules). Other finds: --left."));
+            if how.stages.is_empty() && !pictured(task) {
+                lines.push("  Look for what the change could have broken.".into());
+            }
         } else if crate::workflows::numbered_good(task) {
             lines.push("  Brief:".into());
         } else {
