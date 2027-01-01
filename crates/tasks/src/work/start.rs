@@ -98,7 +98,8 @@ pub(crate) fn may_start(repo: &Repo, book: &Value, task: &Value, failed: &[Strin
         return stop(format!("Task {key} is {}. Report that and stop.", task.str("state")));
     }
     if not_begun(book, task) {
-        return stop(format!("Task {key} is not started: the user wants only begun work finished. They ask for it? agent task pause \"THEIR WORDS\" --finish {key}"));
+        let only = if book["finish"].is("these") { "one goal first, and this waits" } else { "only begun work finished" };
+        return stop(format!("Task {key} is not started: the user wants {only}. They ask for it? agent task pause \"THEIR WORDS\" --finish {key}"));
     }
     let waits = waits_for(book, task)?;
     if !waits.is_empty() {

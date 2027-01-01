@@ -44,6 +44,7 @@ agent task drop ID "USER'S WORDS"          the user no longer wants it
 agent task open "USER'S WORDS" -- COMMAND... open for the user what they asked for, with the screen. Only the lead
 agent task pause "USER'S WORDS"            "stop", "pause": ends ALL running work at once
 agent task pause "USER'S WORDS" --finish [ID...]   "finish what you have", "no new tasks": stops nothing
+agent task pause "USER'S WORDS" --these ID...      one goal first: only these, what they need and what is at work now go on. All else waits
 agent task resume                          offer everything again
 agent task goal ["USER'S WORDS" | --reached] what the user wants in the end. Work goes on until then
 agent task always ["USER'S WORDS" | NUMBER] [--for all-work|looked-at-work|manager-only] [--drop N]   how the user always wants it done
@@ -306,6 +307,8 @@ pub struct Args {
     pub ended: bool,
     /// `pause --finish`
     pub finish: bool,
+    /// `pause --these`
+    pub these: bool,
     pub kept: bool,
     pub only: String,
     /// `after ID OTHER...`
@@ -375,6 +378,7 @@ impl Args {
             "--add" => self.add = Some(value),
             "--ended" => self.ended = true,
             "--finish" => self.finish = true,
+            "--these" => self.these = true,
             "--kept" => self.kept = true,
             "--only" => self.only = value,
             "others" => self.after.push(value),
@@ -422,7 +426,7 @@ const COMMANDS: &[Command] = &[
     Command("drop", control::drop, &["id", "words"], &["--kept!"]),
     Command("sweep", kept::sweep, &[], &[]),
     Command("open", open::open_for_user, &["words", "run*"], &[]),
-    Command("pause", control::pause, &["words", "ids*"], &["--finish!"]),
+    Command("pause", control::pause, &["words", "ids*"], &["--finish!", "--these!"]),
     Command("resume", control::resume, &[], &[]),
     Command("awake", screen::awake, &["key"], &[]),
     Command("reported", problems::reported, &[], &[]),

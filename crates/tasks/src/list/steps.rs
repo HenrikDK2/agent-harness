@@ -296,7 +296,8 @@ pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result
     }
     if !book.is("paused") && book.is("finish") && !book["finish"].is("told") && left(book).is_empty() {
         book["finish"]["told"] = true.into();
-        steps.push("All that was begun is finished. Tell the user, and that the rest waits for their word (then: agent task resume).".into());
+        let all = if book["finish"].is("these") { "All of the one goal" } else { "All that was begun" };
+        steps.push(format!("{all} is finished. Tell the user, and that the rest waits for their word (then: agent task resume)."));
     }
     Ok((steps, !stuck.is_empty()))
 }

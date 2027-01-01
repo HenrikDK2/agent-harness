@@ -243,7 +243,7 @@ fn daily_due(repo: &Repo) -> Result<bool> {
     let book = repo.read()?;
     Ok(!repo.config().daily.is_empty()
         && !book.is("paused")
-        && !book.is("finish")
+        && (!book.is("finish") || book["finish"].is("these")) // One goal can take days.
         && repo::now() - book.num("daily") > DAY
         && !book.list("tasks").iter().any(|task| task.str("fault") == "daily" && !matches!(task.str("state"), "accepted" | "dropped")))
 }

@@ -119,6 +119,34 @@ class FinishFirst(TaskCase):
         self.write(file, f"task {key}\n", slot)
         return slot
 
+    def test_one_goal_first_leaves_all_else_waiting_also_what_was_begun(self):
+        self.task("add", *(f"wish {number}" for number in range(1, 7)), "--as", "fix", who="lead")
+        self.lead()
+        for key, file in ((1, "a.txt"), (2, "b.txt")):  # Sent back, and nobody is at them.
+            self.begin(key, f"w{key}")
+            self.hand_in(key, file)
+            self.until(lambda key=key: self.state(key) == "judging")
+            self.verdict(key, "no", "not yet")
+        self.begin(3, "w3")
+        self.assertIn("Which ones?", self.task("pause", "one goal", "--these", who="lead", code=1))
+        said = self.task("pause", "one goal", "--these", "2", "5", who="lead")
+        self.assertIn("Only this goes on, to its end: 2, 3, 5.", said)
+        self.assertEqual(self.state(3), "running")  # Nothing is stopped.
+        said = self.lead()
+        self.assertIn("ONLY FINISHING: one goal (3 left: 2, 3, 5).", said)
+        self.assertEqual(self.offered(said), [2, 5])
+        self.assertIn("one goal first, and this waits", self.task("start", "1", who="w1b", code=1))
+        # A find of today waits too, and one the goal cannot do without comes in.
+        self.task("add", "a find", "--as", "fix", who="lead")
+        self.task("start", "7", who="w7", code=1)
+        self.task("pause", "that one too", "--finish", "7", who="lead")
+        self.assertIn("one goal (4 left: 2, 3, 5, 7)", self.lead())
+        # The next goal takes the place of this one; what is at work goes on.
+        self.assertIn("to its end: 3, 6.", self.task("pause", "the next goal", "--these", "6", who="lead"))
+        self.assertIn("ONLY FINISHING: the next goal (2 left: 3, 6).", self.lead())
+        self.task("resume", who="lead")
+        self.assertEqual(self.offered(self.lead()), [1, 2, 4, 5, 6, 7])
+
     def test_after_a_pause_by_mistake_all_that_has_work_goes_on(self):
         self.task("add", "wish one", "wish two", "wish three", "--as", "fix", who="lead")
         self.lead()

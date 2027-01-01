@@ -125,7 +125,7 @@ fn only_for(book: &Value, whole: i64) -> Result<Vec<i64>> {
     Ok(gone.split_off(1))
 }
 
-/// Under `pause --finish` only what was begun goes on, with the parts it needs and the repair of main.
+/// Under `pause --finish` only what was begun goes on, under `--these` only what was named, with the parts it needs and the repair of main.
 pub(crate) fn not_begun(book: &Value, task: &Value) -> bool {
     fn held(book: &Value, id: i64) -> bool {
         holds(&book["finish"], "tasks", id) || tasks(book).iter().any(|each| !finished(each) && holds(each, "needs", id) && held(book, each.id()))
@@ -140,7 +140,8 @@ pub(crate) fn left(book: &Value) -> Vec<i64> {
     left
 }
 
-/// `pause --finish`: nothing is stopped. The list notes what was begun, and nothing else starts.
+/// `pause --finish`: nothing is stopped. The list notes what was begun, and nothing else starts. `--these`: it notes only the
+/// named ones and what is at work at this moment, also in place of an earlier order.
 fn finish_first(repo: &Repo, args: &Args) -> Result<()> {
     let caller = repo.caller;
     let words = words_from(caller, args.text())?;
@@ -148,7 +149,7 @@ fn finish_first(repo: &Repo, args: &Args) -> Result<()> {
         if book.str("paused").contains("init --main") {
             return stop(format!("Nothing starts already. It waits for this: {}", book.str("paused")));
         }
-        let mut held = book["finish"]["tasks"].as_array().cloned().unwrap_or_default();
+        let mut held = if args.these { Vec::new() } else { book["finish"]["tasks"].as_array().cloned().unwrap_or_default() };
         let mut add = |id: i64| {
             if !held.contains(&id.into()) {
                 held.push(id.into());
@@ -158,16 +159,16 @@ fn finish_first(repo: &Repo, args: &Args) -> Result<()> {
             add(find(book, id)?.id());
         }
         let lifted = book.is("paused");
-        if !book.is("finish") {
+        if args.these || !book.is("finish") {
             for task in tasks(book) {
                 // One that was sent back, went silent or was paused is begun too: its work is there and nobody is at it.
-                if matches!(task.str("state"), "running" | "queued" | "building" | "judging" | "asking") || task.str("state") == "open" && (!task.list("tries").is_empty() || awaited(repo, task)) {
+                if matches!(task.str("state"), "running" | "queued" | "building" | "judging" | "asking") && !(args.these && task.str("state") == "asking") || !args.these && task.str("state") == "open" && (!task.list("tries").is_empty() || awaited(repo, task)) {
                     add(task.id());
                 }
             }
         }
-        let first = if book.is("finish") { book["finish"]["words"].clone() } else { words.as_str().into() };
-        book["finish"] = json!({"words": first, "tasks": held});
+        let first = if book.is("finish") && !args.these { book["finish"]["words"].clone() } else { words.as_str().into() };
+        book["finish"] = json!({"words": first, "tasks": held, "these": args.these || book["finish"].is("these")});
         book["paused"] = "".into();
         book["stopped"] = json!([]);
         event(book, "finish", json!({"words": words}));
@@ -178,13 +179,16 @@ fn finish_first(repo: &Repo, args: &Args) -> Result<()> {
         start_builder(repo)?;
     }
     let lifted = if lifted { "The full pause is lifted. " } else { "" };
-    let these = if left.is_empty() { "Nothing begun is left".to_string() } else { format!("Only what was begun goes on, to its end: {}", joined(&left)) };
+    let these = if left.is_empty() { "Nothing begun is left".to_string() } else { format!("Only {} on, to its end: {}", if args.these { "this goes" } else { "what was begun goes" }, joined(&left)) };
     caller.say(format!("{lifted}{these}. Nothing was stopped, and nothing else starts. All again, on the user's word: agent task resume\nNow run: agent task"));
     Ok(())
 }
 
 pub fn pause(repo: &Repo, args: &Args) -> Result<()> {
-    if args.finish {
+    if args.these && args.ids.is_empty() {
+        return stop("Which ones? agent task pause \"THEIR WORDS\" --these ID...");
+    }
+    if args.finish || args.these {
         return finish_first(repo, args);
     }
     let caller = repo.caller;
