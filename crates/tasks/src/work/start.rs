@@ -209,7 +209,8 @@ pub fn locked(book: &Value, task: &Value) -> Result<bool> {
     Ok((step.end || circles) && latest <= last_try(task).num("at"))
 }
 
-/// A worker on the very model that was to be left is sent back at once: once for each step, as there may be none stronger.
+/// A worker on the very model that was to be left is sent back at once, where its maker has a stronger one: once for each
+/// step, as the user may not have it.
 fn send_off(repo: &Repo, args: &Args) -> Result<()> {
     let caller = repo.caller;
     let why = repo.change(|book| {
@@ -217,7 +218,7 @@ fn send_off(repo: &Repo, args: &Args) -> Result<()> {
         let (key, step, who) = (task.id(), climb::step(task), me(caller, book));
         let ready = task.str("state") == "open" && !task.is("finished") && !book.is("paused") && !not_begun(book, task) && waits_for(book, task)?.is_empty();
         let worker = !who.is_empty() && !manages(book, &who);
-        let asked = step.level >= climb::STRONGER && !step.nearer && task["sent_off"].as_u64() != Some(step.level as u64);
+        let asked = step.level >= climb::STRONGER && !step.nearer && !climb::top(&step.model) && task["sent_off"].as_u64() != Some(step.level as u64);
         if !(ready && worker && asked && !step.model.is_empty() && climb::ran_on(caller).0 == step.model && climb::certain(caller)) {
             return Ok(None);
         }

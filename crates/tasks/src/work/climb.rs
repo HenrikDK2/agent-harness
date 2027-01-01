@@ -113,6 +113,11 @@ pub(crate) fn step(task: &Value) -> Step {
     step
 }
 
+/// Whether this is the strongest model its maker has, so that only another way is left.
+pub(crate) fn top(model: &str) -> bool {
+    dearest(model) && Provider::of_model(model).is_some_and(|app| app.strongest().iter().all(|each| model.contains(each)))
+}
+
 /// Whether the last failure is one that climbs no step.
 pub(crate) fn stands_still(task: &Value) -> bool {
     task.list("tries").iter().rev().find(|each| !each.str("failed").is_empty()).is_some_and(|each| !real(each))
@@ -190,6 +195,8 @@ pub(crate) fn line(caller: &Caller, task: &Value) -> Option<String> {
             return Some(format!("Task {} {why}{on}: start a NEW worker, model {}, effort medium.", task.text("id"), whole.as_deref().unwrap_or(next)));
         }
         format!("{why}{on}: start a NEW worker, {same}, effort {}{}", told(step.level), if step.level > 1 { " or its highest" } else { "" })
+    } else if top(&step.model) && !gone {
+        format!("{why}, and none is stronger than {}: start a NEW worker, effort xhigh or its highest, that goes another way, or split the task", step.model)
     } else {
         let than = if known { step.model.as_str() } else { "the one before" };
         format!("{why}: start a NEW worker on a stronger model than {than}, effort xhigh or its highest")

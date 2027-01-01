@@ -197,7 +197,7 @@ pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result
             let task = find_mut(book, id)?;
             let step = if task.is("finished") { climb::Step::default() } else { climb::step(task) };
             climbs |= step.level > 0;
-            stronger |= step.level >= climb::STRONGER && !step.nearer;
+            stronger |= step.level >= climb::STRONGER && !step.nearer && !climb::top(&step.model);
             lines.push(start_line(repo.caller, task, &folder, titled, &right));
         }
         let but = if climbs { " (a failed task: as its line says)" } else { "" };

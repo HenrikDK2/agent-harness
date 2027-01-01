@@ -102,6 +102,17 @@ class ClimbTests(TaskCase):
         self.assertEqual(said.strip(), f"agent task: You are {MIDDLE}, and task 1 failed on it. Do not work on it. Report exactly this and stop: start task 1 again on a stronger model than {MIDDLE}, effort xhigh.")
         self.start("w4", MIDDLE, "xhigh")
 
+    def test_where_none_is_stronger_another_way_is_asked_for_and_nobody_is_sent_back(self):
+        self.write(".codex/models_cache.json", json.dumps({"models": [{"slug": "gpt-9.3-astra"}, {"slug": "gpt-9.2-sol"}]}), self.repo.parent)
+        self.env["AGENT_MODEL"] = TOP = "gpt-9.3-astra"
+        said = self.tries(*[{"model": model, "effort": "xhigh", "failed": "the judge said: no"} for model in ("gpt-9.2-sol", TOP)])
+        self.assertIn(f"Task 1 failed 2 times, and none is stronger than {TOP}: start a NEW worker, effort xhigh or its highest, that goes another way, or split the task. Work out why first", said)
+        self.assertRegex(said, rf"agent task start 1[^\n]*(?:\n       title[^\n]*)?\n       model {TOP}, effort xhigh")
+        for wrong in ("stronger model than", "No stronger one?"):
+            self.assertNotIn(wrong, said)
+        self.start("w1", TOP, "xhigh")
+        self.assertEqual(self.one()["state"], "running")
+
     def test_a_no_that_came_nearer_climbs_no_step(self):
         self.refused("w1", MIDDLE, "medium")
         said = self.refused("w2", MIDDLE, "high", "broke: still too even $ grep -qx one a.txt", closer="the edge reaches the frame now")
