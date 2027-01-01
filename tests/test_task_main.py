@@ -355,17 +355,29 @@ done
         self.assertEqual(self.known()["style"], {"a.txt:1: style: too long": 1, "a.txt:2: style: too long": 1})
         self.assertIn("Style faults on main: 2.", self.task())
 
-    def test_quick_commits_its_fix_and_lets_remaining_style_through(self):
-        self.write("quick.sh", """case "$PWD" in */quick) exit 99 ;; esac
-printf 'fixed\nstyle remains\n' > a.txt
-echo 'a.txt:2: style: too long'
-exit 1
+    def test_quick_sends_new_style_back_before_the_judge(self):
+        self.write("quick.sh", """sed -i 's/fix me/fixed/' "$1"
+awk '/style/ { print FILENAME ":" FNR ": style: too long"; bad = 1 } END { exit bad }' "$1"
 """)
         self.checked(quick="sh quick.sh {files}")
-        self.hand("fix me\nstyle remains\n")
-        self.assertEqual((self.repo / "a.txt").read_text(), "fixed\nstyle remains\n")
-        self.assertFalse(self.ran.exists())
-        self.assertFalse((self.repo / ".git/agent/logs/quick-main.log").exists())
+        slot = self.begin()
+        self.write("a.txt", "fix me\nstyle here\n", slot)
+        said = self.task("done", "1", "x", cwd=slot, who="w1", code=1)
+        self.assertIn("`quick` fails", said)
+        self.assertIn("a.txt:2: style: too long", said)
+        self.assertEqual(self.one()["state"], "running")
+        self.assertEqual((slot / "a.txt").read_text(), "fixed\nstyle here\n")
+        self.write("a.txt", "fixed\nshort\n", slot)
+        self.task("done", "1", "x", cwd=slot, who="w1")
+        self.assertEqual(self.one()["state"], "judging")
+        self.assertIn("only for what slipped through", self.task("judge", who="judge"))
+
+    def test_style_that_main_has_already_is_not_the_workers(self):
+        self.write("quick.sh", """awk '/style/ { print FILENAME ": style: too long"; bad = 1 } END { exit bad }' "$1"\n""")
+        self.write("a.txt", "style on main\n")
+        self.checked(quick="sh quick.sh {files}")
+        self.hand("style on main\nmore\n")
+        self.assertEqual(self.one()["state"], "judging")
 
     def test_only_the_new_real_failure_is_named(self):
         self.checked(real="if awk '/bug/ { found = 1 } END { exit !found }' a.txt; then echo 'error: a.txt:2: broken'; fi",

@@ -772,7 +772,8 @@ pub fn check(repo: &Repo, task: &Value, files: &[String], cwd: &Path, base: &str
 
 /// The project's `quick` command at the hand-in, in the worker's own copy: cheap faults are told while the worker still
 /// knows the work, not after a wait in the queue. Only a new problem in a changed file counts, and only one that the
-/// common start with main does not have there. What takes over a minute, or cannot run, lets the work through.
+/// common start with main does not have there. Style faults too, though they stop no landing: so no judge meets them.
+/// What takes over a minute, or cannot run, lets the work through.
 pub fn quick(repo: &Repo, task: &Value, files: &[String], cwd: &Path) -> Result<(Vec<String>, Vec<String>)> {
     let caller = repo.caller;
     let config = Config { check: repo.config().quick.clone(), ..repo.config().clone() };
@@ -831,7 +832,7 @@ pub fn quick(repo: &Repo, task: &Value, files: &[String], cwd: &Path) -> Result<
     }
     let Some((_, text)) = found.filter(|(code, _)| *code != 0) else { return Ok((Vec::new(), fixed)) };
     let in_a_file = |line: &String| !PASSED_ON.is_match(line) && !DIED.is_match(line) && names_any(line, files, cwd);
-    let read = |text: &str, path: &Path| findings(text, path, config.style.as_ref()).problems;
+    let read = |text: &str, path: &Path| with_style(text, path, config.style.as_ref());
     let ours = read(&text, cwd);
     if !added(&ours, &json!({})).iter().any(in_a_file) {
         return Ok((Vec::new(), fixed));

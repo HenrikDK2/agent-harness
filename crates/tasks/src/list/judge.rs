@@ -159,6 +159,9 @@ pub fn judge(repo: &Repo, args: &Args) -> Result<()> {
         caller.say(format!("  agent task judge ID yes|no ...{checked}"));
     } else {
         caller.say("Long runs were made by the computer: read them, try only single things, never a whole check, test run or measurement again.\n");
+        if !repo.config().quick.is_empty() {
+            caller.say("A program checked format, lint and lengths at `done`, and the worker mended them. Look at those last, only for what slipped through.\n");
+        }
         caller.say(format!(
             "  agent task judge ID yes{checked}\n  agent task judge ID no \"ISSUE\"{checked}"
         ));

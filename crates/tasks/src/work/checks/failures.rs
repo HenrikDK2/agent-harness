@@ -201,18 +201,28 @@ pub fn without_style(text: &str, style: Option<&Regex>) -> String {
 }
 
 pub fn findings(text: &str, cwd: &Path, style: Option<&Regex>) -> Findings {
+    gather(text, cwd, style, true)
+}
+
+/// Style faults among the problems, for the worker who can still mend them.
+pub fn with_style(text: &str, cwd: &Path, style: Option<&Regex>) -> Value {
+    gather(text, cwd, style, false).problems
+}
+
+fn gather(text: &str, cwd: &Path, style: Option<&Regex>, apart: bool) -> Findings {
     let cwd = cwd.to_string_lossy();
     let mut styled = BTreeMap::new();
     let mut found = Map::new();
     for line in lines(&ANSI.replace_all(text, "")) {
-        if style.is_some_and(|style| style_line(style, line)) {
+        let in_style = style.is_some_and(|style| style_line(style, line));
+        if in_style && apart {
             let line = line.trim().replace(&*cwd, "");
             *styled.entry(line.trim_start_matches('/').to_string()).or_default() += 1;
             continue;
         }
         let fine = || FINE.is_match(line) || PASSED.is_match(line) && !line.contains("FAIL");
         let failed = || !matches(&FAILED, line, |found| found.name("word").is_some_and(|word| follows(line, word.start(), "due to test "))).is_empty();
-        if !(PROBLEM.is_match(line) && (failed() || !fine()) || style.is_some() && (DIED.is_match(line) || PASSED_ON.is_match(line))) {
+        if !(in_style || PROBLEM.is_match(line) && (failed() || !fine()) || style.is_some() && (DIED.is_match(line) || PASSED_ON.is_match(line))) {
             continue;
         }
         let same = same_words(line, &cwd);
