@@ -39,10 +39,10 @@ fn rank(effort: &str) -> usize {
     }
 }
 
-/// The judge's no, a worker that gave up, a repair that came back. Not what the user wished later, and not work sent back
+/// The judge's no, a worker that gave up, a repair that came back. Not what the user or the manager wished later, and not work sent back
 /// for a conflict or main's check, and not a no to the proof alone.
 fn real(each: &Value) -> bool {
-    !each.str("failed").is_empty() && !each.is("sent_back") && !each.is("proof_only") && !each.str("failed").starts_with("the user said")
+    !each.str("failed").is_empty() && !each.is("sent_back") && !each.is("proof_only") && !["the user said", "the manager said"].iter().any(|by| each.str("failed").starts_with(by))
 }
 
 #[derive(Default)]

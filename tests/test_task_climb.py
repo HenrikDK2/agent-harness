@@ -103,6 +103,54 @@ class ClimbTests(TaskCase):
         self.assertEqual(said.strip(), f"agent task: You are {MIDDLE}, and task 1 failed on it. Do not work on it. Report exactly this and stop: start task 1 again on a stronger model than {MIDDLE}, effort xhigh.")
         self.start("w4", MIDDLE, "xhigh")
 
+    def typed(self, *messages):
+        """The lead's session: what the user typed there, and what T3 Code says in their place."""
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(time.time() + 2))
+        turns = ("[T3 Code: the agent in T3 thread x sent this message, not the user.] make the middle bold now please", *messages)
+        lines = [{"type": "user", "timestamp": stamp, "message": {"role": "user", "content": words}} for words in turns]
+        self.write(".claude/projects/app/lead-session.jsonl", "".join(json.dumps(line, separators=(",", ":")) + "\n" for line in lines), self.repo.parent)
+        self.env["CLAUDE_CODE_SESSION_ID"] = "lead-session"
+
+    def lead_says(self, words, *typed, code=0):
+        before = dict(self.env)
+        self.typed(*typed)
+        said = self.task("tell", "1", words, who="lead", code=code)
+        self.env = before
+        return said
+
+    def test_what_the_lead_says_is_not_the_users_word(self):
+        self.refused("w1", MIDDLE, "medium")
+        said = self.lead_says("make the middle bold now please, and keep what is there", "go on then")
+        self.assertIn("counts as yours, not the user's", said)
+        task = self.one()
+        self.assertEqual((len(task["issues"]), task.get("helped", 0)), (1, 0))
+        self.assertTrue(task["words"][-1].startswith("The manager, not the user: make the middle bold"))
+        # So the next look is a second one: nothing new holds it back.
+        self.start("w2", MIDDLE, "high")
+        self.write("a.txt", "by w2\n", self.env_cache() / str(self.one()["slot"]))
+        self.task("done", "1", "Change a", cwd=self.env_cache() / str(self.one()["slot"]), who="w2")
+        self.assertIn("Alone they are no reason for a no", self.task("judge", who="judge"))
+        self.assertIn("This is a second look", self.verdict(1, "no", "said: the middle is not bold", code=1))
+        self.verdict(1, "no", "1: it still does")
+        self.lead_says("Try it with the other tool")
+        self.assertIn("another try will not help", self.refused("w3", MIDDLE, "xhigh", "1: it still does"))
+        self.assertIn("another try will not help", self.lead_says("Once more, with care") + self.task(who="lead"))
+
+    def test_what_the_user_says_opens_it_and_the_old_issues_stay(self):
+        for number, effort in enumerate(("medium", "high", "xhigh")):
+            self.refused(f"w{number + 1}", MIDDLE, effort, "1: it still does" if number else "a.txt says the wrong thing")
+        said = self.lead_says("User: 'Make the middle one bold, will you'. Look at a.txt first.", "Make the middle one bold, will you")
+        self.assertNotIn("counts as yours", said)
+        self.assertNotIn("another try will not help", self.task(who="lead"))
+        self.start("w4", NEXT, "xhigh")
+        slot = self.env_cache() / str(self.one()["slot"])
+        self.write("a.txt", "by w4\n", slot)
+        self.task("done", "1", "Change a\nNew 1: a wholly other way", cwd=slot, who="w4")
+        self.assertIn("the user said more since its last look", self.task("judge", who="judge"))
+        self.assertIn("This is a second look", self.verdict(1, "no", "the end is too long", code=1))
+        self.verdict(1, "no", "said: the middle is not bold")
+        self.assertFalse(self.one()["fresh"])
+
     def test_the_waiting_worker_stops_when_a_stronger_model_is_due(self):
         said = self.refused("thread:w1", MIDDLE, "xhigh")
         self.assertIn("a stronger model", said)

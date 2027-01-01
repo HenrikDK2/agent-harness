@@ -26,6 +26,7 @@ mod shell;
 mod tools;
 
 pub use beside::{folder as kept_folder, MARK as KEPT_MARK};
+pub use models::typed;
 pub use project::real;
 use project::{caches, parent, paused, project_of, sha1};
 use shell::raw_reader;

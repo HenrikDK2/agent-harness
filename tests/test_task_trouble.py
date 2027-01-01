@@ -514,13 +514,14 @@ class TroubleTests(TaskCase):
     def sleeping(self):
         return subprocess.run(["pgrep", "-fx", "sleep 654"], capture_output=True).stdout
 
-    def test_new_words_give_the_judge_a_fresh_look(self):
+    def test_new_words_are_judged_beside_what_was_found(self):
         self.task("add", "Make a button")
         self.finish()
         self.verdict(1, "no", "too small")
         self.task("tell", "1", "also make it round")
         self.finish(1, "w2", "bigger\n")
-        self.verdict(1, "no", "not round")
+        self.assertIn("This is a second look", self.verdict(1, "no", "not blue", code=1))
+        self.verdict(1, "no", "said: not round", "1: still too small")
         self.assertIn("still on main", self.task("drop", "1", "never mind"))
 
     def test_the_judge_cannot_answer_for_work_it_never_saw(self):

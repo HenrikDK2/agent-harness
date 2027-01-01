@@ -144,7 +144,7 @@ class Look(TaskCase):
         self.task("tell", "1", "Keep the hills as large as they are", who="lead")
         self.round(who="w4", done="Other\nNew 1: photogrammetry of a real face")
         self.task("judge", who="j")
-        self.task("judge", "1", "no", "the sky is cut off", "--closer", "the faces", *CHECKED, who="j")
+        self.task("judge", "1", "no", "said: the hills are smaller now", "--closer", "the faces", *CHECKED, who="j")
         self.assertFalse(self.one()["tries"][-1]["again"])
         self.round(who="w5", done="Widened the view")  # No line about a fault that is gone.
 

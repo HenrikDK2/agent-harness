@@ -277,7 +277,7 @@ fn fell_short(failed: &str) -> bool {
             Regex::new(r"(?i)\b(proof|records?|missing|not shown|not recorded|(does|did) not show|no tests?|report|commit\w*|check fails?|compile\w*|crash\w*)\b").expect("a fixed pattern"),
         )
     });
-    let said = ["the judge said: ", "the user said: ", "accepted, but it came back: "].iter().find_map(|by| failed.strip_prefix(by));
+    let said = ["the judge said: ", "the user said: ", "the manager said: ", "accepted, but it came back: "].iter().find_map(|by| failed.strip_prefix(by));
     let stage = |issue: &str| issue.split_once(':').is_some_and(|(name, _)| name == "wish" || kinds().iter().any(|(_, flow)| flow.stages.iter().any(|(stage, _)| stage == name)));
     said.is_some_and(|said| said.split("; ").any(|issue| !forgotten.is_match(issue) && (stage(issue) || bad.is_match(issue))))
 }

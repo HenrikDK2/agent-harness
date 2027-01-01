@@ -377,6 +377,23 @@ fn codex_turn(said: &Value) -> Option<Option<String>> {
     (!own.is_empty()).then(|| Some(own.join("\n")))
 }
 
+/// What the user typed in this session, the last first, each with the time the app wrote behind it. An entry without words
+/// is a turn of somebody else. Nothing where the app's files are in no known form.
+pub fn typed(app: Provider, lines: &[u8]) -> Option<impl Iterator<Item = (String, Option<String>)> + '_> {
+    let turn = match app {
+        Provider::Codex => codex_turn,
+        Provider::Claude => claude_turn,
+        Provider::Google => return None,
+    };
+    let users = lines.rsplit(|&c| c == b'\n').filter(|line| [&br#""role":"user""#[..], b"\"queued_command\""].iter().any(|mark| memmem::find(line, mark).is_some()));
+    Some(users.filter_map(move |line| {
+        let said = json::parse(line)?;
+        // T3 Code says this in the user's place.
+        let words = turn(&said)?.filter(|words| !words.starts_with("Delegated task"));
+        Some((text(&said, "timestamp")?.to_string(), words))
+    }))
+}
+
 /// Without what the user pasted from elsewhere.
 fn unpasted(words: &str) -> String {
     let mut parts = words.split("<pasted_content");

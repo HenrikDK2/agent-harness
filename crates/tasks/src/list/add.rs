@@ -8,7 +8,7 @@ use super::repo::{event, find, find_mut, first_in_line, new_task, now, repairing
 use super::setup::{init, protect};
 use super::outline::Outlines;
 use super::workflows::{flow, kind, kinds, lacking, menu, path, thin};
-use super::{stop, Args, Result};
+use super::{stop, Args, Caller, Result};
 use super::steps::either;
 use super::read::{finished, joined, tasks, same, holds};
 use super::titles;
@@ -544,23 +544,57 @@ pub fn same_wish(one: &str, other: &str) -> bool {
     words(one) == words(other)
 }
 
+/// How words begin that are the manager's own.
+pub(crate) const MANAGER: &str = "The manager, not the user";
+
+/// How many words in a row make a quote.
+const QUOTE: usize = 5;
+
+/// Whether these words hold what the user typed: a run of it, or all of it where it is short. One or two words have to
+/// stand in front, as a "yes" can be anybody's.
+fn quotes(words: &str, typed: &str) -> bool {
+    let parts = |text: &str| text.to_lowercase().split(|c| !word(c)).filter(|each| !each.is_empty()).map(str::to_string).collect::<Vec<_>>();
+    let (said, typed) = (parts(words), parts(typed));
+    match typed.len() {
+        0 => false,
+        1 | 2 => said.starts_with(&typed),
+        long => {
+            let size = long.min(QUOTE);
+            let runs: std::collections::HashSet<&[String]> = typed.windows(size).collect();
+            said.windows(size).any(|run| runs.contains(run))
+        }
+    }
+}
+
+/// Whether the user said this, and not the manager alone: it quotes what they typed since the work began and they last
+/// spoke. An answer to a question for them may be in other words, but they have to have typed something. Where nobody can
+/// know, it is theirs.
+fn from_user(caller: &Caller, task: &Value, words: &str) -> bool {
+    let asked = task.str("state") == "asking";
+    if asked && !task.is("only") || words.trim_start_matches(|c| !word(c)).to_lowercase().starts_with("the manager, not the user") {
+        return false; // What the manager decided is no permission from the user.
+    }
+    let since = task.num("helped").max(task.list("tries").first().map_or(0.0, |first| first.num("at")));
+    super::repo::typed(caller, since).is_none_or(|typed| typed.iter().any(|each| asked || quotes(words, each)))
+}
+
 pub fn tell(repo: &Repo, args: &Args) -> Result<()> {
     let caller = repo.caller;
     if repo.worker_slot().is_some() {
         return stop(format!("Only the manager passes on the user's words. You can use: agent task ask {} \"...\"", args.id));
     }
     let words = words_from(caller, args.text())?;
+    let theirs = from_user(caller, find(&repo.read()?, &args.id)?, &words);
     let (id, was, looked) = repo.change(|book| {
         let mut task = find(book, &args.id)?.clone();
         let (id, was) = (task.id(), task.str("state").to_string());
         if was == "asking" && task.is("about") {
             return stop(format!("What did the user decide?\n{}", either(&task)));
         }
-        let own = was == "asking" && !task.is("only"); // What the manager decided is no permission from the user.
-        let said = if was == "asking" {
-            format!("Asked: {}\nThe {}: {words}", task.text("question"), if own { "manager decided" } else { "user answered" })
-        } else {
-            words.clone()
+        let said = match (was == "asking", theirs) {
+            (true, _) => format!("Asked: {}\nThe {}: {words}", task.text("question"), if theirs { "user answered" } else { "manager decided" }),
+            (false, true) => words.clone(),
+            (false, false) => format!("{MANAGER}: {}", words.trim_start_matches(MANAGER).trim_start_matches([':', ',', ' '])),
         };
         task.list_mut("words").push(said.into());
         // What the user sends with a complaint mostly shows what is wrong, so it is not what this has to look like.
@@ -599,24 +633,25 @@ pub fn tell(repo: &Repo, args: &Args) -> Result<()> {
         }
         if matches!(was.as_str(), "accepted" | "judging") {
             if let Some(last) = task.list_mut("tries").last_mut() {
-                last["failed"] = format!("the user said: {words}").into();
+                last["failed"] = format!("the {} said: {words}", if theirs { "user" } else { "manager" }).into();
             }
-            event(book, "user rejected", json!({"task": id}));
+            event(book, if theirs { "user rejected" } else { "manager rejected" }, json!({"task": id}));
         }
-        // The next judge starts over, with the user's words. The worker still gets what the last one found.
-        let manager = words.trim_start_matches(|c| !word(c)).to_lowercase().starts_with("the manager, not the user");
-        let helped = if own || manager { task.get("helped").cloned().unwrap_or(json!(0)) } else { json!(now()) }; // Else it could go on for ever.
-        let still = task.list("issues").last().cloned().unwrap_or_else(|| task.get("still").cloned().unwrap_or(json!([])));
-        task["helped"] = helped;
-        let stage = crate::outline::sent_back(book, &task);
-        if stage != task.int("stage") as usize {
-            task["named"] = "".into(); // Said to the worker of the stage it was at.
+        // What the judge found stays found, whoever speaks: the next look is for that, and for what the user said since.
+        // Only the user's words begin the count of noes anew, else it could go on for ever.
+        if theirs {
+            task["helped"] = now().into();
+            task["fresh"] = task.is("issues").into();
         }
-        task["stage"] = stage.into();
+        if theirs || was == "accepted" {
+            let stage = crate::outline::sent_back(book, &task);
+            if stage != task.int("stage") as usize {
+                task["named"] = "".into(); // Said to the worker of the stage it was at.
+            }
+            task["stage"] = stage.into();
+        }
         task["passed"] = false.into();
         task["see"] = "".into();
-        task["issues"] = json!([]);
-        task["still"] = still;
         if was != "running" {
             let done = if matches!(was.as_str(), "asking" | "held" | "open") { task.get("finished").cloned().unwrap_or(json!("")) } else { json!("") };
             task["state"] = "open".into();
@@ -659,6 +694,9 @@ pub fn tell(repo: &Repo, args: &Args) -> Result<()> {
         " and is first in line. Now run: agent task"
     };
     caller.say(format!("Task {id} has it{next}"));
+    if !theirs && was != "asking" {
+        caller.say("It counts as yours, not the user's: the judge's issues and the count of noes stay. Theirs? Then quote what they typed.");
+    }
     if words.chars().count() < 300 && !matches!(was.as_str(), "asking" | "running") && looked {
         caller.say(format!("Would a worker know from this line what to do? If not, look into it and write the brief anew: agent task brief {id} - <<'EOF'"));
     }

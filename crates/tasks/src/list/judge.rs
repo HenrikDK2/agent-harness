@@ -176,6 +176,9 @@ pub fn judge(repo: &Repo, args: &Args) -> Result<()> {
     if !had.contains("judge again") && waiting.iter().any(|task| task.is("issues") && !to_match(task) && !only_proof(task)) {
         caller.say("Issues listed from last time? Then only those still there (each with its number first) and new damage that people meet in normal use (`broke: ...`) are a no. All else you see: --left \"WHAT, WHERE; ...\" with your yes or no. It is kept and holds nothing back.\n");
     }
+    for task in waiting.iter().filter(|task| task.is("fresh") && !to_match(task)) {
+        caller.say(format!("Task {}: the user said more since its last look. Not done as they said? That is a no too: `said: ...`, with the stage behind it where it has stages.\n", task.id()));
+    }
     if !had.contains("judge") && waiting.iter().any(|task| task.is("proof")) {
         caller.say("Only the proof wrong? Begin each issue `proof:`.\n");
     }
@@ -485,6 +488,7 @@ fn answer(repo: &Repo, book: &mut Value, id: i64, args: &Args) -> Result<Option<
         let rest: Vec<String> = wished.iter().chain(&issues).filter(|issue| !trades.contains(issue) && !of_proof(issue)).cloned().collect();
         only_known(&task, &stages, &rest)?;
     }
+    task["fresh"] = false.into();
     let strict = !stages.is_empty() || pictured(&task);
     let listed = crate::faults::listed(&task);
     for issue in issues.iter_mut().filter(|issue| !trades.contains(issue)) {
@@ -626,7 +630,7 @@ fn named(issue: &str) -> String {
 /// The stage that an issue names. `broke: outline:` is damage to an approved stage: it goes back there.
 pub(crate) fn place(stages: &[&str], issue: &str) -> Option<usize> {
     let name = named(issue);
-    let inner = if name == "broke" { issue.split_once(':').map(|(_, rest)| named(rest.trim_start())) } else { None };
+    let inner = if matches!(name.as_str(), "broke" | "said") { issue.split_once(':').map(|(_, rest)| named(rest.trim_start())) } else { None };
     let name = inner.unwrap_or(name);
     stages.iter().position(|stage| stage.eq_ignore_ascii_case(&name))
 }
@@ -734,7 +738,7 @@ fn only_known(task: &Value, stages: &[&str], issues: &[String]) -> Result<()> {
             alone && number.parse::<usize>().is_ok_and(|number| (1..=count).contains(&number))
         }
     };
-    let late: Vec<&str> = issues.iter().map(String::as_str).filter(|issue| named(issue) != "broke" && !(speed && named(issue) == "speed") && !known(issue)).collect();
+    let late: Vec<&str> = issues.iter().map(String::as_str).filter(|issue| named(issue) != "broke" && !(task.is("fresh") && named(issue) == "said") && !(speed && named(issue) == "speed") && !known(issue)).collect();
     if late.is_empty() {
         return Ok(());
     }
@@ -848,6 +852,9 @@ pub fn evidence(task: &Value) -> String {
     let name = kind(task);
     let mut lines = vec![format!("TASK {} ({}). The user said:", task.id(), if name.is_empty() { "no kind" } else { &name })];
     lines.extend(task.strs("words").iter().map(|words| format!("  {}", words.replace('\n', "\n  "))));
+    if task.strs("words").iter().any(|words| words.starts_with(crate::add::MANAGER)) {
+        lines.push("  (The manager's words help the worker. Alone they are no reason for a no.)".into());
+    }
     if task.is("brief") {
         let later = if how.stages.is_empty() { "" } else { ", or it belongs to a later stage" };
         lines.push(format!("  Brief (a part missing without good reason is an issue, unless the user's words say otherwise{later}):"));

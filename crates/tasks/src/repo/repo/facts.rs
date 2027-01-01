@@ -256,6 +256,31 @@ pub fn model(caller: &Caller) -> String {
     String::new()
 }
 
+/// What the user typed to this agent since then, the last first. None when nobody can know.
+pub fn typed(caller: &Caller, since: f64) -> Option<Vec<String>> {
+    let [(app, _)] = sessions(caller)[..] else { return None };
+    let (mut known, mut found) = (false, Vec::new());
+    for file in notes(caller) {
+        let data = fs::read(file).ok()?;
+        for (at, words) in agent_walls::guard::typed(app, &data)? {
+            known = true;
+            if moment(at.as_bytes()).is_some_and(|at| at + 1.0 < since) {
+                break;
+            }
+            found.extend(words);
+        }
+    }
+    known.then_some(found)
+}
+
+/// The seconds of a time such as 2027-01-01T11:13:42.
+fn moment(text: &[u8]) -> Option<f64> {
+    static STAMP: std::sync::LazyLock<regex::bytes::Regex> = std::sync::LazyLock::new(|| regex::bytes::Regex::new("(?-u)(\\d{4})-(\\d\\d)-(\\d\\d)T(\\d\\d):(\\d\\d):(\\d\\d)").expect("a fixed pattern"));
+    let when = STAMP.captures(text)?;
+    let part = |at: usize| std::str::from_utf8(&when[at]).ok().and_then(|part| part.parse::<i64>().ok()).unwrap_or(0);
+    Some((days(part(1), part(2), part(3)) * 86400 + part(4) * 3600 + part(5) * 60 + part(6)) as f64)
+}
+
 /// Whether one of this agent's tool calls since then names one of these. None when nobody can know: it keeps no session
 /// file, or one whose calls are not in a known form. What a call printed does not count, only what it asked for.
 pub fn opened(caller: &Caller, needles: &[String], since: f64) -> Option<bool> {
