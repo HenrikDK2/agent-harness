@@ -71,7 +71,7 @@ pub fn shown(text: &str) -> std::borrow::Cow<'_, str> {
 }
 pub const DAY: f64 = 24.0 * 3600.0;
 
-pub use agent_base::models::dearest;
+pub use agent_base::models::{dearest, never};
 
 /// Reading a task or the list. A missing field reads as empty.
 pub trait Fields {

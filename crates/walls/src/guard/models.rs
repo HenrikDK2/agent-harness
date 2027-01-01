@@ -1,10 +1,10 @@
 //! No agent picks a strongest model: a start on one, by name or taken over from its parent, is put on the middle one.
 //! It stays where the user named it in their last message, for a review of another provider's work, and where
-//! `agent task` printed the start after failures. The session's file is read only when one of the strongest is asked for.
+//! `agent task` printed the start after failures. One the user wants never used stays nowhere. The session's file is read only when one of the strongest is asked for.
 
 use super::home;
 use crate::json::{self, Value};
-use agent_base::models::{dearest, dearest_family, latest};
+use agent_base::models::{dearest, dearest_family, latest, never};
 use agent_base::provider::{Provider, SCOUT};
 use memchr::memmem;
 use std::path::{Path, PathBuf};
@@ -75,6 +75,9 @@ impl Call<'_> {
 
     /// The same for the word that people use for a model.
     fn named_as(&self, family: &str) -> bool {
+        if never(family) {
+            return false;
+        }
         // Google's app hands the hook the user's last words themselves.
         if self.app == Provider::Google {
             return text(self.given, "last_words").is_some_and(|words| !relayed(words) && yes(&unpasted(&words.to_lowercase()), family));
@@ -124,7 +127,7 @@ impl Call<'_> {
     }
 
     fn may(&self, model: &str, message: &str) -> bool {
-        self.printed(message) || self.named(model)
+        !never(model) && (self.printed(message) || self.named(model))
     }
 
     /// The model to take instead, the middle or the small one, as T3 Code and Codex name it.
@@ -257,7 +260,7 @@ impl Call<'_> {
             None => return None,
         };
         let theirs = Provider::of_model(&model).or(other);
-        if !dearest(&model) || review && theirs.is_some_and(|theirs| theirs != self.app) || self.may(&model, message) {
+        if !dearest(&model) || review && !never(&model) && theirs.is_some_and(|theirs| theirs != self.app) || self.may(&model, message) {
             return None;
         }
         let Some(middle) = self.size(&model, text(chosen, instance).unwrap_or_default(), false) else { return Some(Err(model)) };

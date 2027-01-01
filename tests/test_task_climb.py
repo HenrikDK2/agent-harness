@@ -359,6 +359,17 @@ class ClimbTests(TaskCase):
         self.start("w1", TOP, "xhigh")
         self.assertEqual(self.one()["state"], "running")
 
+    def test_a_model_the_user_wants_never_used_is_never_asked_for(self):
+        no = lambda model, **more: {"model": model, "effort": "xhigh", "failed": "the judge said: no", **more}
+        fable = "claude-fable-9"
+        for tries in ((no(MIDDLE), no(NEXT)), (no(MIDDLE), no(fable)), (no(NEXT), no(fable)), (no(MIDDLE), no(fable, closer="half of it"))):
+            said = self.tries(*tries)
+            self.assertNotIn("fable", said.lower())
+            self.assertIn("opus", said)
+        self.tries()
+        self.assertIn("which the user wants never used", self.start("w1", fable, "medium", code=1))
+        self.assertEqual(self.one()["state"], "open")
+
     def test_a_no_that_came_nearer_climbs_no_step(self):
         self.refused("w1", MIDDLE, "medium")
         said = self.refused("w2", MIDDLE, "high", "broke: still too even $ grep -qx one a.txt", closer="the edge reaches the frame now")

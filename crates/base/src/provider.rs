@@ -173,6 +173,14 @@ impl Provider {
         }
     }
 
+    /// Its models that nothing ever starts, not even where a message names one: the user's standing word.
+    pub fn never(self) -> &'static [&'static str] {
+        match self {
+            Claude => &["fable"],
+            Codex | Google => &[],
+        }
+    }
+
     /// What follows a model below the middle one that failed. Terra lies between Luna and Sol, so a `small` task that was
     /// too hard for Luna goes there.
     pub fn above(self, model: &str, small: bool) -> Option<&'static str> {

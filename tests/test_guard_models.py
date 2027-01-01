@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 
 AGENT = str(Path(__file__).resolve().parent.parent / "bin/agent")
+FABLE = "claude-fable-9"
 OPUS, SONNET, ASTRA, SOL = "claude-opus-9-1", "claude-sonnet-9-2", "gpt-9-astra", "gpt-9.1-sol"
 T3 = "mcp__t3-code__"
 
@@ -227,6 +228,23 @@ class Models(unittest.TestCase):
         self.passes(start(1))
         for key in (2, 3, 11):
             self.assertEqual(self.swapped(start(key))["model"], "sonnet")
+
+    def test_one_the_user_wants_never_used_is_never_started(self):
+        repo = self.home / "app"
+        self.write("app/.git/agent/tasks.json", json.dumps({"tasks": [{"id": 1, "state": "open", "dearest": True}]}))
+        printed = f"Do what this prints: cd {repo} && agent task start 1"
+        for model in ("fable", FABLE):
+            self.assertEqual(self.swapped(self.agent([user("use fable")], model))["model"], "sonnet")
+            self.assertEqual(self.swapped(self.guard("Agent", {"prompt": printed, "model": model}, [user("x")]))["model"], "sonnet")
+            self.assertEqual(self.swapped(self.guard("Agent", {"prompt": "p", "model": model, "subagent_type": "Explore"}, [user("use fable")]))["model"], "haiku")
+        self.assertEqual(self.swapped(self.agent([user("use fable"), said(FABLE)], None))["model"], "sonnet")
+        target = {"providerInstanceId": "claudeAgent", "model": FABLE}
+        turn = {"type": "turn_context", "payload": {"model": ASTRA, "turn_id": "t"}}
+        words = {"type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "use fable"}]}}
+        for lines, more in (([user("use fable")], {}), ([words, turn], {"turn_id": "t"})):
+            for role in ("review", "implementation"):
+                now = self.swapped(self.guard(T3 + "delegate_task", {"task": printed, "role": role, "target": target}, lines, **more))
+                self.assertEqual(now["target"]["model"], SONNET)
 
     def test_where_the_input_cannot_be_changed(self):
         helpers = {"Subagents": [{"Prompt": "p", "Model": "gemini-4-carbon"}, {"Prompt": "p", "Model": "gemini-4-carbon", "TypeName": "research"}]}

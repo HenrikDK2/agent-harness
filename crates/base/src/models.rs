@@ -7,6 +7,12 @@ pub fn dearest(model: &str) -> bool {
     dearest_family(model).is_some()
 }
 
+/// Whether the user wants this model never used.
+pub fn never(model: &str) -> bool {
+    let model = model.to_ascii_lowercase();
+    ALL.into_iter().flat_map(|each| each.never()).any(|name| model.contains(name))
+}
+
 /// The name of the strongest model that this one is.
 pub fn dearest_family(model: &str) -> Option<&'static str> {
     let model = model.to_ascii_lowercase();

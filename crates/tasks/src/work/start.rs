@@ -14,7 +14,7 @@ use agent_walls::hooks;
 use super::titles;
 use super::copies::{ignored, last_sign, settle};
 use super::landing::{bring_in_main, live_edits};
-use super::repo::{ago, dearest, event, failures, find, find_mut, research_first, git, me, model, now, quote, short, waits_for, Fields, Repo};
+use super::repo::{ago, dearest, event, failures, find, find_mut, research_first, git, me, model, never, now, quote, short, waits_for, Fields, Repo};
 use super::repo::text;
 use super::workflows::{kind, thin};
 use super::{checks, climb, signal_fd, stop, stopped, usage, Args, Caller, Error, Result};
@@ -118,6 +118,12 @@ pub(crate) fn may_start(repo: &Repo, book: &Value, task: &Value, failed: &[Strin
     }
     if thin(task) {
         return stop(format!("Task {key} has no brief yet, so a worker would have to guess. The manager writes it first: agent task brief {key}"));
+    }
+    if never(&model(repo.caller)) {
+        return stop(format!(
+            "You are {}, which the user wants never used. Do not work on it. Report exactly this and stop: start task {key} again on the model that `agent task` names.",
+            model(repo.caller)
+        ));
     }
     if too_dear(repo, book, task) {
         return stop(format!(

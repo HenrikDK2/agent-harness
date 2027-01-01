@@ -5,7 +5,7 @@
 use serde_json::{json, Value};
 use std::fs;
 
-use super::repo::{dearest, model, notes, Fields};
+use super::repo::{dearest, model, never, notes, Fields};
 use super::workflows::kind;
 use super::{usage, Caller};
 use agent_base::models::{above, latest};
@@ -133,12 +133,16 @@ pub(crate) fn step_since(task: &Value, since: f64) -> Step {
         }
         asked = step.level >= STRONGER;
     }
+    // What failed on a model that is never used goes on with the strongest that is.
+    if never(&step.model) {
+        step.model = Provider::of_model(&step.model).map_or("", |app| app.sizes().2).into();
+    }
     step
 }
 
 /// Whether this is the strongest model its maker has, so that only another way is left.
 pub(crate) fn top(model: &str) -> bool {
-    dearest(model) && Provider::of_model(model).is_some_and(|app| app.strongest().iter().all(|each| model.contains(each)))
+    Provider::of_model(model).is_some_and(|app| model.contains(app.sizes().2))
 }
 
 /// Whether the next try needs a different model. Effort alone can wait for a new worker.
@@ -177,7 +181,7 @@ pub(crate) fn start_with(caller: &Caller, task: &mut Value, right: &str, titled:
     let (family, effort) = match step.level {
         0 if kind(task) == "small" => (small, "low"),
         0 => (middle, "medium"),
-        level if level >= STRONGER && !step.nearer => (app.strongest().iter().copied().find(|each| !step.model.contains(each)).unwrap_or(strongest), "xhigh"),
+        level if level >= STRONGER && !step.nearer => (strongest, "xhigh"),
         _ => return String::new(),
     };
     if family.is_empty() {
@@ -217,7 +221,7 @@ pub(crate) fn line(caller: &Caller, task: &Value, right: &str) -> Option<String>
     // From there on `start_with` names the model.
     if let Some(app) = moves.filter(|_| step.nearer || step.level < STRONGER) {
         let (family, effort) = match above(&step.model, kind(task) == "small") {
-            _ if dearest(&step.model) => (app.strongest().first().copied().unwrap_or(app.sizes().2), told(step.level)),
+            _ if dearest(&step.model) => (app.sizes().2, told(step.level)),
             Some(_) if !step.nearer => (app.sizes().0, "medium"),
             _ => (app.sizes().0, told(step.level)),
         };

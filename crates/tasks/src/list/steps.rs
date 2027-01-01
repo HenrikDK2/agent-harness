@@ -667,6 +667,7 @@ fn return_to<'a>(caller: &Caller, task: &'a Value, step: &climb::Step, known: &V
     let model = last.str("model");
     let mine = usage::provider(model);
     if who == caller.var("T3CODE_THREAD_ID")
+        || super::repo::never(model)
         || climb::stronger_due(task, step) && (step.model.is_empty() || step.model == model)
         || usage::off(caller, mine)
         || known.get(mine).is_some_and(usage::rests)
