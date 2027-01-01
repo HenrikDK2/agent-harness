@@ -8,7 +8,7 @@ import threading
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from task_case import AGENT, BRIEF, CHECKED, TaskCase
+from task_case import AGENT, BRIEF, CHECKED, GOOD, TaskCase
 
 
 class Kinds(TaskCase):
@@ -110,7 +110,7 @@ class Kinds(TaskCase):
         self.task("add", "Make it good")
         self.finish()
         said = self.task("judge", who="j")
-        self.assertIn("Good: in a.txt", said)
+        self.assertIn("1. The requested result appears in a.txt", said)
         self.assertIn("a second system", said)
 
     def test_only_simple_tasks_need_no_brief(self):
@@ -308,23 +308,24 @@ class Kinds(TaskCase):
         self.write("stone.jpg", "a stone")
         photo = (self.repo / "stone.jpg").as_uri()
         self.task("as", "art", "1", "--photo", photo)
-        self.task("brief", "1", BRIEF)
+        self.task("brief", "1", BRIEF.replace(GOOD, "tool:\n1. A single stone is shown.\n2. The piece has the shape of a stone."))
+        checked = "good 1: one piece; good 2: it has the stone shape"
         self.task("add", "Make a ship", "--as", "art", "--photo", photo)
         self.assertIn("needs 1 first", self.task("start", "2", who="w2", code=1))  # One stone comes before everything else.
         self.assertIn("how REAL it has to look", self.task("start", "1", who="w1"))
         self.draw_on(1, "a grey form\n")  # First its form alone, which is held against no photo yet.
         self.assertNotIn("which of the two is not real", self.task("judge", who="j"))
-        self.verdict(1, "yes")
+        self.verdict(1, "yes", checked=checked)
         self.assertEqual((self.one().get("stage", 0), self.one()["formed"]), (0, True))
         self.draw(1, "a grey stone\n")
         self.assertIn("which of the two is not real", self.task("judge", who="j"))
-        self.verdict(1, "no", "wish: it looks like clay")
+        self.verdict(1, "no", "wish: it looks like clay", checked=checked)
         self.assertIn("needs 1 first", self.task("start", "2", who="w2", code=1))
         self.draw(1, "a real stone\n")
         self.task("judge", who="j")
-        self.assertIn("first yes", self.task("judge", "1", "yes", *CHECKED, "--worst", "The shadow below it is a little soft", who="j"))
+        self.assertIn("first yes", self.task("judge", "1", "yes", "--checked", checked, "--worst", "The shadow below it is a little soft", who="j"))
         self.assertEqual(self.one().get("stage", 0), 0)
-        self.verdict(1, "yes", who="j2")
+        self.verdict(1, "yes", who="j2", checked=checked)
         self.assertEqual(self.one()["stage"], 1)
         self.task("start", "2", who="w2")
         self.write("wrong.png", "ugly")
@@ -479,12 +480,13 @@ class Kinds(TaskCase):
         self.assertEqual(cave["issues"][-1], ["tool: the trial piece is no rock"])
         self.assertFalse(any(each.get("failed") for each in cave["tries"]))
         self.assertIn("2: Task 1 cannot be made well", self.task())  # The lead sees it, and which task the tool is.
-        self.task("brief", "2", BRIEF)
+        self.task("brief", "2", BRIEF.replace(GOOD, "1. strata.py makes the layers.\n2. Existing files are unchanged."))
         slot = self.begin(2, "w2")
         self.write("strata.py", "layers\n", slot)
         self.task("done", "2", "strata.py makes the layers", cwd=slot, who="w2")
         if self.one(2)["state"] == "judging":
-            self.verdict(2, "yes", who="j2")
+            self.task("judge", who="j2")
+            self.task("judge", "2", "yes", "--checked", "good 1: strata.py makes layers; good 2: the old files are unchanged", who="j2")
         self.until(lambda: self.one(2)["state"] == "accepted")
         said = self.task("start", "1", who="w3")
         self.assertIn("2: the tool made for this, use it: strata.py makes the layers", said)

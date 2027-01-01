@@ -8,9 +8,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::builder::hand_in;
-use super::checks::{checking_files, keep_pictures, quick, IMAGE};
+use super::checks::{check_good, checking_files, keep_pictures, quick, IMAGE};
 use super::checks::check;
-use super::copies::{ignored, own_branch, put_back, release, tidy};
+use super::copies::{ignored, own_branch, put_back, release, tidy, with_live_files};
 use super::landing::{blobs, bring_in_main, changed_files, commit_copy, finish, heard, land, landed, live_edits, live_files, unnamed};
 use super::repo::{dirty, event, find, find_mut, git, git_in, names, now, quote, short, unopened, words_from, Fields, Repo};
 use super::results::page;
@@ -44,6 +44,13 @@ pub fn landed_unseen(repo: &Repo, book: &mut Value, id: i64) -> Result<bool> {
 
 fn quoted(names: &[String]) -> String {
     names.iter().map(|name| quote(name)).collect::<Vec<_>>().join(" ")
+}
+
+fn good_in_copy(repo: &Repo, task: &Value, path: &Path, live: &[String]) -> Result<()> {
+    if super::workflows::good_now(task).any(|(_, line)| crate::faults::command(line).is_some()) {
+        with_live_files(repo, path, live, || check_good(repo, task, path))?;
+    }
+    Ok(())
 }
 
 pub fn done(repo: &Repo, args: &Args) -> Result<()> {
@@ -260,6 +267,12 @@ fn take(repo: &Repo, args: &Args, kept: &mut bool) -> Result<()> {
         ran?;
         task = find(&repo.read()?, &args.id)?.clone();
         if !task.is("proven") {
+            if crate::workflows::numbered_good(&task) {
+                let _done = repo.lock(&format!("done-{name}"), &in_use(key), None)?;
+                let mine = dirty(caller, &path, &[])?;
+                let live: Vec<_> = unnamed(repo, &task, &[])?.into_iter().filter(|name| !mine.contains(name)).collect();
+                good_in_copy(repo, &task, &path, &live)?;
+            }
             return stop(format!("The proof has not succeeded in your copy, as it says above. Repair it, then `done` again. Run it alone: agent task proof {}", args.id));
         }
     }
@@ -279,6 +292,11 @@ fn take(repo: &Repo, args: &Args, kept: &mut bool) -> Result<()> {
     }
     let _done = repo.lock(&format!("done-{name}"), &in_use(key), None)?;
     let _finish = repo.lock(&format!("finish-{name}"), "", None)?;
+    let latest = repo.read()?;
+    let latest = find(&latest, key)?;
+    if (task.is("numbered_good") || latest.is("numbered_good")) && task.str("brief") != latest.str("brief") {
+        return stop("The brief changed during hand-in. Read the updated brief, then hand in again.");
+    }
     tidy(caller, &path)?;
     lost_stashes(repo, &task)?;
     whose(repo, &task, &path)?;
@@ -389,10 +407,23 @@ fn take(repo: &Repo, args: &Args, kept: &mut bool) -> Result<()> {
     if judge_again {
         task["passed"] = false.into();
     }
+    let good = if crate::workflows::good_now(&task).any(|(_, line)| crate::faults::command(line).is_some()) {
+        let base = git(caller, &["rev-parse", &repo.main], &path)?;
+        bring_in_main(repo, &mut task, &path, &base)?;
+        good_in_copy(repo, &task, &path, &live)
+    } else {
+        Ok(())
+    };
     if !wrong.is_empty() {
         let shown: Vec<String> = wrong.iter().take(10).map(|line| format!("  {}", short(line, 200))).collect();
-        return stop(format!("`quick` fails:\n{}\nFix it, then run the same `done` again.", shown.join("\n")));
+        let quick = format!("`quick` fails:\n{}\nFix it, then run the same `done` again.", shown.join("\n"));
+        return match good {
+            Ok(()) => stop(quick),
+            Err(Error::Stop(why)) => stop(format!("{quick}\n{why}")),
+            other => other,
+        };
     }
+    good?;
     // No kind is a way around the judge for what people see.
     // A refactor task that changed nothing leaves a judge nothing to read.
     let look = !task.is("unchanged") && (look_first(&task) || !task.is("passed") && (!seen.is_empty() || live.iter().any(|name| repo.people_see(name))));

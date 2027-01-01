@@ -39,7 +39,11 @@ pub fn brief(repo: &Repo, book: &Value, task: &Value) -> Result<String> {
     let mut lines = vec![format!("TASK {id}"), QUIET.into(), String::new(), "The user said:".into()];
     lines.extend(task.strs("words").iter().map(|words| format!("  {}", words.replace('\n', "\n  "))));
     if task.is("brief") {
-        lines.push("What the manager found out. It says how far this goes; the user's words count above it. Not so somewhere? Do what is right, and say it in `done`:".into());
+        lines.push(if crate::workflows::numbered_good(task) {
+            "Good is the finish line. Check every line here. Commands run at hand-in. The user's words and any picture to match come first.".into()
+        } else {
+            "What the manager found out. It says how far this goes; the user's words count above it. Not so somewhere? Do what is right, and say it in `done`:".into()
+        });
         lines.push(format!("  {}", of_stage(task).replace('\n', "\n  ")));
     }
     lines.extend(wishes(book, task));
