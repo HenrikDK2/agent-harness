@@ -183,7 +183,7 @@ pub fn manage(repo: &Repo, args: &Args) -> Result<()> {
         let put: Vec<String> = tasks(book)
             .iter()
             .filter(|task| task.str("state") == "asking" && task.is("only") && now() - task.num("put") < DAY)
-            .map(|task| format!("  {}: {}", task.text("id"), short(&task.text("question"), 200)))
+            .map(|task| format!("  {}: {}{}", task.text("id"), short(&task.text("question"), 200), crate::steps::choices(task)))
             .collect();
         let mut steps = next_steps(repo, book, &known)?;
         steps.extend(crate::refactor::steps(repo, book)?);

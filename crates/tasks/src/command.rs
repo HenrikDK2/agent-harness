@@ -37,7 +37,7 @@ agent task told [ID...] [--add all|1,2]    you told the user about it. --add: th
 agent task reported                        you told the user of the harness's problems
 agent task stuck ID "WHY" [--ended]        give up this try. Your work is kept. --ended: its worker is gone
 agent task ask ID "QUESTION" [--only WHY]  the manager decides. --only: the user must: login, money, publish, delete, files
-agent task tell ID "USER'S WORDS"          an answer, a correction, or "still wrong"
+agent task tell ID "USER'S WORDS" [--enough]   an answer, a correction, or "still wrong". --enough: online as it is
 agent task after ID [OTHER...] [--needs "WHAT IT USES OF THEM, OR THE USER'S WORDS"]   offer it after those. Only with --needs does it wait for them. Without others: neither
 agent task own ID LIST [--with ID...]      its `done` takes these live files as they stand, though they changed before it began. LIST: a file, each line `git hash-object PATH`, a space, PATH
 agent task drop ID "USER'S WORDS"          the user no longer wants it
@@ -290,6 +290,8 @@ pub struct Args {
     pub files: Vec<String>,
     /// `done --others`
     pub others: bool,
+    /// `tell --enough`: the user takes what is there.
+    pub enough: bool,
     pub verdict: Option<String>,
     pub issues: Vec<String>,
     pub checked: Option<String>,
@@ -362,6 +364,7 @@ impl Args {
             "--here" => self.here = true,
             "files" => self.files.push(value),
             "--others" => self.others = true,
+            "--enough" => self.enough = true,
             "verdict" => self.verdict = Some(value),
             "issues" => self.issues.push(value),
             "--checked" => self.checked = Some(value),
@@ -413,7 +416,7 @@ const COMMANDS: &[Command] = &[
     Command("told", show::told, &["ids*"], &["--add"]),
     Command("stuck", give_back::stuck, &["id", "words"], &["--ended!"]),
     Command("ask", give_back::ask, &["id", "words"], &["--only"]),
-    Command("tell", add::tell, &["id", "words"], &[]),
+    Command("tell", add::tell, &["id", "words"], &["--enough!"]),
     Command("after", add::after, &["id", "others*"], &["--needs"]),
     Command("own", own::own, &["id", "files"], &["--with+"]),
     Command("drop", control::drop, &["id", "words"], &["--kept!"]),

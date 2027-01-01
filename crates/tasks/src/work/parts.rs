@@ -28,12 +28,111 @@ fn gain(task: &Value) -> f64 {
     better.map(|row| (row.num("before") - row.num("after")) / row.num("before")).fold(0.0, f64::max)
 }
 
-/// What speed work lacks in its words, when the program measures it.
+/// What speed work lacks in its words: always the wish, and what is left when the program measures it.
 pub fn lacking(task: &Value, message: &str) -> Option<String> {
     let measured = super::measure::due(task) && task.is("measures");
-    (measured && (said(message, "Left:").is_empty() || said(message, "Wish:").is_empty())).then(|| {
-        "End your words with `Left: ENTRY, COST; ...` (each still worth 5 % of the whole, largest first) or `Left: nothing`, with `Tried: ...`, and with `Wish: reached`, `Wish: not reached: NOW, WISHED` or `Wish: none`.".to_string()
-    })
+    let wish = said(message, "Wish:").is_empty();
+    if measured && (wish || said(message, "Left:").is_empty()) {
+        return Some("End your words with `Left: ENTRY, COST; ...` (each still worth 5 % of the whole, largest first) or `Left: nothing`, with `Tried: ...`, and with `Wish: reached`, `Wish: not reached: NOW, WISHED` or `Wish: none`.".into());
+    }
+    (wish && crate::workflows::kind(task) == "speed").then(|| "End your words with `Wish: reached`, `Wish: not reached: NOW, WISHED` (with units) or `Wish: none`.".into())
+}
+
+/// A wish that a hand-in did not reach: both numbers as written, and in seconds, bytes, percent or plain.
+struct Missed {
+    now: String,
+    wished: String,
+    unit: &'static str,
+    at: f64,
+    goal: f64,
+}
+
+/// The first number of the words, with its unit. None when there is none, or when a comma leaves open which it is.
+fn number(words: &str) -> Option<(&'static str, f64)> {
+    let pattern = r"(?i)(?:^|[^\w.,])(\d+(?:\.\d+)?)\s*(?:(ms|s|secs?|seconds?|min|mins|minutes?|b|kb|mb|gb)\b|(%))?(,\d)?";
+    let found = regex::Regex::new(pattern).expect("a fixed pattern").captures(words)?;
+    if found.get(4).is_some() {
+        return None;
+    }
+    let (unit, times) = match found.get(2).or_else(|| found.get(3)).map(|unit| unit.as_str().to_lowercase()).as_deref() {
+        None => ("", 1.0),
+        Some("%") => ("%", 1.0),
+        Some("ms") => ("s", 0.001),
+        Some("b") => ("b", 1.0),
+        Some("kb") => ("b", 1e3),
+        Some("mb") => ("b", 1e6),
+        Some("gb") => ("b", 1e9),
+        Some(time) => ("s", if time.starts_with('m') { 60.0 } else { 1.0 }),
+    };
+    Some((unit, found[1].parse::<f64>().ok()? * times))
+}
+
+/// `not reached: NOW, WISHED` with two numbers of one unit.
+fn missed(line: &str) -> Option<Missed> {
+    if !line.to_lowercase().starts_with("not reached") {
+        return None;
+    }
+    let rest = line.get("not reached".len()..)?.trim_start_matches([':', ' ']);
+    let (now, wished) = rest.split_once(", ").or_else(|| rest.split_once(','))?;
+    let wished = wished.split(';').next()?.trim().trim_end_matches('.');
+    let ((unit, at), (other, goal)) = (number(now)?, number(wished)?);
+    (unit == other).then(|| Missed { now: short(now.trim(), 40), wished: short(wished, 40), unit, at, goal })
+}
+
+/// The wish line of the last words handed in, when it says that the wish was not reached.
+pub fn unreached(task: &Value) -> Option<String> {
+    let mut wish = said(task.str("message"), "Wish:");
+    if wish.is_empty() {
+        wish = task.str("unreached").into();
+    }
+    wish.to_lowercase().starts_with("not reached").then_some(wish)
+}
+
+/// A judge answered this hand-in: what it said of the wish stays with its try.
+pub fn handed(task: &mut Value) {
+    let wish = said(task.str("message"), "Wish:");
+    if let Some(last) = task.list_mut("tries").last_mut().filter(|_| !wish.is_empty()) {
+        last["wish"] = wish.into();
+    }
+}
+
+/// What the judge is told of the wish of this task.
+pub fn for_judge(task: &Value) -> Option<String> {
+    if task.is("enough") {
+        return Some("The user takes the number reached. Only breakage is a no (lost work, crash, wrong result); the target and its measurements are not.".into());
+    }
+    let missed = missed(&said(task.str("message"), "Wish:"))?;
+    Some(format!("Missed target ({}, wished {}) is no issue: right and better than main is a yes, it lands and the rest goes on.", missed.now, missed.wished))
+}
+
+/// When the last hand-in missed the wish, and the work slows down: one question for the user. Slow is a hand-in that
+/// closed less than a fifth of what was missing before it, twice in a row. `worn`: two parts that nobody could notice.
+pub fn slowed(task: &mut Value, worn: bool) -> bool {
+    if task.is("enough") {
+        return false;
+    }
+    let tries = task.list("tries");
+    let Some(last) = tries.last().and_then(|each| missed(each.str("wish"))) else { return false };
+    // Since the user last said to go on. What could not land is handed in once more.
+    let from = tries.iter().rposition(|each| each.is("anew")).unwrap_or(0);
+    let all: Vec<Missed> = tries[from..].iter().filter(|each| !each.is("sent_back")).filter_map(|each| missed(each.str("wish"))).collect();
+    let recent = &all[all.len().saturating_sub(3)..];
+    let slow = recent.len() == 3
+        && recent.windows(2).all(|two| {
+            let missing = two[0].at - two[1].goal;
+            two[0].unit == two[1].unit && (missing == 0.0 || (two[0].at - two[1].at) / missing < 0.2)
+        });
+    if !slow && !worn {
+        return false;
+    }
+    let numbers: Vec<&str> = recent.iter().map(|each| each.now.as_str()).collect();
+    let online = tries.iter().rev().find(|each| each.is("landed")).and_then(|each| missed(each.str("wish")));
+    let online = online.map_or(String::new(), |each| format!(" {} is online.", each.now));
+    let choice = if tries.last().is_some_and(|each| each.is("landed")) { "is that enough" } else { "put online what is there" };
+    let question = format!("{}: you wished {}. The last tries reached {}.{online} Go on, or {choice}?", crate::titles::said(task), last.wished, numbers.join(", "));
+    ask(task, &question);
+    task["choose"] = true.into();
+    true
 }
 
 /// A yes to speed work: notes this part, and says what is left for the same task. `more`: what the judge saw missing.
@@ -50,13 +149,17 @@ pub fn judged(task: &mut Value, more: &str) {
         left = if left.is_empty() { more.into() } else { format!("{more}; {left}") };
     }
     let gained = gain(task);
-    // Two parts in a row that nobody could notice: what is left is not worth it.
+    // Two parts in a row that nobody could notice: what is left is not worth it. With the wish open, the user says so.
     let small = gained < 0.05 && task.list("gains").last().is_some_and(|last| last.as_f64().unwrap_or(0.0) < 0.05);
     // Noted only once it is on main: a part that could not land is judged again.
     task["part"] = json!([gained, said(&message, "Tried:")]);
     let wish = said(&message, "Wish:");
     task["unreached"] = if wish.to_lowercase().starts_with("not reached") { wish.as_str() } else { "" }.into();
-    task["rest"] = if small { String::new() } else { left }.into();
+    // Without measured numbers nothing says that the parts were small: the numbers of an open wish decide, in `slowed`.
+    let open = missed(&wish).is_some();
+    let measured = !task["measure"]["rows"].is_null();
+    task["worn"] = (small && open && measured && !left.is_empty()).into();
+    task["rest"] = if task.is("enough") || small && !open { String::new() } else { left }.into();
 }
 
 /// The same task again, with what a judge passed behind it.
@@ -107,6 +210,10 @@ pub fn landed(task: &mut Value) -> bool {
     task["proven"] = false.into();
     task["before"] = Value::Null;
     task["measure"] = Value::Null;
+    let worn = task["worn"].take() == true;
+    if task.str("state") != "asking" {
+        slowed(task, worn);
+    }
     true
 }
 
@@ -132,6 +239,9 @@ pub fn start(task: &Value) -> Vec<String> {
         }
         return lines;
     }
+    if task.is("enough") {
+        return vec!["The user takes the number reached: make nothing faster. Repair only what breaks something (lost work, crash, wrong result), then `done`.".into()];
+    }
     if !task.is("gains") {
         return Vec::new();
     }
@@ -156,6 +266,44 @@ mod tests {
         assert_eq!(said(words, "Tried:"), "a cache");
         assert_eq!(said(words, "Wish:"), "not reached: 3 s, 1 s");
         assert!(nothing("Nothing worth it") && !nothing("parse, 2 s"));
+    }
+
+    /// A task after hand-ins with these numbers, each wished under 1 s.
+    fn after(numbers: &[&str]) -> Value {
+        let tries: Vec<Value> = numbers.iter().map(|now| json!({"wish": format!("not reached: {now}, under 1 s")})).collect();
+        json!({"kind": "speed", "name": "Project opening", "state": "open", "tries": tries})
+    }
+
+    #[test]
+    fn the_numbers_of_a_wish() {
+        for (words, unit, value) in [("1.33 s", "s", 1.33), ("under 1s", "s", 1.0), ("< 900 ms", "s", 0.9), ("2 min", "s", 120.0), ("3 MB", "b", 3e6), ("40 %", "%", 40.0), ("12 draws", "", 12.0)] {
+            assert_eq!(number(words), Some((unit, value)), "{words}");
+        }
+        assert_eq!(number("1,330 ms"), None);
+        assert_eq!(number("fast"), None);
+        assert!(missed("not reached: 1330 ms, < 1 s").is_some());
+        assert!(missed("not reached: 1.3 s, 2 MB").is_none());
+        assert!(missed("not reached: still slow").is_none());
+        assert!(missed("reached").is_none());
+    }
+
+    #[test]
+    fn two_slow_hand_ins_in_a_row_ask() {
+        let mut task = after(&["1.33 s", "1300 ms", "0.0215 min"]);
+        assert!(slowed(&mut task, false));
+        assert_eq!(task["question"], "Project opening: you wished under 1 s. The last tries reached 1.33 s, 1300 ms, 0.0215 min. Go on, or put online what is there?");
+        for numbers in [&["1.33 s", "1.30 s"][..], &["2 s", "1.95 s", "1.5 s"], &["2 s", "1.5 s", "1.49 s"], &["1.3 s", "fast", "1.29 s"], &["1.3 s", "1.29 s", "fast"]] {
+            assert!(!slowed(&mut after(numbers), false), "{numbers:?}");
+        }
+        // Worse counts as slow.
+        assert!(slowed(&mut after(&["1.3 s", "1.4 s", "1.4 s"]), false));
+    }
+
+    #[test]
+    fn to_go_on_counts_anew() {
+        let mut task = after(&["1.33 s", "1.32 s", "1.31 s", "1.30 s"]);
+        task["tries"][2]["anew"] = true.into();
+        assert!(!slowed(&mut task, false));
     }
 
     #[test]
