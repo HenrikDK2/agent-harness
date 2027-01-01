@@ -307,6 +307,27 @@ pub fn deepen(repo: &Repo, args: &Args) -> Result<()> {
         }
         not_to_match(book, &words)?;
         let mut changed = find(book, &args.id)?.clone();
+        if changed.is("enough_left") {
+            return stop("This hand-in is already waiting to go online.");
+        }
+        if (changed.is("brief") || changed.is("tries")) && crate::start::locked(book, &changed)? {
+            if changed.is("another_method") {
+                return stop("Another method was tried already. Use one of the other ways shown by agent task.");
+            }
+            let method = words.lines().find_map(|line| line.trim_start().strip_prefix("Method:")).unwrap_or("").trim();
+            let old = changed.str("brief");
+            let before = old.lines().filter_map(|line| line.trim_start().strip_prefix("Method:"));
+            if !method.chars().any(word) || same_wish(old, &words) || before.into_iter().any(|said| same_wish(said, method)) {
+                return stop("Write a different brief with a Method: line that says what will be done differently.");
+            }
+            changed["another_method"] = now().into();
+            if changed.str("state") == "asking" {
+                changed["state"] = "open".into();
+                changed["question"] = "".into();
+                changed["only"] = "".into();
+                changed["choose"] = false.into();
+            }
+        }
         changed["brief"] = words.as_str().into();
         if inside {
             changed["inside"] = true.into();
@@ -466,6 +487,9 @@ pub fn choose(repo: &Repo, args: &Args) -> Result<()> {
             if !matches!(task.str("state"), "open" | "asking" | "held") {
                 return stop(format!("Task {id} is {}. Its kind can change only before someone works on it.", task.str("state")));
             }
+            if crate::start::locked(book, &task)? {
+                return stop(format!("Task {id} is locked. Choose a way shown by agent task."));
+            }
             if task.get("kind").and_then(Value::as_str) != Some(work) {
                 rekind(&mut task, work);
             }
@@ -591,6 +615,12 @@ pub fn tell(repo: &Repo, args: &Args) -> Result<()> {
         if was == "asking" && task.is("about") {
             return stop(format!("What did the user decide?\n{}", either(&task)));
         }
+        if task.is("enough_left") {
+            if !theirs || args.enough {
+                return stop(format!("Task {id} is already waiting to go online."));
+            }
+            crate::parts::clear_enough(&mut task);
+        }
         let said = match (was == "asking", theirs) {
             (true, _) => format!("Asked: {}\nThe {}: {words}", task.text("question"), if theirs { "user answered" } else { "manager decided" }),
             (false, true) => words.clone(),
@@ -605,6 +635,13 @@ pub fn tell(repo: &Repo, args: &Args) -> Result<()> {
         if args.enough {
             if matches!(was.as_str(), "accepted" | "dropped") {
                 return stop(format!("`--enough` puts online what is there, and task {id} is {was}. Say it without the flag."));
+            }
+            // An answer to the slowdown question can still ask a worker to repair breakage first.
+            let slowdown_answer = was == "asking" && choose && theirs;
+            if task.is("enough_stopped") || !slowdown_answer && crate::start::locked(book, &task)? {
+                crate::parts::take_enough(repo, book, &mut task)?;
+                *find_mut(book, id)? = task;
+                return Ok((id, "handed".into(), false));
             }
             let wish = crate::parts::unreached(&task);
             if wish.is_none() && kind(&task) != "speed" {
@@ -624,9 +661,10 @@ pub fn tell(repo: &Repo, args: &Args) -> Result<()> {
         let nothing_left = args.enough && was != "running" && task.list("tries").last().is_some_and(|last| last.is("landed"));
         if handed || nothing_left {
             if nothing_left {
-                for (key, value) in [("state", json!("accepted")), ("told", json!(false)), ("closed", json!(now())), ("question", json!("")), ("only", json!(""))] {
+                for (key, value) in [("state", json!("accepted")), ("told", json!(false)), ("question", json!("")), ("only", json!(""))] {
                     task[key] = value;
                 }
+                super::repo::closed(&mut task);
             }
             *find_mut(book, id)? = task;
             return Ok((id, if handed { "handed".into() } else { "ended".into() }, false));

@@ -25,7 +25,7 @@ use super::control::{left, not_begun};
 use agent_base::provider::Provider;
 
 /// What the manager does now. `known` is what each provider has left.
-pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result<Vec<String>> {
+pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result<(Vec<String>, bool)> {
     let folder = quote(&repo.checkout().unwrap_or_else(|| repo.here.clone()).to_string_lossy());
     let mut steps = Vec::new();
     let paused = book.text("paused");
@@ -159,14 +159,16 @@ pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result
                 let task = find(book, id)?;
                 let times = failures(task).len();
                 let how = if times == 0 { "follows tools that fell short".to_string() } else { format!("failed {times} times") };
-                lines.push(format!("Task {id} {how}, so another try will not help: {}", first_words(task, 110)));
+                let enough = crate::parts::enough_reason(book, task).map_or(String::new(), |why| format!(" (--enough: {why})"));
+                let method = if task.is("another_method") { " (method used)" } else { "" };
+                lines.push(format!("Task {id} {how}, so another try will not help: {}{enough}{method}", first_words(task, 70)));
             }
             if stuck.len() > SHOWN_STUCK {
                 lines.push(format!("and {} more after that", stuck.len() - SHOWN_STUCK));
             }
             let id = if let [one] = stuck[..] { one.to_string() } else { "ID".into() };
             steps.push(format!(
-                "{}\n     Read why: agent task show {id}. Then one of three:\n     Cut it smaller, what passed stays: agent task add \"PART\" --as KIND --before {id}\n     Ask the user ONE question: agent task ask {id} \"QUESTION\" --only wish\n     Not worth it now? The user decides that. On their yes: agent task drop {id} \"WHY\"   (the work is kept)",
+                "{}\n     Read why: agent task show {id}. Then:\n     Put what works online, file the rest: agent task tell {id} \"WHY\" --enough\n     Cut it smaller: agent task add \"PART\" --as KIND --before {id}\n     Try another method once: agent task brief {id} (new brief with Method: what changes)\n     Ask the user ONE question: agent task ask {id} \"QUESTION\" --only wish\n     Only the user decides to drop it: agent task drop {id} \"WHY\"",
                 lines.join("\n     ")
             ));
         }
@@ -296,7 +298,7 @@ pub(crate) fn next_steps(repo: &Repo, book: &mut Value, known: &Value) -> Result
         book["finish"]["told"] = true.into();
         steps.push("All that was begun is finished. Tell the user, and that the rest waits for their word (then: agent task resume).".into());
     }
-    Ok(steps)
+    Ok((steps, !stuck.is_empty()))
 }
 
 pub(crate) fn told_line(task: &Value, now_so: &str, pictures: &[String]) -> String {
@@ -336,15 +338,17 @@ fn what_can_begin(repo: &Repo, book: &Value) -> Result<(Vec<i64>, Vec<i64>, Vec<
     let (mut unknown, mut bare, mut stuck, mut ready) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let outlines = crate::outline::Outlines::of(book);
     for task in tasks(book).iter().filter(|task| task.str("state") == "open") {
-        if !waits_among(&outlines, task)?.is_empty() || crate::wrap::held(book, task) || awaited(repo, task) || not_begun(book, task) {
+        if !waits_among(&outlines, task)?.is_empty() || crate::wrap::held(book, task) || not_begun(book, task) {
             continue;
         }
-        if kind(task).is_empty() || crate::outline::refused(book, task).is_some() {
+        if locked(book, task)? {
+            stuck.push(task.id());
+        } else if awaited(repo, task) {
+            continue;
+        } else if kind(task).is_empty() || crate::outline::refused(book, task).is_some() {
             unknown.push(task.id());
         } else if thin(task) {
             bare.push(task.id());
-        } else if locked(book, task)? {
-            stuck.push(task.id());
         } else {
             ready.push(task);
         }

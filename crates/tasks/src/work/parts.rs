@@ -3,7 +3,8 @@
 
 use serde_json::{json, Value};
 
-use super::repo::{short, Fields};
+use super::repo::{closed, event, find_mut, git_fine, names, new_task, now, short, Fields, Repo};
+use super::{stop, Result};
 
 /// What a line of the worker's words says behind `Left:`, `Tried:` or `Wish:`, with the lines under it.
 fn said(message: &str, name: &str) -> String {
@@ -98,11 +99,173 @@ pub fn handed(task: &mut Value) {
 
 /// What the judge is told of the wish of this task.
 pub fn for_judge(task: &Value) -> Option<String> {
+    if task.is("enough_left") {
+        return Some("One look at what can go online. Only breakage (lost work, crash, wrong result) is a no: `broke: ...`. On yes the last issues become one task.".into());
+    }
     if task.is("enough") {
         return Some("The user takes the number reached. Only breakage is a no (lost work, crash, wrong result); the target and its measurements are not.".into());
     }
     let missed = missed(&said(task.str("message"), "Wish:"))?;
     Some(format!("Missed target ({}, wished {}) is no issue: right and better than main is a yes, it lands and the rest goes on.", missed.now, missed.wished))
+}
+
+/// The issues at the last no, including any that belong to a different stage.
+fn last_no(task: &Value) -> &[Value] {
+    task.list("issues").last().or_else(|| task.get("still")).and_then(Value::as_array).map_or(&[], Vec::as_slice)
+}
+
+fn breakage(issue: &str) -> bool {
+    issue.trim_start().split_once(':').is_some_and(|(first, _)| first.eq_ignore_ascii_case("broke"))
+}
+
+pub fn enough_reason(book: &Value, task: &Value) -> Option<&'static str> {
+    if task.is("enough_stopped") {
+        Some("this way already ended in breakage")
+    } else if last_no(task).iter().filter_map(Value::as_str).any(breakage) {
+        Some("the last no found breakage")
+    } else if crate::outline::at(task).is_some_and(|outline| task.int("stage") as usize <= outline) {
+        Some("its outline still needs approval")
+    } else if !crate::outline::waiting(book, task).is_empty() || crate::outline::refused(book, task).is_some() {
+        Some("its reference needs an approved outline")
+    } else if last_no(task).is_empty() || !task.is("message") {
+        Some("nothing was handed in")
+    } else {
+        None
+    }
+}
+
+/// Reopen the last refused hand-in for one look, without starting a worker or resetting any counts.
+pub fn take_enough(repo: &Repo, book: &Value, task: &mut Value) -> Result<()> {
+    let id = task.id();
+    let refuse = |why| stop(format!("Task {id}: --enough cannot put work online because {why}."));
+    if let Some(why) = enough_reason(book, task) {
+        return refuse(why);
+    }
+    let missing = "there is no hand-in that can go online by itself";
+    let Some(last) = task.list("tries").iter().rev().find(|each| each.str("failed").starts_with("the judge said")) else {
+        return refuse(missing);
+    };
+    let branch = format!("refs/heads/agent-work/{id}");
+    let words_only = crate::workflows::flow(task).result == "words";
+    let old_branch = task["copy"][2].as_f64() == last["at"].as_f64() && task["copy"][2].is_number()
+        || task["copy"].is_null() && !words_only && !task.is("landed") && task.list("tries").last() == Some(last);
+    let branch_seen = last.is("handed_branch") || last.get("handed_branch").is_none() && old_branch;
+    let files = if branch_seen {
+        let tip = git_fine(repo.caller, &["rev-parse", "--verify", &branch], &repo.home)?;
+        let expected = last.get("handed_branch").and_then(Value::as_str).filter(|tip| !tip.is_empty()).or_else(|| task["copy"][1].as_str());
+        if !tip.status.success() || expected.is_some_and(|expected| String::from_utf8_lossy(&tip.stdout).trim() != expected) {
+            return refuse(missing);
+        }
+        let range = format!("{}...{branch}", repo.main);
+        let files = names(repo.caller, &["diff", "--name-only", &range], &repo.home)?;
+        if files.is_empty() {
+            return refuse(missing);
+        }
+        task["see"] = format!("git diff {}...agent-work/{id}", repo.main).into();
+        task["finished"] = task["message"].clone();
+        files
+    } else {
+        let commits = task.strs("landed");
+        if (task.is("empty") || commits.is_empty()) && !words_only {
+            return refuse(missing);
+        }
+        let mut files = std::collections::BTreeSet::new();
+        for commit in commits {
+            let on_main = git_fine(repo.caller, &["merge-base", "--is-ancestor", commit, &repo.main], &repo.home)?;
+            if !on_main.status.success() {
+                return refuse(missing);
+            }
+            files.extend(names(repo.caller, &["show", "--format=", "--name-only", commit], &repo.home)?);
+        }
+        files.into_iter().collect()
+    };
+    task["enough_left"] = last_no(task).to_vec().into();
+    task["enough_files"] = files.into();
+    task["unreached"] = unreached(task).unwrap_or_default().into();
+    task["rest"] = "".into();
+    task["split"] = Value::Null;
+    task["enough"] = true.into();
+    task["fresh"] = false.into();
+    task["passed"] = false.into();
+    task["state"] = "judging".into();
+    task["read"] = task.list("words").len().into(); // The decision to take this hand-in calls for no more work.
+    task["looked"] = Value::Null;
+    task["agreed"] = Value::Null;
+    task["question"] = "".into();
+    task["only"] = "".into();
+    Ok(())
+}
+
+pub fn judge_enough(repo: &Repo, book: &mut Value, mut task: Value, checked: &str, issues: &[String]) -> Result<Option<String>> {
+    let id = task.id();
+    if let Some(why) = enough_reason(book, &task) {
+        return stop(format!("Task {id} cannot go online because {why}."));
+    }
+    if issues.iter().any(|issue| !breakage(issue) || !issue.split_once(':').is_some_and(|(_, why)| why.chars().any(char::is_alphanumeric))) {
+        return stop("Only breakage is a no here. Begin each issue with `broke:` and say what stopped working.");
+    }
+    let yes = issues.is_empty();
+    task["checked"] = checked.into();
+    task["judged"] = task.list("landed").len().into();
+    if !yes {
+        let mut open = last_no(&task).to_vec();
+        open.extend(issues.iter().cloned().map(Value::from));
+        task.list_mut("issues").push(open.into());
+        task["state"] = "open".into();
+        task["see"] = "".into();
+        task["finished"] = "".into();
+        refuse_enough(&mut task);
+    } else if task.is("see") {
+        task["state"] = "queued".into();
+        task["passed"] = true.into();
+        task["queued"] = now().into();
+        task["see"] = "".into();
+    } else {
+        task["state"] = "accepted".into();
+        task["told"] = false.into();
+        task["issues"] = json!([]);
+        task["still"] = json!([]);
+        closed(&mut task);
+        file_enough(book, &mut task);
+    }
+    event(book, "judged", json!({"task": id, "yes": yes}));
+    let follow_up = task.get("follow_up").and_then(Value::as_i64);
+    *find_mut(book, id)? = task;
+    crate::results::page(repo, book)?;
+    Ok(follow_up.map(|next| format!("Task {next} takes what is left from task {id}.")))
+}
+
+pub fn refuse_enough(task: &mut Value) {
+    task["enough_stopped"] = now().into();
+    task["passed"] = false.into();
+    clear_enough(task);
+}
+
+pub fn clear_enough(task: &mut Value) {
+    task["enough_left"] = Value::Null;
+    task["enough_files"] = Value::Null;
+    task["enough"] = false.into();
+}
+
+/// Called in the same list change that accepts the old task, after any required build.
+pub fn file_enough(book: &mut Value, task: &mut Value) {
+    if !task.is("enough_left") {
+        return;
+    }
+    let id = task.id();
+    let words = format!("Finish what is left from task {id}: {}", crate::titles::said(task));
+    let issues = task.strs("enough_left").into_iter().map(|issue| format!("- {issue}")).collect::<Vec<_>>().join("\n");
+    let files = task.strs("enough_files").join(", ");
+    let brief = format!("Open issues from task {id}:\n{issues}\nFiles from its hand-in: {files}");
+    let mut more = json!({"kind": task["kind"], "remainder_of": id, "behind": [id], "brief": brief});
+    for field in ["stage", "formed", "reference", "photos", "sent_pictures", "shows", "apart", "inside"] {
+        if let Some(value) = task.get(field) {
+            more[field] = value.clone();
+        }
+    }
+    let follow_up = new_task(book, &words, task.str("proof"), false, more).id();
+    task["follow_up"] = follow_up.into();
+    clear_enough(task);
 }
 
 /// When the last hand-in missed the wish, and the work slows down: one question for the user. Slow is a hand-in that

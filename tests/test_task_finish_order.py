@@ -38,12 +38,12 @@ class Finish(TaskCase):
         self.task("tell", "4", "now", who="lead")
         self.assertEqual(self.offered(self.task(who="lead"))[0], 4)
 
-    def test_the_third_no_of_the_judge_leads_to_three_ways_and_a_passed_stage_starts_anew(self):
+    def test_the_third_no_shows_the_ways_out_and_a_first_stage_pass_starts_anew(self):
         self.add(2)
         nearer = {**NO, "closer": True}
         self.change(t1={"tries": [NO, nearer, nearer]}, t2={"tries": [NO, NO, {**NO, "failed": "", "ended": "All before strike passed"}, NO]})
         said = self.task(who="lead")
-        for way in ("Cut it smaller", "Ask the user ONE question", "agent task drop 1"):
+        for way in ("agent task tell 1", "Cut it smaller", "Try another method", "Ask the user ONE question", "agent task drop 1"):
             self.assertIn(way, said)
         self.assertNotIn(1, self.offered(said))
         self.assertIn("Trying again will not help", self.task("start", "1", "--why", "again", who="w1", code=1))

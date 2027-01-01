@@ -151,6 +151,118 @@ class ClimbTests(TaskCase):
         self.verdict(1, "no", "said: the middle is not bold")
         self.assertFalse(self.one()["fresh"])
 
+    def lock_with_three_noes(self):
+        for number in range(3):
+            issue = "1: it still does" if number else "a.txt says the wrong thing"
+            self.refused(f"w{number + 1}", issue=issue)
+
+    def test_enough_puts_the_hand_in_online_and_files_one_follow_up(self):
+        self.lock_with_three_noes()
+        said = self.task(who="lead")
+        ways = ("--enough", "Cut it smaller", "Try another method", "Ask the user ONE question")
+        self.assertEqual(sorted(said.index(way) for way in ways), [said.index(way) for way in ways])
+        self.assertLess(len(said), 1850)
+        self.assertIn("only breakage", self.task("tell", "1", "Use the part that works", "--enough", who="lead"))
+        self.assertEqual(self.one()["state"], "judging")
+        self.assertIn("Only breakage", self.task("judge", who="j"))
+        issues = self.one()["issues"][-1]
+        self.assertIn("Only breakage", self.verdict(1, "no", "1: the rest still needs work", code=1))
+        self.verdict(1, "yes")
+        self.until(lambda: self.one()["state"] not in ("queued", "building"))
+        self.assertEqual(self.one()["state"], "accepted", self.one().get("sent_back"))
+        self.assertEqual((self.repo / "a.txt").read_text(), "by w3\n")
+        follow = self.one(2)
+        self.assertEqual((follow["kind"], follow["remainder_of"], follow["behind"]), ("fix", 1, [1]))
+        self.assertEqual(self.one()["follow_up"], 2)
+        self.assertEqual(len(self.book()["tasks"]), 2)
+        self.assertIn("a.txt", follow["brief"])
+        for issue in issues:
+            self.assertIn(issue, follow["brief"])
+
+    def test_a_breakage_no_locks_it_again_and_closes_enough(self):
+        self.lock_with_three_noes()
+        self.task("tell", "1", "Use the part that works", "--enough", who="lead")
+        self.verdict(1, "no", """broke: the former value no longer loads $ test "$(tr -d '\\n' < a.txt)" != "by w3" """)
+        self.assertIn("Trying again will not help", self.start("w4", code=1))
+        self.assertIn("ended in breakage", self.task("tell", "1", "Try once more", "--enough", who="lead", code=1))
+        self.assertEqual(len(self.book()["tasks"]), 1)
+
+    def test_enough_refuses_breakage_an_outline_and_a_missing_hand_in(self):
+        self.lock_with_three_noes()
+        self.book(lambda book: book["tasks"][0]["issues"][-1].append("broke: crash"))
+        self.assertIn("last no found breakage", self.task("tell", "1", "Use what works", "--enough", code=1))
+        self.book(lambda book: (book["tasks"][0]["issues"][-1].pop(), book["tasks"][0].update(kind="screen")))
+        self.assertIn("outline still needs approval", self.task("tell", "1", "Use what works", "--enough", code=1))
+        self.book(lambda book: book["tasks"][0].update(kind="fix"))
+        self.git("branch", "-D", "agent-work/1")
+        self.assertIn("no hand-in", self.task("tell", "1", "Use what works", "--enough", code=1))
+
+    def test_old_book_can_open_once_for_a_different_method(self):
+        self.lock_with_three_noes()
+        issues = self.one()["issues"]
+        self.assertNotIn("another_method", self.one())
+        self.assertIn("Method:", self.task("brief", "1", BRIEF, who="lead", code=1))
+        self.assertIn("is locked", self.task("as", "small", "1", who="lead", code=1))
+        self.task("brief", "1", BRIEF + "\nMethod: replace the input parser with the existing reader.", who="lead")
+        self.assertEqual(self.one()["issues"], issues)
+        self.assertNotIn("another try will not help", self.task(who="lead"))
+        for number in range(3):
+            said = self.refused(f"w{number + 4}", issue="1: it still does")
+        self.assertIn("another try will not help", said)
+        self.assertIn("tried already", self.task("brief", "1", BRIEF + "\nMethod: load it from b.txt.", who="lead", code=1))
+
+    def test_split_reopens_when_accepted_and_asking_keeps_the_lock(self):
+        self.lock_with_three_noes()
+        self.task("ask", "1", "Would a smaller result help?", "--only", "wish", who="lead")
+        self.assertEqual(self.one()["state"], "asking")
+        self.lead_says("Go on using your own judgment")
+        self.assertIn("another try will not help", self.task(who="lead"))
+        self.task("add", "One part in b.txt", "--as", "fix", "--before", "1", who="lead")
+        self.assertIn("needs 2 first", self.start("w4", code=1))
+        self.finish(2, "part", "a result of its own\n", file="b.txt")
+        self.verdict(2, "yes")
+        self.until(lambda: self.one(2)["state"] == "accepted")
+        self.assertNotIn("another try will not help", self.task(who="lead"))
+
+    def test_enough_looks_again_at_an_old_hand_in_on_main(self):
+        self.book(lambda book: book["tasks"][0].update(kind="plain"))
+        self.lock_with_three_noes()
+        self.assertEqual((self.repo / "a.txt").read_text(), "by w3\n")
+        for field in ("copy", "first_closed", "another_method"):
+            self.book(lambda book: book["tasks"][0].pop(field, None))
+        def forget_branch_marker(book):
+            for tried in book["tasks"][0]["tries"]:
+                tried.pop("handed_branch", None)
+        self.book(forget_branch_marker)
+        self.task("tell", "1", "Use the part that works", "--enough", who="lead")
+        self.assertEqual(self.one()["state"], "judging")
+        self.verdict(1, "yes")
+        self.assertEqual((self.one()["state"], self.one(2)["remainder_of"]), ("accepted", 1))
+
+    def test_repassing_a_stage_does_not_reset_the_noes(self):
+        before = time.time() - 90
+        tries = [
+            {"at": before, "ended": "All before use is right. Now use."},
+            {"at": before + 1, "failed": "the judge said: no"},
+            {"at": before + 2, "failed": "the judge said: no"},
+            {"at": before + 3, "ended": "All before use is right. Now use."},
+            {"at": before + 4, "failed": "the judge said: no"},
+        ]
+        self.book(lambda book: book["tasks"][0].update(kind="screen"))
+        self.assertIn("another try will not help", self.tries(*tries))
+        self.assertNotIn("another try will not help", self.tries(*tries[:-2], {**tries[-1], "at": before + 4}, {**tries[-2], "at": before + 5, "ended": "All before finish is right. Now finish."}))
+
+    def test_dropped_or_previously_accepted_parts_do_not_unlock_it(self):
+        self.lock_with_three_noes()
+        self.task("add", "One part in b.txt", "--as", "fix", "--before", "1", who="lead")
+        def set_part(book, state):
+            part = next(each for each in book["tasks"] if each["id"] == 2)
+            part.update(state=state, closed=time.time(), first_closed=time.time() - 3600, told=True)
+        for state in ("dropped", "accepted"):
+            with self.subTest(state=state):
+                self.book(lambda book: set_part(book, state))
+                self.assertIn("another try will not help", self.task(who="lead"))
+
     def test_the_waiting_worker_stops_when_a_stronger_model_is_due(self):
         said = self.refused("thread:w1", MIDDLE, "xhigh")
         self.assertIn("a stronger model", said)
@@ -291,6 +403,8 @@ class ClimbTests(TaskCase):
         self.start("w2", MIDDLE)  # Nobody knows that it is the one, so it is not held up.
         said = self.tries(*[{"failed": "could not do it"}] * 4)
         self.assertIn("another try will not help", said)
+        said = self.tries(*[{"failed": "could not do it"}] * 5)
+        self.assertIn("another try will not help", said)
         # Where each was another model, only the eighth is the end.
         said = self.tries(*[{"model": f"claude-{each}-9", "failed": "could not do it"} for each in range(7)])
         self.assertIn("start a NEW worker on a stronger model than claude-6-9", said)
@@ -305,6 +419,8 @@ class ClimbTests(TaskCase):
         self.assertIn(f"Task 1 failed 1 time on {MIDDLE}: start a NEW worker, same model, effort high.", said)
         # Work that is sent back again and again still ends.
         said = self.tries(*[{"failed": "error: check.sh", "sent_back": True}] * 4)
+        self.assertIn("another try will not help", said)
+        said = self.tries(*[{"failed": "error: check.sh", "sent_back": True}] * 5)
         self.assertIn("another try will not help", said)
 
     def test_the_next_tool_begins_a_step_higher(self):

@@ -149,6 +149,13 @@ pub fn failures(task: &Value) -> Vec<&str> {
     task.list("tries").iter().map(|each| each.str("failed")).filter(|why| !why.is_empty()).collect()
 }
 
+pub fn closed(task: &mut Value) {
+    if !task.is("first_closed") {
+        task["first_closed"] = task.get("closed").and_then(Value::as_f64).unwrap_or_else(now).into();
+    }
+    task["closed"] = now().into();
+}
+
 /// `more` is an object with the event's other fields.
 pub fn event(book: &mut Value, kind: &str, more: Value) {
     let mut event = json!({"at": now(), "kind": kind});
@@ -232,8 +239,9 @@ pub fn fault_task<'a>(book: &'a mut Value, name: &str, text: &str) -> &'a mut Va
         let last = task.list("tries").last();
         let ran = |key: &str| last.map_or("", |each| each.str(key)).to_string();
         // A part of a broken main counts, so that it comes back is no failure of the one who repaired that part.
-        let closer = if name == "main fails" { "a part of it was repaired" } else { "" };
-        tries.push(json!({"who": "", "at": now(), "why": "", "back": true, "model": ran("model"), "effort": ran("effort"), "closer": closer, "failed": format!("accepted, but it came back: {}", short(text, 160))}));
+        let failed = format!("accepted, but it came back: {}", short(text, 160));
+        let closer = if name == "main fails" && !tries.iter().any(|each| each.str("failed") == failed) { "a part of it was repaired" } else { "" };
+        tries.push(json!({"who": "", "at": now(), "why": "", "back": true, "model": ran("model"), "effort": ran("effort"), "closer": closer, "failed": failed}));
     }
     // A new round. What proved the last one says nothing about this one.
     merge(task, json!({"state": "open", "added": now(), "told": false, "judged": 0, "proof": "", "before": null, "after": null, "landed": [], "tries": tries,
