@@ -7,4 +7,4 @@ Work:
 - Check every fact, name, command and link against the project itself, all in one go. Run the commands that are quick.
 - Then make it shorter, until nothing can go.
 Judge:
-- Read it as that reader, and do what it says. Is anything wrong, missing, said twice or in the way?
+- Read it as its audience and try the instructions.

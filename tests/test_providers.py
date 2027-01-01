@@ -82,7 +82,7 @@ FEATURES = {
     "a proven part lands and the same task goes on": ALL_THREE_AT("test_task_speed.Speed.test_a_proven_part_lands_and_two_small_ones_end_it"),
     "a list of faults is judged and landed fault by fault": ALL_THREE_AT("test_task_faults.Faults.test_the_proven_faults_land_and_the_rest_stays_in_the_task"),
     "a judge cannot widen a closed issue or call it broken what never worked": ALL_THREE_AT("test_task_faults.Faults.test_a_case_that_works_is_closed_and_a_rarer_one_is_its_own_task"),
-    "a trade-off ends in one question": ALL_THREE_AT("test_task_faults.Faults.test_a_trade_ends_in_one_question"),
+    "a trade-off without damage goes on the bug list": ALL_THREE_AT("test_task_faults.Faults.test_a_trade_without_damage_is_a_find"),
     "slow or look work filed as a fix is refused once": ALL_THREE_AT("test_task_faults.Faults.test_slow_or_look_work_filed_as_fix_is_refused_once"),
     "the lead sees the short part of an answer": ALL_THREE_AT("test_task_answers.Answers.test_the_lead_sees_the_short_part_and_where_the_rest_is"),
     "an answer without the part for the user is refused once": ALL_THREE_AT("test_task_answers.Answers.test_an_answer_without_the_short_part_is_refused_once"),

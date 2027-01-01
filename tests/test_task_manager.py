@@ -359,9 +359,9 @@ class Manager(TaskCase):
         self.task("done", "2", "Because.\nDetails:\nread it", cwd=self.env_cache() / "2", who="w2")
         judged = self.task("judge", who="j")
         self.assertNotIn("NO FILE WAS CHANGED", judged)  # An answer is meant to change none.
-        self.task("judge", "1", "no", "Still slow", "--checked", "the output and the change", who="j")
+        self.task("judge", "1", "no", "broke: normal use is slower than before", "--checked", "the output and the change", who="j")
         again = self.task("start", "1", who="w3")
-        self.assertEqual(again.count("Still slow"), 1, again)
+        self.assertEqual(again.count("broke: normal use is slower than before"), 1, again)
 
     def test_nobody_gives_up_after_a_minute(self):
         self.task("add", "Change a")
@@ -409,7 +409,7 @@ class Manager(TaskCase):
         self.book(lambda book: book.update(standard=[[99, other]]))
         self.assertIn(other, self.task("judge", "1", "yes", "--checked", "all of it", who="j", code=1))
         before = json.dumps(self.one())
-        self.assertIn("Task 1: no", self.task("judge", "1", "no", "The edge is crooked", "--checked", "all of it", who="j"))
+        self.assertIn("Task 1: no", self.task("judge", "1", "no", "match: the edge is crooked", "--checked", "all of it", who="j"))
         self.book(lambda book: book.update(standard=[], tasks=[json.loads(before)]))
         yes = ("judge", "1", "yes", "--checked", "all of it", "--worst", "The edge is a little rough, which nobody minds")
         self.assertIn("first yes", self.task(*yes, who="j"))
@@ -536,16 +536,16 @@ class Manager(TaskCase):
         self.finish()
         self.in_a_session()
         self.note(type="user")
-        self.assertIn("Find EVERY issue", self.task("judge", who="j"))
+        self.assertIn("Only stop for failure in normal use", self.task("judge", who="j"))
         said = self.task("judge", who="j")
         self.assertIn("Next to judge", said)
-        self.assertNotIn("Find EVERY issue", said)
+        self.assertNotIn("Only stop for failure in normal use", said)
         self.assertIn("The user said", said)  # The task itself comes each time.
         self.assertIn("as your screen showed it", self.task("show", "1", who="j"))
         self.assertIn("The user said", self.task("show", "1", who="other"))
         self.note(type="compacted", payload={})
         self.assertIn("The user said", self.task("show", "1", who="j"))
-        self.assertIn("Find EVERY issue", self.task("judge", who="j"))
+        self.assertIn("Only stop for failure in normal use", self.task("judge", who="j"))
 
     def test_standing_wishes_can_be_seen_and_dropped(self):
         self.task("always", "One")

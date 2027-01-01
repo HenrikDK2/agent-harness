@@ -71,7 +71,7 @@ class FinishFirst(TaskCase):
             self.landed(key)
         self.assertEqual([self.git("show", f"main:{name}.txt") for name in "ab"], ["task 1\n", "task 2\n"])
 
-        self.verdict(3, "no", "not yet")
+        self.verdict(3, "no", "broke: the result does not work yet")
         self.assertEqual(self.offered(self.lead()), [3])
         self.begin(3, "w3b")
 
@@ -126,7 +126,7 @@ class FinishFirst(TaskCase):
             self.begin(key, f"w{key}")
             self.hand_in(key, file)
             self.until(lambda key=key: self.state(key) == "judging")
-            self.verdict(key, "no", "not yet")
+            self.verdict(key, "no", "broke: the result does not work yet")
         self.begin(3, "w3")
         self.assertIn("Which ones?", self.task("pause", "one goal", "--these", who="lead", code=1))
         said = self.task("pause", "one goal", "--these", "2", "5", who="lead")
@@ -156,7 +156,7 @@ class FinishFirst(TaskCase):
         self.begin(4, "w4")
         self.hand_in(4, "c.txt")
         self.until(lambda: self.state(4) == "judging")
-        self.verdict(4, "no", "not yet")  # Sent back, and nobody is at it: begun all the same.
+        self.verdict(4, "no", "broke: the result does not work yet")  # Sent back, and nobody is at it: begun all the same.
         said = self.task("pause", "stop", who="lead")
         self.assertIn('Meant to let them finish? agent task pause "WORDS" --finish', said)
         self.task("pause", "stop, I said", who="lead")

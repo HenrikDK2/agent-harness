@@ -9,8 +9,4 @@ Work:
 - Find the cause before you change anything. Say in one sentence why it happens. A guess that seems to help is no cause.
 - Repair it there, for every case that has the same cause, and add a test that would have caught it.
 Judge:
-- Run it the way the user met it. Is the cause gone, or only the symptom? Do the cases next to it work too?
-- Several faults: begin each issue with its number; the unnamed land now.
-- End an issue with ` $ COMMAND` that fails now. Once it succeeds it is closed; a rarer case is its own task, unless normal use meets it (`N: normal use: WHAT $ COMMAND`).
-- `broke: WHAT worked, how it fails $ COMMAND`: for what worked before only.
-- A trade between two goods: `trade: A, PRICE | B, PRICE | recommend: A, WHY`.
+- Try normal use. In a numbered list of faults, identify the fault that still fails by its number so the others can land.

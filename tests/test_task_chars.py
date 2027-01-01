@@ -192,7 +192,7 @@ class Characters(TaskCase):
         key = self.begin_lead()
         self.work(key, "w1", "a.txt", "fixed, or so\n")
         self.screen("screen: to judge")
-        self.judge(key, "j1", "no", "good 1: a.txt says more than the one word asked for")
+        self.judge(key, "j1", "no", 'said: "Make a say fixed" was missed in a.txt')
         self.screen("screen: sent back")
         self.work(key, "w2", "a.txt")
         self.pass_and_land(key, "j2")

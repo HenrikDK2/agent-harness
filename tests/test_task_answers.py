@@ -89,7 +89,7 @@ class Answers(TaskCase):
         self.hand_in(ANSWER)
         self.task("judge", who="j")
         said = self.task("judge", "1", "no", "the question is open", "--fix", "a | b | c", "--checked", "x", who="j", code=1)
-        self.assertIn("is a no", said)
+        self.assertIn("`--fix` goes with a yes", said)
 
     def test_finds_are_offered_and_added_only_on_confirmation(self):
         self.hand_in(ANSWER)
@@ -116,7 +116,7 @@ class Answers(TaskCase):
     def test_an_unknown_left_open_is_accepted(self):
         self.hand_in("Take the second way.\nHow long it takes is not known.\nDetails:\nTried once.\nNext: speed: time it, seen right with a number")
         said = self.task("judge", who="j")
-        self.assertIn("Never over what is left unknown", said)
+        self.assertIn("Only stop for failure in normal use", said)
         self.task("judge", "1", "yes", "--checked", "tried it", who="j")
         self.assertEqual(self.one()["state"], "accepted")
 

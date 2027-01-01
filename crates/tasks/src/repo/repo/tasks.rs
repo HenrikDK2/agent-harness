@@ -50,7 +50,7 @@ pub fn new_task<'a>(book: &'a mut Value, words: &str, proof: &str, top: bool, mo
 
 pub fn first_in_line(book: &mut Value, id: i64) {
     let tasks = book.list_mut("tasks");
-    if let Some(at) = tasks.iter().position(|task| task.id() == id) {
+    if let Some(at) = tasks.iter().position(|task| task.id() == id && !task.is("finds")) {
         tasks[..=at].rotate_right(1);
     }
 }

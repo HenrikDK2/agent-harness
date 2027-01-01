@@ -49,6 +49,17 @@ pub fn judges(repo: &Repo, args: &Args) -> Result<()> {
         "on" => {
             repo.change(|book| {
                 book["unjudged"] = "".into();
+                let mut notes = Vec::new();
+                for task in book.list_mut("tasks") {
+                    if task.is("noted") {
+                        let found = task.strs("noted").into_iter().map(String::from).collect();
+                        notes.push((task.id(), found));
+                        task["noted"] = Value::Null;
+                    }
+                }
+                for (id, found) in notes {
+                    crate::judge::keep_finds(book, id, found);
+                }
                 event(book, "judges", json!({"on": true}));
                 Ok(())
             })?;
@@ -76,8 +87,10 @@ pub(crate) fn pass(book: &mut Value) -> Result<()> {
         if !crate::outline::waiting(book, &task).is_empty() {
             continue;
         }
-        let known: Vec<String> = task.list("issues").last().and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(String::from).chain(crate::parts::left_over(task.str("message"))).collect();
-        for each in known {
+        let left = crate::parts::left_over(task.str("message")).unwrap_or_default();
+        let mut findings: Vec<String> = crate::judge::last_issues(&task).map(String::from).collect();
+        findings.extend(left.split(';').map(str::trim).filter(|each| !each.is_empty()).map(String::from));
+        for each in findings {
             let each = short(&each, 400);
             if !task.strs("noted").contains(&each.as_str()) {
                 task.list_mut("noted").push(each.into());

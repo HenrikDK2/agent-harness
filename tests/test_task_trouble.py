@@ -517,11 +517,10 @@ class TroubleTests(TaskCase):
     def test_new_words_are_judged_beside_what_was_found(self):
         self.task("add", "Make a button")
         self.finish()
-        self.verdict(1, "no", "too small")
+        self.verdict(1, "no", "broke: the button is too small to use")
         self.task("tell", "1", "also make it round")
         self.finish(1, "w2", "bigger\n")
-        self.assertIn("This is a second look", self.verdict(1, "no", "not blue", code=1))
-        self.verdict(1, "no", "said: not round", "1: still too small")
+        self.verdict(1, "no", "not blue", 'said: "also make it round" was missed', "1: still too small")
         self.assertIn("still on main", self.task("drop", "1", "never mind"))
 
     def test_the_judge_cannot_answer_for_work_it_never_saw(self):
@@ -863,9 +862,9 @@ class TroubleTests(TaskCase):
     def test_the_users_words_keep_the_judges_issues(self):
         self.task("add", "Make a button")
         self.finish()
-        self.verdict(1, "no", "too small", "wrong color")
+        self.verdict(1, "no", "broke: too small to use", "broke: wrong color makes it unreadable")
         self.task("tell", "1", "also round")
-        self.assertIn("2. wrong color", self.task("start", "1", who="w2"))
+        self.assertIn("2. broke: wrong color", self.task("start", "1", who="w2"))
 
     def test_a_question_keeps_its_picture(self):
         self.task("add", "Make a button")
@@ -2281,7 +2280,7 @@ class TroubleTests(TaskCase):
         self.task("add", "Change a")
         self.finish()
         self.task("judge", who="j")
-        self.task("judge", "1", "no", "wrong", "--checked", "all", who="j")
+        self.task("judge", "1", "no", "broke: the result is wrong", "--checked", "all", who="j")
         self.finish(1, "w2", "again\n")
         said = self.task("judge", who="j")
         self.assertIn(f"New since the last verdict: git show {self.git('rev-parse', '--short', 'main').strip()}", said)
@@ -2385,7 +2384,7 @@ class TroubleTests(TaskCase):
     def test_issues_stay_when_the_user_adds_words(self):
         self.task("add", "Change a")
         self.finish()
-        self.verdict(1, "no", "the title is wrong")
+        self.verdict(1, "no", "broke: the title is wrong")
         self.task("tell", "1", "also make it blue")
         self.finish(1, "w2", "blue\n")
         self.assertIn("the title is wrong", self.task("judge", who="j"))
@@ -2561,12 +2560,12 @@ class TroubleTests(TaskCase):
         self.finish()
         self.task("judge", "1", "yes", *CHECKED, who="w1", code=1)
         self.assertIn("same ID", self.task())
-        self.verdict(1, "no", "wrong colour")
+        self.verdict(1, "no", "broke: wrong colour")
         self.finish(1, "w2", "again\n")
         self.assertNotIn("same ID", self.task())
         self.verdict(1, "no", "1 still wrong")
         self.task("stuck", "1", "cannot do it", who="w3")
-        self.assertIn("still wrong (was: wrong colour); cannot do it", self.task("show", "1"))
+        self.assertIn("still wrong (was: broke: wrong colour); cannot do it", self.task("show", "1"))
 
     # ---- found by the twelfth review
 
@@ -2593,7 +2592,7 @@ class TroubleTests(TaskCase):
     def test_rejected_work_the_user_removed_stays_away(self):
         self.task("add", "Change a")
         self.finish(text="ugly\n")
-        self.verdict(1, "no", "ugly")
+        self.verdict(1, "no", "broke: ugly and unreadable now")
         slot = self.begin(1, "w2")
         self.git("reset", "-q", "--hard", "HEAD~1")
         self.write("b.txt", "nice\n", slot)
@@ -2678,7 +2677,7 @@ class TroubleTests(TaskCase):
         self.write("quiet.sh", 'grep -l ugly *.txt && { echo "make: *** [Makefile:1: style] Error 1"; exit 1; } || true\n')
         self.write("b.txt", "ugly\n")
         self.git("add", ".")
-        self.git("commit", "-qm", "ugly")
+        self.git("commit", "-qm", "broke: ugly and unreadable now")
         self.config('check = "sh quiet.sh"\n')
         self.task("add", "Change a")
         slot = self.begin()
@@ -2698,7 +2697,7 @@ class TroubleTests(TaskCase):
     def test_before_a_second_try_is_not_before(self):
         self.task("add", "Change a")
         self.finish()
-        self.verdict(1, "no", "ugly")
+        self.verdict(1, "no", "broke: ugly and unreadable now")
         self.assertIn("already changed something", self.task("proof", "1", "true", cwd=self.begin(1, "w2"), who="w2"))
 
     # ---- found by the thirteenth review
@@ -2714,15 +2713,14 @@ class TroubleTests(TaskCase):
     def test_a_third_look_keeps_every_word(self):
         self.task("add", "Change a")
         self.finish()
-        self.verdict(1, "no", "no button")
+        self.verdict(1, "no", "broke: no button")
         self.finish(1, "w2", "two\n")
-        self.assertIn("Begin it with its number (1 to 1)", self.verdict(1, "no", "ugly", code=1))
-        self.verdict(1, "no", "1 it loses the file")
+        self.verdict(1, "no", "ugly", "1: it loses the file")
         slot = self.begin(1, "w3", "--why", "other")
         self.write("a.txt", "three\n", slot)
         self.task("done", "1", "Fix it\nNew 1: a wholly other way", cwd=slot, who="w3")
         self.verdict(1, "no", "1")
-        self.assertIn("still wrong (was: it loses the file (was: no button))", self.task("show", "1"))
+        self.assertIn("still wrong (was: broke: it loses the file (was: broke: no button))", self.task("show", "1"))
         self.assertIn("already changed something", self.task("proof", "1", "true"))
 
     def test_files_ignored_for_another_task(self):
@@ -2856,11 +2854,11 @@ class TroubleTests(TaskCase):
     def test_a_judge_who_forgets_the_numbers(self):
         self.task("add", "Change a")
         self.finish()
-        self.verdict(1, "no", "no capital")
+        self.verdict(1, "no", "broke: no capital")
         self.finish(1, "w2", "two\n")
-        self.assertIn("(each with its number first)", self.task("judge", who="j"))
-        said = self.task("judge", "1", "no", "still no capital", *CHECKED, who="j", code=1)
-        self.assertLess(said.index("Begin it with its number"), said.index("\n  --left "))
+        self.assertIn("Issues last time", self.task("judge", who="j"))
+        said = self.task("judge", "1", "no", "still no capital", *CHECKED, who="j")
+        self.assertIn("yes (findings filed on the bug list)", said)
 
     def test_nothing_is_saved_before_the_branch_is_known(self):
         self.git("rm", "-q", ".agent.toml")

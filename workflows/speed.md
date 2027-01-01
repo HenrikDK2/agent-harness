@@ -12,6 +12,4 @@ Work:
 - Only for a small calculation with clear input and output: today's and 4 to 8 real alternatives, one wholly different, in one test program outside the shipped code, on small, usual and worst input. The winner counts only measured in the real program. No loser stays.
 - End `done`'s words with `Left: ENTRY, COST; ...` (worth 5 % of the whole) or `Left: nothing`, `Tried: ...`, and `Wish: reached`, `not reached: NOW, WISHED` or `none`.
 Judge:
-- Yes when the result is the same and nothing is clearly worse, also with large entries left or the wish not reached. Never no over a difference within the noise or under 5 %, or over missing variants.
-- No for: a changed result, a kept result that can be out of date or grows without limit, a case or memory clearly worse beyond noise and 5 % with no stated reason, leftovers of trials, a gain in code nothing calls or not measured here.
-- `Wish:` must agree with the numbers. Worth 5 % and missing under `Left:`? Still yes, with --left "ENTRY, COST".
+- Compare results and measurements in normal use. Check that saved results stay correct.

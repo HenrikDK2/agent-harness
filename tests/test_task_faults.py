@@ -47,7 +47,6 @@ class Faults(TaskCase):
         self.add()
         self.three()
         self.assertIn("committed as: 1, 2, 3", self.task("judge", who="j"))
-        self.assertIn("its fault's number", self.task("judge", "1", "no", "still bad at the edge", *CHECKED, who="j", code=1))
         self.verdict(1, "no", "3: still bad at the edge")
         task = self.settled()
         self.assertEqual(["good", "good", "bad"], self.main())
@@ -61,8 +60,7 @@ class Faults(TaskCase):
         self.assertIn("does not say its fault and proof", self.hand_in(slot, "w2", code=1))
         self.git("commit", "--amend", "-qm", "fault 3: at the edge", "-m", f"proof: {shows('f3')}", cwd=slot)
         self.hand_in(slot, "w2")
-        self.assertIn("This is a second look", self.verdict(1, "no", "2: again", code=1, who="k"))
-        self.verdict(1, "yes", who="k")
+        self.assertIn("yes (findings filed on the bug list)", self.verdict(1, "no", "2: again", who="k"))
         self.assertEqual("accepted", self.settled()["state"])
         self.assertEqual(["good", "good", "good"], self.main())
 
@@ -153,7 +151,7 @@ class Faults(TaskCase):
         slot = self.begin(1, "w1")
         self.write("button", "x\n", slot)
         self.hand_in(slot)
-        self.verdict(1, "no", "no button $ test -f absent")
+        self.verdict(1, "no", "broke: normal use: no button $ test -f absent")
         slot = self.begin(1, "w2")
         self.write("absent", "x\n", slot)
         self.hand_in(slot, "w2")
@@ -176,7 +174,6 @@ class Faults(TaskCase):
         self.hand_in(slot)
         self.task("judge", who="j")
         no = ("judge", "1", "no")
-        self.assertIn("only for what worked before", self.task(*no, "broke: no research was supplied", *CHECKED, who="j", code=1))
         self.assertIn("fails on main too", self.task(*no, "broke: the list is gone $ test -f nowhere", *CHECKED, who="j", code=1))
         self.assertIn("shows no damage", self.task(*no, "broke: the old file is gone $ test -f b.txt", *CHECKED, who="j", code=1))
         self.task(*no, "broke: a.txt said one, now it does not $ grep -qx one a.txt", *CHECKED, who="j")
@@ -187,18 +184,12 @@ class Faults(TaskCase):
             self.assertIn(wanted, self.task("add", words, "--as", "fix", code=1))
             self.assertIn("Added task", self.task("add", words, "--as", "fix"))
 
-    def test_a_trade_ends_in_one_question(self):
+    def test_a_trade_without_damage_is_a_find(self):
         self.add("Light leaks through the wall")
-        slot = self.begin(1, "w1")
-        self.write("a.txt", "two\n", slot)
-        self.hand_in(slot)
-        self.task("judge", who="j")
-        self.assertIn("each with its price", self.task("judge", "1", "no", "trade: less light | faster", *CHECKED, who="j", code=1))
-        self.task("judge", "1", "no", "trade: less light leaks, 4 ms a frame | 1 ms a frame, leaks in 2 corners | recommend: the first, as walls matter", *CHECKED, who="j")
-        task = self.one()
-        self.assertEqual(("asking", "wish"), (task["state"], task["only"]))
-        self.assertIn("(1) less light leaks, 4 ms a frame  (2) 1 ms a frame", task["question"])
-        self.assertNotIn("failed", task["tries"][-1])
+        self.finish()
+        issue = "trade: less light leaks, 4 ms a frame | 1 ms a frame, leaks in 2 corners | recommend: the first"
+        self.assertIn("yes (findings filed on the bug list)", self.verdict(1, "no", issue))
+        self.assertIn(issue, self.one(2)["finds"][0])
 
 
 if __name__ == "__main__":

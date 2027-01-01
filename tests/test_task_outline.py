@@ -485,7 +485,7 @@ class Outline(TaskCase):
         self.book(lambda book: book["tasks"][0].update(state="open"))
         self.draw(1, "tool\n", "w2")
         said = self.task("judge", who="j")
-        for part in ("Assume nothing", "silhouette and each shape", "in one view is a no, the largest first", "is no yes"):
+        for part in ("every matched view, down to small details", "Use your eyes to confirm a match", "at most three mismatches, largest first"):
             self.assertIn(part, said)
 
     def test_8_a_moved_outline_goes_back(self):
