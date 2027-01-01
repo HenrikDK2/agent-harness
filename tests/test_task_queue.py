@@ -46,9 +46,9 @@ class QueueTests(TaskCase):
         """All that waited is built, and the builder has ended: it writes a state first, and cleans up after it."""
         self.until(lambda: not {"queued", "building"}.intersection(self.states().values()) and self.free())
 
-    def hand_in(self, held=lambda: None, **files):
+    def hand_in(self, held=lambda: None, again="", **files):
         """One task per file, handed in while the builder is held back, so that they wait together."""
-        self.task("add", *(f"Change file {name}" for name in files))
+        self.task("add", *(f"Change file {name}{again}" for name in files))
         first = len(self.book()["tasks"]) - len(files) + 1
         with open(self.repo / ".git/agent/builder.lock", "w") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
@@ -81,6 +81,24 @@ class QueueTests(TaskCase):
         self.task()
         self.built()
         self.assertEqual(self.runs.read_text().splitlines(), ["c.txt", "a.txt b.txt"])
+
+    def test_any_repair_is_checked_before_other_work_and_that_of_main_first(self):
+        faults = lambda book: (book["tasks"][1].update(fault="daily"), book["tasks"][2].update(fault="main fails"))
+        self.hand_in(a="x\n", b="x\n", c="x\n", held=lambda: self.book(faults))
+        self.task()
+        self.built()
+        self.assertEqual(self.runs.read_text().splitlines(), ["c.txt", "b.txt", "a.txt"])
+
+    def test_what_the_builder_landed_on_a_red_main_is_not_asked_of_main_again(self):
+        main = self.repo.parent / "main-runs"
+        self.write("check.sh", f'case $PWD in */base) echo "$*" >> {main};; esac\necho "FAIL test_old"\nexit 1\n')
+        self.git("commit", "-qam", "red")
+        for text in ("x\n", "y\n", "z\n"):  # The same files each time, two of them as one batch.
+            self.hand_in(a=text, b=text, again=f" to {text.strip()}")
+            self.task()
+            self.built()
+        self.assertEqual(list(self.states().values()).count("judging"), 6)  # The seventh is the repair of main.
+        self.assertEqual(main.read_text().splitlines(), ["a.txt b.txt"])
 
     def test_a_builder_started_by_an_older_file_makes_place_for_the_installed_one(self):
         installed = Path(self.tmp.name) / ".config/agent-harness/bin/agent"

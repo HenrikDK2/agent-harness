@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 use std::process::Output;
-use crate::checks::checking_files;
+use crate::checks::{checking_files, main_is_checked};
 use crate::copies::{
     git_given, git_ok, git_said, ignored, put_back, release, unfinished, unused,
 };
@@ -210,9 +210,7 @@ pub fn finish(repo: &Repo, was: &Value, path: &Path, message: &str, shown: &Valu
         }
         let head = if head.is_empty() { git(caller, &["rev-parse", "HEAD"], path)? } else { head.to_string() };
         release(repo, &mut task)?;
-        if repairing(book, &task) {
-            repo.note_known(&json!({}))?; // What it repaired must not pass as an old problem when it comes back.
-        }
+        main_is_checked(repo, book, repairing(book, &task))?;
         let changed: Vec<String> = files.iter().cloned().collect();
         let changes_checks: BTreeSet<String> = checking_files(repo, &changed)?.into_iter().collect();
         let seen = task.is("passed") || flow(&task).look == "none" && !commits.is_empty() && changes_checks.is_empty();
