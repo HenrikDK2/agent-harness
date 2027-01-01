@@ -1070,11 +1070,12 @@ class TroubleTests(TaskCase):
         self.finish(5, "w5", file="c.txt")  # More workers do not change how work is checked.
         self.assertEqual(compared(), 1)
         self.assertIn("a lead", self.task("add", "Change d") + self.task())
-        self.finish(3, "w3", "again\n")  # Main got another a.txt since, so the problem may be this file's.
-        self.assertEqual(compared(), 2)
+        self.finish(3, "w3", "again\n")  # Main got another a.txt since, but the run of what landed last showed main as it is.
+        self.assertEqual(compared(), 1)
         self.book(lambda book: next(each for each in book["tasks"] if each["id"] == 4).update(fault="main fails"))
         self.finish(4, "w4", "again\n", file="b.txt")
-        self.assertEqual(json.loads((self.repo / ".git/agent/known.json").read_text()), {})  # A repair landed, so what it repaired is no old problem any more.
+        # A repair landed: nothing older than its own run is an old problem any more.
+        self.assertEqual(list(json.loads((self.repo / ".git/agent/known.json").read_text())["problems"]), ["error: always"])
 
     def test_a_link_among_live_files_stays_a_link(self):
         self.write("content/song.txt", "la\n")

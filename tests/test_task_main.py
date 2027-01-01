@@ -275,3 +275,95 @@ class BrokenOffTests(TaskCase):
         task = self.fault()
         self.assertEqual((task["state"], task["tries"][-1]["closer"]), ("open", "a part of it was repaired"))
         self.assertNotIn("effort high", said)
+
+class LandedTests(TaskCase):
+    """What the run of landed work found is what main has now."""
+
+    def measured(self, first=":"):
+        """main fails as it always does, and each of its runs notes the files it was given. `first` runs in a worker's copy."""
+        self.ran = self.repo.parent / "ran"
+        self.write("check.sh", f'case $PWD in */base) echo "$*" >> {self.ran} ;; *) {first} ;; esac\necho "FAIL test_old"\n[ $# = 0 ] || grep -Hn bug -- "$@" | sed "s/^/error: /"\nexit 1\n')
+        self.write("c.txt", "bug\n")
+        self.write(".agent.toml", 'check = "sh check.sh {files}"\n')
+        self.git("add", ".")
+        self.git("commit", "-qm", "a check")
+        self.task("add", *(f"Change number {number}" for number in range(1, 5)))
+
+    def hand(self, key, code=0, **files):
+        slot = self.begin(key, f"w{key}")
+        for name, text in files.items():
+            self.write(f"{name}.txt", text, slot)
+        return self.task("done", str(key), "x", cwd=slot, who=f"w{key}", code=code)
+
+    def runs(self):
+        return self.ran.read_text().splitlines()
+
+    def known(self):
+        return json.loads((self.repo / ".git/agent/known.json").read_text())
+
+    def test_landings_on_a_red_main_run_it_once(self):
+        self.measured()
+        for key in (1, 2, 3):
+            self.hand(key, a=f"{key}\n")  # The same file each time: what main told before it landed says nothing of it.
+        self.assertEqual(self.runs(), ["a.txt"])
+        self.assertIn("a.txt:1:bug", self.hand(4, 1, a="bug\n"))  # A new problem is still the work's own.
+
+    def test_one_more_of_a_problem_main_has_is_refused(self):
+        self.measured()
+        self.hand(1, c="bug\nx\n")
+        said = self.hand(2, 1, c="bug\nbug\n")
+        self.assertIn("breaks something", said)
+        self.assertIn("c.txt:2:bug", said)
+        self.hand(3, c="bug\ny\n")
+        self.assertEqual(self.runs(), ["c.txt", "c.txt"])
+
+    def test_what_a_repair_repaired_is_not_old_when_it_comes_back(self):
+        self.write("b.txt", "bug\n")
+        self.measured()
+        self.book(lambda book: book["tasks"][0].update(fault="main fails"))
+        self.hand(1, b="bug\nz\n", c="fixed\n")
+        self.assertNotIn("c.txt", " ".join(self.known()["problems"]))
+        self.hand(2, b="bug\nq\n")  # What the repair left, its own run showed.
+        self.assertEqual(self.runs(), ["b.txt c.txt"])
+        self.assertIn("c.txt:1:bug", self.hand(3, 1, c="bug\n"))
+
+    def forgotten(self, first):
+        """The first work passes, and what its run found is not kept: the next one asks main."""
+        self.measured(first)
+        self.hand(1, a="1\n")
+        self.hand(2, a="2\n")
+        self.assertEqual(len(self.runs()), 2)
+
+    def test_a_flaky_run_is_not_remembered(self):
+        once = self.repo.parent / "once"
+        self.forgotten(f"test -f {once} || {{ : > {once}; echo 'FAIL test_old'; echo 'error: b.txt no longer fits'; exit 1; }}")
+
+    def test_a_run_with_a_dead_tool_is_not_remembered(self):
+        # main dies the same way, so the work passes, but neither run got everywhere.
+        self.measured()
+        self.write("check.sh", (self.repo / "check.sh").read_text().replace('exit 1', 'echo "error: cc (signal: 9, SIGKILL)"\nexit 1'))
+        self.git("commit", "-qam", "dies")
+        self.hand(1, a="1\n", code=None)
+        held = self.repo / ".git/agent/known.json"
+        self.assertNotIn("checked", json.loads(held.read_text()) if held.exists() else {})
+
+    def test_a_crashed_run_is_not_remembered(self):
+        self.measured()
+        self.write("check.sh", (self.repo / "check.sh").read_text().replace("exit 1", "exit 139"))
+        self.git("commit", "-qam", "crashes")
+        self.hand(1, a="1\n")
+        self.hand(2, a="2\n")
+        self.assertEqual(self.runs(), ["a.txt", "a.txt"])
+
+    def test_changed_check_rules_throw_it_away(self):
+        self.measured()
+        self.hand(1, a="1\n")
+        self.write("check.sh", (self.repo / "check.sh").read_text() + "# looks again\n")
+        self.git("commit", "-qam", "another check")
+        self.hand(2, a="2\n")
+        self.assertEqual(self.runs(), ["a.txt", "a.txt"])
+
+    def test_it_says_nothing_of_a_main_that_is_not_the_tree_that_was_checked(self):
+        self.measured()
+        self.hand(1, a="1\n")
+        self.assertNotIn("checked", self.known())  # Used up by its landing.

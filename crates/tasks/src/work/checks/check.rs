@@ -263,12 +263,30 @@ pub fn check(repo: &Repo, task: &Value, files: &[String], cwd: &Path, base: &str
         Ok(true)
     };
 
+    // For `main_is_checked`. A run that may have broken off, or whose input was not what is committed, says nothing later.
+    let remember = || -> Result<()> {
+        if !named || crashed || code == TIMED_OUT || CANNOT_RUN.contains(&code) || cannot_start(&text) || lines(&text).any(|line| DIED.is_match(line)) {
+            return Ok(());
+        }
+        if !before.is_empty() || !rewritten(caller, cwd, &before)?.is_empty() {
+            return Ok(());
+        }
+        let tree = repo::git(caller, &["rev-parse", "HEAD^{tree}"], cwd)?;
+        repo.change(|book| {
+            let mut known = repo.known(book);
+            known["checked"] = json!({"tree": tree, "check": config.check, "code": code, "found": ours});
+            repo.note_known(&known)
+        })
+    };
+
     if all_known()? {
+        remember()?;
         return Ok(None);
     }
     // Is it ours, or was main already like this?
     let held = repo.lock("base", "", Some(task))?;
     if all_known()? {
+        remember()?;
         return Ok(None); // Another worker found out meanwhile.
     }
     let clean = repo.slot("base");
@@ -420,19 +438,20 @@ pub fn check(repo: &Repo, task: &Value, files: &[String], cwd: &Path, base: &str
         // A repair's new check may only need what main does not have yet. That is no fault of main.
         if let Some(theirs) = found.as_ref().filter(|_| config.check == repo.config().check) {
             let first = firsts(theirs).next().map_or_else(|| copies::tail(&text_main, 1), String::from);
-            let listed = repo.change(|book| {
+            repo.change(|book| {
                 repo::event(book, "main fails", json!({"text": repo::short(&first, 200)}));
                 let mut known = repo.known(book);
                 note_main(&mut known, code_main, theirs, base);
                 repo.note_known(&known)?;
-                Ok(known["problems"].as_object().into_iter().flatten().flat_map(|(_, entry)| strings(&entry[2])).collect::<Vec<_>>())
+                list_main(repo, &known)
             })?;
-            // All of it, for whoever repairs main.
-            fs::write(repo.home.join(MAIN_PROBLEMS), listed.join("\n") + "\n")?;
         }
         if new.is_empty() && code != TIMED_OUT && !(crashed && code != code_main) {
             let alike = |output: &str, folder: &Path| lines(output).map(|line| same_words(line, &folder.to_string_lossy())).collect::<Vec<_>>();
             if named || alike(&text, cwd) == alike(&text_main, &clean) {
+                if code == code_main {
+                    remember()?;
+                }
                 remark(repo, task, &format!("{nothing_new}{}", differs(Some(code_main as i64))), false)?;
                 return Ok(None);
             }
@@ -589,6 +608,36 @@ fn note_main(known: &mut Value, code: i32, theirs: &Value, base: &str) {
     for key in old {
         problems.shift_remove(&key);
     }
+}
+
+/// All of it, for whoever repairs main.
+fn list_main(repo: &Repo, known: &Value) -> Result<()> {
+    let listed: Vec<String> = known["problems"].as_object().into_iter().flatten().flat_map(|(_, entry)| strings(&entry[2])).collect();
+    fs::write(repo.home.join(MAIN_PROBLEMS), listed.join("\n") + "\n")?;
+    Ok(())
+}
+
+/// Work landed, with the list locked. Where main is now file for file what a passing run checked, what that run found is
+/// what main has, and no run of main has to say it again. It found nothing that main was not known to have before.
+pub fn main_is_checked(repo: &Repo, book: &Value, repair: bool) -> Result<()> {
+    let mut known = repo.known(book);
+    let main = repo::git(repo.caller, &["rev-parse", &repo.main], &repo.home)?;
+    let tree = repo::git(repo.caller, &["rev-parse", &format!("{main}^{{tree}}")], &repo.home)?;
+    let mut checked = None;
+    if known["checked"]["tree"].as_str() == Some(&tree) && known["checked"]["check"].as_str() == Some(&repo.settings()?.check) {
+        checked = known.as_object_mut().and_then(|known| known.shift_remove("checked"));
+    }
+    if !repair && checked.is_none() {
+        return Ok(());
+    }
+    if repair {
+        known = json!({}); // What it repaired must not pass as an old problem when it comes back.
+    }
+    if let Some(checked) = checked {
+        note_main(&mut known, checked["code"].as_i64().unwrap_or(0) as i32, &checked["found"], &main);
+        list_main(repo, &known)?;
+    }
+    repo.note_known(&known)
 }
 
 /// A tool that is not installed says so in a few lines. A long output that mentions it comes from a check that did run.
