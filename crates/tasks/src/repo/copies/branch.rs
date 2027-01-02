@@ -98,7 +98,7 @@ fn undo_half(caller: &Caller, path: &Path, name: &str, branch: &str) -> Result<(
 }
 
 /// Commit whatever is unfinished in a copy, so nothing is ever lost.
-pub(super) fn save_leftovers(caller: &Caller, path: &Path, name: &str, branch: &str) -> Result<()> {
+pub(crate) fn save_leftovers(caller: &Caller, path: &Path, name: &str, branch: &str) -> Result<()> {
     undo_half(caller, path, name, branch)?;
     if !dirty(caller, path, &[])?.is_empty() {
         git(caller, &["add", "-A", "--sparse"], path)?;

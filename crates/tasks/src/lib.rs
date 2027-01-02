@@ -6,6 +6,7 @@ pub use agent_base::sys;
 pub use agent_walls::{room, waste};
 
 pub mod command;
+pub(crate) mod flow;
 #[path = "list/add.rs"]
 pub(crate) mod add;
 #[path = "list/group/mod.rs"]

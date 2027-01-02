@@ -22,7 +22,7 @@ pattern!(SCRIPTED, r"\b(make|just|npm|pnpm|yarn|bun)\b");
 pattern!(WARNING, "(?i)warning");
 // A tool that was killed, or ended with a number that no program gives for a problem it found. A crash of the code under test
 // (abort, segfault) is not among them.
-pattern!(pub(super) DIED, r"signal: (?:9|15)\b|\bexit(?:ed with)? (?:status|code):? (?:137|143|19[3-9]|2[0-4]\d|25[0-5])\b");
+pattern!(pub(crate) DIED, r"signal: (?:9|15)\b|\bexit(?:ed with)? (?:status|code):? (?:137|143|19[3-9]|2[0-4]\d|25[0-5])\b");
 // What is printed beside such a death: it says only what could not be done.
 pattern!(WITH_IT, r"^(?:error: )?could not compile `[^`]*`(?: \([^)]*\))?$|^\s*Caused by:|^error: command `.*` exited with code \d+$");
 // A line is about a place in the code when it begins with the file, as compilers and linters write, or gives a line in it.
@@ -296,7 +296,7 @@ const ASKED: usize = 40;
 /// After a slow check: 85 tests failed of which 82 failed on main too, and the 45 beyond the first 40 went back as the work's own.
 const ASKED_SLOW: usize = 500;
 /// The most that one command takes as arguments, in bytes.
-const WORDS: usize = 90_000;
+pub(crate) const WORDS: usize = 90_000;
 
 pub fn check_status(code: i32, text: &str, found: &Findings) -> i32 {
     if (1..=128).contains(&code) && code != TIMED_OUT && !CANNOT_RUN.contains(&code) && !found.style.is_empty()

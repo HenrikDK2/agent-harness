@@ -408,7 +408,7 @@ pub(super) fn differences<'a>(ours: &'a Value, theirs: &'a Value) -> impl Iterat
     })
 }
 
-pub(super) fn added(ours: &Value, theirs: &Value) -> Vec<String> {
+pub(crate) fn added(ours: &Value, theirs: &Value) -> Vec<String> {
     let mut new = Vec::new();
     for (entry, old) in differences(ours, theirs) {
         let lines = strings(&entry[2]);
@@ -420,13 +420,13 @@ pub(super) fn added(ours: &Value, theirs: &Value) -> Vec<String> {
 }
 
 /// Each asked line gets one answer. A repeated answer can only answer a repeated question.
-pub(super) struct Answers {
+pub(crate) struct Answers {
     pub failed: Vec<String>,
     pub passed: Vec<String>,
 }
 
 /// None when one got no answer, unless `some` are enough.
-pub(super) fn answers(asked: &[String], said: &str, cwd: &Path, some: bool) -> Option<Answers> {
+pub(crate) fn answers(asked: &[String], said: &str, cwd: &Path, some: bool) -> Option<Answers> {
     let mut waiting = BTreeMap::new();
     for line in asked {
         *waiting.entry(same_words(line, "")).or_insert(0) += 1;

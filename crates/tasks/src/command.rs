@@ -634,6 +634,9 @@ pub fn main(caller: &Caller, words: &[Vec<u8>]) -> i32 {
         return 0;
     }
     let done = catch_signals().map_err(Error::from).and_then(|()| {
+        if caller.var("AGENT_OLD_FLOW").is_empty() {
+            return crate::flow::run(caller, &words);
+        }
         let (args, action) = parse(&words)?;
         // The worker of another machine's task: its session may begin in the folder above the clone.
         let from = args.begin.as_ref().filter(|_| args.name == "start");

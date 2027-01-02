@@ -1,0 +1,317 @@
+//! What the lead does: adds the user's wishes, sees what comes next, and passes on what the user says.
+
+use serde_json::{json, Value};
+
+use super::book::{self, called, find, find_mut, handing_in, item_mut, items, joinable, left, name_of, places};
+use super::{ladder, worker, Words};
+use crate::checks::stop_running;
+use crate::copies::disk;
+use crate::repo::{ago, event, now, quote, short, text, unlimited, Fields, Repo};
+use crate::{stop, Args, Result};
+
+const HOW: &str = "You lead. Questions, scripts and small edits you do yourself: agent task quick \"WHAT\" gives you a copy to edit, and no review.\n\
+Bigger work a worker does: agent task add \"THE USER'S WORDS\"... --to ID | --new \"NAME\". Put what belongs together in one bundle: one worker reads the code once for all of it. Look nothing up for a worker, it reads for itself.";
+
+/// A helper's call goes back to its own bundle.
+fn only_lead(repo: &Repo, what: &str) -> Result<()> {
+    if repo.worker_slot().is_some() {
+        return stop(format!("Only the lead {what}. Is more wanted than your bundle holds? Say so in your report."));
+    }
+    Ok(())
+}
+
+pub(super) fn wishes(task: &Value) -> String {
+    task.list("items").iter().filter(|item| matches!(item.str("state"), "open" | "done")).map(|item| format!("\n     {}. {}{}", item.int("n"), short(item.str("words"), 90), if item.str("state") == "done" { " (done)" } else { "" })).collect()
+}
+
+fn go(repo: &Repo, what: &str, id: i64) -> String {
+    let folder = repo.checkout().unwrap_or_else(|| repo.here.clone());
+    format!("cd {} && agent task {what} {id}", quote(&text(&folder)))
+}
+
+/// What the lead has to do about each bundle, and then how all goes on.
+pub(super) fn screen(repo: &Repo) -> Result<()> {
+    let caller = repo.caller;
+    if let Some(slot) = repo.worker_slot() {
+        let book = repo.read()?;
+        let Some(task) = book.list("tasks").iter().find(|task| task.str("state") == "running" && task.int("slot") == slot) else {
+            return stop("This copy has no bundle now: it was handed in, dropped or given back. Report and stop.");
+        };
+        return worker::tell_work(repo, task);
+    }
+    crate::slim::add(caller);
+    let (book, told) = repo.change(|book| {
+        book::lead(repo, book);
+        let told = book.str("told").to_string();
+        book["told"] = "".into();
+        Ok((book.clone(), told))
+    })?;
+    if !told.is_empty() {
+        caller.say(told);
+    }
+    if let Some(said) = disk::said(repo) {
+        caller.say(said);
+    }
+    if book.is("paused") {
+        caller.say(format!("PAUSED: \"{}\". Start nothing. On the user's word: agent task resume", book.str("paused")));
+    }
+    let (mut at_work, mut todo) = (Vec::new(), Vec::new());
+    let mut free = if book.is("paused") { 0 } else { places(repo, &book) };
+    let mut waits = Vec::new();
+    for task in book.list("tasks") {
+        let (id, name) = (task.id(), called(task));
+        match task.str("state") {
+            "running" => {
+                let last = task.list("tries").last().cloned().unwrap_or_default();
+                let of = if task.is("quick") { String::new() } else { format!(", {} of {} items done", items(task, "done").len(), left(task)) };
+                let on = [last.str("model"), last.str("effort")].iter().filter(|word| !word.is_empty()).copied().collect::<Vec<_>>().join(" ");
+                let now = if handing_in(repo, id) { ", handing in" } else { "" };
+                at_work.push(format!("  {name}: {}since {}{of}{now}", if on.is_empty() { on } else { format!("{on}, ") }, ago(last.num("at"))));
+            }
+            "waiting" if free == 0 => waits.push(name),
+            "waiting" => {
+                free -= 1;
+                let why = match task.int("fails") {
+                    0 => String::new(),
+                    fails => format!(", try {} of 3, a NEW worker", fails + 1),
+                };
+                todo.push(format!("Start a worker for {name}{why}: {}. Its message, and nothing more:\n     {}{}", ladder::worker(caller, task).said(caller), go(repo, "start", id), wishes(task)));
+            }
+            "review" => todo.push(match ladder::reviewer(caller, task) {
+                Some(pick) => format!("Start a NEW reviewer for {name}: {}. Its message, and nothing more:\n     {}", pick.said(caller), go(repo, "review", id)),
+                None => format!("No other provider has room to review {name}, so its check counts: agent task land {id}"),
+            }),
+            "ready" => todo.push(format!("{name} is finished, but not on {}: {} Tell the user. Then: agent task land {id}", repo.main, task.str("fault"))),
+            "asking" => todo.push(format!("Ask the user about {name}: {}\n     Then: agent task tell {id} \"THEIR ANSWER\"   or: agent task drop {id} \"THEIR WORDS\"", task.str("question"))),
+            _ => {}
+        }
+    }
+    if !at_work.is_empty() {
+        caller.say(format!("AT WORK (ended without a word? agent task gone ID)\n{}", at_work.join("\n")));
+    }
+    if !waits.is_empty() {
+        caller.say(format!("WAITS for a free place: {}", waits.join(", ")));
+    }
+    if todo.is_empty() {
+        caller.say(if at_work.is_empty() { "Nothing is open." } else { "Nothing to do until one of them ends. End your turn." });
+    } else {
+        let lines: Vec<String> = todo.iter().enumerate().map(|(at, line)| format!("  {}. {line}", at + 1)).collect();
+        caller.say(format!("DO NOW, all at once\n{}", lines.join("\n")));
+    }
+    caller.say(format!("\n{HOW}"));
+    Ok(())
+}
+
+pub(super) fn add(repo: &Repo, words: &Words) -> Result<()> {
+    only_lead(repo, "adds wishes")?;
+    let caller = repo.caller;
+    if words.has("--to") && words.has("--new") {
+        return stop("Either --to or --new. Nothing was added.");
+    }
+    let to = words.option("--to").map(|id| id.trim_start_matches('#').parse::<i64>().or_else(|_| stop(format!("'{id}' is no number of a bundle.")))).transpose()?;
+    let (id, joined) = repo.change(|book| {
+        book::lead(repo, book);
+        let id = match (to, words.option("--new")) {
+            (Some(id), _) => {
+                let task = find(book, id)?;
+                if !joinable(repo, task) {
+                    return stop(format!("Bundle {} takes nothing more: it is handed in, or has {} items. Nothing was added. Instead: --new \"NAME\"", called(task), book::MOST));
+                }
+                id
+            }
+            (None, Some(name)) => {
+                let id = book::new_bundle(book, &name_of(name), &[], false);
+                event(book, "added", json!({"task": id}));
+                id
+            }
+            (None, None) => {
+                let open: Vec<String> = book.list("tasks").iter().filter(|task| joinable(repo, task)).map(|task| format!("  --to {}   {} ({} items)", task.id(), task.str("name"), left(task))).collect();
+                return stop(if open.is_empty() {
+                    "Nothing was added. Name the bundle: --new \"NAME\", such as \"Character modeling\".".into()
+                } else {
+                    format!("Nothing was added. Does it belong with one of these? Else --new \"NAME\".\n{}", open.join("\n"))
+                });
+            }
+        };
+        let task = find_mut(book, id)?;
+        if left(task) + words.given.len() > book::MOST {
+            return stop(format!("That would be more than {} items in one bundle. Nothing was added. Put some in another: --new \"NAME\"", book::MOST));
+        }
+        book::add_items(task, &words.given);
+        Ok((id, task.str("state") == "running"))
+    })?;
+    if joined {
+        caller.say(format!("Added to bundle {id}. Its worker is told when it finishes its next item: nothing to start."));
+        return Ok(());
+    }
+    screen(repo)
+}
+
+pub(super) fn quick(repo: &Repo, words: &Words) -> Result<()> {
+    only_lead(repo, "starts something new")?;
+    let id = repo.change(|book| {
+        book::lead(repo, book);
+        Ok(book::new_bundle(book, &name_of(words.at(0)), &words.given, true))
+    })?;
+    worker::take(repo, id)
+}
+
+pub(super) fn tell(repo: &Repo, words: &Words) -> Result<()> {
+    only_lead(repo, "passes on the user's words")?;
+    let id = words.id()?;
+    let state = repo.change(|book| {
+        let task = find_mut(book, id)?;
+        let state = task.str("state").to_string();
+        if matches!(&*state, "accepted" | "dropped") {
+            return stop(format!("Bundle {id} is {state}. Add what is wanted now: agent task add \"WORDS\" --new \"NAME\""));
+        }
+        task.list_mut("notes").push(json!({"text": words.at(1), "at": now(), "told": false}));
+        task["passed"] = false.into();
+        if state == "asking" {
+            // After an answer there is one more try, and not the three from the start.
+            task["fails"] = task.int("fails").min(2).into();
+            task["question"] = "".into();
+            task["state"] = "waiting".into();
+        } else if state != "running" {
+            task["state"] = "waiting".into();
+            task["fault"] = "The user said something after it was handed in: see below.".into();
+        }
+        Ok(state)
+    })?;
+    if state == "running" {
+        repo.caller.say("Noted. Its worker sees it at its next command.");
+        return Ok(());
+    }
+    screen(repo)
+}
+
+pub(super) fn drop(repo: &Repo, words: &Words) -> Result<()> {
+    only_lead(repo, "drops something")?;
+    let id = words.id()?;
+    if words.given.len() == 3 {
+        let number: i64 = words.at(1).parse().or_else(|_| stop(format!("'{}' is no number of an item.", words.at(1))))?;
+        repo.change(|book| {
+            let task = find_mut(book, id)?;
+            if left(task) == 1 {
+                return stop(format!("That is its last item. All of it: agent task drop {id} \"THE USER'S WORDS\""));
+            }
+            let item = item_mut(task, number)?;
+            if item.str("state") != "open" {
+                return stop(format!("Item {number} is {} already. Is it to be undone? agent task tell {id} \"Undo item {number}\"", item.str("state")));
+            }
+            item["state"] = "dropped".into();
+            task.list_mut("notes").push(json!({"text": format!("Item {number} is no longer wanted: {}", words.at(2)), "at": now(), "told": false}));
+            Ok(())
+        })?;
+        repo.caller.say(format!("Dropped item {number} of bundle {id}."));
+        return Ok(());
+    }
+    stop_running(repo, id);
+    repo.change(|book| {
+        event(book, "dropped", json!({"task": id, "why": words.at(1)}));
+        let task = find_mut(book, id)?;
+        if matches!(task.str("state"), "accepted" | "dropped") {
+            return stop(format!("Bundle {id} is {} already.", task.str("state")));
+        }
+        worker::release(repo, task)?;
+        task["state"] = "dropped".into();
+        task["dropped"] = words.at(1).into();
+        Ok(())
+    })?;
+    repo.caller.say(format!("Dropped bundle {id}. Has it a worker? Stop that one. What was done stays on the branch {}.", book::branch(id)));
+    Ok(())
+}
+
+pub(super) fn pause(repo: &Repo, words: &Words) -> Result<()> {
+    only_lead(repo, "pauses the work")?;
+    let finish = words.has("--finish");
+    let running = repo.change(|book| {
+        book::lead(repo, book);
+        book["paused"] = words.at(0).into();
+        event(book, "paused", json!({"why": words.at(0)}));
+        if finish {
+            return Ok(Vec::new());
+        }
+        let at_work: Vec<(i64, String)> = book.list("tasks").iter().filter(|task| task.str("state") == "running").map(|task| (task.id(), book::who(task).to_string())).collect();
+        book["stopped"] = at_work.iter().map(|(_, who)| who.as_str()).filter(|who| !who.is_empty() && *who != book.str("manager")).collect::<Vec<_>>().into();
+        Ok(at_work)
+    })?;
+    if finish {
+        repo.caller.say("Nothing new starts. What is at work goes on to its end. Again all, on the user's word: agent task resume");
+        return Ok(());
+    }
+    std::fs::create_dir_all(&repo.slots)?;
+    // The hooks and the rooms look for this before they look at anything else.
+    std::fs::File::options().create(true).append(true).open(repo.slots.join("paused"))?;
+    for (id, _) in &running {
+        stop_running(repo, *id);
+    }
+    repo.change(|book| {
+        for (id, _) in &running {
+            let task = find_mut(book, *id)?;
+            if task.str("state") == "running" {
+                worker::release(repo, task)?;
+                task["state"] = "waiting".into();
+            }
+        }
+        Ok(())
+    })?;
+    repo.caller.say("Paused: all workers are stopped, and their work is kept. Again, on the user's word: agent task resume");
+    Ok(())
+}
+
+pub(super) fn resume(repo: &Repo, _: &Words) -> Result<()> {
+    only_lead(repo, "resumes the work")?;
+    repo.change(|book| {
+        book["paused"] = "".into();
+        book["stopped"] = json!([]);
+        Ok(())
+    })?;
+    let _ = std::fs::remove_file(repo.slots.join("paused"));
+    screen(repo)
+}
+
+pub(super) fn show(repo: &Repo, words: &Words) -> Result<()> {
+    let book = repo.read()?;
+    let caller = repo.caller;
+    if words.given.is_empty() {
+        let (over, open): (Vec<&Value>, Vec<&Value>) = book.list("tasks").iter().partition(|task| matches!(task.str("state"), "accepted" | "dropped"));
+        for task in over.iter().skip(over.len().saturating_sub(15)).chain(&open) {
+            caller.say(format!("{} {}: {}{}", task.id(), task.str("state"), task.str("name"), if matches!(task.str("state"), "accepted" | "dropped") { String::new() } else { wishes(task) }));
+        }
+        let limit = if unlimited(caller) { "no limit".into() } else { repo.config().workers.to_string() };
+        caller.say(format!("{} open, {} finished or dropped. Workers at once: {limit}.", open.len(), over.len()));
+        return Ok(());
+    }
+    let task = find(&book, words.id()?)?;
+    caller.say(format!("Bundle {}: {}", called(task), task.str("state")));
+    for item in task.list("items") {
+        caller.say(format!("  {}. {}: {}", item.int("n"), item.str("state"), item.str("words")));
+        for (word, said) in [("done", item.str("said")), ("on main as", item.str("landed"))] {
+            if !said.is_empty() {
+                caller.say(format!("     {word}: {said}"));
+            }
+        }
+        for why in item.strs("why") {
+            caller.say(format!("     failed: {why}"));
+        }
+    }
+    for (at, one) in task.list("tries").iter().enumerate() {
+        caller.say(format!("  Try {}: {} {}, {} ago{}", at + 1, one.str("model"), one.str("effort"), ago(one.num("at")), if one.is("failed") { format!(", failed: {}", one.str("failed")) } else { String::new() }));
+    }
+    for note in task.list("notes") {
+        caller.say(format!("  The user: {}", note.str("text")));
+    }
+    for key in ["fault", "question", "dropped"] {
+        if task.is(key) {
+            caller.say(format!("  {key}: {}", task.str(key)));
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn init(repo: &Repo, words: &Words) -> Result<()> {
+    let args = Args { shared: words.has("--shared"), main: words.option("--main").map(String::from), ..Args::default() };
+    crate::setup::init(repo, &args)?;
+    book::begin(repo)
+}

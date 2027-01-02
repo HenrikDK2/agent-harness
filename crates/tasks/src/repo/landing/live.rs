@@ -17,7 +17,7 @@ use crate::repo::{
 use crate::{stop, Caller, Error, Result};
 use super::*;
 
-pub(super) fn secret(name: &str) -> bool {
+pub(crate) fn secret(name: &str) -> bool {
     let starts = [0].into_iter().chain(name.match_indices('/').map(|(at, _)| at + 1));
     let key = [".pem", ".p12", ".key"].iter().any(|end| name.ends_with(end));
     key || starts.map(|at| &name[at..]).any(|rest| {

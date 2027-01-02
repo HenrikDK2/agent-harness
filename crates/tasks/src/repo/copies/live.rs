@@ -126,7 +126,7 @@ pub fn no_link_on_the_way(repo: &Repo, path: &Path, files: &[String]) -> Result<
 }
 
 /// Put a live file, or a link that is itself the file, into a copy: with the time of now, so that builds see the change.
-fn copy_live(checkout: &Path, path: &Path, name: &str) -> Result<()> {
+pub(crate) fn copy_live(checkout: &Path, path: &Path, name: &str) -> Result<()> {
     let source = checkout.join(named(name));
     let (folder, leaf) = match way(path, name, true)? {
         Way::Open(folder, leaf) => (folder, leaf),
