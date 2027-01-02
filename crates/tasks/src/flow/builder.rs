@@ -5,13 +5,16 @@
 //!           once for all. What breaks there is left out, and each hears only of its own errors.
 //!   jobs    a finished bundle is checked, in the same warm copy, and put on main.
 //!
-//! There is one warm copy, and a second one only so that what is short goes past what is long. Whoever asked can be stopped
-//! at any time: the answer stays until somebody heard it.
+//! There are three warm copies: two for tries, so that one goes past another, and always one for a check. Whoever asked can
+//! be stopped at any time: the answer stays until somebody heard it. A new version of the harness takes over in the middle
+//! of the work, as with many workers there is always some.
 
 use agent_base::{tmp, turn};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::{self, File};
+use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
@@ -20,21 +23,22 @@ use std::time::{Duration, Instant};
 
 use super::{check, known, review, worker, Words};
 use crate::checks::{findings, firsts, poll, run as run_one, stop_running};
-use crate::copies::{git_ok, prepare};
+use crate::copies::{disk::WARM, git_ok, prepare};
 use crate::repo::{git, git_file, git_with, names, now, quote, started, text, Fields, Lock, Repo};
 use crate::{command, group, signal_fd, stop, stopped, Error, Result};
 
 /// Set for all that the builder runs, so that it does not ask itself.
 const INSIDE: &str = "AGENT_BUILDER";
-/// Each round and each check has one of these copies. The second is for what goes past a long one.
-const PLACES: [&str; 2] = ["together", "beside"];
+/// What the program before this one hands over, when it is replaced in the middle of its work.
+const FROM: &str = "AGENT_BUILDER_FROM";
+/// So many rounds go side by side. One of the warm copies is left, so that a check never waits for a try.
+const ROUNDS: usize = WARM.len() - 1;
 /// So many tries are merged at most.
 const MOST: usize = 8;
 /// So many commands run at once in a round, after the first one compiled.
 const SIDE: usize = 4;
-/// Seconds: what is expected to take no longer goes past a round that runs longer than the other.
-const SHORT: f64 = 120.0;
-const SLOW: f64 = 30.0;
+/// Seconds after a round began, in which others who ask gather for the next one. One by itself has nobody to wait for.
+const GATHER: f64 = 10.0;
 /// Seconds after which the builder of another project, where one waits, has its turn.
 const SHARED: u64 = 600;
 /// Seconds that a command is expected to take that never ran.
@@ -217,6 +221,9 @@ pub(super) fn build(repo: &Repo, words: &Words) -> Result<()> {
     if let Some(why) = agent_walls::guard::wasteful(&command, &caller.folder, &path, repo.home.parent().unwrap_or(&repo.home)) {
         return stop(format!("Not run: {why}"));
     }
+    if let Some(why) = hopeless(repo, &path, &command)? {
+        return stop(format!("Not run: {why}"));
+    }
     let inner = names(caller, &["diff", "--name-only", "--ignore-submodules=untracked", "--diff-filter=M"], &path)?;
     let modules = crate::copies::submodules(caller, &path)?;
     let unsaved: Vec<&String> = inner.iter().filter(|name| modules.contains(name)).filter(|name| crate::repo::dirty(caller, &path.join(name.as_str()), &[]).is_ok_and(|all| !all.is_empty())).collect();
@@ -231,6 +238,37 @@ pub(super) fn build(repo: &Repo, words: &Words) -> Result<()> {
     let what = json!({"kind": "try", "slot": slot, "commit": commit, "tree": tree, "folder": folder, "command": command, "alone": alone, "scratch": text(&scratch)});
     let id = request(repo, what, words.has("--again"), |old| same(old) && old.str("tree") == tree && old.is("alone") == alone, same)?;
     hear(repo, &id)
+}
+
+/// Why it can only fail, as its very first program is not there. Said now, not after the time that it waits.
+fn hopeless(repo: &Repo, path: &Path, command: &str) -> Result<Option<String>> {
+    let caller = repo.caller;
+    let absent = |command: &str| agent_walls::guard::absent(command, &caller.folder, caller.var_os("PATH").unwrap_or_default());
+    let Some((program, at)) = absent(command) else { return Ok(None) };
+    if !program.contains('/') {
+        if caller.var_os("BASH_ENV").is_some() {
+            return Ok(None); // That can set another PATH.
+        }
+    } else {
+        // Content that is edited in the main checkout is put into the builder's copy, and what a build makes is only there.
+        let name = at.strip_prefix(path).ok().map(|folder| folder.join(&program));
+        if name.zip(repo.checkout()).is_none_or(|(name, checkout)| checkout.join(name).exists()) {
+            return Ok(None);
+        }
+        let ignored = git_with(caller, &["check-ignore", "-q", "--", &text(&at.join(&program))], path, &[("GIT_LITERAL_PATHSPECS", "0")], None)?;
+        if ignored.status.code() != Some(1) {
+            return Ok(None);
+        }
+    }
+    // The builder may find what this worker does not.
+    let worked = took(repo);
+    if worked.keys().any(|one| absent(one).is_some_and(|(other, _)| other == program)) {
+        return Ok(None);
+    }
+    let tool = agent_walls::guard::tool_in(command);
+    let like = worked.keys().filter(|one| tool.is_some() && agent_walls::guard::tool_in(one) == tool).min_by_key(|one| (one.len(), one.as_str()));
+    let where_ = if program.contains('/') { format!("There is no {program} in {}", text(&at)) } else { format!("{program} is not in the PATH here") };
+    Ok(Some(format!("{where_}.{}", like.map_or(String::new(), |one| format!(" This one ran, from the top of the copy or as its `cd` says: {one}")))))
 }
 
 /// All that is in the copy now, unsaved and new files too, as a commit that no branch has. The worker writes on meanwhile.
@@ -282,13 +320,15 @@ pub(super) fn wake(repo: &Repo) -> Result<()> {
 /// The words for a part of the builder, as a process of its own. Never by way of the daemon, which ends its own with itself.
 fn part(repo: &Repo, before: Vec<String>, words: &[&str]) -> std::process::Command {
     let caller = repo.caller;
+    // What the builder starts is the program that it is itself: the link may lead to another one by now, or to none.
+    let program = Some(&caller.program).filter(|own| inside(repo) && own.is_file()).cloned().unwrap_or_else(|| group::program(caller));
     let mut all: Vec<std::ffi::OsString> = before.into_iter().map(Into::into).collect();
-    all.extend([group::program(caller).into_os_string(), "__alone".into()]);
+    all.extend([program.into_os_string(), "__alone".into()]);
     all.extend(words.iter().map(Into::into));
     let mut command = caller.command(&all[0]);
     command.args(&all[1..]).current_dir(repo.checkout().unwrap_or_else(|| repo.here.clone())).stdin(Stdio::null());
     command.env(INSIDE, "1").env_remove("TMPDIR");
-    for name in ["AGENT_ROOM", "AGENT_ROOM_PATHS", "AGENT_ROOM_PID", "AGENT_ID"] {
+    for name in ["AGENT_ROOM", "AGENT_ROOM_PATHS", "AGENT_ROOM_PID", "AGENT_ID", FROM] {
         command.env_remove(name);
     }
     command
@@ -325,16 +365,158 @@ fn start(repo: &Repo) -> Result<bool> {
 // ---------------------------------------------------------------- the builder itself
 
 struct Round {
-    child: Child,
+    child: Part,
     ids: Vec<String>,
-    long: bool,
     began: Instant,
+}
+
+/// A process that this one started, also before another program took its place.
+struct Part(i32);
+
+impl Part {
+    fn of(child: Child) -> Part {
+        Part(child.id() as i32)
+    }
+
+    fn wait(&self, how: i32) -> i32 {
+        loop {
+            let found = unsafe { libc::waitpid(self.0, std::ptr::null_mut(), how) };
+            if found != -1 || std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
+                return found;
+            }
+        }
+    }
+
+    fn runs(&self) -> bool {
+        self.wait(libc::WNOHANG) == 0
+    }
+
+    /// Ends it, and what it runs, which it cleans up itself.
+    fn end(&self) {
+        if self.runs() {
+            unsafe { libc::kill(self.0, libc::SIGTERM) };
+            self.wait(0);
+        }
+    }
+}
+
+// ---------------------------------------------------------------- a new version
+
+/// The installed program, and which file this one is. Only who was started from there follows it: never a build of a copy.
+struct Installed {
+    link: PathBuf,
+    own: Identity,
+    /// One that cannot take over is not tried again, until it is written anew.
+    refused: Option<Identity>,
+}
+
+/// Device, number, when it was written, its size, and who may run it.
+type Identity = (u64, u64, i64, i64, u64, u32);
+
+fn identity(file: &Path) -> Option<Identity> {
+    fs::metadata(file).ok().map(|found| (found.dev(), found.ino(), found.mtime(), found.mtime_nsec(), found.size(), found.mode()))
+}
+
+impl Installed {
+    /// `follows`: it took over from one that did, so it does too, also where the link leads on already.
+    fn look(follows: bool) -> Option<Installed> {
+        let link = agent_walls::hooks::folder().join("bin/agent");
+        let own = identity(Path::new("/proc/self/exe"))?;
+        let called = || std::env::args_os().next().is_some_and(|name| Path::new(&name) == link);
+        (follows || identity(&link) == Some(own) || called()).then_some(Installed { link, own, refused: None })
+    }
+
+    /// A newer one, once it has shown that it can take over here.
+    fn newer(&mut self, repo: &Repo) -> Option<PathBuf> {
+        let there = identity(&self.link).filter(|there| *there != self.own && Some(*there) != self.refused)?;
+        let program = fs::canonicalize(&self.link).ok()?;
+        let mut asked = repo.caller.command(&program);
+        asked.args(["__alone", "__builder", "--takes-over"]).env(INSIDE, "1").env_remove(FROM).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        let asked = asked.spawn();
+        if asked.as_ref().is_err_and(|why| why.raw_os_error() == Some(libc::ETXTBSY)) {
+            return None; // Somebody still writes it. That they are done shows nowhere else.
+        }
+        self.refused = Some(there);
+        let mut asked = asked.ok()?;
+        let began = Instant::now();
+        while began.elapsed() < Duration::from_secs(10) {
+            if let Some(status) = asked.try_wait().ok()? {
+                return status.success().then_some(program);
+            }
+            if poll(&[signal_fd()], TICK)[0] || paused(repo) {
+                break;
+            }
+        }
+        let _ = asked.kill();
+        let _ = asked.wait();
+        None
+    }
+}
+
+/// SIGTERM and SIGHUP wait while nobody could note them.
+fn hold_signals(hold: bool) {
+    unsafe {
+        let mut both: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut both);
+        libc::sigaddset(&mut both, libc::SIGTERM);
+        libc::sigaddset(&mut both, libc::SIGHUP);
+        libc::sigprocmask(if hold { libc::SIG_BLOCK } else { libc::SIG_UNBLOCK }, &both, std::ptr::null_mut());
+    }
+}
+
+/// This process becomes the other program. What it started stays its own and ends as it began, and it keeps its locks, so
+/// that nobody else begins meanwhile. Comes back only where that did not work.
+fn hand_over(program: &Path, lock: &Lock, jobs: &[(Part, String)], rounds: &[Round]) -> Result<()> {
+    hold_signals(true);
+    let result = stopped().map(|()| {
+        TURN.with_borrow(|turn| {
+            let files: Vec<&File> = [Some(&lock.0), turn.as_ref().and_then(|(_, file)| file.as_ref())].into_iter().flatten().collect();
+            let had = json!({
+                "lock": lock.0.as_raw_fd(),
+                "turn": turn.as_ref().map(|(since, file)| json!({"file": file.as_ref().map(AsRawFd::as_raw_fd), "for": since.elapsed().as_secs_f64()})),
+                "jobs": jobs.iter().map(|(child, id)| json!({"pid": child.0, "id": id})).collect::<Vec<_>>(),
+                "rounds": rounds.iter().map(|round| json!({"pid": round.child.0, "ids": round.ids, "for": round.began.elapsed().as_secs_f64()})).collect::<Vec<_>>(),
+            });
+            let words: Vec<_> = [program.as_os_str(), "__alone".as_ref(), "__builder".as_ref()].map(|word| agent_base::sys::path(Path::new(word))).into();
+            let mut all: Vec<*const libc::c_char> = words.iter().map(|word| word.as_ptr()).collect();
+            all.push(std::ptr::null());
+            files.iter().for_each(|file| agent_base::sys::over_exec(file.as_raw_fd(), true));
+            std::env::set_var(FROM, had.to_string());
+            unsafe { libc::execv(all[0], all.as_ptr()) };
+            std::env::remove_var(FROM);
+            files.iter().for_each(|file| agent_base::sys::over_exec(file.as_raw_fd(), false));
+        });
+    });
+    hold_signals(false);
+    result
+}
+
+/// Before anything else is started: no child may get the files that were kept over the exec, or they stay locked with it.
+pub(super) fn cover(caller: &crate::Caller) {
+    let had: Value = serde_json::from_str(caller.var(FROM)).unwrap_or_default();
+    for fd in [&had["lock"], &had["turn"]["file"]].into_iter().filter_map(Value::as_i64) {
+        agent_base::sys::over_exec(fd as i32, false);
+    }
+}
+
+/// What the program before this one had.
+fn taken_over(said: &str) -> Option<(Lock, Vec<(Part, String)>, Vec<Round>)> {
+    let had: Value = serde_json::from_str(said).ok()?;
+    let file = |fd: &Value| Some(unsafe { File::from_raw_fd(fd.as_i64()? as i32) });
+    let ago = |each: &Value| Instant::now().checked_sub(Duration::from_secs_f64(each.num("for").max(0.0))).unwrap_or_else(Instant::now);
+    let lock = Lock(file(&had["lock"])?);
+    if had["turn"].is_object() {
+        TURN.set(Some((ago(&had["turn"]), file(&had["turn"]["file"]))));
+    }
+    let jobs = had.list("jobs").iter().map(|job| (Part(job.int("pid") as i32), job.str("id").to_string())).collect();
+    let rounds = had.list("rounds").iter().map(|round| Round { child: Part(round.int("pid") as i32), ids: round.strs("ids").into_iter().map(String::from).collect(), began: ago(round) }).collect();
+    Some((lock, jobs, rounds))
 }
 
 /// One of the warm copies, for as long as it is needed.
 pub(super) fn place(repo: &Repo) -> Result<(PathBuf, Lock)> {
     loop {
-        if let Some(found) = PLACES.iter().find_map(|name| Some((repo.slot(*name), repo.lock(name, "in use", None).ok()?))) {
+        if let Some(found) = WARM.iter().find_map(|name| Some((repo.slot(*name), repo.lock(name, "in use", None).ok()?))) {
             return Ok(found);
         }
         poll(&[signal_fd()], TICK);
@@ -347,23 +529,33 @@ fn only_inside(repo: &Repo) -> Result<()> {
 }
 
 /// Runs until nothing is left to do. There is only ever one of it.
-pub(super) fn run(repo: &Repo, _: &Words) -> Result<()> {
+pub(super) fn run(repo: &Repo, words: &Words) -> Result<()> {
     only_inside(repo)?;
-    let _one = repo.lock("builder", "", None)?;
+    if words.has("--takes-over") {
+        return Ok(()); // It starts, knows this project, and understands `FROM`.
+    }
+    let had = repo.caller.var_os(FROM).and_then(|said| taken_over(&said.to_string_lossy()));
+    hold_signals(false);
+    let mut installed = Installed::look(had.is_some());
+    let (one, mut jobs, mut rounds) = match had {
+        Some(had) => had,
+        None => (repo.lock("builder", "", None)?, Vec::new(), Vec::new()),
+    };
     // Heard ones stay a little, as two may wait for the same.
     let age = |id: &str| fs::metadata(file(repo, id, "told")).ok().and_then(|about| about.modified().ok()?.elapsed().ok()).map_or(0, |age| age.as_secs());
     for ask in asks(repo).iter().filter(|ask| ended(repo, ask.str("id")) && (now() - ask.num("at") > KEPT || age(ask.str("id")) > 60)) {
         forget(repo, ask.str("id"));
     }
-    let mut jobs: Vec<(Child, String)> = Vec::new();
-    let mut rounds: Vec<Round> = Vec::new();
     let result = (|| loop {
         stopped()?;
-        jobs.retain_mut(|(child, _)| matches!(child.try_wait(), Ok(None)));
-        rounds.retain_mut(|round| matches!(round.child.try_wait(), Ok(None)));
+        jobs.retain(|(child, _)| child.runs());
+        rounds.retain(|round| round.child.runs());
         let busy: BTreeSet<&str> = jobs.iter().map(|(_, id)| id.as_str()).chain(rounds.iter().flat_map(|round| round.ids.iter().map(String::as_str))).collect();
         if paused(repo) {
             return Ok(());
+        }
+        if let Some(program) = installed.as_mut().and_then(|installed| installed.newer(repo)) {
+            hand_over(&program, &one, &jobs, &rounds)?;
         }
         let all: Vec<Value> = open(repo).into_iter().filter(|ask| !busy.contains(ask.str("id"))).collect();
         if busy.is_empty() {
@@ -394,19 +586,17 @@ pub(super) fn run(repo: &Repo, _: &Words) -> Result<()> {
         for ask in all.iter().filter(|ask| ask.str("kind") == "job") {
             jobs.extend(begin(repo, ask, &["__job"])?.map(|child| (child, ask.str("id").to_string())));
         }
-        if let Some((chosen, long)) = next(repo, &all, &rounds) {
+        if let Some(chosen) = next(repo, &all, &rounds) {
             let ids: Vec<String> = chosen.iter().filter_map(|ask| again(repo, ask).ok()?.then(|| ask.str("id").to_string())).collect();
             if !ids.is_empty() {
                 let words: Vec<&str> = ["__round"].into_iter().chain(ids.iter().map(String::as_str)).collect();
-                let child = part(repo, Vec::new(), &words).env(turn::HAS, "1").spawn()?;
-                rounds.push(Round { child, long, ids, began: Instant::now() });
+                let child = Part::of(part(repo, Vec::new(), &words).env(turn::HAS, "1").spawn()?);
+                rounds.push(Round { child, ids, began: Instant::now() });
             }
         }
         poll(&[signal_fd()], TICK);
     })();
-    for child in jobs.iter_mut().map(|(child, _)| child).chain(rounds.iter_mut().map(|round| &mut round.child)) {
-        end(child);
-    }
+    jobs.iter().map(|(child, _)| child).chain(rounds.iter().map(|round| &round.child)).for_each(Part::end);
     // Who was ended by a pause or with the computer did not fail.
     for mut ask in open(repo) {
         ask["tries"] = 0.into();
@@ -469,7 +659,7 @@ fn again(repo: &Repo, ask: &Value) -> Result<bool> {
     Ok(true)
 }
 
-fn begin(repo: &Repo, ask: &Value, words: &[&str]) -> Result<Option<Child>> {
+fn begin(repo: &Repo, ask: &Value, words: &[&str]) -> Result<Option<Part>> {
     if !again(repo, ask)? {
         return Ok(None);
     }
@@ -479,25 +669,21 @@ fn begin(repo: &Repo, ask: &Value, words: &[&str]) -> Result<Option<Child>> {
     if has_turn(repo) {
         command.env(turn::HAS, "1");
     }
-    Ok(Some(command.stdout(said.try_clone()?).stderr(said).spawn()?))
+    Ok(Some(Part::of(command.stdout(said.try_clone()?).stderr(said).spawn()?)))
 }
 
-/// What goes next, and whether that takes long: short before long, while who waits moves up. None: nothing can now.
-fn next<'a>(repo: &Repo, all: &'a [Value], rounds: &[Round]) -> Option<(Vec<&'a Value>, bool)> {
+/// What goes next: short before long, while who waits moves up. None: nothing can now. How long something takes only orders
+/// it, as most of what is asked never ran before.
+fn next<'a>(repo: &Repo, all: &'a [Value], rounds: &[Round]) -> Option<Vec<&'a Value>> {
     let mut tries: Vec<&Value> = all.iter().filter(|ask| ask.str("kind") == "try").collect();
-    // A check has a copy of its own, or waits for the next one that is free.
-    if rounds.len() + usize::from(!repo.is_free("check")) >= PLACES.len() {
+    if tries.is_empty() || rounds.len() >= ROUNDS || !rounds.is_empty() && !turn::room_for_two() {
         return None;
+    }
+    if rounds.iter().any(|round| round.began.elapsed().as_secs_f64() < GATHER) {
+        tries.retain(|ask| ask.is("alone"));
     }
     let took = took(repo);
     let long = |ask: &Value| took.get(ask.str("command")).copied().unwrap_or(UNKNOWN);
-    if let Some(other) = rounds.first() {
-        // What the other one compiles now is soon there for these too.
-        if !other.long && other.began.elapsed().as_secs_f64() < SLOW || !turn::room_for_two() {
-            return None;
-        }
-        tries.retain(|ask| long(ask) <= SHORT);
-    }
     let moment = now();
     tries.sort_by(|a, b| (long(a) - moment + a.num("at")).total_cmp(&(long(b) - moment + b.num("at"))));
     let first = *tries.first()?;
@@ -505,7 +691,7 @@ fn next<'a>(repo: &Repo, all: &'a [Value], rounds: &[Round]) -> Option<(Vec<&'a 
     // others too. Checks and another round go on beside it: nothing waits for a measurement.
     let by_itself = |ask: &Value| ask.int("tries") > 0 || ask.is("alone");
     if by_itself(first) {
-        return Some((vec![first], long(first) > SHORT));
+        return Some(vec![first]);
     }
     let mut chosen: Vec<&Value> = Vec::new();
     for ask in tries.into_iter().filter(|ask| !by_itself(ask)) {
@@ -515,8 +701,7 @@ fn next<'a>(repo: &Repo, all: &'a [Value], rounds: &[Round]) -> Option<(Vec<&'a 
             chosen.push(ask);
         }
     }
-    let slow = chosen.iter().any(|ask| long(ask) > SHORT);
-    Some((chosen, slow))
+    Some(chosen)
 }
 
 /// How many seconds each command took last.
@@ -682,15 +867,15 @@ fn live(repo: &Repo, copy: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Runs each in turn, the shortest first. The first one compiles for all. What cargo runs can then go side by side, as cargo
-/// itself lets only one at a time compile.
+/// Runs each in turn, the shortest first. The first one compiles for all. What cargo runs can then go beside others of
+/// cargo's, as that itself lets only one at a time compile.
 fn run_all<'a>(repo: &Repo, copy: &Path, wanted: &[Wanted<'a>], mut then: impl FnMut(&Wanted<'a>, i32, String, [f64; 2]) -> Result<()>) -> Result<()> {
-    let side = if wanted.iter().all(|one| one.asks[0].str("command").contains("cargo")) { SIDE } else { 1 };
+    let cargo = |at: usize| wanted[at].asks[0].str("command").contains("cargo");
     let mut running: Vec<(usize, String, Child)> = Vec::new();
     let (mut at, mut over) = (0, 0);
     let result = (|| {
         while over < wanted.len() {
-            while at < wanted.len() && running.len() < if over == 0 { 1 } else { side } {
+            while at < wanted.len() && (running.is_empty() || over > 0 && running.len() < SIDE && cargo(at) && running.iter().all(|(which, ..)| cargo(*which))) {
                 // Who asked something newer meanwhile, or gave the copy back, needs no answer.
                 let ids: Vec<&str> = wanted[at].asks.iter().filter(|ask| is_asked(repo, ask)).map(|ask| ask.str("id")).collect();
                 if ids.is_empty() {

@@ -23,8 +23,10 @@ use super::ignored;
 use crate::repo::{Fields, Repo, now, read_config};
 use crate::Caller;
 
-/// The most that is kept when no project says otherwise, or a tenth of the disk if that is less. Twelve warm copies of a
-/// project whose fresh build takes 5 GB, with `base`, `build`, `daily` and `quick`, are 80 GB.
+/// The copies that the builder compiles in. All wait for what it does there, so what they keep is the last to go.
+pub const WARM: [&str; 3] = ["together", "beside", "third"];
+/// The most that is kept when no project says otherwise, or a quarter of what is free if that is more, and never more than a
+/// tenth of the disk. One large project alone keeps 20 GB in each of its warm copies.
 const MOST: u64 = 100_000_000_000;
 /// The free space below which less is kept: a twentieth of the disk, at most this.
 const RESERVE: u64 = 30_000_000_000;
@@ -60,7 +62,7 @@ fn space(caller: &Caller, folder: &Path) -> (u64, u64) {
 
 /// `set` is a project's own `cache_gb`. A nearly full disk lowers both.
 fn limit(kept: u64, set: Option<i64>, disk: u64, free: u64) -> u64 {
-    let most = set.map_or_else(|| MOST.min(disk / 10), |gb| gb as u64 * 1_000_000_000);
+    let most = set.map_or_else(|| MOST.max(free / 4).min(disk / 10), |gb| gb as u64 * 1_000_000_000);
     let reserve = RESERVE.min(disk / 20);
     if free < reserve {
         most.min(kept.saturating_sub(reserve - free))
@@ -421,7 +423,8 @@ impl Place {
         let shared = match self.name.as_str() {
             "build" => "builder",
             "base" => "check-main",
-            "daily" | "quick" | "together" | "beside" => &self.name,
+            "daily" | "quick" => &self.name,
+            warm if WARM.contains(&warm) => &self.name,
             // Only asked: held, a worker's `done` would be refused while this goes on.
             number => {
                 take(format!("done-{number}"))?;
@@ -725,7 +728,7 @@ fn collect(caller: &Caller, projects: &[Project], places: &[Place]) -> Vec<Unit>
             }
         }
     }
-    units.sort_by_key(|unit| (unit.rank, unit.age));
+    units.sort_by_key(|unit| (unit.rank >= INCREMENTAL && WARM.contains(&places[unit.place].name.as_str()), unit.rank, unit.age));
     units
 }
 
@@ -827,7 +830,7 @@ fn sweep(caller: &Caller, cache: &Path) {
         for (name, path, is_folder) in entries(&project.slots) {
             let number = |text: &str| !text.is_empty() && text.bytes().all(|c| c.is_ascii_digit());
             let scratch = name.strip_prefix("scratch-").filter(|rest| number(rest)).map(String::from);
-            let copy = number(&name) || matches!(name.as_str(), "base" | "build" | "beside" | "daily" | "quick" | "together");
+            let copy = number(&name) || WARM.contains(&name.as_str()) || matches!(name.as_str(), "base" | "build" | "daily" | "quick");
             if is_folder && (copy || scratch.is_some()) {
                 places.push(Place { project: at, path, scratch: scratch.is_some(), name: scratch.unwrap_or(name) });
             }

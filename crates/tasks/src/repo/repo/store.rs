@@ -20,7 +20,7 @@ pub fn unlimited(caller: &Caller) -> bool {
 }
 
 /// One held lock. It ends when this is dropped.
-pub struct Lock(#[allow(dead_code)] File);
+pub struct Lock(pub(crate) File);
 
 pub struct Repo<'c> {
     pub caller: &'c Caller,

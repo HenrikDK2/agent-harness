@@ -67,6 +67,8 @@ pattern!(
 );
 // The other part of Python's `FINE`, `^(?!.*FAIL).*\bPASSED\b`.
 pattern!(PASSED, r"\bPASSED\b");
+// How long a test took, as in `-- 6.6 s app edit::a_write_that_fails_is_told`: the name says nothing of how it went.
+pattern!(TOOK, r"^\s*(?:-- )?\d+(?:\.\d+)? ?m?s (?:(?P<of>[\w:-]+) )?\w+(?:::\w+)+$");
 // Only passes on that a command failed, and not why.
 pattern!(
     pub(super) PASSED_ON,
@@ -234,7 +236,8 @@ fn gather(text: &str, cwd: &Path, style: Option<&Regex>, apart: bool) -> Finding
             *styled.entry(line.trim_start_matches('/').to_string()).or_default() += 1;
             continue;
         }
-        let fine = || FINE.is_match(line) || PASSED.is_match(line) && !line.contains("FAIL");
+        let took = || TOOK.captures(line).is_some_and(|found| found.name("of").is_none_or(|of| !PROBLEM.is_match(of.as_str())));
+        let fine = || FINE.is_match(line) || took() || PASSED.is_match(line) && !line.contains("FAIL");
         let failed = || !matches(&FAILED, line, |found| found.name("word").is_some_and(|word| follows(line, word.start(), "due to test "))).is_empty();
         if !(in_style || PROBLEM.is_match(line) && (failed() || !fine()) || style.is_some() && (DIED.is_match(line) || PASSED_ON.is_match(line))) {
             continue;
@@ -445,6 +448,8 @@ mod tests {
             "[gw0] [ 50%] PASSED t.py::test_error",
             "PASS src/errors.test.js",
             "ok   pkg/errors 0.1s",
+            "-- 6.637 s engine-editor edit::recovery::a_discard_that_fails_keeps_the_window",
+            "-- 6.559 s edit::tests_texture::a_read_only_model_is_refused",
         ];
         same.extend(fine.iter().map(|line| ("x FAILED".to_string(), format!("x FAILED\n{line}"))));
         let new = [
@@ -455,6 +460,8 @@ mod tests {
             ("a.py:3:1: F401 `os` imported but unused", "b.py:3:1: F401 `os` imported but unused"),
             ("error[E0308]: x", "error[E0309]: x"),
             ("warning: unused\n  --> src/a.rs:9:5", "warning: unused\n  --> src/b.rs:9:5"),
+            ("error: x", "error: x\n-- 0.5 s FAILED edit::a_write"),
+            ("error: x", "error: x\n-- 0.5 s failed: no such file"),
             ("error: x", "error: x\nSegmentation fault (core dumped)"),
         ];
         let more = |a: &str, b: &str| !added(&problems(b, Path::new(".")), &problems(a, Path::new("."))).is_empty();

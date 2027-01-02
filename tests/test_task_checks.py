@@ -16,13 +16,13 @@ SAME = [("Tests: 1 failed, 1 passed, 2 total", "Tests: 1 failed, 2 passed, 3 tot
 # Names and words that only sound like a fault.
 FINE = ["test tests::returns_error ... ok", "t.py::test_raises_error PASSED [ 50%]", "--- PASS: TestParseError (0.00s)", "  ✓ throws an error (2 ms)",
         "Tests run: 3, Failures: 0, Errors: 0, Skipped: 0 - in a.B", "tests/test_errors.py ..F.   [100%]", "   Compiling thiserror v2.0.3", "gcc -Werror -c a.c",
-        "1/2 Test #1: error_codes ......   Passed    0.01 sec", "PASS src/errors.test.js", "ok   pkg/errors 0.1s", "ok 2 - shows 2 errors", "test a::error_case ... ignored",
+        "1/2 Test #1: error_codes ......   Passed    0.01 sec", "PASS src/errors.test.js", "ok   pkg/errors 0.1s", "-- 6.6 s app edit::a_write_that_fails_is_told", "ok 2 - shows 2 errors", "test a::error_case ... ignored",
         "test result: ok. 1 passed; 0 failed; 0 ignored", "▶ error handling", "=== PAUSE TestError", "[       OK ] Parser.ReturnsError (0 ms)", "# Subtest: returns an error",
         "test_returns_error (test_a.T.test_returns_error)"]
 # Each of these is a new fault, beside one of the same kind that main has.
 NEW = [("Tests run: 5, Failures: 1", "Tests run: 6, Failures: 2"), ("FAILED t.py::test_add[1-2]", "FAILED t.py::test_add[2-2]"),
        ("a.py:3:1: F401 `os` imported but unused", "b.py:3:1: F401 `os` imported but unused"), ("error[E0308]: x", "error[E0309]: x"), ("error: x", "Segmentation fault (core dumped)"),
-       ("✖ old", "✖ other"), ("", "make: *** missing separator"), ("FAILED (failures=1)", "FAILED (failures=2)"), ("FAILED case_1", "FAILED case_1\nFAILED case_1")]
+       ("✖ old", "✖ other"), ("", "make: *** missing separator"), ("", "-- 0.5 s FAILED edit::a_write"), ("FAILED (failures=1)", "FAILED (failures=2)"), ("FAILED case_1", "FAILED case_1\nFAILED case_1")]
 
 
 class Checks(TaskCase):

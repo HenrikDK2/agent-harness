@@ -195,6 +195,43 @@ pub fn wasteful(command: &str, at: &Path, top: &Path, gitdir: &Path) -> Option<S
     })
 }
 
+/// The first program that a plain script starts, and the folder it does that in, where it is surely not there: a build tool
+/// that is nowhere on `search`, or a file by its path. What could be otherwise counts as there.
+pub fn absent(command: &str, at: &Path, search: &OsStr) -> Option<(String, PathBuf)> {
+    let (all, plain) = rules::commands(command, 0).ok()?;
+    if !plain || ["||", "PATH=", "alias", "source"].iter().any(|word| command.contains(word)) {
+        return None;
+    }
+    let mut at = at.to_path_buf();
+    for each in &all {
+        let words = rules::bare(each);
+        let program = words.first()?.1.as_deref()?;
+        if program == "cd" {
+            if command.contains('|') {
+                return None; // There it holds for its own part only.
+            }
+            at.push(words.get(1).filter(|_| words.len() == 2)?.1.as_deref().filter(|to| !to.starts_with(['-', '~']) && !to.contains(".."))?);
+            if !at.is_dir() {
+                return None;
+            }
+            continue;
+        }
+        let gone = if program.contains('/') {
+            !program.starts_with(['/', '~']) && fs::symlink_metadata(at.join(program)).is_err()
+        } else {
+            TOOLS.contains(&program) && !std::env::split_paths(search).any(|folder| at.join(folder).join(program).is_file())
+        };
+        return gone.then(|| (program.to_string(), at));
+    }
+    None
+}
+
+/// The build tool that a command names.
+pub fn tool_in(command: &str) -> Option<&'static str> {
+    let part = |c: char| guard::is_word(c) || c == '.' || c == '-';
+    command.split(|c| !part(c)).find_map(|word| TOOLS.into_iter().find(|tool| *tool == word))
+}
+
 /// One sentence when this process, as `room::plain` gives its words, makes an optimized build or runs all
 /// tests of a long project. `top` is the top of the copy that it counts for.
 pub fn sentence(words: &[String], at: &Path, top: &Path, gitdir: &Path) -> Option<String> {
@@ -398,8 +435,7 @@ fn busy(common: &Path, top: &Path) -> Option<PathBuf> {
 
 /// Whether a build tool is named at all.
 fn names_a_tool(command: &str) -> bool {
-    let part = |c: char| guard::is_word(c) || c == '.' || c == '-';
-    command.split(|c| !part(c)).any(|word| TOOLS.contains(&word))
+    tool_in(command).is_some()
 }
 
 /// For a project that is not under `agent task`: why a build or test in a linked copy is refused, or nothing. The main

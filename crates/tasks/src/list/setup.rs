@@ -150,7 +150,7 @@ direct = []
 # true: one check at a time, for checks that need the whole computer. All work that waits for one is then checked together.
 queue = false
 # The most that the harness keeps on this computer, of all projects together, in GB: copies of the code with their builds,
-# scratch folders and temporary files. Without it: a tenth of the disk, at most 100, and less while the disk is nearly full.
+# scratch folders and temporary files. Without it: a tenth of the disk, at most 100 or a quarter of what is free, and less while the disk is nearly full.
 # Where projects say different numbers, the largest counts.
 # cache_gb = 100
 "#,

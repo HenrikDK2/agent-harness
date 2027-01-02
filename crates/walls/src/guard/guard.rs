@@ -23,7 +23,7 @@ pub(crate) use project::settings_go;
 mod shell;
 mod tools;
 mod waste;
-pub use waste::{for_the_builder, heavy, wasteful};
+pub use waste::{absent, for_the_builder, heavy, tool_in, wasteful};
 
 pub use beside::{folder as kept_folder, MARK as KEPT_MARK};
 pub use models::typed;

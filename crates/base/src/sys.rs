@@ -79,8 +79,13 @@ pub fn lock_file(path: &Path, wait: bool) -> Option<File> {
 }
 
 pub fn keep_over_exec(fd: RawFd) {
+    over_exec(fd, true);
+}
+
+/// Whether the next program of this process, and all that it starts, has this file too.
+pub fn over_exec(fd: RawFd, keep: bool) {
     unsafe {
-        libc::fcntl(fd, libc::F_SETFD, 0);
+        libc::fcntl(fd, libc::F_SETFD, if keep { 0 } else { libc::FD_CLOEXEC });
     }
 }
 

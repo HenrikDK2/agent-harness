@@ -74,8 +74,8 @@ class TaskCase(unittest.TestCase):
     def task(self, *args, **more):
         return self.call([AGENT, "task", *args], **more)
 
-    def background(self, *args, cwd=None, who="w1"):
-        run = subprocess.Popen([AGENT, "task", *args], cwd=cwd or self.copy(), env={**self.env, "T3CODE_THREAD_ID": who}, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    def background(self, *args, cwd=None, who="w1", program=AGENT):
+        run = subprocess.Popen([program, "task", *args], cwd=cwd or self.copy(), env={**self.env, "T3CODE_THREAD_ID": who}, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         self.addCleanup(lambda: (run.kill(), run.wait()))
         return run
 

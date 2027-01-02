@@ -103,8 +103,14 @@ class Disk(TaskCase):
         self.assertEqual([old.exists(), new.exists(), warm.exists()], [False, True, True])
         self.sweep(6 * MB)
         self.assertEqual([new.exists(), warm.exists()], [True, False])
+        # What the builder compiles in goes after all else that nobody is at, however old it is.
+        warm = self.slots / "together"
+        for name, size in (("CACHEDIR.TAG", 0), ("debug/.cargo-lock", 0), ("debug/incremental/pkg-1abc/s", 4)):
+            kept = self.big(f"target/{name}", size, age=90000, cwd=warm)
+        self.sweep(6 * MB)
+        self.assertEqual([new.exists(), kept.exists()], [False, True])
         self.sweep(1 * MB)
-        self.assertFalse(new.exists())
+        self.assertFalse(kept.exists())
         self.assertTrue((self.slot / "target/CACHEDIR.TAG").exists())
         self.assertEqual((self.slot / "a.txt").read_text(), "x\n")
 
@@ -245,6 +251,11 @@ class Disk(TaskCase):
         self.call([AGENT, "__disk"], None, None, 0)
         self.assertFalse(old.exists())
         self.assertTrue(new.exists())
+        # And a large free one more: a quarter of what is free, at most a tenth of it all.
+        for disk, free, most in ((2000, 600, 150), (2000, 900, 200), (2000, 300, 100), (500, 400, 50)):
+            self.env["AGENT_TEST_DISK"] = f"{disk * 10**9},{free * 10**9}"
+            self.call([AGENT, "__disk"], None, None, 0)
+            self.assertEqual(json.loads((self.slots.parent / "disk.json").read_text())["limit"], most * 10**9)
 
 
 def toolchains():

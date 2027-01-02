@@ -115,7 +115,7 @@ const COMMANDS: &[Command] = &[
     Command { name: "show", action: lead::show, takes: (0, 1), options: &[] },
     Command { name: "init", action: lead::init, takes: (0, 0), options: &["--shared!", "--main"] },
     // The builder's own parts.
-    Command { name: "__builder", action: builder::run, takes: (0, 0), options: &[] },
+    Command { name: "__builder", action: builder::run, takes: (0, 0), options: &["--takes-over!"] },
     Command { name: "__job", action: builder::one_job, takes: (1, 1), options: &[] },
     Command { name: "__round", action: builder::round, takes: (1, MANY), options: &[] },
     Command { name: "__one", action: builder::one, takes: (2, MANY), options: &[] },
@@ -184,6 +184,7 @@ pub(crate) fn run(caller: &Caller, words: &[String]) -> Result<()> {
             None => return wrong("", format!("There is no `agent task {name}`.")),
         },
     };
+    builder::cover(caller);
     let given = command.map_or(Ok(Words::default()), |command| parse(caller, command, words.get(1..).unwrap_or_default()))?;
     let repo = Repo::open(caller)?;
     if command.is_none_or(|command| command.name != "init") {

@@ -1,8 +1,12 @@
 """The whole way of a wish: added, worked on, checked, reviewed, on main. And what happens when a step fails."""
 
 import json
+import os
 import re
+import shutil
+import time
 import unittest
+from pathlib import Path
 
 from task_case import AGENT, TaskCase
 
@@ -433,6 +437,7 @@ class Builder(TaskCase):
 
     def setUp(self):
         super().setUp()
+        self.env["AGENT_TEST_ROOM"] = "1"
         self.runs, self.hold = self.home / "runs", self.home / "hold"
         self.write("check.sh", f'echo check >> {self.runs}\nwhile [ -e {self.hold} ]; do sleep 0.05; done\n')
         self.write("try.sh", f'echo "$*" >> {self.runs}\nwhile [ -e {self.hold} ]; do sleep 0.05; done\necho made > $TMPDIR/made.txt\n! grep -Hn bug *.txt content/* | sed "s/^/error: /" | grep .\n')
@@ -442,8 +447,8 @@ class Builder(TaskCase):
         for key in (1, 2, 3, 4):
             self.write(f"{key}.txt", "fine\n", self.begin(key, f"w{key}"))
 
-    def ask(self, key, *words):
-        return self.background("build", *words, cwd=self.copy(key), who=f"w{key}")
+    def ask(self, key, *words, **more):
+        return self.background("build", *words, cwd=self.copy(key), who=f"w{key}", **more)
 
     def asks(self):
         return [json.loads(file.read_text()) for file in sorted((self.repo / ".git/agent/builds").glob("*.ask")) if not file.with_suffix(".end").exists()]
@@ -470,9 +475,9 @@ class Builder(TaskCase):
         rest = [self.ask(key, "sh try.sh") for key in (2, 3, 4)]
         self.assertIn("a later one", old.communicate(timeout=60)[0])
         self.until(lambda: len(self.asks()) == 4)
-        alone = self.ask(1, "sh try.sh alone", "--alone")
-        self.until(lambda: len(self.asks()) == 5)
         before = len(self.begun_runs())
+        alone = self.ask(1, "sh try.sh alone", "--alone")
+        self.until(lambda: "alone" in self.begun_runs())  # It goes past the one that runs, and waits for nobody.
         self.hold.unlink()
         said = [run.communicate(timeout=60)[0] for run in (first, *rest, alone)]
         self.assertEqual(["[passed" in each for each in said], [True, True, False, True, True], said)
@@ -482,6 +487,27 @@ class Builder(TaskCase):
         self.assertEqual(runs.count("alone"), 1, runs)  # It passed with the faulty change there: that one was not in its copy.
         self.assertLessEqual(len(runs), 5, runs)
         self.assertTrue(scratch(2) and scratch(4), "what it wrote is there for all who asked")
+        # Of one round, what cargo runs goes side by side, also where another command stands between. Each of these waits for the other.
+        self.hold.touch()
+        before = len(self.begun_runs())
+        block = self.ask(1, "sh try.sh block")
+        self.until(lambda: len(self.begun_runs()) > before)
+        meet = lambda own, other: f"touch {self.home}/{own}; for i in $(seq 100); do [ -e {self.home}/{other} ] && exit; sleep 0.1; done; exit 1 # cargo"
+        sides = [self.ask(key, command) for key, command in ((2, "true"), (3, meet("a", "b")), (4, meet("b", "a")))]
+        self.until(lambda: len(self.asks()) == 4)
+        self.hold.unlink()
+        for run in (block, *sides):
+            self.assertIn("[passed", run.communicate(timeout=60)[0])
+        # Two tries never keep a check from its place.
+        self.hold.touch()
+        before = len(self.begun_runs())
+        two = [self.ask(key, "sh try.sh alone", "--alone", "--again") for key in (2, 4)]
+        self.until(lambda: self.begun_runs()[before:] == ["alone"] * 2)
+        check = self.background("done", "4", "1", "did it", cwd=self.copy(4), who="w4")
+        self.until(lambda: self.begun_runs()[-1] == "check")
+        self.hold.unlink()
+        self.assertIn("[passed", two[0].communicate(timeout=60)[0])
+        self.assertIn("Handed in", check.communicate(timeout=60)[0])
         # A measurement waits for no check, and holds none up.
         self.hold.touch()
         check = self.background("done", "1", "1", "did it", cwd=self.copy(1), who="w1")
@@ -506,12 +532,78 @@ class Builder(TaskCase):
         self.assertNotIn("nobody heard yet", self.task("build", "sh try.sh", cwd=self.copy(1), who="w1"))
         self.assertEqual(len(self.begun_runs()), 2)
         self.assertIn("All workers share one", self.task("build", "git stash", cwd=self.copy(1), who="w1", code=1))
-        # A pause ends what runs, and it goes on after it. A worker who is gone takes nothing with it.
+        # What can only fail is said at once, with what ran here. What may be there after all is tried.
+        none = next(tool for tool in ("swift", "meson", "zig", "dotnet") if not shutil.which(tool))
+        self.assertIn("[passed", self.task("build", f"sh try.sh {none}", cwd=self.copy(1), who="w1"))
+        for wrong, why in ((f"{none} build && true", f"Not run: {none} is not in the PATH here. This one ran"), ("cd content && bin/gone x", "Not run: There is no bin/gone in ")):
+            self.assertIn(why, self.task("build", wrong, cwd=self.copy(1), who="w1", code=1))
+        self.write(".git/info/exclude", "made/\n")
+        self.write("content/new.sh", "true\n")  # Live: it is only in the main checkout.
+        for maybe in ("content/new.sh", "cd content | ./gone", f"cd content | {none}", "cd content && cd .. && ./gone", "bin/gone || true", f"PATH=$PATH:bin; {none} build", "made/gone"):
+            self.assertNotIn("Not run", self.call([AGENT, "task", "build", maybe], self.copy(1), "w1", None))
+        # A new version takes over in the middle of a run, which goes on. One that does not work never does.
+        builder = lambda: int((self.repo / ".git/agent/builds/started").read_text().split()[0])
+        self.until(lambda: not Path(f"/proc/{builder()}").exists())
+        installed = self.home / ".config/agent-harness/bin/agent"
+        installed.parent.mkdir(parents=True, exist_ok=True)
+        installed.symlink_to(AGENT)
+        self.runs.write_text("")
         self.hold.touch()
+        first = self.ask(1, "sh try.sh new version", program=installed)
+        self.until(self.begun_runs)
+        pid, versions = builder(), [self.home / f"version{number}" for number in range(3)]
+        running = lambda: Path(f"/proc/{pid}/exe").resolve()
+
+        def install(version):
+            (self.home / "link").symlink_to(version)
+            (self.home / "link").rename(installed)
+
+        shutil.copy(shutil.which("false"), versions[0])
+        install(versions[0])
+        beside = self.ask(3, "sh try.sh beside", "--alone")
+        self.until(lambda: "beside" in self.begun_runs())
+        self.assertEqual(running(), Path(AGENT).resolve())
+        # One that is still being written counts once it is whole, and may be run. The next one is there before it has begun.
+        part, whole = self.home / "part", self.home / "whole"
+        versions[1].write_text(f"#!/bin/sh\ntouch {part}\nexit 1\n")
+        versions[1].chmod(0o755)
+        shutil.copy(AGENT, versions[2])
+        install(versions[1])
+        self.until(part.exists)
+        versions[1].write_text(f'#!/bin/sh\n[ $(stat -c %a $0) = 755 ] || {{ touch {whole}; exit 1; }}\n'
+                               f'case $* in *--takes-over) ;; *) ln -sfn {versions[2]} {installed} ;; esac\nexec {AGENT} "$@"\n')
+        versions[1].chmod(0o555)
+        self.until(whole.exists)
+        versions[1].chmod(0o755)
+        self.until(lambda: running() == versions[2])
+        files = [each.name for each in Path(f"/proc/{pid}/fd").iterdir() if each.is_symlink() and os.readlink(each).endswith("builder.lock")]
+        self.assertEqual(len(files), 1)
+        # No program that it starts gets the lock.
+        self.assertTrue(int(Path(f"/proc/{pid}/fdinfo/{files[0]}").read_text().split("flags:")[1].split()[0], 8) & os.O_CLOEXEC)
+        self.hold.unlink()
+        for run in (first, beside):
+            self.assertIn("[passed", run.communicate(timeout=60)[0])
+        self.assertEqual(sorted(self.begun_runs()), ["beside", "new version"])  # Neither was begun again.
+        self.until(lambda: not Path(f"/proc/{pid}").exists())
+        # A pause ends what runs, also what the program before began. It goes on after it. A worker who is gone takes nothing with it.
+        self.runs.write_text("1\n2\n")
+        self.hold.touch()
+        installed.unlink()
+        installed.symlink_to(AGENT)
         asked = self.ask(2, "sh try.sh")
         self.until(lambda: len(self.begun_runs()) == 3)
+        pid = builder()
+        install(versions[2])
+        self.until(lambda: running() == versions[2])
+        self.write("slow", f"#!/bin/sh\ntouch {self.home}/asked\nexec sleep 30\n", self.home)  # It is asked whether it can take over, and says nothing.
+        (self.home / "slow").chmod(0o755)
+        install(self.home / "slow")
+        self.until((self.home / "asked").exists)
+        began = time.time()
         self.task("pause", "stop", who="lead")
         self.assertIn("aused", asked.communicate(timeout=60)[0])
+        self.assertLess(time.time() - began, 8)
+        self.assertFalse(Path(f"/proc/{pid}").exists())
         self.assertFalse(self.asks())  # Its copy was given back.
         self.hold.unlink()
         self.task("resume", who="lead")
@@ -523,6 +615,7 @@ class Builder(TaskCase):
         self.until((self.home / "checking").exists)
         run.kill()
         run.wait()
+        self.left(Claude=60, Google=50)  # Just asked, or it would be asked now and give no answer.
         self.assertIn("The builder has bundle 1", self.task("gone", "1", who="lead"))
         self.assertNotIn("did not work", self.call([AGENT, "usage"]))  # It was done, and did not fail at once.
         slow.unlink()

@@ -25,6 +25,11 @@ fn now() -> u128 {
 }
 
 pub fn room_for_two() -> bool {
+    // What else runs on the computer of the tests must not change what they see.
+    #[cfg(feature = "for-tests")]
+    if let Ok(said) = std::env::var("AGENT_TEST_ROOM") {
+        return said == "1";
+    }
     let said = fs::read_to_string("/proc/meminfo").unwrap_or_default();
     let of = |name: &str| said.lines().find_map(|line| line.strip_prefix(name)?.split_whitespace().next()?.parse::<f64>().ok()).unwrap_or(0.0);
     std::thread::available_parallelism().is_ok_and(|all| all.get() >= WIDE) && of("MemAvailable:") > ROOM * of("MemTotal:")
